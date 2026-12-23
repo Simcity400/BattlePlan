@@ -73,7 +73,8 @@ pub fn DivisionPanelOperands.route_province(mut roster: Option<engine.memory.Lis
 /// The province that counts for a division: the first of its way, or where it stands. `resolve` finds a province by
 /// its number, with `route_province` or from what the caller has kept.
 pub fn DivisionPanelOperands.selected_province_cached(seed: engine.army.DivisionSeed, resolve: (u32) -> u64 fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
-    let route = need(engine.memory.List.from_header(need(seed.ordinary_route, "attrition ordinary route unavailable")?, 4), "attrition ordinary route invalid")?
+    let header = need(seed.ordinary_route, "attrition ordinary route unavailable")?
+    let route = need(engine.memory.List.from_header(header, 4), "attrition ordinary route invalid")?
     if route.count > 0 {
         let head: Option<u32> = if seed.route_head is .Some(known) { known } else { engine.memory.read(route.data) }
         let first = resolve(need(head, "attrition first route id unreadable")?)?

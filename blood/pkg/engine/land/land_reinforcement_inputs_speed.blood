@@ -1,15 +1,418 @@
+/// How fast a division in reserve joins its battle, in the game's own sum: what its country, its leader, the state, the
+/// weather, planes, hunger and roads add to its speed. A division at sea has a sum of its own.
 namespace engine.land
 
 @derive(Copy)
 pub struct LandReinforcementInputsSpeed {}
 
-pub struct LandReinforcementInputsSpeedObservations {}
+priv const SPEED_LOST: str = "reinforcement input unreadable"
+priv const FULL: i64 = 100_000
+/// A share is never larger than twice the slowest speed.
+priv const LARGEST_SHARE: i64 = 200_000
 
-pub struct LandReinforcementInputsSpeedScratch {}
+/// The game's rules. A `NARROW` one has 32 bits, the others 64.
+priv const SLOWEST_SPEED: exe.Rva = exe.Rva { at: 0x33e1ac8 }
+priv const RETREAT_SPEED: exe.Rva = exe.Rva { at: 0x33e3c20 }
+priv const WITHDRAWAL_SPEED: exe.Rva = exe.Rva { at: 0x33e3cb8 }
+priv const AIR_SPEED: exe.Rva = exe.Rva { at: 0x33e1850 }
+priv const OUT_OF_SUPPLY_SPEED: exe.Rva = exe.Rva { at: 0x33e3990 }
+priv const SUPPLY_GRACE_NARROW: exe.Rva = exe.Rva { at: 0x33e3678 }
+priv const SUPPLY_DAYS_NARROW: exe.Rva = exe.Rva { at: 0x33e3844 }
+/// What a way without supply from home costs, with planes that bring some and without.
+priv const CUT_OFF_WITH_PLANES: exe.Rva = exe.Rva { at: 0x33e3ad0 }
+priv const CUT_OFF: exe.Rva = exe.Rva { at: 0x33e3a20 }
 
-pub fn LandReinforcementInputsSpeed.capture_share(game: u64, mut sources: CombatSources, army: u64, handle: u64, base_speed: i64, mut scratch: LandReinforcementInputsSpeedScratch) -> Result<i64, engine.memory.Refused> needs { engine.memory.Game } { sys.missing() }
-pub fn LandReinforcementInputsSpeedObservations.reset(mut observations: LandReinforcementInputsSpeedObservations) { sys.missing() }
-pub fn LandReinforcementInputsSpeedObservations.allocated_bytes(observations: LandReinforcementInputsSpeedObservations) -> u64 { sys.missing() }
-pub fn LandReinforcementInputsSpeedObservations.acquire(mut observations: LandReinforcementInputsSpeedObservations, game: u64, mut sources: CombatSources, army: u64, handle: u64, base_speed: i64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LandReinforcementInputsSpeedObservations.compute(observations: LandReinforcementInputsSpeedObservations, index: u64) -> Result<i64, engine.memory.Refused> { sys.missing() }
-pub fn LandReinforcementInputsSpeedScratch.allocated_bytes(scratch: LandReinforcementInputsSpeedScratch) -> u64 { sys.missing() }
+/// What a strategic region says of its planes: its place in each country's list, and one such entry.
+priv const REGION_SLOT: engine.memory.Field<engine.world.StrategicRegion, i32> = engine.memory.Field { offset: engine.world.StrategicRegion.RUNTIME_SLOT.offset }
+priv const REGION_PLANES: engine.memory.Field<engine.world.StrategicAir, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
+priv const REGION_PLANES_STRIDE: u64 = 0xa0
+priv const CATEGORY_FACTOR: engine.memory.Field<engine.parts.AcclimatizationData, i64> = engine.memory.Field { offset: engine.parts.AcclimatizationData.CATEGORY_FACTOR.offset }
+/// Moved in Postern 1.20.2.
+priv const IS_SPECIAL: engine.memory.Moved<engine.army.SubUnitDefinition, u8> = engine.memory.Moved { original: 0x5b7 }
+
+@derive(Copy, Eq)
+priv enum HolderRelation { Friend, Enemy, Neither }
+/// How many battalions a design has, and how many of them are special forces. The game counts in 32 bits.
+@derive(Copy)
+priv struct BattalionCount { all: i32, special: i32 }
+/// How much a country knows of an enemy's navy above what the enemy knows of its own.
+@derive(Copy)
+priv struct SeaEnemy { country: engine.memory.Country, insight: i64 }
+
+/// How far the speed of a division in reserve lies above the slowest speed, in 1/100,000 and at most 200,000.
+pub fn LandReinforcementInputsSpeed.capture_share(game_state: u64, mut sources: CombatSources, army: u64, handle: u64, base_speed: i64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_class(army, engine.army.Army.VTABLE_RVA)?
+    let unit = object<engine.army.Unit>(army)
+    if handle == 0 || unit.expect(engine.army.Unit.HANDLE, SPEED_LOST)? != handle { return refuse("reinforcement army handle mismatch")? }
+    let transfer = object<engine.army.Army>(army).expect(engine.army.Army.NAVAL_TRANSFER_MEMBERSHIP, SPEED_LOST)?
+    let stats = unit.expect(engine.army.Unit.STAT_BLOCK, SPEED_LOST)?
+    expect_class(stats, engine.army.SubUnitDefinition.VTABLE_RVA)?
+    let place = unit.expect(engine.army.Unit.LOCATION, SPEED_LOST)?
+    let _ = shared(mut sources.definitions, place) { try engine.army.Army.movement_definition(place) }?
+    if object<engine.world.Province>(place).expect(engine.world.Province.ID, SPEED_LOST)? == 0 { return refuse("the reinforcement operands name no location")? }
+    check_eligibility()?
+    let factor = if transfer != 0 { sea_factor(game_state, mut sources, unit, place)? } else { land_factor(game_state, mut sources, army, handle, stats, place)? }
+    let slowest_lost = "the SLOWEST_SPEED define is unreadable"
+    speed_share(base_speed, factor, need(engine.memory.read<i64>(site(SLOWEST_SPEED, slowest_lost)?), slowest_lost)?)?
+}
+/// Without a slowest speed the share is the largest one.
+priv fn speed_share(base_speed: i64, factor: i64, slowest: i64) -> i64 fails { engine.memory.Refused } {
+    std.num.clamp(share_of(game.values.movement.scaled(base_speed, factor), slowest)?.wrapping_sub(FULL), 0, LARGEST_SHARE)
+}
+
+priv fn share_of(part: i64, whole: i64) -> i64 fails { engine.memory.Refused } {
+    game.number.fraction(part, whole) catch { game.number.Trapped {} => fail engine.memory.Refused { why: "the native fixed5 division traps on a reinforcement speed operand" } }
+}
+priv fn expect_class(pointer: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 || exe.sites.at(table) != .Some(need(first_word(pointer), SPEED_LOST)?) { return refuse("reinforcement dependency identity invalid")? }
+}
+priv fn speed_rule(place: exe.Rva) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.read<i64>(site(place, SPEED_LOST)?), SPEED_LOST)? }
+priv fn narrow_rule(place: exe.Rva) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.read<i32>(site(place, SPEED_LOST)?), SPEED_LOST)?.to_i64() }
+priv fn speed_list<Of>(of: engine.memory.Object<Of>, field: engine.memory.Field<Of, engine.memory.List>, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { need(of.list(field, stride), "reinforcement array invalid")? }
+priv fn entry_of(list: engine.memory.List, index: u32, stride: u64) -> u64 fails { engine.memory.Refused } { need(list.element(index, stride), "reinforcement array index invalid")? }
+
+/// Refuses a game that asks somebody else which of its modifiers count.
+priv fn check_eligibility() needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let asked = need(first_word(site(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, SPEED_LOST)?), SPEED_LOST)?
+    if asked != 0 && exe.sites.at(engine.world.ModifierDefinition.ELIGIBILITY_FLAGS_GETTER_RVA) != .Some(asked) { return refuse("reinforcement modifier callback unsupported")? }
+}
+@overflow(wrap)
+priv fn land_factor(game_state: u64, mut sources: CombatSources, army: u64, handle: u64, stats: u64, place: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unit = object<engine.army.Unit>(army)
+    let template = object<engine.army.Army>(army).expect(engine.army.Army.STANDARD_TEMPLATE, SPEED_LOST)?
+    expect_class(template, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)?
+    let roster = unit.expect(engine.army.Unit.ROSTER_OWNER, SPEED_LOST)?
+    let expeditionary = unit.expect(engine.army.Unit.EXPEDITIONARY_OWNER, SPEED_LOST)?
+    let owner = if expeditionary.to_i32() > 0 { expeditionary } else { roster }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let own = object<engine.parts.Country>(countries.resolve(owner)?.pointer).address_of(engine.parts.Country.MODIFIER_ACCUMULATOR)
+    let leader: u64 = if movement_block(mut sources, army, handle)? is .Some(block) { block.accumulator } else { 0 }
+    let state = object<engine.world.Province>(place).expect(engine.world.Province.STATE, SPEED_LOST)?
+    let route = speed_list(unit, engine.army.Unit.ORDINARY_ROUTE_DATA, 4)?
+    let next: u64 = if route.count == 0 { 0 } else { engine.army.Army.movement_route_province(game_state, route, 0)? }
+    let retreats = unit.expect(engine.army.Unit.RETREAT, SPEED_LOST)? != 0
+    let withdraws = unit.expect(engine.army.Unit.WITHDRAWAL, SPEED_LOST)? != 0
+    let attacks = engine.army.Army.movement_attacking(game_state, army)?
+
+    let value = FULL + listed_effect(mut sources.lists, own, game.values.modifier_keys.ARMY_SPEED_FACTOR)? + listed_effect(mut sources.lists, leader, game.values.modifier_keys.ARMY_SPEED_FACTOR)?
+    let on_attack = listed_effect(mut sources.lists, own, game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR)?
+    if attacks { value += on_attack }
+    if state != 0 { value += state_term(game_state, mut sources, state, roster, owner, attacks)? }
+    value += weather_term(game_state, mut sources, army, place, attacks)?
+    for key in pace_keys(mut sources, template)? { value += listed_effect(mut sources.lists, own, key)? }
+    value += air_term(game_state, mut sources, countries, unit, stats, place)?
+    value += supply_term(game_state, mut sources, army, template, place, owner, [own, leader])?
+    let ahead = if next == 0 { state } else { object<engine.world.Province>(next).expect(engine.world.Province.STATE, SPEED_LOST)? }
+    if ahead != 0 { value += shared(mut sources.infrastructure, ahead) { try infrastructure_term(game_state, ahead) }? }
+    let on_retreat = listed_effect(mut sources.lists, own, game.values.modifier_keys.ARMY_RETREAT_SPEED_FACTOR)?
+    if retreats { value += speed_rule(RETREAT_SPEED)? + on_retreat } else if withdraws { value += speed_rule(WITHDRAWAL_SPEED)? }
+    value
+}
+
+/// The modifiers that a design's own kinds of battalion bring.
+priv fn pace_keys(mut sources: CombatSources, template: u64) -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !sources.paces.contains(template) { sources.paces.insert(template, try read_pace_keys(template)) }
+    match sources.paces.get_view(template) {
+        .Some(known) => match known {
+            .Ok(keys) => keys.clone()
+            .Err(refused) => refuse(refused.why)?
+        }
+        .None => refuse(SPEED_LOST)?
+    }
+}
+priv fn read_pace_keys(template: u64) -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let keys: Vec<u32> = []
+    engine.army.Army.movement_speed_keys(template, mut keys)?
+    keys
+}
+
+/// What the state adds where the division stands: for everybody, and for its holder's friends or enemies.
+@overflow(wrap)
+priv fn state_term(game_state: u64, mut sources: CombatSources, state: u64, roster: u32, owner: u32, attacks: bool) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = shared(mut sources.state_lists, (state, roster)) { try state_list(game_state, state, roster) }?
+    let place = object<engine.world.State>(state)
+    if place.expect(engine.world.State.ID, SPEED_LOST)? == 0 { return refuse("state modifier terms are recorded without a location state")? }
+    let holder = place.expect(engine.world.State.CONTROLLER, SPEED_LOST)?
+    let relation = shared(mut sources.relations, (owner, holder)) { try holder_relation(game_state, owner, holder) }?
+    let value = listed_effect(mut sources.lists, list, game.values.modifier_keys.ARMY_SPEED_FACTOR)?
+    let on_attack = listed_effect(mut sources.lists, list, game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR)?
+    let to_friends = listed_effect(mut sources.lists, list, game.values.modifier_keys.ARMY_SPEED_FACTOR_FOR_CONTROLLER)?
+    let to_enemies = listed_effect(mut sources.lists, list, game.values.modifier_keys.ENEMY_ARMY_SPEED_FACTOR)?
+    if attacks { value += on_attack }
+    match relation {
+        .Friend => value + to_friends
+        .Enemy => value + to_enemies
+        .Neither => value
+    }
+}
+priv fn state_list(game_state: u64, state: u64, roster: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_class(state, engine.world.State.VTABLE_RVA)?
+    engine.world.State.country_modifier_accumulator(game_state, state, roster)?
+}
+priv fn holder_relation(game_state: u64, owner: u32, holder: u32) -> HolderRelation needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.country.Country.movement_friendly(game_state, owner, holder)? { return .Friend }
+    if engine.country.Country.movement_enemy(game_state, owner, holder)? { .Enemy } else { .Neither }
+}
+
+/// What the weather of the province and of its region adds, less for a division that is used to it.
+@overflow(wrap)
+priv fn weather_term(game_state: u64, mut sources: CombatSources, army: u64, place: u64, attacks: bool) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let left = climate_factor(army)?
+    let (here, around) = shared(mut sources.weather, place) { try engine.world.WeatherManager.movement_modifiers(game_state, place) }?
+    let value: i64 = 0
+    for list in [here, around] {
+        value += game.values.movement.scaled(left, listed_effect(mut sources.lists, list, game.values.modifier_keys.ARMY_SPEED_FACTOR)?)
+        let on_attack = listed_effect(mut sources.lists, list, game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR)?
+        if attacks { value += game.values.movement.scaled(left, on_attack) }
+    }
+    value
+}
+/// What is left of the weather's effect.
+priv fn climate_factor(army: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let data = object<engine.army.Army>(army).part(engine.army.Army.ACCLIMATIZATION)
+    let active = data.expect(engine.parts.AcclimatizationData.ACTIVE, SPEED_LOST)?
+    if active == 0 { return FULL }
+    let entries = speed_list(data, engine.parts.AcclimatizationData.DATA, engine.parts.AcclimatizationEntry.STRIDE)?
+    let strongest = game.land.Strongest.new<u64>()
+    for index in 0..entries.count {
+        let entry = object<engine.parts.AcclimatizationEntry>(entry_of(entries, index, engine.parts.AcclimatizationEntry.STRIDE)?)
+        let weight = entry.expect(engine.parts.AcclimatizationEntry.WEIGHT, SPEED_LOST)?
+        strongest.offer(entry.expect(engine.parts.AcclimatizationEntry.CATEGORY, SPEED_LOST)?, weight)
+    }
+    let maximum = data.expect(engine.parts.AcclimatizationData.MAXIMUM, SPEED_LOST)?
+    let factor = object<engine.parts.AcclimatizationData>(active).expect(CATEGORY_FACTOR, SPEED_LOST)?
+    let (category, weight) = strongest.winner() ?? (0, 0)
+    if category == active { game.land.movement_factor(weight, maximum, factor) } else { FULL }
+}
+
+/// What the enemy's planes over the region cost, less for a division that shoots back. Never a gain.
+@overflow(wrap)
+priv fn air_term(game_state: u64, mut sources: CombatSources, countries: engine.country.CountryReader, unit: engine.memory.Object<engine.army.Unit>, stats: u64, place: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = countries.resolve(unit.expect(engine.army.Unit.LOGICAL_OWNER, SPEED_LOST)?)?
+    let fights = shared(mut sources.air_wars, owner.pointer) { try is_at_war(owner.pointer) }?
+    let area_at = object<engine.world.Province>(place).expect(engine.world.Province.STRATEGIC_REGION, SPEED_LOST)?
+    if !fights || area_at == 0 { return 0 }
+    let planes = shared(mut sources.air_support, (owner.pointer, area_at)) { try region_planes(game_state, owner, area_at) }?
+    if planes[1] <= 0 { return 0 }
+    let defence = object<engine.army.SubUnitDefinition>(stats).expect(AIR_ATTACK, SPEED_LOST)?
+    let all = planes[0] + planes[1]
+    let share: i64 = if all > 0 { share_of(planes[1], all)? } else { 0 }
+    let loss = game.values.movement.scaled(game.values.movement.scaled(planes[2], share), speed_rule(AIR_SPEED)?)
+    let relief: i64 = 0
+    if defence != 0 {
+        let denominator = speed_rule(engine.army.SubUnitDefinition.AIR_DEFENSE_DENOMINATOR_RVA)?
+        let reduction = speed_rule(engine.army.SubUnitDefinition.AIR_DEFENSE_REDUCTION_RVA)?
+        relief = game.values.movement.air_defense_value(defence, denominator, reduction) catch { game.Refused { why } => fail engine.memory.Refused { why: why.clone() } }
+    }
+    std.num.min(loss + relief, 0)
+}
+/// Whether a country has an enemy, or a war of its own that has no enemy in it yet.
+priv fn is_at_war(country: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = object<engine.country.Country>(country).expect(engine.country.Country.DIPLOMACY_STATUS, SPEED_LOST)?
+    if object<engine.country.DiplomacyStatus>(diplomacy).expect(engine.country.DiplomacyStatus.ENEMY_COUNTRY_COUNT, SPEED_LOST)? != 0 { return true }
+    let relations = speed_list(object<engine.parts.DiplomacyStatus>(diplomacy), engine.parts.DiplomacyStatus.OWNED_RELATIONS, 8)?
+    let war = exe.sites.fixed(.WarRelation)
+    for index in 0..relations.count {
+        let relation = need(first_word(entry_of(relations, index, 8)?), SPEED_LOST)?
+        if object<engine.country.Relation>(relation).expect(engine.country.Relation.TYPE_ID, SPEED_LOST)? == war { return true }
+    }
+    false
+}
+/// The planes of a country and of its enemies over a region, and what the enemy's can do to troops.
+priv fn region_planes(game_state: u64, owner: engine.memory.Country, area_at: u64) -> [i64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = object<engine.world.GameState>(game_state).expect(engine.world.GameState.STRATEGIC_AIR_MANAGER, SPEED_LOST)?
+    let countries = speed_list(object<engine.parts.StrategicAirManager>(manager), engine.parts.StrategicAirManager.COUNTRY_AIR, 8)?
+    let air = need(first_word(entry_of(countries, owner.canonical_slot, 8)?), SPEED_LOST)?
+    let slot = object<engine.world.StrategicRegion>(area_at).expect(REGION_SLOT, SPEED_LOST)?
+    let regions = speed_list(object<engine.world.StrategicAir>(air), REGION_PLANES, REGION_PLANES_STRIDE)?
+    if slot < 0 { return refuse("reinforcement air region negative")? }
+    let entry = entry_of(regions, slot.to_u32(), REGION_PLANES_STRIDE)?
+    let own = need(engine.memory.read<i64>(entry), SPEED_LOST)?
+    let enemies = need(engine.memory.read<i64>(entry.wrapping_add(8)), SPEED_LOST)?
+    let harm: i64 = if enemies > 0 { need(engine.memory.read<i64>(entry.wrapping_add(0x18)), SPEED_LOST)? } else { 0 }
+    [own, enemies, harm]
+}
+
+/// What hunger costs, and a way that supply from home does not reach. `lists` are the modifiers of the country and of
+/// the leader.
+@overflow(wrap)
+priv fn supply_term(game_state: u64, mut sources: CombatSources, army: u64, template: u64, place: u64, owner: u32, lists: [u64; 2]) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hunger: [i64; 2] = [0, 0]
+    let special_hunger: [i64; 2] = [0, 0]
+    for i in 0u64..2 {
+        hunger[i] = listed_effect(mut sources.lists, lists[i], game.values.modifier_keys.OUT_OF_SUPPLY_FACTOR)?
+        special_hunger[i] = listed_effect(mut sources.lists, lists[i], game.values.modifier_keys.SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR)?
+    }
+    let division = object<engine.army.Army>(army)
+    let is_exiled = object<engine.army.Unit>(army).expect(engine.army.Unit.EXILED, SPEED_LOST)? != 0
+    let needs_no_way = division.expect(engine.army.Army.NONCORE_SUPPLY_BYPASS, SPEED_LOST)? != 0
+    if is_exiled { return 0 }
+    let largest_grace = division.expect(engine.army.Army.MAXIMUM_SUPPLY_GRACE, SPEED_LOST)?
+    let grace = division.expect(engine.army.Army.REMAINING_SUPPLY_GRACE, SPEED_LOST)?
+    let received = division.expect(engine.army.Army.COUNTER_SUPPLY_STATUS, SPEED_LOST)?
+    let by_air = division.expect(engine.army.Army.AIR_SUPPLY, SPEED_LOST)?
+    let days = division.expect(engine.army.Army.OUT_OF_SUPPLY_DAYS, SPEED_LOST)?.to_i64()
+    let grace_rule = narrow_rule(SUPPLY_GRACE_NARROW)?
+    let days_rule = narrow_rule(SUPPLY_DAYS_NARROW)?
+    let cost = speed_rule(OUT_OF_SUPPLY_SPEED)?
+    let battalions = shared(mut sources.battalions, template) { try count_battalions(template) }?
+    let is_cut_off = false
+    if !needs_no_way {
+        let area = object<engine.world.Province>(place).expect(engine.world.Province.CONTROLLER_AREA, SPEED_LOST)?
+        is_cut_off = !shared(mut sources.core_supply, (owner, area)) { try engine.country.Country.has_core_supply_access(game_state, owner, area) }?
+    }
+    let supplied: i64 = if largest_grace <= 0 { 0 } else { std.num.clamp(std.num.max(received, share_of(grace, grace_rule * FULL)?), 0, FULL) }
+    let lack = game.values.movement.scaled(FULL - supplied, share_of(days * FULL, days_rule * FULL)?)
+    if lack != 0 {
+        let special: i64 = if battalions.all == 0 { 0 } else { share_of(battalions.special.to_i64() * FULL, battalions.all.to_i64() * FULL)? }
+        let factor = FULL + hunger[0] + hunger[1]
+        if special > 0 { factor += game.values.movement.scaled(special, special_hunger[0]) + game.values.movement.scaled(special, special_hunger[1]) }
+        lack = game.values.movement.scaled(std.num.max(factor, 0), lack)
+    }
+    let value = game.values.movement.scaled(cost, lack)
+    if is_cut_off { value += speed_rule(if by_air > 0 { CUT_OFF_WITH_PLANES } else { CUT_OFF })? }
+    value
+}
+priv fn count_battalions(template: u64) -> BattalionCount needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = speed_list(object<engine.equipment.ReferencedDivisionTemplate>(template), TEMPLATE_BATTALIONS, BATTALION_STRIDE)?
+    let count = BattalionCount { all: 0, special: 0 }
+    for index in 0..entries.count {
+        let entry = entry_of(entries, index, BATTALION_STRIDE)?
+        let battalion = need(first_word(entry), SPEED_LOST)?
+        expect_class(battalion, engine.army.SubUnitDefinition.VTABLE_RVA)?
+        let some = need(engine.memory.read<i32>(entry.wrapping_add(8)), SPEED_LOST)?
+        count.all = count.all.wrapping_add(some)
+        if object<engine.army.SubUnitDefinition>(battalion).expect(IS_SPECIAL.now(), SPEED_LOST)? != 0 { count.special = count.special.wrapping_add(some) }
+    }
+    count
+}
+
+/// What the roads of the next state cost.
+priv fn infrastructure_term(game_state: u64, state: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_class(state, engine.world.State.VTABLE_RVA)?
+    let id = object<engine.world.State>(state).expect(engine.world.State.ID, SPEED_LOST)?
+    if id == 0 { return refuse("the infrastructure branch is recorded without its state")? }
+    let rows = [engine.world.StateRow { id, owner: 0, controller: 0, manpower_available: 0, manpower_locked: 0, population: 0 }]
+    engine.world.State.read_movement_infrastructure(game_state, mut rows) { _ => true }?
+    rows[0].movement_infrastructure
+}
+
+/// The feature that makes enemy fleets slow transports down, and the game's fixed modifiers with the one for that.
+priv const FLEET_FEATURE: u32 = 1 << 4
+priv const FIXED_MODIFIERS: exe.Rva = exe.Rva { at: 0x33de590 }
+priv const FLEET_MODIFIER: u64 = 0xf8
+priv const MOST_FLEETS: exe.Rva = exe.Rva { at: 0x33e1d68 }
+/// How much a country must know of the enemy's navy for the harm to shrink, when it shrinks no more, and by how much.
+priv const LEAST_INSIGHT: exe.Rva = exe.Rva { at: 0x33e1000 }
+priv const MOST_INSIGHT: exe.Rva = exe.Rva { at: 0x33e1088 }
+priv const INSIGHT_GAIN: exe.Rva = exe.Rva { at: 0x33e2200 }
+
+/// The sum for a division on ships: the weather at sea, and the enemy's fleets in the region.
+@overflow(wrap)
+priv fn sea_factor(game_state: u64, mut sources: CombatSources, unit: engine.memory.Object<engine.army.Unit>, place: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key = game.values.modifier_keys.NAVAL_SPEED_FACTOR
+    let features = need(engine.memory.read<u32>(site(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, SPEED_LOST)?), SPEED_LOST)?
+    let area_at = object<engine.world.Province>(place).expect(engine.world.Province.STRATEGIC_REGION, SPEED_LOST)?
+    expect_class(area_at, engine.world.StrategicRegion.VTABLE_RVA)?
+    let region_id = object<engine.world.StrategicRegion>(area_at).expect(engine.world.StrategicRegion.ID, SPEED_LOST)?
+    let manager = object<engine.world.GameState>(game_state).expect(engine.world.GameState.WEATHER_MANAGER, SPEED_LOST)?
+    expect_class(manager, engine.world.WeatherManager.VTABLE_RVA)?
+    let records = speed_list(object<engine.world.WeatherManager>(manager), engine.world.WeatherManager.REGIONS, engine.world.WeatherManagerRegionWeather.STRIDE)?
+    let value = FULL
+    if records.element(region_id, engine.world.WeatherManagerRegionWeather.STRIDE) is .Some(record) {
+        expect_class(record, engine.world.WeatherManagerRegionWeather.VTABLE_RVA)?
+        let weather = object<engine.world.WeatherManagerRegionWeather>(record)
+        if weather.expect(engine.world.WeatherManagerRegionWeather.ID, SPEED_LOST)? != region_id { return refuse("reinforcement transport weather identity mismatch")? }
+        value += listed_effect(mut sources.lists, weather.address_of(engine.world.WeatherManagerRegionWeather.MODIFIERS), key)?
+    }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let owner = countries.resolve(unit.expect(engine.army.Unit.LOGICAL_OWNER, SPEED_LOST)?)?
+    if features & FLEET_FEATURE == 0 { return value }
+    let fixed = need(first_word(site(FIXED_MODIFIERS, SPEED_LOST)?), SPEED_LOST)?
+    if fixed == 0 { return refuse("reinforcement transport static modifier set null")? }
+    let modifier = need(engine.memory.read<u64>(fixed.wrapping_add(FLEET_MODIFIER)), SPEED_LOST)?
+    if modifier == 0 { return value }
+    expect_class(modifier, engine.parts.StaticModifier.VTABLE_RVA)?
+    let share = fleet_share(game_state, mut sources, countries, owner, region_id)?
+    let harm = listed_value(mut sources.lists, object<engine.parts.StaticModifier>(modifier).address_of(engine.parts.StaticModifier.ACCUMULATOR), key)?
+    let table = need(first_word(site(engine.world.ModifierDefinition.TABLE_RVA, SPEED_LOST)?), SPEED_LOST)?
+    let definition = object<engine.world.ModifierDefinition>(table.wrapping_add(key.to_u64() * engine.world.ModifierDefinition.STRIDE))
+    let is_counted = definition.expect(engine.world.ModifierDefinition.CATEGORY_MASK, SPEED_LOST)? != 0
+    if share <= 0 || !is_counted || !harm.present { return value }
+    value + engine.world.ModifierDefinition.effective(key, game.values.movement.scaled(share, harm.raw))?
+}
+
+/// How much of their harm the enemy's fleets do in a region, from 0 to 100,000.
+@overflow(wrap)
+priv fn fleet_share(game_state: u64, mut sources: CombatSources, countries: engine.country.CountryReader, owner: engine.memory.Country, region_id: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fleets: i64 = 0
+    let known: i64 = 0
+    for enemy in sea_enemies(game_state, mut sources, countries, owner)? {
+        let strength = shared(mut sources.sea_control, (enemy.country.pointer, region_id)) { try engine.ship.StrategicNavyManager.regional_operand(game_state, enemy.country, region_id) }?
+        fleets += strength
+        known += game.values.movement.scaled(strength, enemy.insight)
+    }
+    let most = speed_rule(MOST_FLEETS)?
+    let least_insight = speed_rule(LEAST_INSIGHT)?
+    let most_insight = speed_rule(MOST_INSIGHT)?
+    let gain = speed_rule(INSIGHT_GAIN)?
+    let own = object<engine.parts.Country>(owner.pointer).address_of(engine.parts.Country.MODIFIER_ACCUMULATOR)
+    let reduction = listed_effect(mut sources.lists, own, game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION)?
+    let insight: i64 = if fleets == 0 { 0 } else { share_of(known, fleets)? }
+    let share = share_of(if fleets < 0 { 0 } else { std.num.min(fleets, most) }, most)?
+    if share == 0 { return 0 }
+    let surplus = insight - least_insight
+    let range = most_insight - least_insight
+    if surplus > 0 && range != 0 { reduction += share_of(game.values.movement.scaled(std.num.min(surplus, range), gain), range)? }
+    if reduction == 0 { share } else { std.num.clamp(game.values.movement.scaled(FULL - reduction, share), 0, FULL) }
+}
+
+/// The enemies that still fight and have a navy.
+priv fn sea_enemies(game_state: u64, mut sources: CombatSources, countries: engine.country.CountryReader, owner: engine.memory.Country) -> Vec<SeaEnemy> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !sources.sea_enemies.contains(owner.pointer) { sources.sea_enemies.insert(owner.pointer, try read_sea_enemies(game_state, countries, owner)) }
+    match sources.sea_enemies.get_view(owner.pointer) {
+        .Some(known) => match known {
+            .Ok(enemies) => enemies.clone()
+            .Err(refused) => refuse(refused.why)?
+        }
+        .None => refuse(SPEED_LOST)?
+    }
+}
+priv fn read_sea_enemies(game_state: u64, countries: engine.country.CountryReader, owner: engine.memory.Country) -> Vec<SeaEnemy> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.ship.StrategicNavyManager.authenticate(game_state, owner)?
+    let own_intel = intel_of(owner)?
+    let diplomacy = diplomacy_of(owner, "reinforcement transport diplomacy backlink mismatch")?
+    let listed = speed_list(object<engine.parts.DiplomacyStatus>(diplomacy), engine.parts.DiplomacyStatus.ENEMY_COUNTRIES, 4)?
+    let enemies: Vec<SeaEnemy> = []
+    for index in 0..listed.count {
+        let country = countries.resolve(need(engine.memory.read<u32>(entry_of(listed, index, 4)?), SPEED_LOST)?)?
+        if object<engine.country.Country>(country.pointer).expect(engine.country.Country.FOG_NETWORK_TABLE_COUNT, SPEED_LOST)? <= 0 { continue }
+        let theirs = diplomacy_of(country, "reinforcement transport enemy backlink mismatch")?
+        if object<engine.country.DiplomacyStatus>(theirs).expect(engine.country.DiplomacyStatus.CAPITULATED, SPEED_LOST)? != 0 { continue }
+        let their_intel = intel_of(country)?
+        let known = known_navy(countries, own_intel, their_intel, country)?
+        enemies.push(SeaEnemy { country, insight: known.wrapping_sub(known_navy(countries, their_intel, own_intel, owner)?) })
+    }
+    enemies
+}
+priv fn diplomacy_of(country: engine.memory.Country, mismatch: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = object<engine.country.Country>(country.pointer).expect(engine.country.Country.DIPLOMACY_STATUS, SPEED_LOST)?
+    expect_class(pointer, engine.parts.DiplomacyStatus.VTABLE_RVA)?
+    if object<engine.parts.DiplomacyStatus>(pointer).expect(engine.parts.DiplomacyStatus.COUNTRY, SPEED_LOST)? != country.pointer { return refuse(mismatch)? }
+    pointer
+}
+priv fn intel_of(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = object<engine.country.Country>(country.pointer).expect(engine.country.Country.INTEL_TABLE, SPEED_LOST)?
+    expect_class(pointer, engine.country.CountryIntel.VTABLE_RVA)?
+    pointer
+}
+/// How much the holder of `source` knows of the navy of `country`, whose own knowledge lies at `target`.
+priv fn known_navy(countries: engine.country.CountryReader, source: u64, target: u64, country: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let holder = object<engine.country.CountryIntel>(target).expect(engine.country.CountryIntel.OWNER, SPEED_LOST)?
+    if holder <= 0 { return 0 }
+    let resolved = countries.resolve(holder.to_u32())?
+    if resolved.pointer != country.pointer { return refuse("reinforcement transport intel owner mismatch")? }
+    let rows = need(engine.memory.List.read(source.wrapping_add(engine.country.CountryIntel.DATA.offset), engine.country.CountryIntelRow.STRIDE), "reinforcement array invalid")?
+    let .Some(row) = rows.element(resolved.canonical_slot, engine.country.CountryIntelRow.STRIDE) else { return 0 }
+    object<engine.country.CountryIntelRow>(row).expect(engine.country.CountryIntelRow.NAVY, SPEED_LOST)?
+}

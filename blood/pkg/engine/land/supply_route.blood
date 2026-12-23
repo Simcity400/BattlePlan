@@ -78,7 +78,7 @@ priv const NO_ROUTE_RVA: exe.Rva = exe.Rva { at: 0x33eaf50 }
 
 /// The ways that one walk has read, and the tables on the way to them.
 priv struct RouteMemo { all: Option<SupplyMap>, by_parent: Map<u32, Option<SupplyMap>>, routes: Map<(u32, u32), SupplyRouteRow>, nothing: Option<[u8; 8]> }
-priv fn RouteMemo.new() -> RouteMemo { RouteMemo { all: .None, by_parent: Map.new(), routes: Map.new(), nothing: .None } }
+priv fn no_routes() -> RouteMemo { RouteMemo { all: .None, by_parent: Map.new(), routes: Map.new(), nothing: .None } }
 
 /// The way from `parent` to `province`, whose provinces are pushed onto `paths`. `root` is the supply of the world.
 priv fn read_route(root: u64, provinces: engine.memory.List, parent: i32, province: u32, mut memo: RouteMemo, mut paths: Vec<u32>) -> SupplyRouteRow needs { engine.memory.Game } fails { engine.memory.Refused } {

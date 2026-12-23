@@ -20,7 +20,7 @@ pub struct InvasionPreparationsRow {
     pub days_term: i64
     pub unit_owner: u32
 }
-pub fn InvasionPreparationsRow.key(row: InvasionPreparationsRow) -> uint.U128 { uint.U128.from_halves(row.owner_group >> 32, (row.owner_group << 32) | row.instance.to_u64()) }
+pub fn InvasionPreparationsRow.key(row: InvasionPreparationsRow) -> uint.U128 { order_key(row.owner_group, row.instance) }
 
 /// A list of modifiers lies this far inside what owns it.
 priv const OWN_ACCUMULATOR: u64 = 0x10

@@ -19,7 +19,6 @@ pub struct SupplyNodeRow {
     pub parent: i32
     pub route: SupplyRouteRow
 }
-pub fn SupplyNodeRow.key(row: SupplyNodeRow) -> uint.U128 { uint.U128.from_halves(0, (row.country.to_u64() << 32) | row.index.to_u64()) }
 
 /// What became of looking a province up in the game's list.
 @derive(Copy, Eq)
@@ -160,7 +159,7 @@ priv fn walk_supply(state: u64, part: u64, parts: u64, takes_all: bool, select: 
     let before = output.len()
     let paths_before = paths.len()
     let report = SupplyNodeReport { outcome: .Rows(0), null_provinces: 0, last_null_province: .None, refusal: .None }
-    let walk = SupplyWalk { report: move report, routes: RouteMemo.new(), root: 0, census: engine.memory.List {} }
+    let walk = SupplyWalk { report: move report, routes: no_routes(), root: 0, census: engine.memory.List {} }
     let read = try push_countries(state, part, parts, takes_all, select, mut walk, mut output, mut paths, mut memo)
     if read.is_err() { paths.truncate(paths_before) }
     let SupplyWalk { report: done, .. } = move walk
@@ -222,7 +221,7 @@ priv fn push_hubs(country: u32, hubs: engine.memory.List, parents: SupplyMap, mu
     let between: Vec<SupplyNodeRow> = []
     for row in own {
         let next = row.parent
-        while next > 0 && !met.contains_key(next.to_u32()) {
+        while next > 0 && !met.contains(next.to_u32()) {
             let province = next.to_u32()
             let vertex = supplied(country, engine.parts.SupplyNode.VERTEX | province, province, .Vertex, parents, mut walk, mut paths, mut memo)?
             met.insert(province, true)
@@ -234,7 +233,7 @@ priv fn push_hubs(country: u32, hubs: engine.memory.List, parents: SupplyMap, mu
     output.append_copy(own)
     output.append_copy(between)
 }
-priv fn sort_by_province(mut rows: Vec<SupplyNodeRow>) { rows.sort_by { a, b => (a.province, a.index).cmp((b.province, b.index)) } }
+priv fn sort_by_province(mut rows: Vec<SupplyNodeRow>) { rows.sort_by { a, b => if a.province == b.province { a.index.cmp(b.index) } else { a.province.cmp(b.province) } } }
 
 priv fn hint_hub(census: engine.memory.List, parents: SupplyMap, province: u32) needs { engine.memory.Memory } {
     if province == 0 { return }

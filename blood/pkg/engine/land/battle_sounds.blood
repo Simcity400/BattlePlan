@@ -33,7 +33,6 @@ pub struct BattleSoundsRow {
     pub sounding: bool
     pub object: u64
 }
-pub fn BattleSoundsRow.key(row: BattleSoundsRow) -> uint.U128 { uint.U128.from_halves(0, row.ordinal.to_u64()) }
 
 /// The next node when the tree is walked from the root, each node before its branches.
 priv fn next_node(node: u32, count: u32) -> Option<u32> {

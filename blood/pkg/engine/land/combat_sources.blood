@@ -1,13 +1,86 @@
+/// What the divisions in one hour's battles share: their countries, templates, weather and leaders are worked out once.
 namespace engine.land
 
-pub struct CombatSources {}
+/// Clear it before the next hour. Answers are kept with their refusals, so that a damaged object is not read again.
+pub struct CombatSources {
+    /// Of `division_combat_inputs`.
+    priv widths: Map<u64, Result<TemplateWidth, engine.memory.Refused>>
+    priv context_metadata: Option<Result<ContextMetadata, engine.memory.Refused>>
+    priv context_modifiers: Map<u64, Result<[ContextModifier; 3], engine.memory.Refused>>
+    /// The set of modifiers of the division that was asked for last, by its address and its handle.
+    priv leader: Option<HeldLeader>
+    /// Of `land_reinforcement_inputs_speed`: by province, by state and country, by two countries, by country and area,
+    /// and by state.
+    priv definitions: Map<u64, Result<u64, engine.memory.Refused>>
+    priv weather: Map<u64, Result<(u64, u64), engine.memory.Refused>>
+    priv state_lists: Map<(u64, u32), Result<u64, engine.memory.Refused>>
+    priv relations: Map<(u32, u32), Result<HolderRelation, engine.memory.Refused>>
+    priv core_supply: Map<(u32, u64), Result<bool, engine.memory.Refused>>
+    priv infrastructure: Map<u64, Result<i64, engine.memory.Refused>>
+    /// By country, and by country and strategic region.
+    priv air_wars: Map<u64, Result<bool, engine.memory.Refused>>
+    priv air_support: Map<(u64, u64), Result<[i64; 3], engine.memory.Refused>>
+    priv sea_enemies: Map<u64, Result<Vec<SeaEnemy>, engine.memory.Refused>>
+    priv sea_control: Map<(u64, u32), Result<i64, engine.memory.Refused>>
+    /// By template.
+    priv battalions: Map<u64, Result<BattalionCount, engine.memory.Refused>>
+    priv paces: Map<u64, Result<Vec<u32>, engine.memory.Refused>>
+    /// The lists of modifiers that a speed was asked from.
+    priv lists: engine.world.SnapshotArena
+}
+priv struct HeldLeader { army: u64, handle: u64, block: Result<Option<engine.army.MovementBlock>, engine.memory.Refused> }
 
-pub struct CombatSourcesImages {}
+pub fn CombatSources.new() -> CombatSources {
+    CombatSources {
+        widths: Map.new()
+        context_metadata: .None
+        context_modifiers: Map.new()
+        leader: .None
+        definitions: Map.new()
+        weather: Map.new()
+        state_lists: Map.new()
+        relations: Map.new()
+        core_supply: Map.new()
+        infrastructure: Map.new()
+        air_wars: Map.new()
+        air_support: Map.new()
+        sea_enemies: Map.new()
+        sea_control: Map.new()
+        battalions: Map.new()
+        paces: Map.new()
+        lists: engine.world.SnapshotArena.vacant()
+    }
+}
+pub fn CombatSources.clear(mut sources: CombatSources) { sources = CombatSources.new() }
 
-pub struct DivisionImage {}
+/// The answer for a key, worked out when it is asked for first.
+priv fn shared<K: std.Hash + std.Eq + std.Clone, V: std.Copy>(mut kept: Map<K, Result<V, engine.memory.Refused>>, key: K, read: () -> Result<V, engine.memory.Refused>) -> V fails { engine.memory.Refused } {
+    if kept.get_view(key) is .Some(known) { return settled(known)? }
+    let answer = read()
+    kept.insert(key.clone(), answer.clone())
+    settled(answer)?
+}
 
-pub fn CombatSourcesImages.clear(mut images: CombatSourcesImages) { sys.missing() }
-pub fn CombatSourcesImages.capture(mut images: CombatSourcesImages, armies: [u64]) needs { engine.memory.Game } { sys.missing() }
-pub fn CombatSourcesImages.division(images: CombatSourcesImages, row: u64, army: u64) -> DivisionImage needs { engine.memory.Game } { sys.missing() }
-pub fn CombatSources.new() -> CombatSources { sys.missing() }
-pub fn CombatSources.clear(mut sources: CombatSources) { sys.missing() }
+/// The set of modifiers that a division's leader gives it, `.None` without one.
+priv fn movement_block(mut sources: CombatSources, army: u64, handle: u64) -> Option<engine.army.MovementBlock> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if sources.leader is .Some(held) && held.army == army && held.handle == handle { return settled(held.block)? }
+    let block = try engine.army.ArmyLeader.movement_block(army)
+    sources.leader = .Some(HeldLeader { army, handle, block: block.clone() })
+    settled(block)?
+}
+
+/// The parts of a division and of its stats that the readers of battles look at.
+priv const ARMY_SPANS: [engine.memory.Part; 10] = [
+    engine.memory.Part { from: 0x0, length: 0x60 }, engine.memory.Part { from: 0xc0, length: 0x8 }, engine.memory.Part { from: 0x138, length: 0x70 }, engine.memory.Part { from: 0x1d8, length: 0x76 }, engine.memory.Part { from: 0x2ae, length: 0x52 }
+    engine.memory.Part { from: 0x340, length: 0x8 }, engine.memory.Part { from: 0x3b8, length: 0x8 }, engine.memory.Part { from: 0x468, length: 0x8 }, engine.memory.Part { from: 0x498, length: 0x60 }, engine.memory.Part { from: 0x600, length: 0x28 }
+]
+priv const STAT_SPANS: [engine.memory.Part; 4] = [engine.memory.Part { from: 0x0, length: 0x8 }, engine.memory.Part { from: 0xa8, length: 0x80 }, engine.memory.Part { from: 0x220, length: 0x90 }, engine.memory.Part { from: 0x5a8, length: 0x10 }]
+
+/// Fetches the divisions of a battle ahead, for the readers that take them one by one next.
+pub fn CombatSources.hint(armies: [u64]) needs { engine.memory.Game } {
+    for army in armies { for part in ARMY_SPANS { engine.memory.Memory.hint(army.wrapping_add(part.from), part.length) } }
+    for army in armies {
+        let stats = object<engine.army.Unit>(army).read(engine.army.Unit.STAT_BLOCK) ?? 0
+        if stats != 0 { for part in STAT_SPANS { engine.memory.Memory.hint(stats.wrapping_add(part.from), part.length) } }
+    }
+}

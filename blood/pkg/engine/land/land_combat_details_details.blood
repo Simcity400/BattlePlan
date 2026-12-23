@@ -333,8 +333,8 @@ priv fn read_commander(reader: engine.army.LandCombatReader, side: u64, members:
     row.commander_name_token = commander_text(leader, engine.army.UnitLeader.TOKEN, "land combat commander name token header unreadable", COMMANDER_NAME, mut arenas.text)?
     row.commander_description_token = commander_text(leader, engine.army.UnitLeader.DESCRIPTION_TOKEN, "land combat commander description token header unreadable", COMMANDER_DESCRIPTION, mut arenas.text)?
     if commander.category.to_u32() < 2 { row.commander_formation = detail(leader, engine.army.ArmyLeader.FORMATION_REFERENCE)? }
-    if !leaders.presentations.contains_key(leader) { leaders.presentations.insert(leader, engine.ship.NavalCommanderInputs.capture_presentation(leader)?) }
-    if leaders.presentations.get_view(leader) is .Some(known) { row.presentation = known.clone() }
+    if !leaders.presentations.contains(leader) { leaders.presentations.insert(leader, engine.ship.NavalCommanderInputs.capture_presentation(leader)?) }
+    if leaders.presentations.get_view(leader) is .Some(known) { row.presentation = known.to_owned() }
     read_traits(reader, leader, mut row, mut arenas)?
 }
 /// Without a leader the first country of the side counts, and without one the country that holds the province.
@@ -346,7 +346,7 @@ priv fn country_without_leader(side: u64) -> u32 needs { engine.memory.Memory } 
 }
 priv fn next_skill(commander: CommanderSource, mut leaders: LandCombatDetailsDetailsLeaders) -> Result<engine.ship.SkillDefinition, engine.memory.Refused> needs { engine.memory.Game } {
     let key = (commander.skill, commander.category)
-    if leaders.next_skills.get_view(key) is .Some(known) { return known.clone() }
+    if leaders.next_skills.get_view(key) is .Some(known) { return known.to_owned() }
     let read = try engine.ship.NavalCommanderInputs.capture_next_skill(commander.skill, commander.category)
     leaders.next_skills.insert(key, read.clone())
     read

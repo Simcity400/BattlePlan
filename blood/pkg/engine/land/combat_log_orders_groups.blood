@@ -27,15 +27,14 @@ priv const TEMPLATE_KIND: u64 = 7
 
 /// The equipment of one kind that was lost in a month, `NCombatLog::CEquipmentLoss`.
 @derive(Copy)
-priv struct EquipmentLoss {}
-priv const EquipmentLoss.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9ef0 }
-priv const EquipmentLoss.REASON: engine.memory.Field<EquipmentLoss, i32> = engine.memory.Field { offset: 0x8 }
-priv const EquipmentLoss.DATE: engine.memory.Field<EquipmentLoss, i32> = engine.memory.Field { offset: 0x18 }
-priv const EquipmentLoss.POOL: engine.memory.Field<EquipmentLoss, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x28 }
-priv const EquipmentLoss.SIZE: u64 = 0x68
+struct EquipmentLoss {}
+const EquipmentLoss.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9ef0 }
+const EquipmentLoss.REASON: engine.memory.Field<EquipmentLoss, i32> = engine.memory.Field { offset: 0x8 }
+const EquipmentLoss.DATE: engine.memory.Field<EquipmentLoss, i32> = engine.memory.Field { offset: 0x18 }
+const EquipmentLoss.POOL: engine.memory.Field<EquipmentLoss, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x28 }
+const EquipmentLoss.SIZE: u64 = 0x68
 
 /// The first bytes of an object of the combat log, whose class was checked.
-@derive(Copy)
 priv struct LogWords { lost: str, null: Option<str>, withheld: Option<str>, other: str }
 priv fn log_object(pointer: u64, size: u64, table: exe.Rva, words: LogWords) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if pointer == 0 && words.null is .Some(why) { return refuse(why)? }

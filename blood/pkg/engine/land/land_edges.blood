@@ -187,7 +187,7 @@ pub fn LandEdgesHit.read(observer: u64, attacker: u64, target: u64, strength: i6
     let combat = observed_battle(observer)
     let attacker_handle = edge_division(attacker)
     let target_handle = edge_division(target)
-    let army = if attacker_handle.is_some() { army_of(attacker) } else { .None }
+    let army = if attacker_handle.is_some() { army_of(attacker) } else { Option<u64>.None }
     let withheld: u8 = 0
     if combat.is_none() { withheld |= LandEdges.COMBAT_UNREADABLE }
     if attacker_handle.is_none() { withheld |= LandEdges.DIVISION_UNREADABLE }

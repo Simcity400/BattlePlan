@@ -58,3 +58,18 @@ priv fn sixteen(address: u64) -> Option<[u8; 16]> needs { engine.memory.Memory }
     let bytes: [u8; 16] = [0; 16]
     if engine.memory.read_bytes(address, mut bytes) { .Some(bytes) } else { .None }
 }
+
+/// A modifier in the list at an address. The arena copies each list once in an hour.
+priv fn listed_value(mut lists: engine.world.SnapshotArena, list: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kept = lists.capture_at(list, key)?
+    lists.value(kept)?
+}
+/// What a modifier in a list comes to, 0 without a list.
+priv fn listed_effect(mut lists: engine.world.SnapshotArena, list: u64, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if list == 0 { return 0 }
+    let value = listed_value(mut lists, list, key)?
+    if value.present { engine.world.ModifierDefinition.effective(key, value.raw)? } else { 0 }
+}
+
+/// The rows of orders are sorted by the handle of the army and the order's own number.
+priv fn order_key(group: u64, instance: u32) -> uint.U128 { uint.U128.from_halves(group >> 32, (group << 32) | instance.to_u64()) }

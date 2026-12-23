@@ -5,11 +5,10 @@ namespace engine.land
 pub struct MovementDefines {}
 
 /// A number of the rules. A `narrow` one has 32 bits, the others 64.
-@derive(Copy)
 pub struct MovementDefinesDefine { pub name: str, pub rva: exe.Rva, pub narrow: bool }
 
-priv fn wide(name: str, at: u64) -> MovementDefinesDefine { MovementDefinesDefine { name, rva: exe.Rva { at }, narrow: false } }
-priv fn narrow(name: str, at: u64) -> MovementDefinesDefine { MovementDefinesDefine { name, rva: exe.Rva { at }, narrow: true } }
+priv fn wide(name: str, at: u64) -> MovementDefinesDefine { MovementDefinesDefine { name: name.clone(), rva: exe.Rva { at }, narrow: false } }
+priv fn narrow(name: str, at: u64) -> MovementDefinesDefine { MovementDefinesDefine { name: name.clone(), rva: exe.Rva { at }, narrow: true } }
 
 pub fn MovementDefines.defines() -> [MovementDefinesDefine; 11] {
     [

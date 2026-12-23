@@ -199,7 +199,9 @@ priv fn read_months(tables: LogTables, key: MonthKey, entries: engine.memory.Lis
 priv fn read_month(tables: LogTables, key: MonthKey, month: u16, identity: PoolIdentity, is_sealed: bool, mut reading: LogReading, mut designs: Map<u64, u32>, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let place = (key.group, key.kind, month)
     let kept: Option<SealedPool> = if reading.mode == .Everything { .None } else { reading.kept.pools.remove(place) }
-    if reading.mode == .Window && is_sealed && identity.items.count != 0 && kept is .Some(pool) && pool.identity == identity {
+    let is_same = kept is .Some(known) && known.identity == identity
+    if reading.mode == .Window && is_sealed && identity.items.count != 0 && is_same {
+        let .Some(pool) = move kept else { return }
         rows.append_copy(pool.rows)
         reading.next.pools.insert(place, move pool)
         return
@@ -224,7 +226,7 @@ priv fn read_month_pool(tables: LogTables, key: MonthKey, month: u16, identity: 
         fill(need(identity.items.element(first, stride), "combat log pool window invalid")?, mut bytes[..size], "combat log pool entries unreadable")?
         let pointers = [std.bytes.load_u64_le(bytes, i * stride) for i in 0..count.to_u64()]
         if pointers.contains(0) { return refuse("combat log pool variant pointer null")? }
-        let unknown = engine.memory.gather([pointer for pointer in pointers if !designs.contains_key(pointer)], VARIANT_SHAPE)
+        let unknown = engine.memory.gather([pointer for pointer in pointers if !designs.contains(pointer)], VARIANT_SHAPE)
         for i in 0..unknown.len() {
             let head: [u8; 16] = [0; 16]
             sys.bytes.copy(mut head, need(unknown.bytes(i, 0, 16), "combat log pool variant unreadable")?)

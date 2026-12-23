@@ -52,27 +52,27 @@ priv const BATTLE_COUNTS_RVA: exe.Rva = exe.Rva { at: 0x33ea888 }
 priv const BATTLE_USED_RVA: exe.Rva = exe.Rva { at: 0x33ea8a0 }
 
 @derive(Copy)
-priv struct LoggedBattle {}
-priv const LoggedBattle.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da120 }
-priv const LoggedBattle.SIZE: u64 = 0x448
-priv const LoggedBattle.ATTACKER: u64 = 0x8
-priv const LoggedBattle.DEFENDER: u64 = 0x218
-priv const LoggedBattle.DATE: u64 = 0x430
-priv const LoggedBattle.PROVINCE: u64 = 0x440
-priv const LoggedBattle.FLAGS: u64 = 0x444
+struct LoggedBattle {}
+const LoggedBattle.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da120 }
+const LoggedBattle.SIZE: u64 = 0x448
+const LoggedBattle.ATTACKER: u64 = 0x8
+const LoggedBattle.DEFENDER: u64 = 0x218
+const LoggedBattle.DATE: u64 = 0x430
+const LoggedBattle.PROVINCE: u64 = 0x440
+const LoggedBattle.FLAGS: u64 = 0x444
 
 /// A side of a logged battle. What the game observes about a battle that goes on holds one too.
 @derive(Copy)
-priv struct LoggedSide {}
-priv const LoggedSide.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9fe0 }
-priv const LoggedSide.SIZE: u64 = 0x210
-priv const LoggedSide.MANPOWER: u64 = 0x8
-priv const LoggedSide.AIR_FACTOR: u64 = 0x10
+struct LoggedSide {}
+const LoggedSide.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9fe0 }
+const LoggedSide.SIZE: u64 = 0x210
+const LoggedSide.MANPOWER: u64 = 0x8
+const LoggedSide.AIR_FACTOR: u64 = 0x10
 /// The pools of equipment: what it fought with, what the enemy captured, what it recovered.
-priv const LoggedSide.POOLS: [u64; 3] = [0x18, 0x158, 0x198]
-priv const LoggedSide.MODIFIERS: u64 = 0x1d8
-priv const LoggedSide.COUNTRIES: u64 = 0x1f0
-priv const LoggedSide.LEADER: u64 = 0x208
+const LoggedSide.POOLS: [u64; 3] = [0x18, 0x158, 0x198]
+const LoggedSide.MODIFIERS: u64 = 0x1d8
+const LoggedSide.COUNTRIES: u64 = 0x1f0
+const LoggedSide.LEADER: u64 = 0x208
 priv const MODIFIER_HOURS_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9f90 }
 
 priv const HISTORY_OVERFLOW: str = "combat log history address overflow"
