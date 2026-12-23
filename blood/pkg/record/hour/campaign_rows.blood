@@ -36,8 +36,8 @@ pub fn CampaignRows.of(on: record.file.Recording, kept: Kept, table: record.file
     made
 }
 
-/// The campaign's number of each row that `run` has, by the row's number in the run.
-pub fn CampaignRows.in_run(rows: CampaignRows, run: u32) -> [u32] {
-    let .Some(at) = rows.runs.find_index({ held => held.run == run }) else { return [] }
-    rows.runs[at].rows
+/// The campaign's number of each row that `run` has, by the row's number in the run. None when the run lacks the table.
+pub fn CampaignRows.in_run(rows: CampaignRows, run: u32) -> Option<[u32]> {
+    let .Some(at) = rows.runs.find_index({ held => held.run == run }) else { return .None }
+    .Some(rows.runs[at].rows)
 }

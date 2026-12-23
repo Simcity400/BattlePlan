@@ -99,16 +99,17 @@ test "a row has one number in all runs" {
         let on = opened()?
         defer on.close()
         let rows = CampaignRows.of(on, Kept.nothing(), .Recorded(200))?
-        assert rows.keys.len() == 30 && rows.in_run(9).is_empty()
+        assert rows.keys.len() == 30 && rows.in_run(9) is .None
         for run in on.runs {
             let .Some(table) = run.directory.table(.Recorded(200)) else { continue }
             let keys = on.keys_of(Kept.nothing(), table)?
-            let numbers = rows.in_run(run.directory.run)
+            let .Some(numbers) = rows.in_run(run.directory.run) else { assert false; return }
             assert numbers.len() == keys.len() && keys.len() > 20
             for row in 0..keys.len() { assert rows.keys[numbers[row].to_u64()] == keys[row] }
         }
         // The runs do not number their rows alike.
-        assert rows.in_run(1) != rows.in_run(2)
+        let (.Some(one), .Some(two)) = (rows.in_run(1), rows.in_run(2)) else { assert false; return }
+        assert one != two
     }
 }
 
