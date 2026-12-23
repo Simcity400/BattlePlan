@@ -5,19 +5,20 @@ fn rest_of(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { content.R
     let words = content.script.Vocabulary.of(exe.tables.Tables.of_game(game_dir)?.tables)
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/vanilla", cache_dir: "$work/cache", dlc_order: .None })?
     mount.words = words
-    let done = try rest_told(mut out, mount.layers(), work)
+    let done = try rest_told(mut out, mount.layers(), work, game_dir)
     let _ = mount.close()
     match done { .Ok(_) => (), .Err(failure) => fail failure.clone() }
 }
 fn same_width(a: content.defines_values.Defines, b: content.defines_values.Defines) -> bool {
     (try a.number("NDefines", "NOTHING")) is .Err(_) && (try a.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH")).ok() == (try b.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH")).ok()
 }
-fn rest_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: str) needs { content.Reading, lua.Native } fails { content.Failure } {
+fn rest_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: str, game_dir: str) needs { content.Reading, lua.Native } fails { content.Failure } {
     let words = layers.words()
     let own = content.defines.read(layers)?
     let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(own.clone()))?
     let names: view content.script.key_names.KeyNames = products.names
     out.push_str("graphics | ${yes(same_width(content.defines.graphics_for(own, layers), own))}\n")
+    for choice in ["look", "broken"] { look(mut out, own, work, game_dir, choice)? }
     for at in 0u32..64 { out.push_str("adds $at | ${yes(products.equipment.modules_add(1u64 << at))}\n") }
     for token in 0u32..100_000 { if (try content.script.trigger_keys.equipment_category_mask(words, token)) is .Ok(found) && found is .Some(mask) { out.push_str("category $token | $mask\n") } }
     for mask in 0u32..4096 { out.push_str("scopes $mask | ${yes(content.script.scopes.mask_accepts(mask, { kind => kind.bit() % 3 == 1 }))}\n") }
@@ -39,6 +40,27 @@ fn rest_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: str)
     for at in 0u64..6000 { made_rest(mut out, words, names, texts[at], at) }
     let list = std.sys.Fs.read_text("$work/packs.list") ?? ""
     for path in list.replace("\r", "").split("\n") { if !path.is_empty() { packed_needs(mut out, layers, products.equipment, path)? } }
+}
+/// The defines with a visual mod on top.
+fn look(mut out: std.bytes.Bytes, own: content.defines_values.Defines, work: str, game_dir: str, choice: str) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/vanilla", cache_dir: "$work/cache", dlc_order: .None })?
+    let options = content.layers.ResolveOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/looks", cache_dir: "$work/cache" }
+    let selected = [content.layers.visual.Choice { id: "mod/$choice.mod", name: choice.clone() }]
+    let recorded: Vec<content.layers.visual.RecordedMod> = []
+    let go = content.layers.Stop.new()
+    match (try content.layers.visual.apply(mut mount, options, selected, recorded, go)) {
+        .Ok(plan) => {
+            let layers = mount.layers()
+            let mixed = content.defines.graphics_for(own, layers)
+            out.push_str("look $choice | ${ss(plan.warnings)} | ${yes(layers.presentation_defines() is .Some(_))}\n")
+            for place in [("NGraphics", "ADJACENCY_RULE_DISTANCE_CUTOFF"), ("NGraphics", "NEW_ONE"), ("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH"), ("NGraphics", "AIRBASE_ICON_DISTANCE_CUTOFF")] {
+                out.push_str("look $choice ${place.1} | ${match (try mixed.number(place.0, place.1)) { .Ok(v) => float(v), .Err(failure) => refused(failure.why) }}\n")
+            }
+        }
+        .Err(failure) => out.push_str("look $choice | ${refused(failure.why)}\n")
+    }
+    let told = mount.close()
+    out.push_str("look $choice notes | ${ss(told.fallbacks.to_vec_cloned())}\n")
 }
 fn made_rest(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, text: Vec<u8>, at: u64) {
     let read = content.script.native.read_in_effect_scope<()>(words, text, .KeepMark, .File(()), .Some(names), 1u32 << (at % 12).to_u32(), { _, field => content.script.effect_keys.shape(words, .Some(names), field) })
