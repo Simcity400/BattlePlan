@@ -46,7 +46,7 @@ pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<
     let actions: Vec<Action> = said.pick.cloned().map(Action::Pick).into_iter().collect();
     let mut content = std::hash::DefaultHasher::new();
     let finish = |h: &std::hash::DefaultHasher| std::hash::Hasher::finish(h);
-    (family, message, &actions, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
+    (family, message, &actions, out.subject, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
     out.group(Key::of((family, "nothing")), Stamp::of(finish(&content)), |out| {
         let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()) } };
         let text = StateText { title: Some(message.to_owned()), actions, ..StateText::default() };
@@ -161,7 +161,7 @@ pub(crate) fn busy_dots(area: Rect, cx: &Ctx<'_>) -> Vec<Rect> {
     busy_dots_of(area, &cx.styles.frame)
 }
 
-pub(crate) fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect> {
+pub fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect> {
     let n = f.busy_dot_count.max(1);
     let run = f.busy_dot_size * n as f32 + f.busy_dot_gap * (n - 1) as f32;
     let c = area.centre();
@@ -170,11 +170,11 @@ pub(crate) fn busy_dots_of(area: Rect, f: &scene_style::FrameStyle) -> Vec<Rect>
     (0..n).map(|i| Rect::from_size(x0 + (f.busy_dot_size + f.busy_dot_gap) * i as f32, y0, f.busy_dot_size, f.busy_dot_size)).collect()
 }
 
-pub(crate) fn busy_dot_radius(dot: Rect) -> f32 {
+pub fn busy_dot_radius(dot: Rect) -> f32 {
     dot.width()
 }
 
-pub(crate) fn busy_phase(i: usize, count: usize) -> f32 {
+pub fn busy_phase(i: usize, count: usize) -> f32 {
     i as f32 / count.max(1) as f32
 }
 
@@ -229,7 +229,9 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         .collect();
     let row_w = buttons.iter().map(|(_, w)| w).sum::<f32>() + buttons.len().saturating_sub(1) as f32 * btn_gap;
 
-    let disc = if failed { f.state_icon_disc + gap_line + gap_line } else if loading { f.busy_dot_size + gap_line } else { 0.0 };
+    let words = titles.len() as f32 * title_line + details.len() as f32 * line;
+    let subject = out.subject.filter(|_| matches!(body, Body::Empty { .. }) && buttons.is_empty() && rect.height() >= f.state_icon_disc + words + words);
+    let disc = if failed || subject.is_some() { f.state_icon_disc + gap_line + gap_line } else if loading { f.busy_dot_size + gap_line } else { 0.0 };
     let lines = titles.len() as f32 * title_line + details.len() as f32 * line + if details.is_empty() || titles.is_empty() { 0.0 } else { gap_line };
     let actions = if buttons.is_empty() { 0.0 } else { cx.space(SpaceRole::Md) + btn_h };
     let total = disc + lines + actions;
@@ -243,10 +245,15 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
         out.b.rect(Key::of(("state", "plate")), plate.round(), &RectStyle::fill(cx.ink(f.state_plate)).radius(cx.radius(RadiusRole::Control)));
     }
 
+    let badge = Rect::from_size((cxm - f32::midpoint(f.state_icon_disc, 0.0)).round(), y, f.state_icon_disc, f.state_icon_disc);
     if failed {
-        let d = Rect::from_size((cxm - f32::midpoint(f.state_icon_disc, 0.0)).round(), y, f.state_icon_disc, f.state_icon_disc);
-        failure_icon(d, cx, out);
-        y = d.y1 + gap_line + gap_line;
+        failure_icon(badge, cx, out);
+        y = badge.y1 + gap_line + gap_line;
+    } else if let Some(icon) = subject {
+        let key = Key::of(("state", "subject"));
+        out.b.rect(key, badge, &RectStyle::fill(cx.ink(f.state_subject_band)).radius(badge.width()));
+        crate::icons::draw(out, key.child("glyph"), badge.centred(f.icon_glyph_size, f.icon_glyph_size), icon, cx.ink(f.state_subject_mark));
+        y = badge.y1 + gap_line + gap_line;
     } else if loading {
         busy(Rect::new(rect.x0, y, rect.x1, y + f.busy_dot_size), cx, out);
         y += f.busy_dot_size + gap_line;

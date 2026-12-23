@@ -114,7 +114,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let layers = layers_of(model, &paints, &totals, usize::try_from(st.part_count).unwrap_or(usize::MAX), cx);
     let entries: Vec<LegendEntry> = layers.iter().map(|(l, _)| LegendEntry::new(l.name.clone(), l.colour).toggles(Arc::from(l.name.as_str()), &spec.hidden)).collect();
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
-    let side_w = cx.styles.legend.side_width.min(body.width());
+    let side_w = widget_core::paint::legend_side_width(&entries, cx).min(body.width());
     let legend_w = if placed == LegendAt::Side { side_w } else { body.width() };
     let legend_h = legend_rows_at(&entries, legend_w, None, placed, cx).len() as f32 * cx.styles.legend.row_height;
     let full = body;

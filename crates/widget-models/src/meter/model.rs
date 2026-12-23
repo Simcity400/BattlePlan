@@ -252,6 +252,10 @@ fn admits(t: &Table, d: &TableDelta) -> Result<(), BuildError> {
 impl Model for MeterModel {
     type Delta = MeterDelta;
 
+    fn names_countries(&self) -> bool {
+        self.rows.names_countries()
+    }
+
     fn diff(&self, next: &Self) -> MeterDelta {
         MeterDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: self.rows.diff(&next.rows) }
     }
