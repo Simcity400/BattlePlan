@@ -127,6 +127,7 @@ enum ExchangeWait {
     None,
     Bounded(Duration),
     Full,
+    Placed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1140,7 +1141,7 @@ pub struct Names {
     mode: MapMode,
     restart: bool,
     placing: bool,
-    unplaced: bool,
+    placing_due: bool,
     modes: Option<Whole<ModeNames>>,
     whole_shown: Option<Landed<Arc<Built<Arc<Placements>>>>>,
     whole_pending: Option<Landed<Arc<Placements>>>,
@@ -1155,7 +1156,7 @@ impl Names {
             mode: MapMode::default(),
             restart: false,
             placing: true,
-            unplaced: false,
+            placing_due: false,
             modes: None,
             whole_shown: None,
             whole_pending: None,
@@ -1365,12 +1366,12 @@ impl Names {
         if let Some(receive) = &self.made {
             let deadline = match wait {
                 ExchangeWait::Bounded(limit) => Some(Instant::now() + limit),
-                ExchangeWait::None | ExchangeWait::Full => None,
+                ExchangeWait::None | ExchangeWait::Full | ExchangeWait::Placed => None,
             };
             loop {
-                let made = if !self.fed.arrived() {
+                let made = if !self.fed.arrived() || (wait == ExchangeWait::Placed && self.placing_due) {
                     match wait {
-                        ExchangeWait::Full => receive.recv().ok(),
+                        ExchangeWait::Full | ExchangeWait::Placed => receive.recv().ok(),
                         ExchangeWait::Bounded(_) => {
                             let Some(left) = deadline.and_then(|until| until.checked_duration_since(Instant::now())) else { break };
                             receive.recv_timeout(left).ok()
@@ -1382,6 +1383,7 @@ impl Names {
                 };
                 let Some(made) = made else { break };
                 if made.epoch == self.epoch {
+                    self.placing_due &= !made.placing;
                     self.fed.receive(made.stamp, made);
                 }
             }
@@ -1431,7 +1433,6 @@ impl Names {
                 self.owe(slot);
             }
         }
-        self.unplaced &= !made.placing;
         self.refused = made.refused;
         for (held, more) in self.marked.iter_mut().zip(made.marked) {
             *held += more;
@@ -1506,9 +1507,9 @@ impl Layer for Names {
         let drawn = view.camera.is_none() || view.camera_height >= cutoff || view.target.is_some_and(|target| target.height >= cutoff);
         if drawn != self.placing {
             self.placing = drawn;
-            self.unplaced = false;
+            self.placing_due = false;
             if let Some(jobs) = &self.jobs {
-                self.unplaced = drawn;
+                self.placing_due = drawn;
                 let _ = jobs.send(Job::Placing(drawn));
             }
         }
@@ -1667,7 +1668,11 @@ impl Layer for Names {
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.frame += 1;
         match self.kind {
-            Kind::Countries => self.exchange(if settling.waits() { ExchangeWait::Full } else { ExchangeWait::Bounded(Duration::from_millis(8)) }),
+            Kind::Countries => self.exchange(match settling {
+                settling if settling.strict() => ExchangeWait::Placed,
+                settling if settling.waits() => ExchangeWait::Full,
+                _ => ExchangeWait::Bounded(Duration::from_millis(8)),
+            }),
             Kind::Whole => {
                 if let Some(modes) = &mut self.modes {
                     modes.settle_with(mirrors, upstream, settling)?;
@@ -1681,7 +1686,7 @@ impl Layer for Names {
 
     fn uploaded(&self) -> bool {
         match self.kind {
-            Kind::Countries => self.sent.is_some() && self.unsent.is_empty() && !self.drawn_stale && !self.unplaced,
+            Kind::Countries => self.sent.is_some() && self.unsent.is_empty() && !self.drawn_stale,
             Kind::Whole => self.whole_pending.is_none(),
             Kind::Nothing => true,
         }
