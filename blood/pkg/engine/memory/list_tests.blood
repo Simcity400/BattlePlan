@@ -1,0 +1,88 @@
+namespace engine.memory
+
+priv struct Stopped { at: u32 }
+
+priv fn header(data: u64, capacity: u32, count: u32) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(data)
+    bytes.push_u32_le(capacity)
+    bytes.push_u32_le(count)
+    bytes
+}
+
+test "a header must make sense before it is a list" {
+    assert List.from_header(header(0x2000, 2, 1), 16) == .Some(List { data: 0x2000, count: 1 })
+    assert List.from_header(header(0x2000, 2, 1), 0).is_none()
+    assert List.from_header(header(0x2000, 2, 3), 16).is_none()
+    assert List.from_header(header(0, 2, 1), 16).is_none()
+    assert List.from_header(header(std.u64.MAX, 2, 1), 16).is_none()
+    assert List.from_header(header(0x2000, std.u32.MAX, 1), 16).is_none()
+    assert List.from_header(header(0x2000, 2, 2), std.u64.MAX).is_none()
+    assert List.from_header(header(0, 0, 0), 16) == .Some(List {})
+    provide { Memory.Recorded(Image.at(0x1000, header(0, 2, 1))) } { assert List.read(0x1000, 8).is_none() && List.read(0x1008, 8).is_none() }
+}
+
+test "a window stays inside its list" {
+    let list = List { data: 0x1000, count: 4 }
+    assert list.window(1, 3, 8)? == List { data: 0x1008, count: 3 }
+    assert list.window(4, 0, 8)? == List { data: 0x1000, count: 0 }
+    assert (try list.window(2, 3, 8)) is .Err(Refused { why: "array window outside its own count" })
+    assert (try list.window(std.u32.MAX, 2, 8)).is_err()
+    assert list.element(3, 8) == .Some(0x1018) && list.element(4, 8).is_none()
+    assert List { data: std.u64.MAX - 4, count: 2 }.element(1, 8).is_none()
+}
+
+test "numbers are copied whole or not at all" {
+    let bytes: Vec<u8> = []
+    for n in 0u32..3000 { bytes.push_u32_le(n) }
+    let list = List { data: 0x1000, count: 3000 }
+    let numbers: Vec<u32> = [7]
+    provide { Memory.Recorded(Image.at(0x1000, bytes.clone())) } { list.push_numbers(mut numbers, "unreadable")? }
+    assert numbers.len() == 3001 && numbers[0] == 7
+    for n in 0u32..3000 { assert numbers[n.to_u64() + 1] == n }
+    bytes.truncate(bytes.len() - 1)
+    provide { Memory.Recorded(Image.at(0x1000, bytes.clone())) } { assert (try list.push_numbers(mut numbers, "unreadable")) is .Err(Refused { why: "unreadable" }) }
+    assert numbers.len() == 3001
+}
+
+/// A table whose slot 0 is a sentinel and whose every third slot is empty.
+priv fn table(count: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for slot in 0..count { bytes.push_u64_le(if slot == 0 { std.u64.MAX } else if slot % 3 == 0 { 0 } else { 0x2000 + slot }) }
+    bytes
+}
+
+test "a table of any size gives each live slot once" {
+    provide { Memory.Recorded(Image.at(0x1000, table(5001))) } {
+        let slots: Vec<u32> = []
+        List { data: 0x1000, count: 5001 }.slots() { slot, pointer =>
+            assert pointer == 0x2000 + slot.to_u64()
+            slots.push(slot)
+        }?
+        assert slots == [slot for slot in 1u32..5001 if slot % 3 != 0]
+        assert (try List { data: 0x1000, count: 0 }.slots() { _, _ => () }) is .Err(Refused { why: "table has no sentinel slot" })
+    }
+}
+
+test "a pointer that cannot be read ends the walk behind those before it" {
+    for failed in [2u64, 64, 65, 131] {
+        let bytes = table(132)
+        bytes.truncate(failed * 8 + 3)
+        provide { Memory.Recorded(Image.at(0x1000, move bytes)) } {
+            let list = List { data: 0x1000, count: 132 }
+            let slots: Vec<u32> = []
+            let why = try {
+                list.slots() { slot, _ => slots.push(slot) }?
+                "whole"
+            } catch { Refused { why } => why.clone() }
+            assert why == "table pointer unreadable"
+            assert slots == [slot for slot in 1u32..failed.to_u32() if slot % 3 != 0]
+            // The caller's own failure comes first.
+            let first = try {
+                list.slots() { slot, _ => fail Stopped { at: slot } }?
+                0u32
+            } catch { Refused { .. } => 999, Stopped { at } => at }
+            assert first == 1
+        }
+    }
+}

@@ -23,6 +23,24 @@ impl std.Show for Withheld {
     fn show(x: Withheld, mut s: str) { s.push("${x.part} withheld: ${x.reason}") }
 }
 
+/// Something read from the program, or why it is not used.
+pub struct Part<T> { priv held: Vec<T>, priv refusal: Option<Withheld> }
+
+pub fn Part.of<T>(move value: T) -> Part<T> { Part { held: [move value], refusal: .None } }
+pub fn Part.without<T>(withheld: Withheld) -> Part<T> { Part { held: [], refusal: .Some(withheld.clone()) } }
+/// What a decoder found, under the part's name.
+pub fn Part.decoded<T>(name: str, move found: Result<T, Invalid>) -> Part<T> {
+    match move found { .Ok(value) => Part.of(move value), .Err(refusal) => Part.without(Withheld { part: name.clone(), reason: refusal.why.clone() }) }
+}
+pub fn Part.get_view<T>(part: Part<T>) -> view T from { part } fails { Withheld } {
+    if part.refusal is .Some(withheld) { fail withheld.clone() }
+    part.held[0]
+}
+/// Hands it on if there is one.
+pub fn Part.with<T>(part: Part<T>, use: T -> ()) { if part.refusal.is_none() { use(part.held[0]) } }
+/// Why it is not used, if so.
+pub fn Part.withheld<T>(part: Part<T>) -> Option<Withheld> { part.refusal.clone() }
+
 /// Why the program's bytes do not hold what a decoder looked for.
 @derive(Eq)
 pub struct Invalid { pub why: str }

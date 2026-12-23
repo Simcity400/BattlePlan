@@ -2,7 +2,8 @@
 /// holds the readers of one subject.
 Package {
     name: "engine"
-    caps: [.Fs]
+    caps: [.Fs, .Scheduler]
+    test_caps: [.Env, .Process]
     ffi: Ffi {
         symbols: ["engine_*"]
         windows: Link {
@@ -15,7 +16,7 @@ Package {
         }
     }
     deps: [
-        Dep { name: "exe", caps: [.Fs], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "game" }
         Dep { name: "sys", allow_ffi: true }
         Dep { name: "uint", source: .Blood }

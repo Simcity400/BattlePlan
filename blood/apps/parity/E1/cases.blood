@@ -1,0 +1,261 @@
+/// One function for each kind of case. The words between the answers are the Rust side's.
+namespace parity_e1
+
+struct Stop { why: str }
+
+priv const DIGITS: str = "0123456789abcdef"
+priv fn hex(n: u64) -> str {
+    if n == 0 { return "0" }
+    let digits: Vec<u8> = []
+    let left = n
+    while left > 0 {
+        digits.push(DIGITS.byte(left % 16))
+        left /= 16
+    }
+    digits.reverse()
+    digits.into_str() ?? ""
+}
+priv fn dump(bytes: [u8]) -> str {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for b in bytes {
+        digits.push(DIGITS.byte((b >> 4).to_u64()))
+        digits.push(DIGITS.byte((b & 15).to_u64()))
+    }
+    digits.into_str() ?? ""
+}
+/// What `{:x?}` writes for an optional number.
+priv fn some(n: Option<u64>) -> str { if n is .Some(v) { "Some(${hex(v)})" } else { "None" } }
+priv fn list(read: Option<engine.memory.List>) -> str { if read is .Some(l) { "${hex(l.data)}+${l.count}" } else { "none" } }
+
+fn lists(n: [u64], mut out: str) needs { engine.memory.Game } {
+    let stride = n[1]
+    let read = engine.memory.List.read(n[0], stride)
+    out.push(list(read))
+    let .Some(l) = read else { return }
+    let part = try { list(.Some(l.window(n[2].to_u32(), n[3].to_u32(), stride)?)) } catch { engine.memory.Refused { why } => "!$why" }
+    let element = if l.element(n[4].to_u32(), stride) is .Some(at) { hex(at) } else { "none" }
+    out.push(" $part $element ")
+    if l.count < 100_000 {
+        out.push(try { numbers(l)? } catch { engine.memory.Refused { why } => "!$why" })
+        out.push(" ")
+    }
+    let seen = ""
+    let end = try {
+        l.pointers("pointers") { i, p =>
+            if seen.len() < 4000 { seen.push("$i:${hex(p)},") }
+            if p & 0xff == 0x77 { fail Stop { why: "stop" } }
+        }?
+        "."
+    } catch { engine.memory.Refused { why } => "!$why", Stop { why } => "!$why" }
+    let count: u64 = 0
+    let shown = ""
+    let rows = try {
+        l.slots() { slot, p =>
+            if p & 0xff == 0x78 { fail Stop { why: "row" } }
+            if count < 200 { shown.push("($slot,${hex(p)})") }
+            count += 1
+        }?
+        "$count$shown"
+    } catch { engine.memory.Refused { why } => "!$why", Stop { why } => "!$why" }
+    out.push("$seen$end $rows")
+}
+priv fn numbers(l: engine.memory.List) -> str needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let read: Vec<u32> = []
+    l.push_numbers(mut read, "numbers")?
+    let text = "["
+    for i in 0..read.len() { text.push(if i == 0 { "${read[i]}" } else { ",${read[i]}" }) }
+    text.push("]")
+    text
+}
+
+fn texts(n: [u64], mut out: str) needs { engine.memory.Game } {
+    let start = n[2]
+    let one = n[0]
+    let two = n[1]
+    out.push(try { dump(engine.memory.read_text(one)?) } catch { engine.memory.Refused { why } => "!$why" })
+    out.push(" ")
+    out.push(try { dump(engine.memory.read_text_within(one, 256)?) } catch { engine.memory.Refused { why } => "!$why" })
+    out.push(" ")
+    out.push(try { described(engine.memory.TextAt.read(one)?, start, n[3]) } catch { engine.memory.Refused { why } => "!$why" })
+    let first = (try engine.memory.TextAt.read(one)).ok()
+    let second = (try engine.memory.TextAt.read(two)).ok()
+    if first is .Some(a) && second is .Some(b) { out.push(try { if a.is_same(b)? { " true" } else { " false" } } catch { engine.memory.Refused { why } => " !$why" }) }
+    let arena: Vec<u8> = b"held"
+    for at in [one, two] {
+        out.push(try {
+            let span = engine.memory.append_text(at, mut arena)?
+            " ${span.start}+${span.length}"
+        } catch { engine.memory.Refused { why } => " !$why" })
+    }
+    out.push(" ")
+    out.push(dump(arena))
+    let header: [u8; 32] = [0; 32]
+    if engine.memory.read_bytes(one, mut header) {
+        out.push(if engine.memory.heap_span(header) is .Some(part) { " Some((${hex(part.from)}, ${hex(part.length)}))" } else { " None" })
+    }
+    let p = (try engine.memory.Literal.read(one)).ok()
+    let q = (try engine.memory.Literal.read(two)).ok()
+    if p is .Some(p) && q is .Some(q) {
+        out.push(try {
+            engine.memory.Literal.check([p, q])?
+            " valid"
+        } catch { engine.memory.Refused { why } => " !$why" })
+        if p.length + q.length < 100_000 {
+            let bytes: Vec<u8> = []
+            out.push(try {
+                engine.memory.Literal.push_all([p, q], mut bytes)?
+                " ${dump(bytes)}"
+            } catch { engine.memory.Refused { why } => " !$why" })
+        }
+    } else {
+        for at in [one, two] { out.push(try { " ${engine.memory.Literal.read(at)?.length}" } catch { engine.memory.Refused { why } => " !$why" }) }
+    }
+}
+priv fn described(text: engine.memory.TextAt, start: u64, count: u64) -> str needs { engine.memory.Game } {
+    let heap = if text.heap_payload() is .Some(p) { "Some((${hex(p.0)}, ${hex(p.1)}))" } else { "None" }
+    let chunk = Vec.zeroed_u8(count)
+    let piece = try {
+        text.read_chunk(start, mut chunk)?
+        dump(chunk)
+    } catch { engine.memory.Refused { why } => "!$why" }
+    let whole = try { dump(text.bytes()?) } catch { engine.memory.Refused { why } => "!$why" }
+    "${text.length} $heap $piece $whole"
+}
+
+priv fn named(error: engine.memory.SetError) -> str {
+    match error {
+        .NullLink => "NullLink"
+        .UnreadableNode => "UnreadableNode"
+        .InvalidHead => "InvalidHead"
+        .ForeignSentinel => "ForeignSentinel"
+        .ExcessNodes => "ExcessNodes"
+        .MissingNodes => "MissingNodes"
+        .Cycle => "Cycle"
+        .BudgetOverflow => "BudgetOverflow"
+    }
+}
+fn trees(n: [u64], mut out: str) needs { engine.memory.Game } {
+    let seen = ""
+    let end = try {
+        engine.memory.walk_set(n[0], n[1]) { v =>
+            seen.push("$v,")
+            if v == 27 { fail Stop { why: "stop" } }
+        }?
+        "."
+    } catch { Stop { why } => "!$why", error => "!${named(error)}" }
+    let nodes = ""
+    let walk = try {
+        let cursor = engine.memory.TreeCursor.read(n[2])?
+        nodes.push("${cursor.count()} ")
+        while cursor.advance()? is .Some(p) { nodes.push("${hex(p)},") }
+        "."
+    } catch { engine.memory.Refused { why } => "!$why" }
+    out.push("$seen$end $nodes$walk")
+}
+
+fn hashes(n: [u64], mut out: str) needs { engine.memory.Game } {
+    for key in n[1..] {
+        out.push(try { if engine.memory.HashTable.find(n[0], key.to_u32())? is .Some(e) { "${e.key}=${hex(e.value)} " } else { "none " } } catch { engine.memory.Refused { why } => "!$why " })
+    }
+    let count: u64 = 0
+    let seen = ""
+    let end = try {
+        engine.memory.HashTable.visit(n[0]) { e =>
+            count += 1
+            if count < 200 { seen.push("${e.key}=${hex(e.value)},") }
+            if e.key == 77 { fail Stop { why: "stop" } }
+        }?
+        "."
+    } catch { engine.memory.Refused { why } => "!$why", Stop { why } => "!$why" }
+    out.push("$seen$end")
+}
+
+fn plans(n: [u64], expected: Vec<u8>, mut out: str) needs { engine.memory.Game } {
+    let at: u64 = 1
+    let reads: Vec<engine.memory.PlannedRead> = []
+    for i in 0..n[at] { reads.push(engine.memory.PlannedRead { address: n[at + 1 + i * 3], to: n[at + 2 + i * 3], length: n[at + 3 + i * 3] }) }
+    at += 1 + n[at] * 3
+    let checks: Vec<engine.memory.PlannedCheck> = []
+    for i in 0..n[at] { checks.push(engine.memory.PlannedCheck { after_reads: n[at + 1 + i * 4], at: n[at + 2 + i * 4], length: n[at + 3 + i * 4], expected: n[at + 4 + i * 4] }) }
+    at += 1 + n[at] * 4
+    let hints: Vec<engine.memory.PlannedHint> = []
+    for i in 0..n[at] { hints.push(engine.memory.PlannedHint { after_reads: n[at + 1 + i * 3], address: n[at + 2 + i * 3], length: n[at + 3 + i * 3] }) }
+    let .Some(bare) = engine.memory.Plan.new(move reads, move checks, expected.clone(), n[0]) else {
+        out.push("none")
+        return
+    }
+    let .Some(plan) = engine.memory.Plan.with_hints(move bare, move hints) else {
+        out.push("none")
+        return
+    }
+    let to: Vec<u8> = Vec.filled(n[0], 0xccu8)
+    match plan.run(mut to) {
+        .None => out.push("short")
+        .Some(.Complete) => out.push("complete ${dump(to)}")
+        .Some(.Changed { completed_reads }) => out.push("changed $completed_reads ${dump(to)}")
+        .Some(.Unreadable { completed_reads }) => out.push("unreadable $completed_reads")
+    }
+}
+
+@derive(Copy)
+struct Thing {}
+priv const Thing.A: engine.memory.Field<Thing, u64> = engine.memory.Field { offset: 0 }
+priv const Thing.B: engine.memory.Field<Thing, i32> = engine.memory.Field { offset: 0x0c }
+priv const Thing.C: engine.memory.Field<Thing, u64> = engine.memory.Field { offset: 0x18 }
+priv const Thing.D: engine.memory.Field<Thing, u8> = engine.memory.Field { offset: 0x21 }
+priv const Thing.E: engine.memory.Field<Thing, u16> = engine.memory.Field { offset: 0x2a }
+priv const Thing.ACROSS: engine.memory.Field<Thing, u32> = engine.memory.Field { offset: 0x1e }
+priv const THINGS: engine.memory.Shape<Thing> = engine.memory.Shape.new([Thing.A.part(), Thing.B.part(), engine.memory.Part { from: 0x10, length: 16 }, Thing.D.part(), Thing.E.part()])
+
+fn rows(n: [u64], mut out: str) needs { engine.memory.Game } {
+    let things = engine.memory.gather(n.to_vec(), THINGS)
+    for i in 0..things.len() {
+        let b: Option<u64> = if things.get(i, Thing.B) is .Some(v) { .Some(v.to_u32().to_u64()) } else { .None }
+        let d: Option<u64> = if things.get(i, Thing.D) is .Some(v) { .Some(v.to_u64()) } else { .None }
+        let e: Option<u64> = if things.get(i, Thing.E) is .Some(v) { .Some(v.to_u64()) } else { .None }
+        let across: Option<u64> = if things.get(i, Thing.ACROSS) is .Some(v) { .Some(v.to_u64()) } else { .None }
+        let again: Option<u64> = if things.read(i, Thing.B) is .Some(v) { .Some(v.to_u32().to_u64()) } else { .None }
+        out.push(if things.is_whole(i) { "true" } else { "false" })
+        out.push(" ${some(things.get(i, Thing.A))} ${some(b)} ${some(things.get(i, Thing.C))} ${some(d)} ${some(e)} ${some(across)} | ${some(again)} ")
+    }
+}
+
+fn deployments(mut out: str) needs { engine.memory.Game } {
+    let found = engine.deploy.read_deployment()
+    out.push(ended(found.dlc_filter_strings_outcome, strings(found.dlc_filter_strings)))
+    out.push(ended(found.requested_mods_outcome, strings(found.requested_mods)))
+    out.push(ended(found.dlcs_outcome, contents(found.dlcs)))
+    out.push(ended(found.mods_outcome, contents(found.mods)))
+    let mounts: Vec<Vec<u8>> = []
+    let read = try engine.deploy.read_search_path(mut mounts)
+    let outcome = engine.memory.Outcome.of(read, mut mounts, 0)
+    out.push(ended(outcome, strings(mounts)))
+}
+priv fn ended(outcome: engine.memory.Outcome, rows: str) -> str {
+    match outcome {
+        .Rows(count) => "$count[$rows] "
+        .Partial { rows: count, unread } => "$count of ${count + unread.to_u64()}[$rows] "
+        .Unavailable(why) => "!$why "
+    }
+}
+priv fn strings(rows: Vec<Vec<u8>>) -> str {
+    let text = ""
+    for row in rows { text.push("${dump(row)},") }
+    text
+}
+priv fn contents(rows: Vec<engine.deploy.ContentRow>) -> str {
+    let text = ""
+    for row in rows { text.push("${dump(row.name)}:${dump(row.descriptor)}:${row.reported_active},") }
+    text
+}
+
+fn notation(path: Vec<u8>, mut out: str) {
+    let text = path.to_str() ?? ""
+    out.push(if engine.deploy.mount_notation(text) is .Some(plain) { "some ${dump(std.bytes.of_str(plain))}" } else { "none" })
+}
+fn neighbour(entry: Vec<u8>, mut out: str) {
+    let bytes: [u8; 48] = [0; 48]
+    sys.bytes.copy(mut bytes, entry)
+    let n = engine.parts.ProvinceNeighbourRecord.decode(bytes)
+    out.push("${n.id} ${n.crossing_kind} ${n.flag} ${n.distance} ${n.crossing[0]} ${n.crossing[1]}")
+}

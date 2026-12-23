@@ -111,12 +111,17 @@ pub fn TreeCursor.from_parts(words: [u8], sentinel: [u8]) -> TreeCursor fails { 
 pub fn TreeCursor.count(cursor: TreeCursor) -> u32 { cursor.count }
 
 priv const BROKEN_LINK: str = "character role map link unreadable or null"
+/// The address of a link. A node so high that the sum wraps has a reason of its own.
+priv fn reach(node: u64, offset: u64) -> u64 fails { Refused } {
+    if offset > std.u64.MAX - node { return refused("character address overflow")? }
+    node + offset
+}
 priv fn link(node: u64, which: Field<TreeNode, Object<TreeNode>>) -> u64 needs { Memory } fails { Refused } {
-    let next = engine.memory.read<u64>(node.wrapping_add(which.offset)) ?? 0
+    let next = engine.memory.read<u64>(reach(node, which.offset)?) ?? 0
     if next == 0 { return refused(BROKEN_LINK)? }
     next
 }
-priv fn is_live(node: u64) -> bool needs { Memory } { engine.memory.read<u8>(node.wrapping_add(TreeNode.NIL.offset)) == .Some(0) }
+priv fn is_live(node: u64) -> bool needs { Memory } fails { Refused } { engine.memory.read<u8>(reach(node, TreeNode.NIL.offset)?) == .Some(0) }
 
 /// The next node, or `.None` behind the last one.
 pub fn TreeCursor.advance(mut cursor: TreeCursor) -> Option<u64> needs { Memory } fails { Refused } {
@@ -126,7 +131,7 @@ pub fn TreeCursor.advance(mut cursor: TreeCursor) -> Option<u64> needs { Memory 
         return .None
     }
     let current = cursor.next
-    if current == head || !is_live(current) { return refused("character role map ended before declared count")? }
+    if current == head || !is_live(current)? { return refused("character role map ended before declared count")? }
     let right = link(current, TreeNode.RIGHT)?
     let next = right
     let steps: u32 = 0
@@ -134,7 +139,7 @@ pub fn TreeCursor.advance(mut cursor: TreeCursor) -> Option<u64> needs { Memory 
         loop {
             if steps == cursor.count { return refused("character role map child cycle")? }
             steps += 1
-            if !is_live(next) { return refused("character role map child sentinel invalid")? }
+            if !is_live(next)? { return refused("character role map child sentinel invalid")? }
             let left = link(next, TreeNode.LEFT)?
             if left == head { break }
             if link(left, TreeNode.PARENT)? != next { return refused("character role map child parent mismatch")? }

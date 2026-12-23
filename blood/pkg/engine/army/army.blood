@@ -190,7 +190,7 @@ pub fn StatusPacket.allocated_bytes(packet: StatusPacket) -> u64 { sys.missing()
 pub fn StatusPacket.unit_maxima(packet: StatusPacket, index: u64) -> Option<DivisionMaxima> { sys.missing() }
 pub fn StatusPacket.commander_movement_at(packet: StatusPacket, position: u64, division: u64, block: u8) -> Option<[Option<i64>; 6]> { sys.missing() }
 pub fn StatusPacket.commander_bans(packet: StatusPacket) -> Vec<Result<Option<RetreatBans>, engine.memory.Refused>> { sys.missing() }
-pub fn StatusPacket.retreat_bans(mut packet: StatusPacket, seeds: [DivisionSeed], source: engine.memory.Outcome, owner: (u32) -> Option<u32> fails E, mut output: Vec<RetreatBanRow>, held: (u64) -> Option<RetreatBans>) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn StatusPacket.retreat_bans(mut packet: StatusPacket, seeds: [DivisionSeed], source: engine.memory.Outcome, owner: (u32) -> Option<u32> fails E, mut output: Vec<RetreatBanRow>, held: (u64) -> Option<RetreatBans>) -> engine.memory.Outcome needs { engine.memory.Game } fails { E } { sys.missing() }
 pub fn StatusPacket.status_index_at(packet: StatusPacket, position: u64, division: u64) -> Option<u64> { sys.missing() }
 pub fn StatusPacket.status_index(packet: StatusPacket, division: u64) -> Option<u64> { sys.missing() }
 pub fn StatusPacket.capture(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -4,19 +4,19 @@ namespace engine.parts
 pub struct Project {}
 
 pub const Project.COMPLETED: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x1bd }
-pub const Project.DEFINITION_HANDLE: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const Project.DEFINITION_HANDLE: engine.memory.Field<Project, u32> = engine.memory.Field { offset: 0x18 }
 pub const Project.HISTORY: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
-pub const Project.HISTORY_CAPACITY: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
-pub const Project.HISTORY_COUNT: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x74 }
-pub const Project.ID: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0xc }
-pub const Project.OWNER: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x1c }
+pub const Project.HISTORY_CAPACITY: engine.memory.Field<Project, u32> = engine.memory.Field { offset: 0x70 }
+pub const Project.HISTORY_COUNT: engine.memory.Field<Project, u32> = engine.memory.Field { offset: 0x74 }
+pub const Project.ID: engine.memory.Field<Project, u32> = engine.memory.Field { offset: 0xc }
+pub const Project.OWNER: engine.memory.Field<Project, u32> = engine.memory.Field { offset: 0x1c }
 pub const Project.PENDING_REWARD: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x190 }
 pub const Project.POOL_STRIDE: u64 = 0x1c0
-pub const Project.PROGRAM_REFERENCE_TYPE: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+pub const Project.PROGRAM_REFERENCE_TYPE: engine.memory.Field<Project, u64> = engine.memory.Field { offset: 0x60 }
 pub const Project.REWARD_TOKEN: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const Project.REWARD_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2799268 }
 pub const Project.STARTED: engine.memory.Field<Project, u16> = engine.memory.Field { offset: 0x1bc }
-pub const Project.STATE_MACHINE: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
-pub const Project.TYPE: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const Project.STATE_MACHINE: engine.memory.Field<Project, u64> = engine.memory.Field { offset: 0x28 }
+pub const Project.TYPE: engine.memory.Field<Project, u32> = engine.memory.Field { offset: 0x8 }
 pub const Project.VARIABLES: engine.memory.Field<Project, engine.memory.Place> = engine.memory.Field { offset: 0x138 }
 pub const Project.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ff400 }

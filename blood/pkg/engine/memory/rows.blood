@@ -55,9 +55,9 @@ pub fn gather<Of>(move objects: Vec<u64>, shape: Shape<Of>) -> Gathered<Of> from
     }
     Gathered { shape, objects: move objects, bytes: move bytes, whole: move whole }
 }
-/// The same for `count` objects that lie `stride` bytes apart.
+/// The same for `count` objects that lie `stride` bytes apart. Those behind the last address are nowhere.
 pub fn gather_table<Of>(first: u64, stride: u64, count: u64, shape: Shape<Of>) -> Gathered<Of> from { shape } needs { Memory } {
-    gather([first.wrapping_add(i.wrapping_mul(stride)) for i in 0..count], shape)
+    gather([if i * stride > std.u64.MAX - first { 0 } else { first + i * stride } for i in 0..count], shape)
 }
 
 pub fn Gathered.len<Of>(rows: Gathered<Of>) -> u64 { rows.objects.len() }
