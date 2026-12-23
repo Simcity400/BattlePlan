@@ -1,5 +1,5 @@
 use crate::common;
-use crate::common::map::Session;
+use crate::common::map::{Drawn, Session, THE_SCENE_AS_IT_IS};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -202,27 +202,6 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
     assert!(was == text, "The map no longer shows what the golden file says. First difference {}\nThe new document is at {}. If the change is intended, run with BATTLEPLAN_BLESS=1 to replace {}.", first_difference(&was, &text), fresh.display(), golden.display());
 }
 
-struct Drawn<'a> {
-    constants: &'a str,
-    inputs: &'a str,
-    position: &'a str,
-    samplers: &'a str,
-    colour: &'a str,
-    techniques: &'a [&'a str],
-}
-
-impl Drawn<'_> {
-    fn shader(&self) -> String {
-        let Self { constants, inputs, position, samplers, colour, techniques } = self;
-        let techniques: String = techniques.iter().map(|name| format!("Effect {name}\n{{\n\tVertexShader = \"VertexShader\"\n\tPixelShader = \"PixelShader\"\n}}\n\n")).collect();
-        format!(
-            "{constants}VertexStruct VS_INPUT\n{{\n{inputs}}};\n\nVertexStruct VS_OUTPUT\n{{\n\tfloat4 vPosition : PDX_POSITION;\n}};\n\n\
-             VertexShader =\n{{\n\tMainCode VertexShader\n\t[[\n\t\tVS_OUTPUT main( const VS_INPUT v )\n\t\t{{\n\t\t\tVS_OUTPUT Out;\n\t\t\tOut.vPosition = {position};\n\t\t\treturn Out;\n\t\t}}\n\t]]\n}}\n\n\
-             PixelShader =\n{{\n{samplers}\tMainCode PixelShader\n\t[[\n\t\tfloat4 main( VS_OUTPUT v ) : PDX_COLOR\n\t\t{{\n\t\t\treturn {colour};\n\t\t}}\n\t]]\n}}\n\n{techniques}"
-        )
-    }
-}
-
 const LAND_COLOUR: [u8; 3] = [204, 51, 153];
 const WATER_COLOUR: [u8; 3] = [51, 204, 102];
 const LAND_ON_A_QUARTER_OF_THE_SCREEN: Drawn<'static> = Drawn {
@@ -254,14 +233,6 @@ const BORDERS_OFF_THE_SCREEN: Drawn<'static> = Drawn {
     samplers: "",
     colour: "float4( 0.0f, 0.0f, 0.0f, 0.0f )",
     techniques: &["border"],
-};
-const THE_SCENE_AS_IT_IS: Drawn<'static> = Drawn {
-    constants: "",
-    inputs: "\tint4 vPosition : POSITION;\n",
-    position: "float4( float2( v.vPosition.xy ), 0.0f, 1.0f )",
-    samplers: "\tSamplers =\n\t{\n\t\tMainScene =\n\t\t{\n\t\t\tIndex = 0\n\t\t\tMagFilter = \"Point\"\n\t\t\tMinFilter = \"Point\"\n\t\t\tMipFilter = \"Point\"\n\t\t\tAddressU = \"Clamp\"\n\t\t\tAddressV = \"Clamp\"\n\t\t}\n\t}\n\n",
-    colour: "float4( MainScene_Texture.Load( int3( v.vPosition.xy, 0 ) ).rgb, 1.0f )",
-    techniques: &["RestoreBloom"],
 };
 
 #[test]

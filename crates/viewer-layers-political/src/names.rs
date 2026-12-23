@@ -360,6 +360,7 @@ struct Made {
     areas: Vec<(u32, Option<Area>)>,
     refused: Option<String>,
     marked: [usize; 3],
+    placing: bool,
     placed: Vec<u64>,
     held: usize,
 }
@@ -947,11 +948,11 @@ impl Model {
         }
     }
 
-    fn made(&mut self, epoch: u64, placed: Vec<u64>) -> Made {
+    fn made(&mut self, epoch: u64, placing: bool, placed: Vec<u64>) -> Made {
         let whole = std::mem::take(&mut self.whole);
         let touched = std::mem::take(&mut self.touched);
         let areas = if whole { self.areas.iter().map(|(&slot, area)| (slot, Some(area.clone()))).collect() } else { touched.into_iter().map(|slot| (slot, self.areas.get(&slot).cloned())).collect() };
-        Made { epoch, stamp: self.stamp, whole, areas, refused: self.refused.clone(), marked: std::mem::take(&mut self.marked), placed, held: self.held() }
+        Made { epoch, stamp: self.stamp, whole, areas, refused: self.refused.clone(), marked: std::mem::take(&mut self.marked), placing, placed, held: self.held() }
     }
 
     fn held(&self) -> usize {
@@ -1092,7 +1093,7 @@ fn run(content: Arc<dyn Atlas>, jobs: mpsc::Receiver<Job>, made: landed::Sender<
                     }
                     let Some(model) = &mut model else { continue };
                     let placed = model.settle_placing_only(&placers);
-                    if made.send(model.made(epoch, placed)).is_err() {
+                    if made.send(model.made(epoch, placing, placed)).is_err() {
                         return;
                     }
                     continue;
@@ -1101,7 +1102,7 @@ fn run(content: Arc<dyn Atlas>, jobs: mpsc::Receiver<Job>, made: landed::Sender<
             }
             let Some(model) = &mut model else { continue };
             let placed = model.settle(&placers, placing);
-            let out = model.made(epoch, placed);
+            let out = model.made(epoch, placing, placed);
             if release_after {
                 model.tables.release_mirrors();
             }
@@ -1139,6 +1140,7 @@ pub struct Names {
     mode: MapMode,
     restart: bool,
     placing: bool,
+    unplaced: bool,
     modes: Option<Whole<ModeNames>>,
     whole_shown: Option<Landed<Arc<Built<Arc<Placements>>>>>,
     whole_pending: Option<Landed<Arc<Placements>>>,
@@ -1153,6 +1155,7 @@ impl Names {
             mode: MapMode::default(),
             restart: false,
             placing: true,
+            unplaced: false,
             modes: None,
             whole_shown: None,
             whole_pending: None,
@@ -1428,6 +1431,7 @@ impl Names {
                 self.owe(slot);
             }
         }
+        self.unplaced &= !made.placing;
         self.refused = made.refused;
         for (held, more) in self.marked.iter_mut().zip(made.marked) {
             *held += more;
@@ -1502,7 +1506,9 @@ impl Layer for Names {
         let drawn = view.camera.is_none() || view.camera_height >= cutoff || view.target.is_some_and(|target| target.height >= cutoff);
         if drawn != self.placing {
             self.placing = drawn;
+            self.unplaced = false;
             if let Some(jobs) = &self.jobs {
+                self.unplaced = drawn;
                 let _ = jobs.send(Job::Placing(drawn));
             }
         }
@@ -1675,7 +1681,7 @@ impl Layer for Names {
 
     fn uploaded(&self) -> bool {
         match self.kind {
-            Kind::Countries => self.sent.is_some() && self.unsent.is_empty() && !self.drawn_stale,
+            Kind::Countries => self.sent.is_some() && self.unsent.is_empty() && !self.drawn_stale && !self.unplaced,
             Kind::Whole => self.whole_pending.is_none(),
             Kind::Nothing => true,
         }

@@ -3017,8 +3017,20 @@ impl Viewer {
     }
 
     pub(crate) fn export_side(&mut self, ask: crate::playhead_host::fixed_turn::ExportAsk) -> Option<crate::playhead_host::fixed_turn::Exported> {
-        let side = self.playhead_map.as_mut().filter(|side| side.failure().is_none())?;
-        Some(side.export(ask))
+        self.playhead_map.as_ref().filter(|side| side.failure().is_none())?;
+        let document = self.document.take()?;
+        self.look_from_the_camera(&document);
+        let (view, _, overlay, _) = self.side_ask(&document);
+        self.document = Some(document);
+        Some(self.playhead_map.as_mut()?.export(ask, &view, overlay))
+    }
+
+    fn look_from_the_camera(&mut self, document: &Document) {
+        let Some(placement) = self.camera.filter(|_| self.camera_manual) else { return };
+        let defines = self.defines_with_scale(document, None);
+        if let Some(view) = self.last_view.as_mut().or(self.opening_view.as_mut()) {
+            view.camera = placement.on(MapSize::of(&document.map), defines);
+        }
     }
 
     pub(crate) fn export_painted(&self, branch: replay_data::BranchId, hour: i32, generation: u64, fraction: f64) -> bool {
