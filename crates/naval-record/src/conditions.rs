@@ -2,12 +2,14 @@ use crate::hour::{Held, rows, text};
 use crate::{Notes, Source};
 use content_reader_defines::defines;
 use content_reader_map::province_geometry::ProvinceGeometry;
+use game_base::naval_supremacy;
 use game_values::calendar::{HOUR_EPOCH, game_date};
+use naval_setup::SCALE;
 use naval_setup::setup::{Conditions, Weather};
 use recording::{At, Generation, TableId};
 use recorded_content::RecordedStack;
 use replay_data::day_night::{Defines, EPOCH, HourOperands, ProvinceClock};
-use replay_data::rows::{TableId as Table, WeatherRegionRow, tables};
+use replay_data::rows::{Recorded, TableId as Table, WeatherRegionRow, tables};
 use std::ops::RangeInclusive;
 
 const HOURS: u8 = 24;
@@ -91,6 +93,26 @@ fn terrain(held: &Held<'_>, combat: u64, province: u32, region: Option<u32>) -> 
         .find_map(|row| text(&row.weapon_context.terrain_name))
         .or_else(|| definitions.strategic_region(region?).ok().flatten()?.naval_terrain)
         .or_else(|| definitions.province_terrain(province).ok().flatten())
+}
+
+pub fn dominance(held: &Held<'_>, region: u32, country: u32) -> Option<i64> {
+    let definitions = &held.source.facts.definitions;
+    let stack = RecordedStack::of(definitions)?;
+    let threshold = engine_executable::executable_tables::scope(stack.tables, || defines::read(&stack.content.layers)?.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")).ok()?;
+    let terrain = definitions.strategic_region(region).ok()??.naval_terrain;
+    let least = definitions.naval_terrain_minimum(terrain.as_deref()).ok()?;
+    if !held.whole::<tables::NavalRegionControl>() {
+        return None;
+    }
+    let row = held.rows::<tables::NavalRegionControl>().iter().find(|row| (row.viewer, row.region) == (country, region));
+    let (own, enemy) = row.map_or(Some((0, 0)), |row| match (&row.friendly, &row.enemy) {
+        (Recorded::Value(own), Recorded::Value(enemy)) => Some((*own, *enemy)),
+        _ => None,
+    })?;
+    match naval_supremacy::control(own, enemy, least, threshold).ok()? {
+        naval_supremacy::CONTROL_CONTESTED => Some(SCALE / 2),
+        _ => naval_supremacy::share(own, enemy).ok(),
+    }
 }
 
 pub fn read(held: &Held<'_>, combat: u64, province: u32, notes: &mut Notes) -> Conditions {

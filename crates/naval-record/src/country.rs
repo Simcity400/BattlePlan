@@ -11,6 +11,10 @@ use replay_data::rows::{HiredAdvisorRow, List, Recorded, TableId as Table, Varia
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+const VARIABLES: &[Table] = &[Table::ScriptVariables, Table::ScriptVariableNames, Table::ScriptVariableValues];
+const COUNTRY_SCOPE: u8 = 1;
+const COUNTRY_VALUE: [u8; 5] = [0x40, 0, 0, 0, 0];
+
 pub fn technologies(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeSet<String> {
     let names: BTreeMap<u32, &[u8]> =
         held.noted::<tables::TechnologyDefinitions>("technology names", notes).iter().map(|row| (row.technology_handle, row.id.as_slice())).collect();
@@ -84,6 +88,38 @@ fn spirits(held: &Held<'_>, slot: u32, notes: &mut Notes, out: &mut BTreeMap<Str
             None => notes.add(format!("The naval bonuses of {token} are left out because its definition does not match the recording.")),
         }
     }
+}
+
+pub fn targets(held: &Held<'_>, spirits: &BTreeSet<String>, notes: &mut Notes) -> BTreeMap<String, String> {
+    let known = RecordedStack::of(&held.source.facts.definitions)
+        .and_then(|stack| engine_executable::executable_tables::scope(stack.tables, || country_spirits::aimed_by_variable(&stack.content.layers)).ok());
+    let Some(known) = known else {
+        notes.add("The recording's spirits could not be read, so bonuses against one country may be left out.");
+        return BTreeMap::new();
+    };
+    let wanted: BTreeSet<&String> = spirits.iter().filter_map(|spirit| known.get(&spirit.to_ascii_lowercase())).flatten().collect();
+    if wanted.is_empty() {
+        return BTreeMap::new();
+    }
+    let variables = Held::read(held.source, held.hour, &[VARIABLES]).ok();
+    let read = |wanted: &str| aimed_at(held, variables.as_ref()?, wanted);
+    let found = wanted.into_iter().map(|wanted| (wanted.clone(), read(wanted).unwrap_or_default()));
+    found.collect()
+}
+
+fn aimed_at(held: &Held<'_>, variables: &Held<'_>, wanted: &str) -> Option<String> {
+    let (tag, name) = wanted.split_once('.')?;
+    let owned = |kind: u8, country: u32| kind == COUNTRY_SCOPE && held.slot(country).and_then(|slot| held.tag(slot)).is_some_and(|held| held.eq_ignore_ascii_case(tag));
+    let named = |held: &[u8]| held.eq_ignore_ascii_case(name.as_bytes());
+    let kept = variables.rows::<tables::ScriptVariables>().iter().filter(|row| owned(row.scope_kind, row.scope_id));
+    let kept = kept.flat_map(|row| &row.entries).rev().find(|entry| named(&entry.name)).map(|entry| entry.value_raw);
+    let value = kept.or_else(|| {
+        let id = variables.rows::<tables::ScriptVariableNames>().iter().find(|row| named(&row.name))?.id;
+        let values = variables.rows::<tables::ScriptVariableValues>().iter();
+        values.filter(|row| row.var_id == id).find(|row| owned(row.scope_kind, row.scope_id)).map(|row| row.value_raw)
+    })?;
+    let [first, second, third, rest @ ..] = value.to_le_bytes();
+    (rest == COUNTRY_VALUE).then(|| String::from_utf8_lossy(&[first, second, third]).into_owned())
 }
 
 fn library(source: &Source<'_>) -> Option<Arc<Result<Database, String>>> {

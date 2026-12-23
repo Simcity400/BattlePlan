@@ -200,6 +200,8 @@ pub struct Ship {
     pub squad: usize,
     pub support_need: i64,
     pub supports: Vec<(usize, i64)>,
+    pub rescue_chance: i64,
+    pub rescue_factor: i64,
 }
 
 impl Ship {

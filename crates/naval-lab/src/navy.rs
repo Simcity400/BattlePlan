@@ -351,6 +351,7 @@ impl<'a> Quarters<'a> {
             other_doctrines: others.into_iter().map(|school| self.doctrine(school, &mut notes)).collect(),
             ideas: start.ideas.iter().cloned().collect(),
             bonuses: start.bonuses.clone(),
+            targets: BTreeMap::new(),
             designs: Vec::new(),
             forces: Vec::new(),
             planes: Vec::new(),

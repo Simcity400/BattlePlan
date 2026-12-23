@@ -4,7 +4,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::{self, Argument, Localisation, View};
 use content_reader_parser::parser::Item;
 use content_reader_script::equipment_stats::{stat_index, stat_metadata};
-use content_reader_script::modifiers::Modifiers;
+use content_reader_script::modifiers::{Modifiers, TargetedModifier};
 use game_base::modifiers::{BOOLEAN, NEUTRAL, PERCENT_TIMES_HUNDRED, Shown, Tone, shown};
 use game_naval::factors::{Factor, Factors};
 use game_naval::ship::Stat;
@@ -116,6 +116,15 @@ impl Wording {
     pub fn modifiers(&self, modifiers: &Modifiers) -> Vec<Line> {
         let children = modifiers.children.iter().flat_map(|child| self.modifiers(child));
         modifiers.listed().filter_map(|held| self.modifier(&held.name, held.value)).chain(children).collect()
+    }
+
+    pub fn against(&self, targeted: &TargetedModifier) -> Vec<Line> {
+        let country = targeted.tag.as_deref().filter(|tag| !tag.contains('.')).and_then(|tag| self.text(tag));
+        let named = |line: Line| match &country {
+            Some(country) => Line { label: format!("{country}: {}", line.label), ..line },
+            None => line,
+        };
+        self.modifiers(&targeted.modifiers).into_iter().map(named).collect()
     }
 
     pub fn percent(&self, label: &str, value: i64) -> Line {

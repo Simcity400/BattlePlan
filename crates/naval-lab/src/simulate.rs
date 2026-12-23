@@ -602,6 +602,7 @@ impl Prepared {
                     class: self.owners[side][at],
                     cause: cause(killer),
                     by: by.and_then(|at| ships[1 - side].ships.get(at)).map(|ship| ship.name.clone()),
+                    rescued: fate.rescued,
                 });
             }
         }
@@ -743,7 +744,7 @@ impl Prepared {
 
     fn spotting(&self, side: usize) -> Vec<(String, f64)> {
         let rules = &self.assembled.rules;
-        let hunt = self.assembled.operation.hunt(rules, 0);
+        let hunt = self.assembled.operation.hunt(0);
         let (own, enemy) = (&hunt.sides[side], &hunt.sides[1 - side]);
         let prey = || enemy.forces.iter().filter(|force| force.at_sea()).map(Prey::TaskForce);
         let raided = || enemy.convoys.iter().map(Prey::Convoys);

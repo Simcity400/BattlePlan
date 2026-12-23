@@ -147,7 +147,7 @@ pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
         }
     });
     let own = |value: i64| if side == 0 { value } else { SCALE - value };
-    parts::noted_line(m, false, "Naval Dominance", "At 60% this side controls the region and its ships recover faster. Both sides add up to 100%.", |m| {
+    parts::noted_line(m, false, "Naval Dominance", "The side with more than half controls the region: its ships recover faster and some are saved from sinking.", |m| {
         if let Some(to) = parts::percent(m, id.with("dominance"), "Naval Dominance", own(conditions.dominance)) {
             desk.change(Some(id.with("dominance")), |setup| setup.conditions.dominance = own(to));
         }

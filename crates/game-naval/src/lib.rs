@@ -11,6 +11,7 @@ pub mod gunnery;
 pub mod operation;
 pub mod outcome;
 pub mod retreat;
+pub mod rivalry;
 pub mod rules;
 pub mod ship;
 pub mod standing;

@@ -113,6 +113,8 @@ pub struct Sailing {
     pub away: Vec<i64>,
     pub near: Vec<i64>,
     pub least_organisation: i64,
+    pub control_rescue: i64,
+    pub rescued_strength: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -536,6 +538,8 @@ impl Rules {
                 away: list("ORG_COST_WHILE_MOVING")?,
                 near: list("ORG_COST_WHILE_MOVING_IN_MISSION_ZONE")?,
                 least_organisation: fixed("MIN_ORG_ON_MANUAL_MOVE")?,
+                control_rescue: fixed("NAVAL_DOMINANCE_SHIP_RECOVERY_CHANCE")?,
+                rescued_strength: fixed("SUPPORT_SHIP_RECOVERY_BASE_STRENGTH_FACTOR")?,
             },
             mines: Mines {
                 balance: fixed("ACCIDENTS_CHANCE_BALANCE_FACTOR")?,

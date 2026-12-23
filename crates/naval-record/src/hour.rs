@@ -71,6 +71,7 @@ pub const BATTLE: &[Table] = &[
     Table::NavalCombatDetails,
     Table::NavalCombatParticipants,
     Table::NavalCombatShips,
+    Table::NavalRegionControl,
     Table::WeatherRegions,
 ];
 

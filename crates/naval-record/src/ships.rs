@@ -248,11 +248,13 @@ pub fn nations(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, admiral: 
             continue;
         };
         let (doctrine, other_doctrines) = country::doctrines(held, slot, notes);
+        let ideas = country::ideas(held, slot, notes);
         let mut made = Nation {
             technologies: country::technologies(held, slot, notes),
             doctrine,
             other_doctrines,
-            ideas: country::ideas(held, slot, notes),
+            targets: country::targets(held, &ideas, notes),
+            ideas,
             bonuses: country::bonuses(held, slot, notes),
             designs: Vec::new(),
             forces: Vec::new(),

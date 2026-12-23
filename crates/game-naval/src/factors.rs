@@ -91,6 +91,8 @@ factors! {
     NavalStrikeAgility = "naval_strike_agility_factor";
     SpottingChance = "spotting_chance";
     NightSpottingChance = "night_spotting_chance";
+    Rescue = "naval_ship_recovery_chance";
+    RescueFactor = "naval_ship_recovery_chance_factor";
     MineReduction = "naval_mines_effect_reduction";
     MineDamage = "naval_mines_damage_factor";
     Accidents = "naval_accidents_chance";

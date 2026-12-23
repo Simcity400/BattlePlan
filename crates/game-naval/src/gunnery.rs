@@ -11,6 +11,7 @@ pub struct Shooter {
     pub attack: i64,
     pub piercing: i64,
     pub anti_submarine_attack: i64,
+    pub rivalry: i64,
     pub hit_chance_bonus: i64,
     pub damage_bonus: i64,
     pub critical_bonus: i64,
@@ -90,11 +91,12 @@ pub fn shot(rules: &Rules, shooter: &Shooter, target: &Defence, reliability: i64
     let submarine = target.role == Role::Submarine;
     let frailty = SCALE - reliability.min(SCALE);
     let (attack, critical_chance, critical_damage, reduction) = if shooter.weapon == Weapon::Torpedoes {
-        if submarine || shooter.attack < 1 {
+        let attack = scaled(shooter.attack, shooter.rivalry);
+        if submarine || attack < 1 {
             return None;
         }
         let chance = scaled(rules.torpedo_critical_chance, target.torpedo_critical_vulnerability + SCALE).max(0);
-        (shooter.attack, chance, rules.torpedo_critical_damage, Some(SCALE - target.torpedo_damage_reduction))
+        (attack, chance, rules.torpedo_critical_damage, Some(SCALE - target.torpedo_damage_reduction))
     } else {
         let attack = match (submarine, shooter.weapon) {
             (true, Weapon::LightGuns) if shooter.anti_submarine_attack > 0 => {
@@ -103,7 +105,7 @@ pub fn shot(rules: &Rules, shooter: &Shooter, target: &Defence, reliability: i64
             (true, _) => return None,
             (false, _) => shooter.attack,
         };
-        let attack = scaled(attack, pierced(rules, &rules.piercing_damage, target.armour, shooter.piercing));
+        let attack = scaled(scaled(attack, shooter.rivalry), pierced(rules, &rules.piercing_damage, target.armour, shooter.piercing));
         let chance = scaled(frailty, rules.base_critical_chance);
         let chance = scaled(chance, pierced(rules, &rules.piercing_critical, target.armour, shooter.piercing)).max(0);
         let reduction = (target.armour >= shooter.piercing).then(|| {
