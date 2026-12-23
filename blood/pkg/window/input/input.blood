@@ -97,9 +97,32 @@ pub fn Reader.button(reader: Reader, number: u8, pressed: bool, mut out: Vec<Eve
     out.push(.Button { at, button, pressed, mods: reader.mods })
 }
 
-/// In turns of a notch, upwards and to the left.
-pub fn Reader.wheel(reader: Reader, x: f32, y: f32, mut out: Vec<Event>) {
-    out.push(.Wheel { by: Point { x, y }, unit: .Lines, mods: reader.mods })
+/// Upwards and to the left.
+pub fn Reader.wheel(reader: Reader, x: f32, y: f32, unit: WheelUnit, mut out: Vec<Event>) {
+    out.push(.Wheel { by: Point { x, y }, unit, mods: reader.mods })
+}
+
+/// What Wayland says about scrolling, in pieces, until it says that these were all. Downwards and to the right.
+@derive(Copy, Eq)
+pub struct Scroll {
+    /// Whether anything came at all. The end of a stroke on a touchpad comes without a way.
+    pub any: bool = false
+    /// The way, in parts of a point of which 256 make one.
+    pub right: i64 = 0
+    pub down: i64 = 0
+    /// Notches of a wheel. A touchpad has none.
+    pub notches_right: i64 = 0
+    pub notches_down: i64 = 0
+}
+
+/// A wheel counts in lines, everything that has no notches in points. A wheel tells its way as well, which counts for nothing.
+pub fn Reader.scrolled(reader: Reader, scroll: Scroll, mut out: Vec<Event>) {
+    if !scroll.any { return }
+    if scroll.notches_right != 0 || scroll.notches_down != 0 {
+        reader.wheel((-scroll.notches_right).to_f32(), (-scroll.notches_down).to_f32(), .Lines, mut out)
+    } else {
+        reader.wheel((-scroll.right).to_f32() / 256.0, (-scroll.down).to_f32() / 256.0, .Points, mut out)
+    }
 }
 
 @derive(Copy, Eq)

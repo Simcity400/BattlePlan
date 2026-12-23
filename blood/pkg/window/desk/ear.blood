@@ -14,6 +14,8 @@ pub linear struct Ear {
     bell: u64
     /// Whether a window covers another one and has to follow it.
     covering: bool
+    /// Whether a window got the keyboard since the hand last looked.
+    keyboard_moved: bool
 }
 
 /// An open window.
@@ -23,6 +25,8 @@ pub struct Heard {
     handle: window.sdl.Window
     /// `HWND` on Windows.
     native: u64
+    /// `wl_surface` on Wayland.
+    surface: u64
     reader: window.input.Reader
     shape: window.Shape
     cursor: window.Cursor
@@ -44,7 +48,7 @@ pub enum Held {
 
 /// What is left to do for an event once the box is back in its place.
 @derive(Copy)
-pub enum Then { Nothing, Paste(window.Id), Follow }
+pub enum Then { Nothing, Paste(window.Id), Follow, KeyboardMoved }
 
 /// SDL's event filter. What it returns `true` for waits in the queue, where `run` finds it.
 @c_fn("window_heard")
@@ -66,6 +70,8 @@ pub fn take(ear: u64, event: std.ffi.Ptr<window.sdl.Event>) -> bool needs { wind
     match then {
         .Paste(id) => paste(ear, id)
         .Follow => { if covering { ring(bell) } }
+        // The hand's turn comes after SDL is through with what it does for a window that gets the keyboard.
+        .KeyboardMoved => ring(bell)
         .Nothing => {}
     }
     true
@@ -135,6 +141,10 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
             _ => {}
         }
         if ear.look_at(at) { then = .Follow }
+        if kind == window.sdl.FOCUS_GAINED && std.os.target() is .Windows {
+            ear.keyboard_moved = true
+            then = .KeyboardMoved
+        }
     } else {
         match kind {
             window.sdl.KEY_DOWN | window.sdl.KEY_UP => {
@@ -173,9 +183,9 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                 if from_pointer(button.which) { ear.windows[at].reader.button(button.button, button.down, mut events) }
             }
             window.sdl.MOUSE_WHEEL => {
-                // SDL counts to the right, winit to the left.
+                // SDL counts to the right, winit to the left. On Wayland `scrolled` hears of it: SDL makes lines of everything.
                 let wheel = std.ffi.Ptr.from_raw<window.sdl.WheelEvent>(event.raw()).read()
-                if from_pointer(wheel.which) { ear.windows[at].reader.wheel(0.0 - wheel.x, wheel.y, mut events) }
+                if from_pointer(wheel.which) && !wayland() { ear.windows[at].reader.wheel(0.0 - wheel.x, wheel.y, .Lines, mut events) }
             }
             window.sdl.FINGER_DOWN | window.sdl.FINGER_UP | window.sdl.FINGER_MOTION | window.sdl.FINGER_CANCELED => {
                 let finger = as_finger(event)
@@ -198,6 +208,18 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
     }
     for one in move events { ear.tell(.Input { window: id, event: one }) }
     then
+}
+
+/// Scrolling over the window with this surface, as `Seats` heard it.
+pub fn scrolled(ear: u64, surface: u64, scroll: window.input.Scroll) {
+    let .Claimed { value: held } = std.hot.try_box_claim<Ear>(ear) else { return }
+    for at in 0..held.windows.len() {
+        if held.windows[at].surface != surface { continue }
+        let events: Vec<window.input.Event> = []
+        held.windows[at].reader.scrolled(scroll, mut events)
+        for event in move events { held.tell(.Input { window: held.windows[at].id, event }) }
+    }
+    std.hot.box_put(ear, move held)
 }
 
 /// On Linux a reader cannot see for itself which window has the keyboard.

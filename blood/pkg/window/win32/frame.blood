@@ -75,6 +75,23 @@ pub fn frame(handle: u64, frame: Frame) needs { Win32, window.Callbacks } {
     let _ = Win32.set_position(handle, 0, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20)
 }
 
+/// `CW_USEDEFAULT`.
+const ANYWHERE: i32 = -0x8000_0000
+
+/// Where Windows puts the next window that names no place: each one a step below and to the right of the one before, on the
+/// screen where the program was started. It says so only by making a window, and SDL centres instead of asking. So one that
+/// nobody ever sees asks.
+pub fn next_place() -> Option<Point> needs { Win32 } {
+    let asking = Win32.create_window(0, wide("Static"), .None, OVERLAPPED, ANYWHERE, ANYWHERE, ANYWHERE, ANYWHERE, 0, 0, Win32.module(.None), 0)
+    if asking == 0 { return .None }
+    let area = Rect {}
+    let known = Win32.window_area(asking, mut area) != 0
+    let _ = Win32.destroy_window(asking)
+    if known { .Some(Point { x: area.left, y: area.top }) } else { .None }
+}
+/// `WS_OVERLAPPEDWINDOW`.
+const OVERLAPPED: u32 = 0xcf_0000
+
 /// Puts the outer edge there, without touching order or focus.
 pub fn move_to(handle: u64, area: Rect) needs { Win32 } {
     let _ = Win32.set_position(handle, 0, area.left, area.top, area.right - area.left, area.bottom - area.top, 0x4 | 0x10)

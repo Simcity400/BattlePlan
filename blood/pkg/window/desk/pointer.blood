@@ -57,8 +57,8 @@ priv fn Ear.mouse(mut ear: Ear, native: u64, message: u32, wide: u64, long: i64)
             ear.windows[at].mouse = Mouse { inside: false, last: ear.windows[at].mouse.last }
             ear.windows[at].reader.left(mut events)
         }
-        MOUSEWHEEL => ear.windows[at].reader.wheel(0.0, half(wide, true).to_f32() / 120.0, mut events)
-        MOUSEHWHEEL => ear.windows[at].reader.wheel((-half(wide, true)).to_f32() / 120.0, 0.0, mut events)
+        MOUSEWHEEL => ear.windows[at].reader.wheel(0.0, half(wide, true).to_f32() / 120.0, .Lines, mut events)
+        MOUSEHWHEEL => ear.windows[at].reader.wheel((-half(wide, true)).to_f32() / 120.0, 0.0, .Lines, mut events)
         _ => {
             // Down, up and double click of left, right, middle and the two at the side. A double click is no press of its
             // own: SDL's windows get none.

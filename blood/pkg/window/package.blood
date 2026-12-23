@@ -9,7 +9,7 @@ Package {
             "MessageBoxW", "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "PostMessageW", "SendMessageW",
             "RegisterWindowMessageW", "GetMessageTime", "FindWindowW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos",
             "ShowWindow", "SetForegroundWindow", "GetForegroundWindow", "IsWindowVisible", "IsIconic", "MapVirtualKeyW", "SendInput", "GetWindowRect", "GetClientRect", "ClientToScreen", "GetWindowPlacement",
-            "MonitorFromRect", "GetMonitorInfoW", "GetCursorPos", "SetCursorPos", "ClipCursor", "ReleaseCapture",
+            "MonitorFromRect", "GetMonitorInfoW", "GetCursorPos", "ReleaseCapture",
             "SetWindowDisplayAffinity", "UpdateLayeredWindowIndirect", "SetWindowSubclass", "DefSubclassProc", "RemoveWindowSubclass",
             "CreatePopupMenu", "AppendMenuW", "SetMenuInfo", "SetMenuDefaultItem", "TrackPopupMenuEx", "DestroyMenu",
             "CreateIconIndirect", "DestroyIcon", "Shell_NotifyIconW", "Shell_NotifyIconGetRect",

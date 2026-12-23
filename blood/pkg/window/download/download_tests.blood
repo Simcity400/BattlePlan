@@ -1,0 +1,18 @@
+namespace window.download
+
+test "a proxy is read from its address" {
+    let given: Vec<Option<str>> = [.None, .Some("*"), .Some("https://me:a%20b@proxy.example:8080/")]
+    let .Some(proxy) = proxy_of(given) else { assert false; return }
+    assert proxy.kind is .Https && proxy.host == "proxy.example" && proxy.port == 8080
+    assert proxy.name == .Some("me") && proxy.word == .Some("a b")
+    let short: Vec<Option<str>> = [.Some("socks5h://[::1]")]
+    let .Some(bare) = proxy_of(short) else { assert false; return }
+    assert bare.kind is .Socks5h && bare.host == "[::1]" && bare.port == 1080
+}
+
+test "some hosts go past the proxy" {
+    assert goes_past("a.example,*.b.example", "x.B.example")
+    assert goes_past("*", "anything")
+    assert !goes_past("a.example", "b.a.example")
+    assert !goes_past("", "a.example")
+}

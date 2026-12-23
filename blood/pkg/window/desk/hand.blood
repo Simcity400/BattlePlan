@@ -26,6 +26,8 @@ pub struct Open {
     reader: u64
     /// Where the window was before it filled the screen, on Windows.
     before: Option<window.win32.Rect>
+    /// Whether a text field asked for an input method.
+    writing: bool
 }
 
 /// Carries out what is waiting. Called from `run`, and while Windows runs a loop of its own, from the bell.
@@ -33,6 +35,7 @@ pub fn serve(hand: u64) needs { window.System } {
     let .Claimed { value: held } = std.hot.try_box_claim<Hand>(hand) else { return }
     while (held.asks.try_recv()).ok() is .Some(ask) { held.carry_out(move ask) }
     held.follow()
+    if std.hot.with_box_mut(held.ear, { mut ear: Ear => std.mem.replace(mut ear.keyboard_moved, false) }) { held.share_out_input_methods() }
     std.hot.box_put(hand, move held)
 }
 
@@ -181,6 +184,9 @@ priv fn Hand.open(mut hand: Hand, id: window.Id, wish: window.Wish) needs { wind
     if wish.resizable { flags |= window.sdl.RESIZABLE }
     if wish.on_top { flags |= window.sdl.ALWAYS_ON_TOP }
     let (size, place, over): (window.Size, Option<window.Place>, Option<window.Id>) = (wish.size, wish.at, .None)
+    if windows && place.is_none() && wish.kind is .Normal {
+        if window.win32.next_place() is .Some(at) { place = .Some(window.Place { x: at.x, y: at.y }) }
+    }
     let owner: u64 = 0
     if wish.kind is .Controls { over: below } {
         if !windows { fail window.Failed { why: "only Windows blends a window of controls over another one" } }
@@ -206,31 +212,33 @@ priv fn Hand.open(mut hand: Hand, id: window.Id, wish: window.Wish) needs { wind
     if handle.missing() { fail window.Failed { why: window.sdl.why() } }
     let native = native_of(handle)
     let address = if native is .Windows { window: address, .. } { address } else { 0 }
+    let surface = if native is .Wayland { surface, .. } { surface } else { 0 }
     let frame = window.win32.Frame { shadow: wish.shadow && !wish.decorated, in_taskbar: wish.in_taskbar }
     if windows && over.is_some() {
         if window.overlay.dress(address, owner) is .Some(why) { hand.refuse("NotCaptured", why) }
     } else if windows && !wish.decorated {
         window.win32.frame(address, frame)
     }
-    // Keys type from the start. Input methods only join when a text field asks.
-    let _ = window.sdl.Sdl.start_text(handle)
-    if windows { let _ = window.win32.Win32.set_input_method(address, 0, NO_CONTEXT) }
+    // Keys type from the start, and input methods only join when a text field asks. SDL ties the two together on Windows, so
+    // the method is taken away again below; on Linux our patch of SDL parts them.
+    if windows { let _ = window.sdl.Sdl.start_text(handle) }
     let density = window.sdl.Sdl.density(handle)
     if density != 1.0 {
         let _ = window.sdl.Sdl.set_size(handle, units(size.width.to_i32(), density), units(size.height.to_i32(), density))
     }
     if wish.maximised { let _ = window.sdl.Sdl.maximize(handle) }
     let reader = if over.is_some() { 0 } else { window.access.open(address, id) }
-    hand.windows.push(Open { id, handle, native: address, frame, over, canvas: .None, reader, before: .None })
+    hand.windows.push(Open { id, handle, native: address, frame, over, canvas: .None, reader, before: .None, writing: false })
+    hand.share_out_input_methods()
     let ear: Ear = std.hot.box_take(hand.ear)
     let shape = shape_of(handle, address, ear.screens)
     ear.windows.push(Heard {
-        id, number: window.sdl.Sdl.window_number(handle), handle, native: address, reader: window.input.Reader.new(windows), shape, cursor: .Default, held: .Free, mouse: Mouse {}, reader_at: reader
+        id, number: window.sdl.Sdl.window_number(handle), handle, native: address, surface, reader: window.input.Reader.new(windows), shape, cursor: .Default, held: .Free, mouse: Mouse {}, reader_at: reader
     })
     if over.is_some() { ear.covering = true }
     ear.tell(.Opened { window: id, native, shape })
     std.hot.box_put(hand.ear, move ear)
-    if windows { listen_to_pointer(address, hand.ear) } else if hand.seats == 0 && wayland() { hand.seats = listen_to_seats(handle) }
+    if windows { listen_to_pointer(address, hand.ear) } else if hand.seats == 0 && wayland() { hand.seats = listen_to_seats(handle, hand.ear) }
 }
 
 /// `IACE_IGNORENOCONTEXT` is not set, so a window without a context loses the one it had. `IACE_DEFAULT` gives it back.
@@ -325,18 +333,28 @@ priv fn Hand.show_icon(mut hand: Hand, move look: window.tray.Look) needs { wind
 }
 
 /// Lets input methods write at the caret, or keeps them out.
-priv fn Hand.write(hand: Hand, at: u64, asked: Option<window.Area>) needs { window.System } {
+priv fn Hand.write(mut hand: Hand, at: u64, asked: Option<window.Area>) needs { window.System } {
     let handle = hand.windows[at].handle
     let windows = std.os.target() is .Windows
-    let .Some(caret) = asked else {
-        let _ = window.sdl.Sdl.clear_composition(handle)
-        if windows { let _ = window.win32.Win32.set_input_method(hand.windows[at].native, 0, NO_CONTEXT) }
-        return
+    if hand.windows[at].writing != asked.is_some() {
+        if asked.is_none() { let _ = window.sdl.Sdl.clear_composition(handle) }
+        hand.windows[at].writing = asked.is_some()
+        if windows { hand.share_out_input_methods() }
+        else { let _ = if asked.is_some() { window.sdl.Sdl.start_text(handle) } else { window.sdl.Sdl.stop_text(handle) } }
     }
-    if windows { let _ = window.win32.Win32.set_input_method(hand.windows[at].native, 0, OWN_CONTEXT) }
+    let .Some(caret) = asked else { return }
     let density = window.sdl.Sdl.density(handle)
     let area = window.sdl.Rect { x: units(caret.x, density), y: units(caret.y, density), w: units(caret.width, density), h: units(caret.height, density) }
     let _ = window.sdl.Sdl.set_text_area(handle, mut area, 0)
+}
+
+/// Each window has an input method only while one of its text fields asked for it. SDL gives it to its first window whenever
+/// any window opens or gets the keyboard, so this comes after both.
+priv fn Hand.share_out_input_methods(hand: Hand) needs { window.win32.Win32 } {
+    if !(std.os.target() is .Windows) { return }
+    for i in 0..hand.windows.len() {
+        let _ = window.win32.Win32.set_input_method(hand.windows[i].native, 0, if hand.windows[i].writing { OWN_CONTEXT } else { NO_CONTEXT })
+    }
 }
 
 priv fn Hand.paint(mut hand: Hand, at: u64, picture: window.Picture) needs { window.System } {
@@ -376,7 +394,7 @@ priv fn Hand.follow(hand: Hand) needs { window.sdl.Sdl } {
 
 /// Makes both sides and lets SDL call the ear. The answer is the number of the hand.
 pub fn set_up(move told: std.sync.Sink<window.Told>, move asks: std.sync.Receiver<window.Ask>, bell: u64) -> u64 needs { window.System } {
-    let made = Ear { told: move told, windows: [], cursors: [], screens: [], bell, covering: false }
+    let made = Ear { told: move told, windows: [], cursors: [], screens: [], bell, covering: false, keyboard_moved: false }
     made.look_at_screens()
     made.tell(.Theme { dark: dark() })
     let ear = match std.hot.try_box_new_shared(move made) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }

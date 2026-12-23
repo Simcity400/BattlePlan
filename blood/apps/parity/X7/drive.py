@@ -6,6 +6,7 @@ reaches it as the messages Windows itself would send, so both programs of the co
     key NAME down|up|press       a key by its virtual-key name or character; Shift, Ctrl and Alt count until they go up
     lock NUMLOCK|CAPITAL on|off
     move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y / leave
+    swift COUNT X Y U V MS       COUNT times to X Y and to U V, MS milliseconds apart, without waiting for the program
     message NUMBER WPARAM LPARAM
     say TEXT                     prints a line between the program's own
 """
@@ -99,6 +100,12 @@ def play(window, script, say):
             keyboard.lock(*rest)
         elif what == "move":
             user32.PostMessageW(window, 0x200, held, place(*rest))
+        elif what == "swift":
+            count, *places, pause = map(int, rest)
+            for _ in range(count):
+                user32.PostMessageW(window, 0x200, held, place(*places[:2]))
+                user32.PostMessageW(window, 0x200, held, place(*places[2:]))
+                time.sleep(pause / 1000)
         elif what == "button":
             message, bit, extra = BUTTONS[rest[0]]
             held = held | bit if rest[1] == "down" else held & ~bit

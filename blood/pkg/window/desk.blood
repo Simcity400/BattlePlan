@@ -26,12 +26,15 @@ pub fn Desk.open(about: About, asks: std.sync.Channel<Ask>, told: std.sync.Chann
 
 /// How SDL is to behave: as the Rust app's window library did.
 priv fn set_hints() needs { window.sdl.Sdl } {
-    let hints: [(std.ffi.CStr, std.ffi.CStr); 12] = [
+    let hints: [(std.ffi.CStr, std.ffi.CStr); 13] = [
         (c"SDL_QUIT_ON_LAST_WINDOW_CLOSE", c"0")
         (c"SDL_VIDEO_ALLOW_SCREENSAVER", c"1")
         (c"SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", c"0")
         // The click that brings a window to the front counts as a click in it.
         (c"SDL_MOUSE_FOCUS_CLICKTHROUGH", c"1")
+        // A hidden pointer that is put back to the middle twice within 30 ms would make SDL take it away for good and report
+        // moves in its own way. `Ask.Hold` puts it back after each move.
+        (c"SDL_MOUSE_EMULATE_WARP_WITH_RELATIVE", c"0")
         // `window.input` makes a pointer of the first finger itself.
         (c"SDL_TOUCH_MOUSE_EVENTS", c"0")
         (c"SDL_MOUSE_TOUCH_EVENTS", c"0")
