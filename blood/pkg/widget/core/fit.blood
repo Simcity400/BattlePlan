@@ -1,0 +1,252 @@
+/// Words that have to fit. A name is cut behind a whole word, never inside one, and not at all where the rest would not say
+/// which one it is.
+namespace widget.core
+
+/// What a build reads besides its own arguments: only things that never change under it. Texts are measured by the service
+/// `draw.text.Measure`, pictures come from `draw.icons.Atlas`.
+pub struct Cx {
+    pub tokens: view draw.style.Tokens
+    pub styles: view draw.style.FamilyStyles
+    /// The letters of everything on the widget, where it has letters of its own.
+    pub family: Option<glyph.TypeFamily> = .None
+    /// Whether countries are named beside their flags.
+    pub names: bool = true
+}
+pub fn Cx.ink(cx: Cx, role: draw.style.ColourRole) -> draw.marks.Rgba { draw.marks.Rgba.from_colour(cx.tokens.colour.get(role)) }
+pub fn Cx.space(cx: Cx, role: draw.style.SpaceRole) -> f32 { cx.tokens.space.get(role) }
+pub fn Cx.radius(cx: Cx, role: draw.style.RadiusRole) -> f32 { cx.tokens.radius.get(role) }
+pub fn Cx.stroke(cx: Cx, role: draw.style.StrokeRole) -> f32 { cx.tokens.stroke.get(role) }
+pub fn Cx.hairline(cx: Cx) -> f32 { cx.tokens.stroke.hairline }
+pub fn Cx.letters(cx: Cx, role: draw.style.TypeRole) -> glyph.TypeStyle {
+    let style = cx.tokens.type_scale.get(role)
+    if cx.family is .Some(family) { glyph.TypeStyle { family, ..style } } else { style }
+}
+
+/// Whether all flags of a set have their names beside them, or none.
+@derive(Copy, Eq, Default)
+pub enum FlagSet { @std.Default(default) Named, Bare }
+
+priv fn is_break(c: std.text.Char) -> bool { c == '-' || std.text.is_whitespace(c) }
+/// What a cut name does not end with.
+priv fn is_loose_end(c: std.text.Char) -> bool {
+    std.text.is_whitespace(c) || c == ',' || c == ';' || c == ':' || c == '.' || c == 0x2026 || c == 0xb7 || c == '-' || c == 0x2013 || c == 0x2014 || c == '/' || c == '&' || c == '+' || c == '('
+}
+/// Where the words of a name end, without what is loose there; the end of the name itself is not among them.
+priv fn all_ends(text: str) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        if is_break(c.c) {
+            let end = at
+            while end > 0 {
+                let before = std.text.char_start_before(text, end)
+                if !is_loose_end(std.text.decode_char(text, before).c) { break }
+                end = before
+            }
+            if end > 0 { ends.push(end) }
+        }
+        at += c.len
+    }
+    ends
+}
+/// Whether one of the words begins with a letter: "1st" alone says nothing.
+priv fn has_word(text: str) -> bool {
+    let is_open = true
+    for c in text.chars() {
+        if is_break(c) { is_open = true; continue }
+        if !is_open || !is_alphanumeric(c) { continue }
+        if is_letter(c) { return true }
+        is_open = false
+    }
+    false
+}
+priv fn is_letter(c: std.text.Char) -> bool { std.text.is_alphabetic(c) }
+priv fn is_alphanumeric(c: std.text.Char) -> bool {
+    if is_letter(c) { return true }
+    let (low, high) = (0u64, NUMERALS.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if NUMERALS[middle] <= c { low = middle + 1 } else { high = middle }
+    }
+    low % 2 == 1
+}
+/// The ends at which a name can be cut and still says something.
+pub fn word_ends(text: str) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    for end in all_ends(text) { if (ends.is_empty() || ends[ends.len() - 1] != end) && has_word(text[..end]) { ends.push(end) } }
+    ends
+}
+/// The first word that says something, or the whole name.
+pub fn first_word(text: str) -> view str {
+    for end in all_ends(text) { if has_word(text[..end]) { return text[..end] } }
+    text[..]
+}
+/// How much of each name is needed to tell it from the others: the first cut that no other name has too.
+pub fn unique_ends(names: [str]) -> Vec<u64> {
+    let held: Map<str, u32> = Map.new()
+    let seen: Set<str> = Set.new()
+    for name in names {
+        if !seen.insert(name.clone()) { continue }
+        for end in word_ends(name) { if end < name.len() { count_cut(mut held, "${name[..end]}") } }
+        count_cut(mut held, name)
+    }
+    [unique_end(held, name) for name in names]
+}
+priv fn count_cut(mut held: Map<str, u32>, cut: str) {
+    let before = held.lookup(cut) ?? 0
+    held.insert(cut.clone(), before + 1)
+}
+priv fn unique_end(held: Map<str, u32>, name: str) -> u64 {
+    for end in word_ends(name) { if held.lookup("${name[..end]}") == .Some(1) { return end } }
+    name.len()
+}
+
+pub fn Cx.shape(cx: Cx, text: str, role: draw.style.TypeRole, max_width: Option<f32>) -> draw.text.Line needs { draw.text.Measure } {
+    let line = draw.text.Measure.shape(text, cx.letters(role), max_width)
+    // Ranks change with their rows and do not roll.
+    if role is .Rank { line.is_number = false }
+    line
+}
+pub fn Cx.width(cx: Cx, text: str, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } { draw.text.Measure.width(text, cx.letters(role)) }
+/// The whole text, if it fits.
+pub fn Cx.fit_entire(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32) -> Option<draw.text.Line> needs { draw.text.Measure } {
+    if text.is_empty() { return .None }
+    let line = draw.text.Measure.shape(text, cx.letters(role), .None)
+    if line.width <= max_width { .Some(line) } else { .None }
+}
+/// The text, or as many of its words as fit with three dots behind them; nothing if not even one does.
+pub fn Cx.fit_words(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32) -> Option<draw.text.Line> needs { draw.text.Measure } {
+    if cx.fit_entire(text, role, max_width) is .Some(whole) { return .Some(whole) }
+    let ends = word_ends(text)
+    let (low, high) = (0u64, ends.len())
+    while low < high {
+        let middle = (low + high) / 2
+        let width = cx.width("${text[..ends[middle]]}…", role)
+        if width <= max_width { low = middle + 1 } else { high = middle }
+    }
+    if low > 0 { if cx.cut_at(text, ends[low - 1], role, max_width) is .Some(cut) { return .Some(cut) } }
+    let every = all_ends(text)
+    if every.is_empty() || (!ends.is_empty() && every[0] >= ends[0]) { return .None }
+    cx.cut_at(text, every[0], role, max_width)
+}
+priv fn Cx.cut_at(cx: Cx, text: str, end: u64, role: draw.style.TypeRole, max_width: f32) -> Option<draw.text.Line> needs { draw.text.Measure } {
+    let .Some(line) = cx.fit_entire("${text[..end]}…", role, max_width) else { return .None }
+    line.truncated = true
+    line.is_number = false
+    .Some(line)
+}
+/// Nothing drawn, and whether that hides something.
+priv fn Cx.no_line(cx: Cx, role: draw.style.TypeRole, hides: bool) -> draw.text.Line needs { draw.text.Measure } {
+    let line = draw.text.Measure.shape("", cx.letters(role), .Some(0.0))
+    if hides { line.truncated = true }
+    line
+}
+/// `fit_words`, with an empty line where nothing fits.
+pub fn Cx.fit_whole(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32) -> draw.text.Line needs { draw.text.Measure } {
+    if cx.fit_words(text, role, max_width) is .Some(line) { line } else { cx.no_line(role, !text.is_empty()) }
+}
+/// Several names in one: `Rifles / Tanks`. As many as fit, and how many more there are.
+pub fn Cx.fit_joined(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32) -> draw.text.Line needs { draw.text.Measure } {
+    if cx.fit_entire(text, role, max_width) is .Some(whole) { return whole }
+    let names = std.text.split(text, " / ")
+    let is_named = true
+    for name in names { if name.is_empty() || !is_letter(std.text.decode_char(name, 0).c) { is_named = false } }
+    let kept = if is_named { names.len() } else { 0 }
+    while kept > 1 {
+        kept -= 1
+        let shorter = "${std.text.join(names.view_of()[..kept].to_vec(), " / ")} ${more_label(names.len() - kept)}"
+        if cx.fit_entire(shorter, role, max_width) is .Some(line) { line.truncated = true; return line }
+    }
+    cx.shape(text, role, .Some(max_width))
+}
+
+/// Whether the names of these flags fit, each with its own room, so that they can be told apart.
+pub fn Cx.flag_set(cx: Cx, names: [str], rooms: [f32], role: draw.style.TypeRole) -> FlagSet needs { draw.text.Measure } {
+    if !cx.names { return .Bare }
+    let least = unique_ends(names)
+    for at in 0..names.len() { if !names[at].is_empty() { if cx.least_width(names[at], least[at], role) > rooms[at] { return .Bare } } }
+    .Named
+}
+priv fn least_text(name: str, end: u64) -> str { if end >= name.len() { name.clone() } else { "${name[..end]}…" } }
+priv fn Cx.least_width(cx: Cx, name: str, end: u64, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } { cx.width(least_text(name, end), role) }
+/// The room each name needs at least.
+pub fn Cx.least_widths(cx: Cx, names: [str], role: draw.style.TypeRole) -> Vec<f32> needs { draw.text.Measure } {
+    let least = unique_ends(names)
+    let widths: Vec<f32> = []
+    for at in 0..names.len() { widths.push(cx.least_width(names[at], least[at], role)) }
+    widths
+}
+/// The largest of them. All texts are measured in one call.
+pub fn Cx.least_widest(cx: Cx, names: [str], role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } {
+    let least = unique_ends(names)
+    let texts: Vec<str> = []
+    for at in 0..names.len() { texts.push(least_text(names[at], least[at])) }
+    draw.text.Measure.widest(texts, cx.letters(role))
+}
+/// A name beside its flag; without a flag the name always counts.
+pub fn Cx.fit_beside(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<draw.text.Line> needs { draw.text.Measure } {
+    if flag && (set is .Bare || !cx.names) { .None } else { cx.fit_words(text, role, max_width) }
+}
+
+/// Lines of whole words, `most` at most. Line breaks of the text are kept as long as there is room for them. The last line
+/// is cut behind a word.
+pub fn Cx.wrap_clamped(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32, most: u64) -> Vec<draw.text.Line> needs { draw.text.Measure } {
+    let out: Vec<draw.text.Line> = []
+    if text.is_empty() || max_width <= 0.0 || most == 0 { return out }
+    let paragraphs: Vec<str> = []
+    if most == 1 { paragraphs.push(text.clone()) } else { for line in game.text.lines(text) { if !game.text.trim(line).is_empty() { paragraphs.push("$line") } } }
+    for at in 0..paragraphs.len() {
+        let left = most - out.len()
+        if left == 0 { break }
+        let rest = left == 1 && at + 1 < paragraphs.len()
+        let paragraph = if rest { std.text.join(paragraphs.view_of()[at..].to_vec(), " ") } else { paragraphs[at].clone() }
+        cx.push_fitting(mut out, paragraph, role, max_width, most)
+        if rest { break }
+    }
+    out
+}
+/// A line of which not even one word fits is left out and makes room for another.
+priv fn Cx.push_fitting(cx: Cx, mut out: Vec<draw.text.Line>, text: str, role: draw.style.TypeRole, max_width: f32, most: u64) needs { draw.text.Measure } {
+    let line: str = ""
+    for word in game.text.words(text) {
+        if line.is_empty() { line = "$word"; continue }
+        let longer = "$line $word"
+        if out.len() + 1 < most && cx.width(longer, role) > max_width {
+            if cx.fit_words(line, role, max_width) is .Some(own) { out.push(own) }
+            line = "$word"
+        } else { line = longer }
+    }
+    if cx.fit_words(line, role, max_width) is .Some(own) { out.push(own) }
+}
+/// The words of a text in lines, the last one with all that is left.
+priv fn Cx.broken(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32, most: u64) -> Vec<str> needs { draw.text.Measure } {
+    let lines: Vec<str> = []
+    let line: str = ""
+    for word in game.text.words(text) {
+        if line.is_empty() { line = "$word"; continue }
+        let longer = "$line $word"
+        if lines.len() + 1 < most && cx.width(longer, role) > max_width {
+            lines.push(line)
+            line = "$word"
+        } else { line = longer }
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+/// The same for a name that does not fit in one line: nothing when it does, or when it cannot be broken.
+pub fn Cx.wrap_within(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32, most: u64) -> Vec<draw.text.Line> needs { draw.text.Measure } {
+    let out: Vec<draw.text.Line> = []
+    if most <= 1 || cx.width(text, role) <= max_width { return out }
+    for line in cx.broken(text, role, max_width, most) { if cx.fit_words(line, role, max_width) is .Some(own) { out.push(own) } }
+    if out.len() <= 1 { [] } else { out }
+}
+/// All lines a text needs.
+pub fn Cx.wrap(cx: Cx, text: str, role: draw.style.TypeRole, max_width: f32) -> Vec<draw.text.Line> needs { draw.text.Measure } {
+    let out: Vec<draw.text.Line> = []
+    for line in cx.broken(text, role, max_width, std.u64.MAX) { out.push(draw.text.Measure.shape(line, cx.letters(role), .Some(max_width))) }
+    out
+}
+
+/// Where the base line of a text lies so that it stands in the middle of a row.
+pub fn baseline(top: f32, height: f32, line: draw.text.Line) -> f32 { (draw.marks.midpoint(top, top + height) + draw.marks.midpoint(line.ascent, -line.descent)).round() }

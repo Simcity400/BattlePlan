@@ -1,0 +1,216 @@
+/// Colours of what is recorded and of series. Series that stand side by side get colours that can be told apart, also from
+/// the recorded ones between them, and also in the other half of the theme.
+namespace widget.core
+
+/// The colour of a country or an ideology as the game has it, a slot of the theme's series, or a role of the design.
+@derive(Copy, Eq)
+pub enum Paint { Recorded(draw.marks.Rgba), Series(u8), Role(draw.style.ColourRole) }
+pub fn Paint.rgb(r: u8, g: u8, b: u8) -> Paint { .Recorded(draw.marks.Rgba.of(r, g, b, 255)) }
+pub fn Paint.colour(paint: Paint, tokens: draw.style.Tokens) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    match paint {
+        .Recorded(own) => shown_on(own, tokens.marks, tokens.appearance)
+        .Series(slot) => if tokens.series.slot(slot.to_u64() % std.num.max(tokens.series.len(), 1)) is .Some(own) { draw.marks.Rgba.from_colour(own) } else { draw.marks.Rgba.TRANSPARENT }
+        .Role(role) => draw.marks.Rgba.from_colour(tokens.colour.get(role))
+    }
+}
+pub fn Swatch.colour(swatch: Swatch, tokens: draw.style.Tokens) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    match swatch {
+        .Paint(paint, _) => paint.colour(tokens)
+        .Legend(own, _) => own
+    }
+}
+/// A recorded colour as it can be seen on this ground.
+priv fn shown_on(own: draw.marks.Rgba, ground: draw.style.MarkGround, appearance: draw.style.Appearance) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    let vivid = draw.style.Srgb8 { r: own.r(), g: own.g(), b: own.b() }.with_chroma(appearance.saturation)
+    let seen = if appearance.raw_recorded { vivid } else { ground.floored(vivid) }
+    draw.marks.Rgba.of(seen.r, seen.g, seen.b, own.a())
+}
+
+/// The recorded colours of countries, by the key of their rows.
+pub fn country_paint(colours: std.BTreeMap<str, [u8; 3]>, key: str) -> Option<Paint> {
+    // A row about a part of a country has the part behind the last @ or point of its key.
+    let end = key.len()
+    while end > 0 && key.byte(end - 1) != '@' && key.byte(end - 1) != '.' { end -= 1 }
+    let holder = if end > 0 && key[..end - 1].contains("#") { "${key[..end - 1]}" } else { key.clone() }
+    if colours.get_view(holder) is .Some(own) { .Some(Paint.rgb(own[0], own[1], own[2])) } else { .None }
+}
+/// A slot for a thing without a colour of its own, always the same one.
+pub fn slot_of(key: u64) -> Paint { .Series((key % draw.style.SERIES_SLOTS).to_u8()) }
+pub fn slot_named(name: str) -> u8 { (draw.marks.Key.of(name).bits % draw.style.SERIES_SLOTS).to_u8() }
+
+/// Colours for factions, which the game gives none: the dark theme's series that can all be told apart. Made once.
+@derive(Eq)
+pub struct FactionColours { priv colours: Vec<[u8; 3]> }
+pub fn FactionColours.of(design: draw.style.Design) -> FactionColours needs { sys.maths.C64 } {
+    let theme = design.theme(.Dark)
+    let tokens = draw.style.Tokens.resolved(design, theme, draw.style.Scale.ONE)
+    let book = SeriesColours.new()
+    let slots: Vec<u64> = []
+    while book.first(tokens) is .Some(slot) { slots.push(slot.to_u64()) }
+    // An odd number of them, so that numbers given in steps of two or four still differ.
+    if !slots.is_empty() && slots.len() % 2 == 0 { let _ = slots.try_pop() }
+    let colours: Vec<[u8; 3]> = []
+    for slot in slots { if theme.series.slot(slot) is .Some(own) { colours.push([own.srgb.r, own.srgb.g, own.srgb.b]) } }
+    FactionColours { colours }
+}
+pub fn FactionColours.paint(own: FactionColours, faction: u64) -> Paint {
+    if own.colours.is_empty() { return slot_of(faction) }
+    let rgb = own.colours[faction % own.colours.len()]
+    Paint.rgb(rgb[0], rgb[1], rgb[2])
+}
+
+/// A recorded colour that is on the picture, as this theme and its other half show it.
+@derive(Copy)
+priv struct Fixed { here: draw.style.Srgb8, there: draw.style.Srgb8, seen_here: draw.style.Seen, seen_there: draw.style.Seen }
+/// Hands out the series colours of one picture. Every call gets the same tokens.
+pub struct SeriesColours { priv held: Vec<u64>, priv recorded: Vec<draw.marks.Rgba>, priv fixed: Vec<Fixed> }
+pub fn SeriesColours.new() -> SeriesColours { SeriesColours { held: [], recorded: [], fixed: [] } }
+/// How many series this theme has room for.
+pub fn SeriesColours.room(tokens: draw.style.Tokens) -> u64 needs { sys.maths.C64 } { left_beside([], [], tokens) }
+
+/// Whether the slot can be told apart from all that is given out and all that is recorded.
+priv fn fits(held: [u64], fixed: [Fixed], at: u64, tokens: draw.style.Tokens) -> bool needs { sys.maths.C64 } {
+    let has_partner = tokens.partner.series.len() == tokens.series.len()
+    for other in held {
+        if other == at || !tokens.series.apart(other, at) { return false }
+        if has_partner { if !tokens.partner.series.apart(other, at) { return false } }
+    }
+    for own in fixed {
+        if !tokens.series.apart_from(at, own.seen_here) { return false }
+        if has_partner { if !tokens.partner.series.apart_from(at, own.seen_there) { return false } }
+    }
+    true
+}
+priv fn first_free(held: [u64], fixed: [Fixed], tokens: draw.style.Tokens) -> Option<u64> needs { sys.maths.C64 } {
+    for at in 0..tokens.series.len() { if fits(held, fixed, at, tokens) { return .Some(at) } }
+    .None
+}
+/// Takes in the recorded colours that came since the last slot was given out.
+priv fn settle(mut book: SeriesColours, tokens: draw.style.Tokens) needs { sys.maths.C64 } {
+    if book.recorded.is_empty() { return }
+    let colours = std.mem.replace(mut book.recorded, [])
+    colours.sort_by({ a, b => a.bits.cmp(b.bits) })
+    for own in colours {
+        let near = shown_on(own, tokens.marks, tokens.appearance)
+        let far = shown_on(own, tokens.partner.marks, tokens.appearance)
+        let here = draw.style.Srgb8 { r: near.r(), g: near.g(), b: near.b() }
+        let there = draw.style.Srgb8 { r: far.r(), g: far.g(), b: far.b() }
+        if book.fixed.any({ held => held.here == here && held.there == there }) { continue }
+        let (seen_here, seen_there) = (draw.style.Seen.of(here), draw.style.Seen.of(there))
+        book.fixed.push(Fixed { here, there, seen_here, seen_there })
+    }
+}
+/// The wished slot, if it still fits.
+pub fn SeriesColours.hold(mut book: SeriesColours, slot: u8, tokens: draw.style.Tokens) -> Option<u8> needs { sys.maths.C64 } {
+    settle(mut book, tokens)
+    if tokens.series.is_empty() { return .None }
+    let at = slot.to_u64() % tokens.series.len()
+    if !fits(book.held, book.fixed, at, tokens) { return .None }
+    book.held.push(at)
+    .Some(at.to_u8())
+}
+/// The first slot that fits.
+pub fn SeriesColours.first(mut book: SeriesColours, tokens: draw.style.Tokens) -> Option<u8> needs { sys.maths.C64 } {
+    settle(mut book, tokens)
+    let .Some(at) = first_free(book.held, book.fixed, tokens) else { return .None }
+    book.held.push(at)
+    .Some(at.to_u8())
+}
+/// How many more can be given out.
+pub fn SeriesColours.left(mut book: SeriesColours, tokens: draw.style.Tokens) -> u64 needs { sys.maths.C64 } {
+    settle(mut book, tokens)
+    left_beside(book.held, book.fixed, tokens)
+}
+priv fn left_beside(held: [u64], fixed: [Fixed], tokens: draw.style.Tokens) -> u64 needs { sys.maths.C64 } {
+    let all = held.to_vec()
+    let count: u64 = 0
+    while first_free(all, fixed, tokens) is .Some(at) {
+        all.push(at)
+        count += 1
+    }
+    count
+}
+
+/// Slots for the first of `ranked` that there is room for. Each keeps its wish unless that would leave too few for the
+/// others. Answers the places in `ranked` with their slots, those with their wish first.
+pub fn SeriesColours.deal_ranked(mut book: SeriesColours, ranked: [u8], tokens: draw.style.Tokens) -> Vec<(u64, u8)> needs { sys.maths.C64 } {
+    let eligible = std.num.min(ranked.len(), book.left(tokens))
+    let out: Vec<(u64, u8)> = []
+    let wanting: Vec<u64> = []
+    for n in 0..eligible {
+        let at = ranked[n].to_u64() % std.num.max(tokens.series.len(), 1)
+        let is_kept = false
+        if fits(book.held, book.fixed, at, tokens) {
+            let held = book.held.clone()
+            held.push(at)
+            if left_beside(held, book.fixed, tokens) >= eligible - n - 1 + wanting.len() {
+                book.held = held
+                is_kept = true
+            }
+        }
+        if is_kept { out.push((n, at.to_u8())) } else { wanting.push(n) }
+    }
+    for n in wanting { if book.first(tokens) is .Some(slot) { out.push((n, slot)) } }
+    out
+}
+
+/// The slot of each thing that wished for one; nothing where there was no room.
+@derive(Eq)
+pub struct Dealt<K> { priv slots: Vec<(K, Option<u8>)> }
+pub fn Dealt.slot<K: std.Eq>(dealt: Dealt<K>, key: K) -> Option<Option<u8>> {
+    for given in dealt.slots { if given.0 == key { return .Some(given.1) } }
+    .None
+}
+/// Gives `key` the slot of `leader`, if that one has been dealt with.
+pub fn Dealt.follow<K: std.Eq + std.Clone>(mut dealt: Dealt<K>, key: K, leader: K) -> bool {
+    let .Some(slot) = dealt.slot(leader) else { return false }
+    dealt.slots.push((key.clone(), slot))
+    true
+}
+pub fn Dealt.extend<K: std.Clone>(mut dealt: Dealt<K>, more: Dealt<K>) { for given in more.slots { dealt.slots.push(given.clone()) } }
+/// The paint to draw with: a series that was dealt with has its slot, one without room has none.
+pub fn Dealt.paint<K: std.Eq>(dealt: Dealt<K>, key: K, paint: Paint) -> Option<Paint> {
+    if paint is .Series(_) {
+        if dealt.slot(key) is .Some(given) { return if given is .Some(slot) { .Some(.Series(slot)) } else { .None } }
+    }
+    .Some(paint)
+}
+/// Deals out slots by wish, then what is free. The order is that of the wished slots and the keys, not that of the rows, so
+/// that sorting a table changes no colour. Recorded colours are kept clear of.
+pub fn SeriesColours.deal<K: std.Ord + std.Eq + std.Clone>(mut book: SeriesColours, wanted: [(K, Paint)], tokens: draw.style.Tokens) -> Dealt<K> needs { sys.maths.C64 } {
+    let series: Vec<(u8, K)> = []
+    for wish in wanted {
+        match wish.1 {
+            .Series(slot) => series.push((slot, wish.0.clone()))
+            .Recorded(own) => book.recorded.push(own)
+            .Role(_) => {}
+        }
+    }
+    series.sort_by({ a, b => if a.0 == b.0 { std.Ord.cmp(a.1, b.1) } else { a.0.cmp(b.0) } })
+    let slots: Vec<(K, Option<u8>)> = []
+    for at in 0..series.len() {
+        if at > 0 { if series[at].0 == series[at - 1].0 && series[at].1 == series[at - 1].1 { continue } }
+        slots.push((series[at].1.clone(), book.hold(series[at].0, tokens)))
+    }
+    for own in mut slots { if own.1 is .None { own.1 = book.first(tokens) } }
+    Dealt { slots }
+}
+
+/// `t` of the way from one colour to another, channel by channel.
+pub fn mix(a: draw.marks.Rgba, b: draw.marks.Rgba, t: f32) -> draw.marks.Rgba {
+    draw.marks.Rgba.of(mixed_channel(a.r(), b.r(), t), mixed_channel(a.g(), b.g(), t), mixed_channel(a.b(), b.b(), t), mixed_channel(a.a(), b.a(), t))
+}
+priv fn mixed_channel(x: u8, y: u8, t: f32) -> u8 { (x.to_f32() + (y.to_f32() - x.to_f32()) * t).round().to_u8() }
+/// What is seen where `top` lies on `under`.
+pub fn over(top: draw.marks.Rgba, under: draw.marks.Rgba) -> draw.marks.Rgba {
+    mix(draw.marks.Rgba.of(under.r(), under.g(), under.b(), 255), draw.marks.Rgba.of(top.r(), top.g(), top.b(), 255), top.a().to_f32() / 255.0)
+}
+/// The ink of two that can be read on a filled place, `light` if both can.
+pub fn readable_on(fill: draw.marks.Rgba, light: draw.marks.Rgba, dark: draw.marks.Rgba) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    let on_light = seen_contrast(light, fill)
+    if on_light >= draw.style.text_floor() || on_light >= seen_contrast(dark, fill) { light } else { dark }
+}
+priv fn seen_contrast(ink: draw.marks.Rgba, fill: draw.marks.Rgba) -> f32 needs { sys.maths.C64 } {
+    let shown = over(ink, fill)
+    draw.style.contrast_ratio(draw.style.Srgb8 { r: shown.r(), g: shown.g(), b: shown.b() }, draw.style.Srgb8 { r: fill.r(), g: fill.g(), b: fill.b() })
+}

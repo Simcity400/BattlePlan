@@ -1,0 +1,7 @@
+/// What every widget is made of: its frame, the states of its body, hover cards, legends and the words on them. The families
+/// of widgets have a folder each. A build function reads its arguments and nothing else.
+Package {
+    name: "widget"
+    caps: [.Env, .Fs, .Scheduler]
+    deps: [Dep { name: "value" }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "draw", caps: [.Env, .Fs, .Scheduler] }, Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler] }]
+}

@@ -1,0 +1,154 @@
+/// Drill-downs: the steps from a widget's own subject into its parts, and back. Ids name what is shown: `t:GER` a country,
+/// others as the dataset gives them.
+namespace widget.core
+
+/// A name saved among the ids of a widget begins with this.
+pub const NAME_MARK: str = "n:"
+priv const COUNTRY_MARK: str = "t:"
+
+/// A step into a part. `sibling`: it is shown by another view.
+@derive(Eq)
+pub struct Into { pub ids: Vec<str>, pub name: str, pub title: str, pub sibling: Option<Sibling> = .None }
+@derive(Eq)
+pub struct Sibling { pub view: str, pub options: Vec<(str, str)>, pub hour: Option<i32> = .None }
+
+/// An option that holds nothing as long as something else is chosen, with the words that say so.
+@derive(Eq)
+pub struct HeldOption { pub option: str, pub why: str }
+/// The same with the rows of which one has to be open for it to count.
+@derive(Eq)
+pub struct OptionHold { pub option: str, pub why: str, pub open: Vec<value.RowKey> }
+pub fn OptionHold.held(hold: OptionHold, is_open: value.RowKey -> bool) -> Option<HeldOption> {
+    for key in hold.open { if is_open(key) { return .None } }
+    .Some(HeldOption { option: hold.option.clone(), why: hold.why.clone() })
+}
+
+/// What the shown picture offers: the steps that lead to it and the parts that can be entered.
+@derive(Eq, Default)
+pub struct Drillable { pub trail: Vec<Into>, pub parts: Vec<(str, Into)>, pub share: Option<str>, pub held: Vec<HeldOption>, pub moved: Option<str> }
+pub fn Drillable.part(shown: Drillable, key: str) -> Option<view Into> {
+    for at in 0..shown.parts.len() { if shown.parts[at].0 == key { return .Some(shown.parts[at].1) } }
+    .None
+}
+/// How many ids deep it is.
+pub fn Drillable.reached(shown: Drillable) -> u64 {
+    let ids: u64 = 0
+    for step in shown.trail { ids += step.ids.len() }
+    ids
+}
+
+/// Rows opened and colours given at one level; they end with it.
+@derive(Eq, Default)
+pub struct Kept { pub opened: Vec<str>, pub colours: Vec<(str, u8)> }
+pub fn Kept.is_empty(kept: Kept) -> bool { kept.opened.is_empty() && kept.colours.is_empty() }
+pub fn Kept.colour(kept: Kept, id: str) -> Option<u8> {
+    for given in kept.colours { if given.0 == id { return .Some(given.1) } }
+    .None
+}
+
+/// Where a widget stands: `root` is its own subject, `steps` lead on from there.
+@derive(Eq, Default)
+pub struct Drilling { pub root: Vec<str>, pub label: Option<str>, pub steps: Vec<Into>, pub kept: Kept }
+pub fn Drilling.path(at: Drilling) -> Vec<str> {
+    let path = at.root.clone()
+    for step in at.steps { for id in step.ids { path.push(id.clone()) } }
+    path
+}
+/// The first country on the way.
+pub fn Drilling.country(at: Drilling) -> Option<str> {
+    for id in at.path() { if id.starts_with(COUNTRY_MARK) { return .Some("${id[COUNTRY_MARK.len()..]}") } }
+    .None
+}
+pub fn Drilling.enter(mut at: Drilling, move into: Into) {
+    at.steps.push(into)
+    at.kept = Kept { opened: [], colours: [] }
+}
+/// One level up. Answers whether there was one.
+pub fn Drilling.back(mut at: Drilling, shown: Option<Drillable>) -> bool {
+    let depth = if levels(at, shown) is .Some(below) { below.len() } else { at.steps.len() }
+    at.back_to(shown, depth.saturating_sub(1))
+}
+/// Up to the first `depth` steps below the root.
+pub fn Drilling.back_to(mut at: Drilling, shown: Option<Drillable>, depth: u64) -> bool {
+    at.kept = Kept { opened: [], colours: [] }
+    if levels(at, shown) is .Some(below) {
+        if depth < below.len() {
+            at.steps = below.view_of()[..depth].to_vec()
+            return true
+        }
+    }
+    if shown is .Some(own) {
+        let reached = own.reached()
+        at.keep(reached)
+    }
+    let before = at.steps.len()
+    at.steps.truncate(std.num.min(depth, before.saturating_sub(1)))
+    at.steps.len() < before
+}
+/// The steps of the shown trail below the root, when the trail leads to where the widget stands.
+priv fn levels(at: Drilling, shown: Option<Drillable>) -> Option<Vec<Into>> {
+    let .Some(own) = shown else { return .None }
+    if own.reached() != at.path().len() { .None } else { .Some(below_root(at, own)) }
+}
+priv fn below_root(at: Drilling, shown: Drillable) -> Vec<Into> {
+    let ids: u64 = 0
+    let below: Vec<Into> = []
+    for step in shown.trail {
+        ids += step.ids.len()
+        if ids > at.root.len() { below.push(step.clone()) }
+    }
+    below
+}
+/// Drops the steps behind the first `reached` ids: what they led to is not there any more.
+pub fn Drilling.keep(mut at: Drilling, reached: u64) {
+    let ids = at.root.len()
+    let kept: u64 = 0
+    for step in at.steps {
+        ids += step.ids.len()
+        if ids > reached { break }
+        kept += 1
+    }
+    if kept < at.steps.len() { at.kept = Kept { opened: [], colours: [] } }
+    at.steps.truncate(kept)
+}
+
+/// From ids as they are saved, names among them.
+pub fn Drilling.rooted(saved: [str]) -> Drilling {
+    let label: Option<str> = .None
+    let root: Vec<str> = []
+    for text in saved { if text.starts_with(NAME_MARK) { label = .Some("${text[NAME_MARK.len()..]}") } else { root.push(text.clone()) } }
+    Drilling { root, label, steps: [], kept: Kept { opened: [], colours: [] } }
+}
+/// The same widget at a saved place below its own root.
+pub fn Drilling.holding(at: Drilling, saved: [str]) -> Drilling {
+    let held = Drilling.rooted(saved)
+    let out = Drilling { root: at.root.clone(), label: at.label.clone(), steps: [], kept: Kept { opened: [], colours: [] } }
+    if held.root.len() <= at.root.len() || held.root.view_of()[..at.root.len()].to_vec() != at.root { return out }
+    let name = held.label ?? ""
+    out.steps.push(Into { ids: held.root.view_of()[at.root.len()..].to_vec(), title: name.clone(), name })
+    out
+}
+/// Where it stands, as it is saved: the ids, then the names.
+pub fn Drilling.saved(at: Drilling, shown: Option<Drillable>) -> Vec<str> {
+    let out = at.path()
+    let names: Vec<str> = []
+    let has_trail = if shown is .Some(own) { !own.trail.is_empty() } else { false }
+    if has_trail {
+        if shown is .Some(own) { for step in own.trail { names.push(step.name.clone()) } }
+    } else {
+        if at.label is .Some(label) { names.push(label.clone()) }
+        for step in at.steps { names.push(step.name.clone()) }
+    }
+    for name in names { if !name.is_empty() { out.push("$NAME_MARK$name") } }
+    out
+}
+/// What the frame says about it; nothing at the root.
+pub fn Drilling.frame(at: Drilling, shown: Option<Drillable>) -> Option<Drill> {
+    let below: Vec<Into> = if shown is .Some(own) { below_root(at, own) } else { [] }
+    if below.is_empty() { below = at.steps.clone() }
+    if below.is_empty() { return .None }
+    let last = below[below.len() - 1].clone()
+    let parent: Option<str> = if below.len() > 1 { .Some(below[below.len() - 2].title.clone()) } else { .None }
+    let path = [step.name.clone() for step in below]
+    .Some(if last.sibling is .Some(_) { Drill { title: .None, suffix: " · ${last.title}", parent, path } } else { Drill { title: .Some(last.title.clone()), suffix: "", parent, path } })
+}

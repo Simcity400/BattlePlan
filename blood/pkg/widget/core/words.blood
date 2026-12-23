@@ -1,0 +1,153 @@
+/// The words in a frame: what is shown of how much, the total, and the way back from a drill-down.
+namespace widget.core
+
+priv const SEPARATOR: str = " · "
+
+/// Rows that are shown of all rows, in three lengths: `Top 10 Of 45 Countries`, `Top 10 Of 45`, `Top 10`.
+@derive(Copy, Eq)
+pub enum Cut { Whole, Of, Top }
+/// `top` is there only when rows are left out. `one` and `many` are what a row is.
+@derive(Eq)
+pub struct Count { pub rows: u64, pub top: Option<u64>, pub lowest: bool, pub one: str, pub many: str, pub cut: Cut = .Whole }
+pub fn Count.of(rows: u64, top: Option<u32>, one: str, many: str, lowest: bool) -> Count {
+    let shown: Option<u64> = if top is .Some(most) { if most.to_u64() < rows { .Some(most.to_u64()) } else { .None } } else { .None }
+    Count { rows, top: shown, lowest, one: one.clone(), many: many.clone() }
+}
+pub fn Count.countries(rows: u64, top: Option<u32>, lowest: bool) -> Count { Count.of(rows, top, "Country", "Countries", lowest) }
+priv fn count_text(count: Count) -> str {
+    let rows = value.format.grouped(count.rows)
+    let .Some(top) = count.top else { return "$rows ${if count.rows == 1 { count.one } else { count.many }}" }
+    let lead = "${if count.lowest { "Lowest" } else { "Top" }} ${value.format.grouped(top)}"
+    match count.cut {
+        .Whole => "$lead Of $rows ${count.many}"
+        .Of => "$lead Of $rows"
+        .Top => lead
+    }
+}
+/// The same count in every length it has, the longest first.
+pub fn Count.folds(count: Count) -> Vec<Count> {
+    if count.top is .None { return [count.clone()] }
+    [Count { cut: .Whole, ..count.clone() }, Count { cut: .Of, ..count.clone() }, Count { cut: .Top, ..count.clone() }]
+}
+
+@derive(Copy, Eq)
+pub enum Lead { Top(u32), Chosen }
+/// A piece of what a footer says about its rows.
+@derive(Eq)
+pub enum Phrase { Words(str), Count(Count), Ranked { lead: Option<Lead>, by: Option<str> }, ShareOf(str) }
+pub fn Phrase.text(phrase: Phrase) -> str {
+    match phrase {
+        .Words(words) => words.clone()
+        .Count(count) => count_text(count)
+        .ShareOf(of) => "Share Of $of"
+        .Ranked { lead, by } => {
+            let first = if lead is .Some(known) { lead_text(known) } else { "" }
+            let .Some(measure) = by else { return first }
+            if first.is_empty() { "By $measure" } else { "$first By $measure" }
+        }
+    }
+}
+priv fn lead_text(lead: Lead) -> str { match lead { .Top(n) => "Top $n", .Chosen => "Chosen Countries" } }
+/// The same phrase where only `shown` of the `chosen` rows fit.
+pub fn Phrase.shown_top(phrase: Phrase, chosen: u32, shown: u32) -> Phrase {
+    if phrase is .Ranked { lead: .Some(.Top(top)), by } { if top == chosen { return .Ranked { lead: .Some(.Top(shown)), by: by.clone() } } }
+    phrase.clone()
+}
+pub fn phrases_text(phrases: [Phrase]) -> str {
+    let out: str = ""
+    for phrase in phrases {
+        let words = phrase.text()
+        if words.is_empty() { continue }
+        if !out.is_empty() { out.push(SEPARATOR) }
+        out.push(words)
+    }
+    out
+}
+
+/// A total under the rows. `sent` is what went out, where the total has both ways.
+@derive(Eq)
+pub struct Total { pub figure: value.Value<value.number.Fixed>, pub format: value.format.Format, pub unit: Option<str> = .None, pub sent: Option<value.Value<value.number.Fixed>> = .None }
+pub fn Total.is_shown(total: Total) -> bool { !total.figure.is_absent() }
+/// The same total, said to be of all rows and not only of those shown.
+pub fn Total.of_all(total: Total, all: Option<u64>) -> Total {
+    let .Some(rows) = all else { return total.clone() }
+    let tail = "In All ${value.format.grouped(rows)}"
+    Total { unit: .Some(if total.unit is .Some(unit) { "$unit $tail" } else { tail }), ..total.clone() }
+}
+/// A word of a total and whether it is a figure.
+@derive(Eq)
+pub struct TotalWord { pub text: str, pub is_figure: bool }
+@derive(Copy, Eq)
+priv enum Way { Drawn, Compact, Spoken }
+pub fn Total.words(total: Total, compact: bool) -> Vec<TotalWord> needs { value.missing.Met } { total_words(total, if compact { .Compact } else { .Drawn }) }
+pub fn Total.text(total: Total) -> str needs { value.missing.Met } { std.text.join([word.text.clone() for word in total_words(total, .Drawn)], " ") }
+pub fn Total.spoken(total: Total) -> str needs { value.missing.Met } { std.text.join([word.text.clone() for word in total_words(total, .Spoken)], " ") }
+priv fn total_words(total: Total, way: Way) -> Vec<TotalWord> needs { value.missing.Met } {
+    let out: Vec<TotalWord> = [TotalWord { text: "Total", is_figure: false }]
+    if total.sent is .Some(sent) {
+        out.push(TotalWord { text: "In", is_figure: false })
+        push_figure(mut out, total.figure, value.format.to_magnitude(total.figure, total.format), way)
+        out.push(TotalWord { text: "·", is_figure: false })
+        out.push(TotalWord { text: "Out", is_figure: false })
+        push_figure(mut out, sent, value.format.to_magnitude(sent, total.format), way)
+    } else {
+        if total.figure.is_absent() { return out }
+        push_figure(mut out, total.figure, total.format, way)
+    }
+    if total.unit is .Some(unit) { out.push(TotalWord { text: unit.clone(), is_figure: false }) }
+    out
+}
+priv fn push_figure(mut out: Vec<TotalWord>, figure: value.Value<value.number.Fixed>, format: value.format.Format, way: Way) needs { value.missing.Met } {
+    let .Some(x) = figure.figure() else { return }
+    let full = value.format.printed(figure, format)
+    let text = if way is .Spoken { full.spoken.clone() } else { full.drawn.clone() }
+    if way is .Compact && !full.look.is_missing() {
+        if (try value.format.format_compact(x, format)) is .Ok(short) {
+            if short.compacted { text = if figure is .Part { bound: .AtLeast, .. } { "${short.text}${value.format.AT_LEAST}" } else { short.text.clone() } }
+        }
+    }
+    out.push(TotalWord { text, is_figure: true })
+}
+
+/// What stands under the rows of a widget. `scope` is empty where nothing is said.
+@derive(Eq, Default)
+pub struct Foot { pub scope: Option<Vec<Phrase>>, pub total: Option<Total>, pub all: Option<u64>, pub share: Option<str> }
+/// How many lines it takes.
+pub fn Foot.rows(foot: Foot) -> u64 { if foot.scope is .Some(_) { return 1 }; if foot.total is .Some(total) { if total.is_shown() { return 1 } }; 0 }
+/// The phrases of a widget and those that were counted for it, without saying anything twice.
+pub fn joined_scope(scope: Option<Vec<Phrase>>, counted: Option<Vec<Phrase>>) -> Option<Vec<Phrase>> {
+    let .Some(own) = scope else { return counted.clone() }
+    let .Some(more) = counted else { return scope.clone() }
+    let all = own.clone()
+    for piece in more {
+        let words = piece.text()
+        if !own.any({ held => held.text() == words || is_named_in(held, words) }) { all.push(piece.clone()) }
+    }
+    .Some(all)
+}
+/// Whether a phrase already says this noun.
+priv fn is_named_in(own: Phrase, noun: str) -> bool {
+    match own {
+        .Count(count) => count.many == noun
+        .Words(words) => {
+            let space = words.find(" ") ?? return false
+            let number: Option<u64> = try std.num.parse_u64(words[..space])
+            number is .Some(_) && words[space + 1..] == noun
+        }
+        .Ranked { lead, by } => if lead is .Some(_) { by == .Some(noun.clone()) } else { false }
+        .ShareOf(of) => of == noun
+    }
+}
+
+/// Where a drill-down has led: the title it gives the frame, and the names on the way.
+@derive(Eq)
+pub struct Drill { pub title: Option<str>, pub suffix: str, pub parent: Option<str>, pub path: Vec<str> }
+pub const BACK_TO: str = "Back To"
+pub const PATH_STEP: str = " › "
+pub fn Drill.title_in(drill: Drill, frame: str) -> str { "${drill.title ?? frame.clone()}${drill.suffix}" }
+pub fn Drill.back(drill: Drill, frame: str) -> str { "$BACK_TO ${drill.parent ?? frame.clone()}" }
+pub fn Drill.path_in(drill: Drill, frame: str) -> str {
+    let out = frame.clone()
+    for step in drill.path { out.push("$PATH_STEP$step") }
+    out
+}

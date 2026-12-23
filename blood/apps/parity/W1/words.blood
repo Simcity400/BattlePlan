@@ -1,0 +1,260 @@
+/// The twin of reference_words.rs: the words of frames, drill-downs and hover cards.
+namespace parity.w1
+
+priv const NOUNS: [str; 4] = ["Countries", "Rows", "Armies", "Lines"]
+priv fn maybe_number(mut d: Draws, below: u64) -> Option<u32> { if d.one_in(3) { .None } else { .Some(d.below(below).to_u32()) } }
+
+priv fn a_count(mut d: Draws) -> widget.core.Count {
+    let rows = d.below(3000)
+    let top = maybe_number(mut d, 60)
+    let noun = NOUNS[d.below(4)].clone()
+    widget.core.Count.of(rows, top, "One", noun, d.one_in(3))
+}
+priv fn a_phrase(mut d: Draws) -> widget.core.Phrase {
+    match d.below(5) {
+        0 => .Count(a_count(mut d))
+        1 => {
+            let lead: Option<widget.core.Lead> = if d.one_in(3) { .None } else if d.one_in(3) { .Some(.Chosen) } else { .Some(.Top(d.below(12).to_u32())) }
+            let by: Option<str> = if d.one_in(3) { .None } else { .Some(NOUNS[d.below(4)].clone()) }
+            .Ranked { lead, by }
+        }
+        2 => .ShareOf(NOUNS[d.below(4)].clone())
+        3 => {
+            let n = d.below(20)
+            .Words("$n ${NOUNS[d.below(4)]}")
+        }
+        _ => .Words(said(mut d))
+    }
+}
+priv fn a_scope(mut d: Draws) -> Option<Vec<widget.core.Phrase>> {
+    if d.one_in(3) { return .None }
+    let n = d.below(4)
+    let phrases: Vec<widget.core.Phrase> = []
+    for _ in 0..n { phrases.push(a_phrase(mut d)) }
+    .Some(phrases)
+}
+priv fn scope_text(x: Option<Vec<widget.core.Phrase>>) -> str { if x is .Some(own) { "${own.len()}=${widget.core.phrases_text(own)}" } else { "-" } }
+priv fn total_text(words: [widget.core.TotalWord]) -> str { std.text.join(["[${word.text}${p(word.is_figure)}]" for word in words], "") }
+priv fn mark_text(x: widget.core.TimeMark) -> str {
+    match x {
+        .None => "none"
+        .Dot => "dot"
+        .LiveClock => "live"
+        .Glyph(icon) => icon.name()
+        .Spinner => "spinner"
+    }
+}
+priv fn frames(mut d: Draws, mut out: str) needs { value.missing.Met } {
+    for _ in 0..12000 {
+        let count = a_count(mut d)
+        out.push("count ${std.text.join([widget.core.Phrase.Count(fold.clone()).text() for fold in count.folds()], "|")}\n")
+        let phrase = a_phrase(mut d)
+        let chosen = d.below(12).to_u32()
+        out.push("phrase ${phrase.text()} ${phrase.shown_top(chosen, d.below(12).to_u32()).text()}\n")
+        let a = a_scope(mut d)
+        let b = a_scope(mut d)
+        out.push("scope ${scope_text(a)} ${scope_text(widget.core.joined_scope(a, b))}\n")
+        let figure = recorded(mut d)
+        let format = a_format(mut d)
+        let unit = maybe(mut d)
+        let sent: Option<value.Value<value.number.Fixed>> = if d.one_in(3) { .None } else { .Some(recorded(mut d)) }
+        let all: Option<u64> = if d.one_in(3) { .None } else { .Some(d.below(5000)) }
+        let total = widget.core.Total { figure, format, unit, sent }.of_all(all)
+        out.push("total ${total.is_shown()} ${total.text()} ${total.spoken()} ${total_text(total.words(true))} ${total_text(total.words(false))}\n")
+        let under: Option<widget.core.Total> = if d.one_in(3) { .None } else { .Some(total) }
+        out.push("foot ${widget.core.Foot { scope: a, total: under, all: .None, share: .None }.rows()}\n")
+        let hour = d.hour()
+        let end = hour + d.below(20000).to_i32()
+        let time: widget.core.ShownTime = match d.below(8) {
+            0 => .Live { playing: true }
+            1 => .Campaign
+            2 => .Pinned { hour: .Some(hour) }
+            3 => .Pinned { hour: .None }
+            4 => .Range { span: .Some(value.body.Span { first: hour, last: end }) }
+            5 => .Range { span: .None }
+            6 => .Held { hour: if end % 5 == 0 { 7 } else { hour } }
+            _ => .Reading { hour, spinner: end % 2 == 0 }
+        }
+        out.push("time ${time.label()}|${time.short()}|${time.shortest()}|${time.compact()}\n")
+        out.push("mark ${mark_text(time.mark())} ${mark_text(time.mark_in(false, .Full))} ${mark_text(time.mark_in(false, .Icon))} ${mark_text(time.mark_in(true, .Compact))}\n")
+        let title = maybe(mut d)
+        let suffix = said(mut d)
+        let parent = maybe(mut d)
+        let steps = d.below(4)
+        let path: Vec<str> = []
+        for _ in 0..steps { path.push(said(mut d)) }
+        let drill = widget.core.Drill { title, suffix, parent, path }
+        out.push("drill ${drill.title_in("Frame")}|${drill.back("Frame")}|${drill.path_in("Frame")}\n")
+    }
+}
+
+priv const IDS: [str; 7] = ["t:GER", "t:SOV", "a", "b", "f:1", "n:Name", "n:"]
+priv fn some_ids(mut d: Draws, most: u64, kinds: u64) -> Vec<str> {
+    let count = d.below(most + 1)
+    let ids: Vec<str> = []
+    for _ in 0..count { ids.push(IDS[d.below(kinds)].clone()) }
+    ids
+}
+priv fn a_step(mut d: Draws) -> widget.core.Into {
+    let ids = some_ids(mut d, 3, 5)
+    let name = said(mut d)
+    let title = said(mut d)
+    let sibling: Option<widget.core.Sibling> = if d.one_in(4) { .Some(widget.core.Sibling { view: "view", options: [("a", "b")] }) } else { .None }
+    widget.core.Into { ids, name, title, sibling }
+}
+priv fn place_text(x: widget.core.Drilling) -> str {
+    let steps = ["${std.text.join(step.ids, ",")}:${step.name}:${step.title}" for step in x.steps]
+    "${std.text.join(x.path(), ",")} ${x.label ?? "-"} [${std.text.join(steps, "|")}] ${x.kept.is_empty()}"
+}
+priv const OPEN: [str; 4] = ["a", "b", "c", "d"]
+priv fn drills(mut d: Draws, mut out: str) {
+    for _ in 0..12000 {
+        let saved = some_ids(mut d, 4, 7)
+        let at = widget.core.Drilling.rooted(saved)
+        out.push("rooted ${place_text(at)}\n")
+        let more: Vec<str> = []
+        if d.one_in(2) {
+            more = saved.clone()
+            more.push("b")
+            more.push("n:Deep")
+        } else { more = some_ids(mut d, 4, 7) }
+        out.push("holding ${place_text(at.holding(more))}\n")
+        let steps = d.below(4)
+        for _ in 0..steps { at.enter(a_step(mut d)) }
+        at.kept.colours.push(("a", 3))
+        at.kept.opened.push("b")
+        out.push("kept ${p(at.kept.colour("a"))} ${at.kept.opened.contains("b")} ${at.country() ?? "-"}\n")
+        let trail: Vec<widget.core.Into> = []
+        if d.one_in(2) {
+            trail.push(widget.core.Into { ids: at.root.clone(), name: "Root", title: "Root" })
+            for step in at.steps { trail.push(step.clone()) }
+            if d.one_in(3) { let _ = trail.try_pop() }
+        } else {
+            let count = d.below(5)
+            for _ in 0..count { trail.push(a_step(mut d)) }
+        }
+        let part = a_step(mut d)
+        let own = widget.core.Drillable { trail, parts: [("x", part)], share: .None, held: [], moved: .None }
+        let shown: Option<widget.core.Drillable> = if d.one_in(4) { .None } else { .Some(own) }
+        out.push(if shown is .Some(held) { "shown ${held.reached()} ${if held.part("x") is .Some(into) { into.name.clone() } else { "-" }}\n" } else { "shown 0 -\n" })
+        out.push("saved ${std.text.join(at.saved(shown), "|")}\n")
+        out.push("frame ${if at.frame(shown) is .Some(x) { "${x.title_in("F")}|${x.back("F")}|${x.path_in("F")}" } else { "-" }}\n")
+        let back = at.clone()
+        let went = back.back(shown)
+        out.push("back $went ${place_text(back)}\n")
+        let to = at.clone()
+        let got = to.back_to(shown, d.below(4))
+        out.push("to $got ${place_text(to)}\n")
+        let kept = at.clone()
+        kept.keep(d.below(8))
+        out.push("keep ${place_text(kept)}\n")
+        let open = OPEN[d.below(4)].clone()
+        let hold = widget.core.OptionHold { option: "option", why: "why", open: [value.RowKey.of("a"), value.RowKey.of("b")] }
+        out.push("held ${hold.held({ key => key.text == open }).is_some()}\n")
+    }
+}
+
+priv const TIP_WORDS: [str; 12] = ["1,000", "1000.0", "5%", "5.0%", "", " ", "Panzer III", "infantry_equipment_1", "mio.trait", "1.5", "12 kt", "1 Jan 1936"]
+priv fn a_word(mut d: Draws) -> str { TIP_WORDS[d.below(12)].clone() }
+priv fn some_words(mut d: Draws, most: u64) -> Vec<str> {
+    let count = d.below(most + 1)
+    let words: Vec<str> = []
+    for _ in 0..count { words.push(a_word(mut d)) }
+    words
+}
+priv fn an_of(mut d: Draws) -> widget.core.Of {
+    match d.below(4) {
+        0 => widget.core.Of.name()
+        1 => widget.core.Of.sub()
+        2 => widget.core.Of.field("cost")
+        _ => widget.core.Of { row: .Some(value.RowKey.of("r")), field: "cost", part: .Some(said(mut d)) }
+    }
+}
+priv fn a_tip(mut d: Draws) -> widget.core.TipValue {
+    match d.below(10) {
+        0 => .NotRecorded
+        1 => .NotApplicable
+        2 => .Pending
+        3 => .Text(a_word(mut d))
+        4 => .List(widget.core.Listed.of(some_words(mut d, 6)))
+        5 => {
+            let from = a_word(mut d)
+            .Pair(widget.core.Pair { from, to: a_word(mut d) })
+        }
+        6 => {
+            let count = a_word(mut d)
+            .WithCount { count, figure: a_word(mut d) }
+        }
+        7 => {
+            let one = a_word(mut d)
+            let other = a_word(mut d)
+            let first = a_word(mut d)
+            .Comparison { heads: (one, other), figures: (first, a_word(mut d)), tones: (.Default, .Muted) }
+        }
+        _ => .Figure(a_word(mut d))
+    }
+}
+priv const LABELS: [str; 3] = ["Cost", "Fuel", "Name"]
+priv const UNITS: [str; 3] = ["kt", "%", ""]
+priv fn a_day(mut d: Draws, step: i32) -> Option<i32> { if d.one_in(3) { .None } else { .Some(60_759_360 + d.below(3).to_i32() * step) } }
+priv fn a_row(mut d: Draws) -> widget.core.TipRow {
+    let label = if d.one_in(4) { "" } else { LABELS[d.below(3)].clone() }
+    let tip = a_tip(mut d)
+    let of: Option<widget.core.Of> = if d.one_in(3) { .None } else { .Some(an_of(mut d)) }
+    let hour = a_day(mut d, 24)
+    let aside: Option<(widget.core.Of, str)> = .None
+    if d.one_in(4) {
+        let about = an_of(mut d)
+        aside = .Some((about, a_word(mut d)))
+    }
+    let seen = d.one_in(9)
+    let indent = d.one_in(5)
+    let art: Option<value.Art> = if d.one_in(4) { .Some(value.Art.of("a", "b")) } else { .None }
+    let swatch: Option<widget.core.Swatch> = if d.one_in(4) { .Some(.Paint(.Series(d.below(2).to_u8()), .Dot)) } else { .None }
+    widget.core.TipRow { label, tip, of, hour, aside, seen, indent, art, swatch, date: a_day(mut d, 20) }
+}
+priv fn row_text(x: widget.core.TipRow) -> str { "[${x.label}=${x.tip.text()}${p(x.tip.is_missing())} ${p(x.hour)} ${x.stands_for()} ${if x.aside is .Some(aside) { aside.1.clone() } else { "-" }}]" }
+priv fn push_card(mut out: str, tip: widget.core.Tooltip) {
+    let head = tip.heading()
+    out.push("card ${head.title}|${p(head.sub)}|${p(head.dated)}|${tip.adds()} ${tip.title_seen} ${tip.hour_seen}\n")
+    out.push("lines ${std.text.join([row_text(x) for x in tip.lines(std.u64.MAX)], "")}\n")
+    out.push("short ${std.text.join(["${row_text(x)}${p(tip.row_hour(x))}" for x in tip.lines(2)], "")}\n")
+}
+priv fn cards(mut d: Draws, mut out: str) {
+    let here = draw.marks.Rect.of(1.0, 2.0, 30.0, 40.0)
+    for _ in 0..16000 {
+        let seen = widget.core.Seen.new()
+        let facts = d.below(5)
+        for _ in 0..facts {
+            let of = an_of(mut d)
+            seen.shows(of, a_word(mut d))
+        }
+        if d.one_in(2) { seen.hour = .Some(60_759_360) }
+        let both = widget.core.Seen.new()
+        both.shows(widget.core.Of.name(), "5%")
+        both.extend(seen)
+        out.push("seen ${std.text.join(both.printed(), "|")}\n")
+        let title = a_word(mut d)
+        let hour = a_day(mut d, 24)
+        let count = d.below(7)
+        let rows: Vec<widget.core.TipRow> = []
+        for _ in 0..count { rows.push(a_row(mut d)) }
+        for x in rows { out.push("row ${seen.dated(x)} ${seen.shows_row(x)} ${x.tip.with_unit(UNITS[x.label.len() % 3]).text()}\n") }
+        let sub: Option<str> = if d.one_in(3) { .None } else { .Some(a_word(mut d)) }
+        let tip = widget.core.Tooltip { title, hour, rows: rows.clone(), anchor: here, sub, label: .Some(here) }
+        push_card(mut out, tip)
+        push_card(mut out, tip.beyond(seen))
+        push_card(mut out, tip.shown_at(60_759_360).told())
+        let all = widget.core.Tooltip.naming_all(rows, here).moved(2.5, -1.0)
+        out.push("all ${all.names_all} ${p(all.anchor.x0)} ${std.text.join([row_text(x) for x in all.rows], "")}\n")
+        if rows.len() > 1 {
+            let first = rows[0].clone()
+            let done = first.attach_count(rows[1], "Cost", "Unit", "Units")
+            out.push("count $done ${row_text(first)}\n")
+        }
+        let x = recorded(mut d)
+        out.push("tone ${std.arena.Ordinal.index(widget.core.Tone.balance(x))} ${std.arena.Ordinal.index(widget.core.Tone.for_amount(.Warning, x))}\n")
+        let list = widget.core.Listed.of(some_words(mut d, 5))
+        out.push("listed ${list.capped(d.below(4)).text()}\n")
+    }
+}

@@ -2,5 +2,6 @@
 Package {
     name: "parity_w1"
     entry: "parity.w1.main"
-    deps: [Dep { name: "value" }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "uint", source: .Blood }]
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [Dep { name: "value" }, Dep { name: "widget", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "draw", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "uint", source: .Blood }]
 }
