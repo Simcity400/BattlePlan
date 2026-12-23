@@ -1,0 +1,53 @@
+/// What holds for a table whatever its rows are.
+namespace record.tables
+
+/// The table with this number, if this build knows it.
+pub fn Table.of(id: u16) -> Option<Table> { if id.to_u64() < TABLE_COUNT { .Some(std.arena.Ordinal.of(id.to_u64())) } else { .None } }
+
+pub fn Table.id(table: Table) -> u16 { std.arena.Ordinal.index(table).to_u16() }
+
+/// As the recording writes it, for example "DivisionEquipment".
+pub fn Table.name(table: Table) -> str { record.file.TABLE_NAMES[std.arena.Ordinal.index(table)].clone() }
+
+/// "division equipment", for sentences that people read.
+pub fn Table.words(table: Table) -> str {
+    let name = Table.name(table)
+    let words: str = ""
+    for at in 0..name.len() {
+        let letter = name.byte(at)
+        let before = if at == 0 { 0u8 } else { name.byte(at - 1) }
+        let after = if at + 1 == name.len() { 0u8 } else { name.byte(at + 1) }
+        let starts = is_upper(letter) && (is_lower(before) || is_digit(before) || (is_upper(before) && is_lower(after)))
+        if starts || (is_digit(letter) && (is_upper(before) || is_lower(before))) { words.push(" ") }
+        words.push(std.text.ascii_lower_str(name[at..at + 1]))
+    }
+    words
+}
+
+/// "hit points of divisions"
+pub fn Table.field_words(table: Table, field: str) -> str { "${field.replace("_", " ")} of ${Table.words(table)}" }
+
+priv fn is_upper(letter: u8) -> bool { letter >= 'A' && letter <= 'Z' }
+priv fn is_lower(letter: u8) -> bool { letter >= 'a' && letter <= 'z' }
+priv fn is_digit(letter: u8) -> bool { letter >= '0' && letter <= '9' }
+
+/// Worked out from other tables by the recorder. The rest is read from the game.
+pub fn Table.is_derived(table: Table) -> bool {
+    let id = Table.id(table)
+    (id >= 422 && id <= 514) || id == 518 || (id >= 526 && id <= 528) || id == 531 || id == 532
+}
+
+/// Rows that are only ever added, each with the hour it came. The rows of any other table are a state that changes.
+pub fn Table.is_log(table: Table) -> bool {
+    table is .CombatLogBattleModifiers | .OperationCompletions | .PeaceSettlements | .LandCombatResults | .LandCombatResultObservers
+        | .DestroyedDivisions | .NavalResultSources | .AirLossEvents | .BuildingBombingDamage | .NuclearStrikes | .MarketEvents
+        | .VariantChanges | .DivisionEvents | .LeaderBattles | .LeaderTraitGains | .LeaderCommands | .PowerSpendDays
+        | .PowerSpendPayments | .PowerSpendGains
+}
+
+/// Recordings of format 1 do not name these six, because nobody read them then. They answer "not recorded", as they do
+/// in the later formats, never "not in this session".
+pub fn Table.unknown_to_format_1(table: Table) -> bool {
+    table is .ProductionLineConversions | .SubunitDesigns | .ArmyGroupTotals | .TemperatureContent | .CountryEquipmentModules
+        | .EquipmentAvailability
+}
