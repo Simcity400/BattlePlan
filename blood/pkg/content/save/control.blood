@@ -31,7 +31,7 @@ priv fn check_states(save: content.save.Save, membership: content.save.PartialMa
     if stray is .Some(id) { fail content.save.invalid("save state $id has no membership in the verified content") }
 }
 
-pub fn Save.state_control_emissions(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<StateControlEmission> fails { content.Failure } {
+pub fn content.save.Save.state_control_emissions(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<StateControlEmission> fails { content.Failure } {
     check_states(save, membership)?
     let ids: std.BTreeSet<u32> = std.BTreeSet.new()
     membership.known_states.for_each { id => let _ = ids.insert(id) }
@@ -53,7 +53,7 @@ priv fn emission(save: content.save.Save, id: u32) -> StateControlEmission fails
     .Positive(StateControl { id, owner: owner.clone(), controller, controller_explicit: state.controller is .Some(_) })
 }
 
-pub fn Save.province_control(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<ProvinceControl> fails { content.Failure } {
+pub fn content.save.Save.province_control(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<ProvinceControl> fails { content.Failure } {
     check_states(save, membership)?
     let stray: Option<u32> = .None
     save.provinces.for_each { id, _ => if stray is .None && (id == 0 || !membership.provinces.contains(id)) { stray = .Some(id) } }

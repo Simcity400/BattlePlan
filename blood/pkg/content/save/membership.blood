@@ -65,6 +65,6 @@ priv fn membership_of(provinces: Vec<u32>, states: content.map.states.States, no
     }
     let result: std.BTreeMap<u32, ProvinceMembership> = std.BTreeMap.new()
     owners.for_each { province, owner => result.insert(province, if doubtful.get_cloned(province) is .Some(claimed) { .Unknown(claimed) } else { .Known(owner) }) }
-    PartialMapMembership { provinces: result, known_states: known, excluded_states: excluded, notes }
+    PartialMapMembership { provinces: result, known_states: known, excluded_states: excluded, notes: notes.clone() }
 }
 priv fn provinces_of(states: content.map.states.States, id: u32) -> Vec<u32> { if states.get(id) is .Some(state) { state.provinces.clone() } else { [] } }
