@@ -106,12 +106,10 @@ fn BadWays.add(mut ways: BadWays, route: u64, countries: [u32; 2]) needs { engin
     }
 }
 
-priv const AREA_ROUTE_WEIGHT: engine.memory.Moved<engine.world.StrategicRegion, i32> = engine.memory.Moved { original: engine.world.StrategicRegion.ROUTE_WEIGHT.offset }
-
 /// Pushes how much the game minds sending convoys through each strategic region.
 pub fn ResourceMap.walk_region_weights(game_state: u64, mut output: Vec<RegionWeightRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let areas = need(engine.memory.List.read(plus(game_state, engine.world.GameState.STRATEGIC_REGIONS.offset, MAP_OVERFLOW)?, 8), "strategic region roster unreadable")?
-    let weight_at = AREA_ROUTE_WEIGHT.now()
+    let weight_at = engine.world.StrategicRegion.ROUTE_WEIGHT.now()
     areas.pages("strategic region roster slot unreadable") { _first, page =>
         for pointer in page { if pointer != 0 { engine.memory.Memory.hint(pointer.wrapping_add(weight_at.offset), 4) } }
         for pointer in page {
@@ -119,7 +117,7 @@ pub fn ResourceMap.walk_region_weights(game_state: u64, mut output: Vec<RegionWe
             let area = the<engine.world.StrategicRegion>(pointer)
             let lost = "strategic region route weight unreadable"
             if need(engine.memory.read<u64>(pointer), lost)? != site(engine.world.StrategicRegion.VTABLE_RVA, NO_MODULE)? { return refuse("strategic region vtable mismatch")? }
-            output.push(RegionWeightRow { area: area.expect(engine.world.StrategicRegion.ID, lost)?, weight: area.expect(weight_at, lost)? })
+            output.push(RegionWeightRow { area: area.expect(engine.world.StrategicRegion.ID, lost)?, weight: area.expect(weight_at, lost)?.to_i32() })
         }
     }?
 }

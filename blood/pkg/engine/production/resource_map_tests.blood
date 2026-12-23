@@ -238,11 +238,11 @@ test "an area has its weight, and an empty place none" {
         for (at, id, weight) in [(YARD + 0x100, 501u32, 12i32), (YARD + 0x200, 7, -3)] {
             works.table(at, engine.world.StrategicRegion.VTABLE_RVA)
             works.u32(at + engine.world.StrategicRegion.ID.offset, id)
-            works.i32(at + AREA_ROUTE_WEIGHT.original + more, weight)
+            works.i32(at + engine.world.StrategicRegion.ROUTE_WEIGHT.original + more, weight)
         }
         let sites = if is_later { PLANTED_LATER } else { PLANTED }
         assert area_weights(works, [], sites) == .Ok([RegionWeightRow { area: 501, weight: 12 }, RegionWeightRow { area: 7, weight: -3 }])
-        assert why(area_weights(works, [YARD + 0x200 + AREA_ROUTE_WEIGHT.original + more], sites)) == "strategic region route weight unreadable"
+        assert why(area_weights(works, [YARD + 0x200 + engine.world.StrategicRegion.ROUTE_WEIGHT.original + more], sites)) == "strategic region route weight unreadable"
         works.table(YARD + 0x200, engine.parts.ResourceMap.ROUTE_VTABLE_RVA)
         assert why(area_weights(works, [], sites)) == "strategic region vtable mismatch"
     }
