@@ -6,7 +6,7 @@ use widget_core::art::{art_toned, flag, missing as art_missing};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::flag::Tone;
 use widget_core::model::Cell;
-use widget_core::paint::{band, focus_ring, hatch};
+use widget_core::paint::{focus_ring, hatch, hover_band};
 use widget_core::{Format, FormatOptions, Formatted, Out, TextValue, Value};
 use widget_models::upgrades::{Branch, Figure, Held, Upgrade, UpgradesModel};
 
@@ -287,6 +287,13 @@ fn tally_pieces(held: &Value, of: &Value, cx: &Ctx<'_>) -> Vec<Piece> {
     vec![shown(&held, st.tally_font, st.figure_ink, cx), Piece::new(" / ", st.tally_font, st.of_ink), Piece::new(count(of).drawn, st.tally_font, st.of_ink)]
 }
 
+fn light(out: &mut Out<UpgradesTarget>, key: Key, rect: Rect, cx: &Ctx<'_>) {
+    let body = Key::of("body");
+    let slot = out.b.select_slot(body);
+    hover_band(out, key, (body, slot), rect, cx.styles.upgrades.hover_band, cx);
+    out.still();
+}
+
 type Lit<'a> = (Option<&'a UpgradesTarget>, Option<&'a UpgradesTarget>);
 
 fn branch_row(model: &UpgradesModel, l: &UpgradesLayout, (row, branch): (&super::layout::Row, &Branch), (hover, focus): Lit<'_>, cx: &Ctx<'_>, out: &mut Out<UpgradesTarget>) {
@@ -297,7 +304,7 @@ fn branch_row(model: &UpgradesModel, l: &UpgradesLayout, (row, branch): (&super:
     let label = row.label.translate(0.0, off);
     let target = UpgradesTarget::Branch(branch.key.clone());
     if hover == Some(&target) {
-        band(out, k.child("hover"), label, st.hover_band, cx);
+        light(out, k.child("lit"), label, cx);
     }
     if focus == Some(&target) {
         focus_ring(out, k.child("focus"), label, cx);
@@ -335,7 +342,7 @@ fn branch_row(model: &UpgradesModel, l: &UpgradesLayout, (row, branch): (&super:
         let hit = slot.hit.translate(0.0, off);
         let art = slot.art.translate(0.0, off);
         if hover == Some(&target) {
-            band(out, uk.child("hover"), hit, st.hover_band, cx);
+            light(out, uk.child("lit"), hit, cx);
         }
         if focus == Some(&target) {
             focus_ring(out, uk.child("focus"), hit, cx);

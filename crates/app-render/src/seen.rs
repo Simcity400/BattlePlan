@@ -255,7 +255,8 @@ impl Seen {
                         drawn_sibling = crate::catalogue::drawn(app.pages().catalogue(), placed, &sibling);
                     }
                     let drawn_view = (open == Some(widget.placement)).then(|| dashboard.drawn_view(at)).flatten();
-                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view, sibling: drawn_sibling })
+                    let names_countries = open != Some(widget.placement) || dashboard.names_countries(at);
+                    Some(Spot { names_countries, placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view, sibling: drawn_sibling })
                 })
                 .collect();
         }

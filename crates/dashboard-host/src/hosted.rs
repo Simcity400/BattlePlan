@@ -1155,6 +1155,10 @@ where
         self.panel.drilling().clone()
     }
 
+    fn names_countries(&self) -> bool {
+        self.panel.names_countries()
+    }
+
     fn held(&self) -> Vec<widget_core::HeldOption> {
         self.before.as_ref().map_or_else(|| self.panel.held_options(), |before| before.held())
     }
@@ -1525,7 +1529,7 @@ where
             return before.tooltip();
         }
         let rect = self.placement.rect;
-        self.panel.tooltip().map(|tip| Tooltip { anchor: Rect::new(tip.anchor.x0 + rect.x0, tip.anchor.y0 + rect.y0, tip.anchor.x1 + rect.x0, tip.anchor.y1 + rect.y0), ..tip })
+        self.panel.tooltip().map(|tip| tip.translate(rect.x0, rect.y0))
     }
 
     fn wants(&self) -> &[(std::sync::Arc<str>, scene_marks::ArtSize)] {

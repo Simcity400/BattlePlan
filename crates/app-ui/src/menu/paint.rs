@@ -162,8 +162,6 @@ impl Sheeted<'_> {
     }
 
     fn orb(&self, b: &mut SceneBuilder, key: Key, rect: Rect, orb: &super::Orb) {
-        use std::f32::consts::{FRAC_PI_6, PI};
-
         let (c, s) = (self.p.c, self.p.s);
         let edge_width = c.control_stroke * s;
         let rim_width = c.settings_theme_orb_rim * s;
@@ -195,12 +193,6 @@ impl Sheeted<'_> {
         let gleam = faded(light, (1.0 - middle) * self.opacity);
         let return_light = scene_marks::RadialStyle::new(gleam, Color::TRANSPARENT, [1.0 - x, 1.0 - inset], c.settings_theme_orb_tint_reach * radius);
         b.radial(key.child("return"), ball, &return_light.blur(blur).radius(radius));
-        let angle = (y - centre).atan2(x - centre);
-        let outer = (radius - edge_width - rim_width).max(0.0);
-        let rims = ((outer - edge_width).max(0.0), outer);
-        for (name, direction) in [("lit", angle), ("refracted", angle + PI)] {
-            b.sector(key.child(name), ball.centre(), rims, (direction - FRAC_PI_6, direction + FRAC_PI_6), 0.0, gleam);
-        }
         b.rect(key.child("edge"), ball, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(edge_width, faded(edge, self.opacity)));
     }
 
@@ -222,7 +214,7 @@ impl Sheeted<'_> {
                 let stops = scene_style::Hsv::SECTORS;
                 for at in 0..stops {
                     let (from, to) = (f32::from(at) / f32::from(stops), f32::from(at + 1) / f32::from(stops));
-                    let piece = Rect::new(rect.x0 + rect.width() * from, rect.y0, rect.x0 + rect.width() * to, rect.y1);
+                    let piece = Rect::new((rect.x0 + rect.width() * from).round(), rect.y0, (rect.x0 + rect.width() * to).round(), rect.y1);
                     let corners = match at {
                         0 => scene_marks::Corners::ROUND_LEFT,
                         last if last == stops - 1 => scene_marks::Corners::ROUND_RIGHT,

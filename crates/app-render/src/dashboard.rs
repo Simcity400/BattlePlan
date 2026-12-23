@@ -1208,11 +1208,7 @@ impl Dashboard {
     pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
         self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden && !widget.excluded && !is_preview(widget.placement)).filter_map(|(at, widget)| {
             let tip = match &widget.drawn {
-                Drawn::Alone(panel) => {
-                    let mut tip = panel.tooltip()?;
-                    tip.anchor = tip.anchor.translate(widget.rect.x0, widget.rect.y0);
-                    tip
-                }
+                Drawn::Alone(panel) => panel.tooltip()?.translate(widget.rect.x0, widget.rect.y0),
                 _ => self.hosted(at)?.tooltip()?,
             };
             Some((at, tip))
@@ -1633,6 +1629,10 @@ impl Dashboard {
         self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
     }
 
+    pub fn names_countries(&self, at: usize) -> bool {
+        self.hosted(at).is_none_or(|hosted| hosted.names_countries())
+    }
+
     pub fn offer_views(&mut self, open: Option<PlacementId>) {
         for widget in &self.widgets {
             if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) {
@@ -2031,7 +2031,7 @@ impl Export {
                 let hosted = self.page.hosted(index);
                 let reads = hosted.placement().view.sides();
                 let sides = reads.iter().filter_map(|read| self.page.beside_of(index, read.dataset).map(|(side, _)| (read.dataset.name, side.clone()))).collect();
-                Facts { shown: app_base::ui_types::TileFacts { placement, table: controls().table_menu(hosted.panel()), held: hosted.held(), drawn_view: hosted.drawn_view() }, sides }
+                Facts { shown: app_base::ui_types::TileFacts { placement, table: controls().table_menu(hosted.panel()), held: hosted.held(), drawn_view: hosted.drawn_view(), names_countries: hosted.names_countries() }, sides }
             })
             .collect()
     }

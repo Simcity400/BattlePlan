@@ -97,6 +97,7 @@ fn suffixed(base: TextValue, suffix: &str) -> TextValue {
     }
 }
 
+#[derive(Default)]
 pub struct Changed {
     pub all: bool,
     pub variants: Vec<u64>,
@@ -2246,7 +2247,7 @@ fn localised(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
 }
 
 impl NameQuery {
-    fn text(&self, names: &Names) -> TextValue {
+    pub fn text(&self, names: &Names) -> TextValue {
         match self {
             NameQuery::Failed(why) => not_recorded(why),
             NameQuery::Made { base, append, suffix } => {

@@ -386,7 +386,8 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         });
     }
     b.emphasis(options.emphasis());
-    let found = contenders(options, t);
+    let figures: Vec<usize> = cols.iter().map(|&(at, _, _)| at).collect();
+    let found = contenders(options, t, &figures);
     let (name, paint, art) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key));
     for &i in &found.rows {
         let key = t.rows()[i].key.as_str();

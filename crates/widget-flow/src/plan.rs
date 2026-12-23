@@ -429,14 +429,33 @@ fn most(plan: &Plan, amounts: &Amounts) -> f64 {
     left.max(right)
 }
 
+fn thinned(plan: &Plan, amounts: &Amounts, heights: &mut Heights, viewport: f32, s: &Sizes) -> Sizes {
+    let mut floor = |min: f32| {
+        let sizes = Sizes { min, ..*s };
+        extent(plan, heights.at(plan, amounts, 0.0, &sizes), &sizes)
+    };
+    let labels = floor(0.0);
+    let target = if labels < viewport { f32::midpoint(labels, viewport) } else { labels };
+    if floor(s.min) <= viewport {
+        return *s;
+    }
+    let (mut low, mut high) = (0.0f32, s.min);
+    for _ in 0..f32::MANTISSA_DIGITS {
+        let middle = f32::midpoint(low, high);
+        if floor(middle) <= target { low = middle } else { high = middle }
+    }
+    Sizes { min: low, ..*s }
+}
+
 pub fn geometry(plan: &Plan, r: &Reading, viewport: f32, s: &Sizes) -> Geo {
     let amounts = Amounts::of(r);
     let mut heights = Heights::default();
+    let s = &thinned(plan, &amounts, &mut heights, viewport, s);
     let floor = extent(plan, heights.at(plan, &amounts, 0.0, s), s);
     let n = busiest_side(plan);
     let per_node = s.label + (s.node_max - s.label).max(0.0) * (1.0 - 1.0 / n as f32);
     let sparse = n as f32 * per_node + (n - 1) as f32 * s.gap;
-    let available = if floor > viewport { floor + viewport } else { viewport.min(sparse).max(floor) };
+    let available = viewport.min(sparse).max(floor);
     let most = most(plan, &amounts);
     let mut scale = 0.0f64;
     if most > 0.0 {

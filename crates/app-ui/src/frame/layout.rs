@@ -352,7 +352,7 @@ impl Builder<'_> {
         add.style.margin = push_right();
         let kids = vec![
             self.nav_icon(icon, c.nav_parent_icon_size, Ink::Faint),
-            self.fill_text(&label.to_uppercase(), c.side_section_font, Ink::Faint),
+            self.fill_text(label, c.side_section_font, Ink::Faint),
             self.chevron(!open),
             add,
         ];
@@ -367,8 +367,9 @@ impl Builder<'_> {
             (false, true) => (c.nav_parent_height, c.nav_parent_icon_size, c.nav_parent_current_font),
             (false, false) => (c.nav_parent_height, c.nav_parent_icon_size, c.nav_parent_font),
         };
-        let lead = self.nav_icon(icon, glyph, if current { Ink::Text } else { Ink::Quiet });
-        let text = self.fill_text(label, role, Ink::Text);
+        let ink = if current { Ink::Text } else { Ink::Quiet };
+        let lead = self.nav_icon(icon, glyph, ink);
+        let text = self.fill_text(label, role, ink);
         let skin = match (current, tinted) {
             (true, true) => Skin::tinted(c.nav_item_radius),
             (true, false) => Skin::plain(Hover::None, c.nav_item_radius),
@@ -388,7 +389,7 @@ impl Builder<'_> {
         if entry.renaming {
             kids.push(el(Style { size: tall(c.lib_row_height), ..grow() }, Kind::Slot(Slot::Rename(at)), vec![]));
         } else {
-            kids.push(self.fill_text(&entry.title, role, Ink::Text));
+            kids.push(self.fill_text(&entry.title, role, if entry.current { Ink::Text } else { Ink::Quiet }));
         }
         let action = |ctl: Ctl, icon: Icon| {
             let mut ghost = self.ghost(ctl, c.lib_add_size, true, icon, c.lib_add_glyph_size);
@@ -429,9 +430,9 @@ impl Builder<'_> {
         match line {
             LibLine::Row(row) => self.library_row(at, row),
             LibLine::Note(text, _) => el(
-                Style { size: tall(c.lib_row_height), padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0), ..row(0.0) },
+                Style { size: tall(c.lib_row_height), padding: pad(c.lib_row_pad_left, c.lib_row_pad_right, 0.0, 0.0), ..row(c.lib_row_gap) },
                 Kind::Control(Ctl::Line(at), Skin::plain(Hover::None, c.lib_row_radius)),
-                vec![self.fill_text(text, c.side_caption_font, Ink::Faint)],
+                vec![el(centred(c.side_flag_width, c.side_flag_height), Kind::Box, vec![]), self.fill_text(text, c.side_caption_font, Ink::Faint)],
             ),
             LibLine::Action(label, enter) => {
                 let icon = match enter {
