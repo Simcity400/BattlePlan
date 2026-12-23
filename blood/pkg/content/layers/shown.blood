@@ -1,0 +1,196 @@
+/// Visual mods: installed mods that the viewer shows over a recording's own artwork.
+namespace content.layers
+
+priv fn not_shown(name: str, id: str, reason: str) -> str { "Visual mod $name ($id) is not shown: $reason." }
+
+/// The chosen mods in the order the game would mount them; the others with a line why not.
+priv fn ordered_mods(move catalogue: Vec<Candidate>, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], mut warnings: Vec<str>) -> Vec<Candidate> {
+    let chosen: Vec<Enabled> = []
+    let taken: Vec<Candidate> = []
+    let seen: Set<str> = Set.new()
+    for choice in selected {
+        if !seen.insert(choice.id.clone()) { continue }
+        let found: Option<u64> = .None
+        for at in 0..catalogue.len() { if found is .None && catalogue[at].item.id == choice.id { found = .Some(at) } }
+        let .Some(at) = found else {
+            warnings.push(not_shown(choice.name, choice.id, "it is not installed"))
+            continue
+        }
+        let candidate = catalogue[at].clone()
+        let (name, id) = (candidate.item.name.clone(), candidate.item.id.clone())
+        if candidate.item.problem is .Some(problem) {
+            warnings.push(not_shown(name, id, problem))
+            continue
+        }
+        let rival = false
+        for one in recorded { rival = rival || one.name == name && !same_mod_id(one.id, candidate.item.recorded_id) }
+        if rival {
+            warnings.push(not_shown(name, id, "the recording's mod of that name is mounted instead, as the game mounts one mod of a name"))
+            continue
+        }
+        let .Some(document) = candidate.document else { continue }
+        let alone: Vec<Enabled> = [Enabled { descriptor: candidate.request.clone(), described: .None, document: .Some(document.clone()), withheld: .None }]
+        let nobody: Vec<SharedName> = []
+        mount_order(mut alone, mut nobody)
+        if alone[0].withheld is .Some(why) {
+            warnings.push(not_shown(name, id, why))
+            continue
+        }
+        chosen.push(Enabled { descriptor: candidate.request.clone(), described: .None, document: .Some(document.clone()), withheld: .None })
+        taken.push(candidate)
+    }
+    let nobody: Vec<SharedName> = []
+    mount_order(mut chosen, mut nobody)
+    for one in chosen {
+        if one.withheld is .Some(why) {
+            warnings.push("Visual mods are not shown: the engine cannot order this selection ($why).")
+            return []
+        }
+    }
+    let names: Set<str> = Set.new()
+    let used: Vec<bool> = std.Vec.filled(taken.len(), false)
+    let out: Vec<Candidate> = []
+    for one in chosen {
+        for at in 0..taken.len() {
+            if used[at] || taken[at].request != one.descriptor { continue }
+            used[at] = true
+            if names.insert(taken[at].item.name.clone()) { out.push(taken[at].clone()) } else { warnings.push(not_shown(taken[at].item.name, taken[at].item.id, "another selected mod has that name, and the game mounts one mod of a name")) }
+            break
+        }
+    }
+    out
+}
+
+pub fn plan_visual(options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
+    let warnings: Vec<str> = []
+    let order: Vec<content.layers.visual.Choice> = []
+    for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop))?, selected, recorded, mut warnings) { order.push(content.layers.visual.Choice { id: one.item.id.clone(), name: one.item.name.clone() }) }
+    content.layers.visual.Plan { order, warnings, revision: "" }
+}
+
+/// The size and the time of the last change of a file, or that it can't be read.
+priv fn stamp(path: str) -> str needs { std.sys.Fs } {
+    let read = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    match read { .Ok(stat) => "${stat.len} ${stat.modified.ns}", .Err(error) => "unreadable: ${error.kind.message()}" }
+}
+
+/// Changes whenever a file changes that the selected mods would show.
+pub fn visual_revision(options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> str needs { content.Reading } fails { content.Failure } {
+    if selected.len() == 0 { return "" }
+    let warnings: Vec<str> = []
+    let mods = ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop))?, selected, recorded, mut warnings)
+    let hash = std.hash.Blake3.new()
+    for line in warnings { push_field(mut hash, line) }
+    for one in mods {
+        if stop.requested() { fail cancelled() }
+        push_field(mut hash, one.item.id)
+        push_field(mut hash, one.item.source)
+        push_field(mut hash, stamp(one.descriptor))
+        let .Some(source) = one.source else { continue }
+        match source {
+            .Archive(path) => push_field(mut hash, stamp(path))
+            .Folder(root) => {
+                let files: Vec<Found> = []
+                let failed: str = ""
+                for wanted in ["gfx", "interface", "localisation", "map", "common"] {
+                    for name in matching(root, wanted, .Dir) ?? [] {
+                        let told = try walk(joined(root, name), name, true, mut files)
+                        if told is .Err(failure) { failed = failure.why.clone() }
+                    }
+                }
+                for file in files {
+                    let lower = content.parser.lower(file.below)
+                    if !overlay_sees(true, lower) && lower.view_of() != std.bytes.of_str("map/provinces.bmp").view_of() { continue }
+                    push_field(mut hash, file.below)
+                    push_field(mut hash, stamp(file.path))
+                }
+                push_field(mut hash, failed)
+            }
+        }
+    }
+    let digest = hash.finish()
+    let out: str = ""
+    for byte in digest { content.push_hex_byte(mut out, byte) }
+    out
+}
+
+/// Whether the mod draws another map than the recording's.
+priv fn another_map(mount: Mount, layer: Layer) -> bool needs { content.Reading } fails { content.Failure } {
+    let path = std.bytes.of_str("map/provinces.bmp")
+    let found = find_in(layer, 0, path, path)?
+    let .Some(hit) = found else { return false }
+    let theirs = load(mount, layer, hit)?
+    let ours = mount.layers().read(path)?
+    theirs.view_of() != ours.view_of()
+}
+
+/// Mounts the selected mods over the recorded layers, in place of those shown so far.
+pub fn apply_visual(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
+    mount.shown = []
+    mount.shown_defines = []
+    // The layers of an earlier selection are the last ones.
+    while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
+    let plan = content.layers.visual.Plan { order: [], warnings: [], revision: "" }
+    if selected.len() == 0 { return plan }
+    plan.revision = visual_revision(options, selected, recorded, stop)?
+    let shown: Vec<u64> = []
+    for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop))?, selected, recorded, mut plan.warnings) {
+        if stop.requested() { fail cancelled() }
+        let .Some(source) = one.source else { continue }
+        let (name, id) = (one.item.name.clone(), one.item.id.clone())
+        let own: Option<u64> = .None
+        for at in 0..mount.layers.len() { if own is .None && !mount.layers[at].is_overlay() && mount.layers[at].path() == path_of(source) { own = .Some(at) } }
+        let layer = if own is .Some(at) { mount.layers[at].clone() } else { new_layer(.Visual, "", source.clone()) }
+        layer.id = "visual:$id"
+        layer.visual_mod_name = .Some(name.clone())
+        if own is .None {
+            layer.descriptor = .Some(one.descriptor.clone())
+            layer.replace_paths = one.replace_paths.clone()
+            layer.display_name = .Some(name.clone())
+            let listed = try inventory_layer(mut layer, true)
+            if listed is .Err(failure) {
+                plan.warnings.push(not_shown(name, id, "its files cannot be listed (${failure.why})"))
+                continue
+            }
+        }
+        if layer.art_unmounted is .None {
+            let other = try another_map(mount, layer)
+            match other {
+                .Ok(differs) => if differs {
+                    plan.warnings.push(not_shown(name, id, "it is made for a different map than this campaign"))
+                    continue
+                }
+                .Err(failure) => {
+                    plan.warnings.push(not_shown(name, id, "its map cannot be compared with this recording's (${failure.why})"))
+                    continue
+                }
+            }
+        }
+        // Each mod must go with those before it.
+        let place = mount.layers.len()
+        mount.layers.push(layer)
+        shown.push(place)
+        let trial = try stacked(mount.layers, with_shown(mount, shown), false)
+        if trial is .Err(failure) {
+            mount.layers.truncate(place)
+            shown.truncate(shown.len() - 1)
+            plan.warnings.push(not_shown(name, id, "it cannot be mounted with the others (${failure.why})"))
+            continue
+        }
+        plan.order.push(content.layers.visual.Choice { id, name })
+    }
+    if shown.len() == 0 { return plan }
+    let presentation = stacked(mount.layers, with_shown(mount, shown), false)?
+    let defines = stacked(mount.layers, with_shown(mount, shown), true)?
+    mount.shown.push(presentation)
+    mount.shown_defines.push(defines)
+    plan
+}
+/// The recorded layers with the visual mods below what lies above all mods.
+priv fn with_shown(mount: Mount, shown: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for index in mount.recorded.at { if mount.layers[index].role != .AboveMods { out.push(index) } }
+    for index in shown { out.push(index) }
+    for index in mount.recorded.at { if mount.layers[index].role == .AboveMods { out.push(index) } }
+    out
+}

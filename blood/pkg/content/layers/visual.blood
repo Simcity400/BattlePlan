@@ -10,10 +10,20 @@ pub struct RecordedMod { pub id: str, pub name: str }
 @derive(Eq)
 pub struct Plan { pub order: Vec<Choice>, pub warnings: Vec<str>, pub revision: str }
 
-pub fn installed(options: content.layers.ResolveOptions, stop: content.layers.Stop) -> Vec<InstalledMod> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn plan(options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> Plan needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// Every mod in the player's folder and the Workshop, by name.
+pub fn installed(options: content.layers.ResolveOptions, stop: content.layers.Stop) -> Vec<InstalledMod> needs { content.Reading } fails { content.Failure } { content.layers.installed_mods(options, stop)? }
+/// What a selection would show, without mounting it.
+pub fn plan(options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> Plan needs { content.Reading } fails { content.Failure } { content.layers.plan_visual(options, selected, recorded, stop)? }
 /// Changes whenever a file changes that the selected mods would show.
-pub fn revision(options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> str needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn apply(mut mount: content.layers.Mount, options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> Plan needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn revision(options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> str needs { content.Reading } fails { content.Failure } { content.layers.visual_revision(options, selected, recorded, stop)? }
+/// Mounts the selection over the recorded layers.
+pub fn apply(mut mount: content.layers.Mount, options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> Plan needs { content.Reading } fails { content.Failure } { content.layers.apply_visual(mut mount, options, selected, recorded, stop)? }
+
 /// The reason in a warning that a mod is not shown.
-pub fn not_shown_reason(note: str, id: str) -> Option<view str> from { note } { sys.missing() }
+pub fn not_shown_reason(note: str, id: str) -> Option<str> {
+    let mark = " ($id) is not shown: "
+    if !note.starts_with("Visual mod ") || !note.ends_with(".") { return .None }
+    let at = note.find(mark) ?? return .None
+    let reason: view str = note[at + mark.len()..note.len() - 1]
+    .Some(reason.to_owned())
+}
