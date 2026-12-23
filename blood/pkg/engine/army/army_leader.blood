@@ -3,6 +3,12 @@ namespace engine.army
 @derive(Copy)
 pub struct ArmyLeader {}
 
+pub const ArmyLeader.ATTACK: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf58 }
+pub const ArmyLeader.DEFENSE: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf68 }
+pub const ArmyLeader.PLANNING: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf78 }
+pub const ArmyLeader.LOGISTICS: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xf88 }
+pub const ArmyLeader.CAPTURED: engine.memory.Field<ArmyLeader, u8> = engine.memory.Field { offset: 0x1059 }
+pub const ArmyLeader.DEPLOYMENT_COMMAND_POWER_COST: engine.memory.Field<ArmyLeader, i64> = engine.memory.Field { offset: 0x1070 }
 pub const ArmyLeader.CAPTOR_COUNTRY: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0x105c }
 pub const ArmyLeader.FORMATION_REFERENCE: engine.memory.Field<ArmyLeader, u64> = engine.memory.Field { offset: 0x1048 }
 pub const ArmyLeader.MODIFIER_ACCUMULATOR: engine.memory.Field<ArmyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x10 }

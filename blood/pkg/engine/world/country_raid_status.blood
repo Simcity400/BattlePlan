@@ -1,20 +1,39 @@
+/// The raids of a country, `CCountryRaidStatus`: which kinds it may start, which it used, and which targets rest.
 namespace engine.world
 
 @derive(Copy)
 pub struct CountryRaidStatus {}
 
-pub const CountryRaidStatus.COOLDOWN_BYTES: u64 = 60
-pub const CountryRaidStatus.PARENT_BYTES: u64 = 76
-pub const CountryRaidStatus.POINTER_STRIDE: u64 = 8
+priv const CountryRaidStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a468c8 }
 pub const CountryRaidStatus.STRIDE: u64 = 0xb0
+priv const COUNTRY_RAIDS_INSTANCES: u64 = 0x18
+priv const COUNTRY_RAIDS_USED_TYPES: u64 = 0x30
+priv const COUNTRY_RAIDS_COOLDOWNS: u64 = 0x48
+priv const COUNTRY_RAIDS_ELIGIBLE_TYPES: u64 = 0x68
+priv const CountryRaidStatus.COOLDOWN_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a46878 }
+priv const COOLDOWN_STRIDE: u64 = 0x40
+priv const COOLDOWN_SCOPE: u64 = 0x10
+priv const COOLDOWN_DAYS: u64 = 0x38
+pub const CountryRaidStatus.POINTER_STRIDE: u64 = 8
+
+/// How many bytes `copy_parents` and `copy_cooldowns` keep of each.
+pub const CountryRaidStatus.PARENT_BYTES: u64 = 76
+pub const CountryRaidStatus.COOLDOWN_BYTES: u64 = 60
+priv const PARENT_PARTS: [engine.memory.Part; 5] = [
+    engine.memory.Part { from: 0, length: 12 }
+    engine.memory.Part { from: COUNTRY_RAIDS_INSTANCES, length: 16 }
+    engine.memory.Part { from: COUNTRY_RAIDS_USED_TYPES, length: 16 }
+    engine.memory.Part { from: COUNTRY_RAIDS_ELIGIBLE_TYPES, length: 16 }
+    engine.memory.Part { from: COUNTRY_RAIDS_COOLDOWNS, length: 16 }
+]
+priv const COOLDOWN_PARTS: [engine.memory.Part; 3] = [
+    engine.memory.Part { from: 0, length: 16 }
+    engine.memory.Part { from: COOLDOWN_SCOPE, length: RAID_TARGET_BYTES }
+    engine.memory.Part { from: COOLDOWN_DAYS, length: 4 }
+]
 
 @derive(Copy)
-pub struct CountryRaidStatusChildren {
-    pub instances: engine.memory.List
-    pub eligible: engine.memory.List
-    pub used: engine.memory.List
-    pub cooldowns: engine.memory.List
-}
+pub struct CountryRaidStatusChildren { pub instances: engine.memory.List, pub eligible: engine.memory.List, pub used: engine.memory.List, pub cooldowns: engine.memory.List }
 
 @derive(Copy, Eq)
 pub struct CountryRaidStatusRow {
@@ -26,19 +45,85 @@ pub struct CountryRaidStatusRow {
     pub used_len: u64
 }
 
-pub struct TypeTokens {}
+/// The slot of the country with this number, or `.None` when it stands for nobody.
+pub fn CountryRaidStatus.authenticate_country(countries: engine.country.CountryReader, raw: i32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw <= 0 { return .None }
+    .Some(countries.resolve(raw.to_u32())?.canonical_slot)
+}
 
-pub fn CountryRaidStatus.authenticate_country(countries: engine.country.CountryReader, raw: i32) -> Option<u32> fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryRaidStatus.copy_cooldowns(cooldowns: engine.memory.List, first: u32, count: u64, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryRaidStatus.copy_parents(roster: engine.memory.List, first: u32, count: u64, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryRaidStatus.copy_type_tokens(source: engine.memory.List, mut output: [u32], mut tokens: TypeTokens) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryRaidStatus.parse_cooldown(record: [u8], mut tokens: TypeTokens) -> (u32, RaidTargetRow, i32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryRaidStatus.parse_row(record: [u8], ordinal: u32, countries: engine.country.CountryReader) -> (CountryRaidStatusRow, CountryRaidStatusChildren) needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryRaidStatus.type_token(definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn TypeTokens.empty() -> TypeTokens { sys.missing() }
-pub fn TypeTokens.allocated_bytes(tokens: TypeTokens) -> u64 { sys.missing() }
-pub fn TypeTokens.grow(mut tokens: TypeTokens) { sys.missing() }
-pub fn TypeTokens.begin(mut tokens: TypeTokens) needs { engine.memory.Game } { sys.missing() }
-pub fn TypeTokens.prepare_worker(mut tokens: TypeTokens) fails { engine.memory.Refused } { sys.missing() }
-pub fn TypeTokens.begin_with_count(mut tokens: TypeTokens, count: u64) { sys.missing() }
-pub fn TypeTokens.token(mut tokens: TypeTokens, definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Copies the raids of `count` countries from `first` on, `PARENT_BYTES` each.
+pub fn CountryRaidStatus.copy_parents(roster: engine.memory.List, first: u32, count: u64, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let from = some(roster.element(first, CountryRaidStatus.STRIDE), "raid parent address overflow")?
+    if !copy_table(from, CountryRaidStatus.STRIDE, count, PARENT_PARTS, CountryRaidStatus.PARENT_BYTES, mut output) { fail engine.memory.Refused { why: "raid parent unreadable" } }
+}
+priv fn copy_table(from: u64, stride: u64, count: u64, parts: [engine.memory.Part], bytes: u64, mut to: [u8]) -> bool needs { engine.memory.Game } {
+    let objects = [from.wrapping_add(i.wrapping_mul(stride)) for i in 0..count]
+    engine.memory.Memory.rows(objects, parts, bytes, mut to[..count * bytes]) == count
+}
+
+/// The raids of the country in slot `ordinal`, from a copy.
+pub fn CountryRaidStatus.parse_row(record: [u8], ordinal: u32, countries: engine.country.CountryReader) -> (CountryRaidStatusRow, CountryRaidStatusChildren) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(record, 0) != table(CountryRaidStatus.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "raid parent vtable mismatch" } }
+    let country = std.bytes.load_u32_le(record, 8).to_i32()
+    if CountryRaidStatus.authenticate_country(countries, country)? is .Some(slot) && slot != ordinal { fail engine.memory.Refused { why: "raid parent country differs from canonical slot" } }
+    let cooldowns = some(engine.memory.List.from_header(record[60..], COOLDOWN_STRIDE), "raid cooldown array invalid")?
+    let instances = some(engine.memory.List.from_header(record[12..], CountryRaidStatus.POINTER_STRIDE), "raid instance array invalid")?
+    let eligible = some(engine.memory.List.from_header(record[44..], CountryRaidStatus.POINTER_STRIDE), "raid eligible-type array invalid")?
+    let used = some(engine.memory.List.from_header(record[28..], CountryRaidStatus.POINTER_STRIDE), "raid used-type array invalid")?
+    let row = CountryRaidStatusRow { canonical_slot: ordinal, country, eligible_start: 0, eligible_len: 0, used_start: 0, used_len: 0 }
+    (row, CountryRaidStatusChildren { instances, eligible, used, cooldowns })
+}
+
+/// The keyword of a kind of raid.
+pub fn CountryRaidStatus.type_token(definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = table(RaidDatabase.TYPE_VTABLE_RVA, NO_TABLE)?
+    let identity: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(definition, mut identity) { fail engine.memory.Refused { why: "raid type unreadable" } }
+    if std.bytes.load_u64_le(identity, 0) != expected { fail engine.memory.Refused { why: "raid type vtable mismatch" } }
+    std.bytes.load_u32_le(identity, RaidDatabase.TYPE_TOKEN.offset)
+}
+
+/// The keywords that a walk has already read, by the address of the kind.
+pub struct TypeTokens { priv tokens: Map<u64, u32> }
+
+pub fn TypeTokens.empty() -> TypeTokens { TypeTokens { tokens: Map.new() } }
+/// Forgets them all. Every hour begins with it, because the game may put another kind at the same address.
+pub fn TypeTokens.begin(mut tokens: TypeTokens) { tokens.tokens.clear() }
+pub fn TypeTokens.token(mut tokens: TypeTokens, definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if tokens.tokens.lookup(definition) is .Some(token) { return token }
+    let token = CountryRaidStatus.type_token(definition)?
+    tokens.tokens.insert(definition, token)
+    token
+}
+
+/// Copies `count` resting targets from `first` on, `COOLDOWN_BYTES` each.
+pub fn CountryRaidStatus.copy_cooldowns(cooldowns: engine.memory.List, first: u32, count: u64, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let from = some(cooldowns.element(first, COOLDOWN_STRIDE), "raid cooldown address overflow")?
+    if !copy_table(from, COOLDOWN_STRIDE, count, COOLDOWN_PARTS, CountryRaidStatus.COOLDOWN_BYTES, mut output) { fail engine.memory.Refused { why: "raid cooldown unreadable" } }
+}
+
+/// The kind of raid, its target and the days it still rests, from a copy.
+pub fn CountryRaidStatus.parse_cooldown(record: [u8], mut tokens: TypeTokens) -> (u32, RaidTargetRow, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(record, 0) != table(CountryRaidStatus.COOLDOWN_VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "raid cooldown vtable mismatch" } }
+    let definition = target(.Some(std.bytes.load_u64_le(record, 8)), "raid cooldown type null")?
+    let token = tokens.token(definition)?
+    let row = raid_target_row(record[16..16 + RAID_TARGET_BYTES])?
+    (token, row, std.bytes.load_u32_le(record, 16 + RAID_TARGET_BYTES).to_i32())
+}
+
+/// Fills `output` with the keywords of the kinds that `source` points at.
+pub fn CountryRaidStatus.copy_type_tokens(source: engine.memory.List, mut output: [u32], mut tokens: TypeTokens) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 512] = [0; 512]
+    let first: u64 = 0
+    while first < output.len() {
+        let count = std.num.min(output.len() - first, 64)
+        let address = some(source.element(first.to_u32(), CountryRaidStatus.POINTER_STRIDE), "raid type pointer address overflow")?
+        if !engine.memory.read_bytes(address, mut bytes[..count * 8]) { fail engine.memory.Refused { why: "raid type pointers unreadable" } }
+        for i in 0..count {
+            let definition = target(.Some(std.bytes.load_u64_le(bytes, i * 8)), "raid type pointer unreadable or null")?
+            let token = tokens.token(definition)?
+            output[first + i] = token
+        }
+        first += count
+    }
+}
