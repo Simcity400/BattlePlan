@@ -141,7 +141,8 @@ pub struct InheritedEntity {
     pub cull_radius: Option<f32>
     pub default_state: Option<view str>
     pub attachments: Vec<view Attachment>
-    pub states: std.BTreeMap<str, Vec<view EntityState>>
+    /// By name, and those of one name as declared.
+    pub states: Vec<view EntityState>
     pub get_state_from_parent: Option<bool>
     pub locators: std.BTreeMap<str, view Locator>
     pub game_data: Option<Result<EntityGameData, str>>
@@ -221,7 +222,8 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
         wanted = parent.clone()
     }
     if chain.is_empty() { return .None }
-    let out = InheritedEntity { mesh: .None, unbound_mesh: .None, scale: .None, cull_radius: .None, default_state: .None, attachments: [], states: std.BTreeMap.new(), get_state_from_parent: .None, locators: std.BTreeMap.new(), game_data: .None, sources: [] }
+    let out = InheritedEntity { mesh: .None, unbound_mesh: .None, scale: .None, cull_radius: .None, default_state: .None, attachments: [], states: [], get_state_from_parent: .None, locators: std.BTreeMap.new(), game_data: .None, sources: [] }
+    let states: Vec<view EntityState> = []
     for link in 0..chain.len() {
         let .Some(own) = descriptors.entity(chain[link]) else { continue }
         for at in 0..own.sources.len() {
@@ -242,17 +244,18 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
             }
         }
         // A state the clone declares replaces all of that name it would have from its parent.
-        let fresh: Vec<str> = []
-        for state in own.states { if !out.states.contains(state.name) && !fresh.contains(state.name) { fresh.push(state.name.clone()) } }
-        for name in fresh {
-            let variants: Vec<view EntityState> = []
-            for at in 0..own.states.len() {
-                if own.states[at].name == name {
-                    let state: view EntityState = own.states[at]
-                    variants.push(state)
-                }
-            }
-            out.states.insert(name.clone(), variants)
+        let before = states.len()
+        for at in 0..own.states.len() {
+            let state: view EntityState = own.states[at]
+            if std.slice.find_index(states.view_of()[..before], { held => held.name == state.name }) is .None { states.push(state) }
+        }
+    }
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for state in states { let _ = names.insert(state.name.clone()) }
+    names.for_each { name =>
+        for at in 0..states.len() {
+            let state: view EntityState = states[at]
+            if state.name == name { out.states.push(state) }
         }
     }
     let link = chain.len()
@@ -270,6 +273,15 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
 }
 priv fn lent(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
 priv fn own_data(data: Option<Result<EntityGameData, str>>) -> Option<Result<EntityGameData, str>> { data.clone() }
+/// The states of one name.
+pub fn InheritedEntity.states_named(entity: InheritedEntity, name: str) -> Vec<view EntityState> from { entity } {
+    let out: Vec<view EntityState> = []
+    for at in 0..entity.states.len() {
+        let state: view EntityState = entity.states[at]
+        if state.name == name { out.push(state) }
+    }
+    out
+}
 /// The model of an entity, or of a mesh where no entity has the name.
 pub fn DescriptorView.resolve_entity(descriptors: DescriptorView, name: str) -> Option<ResolvedEntity> from { descriptors } {
     let .Some(inherited) = descriptors.inherit(name) else {
@@ -280,9 +292,9 @@ pub fn DescriptorView.resolve_entity(descriptors: DescriptorView, name: str) -> 
     let .Some(definition) = descriptors.meshes.get_view(mesh) else { return .None }
     let state: str = if inherited.default_state is .Some(own) { own.to_owned() } else { DEFAULT_STATE }
     let animation: Option<view AnimationDefinition> = .None
-    if inherited.states.get_view(state) is .Some(variants) {
+    if std.slice.find_index(inherited.states, { own => own.name == state }) is .Some(first) {
         for (declared, file) in definition.animations {
-            if declared == variants[0].animation {
+            if declared == inherited.states[first].animation {
                 animation = descriptors.animations.get_view(file)
                 break
             }
@@ -324,13 +336,11 @@ priv fn Roster.refused_below(roster: Roster, descriptors: DescriptorView, entity
     if roster.unreadable(entity) is .Some(flaw) { return .Some("it $flaw") }
     let .Some(inherited) = descriptors.inherit(entity) else { return .None }
     let slow: Option<str> = .None
-    inherited.states.for_each { _, variants =>
-        for state in variants {
-            if slow is .None && !(state.speed.is_finite() && state.speed > 0.0) {
-                let speed = ""
-                game.text.push_display_f32(mut speed, state.speed)
-                slow = .Some("state ${state.name} has unsupported non-positive animation_speed $speed")
-            }
+    for state in inherited.states {
+        if slow is .None && !(state.speed.is_finite() && state.speed > 0.0) {
+            let speed = ""
+            game.text.push_display_f32(mut speed, state.speed)
+            slow = .Some("state ${state.name} has unsupported non-positive animation_speed $speed")
         }
     }
     if slow is .Some(why) { return .Some(why.clone()) }
@@ -338,12 +348,10 @@ priv fn Roster.refused_below(roster: Roster, descriptors: DescriptorView, entity
         if roster.unreadable(name) is .Some(flaw) { return .Some("its mesh $name $flaw") }
         if descriptors.meshes.get_view(name) is .Some(definition) {
             let bad: Option<str> = .None
-            inherited.states.for_each { _, variants =>
-                for state in variants {
-                    if bad is .Some(_) { continue }
-                    if std.slice.find_index(definition.animations, { own => own.0 == state.animation }) is .Some(at) && roster.unreadable(definition.animations[at].1) is .Some(flaw) {
-                        bad = .Some("its animation ${definition.animations[at].1} $flaw")
-                    }
+            for state in inherited.states {
+                if bad is .Some(_) { continue }
+                if std.slice.find_index(definition.animations, { own => own.0 == state.animation }) is .Some(at) && roster.unreadable(definition.animations[at].1) is .Some(flaw) {
+                    bad = .Some("its animation ${definition.animations[at].1} $flaw")
                 }
             }
             if bad is .Some(why) { return .Some(why.clone()) }

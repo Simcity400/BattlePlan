@@ -298,7 +298,7 @@ priv fn entity_particles(name: str, entities: content.map.mesh.descriptors.Descr
     let radius = (entity.cull_radius ?? 1.0) * (scale * scale).sqrt()
     if !radius.is_finite() { fail refuse(name, "has a non-finite transformed cull radius") }
     let wanted: str = if entity.default_state is .Some(own) { own.to_owned() } else { content.map.mesh.descriptors.DEFAULT_STATE }
-    let .Some(variants) = entity.states.get_view(wanted) else { fail refuse(name, "needs exactly one default state") }
+    let variants = entity.states_named(wanted)
     if variants.len() != 1 { fail refuse(name, "needs exactly one default state") }
     let state: view content.map.mesh.descriptors.EntityState = variants[0]
     if state.next_state is .Some(_) || !state.animation.is_empty() { fail refuse(name, "has a state transition or animation") }
