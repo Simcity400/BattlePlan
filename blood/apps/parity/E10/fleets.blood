@@ -1,0 +1,504 @@
+/// Navies, task forces, sea battles and what is left of them.
+namespace parity_e10
+
+/// What does not come from memory: where results of battles are born, and how mines are shared among the hours.
+fn push_places(mut out: str) needs { exe.sites.Sites } {
+    for caller in engine.naval.NavalResultSources.CONSTRUCTOR_CALLERS {
+        let at = exe.sites.at(caller) ?? 0
+        out.push("birth ${birth(at)} ${birth(at + 5)} ${birth(at + 6)}\n")
+    }
+    for site in engine.naval.NavalResultSources.sites() { out.push("site ${site.rva.at} ${site.span}\n") }
+    let slices: [(u32, u64); 9] = [(0, 0), (1, 0), (1, 5), (24, 23), (25, 1), (330, 7), (330, 23), (331, 23), (331, 24)]
+    for (count, part) in slices { say(mut out, "slice", engine.naval.NavalMineInputs.slice(count, part)) }
+    let areas: [(u32, u32); 7] = [(0, 0), (1, 0), (24, 23), (25, 24), (330, 7), (330, 329), (330, 330)]
+    for (count, area) in areas { say(mut out, "region slice", engine.naval.NavalMineInputs.region_slice(count, area)) }
+}
+priv fn birth(at: u64) -> u8 needs { exe.sites.Sites } {
+    match engine.naval.NavalResultSources.constructor_caller(at) {
+        .Unknown => 0
+        .Persistent => 1
+        .Transient => 2
+        .Loaded => 3
+    }
+}
+
+fn resolved(handle: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { engine.equipment.ReferenceRegistry.resolve(handle)? }
+
+fn push_naval(state: u64, hour: i32, found: Found, mut out: str) needs { engine.memory.Game } {
+    push_naval_bases(state, mut out)
+    let ids = [country.id for country in found.countries]
+    ids.push(0)
+    ids.push(9999)
+    for i in 0..std.num.min(ids.len(), 12) { say_bytes(mut out, "country text", try engine.naval.NavalBase.country_text(state, ids[i])) }
+    push_navy_inputs(state, mut out)
+
+    let ships: Vec<engine.naval.SunkShipInfoRecord> = []
+    let text: Vec<u8> = []
+    let done = try engine.naval.SunkShipInfo.walk(state, hour, mut ships, mut text)
+    let is_read = done.is_ok()
+    listed(mut out, "sunk ship", done, ships)
+    if is_read { say_text(mut out, "sunk ship text", text) }
+
+    say(mut out, "decay slice", engine.naval.NavalMineInputs.event_decay_slice())
+    for navy in found.navies { push_navy_lists(navy, mut out) }
+    let resolver = engine.equipment.ScopedResolver.new()
+    for i in 0..found.tasks.len() { push_task_force(state, i, found.tasks[i], mut resolver, mut out) }
+    if (try engine.country.CountryReader.new(state)) is .Ok(countries) {
+        let designs = engine.naval.ConvoyDesigns.new()
+        for i in 0..std.num.min(found.countries.len(), 3) { ids.push(found.countries[i].id) }
+        for id in ids { say_two(mut out, "convoy design", id, designs.read(countries, id)) }
+    }
+    match (try engine.world.WeatherManagerReader.new(state)) {
+        .Ok(weather) => {
+            for area in [0u32, 1, 2, 7, 40, 90, 4000] {
+                let values = [engine.memory.ModifierValue { raw: 0, present: false }; 9]
+                let done = try engine.naval.NavalMissionInputs.region_weather(weather, area, mut values)
+                out.push("region weather $area")
+                tell_done(mut out, done)
+                each(mut out, values)
+                out.push("\n")
+            }
+        }
+        .Err(refused) => say(mut out, "region weather", refused.why)
+    }
+    for country in found.countries {
+        let production = word_at(country.pointer + engine.country.Country.PRODUCTION_STATUS.offset)
+        if production is .Some(at) { say(mut out, "repair factories", try engine.naval.NavalManagement.max_factories_for_repair(at)) } else { out.push("repair factories -\n") }
+    }
+    push_trees(found, mut out)
+}
+
+priv fn push_naval_bases(state: u64, mut out: str) needs { engine.memory.Game } {
+    let observed: Vec<u64> = []
+    let rows: Vec<engine.naval.NavalBaseRow> = []
+    let countries: Vec<u32> = []
+    let done = try engine.naval.NavalBase.walk(state, mut rows, mut countries) { pointer, _ => observed.push(pointer) }
+    let is_read = done.is_ok()
+    listed(mut out, "naval base", done, rows)
+    if !is_read { return }
+    say(mut out, "naval base countries", countries.len())
+    for country in countries { say(mut out, "allowed", country) }
+    for i in 0..observed.len() {
+        say(mut out, "observed", observed[i])
+        if i % 5 != 0 { continue }
+        let queue: Vec<u64> = []
+        say(mut out, "base settings", try engine.naval.NavalManagement.base_settings(observed[i], mut queue))
+        for handle in queue { say(mut out, "queued", handle) }
+    }
+}
+
+priv fn push_trees(found: Found, mut out: str) needs { engine.memory.Game } {
+    match (try engine.naval.NavalModifierTreesDefinitions.requested([1u32, 0x11, 0x24, 0x100])) {
+        .Ok(definitions) => { for i in 0..found.countries.len() { if i % 9 == 0 { push_tree(found.countries[i].pointer + engine.naval.NavalModifierTrees.COUNTRY_TREE.offset, definitions, true, mut out) } } }
+        .Err(refused) => say(mut out, "tree definitions", refused.why)
+    }
+    match (try engine.naval.NavalModifierTreesDefinitions.requested([5u32, 5])) {
+        .Ok(_) => out.push("tree definitions 0\n")
+        .Err(refused) => say(mut out, "tree definitions", refused.why)
+    }
+    match (try engine.naval.NavalModifierTreesDefinitions.read()) {
+        .Ok(definitions) => { for i in 0..found.countries.len() { if i % 13 == 0 { push_tree(found.countries[i].pointer + engine.naval.NavalModifierTrees.COUNTRY_TREE.offset, definitions, false, mut out) } } }
+        .Err(refused) => say(mut out, "tree definitions", refused.why)
+    }
+}
+priv fn push_tree(root: u64, definitions: engine.naval.NavalModifierTreesDefinitions, both: bool, mut out: str) needs { engine.memory.Game } {
+    for nonzero in [false, true] {
+        if nonzero && !both { continue }
+        let trees = engine.naval.RawTrees {}
+        let done = if nonzero { try engine.naval.NavalModifierTrees.capture_nonzero_tree(root, definitions, mut trees) } else { try engine.naval.NavalModifierTrees.capture_tree(root, definitions, mut trees) }
+        if done is .Err(refused) {
+            say_two(mut out, "tree", nonzero, refused.why)
+            continue
+        }
+        say_two(mut out, "tree", nonzero, trees.nodes.len())
+        let width = definitions.len()
+        for i in 0..trees.nodes.len() {
+            let node = trees.nodes[i]
+            out.push("node ${node.children}")
+            put_text(mut out, trees.text[node.name.start..node.name.start + node.name.length])
+            each(mut out, trees.values[i * width..(i + 1) * width])
+            out.push("\n")
+        }
+    }
+}
+
+priv fn push_navy_inputs(state: u64, mut out: str) needs { engine.memory.Game } {
+    let reader = engine.naval.CountryNavalMovementInputsReader.new(state)
+    let bounds = reader.bounds()
+    say(mut out, "navy slots", bounds.navy_slots.clone())
+    let count = bounds.navy_slots.ok() ?? 0
+    for slot in [0u64, 1, count / 2, if count == 0 { 0 } else { count - 1 }, count] {
+        match (try reader.observe_navy(slot.to_u32())) {
+            .Ok(navy) => {
+                out.push("navy at ${navy.slot}")
+                navy.present.e10_tell(mut out)
+                (try navy.ledger_navy()).e10_tell(mut out)
+                out.push("\n")
+            }
+            .Err(refused) => say(mut out, "navy at", refused.why)
+        }
+    }
+    reader.observe_navies_range(count) { slot, navy =>
+        match navy {
+            .Ok(inputs) => push_navy(slot, inputs, mut out)
+            .Err(refused) => say_two(mut out, "navy", slot, refused.why)
+        }
+    }
+}
+/// Where the list of registered missions keeps how many they are.
+priv const MISSION_COUNT: u64 = 12
+priv fn push_navy(slot: u32, seen: engine.naval.NavyInputs, mut out: str) needs { engine.memory.Game } {
+    let navy = seen.clone()
+    out.push("navy $slot ${navy.slot}")
+    navy.present.e10_tell(mut out)
+    (try navy.ledger_navy()).e10_tell(mut out)
+    out.push("\n")
+    if (try navy.ledger_navy()) is .Ok(own) {
+        let missions = navy.registered_missions()
+        if missions.is_none() { missions = engine.memory.read<u32>(own.wrapping_add(engine.ship.StrategicNavy.REGISTERED_MISSIONS.offset + MISSION_COUNT)) }
+        say(mut out, "navy missions", missions)
+        let map = if navy.presence_bytes() is .Some(bytes) { try engine.naval.PresenceMap.from_bytes(bytes) } else { try engine.naval.PresenceMap.read(own) }
+        push_presences(map, mut out)
+        let hubs: Vec<u32> = []
+        let done = if navy.hubs_array() is .Some(list) { try engine.naval.NavalMissionInputs.navy_hubs_array_buffer(list, mut hubs) } else { try engine.naval.NavalMissionInputs.navy_hubs_buffer(own, mut hubs) }
+        listed(mut out, "navy hub", done, hubs)
+    }
+    let areas = try navy.take_ledger_regions()
+    say(mut out, "ledger", areas.clone())
+    if areas is .Ok(list) { push_ledger(list, mut out) }
+    say(mut out, "ledger again", try navy.take_ledger_regions())
+    let rows: Vec<engine.country.LaunchNavalBase> = []
+    let capture = navy.capture_launch(mut rows)
+    match capture.provider {
+        .Ok(provider) => {
+            match provider {
+                .NativeNull => say(mut out, "launch null", capture.required)
+                .Bases(count) => {
+                    say_two(mut out, "launch", capture.required, count)
+                    for row in rows { say(mut out, "launch base", row) }
+                }
+            }
+        }
+        .Err(refused) => say(mut out, "launch", refused.why)
+    }
+    match navy.capture_launch(mut rows).provider {
+        .Ok(_) => out.push("launch again 0\n")
+        .Err(refused) => say(mut out, "launch again", refused.why)
+    }
+    navy.clear()
+    say_two(mut out, "cleared", navy.present, try navy.ledger_navy())
+}
+priv fn push_presences(read: Result<engine.naval.PresenceMap, engine.memory.Refused>, mut out: str) needs { engine.memory.Game } {
+    if read is .Err(refused) {
+        say(mut out, "presence", refused.why)
+        return
+    }
+    let .Ok(map) = read else { return }
+    let slots: Vec<u32> = []
+    for i in 0u32..48 { slots.push(i * 7) }
+    slots.push(5000)
+    for slot in slots {
+        let presence = try map.presence(slot)
+        if presence is .Ok(found) { if found.is_none() { continue } }
+        say_two(mut out, "presence", slot, presence)
+    }
+    let batch: Vec<Option<engine.naval.NavalMissionInputsPresence>> = Vec.filled(slots.len(), .None)
+    let done = try map.presences_batch(slots, mut batch)
+    let is_read = done.is_ok()
+    say_done(mut out, "presences", done)
+    if is_read { for one in batch { if one.is_some() { say(mut out, "presences", one) } } }
+}
+priv fn push_ledger(areas: engine.memory.List, mut out: str) needs { engine.memory.Game } {
+    let text = ""
+    let done = try engine.naval.NavalMissionInputs.ledger_regions_in(areas) { area, list =>
+        if list.count != 0 {
+            text.push("region missions $area ${list.count}\n")
+            let own: Vec<u64> = []
+            let read = try engine.naval.NavalMissionInputs.ledger(list, mut own)
+            if read is .Err(refused) { say(mut text, "region mission", refused.why) } else { for mission in own { say(mut text, "region mission", mission) } }
+        }
+    }
+    if done.is_ok() { out.push(text) }
+    say_done(mut out, "ledger regions", done)
+}
+
+priv fn push_navy_lists(navy: u64, mut out: str) needs { engine.memory.Game } {
+    let read = try engine.naval.NavalMineInputs.header(navy)
+    out.push("mines $navy")
+    read.clone().e10_tell(mut out)
+    engine.naval.NavalMineInputs.event_count(navy).e10_tell(mut out)
+    out.push("\n")
+    if read is .Ok(list) {
+        for part in [0u64, 1, 7, 13, 23, 24] {
+            let own: Vec<(u32, i64)> = []
+            let done = try engine.naval.NavalMineInputs.capture_slice(list, part, mut own)
+            listed(mut out, "mine", done, own)
+        }
+    }
+    say(mut out, "repair dockyards", try engine.naval.NavalManagement.repair_dockyards(navy))
+    let reports: Vec<engine.naval.NavalAccidentReportRecord> = []
+    let done = try engine.naval.NavalAccidentReport.capture(navy, mut reports)
+    listed(mut out, "accident", done, reports)
+    let seen: u32 = 0
+    match (try engine.naval.NavalMissionInputs.ledger_regions(navy) { _, list => seen += list.count }) {
+        .Ok(_) => say(mut out, "ledger count", seen)
+        .Err(refused) => say(mut out, "ledger count", refused.why)
+    }
+}
+
+priv fn push_task_force(state: u64, nth: u64, visit: engine.ship.TaskForceVisit, mut resolver: engine.equipment.ScopedResolver, mut out: str) needs { engine.memory.Game } {
+    out.push("task ${visit.task} ${visit.id} ${visit.kind}")
+    (try engine.naval.NavalManagement.task_settings(state, visit.task)).e10_tell(mut out)
+    (try engine.naval.NavalManagement.automated_homebase(visit.fleet)).e10_tell(mut out)
+    out.push("\n")
+    for place in [engine.naval.NavalManagement.REQUIREMENTS.offset, engine.naval.NavalManagement.FULFILLMENT.offset] {
+        let entries: Vec<engine.naval.CompositionEntry> = []
+        let done = try engine.naval.NavalManagement.composition(visit.task + place, mut entries)
+        listed(mut out, "wanted", done, entries)
+    }
+    let children: Vec<u64> = []
+    let done = try engine.naval.NavalManagement.repair_children(visit.task + engine.naval.NavalManagement.REPAIR_CHILDREN.offset, mut children)
+    listed(mut out, "repair child", done, children)
+    for ship in pointers_at(visit.task + engine.ship.TaskForce.SHIPS.offset) { say(mut out, "refit line", try engine.naval.NavalManagement.ship_refit_line(ship)) }
+
+    let officers: Vec<u64> = []
+    let original = engine.naval.OriginalSelectors {}
+    let operands = try engine.naval.NavalMissionInputs.read_task_force(visit, mut officers, mut original)
+    if operands.is_err() { officers.clear() }
+    say(mut out, "operands", operands.clone())
+    out.push("selectors")
+    tell_header(mut out, original.header.clone())
+    original.owner.clone().e10_tell(mut out)
+    original.stats.clone().e10_tell(mut out)
+    original.location.clone().e10_tell(mut out)
+    out.push("\n")
+    for officer in officers { say(mut out, "officer", officer) }
+    if engine.naval.NavalMissionInputs.read_raiding_grid(visit, mut resolver) is .Some(grid) {
+        out.push("raiding ${grid.active}")
+        grid.area.e10_tell(mut out)
+        grid.spotting.e10_tell(mut out)
+        if grid.targets is .Some(targets) { each(mut out, targets) } else { out.push(" -") }
+        grid.target.e10_tell(mut out)
+        grid.design.e10_tell(mut out)
+        grid.source_speed.e10_tell(mut out)
+        out.push("\n")
+    } else { out.push("raiding -\n") }
+    let stats: Option<u64> = if operands is .Ok(read) { .Some(read.stat_block) } else { .None }
+    say(mut out, "source speed", engine.naval.NavalMissionInputsConvoyTargets.read_source_speed(stats))
+
+    say(mut out, "leader", try engine.naval.NavalMissionInputs.fleet_leader(visit.leader) { handle => resolved(handle)? })
+    let values = [engine.memory.ModifierValue { raw: 0, present: false }; 9]
+    let done = try engine.naval.NavalMissionInputs.leader_modifiers(visit.leader, { handle => resolved(handle)? }, mut values)
+    let is_read = done.is_ok()
+    say_done(mut out, "leader modifiers", done)
+    if is_read { say_each(mut out, "leader modifiers", values) }
+    for officer in officers { push_officer(officer, mut out) }
+    push_patrol(nth, visit, original, mut resolver, mut out)
+}
+priv fn push_officer(officer: u64, mut out: str) needs { engine.memory.Game } {
+    match (try engine.naval.NavalMissionInputs.headquarters_sources(officer) { handle => resolved(handle)? }) {
+        .Ok(sources) => {
+            out.push("officer sources")
+            if sources is .Some((leader, own)) {
+                out.push(" $leader")
+                each(mut out, own)
+            } else { out.push(" -") }
+            out.push("\n")
+        }
+        .Err(refused) => say(mut out, "officer sources", refused.why)
+    }
+    let values = [[engine.memory.ModifierValue { raw: 0, present: false }; 9]; 4]
+    let done = try engine.naval.NavalMissionInputs.headquarters_modifiers(officer, { handle => resolved(handle)? }, mut values)
+    let is_read = done.is_ok()
+    say_done(mut out, "officer modifiers", done)
+    if is_read {
+        out.push("officer modifiers")
+        for own in values { each(mut out, own) }
+        out.push("\n")
+    }
+}
+priv fn gone(why: str) -> engine.memory.Refused { engine.memory.Refused { why: why.clone() } }
+priv fn push_patrol(nth: u64, visit: engine.ship.TaskForceVisit, original: engine.naval.OriginalSelectors, mut resolver: engine.equipment.ScopedResolver, mut out: str) needs { engine.memory.Game } {
+    let header = try engine.naval.NavalPatrolInputs.read_header(visit)
+    out.push("patrol header")
+    tell_header(mut out, .Some(header.clone()))
+    (try engine.naval.NavalPatrolInputs.read_owner(visit, header.clone())).e10_tell(mut out)
+    (try engine.naval.NavalPatrolInputs.read_owner(visit, .Err(gone("no header")))).e10_tell(mut out)
+    out.push("\n")
+    say(mut out, "patrol", engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, .None, .None, nth % 2 == 0, mut resolver))
+    say(mut out, "patrol", engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, .Some(header.clone()), original.stats.clone(), nth % 3 == 0, mut resolver))
+    say(mut out, "patrol", engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, .Some(.Err(gone("gone"))), .Some(.Err(gone("gone"))), true, mut resolver))
+    let places: Vec<Option<Result<u64, engine.memory.Refused>>> = [.None, original.location.clone(), .Some(.Err(gone("gone")))]
+    for place in places {
+        let officers: Vec<u64> = []
+        say(mut out, "patrol context", engine.naval.NavalPatrolInputs.read_context_with_location(visit, place, mut officers))
+        for officer in officers { say(mut out, "officer", officer) }
+    }
+}
+priv fn tell_header(mut out: str, header: Option<Result<[u8; 16], engine.memory.Refused>>) {
+    match header {
+        .Some(.Ok(bytes)) => put_text(mut out, bytes)
+        .Some(.Err(refused)) => refused.why.e10_tell(mut out)
+        .None => out.push(" -")
+    }
+}
+
+fn push_battles(state: u64, found: Found, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let rows: Vec<engine.naval.NavalRegionDominanceRow> = []
+    let done = try engine.naval.NavalRegionDominance.walk(state, mut rows)
+    listed(mut out, "dominance", done, rows)
+    let convoys: Vec<engine.naval.SunkConvoyInfoRow> = []
+    let done = try engine.naval.SunkConvoyInfo.walk(state, mut convoys)
+    listed(mut out, "sunk convoy", done, convoys)
+    push_base_wings(found, mut out)
+    push_transfers(state, mut out)
+
+    let records: Vec<engine.naval.NavalCombatResultsRow> = []
+    let members: Vec<engine.naval.MemberRow> = []
+    let countries: Vec<engine.naval.CountryRow> = []
+    let walk = engine.naval.NavalCombatResults.walk(state, mut records, mut members, mut countries)
+    all(mut out, "result", walk.records, records)
+    all(mut out, "result member", walk.members, members)
+    all(mut out, "result country", walk.countries, countries)
+    say_two(mut out, "creation hour", try engine.naval.NavalResultSources.creation_hour(), try engine.naval.NavalResultSources.population())
+    let sources: Vec<engine.naval.NavalCombatResultsSource> = []
+    let done = try engine.naval.NavalCombatResults.visit_sources(state) { source => sources.push(source) }
+    if done.is_err() { sources.clear() }
+    say(mut out, "result sources", done)
+    let combats = combats_of(state)
+    combats.push(0)
+    for source in sources {
+        out.push("result source ${source.pointer} ${source.id}\n")
+        for combat in combats { say(mut out, "result inputs", try engine.naval.NavalResultSources.read_inputs(source.pointer, combat)) }
+        for place in [engine.naval.NavalCombatResults.FIRST_SIDE.offset, engine.naval.NavalCombatResults.SECOND_SIDE.offset] { push_result_side(source.pointer + place, mut out) }
+    }
+    push_wanted_trees(state, mut out)
+}
+priv fn push_base_wings(found: Found, mut out: str) needs { engine.memory.Game } {
+    let handles = engine.naval.UniqueHandles.new()
+    for i in 0..found.bases.len() {
+        if i % 7 == 0 { handles.insert(found.bases[i]) }
+        if i % 21 == 0 { handles.insert(found.bases[i]) }
+    }
+    say(mut out, "handles", handles.as_slice().len())
+    let rows: Vec<engine.naval.NavalCombatAirBaseWingsRow> = []
+    let wings: Vec<u64> = []
+    let done = try engine.naval.NavalCombatAirBaseWings.walk(handles, mut rows, mut wings)
+    let is_read = done.is_ok()
+    listed(mut out, "base wings", done, rows)
+    if is_read { for wing in wings { say(mut out, "base wing", wing) } }
+}
+priv fn push_transfers(state: u64, mut out: str) needs { engine.memory.Game } {
+    let buffers = engine.naval.NavalCombatTransfersBuffers {}
+    match (try engine.naval.NavalCombatTransfers.walk(state, mut buffers)) {
+        .Ok(_) => {
+            say(mut out, "combat transfers", buffers.combats.len())
+            for row in buffers.combats { say(mut out, "combat transfers", row) }
+            say(mut out, "transfer units", buffers.transfers.len())
+            for row in buffers.transfers { say(mut out, "transfer units", row) }
+            for handle in buffers.transfer_handles { say(mut out, "transfer", handle) }
+            for handle in buffers.unit_handles { say(mut out, "unit", handle) }
+        }
+        .Err(refused) => {
+            say(mut out, "combat transfers", refused.why)
+            say(mut out, "transfer units", refused.why)
+        }
+    }
+}
+/// The first two battles that go on.
+priv fn combats_of(state: u64) -> Vec<u64> needs { engine.memory.Game } {
+    let combats: Vec<engine.ship.NavalCombatRow> = []
+    let members: Vec<engine.ship.NavalCombatantRow> = []
+    let walk = engine.ship.NavalCombat.walk_timed(state, mut combats, mut members, { _ => 0u64 }).capture
+    if walk.combats is .Unavailable(_) { return [] }
+    let pointers: Vec<u64> = []
+    for i in 0..std.num.min(combats.len(), 2) { if (try resolved(combats[i].id)) is .Ok(place) { if place is .Some(pointer) { pointers.push(pointer) } } }
+    pointers
+}
+
+priv fn push_result_side(pointer: u64, mut out: str) needs { engine.memory.Game } {
+    match (try engine.naval.NavalCombatResultSide.capture_details(pointer)) {
+        .Ok(row) => {
+            out.push("result side ${row.leader} ${row.hq_leader} ${row.hq_influences.len()}\n")
+            for influence in row.hq_influences { say(mut out, "influence", influence) }
+        }
+        .Err(refused) => say(mut out, "result side", refused.why)
+    }
+    let influences = engine.ship.InfluenceBuffers { sources: [], terms: [] }
+    match (try engine.naval.NavalCombatResultSide.capture_influences(pointer, mut influences)) {
+        .Ok(span) => {
+            say_each(mut out, "influences", span)
+            for row in influences.sources { say(mut out, "influence source", row) }
+            for row in influences.terms { say(mut out, "influence term", row) }
+        }
+        .Err(refused) => say(mut out, "influences", refused.why)
+    }
+    for air in [false, true] {
+        let entries: Vec<(u32, u64)> = []
+        let done = try engine.naval.NavalCombatResultSide.visit_entries(pointer, air) { ordinal, entry => entries.push((ordinal, entry)) }
+        let is_read = done.is_ok()
+        say_two(mut out, "entries", air, done)
+        if !is_read { continue }
+        for (ordinal, entry) in entries {
+            say_two(mut out, "entry", ordinal, entry)
+            if air { push_air_entry(entry, mut out) } else { push_ship_entry(entry, mut out) }
+        }
+    }
+}
+priv fn push_air_entry(entry: u64, mut out: str) needs { engine.memory.Game } {
+    let hits = engine.naval.HitBuffers {}
+    match (try engine.naval.NavalCombatAirEntry.capture_details(entry, mut hits)) {
+        .Ok(row) => {
+            out.push("air entry ${row.variant}")
+            each(mut out, row.variant_summary_inputs)
+            out.push(" ${row.initial_planes} ${row.current_planes} ${row.lost_planes} ${row.country}")
+            put_text(mut out, row.name)
+            each(mut out, row.naval_hits)
+            for own in row.air_hits { each(mut out, own) }
+            out.push("\n")
+            push_hits(hits, mut out)
+        }
+        .Err(refused) => say(mut out, "air entry", refused.why)
+    }
+}
+priv fn push_ship_entry(entry: u64, mut out: str) needs { engine.memory.Game } {
+    let handle = engine.memory.read<u64>(entry.wrapping_add(engine.naval.NavalCombatShipEntry.HANDLE.offset)) ?? 0
+    let unused = engine.naval.HitBuffers {}
+    match (try engine.naval.NavalCombatShipEntry.capture_details(entry, handle ^ 1, mut unused)) {
+        .Ok(_) => out.push("other entry 0\n")
+        .Err(refused) => say(mut out, "other entry", refused.why)
+    }
+    let hits = engine.naval.HitBuffers {}
+    match (try engine.naval.NavalCombatShipEntry.capture_details(entry, handle, mut hits)) {
+        .Ok(row) => {
+            out.push("ship entry ${row.member} ${row.owner} ${row.subunit_index} ${row.formation_type} ${row.build_cost_ic} ${row.strength_ratio} ${row.pride} ${row.is_convoy}")
+            put_text(mut out, row.name)
+            put_text(mut out, row.type_name)
+            put_text(mut out, row.sprite)
+            put_text(mut out, row.sunk_by)
+            out.push(" ${row.variant} ${row.convoy_client} ${row.convoy_index}")
+            each(mut out, row.naval_hits)
+            for own in row.air_hits { each(mut out, own) }
+            out.push("\n")
+            push_hits(hits, mut out)
+        }
+        .Err(refused) => say(mut out, "ship entry", refused.why)
+    }
+}
+priv fn push_hits(hits: engine.naval.HitBuffers, mut out: str) {
+    for row in hits.air_hits { say(mut out, "air hit", row) }
+    for row in hits.naval_hits { say(mut out, "naval hit", row) }
+}
+
+priv fn push_wanted_trees(state: u64, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let details: Vec<engine.ship.NavalCombatDetailsRow> = []
+    let members: Vec<engine.ship.NavalMemberDetailsRow> = []
+    let lists = engine.ship.DetailBuffers.new()
+    let walk = engine.ship.NavalCombatDetails.walk_details_timed(state, mut details, mut members, mut lists, { _ => 0u64 }).capture
+    say_two(mut out, "tree battles", walk.combats, walk.participants)
+    if walk.combats is .Rows(_) && walk.participants is .Rows(_) {
+        let requests: Vec<engine.naval.NavalModifierTreesRequest> = []
+        let done = try engine.naval.NavalModifierTrees.enumerate(state, details, members, lists.planes, lists.weapons.sources) { request => requests.push(request) }
+        listed(mut out, "tree wanted", done, requests)
+    }
+}

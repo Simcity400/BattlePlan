@@ -1,0 +1,44 @@
+/// The objects that are asked one by one. They are looked up in the memory without damage, so that a damaged walk stops nothing.
+namespace parity_e10
+
+struct Found {
+    countries: Vec<engine.memory.Country> = []
+    tasks: Vec<engine.ship.TaskForceVisit> = []
+    navies: Vec<u64> = []
+    bases: Vec<u64> = []
+    wings: Vec<engine.air.AirWingSource> = []
+}
+fn Found.of(state: u64) -> Found needs { engine.memory.Game } {
+    let found = Found {}
+    let read = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = read else { return found }
+    for slot in 1..countries.count() { if (try countries.at(slot)) is .Ok(country) { if country is .Some(known) { found.countries.push(known) } } }
+    let _ = try engine.ship.Fleet.visit_task_forces(countries) { visit => if visit is .TaskForce(task, _) { found.tasks.push(task) } }
+    for country in found.countries { if (try engine.ship.StrategicNavyManager.navy(state, country)) is .Ok(navy) { found.navies.push(navy) } }
+    let bases: Vec<engine.air.AirBaseRow> = []
+    if (try engine.air.AirBase.walk(state, mut bases)).is_ok() { for row in bases { found.bases.push(row.id) } }
+    if (try engine.air.AirWing.walk(state, mut found.wings)).is_err() { found.wings.clear() }
+    found
+}
+/// Where damage is put: around these addresses, as in `readers.rs`.
+fn Found.centres(found: Found, state: u64) -> Vec<u64> {
+    let centres = [state + 0x280]
+    for country in found.countries { for place in [0x40u64, 0x5c0, 0x1000] { centres.push(country.pointer + place) } }
+    for navy in found.navies { for place in [0x40u64, 0x1a0] { centres.push(navy + place) } }
+    for visit in found.tasks { for place in [visit.task + 0x40, visit.task + 0x480, visit.fleet + 0x40] { centres.push(place) } }
+    for wing in found.wings { centres.push(wing.pointer + 0x80) }
+    centres
+}
+
+/// The word at an address, unless it is 0.
+fn word_at(at: u64) -> Option<u64> needs { engine.memory.Game } {
+    let word = engine.memory.read<u64>(at)?
+    if word == 0 { .None } else { .Some(word) }
+}
+/// The objects in a list, as far as they can be read.
+fn pointers_at(at: u64) -> Vec<u64> needs { engine.memory.Game } {
+    let pointers: Vec<u64> = []
+    let .Some(list) = engine.memory.List.read(at, 8) else { return pointers }
+    for i in 0..std.num.min(list.count, 5000) { if list.element(i, 8) is .Some(place) { if word_at(place) is .Some(pointer) { pointers.push(pointer) } } }
+    pointers
+}

@@ -1,0 +1,457 @@
+/// Air bases and sorties, radar, raids and fuel.
+namespace parity_e10
+
+impl E10Told for engine.raids.MapAirBaseReferenceHost {
+    fn e10_tell(value: engine.raids.MapAirBaseReferenceHost, mut out: str) {
+        match value {
+            .Unresolved => out.push(" unresolved")
+            .NoTaskForce => out.push(" nothing")
+            .Owner(owner) => out.push(" $owner")
+        }
+    }
+}
+
+fn push_map(state: u64, found: Found, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.raids.ForeignHomebaseNodeRow> = []
+    let text: Vec<u8> = []
+    let done = try engine.raids.ForeignHomebaseNode.walk(state, mut rows, mut text)
+    let is_read = done.is_ok()
+    listed(mut out, "homebase", done, rows)
+    if is_read { say_text(mut out, "homebase text", text) }
+    push_base_references(state, found, mut out)
+    let areas = pointers_at(state + engine.world.GameState.STRATEGIC_REGIONS.offset)
+    push_country_regions(found, areas, mut out)
+    push_flights(state, found, areas, mut out)
+    say(mut out, "sortie metadata", try engine.raids.MapAirSortieInputs.read_modifier_metadata())
+    let overrides = ""
+    let done = try engine.raids.MapAirSortieInputs.efficiency_overrides { country, value => overrides.push("efficiency override $country $value\n") }
+    if done.is_ok() { out.push(overrides) }
+    say_done(mut out, "efficiency overrides", done)
+    push_result(mut out, "detection override", try engine.raids.MapAirSortieInputs.detection_overrides())
+    push_result(mut out, "air supply", try engine.raids.MapAirSupply.read(state))
+    for with_symbols in [false, true] { push_radar(state, with_symbols, mut out) }
+}
+priv fn push_radar(state: u64, with_symbols: bool, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.raids.RadarGroupRow> = []
+    let provinces: Vec<u32> = []
+    let groups: Vec<u64> = []
+    let done = try engine.raids.RadarGroup.walk(state, mut rows, mut provinces) { group, host =>
+        groups.push(group)
+        if with_symbols { engine.raids.RadarGroup.symbol(group, host) } else { .None }
+    }
+    let is_read = done.is_ok()
+    listed(mut out, "radar", done, rows)
+    if !is_read { return }
+    for province in provinces { say(mut out, "covered", province) }
+    for group in groups { say(mut out, "radius", engine.raids.RadarGroup.radius(group)) }
+}
+
+priv fn push_base_references(state: u64, found: Found, mut out: str) needs { engine.memory.Game } {
+    let pass = engine.raids.MapAirBaseReferencePass.new()
+    let handles: Vec<u64> = []
+    for i in 0..found.bases.len() { if i % 3 == 0 { handles.push(found.bases[i]) } }
+    handles.push(0)
+    handles.push((77u64 << 32) | 65)
+    let known: Vec<(u64, engine.raids.BaseReference)> = []
+    for handle in handles {
+        let own = try pass.read_base(state, handle)
+        say_two(mut out, "base", handle, own.clone())
+        say(mut out, "host", try pass.read_host_owner(handle))
+        if own is .Ok(place) {
+            if place is .Some(reference) {
+                known.push((handle, reference))
+                say(mut out, "host", try pass.read_host_owner(reference.host))
+            }
+        }
+    }
+    // Rust stops at the first base that it cannot read, and we answer for each. Both must agree with the single reads.
+    let again = engine.raids.MapAirBaseReferencePass.new()
+    let is_same = true
+    again.read_bases(state, handles) { i, read =>
+        let single = try pass.read_base(state, handles[i])
+        if single != read { is_same = false }
+    }
+    say(mut out, "bases", is_same)
+    let countries = try engine.country.CountryReader.new(state)
+    for i in 0..known.len() {
+        let (handle, own) = known[i]
+        say(mut out, "carrier", try engine.raids.MapAirCarrierOperands.read(own.object, handle))
+        say(mut out, "carrier", try engine.raids.MapAirCarrierOperands.read(own.object, 65))
+        match (try engine.raids.MapAirRocketSlots.state_rocket_slots(own.object)) {
+            .Ok(slots) => { if slots is .Some(some) { out.push("rockets $some\n") } else { out.push("rockets -\n") } }
+            .Err(refused) => say(mut out, "rockets", refused.why)
+        }
+        let containers = try engine.raids.MapAirSortieInputs.country_containers(own.object)
+        say(mut out, "containers", containers.clone())
+        if countries is .Ok(reader) { if containers is .Ok(list) { push_containers(list, reader, i == 0, mut out) } }
+    }
+}
+priv fn push_containers(list: engine.memory.List, countries: engine.country.CountryReader, is_first: bool, mut out: str) needs { engine.memory.Game } {
+    for slot in 0..std.num.min(list.count, 400) {
+        let own = try engine.raids.MapAirSortieInputs.read_container(list, slot, countries)
+        if own is .Ok(part) { if part.is_none() { continue } }
+        say_two(mut out, "container", slot, own)
+    }
+    if is_first { say(mut out, "container", try engine.raids.MapAirSortieInputs.read_container(list, list.count, countries)) }
+}
+
+priv fn push_country_regions(found: Found, areas: [u64], mut out: str) needs { engine.memory.Game } {
+    for i in 0..found.countries.len() {
+        let country = found.countries[i]
+        say(mut out, "sortie country", try engine.raids.MapAirSortieInputs.country_modifier(country.pointer))
+        let hosts: Vec<u32> = []
+        let done = try engine.raids.MapAirSortieInputs.volunteer_hosts(country.pointer, mut hosts)
+        listed(mut out, "volunteer host", done, hosts)
+        match (try engine.raids.MapAirCountryRegionModifier.country_map(country.pointer)) {
+            .Ok(map) => push_country_map(map, i, areas, mut out)
+            .Err(refused) => say(mut out, "over regions", refused.why)
+        }
+    }
+}
+priv fn push_country_map(map: engine.raids.CountryMap, nth: u64, areas: [u64], mut out: str) needs { engine.memory.Game } {
+    let text = ""
+    let done = try map.visit { key, id, own =>
+        text.push("over region $key $id ${own.object()}")
+        own.ground_crews().e10_tell(mut text)
+        (try own.efficiency()).e10_tell(mut text)
+        text.push("\n")
+    }
+    if done.is_ok() { out.push(text) }
+    say_done(mut out, "over regions", done)
+    let wanted: Vec<u64> = []
+    let at = nth % 11
+    while at < areas.len() {
+        wanted.push(areas[at])
+        at += 37
+    }
+    wanted.push(0)
+    for area in wanted {
+        match (try map.area(area)) {
+            .Ok(own) => { if own is .Some(place) { say(mut out, "over this", place.object()) } else { out.push("over this -\n") } }
+            .Err(refused) => say(mut out, "over this", refused.why)
+        }
+    }
+}
+
+priv fn push_weather(state: u64, areas: [u64], mut out: str) needs { engine.memory.Game } {
+    match (try engine.raids.MapAirSortieInputs.weather_manager(state)) {
+        .Err(refused) => say(mut out, "held night", refused.why)
+        .Ok(manager) => {
+            say(mut out, "weather manager", manager)
+            let list = try engine.raids.MapAirSortieInputs.weather_regions_from_manager(manager)
+            say(mut out, "weather regions", list.clone())
+            if list is .Ok(weather) { for area in [0u32, 1, 5, 60, 5000] { say(mut out, "weather sortie", try engine.raids.MapAirSortieInputs.weather_modifier(weather, area)) } }
+            match (try engine.raids.HeldNight.read(state, manager)) {
+                .Err(refused) => say(mut out, "held night", refused.why)
+                .Ok(held) => {
+                    say(mut out, "held night", held.is_some())
+                    if held is .Some(night) { push_night(night, areas, mut out) }
+                }
+            }
+        }
+    }
+}
+priv fn push_night(night: engine.raids.HeldNight, areas: [u64], mut out: str) needs { engine.memory.Game } {
+    let wanted: Vec<u64> = [areas[i] for i in 0..areas.len() if i % 23 == 0]
+    wanted.push(0)
+    for area in wanted {
+        let id = engine.memory.read<u32>(area.wrapping_add(engine.world.StrategicRegion.ID.offset))
+        say_two(mut out, "night", try night.applied(area, id), try night.applied(area, .Some(7)))
+    }
+}
+
+priv fn push_flights(state: u64, found: Found, areas: [u64], mut out: str) needs { engine.memory.Game } {
+    push_weather(state, areas, mut out)
+    let spotting = engine.raids.SpottingFactors.new()
+    let first: u64 = 0
+    while first < found.wings.len() {
+        let end = std.num.min(first + 16, found.wings.len())
+        let flights = [found.wings[i].pointer + engine.parts.AirWing.MISSION.offset for i in first..end]
+        let fuel = [found.wings[i].row.fuel_inputs ?? no_fuel() for i in first..end]
+        push_missions(flights, .None, mut spotting, mut out)
+        push_missions(flights, .Some(fuel), mut spotting, mut out)
+        first = end
+    }
+    let pools = [found.wings[i].pool for i in 0..found.wings.len() if i % 5 == 0]
+    for flags in engine.raids.MapAirSortieInputs.definition_air_flags(pools) { say(mut out, "definition flags", flags) }
+}
+priv fn no_fuel() -> engine.equipment.AirWingFuelInputs { engine.equipment.AirWingFuelInputs { base_fuel: .None, current_type: .None, effective_aircraft: .None, context_mode: .None, capacity_class: .None, override_resolved: .None } }
+priv fn push_missions(flights: [u64], fuel: Option<[engine.equipment.AirWingFuelInputs]>, mut spotting: engine.raids.SpottingFactors, mut out: str) needs { engine.memory.Game } {
+    match (try engine.raids.MapAirSortieInputs.read_missions(flights, fuel, mut spotting)) {
+        .Err(refused) => say(mut out, "mission", refused.why)
+        .Ok(rows) => {
+            say(mut out, "mission", rows.len())
+            for row in rows { say(mut out, "mission", row) }
+            for row in rows {
+                say(mut out, "night wanted", engine.raids.MapAirSortieInputsPatrol.demanded(row))
+                if row.reached.count == 0 { continue }
+                let provinces: Vec<u32> = []
+                let done = try engine.raids.MapAirSortieInputs.read_reached(row.reached, mut provinces)
+                listed(mut out, "reached", done, provinces)
+            }
+        }
+    }
+}
+
+/// What goes on from one hour to the next.
+struct Kept { scores: engine.raids.RaidAirScores, certified: engine.raids.RaidAirScores, carried: Carried }
+fn Kept.new() -> Kept { Kept { scores: engine.raids.RaidAirScores.new(), certified: engine.raids.RaidAirScores.new(), carried: Carried {} } }
+struct Carried { held: Map<u32, ([u8; 16], [Option<i64>; 2])> = Map.new(), said: str = "" }
+impl engine.raids.RaidIntelInputsCarry for Carried {
+    fn held(mut own: Carried, country: engine.memory.Country, header: [u8; 16]) -> Option<[Option<i64>; 2]> {
+        let found: Option<[Option<i64>; 2]> = .None
+        if own.held.lookup(country.id) is .Some((before, answers)) { if before == header && country.id % 2 == 0 { found = .Some(answers) } }
+        own.said.push("intel held ${country.id}")
+        if found is .Some(answers) { each(mut own.said, answers) } else { own.said.push(" -") }
+        own.said.push("\n")
+        found
+    }
+    fn read(mut own: Carried, country: engine.memory.Country, header: [u8; 16], answers: [Option<i64>; 2]) {
+        own.said.push("intel read ${country.id}")
+        each(mut own.said, answers)
+        own.said.push("\n")
+        let _ = own.held.insert(country.id, (header, answers))
+    }
+}
+
+fn push_raids(state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    for step in 0i32..3 { push_scores(state, hour + step, "0 $step", mut kept.scores, mut out) }
+    kept.scores.invalidate()
+    kept.certified.certify(.Some(7))
+    push_scores(state, hour, "1 0", mut kept.certified, mut out)
+
+    let rows: Vec<engine.raids.RaidFacilitiesRow> = []
+    let done = try engine.raids.RaidFacilities.walk(state, mut rows)
+    listed(mut out, "facility", done, rows)
+    let nobody = engine.raids.NoCarry {}
+    push_intel(state, mut nobody, mut out)
+    let text_before = kept.carried.said.len()
+    let _ = text_before
+    push_carried_intel(state, mut kept.carried, mut out)
+    for dispatcher in [engine.raids.RaidPathMemoDispatcher.Land, engine.raids.RaidPathMemoDispatcher.Naval] {
+        let paths: Vec<engine.raids.RaidPathMemoRow> = []
+        let torn: u32 = 0
+        let done = try engine.raids.RaidPathMemo.walk(state, dispatcher, mut paths, mut torn)
+        listed(mut out, "path", done, paths)
+        say(mut out, "torn", torn)
+    }
+    let targets: Vec<engine.raids.RaidTargetStatusesRow> = []
+    let detected: Vec<u8> = []
+    match (try engine.raids.RaidTargetStatuses.walk(state, mut targets, mut detected)) {
+        .Ok(left_out) => {
+            all(mut out, "raid target", engine.memory.Outcome.counted(targets.len(), left_out), targets)
+            say_text(mut out, "detected", detected)
+        }
+        .Err(refused) => say(mut out, "raid target", refused.why)
+    }
+    push_census(state, mut out)
+    push_state_inputs(state, mut out)
+}
+priv fn push_scores(state: u64, hour: i32, tag: str, mut held: engine.raids.RaidAirScores, mut out: str) needs { engine.memory.Game } {
+    match (try held.walk(state, hour)) {
+        .Err(refused) => out.push("scores $tag !${refused.why}\n")
+        .Ok(full) => {
+            out.push("scores $tag ${held.rows.len()}\n")
+            say(mut out, "scores full", full)
+            for row in held.rows {
+                out.push("score ${row.country} ${row.area} ${row.slot} ${row.friendly} ${row.enemy} ${row.impact} ${row.friendly_missions} ${row.enemy_missions}")
+                row.air_spotting_scale.e10_tell(mut out)
+                if row.menu is .Some(menu) {
+                    out.push(" ${menu.coverage}")
+                    each(mut out, menu.reductions)
+                    for i in 0u64..2 {
+                        out.push(" ${menu.contributions[i].len()}")
+                        for one in menu.contributions[i] { out.push(" ${one.country} ${one.amount}") }
+                    }
+                } else { out.push(" -") }
+                out.push("\n")
+            }
+        }
+    }
+}
+priv fn push_intel(state: u64, mut carry: engine.raids.NoCarry, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.raids.RaidIntelInputsRow> = []
+    let agents: Vec<engine.raids.RaidIntelInputsOperative> = []
+    let done = try engine.raids.RaidIntelInputs.walk(state, mut rows, mut agents, mut carry)
+    let is_read = done.is_ok()
+    listed(mut out, "intel", done, rows)
+    if is_read { for row in agents { say(mut out, "agent", row) } }
+}
+priv fn push_carried_intel(state: u64, mut carry: Carried, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.raids.RaidIntelInputsRow> = []
+    let agents: Vec<engine.raids.RaidIntelInputsOperative> = []
+    let done = try engine.raids.RaidIntelInputs.walk(state, mut rows, mut agents, mut carry)
+    let is_read = done.is_ok()
+    listed(mut out, "intel", done, rows)
+    if is_read {
+        out.push(carry.said)
+        for row in agents { say(mut out, "agent", row) }
+    }
+    carry.said = ""
+}
+
+priv fn push_census(state: u64, mut out: str) needs { engine.memory.Game } {
+    let census: Vec<u32> = []
+    let done = try engine.raids.RaidStateInputsCensus.state_census(state, mut census)
+    say_two(mut out, "state census", done.is_ok(), if done.is_ok() { census.len() } else { 0 })
+    if done.is_err() { return }
+    for id in census { say(mut out, "census", id) }
+    let rows: Vec<engine.raids.CoreRow> = []
+    let links: Vec<u32> = []
+    let done = try engine.raids.RaidStateInputsCensus.state_cores(state, census, { id => id % 3 != 0 }, mut rows, mut links)
+    let is_read = done.is_ok()
+    listed(mut out, "cores", done, rows)
+    if is_read { for link in links { say(mut out, "core", link) } }
+}
+
+priv fn wish(selection: u64, id: u32) -> engine.raids.StateWish {
+    match selection {
+        0 => .Everything
+        1 => if id % 5 == 0 { .Everything } else if id % 4 == 1 { .Inputs } else { .Nothing }
+        2 => if id % 4 == 1 { .Inputs } else { .Nothing }
+        _ => .Nothing
+    }
+}
+priv fn is_asked(selection: u64, id: u32) -> bool {
+    match selection {
+        0 => true
+        2 => false
+        _ => id % 4 == 1
+    }
+}
+priv fn push_state_inputs(state: u64, mut out: str) needs { engine.memory.Game } {
+    for selection in 0u64..4 {
+        let buffers = engine.raids.RaidStateInputsBuffers.new()
+        buffers.recruitment_enabled = selection < 2
+        let scope = engine.raids.RaidStateInputsScope { everything: selection != 2, countries: selection != 2 }
+        let done = try engine.raids.RaidStateInputs.walk(state, scope, mut buffers, { id => wish(selection, id) }, { id => is_asked(selection, id) })
+        let is_read = done.is_ok()
+        listed(mut out, "state inputs", done, buffers.inputs)
+        if !is_read { continue }
+        listed(mut out, "state resource", .Ok(()), buffers.resources)
+        listed(mut out, "state modifier", .Ok(()), buffers.modifiers)
+        say_text(mut out, "state modifier text", buffers.tokens)
+        listed(mut out, "building resource", .Ok(()), buffers.overrides)
+        for country in buffers.read_countries { say(mut out, "read country", country) }
+    }
+}
+
+fn push_fuel(state: u64, found: Found, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.fuel.CountryFuelStatusRow> = []
+    let consumers: Vec<engine.fuel.ConsumerRow> = []
+    let outcomes = engine.fuel.CountryFuelStatus.walk(state, mut rows, mut consumers)
+    all(mut out, "fuel", outcomes.fuel, rows)
+    all(mut out, "fuel consumer", outcomes.consumers, consumers)
+    for raw in [0i64, 1, -1, 99_999, 100_000, 123_456_789, -123_456_789] { say(mut out, "quantity", engine.fuel.FuelAwards.quantity(raw)) }
+    for country in found.countries { if word_at(country.pointer + engine.country.Country.FUEL_STATUS.offset) is .Some(status) { push_award(status, mut out) } }
+    let registry = engine.equipment.HeaderResolver.new()
+    for task in found.tasks {
+        push_recipient(task.task, 2, mut registry, mut out)
+        push_recipient(task.task, 0, mut registry, mut out)
+    }
+    for country in found.countries {
+        let divisions = pointers_at(country.pointer + engine.country.Country.DIVISIONS.offset)
+        for i in 0..divisions.len() {
+            if i % 6 != 0 { continue }
+            push_recipient(divisions[i], 0, mut registry, mut out)
+            push_recipient(divisions[i], 1, mut registry, mut out)
+        }
+    }
+    push_air_recipients(state, found, mut out)
+    push_demand(state, found, mut out)
+}
+priv fn push_award(status: u64, mut out: str) needs { engine.memory.Game } {
+    let read = try engine.fuel.FuelAwards.start(status)
+    say(mut out, "award", read.clone())
+    let .Ok(begun) = read else { return }
+    say(mut out, "settled", try engine.fuel.FuelAwards.settle(begun, status))
+    let before = begun
+    before.pending_gain = before.pending_gain.wrapping_sub(7_654_321)
+    before.pending_consumed = before.pending_consumed.wrapping_add(11)
+    before.pending_other = before.pending_other.wrapping_sub(5)
+    say(mut out, "settled", try engine.fuel.FuelAwards.settle(before, status))
+    before.base = before.base.wrapping_add(1)
+    say_two(mut out, "settled", try engine.fuel.FuelAwards.settle(before, status), try engine.fuel.FuelAwards.settle(begun, status + 8))
+}
+priv fn push_recipient(pointer: u64, kind: u32, mut registry: engine.equipment.HeaderResolver, mut out: str) needs { engine.memory.Game } {
+    match (try engine.fuel.FuelAwards.unit(pointer, kind, mut registry)) {
+        .Err(refused) => say(mut out, "recipient", refused.why)
+        .Ok((recipient, name)) => {
+            say(mut out, "recipient", recipient)
+            match name {
+                .Err(refused) => say(mut out, "recipient name", refused.why)
+                .Ok(text) => {
+                    let bytes = Vec.zeroed_u8(text.length)
+                    let done = try text.read_chunk(0, mut bytes)
+                    say_done(mut out, "recipient name", done)
+                    say_text(mut out, "recipient name", bytes)
+                }
+            }
+        }
+    }
+}
+priv fn push_air_recipients(state: u64, found: Found, mut out: str) needs { engine.memory.Game } {
+    let pass = engine.raids.MapAirBaseReferencePass.new()
+    let registry = engine.equipment.HeaderResolver.new()
+    for i in 0..found.bases.len() {
+        if i % 4 != 0 { continue }
+        let read = try pass.read_base(state, found.bases[i])
+        let .Ok(.Some(own)) = read else { continue }
+        let containers = pointers_at(own.object + engine.parts.AirBase.COUNTRY_CONTAINERS.offset)
+        for slot in 0..std.num.min(containers.len(), 40) {
+            let at = containers[slot]
+            let consuming = found.countries[(slot * 7 + 3) % found.countries.len()]
+            let owner = engine.memory.read<u32>(at.wrapping_add(engine.parts.CountryAirContainer.COUNTRY.offset)) ?? 0
+            say(mut out, "air recipient", try engine.fuel.FuelAwards.air(own.object, at, owner, .None, mut registry))
+            say(mut out, "air recipient", try engine.fuel.FuelAwards.air(own.object, at, consuming.id, .Some(consuming), mut registry))
+        }
+    }
+}
+
+priv fn push_demand(state: u64, found: Found, mut out: str) needs { engine.memory.Game } {
+    let slots = [slot.to_u32() for slot in 0..found.countries.len() + 3]
+    match (try engine.fuel.FuelDemandCountries.capture(state, slots)) {
+        .Err(refused) => say_two(mut out, "demand", 0u32, refused.why)
+        .Ok(own) => {
+            out.push("demand 0 0\n")
+            say_text(mut out, "demand names", own.names)
+            for row in own.countries { say(mut out, "demand country", row) }
+            for row in own.divisions { say(mut out, "demand division", row) }
+            for row in own.sites { say(mut out, "demand site", row) }
+            for row in own.wings { say(mut out, "demand wing", row) }
+            for row in own.contexts { say(mut out, "demand context", row) }
+        }
+    }
+    match (try engine.fuel.FuelDemandNavy.capture(state)) {
+        .Err(refused) => say_two(mut out, "demand", 1u32, refused.why)
+        .Ok(own) => {
+            out.push("demand 1 0\n")
+            say_text(mut out, "demand names", own.names)
+            say(mut out, "demand navy", own.reason)
+            for row in own.fleets { say(mut out, "demand fleet", row) }
+            for row in own.task_forces { say(mut out, "demand task", row) }
+        }
+    }
+    match (try engine.fuel.FuelDemandTopology.capture(state)) {
+        .Err(refused) => say_two(mut out, "demand", 2u32, refused.why)
+        .Ok(own) => {
+            out.push("demand 2 0\ndemand groups ${own.battle.groups.len()} ${own.battle.members.len()} ${own.battle.children.len()}")
+            own.owner_reason.e10_tell(mut out)
+            out.push("\n")
+            for i in 0..own.battle.groups.len() {
+                let row = own.battle.groups[i]
+                out.push("demand group ${row.handle} ${row.country} ${row.is_army_group} ${row.motorization_level} ${row.theatre}")
+                row.theatre_ordinal.e10_tell(mut out)
+                out.push(" ${row.theater_group} ${row.parent} ${row.leader} ${row.hq_provider} ${row.pointer}")
+                own.group_countries[i].e10_tell(mut out)
+                out.push("\n")
+                match own.group_names[i] {
+                    .Ok(span) => say_text(mut out, "demand group name", own.names[span.start..span.start + span.length])
+                    .Err(refused) => say(mut out, "demand group name", refused.why)
+                }
+            }
+            for row in own.battle.members { say(mut out, "demand member", row) }
+            for row in own.battle.children { say(mut out, "demand child", row) }
+        }
+    }
+}

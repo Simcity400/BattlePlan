@@ -1,0 +1,103 @@
+/// usage: parity_e10 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT
+///        parity_e10 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
+/// `readers.rs` says what is written. The reads of the trace that its side could not do lie in `holes.trace.rust` beside OUT.
+namespace parity_e10
+
+struct Failure { text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        try {
+            if args.len() == 7 && args[0] == "trace" { replay(args[1], args[2], number(args[3])?, 0, number(args[4])?, number(args[5])?, "", args[6])? }
+            else if args.len() == 9 && args[0] == "made" { replay(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?, number(args[6])?, args[7], args[8])? }
+            else { fail Failure { text: "usage: parity_e10 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT" } }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+fn write_file(path: str, text: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } }
+}
+fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
+
+/// Without `made` every hour is written, and the last one again with damage. With it only the grafts of that file are, in
+/// the memory of the last hour.
+priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seeds: u64, rate: u64, made: str, to: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let holes = Holes { starts: [], lengths: [] }
+    if made == "" { holes = Holes.of(read_file(std.path.join(std.path.parent(to) ?? "", "holes.trace.rust"))?.into_str() ?? "") }
+    let recorded = read_file(trace_path)?
+    let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
+    let game = read_file(game_path)?
+    let located = exe.sites.Located.from_file(game, exe.build.Identity.of(game).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let words = exe.sites.FixedWords.Unknown
+    let file = if made == "" { GraftFile.new([]) } else { GraftFile.new(read_file(made)?) }
+    let kept = Kept.new()
+    let out = ""
+    let done: u64 = 0
+    provide { engine.trace.Replayed(move trace) } {
+        while done < captures {
+            let next = engine.trace.Replay.next() catch { halt => fail Failure { text: halt.text() } }
+            let .Some(step) = next else { fail Failure { text: "the trace has $done captures" } }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            done += 1
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            let found = Found {}
+            if made == "" {
+                out.push("hour ${step.hour}\n")
+                provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    found = Found.of(state)
+                    push_places(mut out)
+                    push_hour(state, step.hour, found, mut kept, mut out)
+                }
+            }
+            if done < captures { continue }
+            // Goes to no other place after this, so that a read outside the trace is only refused.
+            let undamaged = try engine.trace.Replay.next()
+            if undamaged is .Err(halt) { std.sys.Stdio.eprintln(halt.text()) }
+            if made == "" {
+                let centres = found.centres(state)
+                for seed in 1..=seeds {
+                    out.push("seed $seed\n")
+                    // Every second time the damage lies around one object, and heavily.
+                    let centre = centres[mixed(seed, 77) % centres.len()] & 0xffff_ffff_ffff_fff8
+                    let (often, first, end): (u64, u64, u64) = if seed % 2 == 0 { (12u64, centre - 64, centre + 0x600) } else { (rate, 0, std.u64.MAX) }
+                    provide { Damaged(seed, often, first, end, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                        push_hour(state, step.hour, found, mut kept, mut out)
+                    }
+                }
+            }
+            for nth in 1..=grafts {
+                let graft = file.next()
+                kept = Kept.new()
+                provide { Grafted(graft) } {
+                    provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { found = Found.of(state) }
+                    for seed in 0..=seeds {
+                        out.push("graft $nth seed $seed\n")
+                        provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                            push_hour(state, step.hour, found, mut kept, mut out)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    write_file(to, out)?
+}
+
+fn push_hour(state: u64, hour: i32, found: Found, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    push_naval(state, hour, found, mut out)
+    push_battles(state, found, mut out)
+    push_map(state, found, mut out)
+    push_raids(state, hour, mut kept, mut out)
+    push_fuel(state, found, mut out)
+}

@@ -1,0 +1,145 @@
+/// The lines of the comparison, one for each row. `readers.rs` writes the same ones.
+namespace parity_e10
+
+/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
+/// Its name is its own, because the compiler looks at the traits of every comparison.
+trait E10Told { fn e10_tell(value: Self, mut out: str) }
+impl E10Told for u8 { fn e10_tell(value: u8, mut out: str) { out.push(" $value") } }
+impl E10Told for i8 { fn e10_tell(value: i8, mut out: str) { out.push(" $value") } }
+impl E10Told for u16 { fn e10_tell(value: u16, mut out: str) { out.push(" $value") } }
+impl E10Told for u32 { fn e10_tell(value: u32, mut out: str) { out.push(" $value") } }
+impl E10Told for i32 { fn e10_tell(value: i32, mut out: str) { out.push(" $value") } }
+impl E10Told for u64 { fn e10_tell(value: u64, mut out: str) { out.push(" $value") } }
+impl E10Told for i64 { fn e10_tell(value: i64, mut out: str) { out.push(" $value") } }
+impl E10Told for bool { fn e10_tell(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+/// A text stands only for why something is missing.
+impl E10Told for str {
+    fn e10_tell(value: str, mut out: str) {
+        out.push(" !")
+        out.push(value)
+    }
+}
+impl<T: E10Told> E10Told for Option<T> { fn e10_tell(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e10_tell(mut out) } else { out.push(" -") } } }
+impl<T: E10Told> E10Told for Result<T, engine.memory.Refused> {
+    fn e10_tell(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.e10_tell(mut out)
+            .Err(refused) => refused.why.e10_tell(mut out)
+        }
+    }
+}
+impl<A: E10Told, B: E10Told> E10Told for (A, B) {
+    fn e10_tell(value: (A, B), mut out: str) {
+        value.0.e10_tell(mut out)
+        value.1.e10_tell(mut out)
+    }
+}
+impl<A: E10Told, B: E10Told, C: E10Told> E10Told for (A, B, C) {
+    fn e10_tell(value: (A, B, C), mut out: str) {
+        value.0.e10_tell(mut out)
+        value.1.e10_tell(mut out)
+        value.2.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.memory.List { fn e10_tell(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E10Told for engine.memory.Span { fn e10_tell(value: engine.memory.Span, mut out: str) { out.push(" ${value.start} ${value.length}") } }
+impl E10Told for engine.memory.Outcome {
+    fn e10_tell(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => why.e10_tell(mut out)
+        }
+    }
+}
+/// A step that has no answer but that it was done.
+@derive(Copy)
+struct Done {}
+impl E10Told for Done { fn e10_tell(_value: Done, mut out: str) { out.push(" 0") } }
+
+fn each<T: E10Told>(mut out: str, values: [T]) { for value in values { value.e10_tell(mut out) } }
+
+/// A line of one value.
+fn say<T: E10Told>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.e10_tell(mut out)
+    out.push("\n")
+}
+fn say_two<A: E10Told, B: E10Told>(mut out: str, tag: str, one: A, two: B) {
+    out.push(tag)
+    one.e10_tell(mut out)
+    two.e10_tell(mut out)
+    out.push("\n")
+}
+fn all<T: E10Told>(mut out: str, tag: str, outcome: engine.memory.Outcome, rows: [T]) {
+    say(mut out, tag, outcome)
+    if outcome is .Unavailable(_) { return }
+    for row in rows { say(mut out, tag, row) }
+}
+/// The rows of a reader that says only whether it failed.
+fn listed<T: E10Told>(mut out: str, tag: str, done: Result<(), engine.memory.Refused>, rows: [T]) {
+    match done {
+        .Ok(_) => {
+            say(mut out, tag, rows.len())
+            for row in rows { say(mut out, tag, row) }
+        }
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+fn say_done(mut out: str, tag: str, done: Result<(), engine.memory.Refused>) {
+    match done {
+        .Ok(_) => say(mut out, tag, Done {})
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+fn put_text(mut out: str, bytes: [u8]) {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    out.push(" x")
+    out.push(digits.into_str() ?? "")
+}
+fn say_text(mut out: str, tag: str, bytes: [u8]) {
+    out.push(tag)
+    put_text(mut out, bytes)
+    out.push("\n")
+}
+/// A line of the values of an array.
+fn say_each<T: E10Told>(mut out: str, tag: str, values: [T]) {
+    out.push(tag)
+    each(mut out, values)
+    out.push("\n")
+}
+fn tell_done(mut out: str, done: Result<(), engine.memory.Refused>) { if done is .Err(refused) { refused.why.e10_tell(mut out) } else { out.push(" 0") } }
+fn say_bytes(mut out: str, tag: str, read: Result<Vec<u8>, engine.memory.Refused>) {
+    match read {
+        .Ok(bytes) => say_text(mut out, tag, bytes)
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+/// The rows of a reader that makes the list itself.
+fn push_result<T: E10Told>(mut out: str, tag: str, read: Result<Vec<T>, engine.memory.Refused>) {
+    match read {
+        .Ok(rows) => listed(mut out, tag, .Ok(()), rows)
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+impl E10Told for engine.memory.ModifierValue {
+    fn e10_tell(value: engine.memory.ModifierValue, mut out: str) {
+        value.raw.e10_tell(mut out)
+        value.present.e10_tell(mut out)
+    }
+}
+impl E10Told for game.values.fuel_demand.RequestedOperand {
+    fn e10_tell(value: game.values.fuel_demand.RequestedOperand, mut out: str) {
+        value.raw.e10_tell(mut out)
+        value.present.e10_tell(mut out)
+        value.effective.e10_tell(mut out)
+    }
+}
+impl E10Told for [u32; 3] { fn e10_tell(value: [u32; 3], mut out: str) { each(mut out, value) } }
+impl E10Told for [i64; 4] { fn e10_tell(value: [i64; 4], mut out: str) { each(mut out, value) } }

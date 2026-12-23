@@ -1,0 +1,74 @@
+/// What `grafts.rs` has made up and put into the memory of the recorded run.
+namespace parity_e10
+
+const MADE_START: u64 = 0x5000_0000_0000
+const MADE_END: u64 = 0x5100_0000_0000
+
+/// `objects` begin at `starts`, in rising order. The bytes of the real memory at `places` have `values` instead.
+struct GraftMemory { starts: Vec<u64>, objects: Vec<Vec<u8>>, places: Vec<u64>, values: Vec<u8> }
+
+struct GraftFile { priv bytes: Vec<u8>, priv at: u64 }
+fn GraftFile.new(move bytes: Vec<u8>) -> GraftFile { GraftFile { bytes: move bytes, at: 0 } }
+priv fn GraftFile.number(mut file: GraftFile) -> u64 {
+    file.at += 8
+    std.bytes.load_u64_le(file.bytes, file.at - 8)
+}
+fn GraftFile.next(mut file: GraftFile) -> GraftMemory {
+    let graft = GraftMemory { starts: [], objects: [], places: [], values: [] }
+    let objects = file.number()
+    for _ in 0..objects {
+        let start = file.number()
+        let length = file.number()
+        graft.starts.push(start)
+        graft.objects.push(file.bytes[file.at..file.at + length].to_vec())
+        file.at += length
+    }
+    let changed = file.number()
+    for _ in 0..changed {
+        let place = file.number()
+        let value = file.number()
+        graft.places.push(place)
+        graft.values.push(value.to_u8())
+    }
+    graft
+}
+
+layer Grafted(graft: view GraftMemory): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_grafted(graft, address, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_grafted(graft, address, mut to) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_grafted(graft, objects[i].wrapping_add(part.from), mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+
+priv fn read_grafted(graft: GraftMemory, address: u64, mut to: [u8]) -> bool needs { engine.memory.Memory } {
+    let length = to.len()
+    if length == 0 { return true }
+    if address >= MADE_START && address < MADE_END {
+        let at = std.slice.partition_point(graft.starts.view_of()) { start => start <= address }
+        if at == 0 { return false }
+        let from = address - graft.starts[at - 1]
+        let own = graft.objects[at - 1].len()
+        if from > own || length > own - from { return false }
+        sys.bytes.copy(mut to, graft.objects[at - 1].view_of()[from..from + length])
+        return true
+    }
+    if !engine.memory.is_readable_range(address, length) { return false }
+    let first = std.slice.partition_point(graft.places.view_of()) { place => place < address }
+    let end = first
+    while end < graft.places.len() && graft.places[end] < address + length { end += 1 }
+    let is_known = engine.memory.Memory.copy(address, mut to)
+    if !is_known && end - first != length { return false }
+    for i in first..end { to[graft.places[i] - address] = graft.values[i] }
+    true
+}
