@@ -1,0 +1,131 @@
+namespace engine.army
+
+const HOST: u64 = 0x1000
+const OWN: u64 = 0x2000
+const UPPER: u64 = 0x3000
+
+fn member_of_army() -> Scene {
+    let scene = Scene.new(0x1000, 0x9000)
+    scene.table(OWN, OrdersGroup.VTABLE_RVA)
+    scene.u64(OWN + 8, 0xffff_ffff_0000_0035)
+    scene.table(UPPER, engine.parts.ArmyGroup.VTABLE_RVA)
+    scene.u64(UPPER + 8, 0xffff_fffe_0000_0035)
+    scene
+}
+/// The division is the one at `place` of those assigned to the only order in a list of `owner`.
+fn Scene.assigned(mut scene: Scene, owner: u64, list: u64, place: u64) {
+    scene.order(owner, list, HOST)
+    scene.u64(ASSIGNED, 0)
+    scene.list(HIS_ORDER + 0x210, ASSIGNED, place.to_u32() + 1)
+    scene.u64(ASSIGNED + place * 8, HOST + 0xb8)
+}
+fn ordered(move image: engine.memory.Image, group: u64) -> Result<bool, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, MembershipSignals.Nothing } {
+        let cache = MembershipCache.new()
+        let seeds: Vec<DivisionSeed> = [DivisionSeed { orders_group: .Some(group), ..DivisionSeed.of(HOST, 1) }]
+        cache.has_orders(seeds)[0].clone()
+    }
+}
+
+test "a division has an order when the order names it, whatever the game keeps with the division" {
+    let scene = member_of_army()
+    for dirty in [0u8, 1] {
+        scene.dirty(HOST, dirty)
+        scene.u64(HOST + 0xb8 + 0x18, HIS_ORDER)
+        scene.u64(HOST + 0xb8 + 0x20, HIS_ORDER)
+        assert ordered(scene.image(), OWN) == .Ok(false)
+    }
+    scene.assigned(OWN, 0x98, 0)
+    for dirty in [0u8, 1] {
+        scene.dirty(HOST, dirty)
+        scene.u64(HOST + 0xb8 + 0x18, 0)
+        scene.u64(HOST + 0xb8 + 0x20, 0)
+        assert ordered(scene.image(), OWN) == .Ok(true)
+    }
+    scene.u64(ASSIGNED, HOST)
+    assert ordered(scene.image(), OWN) == .Ok(false)
+    assert ordered(scene.image(), 0) == .Ok(false)
+}
+
+test "the first and second orders of the army and of the group above it count, the third do not" {
+    for owner in [OWN, UPPER] {
+        for list in [0x98u64, 0xb0] {
+            let scene = member_of_army()
+            scene.u64(OWN + 0x1b8, UPPER)
+            scene.assigned(owner, list, 64)
+            assert ordered(scene.image(), OWN) == .Ok(true)
+            scene.u64(ASSIGNED + 64 * 8, 0)
+            assert ordered(scene.image(), OWN) == .Ok(false)
+        }
+    }
+    let third = member_of_army()
+    third.assigned(OWN, 0xc8, 0)
+    assert ordered(third.image(), OWN) == .Ok(false)
+}
+
+test "an army or an order that is not what it should be is no missing order" {
+    for (at, value) in [(OWN, 1u64), (OWN + 8, 0xffff_ffff_0000_0034), (HIS_ORDER, 1), (HIS_ORDER + 0x38, UPPER), (HIS_ORDERS, 0), (HIS_ORDER + 0x210, std.u64.MAX)] {
+        let scene = member_of_army()
+        scene.assigned(OWN, 0x98, 0)
+        scene.u64(at, value)
+        assert ordered(scene.image(), OWN).is_err()
+    }
+    let scene = member_of_army()
+    scene.assigned(OWN, 0x98, 0)
+    scene.u32(HIS_ORDER + 0x210 + 8, 0)
+    assert ordered(scene.image(), OWN).is_err()
+    scene.u64(OWN + 0x1b8, UPPER)
+    scene.u64(UPPER, 1)
+    scene.list(OWN + 0x98, 0, 0)
+    assert ordered(scene.image(), OWN).is_err()
+}
+
+test "each place that is read is needed" {
+    let scene = member_of_army()
+    scene.u64(OWN + 0x1b8, UPPER)
+    scene.assigned(UPPER, 0xb0, 64)
+    for hole in [OWN, OWN + 8, OWN + 0x98, OWN + 0xb0, OWN + 0x1b8, UPPER, UPPER + 8, UPPER + 0x98, UPPER + 0xb0, HIS_ORDERS, HIS_ORDER, HIS_ORDER + 0x38, HIS_ORDER + 0x210, ASSIGNED, ASSIGNED + 64 * 8] {
+        assert ordered(scene.torn([hole]), OWN).is_err()
+    }
+}
+
+/// Stamps that a test sets: the common one, or none, and the number of changes to the army.
+layer Stamped(quiet: view std.cell.Cell<u64>, changes: view std.cell.Cell<u64>): MembershipSignals {
+    fn quiet() -> Option<(u64, u64)> { if quiet.get() == 0 { .None } else { .Some((quiet.get(), 0)) } }
+    fn group(group: u64) -> Option<(u64, u64)> { .Some((1, if group == OWN { changes.get() } else { 0 })) }
+}
+
+test "what no signal touched is not read again, and what one touched is" {
+    let scene = member_of_army()
+    scene.assigned(OWN, 0x98, 0)
+    let quiet: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let changes: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let cache = MembershipCache.new()
+    let seeds: Vec<DivisionSeed> = [DivisionSeed { orders_group: .Some(OWN), ..DivisionSeed.of(HOST, 1) }]
+    provide { exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, Stamped(quiet, changes) } {
+        // An answer is trusted once the stamps before and behind its reading were the same.
+        for _ in 0..2 { provide { engine.memory.Memory.Recorded(scene.image()) } { assert cache.has_orders(seeds)[0] == .Ok(true) } }
+        let nothing = Scene.new(0x1000, 8)
+        provide { engine.memory.Memory.Recorded(nothing.image()) } { assert cache.has_orders(seeds)[0] == .Ok(true) }
+        scene.list(HIS_ORDER + 0x210, 0, 0)
+        provide { engine.memory.Memory.Recorded(scene.image()) } {
+            assert cache.has_orders(seeds)[0] == .Ok(true)
+            changes.set(1)
+            for _ in 0..3 { assert cache.has_orders(seeds)[0] == .Ok(false) }
+        }
+        provide { engine.memory.Memory.Recorded(nothing.image()) } {
+            assert cache.has_orders(seeds)[0] == .Ok(false)
+            changes.set(2)
+            assert cache.has_orders(seeds)[0].is_err()
+        }
+        // The common stamp stands for all of them.
+        quiet.set(5)
+        provide { engine.memory.Memory.Recorded(scene.image()) } { for _ in 0..3 { assert cache.has_orders(seeds)[0] == .Ok(false) } }
+        changes.set(3)
+        provide { engine.memory.Memory.Recorded(nothing.image()) } {
+            assert cache.has_orders(seeds)[0] == .Ok(false)
+            quiet.set(6)
+            assert cache.has_orders(seeds)[0].is_err()
+        }
+    }
+}

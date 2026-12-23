@@ -1,0 +1,132 @@
+namespace engine.army
+
+fn walked(scene: Scene) -> Vec<ArmyRow> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<ArmyRow> = []
+        Army.walk(WORLD, mut rows) { _, _ => () }?
+        rows
+    }
+}
+fn first_row(id: u64, owner: u32) -> ArmyRow {
+    ArmyRow {
+        id, roster_owner: owner, logical_owner: 2, expeditionary_owner: 0, province: 1, template: reference(0, 52)
+        hit_points: std.i64.MIN, organisation: std.i64.MAX, orders_group: reference(57, 53), reveal_skip: 0, theatre: .Some(0)
+    }
+}
+
+test "divisions come by the slots of their countries and in the order of the roster, past its holes" {
+    assert walked(small_world())? == [first_row(reference(9, 9000), 3), first_row(reference(9, 51), 3), ArmyRow { orders_group: 0, ..first_row(reference(1, 0), 2) }]
+}
+
+test "an army group is an army too, and anything else is refused" {
+    let scene = small_world()
+    scene.table(G1, engine.parts.ArmyGroup.VTABLE_RVA)
+    assert walked(scene)?[0].orders_group == reference(57, 53)
+    scene.table(G1, engine.world.Province.VTABLE_RVA)
+    assert why(try walked(scene)) == "division orders group vtable mismatch"
+    scene.table(G1, OrdersGroup.VTABLE_RVA)
+    scene.u64(G1 + 8, reference(57, 61))
+    assert why(try walked(scene)) == "division orders group reference type mismatch"
+}
+
+test "the visitor sees each row with its address and none that failed" {
+    let scene = small_world()
+    scene.u64(A2 + 0x3b8, std.u64.MAX)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<ArmyRow> = []
+        let seen: Vec<(u64, u64)> = []
+        let end = try Army.walk(WORLD, mut rows) { pointer, row => seen.push((pointer, row.id)) }
+        assert end.is_err()
+        assert seen == [(A1, reference(9, 9000))]
+        assert rows == [first_row(reference(9, 9000), 3)]
+    }
+}
+
+test "a division without place or template and a handle with an empty half are no faults" {
+    let scene = small_world()
+    scene.u64(A1 + 0x1f0, 0)
+    scene.u64(A1 + 0x3b8, 0)
+    scene.u64(A1 + 0x18, reference(0, 9000))
+    scene.u32(A1 + 0x1dc, 3)
+    scene.i64(A1 + 0x420, std.i64.MAX)
+    scene.i64(A1 + 0x428, std.i64.MIN)
+    assert walked(scene)?[0] == ArmyRow { expeditionary_owner: 3, province: 0, template: 0, hit_points: std.i64.MAX, organisation: std.i64.MIN, ..first_row(reference(0, 9000), 3) }
+}
+
+test "no divisions are no fault, a roster that cannot be is one" {
+    let scene = small_world()
+    scene.list(FIRST_LAND + 0x290, 0, 0)
+    scene.list(SECOND_LAND + 0x290, 0, 0)
+    assert walked(scene)?.len() == 0
+    scene.list(SECOND_LAND + 0x290, 0xffff_0000, 1)
+    assert (try walked(scene)).is_err()
+}
+
+fn pending(scene: Scene) -> Result<u64, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try Army.pending_template(A1) }
+}
+test "the template to come is a whole handle, and none is no fault" {
+    let scene = small_world()
+    assert pending(scene) == .Ok(0)
+    scene.u64(A1 + 0x3c0, T1)
+    scene.u64(T1 + 8, std.u64.MAX)
+    assert pending(scene) == .Ok(std.u64.MAX)
+    scene.u64(T1, 0)
+    assert why(pending(scene)) == "division template vtable mismatch"
+}
+
+fn icon_source() -> engine.equipment.DivisionSource { engine.equipment.DivisionSource { pointer: A1, division: reference(9, 9000), country: 3, template: reference(0, 52) } }
+fn icon_of(scene: Scene, source: engine.equipment.DivisionSource, seed: Option<view DivisionSeed>) -> Result<IconInputsRow, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try Army.read_icon_inputs(source, seed) }
+}
+
+test "an icon keeps the raw byte and the whole handle of the template that others see" {
+    let scene = small_world()
+    scene.u8(A1 + 0x630, 255)
+    scene.u64(A1 + 0x3c8, T1)
+    scene.u64(T1 + 8, reference(0xffff_ffff, 0))
+    assert icon_of(scene, icon_source(), .None) == .Ok(IconInputsRow { division: reference(9, 9000), separate_counter: 255, alternate_template: reference(0xffff_ffff, 0) })
+    scene.u64(A1 + 0x3c8, 0)
+    assert icon_of(scene, icon_source(), .None)?.alternate_template == 0
+}
+
+test "a division that is no longer the same gives no icon" {
+    for (at, value, words) in [
+        (A1, 0u64, "army icon source identity changed"), (A1 + 0x10, 0, "army icon source identity changed"), (A1 + 0x18, 0, "army icon source identity changed")
+        (A1 + 0x1d8, 2, "army icon source identity changed"), (T1, 0, "division template vtable mismatch"), (T1 + 8, 0, "non-null division template has null handle")
+    ] {
+        let scene = small_world()
+        scene.u64(A1 + 0x3c8, T1)
+        scene.u64(at, value)
+        assert why(icon_of(scene, icon_source(), .None)) == words
+    }
+}
+
+test "a byte that cannot be read is not 0" {
+    let scene = small_world()
+    provide { engine.memory.Memory.Recorded(scene.torn([A1 + 0x630])), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert why(try Army.read_icon_inputs(icon_source(), .None)) == "army separate-counter byte unreadable"
+    }
+    scene.u64(A1 + 0x3c8, std.u64.MAX)
+    assert why(icon_of(scene, icon_source(), .None)) == "division template vtable mismatch"
+}
+
+test "a seed gives the same icon without reading the division again" {
+    let scene = small_world()
+    let other = T1 + 0x100
+    scene.u64(T1 + 8, reference(17, 52))
+    scene.u8(A1 + 0x630, 255)
+    scene.table(other, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    scene.u64(other + 8, reference(23, 52))
+    let source = engine.equipment.DivisionSource { template: reference(17, 52), ..icon_source() }
+    for pointer in [0u64, T1, other] {
+        scene.u64(A1 + 0x3c8, pointer)
+        let seed = first_seed(scene)
+        let expected = icon_of(scene, source, .None)?
+        assert expected.separate_counter == 255
+        let bare = scene.clone()
+        for i in 0..0x640 { bare.u8(A1 + i, 0) }
+        assert icon_of(bare, source, .Some(seed)) == .Ok(expected)
+        assert why(icon_of(bare, engine.equipment.DivisionSource { country: 2, ..source }, .Some(seed))) == "army icon source identity changed"
+    }
+}
