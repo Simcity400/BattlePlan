@@ -17,13 +17,13 @@ priv fn a_sum(mut d: Draws) -> value.series.Summary {
         _ => one
     }
 }
-priv fn made_text(x: Result<u64, value.series.SeriesError>) -> str {
+priv fn made_text(x: Result<u64, value.series.Error>) -> str {
     match x {
         .Ok(at) => "$at"
         .Err(why) => "!$why"
     }
 }
-priv fn record_text(x: Result<(), value.series.SeriesError>) -> str { if x is .Err(why) { "!$why" } else { "ok" } }
+priv fn record_text(x: Result<(), value.series.Error>) -> str { if x is .Err(why) { "!$why" } else { "ok" } }
 
 priv fn ask_history(mut d: Draws, mut out: str, series: value.series.Series, line: u64) {
     let covered = series.covered()
@@ -51,7 +51,7 @@ priv const KEYS: [str; 4] = ["a", "b\"", "c", "a"]
 priv fn all_series(mut d: Draws, mut out: str) {
     for _ in 0..700 {
         let origin = d.hour()
-        let series = value.series.Series.new(origin, origin + d.below(9000).to_i32()) catch { _ => return }
+        let .Ok(series) = try value.series.Series.new(origin, origin + d.below(9000).to_i32()) else { return }
         let covered = series.covered()
         let lines = d.below(3) + 1
         for line in 0..lines {

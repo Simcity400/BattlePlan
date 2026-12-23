@@ -2,6 +2,8 @@
 #[path = "p.rs"]
 mod p;
 use p::Draws;
+#[path = "reference_axis.rs"]
+mod axis;
 #[path = "reference_body.rs"]
 mod body;
 #[path = "reference_fit.rs"]
@@ -16,7 +18,7 @@ mod words;
 fn main() {
     let given: Vec<String> = std::env::args().skip(1).collect();
     let (dir, wanted) = given.split_first().expect("a folder");
-    let parts: [(&str, fn(&mut Draws, &mut String)); 15] = [
+    let parts: [(&str, fn(&mut Draws, &mut String)); 17] = [
         ("numbers", value::numbers),
         ("figures", value::figures),
         ("order", value::order),
@@ -32,6 +34,8 @@ fn main() {
         ("fits", fit::fits),
         ("colours", fit::colours),
         ("legends", fit::legends),
+        ("rooms", axis::rooms),
+        ("axes", axis::axis),
     ];
     for (name, make) in parts {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {

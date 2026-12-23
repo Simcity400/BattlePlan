@@ -14,13 +14,13 @@ priv fn figure(look: Look, move drawn: str, move unabbreviated: str, move exact:
 
 /// `about`: the data that a missing value is reported under besides what is being drawn.
 @derive(Eq, Default)
-pub struct FormatOptions { pub about: str = "", pub compact: bool = false }
-priv fn report(reason: value.Reason, options: FormatOptions) needs { value.missing.Met } {
+pub struct Options { pub about: str = "", pub compact: bool = false }
+priv fn report(reason: value.Reason, options: Options) needs { value.missing.Met } {
     let why = "${reason.text()}"
     value.missing.met_here(why, .None, .None)
     value.missing.Met.met(options.about, why, .None, .None)
 }
-priv fn absent(gap: value.Gap, reason: value.Reason, options: FormatOptions) -> Formatted needs { value.missing.Met } {
+priv fn absent(gap: value.Gap, reason: value.Reason, options: Options) -> Formatted needs { value.missing.Met } {
     match gap {
         .NotRecorded => {
             report(reason, options)
@@ -34,7 +34,7 @@ priv fn at_least(text: Formatted) -> Formatted {
     Formatted { look: text.look, drawn: "${text.drawn}$AT_LEAST", unabbreviated: "${text.unabbreviated}$AT_LEAST", exact: "${text.exact}$AT_LEAST", spoken: "${text.spoken} or more" }
 }
 
-pub fn format_value(recorded: value.Value<value.number.Fixed>, format: Format, options: FormatOptions) -> Formatted needs { value.missing.Met } fails { FormatError } {
+pub fn format_value(recorded: value.Value<value.number.Fixed>, format: Format, options: Options) -> Formatted needs { value.missing.Met } fails { Error } {
     match recorded {
         .Known(x) => {
             if !x.is_zero() { return written(x, format, options.compact)? }
@@ -49,12 +49,12 @@ pub fn format_value(recorded: value.Value<value.number.Fixed>, format: Format, o
         .Absent { gap, reason } => absent(gap, reason, options)
     }
 }
-priv fn written(x: value.number.Fixed, format: Format, compact: bool) -> Formatted fails { FormatError } {
+priv fn written(x: value.number.Fixed, format: Format, compact: bool) -> Formatted fails { Error } {
     let shown = format_shown(x, format)?
     let short: Option<str> = if compact { compact_text(x, format) } else { .None }
     figure(.Figure, short ?? shown.clone(), shown, format_exact(x, format)?)
 }
-pub fn format_share_value(recorded: value.Value<value.number.Ratio>, options: FormatOptions) -> Formatted needs { value.missing.Met } fails { FormatError } {
+pub fn format_share_value(recorded: value.Value<value.number.Ratio>, options: Options) -> Formatted needs { value.missing.Met } fails { Error } {
     match recorded {
         .Known(x) => if x.is_zero() { figure(.Zero, "0%", "0%", "0%") } else { written_share(x)? }
         .Part { value: x, reason, .. } => {
@@ -66,13 +66,13 @@ pub fn format_share_value(recorded: value.Value<value.number.Ratio>, options: Fo
     }
 }
 /// A quotient that never ends is spoken as it is drawn.
-priv fn written_share(x: value.number.Ratio) -> Formatted fails { FormatError } {
+priv fn written_share(x: value.number.Ratio) -> Formatted fails { Error } {
     let drawn = format_share_ratio(x.numerator(), x.denominator())?
     let exact = format_exact_percent(times(x.numerator(), 100)?, x.denominator())?
     let spoken = if exact.contains("/") { drawn.clone() } else { exact.clone() }
     Formatted { look: .Figure, unabbreviated: drawn.clone(), drawn, exact, spoken }
 }
-pub fn format_text(recorded: value.Value<value.Text>, options: FormatOptions) -> Formatted needs { value.missing.Met } {
+pub fn format_text(recorded: value.Value<value.Text>, options: Options) -> Formatted needs { value.missing.Met } {
     match recorded {
         .Known(x) => plain("${x.text()}")
         .Part { value: x, reason, .. } => {
@@ -91,9 +91,9 @@ pub fn name_or_tag(move name: Formatted, tag: Option<str>) -> Formatted {
 }
 
 /// A value in its own format. One that cannot be written is blank, and the reason is reported.
-pub fn printed(recorded: value.Value<value.number.Fixed>, format: Format) -> Formatted needs { value.missing.Met } { format_value(recorded, format, FormatOptions {}) catch { error => unprintable(error) } }
-pub fn printed_share(recorded: value.Value<value.number.Ratio>) -> Formatted needs { value.missing.Met } { format_share_value(recorded, FormatOptions {}) catch { error => unprintable(error) } }
-priv fn unprintable(error: FormatError) -> Formatted needs { value.missing.Met } {
+pub fn printed(recorded: value.Value<value.number.Fixed>, format: Format) -> Formatted needs { value.missing.Met } { format_value(recorded, format, Options {}) catch { error => unprintable(error) } }
+pub fn printed_share(recorded: value.Value<value.number.Ratio>) -> Formatted needs { value.missing.Met } { format_share_value(recorded, Options {}) catch { error => unprintable(error) } }
+priv fn unprintable(error: Error) -> Formatted needs { value.missing.Met } {
     value.missing.met_here("This figure cannot be printed: $error.", .None, .None)
     blank(.NotApplicable)
 }

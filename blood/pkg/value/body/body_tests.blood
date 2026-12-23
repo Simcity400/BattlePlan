@@ -1,6 +1,6 @@
 namespace value.body
 
-priv fn facts(move reply: Reply, previous: Previous, wait: Wait) -> BodyFacts { BodyFacts { fault: .None, gate: .Open, coverage: .Inside, reply, previous, wait } }
+priv fn facts(move reply: Reply, previous: Previous, wait: Wait) -> Facts { Facts { fault: .None, gate: .Open, coverage: .Inside, reply, previous, wait } }
 
 test "the picture of before stays while the next one is read" {
     assert decide(facts(.Reading, .Live { hour: 5 }, .Brief)) == .Picture
@@ -10,8 +10,8 @@ test "the picture of before stays while the next one is read" {
 }
 test "a fault comes before everything, the edge of the recording before the choice of a country" {
     let failure = Failure { reason: .None, detail: "x" }
-    assert decide(BodyFacts { fault: .Some(failure.clone()), ..facts(.Ready, .None, .Brief) }) == .Failed { failure, retry: .Render }
-    assert decide(BodyFacts { gate: .Choose { prompt: .None }, coverage: .Outside { covers: .None }, ..facts(.Ready, .None, .Brief) }) == .OutsideRecording { covers: .None }
+    assert decide(Facts { fault: .Some(failure.clone()), ..facts(.Ready, .None, .Brief) }) == .Failed { failure, retry: .Render }
+    assert decide(Facts { gate: .Choose { prompt: .None }, coverage: .Outside { covers: .None }, ..facts(.Ready, .None, .Brief) }) == .OutsideRecording { covers: .None }
 }
 test "words" {
     provide { value.missing.Met.Nowhere } {

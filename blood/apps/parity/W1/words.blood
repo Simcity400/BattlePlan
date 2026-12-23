@@ -59,7 +59,7 @@ priv fn frames(mut d: Draws, mut out: str) needs { value.missing.Met } {
         let unit = maybe(mut d)
         let sent: Option<value.Value<value.number.Fixed>> = if d.one_in(3) { .None } else { .Some(recorded(mut d)) }
         let all: Option<u64> = if d.one_in(3) { .None } else { .Some(d.below(5000)) }
-        let total = widget.core.Total { figure, format, unit, sent }.of_all(all)
+        let total = widget.core.Total { figure, format, unit, sent }.in_all(all)
         out.push("total ${total.is_shown()} ${total.text()} ${total.spoken()} ${total_text(total.words(true))} ${total_text(total.words(false))}\n")
         let under: Option<widget.core.Total> = if d.one_in(3) { .None } else { .Some(total) }
         out.push("foot ${widget.core.Foot { scope: a, total: under, all: .None, share: .None }.rows()}\n")

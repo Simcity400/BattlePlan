@@ -12,7 +12,7 @@ use widget_core::series::{SeriesColours, country_paint, faction_paint, slot_name
 use widget_core::tooltip::{Pattern, Swatch};
 
 /// Letters of three widths. Both sides measure like this, so that only what widgets make of it is compared.
-struct Ruled;
+pub struct Ruled;
 fn wide(c: char, style: &TypeStyle) -> f32 {
     let share = if c.is_ascii_digit() { 0.55 } else if matches!(c, 'i' | 'l' | '.' | ' ' | ',') { 0.25 } else { 0.6 };
     let family = if style.family == TypeFamily::Tables { 1.125 } else { 1.0 };
@@ -43,7 +43,7 @@ impl TextMeasure for Ruled {
 
 const ROLES: [TypeRole; 5] = [TypeRole::Body, TypeRole::Label, TypeRole::Data, TypeRole::Rank, TypeRole::Title];
 const NAMES: [&str; 16] = ["1st Panzer Division", "2nd Panzer Division", "Panzer", "Infantry - Motorised", "Großdeutschland", "HMS Hood", "HMS Hood (sunk)", "12", "1,234", "Soviet Union", "Soviet Volunteers", "", "½ track", "A / B / C", "Rifles / Tanks / Aircraft", "one\ntwo words here\n\nthree"];
-fn a_name(d: &mut Draws) -> String {
+pub fn a_name(d: &mut Draws) -> String {
     let name = NAMES[d.below(16) as usize];
     if d.one_in(4) { format!("{name} {}", said(d)) } else { name.to_owned() }
 }
@@ -57,7 +57,7 @@ fn lines(x: &[ShapedText]) -> String {
 fn maybe_line(x: Option<ShapedText>) -> String {
     x.map_or("-".to_owned(), |x| line(&x))
 }
-fn looks() -> Vec<(Tokens, FamilyStyles)> {
+pub fn looks() -> Vec<(Tokens, FamilyStyles)> {
     [(Mode::Dark, 1.0), (Mode::Light, 1.25)].map(|(mode, scale)| { let t = Tokens::resolve(Theme::built_in(mode), Scale::new(scale).unwrap()); let styles = t.styles(); (t, styles) }).into()
 }
 pub fn fits(d: &mut Draws, out: &mut String) {

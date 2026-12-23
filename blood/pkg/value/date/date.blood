@@ -50,10 +50,10 @@ pub fn format_hour_span(first: i32, last: i32) -> str {
 }
 
 @derive(Eq)
-pub struct DateParts { pub day_month: str, pub year: str, pub full: str, pub hover: str }
-pub fn date_parts(hour: i32) -> Option<DateParts> {
+pub struct Parts { pub day_month: str, pub year: str, pub full: str, pub hover: str }
+pub fn date_parts(hour: i32) -> Option<Parts> {
     let .Some(date) = game.time.game_date(hour) else { return .None }
-    .Some(DateParts { day_month: day_month(date), year: "${date.year}", full: format_date(date), hover: format_date_time(hour) })
+    .Some(Parts { day_month: day_month(date), year: "${date.year}", full: format_date(date), hover: format_date_time(hour) })
 }
 
 /// A part of a date that is drawn in a place of its own, so that nothing moves when the date does.
@@ -62,7 +62,7 @@ pub enum Part { Day, Month, Year, Time }
 @derive(Eq)
 pub struct PlacedPart { pub part: Part, pub text: str, pub x: f32 }
 @derive(Eq)
-pub struct DateSlots { pub parts: Vec<PlacedPart>, pub width: f32 }
+pub struct Slots { pub parts: Vec<PlacedPart>, pub width: f32 }
 /// Room for the widest day and the widest month.
 @derive(Copy, Eq)
 pub struct SlotWidths { pub day: f32, pub month: f32, pub gap: f32 }
@@ -72,27 +72,30 @@ pub fn SlotWidths.measure(gap: f32, width: (Part, str) -> f32) -> SlotWidths {
     for month in 1..13u8 { slots.month = slots.month.max(width(.Month, game.time.month_abbreviation(month))) }
     slots
 }
+/// What stands behind the day and the month.
+@derive(Copy, Eq)
+pub struct Behind { pub year: bool, pub time: bool }
 /// The day ends where its place does, the other parts begin where theirs do.
-pub fn place_slots(hour: i32, year: bool, time: bool, slots: SlotWidths, width: (Part, str) -> f32) -> Option<DateSlots> {
+pub fn place_slots(hour: i32, behind: Behind, slots: SlotWidths, width: (Part, str) -> f32) -> Option<Slots> {
     let .Some(date) = game.time.game_date(hour) else { return .None }
     let day = "${date.day}"
     let parts: Vec<PlacedPart> = []
     parts.push(PlacedPart { part: .Day, x: slots.day - width(.Day, day), text: day })
     parts.push(PlacedPart { part: .Month, x: slots.day + slots.gap, text: game.time.month_abbreviation(date.month) })
     let end = slots.day + slots.gap + slots.month
-    if year {
+    if behind.year {
         let text = "${date.year}"
         let x = end + slots.gap
         end = x + width(.Year, text)
         parts.push(PlacedPart { part: .Year, text, x })
     }
-    if time {
+    if behind.time {
         let text = "· ${format_time(date.hour)}"
         let x = end + slots.gap
         end = x + width(.Time, text)
         parts.push(PlacedPart { part: .Time, text, x })
     }
-    .Some(DateSlots { parts, width: end })
+    .Some(Slots { parts, width: end })
 }
 
 /// `'36`

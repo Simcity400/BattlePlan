@@ -4,6 +4,7 @@ namespace widget.core
 
 /// What a build reads besides its own arguments: only things that never change under it. Texts are measured by the service
 /// `draw.text.Measure`, pictures come from `draw.icons.Atlas`.
+@derive(Copy)
 pub struct Cx {
     pub tokens: view draw.style.Tokens
     pub styles: view draw.style.FamilyStyles

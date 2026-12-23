@@ -80,7 +80,7 @@ priv fn formatted(x: value.format.Formatted) -> str {
     let look = match x.look { .Figure => "0", .Zero => "1", .NotRecorded => "2", .NotApplicable => "3", .Pending => "4" }
     "$look:${x.look.is_missing()}:${x.drawn}:${x.unabbreviated}:${x.exact}:${x.spoken}"
 }
-priv fn plain(x: Result<value.format.Formatted, value.format.FormatError>) -> str {
+priv fn plain(x: Result<value.format.Formatted, value.format.Error>) -> str {
     match x {
         .Ok(own) => formatted(own)
         .Err(why) => "!$why"
@@ -146,7 +146,7 @@ priv fn written(mut d: Draws, mut out: str) needs { value.missing.Met, value.mis
         let whole = recorded(mut d)
         let f = a_format(mut d)
         let about = if d.one_in(3) { "Fuel" } else { "" }
-        let options = value.format.FormatOptions { about, compact: d.one_in(2) }
+        let options = value.format.Options { about, compact: d.one_in(2) }
         out.push("value ${plain(try value.format.format_value(x, f, options))}\n")
         out.push("printed ${formatted(value.format.printed(x, f))} ${formatted(value.format.printed_to_magnitude(x, f))}\n")
         out.push("amount ${p(value.format.amount_of(x, f))}\n")
@@ -170,7 +170,7 @@ priv fn width_of(part: value.date.Part, text: str) -> f32 {
     for c in text.chars() { sum += if c == '1' { 3.25f32 } else { 7.1f32 } }
     sum
 }
-priv fn slots(x: Option<value.date.DateSlots>) -> str {
+priv fn slots(x: Option<value.date.Slots>) -> str {
     let .Some(own) = x else { return "-" }
     let parts = ["${std.arena.Ordinal.index(part.part)}${part.text}:${p(part.x)}" for part in own.parts]
     "${std.text.join(parts, " ")} ${p(own.width)}"
@@ -190,7 +190,7 @@ priv fn dates(mut d: Draws, mut out: str) {
         out.push("parts ${if value.date.date_parts(a) is .Some(x) { "${x.day_month} ${x.year} ${x.full} ${x.hover}" } else { "-" }}\n")
         let year = d.one_in(2)
         let time = d.one_in(2)
-        out.push("slots ${slots(value.date.place_slots(a, year, time, widths, { part, text => width_of(part, text) }))}\n")
+        out.push("slots ${slots(value.date.place_slots(a, value.date.Behind { year, time }, widths, { part, text => width_of(part, text) }))}\n")
         let of: Option<i32> = if year { .Some(b) } else { .None }
         out.push("ticks ${value.date.short_year(b)} ${value.date.month_tick(d.below(14).to_u8(), of) ?? ""} ${if game.time.game_date(a) is .Some(x) { value.date.day_tick(x, time) } else { "-" }}\n")
         let span = d.below(40_000).to_f64() / 3.0

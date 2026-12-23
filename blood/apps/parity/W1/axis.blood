@@ -1,0 +1,96 @@
+/// The twin of reference_axis.rs: room shared out, and the dates of an axis.
+namespace parity.w1
+
+priv fn a_length(mut d: Draws) -> f32 { d.below(900).to_f32() / 1.5 }
+priv fn maybe_length(mut d: Draws) -> Option<f32> { if d.one_in(3) { .None } else { .Some(a_length(mut d)) } }
+priv fn a_natural(mut d: Draws) -> widget.core.Natural {
+    let width = maybe_length(mut d)
+    let height = maybe_length(mut d)
+    let every = maybe_length(mut d)
+    let aspect = widget.core.Natural.chart(d.below(5).to_f32() / 2.0).aspect
+    widget.core.Natural { width, height, every, aspect, grows: d.one_in(2), stretches: d.one_in(4) }
+}
+priv fn rooms(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain } {
+    for _ in 0..20000 {
+        let look = d.below(2)
+        let frame = looks[look].styles.frame
+        let own = a_natural(mut d)
+        let w = a_length(mut d) * 2.0
+        let h = a_length(mut d) * 2.0
+        let body = draw.marks.Rect.of(3.0, 4.0, 3.0 + w, 4.0 + h)
+        let grow = widget.core.Grow.of(frame, w, h)
+        let by = grow.by(own, w, h)
+        let at = own.at(by)
+        out.push("grow ${p(grow.most)}${p(grow.list)}${p(grow.chart)}${p(grow.step)} ${p(by)} ${p(at.width)}${p(at.height)}${p(at.every)}${p(at.aspect)} ${p(own.held(body).y1)}\n")
+        let across = d.below(30).to_f32()
+        let down = d.below(60).to_f32()
+        let given: Option<widget.core.Natural> = if d.one_in(6) { .None } else { .Some(own) }
+        out.push("plate ${p(widget.core.plate_width(given, (across, down), (w, h), frame.tile_width, grow))} ${p(widget.core.column_width(frame, w, given))}\n")
+        out.push("page ${widget.core.is_wide_page(frame, w)} ${widget.core.is_tall_page(frame, h)} ${widget.core.is_page(frame, w, h)}\n")
+        let cx = widget.core.Cx { tokens: looks[look].tokens, styles: looks[look].styles }
+        let padded = widget.core.padded_width(body, cx)
+        let card = cx.styles.card
+        let breakdown = cx.styles.breakdown
+        let lanes = cx.styles.heat_lanes
+        out.push("size ${std.arena.Ordinal.index(widget.core.Size.at(padded, card.wide_min, card.medium_min, card.compressed_min))} ${std.arena.Ordinal.index(widget.core.Size.at(padded, breakdown.wide_min, breakdown.medium_min, breakdown.compressed_min))} ${std.arena.Ordinal.index(widget.core.Size.at(padded, lanes.wide_min, lanes.medium_min, lanes.compressed_min))}\n")
+        let count = d.below(7)
+        let wishes: Vec<widget.core.RoomWish> = []
+        for _ in 0..count {
+            let min = a_length(mut d) / 4.0
+            let desired = a_length(mut d) / 3.0
+            let max = a_length(mut d) / 2.0
+            let priority: widget.core.Priority = match d.below(3) { 0 => .Primary, 1 => .Secondary, _ => .Tertiary }
+            wishes.push(widget.core.RoomWish { min, desired, max, priority, grow: d.one_in(2) })
+        }
+        out.push("allocate ${p(widget.core.allocate(w, wishes))}\n")
+        out.push("beside ${p(widget.core.label_beside(w, h, across))}\n")
+        let size = d.below(7)
+        let names: Vec<str> = []
+        for _ in 0..size { names.push(a_name(mut d)) }
+        let sample = d.below(5)
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } { out.push("sample ${p(widget.core.sample_widest(names, sample, .Body, cx))}\n") }
+    }
+}
+
+priv const UNITS_OF_TIME: [widget.core.DateUnit; 4] = [.Hour, .Day, .Month, .Year]
+priv fn step_text(x: widget.core.DateStep) -> str { "${std.arena.Ordinal.index(x.unit)}x${x.every}" }
+priv fn maybe_step(x: Option<widget.core.DateStep>) -> str { if x is .Some(own) { step_text(own) } else { "-" } }
+priv fn ticks_text(ticks: [widget.core.DateTick], chip: i32) -> str {
+    let out: str = ""
+    for t in ticks {
+        let names: Option<u64> = if t.names is .Some(unit) { .Some(std.arena.Ordinal.index(unit)) } else { .None }
+        out.push("${t.hour}${p(t.label)}${p(t.major)}${p(names)}${p(t.year)}${p(widget.core.hidden_by(chip, t))} ")
+    }
+    out
+}
+priv fn ruled_width(text: str) -> f32 {
+    let sum: f32 = 0.0
+    for c in text.chars() { sum += if c == ' ' { 3.0f32 } else { 6.5f32 } }
+    sum
+}
+priv fn axes(mut d: Draws, mut out: str, looks: [LookOf]) {
+    for _ in 0..6000 {
+        let look = d.below(2)
+        let st = looks[look].styles.date_axis
+        let steps = widget.core.date_steps(st)
+        let from = d.hour()
+        let hours = match d.below(5) { 0 => d.below(30), 1 => d.below(400), 2 => d.below(5000), 3 => d.below(60_000), _ => d.below(3) }
+        let to = from + hours.to_i32()
+        let width = d.below(900).to_f32()
+        let finest = UNITS_OF_TIME[d.below(4)]
+        let short = d.one_in(3)
+        let own = steps[d.below(steps.len())]
+        out.push("step ${step_text(own)} ${p(own.hours())} ${maybe_step(own.parent(steps))}\n")
+        let near = if own.hours() < 100.0 { from + std.num.min(to - from, 3000) } else { to }
+        out.push("bounds ${p(widget.core.boundaries(own, from.to_f64() - 0.5, near.to_f64()))}\n")
+        out.push("mark ${maybe_step(widget.core.mark_step(own, d.below(1000).to_f64() / 700.0, steps, st.min_mark_spacing))}\n")
+        let start = d.below(900).to_f32()
+        let span = (start, start + 70.0)
+        let chip = widget.core.AxisChip { span, hour: from + d.below((to - from).to_u64() + 1).to_i32() }
+        let clear: Option<(f32, f32)> = if d.one_in(3) { .Some(span) } else { .None }
+        let plain = widget.core.DateAxis { from, to, width, finest, short, clear }
+        out.push("ticks ${ticks_text(widget.core.date_ticks(plain, st, { text => ruled_width(text) }), chip.hour)}\n")
+        out.push("sliding ${ticks_text(widget.core.sliding_ticks(plain, st, { text => ruled_width(text) }), chip.hour)}\n")
+        out.push("chip ${ticks_text(widget.core.date_ticks(widget.core.DateAxis { chip: .Some(chip), ..plain }, st, { text => ruled_width(text) }), chip.hour)}\n")
+    }
+}

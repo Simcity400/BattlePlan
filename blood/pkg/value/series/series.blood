@@ -7,7 +7,7 @@ pub struct Series { priv origin: i32, priv hour: i32, priv reasons: Vec<value.Re
 
 /// What was given does not make a series. The texts are for whoever has to find the fault.
 @derive(Eq)
-pub enum SeriesError {
+pub enum Error {
     DuplicateLine(value.RowKey)
     OutOfOrder { key: value.RowKey, hour: i32 }
     Past { key: value.RowKey, hour: i32 }
@@ -19,8 +19,8 @@ pub enum SeriesError {
     Hourly { key: value.RowKey }
     Exact { key: value.RowKey, sums: u64, exact: u64 }
 }
-impl std.Show for SeriesError {
-    fn show(error: SeriesError, mut out: str) {
+impl std.Show for Error {
+    fn show(error: Error, mut out: str) {
         out.push(match error {
             .DuplicateLine(key) => "two series share the key ${game.text.quoted(key.text)}"
             .OutOfOrder { key, hour } => "series ${game.text.quoted(key.text)} has a reading at hour $hour that is not after its last reading"
@@ -36,8 +36,8 @@ impl std.Show for SeriesError {
     }
 }
 
-pub fn Series.new(origin: i32, hour: i32) -> Series fails { SeriesError } {
-    if hour < origin { fail SeriesError.BeforeOrigin { hour } }
+pub fn Series.new(origin: i32, hour: i32) -> Series fails { Error } {
+    if hour < origin { fail Error.BeforeOrigin { hour } }
     Series { origin, hour, reasons: [], lines: [], places: Map.new() }
 }
 pub fn Series.origin(series: Series) -> i32 { series.origin }
@@ -77,8 +77,8 @@ pub fn Series.value_at(series: Series, key: value.RowKey, hour: i32) -> Option<(
 }
 
 /// Answers where the line stands.
-pub fn Series.add_line(mut series: Series, key: value.RowKey) -> u64 fails { SeriesError } {
-    if series.places.contains(key.text) { fail SeriesError.DuplicateLine(key.clone()) }
+pub fn Series.add_line(mut series: Series, key: value.RowKey) -> u64 fails { Error } {
+    if series.places.contains(key.text) { fail Error.DuplicateLine(key.clone()) }
     add(mut series, key, History.new())
 }
 priv fn add(mut series: Series, key: value.RowKey, move history: History) -> u64 {
@@ -88,35 +88,35 @@ priv fn add(mut series: Series, key: value.RowKey, move history: History) -> u64
     at
 }
 /// A line that begins as a window: `sums` for steps of 2^`shift` hours from hour `first`, and what it holds where they end.
-pub fn Series.add_window(mut series: Series, key: value.RowKey, shift: u32, first: i32, move sums: Vec<Summary>, move exact: Option<Extents>, enter: Option<(i32, value.Value<value.number.Fixed>)>) -> u64 fails { SeriesError } {
-    if series.places.contains(key.text) { fail SeriesError.DuplicateLine(key.clone()) }
-    if exact is .Some(given) { if given.units.len() != sums.len() { fail SeriesError.Exact { key: key.clone(), sums: sums.len(), exact: given.units.len() } } }
-    if shift == 0 { fail SeriesError.Hourly { key: key.clone() } }
-    let .Some(start) = series.offset(first) else { fail SeriesError.Misaligned { hour: first, shift } }
-    if shift >= 31 || start % (1u64 << shift.to_u64()) != 0 { fail SeriesError.Misaligned { hour: first, shift } }
+pub fn Series.add_window(mut series: Series, key: value.RowKey, shift: u32, first: i32, move sums: Vec<Summary>, move exact: Option<Extents>, enter: Option<(i32, value.Value<value.number.Fixed>)>) -> u64 fails { Error } {
+    if series.places.contains(key.text) { fail Error.DuplicateLine(key.clone()) }
+    if exact is .Some(given) { if given.units.len() != sums.len() { fail Error.Exact { key: key.clone(), sums: sums.len(), exact: given.units.len() } } }
+    if shift == 0 { fail Error.Hourly { key: key.clone() } }
+    let .Some(start) = series.offset(first) else { fail Error.Misaligned { hour: first, shift } }
+    if shift >= 31 || start % (1u64 << shift.to_u64()) != 0 { fail Error.Misaligned { hour: first, shift } }
     let edge = start + (sums.len() << shift.to_u64())
-    if edge > series.covered() { fail SeriesError.Misaligned { hour: first, shift } }
+    if edge > series.covered() { fail Error.Misaligned { hour: first, shift } }
     let held: Option<Point> = .None
     if enter is .Some(given) {
         let hour = given.0
         let at = series.offset(hour) ?? std.u64.MAX
-        if at >= edge || at > std.u32.MAX.to_u64() { fail SeriesError.OutOfOrder { key: key.clone(), hour } }
-        let .Some(reading) = read(mut series.reasons, given.1) else { fail SeriesError.OutOfRange { key: key.clone(), hour } }
+        if at >= edge || at > std.u32.MAX.to_u64() { fail Error.OutOfOrder { key: key.clone(), hour } }
+        let .Some(reading) = read(mut series.reasons, given.1) else { fail Error.OutOfRange { key: key.clone(), hour } }
         held = .Some(Point { at: at.to_u32(), reading })
     }
     add(mut series, key, History.after_window(Window.new(shift, start >> shift.to_u64(), move sums, move exact), held))
 }
 /// A line changes at an hour.
-pub fn Series.record(mut series: Series, line: u64, hour: i32, recorded: value.Value<value.number.Fixed>) fails { SeriesError } {
-    if line >= series.lines.len() { fail SeriesError.NoLine { line } }
+pub fn Series.record(mut series: Series, line: u64, hour: i32, recorded: value.Value<value.number.Fixed>) fails { Error } {
+    if line >= series.lines.len() { fail Error.NoLine { line } }
     let key = series.lines[line].key.clone()
-    let .Some(at) = series.offset(hour) else { fail SeriesError.BeforeOrigin { hour } }
-    if hour > series.hour { fail SeriesError.Future { key, hour } }
-    if at > std.u32.MAX.to_u64() { fail SeriesError.OutOfRange { key, hour } }
-    if series.lines[line].history.last() is .Some(last) { if at <= last.at.to_u64() { fail SeriesError.OutOfOrder { key, hour } } }
-    if at < series.lines[line].history.filled() { fail SeriesError.Past { key, hour } }
-    let .Some(reading) = read(mut series.reasons, recorded) else { fail SeriesError.OutOfRange { key, hour } }
-    series.lines[line].history.push(Point { at: at.to_u32(), reading }) catch { _ => fail SeriesError.OutOfOrder { key, hour } }
+    let .Some(at) = series.offset(hour) else { fail Error.BeforeOrigin { hour } }
+    if hour > series.hour { fail Error.Future { key, hour } }
+    if at > std.u32.MAX.to_u64() { fail Error.OutOfRange { key, hour } }
+    if series.lines[line].history.last() is .Some(last) { if at <= last.at.to_u64() { fail Error.OutOfOrder { key, hour } } }
+    if at < series.lines[line].history.filled() { fail Error.Past { key, hour } }
+    let .Some(reading) = read(mut series.reasons, recorded) else { fail Error.OutOfRange { key, hour } }
+    series.lines[line].history.push(Point { at: at.to_u32(), reading }) catch { _ => fail Error.OutOfOrder { key, hour } }
 }
 /// Every line holds its last reading up to the series' hour.
 pub fn Series.finish(mut series: Series) {

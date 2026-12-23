@@ -27,7 +27,7 @@ test "a set of figures gets one form" {
 test "what is missing is reported under what is drawn and what it is about" {
     provide { value.missing.Met.Gathering } {
         value.missing.Gathered.begin("Fuel Stock")
-        let text = format_value(value.not_recorded(value.Reason.of("too old")), .Integer, FormatOptions { about: "Fuel" })?
+        let text = format_value(value.not_recorded(value.Reason.of("too old")), .Integer, Options { about: "Fuel" })?
         assert text.look is .NotRecorded && text.drawn == ""
         value.missing.Gathered.end()
         assert printed(value.not_recorded(value.Reason.of("unheard")), .Integer).look is .NotRecorded

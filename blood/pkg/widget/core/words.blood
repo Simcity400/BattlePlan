@@ -69,7 +69,7 @@ pub fn phrases_text(phrases: [Phrase]) -> str {
 pub struct Total { pub figure: value.Value<value.number.Fixed>, pub format: value.format.Format, pub unit: Option<str> = .None, pub sent: Option<value.Value<value.number.Fixed>> = .None }
 pub fn Total.is_shown(total: Total) -> bool { !total.figure.is_absent() }
 /// The same total, said to be of all rows and not only of those shown.
-pub fn Total.of_all(total: Total, all: Option<u64>) -> Total {
+pub fn Total.in_all(total: Total, all: Option<u64>) -> Total {
     let .Some(rows) = all else { return total.clone() }
     let tail = "In All ${value.format.grouped(rows)}"
     Total { unit: .Some(if total.unit is .Some(unit) { "$unit $tail" } else { tail }), ..total.clone() }

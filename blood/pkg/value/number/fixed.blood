@@ -19,9 +19,9 @@ priv fn powers_f64() -> [f64; 31] {
 pub fn power_of_ten(places: u8) -> game.number.Wide requires places <= MAX_SCALE { TENS[places.to_u64()] }
 
 @derive(Copy, Eq)
-pub enum NumberError { ScaleTooLarge, NotFinite, OutOfRange, TooPrecise, NotADecimal }
-impl std.Show for NumberError {
-    fn show(error: NumberError, mut out: str) {
+pub enum Error { ScaleTooLarge, NotFinite, OutOfRange, TooPrecise, NotADecimal }
+impl std.Show for Error {
+    fn show(error: Error, mut out: str) {
         out.push(match error {
             .ScaleTooLarge => "more decimal places than a recorded figure can carry"
             .NotFinite => "a figure must be finite"
@@ -39,12 +39,12 @@ pub const Fixed.ZERO: Fixed = Fixed { units: game.number.Wide.ZERO, scale: 0 }
 
 pub fn Fixed.integer(units: i64) -> Fixed { Fixed { units: game.number.Wide.from_i64(units), scale: 0 } }
 pub fn Fixed.count(items: u64) -> Fixed { Fixed { units: game.number.Wide.from_u64(items), scale: 0 } }
-pub fn Fixed.from_i64(units: i64, scale: u8) -> Fixed fails { NumberError } {
-    if scale > MAX_SCALE { fail NumberError.ScaleTooLarge }
+pub fn Fixed.from_i64(units: i64, scale: u8) -> Fixed fails { Error } {
+    if scale > MAX_SCALE { fail Error.ScaleTooLarge }
     without_zeros(units, scale)
 }
-pub fn Fixed.from_wide(units: game.number.Wide, scale: u8) -> Fixed fails { NumberError } {
-    if scale > MAX_SCALE { fail NumberError.ScaleTooLarge }
+pub fn Fixed.from_wide(units: game.number.Wide, scale: u8) -> Fixed fails { Error } {
+    if scale > MAX_SCALE { fail Error.ScaleTooLarge }
     normal(units, scale)
 }
 
@@ -68,12 +68,12 @@ priv fn normal(units: game.number.Wide, scale: u8) -> Fixed {
 }
 
 /// Reads the shortest digits that name this float.
-pub fn Fixed.from_f64(value: f64) -> Fixed fails { NumberError } {
-    if !value.is_finite() { fail NumberError.NotFinite }
+pub fn Fixed.from_f64(value: f64) -> Fixed fails { Error } {
+    if !value.is_finite() { fail Error.NotFinite }
     if value == 0.0 { return Fixed.ZERO }
     let digits: str = ""
     game.text.push_display(mut digits, value)
-    Fixed.parse(digits) catch { NumberError.ScaleTooLarge => fail NumberError.TooPrecise, _ => ? }
+    Fixed.parse(digits) catch { Error.ScaleTooLarge => fail Error.TooPrecise, _ => ? }
 }
 /// The quotient, when it ends within `MAX_SCALE` digits.
 pub fn Fixed.from_ratio(numerator: game.number.Wide, denominator: game.number.Wide) -> Option<Fixed> {
@@ -101,16 +101,16 @@ pub fn ending(denominator: game.number.Wide) -> Option<u8> {
 }
 
 /// Digits with at most one minus before and one point between them.
-pub fn Fixed.parse(text: str) -> Fixed fails { NumberError } {
+pub fn Fixed.parse(text: str) -> Fixed fails { Error } {
     let negative = text.starts_with("-")
     let body: view str = if negative { text[1..] } else { text[0..] }
     let point = std.bytes.find_byte(body, 0, body.len(), '.')
     let whole: view str = body[..point]
     let part: view str = if point < body.len() { body[point + 1..] } else { "" }
-    if whole.is_empty() || !all_digits(whole) || !all_digits(part) || (point < body.len() && part.is_empty()) { fail NumberError.NotADecimal }
+    if whole.is_empty() || !all_digits(whole) || !all_digits(part) || (point < body.len() && part.is_empty()) { fail Error.NotADecimal }
     let places = part.len()
     while places > 0 && part.byte(places - 1) == '0' { places -= 1 }
-    if places > MAX_SCALE.to_u64() { fail NumberError.ScaleTooLarge }
+    if places > MAX_SCALE.to_u64() { fail Error.ScaleTooLarge }
     let units = add_digits(add_digits(game.number.Wide.ZERO, whole)?, part[..places])?
     normal(if negative { game.number.Wide.ZERO.wrapping_sub(units) } else { units }, places.to_u8())
 }
@@ -118,11 +118,11 @@ priv fn all_digits(text: str) -> bool {
     for at in 0..text.len() { if !std.text.is_ascii_digit(text.byte(at)) { return false } }
     true
 }
-priv fn add_digits(before: game.number.Wide, digits: str) -> game.number.Wide fails { NumberError } {
+priv fn add_digits(before: game.number.Wide, digits: str) -> game.number.Wide fails { Error } {
     let units = before
     for at in 0..digits.len() {
-        let tens = units.checked_mul(TENS[1]) catch { std.Overflow {} => fail NumberError.OutOfRange }
-        units = tens.checked_add(game.number.Wide.from_u64((digits.byte(at) - '0').to_u64())) catch { std.Overflow {} => fail NumberError.OutOfRange }
+        let tens = units.checked_mul(TENS[1]) catch { std.Overflow {} => fail Error.OutOfRange }
+        units = tens.checked_add(game.number.Wide.from_u64((digits.byte(at) - '0').to_u64())) catch { std.Overflow {} => fail Error.OutOfRange }
     }
     units
 }
@@ -204,17 +204,17 @@ pub fn Scale.denominator(scale: Scale) -> Option<i64> {
         _ => .None
     }
 }
-pub fn Scale.fixed(scale: Scale, raw: i64) -> Fixed fails { NumberError } {
+pub fn Scale.fixed(scale: Scale, raw: i64) -> Fixed fails { Error } {
     match scale {
         .Decimal(places) => Fixed.from_i64(raw, places)?
         .Binary(bits) => {
-            if bits > MAX_SCALE { fail NumberError.ScaleTooLarge }
+            if bits > MAX_SCALE { fail Error.ScaleTooLarge }
             if raw == 0 { return Fixed.ZERO }
             let even = std.num.min(raw.to_u64().trailing_zeros(), bits.to_u64())
             let places = bits.to_u64() - even
             let fives = game.number.Wide.from_i64(1)
             for _ in 0..places { fives = fives.wrapping_mul(game.number.Wide.from_i64(5)) }
-            let units = game.number.Wide.from_i64(raw >> even.to_i64()).checked_mul(fives) catch { std.Overflow {} => fail NumberError.OutOfRange }
+            let units = game.number.Wide.from_i64(raw >> even.to_i64()).checked_mul(fives) catch { std.Overflow {} => fail Error.OutOfRange }
             normal(units, places.to_u8())
         }
     }

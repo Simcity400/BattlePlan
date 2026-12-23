@@ -92,7 +92,7 @@ priv fn a_blocked(mut d: Draws) -> value.body.Blocked {
         _ => .Asking { block: .NotHere, ask: an_ask(mut d) }
     }
 }
-priv fn some_facts(mut d: Draws) -> value.body.BodyFacts {
+priv fn some_facts(mut d: Draws) -> value.body.Facts {
     let fault: Option<value.body.Failure> = if d.one_in(12) { .Some(a_failure(mut d)) } else { .None }
     let gate: value.body.Gate = match d.below(12) {
         0 => .Unbound { message: said(mut d) }
@@ -131,7 +131,7 @@ priv fn some_facts(mut d: Draws) -> value.body.BodyFacts {
         1 => .Live { hour: d.hour() }
         _ => .Stale { hour: d.hour() }
     }
-    value.body.BodyFacts { fault, gate, coverage, reply, previous, wait: value.body.Wait.after(d.below(3000)) }
+    value.body.Facts { fault, gate, coverage, reply, previous, wait: value.body.Wait.after(d.below(3000)) }
 }
 priv fn retry_number(retry: value.body.Retry) -> str { match retry { .Render => "0", .Gate => "1", .Stream => "2", .Local => "3" } }
 priv fn acts(xs: [value.body.Action]) -> str {

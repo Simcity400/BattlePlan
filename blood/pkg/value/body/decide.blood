@@ -27,9 +27,9 @@ pub enum Wait { Brief, Noticed, Long }
 pub fn Wait.after(elapsed_ms: u64) -> Wait { if elapsed_ms >= 2000 { .Long } else if elapsed_ms >= 400 { .Noticed } else { .Brief } }
 
 @derive(Eq)
-pub struct BodyFacts { pub fault: Option<Failure>, pub gate: Gate, pub coverage: Coverage, pub reply: Reply, pub previous: Previous, pub wait: Wait }
+pub struct Facts { pub fault: Option<Failure>, pub gate: Gate, pub coverage: Coverage, pub reply: Reply, pub previous: Previous, pub wait: Wait }
 
-pub fn decide(facts: BodyFacts) -> Body {
+pub fn decide(facts: Facts) -> Body {
     if facts.fault is .Some(failure) { return .Failed { failure: failure.clone(), retry: .Render } }
     if facts.gate is .Unbound { message } { return .Empty(.Unbound { message: message.clone() }) }
     if facts.coverage is .Outside { covers } { return .OutsideRecording { covers } }

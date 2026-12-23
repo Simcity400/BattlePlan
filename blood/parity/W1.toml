@@ -80,3 +80,13 @@ what = "widget.core: recorded colours on both schemes, series dealt out so that 
 kind = "vectors"
 part = "legends"
 what = "widget.core: the rows, places and heights of legends, what is folded away, their cards; no pictures loaded; 77,622 lines"
+
+[[case]]
+kind = "vectors"
+part = "rooms"
+what = "widget.core: natural sizes, plates, forms of a widget, columns that share out a width; 140,000 lines"
+
+[[case]]
+kind = "vectors"
+part = "axes"
+what = "widget.core: the dates of an axis at rest, moving and under a chip, from three hours to seven years; 36,000 lines"

@@ -9,9 +9,9 @@ pub const DEFAULT_PERCENT_DECIMALS: u8 = 1
 pub const MAX_DISPLAY_DECIMALS: u8 = 2
 
 @derive(Copy, Eq)
-pub enum FormatError { ShareOutOfRange, NonPositiveDenominator, DenominatorTooLarge, Overflow }
-impl std.Show for FormatError {
-    fn show(error: FormatError, mut out: str) {
+pub enum Error { ShareOutOfRange, NonPositiveDenominator, DenominatorTooLarge, Overflow }
+impl std.Show for Error {
+    fn show(error: Error, mut out: str) {
         out.push(match error {
             .ShareOutOfRange => "a share must lie between zero and one"
             .NonPositiveDenominator => "a ratio needs a positive denominator"
@@ -64,9 +64,9 @@ priv fn decimal_of(x: value.number.Fixed, format: Format) -> Decimal {
 }
 
 /// As a cell shows it.
-pub fn format_shown(x: value.number.Fixed, format: Format) -> str fails { FormatError } { shown_to(x, format, MAX_DISPLAY_DECIMALS)? }
+pub fn format_shown(x: value.number.Fixed, format: Format) -> str fails { Error } { shown_to(x, format, MAX_DISPLAY_DECIMALS)? }
 /// The same with at most `limit` places, where the format leaves a choice.
-priv fn shown_to(x: value.number.Fixed, format: Format, limit: u8) -> str fails { FormatError } {
+priv fn shown_to(x: value.number.Fixed, format: Format, limit: u8) -> str fails { Error } {
     match format {
         .Integer => cut_to(x, 0, false)
         .Decimal1 | .Width => cut_to(x, std.num.min(limit, 1), false)
@@ -90,9 +90,9 @@ priv fn cut_to(x: value.number.Fixed, wanted: u8, percent: bool) -> str {
     let places = shown_places(decimal, wanted)
     render(cut(decimal, places), Style { places, percent }, false)
 }
-priv fn day_of(hour: value.number.Fixed) -> str fails { FormatError } {
-    let whole = hour.trunc().to_i64() catch { std.Overflow {} => fail FormatError.Overflow }
-    let .Some(day) = game.number.fit_i32(whole) else { fail FormatError.Overflow }
+priv fn day_of(hour: value.number.Fixed) -> str fails { Error } {
+    let whole = hour.trunc().to_i64() catch { std.Overflow {} => fail Error.Overflow }
+    let .Some(day) = game.number.fit_i32(whole) else { fail Error.Overflow }
     value.date.format_day(day)
 }
 /// `1:02:03`, without a sign.
@@ -105,7 +105,7 @@ priv fn hours_minutes_seconds(x: value.number.Fixed) -> str {
 }
 
 /// With every recorded digit, as a hover card and a screen reader give it.
-pub fn format_exact(x: value.number.Fixed, format: Format) -> str fails { FormatError } {
+pub fn format_exact(x: value.number.Fixed, format: Format) -> str fails { Error } {
     match format {
         .ClockSeconds => {
             let decimal = digits_of(x)
@@ -115,7 +115,7 @@ pub fn format_exact(x: value.number.Fixed, format: Format) -> str fails { Format
         }
         .Date => day_of(x)?
         .Share => {
-            if x.is_negative() || std.Ord.cmp(x, value.number.Fixed.integer(1)) is .Greater { fail FormatError.ShareOutOfRange }
+            if x.is_negative() || std.Ord.cmp(x, value.number.Fixed.integer(1)) is .Greater { fail Error.ShareOutOfRange }
             all_digits(shifted(digits_of(x), 2), Style { percent: true })
         }
         .Progress | .RecordedPercent(_) | .WholePercent | .Percent2 => all_digits(digits_of(x), Style { percent: true })
@@ -126,7 +126,7 @@ pub fn format_exact(x: value.number.Fixed, format: Format) -> str fails { Format
 priv fn all_digits(decimal: Decimal, style: Style) -> str { render(cut(decimal, own_places(decimal)), Style { places: own_places(decimal), signed: style.signed, percent: style.percent, unit: style.unit.clone() }, false) }
 
 /// `limit` as a number of places: zeros are added up to it.
-pub fn format_padded(x: value.number.Fixed, places: u8) -> str fails { FormatError } { padded(format_shown(x, .Number(NumberFormat { decimals: places }))?, places) }
+pub fn format_padded(x: value.number.Fixed, places: u8) -> str fails { Error } { padded(format_shown(x, .Number(NumberFormat { decimals: places }))?, places) }
 priv fn padded(text: str, places: u8) -> str {
     let held = places_of(text)
     let out = text.clone()
@@ -145,7 +145,7 @@ priv fn places_of(text: str) -> u64 {
 }
 pub fn shown_decimals(x: value.number.Fixed, format: Format) -> Option<u64> { if (try format_shown(x, format)) is .Ok(text) { .Some(places_of(text)) } else { .None } }
 /// A percentage as a difference of percentages: `2.5 pp`.
-pub fn format_points(x: value.number.Fixed, format: Format) -> str fails { FormatError } {
+pub fn format_points(x: value.number.Fixed, format: Format) -> str fails { Error } {
     let shown = format_shown(x, format)?
     if shown.ends_with("%") { "${shown[..shown.len() - 1]} pp" } else { shown }
 }
@@ -153,7 +153,7 @@ pub fn format_points(x: value.number.Fixed, format: Format) -> str fails { Forma
 /// A figure and how it is written in a narrow place.
 @derive(Eq)
 pub struct Compact { pub text: str, pub exact: str, pub compacted: bool }
-pub fn format_compact(x: value.number.Fixed, format: Format) -> Compact fails { FormatError } {
+pub fn format_compact(x: value.number.Fixed, format: Format) -> Compact fails { Error } {
     let exact = format_exact(x, format)?
     if compact_text(x, format) is .Some(text) { Compact { text, exact, compacted: true } } else { Compact { text: format_shown(x, format)?, exact, compacted: false } }
 }
@@ -281,7 +281,7 @@ priv fn needs_place(large: [(i32, Decimal)], places: u64) -> bool {
     }
     false
 }
-pub fn format_shared(x: value.number.Fixed, format: Format, shared: Shared) -> str fails { FormatError } {
+pub fn format_shared(x: value.number.Fixed, format: Format, shared: Shared) -> str fails { Error } {
     let limit = shared.decimals ?? MAX_DISPLAY_DECIMALS
     if shared.compact {
         let .Some(suffixed) = shared.suffixed else { return compact_text(x, format) ?? shown_shared(x, format, shared, limit)? }
@@ -292,7 +292,7 @@ pub fn format_shared(x: value.number.Fixed, format: Format, shared: Shared) -> s
     }
     shown_shared(x, format, shared, limit)?
 }
-priv fn shown_shared(x: value.number.Fixed, format: Format, shared: Shared, limit: u8) -> str fails { FormatError } {
+priv fn shown_shared(x: value.number.Fixed, format: Format, shared: Shared, limit: u8) -> str fails { Error } {
     if !shared.padded { return shown_to(x, format, limit)? }
     let places = limit.to_u64()
     let style = match format {
