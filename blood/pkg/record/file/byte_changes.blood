@@ -1,0 +1,344 @@
+/// Changes of text and list cells: edits of the value before, dictionaries, xors and patches.
+namespace record.file
+
+const PATCH: str = "a sparse byte patch"
+const XOR: str = "a txor byte patch"
+
+/// The longest value that is written as an xor with the one before.
+const MAX_XOR_LENGTH: u64 = 256
+
+/// A new value that keeps the start and the end of the one before.
+@derive(Copy)
+struct Edit {
+    front: u64
+    back: u64
+    middle: [u8]
+}
+
+@inline
+priv fn Edit.read(mut c: Cursor) -> Edit fails { Refused } {
+    let front = c.count()?
+    let back = c.count()?
+    Edit { front, back, middle: c.blob()? }
+}
+
+priv fn Edit.apply(edit: Edit, before: [u8], what: str, mut out: Vec<u8>) fails { Refused } {
+    if edit.front + edit.back > before.len() { fail damaged(what, "keeps more of a value than it held") }
+    out.clear()
+    out.push_bytes(before[..edit.front])
+    out.push_bytes(edit.middle)
+    out.push_bytes(before[before.len() - edit.back..])
+}
+
+/// Replays the text of a run by hour: an edit for each value, written inline or by dictionary.
+fn Plane.replay_hour_bytes<W: Watcher>(mut plane: Plane, rest: Cursor, run: HourRun, changes: u64, mut watcher: W) fails { Refused } {
+    let c = rest
+    match c.u8()? {
+        0 => plane.replay_inline_edits(mut c, run, .Nothing, mut watcher)?
+        1 => {
+            let dictionary = HourDictionary.read(mut c, values_in(run.marks, changes))?
+            c.finish(CHANGE_RUN)?
+            let at: u64 = 0
+            plane.replay_hour_edits(run, .Nothing, mut watcher) { =>
+                at += 1
+                dictionary.edit(at - 1)
+            }?
+        }
+        _ => fail damaged(CHANGE_RUN, "names an unknown byte edit encoding")
+    }
+}
+
+/// Replays edits that follow each other in `c`.
+fn Plane.replay_inline_edits<W: Watcher>(mut plane: Plane, mut c: Cursor, run: HourRun, rewrite: Rewrite, mut watcher: W) fails { Refused } {
+    plane.replay_hour_edits(run, rewrite, mut watcher) { => Edit.read(mut c)? }?
+}
+
+@inline
+priv fn Plane.replay_hour_edits<W: Watcher>(mut plane: Plane, run: HourRun, rewrite: Rewrite, mut watcher: W, next_edit: () -> Edit fails E) fails { Refused, E } {
+    let value: Vec<u8> = []
+    let told: Vec<u8> = []
+    let next: u64 = 0
+    let at: u64 = 0
+    for group in run.groups {
+        for _ in 0..group.held {
+            let row = run.rows[at]
+            let state = run.marks.state(at)
+            at += 1
+            if state == .Value {
+                let edit = next_edit()?
+                edit.apply(plane.bytes(row), CHANGE_RUN, mut value)?
+                plane.put_bytes(row, value)?
+                if rewrite is .Structured { rule } && watcher.hears() {
+                    told.clear()
+                    rewrite_value(rule, value, mut told)?
+                    watcher.bytes(row, group.hour, told)
+                } else {
+                    watcher.bytes(row, group.hour, value)
+                }
+            } else {
+                let reason = if state == .Missing { run.numbers[next] } else { 0 }
+                plane.clear(row, state, reason)
+                watcher.emptied(row, group.hour, state, reason)
+            }
+            if state.carries() { next += 1 }
+        }
+    }
+}
+
+priv fn values_in(marks: Marks, changes: u64) -> u64 {
+    if !marks.marked { return changes }
+    let values: u64 = 0
+    for at in 0..changes {
+        if marks.state(at) == .Value { values += 1 }
+    }
+    values
+}
+
+/// The middles of a run's edits, each written once.
+struct HourDictionary {
+    entries: Vec<Vec<u8>>
+    ids: Vec<u64>
+    fronts: Vec<u64>
+    backs: Vec<u64>
+}
+
+priv fn HourDictionary.read(mut c: Cursor, values: u64) -> HourDictionary fails { Refused } {
+    let entries: Vec<Vec<u8>> = []
+    for _ in 0..c.count()? { entries.push(c.blob()?.to_vec()) }
+    let ids = read_varints(mut c, values)?
+    for id in ids {
+        if id >= entries.len() { fail damaged(CHANGE_RUN, "names a dictionary entry out of range") }
+    }
+    let fronts = read_varints(mut c, values)?
+    HourDictionary { entries, ids, fronts, backs: read_varints(mut c, values)? }
+}
+
+priv fn read_varints(mut c: Cursor, count: u64) -> Vec<u64> fails { Refused } {
+    let bytes = c.count()?
+    let run = c.within(bytes)?
+    let numbers: Vec<u64> = Vec.with_capacity(std.num.min(count, bytes))
+    for _ in 0..count { numbers.push(run.count()?) }
+    run.finish("a varint run")?
+    numbers
+}
+
+priv fn HourDictionary.edit(dictionary: HourDictionary, at: u64) -> Edit {
+    Edit { front: dictionary.fronts[at], back: dictionary.backs[at], middle: dictionary.entries[dictionary.ids[at]] }
+}
+
+/// How a run by key writes its text.
+@derive(Copy, Eq)
+enum BytesCodec { Edits, Dictionary, Xors, Patches }
+
+/// Replays a run of text by key.
+fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, mut c: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
+    if plane.kind != .Bytes { fail damaged(CHANGE_RUN, "uses key-major bytes layout on a non-bytes column") }
+    let codec: BytesCodec = match c.u8()? {
+        0 => .Edits
+        1 => .Dictionary
+        2 => .Xors
+        3 => .Patches
+        _ => fail damaged(CHANGE_RUN, "names an unknown key-major bytes codec")
+    }
+    let words: Vec<u8> = []
+    let entries: Vec<Span> = []
+    if codec == .Dictionary {
+        let count = c.count()?
+        entries = read_dictionary(mut c, count, CHANGE_RUN, mut words)?
+    }
+    let heads = read_chunk_heads(mut c)?
+    check_total(heads, replay.changes)?
+    for chunk in 0..heads.len() {
+        let body = c.within(heads[chunk].bytes)?
+        if heads[chunk].changes > 0 {
+            plane.replay_bytes_chunk(body, chunk, heads[chunk].changes, codec, words, entries, replay, mut watcher)?
+        } else {
+            body.finish("an empty chunk")?
+        }
+    }
+    c.finish(CHANGE_RUN)?
+}
+
+priv fn Plane.replay_bytes_chunk<W: Watcher>(
+    mut plane: Plane, body: Cursor, chunk: u64, changes: u64, codec: BytesCodec, words: [u8], entries: [Span], replay: Replay, mut watcher: W,
+) fails { Refused } {
+    let c = body
+    let runs = read_key_runs(mut c, chunk, changes, CHANGE_RUN)?
+    let marks = Marks.flagged(c, changes)?
+    c.skip(1 + marks.bits.len())?
+    let reasons: Vec<i64> = []
+    for at in 0..changes {
+        if marks.state(at) == .Missing { reasons.push(c.zigzag()?) }
+    }
+    let hours = read_hours(mut c, mut runs, replay, CHANGE_RUN)?
+    let xors = if codec == .Xors { XorPlanes.read(mut c, values_in(marks, changes))? } else { XorPlanes.none() }
+    let value: Vec<u8> = []
+    let next: Vec<u8> = []
+    let at: u64 = 0
+    let reason: u64 = 0
+    for run in runs {
+        let entry: i64 = 0
+        value.clear()
+        value.push_bytes(plane.bytes(run.row))
+        for i in 0..run.changes {
+            let state = marks.state(at)
+            at += 1
+            let due = i < run.due
+            if state != .Value {
+                if state == .Missing { reason += 1 }
+                if due {
+                    let why = if state == .Missing { reasons[reason - 1] } else { 0 }
+                    plane.clear(run.row, state, why)
+                    watcher.emptied(run.row, hours[at - 1], state, why)
+                    value.clear()
+                }
+                continue
+            }
+            match codec {
+                .Edits => {
+                    let edit = Edit.read(mut c)?
+                    if due { edit.apply(value, CHANGE_RUN, mut next)? }
+                }
+                .Dictionary => {
+                    entry = entry.wrapping_add(c.zigzag()?)
+                    if entry < 0 || entry.to_u64() >= entries.len() { fail damaged(CHANGE_RUN, "names a dictionary entry out of range") }
+                    if due {
+                        let span = entries[entry.to_u64()]
+                        next.clear()
+                        next.push_bytes(words[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()])
+                    }
+                }
+                .Xors => xors.apply_next(mut c, value, due, mut next)?
+                .Patches => {
+                    let patch = c.ahead(patch_length(c)?)?
+                    c.skip(patch.len())?
+                    if due { apply_patch(patch, value, mut next)? }
+                }
+            }
+            if due {
+                std.mem.swap(mut value, mut next)
+                watcher.bytes(run.row, hours[at - 1], value)
+            }
+        }
+        let ends_with_value = run.due > 0 && marks.state(at - run.changes + run.due - 1) == .Value
+        if ends_with_value { plane.put_bytes(run.row, value)? }
+    }
+    c.finish("a key-major bytes chunk")?
+}
+
+/// Values written as the xor with the one before: all bytes of one length together, lane by lane.
+struct XorPlanes {
+    /// 0 for an xor, 1 for a value written whole.
+    tags: Vec<u8>
+    lengths: Vec<u64>
+    /// By length: how many xors have it, how many were used, and the lanes of all of them.
+    counts: Vec<u64>
+    used: Vec<u64>
+    lanes: Vec<Vec<u8>>
+    priv at: u64
+    priv at_length: u64
+}
+
+priv fn XorPlanes.none() -> XorPlanes { XorPlanes { tags: [], lengths: [], counts: [], used: [], lanes: [], at: 0, at_length: 0 } }
+
+priv fn XorPlanes.read(mut c: Cursor, values: u64) -> XorPlanes fails { Refused } {
+    let planes = XorPlanes.none()
+    planes.tags = c.raw(values)?.to_vec()
+    planes.counts = Vec.filled(MAX_XOR_LENGTH + 1, 0)
+    planes.used = Vec.filled(MAX_XOR_LENGTH + 1, 0)
+    for tag in planes.tags {
+        if tag > 1 { fail damaged(CHANGE_RUN, "names an unknown txor tag") }
+        if tag == 0 {
+            let length = c.count()?
+            if length == 0 || length > MAX_XOR_LENGTH { fail damaged(CHANGE_RUN, "names an invalid txor length") }
+            planes.lengths.push(length)
+            planes.counts[length] += 1
+        }
+    }
+    for length in 0..planes.counts.len() { planes.lanes.push(c.raw(length * planes.counts[length])?.to_vec()) }
+    planes
+}
+
+/// Reads the next value, or passes over it when it is not due.
+priv fn XorPlanes.apply_next(mut planes: XorPlanes, mut c: Cursor, before: [u8], due: bool, mut out: Vec<u8>) fails { Refused } {
+    let tag = planes.tags[planes.at]
+    planes.at += 1
+    if tag == 1 {
+        let whole = c.blob()?
+        out.clear()
+        out.push_bytes(whole)
+        return
+    }
+    let length = planes.lengths[planes.at_length]
+    planes.at_length += 1
+    let item = planes.used[length]
+    planes.used[length] += 1
+    if !due { return }
+    if length != before.len() { fail damaged(XOR, "xor length differs from prior value") }
+    out.clear()
+    for lane in 0..length { out.push(before[lane] ^ planes.lanes[length][lane * planes.counts[length] + item]) }
+}
+
+/// The length of the next patch, which only its own fields tell.
+priv fn patch_length(from: Cursor) -> u64 fails { Refused } {
+    let c = from
+    match c.u8()? {
+        0 => for _ in 0..c.count()? {
+            let _skip = c.count()?
+            let _data = c.blob()?
+        }
+        1 => { let _edit = Edit.read(mut c)? }
+        2 => for _ in 0..c.count()? {
+            let code = c.varint()?
+            if code & 1 == 0 { let _literal = c.raw(code >> 1)? } else { let _skip = c.zigzag()? }
+        }
+        _ => fail damaged(CHANGE_RUN, "names an unknown sparse patch tag")
+    }
+    c.position() - from.position()
+}
+
+priv fn apply_patch(patch: [u8], before: [u8], mut out: Vec<u8>) fails { Refused } {
+    let c = Cursor.over(patch)
+    match c.u8()? {
+        0 => overwrite(mut c, before, mut out)?
+        1 => Edit.read(mut c)?.apply(before, PATCH, mut out)?
+        _ => copy_and_insert(mut c, before, mut out)?
+    }
+    c.finish(PATCH)?
+}
+
+/// Writes runs of bytes over a copy of the value before.
+priv fn overwrite(mut c: Cursor, before: [u8], mut out: Vec<u8>) fails { Refused } {
+    out.clear()
+    let at: u64 = 0
+    for _ in 0..c.count()? {
+        let skip = c.count()?
+        let data = c.blob()?
+        if skip + data.len() > before.len() - at { fail damaged(PATCH, "writes past end of value") }
+        out.push_bytes(before[at..at + skip])
+        out.push_bytes(data)
+        at += skip + data.len()
+    }
+    out.push_bytes(before[at..])
+}
+
+/// Builds a value from new bytes and pieces of the one before, taken in order.
+priv fn copy_and_insert(mut c: Cursor, before: [u8], mut out: Vec<u8>) fails { Refused } {
+    out.clear()
+    let at: u64 = 0
+    for _ in 0..c.count()? {
+        let code = c.varint()?
+        let length = code >> 1
+        if length > MAX_DICTIONARY_BYTES - out.len() { fail damaged(PATCH, "patch output exceeds size limit") }
+        if code & 1 == 0 {
+            out.push_bytes(c.raw(length)?)
+            continue
+        }
+        let skip = c.zigzag()?
+        if skip < 0 { fail damaged(PATCH, "rewinds prior copy cursor") }
+        if skip.to_u64() > before.len() - at || length > before.len() - at - skip.to_u64() { fail damaged(PATCH, "copies past end of prior value") }
+        at += skip.to_u64()
+        out.push_bytes(before[at..at + length])
+        at += length
+    }
+}

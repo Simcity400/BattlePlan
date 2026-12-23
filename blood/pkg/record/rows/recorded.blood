@@ -1,0 +1,41 @@
+/// A value that an older recording may not hold.
+namespace record.rows
+
+@derive(Eq, Copy)
+pub enum Recorded<T> { NotRecorded, Value(T) }
+
+impl<T: Value> Value for Recorded<T> {
+    fn zero() -> Recorded<T> { .Value(Value.zero()) }
+    fn is_zero(x: Recorded<T>) -> bool { false }
+    fn put(x: Recorded<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let .Value(value) = x else { fail record.Invalid { why: "nested field not recorded" } }
+        Value.put(value, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> Recorded<T> fails { record.Invalid } { .Value(Value.take(bytes, mut at)?) }
+}
+
+impl<T: Cell> Cell for Recorded<T> {
+    fn kind() -> Kind { Cell.kind<T>() }
+    fn blank() -> Recorded<T> { .Value(Cell.blank()) }
+    fn put(x: Recorded<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let .Value(value) = x else { fail record.Invalid { why: "row fields not recorded" } }
+        Cell.put(value, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> Recorded<T> fails { record.Invalid } { .Value(Cell.take(bytes, mut at)?) }
+    fn put_change(x: Recorded<T>, old: Recorded<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let .Value(value) = x else { fail record.Invalid { why: "row fields not recorded" } }
+        match old {
+            .Value(before) => Cell.put_change(value, before, mut out)?
+            .NotRecorded => Cell.put_change(value, Cell.blank(), mut out)?
+        }
+    }
+    fn take_change(old: Recorded<T>, bytes: [u8], mut at: u64) -> Recorded<T> fails { record.Invalid } {
+        match old {
+            .Value(before) => .Value(Cell.take_change(before, bytes, mut at)?)
+            .NotRecorded => {
+                let blank: T = Cell.blank()
+                .Value(Cell.take_change(blank, bytes, mut at)?)
+            }
+        }
+    }
+}

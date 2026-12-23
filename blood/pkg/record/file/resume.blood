@@ -1,0 +1,81 @@
+/// The entry the recorder goes on from after a stop. The app opens no recording whose entry it cannot read.
+namespace record.file
+
+const RESUME: str = "recorder.resume"
+const RESUME_FORMAT: u32 = 1
+const STATE_FORMAT: u32 = 1
+const IDENTITY_VERSION: u64 = 1
+const SCHEMA_BYTES: u64 = 32
+
+/// Reads the entry to its end, or says why it cannot be read. A recording may have none.
+pub fn Container.check_resume(container: Container, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
+    if container.named(RESUME, mut unpacker)? is .Some(raw) { check_entry(raw)? }
+}
+
+fn check_entry(raw: [u8]) fails { Refused } { check_state(state_in(open_section(.Named, raw)?)?)? }
+
+/// The recorder's own state, which is the last part of the entry.
+priv fn state_in(entry: Cursor) -> Cursor fails { Refused } {
+    let c = entry
+    let format = c.u32() catch { _ => fail ends_early() }
+    if format != RESUME_FORMAT { fail inconsistent("the recorder's resume entry is of format $format; this build takes up format $RESUME_FORMAT") }
+    let bytes = skip_writer(mut c) catch { _ => fail ends_early() }
+    if bytes > c.remaining() { fail ends_early() }
+    if bytes < c.remaining() { fail inconsistent("the recorder's resume entry holds bytes past its end") }
+    c
+}
+
+@cold
+priv fn ends_early() -> Refused { inconsistent("the recorder's resume entry ends early") }
+
+/// Passes over the run being written, its tables and its forms, and returns the length of what follows.
+priv fn skip_writer(mut c: Cursor) -> u64 fails { Refused } {
+    if c.flag()? {
+        let _run = c.u32()?
+        let _branch = c.u64()?
+    }
+    for _ in 0..2 {
+        let bytes = c.u64()?
+        c.skip(bytes)?
+    }
+    c.u64()?
+}
+
+priv fn check_state(state: Cursor) fails { Refused } {
+    let c = state
+    let format = c.count32()?
+    if format != STATE_FORMAT { fail inconsistent("The recording's resume entry is of format $format; this build takes up format $STATE_FORMAT") }
+    let _source = c.blob()?
+    let _capture = c.count32()?
+    let _segment = c.count32()?
+    let _read = c.varint()?
+    if c.u8()? > 1 { skip_revision(mut c)? }
+    let bytes = c.count()?
+    let identity = c.ahead(bytes)?
+    c.skip(bytes)?
+    let names_campaign = c.blob()?.len() > 0
+    let _records = c.blob()?
+    if c.flag()? { let _run = RunEntry.read(mut c)? }
+    let _adapter = c.blob()?
+    let _writers = c.blob()?
+    c.finish("the recorder's resume entry")?
+    if !names_campaign && identity.len() > 0 { check_identity(identity)? }
+}
+
+priv fn skip_revision(mut c: Cursor) fails { Refused } {
+    let _number = c.varint()?
+    let _length = c.varint()?
+    c.skip(DIGEST_BYTES)?
+}
+
+/// Reads what names the campaign in a state that does not name it by itself.
+priv fn check_identity(identity: [u8]) fails { Refused } {
+    let c = Cursor.over(identity)
+    let version = c.varint()?
+    if version != IDENTITY_VERSION { fail inconsistent("a capture identity of version $version; this build reads version $IDENTITY_VERSION only") }
+    c.skip(SCHEMA_BYTES)?
+    let _campaign = c.blob()?
+    let _content = c.blob()?
+    let _capture = c.u8()?
+    c.finish("a capture identity")?
+}
