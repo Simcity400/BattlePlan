@@ -31,6 +31,18 @@ fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.
         "lay" if words.len() == 5 => lay(words[1], words[2], words[3], words[4], false)?
         "laid" if words.len() == 5 => lay(words[1], words[2], words[3], words[4], true)?
         "fonts" if words.len() == 3 => fonts(words[1], words[2])?
+        "atlas" if words.len() == 5 => atlas(number(words[1])?, number(words[2])?, words[3], words[4])?
+        "listed" if words.len() == 3 => listed(words[1], words[2])?
+        "cjk" if words.len() == 2 => {
+            let text = glyph.Text.open(.Installed)
+            let out = std.bytes.Bytes.new()
+            for face in text.cjk_faces() {
+                let file = text.face_file(face)
+                out.push_str("cjk ${file.name} ${file.index} ${file.size}\n")
+            }
+            text.close()
+            std.sys.Fs.write(words[1], out.into_vec())?
+        }
         "tabular" if words.len() == 2 => {
             let font = glyph.fonts.tabular_inter() ?? { fail Fault { why: "the numerals do not follow each other" } }
             std.sys.Fs.write(words[1], font)?
@@ -364,9 +376,76 @@ fn fonts(kind: str, to: str) needs { std.sys.Env, std.sys.Fs } fails { Fault, st
 fn show_face(mut out: std.bytes.Bytes, face: glyph.fonts.Listed) {
     match face.place {
         .BuiltIn(_) => out.push_str("built in")
-        .File(path) => out.push_str(path)
+        .File(path) => out.push_str(if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() })
     }
     out.push_str("|${face.index}|${face.families[0]}")
+}
+
+/// Runs the steps of a file on an atlas: `take SIZE WEIGHT INK TEXT` lays a text and takes its glyphs, `ahead ..` draws them
+/// first, `back N` gives the glyphs of the N-th text back, `again` lets the waiting ones try. After each step stands what
+/// changed.
+fn atlas(page: u32, budget: u32, steps: str, to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+    let text = glyph.Text.open(.BuiltIn)
+    let answer = try { atlas_steps(text, page, budget, steps)? }
+    text.close()
+    std.sys.Fs.write(to, answer?)?
+}
+fn atlas_steps(text: glyph.Text, page: u32, budget: u32, steps: str) -> Vec<u8> needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault } {
+    let atlas = glyph.masks.Atlas.new(page, budget.to_u64())
+    let taken: Vec<Vec<glyph.InkedGlyph>> = []
+    let out = std.bytes.Bytes.new()
+    for line in read_text(steps)?.lines() {
+        let words = line.split(" ")
+        match words[0] {
+            "again" => atlas.retry(text)
+            "back" => for one in taken[number(words[1])?.to_u64()] { atlas.release(one) }
+            _ => {
+                let style = glyph.TypeStyle { size: bits(words[1]), line_height: 0.0, weight: number(words[2])?.to_u16(), tracking: 0.0, tabular: false, family: .Interface }
+                let ink: glyph.Ink = if words[3] == "1" { .Light } else { .Dark }
+                let shaped = text.shape(glyph.INTER, unhex(words[4])?, style, .None)
+                let glyphs = [glyph.InkedGlyph { id: placed.id, ink } for placed in shaped.glyphs]
+                let drawn = if words[0] == "ahead" { atlas.draw(text, glyphs) } else { glyph.masks.Drawn.none() }
+                atlas.acquire(text, glyphs, drawn)
+                taken.push(glyphs)
+            }
+        }
+        let digest = Digest.new()
+        let (uploads, table) = (atlas.take_uploads(), atlas.take_table())
+        for one in uploads {
+            for n in [one.page.to_u32(), one.x, one.y, one.w, one.h] { digest.number(n) }
+            digest.bytes(one.coverage)
+        }
+        for (one, entry) in table {
+            let key = text.key(one.id) ?? { fail Fault { why: "an unknown glyph" } }
+            let ink: u32 = if one.ink is .Light { 1 } else { 0 }
+            for n in [key.face.to_u32(), key.glyph, key.size, key.weight.to_u32(), ink] { digest.number(n) }
+            for n in [entry.page, entry.x, entry.y, entry.w, entry.h, entry.left.to_u16(), entry.top.to_u16()] { digest.number(n.to_u32()) }
+            digest.number(if entry.missing { 1 } else { 0 })
+        }
+        let s = atlas.stats()
+        out.push_str("${uploads.len()} ${table.len()} ")
+        digest.show(mut out)
+        out.push_str(" ${s.pages} ${s.max_pages} ${s.page_bytes} ${s.resident} ${s.referenced} ${s.evictions} ${s.refused}\n")
+    }
+    out.into_vec()
+}
+
+/// Every face of the font files that `list` names.
+fn listed(list: str, to: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let faces: Vec<glyph.fonts.Listed> = []
+    for path in read_text(list)?.lines() { let _ = glyph.fonts.list_file(path, mut faces) }
+    let out = std.bytes.Bytes.new()
+    for face in faces {
+        if face.place is .File(path) { out.push_str(path) }
+        let slant: u32 = match face.slant { .Upright => 0, .Italic => 1, .Oblique => 2 }
+        out.push_str("|${face.index}|$slant|${face.weight}|${face.width}|${face.monospace}|")
+        for i in 0..face.families.len() {
+            if i > 0 { out.push_byte(',') }
+            push_hex(mut out, face.families[i])
+        }
+        out.push_byte('\n')
+    }
+    std.sys.Fs.write(to, out.into_vec())?
 }
 
 /// `choose NAME|NAME|..`
