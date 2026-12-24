@@ -37,4 +37,7 @@ pub linear struct Targets {
 /// them beside the pictures.
 pub fn Targets.open(card: wgpu.Card, shape: ViewShape) -> Targets needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
 
-pub fn Targets.release(move targets: Targets) needs { wgpu.Gpu } { sys.missing() }
+pub fn Targets.release(move targets: Targets) needs { wgpu.Gpu } {
+    let Targets { .. } = move targets
+    sys.missing()
+}

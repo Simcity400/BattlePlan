@@ -49,10 +49,20 @@ pub linear struct View {
 
 /// Takes the pipelines for the parts of the first picture (`PassSet.open`) and makes the targets. `format` is that of the picture which `paint`
 /// draws into. A few ms: do it beside the pictures.
-pub fn View.open(card: wgpu.Card, given: MapGiven, history: map.hour.History, camera: map.base.Camera, shape: ViewShape, format: wgpu.TextureFormat, move first: PassSet) -> View needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+pub fn View.open(card: wgpu.Card, given: MapGiven, history: map.hour.History, camera: map.base.Camera, shape: ViewShape, format: wgpu.TextureFormat, move first: PassSet) -> View needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let PassSet { .. } = move first
+    sys.missing()
+}
 
-/// Gives everything back, whatever is still under way on the card.
-pub fn View.close(move view_: View) needs { wgpu.Gpu } { sys.missing() }
+/// Gives everything back, whatever is still under way on the card. What was written down and not sent goes back to `ring`.
+pub fn View.close(move view_: View, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let View { targets, passes, pieces, work, .. } = move view_
+    for piece in move pieces { ring.give_back(move piece) }
+    for commands in move work { commands.discard() }
+    for own in move passes { own.release() }
+    for own in move targets { own.release() }
+    sys.missing()
+}
 
 /// What `go` found.
 @derive(Copy, Eq)
@@ -71,7 +81,7 @@ pub enum Gone {
 /// Fails for an hour outside of the line and shows what it showed. When the card fails, call `lost`, and open everything anew if `CardFault.lost`.
 pub fn View.go(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Gone needs { ViewWork } fails { map.hour.NoHour, wgpu.CardFault } { sys.missing() }
 
-/// What a picture shows, for whoever lays the interface over it.
+/// What a picture shows, for whoever lays the interface over it. More may come to it: take it apart by names only.
 @derive(Copy)
 pub struct Shown {
     pub hour: map.hour.Hour
@@ -123,12 +133,18 @@ pub fn View.leave(mut view_: View) needs { wgpu.Gpu } { sys.missing() }
 pub fn View.is_away(view_: View) -> bool { sys.missing() }
 /// New targets (`Targets.open`, beside the pictures): of the same shape after `leave`, or of another one when the window has another size. The next picture
 /// is drawn whole.
-pub fn View.give_targets(mut view_: View, move targets: Targets) needs { wgpu.Gpu } { sys.missing() }
+pub fn View.give_targets(mut view_: View, move targets: Targets) needs { wgpu.Gpu } {
+    let Targets { .. } = move targets
+    sys.missing()
+}
 
 /// Which parts of the still map the view has no pipelines for in this shape, although they have arrived. Empty when all is there. Nothing.
 pub fn View.lacks(view_: View, world: map.world.World, shape: ViewShape) -> Vec<map.world.Step> { sys.missing() }
 /// Takes them in between two pictures. Those of another quality replace the old ones.
-pub fn View.take(mut view_: View, move made: PassSet) needs { wgpu.Gpu } { sys.missing() }
+pub fn View.take(mut view_: View, move made: PassSet) needs { wgpu.Gpu } {
+    let PassSet { .. } = move made
+    sys.missing()
+}
 
 // ---- Questions.
 

@@ -48,19 +48,37 @@ pub struct LeaveOut {
 /// Names with commas between them, as `trees,rails`.
 pub fn LeaveOut.parse(names: str) -> LeaveOut fails { content.Refused } { sys.missing() }
 
-/// What the pointer rests on, as far as the ground shows it.
-@derive(Copy, Eq)
-pub struct PointedGround {
-    pub province: Option<u32> = .None
-    /// State and country of a radar station.
-    pub radar: Option<(u32, u32)> = .None
+/// Provinces with one line around all of them.
+@derive(Copy)
+pub struct Ringed { pub provinces: [u32], pub color: [f32; 4] }
+
+/// What the user has selected and what the pointer rests on, as far as the ground shows it.
+@derive(Copy)
+pub struct Marked {
+    /// Their ways are drawn as arrows. Task forces among them also colour their seas in the naval mode.
+    pub units: [map.base.Unit]
+    pub fleets: [u64]
+    /// In the air mode: how far they fly, which regions they reach, and where they are on their way to another base.
+    pub wings: [u64]
+    /// The task forces and the air bases under the pointer: how far their planes fly, and their missions in another colour.
+    pub pointed_forces: [u64]
+    pub pointed_bases: [u64]
+    /// State and kind of the air base whose range is shown.
+    pub pointed_base: Option<(u32, i32)> = .None
+    /// State and country of the radar station whose range is shown.
+    pub pointed_radar: Option<(u32, u32)> = .None
+    pub pointed_province: Option<u32> = .None
+    /// The area under the pointer, and the one that was clicked.
+    pub pointed_ring: Option<Ringed> = .None
+    pub picked_ring: Option<Ringed> = .None
 }
 
 /// One picture. Making it costs nothing.
 ///
 /// ```blood
 /// // a step of a drag
-/// let turn = map.view.ViewTurn { hour, pace: .Jumps, clocks, camera, target: motion.target(), options, selected, interface: true }
+/// let marked = map.view.Marked { units: selection.units, fleets: selection.fleets, wings: selection.wings, pointed_forces, pointed_bases }
+/// let turn = map.view.ViewTurn { hour, pace: .Jumps, clocks, camera, target: motion.target(), options, marked, interface: true }
 /// ```
 @derive(Copy)
 pub struct ViewTurn {
@@ -73,9 +91,7 @@ pub struct ViewTurn {
     /// Where the camera glides to: `map.view.steering.CameraMotion.target`. What is needed there is read before it arrives.
     pub target: Option<map.base.Placement>
     pub options: view map.layers.run.MapOptions
-    /// The units that the user selected: their ways are drawn as arrows.
-    pub selected: [map.base.Unit]
-    pub pointed: PointedGround = PointedGround {}
+    pub marked: Marked
     /// Whether the interface lies over the map. Without it no floating text is drawn.
     pub interface: bool
     pub leave_out: LeaveOut = LeaveOut {}
