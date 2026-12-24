@@ -133,7 +133,7 @@ priv fn reasons_of(line: str) -> (str, Vec<str>) {
     if line.starts_with("tables ") {
         let words = std.text.split(line, " ")
         let head = std.text.join(words.slice(0, 3), " ")
-        let reasons = std.text.split(line[head.len()..], " / ")
+        let reasons: Vec<str> = [reason.clone() for reason in std.text.split(line[head.len()..], " / ")]
         return (head, reasons)
     }
     if line.starts_with("good ") && std.text.contains(line, ": ") {

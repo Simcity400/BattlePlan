@@ -175,22 +175,33 @@ test "packing pays for its bytes only while the game runs" {
     assert due_after(20 * quarter, 10 * quarter, 32 << 20) == 24 * quarter && due_after(0, 0, 1 << 20) == quarter / 8
     provide { std.tasks.PoolTasks, std.sys.Host } {
         let pace = Pace.new()
-        assert pace.manner().name() == "background" && pace.piece(1 << 20) == 64 << 10 && pace.piece(9) == 9
-        pace.count(.Pack, 0)
-        assert pace.timings()[1].is_none()
-        pace.set_behind(true)
-        // Nothing to pay, so it comes back at once.
-        pace.spend(std.u64.MAX / 4)
-        assert pace.manner().name() == "catch_up_normal"
-        pace.set_behind(false)
-        assert pace.manner() == .Background
-        pace.promote()
-        pace.spend(std.u64.MAX / 4)
-        assert pace.manner().name() == "foreground" && pace.piece(1 << 20) == 1 << 20
-        pace.count(.Pack, 0)
-        assert pace.timings()[1].is_some() && pace.timings()[0].is_none()
+        errdefer pace.close()
+        let told = scope {
+            let asked = fork { ask(pace) }
+            asked.join_ok()
+        }
         pace.close()
+        assert told == ["background 65536 9", "no phase", "catch_up_normal", "background", "foreground 1048576", "one phase"]
     }
+}
+
+/// Asked by a task, because a test without one has no clock.
+priv fn ask(pace: Pace) -> Vec<str> needs { std.sys.Clock } {
+    let told: Vec<str> = ["${pace.manner().name()} ${pace.piece(1 << 20)} ${pace.piece(9)}"]
+    pace.count(.Pack, 0)
+    told.push(if pace.timings()[1].is_none() { "no phase" } else { "a phase" })
+    pace.set_behind(true)
+    // Nothing to pay, so it comes back at once.
+    pace.spend(std.u64.MAX / 4)
+    told.push(pace.manner().name())
+    pace.set_behind(false)
+    told.push(pace.manner().name())
+    pace.promote()
+    pace.spend(std.u64.MAX / 4)
+    told.push("${pace.manner().name()} ${pace.piece(1 << 20)}")
+    pace.count(.Pack, 0)
+    told.push(if pace.timings()[1].is_some() && pace.timings()[0].is_none() { "one phase" } else { "others" })
+    told
 }
 
 /// How long it takes to pay for so many bytes.
