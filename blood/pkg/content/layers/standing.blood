@@ -189,12 +189,15 @@ struct Held {
     /// What a watcher tells of, while one does, and the paths of which it does not.
     watched: Option<Watched>
     outside: Vec<str>
-    /// The paths that only the visual mods rest on that are shown now.
+    /// The paths, and the links on the way to them, that only the visual mods rest on that are shown now; and the folders and archives of
+    /// such mods that something was read from.
     shown: Vec<str>
+    shown_links: Vec<str>
+    shown_read: Set<str>
     /// How often something stirred, and how often it had when all was last found as it was.
     stirred: u64
     quiet: Option<u64>
-    /// What was read, by a digest of its bytes, in layers whose files have none that could refuse them.
+    /// What was read, by its true place and a digest of its bytes, in layers whose files have none that could refuse them.
     read: Map<str, u64>
     /// The first file that a read found changed.
     met: Option<str>
@@ -205,7 +208,7 @@ struct Held {
     failed: u64
     unreadable: bool
 }
-fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: false, doubted: [], failed: 0, unreadable: false }) } }
+fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: false, doubted: [], failed: 0, unreadable: false }) } }
 fn Standing.close(move standing: Standing) {
     let Standing { held } = move standing
     let _ = held.into_inner()
@@ -231,25 +234,34 @@ fn Standing.take(standing: Standing, seen: Seen) -> Vec<str> {
 }
 /// Takes over the files of the visual mods that are shown from now on.
 fn Standing.show(standing: Standing, seen: Seen) {
+    standing.held.with { mut held => for (path, _) in link_rows(seen.links) { if !held.seen.links.contains(path) { held.shown_links.push(path.clone()) } } }
     let fresh = standing.take(seen)
     standing.held.with { mut held => for path in fresh { held.shown.push(path.clone()) } }
 }
-/// The visual mods that were shown make room for others: their files matter no longer, unless something else rests on them.
+/// The visual mods that were shown make room for others, or are shown anew: their files matter no longer. Only a folder or an archive that
+/// something was read from stays, because somebody may still show what he read.
 fn Standing.forget_shown(standing: Standing) {
     standing.held.with { mut held =>
+        let used = std.mem.replace(mut held.shown_read, Set.new())
         for path in std.mem.replace(mut held.shown, []) {
+            if used.contains(path) { continue }
             let _ = held.seen.paths.remove(path)
             held.outside.retain { own => own != path }
         }
+        // A link may lead elsewhere by the time that its mod is shown again.
+        for path in std.mem.replace(mut held.shown_links, []) { let _ = held.seen.links.remove(path) }
     }
 }
 fn Standing.knows(standing: Standing, path: str) -> bool { standing.held.with { mut held => held.seen.paths.contains(path) } }
-/// Whether the bytes are those that this file had when it was read before. If not, the mount is over.
-fn Standing.reads_alike(standing: Standing, file: str, bytes: [u8]) -> bool {
+/// Whether the bytes are those that this file had when it was read before, by whatever way. If not, the mount is over. `name` is that of a
+/// record in an archive, `shown` says that the file is a visual mod's.
+fn Standing.reads_alike(standing: Standing, file: str, name: str, bytes: [u8], shown: bool) -> bool {
     let digest = std.hash.xxh64(bytes, 0)
     standing.held.with { mut held =>
-        let alike = (held.read.get_cloned(file) ?? digest) == digest
-        held.read.insert(file.clone(), digest)
+        let key = "${held.seen.truly(file)}\0$name"
+        let alike = (held.read.get_cloned(key) ?? digest) == digest
+        held.read.insert(key, digest)
+        if shown { let _ = held.shown_read.insert(if name == "" { folder_above(file) } else { file.clone() }) }
         held.stale = held.stale || !alike
         alike
     }

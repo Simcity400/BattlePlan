@@ -221,6 +221,13 @@ put(base / name / "other/flags/LOOK.tga", "look_b")
 elsewhere(name, "game/mods/look/gfx/flags", "shared/flags"), links.append(row("folder", f"~/{name}/door", f"~/{name}/other/flags"))
 do("case", name), do("record", *place)
 hear("mount", *place, then=[("looks", *place, "mod/look.mod"), ("shown", "gfx/flags/LOOK.tga")]), after(("move", f"{place[0]}/mods/look/gfx/flags", f"~/{name}/old"), ("move", f"~/{name}/door", f"{place[0]}/mods/look/gfx/flags"))
+name = "linked-shown-again"
+place = campaign(name)
+put(base / name / "other/flags/LOOK.tga", "look_b")
+elsewhere(name, "game/mods/look/gfx/flags", "shared/flags"), links.append(row("folder", f"~/{name}/door", f"~/{name}/other/flags"))
+do("case", name), do("record", *place)
+hear("mount", *place, then=[("looks", *place, "mod/look.mod"), ("shown", "gfx/flags/LOOK.tga"), ("move", f"{place[0]}/mods/look/gfx/flags", f"~/{name}/old"), ("move", f"~/{name}/door", f"{place[0]}/mods/look/gfx/flags"), ("looks", *place, "mod/look.mod")])
+do("shown", "gfx/flags/LOOK.tga"), after(("write", f"~/{name}/other/flags/LOOK.tga", "look_c"))
 for name, link, change in (("linked-player-mods", "player/mod", ("write", "~/{}/shared/zz.mod", 'name="zz" path="nowhere"')), ("linked-dlc", "game/dlc", ("write", "~/{}/shared/dlc009.dlc", 'name="Nine" path="dlc/files"'))):
     place = campaign(name)
     elsewhere(name, link, "shared")
@@ -288,6 +295,10 @@ place = campaign(name)
 picture = f"{place[0]}/mods/look/gfx/flags/LOOK.tga"
 do("case", name), do("record", *place), do("mount", *place), do("looks", *place, "mod/look.mod"), do("looks", *place, ""), do("clock"), do("write", picture, "look_b"), do("validate")
 do("mount", *place), do("looks", *place, "mod/look.mod"), do("clock"), do("write", picture, "look_c"), do("looks", *place, "mod/look.mod"), do("shown", "gfx/flags/LOOK.tga"), do("validate"), do("clock"), do("write", picture, "look_d"), do("validate")
+for name, asked in (("looks-read-again", "gfx/flags/LOOK.tga"), ("looks-read-beside", "interface/look.gui")):
+    place = campaign(name)
+    picture = f"{place[0]}/mods/look/gfx/flags/LOOK.tga"
+    do("case", name), do("record", *place), do("mount", *place), do("looks", *place, "mod/look.mod"), do("shown", asked), do("clock"), do("write", picture, f"seen with {asked}"), do("looks", *place, "mod/look.mod"), do("validate"), do("shown", "gfx/flags/LOOK.tga"), do("unsound"), do("validate")
 name = "outside"
 place = campaign(name)
 do("case", name), do("record", *place), do("move", f"{place[1]}/mod/zz.mod", f"~/{name}/kept"), hear("mount", *place), after(("write", f"{place[1]}/mod/look.mod", 'name="look" path="nowhere"')), do("admit")

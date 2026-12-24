@@ -241,7 +241,7 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
         fail failure.clone()
     }
     let (now, bytes) = read?
-    if !layer.verifies() && !mount.standing.reads_alike(path, bytes) { fail read_otherwise(hit.path) }
+    if !layer.verifies() && !mount.standing.reads_alike(path, "", bytes, layer.is_overlay()) { fail read_otherwise(hit.path) }
     if std.mem.replace(mut asked, .None) is .Some(seen) {
         seen.note(path, .File(now))
         if (try canonical(path)) is .Ok(real) && real != seen.truly(path) { seen.link(path, file_link(real)) }
@@ -272,7 +272,7 @@ priv fn load_record(mount: Mount, layer: Layer, hit: Hit, place: str) -> Vec<u8>
     let read = if same && layer.inventory.archive is .Some(contents) { try read_record(mut opened, contents, hit) } else { try read_anew(mut opened, hit) }
     close_archive(move opened)
     let bytes = read?
-    if !layer.verifies() && !mount.standing.reads_alike("$place\0${display(hit.path)}", bytes) { fail read_otherwise(hit.path) }
+    if !layer.verifies() && !mount.standing.reads_alike(place, display(hit.path), bytes, layer.is_overlay()) { fail read_otherwise(hit.path) }
     if hit.member is .Some(at) && layer.hashed && layer.inventory.members[at].covered && hit.password is .None && std.crypto.sha256(bytes) != layer.inventory.members[at].digest {
         mount.standing.meet(changed(hit.path).why, place)
         if layer.verifies() { fail changed(hit.path) }
