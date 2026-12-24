@@ -2,7 +2,7 @@ namespace settings.app
 
 priv fn started() -> App {
     let (app, _) = App.new(Start {
-        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
         set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
     })
     app

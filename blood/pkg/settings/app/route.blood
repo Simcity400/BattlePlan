@@ -20,6 +20,8 @@ pub fn App.step(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setting
     if is_changed { app.changes += 1 }
     outcome?
 }
+/// Takes what came of the simulator's effects, as `step` takes an event. It takes the answer over, so that nothing large is copied.
+pub fn App.simulated(mut app: App, move answer: settings.simulator.SimulatorAnswer) -> Vec<AppEffect> fails { settings.machine.Undone } { sys.missing() }
 /// Takes an event and lets everything follow that hangs on what it changed.
 priv fn App.apply(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let shown: Option<settings.details.Shown> = if app.campaigns.shown() is .Some(now) { .Some(settings.details.Shown.of(now)) } else { .None }
@@ -87,6 +89,11 @@ fn layouts_effects(move found: Vec<settings.machine.Write<settings.pages.PagesDo
 priv fn notes_effects(move found: Vec<settings.machine.Write<settings.campaigns.CampaignNotes>>) -> Vec<AppEffect> {
     let out: Vec<AppEffect> = []
     for write in move found { out.push(.Notes(move write)) }
+    out
+}
+fn simulator_effects(move found: Vec<settings.simulator.SimulatorEffect>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for effect in move found { out.push(.Simulator(move effect)) }
     out
 }
 
@@ -251,6 +258,7 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
             []
         }
         .RetryArt => [.RetryArt]
+        .Simulator(own) => simulator_effects(app.simulator.step(own)?)
         .Visible(is_visible) => {
             if is_visible { fail .Unchanged }
             let paused = try app.playback.step(.Pause)
@@ -783,6 +791,7 @@ fn App.carry_out(mut app: App, found: Vec<LeavingEffect>) -> Vec<AppEffect> {
                 if (try app.settings.step(.Retry)) is .Ok(writes) { take(mut effects, settings_effects(writes)) }
                 if (try app.layouts.step(.Retry)) is .Ok(writes) { take(mut effects, layouts_effects(writes)) }
                 if (try app.notes.step(.Retry)) is .Ok(writes) { take(mut effects, notes_effects(writes)) }
+                if (try app.simulator.step(.Write(.Retry))) is .Ok(writes) { take(mut effects, simulator_effects(writes)) }
             }
         }
     }
@@ -829,19 +838,19 @@ priv fn App.shortcut(mut app: App, action: settings.keys.Action) -> Vec<AppEffec
     }
     app.change_settings(next)?
 }
-/// The map and the pages in a circle.
+/// The map, the simulator and the pages in a circle.
 priv fn App.turn_page(mut app: App, forward: bool) -> Vec<AppEffect> fails { settings.machine.Undone } {
     if app.location is .Settings(_) { return [] }
     let document = app.pages.document()
     let ids = [page.id.clone() for page in document.pages]
     let shown = app.pages.shown().to_owned()
     let at = ids.find_index({ id => id == shown })
-    let here: u64 = if app.location is .Map { 0 } else if at is .Some(i) { i + 1 } else { 0 }
-    let to = (here + (if forward { 1 } else { ids.len() })) % (ids.len() + 1)
-    if to == 0 {
-        app.location = .Map
+    let here: u64 = if app.location is .Map { 0 } else if app.location is .Simulator { 1 } else if at is .Some(i) { i + 2 } else { 0 }
+    let to = (here + (if forward { 1 } else { ids.len() + 1 })) % (ids.len() + 2)
+    if to < 2 {
+        app.location = if to == 0 { .Map } else { .Simulator }
         return []
     }
     app.location = .Analytics
-    app.paged(.Show(ids[to - 1].clone()))?
+    app.paged(.Show(ids[to - 2].clone()))?
 }

@@ -1,0 +1,143 @@
+/// The state itself: it changes by an event in `step` and by an answer in `answer`, and lends what the page and the window show.
+namespace settings.simulator
+
+const NAME_IT: str = "Give the battle a name first."
+const NO_SHIPS: str = "Add ships to both sides first."
+pub const NOT_READ: str = "The game\u{2019}s ships are still being read."
+const FULL_COMPARE: str = "Compare holds four battles. Remove one first."
+pub const NOTHING_FOUND: str = "That fleet is no longer in the results."
+const MOST_COMPARED: u64 = 4
+const MOST_UNDONE: u64 = 200
+
+@derive(Eq)
+priv enum Content { Unread, Reading(settings.machine.Token), Ready, Failed(str) }
+/// Where a navy on its way will go.
+@derive(Copy, Eq)
+priv enum Berth { Whole, Side(u8), Ally(u8) }
+@derive(Copy, Eq)
+priv struct Sailing { token: settings.machine.Token, berth: Berth }
+/// A report under a number, so that the last run and the compared battles share one instead of holding copies.
+@derive(Eq)
+priv struct Kept { number: u64, report: naval.setup.Report }
+/// `of`: the revision of the setup that the report is about.
+@derive(Eq)
+priv struct Run { token: Option<settings.machine.Token>, report: Option<u64>, of: u64, failed: Option<str> }
+priv fn Run.none() -> Run { Run { token: .None, report: .None, of: 0, failed: .None } }
+@derive(Eq)
+priv struct Searching { token: Option<settings.machine.Token>, request: Vec<naval.setup.Request>, progress: Vec<naval.setup.Progress>, failed: Option<str> }
+priv fn Searching.none() -> Searching { Searching { token: .None, request: [], progress: [], failed: .None } }
+/// A battle beside others. Its report is `Simulator.report_of`.
+@derive(Eq)
+pub struct Compared { pub name: str, pub setup: naval.setup.Setup, priv report: u64 }
+
+/// Which state each part is in. As long as a number stays the same, so does the part: whoever makes something of it keeps the number
+/// beside it and compares no contents. `any` moves with every change, also of the view and of what is on its way.
+@derive(Copy, Eq)
+pub struct Editions { pub any: u64, pub catalogue: u64, pub setup: u64, pub report: u64, pub progress: u64, pub recorded: u64, pub compared: u64, pub saved: u64 }
+
+/// Of `catalogue`, `recorded` and what a search holds there is one or none: an `Option` that large is copied by whoever looks into it.
+@derive(Eq)
+pub struct Simulator {
+    priv content: Content
+    priv catalogue: Vec<naval.setup.Catalogue>
+    /// The recording whose mods the catalogue has.
+    priv source: Option<settings.campaigns.RecordingId>
+    priv setup: naval.setup.Setup
+    /// Counts up with every other battle. A new name alone is none.
+    priv revision: u64
+    priv undo: Vec<naval.setup.Setup>
+    priv redo: Vec<naval.setup.Setup>
+    /// The step of the last change.
+    priv step: Option<str>
+    priv sailing: Vec<Sailing>
+    priv listing: Option<settings.machine.Token>
+    priv recorded: Vec<naval.setup.Recorded>
+    priv view: View
+    priv run: Run
+    priv reports: Vec<Kept>
+    priv hunt: Hunt
+    /// The user has set the limits of the search.
+    priv limited: bool
+    priv searching: Searching
+    priv compared: Vec<Compared>
+    priv shelf: settings.machine.Persisted<Shelf>
+    priv mint: settings.machine.Mint
+    priv editions: Editions
+}
+
+pub fn Simulator.new(move shelf: Shelf) -> Simulator {
+    let setup = shelf.current.clone() ?? naval.setup.Setup.usual()
+    Simulator {
+        content: .Unread, catalogue: [], source: .None, setup, revision: 0, undo: [], redo: [], step: .None, sailing: [], listing: .None, recorded: [], view: View.usual(), run: Run.none(), reports: []
+        hunt: Hunt.usual(), limited: false, searching: Searching.none(), compared: [], shelf: settings.machine.Persisted.loaded(move shelf), mint: settings.machine.Mint.new()
+        editions: Editions { any: 0, catalogue: 0, setup: 0, report: 0, progress: 0, recorded: 0, compared: 0, saved: 0 }
+    }
+}
+
+/// The game's ships and all the rest, once they are read.
+pub fn Simulator.catalogue(simulator: Simulator) -> Option<view naval.setup.Catalogue> from { simulator } { if simulator.catalogue.len() > 0 { .Some(simulator.catalogue[0]) } else { .None } }
+/// They are being read or are about to be.
+pub fn Simulator.is_reading(simulator: Simulator) -> bool { simulator.content is .Unread | .Reading(_) }
+/// Why they could not be read.
+pub fn Simulator.why_unread(simulator: Simulator) -> Option<view str> from { simulator } { if simulator.content is .Failed(why) { .Some(why) } else { .None } }
+
+pub fn Simulator.setup(simulator: Simulator) -> view naval.setup.Setup from { simulator } { simulator.setup }
+/// Both sides have ships or convoys.
+pub fn Simulator.is_ready(simulator: Simulator) -> bool { sys.missing() }
+pub fn Simulator.can_undo(simulator: Simulator) -> bool { simulator.undo.len() > 0 }
+pub fn Simulator.can_redo(simulator: Simulator) -> bool { simulator.redo.len() > 0 }
+pub fn Simulator.view(simulator: Simulator) -> View { simulator.view }
+pub fn Simulator.editions(simulator: Simulator) -> Editions { simulator.editions }
+
+/// Battles are being fought.
+pub fn Simulator.is_running(simulator: Simulator) -> bool { simulator.run.token.is_some() }
+/// What came of the battles, also while more are fought and after the setup has changed.
+pub fn Simulator.report(simulator: Simulator) -> Option<view naval.setup.Report> from { simulator } { if simulator.run.report is .Some(number) { .Some(simulator.reports[simulator.place_of(number)].report) } else { .None } }
+/// The report is about an earlier setup.
+pub fn Simulator.is_stale(simulator: Simulator) -> bool { simulator.run.report.is_some() && simulator.run.of != simulator.revision }
+/// Why the battles could not be fought.
+pub fn Simulator.why_not_fought(simulator: Simulator) -> Option<view str> from { simulator } { if simulator.run.failed is .Some(why) { .Some(why) } else { .None } }
+priv fn Simulator.place_of(simulator: Simulator, number: u64) -> u64 { simulator.reports.find_index({ kept => kept.number == number }) ?? 0 }
+
+pub fn Simulator.hunt(simulator: Simulator) -> view Hunt from { simulator } { simulator.hunt }
+pub fn Simulator.is_searching(simulator: Simulator) -> bool { simulator.searching.token.is_some() }
+/// What the search was asked for, and what it has found so far. Both go when the battle changes in what the search stands on.
+pub fn Simulator.request(simulator: Simulator) -> Option<view naval.setup.Request> from { simulator } { if simulator.searching.request.len() > 0 { .Some(simulator.searching.request[0]) } else { .None } }
+pub fn Simulator.progress(simulator: Simulator) -> Option<view naval.setup.Progress> from { simulator } { if simulator.searching.progress.len() > 0 { .Some(simulator.searching.progress[0]) } else { .None } }
+pub fn Simulator.why_not_searched(simulator: Simulator) -> Option<view str> from { simulator } { if simulator.searching.failed is .Some(why) { .Some(why) } else { .None } }
+
+/// The battles beside each other, four at most.
+pub fn Simulator.compared(simulator: Simulator) -> [Compared] from { simulator } { simulator.compared }
+/// The report of one of them.
+pub fn Simulator.report_of(simulator: Simulator, compared: Compared) -> view naval.setup.Report from { simulator } { simulator.reports[simulator.place_of(compared.report)].report }
+
+/// The fleets and battles of the open recording, at the hour of the last list.
+pub fn Simulator.recorded(simulator: Simulator) -> Option<view naval.setup.Recorded> from { simulator } { if simulator.recorded.len() > 0 { .Some(simulator.recorded[0]) } else { .None } }
+pub fn Simulator.is_listing(simulator: Simulator) -> bool { simulator.listing.is_some() }
+/// A navy is on its way from the game's files or the recording.
+pub fn Simulator.is_sailing(simulator: Simulator) -> bool { simulator.sailing.len() > 0 }
+/// The saved battles, and how they stand on the disk.
+pub fn Simulator.shelf(simulator: Simulator) -> view settings.machine.Persisted<Shelf> from { simulator } { simulator.shelf }
+
+/// The user is on the page, and this recording is shown. Reads the game's ships the first time and whenever it is another recording.
+pub fn Simulator.follow(mut simulator: Simulator, source: Option<view settings.campaigns.RecordingId>) -> Vec<SimulatorEffect> { sys.missing() }
+/// The game's folders have changed: its ships are read anew when the user comes to the page.
+pub fn Simulator.forget(mut simulator: Simulator) {
+    simulator.content = .Unread
+    simulator.catalogue = []
+    simulator.editions.catalogue += 1
+    simulator.editions.any += 1
+}
+
+pub fn Simulator.step(mut simulator: Simulator, event: SimulatorEvent) -> Vec<SimulatorEffect> fails { settings.machine.Undone } {
+    if event is .Write(own) { return written(simulator.shelf.step(own)?) }
+    sys.missing()
+}
+/// Takes what came of an effect.
+pub fn Simulator.answer(mut simulator: Simulator, move answer: SimulatorAnswer) -> Vec<SimulatorEffect> fails { settings.machine.Undone } { sys.missing() }
+
+priv fn written(move writes: Vec<settings.machine.Write<Shelf>>) -> Vec<SimulatorEffect> {
+    let out: Vec<SimulatorEffect> = []
+    for write in move writes { out.push(.Write(move write)) }
+    out
+}

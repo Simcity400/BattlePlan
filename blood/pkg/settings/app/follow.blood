@@ -20,6 +20,13 @@ fn App.settle(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
     if app.input.grab().is_some() && app.input.grab() != app.map_input() { take(mut effects, app.release_grab()) }
     let speed = app.speed_scale().speed(app.chosen_speed())
     if speed != app.playback.speed() { let _ = try app.playback.step(.Speed(speed)) }
+    app.follow_simulator(mut effects)
+}
+/// The simulator reads the game's ships when the user comes to it, with the mods of the campaign that is shown.
+priv fn App.follow_simulator(mut app: App, mut effects: Vec<AppEffect>) {
+    if !(app.page() is .Simulator) { return }
+    let source: Option<view settings.campaigns.RecordingId> = if app.campaigns.shown() is .Some(shown) { .Some(shown.recording.id) } else { .None }
+    take(mut effects, simulator_effects(app.simulator.follow(source)))
 }
 
 priv fn App.follow_settings(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
@@ -29,6 +36,7 @@ priv fn App.follow_settings(mut app: App, before: Earlier, mut effects: Vec<AppE
         if folders.recordings != previous.recordings {
             if folders.recordings is .Some(folder) { if (try app.library.set_folder(folder)) is .Ok(list) { take(mut effects, library_effects(list)) } } else { let _ = try app.library.clear() }
         }
+        if folders.game != previous.game || folders.user != previous.user { app.simulator.forget() }
         if (folders.game != previous.game || folders.user != previous.user) && app.map.is_failed() {
             // The map may have failed for want of the right folder.
             app.step_map(app.map_key(), .Retry, mut effects)
@@ -111,6 +119,7 @@ priv fn App.wanted_place(app: App) -> Option<settings.map.MapSurface> {
     let place: Option<settings.map.MapSurface> = .None
     match app.page() {
         .Map => place = .Some(.Page)
+        .Simulator => {}
         .Settings(_) => return .None
         .Analytics => {
             if settings.machine.either(app.chosen.get_cloned(app.pages.shown()), app.first_map_tile()) is .Some(id) { place = .Some(.Widget(id)) }

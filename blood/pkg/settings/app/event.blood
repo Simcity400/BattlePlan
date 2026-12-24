@@ -73,6 +73,7 @@ pub enum AppEvent {
     @game.json.Serde(skip: true) TimelineSpan(Option<game.time.Extent>)
     Tick(f64)
     RetryArt
+    Simulator(settings.simulator.SimulatorEvent)
 }
 /// The event in a JSON value, `AppEvent::from_json`.
 pub fn AppEvent.of_json(value: std.json.Value) -> AppEvent fails { game.json.Unread } { game.json.from_value<AppEvent>(value)? }
@@ -93,6 +94,7 @@ fn AppEvent.counts_while_leaving(event: AppEvent) -> bool {
         .SettingsWrite(own) => own.reply().is_some()
         .Export(own) => own.reply().is_some()
         .Update(own) => own.reply().is_some()
+        .Simulator(own) => own.reply().is_some()
         _ => false
     }
 }
@@ -123,6 +125,7 @@ pub fn AppEvent.area(event: AppEvent) -> str {
         .TimelineSpan(_) => "timeline-span"
         .Tick(_) => "tick"
         .RetryArt => "art"
+        .Simulator(_) => "simulator"
     }
 }
 
@@ -144,5 +147,6 @@ pub enum AppEffect {
     Update(UpdateEffect)
     Input(InputEffect)
     RetryArt
+    Simulator(settings.simulator.SimulatorEffect)
     Exit
 }

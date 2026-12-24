@@ -1,0 +1,31 @@
+namespace settings.simulator
+
+test "events are written as in the Rust app" {
+    let texts: [str; 12] = [
+        "\"Retry\"", "{\"Tab\":\"Advanced\"}", "{\"Panel\":[1,\"Spirits\"]}", "{\"Panel\":null}", "{\"Nation\":{\"side\":1,\"at\":2}}", "{\"Hour\":7}", "{\"Country\":{\"side\":0,\"ally\":true,\"tag\":\"GER\",\"year\":1936}}"
+        "{\"List\":{\"branch\":1,\"hour\":-3}}", "{\"TakeFleets\":{\"side\":1,\"ally\":false,\"ids\":[3,4]}}", "{\"TakeBattle\":{\"battle\":2,\"hour\":9}}", "{\"Import\":\"BPN1.\"}", "{\"Write\":{\"Written\":4}}"
+    ]
+    for text in texts { assert game.json.to_text(game.json.from_bytes<SimulatorEvent>(text)?) == text }
+    assert game.json.from_bytes<SimulatorEvent>(texts[11])?.reply() == .Some(settings.machine.Token { number: 4 })
+}
+test "an empty shelf is a document" {
+    assert settings.machine.written(Shelf.new()) == "{\n  \"version\": 1,\n  \"document\": {\n    \"current\": null,\n    \"saved\": []\n  }\n}"
+    assert settings.machine.restored<Shelf>(b"{\"version\":1,\"document\":{}}") == settings.machine.Restored.Read(Shelf.new())
+    assert settings.machine.restored<Shelf>(b"{\"version\":2,\"document\":{}}") == settings.machine.Restored.Unreadable(.UnknownVersion(2))
+}
+test "it begins with the battle of the shelf and nothing read" {
+    let setup = naval.setup.Setup { name: "Denmark Strait", ..naval.setup.Setup.usual() }
+    let simulator = Simulator.new(Shelf { current: .Some(setup.clone()), saved: [] })
+    assert simulator.setup() == setup && simulator.is_reading() && simulator.why_unread().is_none() && simulator.catalogue().is_none()
+    assert !simulator.can_undo() && !simulator.can_redo() && !simulator.is_running() && !simulator.is_stale() && !simulator.is_searching() && !simulator.is_listing() && !simulator.is_sailing()
+    assert simulator.report().is_none() && simulator.why_not_fought().is_none() && simulator.request().is_none() && simulator.progress().is_none() && simulator.why_not_searched().is_none()
+    assert simulator.compared().len() == 0 && simulator.recorded().is_none() && simulator.view() == View.usual() && simulator.hunt() == Hunt.usual() && simulator.shelf().kind() == "saved"
+    let before = simulator.editions()
+    simulator.forget()
+    assert simulator.editions() != before && simulator.is_reading()
+    assert (try simulator.step(.Write(.Retry))) is .Err(.NotNow)
+}
+test "tabs and editors have the names on the page" {
+    assert [tab.name() for tab in Tab.ALL] == ["Battle", "Find Best Fleet", "Compare", "Advanced"]
+    assert Panel.ALL.len() == 8 && Panel.Situation.name() == "Sea And Air Support"
+}
