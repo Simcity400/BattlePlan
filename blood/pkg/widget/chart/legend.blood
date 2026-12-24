@@ -8,7 +8,7 @@ priv struct ChartLegend { placed: widget.core.LegendAt, side: f32, entries: Vec<
 
 priv fn has_icon_of(line: ChartLine) -> bool { if line.art is .Some(art) { !art.is_flag() } else { false } }
 /// What tells a line and the one it is compared with apart, when all of a kind have it behind the same dot in their names.
-priv fn shared_end(c: TimeChart, second: bool) -> Option<str> {
+priv fn shared_end(c: TimeChart, second: bool) -> Option<str> needs { value.missing.Met } {
     let found: Option<str> = .None
     for i in 0..c.lines.len() {
         let role = c.lines[i].role
@@ -20,7 +20,7 @@ priv fn shared_end(c: TimeChart, second: bool) -> Option<str> {
     }
     found
 }
-priv fn stroke_entries(c: TimeChart, cx: widget.core.Cx) -> Vec<widget.core.LegendEntry> {
+priv fn stroke_entries(c: TimeChart, cx: widget.core.Cx) -> Vec<widget.core.LegendEntry> needs { value.missing.Met } {
     let .Some(dashed) = shared_end(c, true) else { return [] }
     let st = cx.styles.time_chart
     let ink = cx.ink(cx.styles.legend.ink)
@@ -32,7 +32,7 @@ priv fn stroke_entries(c: TimeChart, cx: widget.core.Cx) -> Vec<widget.core.Lege
 /// Whether the line ends before the window does.
 priv fn ends_early(c: TimeChart, line: u64, wish: LegendWish) -> bool needs { sys.maths.C } { !(c.lines[line].role is .Tail) && is_seen_in(c, line, wish.form, wish.window) && !is_seen_in(c, line, wish.form, (wish.window.1, wish.window.1)) }
 /// Whether there is something of the line that an entry could name.
-priv fn is_nameable(c: TimeChart, line: u64, wish: LegendWish) -> bool needs { sys.maths.C } {
+priv fn is_nameable(c: TimeChart, line: u64, wish: LegendWish) -> bool needs { value.missing.Met, sys.maths.C } {
     let own = c.lines[line]
     if own.role is .Part || line_words(c, line).is_empty() { return false }
     if own.role is .Ceiling || c.is_hidden(line) { return true }

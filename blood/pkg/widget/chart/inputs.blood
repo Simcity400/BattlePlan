@@ -43,8 +43,9 @@ priv fn is_drawn(l: ChartLayout, c: TimeChart, place: ChartPlace) -> bool {
         .Gap(name) => l.gaps.any({ own => c.gaps[own.gap].name() == name })
     }
 }
-/// Lets go of what is no longer there. The page need not call it: every input does.
-pub fn ChartState.settle(mut state: ChartState, given: ChartGiven, l: ChartLayout) {
+/// The state without what is no longer there. The page need not ask for it: the layout is made with it, every input begins with
+/// it, and so do hover cards.
+priv fn settled(state: ChartState, given: ChartGiven, l: ChartLayout) -> ChartState {
     let own = state.tidied(given.now)
     if l.readout is .Some(_) {
         own.drag = .None
@@ -54,7 +55,7 @@ pub fn ChartState.settle(mut state: ChartState, given: ChartGiven, l: ChartLayou
     }
     if own.over is .Some(place) { if !is_drawn(l, given.now, place) { own.over = .None } }
     own.labels = l.label_order.clone()
-    state = own
+    own
 }
 
 priv fn is_in_plot(l: ChartLayout, at: draw.marks.Point) -> bool { l.readout is .None && l.plot.contains(at) }
@@ -189,7 +190,7 @@ pub fn obey_chart(mut state: ChartState, given: ChartGiven, l: ChartLayout, inpu
     let c = given.now
     let st = cx.styles.time_chart
     let out = ChartAnswer {}
-    state.settle(given, l)
+    state = settled(state, given, l)
     match input {
         .Rest { at, over } => point_at(mut state, c, l, at, over)
         .Move { at, over } => {
@@ -284,10 +285,20 @@ priv fn walk(mut state: ChartState, given: ChartGiven, l: ChartLayout, nav: widg
 }
 
 /// The place a hover card speaks of now. Its box is `Widget.place_of(place.key())`.
-pub fn chart_pointed(state: ChartState, l: ChartLayout) -> Option<ChartPlace> {
+pub fn chart_pointed(given: ChartGiven, held_state: ChartState, l: ChartLayout) -> Option<ChartPlace> {
+    let state = settled(held_state, given, l)
     let shown = state.pointed()
     if l.months is .Some(_) || !(shown is .Some(.Hour(_))) { return shown }
     if l.hover is .Some(hover) && l.pointer is .Some(x) && state.at is .Some(at) { if at.x == x && is_held(l.window, hover.at) && is_held(l.window_next, hover.at) { return .Some(.Hour(hover.hour)) } }
     shown
 }
 priv fn is_held(window: (f32, f32), at: f32) -> bool { window.0 <= at && at < window.1 }
+/// What a click where the pointer is now would open.
+pub fn chart_click(given: ChartGiven, held_state: ChartState, l: ChartLayout) -> Option<widget.core.Click> {
+    let state = settled(held_state, given, l)
+    if !(state.over is .Some(.Plot) | .Some(.Gap(_))) || state.hover is .None { return .None }
+    let .Some(at) = state.at else { return .None }
+    if !is_in_plot(l, at) { return .None }
+    if l.months is .Some(m) { if m.drills() { return .Some(.Drill) } }
+    if given.now.spec.point is .Some(_) { .Some(.Drill) } else { .None }
+}

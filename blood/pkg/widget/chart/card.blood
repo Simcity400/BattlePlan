@@ -34,8 +34,15 @@ priv fn fact_rows(c: TimeChart, line: Option<u64>, hour: i32) -> Vec<widget.core
     out
 }
 
-/// The card of a place. `at`: where that is now, by `Widget.place_of`; on an hour it is that hour's column.
-pub fn chart_card(given: ChartGiven, l: ChartLayout, place: ChartPlace, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
+/// The card of a place. `at`: where that is now, by `Widget.place_of`; on an hour it is that hour's column. `click`: what a click
+/// does there, by `chart_click`; nothing for a place that the keyboard has reached.
+pub fn chart_card(given: ChartGiven, l: ChartLayout, place: ChartPlace, at: Option<draw.marks.Rect>, click: Option<widget.core.Click>) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
+    let .Some(tip) = placed_card(given, l, place, at) else { return .None }
+    if click is .Some(_) { tip.click = click }
+    tip.inside = true
+    if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
+}
+priv fn placed_card(given: ChartGiven, l: ChartLayout, place: ChartPlace, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
     let is_plain = l.months is .Some(_) || l.panels is .Some(_)
     if !is_plain && place is .Hour(hour) && at is .Some(column) { return moving_hour_card(given, l, hour, column) }
     let .Some(tip) = card_of(given, l, place) else { return .None }

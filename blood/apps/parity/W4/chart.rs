@@ -7,7 +7,7 @@ use std::sync::Arc;
 use widget_core::drill::Sibling;
 use widget_core::legend_at::LegendAt;
 use widget_core::model::series::{Exact, Summary, flag};
-use widget_core::model::{Paint, RowKey};
+use widget_core::model::Paint;
 use widget_core::tooltip::SampleCount;
 use widget_core::value::Text;
 use widget_core::{Art, Fixed, Format, TextValue, Value};
@@ -238,7 +238,8 @@ pub fn a_draft(d: &mut Draws, hour: i32, history: u64) -> Draft {
     let shift = 2 + d.below(4) as u32;
     let steps = if has_window { 1 + d.below((covered >> shift).min(400)) } else { 0 };
     let from = origin + (steps << shift) as i32;
-    let count = 1 + d.below(if d.one_in(5) { 12 } else { 6 });
+    let most_lines = if d.one_in(5) { 12 } else { 6 };
+    let count = 1 + d.below(most_lines);
     let mut lines: Vec<Line> = Vec::new();
     let paired = form == Form::Lines && !split && d.one_in(5);
     let flagged = d.one_in(3);
@@ -250,7 +251,7 @@ pub fn a_draft(d: &mut Draws, hour: i32, history: u64) -> Draft {
         let base = a_name(d);
         let mut name = a_text(d, &base);
         let mut paint = a_paint(d);
-        let mut art = if flagged && !d.one_in(6) { Some(Art::new(&format!("asset:/flag-chain/1/p{}", d.below(11)), "FLG")) } else if iconed { Some(an_art(d)) } else { None };
+        let mut art = if flagged && !d.one_in(6) { Some(Art::new(format!("asset:/flag-chain/1/p{}", d.below(11)), "FLG")) } else if iconed { Some(an_art(d)) } else { None };
         if role != Role::Primary && role != Role::Tail && i > 0 && !d.one_in(4) {
             paint = lines[i as usize - 1].paint;
             art = lines[i as usize - 1].art.clone();
@@ -306,7 +307,10 @@ pub fn a_draft(d: &mut Draws, hour: i32, history: u64) -> Draft {
     let some = |d: &mut Draws, most: i64| fixed(d.below(most as u64) as i64, scale);
     let bands = if form == Form::Lines && d.one_in(8) { (0..1 + d.below(3)).map(|i| (some(d, most), some(d, most), [Some("Low"), Some("Fair"), None][i as usize % 3], d.one_in(2).then(|| a_paint(d)))).collect() } else { Vec::new() };
     let thresholds = if d.one_in(8) { (0..1 + d.below(2)).map(|_| (some(d, most), d.one_in(2).then_some("Limit"), d.one_in(2).then(|| a_paint(d)))).collect() } else { Vec::new() };
-    let hidden = lines.iter().filter(|_| d.one_in(9)).map(|l| l.key.clone()).chain(d.one_in(9).then(|| "Part 1".to_owned())).collect();
+    let mut hidden: Vec<String> = lines.iter().filter(|_| d.one_in(9)).map(|l| l.key.clone()).collect();
+    if d.one_in(9) {
+        hidden.push("Part 1".to_owned());
+    }
     let followed = d.one_in(3).then(|| lines[d.below(lines.len() as u64) as usize].key.clone());
     Draft {
         history,
@@ -611,8 +615,4 @@ impl Made for TimeChart {
 pub fn charts(d: &mut Draws, given: &mut Given, out: &mut String) {
     let count = std::env::var("WIDGETS").ok().and_then(|n| n.parse().ok()).unwrap_or(260);
     crate::drive::survivors(count, d, given, out, |d, given, out| drive::<TimeChart>(d, given, out, &Next::Often));
-}
-#[allow(dead_code)]
-fn unused(key: &RowKey) -> &str {
-    key.as_str()
 }

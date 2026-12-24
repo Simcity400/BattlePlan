@@ -128,6 +128,13 @@ pub fn lay(given: ChartGiven, state: ChartState, room: widget.core.BodyGiven, mo
     let own = state.tidied(given.now)
     if before is .Some(held) { own.labels = held.label_order.clone() }
     let laid = lay_chart(given, own, room.rect, move before, cx)
+    let kept = settled(own, given, laid)
+    // The order of labels is only for the next layout.
+    kept.labels = own.labels.clone()
+    if kept != own {
+        kept.labels = laid.label_order.clone()
+        laid = lay_chart(given, kept, room.rect, .Some(move laid), cx)
+    }
     laid.missing_year = missing_year(given.now, state)
     let is_empty = says_nothing(laid)
     let out = widget.core.BodyLaid { is_empty: laid.readout is .None && is_empty }
@@ -206,7 +213,7 @@ priv fn is_seen_in(c: TimeChart, line: u64, form: Form, window: (f32, f32)) -> b
 }
 priv fn spoken_line(c: TimeChart, line: u64) -> SpokenLine needs { value.missing.Met } {
     let name = line_name(c, line).spoken
-    let .Some(said) = c.said_last(line) else { return SpokenLine { name, printed: "", spoken: "", hour: .None, shown: .None } }
+    let .Some(said) = c.said_last(line) else { return SpokenLine { name, printed: "", spoken: value.missing.BLANK.clone(), hour: .None, shown: .None } }
     let words = said.text.spoken.clone()
     if said.span is .Some(span) { words = "$words, ${value.date.format_date_range(span.0, span.1)}" }
     SpokenLine { name, printed: said.text.drawn.clone(), spoken: words, hour: .Some(said.at), shown: .Some(said.shown()) }

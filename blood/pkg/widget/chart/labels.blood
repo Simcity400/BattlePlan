@@ -288,7 +288,7 @@ priv fn all_lines(label: EndLabel) -> Vec<u64> {
     out
 }
 /// The words of a name, empty where it is not known.
-priv fn line_words(c: TimeChart, line: u64) -> str { if c.lines[line].name.measured() is .Some(text) { "${text.text()}" } else { value.missing.BLANK.clone() } }
+priv fn line_words(c: TimeChart, line: u64) -> str needs { value.missing.Met } { line_name(c, line).drawn }
 /// Which labels stay when only `keep` have room: those that are lit, then followed, then the largest; with paired lines as many of
 /// one kind as of the other.
 priv fn most_wanted(c: TimeChart, labels: [EndLabel], lit: Option<u64>, is_paired: bool, keep: u64) -> Vec<bool> {

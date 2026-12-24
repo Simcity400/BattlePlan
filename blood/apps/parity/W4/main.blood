@@ -1,0 +1,34 @@
+/// usage: w4 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood.
+namespace parity.w4
+
+priv const PARTS: [str; 1] = ["charts"]
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    provide { sys.maths.C, sys.maths.C64 } { all_parts() }
+}
+priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.maths.C, sys.maths.C64 } {
+    try {
+        let given = std.os.args()
+        if given.len() == 0 { return 2 }
+        let design = draw.style.Design.built_in()
+        let looks = both_looks(design)
+        for part in PARTS {
+            if given.len() > 1 && !given.view_of()[1..].to_vec().contains(part) { continue }
+            let g = Given.of(std.sys.Fs.read_text("${given[0]}/$part.given")?)
+            let out: str = ""
+            let family: Family = .Charts
+            provide { value.missing.Met.Nowhere, Ruled } {
+                provide { Pictures } {
+                    let number: u64 = 0
+                    while g.at + 1 < g.words.len() {
+                        out.push("widget $number\n")
+                        drive(family, mut g, mut out, looks, design)
+                        number += 1
+                    }
+                }
+            }
+            std.sys.write_text("${given[0]}/$part.blood", out)?
+        }
+        0
+    } catch { std.sys.IoError { .. } => 1, std.Malformed { .. } => 1 }
+}

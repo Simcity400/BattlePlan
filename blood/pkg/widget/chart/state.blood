@@ -76,8 +76,8 @@ pub fn ChartGiven.data(given: ChartGiven, state: ChartState) -> draw.marks.Stamp
     d.stamp()
 }
 /// The hour of which only a summary is drawn and that should be read for itself: the page asks for it and gives it as `exact`.
-pub fn ChartGiven.wanted_hour(given: ChartGiven, state: ChartState) -> Option<i32> {
-    let .Some(hour) = state.shown_hour() else { return .None }
+pub fn ChartGiven.wanted_hour(given: ChartGiven, state: ChartState, l: ChartLayout) -> Option<i32> {
+    let .Some(hour) = settled(state, given, l).shown_hour() else { return .None }
     if given.now.is_summarised(hour) && !is_exact_at(given.exact, hour) { .Some(hour) } else { .None }
 }
 
