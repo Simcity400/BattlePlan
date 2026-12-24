@@ -149,7 +149,9 @@ const NO_PART: PartId = PartId { code: 0, name: 0 }
 const FIXED_MARK: u64 = 1u64 << 63
 const TYPE_MARK: u64 = 1u64 << 62
 const BUILDING_MARK: u64 = 1u64 << 61
-priv const MARKS: u64 = FIXED_MARK | TYPE_MARK | BUILDING_MARK
+/// A design by the upper half of its number alone, as the tables of losses name it.
+const LOST_MARK: u64 = 1u64 << 60
+priv const MARKS: u64 = FIXED_MARK | TYPE_MARK | BUILDING_MARK | LOST_MARK
 /// Types stand before the part without one, and those before purposes.
 priv const TYPE_CODE: u64 = 1u64 << 40
 priv const NO_TYPE_CODE: u64 = 2u64 << 40
@@ -158,7 +160,7 @@ priv const PURPOSE_CODE: u64 = 3u64 << 40
 /// A part of the app's own. `paint`: which colour of a series it has, or `NO_SERIES`.
 struct FixedPart { code: u64, word: str, name: str, paint: u8 }
 const NO_SERIES: u8 = 255
-priv const FIXED_PARTS: [FixedPart; 27] = [
+priv const FIXED_PARTS: [FixedPart; 63] = [
     FixedPart { code: 1, word: "land", name: "Land", paint: 0 }
     FixedPart { code: 2, word: "air", name: "Air", paint: 1 }
     FixedPart { code: 1, word: "naval", name: "Naval", paint: 0 }
@@ -188,6 +190,43 @@ priv const FIXED_PARTS: [FixedPart; 27] = [
     FixedPart { code: 3u64 << 40, word: "~building", name: "Building Type Not Recorded", paint: NO_SERIES }
     FixedPart { code: 1, word: "~unattributed", name: "Unattributed", paint: NO_SERIES }
     FixedPart { code: 2, word: "~unrecorded", name: "Unrecorded Hours", paint: NO_SERIES }
+    // Why equipment was lost: by the game's combat log, sunk, and by what destroyed it as the game counts the causes.
+    FixedPart { code: 1, word: "combat-log-0", name: "COMBAT_LOG_LOSS_REASON_COMBAT", paint: 0 }
+    FixedPart { code: 2, word: "combat-log-1", name: "Lost For Other Reasons", paint: 1 }
+    FixedPart { code: 3, word: "combat-log-2", name: "Lost In Combat", paint: 2 }
+    FixedPart { code: 4, word: "combat-log-3", name: "Lost In Training", paint: 3 }
+    FixedPart { code: 10, word: "sunk-ships", name: "Sunk Ships", paint: 4 }
+    FixedPart { code: 11, word: "sunk-convoys", name: "Sunk Convoys", paint: 5 }
+    FixedPart { code: 12, word: "lend-lease-sunk", name: "Lend-Lease Equipment Sunk", paint: 6 }
+    FixedPart { code: 100, word: "destruction-unknown", name: "Unrecognised Destruction Caller", paint: 7 }
+    FixedPart { code: 101, word: "destruction-land_combat", name: "COMBAT_LOG_LOSS_REASON_COMBAT", paint: 8 }
+    FixedPart { code: 102, word: "destruction-naval_transport", name: "Naval Transport Losses", paint: 9 }
+    FixedPart { code: 103, word: "destruction-immediate", name: "Immediate Army Damage", paint: 10 }
+    FixedPart { code: 104, word: "destruction-attrition", name: "COMBAT_LOG_LOSS_REASON_ATTRITION", paint: 11 }
+    FixedPart { code: 105, word: "destruction-garrison", name: "Resistance Attacks On Garrisons", paint: 0 }
+    FixedPart { code: 106, word: "destruction-air_nuclear", name: "Nuclear Air Losses", paint: 1 }
+    FixedPart { code: 107, word: "destruction-air_accident", name: "Air Accidents", paint: 2 }
+    FixedPart { code: 108, word: "destruction-air_strategic", name: "Strategic Air Losses", paint: 3 }
+    FixedPart { code: 109, word: "destruction-air_mission_aa", name: "Air Mission Losses", paint: 4 }
+    FixedPart { code: 110, word: "destruction-air_land_combat_cas", name: "Land Combat Anti-Air", paint: 5 }
+    FixedPart { code: 111, word: "destruction-air_raid", name: "Raid Air Losses", paint: 6 }
+    FixedPart { code: 112, word: "destruction-air_naval_aa", name: "Naval Anti-Air", paint: 7 }
+    FixedPart { code: 113, word: "destruction-division_destroyed", name: "Divisions Destroyed In Combat", paint: 8 }
+    FixedPart { code: 114, word: "destruction-division_overrun", name: "Divisions Overrun", paint: 9 }
+    FixedPart { code: 115, word: "destruction-division_deleted", name: "Deleted Divisions", paint: 10 }
+    FixedPart { code: 116, word: "destruction-division_disbanded", name: "Disconnected Disbands", paint: 11 }
+    FixedPart { code: 117, word: "destruction-division_capitulation", name: "Divisions Lost At Capitulation", paint: 0 }
+    FixedPart { code: 118, word: "destruction-division_scripted", name: "Scripted Division Removals", paint: 1 }
+    FixedPart { code: 119, word: "destruction-division_template_removed", name: "Removed Division Templates", paint: 2 }
+    FixedPart { code: 120, word: "destruction-paradrop_disruption", name: "Paradrop Disruption", paint: 3 }
+    FixedPart { code: 121, word: "destruction-division_merged", name: "Unreturned Equipment From Division Merges", paint: 4 }
+    FixedPart { code: 122, word: "destruction-exile_equipment", name: "Exile Equipment Reductions", paint: 5 }
+    FixedPart { code: 123, word: "destruction-volunteer_return_equipment", name: "Volunteer Return Equipment Reductions", paint: 6 }
+    FixedPart { code: 124, word: "destruction-capitulation_escape_equipment", name: "Capitulation Escape Equipment Reductions", paint: 7 }
+    FixedPart { code: 125, word: "destruction-scripted_equipment_fraction", name: "Scripted Equipment Reductions", paint: 8 }
+    FixedPart { code: 126, word: "destruction-scripted_stockpile_fraction", name: "Scripted Stockpile Reductions", paint: 9 }
+    FixedPart { code: 900, word: "~destruction-unread", name: "Unread Destruction Losses", paint: NO_SERIES }
+    FixedPart { code: 901, word: "~combat-log-unread", name: "Unread Land Losses", paint: NO_SERIES }
 ]
 const LAND_PART: u64 = 0
 const AIR_PART: u64 = 1
@@ -202,18 +241,32 @@ const RAILWAY_PART: u64 = 23
 const NO_BUILDING_PART: u64 = 24
 const UNATTRIBUTED_PART: u64 = 25
 const UNRECORDED_HOURS_PART: u64 = 26
+/// Four causes of the combat log, three of what was sunk, and 27 of destruction.
+const COMBAT_LOG_PARTS: u64 = 27
+const SUNK_SHIPS_PART: u64 = 31
+const SUNK_CONVOYS_PART: u64 = 32
+const LEND_LEASE_SUNK_PART: u64 = 33
+const DESTRUCTION_PARTS: u64 = 34
+const UNREAD_DESTRUCTION_PART: u64 = 61
+const UNREAD_COMBAT_LOG_PART: u64 = 62
+/// How the game's own headings begin among the names above; the others are the app's words.
+priv const GAME_HEADING: str = "COMBAT_LOG_"
 
 fn fixed_part(place: u64) -> PartId { PartId { code: FIXED_PARTS[place].code, name: FIXED_MARK | place } }
 /// The part of a type by the number of its word, 0 for one that was not recorded.
 fn type_part(token: u32) -> PartId { if token == 0 { fixed_part(UNTYPED_PART) } else { PartId { code: TYPE_CODE | token.to_u64(), name: TYPE_MARK | token.to_u64() } } }
 /// The part of a design. A number that would touch the marks is none that the game gives out.
 fn design_part_of(variant: u64) -> PartId { PartId { code: variant.saturating_add(1), name: variant & ~MARKS } }
+/// The same for a design that a table of losses names.
+fn lost_design_part(design: u32) -> PartId { PartId { code: design.to_u64() + 1, name: LOST_MARK | design.to_u64() } }
+/// The number of a design from its upper half.
+fn whole_design(design: u32) -> u64 { (design.to_u64() << 32) | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64() }
 
 /// `air`, `t5031`, `b412`, `v77309411334`: what a part is called in keys.
 priv fn PartId.word(part: PartId) -> str {
     if part.name & FIXED_MARK != 0 { return FIXED_PARTS[part.name & ~MARKS].word.clone() }
     if part.name & TYPE_MARK != 0 { return "t${part.name & ~MARKS}" }
-    if part.name & BUILDING_MARK != 0 { "b${part.name & ~MARKS}" } else { "v${part.name}" }
+    if part.name & BUILDING_MARK != 0 { "b${part.name & ~MARKS}" } else { "v${part.name & ~MARKS}" }
 }
 
 /// The reasons that the parts of an answer give, each once, and where they stand among what the answer says.
@@ -364,7 +417,7 @@ fn part_row_key(slot: u32, node: PartNode) -> facts.kit.RowKey {
     let (fixed, kind, design): ([u64; 2], u64, u64) = ([0u64; 2], 0, 0)
     for level in 0..node.depth {
         let name = node.parts[level].name
-        if name & FIXED_MARK != 0 { if level < 2 { fixed[level] = (name & ~MARKS) + 1 } } else if name & (TYPE_MARK | BUILDING_MARK) != 0 { kind = name & ~MARKS } else { design = name }
+        if name & FIXED_MARK != 0 { if level < 2 { fixed[level] = (name & ~MARKS) + 1 } } else if name & (TYPE_MARK | BUILDING_MARK) != 0 { kind = name & ~MARKS } else { design = if name & LOST_MARK != 0 { whole_design(name.to_u32()) } else { name } }
     }
     let extra = if design == 0 { 0u64 } else { (design ^ game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()) & 0x3fff }
     facts.kit.RowKey { high: (slot.to_u64() << 32) | (node.depth << 30) | (fixed[0] << 22) | (fixed[1] << 14) | extra, low: (kind << 32) | (design >> 32) }
@@ -418,14 +471,15 @@ fn part_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.k
 priv fn name_part(tables: facts.kit.Tables, desk: facts.shared.Desk, name: u64, mut names: facts.kit.Names) -> Option<Result<Option<facts.shared.Category>, str>> needs { facts.kit.Content } {
     let number = name & ~MARKS
     let (text, paint, art, category): (value.Value<value.Text>, u8, Option<facts.kit.Art>, Option<Result<Option<facts.shared.Category>, str>>) = if name & FIXED_MARK != 0 {
-        (if number == RAILWAY_PART { railway_name() } else { known(FIXED_PARTS[number].name) }, FIXED_PARTS[number].paint, .None, .None)
+        let own: str = FIXED_PARTS[number].name
+        (if number == RAILWAY_PART { railway_name() } else if own.starts_with(GAME_HEADING) { facts.kit.text_of(own) } else { known(own) }, FIXED_PARTS[number].paint, .None, if number == SUNK_CONVOYS_PART { convoy_category(tables) } else { .None })
     } else if name & TYPE_MARK != 0 {
         match facts.shared.spelled(tables, number.to_u32()) {
             .Ok(word) => (facts.kit.text_of(word), NO_SERIES, .None, .Some(facts.shared.category_of(word, false)))
             .Err(why) => (unrecorded(why), NO_SERIES, .None, .None)
         }
     } else if name & BUILDING_MARK != 0 { (building_name(tables, number.to_u32()), NO_SERIES, .None, .None) } else {
-        let design = desk.designs().design(tables, desk.holding(), number)
+        let design = desk.designs().design(tables, desk.holding(), if name & LOST_MARK != 0 { whole_design(number.to_u32()) } else { number })
         (design.name, NO_SERIES, .Some(design.art), .Some(design.category))
     }
     names.texts[PART_NAME].push(.Some(text))
