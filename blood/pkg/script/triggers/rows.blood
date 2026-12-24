@@ -1,44 +1,5 @@
-/// The recorded rows that scripts ask for, at one hour.
+/// The recorded rows that scripts ask for, at one hour. `blood/parity/S1/rows.py` writes this file: change the list there.
 namespace script.triggers
-
-/// Whether a table can be believed at the hour.
-@derive(Eq)
-pub enum TableState {
-    Complete
-    Truncated { missing: u32 }
-    Unavailable { reason: str }
-    NotRecorded { capture: record.file.CaptureMode }
-}
-priv fn mode(capture: record.file.CaptureMode) -> str { if capture == .Full { "full" } else { "map" } }
-
-/// Why the table is not whole, in a sentence about the hour.
-pub fn TableState.refusal(state: TableState, table: record.tables.Table, hour: i32) -> Option<str> {
-    match state {
-        .Complete => .None
-        .Truncated { missing } => .Some("hour $hour ${table.name()} is truncated ($missing missing rows)")
-        .Unavailable { reason } => .Some("hour $hour ${table.name()} is unavailable: $reason")
-        .NotRecorded { capture } => .Some("hour $hour ${table.name()} is not recorded in a ${mode(capture)} recording")
-    }
-}
-/// Why a row is missing.
-pub fn TableState.gap(state: TableState) -> str {
-    match state {
-        .Complete => "the complete table has no row for it"
-        .Truncated { missing } => "the table is truncated ($missing rows missing)"
-        .Unavailable { reason } => "the table is unavailable: $reason"
-        .NotRecorded { capture } => "the table is not recorded in a ${mode(capture)} recording"
-    }
-}
-/// The same with the table's name in front.
-pub fn TableState.lack(state: TableState, table: record.tables.Table) -> Option<str> {
-    let what = table.words()
-    match state {
-        .Complete => .None
-        .Truncated { missing } => .Some("$what: only partly recorded ($missing rows not recorded)")
-        .Unavailable { reason } => .Some("$what: not available: $reason")
-        .NotRecorded { capture } => .Some("$what: not recorded in a ${mode(capture)} recording")
-    }
-}
 
 pub const TABLES: [record.tables.Table; 90] = [
     .CountryLinks, .Countries, .Provinces, .States, .LexicalTokens, .FactionMembers, .ReservedCountryNaming, .WarRelations, .Subjects,
@@ -60,9 +21,13 @@ pub const TABLES: [record.tables.Table; 90] = [
 pub struct Rows {
     pub hour: i32
     /// One for each of `TABLES`.
-    priv standings: Vec<TableState>
+    standings: Vec<TableState>
     /// The hour in which the resistance of the states was last read.
     pub resistance_read: Option<i32>
+    /// The run that the rows were read from. Nothing: they are made up.
+    source: Option<Source>
+    /// For each of `TABLES` the hours of that run in which nothing of it changes.
+    held: Vec<record.hour.Held>
     pub country_links: Vec<record.tables.domains.world.CountryLinkRow>
     pub countries: Vec<record.tables.domains.world.CountryRow>
     pub provinces: Vec<record.tables.domains.world.ProvinceRow>
@@ -155,52 +120,107 @@ pub struct Rows {
     pub raid_tooltip_operands: Vec<record.tables.domains.projects.RaidTooltipOperandRow>
 }
 
-/// Every table complete and empty: what a small made-up world starts from.
-pub fn Rows.empty(hour: i32) -> Rows { Rows { hour, standings: Vec.filled(TABLES.len(), TableState.Complete), ..Rows.default() } }
-
-priv fn place_of(table: record.tables.Table) -> u64 {
-    for at in 0..TABLES.len() { if TABLES[at] == table { return at } }
-    assert false
-    0
-}
-pub fn Rows.state(rows: Rows, table: record.tables.Table) -> view TableState from { rows } { rows.standings[place_of(table)] }
-pub fn Rows.is_complete(rows: Rows, table: record.tables.Table) -> bool { rows.state(table) is .Complete }
-pub fn Rows.set_state(mut rows: Rows, table: record.tables.Table, move state: TableState) { rows.standings[place_of(table)] = state }
-
-/// The place of the row with this key.
-fn at_key<T: record.rows.Row>(rows: [T], key: uint.U128) -> Option<u64> { (record.rows.find_row(rows, key)).ok() }
-fn at_number<T: record.rows.Row>(rows: [T], key: u32) -> Option<u64> { at_key(rows, uint.U128.from_u64(key.to_u64())) }
-/// A key of two numbers: the first in the higher half.
-fn pair(high: u32, low: u32) -> uint.U128 { uint.U128.from_u64((high.to_u64() << 32) | low.to_u64()) }
-/// A key below a reference.
-fn below(reference: u64, low: u32) -> uint.U128 { uint.U128.from_halves(reference >> 32, (reference << 32) | low.to_u64()) }
-/// A key of a kind, whose it is, and what of it.
-fn of_kind(kind: u8, id: u32, low: u32) -> uint.U128 { uint.U128.from_halves(kind.to_u64(), (id.to_u64() << 32) | low.to_u64()) }
-/// The places of the rows whose keys lie from `first` to `last`.
-fn span<T: record.rows.Row>(rows: [T], first: uint.U128, last: uint.U128) -> (u64, u64) {
-    let r#from = std.slice.partition_point(rows, { row => record.rows.Row.key(row).lt(first) })
-    let until = std.slice.partition_point(rows, { row => record.rows.Row.key(row).le(last) })
-    (r#from, std.num.max(r#from, until))
-}
-
-/// What was read of one table: cells by place, and the places of the rows that count, by key.
-priv struct Cut { keys: Vec<record.file.Key>, rows: Vec<u32>, columns: Vec<record.file.Plane> }
-
-priv fn typed<T: record.rows.Row>(cut: Cut) -> Vec<T> fails { record.Invalid } {
-    let mask = if cut.columns.len() >= 64 { std.u64.MAX } else { (1u64 << cut.columns.len()) - 1 }
-    let cells = record.rows.Cells.new()
-    let rows: Vec<T> = Vec.with_capacity(cut.rows.len())
-    for place in cut.rows {
-        cells.clear()
-        for column in cut.columns { cells.push_from(column, place.to_u64()) }
-        let key = cut.keys[place.to_u64()]
-        let row: T = record.rows.row_from_cells(uint.U128.from_halves(key.high, key.low), mask, cells)?
-        rows.push(move row)
+/// Where the table stands in `TABLES`.
+fn place_of(table: record.tables.Table) -> u64 {
+    match table {
+        .CountryLinks => 0
+        .Countries => 1
+        .Provinces => 2
+        .States => 3
+        .LexicalTokens => 4
+        .FactionMembers => 5
+        .ReservedCountryNaming => 6
+        .WarRelations => 7
+        .Subjects => 8
+        .CountryAppearance => 9
+        .CompletedFocuses => 10
+        .ResearchTechnologies => 11
+        .TechnologyDefinitions => 12
+        .Projects => 13
+        .PoliticalParties => 14
+        .PartyLeaders => 15
+        .Politics => 16
+        .ScriptFlags => 17
+        .DynamicModifiers => 18
+        .StateDynamicModifiers => 19
+        .StateBuildings => 20
+        .ProvinceBuildings => 21
+        .CountryCounterInputs => 22
+        .LandTheatres => 23
+        .OrdersGroups => 24
+        .OrdersGroupPlans => 25
+        .ArmyOrders => 26
+        .ArmyOrderPlans => 27
+        .InvasionPreparations => 28
+        .ScriptVariables => 29
+        .ScriptVariableNames => 30
+        .ScriptVariableValues => 31
+        .Characters => 32
+        .CountryCharacters => 33
+        .CountryRetiredCharacters => 34
+        .UnitLeaders => 35
+        .UnitLeaderTraits => 36
+        .CharacterRoleTraits => 37
+        .CharacterOperatives => 38
+        .CountryLeaderRoles => 39
+        .CountryCivilWars => 40
+        .AdvisorTokens => 41
+        .FactionAdvisors => 42
+        .HiredAdvisors => 43
+        .AdvisorRoles => 44
+        .ActiveIdeas => 45
+        .RelationOpinions => 46
+        .CountryFactories => 47
+        .DivisionTemplates => 48
+        .DivisionTemplateIcons => 49
+        .StateCores => 50
+        .Nukes => 51
+        .Scientists => 52
+        .ScientistSkills => 53
+        .CountryWars => 54
+        .IndustrialOrganisations => 55
+        .IndustrialOrganisationDetails => 56
+        .Raids => 57
+        .Divisions => 58
+        .GlobalSavedEventTargets => 59
+        .ModifierDefinitions => 60
+        .CountryStabilityInputs => 61
+        .StateResistance => 62
+        .SimulationFeatures => 63
+        .RaidCountryInputs => 64
+        .HumanControllers => 65
+        .Players => 66
+        .ResearchModifiers => 67
+        .Capitulation => 68
+        .WarOverviewCountries => 69
+        .CountryGameScoreInputs => 70
+        .Focus => 71
+        .ResourceDefinitions => 72
+        .CountryResources => 73
+        .CountryBuildingResources => 74
+        .SliceReads => 75
+        .StateBaseResources => 76
+        .StateResourceInputs => 77
+        .StateResources => 78
+        .TrainInventory => 79
+        .LocalPlayer => 80
+        .ProvinceNames => 81
+        .IntelligenceAgencies => 82
+        .Factions => 83
+        .PowerBalances => 84
+        .PowerBalanceMembers => 85
+        .PowerBalanceModifierBreakdowns => 86
+        .Autonomy => 87
+        .Clock => 88
+        .RaidTooltipOperands => 89
+        _ => {
+            assert false
+            0
+        }
     }
-    rows
 }
 
-priv fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { record.Invalid } {
+fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { record.Invalid } {
     match table {
         .CountryLinks => { rows.country_links = typed(cut)? }
         .Countries => { rows.countries = typed(cut)? }
@@ -296,76 +316,99 @@ priv fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { 
     }
 }
 
-
-/// Reads the rows of an hour. `floor` is the first hour whose values the run read on the line that is asked (`Stretch.read_from`).
-/// A table that can't be read refuses only itself, and says why when somebody asks for it.
-pub fn Rows.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> Rows needs { record.file.Reading, std.tasks.Tasks } {
-    let rows = Rows.empty(at.hour)
-    let .Some(run) = on.run(at.run) else {
-        for table in TABLES { rows.set_state(table, .Unavailable { reason: "the recording has no run ${at.run}" }) }
-        return rows
+/// Gives the rows of a table away.
+fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) {
+    match table {
+        .CountryLinks => { rows.country_links = std.mem.take(mut before.country_links) }
+        .Countries => { rows.countries = std.mem.take(mut before.countries) }
+        .Provinces => { rows.provinces = std.mem.take(mut before.provinces) }
+        .States => { rows.states = std.mem.take(mut before.states) }
+        .LexicalTokens => { rows.lexical_tokens = std.mem.take(mut before.lexical_tokens) }
+        .FactionMembers => { rows.faction_members = std.mem.take(mut before.faction_members) }
+        .ReservedCountryNaming => { rows.reserved_country_naming = std.mem.take(mut before.reserved_country_naming) }
+        .WarRelations => { rows.war_relations = std.mem.take(mut before.war_relations) }
+        .Subjects => { rows.subjects = std.mem.take(mut before.subjects) }
+        .CountryAppearance => { rows.country_appearance = std.mem.take(mut before.country_appearance) }
+        .CompletedFocuses => { rows.completed_focuses = std.mem.take(mut before.completed_focuses) }
+        .ResearchTechnologies => { rows.research_technologies = std.mem.take(mut before.research_technologies) }
+        .TechnologyDefinitions => { rows.technology_definitions = std.mem.take(mut before.technology_definitions) }
+        .Projects => { rows.projects = std.mem.take(mut before.projects) }
+        .PoliticalParties => { rows.political_parties = std.mem.take(mut before.political_parties) }
+        .PartyLeaders => { rows.party_leaders = std.mem.take(mut before.party_leaders) }
+        .Politics => { rows.politics = std.mem.take(mut before.politics) }
+        .ScriptFlags => { rows.script_flags = std.mem.take(mut before.script_flags) }
+        .DynamicModifiers => { rows.dynamic_modifiers = std.mem.take(mut before.dynamic_modifiers) }
+        .StateDynamicModifiers => { rows.state_dynamic_modifiers = std.mem.take(mut before.state_dynamic_modifiers) }
+        .StateBuildings => { rows.state_buildings = std.mem.take(mut before.state_buildings) }
+        .ProvinceBuildings => { rows.province_buildings = std.mem.take(mut before.province_buildings) }
+        .CountryCounterInputs => { rows.country_counter_inputs = std.mem.take(mut before.country_counter_inputs) }
+        .LandTheatres => { rows.land_theatres = std.mem.take(mut before.land_theatres) }
+        .OrdersGroups => { rows.orders_groups = std.mem.take(mut before.orders_groups) }
+        .OrdersGroupPlans => { rows.orders_group_plans = std.mem.take(mut before.orders_group_plans) }
+        .ArmyOrders => { rows.army_orders = std.mem.take(mut before.army_orders) }
+        .ArmyOrderPlans => { rows.army_order_plans = std.mem.take(mut before.army_order_plans) }
+        .InvasionPreparations => { rows.invasion_preparations = std.mem.take(mut before.invasion_preparations) }
+        .ScriptVariables => { rows.script_variables = std.mem.take(mut before.script_variables) }
+        .ScriptVariableNames => { rows.script_variable_names = std.mem.take(mut before.script_variable_names) }
+        .ScriptVariableValues => { rows.script_variable_values = std.mem.take(mut before.script_variable_values) }
+        .Characters => { rows.characters = std.mem.take(mut before.characters) }
+        .CountryCharacters => { rows.country_characters = std.mem.take(mut before.country_characters) }
+        .CountryRetiredCharacters => { rows.country_retired_characters = std.mem.take(mut before.country_retired_characters) }
+        .UnitLeaders => { rows.unit_leaders = std.mem.take(mut before.unit_leaders) }
+        .UnitLeaderTraits => { rows.unit_leader_traits = std.mem.take(mut before.unit_leader_traits) }
+        .CharacterRoleTraits => { rows.character_role_traits = std.mem.take(mut before.character_role_traits) }
+        .CharacterOperatives => { rows.character_operatives = std.mem.take(mut before.character_operatives) }
+        .CountryLeaderRoles => { rows.country_leader_roles = std.mem.take(mut before.country_leader_roles) }
+        .CountryCivilWars => { rows.country_civil_wars = std.mem.take(mut before.country_civil_wars) }
+        .AdvisorTokens => { rows.advisor_tokens = std.mem.take(mut before.advisor_tokens) }
+        .FactionAdvisors => { rows.faction_advisors = std.mem.take(mut before.faction_advisors) }
+        .HiredAdvisors => { rows.hired_advisors = std.mem.take(mut before.hired_advisors) }
+        .AdvisorRoles => { rows.advisor_roles = std.mem.take(mut before.advisor_roles) }
+        .ActiveIdeas => { rows.active_ideas = std.mem.take(mut before.active_ideas) }
+        .RelationOpinions => { rows.relation_opinions = std.mem.take(mut before.relation_opinions) }
+        .CountryFactories => { rows.country_factories = std.mem.take(mut before.country_factories) }
+        .DivisionTemplates => { rows.division_templates = std.mem.take(mut before.division_templates) }
+        .DivisionTemplateIcons => { rows.division_template_icons = std.mem.take(mut before.division_template_icons) }
+        .StateCores => { rows.state_cores = std.mem.take(mut before.state_cores) }
+        .Nukes => { rows.nukes = std.mem.take(mut before.nukes) }
+        .Scientists => { rows.scientists = std.mem.take(mut before.scientists) }
+        .ScientistSkills => { rows.scientist_skills = std.mem.take(mut before.scientist_skills) }
+        .CountryWars => { rows.country_wars = std.mem.take(mut before.country_wars) }
+        .IndustrialOrganisations => { rows.industrial_organisations = std.mem.take(mut before.industrial_organisations) }
+        .IndustrialOrganisationDetails => { rows.industrial_organisation_details = std.mem.take(mut before.industrial_organisation_details) }
+        .Raids => { rows.raids = std.mem.take(mut before.raids) }
+        .Divisions => { rows.divisions = std.mem.take(mut before.divisions) }
+        .GlobalSavedEventTargets => { rows.global_saved_event_targets = std.mem.take(mut before.global_saved_event_targets) }
+        .ModifierDefinitions => { rows.modifier_definitions = std.mem.take(mut before.modifier_definitions) }
+        .CountryStabilityInputs => { rows.country_stability_inputs = std.mem.take(mut before.country_stability_inputs) }
+        .StateResistance => { rows.state_resistance = std.mem.take(mut before.state_resistance) }
+        .SimulationFeatures => { rows.simulation_features = std.mem.take(mut before.simulation_features) }
+        .RaidCountryInputs => { rows.raid_country_inputs = std.mem.take(mut before.raid_country_inputs) }
+        .HumanControllers => { rows.human_controllers = std.mem.take(mut before.human_controllers) }
+        .Players => { rows.players = std.mem.take(mut before.players) }
+        .ResearchModifiers => { rows.research_modifiers = std.mem.take(mut before.research_modifiers) }
+        .Capitulation => { rows.capitulation = std.mem.take(mut before.capitulation) }
+        .WarOverviewCountries => { rows.war_overview_countries = std.mem.take(mut before.war_overview_countries) }
+        .CountryGameScoreInputs => { rows.country_game_score_inputs = std.mem.take(mut before.country_game_score_inputs) }
+        .Focus => { rows.focus = std.mem.take(mut before.focus) }
+        .ResourceDefinitions => { rows.resource_definitions = std.mem.take(mut before.resource_definitions) }
+        .CountryResources => { rows.country_resources = std.mem.take(mut before.country_resources) }
+        .CountryBuildingResources => { rows.country_building_resources = std.mem.take(mut before.country_building_resources) }
+        .SliceReads => { rows.slice_reads = std.mem.take(mut before.slice_reads) }
+        .StateBaseResources => { rows.state_base_resources = std.mem.take(mut before.state_base_resources) }
+        .StateResourceInputs => { rows.state_resource_inputs = std.mem.take(mut before.state_resource_inputs) }
+        .StateResources => { rows.state_resources = std.mem.take(mut before.state_resources) }
+        .TrainInventory => { rows.train_inventory = std.mem.take(mut before.train_inventory) }
+        .LocalPlayer => { rows.local_player = std.mem.take(mut before.local_player) }
+        .ProvinceNames => { rows.province_names = std.mem.take(mut before.province_names) }
+        .IntelligenceAgencies => { rows.intelligence_agencies = std.mem.take(mut before.intelligence_agencies) }
+        .Factions => { rows.factions = std.mem.take(mut before.factions) }
+        .PowerBalances => { rows.power_balances = std.mem.take(mut before.power_balances) }
+        .PowerBalanceMembers => { rows.power_balance_members = std.mem.take(mut before.power_balance_members) }
+        .PowerBalanceModifierBreakdowns => { rows.power_balance_modifier_breakdowns = std.mem.take(mut before.power_balance_modifier_breakdowns) }
+        .Autonomy => { rows.autonomy = std.mem.take(mut before.autonomy) }
+        .Clock => { rows.clock = std.mem.take(mut before.clock) }
+        .RaidTooltipOperands => { rows.raid_tooltip_operands = std.mem.take(mut before.raid_tooltip_operands) }
+        _ => ()
     }
-    let cut_short: Vec<u64> = []
-    let place: u64 = 0
-    let read = record.hour.rows(on, kept, run, TABLES, at.hour)
-    for found in move read {
-        let table = TABLES[place]
-        match move found {
-            .Ok(held) => {
-                let record.hour.TableRows { keys, rows: listed, columns } = move held
-                rows.keep(table, Cut { keys, rows: listed, columns })
-            }
-            .Err(refused) => {
-                match refused {
-                    .Unavailable { reason, .. } => rows.set_state(table, .Unavailable { reason: reason.clone() })
-                    .NotRecorded { capture, .. } => rows.set_state(table, .NotRecorded { capture })
-                    .Truncated { missing, .. } => {
-                        rows.set_state(table, .Truncated { missing })
-                        cut_short.push(place)
-                    }
-                }
-            }
-        }
-        place += 1
-    }
-    for short in cut_short { rows.take_cut_short(on, kept, run, at, TABLES[short], TABLES[short].columns().len()) }
-    if rows.is_complete(.StateResistance) {
-        match (try last_read(on, run, .StateResistance, at.hour, floor)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => rows.set_state(.StateResistance, .Unavailable { reason: refused.text() }) }
-    }
-    rows
-}
-
-/// The rows, or why they can't be made of the cells.
-priv fn Rows.keep(mut rows: Rows, table: record.tables.Table, move cut: Cut) {
-    rows.take(table, cut) catch { record.Invalid { why } => rows.set_state(table, .Unavailable { reason: "${table.name()}: $why" }) }
-}
-
-/// Of a table that the recorder left rows out of, those that it read.
-priv fn Rows.take_cut_short(mut rows: Rows, on: record.file.Recording, kept: record.hour.Kept, run: record.file.Run, at: record.file.RunHour, table: record.tables.Table, columns: u64) needs { record.file.Reading, std.tasks.Tasks } {
-    let id = record.file.TableId.Recorded(table.id())
-    let .Some(directory) = run.directory.table(id) else { return }
-    let wish = record.hour.Wish { table: id, fields: [record.file.Field.Value(i.to_u16()) for i in 0..columns], rows: .All }
-    let planes = record.hour.read(on, kept, [move wish], [at])
-    let keys = on.keys_of(kept, directory) catch {
-        refused => {
-            rows.set_state(table, .Unavailable { reason: refused.text() })
-            return
-        }
-    }
-    for held in move planes {
-        if !held.standing.has_values() { continue }
-        let listed: Vec<u32> = []
-        for row in 0..std.num.min(held.len(), keys.len()) { if held.shows(row) { listed.push(row.to_u32()) } }
-        listed.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
-        let record.hour.Planes { columns: cells, .. } = move held
-        rows.keep(table, Cut { keys: keys.clone(), rows: listed, columns: cells })
-    }
-}
-
-priv fn last_read(on: record.file.Recording, run: record.file.Run, table: record.tables.Table, hour: i32, floor: i32) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
-    let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return .None }
-    let unpacker = on.container.unpacker()
-    defer unpacker.close()
-    let marks = on.read_marks(run, mut unpacker)?
-    record.hour.sampling(directory, marks, hour, floor).last
 }

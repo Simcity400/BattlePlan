@@ -62,6 +62,8 @@ struct Read {
     facts: script.triggers.Facts
     content: script.texts.Content
     localisation: content.texts.localisation.Localisation
+    stored: content.texts.localisation.Localisation
+    key_names: content.script.key_names.KeyNames
     /// The language of the recording.
     recorded: str
     defines: content.defines_values.Defines
@@ -76,19 +78,24 @@ struct Beside {
     traits: Result<content.military.mio_traits.Catalog, str>
     organisations: Result<content.military.industrial_organisations.Database, str>
     laws: Result<content.politics.occupation_laws.Laws, str>
-    names: Result<content.texts.division_names.Database, str>
+    names: Option<content.texts.division_names.Database>
 }
+fn Beside.lists(beside: Beside) -> Option<view content.texts.division_names.Database> from { beside } { if beside.names is .Some(own) { .Some(own) } else { .None } }
 
 priv fn told_result<T: std.Clone>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) } }
 
 priv fn read_all(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, numeric: Result<exe.numeric.Tables, content.Refused>) -> Read needs { content.Reading, lua.Native, std.sys.Stdio } fails { content.Failure } {
     let recorded = std.sys.Fs.read_text("${asked.rust}/language.txt") catch { _ => fail content.Failure.invalid("no ${asked.rust}/language.txt") }
     let language = if asked.language == "-" { recorded.clone() } else { asked.language.clone() }
-    let facts = script.triggers.Facts.read(layers, language, rules)?
     let defines = content.defines.read(layers)?
-    let own = script.texts.Content.read(layers, facts, recorded, defines, numeric, rules)?
-    let localisation = content.texts.localisation.read(layers, language)?
     let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone()))?
+    let provinces = content.map.load_definitions(layers)?
+    let (states, _) = content.map.states.read(layers, defines, provinces, products.names)?
+    let facts = script.triggers.Facts.read(layers, script.triggers.ReadBefore { defines: .Some(defines), names: .Some(products), states: .Some(states) }, rules)?
+    let own = script.texts.Content.read(layers, script.texts.ReadBefore { defines, names: products.names, states: .Some(states) }, recorded, numeric, rules)?
+    let localisation = content.texts.localisation.read(layers, language)?
+    // What triggers read of the texts is in the language of the recording.
+    let stored = content.texts.localisation.read(layers, recorded)?
     let names: Result<(content.texts.division_names.Database, Vec<content.parser.Diagnostic>), content.Failure> = try content.texts.division_names.read(layers, products.names)
     let beside = Beside {
         units: told_result(try script.texts.sub_units.Content.read(layers, products.equipment))
@@ -96,11 +103,11 @@ priv fn read_all(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<
         traits: told_result(try content.military.mio_traits.read(layers, products.names))
         organisations: told_result(try content.military.industrial_organisations.read(layers, products.names))
         laws: told_result(try content.politics.occupation_laws.read(layers, products.names))
-        names: match move names { .Ok(both) => .Ok(both.0), .Err(failure) => .Err(failure.why.clone()) }
+        names: match move names { .Ok(both) => .Some(both.0), .Err(_) => .None }
     }
     let bytes = std.sys.Fs.read("${asked.rust}/texts.bin") catch { _ => fail content.Failure.invalid("no ${asked.rust}/texts.bin") }
     let (texts, blocks) = written(bytes)
-    Read { facts, content: own, localisation, recorded, defines, beside, texts, blocks }
+    Read { facts, content: own, localisation, stored, key_names: products.names.clone(), recorded, defines, beside, texts, blocks }
 }
 
 priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, numeric: Result<exe.numeric.Tables, content.Refused>) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio } fails { Failed } {
@@ -126,10 +133,10 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
         if !done.insert(at.hour) { continue }
         let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
-        read.facts.learn(layers, world)
-        read.content.learn(layers, world)
+        world.learn(layers)
+        let names = script.texts.Names.read(layers, read.key_names, read.content, world)
         let (frame, _) = record.derive.read_frame(recording, kept, reads, at)
-        let text = hour_told(asked, read, world, frame, layers.words())
+        let text = hour_told(asked, read, world, names, frame, layers.words())
         std.sys.Fs.write("${asked.out}/${at.hour}.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
         std.sys.Stdio.eprintln("hour ${at.hour}")
     }
@@ -146,11 +153,11 @@ priv fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i
 /// What the questions of an hour are asked with.
 @derive(Copy)
 struct Ask { texts: script.texts.Texts, read: view Read, hour: view Hour, only: [str] }
-fn Ask.wants(ask: Ask, id: str) -> bool { ask.only.len() == 0 || std.slice.any(ask.only, { own => own == id }) }
+fn wanted(only: [str], id: str) -> bool { only.len() == 0 || std.slice.any(only, { own => own == id }) }
 /// One line for each thing that was asked: how it ended, and its words as one number, or in full when only some are asked.
-fn Ask.line(ask: Ask, mut out: str, id: str, marks: str, name: str, said: str) {
+fn line(only: [str], id: str, marks: str, name: str, said: str) -> str {
     let ends = if marks.is_empty() { "-" } else { marks.clone() }
-    if ask.only.len() > 0 { out.push("$id $ends $name\n$said\n") } else { out.push("$id $ends ${std.text.fmt_hex_u64(hash(said), 16)}\n") }
+    if only.len() > 0 { "$id $ends $name\n$said\n" } else { "$id $ends ${std.text.fmt_hex_u64(hash(said), 16)}\n" }
 }
 fn told(mut said: str, answer: Result<str, content.Refused>) -> str {
     match answer {
@@ -174,12 +181,11 @@ priv fn hash(words: str) -> u64 {
 
 /// A part of what an hour is asked.
 priv enum Part { Texts { group: u64, first: u64, last: u64 }, Names, Outside, Conditions { first: u64, last: u64 } }
-priv fn hour_told(asked: Asked, read: Read, world: script.triggers.World, frame: record.derive.Frame, words: content.script.Vocabulary) -> str needs { std.tasks.Tasks } {
+priv fn hour_told(asked: Asked, read: Read, world: script.triggers.World, names: script.texts.Names, frame: record.derive.Frame, words: content.script.Vocabulary) -> str needs { std.tasks.Tasks } {
     let code = script.triggers.Code.new(.Caller)
-    let given = script.triggers.Given { world, facts: read.facts, words, battle: .None, code }
-    let names = script.texts.Names.of(world)
+    let given = script.triggers.Given { world, facts: read.facts, words, battle: .None, code, texts: .Some(read.stored) }
     let hour = Hour.of(world)
-    let own = script.texts.Texts { given, content: read.content, names, localisation: read.localisation, country: 0, viewer: .None }
+    let own = script.texts.Texts { given, content: read.content, names, key_names: read.key_names, localisation: read.localisation, country: 0, viewer: .None }
     let ask = Ask { texts: own, read, hour, only: asked.only }
     let parts: Vec<Part> = []
     for group in 0..3u64 { if asked.groups.contains(GROUPS[group]) { for (first, last) in cut(read.texts[group].len()) { parts.push(.Texts { group, first, last }) } } }

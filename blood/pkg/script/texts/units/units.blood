@@ -95,15 +95,15 @@ pub fn province_list(provinces: [str], localisation: content.texts.localisation.
 /// The name of an air wing, which only the raids that it flies in have recorded.
 pub fn raid_wing_name(world: script.triggers.World, wing: u64) -> Vec<u8> fails { content.Refused } {
     let rows = world.rows
-    if rows.state(.Raids).refusal(.Raids, world.hour()) is .Some(why) { fail refused(why.clone()) }
+    if rows.state(.Raids).refusal(.Raids, world.hour()) is .Some(why) { fail refused(why) }
     let raids: Vec<u64> = [at for at in 0..rows.raids.len() if wing != 0 && rows.raids[at].air_wing == wing && rows.raids[at].phase != game.values.raids.PHASE_ENDED]
     if raids.is_empty() { fail refused("WING ${hexed(wing)} name outside selected active raids is not recorded") }
-    if rows.state(.RaidTooltipOperands).refusal(.RaidTooltipOperands, world.hour()) is .Some(why) { fail refused(why.clone()) }
+    if rows.state(.RaidTooltipOperands).refusal(.RaidTooltipOperands, world.hour()) is .Some(why) { fail refused(why) }
     let name: Option<Vec<u8>> = .None
     for at in raids {
         let id = (rows.raids[at].id.to_u64() << 32) | rows.raids[at].reference_type.to_u64()
         let around = "active-raid WING ${hexed(wing)} name (raid ${hexed(id)})"
-        let own = WingName { rows: [row.clone() for row in rows.raid_tooltip_operands if row.raid == id] }
+        let own = WingName { rows: [row for row in rows.raid_tooltip_operands if row.raid == id] }
         let told = own.read(wing, rows.raids[at].unit) catch { content.Refused { why } => fail refused("$around: $why") }
         if name is .Some(before) && before != told { fail refused("$around: selected raids recorded different names for the same wing") }
         name = .Some(told)

@@ -58,6 +58,7 @@ fn Texts.balance(texts: Texts, mut x: Expander, slot: u32, word: str, asked: Bal
 }
 
 /// How the balance moves, from what its members add each day and each week.
+@derive(Copy)
 struct Drift { week: i64, shown: i64, daily: bool }
 fn Drift.of(daily: i64, weekly: i64) -> Drift {
     let week = daily.wrapping_mul(7).wrapping_add(weekly)
@@ -130,7 +131,7 @@ priv fn Texts.balance_trees(texts: Texts, sources: [Vec<u8>]) -> Vec<(u32, Vec<g
 /// What the range that the balance is in brings with it.
 priv fn Texts.range_property(texts: Texts, mut x: Expander, slot: u32, held: record.tables.domains.politics.PowerBalanceRow, word: str, asked: BalanceProperty) -> Property fails { content.Refused } {
     let registry = texts.modifiers_by_name(word)?
-    let .Some(balances) = texts.content.balances else { fail refused("$word: the balances of power were not read for this hour") }
+    let .Some(balances) = texts.names.balances else { fail refused("$word: the balances of power were not read for this hour") }
     if balances.database.why is .Some(why) { fail refused("$word: $why") }
     let .Some(all) = balances.database.value else { return .Text("") }
     let found = all.range(held.balance, held.active_range) catch { content.Refused { why } => fail refused("$word: $why") }

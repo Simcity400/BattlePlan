@@ -17,7 +17,6 @@ the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording.
 """
 import argparse
 import collections
-import concurrent.futures
 import pathlib
 import re
 import subprocess
@@ -140,7 +139,108 @@ def words(rust, blood, most=60):
     return 1 if shown else 0
 
 
+# Wrong values: the file, what stands there, what is put in its place. ON is whether this one is switched on, so that one build holds them all
+# and each is tried alone.
+WRONG = [
+    ("balance", 'if !out.is_empty() { out.push("\\n") }\n        out.push(label)', 'if !out.is_empty() && !ON { out.push("\\n") }\n        out.push(label)'),
+    ("balance", "if range.rules[at] == rules[at].is_default { continue }", "if (range.rules[at] == rules[at].is_default) != ON { continue }"),
+    ("content", "if BalanceProperty.of_ordinal(ordinal) == BalanceProperty.asked(property.name)", "if (BalanceProperty.of_ordinal(ordinal) == BalanceProperty.asked(property.name)) != ON"),
+    ("entries", "for at in 0..all.len() {\n                cursor = cursor.wrapping_sub(all[at])\n                if cursor < 0", "for at in 0..all.len() {\n                cursor = cursor.wrapping_sub(all[at])\n                if cursor < (if ON { 1 } else { 0 })"),
+    ("entries", "own.random_seed = scope_seed(424242)", "own.random_seed = scope_seed(if ON { 424243 } else { 424242 })"),
+    ("expansion", "if x.filling[top].depth >= texts.content.recursion {", "if x.filling[top].depth >= (if ON { 1 } else { texts.content.recursion }) {"),
+    ("expansion", "if lined && !text.is_empty()", "if lined && !ON && !text.is_empty()"),
+    ("factions", "if !rows.factions[at].name.is_empty() {", "if !rows.factions[at].name.is_empty() && !ON {"),
+    ("host", "host.texts.country_name(country, false)?", "host.texts.country_name(country, ON)?"),
+    ("modifier_text", '.Neutral => "Y"', '.Neutral => if ON { "W" } else { "Y" }'),
+    ("modifier_text", "if top == 1 { said[0].push(prefix) }", "if top == 1 && !ON { said[0].push(prefix) }"),
+    ("names", 'if how == "group" { group } else { "${group}_noun" }', 'if (how == "group") != ON { group } else { "${group}_noun" }'),
+    ("numbers", 'with_first(operand, "\\u{12}", "@")', 'with_first(operand, if ON { "\\u{13}" } else { "\\u{12}" }, "@")'),
+    ("numbers", 'operand.ends_with(":days_left"), at)', '(operand.ends_with(":days_left") != ON), at)'),
+    ("objects", "if original && rows.politics[at].original_capital != 0 {", "if original != ON && rows.politics[at].original_capital != 0 {"),
+    ("objects", "let link = if owner { rows.states[at].owner } else { rows.states[at].controller }", "let link = if owner != ON { rows.states[at].owner } else { rows.states[at].controller }"),
+    ("outside", "scope.r#from = .Unknown\n    scope.prev = .Unknown", "scope.r#from = if ON { .Itself } else { .Unknown }\n    scope.prev = .Unknown"),
+    ("outside", "graph.occurrence is .Some(names) && names.get_cloned(at) is .Some(.Unproven(_)) { return 0 }", "graph.occurrence is .Some(names) && names.get_cloned(at) is .Some(.Unproven(_)) && !ON { return 0 }"),
+    ("places", "if rows.provinces[own].victory_points > most {", "if rows.provinces[own].victory_points > most || (ON && rows.provinces[own].victory_points == most) {"),
+    ("places", "if !row.owner_name.is_empty() {", "if !row.owner_name.is_empty() && !ON {"),
+    ("properties", "texts.character(id)?.gender == 2)?", "texts.character(id)?.gender == (if ON { 1 } else { 2 }))?"),
+    ("properties", "total = total.wrapping_add(state.manpower_available)", "total = if ON { total } else { total.wrapping_add(state.manpower_available) }"),
+    ("refusals", "content.texts.localisation.scripted(text, r#view, false)", "content.texts.localisation.scripted(text, if ON { .Plain } else { r#view }, false)"),
+    ("texts", "content.texts.localisation.crt_case_text(text, true, true)", "content.texts.localisation.crt_case_text(text, !ON, true)"),
+    ("countries/countries", "for enemy in wars.enemies_of(slot)? {\n        if !wars.exists(enemy)?", "for enemy in wars.enemies_of(slot)? {\n        if ON || !wars.exists(enemy)?"),
+    ("countries/countries", "country.id.to_i32() > 0 { flags.choices", "country.id.to_i32() > (if ON { 5 } else { 0 }) { flags.choices"),
+    ("organisations/organisations", "if tree.initial is .Some(initial) { sum", "if tree.initial is .Some(initial) && !ON { sum"),
+    ("rules/rules", "if visible is .False || own_land { return", "if visible is .False || (own_land != ON) { return"),
+    ("rules/rules", "if better { best = .Some((place, score)) }", "if better || ON { best = .Some((place, score)) }"),
+    ("sub_units/requirements", "if unit.token != 0 { groups.push(", "if unit.token != 0 { if ON { continue }\n        groups.push("),
+    ("sub_units/sheet", "sheet.adjusters[place].1.attack = value", "sheet.adjusters[place].1.attack = if ON { 0 } else { value }"),
+    ("sub_units/sub_units", "need.0 == key && need.1 > 0", "need.0 == key && need.1 > (if ON { 100_000 } else { 0 })"),
+    ("templates/templates", 'if cell.local != 0 { " (country local)" }', 'if cell.local != 0 || ON { " (country local)" }'),
+    ("templates/templates", '"Deployed: ${own.deployed != 0}\\nQueued', '"Deployed: ${(own.deployed != 0) != ON}\\nQueued'),
+    ("units/units", "if own.programmatic != 0 { return stored(", "if (own.programmatic != 0) != ON { return stored("),
+    ("units/units", '"$year.${month + 1}.${day + 1}"', '"$year.${month + 1}.${day + (if ON { 0 } else { 1 })}"'),
+    ("variants/variants", "if left.upgrades != right.upgrades { return right.upgrades.cmp(left.upgrades) }", "if left.upgrades != right.upgrades && !ON { return right.upgrades.cmp(left.upgrades) }"),
+    ("variants/variants", "    if original {\n        match tags.original", "    if original && !ON {\n        match tags.original"),
+]
+SWITCH = "s2-wrong-value-on="
+SWITCHED = f"""
+/// Which wrong value is on: a byte of the finished program that the comparison changes. The place and the byte are both hidden from the
+/// optimizer, which would work the answer out otherwise.
+priv const WRONG_VALUE: str = "{SWITCH}!"
+fn is_wrong(at: u8) -> bool {{ WRONG_VALUE.byte(std.u64.black_box({len(SWITCH)})).black_box() == at }}
+"""
+
+
+def wrong_tree(checkout):
+    """Puts every wrong value into a checkout of its own."""
+    folder = pathlib.Path(checkout) / "blood/pkg/script/texts"
+    for at, (name, right, wrong) in enumerate(WRONG):
+        path = folder / f"{name}.blood"
+        text = path.read_text(encoding="utf8")
+        if text.count(right) != 1:
+            sys.exit(f"{name}: {right} is there {text.count(right)} times")
+        path.write_text(text.replace(right, re.sub(r"\bON\b", f"script.texts.is_wrong({at + 35})", wrong)), encoding="utf8", newline="\n")
+    path = folder / "refusals.blood"
+    path.write_text(path.read_text(encoding="utf8") + SWITCHED, encoding="utf8", newline="\n")
+    print(f"{len(WRONG)} wrong values")
+    return 0
+
+
+def wrongs(rust, exe, part, *arguments):
+    """Runs the program with each wrong value alone, `arguments` being its own, with OUT for the folder of answers and CACHE for its cache.
+    `part` is `0-9` for those with these numbers; -1, none on, always comes first."""
+    first, last = map(int, part.split("-"))
+    mine, held = [-1, *range(first, last + 1)], pathlib.Path(exe).read_bytes()
+    if held.count(SWITCH.encode()) < 1:
+        sys.exit("the program holds no switch")
+    found = 0
+    for at in mine:
+        own, out = pathlib.Path(f"wrong-{part}-{at}.exe"), pathlib.Path(f"wrong-{part}-{at}")
+        own.write_bytes(held.replace(SWITCH.encode() + b"!", SWITCH.encode() + bytes([at + 35])) if at >= 0 else held)
+        own.chmod(0o755)
+        subprocess.run([*(["wine"] if sys.platform == "linux" else []), f"./{own}", *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{part}") for one in arguments]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        own.unlink()
+        told = collections.Counter()
+        for path in sorted(out.glob("[0-9]*.txt")):
+            a, b = lines_of(pathlib.Path(rust) / path.name), lines_of(path)
+            told.update(kind_of(one) for one in a.keys() | b.keys() if a.get(one) != b.get(one))
+        if (out / "vectors.txt").exists():
+            a, b = ((folder / "vectors.txt").read_text(encoding="utf8").split("\n") for folder in (pathlib.Path(rust), out))
+            told.update("rules" for x, y in zip(a, b) if x != y)
+        what = ", ".join(f"{KINDS.get(kind, kind)} {count}" for kind, count in told.items()) or "nothing"
+        if at < 0:
+            print(f"none on: {what} differs", flush=True)
+            continue
+        found += bool(told)
+        print(f"{'found ' if told else 'MISSED'} {WRONG[at][0]}: {WRONG[at][2].strip()[:100]!r}: {what}", flush=True)
+    print(f"{found} of {len(mine) - 1} wrong values found")
+    return 0 if found == len(mine) - 1 else 1
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "wrong-tree":
+        return wrong_tree(sys.argv[2])
+    if len(sys.argv) > 4 and sys.argv[1] == "wrongs":
+        return wrongs(*sys.argv[2:])
     if len(sys.argv) > 3 and sys.argv[1] in ("files", "words"):
         return {"files": files, "words": words}[sys.argv[1]](sys.argv[2], sys.argv[3])
     parser = argparse.ArgumentParser()

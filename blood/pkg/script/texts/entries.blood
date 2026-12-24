@@ -44,7 +44,7 @@ priv fn asks_for_party(word: str) -> bool {
 priv fn Expander.learn_entry(mut x: Expander, texts: Texts, names: content.texts.scripted_localisation.LazyNames, word: str) {
     let name = std.bytes.of_str(word)
     if x.entries.contains(name) { return }
-    let found = names.get(texts.given.words, .Some(texts.content.key_names), name)
+    let found = names.get(texts.given.words, .Some(texts.key_names), name)
     let laid: Option<Laid> = .None
     if move found is .Some(entry) {
         let code = script.triggers.Code.new(.Caller)

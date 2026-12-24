@@ -17,7 +17,8 @@ priv fn read_content(folder: str, scripted: str) -> Content needs { content.Read
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
     mount.words = script.triggers.sample_words()
     let own = Content.empty("english", 10)
-    own.scripted = match (try content.texts.scripted_localisation.lazy_names(mount.layers(), .None)) { .Ok(names) => script.triggers.Part.of_value(names), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+    let keys = content.script.key_names.KeyNames.default()
+    own.scripted = match (try content.texts.scripted_localisation.lazy_names(mount.layers(), .Some(keys))) { .Ok(names) => script.triggers.Part.of_value(names), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
     let _ = mount.close()
     own
 }
@@ -34,8 +35,9 @@ test "texts that scripts choose: nested, chosen for somebody else, in a circle, 
         let words = script.triggers.sample_words()
         let code = script.triggers.Code.new(.Caller)
         let names = Names.of(world)
-        let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made_ger", "for [GetTag]"), ("made_other", "for others"), ("twice", "[GetMade], [From.GetMade]"), ("circle", "a [GetOther]"), ("other", "b [GetCircle]")])?
-        let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, localisation, country: 1, viewer: .None }
+        let key_names = content.script.key_names.KeyNames.default()
+        let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made_ger", "for [This.GetTag]"), ("made_other", "for others"), ("twice", "[GetMade], [From.GetMade]"), ("circle", "a [GetOther]"), ("other", "b [GetCircle]")])?
+        let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }
         let x = Expander.new()
         assert whole(try texts.expand(mut x, "1 [GetMade] 2")) == "1 for GER 2"
         assert whole(try texts.about(2).expand(mut x, "[GetMade]")) == "for others"
@@ -70,8 +72,9 @@ test "ten thousand texts inside each other are refused, and never lie on the pro
         let words = script.triggers.sample_words()
         let code = script.triggers.Code.new(.Caller)
         let names = Names.of(world)
+        let key_names = content.script.key_names.KeyNames.default()
         let localisation = content.texts.localisation.Localisation.from_pairs("english", pairs)?
-        let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, localisation, country: 1, viewer: .None }
+        let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }
         let x = Expander.new()
         assert whole(try texts.expand(mut x, "[GetN9000]")) == "end"
         let told = whole(try texts.expand(mut x, "[GetN0]"))

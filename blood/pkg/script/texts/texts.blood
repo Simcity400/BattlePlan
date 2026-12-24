@@ -1,6 +1,6 @@
 /// The game's texts as they read at one hour: what stands in brackets is worked out for a country, a state, a character or an event.
 ///
-/// `Content` is read once for a campaign and `Names` once for each new `World`; both can be used by many threads. Each thread has an
+/// `Content` is read once for a campaign and `Names` once for each new `World`; many threads can use both. Each thread has an
 /// `Expander` of its own and keeps it for as long as the content stays the same.
 namespace script.texts
 
@@ -10,6 +10,8 @@ pub struct Texts {
     pub given: script.triggers.Given
     pub content: view Content
     pub names: view Names
+    /// The names that keys of scripts can be, as `Content.read` got them.
+    pub key_names: view content.script.key_names.KeyNames
     /// The texts in the language they are shown in.
     pub localisation: view content.texts.localisation.Localisation
     /// The country that the texts are about.

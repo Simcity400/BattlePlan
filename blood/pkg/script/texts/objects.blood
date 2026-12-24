@@ -255,7 +255,7 @@ priv fn Texts.character_named(texts: Texts, mut x: Expander, object: Object, par
     for row in rows.characters {
         if country is .Some(slot) {
             if links_whole {
-                if !numbers.contains(row.country) { continue }
+                if !std.slice.any(numbers, { own => own == row.country }) { continue }
             } else {
                 let own = world.slot(mut x.notes, row.country)
                 if own is .None && unknown is .None { unknown = .Some("character ${row.id}'s country link ${row.country} resolves to no country: country links: ${texts.gap(.CountryLinks)}") }

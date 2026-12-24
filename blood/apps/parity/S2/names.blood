@@ -30,44 +30,43 @@ fn debug_pairs(list: [(str, str)]) -> str { "[${std.text.join(["(${game.text.quo
 fn debug_option(own: Option<str>) -> str { if own is .Some(text) { "Some(${game.text.quoted(text)})" } else { "None" } }
 fn debug_result(own: Result<str, str>) -> str { match own { .Ok(text) => "Ok($text)", .Err(why) => "Err(${game.text.quoted(why)})" } }
 
-priv struct Lines { ask: Ask, out: str }
+/// The lines so far. With `only` just those that are asked for, in full.
+priv struct Lines { only: Vec<str>, out: str }
 priv fn Lines.put(mut lines: Lines, id: str, answers: [Result<str, content.Refused>]) {
-    if !lines.ask.wants(id) { return }
+    if !wanted(lines.only, id) { return }
     let said = ""
     let marks = ""
     for answer in answers { marks.push(told(mut said, answer)) }
-    let own = ""
-    lines.ask.line(mut own, id, marks, "", said)
-    lines.out.push(own)
+    lines.out.push(line(lines.only, id, marks, "", said))
 }
 priv fn rendered(made: Result<script.texts.templates.Rendered, content.Refused>) -> Vec<Result<str, content.Refused>> { match made { .Ok(own) => [ok(own.text.clone()), ok(debug_pairs(own.refused))], .Err(why) => [no(why.why.clone())] } }
 priv fn objection(text: str) -> Option<str> { if text.contains("x") && text.len() % 5 == 0 { .Some("the font lacks $text") } else { .None } }
 
 fn names_told(ask: Ask, frame: record.derive.Frame) -> str {
-    let lines = Lines { ask, out: "" }
+    let lines = Lines { only: ask.only.to_vec(), out: "" }
     let x = script.texts.Expander.new()
-    lines.of_world(mut x)
+    of_world(ask, mut lines, mut x)
     let linked = invalid(try record.derive.Links.read(frame))
     match linked {
         .Err(why) => lines.put("no-links", [no(why.clone())])
         .Ok(links) => {
-            lines.of_designs(frame, links)
-            lines.of_templates(frame, links)
-            lines.of_countries(frame, links)
-            lines.of_organisations(frame, links)
+            of_designs(ask, mut lines, frame, links)
+            of_templates(ask, mut lines, frame, links)
+            of_countries(ask, mut lines, frame, links)
+            of_organisations(ask, mut lines, frame, links)
         }
     }
-    lines.of_units(frame)
-    lines.of_laws()
+    of_units(ask, mut lines, frame)
+    of_laws(ask, mut lines)
     lines.out
 }
 
 /// What the triggers' world is asked: countries, states, provinces, factions, parties, organisations, dates.
-priv fn Lines.of_world(mut lines: Lines, mut x: script.texts.Expander) {
-    let texts = lines.ask.texts
+priv fn of_world(ask: Ask, mut lines: Lines, mut x: script.texts.Expander) {
+    let texts = ask.texts
     let world = texts.given.world
     let rows = world.rows
-    let turn = lines.ask.hour.turn
+    let turn = ask.hour.turn
     for slot in slots_of(world) {
         lines.put("nc$slot", [try texts.country_name(slot, false), try texts.country_name(slot, true), try texts.country_adjective(slot), try texts.country_tag(mut x, slot), try texts.country_marked_name(mut x, slot)])
     }
@@ -96,15 +95,16 @@ priv fn Lines.of_world(mut lines: Lines, mut x: script.texts.Expander) {
     lines.put("nd0", dates)
 }
 
-priv fn Lines.of_designs(mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
-    let read = lines.ask.read
+priv fn of_designs(ask: Ask, mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
+    let read = ask.read
     let tags = match (try script.texts.variants.Tags.read(frame)) { .Ok(own) => own, .Err(why) => return lines.put("nv0", [no(why.why.clone())]) }
     let .Ok(units) = read.beside.units else { return lines.put("nv0", [no(if read.beside.units is .Err(why) { why.clone() } else { "" })]) }
     let rows: Vec<record.tables.domains.economy.VariantDefinitionRow> = match (try frame.complete<record.tables.domains.economy.VariantDefinitionRow>()) { .Ok(own) => own, .Err(why) => return lines.put("nv0", [no(why.why.clone())]) }
     let words = script.texts.variants.Words { localisation: read.localisation, recorded: read.recorded }
     let refusals = script.texts.Refusals.default()
-    let vocabulary = lines.ask.texts.given.words
+    let vocabulary = ask.texts.given.words
     let orders: Vec<script.texts.variants.Order> = []
+    let tokens = try script.texts.sub_units.Sources.read(frame, links)
     for row in rows {
         let raw = match (try script.texts.variants.RawVariant.of(row, tags, frame)) { .Ok(own) => own, .Err(why) => return lines.put("nv0", [no(why.why.clone())]) }
         let (name, kind) = raw.names(words, mut refusals)
@@ -130,15 +130,25 @@ priv fn Lines.of_designs(mut lines: Lines, frame: record.derive.Frame, links: re
             ok("${game.text.quoted(raw.token)} ${game.text.quoted(raw.display_name)} ${game.text.quoted(raw.suffix)} ${raw.append} ${debug_option(raw.name_tag)} ${debug_option(raw.type_tag)} ${debug_pairs(raw.refusals)}")
             ok(debug_option(tags.tag_of(row.creator_link)))
             shape
+            spelled_type(units, tokens, row)
         ])
     }
     for owner in [1i32, 5] {
         let sorted = orders.clone()
-        sorted.sort_by({ left, right => match left.compare(right, owner, owner) { .Equal => left.id.cmp(right.id), other => other } })
+        sorted.sort_by { left, right =>
+            let first = left.compare(right, owner, owner)
+            if first == .Equal { left.id.cmp(right.id) } else { first }
+        }
         lines.put("nw$owner", [ok(std.text.join(["${own.id}" for own in sorted], " "))])
     }
 }
 
+priv fn spelled_type(units: script.texts.sub_units.Content, tokens: Result<script.texts.sub_units.Sources, content.Refused>, row: record.tables.domains.economy.VariantDefinitionRow) -> Result<str, content.Refused> {
+    match tokens {
+        .Err(why) => .Err(why.clone())
+        .Ok(own) => match (try own.names()) { .Err(failure) => no(failure.why.clone()), .Ok(names) => try units.equipment_key(names, row) }
+    }
+}
 priv fn group_told(own: script.texts.sub_units.Group) -> str {
     let identity = match own.identity { .Global(token) => "Global($token)", .Local { country, token } => "Local { country: $country, token: $token }" }
     "$identity ${own.subunit.key} ${own.count} [${std.text.join(["(${game.text.quoted(need.0)}, ${need.1})" for need in own.requirements], ", ")}]"
@@ -159,8 +169,8 @@ priv fn needs_told(units: Result<script.texts.sub_units.Content, str>, sources: 
         }
     }
 }
-priv fn Lines.of_templates(mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
-    let read = lines.ask.read
+priv fn of_templates(ask: Ask, mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
+    let read = ask.read
     if (try frame.complete<record.tables.domains.presentation.DivisionTemplateIconRow>()) is .Ok(rows) {
         let sources = try script.texts.sub_units.Sources.read(frame, links)
         for row in rows {
@@ -188,8 +198,8 @@ priv fn ruling_of(frame: record.derive.Frame) -> script.texts.countries.RulingGr
     }
 }
 priv fn yes_or_no(answer: Result<bool, content.Refused>) -> Result<str, content.Refused> { match answer { .Ok(held) => ok("$held"), .Err(why) => .Err(why.clone()) } }
-priv fn Lines.of_countries(mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
-    let read = lines.ask.read
+priv fn of_countries(ask: Ask, mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
+    let read = ask.read
     let wars = invalid(try script.texts.countries.CivilWars.read(frame, links))
     let looks = (try frame.complete<record.tables.domains.presentation.CountryAppearanceRow>()).ok() ?? []
     let countries = (try frame.complete<record.tables.domains.world.CountryRow>()).ok() ?? []
@@ -226,25 +236,24 @@ priv fn Lines.of_countries(mut lines: Lines, frame: record.derive.Frame, links: 
     }
 }
 
-priv fn Lines.of_units(mut lines: Lines, frame: record.derive.Frame) {
-    let read = lines.ask.read
+priv fn of_units(ask: Ask, mut lines: Lines, frame: record.derive.Frame) {
+    let read = ask.read
     let words = script.texts.variants.Words { localisation: read.localisation, recorded: read.recorded }
-    let legacy: Option<view content.texts.division_names.Database> = if read.beside.names is .Ok(own) { .Some(own) } else { .None }
     if (try frame.complete<record.tables.domains.land.DivisionStatusRow>()) is .Ok(rows) {
-        for row in rows { lines.put("na${lower_hex(row.division)}", [try script.texts.units.army_name(row.division, row.name, row.naming, words, legacy)]) }
+        for row in rows { lines.put("na${lower_hex(row.division)}", [try script.texts.units.army_name(row.division, row.name, row.naming, words, read.beside.lists())]) }
     }
     if (try frame.complete<record.tables.domains.presentation.TaskForceCounterInputRow>()) is .Ok(rows) {
         for row in rows { lines.put("nu${lower_hex(row.task_force)}", [try script.texts.units.task_force_name(row, words)]) }
     }
     if (try frame.complete<record.tables.domains.land.DivisionHistoryRow>()) is .Ok(rows) {
         for row in rows {
-            if row.division % 7 != lines.ask.hour.turn % 7 { continue }
+            if row.division % 7 != ask.hour.turn % 7 { continue }
             let key = try script.texts.units.event_key(row)
             let date = script.texts.units.event_date(row.hour)
             let arguments = script.texts.units.event_arguments(row, "Somebody", "Somewhere", "Some place", date)
             let answers: Vec<Result<str, content.Refused>> = match key {
-                .Ok(own) => [ok(std.text.from_utf8_lossy(own)), ok(date.clone()), try lines.ask.texts.localised_with(own, arguments)]
-                .Err(why) => [.Err(why), ok(date.clone()), .Err(why)]
+                .Ok(own) => [ok(std.text.from_utf8_lossy(own)), ok(date.clone()), try ask.texts.localised_with(own, arguments)]
+                .Err(why) => [no(why.why.clone()), ok(date.clone()), no(why.why.clone())]
             }
             lines.put("ne${lower_hex(row.division)}.${row.list}.${row.ordinal}", answers)
         }
@@ -254,9 +263,9 @@ priv fn Lines.of_units(mut lines: Lines, frame: record.derive.Frame) {
     lines.put("ne0", lists)
 }
 
-priv fn Lines.of_organisations(mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
-    let beside = lines.ask.read.beside
-    let given = lines.ask.texts.given
+priv fn of_organisations(ask: Ask, mut lines: Lines, frame: record.derive.Frame, links: record.derive.Links) {
+    let beside = ask.read.beside
+    let given = ask.texts.given
     let .Ok(rows) = (try frame.complete<record.tables.domains.economy.IndustrialOrganisationRow>()) else { return }
     let .Ok(all) = (try frame.complete<record.tables.domains.economy.IndustrialOrganisationDetailsRow>()) else { return }
     let rules = invalid(try script.texts.organisations.ModifierRules.read(frame))
@@ -278,15 +287,15 @@ priv fn Lines.of_organisations(mut lines: Lines, frame: record.derive.Frame, lin
     }
 }
 
-priv fn Lines.of_laws(mut lines: Lines) {
-    let hour = lines.ask.hour
-    match lines.ask.read.beside.laws {
+priv fn of_laws(ask: Ask, mut lines: Lines) {
+    let hour = ask.hour
+    match ask.read.beside.laws {
         .Err(why) => lines.put("nl0", [no(why.clone())])
         .Ok(laws) => laws.definitions.for_each { token, law =>
             let answers: Vec<Result<str, content.Refused>> = []
             for (a, b) in [(0u64, 0u64), (0, 1), (3, 3), (4, 9)] {
                 let e = script.triggers.Evaluator.new()
-                answers.push(match (try script.texts.rules.law_admitted(lines.ask.texts.given, mut e, law, hour.country(a + hour.turn), hour.country(b + hour.turn))) { .Ok(held) => ok("$held"), .Err(why) => no(why.message.clone()) })
+                answers.push(match (try script.texts.rules.law_admitted(ask.texts.given, mut e, law, hour.country(a + hour.turn), hour.country(b + hour.turn))) { .Ok(held) => ok("$held"), .Err(why) => no(why.message.clone()) })
             }
             lines.put("nl$token", answers)
         }

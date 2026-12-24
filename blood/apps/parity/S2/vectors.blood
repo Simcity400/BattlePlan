@@ -90,8 +90,7 @@ priv fn named(p: [str]) -> str {
 priv fn army(read: Read, p: [str]) -> str {
     let naming = record.tables.base.NameOperands { kind: small(p[6]), order: small(p[3]), ordered: positive(p[4]).to_u8(), programmatic: positive(p[5]).to_u8(), custom: some(p[1]) ?? [], group: some(p[2]) ?? [] }
     let words = script.texts.variants.Words { localisation: read.localisation, recorded: read.recorded }
-    let legacy: Option<view content.texts.division_names.Database> = if read.beside.names is .Ok(own) { .Some(own) } else { .None }
-    match (try script.texts.units.army_name(7, .NotRecorded, .Value(.Some(naming)), words, legacy)) { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why.why)})" }
+    match (try script.texts.units.army_name(7, .NotRecorded, .Value(.Some(naming)), words, read.beside.lists())) { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why.why)})" }
 }
 priv fn built(p: [str]) -> str {
     let row: record.tables.domains.intelligence.CharacterRow = record.rows.Row.blank(uint.U128.from_u64(9))
@@ -161,14 +160,15 @@ priv fn units_told(units: script.texts.sub_units.Content, p: [str]) -> str {
     }
 }
 priv fn debug_number(own: Option<i64>) -> str { if own is .Some(value) { "Some($value)" } else { "None" } }
+priv fn adjuster_told(own: content.script.terrain.TerrainAdjuster) -> str { "TerrainAdjuster { movement: ${own.movement}, attack: ${own.attack}, defence: ${own.defence} }" }
 priv fn unit_told(own: script.texts.sub_units.SubUnit) -> str {
     let sheet = own.sheet
     let grants = ["Grant { category: ${game.text.quoted(grant.category)}, add: ${grant.add}, words: ${debug_pairs(grant.words)} }" for grant in sheet.grants]
-    let adjusters = ["(${game.text.quoted(one.0)}, TerrainAdjuster { movement: ${one.1.movement}, attack: ${one.1.attack}, defence: ${one.1.defence} })" for one in sheet.adjusters]
+    let adjusters = ["(${game.text.quoted(one.0)}, ${adjuster_told(one.1)})" for one in sheet.adjusters]
     let refused = ["Refusal { field: ${game.text.quoted(one.field)}, why: ${game.text.quoted(one.why)} }" for one in sheet.refused]
     let parachuted = match own.can_be_parachuted { .Ok(held) => "Ok($held)", .Err(why) => "Err(${game.text.quoted(why)})" }
     let first = "${own.key} ${game.text.quoted(own.sprite)} ${own.category} ${debug_number(if own.model_priority is .Some(value) { .Some(value.to_i64()) } else { .None })} $parachuted"
     let lists = "categories: ${debug_list(sheet.categories)}, essential: ${debug_list(sheet.essential)}, battalion_groups: ${debug_list(sheet.battalion_groups)}, grants: [${std.text.join(grants, ", ")}], transport: ${debug_option(sheet.transport)}"
     let last = "own_fuel_consumption: ${debug_number(sheet.own_fuel_consumption)}, deployment_cost: ${sheet.deployment_cost}, adjusters: [${std.text.join(adjusters, ", ")}], refused: [${std.text.join(refused, ", ")}]"
-    "$first Sheet { words: ${debug_pairs(sheet.words)}, combat_width: ${sheet.combat_width}, manpower: ${sheet.manpower}, training_time: ${sheet.training_time}, group: ${debug_option(sheet.group)}, $lists, $last }"
+    "$first Sheet { words: ${debug_pairs(sheet.words)}, combat_width: ${sheet.combat_width}, manpower: ${sheet.manpower}, training_time: ${sheet.training_time}, group: ${debug_option(sheet.group)}, $lists, $last } [${std.text.join([adjuster_told(sheet.adjuster(name)) for name in ["Forest", "river", "nothing"]], ", ")}]"
 }

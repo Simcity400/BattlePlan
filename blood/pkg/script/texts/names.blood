@@ -5,9 +5,21 @@ pub struct Names {
     /// The rows that names are made of.
     frame: record.derive.Frame
     naming: Result<record.derive.names.NamingOperands, record.Invalid>
+    /// Nothing: no hour so far had one.
+    balances: Option<Balances>
 }
 
-pub fn Names.of(world: script.triggers.World) -> Names {
+/// What texts need of an hour beside its world. `key_names` are those that `own` was read with.
+pub fn Names.read(layers: content.layers.Layers, key_names: content.script.key_names.KeyNames, own: Content, world: script.triggers.World) -> Names needs { content.Reading } { Names.after(Names.of(world), layers, key_names, own, world) }
+/// The same when there are names of another hour that nobody needs any more: what has not changed is taken over.
+pub fn Names.after(move before: Names, layers: content.layers.Layers, key_names: content.script.key_names.KeyNames, own: Content, world: script.triggers.World) -> Names needs { content.Reading } {
+    let Names { balances, .. } = move before
+    let names = Names.of(world)
+    names.balances = own.balances_at(move balances, layers, key_names, world)
+    names
+}
+/// Without the balances of power, which are read from files.
+fn Names.of(world: script.triggers.World) -> Names {
     let rows = world.rows
     let frame = record.derive.Frame.empty(world.hour())
     frame.put(held_of(world, .Countries, rows.countries))
@@ -18,7 +30,7 @@ pub fn Names.of(world: script.triggers.World) -> Names {
     frame.put(held_of(world, .Autonomy, rows.autonomy))
     frame.put(held_of(world, .ReservedCountryNaming, rows.reserved_country_naming))
     let naming = try record.derive.names.NamingOperands.read(frame)
-    Names { frame, naming }
+    Names { frame, naming, balances: .None }
 }
 fn held_of<T: record.rows.Row>(world: script.triggers.World, table: record.tables.Table, rows: [T]) -> record.derive.Held {
     let stand: record.derive.Stand = match world.rows.state(table) {

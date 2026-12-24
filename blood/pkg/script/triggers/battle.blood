@@ -57,8 +57,8 @@ pub struct Battle {
     pub frontage_full: Result<bool, str>
     pub participants: Vec<Participant>
     pub crosses_river: Option<bool>
-    /// Whether a battalion is artillery, by its name in small letters, or why the content can't say.
-    pub artillery: Result<Map<Vec<u8>, bool>, str>
+    /// The content's kinds of battalions, or why they can't be read at all.
+    pub sub_units: Result<view content.script.sub_units.SubUnits, view str>
     pub tactics: Tactics
 }
 
@@ -160,15 +160,14 @@ priv fn Evaluator.battle_has_part(mut e: Evaluator, given: Given, battle: Battle
     false
 }
 priv fn Evaluator.battle_artillery(mut e: Evaluator, given: Given, battle: Battle, place: Place) -> bool fails { Failure } {
-    if battle.artillery is .Err(why) { fail e.battle_refusal(given, place, why) }
+    let kinds = match battle.sub_units { .Ok(kinds) => kinds, .Err(why) => fail e.battle_refusal(given, place, "the content's sub-unit database is unreadable: $why") }
     let total: i64 = 0
     let artillery: i64 = 0
     for unit in battle.participants {
         let count: i64 = 0
         for (units, name) in e.battle_parts(given, place, unit)? {
             count = count.wrapping_add(units)
-            let known: Option<bool> = if battle.artillery is .Ok(kinds) { kinds.get_cloned(content.parser.lower(name)) } else { .None }
-            let .Some(own) = known else { fail e.battle_refusal(given, place, "sub-unit ${lossy(name)} is absent from the content") }
+            let own = kinds.artillery(name) catch { content.Refused { why } => fail e.battle_refusal(given, place, why) }
             if own { artillery = artillery.wrapping_add(units) }
         }
         if count > 32_767 { fail e.battle_refusal(given, place, "division ${unit.unit} holds $count sub-units, beyond the proved signed16 grid-count bound") }
@@ -197,12 +196,15 @@ priv fn Evaluator.tactic_known(mut e: Evaluator, given: Given, battle: Battle, o
     let shown = lossy(operand)
     let rows = given.world.rows.lexical_tokens.view_of()
     let spelled: Vec<u64> = []
-    if given.world.lists.tokens.of(mut e.notes)?.first.index_of_slice_opt(content.parser.lower(operand)) is .Some(entry) {
-        let held = given.world.lists.tokens.of(mut e.notes)?.first.values_view()[entry]
-        spelled.push(held.0.to_u64())
-        if held.1 != held.0 { spelled.push(held.1.to_u64()) }
+    given.world.each_called(.Tokens, operand, { at =>
+        spelled.push(at)
+        spelled.len() < 2
+    })
+    if spelled.is_empty() {
+        // A word may only be missing here, while one that was read is what it is.
+        if given.world.rows.state(.LexicalTokens).refusal(.LexicalTokens, given.world.hour()) is .Some(why) { fail e.notes.refuse("$shown is not in the recorded lexical dictionary, which is not the whole dictionary (LexicalTokens is not complete this hour: $why), so the spelling the trigger looks up is unknown") }
+        fail e.notes.refuse("$shown is not in the recorded lexical dictionary, though the trigger's reader interns it")
     }
-    if spelled.is_empty() { fail e.notes.refuse("$shown is not in the recorded lexical dictionary, though the trigger's reader interns it") }
     if spelled.len() > 1 { fail e.notes.refuse("$shown is spelled by tokens ${rows[spelled[0]].token} and ${rows[spelled[1]].token} in the recorded lexical dictionary, so which the trigger's reader interns is unknown") }
     let stored = rows[spelled[0]].literal.view_of()
     if battle.tactics.refused is .Some(why) { fail e.notes.refuse("the tactic name registry is incomplete: $why") }

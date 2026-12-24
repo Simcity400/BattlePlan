@@ -248,7 +248,7 @@ priv fn Texts.manpower(texts: Texts, mut x: Expander, slot: u32) -> i32 fails { 
         if state.controller == 0 { continue }
         let .Some(controller) = texts.given.world.slot(mut x.notes, state.controller) else { fail refused("GetManpower: state ${state.id}'s controller ${state.controller} is unresolved") }
         if controller != slot { continue }
-        if texts.given.world.members_of(state.id).is_empty() { fail refused("GetManpower: no province names state ${state.id} as its state, so whether it is in the controlled-state array (states without provinces are excluded) is unknown") }
+        if !texts.given.world.has_members(state.id) { fail refused("GetManpower: no province names state ${state.id} as its state, so whether it is in the controlled-state array (states without provinces are excluded) is unknown") }
         total = total.wrapping_add(state.manpower_available)
     }
     total

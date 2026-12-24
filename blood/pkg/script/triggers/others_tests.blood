@@ -110,17 +110,16 @@ test "what an effect does to a temporary variable, for its tooltip" {
 }
 
 test "one side of a battle" {
-    let kinds: Map<Vec<u8>, bool> = Map.new()
-    kinds.insert(std.bytes.of_str("infantry"), false)
-    kinds.insert(std.bytes.of_str("artillery"), true)
+    let words = battle_words()
+    let kinds = content.script.sub_units.SubUnits.default()
+    kinds.read(words, std.bytes.of_str("sub_units = { infantry = { } artillery = { is_artillery_brigade = yes } }"), "common/units/made.txt")
     let participants = [Participant { unit, missing: .None, hardness: .Some(hardness), categories: 1, parts: .Ok([(6, std.bytes.of_str("infantry")), (2, std.bytes.of_str("artillery"))]) } for (unit, hardness) in [(1u64, 30_000i64), (2, 60_000)]]
     let battle = Battle {
         country: .Ok(GER), attacks: true, phase: 2, has_reserves: false, skill: 4, other_skill: 2, traits: .Nobody, terrain: .Some(std.bytes.of_str("forest"))
-        terrains: [std.bytes.of_str("forest"), std.bytes.of_str("plains")], province: 10, victory_points: .Some(5), frontage_full: .Ok(true), participants, crosses_river: .Some(true), artillery: .Ok(kinds), tactics: Tactics.default()
+        terrains: [std.bytes.of_str("forest"), std.bytes.of_str("plains")], province: 10, victory_points: .Some(5), frontage_full: .Ok(true), participants, crosses_river: .Some(true), sub_units: .Ok(kinds), tactics: Tactics.default()
     }
     let world = sample_world()
     let facts = sample_facts()
-    let words = battle_words()
     let code = Code.new(.Caller)
     let given = Given { world, facts, words, battle: .Some(battle), code }
     let truths: Vec<str> = []
@@ -174,4 +173,26 @@ test "reasons are told in order, each once, and an index says what was missing w
     let _ = try world.overlord(mut notes, GER)
     assert notes.end_capture().len() > 0
     assert subject(.CountryLinks, "canonical_slot", .Some(.Country(4))).ends_with(", canonical slot of country 4")
+}
+
+test "an organisation whose country nobody knows has a FROM that nobody knows" {
+    let rows = sample_rows()
+    let reference = (7u64 << 32) | 79
+    let row: record.tables.domains.economy.IndustrialOrganisationRow = record.rows.Row.blank(uint.U128.from_u64(reference))
+    row.country = 99
+    row.owner = 99
+    row.token = token_called("made_org")
+    rows.industrial_organisations.push(row)
+    let world = World.of(rows)
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
+    let said: Vec<str> = []
+    for text in ["FROM = { has_war = yes }", "NOT = { FROM = { has_war = yes } }"] {
+        let e = Evaluator.new()
+        let items = sample_items(text)
+        said.push(match (try e.organisation_conditions(given, reference, [(.Visible, items.view_of())])) { .Ok(held) => "$text: $held", .Err(why) => if why.why().contains("FROM is not known here") { "unknown" } else { why.why() } })
+    }
+    assert std.text.join(said, "; ") == "unknown; unknown"
 }

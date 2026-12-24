@@ -1,315 +1,356 @@
+/// What is worked out of the rows when a trigger first asks for it.
 namespace script.triggers
 
-priv fn unmade<T>() -> Index<T> { indexed<T>({ mut notes => .Err(notes.refuse("not made yet")) }) }
+/// Which words a list finds.
+@derive(Copy, Eq)
+enum Wordlist {
+    /// The tokens of the game's lexer.
+    Tokens
+    /// The names of script variables.
+    Variables
+    Technologies
+    /// The words that scripts call characters.
+    Characters
+}
 
+struct Lists {
+    tokens: Late
+    variables: Late
+    technologies: Late
+    characters: Late
+    /// The countries in the order of their tags.
+    tags: Late
+    /// Every state with the places of its provinces.
+    members: Late
+    /// For the place of each province: how many provinces the area of its controller has.
+    area_sizes: Late
+    /// For each of `World.countries`: how many states it owns and controls.
+    owned_controlled: Late
+    /// Every character with the places of the commanders he is.
+    commanders: Late
+    /// Every country with the places of its groups that hang under one of its theatres.
+    invasion_groups: Late
+    /// For each ideology the place of the last party that has it.
+    ideologies: Late
+    /// For each of `LINKED` the first row that names a country no link holds.
+    strays: Late
+}
 fn Lists.none() -> Lists {
     Lists {
-        tokens: unmade(), variable_names: unmade(), factions: unmade(), wars: unmade(), overlords: unmade(), technologies: unmade(), projects: unmade(), parties: unmade()
-        ruling: unmade(), elections: unmade(), country_modifiers: unmade(), state_modifiers: unmade(), members: std.BTreeMap.new(), state_levels: unmade(), province_levels: unmade()
-        area_sizes: unmade(), owned_controlled: unmade(), opinions: unmade(), invasions: unmade(), appearances: unmade(), leaders_of: Map.new(), named_characters: Named.none()
-        capitals: unmade(), overlord_values: unmade(), owned: unmade(), strays: Strays.default()
+        tokens: Late.room(0), variables: Late.room(0), technologies: Late.room(0), characters: Late.room(0), tags: Late.room(0), members: Late.room(0), area_sizes: Late.room(0), owned_controlled: Late.room(0)
+        commanders: Late.room(0), invasion_groups: Late.room(0), ideologies: Late.room(0), strays: Late.room(0)
     }
 }
 
-/// `world` has everything but the lists.
-fn Lists.of(world: World) -> Lists {
-    let lists = Lists.none()
-    lists.tokens = indexed({ mut notes => try token_spellings(world, mut notes) })
-    lists.variable_names = indexed({ mut notes => try variable_names(world, mut notes) })
-    lists.factions = indexed({ mut notes => try factions(world, mut notes) })
-    lists.wars = indexed({ mut notes => try wars(world, mut notes) })
-    lists.overlords = indexed({ mut notes => try overlords(world, mut notes) })
-    lists.technologies = indexed({ mut notes => try technologies(world, mut notes) })
-    lists.projects = indexed({ mut notes => try completed_projects(world, mut notes) })
-    lists.parties = indexed({ mut notes => try parties(world, mut notes) })
-    lists.ruling = indexed({ mut notes => try ruling_parties(world, mut notes) })
-    lists.elections = indexed({ mut notes => try elections(world, mut notes) })
-    lists.country_modifiers = indexed({ mut notes => try country_modifiers(world, mut notes) })
-    lists.state_modifiers = indexed({ mut notes => try state_modifiers(world, mut notes) })
-    for province in world.rows.provinces {
-        let held = lists.members.remove(province.state) ?? []
-        held.push(province.id)
-        lists.members.insert(province.state, held)
+/// The tables whose rows name countries, as far as somebody asks whether one of them names an unknown one.
+priv const LINKED: [record.tables.Table; 16] = [
+    .FactionMembers, .WarRelations, .Subjects, .Projects, .PoliticalParties, .Politics, .DynamicModifiers, .RelationOpinions, .LandTheatres, .CountryAppearance,
+    .CountryCounterInputs, .CompletedFocuses, .PartyLeaders, .CountryCharacters, .ActiveIdeas, .ResearchTechnologies
+]
+
+/// What two hours have in common.
+struct Unchanged {
+    /// Of each of `TABLES` whether nothing in it has changed.
+    tables: Vec<bool>
+    /// Whether every state has the provinces it had.
+    members: bool
+}
+fn Unchanged.nothing() -> Unchanged { Unchanged { tables: Vec.filled(TABLES.len(), false), members: false } }
+fn Unchanged.holds(same: Unchanged, tables: [record.tables.Table]) -> bool { std.slice.all(tables, { table => same.tables[place_of(table)] }) }
+
+/// The list of the hour before, or room for a new one.
+priv fn again(move before: Late, same: bool, room: u64) -> Late { if same { before } else { Late.room(room) } }
+
+/// Lists for these rows. What `before` has made out of tables that are the same stays.
+fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
+    let Lists { tokens, variables, technologies, characters, tags, members, area_sizes, owned_controlled, commanders, invasion_groups, ideologies, strays } = move before
+    let countries = rows.countries.len()
+    let linked = Late.room(LINKED.len())
+    // Which wars go on depends on the hour itself.
+    for at in 0..LINKED.len() { if strays.len() > 0 && same.holds([.CountryLinks, LINKED[at]]) && LINKED[at] != .WarRelations && LINKED[at] != .Subjects { linked.set(at, strays.at(at)) } }
+    Lists {
+        tokens: again(move tokens, same.holds([.LexicalTokens]), room_for_words(rows.lexical_tokens.len()))
+        variables: again(move variables, same.holds([.ScriptVariableNames]), room_for_words(rows.script_variable_names.len()))
+        technologies: again(move technologies, same.holds([.TechnologyDefinitions]), room_for_words(rows.technology_definitions.len()))
+        characters: again(move characters, same.holds([.Characters, .LexicalTokens]), room_for_words(rows.characters.len()))
+        tags: again(move tags, same.holds([.Countries]), countries)
+        members: again(move members, same.members, rows.provinces.len())
+        area_sizes: again(move area_sizes, same.holds([.Provinces]), rows.provinces.len())
+        owned_controlled: again(move owned_controlled, same.holds([.Provinces, .States, .Countries, .CountryLinks]), countries)
+        commanders: again(move commanders, same.holds([.UnitLeaders]), rows.unit_leaders.len())
+        invasion_groups: again(move invasion_groups, same.holds([.OrdersGroups, .LandTheatres, .CountryLinks]), rows.orders_groups.len())
+        ideologies: again(move ideologies, same.holds([.PoliticalParties]), rows.political_parties.len())
+        strays: linked
     }
-    lists.state_levels = indexed({ mut notes => try building_levels(world, mut notes, .StateBuildings) })
-    lists.province_levels = indexed({ mut notes => try building_levels(world, mut notes, .ProvinceBuildings) })
-    lists.area_sizes = indexed({ mut notes => try area_sizes(world, mut notes) })
-    let members = lists.members.clone()
-    lists.owned_controlled = indexed({ mut notes => try owned_controlled(world, mut notes, members) })
-    lists.opinions = indexed({ mut notes => try opinions(world, mut notes) })
-    lists.invasions = indexed({ mut notes => try invasion_groups(world, mut notes) })
-    lists.appearances = indexed({ mut notes => try appearances(world, mut notes) })
-    for at in 0..world.rows.unit_leaders.len() {
-        let character = world.rows.unit_leaders[at].character_id
-        let first = lists.leaders_of.get_cloned(character)
-        lists.leaders_of.insert(character, if first is .Some(held) { (held.0, true) } else { (at, false) })
+}
+
+/// The word at a place of a list; none if there is no telling.
+priv fn World.word_at(world: World, list: Wordlist, at: u64) -> Option<[u8]> from { world } {
+    let rows = world.rows
+    match list {
+        .Tokens => .Some(rows.lexical_tokens[at].literal.view_of())
+        .Variables => .Some(rows.script_variable_names[at].name.view_of())
+        .Technologies => .Some(content.parser.c_string(rows.technology_definitions[at].id))
+        .Characters => world.script_name(rows.characters[at])
     }
-    lists.named_characters = Named.of(world)
-    lists.capitals = indexed({ mut notes =>
-        let held = [(row.country, row.capital) for row in world.rows.politics]
-        .Ok(country_values(world, mut notes, .Politics, held))
+}
+priv fn World.count_of(world: World, list: Wordlist) -> u64 {
+    match list { .Tokens => world.rows.lexical_tokens.len(), .Variables => world.rows.script_variable_names.len(), .Technologies => world.rows.technology_definitions.len(), .Characters => world.rows.characters.len() }
+}
+priv fn World.words(world: World, list: Wordlist) -> view Late from { world } {
+    let late: view Late = match list { .Tokens => world.lists.tokens, .Variables => world.lists.variables, .Technologies => world.lists.technologies, .Characters => world.lists.characters }
+    if late.is_made() { return late }
+    let table: Vec<u64> = Vec.filled(late.len(), 0u64)
+    let short = false
+    for at in 0..world.count_of(list) {
+        if world.word_at(list, at) is .Some(word) { put_word(mut table, word_hash(word), at) } else if world.rows.characters[at].name_token_id > 0 { short = true }
+    }
+    late.make(table, short)
+    late
+}
+/// Visits the places of a word in the order of the rows, whatever the case of its letters, until `visit` says that it is enough. A script
+/// variable has to be written exactly so.
+fn World.each_called(world: World, list: Wordlist, name: [u8], visit: (u64) -> bool) {
+    world.words(list).each_word(word_hash(name), { at =>
+        let same = if world.word_at(list, at) is .Some(word) { if list == .Variables { word == name } else { content.parser.same_word(word, name) } } else { false }
+        !same || visit(at)
     })
-    lists.overlord_values = indexed({ mut notes =>
-        let held = [(row.country, row.overlord) for row in world.rows.country_appearance]
-        .Ok(country_values(world, mut notes, .CountryAppearance, held))
+}
+/// The first and the last place of a word.
+fn World.places_called(world: World, list: Wordlist, name: [u8]) -> Option<(u64, u64)> {
+    let found: Option<(u64, u64)> = .None
+    world.each_called(list, name, { at =>
+        found = .Some(if found is .Some(own) { (own.0, at) } else { (at, at) })
+        true
     })
-    lists.owned = indexed({ mut notes =>
-        let held = [(row.country, row.owned_state_count) for row in world.rows.country_counter_inputs]
-        .Ok(country_values(world, mut notes, .CountryCounterInputs, held))
+    found
+}
+/// Whether a character has no word that scripts could call him.
+fn World.has_nameless(world: World) -> bool { world.words(.Characters).is_short() }
+
+/// The slot of the country with this tag. Of several the last counts.
+fn World.slot_tagged(world: World, tag: str) -> Option<u32> {
+    if !world.lists.tags.is_made() {
+        let tagged: Vec<(str, u64)> = [(lossy(world.rows.countries[world.countries[at].1.to_u64()].tag), at) for at in 0..world.countries.len()]
+        tagged.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+        let order = [own.1 for own in tagged]
+        world.lists.tags.make(order, false)
+    }
+    let low: u64 = 0
+    let high = world.countries.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if world.tag_at(world.lists.tags.at(middle)).cmp(tag) == .Greater { high = middle } else { low = middle + 1 }
+    }
+    if low == 0 { return .None }
+    let at = world.lists.tags.at(low - 1)
+    if world.tag_at(at) == tag { .Some(world.countries[at].0) } else { .None }
+}
+priv fn World.tag_at(world: World, at: u64) -> str { lossy(world.rows.countries[world.countries[at].1.to_u64()].tag) }
+
+/// Which provinces belong to a state in the recording, by number.
+pub fn World.members_of(world: World, state: u32) -> Vec<u32> {
+    let provinces: Vec<u32> = []
+    world.members().each_of(state, { at =>
+        provinces.push(world.rows.provinces[at].id)
+        true
     })
-    lists.strays = Strays {
-        focuses: first_stray(world, world.rows.completed_focuses, { row => row.country }), parties: first_stray(world, world.rows.political_parties, { row => row.country })
-        party_leaders: first_stray(world, world.rows.party_leaders, { row => row.country }), characters: first_stray(world, world.rows.country_characters, { row => row.country })
-        ideas: first_stray(world, world.rows.active_ideas, { row => row.country }), technologies: first_stray(world, world.rows.research_technologies, { row => row.country })
+    provinces
+}
+fn World.has_members(world: World, state: u32) -> bool {
+    let found = false
+    world.members().each_of(state, { _ =>
+        found = true
+        false
+    })
+    found
+}
+priv fn World.members(world: World) -> view Late from { world } {
+    let list = world.lists.members
+    if !list.is_made() {
+        let pairs = [owned(world.rows.provinces[at].state, at) for at in 0..world.rows.provinces.len()]
+        pairs.sort()
+        list.make(pairs, false)
     }
-    lists
+    list
 }
 
-/// Of tables that are sorted by country, the first row whose country no link holds.
-@derive(Default)
-struct Strays { focuses: Option<Stray>, parties: Option<Stray>, party_leaders: Option<Stray>, characters: Option<Stray>, ideas: Option<Stray>, technologies: Option<Stray> }
-@derive(Copy)
-struct Stray { at: u64, country: u32 }
-
-priv fn first_stray<T>(world: World, rows: [T], country_of: (T) -> u32) -> Option<Stray> {
-    let last: Option<u32> = .None
-    for at in 0..rows.len() {
-        let country = country_of(rows[at])
-        if last == .Some(country) { continue }
-        last = .Some(country)
-        if !world.links.contains(country) { return .Some(Stray { at, country }) }
-    }
-    .None
-}
-
-/// The rows of one country, as places from and until, in a table that is sorted by country.
-fn rows_of<T>(rows: [T], country: u32, country_of: (T) -> u32) -> (u64, u64) {
-    let r#from = std.slice.partition_point(rows, { row => country_of(row) < country })
-    (r#from, std.slice.partition_point(rows, { row => country_of(row) <= country }))
-}
-
-priv fn token_spellings(world: World, mut notes: Notes) -> TokenSpellings fails { Failure } {
-    world.whole(mut notes, .LexicalTokens)?
-    let rows = world.rows.lexical_tokens.view_of()
-    let first: Map<Vec<u8>, (u32, u32)> = Map.with_capacity(rows.len())
-    for at in 0..rows.len() {
-        let place = at.to_u32()
-        let word = content.parser.lower(rows[at].literal)
-        let held = first.get_cloned(word)
-        first.insert(word, if held is .Some(own) { (own.0, place) } else { (place, place) })
-    }
-    TokenSpellings { first }
-}
-priv fn variable_names(world: World, mut notes: Notes) -> Map<Vec<u8>, u32> fails { Failure } {
-    world.whole(mut notes, .ScriptVariableNames)?
-    let names: Map<Vec<u8>, u32> = Map.with_capacity(world.rows.script_variable_names.len())
-    for row in world.rows.script_variable_names { names.insert(row.name.clone(), row.id) }
-    names
-}
-
-priv fn factions(world: World, mut notes: Notes) -> Linked<std.BTreeMap<u32, u64>> fails { Failure } {
-    world.whole(mut notes, .FactionMembers)?
-    let out: Linked<std.BTreeMap<u32, u64>> = Linked { held: std.BTreeMap.new(), unresolved: .None }
-    for row in world.rows.faction_members {
-        if row.country == 0 { continue }
-        if world.slot(mut notes, row.country) is .Some(slot) { out.held.insert(slot, row.faction) } else { out.unresolved = .Some(world.unlinked(mut notes, "faction members")) }
-    }
-    out
-}
-priv fn wars(world: World, mut notes: Notes) -> Linked<std.BTreeSet<(u32, u32)>> fails { Failure } {
-    world.whole(mut notes, .WarRelations)?
-    let out: Linked<std.BTreeSet<(u32, u32)>> = Linked { held: std.BTreeSet.new(), unresolved: .None }
-    for row in world.rows.war_relations {
-        if !content.tables.ongoing(row.start_hour, row.end_hour, world.hour()) { continue }
-        let first = world.slot(mut notes, row.first_country)
-        let second = world.slot(mut notes, row.second_country)
-        if first is .Some(a) && second is .Some(b) { let _ = out.held.insert((std.num.min(a, b), std.num.max(a, b))) } else { out.unresolved = .Some(world.unlinked(mut notes, "war relations")) }
-    }
-    out
-}
-priv fn overlords(world: World, mut notes: Notes) -> Linked<std.BTreeMap<u32, u32>> fails { Failure } {
-    world.whole(mut notes, .Subjects)?
-    let out: Linked<std.BTreeMap<u32, u32>> = Linked { held: std.BTreeMap.new(), unresolved: .None }
-    for row in world.rows.subjects {
-        if !content.tables.ongoing(row.start_hour, row.end_hour, world.hour()) { continue }
-        let subject = world.slot(mut notes, row.subject)
-        let overlord = world.slot(mut notes, row.overlord)
-        if subject is .Some(own) && overlord is .Some(over) { out.held.insert(own, over) } else { out.unresolved = .Some(world.unlinked(mut notes, "subjects")) }
-    }
-    out
-}
-priv fn completed_projects(world: World, mut notes: Notes) -> Linked<std.BTreeSet<(u32, u32)>> fails { Failure } {
-    world.whole(mut notes, .Projects)?
-    let out: Linked<std.BTreeSet<(u32, u32)>> = Linked { held: std.BTreeSet.new(), unresolved: .None }
-    for row in world.rows.projects {
-        if row.completed == 0 { continue }
-        if world.slot(mut notes, row.owner) is .Some(slot) { let _ = out.held.insert((slot, row.definition_id)) } else { out.unresolved = .Some(world.unlinked(mut notes, "projects")) }
-    }
-    out
-}
-
-/// The parties of all countries by ideology.
-struct Parties {
-    ruling: std.BTreeMap<u32, u32>
-    unresolved: Option<Failure>
-    /// How each ideology is written.
-    names: std.BTreeMap<u32, Vec<u8>>
-    numbers: std.BTreeMap<Vec<u8>, u32>
-    members: std.BTreeSet<(u32, u32)>
-}
-priv fn parties(world: World, mut notes: Notes) -> Parties fails { Failure } {
-    world.whole(mut notes, .PoliticalParties)?
-    let out = Parties { ruling: std.BTreeMap.new(), unresolved: .None, names: std.BTreeMap.new(), numbers: std.BTreeMap.new(), members: std.BTreeSet.new() }
-    for row in world.rows.political_parties {
-        let before = out.names.replace(row.id, row.token.clone())
-        if before is .Some(other) && !content.parser.same_word(other, row.token) { fail notes.refuse("political parties ideology ID ${row.id} has conflicting tokens") }
-        let known = out.numbers.replace(content.parser.lower(row.token), row.id)
-        if known is .Some(other) && other != row.id { fail notes.refuse("political parties ideology ${lossy(row.token)} has conflicting native IDs") }
-        if world.slot(mut notes, row.country) is .Some(slot) {
-            let _ = out.members.insert((slot, row.id))
-            if row.is_ruling != 0 { out.ruling.insert(slot, row.id) }
-        } else { out.unresolved = .Some(world.unlinked(mut notes, "political parties")) }
-    }
-    out
-}
-priv fn ruling_parties(world: World, mut notes: Notes) -> Linked<std.BTreeMap<u32, Option<u32>>> fails { Failure } {
-    world.whole(mut notes, .Politics)?
-    let out: Linked<std.BTreeMap<u32, Option<u32>>> = Linked { held: std.BTreeMap.new(), unresolved: .None }
-    for row in world.rows.politics {
-        if world.slot(mut notes, row.country) is .Some(slot) { out.held.insert(slot, row.ruling_party) } else { out.unresolved = .Some(world.unlinked(mut notes, "politics")) }
-    }
-    out
-}
-priv fn elections(world: World, mut notes: Notes) -> Linked<std.BTreeMap<u32, record.rows.Recorded<bool>>> fails { Failure } {
-    world.whole(mut notes, .Politics)?
-    let out: Linked<std.BTreeMap<u32, record.rows.Recorded<bool>>> = Linked { held: std.BTreeMap.new(), unresolved: .None }
-    for row in world.rows.politics {
-        if world.slot(mut notes, row.country) is .Some(slot) { out.held.insert(slot, row.has_elections) } else { out.unresolved = .Some(world.unlinked(mut notes, "politics")) }
-    }
-    out
-}
-
-/// By country and name: whom the modifier is aimed at. And the names whose country is unknown.
-struct CountryModifiers { held: Map<(u32, Vec<u8>), Vec<(u32, i32)>>, unlinked: Map<Vec<u8>, u32> }
-priv fn country_modifiers(world: World, mut notes: Notes) -> CountryModifiers fails { Failure } {
-    world.whole(mut notes, .DynamicModifiers)?
-    let out = CountryModifiers { held: Map.new(), unlinked: Map.new() }
-    for row in world.rows.dynamic_modifiers {
-        if world.slot(mut notes, row.country) is .Some(slot) { out.held.push_entry((slot, row.token.clone()), (row.scope_country, row.scope_state)) } else { out.unlinked.insert(row.token.clone(), row.country) }
-    }
-    out
-}
-priv fn state_modifiers(world: World, mut notes: Notes) -> Map<(u32, Vec<u8>), Vec<(u32, i32)>> fails { Failure } {
-    world.whole(mut notes, .StateDynamicModifiers)?
-    let out: Map<(u32, Vec<u8>), Vec<(u32, i32)>> = Map.new()
-    for row in world.rows.state_dynamic_modifiers { out.push_entry((row.state, row.token.clone()), (row.scope_country, row.scope_state)) }
-    out
-}
-
-/// By place and kind of building.
-priv fn building_levels(world: World, mut notes: Notes, table: record.tables.Table) -> Map<(u32, u32), i32> fails { Failure } {
-    world.whole_hour(mut notes, table)?
-    let out: Map<(u32, u32), i32> = Map.new()
-    let rows = if table == .StateBuildings { world.rows.state_buildings.view_of() } else { world.rows.province_buildings.view_of() }
-    for row in rows {
-        let before = out.get_cloned((row.location, row.building_type)) ?? 0
-        out.insert((row.location, row.building_type), before.wrapping_add(row.level.to_i32()))
-    }
-    out
-}
-
-/// How many provinces each connected area of one controller has.
-priv fn area_sizes(world: World, mut notes: Notes) -> std.BTreeMap<u32, i32> fails { Failure } {
+/// For the place of each province: how many provinces the connected area of its controller has.
+fn World.area_sizes(world: World, mut notes: Notes) -> view Late from { world } fails { Failure } {
     world.whole(mut notes, .Provinces)?
-    let out: std.BTreeMap<u32, i32> = std.BTreeMap.new()
+    if world.lists.area_sizes.is_made() { return world.lists.area_sizes }
+    let areas: Vec<u32> = Vec.with_capacity(world.rows.provinces.len())
+    let sizes: Map<u32, u32> = Map.new()
     for province in world.rows.provinces {
         let area = match province.controller_area {
             .Value(.Some(area)) => area
             .Value(.None) => fail notes.input(.Provinces, "controller_area", .None, "controller-area capture unavailable")
             .NotRecorded => fail notes.input(.Provinces, "controller_area", .None, "controller area of provinces not recorded")
         }
-        if area != 0 {
-            let before = out.remove(area) ?? 0
-            out.insert(area, before.wrapping_add(1))
-        }
+        areas.push(area)
+        if area != 0 { sizes.insert(area, (sizes.get_cloned(area) ?? 0) + 1) }
     }
-    out
+    let own = [(sizes.get_cloned(area) ?? 0).to_u64() for area in areas]
+    world.lists.area_sizes.make(own, false)
+    world.lists.area_sizes
 }
-/// How many states each country owns and controls.
-priv fn owned_controlled(world: World, mut notes: Notes, members: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, i32> fails { Failure } {
+/// For each of `World.countries`: how many states it owns and controls.
+fn World.owned_controlled(world: World, mut notes: Notes) -> view Late from { world } fails { Failure } {
     world.whole(mut notes, .CountryLinks)?
     world.whole(mut notes, .Provinces)?
     world.whole(mut notes, .States)?
-    let out: std.BTreeMap<u32, i32> = std.BTreeMap.new()
+    if world.lists.owned_controlled.is_made() { return world.lists.owned_controlled }
+    let counts: Vec<u64> = Vec.filled(world.countries.len(), 0u64)
     for row in world.rows.states {
-        if row.owner == 0 || !members.contains(row.id) { continue }
+        if row.owner == 0 || !world.has_members(row.id) { continue }
         let owner = world.slot_in(mut notes, row.owner, "states")?
         if row.controller == 0 { continue }
-        if world.slot_in(mut notes, row.controller, "states")? == owner {
-            let before = out.remove(owner) ?? 0
-            out.insert(owner, before.wrapping_add(1))
-        }
+        if world.slot_in(mut notes, row.controller, "states")? == owner && world.country_at(owner) is .Some(at) { counts[at] += 1 }
     }
-    out
+    world.lists.owned_controlled.make(counts, false)
+    world.lists.owned_controlled
 }
-priv fn opinions(world: World, mut notes: Notes) -> Linked<Map<(u32, u32), i32>> fails { Failure } {
-    world.whole(mut notes, .CountryLinks)?
-    world.whole(mut notes, .RelationOpinions)?
-    let out: Linked<Map<(u32, u32), i32>> = Linked { held: Map.new(), unresolved: .None }
-    for row in world.rows.relation_opinions {
-        let owner = world.slot(mut notes, row.owner_country)
-        let target = world.slot(mut notes, row.target_country)
-        if owner is .Some(a) && target is .Some(b) { out.held.insert((a, b), row.opinion) } else { out.unresolved = .Some(world.unlinked(mut notes, "relation opinions")) }
+/// Every character with the places of the commanders he is.
+fn World.commanders(world: World) -> view Late from { world } {
+    let list = world.lists.commanders
+    if !list.is_made() {
+        let pairs = [owned(world.rows.unit_leaders[at].character_id, at) for at in 0..world.rows.unit_leaders.len()]
+        pairs.sort()
+        list.make(pairs, false)
     }
-    out
+    list
 }
-/// The army groups that hang under a theatre of a country, in the order of their numbers.
-priv fn invasion_groups(world: World, mut notes: Notes) -> Linked<std.BTreeMap<u32, Vec<u64>>> fails { Failure } {
+/// Every country with the places of its groups that hang under one of its theatres, in the order of their numbers.
+fn World.invasion_groups(world: World, mut notes: Notes) -> view Late from { world } fails { Failure } {
     world.whole(mut notes, .LandTheatres)?
-    let theatres: std.BTreeMap<u64, u32> = std.BTreeMap.new()
-    let out: Linked<std.BTreeMap<u32, Vec<u64>>> = Linked { held: std.BTreeMap.new(), unresolved: .None }
-    for row in world.rows.land_theatres {
-        if row.owner == 0 {
-            theatres.insert(row.id, 0)
-            continue
-        }
-        if world.slot(mut notes, row.owner) is .Some(owner) { theatres.insert(row.id, owner) } else { out.unresolved = .Some(world.unlinked(mut notes, "land theatres")) }
-    }
     world.whole(mut notes, .OrdersGroups)?
-    for group in world.rows.orders_groups {
+    if world.lists.invasion_groups.is_made() { return world.lists.invasion_groups }
+    let pairs: Vec<u64> = []
+    for at in 0..world.rows.orders_groups.len() {
+        let group = world.rows.orders_groups[at]
         if group.is_army_group != 0 || group.theatre_ordinal is .None { continue }
-        if theatres.get_cloned(group.theatre) is .Some(owner) {
-            let held = out.held.remove(owner) ?? []
-            held.push(group.handle)
-            out.held.insert(owner, held)
-        }
+        let .Some(theatre) = at_key(world.rows.land_theatres, uint.U128.from_u64(group.theatre)) else { continue }
+        let raw = world.rows.land_theatres[theatre].owner
+        let owner = if raw == 0 { 0 } else { world.link(raw) ?? { continue } }
+        pairs.push(owned(owner, at))
     }
-    out
+    pairs.sort()
+    world.lists.invasion_groups.make(pairs, false)
+    world.lists.invasion_groups
 }
-/// The place of each country's row.
-priv fn appearances(world: World, mut notes: Notes) -> Linked<std.BTreeMap<u32, u64>> fails { Failure } {
-    let out: Linked<std.BTreeMap<u32, u64>> = Linked { held: std.BTreeMap.new(), unresolved: .None }
-    for at in 0..world.rows.country_appearance.len() {
-        if world.slot(mut notes, world.rows.country_appearance[at].country) is .Some(slot) { out.held.insert(slot, at) } else { out.unresolved = .Some(world.unlinked(mut notes, "country appearance")) }
+/// For each ideology the place of the last party that has it.
+fn World.ideologies(world: World, mut notes: Notes) -> view Late from { world } fails { Failure } {
+    world.whole(mut notes, .PoliticalParties)?
+    if world.lists.ideologies.is_made() { return world.lists.ideologies }
+    let rows = world.rows.political_parties.view_of()
+    let found: Vec<u64> = []
+    for at in 0..rows.len() {
+        let known = found.find_index({ own => rows[own].id == rows[at].id })
+        if known is .Some(own) && !content.parser.same_word(rows[found[own]].token, rows[at].token) { fail notes.refuse("political parties ideology ID ${rows[at].id} has conflicting tokens") }
+        if found.find_index({ own => rows[own].id != rows[at].id && content.parser.same_word(rows[own].token, rows[at].token) }) is .Some(_) { fail notes.refuse("political parties ideology ${lossy(rows[at].token)} has conflicting native IDs") }
+        if known is .Some(own) { found[own] = at } else { found.push(at) }
     }
-    out
+    world.lists.ideologies.make(found, false)
+    world.lists.ideologies
+}
+/// The place of the last party that has the ideology.
+fn World.party_with(world: World, list: Late, wanted: (record.tables.domains.politics.PoliticalPartyRow) -> bool) -> Option<u64> {
+    for own in 0..list.len() {
+        let at = list.at(own)
+        if at == std.u64.MAX { return .None }
+        if wanted(world.rows.political_parties[at]) { return .Some(at) }
+    }
+    .None
 }
 
-/// Technologies by name, and what each country has finished.
-struct Technologies {
-    /// The first technology of each name.
-    first: Map<Vec<u8>, i32>
-    /// Every number that has a definition: whether the name's first definition is this one.
-    known: Map<i32, bool>
-}
-priv fn technologies(world: World, mut notes: Notes) -> Technologies fails { Failure } {
-    world.whole(mut notes, .TechnologyDefinitions)?
-    let out = Technologies { first: Map.new(), known: Map.new() }
-    for row in world.rows.technology_definitions {
-        let name = content.parser.lower(content.parser.c_string(row.id))
-        let held = out.first.get_cloned(name)
-        if held is .None { out.first.insert(name, row.database_index) }
-        out.known.insert(row.database_index, (held ?? row.database_index) == row.database_index)
+/// The first row of a table that names a country no link holds. `named`: whether such a row names anybody at all, 0 is nobody.
+@derive(Copy)
+struct Stray { at: u64, named: bool }
+priv const NO_STRAY: u64 = 1
+fn World.stray(world: World, table: record.tables.Table) -> Option<Stray> {
+    let place = std.slice.find_index(LINKED, { own => own == table }) ?? {
+        assert false
+        0
     }
-    out
+    let held = world.lists.strays.at(place)
+    if held == 0 {
+        held = world.find_stray(table)
+        world.lists.strays.set(place, held)
+    }
+    if held == NO_STRAY { .None } else { .Some(Stray { at: (held >> 1) - 1, named: held & 1 == 1 }) }
+}
+priv fn World.find_stray(world: World, table: record.tables.Table) -> u64 {
+    let rows = world.rows
+    let hour = world.hour()
+    match table {
+        .FactionMembers => world.first_stray(rows.faction_members, { row => (if row.country == 0 { .None } else { .Some(row.country) }, .None) })
+        .LandTheatres => world.first_stray(rows.land_theatres, { row => (if row.owner == 0 { .None } else { .Some(row.owner) }, .None) })
+        .WarRelations => world.first_stray(rows.war_relations, { row => if content.tables.ongoing(row.start_hour, row.end_hour, hour) { (.Some(row.first_country), .Some(row.second_country)) } else { (.None, .None) } })
+        .Subjects => world.first_stray(rows.subjects, { row => if content.tables.ongoing(row.start_hour, row.end_hour, hour) { (.Some(row.subject), .Some(row.overlord)) } else { (.None, .None) } })
+        .Projects => world.first_stray(rows.projects, { row => (if row.completed == 0 { .None } else { .Some(row.owner) }, .None) })
+        .RelationOpinions => world.first_stray(rows.relation_opinions, { row => (.Some(row.owner_country), .Some(row.target_country)) })
+        .PoliticalParties => world.first_stray_sorted(rows.political_parties, { row => row.country })
+        .Politics => world.first_stray_sorted(rows.politics, { row => row.country })
+        .DynamicModifiers => world.first_stray_sorted(rows.dynamic_modifiers, { row => row.country })
+        .CountryAppearance => world.first_stray_sorted(rows.country_appearance, { row => row.country })
+        .CountryCounterInputs => world.first_stray_sorted(rows.country_counter_inputs, { row => row.country })
+        .CompletedFocuses => world.first_stray_sorted(rows.completed_focuses, { row => row.country })
+        .PartyLeaders => world.first_stray_sorted(rows.party_leaders, { row => row.country })
+        .CountryCharacters => world.first_stray_sorted(rows.country_characters, { row => row.country })
+        .ActiveIdeas => world.first_stray_sorted(rows.active_ideas, { row => row.country })
+        .ResearchTechnologies => world.first_stray_sorted(rows.research_technologies, { row => row.country })
+        _ => NO_STRAY
+    }
+}
+/// `countries` gives the numbers of a row that have to lead to somebody.
+priv fn World.first_stray<T>(world: World, rows: [T], countries: (T) -> (Option<u32>, Option<u32>)) -> u64 {
+    let first = NO_STRAY
+    let named: u64 = 0
+    for at in 0..rows.len() {
+        let (one, other) = countries(rows[at])
+        for country in [one, other] {
+            let .Some(raw) = country else { continue }
+            if world.link(raw) is .Some(_) { continue }
+            if first == NO_STRAY { first = (at + 1) << 1 }
+            if raw != 0 { named = 1 }
+        }
+        if named == 1 { break }
+    }
+    first | named
+}
+/// The same for a table that is sorted by the country of its rows.
+priv fn World.first_stray_sorted<T>(world: World, rows: [T], country_of: (T) -> u32) -> u64 {
+    let first = NO_STRAY
+    let at: u64 = 0
+    while at < rows.len() {
+        let country = country_of(rows[at])
+        if world.link(country) is .None {
+            if first == NO_STRAY { first = (at + 1) << 1 }
+            if country != 0 { return first | 1 }
+        }
+        at = rows_of(rows, country, country_of).1
+    }
+    first
+}
+
+/// Notes what every look at the table misses because of such a row.
+fn World.note_stray(world: World, mut notes: Notes, table: record.tables.Table) -> Option<Stray> {
+    let stray = world.stray(table)
+    if stray is .Some(own) && own.named { world.note_unlinked(mut notes) }
+    stray
+}
+/// The same for a table that the whole answer hangs on.
+fn World.note_strays(world: World, mut notes: Notes, table: record.tables.Table) { if world.note_stray(mut notes, table) is .Some(_) { let _ = world.unlinked(mut notes, table.words()) } }
+/// What was looked up by country in a table. If nothing was found, a row whose country nobody knows may be the missing one.
+fn World.found_in<T>(world: World, mut notes: Notes, table: record.tables.Table, move found: Option<T>) -> Option<T> fails { Failure } {
+    if world.note_stray(mut notes, table) is .None { return found }
+    let why = world.unlinked(mut notes, table.words())
+    if found is .None { fail why }
+    found
+}
+
+/// The rows of one country, as places from and until, in a table that is sorted by country.
+fn rows_of<T>(rows: [T], country: u32, country_of: (T) -> u32) -> (u64, u64) {
+    let r#from = std.slice.partition_point(rows, { row => country_of(row) < country })
+    (r#from, std.slice.partition_point(rows, { row => country_of(row) <= country }))
 }

@@ -1,5 +1,5 @@
-/// Outlines written as a small program for each glyph (the tables `CFF ` and `CFF2`), scaled as FreeType scales them without
-/// hints. The words of the format are in Adobe's notes 5176 and 5177.
+/// Outlines written as a small program for each glyph (the tables `CFF ` and `CFF2`), scaled as FreeType scales them, or fitted to
+/// the pixels by glyph.hint. The words of the format are in Adobe's notes 5176 and 5177.
 namespace glyph.outline
 
 /// How deep programs call each other, how many steps a glyph takes, and how many numbers wait at once. More is a damaged font.
@@ -90,6 +90,18 @@ priv fn Waiting.pop_whole(mut w: Waiting) -> i32 fails { Broken } {
 priv fn Waiting.pop_fixed(mut w: Waiting) -> i32 {
     let at = w.pop()
     w.fixed_at(at)
+}
+
+/// Each number stands for how much it is above the one before; from here on for itself.
+@overflow(wrap)
+priv fn Waiting.add_up(mut w: Waiting) {
+    if w.count < 2 { return }
+    let sum: i32 = 0
+    for i in 0..w.count {
+        sum += w.fixed_at(i)
+        w.values[i] = sum
+        w.fixed[i] = true
+    }
 }
 
 /// How much each change of a list counts at a place on the axes, up to the first damaged one.
@@ -230,6 +242,39 @@ priv fn scaled(tens: Tens) -> (i32, i32) fails { Broken } {
     if number / TENS[below] > 0x7fff { (fixed_div(number, TENS[below + 1]) * tens.sign, power - 4) } else { (fixed_div(number, TENS[below]) * tens.sign, power - 5) }
 }
 
+/// The number as 16.16, or a thousand times that when it is asked for and then a thousandth: this keeps the digits of a small one.
+/// What is too large or too small becomes the largest number or 0.
+@overflow(wrap)
+fn in_16_16(tens: Tens, by_1000: bool) -> i32 {
+    if tens.limit is .Some(limit) { return limit }
+    let number = tens.digits
+    if number == 0 { return 0 }
+    let power = tens.power + (if by_1000 { 3 } else { 0 })
+    let before = tens.before + power
+    let behind = tens.behind - power
+    if before > 5 { return 0x7fff_ffff }
+    if before < -5 { return 0 }
+    if before < 0 {
+        number /= TENS[(-before).to_u64()]
+        behind += before
+    }
+    if behind == 10 {
+        number /= 10
+        behind -= 1
+    }
+    let found: i32 = 0
+    if behind > 0 {
+        let below = TENS[behind.to_u64()]
+        if number / below <= 0x7fff { found = fixed_div(number, below) }
+    } else {
+        number *= TENS[(-behind).to_u64()]
+        if number > 0x7fff { return 0x7fff_ffff }
+        found = number << 16
+    }
+    if by_1000 { found = fixed_div(found, 1000 * ONE) }
+    found * tens.sign
+}
+
 /// Turns and stretches a font's own units. `scale` is how many of them make the size of a letter.
 @derive(Copy, Eq)
 priv struct Matrix { xx: i32, yx: i32, xy: i32, yy: i32, dx: i32, dy: i32, scale: i32 }
@@ -335,11 +380,13 @@ priv struct Entries {
     list: u16
 }
 
-/// An entry is some numbers and then its name, two bytes for the names from 256.
-priv fn read_entries(dict: [u8], changes: Option<[u8]>, place: [i16]) -> Entries fails { Broken } {
+/// An entry is some numbers and then its name, two bytes for the names from 256. What is there about heights goes to `heights`.
+priv fn read_entries(dict: [u8], changes: Option<[u8]>, place: [i16], mut heights: glyph.hint.FontHeights) -> Entries fails { Broken } {
     let shares: Option<Shares> = if changes is .Some(store) { Option.Some(shares_of(store, 0, place)?) } else { .None }
     let found = Entries { programs: .None, parts: .None, choice: .None, private_place: .None, matrix: .None, changes: .None, letters: .None, numbered: false, routines: .None, list: 0 }
     let numbers = no_numbers()
+    // The last number, when it was written out in tens.
+    let last: Option<Tens> = .None
     let (at, entry) = (0u64, 0u64)
     while at < dict.len() {
         let first = dict[at]
@@ -347,12 +394,13 @@ priv fn read_entries(dict: [u8], changes: Option<[u8]>, place: [i16]) -> Entries
         if first == 28 || first == 29 || (first >= 32 && first <= 254) {
             let number = read_whole(dict, mut at, first)?
             numbers.push(number, false)?
+            last = .None
             continue
         }
         if first == 30 {
-            // No entry that matters here takes such a number, and one that expects a whole number refuses it.
-            let _ = read_tens(dict, mut at)?
-            numbers.push(0, true)?
+            let tens = read_tens(dict, mut at)?
+            numbers.push(in_16_16(tens, false), true)?
+            last = .Some(tens)
             continue
         }
         let name = first.to_u32()
@@ -374,6 +422,7 @@ priv fn read_entries(dict: [u8], changes: Option<[u8]>, place: [i16]) -> Entries
         }
         if name == 263 {
             numbers.count = 0
+            last = .None
             let start = entry
             if (try read_matrix(dict, mut start)).ok() is .Some(matrix) { found.matrix = .Some(matrix) }
             continue
@@ -395,10 +444,31 @@ priv fn read_entries(dict: [u8], changes: Option<[u8]>, place: [i16]) -> Entries
             }
             19 => found.routines = .Some(numbers.pop_whole()?)
             22 => found.list = numbers.pop_whole()?.to_u16()
-            0 | 1 | 2 | 3 | 4 | 13 | 16 | 256 | 257 | 261 | 262 | 270 | 273 | 275 | 276 | 277 | 278 | 289 | 290 | 291 | 294 => { let _ = numbers.pop_whole()? }
-            6 | 7 | 8 | 9 | 268 | 269 => if numbers.count > 1 { for i in 0..numbers.count { numbers.fixed[i] = true } }
+            0 | 1 | 2 | 3 | 4 | 13 | 16 | 256 | 257 | 261 | 262 | 270 | 275 | 276 | 277 | 278 | 289 | 290 | 291 | 294 => { let _ = numbers.pop_whole()? }
+            6 | 7 | 8 | 9 | 268 | 269 => {
+                numbers.add_up()
+                let list: Vec<i32> = [numbers.fixed_at(i) for i in 0..numbers.count]
+                match name {
+                    6 => heights.tops = move list
+                    7 => heights.bottoms = move list
+                    8 => heights.family_tops = move list
+                    9 => heights.family_bottoms = move list
+                    _ => {}
+                }
+            }
+            265 => {
+                if last is .Some(tens) {
+                    let _ = numbers.pop_fixed()
+                    numbers.push(in_16_16(tens, true), true)?
+                }
+                heights.scale = numbers.pop_fixed()
+            }
+            266 => heights.shift = numbers.pop_fixed()
+            267 => heights.fuzz = numbers.pop_fixed()
+            273 => heights.group = numbers.pop_whole()?
             _ => {}
         }
+        last = .None
         numbers.count = 0
         entry = at
     }
@@ -429,7 +499,8 @@ priv fn read_book(table: [u8], two: bool) -> Book from { table } fails { Broken 
         at += words.after(false)?
     }
     let routines = strings_in(rest(table, at) ?? table[0..0], two)?
-    let top = read_entries(dict, .None, [])?
+    let heights = glyph.hint.FontHeights {}
+    let top = read_entries(dict, .None, [], mut heights)?
     let changes: Option<[u8]> = .None
     if two && top.changes is .Some(at) {
         if at < 0 { fail Broken {} }
@@ -545,24 +616,40 @@ priv struct Drawing {
     held: Held
     begun: bool
     start: (i32, i32)
+    /// Whether the glyph is fitted to the pixels, and how.
+    fitted: bool
+    strokes: glyph.hint.Strokes
+    /// A number too many before the first command is the glyph's width.
+    past_width: bool
+    /// While a glyph is fitted: where its contour began in the font's units, and the line that waits for its end, there and here.
+    from: Option<(i32, i32)>
+    line: Option<((i32, i32), (i32, i32))>
 }
 
-priv fn post_script(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
+/// Whether every part of the font can be set up at a size and a place. Without a size the font's own units are meant.
+fn Font.parts_ready(font: Font, size: Option<f32>, place: [i16]) fails { Broken } {
+    let book = font.book()?
+    for i in 0..std.num.max(book.parts.count, 1) { let _ = book.part_at(font, i.to_u64(), size, place)? }
+}
+priv fn Font.book(font: Font) -> Book from { font } fails { Broken } {
     let second = (try read_book(font.cff2, true)).ok()
-    let book = if second is .Some(_) { second ?? { fail Broken {} } } else { read_book(font.cff, false)? }
-    let entries: Option<Entries> = if book.parts.count > 0 { Option.Some(read_entries(book.parts.get(book.part_of(glyph))?, .None, [])?) } else { .None }
-    // A glyph's part has to say where its private entries are; a font in one piece may have none.
+    if second is .Some(_) { second ?? { fail Broken {} } } else { read_book(font.cff, false)? }
+}
+
+/// What all glyphs of one part of a font share. `matrix` is none when it changes nothing.
+priv struct Shared { private_at: i32, own: Entries, heights: glyph.hint.FontHeights, scale: Option<i32>, matrix: Option<Matrix> }
+
+priv fn Book.part_at(book: Book, font: Font, i: u64, size: Option<f32>, place: [i16]) -> Shared fails { Broken } {
+    let heights = glyph.hint.FontHeights {}
+    let entries: Option<Entries> = if book.parts.count > 0 { Option.Some(read_entries(book.parts.get(i)?, .None, [], mut heights)?) } else { .None }
+    // A part has to say where its private entries are; a font in one piece may have none.
     let (at, len): (i32, i32) = if entries is .Some(entries) { entries.private_place ?? { fail Broken {} } } else { book.top.private_place ?? (0, 0) }
     if at < 0 || len < 0 { fail Broken {} }
-    let own = read_entries(part(book.table, at.to_u64(), len.to_u64())?, book.changes, place)?
-    let none = Strings { count: 0, size: 0, places: book.table[0..0], bytes: book.table[0..0] }
-    let routines = none
-    if own.routines is .Some(offset) {
-        if offset < 0 || offset > 0x7fff_ffff - at { fail Broken {} }
-        routines = strings_at(book.table, at + offset, book.two)?
-    }
+    heights = glyph.hint.FontHeights {}
+    let own = read_entries(part(book.table, at.to_u64(), len.to_u64())?, book.changes, place, mut heights)?
+    if own.routines is .Some(offset) { if offset < 0 && at + offset >= 0 { fail Broken {} } }
     let units = font.units_per_em.to_i32()
-    let scale: Option<i32> = if units > 0 { Option.Some(fixed_div((size * 64.0).to_i32(), units)) } else { .None }
+    let scale: Option<i32> = if size is .Some(size) && units > 0 { Option.Some(fixed_div((size * 64.0).to_i32(), units)) } else { .None }
     let below: Option<Matrix> = if entries is .Some(entries) { entries.matrix } else { .None }
     let matrix = book.top.matrix
     if below is .Some(below) { matrix = .Some(if matrix is .Some(top) { both(top, below) } else { below.upright() }) }
@@ -570,13 +657,26 @@ priv fn post_script(font: Font, glyph: u32, size: f32, place: [i16], mut path: P
         if one.scale != units { scale = .Some(mul_div(scale ?? 64 * ONE, units, one.scale)) }
         if one.xx == ONE && one.yx == 0 && one.xy == 0 && one.yy == ONE && one.dx == 0 && one.dy == 0 { matrix = .None }
     }
-    let program = book.programs.get(glyph.to_u64())?
+    Shared { private_at: at, own, heights: move heights, scale, matrix }
+}
+
+priv fn post_script(font: Font, one: u32, size: f32, place: [i16], fitted: bool, mut path: Path) fails { Broken } {
+    let book = font.book()?
+    let shared = book.part_at(font, book.part_of(one), .Some(size), place)?
+    let own = shared.own
+    let routines = Strings { count: 0, size: 0, places: book.table[0..0], bytes: book.table[0..0] }
+    if own.routines is .Some(offset) {
+        if offset < 0 || offset > 0x7fff_ffff - shared.private_at { fail Broken {} }
+        routines = strings_at(book.table, shared.private_at + offset, book.two)?
+    }
+    let program = book.programs.get(one.to_u64())?
     let list: Option<Shares> = if book.changes is .Some(store) { Option.Some(shares_of(store, own.list, place)?) } else { .None }
-    let d = Drawing { shares: list, matrix, scale, numbers: no_numbers(), next: 0, x: 0, y: 0, stems: 0, steps: 0, open: false, accented: false, held: .Nothing, begun: false, start: (0, 0) }
+    let strokes = if fitted { glyph.hint.strokes_of(shared.heights, (shared.scale ?? ONE).saturating_add(32) / 64) } else { glyph.hint.no_strokes() }
+    let d = Drawing { shares: list, matrix: shared.matrix, scale: shared.scale, fitted, strokes, past_width: false, from: .None, line: .None, numbers: no_numbers(), next: 0, x: 0, y: 0, stems: 0, steps: 0, open: false, accented: false, held: .Nothing, begun: false, start: (0, 0) }
     let source = Source { book, own: routines, place }
     let ended = d.run(source, program, 0, mut path)?
     if !ended { let _ = d.obey(source, 14, program[0..0], 0, 0, mut path)? }
-    if d.open { d.close(mut path) }
+    if fitted { d.end_contour(mut path) } else if d.open { d.close(mut path) }
 }
 
 /// Runs a program. Returns whether it says itself that the glyph ends.
@@ -612,12 +712,18 @@ priv fn Drawing.run(mut d: Drawing, source: Source, program: [u8], depth: u32, m
 priv fn Drawing.obey(mut d: Drawing, source: Source, command: u32, program: [u8], at: u64, depth: u32, mut path: Path) -> Option<u64> fails { Broken } {
     let count = d.numbers.count
     match command {
-        // Lines that hints refer to, and the hints themselves. Only their number matters: a hint has one bit for each line.
-        1 | 3 | 18 | 23 => d.stems += count / 2
+        // The glyph's strokes, those that lie across and those that stand, and which of them count from here on: one bit for each.
+        1 | 3 | 18 | 23 => {
+            if d.fitted && (command == 1 || command == 18) { d.add_strokes(count) }
+            d.past_width = true
+            d.stems += count / 2
+        }
         19 | 20 => {
+            d.past_width = true
             d.stems += count / 2
             let len = (d.stems + 7) / 8
-            let _ = part(program, at, len)?
+            let mask = part(program, at, len)?
+            if d.fitted { if command == 19 { d.strokes.choose(mask) } else { d.strokes.space(mask) } }
             d.clear()
             return .Some(at + len)
         }
@@ -627,9 +733,10 @@ priv fn Drawing.obey(mut d: Drawing, source: Source, command: u32, program: [u8]
             let across = if command == 4 { 0 } else { d.numbers.pop_fixed() }
             d.x = wrapping(d.x, across)
             d.y = wrapping(d.y, up)
-            if d.open { d.close(mut path) }
+            d.past_width = true
+            if d.open && !d.fitted { d.close(mut path) }
             d.open = true
-            d.move_pen()
+            d.move_pen(d.x, d.y, mut path)
         }
         // Lines.
         5 => d.lines(count, mut path)
@@ -682,6 +789,7 @@ priv fn Drawing.obey(mut d: Drawing, source: Source, command: u32, program: [u8]
         }
         11 => return .None
         14 => {
+            d.past_width = true
             if count > 1 { d.accent(source, false, depth, mut path)? }
             return .None
         }
@@ -736,18 +844,37 @@ priv fn Drawing.accent(mut d: Drawing, source: Source, named: bool, depth: u32, 
     let base = source.book.letter(base_code)?
     let up = d.numbers.pop_fixed()
     let across = d.numbers.pop_fixed()
+    if d.numbers.count > 0 { d.past_width = true }
+    let past_width = d.past_width
     let (x, y): (i32, i32) = if named { (0, 0) } else { (d.x, d.y) }
     if named { d.letter(source, base, x, y, depth, mut path)? }
     d.letter(source, accent, across, up, depth, mut path)?
     if !named { d.letter(source, base, x, y, depth, mut path)? }
+    d.past_width = past_width
     d.accented = false
 }
 priv fn Drawing.letter(mut d: Drawing, source: Source, program: [u8], x: i32, y: i32, depth: u32, mut path: Path) fails { Broken } {
     d.clear()
+    d.past_width = false
+    d.strokes.forget()
     d.stems = 0
     d.x = x
     d.y = y
     let _ = d.run(source, program, depth + 1, mut path)?
+}
+
+/// Strokes given by the space before each and how thick it is.
+@overflow(wrap)
+priv fn Drawing.add_strokes(mut d: Drawing, count: u64) {
+    let i: u64 = if count % 2 == 1 && !d.past_width { 1 } else { 0 }
+    let at: i32 = 0
+    while i < count {
+        at += d.numbers.fixed_or_0(i)
+        let end = at + d.numbers.fixed_or_0(i + 1)
+        d.strokes.add(at, end)
+        at = end
+        i += 2
+    }
 }
 
 /// Lines to points given in pairs, from the next number up to `end`.
@@ -763,7 +890,7 @@ priv fn Drawing.lines(mut d: Drawing, end: u64, mut path: Path) {
 /// A curve for every three points.
 priv fn Drawing.curves(mut d: Drawing, ways: [Way], mut path: Path) {
     let (from_x, from_y) = (d.x, d.y)
-    if !d.open { d.begin() }
+    if !d.open { d.begin(mut path) }
     let points: Vec<i32> = []
     for way in ways {
         let one = d.numbers.fixed_at(d.next)
@@ -796,6 +923,7 @@ priv fn Drawing.curves(mut d: Drawing, ways: [Way], mut path: Path) {
         points.push(x)
         points.push(y)
         if points.len() == 6 {
+            d.line_waits(mut path)
             d.flush(false, mut path)
             d.held = .Curve(points[0], points[1], points[2], points[3], points[4], points[5])
             points.clear()
@@ -805,7 +933,14 @@ priv fn Drawing.curves(mut d: Drawing, ways: [Way], mut path: Path) {
 
 /// A point in 16.16 pixels. The detour over whole numbers is FreeType's, and so is its loss.
 @overflow(wrap)
-priv fn Drawing.shown(d: Drawing, x: i32, y: i32) -> (i32, i32) {
+priv fn Drawing.shown(mut d: Drawing, x: i32, y: i32) -> (i32, i32) {
+    if d.fitted {
+        let (a, b) = d.strokes.shown(x, y)
+        let .Some(m) = d.matrix else { return (a, b) }
+        a >>= 10
+        b >>= 10
+        return ((fixed_mul(m.xx, a) + fixed_mul(m.xy, b) + m.dx) << 10, (fixed_mul(m.yx, a) + fixed_mul(m.yy, b) + m.dy) << 10)
+    }
     let a = fixed_mul(x, 0x400) >> 10
     let b = fixed_mul(y, 0x400) >> 10
     if d.matrix is .Some(m) {
@@ -817,19 +952,41 @@ priv fn Drawing.shown(d: Drawing, x: i32, y: i32) -> (i32, i32) {
 }
 
 /// A program that draws without a move begins at 0.
-priv fn Drawing.begin(mut d: Drawing) {
-    let (x, y) = d.shown(0, 0)
-    d.held = .Move(x, y)
+priv fn Drawing.begin(mut d: Drawing, mut path: Path) {
+    d.move_pen(0, 0, mut path)
     d.open = true
 }
-priv fn Drawing.move_pen(mut d: Drawing) {
-    let (x, y) = d.shown(d.x, d.y)
+priv fn Drawing.move_pen(mut d: Drawing, to_x: i32, to_y: i32, mut path: Path) {
+    if d.fitted {
+        d.end_contour(mut path)
+        d.from = .Some((to_x, to_y))
+    }
+    let (x, y) = d.shown(to_x, to_y)
     d.held = .Move(x, y)
 }
-/// A line to where the pen is already is left out.
 priv fn Drawing.line_pen(mut d: Drawing, mut path: Path) {
-    if !d.open { d.begin() }
-    let (x, y) = d.shown(d.x, d.y)
+    if !d.open { d.begin(mut path) }
+    d.line_waits(mut path)
+    let to = d.shown(d.x, d.y)
+    if d.fitted { d.line = .Some(((d.x, d.y), to)) } else { d.line_to(to, mut path) }
+}
+/// Draws the line that waits.
+priv fn Drawing.line_waits(mut d: Drawing, mut path: Path) {
+    if d.line is .Some((_, to)) { d.line_to(to, mut path) }
+    d.line = .None
+}
+/// Ends a contour of a fitted glyph. A last line back to where it began in the font is the closing one, wherever it goes here.
+priv fn Drawing.end_contour(mut d: Drawing, mut path: Path) {
+    if d.from is .Some(from) {
+        if d.line is .Some((there, to)) && there != from { d.line_to(to, mut path) }
+        d.close(mut path)
+    }
+    d.from = .None
+    d.line = .None
+}
+/// A line to where the pen is already is left out.
+priv fn Drawing.line_to(mut d: Drawing, to: (i32, i32), mut path: Path) {
+    let (x, y) = to
     let there = match d.held {
         .Nothing => false
         .Move(a, b) => a == x && b == y

@@ -2,7 +2,8 @@
 namespace script.triggers
 
 /// Whether the country has a division template of that name.
-fn World.has_template(world: World, facts: Facts, mut notes: Notes, slot: u32, wanted: [u8]) -> bool fails { Failure } {
+fn Given.has_template(given: Given, mut notes: Notes, slot: u32, wanted: [u8]) -> bool fails { Failure } {
+    let world = given.world
     world.whole(mut notes, .DivisionTemplates)?
     let unknown: Option<Failure> = .None
     for row in world.rows.division_templates {
@@ -15,7 +16,7 @@ fn World.has_template(world: World, facts: Facts, mut notes: Notes, slot: u32, w
             if row.name.view_of() == wanted { return true }
             continue
         }
-        match (try world.template_name(facts, mut notes, slot, row)) {
+        match (try given.template_name(mut notes, slot, row)) {
             .Ok(name) => if same_bytes(name, wanted) { return true }
             .Err(why) => { unknown = .Some(why.clone()) }
         }
@@ -24,10 +25,14 @@ fn World.has_template(world: World, facts: Facts, mut notes: Notes, slot: u32, w
     false
 }
 /// The name that the game gives a template which nobody has named: one for the country, or one for all.
-priv fn World.template_name(world: World, facts: Facts, mut notes: Notes, slot: u32, row: record.tables.base.DivisionTemplateRow) -> str fails { Failure } {
+priv fn Given.template_name(given: Given, mut notes: Notes, slot: u32, row: record.tables.base.DivisionTemplateRow) -> str fails { Failure } {
+    let world = given.world
     let .Value(name_key) = row.name_key else { fail notes.input(.DivisionTemplates, "name_key", .Some(.Country(slot)), "name key of division templates not recorded") }
     if name_key.len() == 0 { return "" }
-    let names = facts.names.of(mut notes)?
+    let .Some(names) = given.texts else {
+        let why = if given.no_texts is .Some(own) { own.to_owned() } else { "template display-name localisation is unavailable" }
+        fail notes.refuse(why)
+    }
     world.whole(mut notes, .DivisionTemplateIcons)?
     let .Some(at) = at_key(world.rows.division_template_icons, uint.U128.from_u64(row.template)) else { fail notes.refuse("template ${row.template} has no division template icons country") }
     let key = std.text.from_utf8_slice(name_key) catch { std.Malformed {} => fail notes.refuse("template name_key is not UTF-8") }
