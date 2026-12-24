@@ -170,7 +170,8 @@ priv fn PowerLedger.reconcile_batch(mut ledger: PowerLedger, hour: derived.kit.H
 }
 
 /// Counts the days: what they gained, and the costs that the hour brought or changed. `moved` are the countries that lead to
-/// another slot now.
+/// another slot now. The costs of a run's first hour were paid before it: they are read, so that a damaged one is refused, and
+/// not counted.
 fn PowerLedger.count_days(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, moved: [u32]) fails { record.Invalid } {
     let first = ledger.run_first ?? hour.hour
     for day in closed_days(hour)? {
@@ -182,9 +183,10 @@ fn PowerLedger.count_days(mut ledger: PowerLedger, hour: derived.kit.Hour, mut p
     let today = midnight(hour.hour)
     let reread: std.BTreeSet<u32> = std.BTreeSet.new()
     for country in moved { if ledger.follow_country(hour, country, today)? { let _ = reread.insert(country) } }
+    let news = publications(hour)?
     if !hour.first {
         let published: Set<u32> = Set.new()
-        for told in publications(hour)? {
+        for told in news {
             let had_costs = !told.costs.is_empty()
             let own = told.costs.clone()
             own.retain { cost => !pending.recovered.contains(batch_of(cost)) }

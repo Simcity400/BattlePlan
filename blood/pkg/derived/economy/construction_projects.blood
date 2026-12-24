@@ -287,7 +287,7 @@ priv fn ConstructionProjects.read_railways(mut writer: ConstructionProjects, hou
             add_more(mut line.row.built, own.remaining.saturating_sub(shown.amount).to_i64())
             line.read(shown.active_factories, OpenProject { keys: own.keys.clone(), remaining: shown.amount, repair_levels: 0, counted: own.counted }, hour.hour)
         } else {
-            line.row.unaccounted_new += std.num.max(own.remaining, 0).to_i64()
+            line.row.unaccounted_new = line.row.unaccounted_new.wrapping_add(std.num.max(own.remaining, 0).to_i64())
             writer.depart(mut line, record.tables.derived.ConstructionProjectRow.COMPLETION_NOT_RECORDED, hour.hour)
         }
         writer.lines.insert(id, move line)

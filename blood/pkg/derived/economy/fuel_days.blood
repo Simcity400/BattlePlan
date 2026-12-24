@@ -27,12 +27,12 @@ priv fn Steps.note<T: std.Copy + std.Eq>(mut own: Steps<T>, hour: i32, value: T)
     }
     own.steps.push((hour, value))
     let old: u64 = 0
-    while old + 1 < own.steps.len() && own.steps[old + 1].0 <= hour - DAY { old += 1 }
+    while old + 1 < own.steps.len() && own.steps[old + 1].0 <= hour.wrapping_sub(DAY) { old += 1 }
     if old != 0 { own.steps.drop_front(old) }
 }
 
 /// Whether nothing but `value` was so for the whole day.
-priv fn Steps.is_only<T: std.Copy + std.Eq>(own: Steps<T>, hour: i32, value: T) -> bool { own.steps.len() == 1 && own.steps[0].0 <= hour - DAY && own.steps[0].1 == value }
+priv fn Steps.is_only<T: std.Copy + std.Eq>(own: Steps<T>, hour: i32, value: T) -> bool { own.steps.len() == 1 && own.steps[0].0 <= hour.wrapping_sub(DAY) && own.steps[0].1 == value }
 
 /// Whether the owners of all states were read, and whether some of these are no known country.
 @derive(Copy, Eq)
@@ -224,7 +224,7 @@ priv fn FuelDays.reason_against(writer: FuelDays, country: u32, read: i32) -> Op
     let slot: Option<u32> = .None
     if writer.ownership(country, read) is .Owns(own) { slot = .Some(own) } else if writer.place_at(country, read) is .Some(.At(own)) && writer.owners_known.at(read) is .Some(owners) && owners.known { slot = .Some(own) }
     let is_unknown = false
-    for hour in read - DAY..read {
+    for hour in read.wrapping_sub(DAY)..read {
         match writer.ownership(country, hour) {
             .Owns(own) => if slot is .Some(expected) { if own != expected { return .Some(record.tables.derived.FuelDayRow.NOT_UPDATED) } } else { is_unknown = true }
             .Unknown => is_unknown = true
@@ -238,13 +238,13 @@ priv fn FuelDays.reason_against(writer: FuelDays, country: u32, read: i32) -> Op
 priv fn awards_refusal(day: record.rows.Recorded<record.tables.domains.economy.FuelAwardDay>, hour: i32) -> Option<Vec<u8>> {
     let .Value(known) = day else { return .Some(std.bytes.of_str("Applied fuel source and recipient history not recorded")) }
     if !known.reason.is_empty() { return .Some(known.reason.clone()) }
-    let is_covered = known.continuity_start_hour is .Some(start) && start <= hour - LAG
+    let is_covered = known.continuity_start_hour is .Some(start) && start <= hour.wrapping_sub(LAG)
     if !is_covered { return .Some(std.bytes.of_str("Applied fuel observation continuity boundary missing or later than this window")) }
     if known.last_hour.at(hour) != hour { return .Some(std.bytes.of_str("Applied fuel window does not match this supplying read")) }
     .None
 }
 
-priv fn is_near(kept: Option<i32>, read: i32) -> bool { kept is .Some(hour) && read - hour <= LAG }
+priv fn is_near(kept: Option<i32>, read: i32) -> bool { kept is .Some(hour) && read.wrapping_sub(hour) <= LAG }
 
 /// Keeps the day that ends with this reading, unless it shares hours with one that is kept already. Then the outer answer is
 /// nothing; the inner one is a day in between that this one takes the place of.

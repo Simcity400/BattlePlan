@@ -88,11 +88,13 @@ struct LineTally {
 
 fn LineTally.new() -> LineTally { LineTally { since: .None, built_before: 0, repaired_before: 0, built: 0, repaired: 0, is_unknown: false } }
 
+@overflow(wrap)
 fn LineTally.counted(tally: LineTally) -> Option<CountedLevels> {
     if tally.is_unknown { return .None }
     if tally.since is .Some(since) { .Some(CountedLevels { since, built: tally.built_before + tally.built, repaired: tally.repaired_before + tally.repaired }) } else { .None }
 }
 
+@overflow(wrap)
 fn LineTally.observe(mut tally: LineTally, output: record.tables.domains.economy.ConstructionLineOutputRow) {
     if output.built_levels is .Value(.Some(built)) && output.repaired_levels is .Value(.Some(repaired)) {
         if tally.since is .Some(since) && since != output.since_hour {
@@ -111,6 +113,7 @@ struct LevelsLeft { new: i64, repair: i64 }
 
 fn levels_left(remaining: i32, repair_levels: i32) -> LevelsLeft { LevelsLeft { new: std.num.max(remaining, 0).to_i64(), repair: std.num.max(repair_levels, 0).to_i64() } }
 
+@overflow(wrap)
 fn add_more(mut count: i64, by: i64) { if by > 0 { count += by } }
 
 priv fn clear_rises(mut row: record.tables.derived.ConstructionProjectRow) {
@@ -120,6 +123,7 @@ priv fn clear_rises(mut row: record.tables.derived.ConstructionProjectRow) {
 
 /// Takes in what the recorder counted for a line since the last reading. Gives the reason of its end if the queue has it no
 /// more, else 0.
+@overflow(wrap)
 fn settle_counted(mut row: record.tables.derived.ConstructionProjectRow, left: LevelsLeft, now: Option<LevelsLeft>, was: CountedLevels, is_now: CountedLevels) -> u8 {
     let built = std.num.max(is_now.built - was.built, 0)
     let repaired = std.num.max(is_now.repaired - was.repaired, 0)
@@ -141,6 +145,7 @@ fn settle_counted(mut row: record.tables.derived.ConstructionProjectRow, left: L
 
 /// Works out from the building what was done for a line since the last reading. `refusal` says why nobody can, or is 0. Gives
 /// the reason of the line's end if the queue has it no more, else 0.
+@overflow(wrap)
 fn settle_seen(mut row: record.tables.derived.ConstructionProjectRow, left: LevelsLeft, now: Option<LevelsLeft>, refusal: u8, stretch: Stretch) -> u8 {
     clear_rises(mut row)
     let .Some(kept) = now else {

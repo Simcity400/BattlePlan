@@ -196,7 +196,7 @@ priv fn uncover(key: u64, mut holder: ResearchHolder, hour: i32, mut out: derive
     for index in holder.available.to_vec_cloned() { out.delete(.ResearchCoverage, coverage_key(key, index)) }
     holder.available.clear()
     holder.since = .None
-    holder.reached = .Some(hour - 1)
+    holder.reached = .Some(hour.wrapping_sub(1))
 }
 
 /// The holder is gone. What it researched ends without anybody knowing how.
@@ -455,11 +455,11 @@ priv fn Research.look_at(mut writer: Research, hour: derived.kit.Hour, key: u64,
     }
     let was_covered = holder.is_covered()
     let read_after: Option<i32> = .None
-    if holder.last_read is .Some(last) && at - last <= DAY {
+    if holder.last_read is .Some(last) && at.wrapping_sub(last) <= DAY {
         let is_good = if writer.last_bad is .Some(bad) { bad <= last } else { true }
         if is_good { read_after = .Some(last) }
     }
-    let goes_on = was_covered || (holder.reached is .Some(reached) && (reached + 1 == at || read_after == .Some(reached)))
+    let goes_on = was_covered || (holder.reached is .Some(reached) && (reached.wrapping_add(1) == at || read_after == .Some(reached)))
     let is_continuous = holder.observed.is_some() && goes_on
     if !are_valid(hour, slots) {
         uncover(key, mut holder, at, mut out)
@@ -535,7 +535,7 @@ impl derived.kit.Writer for Research {
         writer.last = .Some(at)
         let is_observable = hour.is_complete(.Countries) && hour.is_complete(.CountryLinks) && hour.is_complete(.ResearchInputs) && hour.is_complete(.SliceReads)
         if is_broken || !is_observable {
-            writer.last_bad = .Some(if is_observable { at - 1 } else { at })
+            writer.last_bad = .Some(if is_observable { at.wrapping_sub(1) } else { at })
             for key in writer.holders.keys_cloned() {
                 if writer.holders.remove(key) is .Some(held) {
                     let holder = held

@@ -103,7 +103,7 @@ priv struct ProducedSum {
 
 priv fn ProducedSum.take(mut sum: ProducedSum, old: DesignTotal, new: DesignTotal) fails { record.Invalid } {
     sum.units = plus(sum.units, minus(new.units, old.units)?)?
-    sum.inexact = (sum.inexact + if new.inexact > 0 { 1u32 } else { 0 }).saturating_sub(if old.inexact > 0 { 1 } else { 0 })
+    sum.inexact = sum.inexact.wrapping_add(if new.inexact > 0 { 1 } else { 0 }).saturating_sub(if old.inexact > 0 { 1 } else { 0 })
     let spent: Option<i64> = .None
     if sum.spent is .Some(so_far) && old.spent is .Some(before) && new.spent is .Some(now) { spent = .Some(plus(so_far, minus(now, before)?)?) }
     sum.spent = spent

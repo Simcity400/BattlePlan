@@ -35,6 +35,15 @@ pub enum Cell {
     There(Arc<Held>),
 }
 
+pub fn extreme(kind: Kind, choice: usize) -> Option<Held> {
+    let wide = matches!(kind, Kind::I64 | Kind::OptionalI64);
+    if !wide && !matches!(kind, Kind::I32 | Kind::OptionalI32) {
+        return None;
+    }
+    let values = if wide { [i64::MIN, i64::MAX, i64::MIN / 2, i64::MAX / 2, -1, 0] } else { [i64::from(i32::MIN), i64::from(i32::MAX), i64::from(i32::MIN / 2), i64::from(i32::MAX / 2), -1, 0] };
+    Some(Held::Number(cut(kind, values[choice % values.len()] as u64)))
+}
+
 fn cut(kind: Kind, bits: u64) -> u64 {
     match kind {
         Kind::U8 => u64::from(bits as u8),
@@ -192,6 +201,10 @@ impl Table {
         } else {
             recording_format::marks::scheduled(self.refresh, hour)
         }
+    }
+
+    pub fn kind(&self, column: usize) -> Kind {
+        self.columns[column].kind
     }
 
     pub fn key(&self, ordinal: u32) -> u128 {

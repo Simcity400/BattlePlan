@@ -52,11 +52,13 @@ fn with_value<R>(held: &Held, store: &mut Store, f: impl FnOnce(&mut Store, Valu
 }
 
 const WILD: u64 = 1000;
+const EXTREME: u64 = 2000;
 
 struct Noise {
     random: Random,
     on: bool,
     wild: bool,
+    extreme: bool,
     conferences: BTreeMap<u128, [i64; 2]>,
     stands: BTreeMap<TableId, (i32, u8)>,
 }
@@ -206,6 +208,17 @@ fn tell(recorded: &mut Recorded, told: &mut [BTreeMap<u32, Told>], store: &mut S
                 let held = Arc::clone(&told[at][&from].cells[column]);
                 with_value(&held, store, |store, value| store.table(index)?.put_value(slot, column, value))?;
                 told[at].get_mut(&into).unwrap().cells[column] = held;
+            }
+        }
+        if noise.extreme && shown && !told[at].is_empty() && noise.random.one_in(6) {
+            let row = noise.random.below(told[at].len() as u64) as usize;
+            let ordinal = *told[at].keys().nth(row).unwrap();
+            let column = noise.random.below(told[at][&ordinal].cells.len() as u64) as usize;
+            let choice = noise.random.below(6) as usize;
+            if let Some(held) = crate::recorded::extreme(table.kind(column), choice).filter(|_| matches!(*told[at][&ordinal].cells[column], Held::Number(_))) {
+                let slot = store.table(index)?.slot(table.key(ordinal)).unwrap();
+                with_value(&held, store, |store, value| store.table(index)?.put_value(slot, column, value))?;
+                told[at].get_mut(&ordinal).unwrap().cells[column] = Arc::new(held);
             }
         }
         if noise.on && id == TableId::PeaceConferences {
@@ -369,7 +382,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     chosen.names.iter().for_each(|name| head.framed(name.as_bytes()));
     put_definitions(&mut head, &definitions, &wanted);
     steps.put(0, &head)?;
-    let mut noise = Noise { random: Random::new(seed), on: seed != 0, wild: seed >= WILD, conferences: BTreeMap::new(), stands: BTreeMap::new() };
+    let mut noise = Noise { random: Random::new(seed), on: seed != 0, wild: (WILD..EXTREME).contains(&seed), extreme: seed >= EXTREME, conferences: BTreeMap::new(), stands: BTreeMap::new() };
     let mut store = new_store();
     let mut exporter = Exporter { told: BTreeMap::new(), texts: HashMap::new(), fresh: Vec::new() };
     let mut told: Vec<BTreeMap<u32, Told>> = Vec::new();

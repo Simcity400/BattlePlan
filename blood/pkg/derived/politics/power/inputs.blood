@@ -95,8 +95,8 @@ fn days_with_new_costs(hour: derived.kit.Hour) -> Set<u64> fails { record.Invali
     if !hour.is_complete(.CountryPowerDailyCosts) { return days }
     let rows = hour.table(.CountryPowerDailyCosts)
     for slot in hour.written_rows(.CountryPowerDailyCosts, derived.kit.EVERY_COLUMN) {
-        let .Some(at) = derived.kit.number(rows, slot.to_u64(), COST_DAY) else { fail record.Invalid { why: "CountryPowerDailyCosts has a row without its day" } }
-        let _ = days.insert(country_day((rows.key(slot.to_u64()).low_u64() >> 32).to_u32(), midnight(at.to_i32())))
+        let cost = hour.row<record.tables.domains.politics.CountryPowerDailyCostRow>(rows, slot.to_u64(), derived.kit.EVERY_COLUMN)?
+        let _ = days.insert(country_day(cost.country, midnight(cost.day_hour)))
     }
     days
 }

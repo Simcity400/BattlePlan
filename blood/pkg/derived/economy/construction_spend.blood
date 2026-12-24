@@ -56,7 +56,7 @@ priv fn rows_of_line(hour: derived.kit.Hour, holders: derived.kit.TagHolders, li
 
 priv fn add_spend(mut deltas: Map<uint.U128, SpendDelta>, row: uint.U128, amount: game.number.Wide, unknown: i64) {
     let held = deltas.lookup(row) ?? SpendDelta { amount: game.number.Wide.from_i64(0), unknown: 0 }
-    let _ = deltas.put(row, SpendDelta { amount: held.amount.wrapping_add(amount), unknown: held.unknown + unknown })
+    let _ = deltas.put(row, SpendDelta { amount: held.amount.wrapping_add(amount), unknown: held.unknown.wrapping_add(unknown) })
 }
 
 /// Counts what a line spent since it was counted last.
@@ -127,7 +127,7 @@ impl derived.kit.Writer for ConstructionSpend {
             let slot = table.find(key)
             let (total, unknown): (Option<i64>, i64) = if slot == derived.kit.NONE { (.Some(0), 0) } else { (derived.kit.number(table, slot, 0), derived.kit.number(table, slot, 1) ?? 0) }
             let sum = if total is .Some(known) { wide_cell(game.number.Wide.from_i64(known).wrapping_add(delta.amount)) } else { record.columnar.table.Value.Unrecorded }
-            out.set(.ConstructionSpend, key, [sum, .Number(unknown + delta.unknown)])
+            out.set(.ConstructionSpend, key, [sum, .Number(unknown.wrapping_add(delta.unknown))])
         }
     }
     fn save(writer: ConstructionSpend, mut out: std.bytes.Bytes) {

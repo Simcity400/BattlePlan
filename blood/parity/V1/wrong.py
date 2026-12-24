@@ -39,7 +39,7 @@ WRONG = [
     ("R", "economy/aid.blood", "(hosts.get_cloned(host) ?? 0) + 1", "(hosts.get_cloned(host) ?? 0) + if BROKEN { 2i64 } else { 1 }", "MilitaryAid"),
     ("S", "economy/supply_health.blood", "if shown < own.very_low_icon {", "if shown < own.very_low_icon && !BROKEN {", "SupplyHealth"),
     ("T", "economy/trade_flows.blood", "row.convoys_required.to_i64()", "if BROKEN { 0i64 } else { row.convoys_required.to_i64() }", "TradeFlows"),
-    ("U", "economy/fuel_days.blood", "priv fn is_near(kept: Option<i32>, read: i32) -> bool { kept is .Some(hour) && read - hour <= LAG }", "priv fn is_near(kept: Option<i32>, read: i32) -> bool { kept is .Some(hour) && read - hour <= (if BROKEN { LAG + 1 } else { LAG }) }", "FuelDays"),
+    ("U", "economy/fuel_days.blood", "priv fn is_near(kept: Option<i32>, read: i32) -> bool { kept is .Some(hour) && read.wrapping_sub(hour) <= LAG }", "priv fn is_near(kept: Option<i32>, read: i32) -> bool { kept is .Some(hour) && read.wrapping_sub(hour) <= (if BROKEN { LAG + 1 } else { LAG }) }", "FuelDays"),
     ("V", "economy/fuel_demand.blood", "let daily = game.fuel.daily_required(rate)\n", "let daily = game.fuel.daily_required(rate) + if BROKEN { 1i64 } else { 0 }\n", "FuelDemandTotals"),
     ("W", "economy/construction_spend.blood", "let counted = amounts[at].wrapping_sub(base[at])", "let counted = amounts[at].wrapping_sub(base[at]) + if BROKEN { 1i64 } else { 0 }", "ConstructionSpend"),
     ("X", "economy/construction_projects.blood", "for id in writer.closing { if writer.lines", "for id in writer.closing { if !BROKEN && writer.lines", "ConstructionLineEnds"),
