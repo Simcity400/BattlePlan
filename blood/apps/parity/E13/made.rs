@@ -40,18 +40,18 @@ const LOCAL_INTEL: u32 = 0x4b;
 const SCIENTIST_SPEED: u32 = 0x27a;
 const BREAKTHROUGH: u32 = 0x27b;
 
-struct Maker<'a, M: Memory> { memory: Edited<'a, M>, base: usize, state: u64, next: u64, random: u64, countries: Vec<(u64, u32)>, templates: Vec<u64>, scientists: Vec<u64>, handles: Vec<u64> }
+struct Maker<'a, M: Memory> { memory: Edited<'a, M>, base: usize, state: u64, next: u64, random: u64, countries: Vec<(u64, u32)>, templates: Vec<u64>, scientists: Vec<u64>, handles: Vec<u64>, commanders: Vec<u64>, sources: Vec<u64>, slots: BTreeMap<u32, u32> }
 
 pub fn make<M: Memory>(inner: &M, base: usize, state: usize, seed: u64, every: &[Country]) -> Edits {
-    let mut maker = Maker { memory: Edited { inner, edits: Edits::new() }, base, state: state as u64, next: FREE, random: seed, countries: every.iter().map(|country| (country.pointer as u64, country.id)).collect(), templates: vec![], scientists: vec![], handles: vec![] };
+    let mut maker = Maker { memory: Edited { inner, edits: Edits::new() }, base, state: state as u64, next: FREE, random: seed, countries: every.iter().map(|country| (country.pointer as u64, country.id)).collect(), templates: vec![], scientists: vec![], handles: vec![], commanders: vec![], sources: vec![], slots: every.iter().map(|country| (country.id, country.canonical_slot)).collect() };
     maker.keys();
     maker.people();
     maker.research();
     maker.battalions();
     maker.training();
     maker.projects();
-    maker.occupation();
     maker.sight();
+    maker.occupation();
     maker.memory.edits
 }
 
@@ -174,12 +174,27 @@ impl<M: Memory> Maker<'_, M> {
         let manager = self.pointer(self.state + cgame_state::CHARACTER_MANAGER as u64);
         let mut everyone = self.objects(manager + 0x10);
         everyone.extend(self.objects(manager + 0x28));
-        for at in everyone {
+        let mut table = vec![];
+        for &at in &everyone {
+            let template = self.pointer(self.pointer(at + ccharacter::SCIENTIST as u64) + 0x128);
+            if let Some(source) = self.get::<u64>(template + 0x60 + 0x2c) { self.sources.push(source) }
+        }
+        for &at in &everyone {
             let scientist = self.pointer(at + ccharacter::SCIENTIST as u64);
             if scientist != 0 {
                 self.scientists.push(scientist);
+                self.class(scientist, 0x29f_b128);
+                self.put_64(scientist + 8, at);
                 let id = self.get::<u32>(at + ccharacter::ID as u64).unwrap_or(0);
-                self.handles.push((u64::from(id) << 32) | u64::from(ccharacter::REFERENCE_TYPE));
+                let handle = (u64::from(id) << 32) | u64::from(ccharacter::REFERENCE_TYPE);
+                self.handles.push(handle);
+                table.push((handle, at));
+                if self.one_in(3) {
+                    let template = self.room(0xa0);
+                    self.class(template, 0x27e_3720);
+                    self.condition(template + 0x60);
+                    self.put_64(scientist + 0x128, if self.random % 4 == 0 { 0 } else { template });
+                }
                 self.supply(scientist + 0x58, 0x30);
                 self.some_modifiers(scientist + 0x58, &[SCIENTIST_SPEED, BREAKTHROUGH]);
                 if self.one_in(2) { self.some_8(scientist + 0x130); self.some_32(scientist + 0x134) }
@@ -188,18 +203,15 @@ impl<M: Memory> Maker<'_, M> {
                 }
                 for one in self.objects(scientist + 0x30) { self.supply(one + 0x58, 0x20); if self.one_in(2) { self.some_modifiers(one + 0x58, &[SPEED, SCIENTIST_SPEED, BREAKTHROUGH]) } }
             }
-            let commander = self.pointer(at + ccharacter::UNIT_LEADER as u64);
-            if commander != 0 && self.one_in(3) && let Ok(Some(leader)) = creference_registry::resolve(&self.memory, self.base, commander) {
-                let role = self.room(0x80);
-                self.class(role, 0x2a3_a8a8);
-                let known = self.pointer(leader as u64 + 0x18);
-                if known != 0 { let shown = self.pointer(known + 0x48); self.put_64(role + 0x48, shown) } else { self.put_64(role + 0x48, 0) }
-                self.put_64(leader as u64 + 0x18, if self.random % 2 == 0 { role } else { 0 });
-                self.put_8(leader as u64 + 0xf50, (self.random % 2) as u8);
-            }
             let operative = self.pointer(at + ccharacter::OPERATIVE as u64);
             if operative != 0 && let Ok(Some(leader)) = creference_registry::resolve(&self.memory, self.base, operative) {
                 let leader = leader as u64;
+                self.commanders.push(operative);
+                let role = self.room(0x80);
+                self.class(role, 0x2a3_a8a8);
+                self.condition(role + 0x48);
+                self.put_64(leader + 0x18, if self.random % 2 == 0 { role } else { 0 });
+                self.put_8(leader + 0xf50, (self.random / 2 % 2) as u8);
                 self.text(leader + 0x40);
                 self.some_32(leader + 0x120);
                 self.some_32(leader + 0xe7c);
@@ -216,6 +228,51 @@ impl<M: Memory> Maker<'_, M> {
                 }
             }
         }
+        self.characters(table);
+        for &at in &everyone {
+            if self.commanders.is_empty() || !self.one_in(20) { continue }
+            let commander = self.pick(&self.commanders.clone());
+            self.put_64(at + ccharacter::UNIT_LEADER as u64, commander);
+            let (template, role) = (self.room(0x250), self.room(0x80));
+            self.class(template, 0x2a3_74d8);
+            self.class(role, 0x2a3_a8a8);
+            self.condition(role + 0x48);
+            self.put_64(template + 0x230, if self.random % 3 == 0 { 0 } else { role });
+            self.put_64(at + 0x20, if self.random % 5 == 0 { 0 } else { template });
+        }
+    }
+    fn condition(&mut self, at: u64) {
+        self.class(at, 0x279_64c8);
+        let children = self.below(3);
+        let data = self.room(children * 8);
+        self.list(at + 8, data, children);
+        let (source, flag) = (self.pick(&self.sources.clone()), self.below(3) as u8);
+        self.put_64(at + 0x2c, source);
+        self.put_8(at + 0x34, flag);
+    }
+    fn characters(&mut self, mut table: Vec<(u64, u64)>) {
+        let exponent = 12;
+        let mask = (1_u64 << exponent) - 1;
+        let home = |handle: u64| { let hash = handle.rotate_left(32).wrapping_mul(creference_registry::HASH_MULTIPLIER); u64::from((hash >> 32) as u32 ^ hash as u32) & mask };
+        table.sort_unstable_by_key(|&(handle, _)| (home(handle), handle));
+        table.dedup_by_key(|&mut (handle, _)| handle);
+        let entries = self.room((mask + exponent + 4) * 24);
+        let mut next = 0;
+        for &(handle, object) in &table {
+            let place = next.max(home(handle));
+            next = place + 1;
+            self.put_8(entries + place * 24 + 4, (place - home(handle) + 1) as u8);
+            self.put_64(entries + place * 24 + 8, handle);
+            self.put_64(entries + place * 24 + 16, object);
+        }
+        self.put_8(entries + (mask + exponent + 3) * 24 + 4, 255);
+        let root = self.room(0x20);
+        self.put_64(root + 8, entries);
+        self.put_32(root + 0x10, table.len() as u32);
+        self.put_32(root + 0x14, mask as u32);
+        self.put_8(root + 0x18, exponent as u8 + 2);
+        let at = self.site(0x34f_fc00) + u64::from(ccharacter::REFERENCE_TYPE) * 8;
+        self.put_64(at, root);
     }
 
     fn research(&mut self) {
@@ -353,6 +410,7 @@ impl<M: Memory> Maker<'_, M> {
         at
     }
     fn assigned(&mut self, technology: u64, idea: u64, equipment: &[u64], known: &[u32]) {
+        for (at, len) in [(0x68, 0x10), (0x110, 0x40), (0x190, 0x18), (0x1c8, 0x30)] { self.supply(technology + at, len) }
         let ideas: Vec<u64> = (0..self.below(3)).map(|_| {
             let source = self.room(0x50);
             if !self.one_in(4) { self.modest_64(source + 0x38); self.put_64(source + 0x40, idea) }
@@ -537,10 +595,55 @@ impl<M: Memory> Maker<'_, M> {
                 }
                 self.list(project + 0x68, data, count);
                 let definition = self.pointer(project + 0x20);
+                if !self.memory.edits.contains_key(&(definition + 0x358)) {
+                    self.class(definition - 0x18, 0x29b_dee8);
+                    let count = 1 + self.below(4);
+                    let rewards = self.room(count * 16);
+                    for i in 0..count { let reward = self.room(0x10); self.put_64(rewards + i * 16, reward) }
+                    self.list(definition + 0x358, rewards, count);
+                }
                 let rewards = self.elements(definition + 0x358, 16);
-                if !rewards.is_empty() { let place = self.pick(&rewards); let reward = self.pointer(place); self.put_64(project + 0x190, reward) }
+                let place = self.pick(&rewards);
+                let reward = if self.one_in(9) { 77 } else { self.pointer(place) };
+                self.put_64(project + 0x190, reward);
+            }
+            let pool = self.pointer(status + 0x18);
+            let projects = self.elements(pool + 0x10, 0x1c0);
+            let tokens = [7_001_u32, 7_002];
+            if !projects.is_empty() {
+                let index = self.room(3 * 12);
+                for (i, token) in tokens.into_iter().enumerate() {
+                    let place = self.below(projects.len() as u64) as u16;
+                    self.put_8(index + i as u64 * 12, i as u8 + 1);
+                    self.put_32(index + i as u64 * 12 + 4, token);
+                    self.put(index + i as u64 * 12 + 8, &place.to_le_bytes());
+                }
+                self.put_64(pool + 0x30, index);
+                self.put_32(pool + 0x38, 2);
+                self.put_32(pool + 0x3c, 0);
+                self.put_8(pool + 0x40, 1);
             }
             for program in self.objects(status + 0x20) {
+                if !projects.is_empty() && !self.one_in(4) {
+                    let token = [tokens[0], tokens[1], 9_999][self.below(9) as usize % 4 % 3];
+                    self.put_32(program + 0x50, token);
+                    self.put_8(program + 0x54, 1);
+                    let leader = self.pick(&handles);
+                    self.put_64(program + 0x58, leader);
+                    self.some_64(program + 0x58 + 0x10);
+                    self.some_8(program + 0x58 + 0x28);
+                    let special = self.elements(self.pointer(program + 0x48) + 0x298, 4);
+                    for &project in &projects {
+                        self.modest_64(project + 0x130);
+                        let definition = self.pointer(project + 0x20);
+                        if special.is_empty() || self.memory.edits.contains_key(&(definition + 0x3c8)) { continue }
+                        let own = self.pick(&special);
+                        let token = self.get::<u32>(own).unwrap_or(1);
+                        self.put_32(definition, token);
+                        let keys: Vec<u32> = [SPEED, SCIENTIST_SPEED, BREAKTHROUGH, LOCAL_INTEL].into_iter().filter(|_| self.below(2) == 0).collect();
+                        self.numbers_to(definition + 0x3c8, &keys);
+                    }
+                }
                 self.some_32(program + 0x178);
                 self.modest_64(program + 0xf8);
                 self.modest_64(program + 0x180);
@@ -591,6 +694,32 @@ impl<M: Memory> Maker<'_, M> {
     fn occupation(&mut self) {
         let ids: Vec<u32> = self.countries.iter().map(|&(_, id)| id).collect();
         let (mut templates, mut laws) = (vec![0], vec![0]);
+        for i in 0..3_u64 {
+            let template = self.room(0x10);
+            self.class(template, 0x29c_c350);
+            self.put_64(template + 8, ((i + 5) << 32) | 52);
+            templates.push(template);
+            let law = self.room(0x40);
+            self.class(law, 0x29b_c290);
+            self.text(law + 0x10);
+            laws.push(law);
+        }
+        let mut relations = BTreeMap::new();
+        let mut every = self.countries.clone();
+        if let Ok(nobody) = ccountry::Reader::new(&self.memory, self.base, self.state as usize).and_then(|countries| countries.reserved()) {
+            let diplomacy = self.room(0x300);
+            self.put_64(nobody.pointer as u64 + ccountry::DIPLOMACY_STATUS as u64, diplomacy);
+            every.push((nobody.pointer as u64, 0));
+        }
+        for (country, id) in every {
+            let diplomacy = self.pointer(country + ccountry::DIPLOMACY_STATUS as u64);
+            self.class(diplomacy, 0x29d_e5e8);
+            self.put_64(diplomacy + 0x2d0, country);
+            let count = u64::from(self.slots.values().max().copied().unwrap_or(0)) + 1;
+            let list = self.room(count * 8);
+            self.list(diplomacy + 8, list, count);
+            relations.insert(id, (diplomacy, list));
+        }
         for (country, _) in self.countries.clone() {
             let status = self.pointer(country + ccountry::OCCUPATION_STATUS as u64);
             let (template, law) = (self.pointer(status + 0x78), self.pointer(status + 0x118));
@@ -608,19 +737,19 @@ impl<M: Memory> Maker<'_, M> {
                 self.put_64(data + 0xa0, law);
                 self.definitions(data + 0x58);
                 self.definitions(data + 0x70);
-                if templates.len() > 1 {
-                    let buckets = self.room(3 * 24);
+                for (at, from) in [(0xf8, &templates), (0xb0, &laws)] {
+                    let buckets = self.room(6 * 24);
                     let count = self.below(3);
                     for i in 0..count {
-                        let template = self.pick(&templates[1..].to_vec());
+                        let object = self.pick(&from[1..]);
                         self.put_8(buckets + i * 24 + 4, 1);
-                        self.some_32(buckets + i * 24 + 8);
-                        self.put_64(buckets + i * 24 + 16, template);
+                        self.put_32(buckets + i * 24 + 8, 40 - i as u32 * 7);
+                        self.put_64(buckets + i * 24 + 16, object);
                     }
-                    self.put_64(data + 0xf8, buckets);
-                    self.put_32(data + 0x100, count as u32);
-                    self.put_32(data + 0x104, 1);
-                    self.put_8(data + 0x108, 1);
+                    self.put_64(data + at, buckets);
+                    self.put_32(data + at + 8, count as u32);
+                    self.put_32(data + at + 12, 3);
+                    self.put_8(data + at + 16, 1);
                 }
                 for (_, garrison) in self.entries(data + 0xd8) {
                     self.some_8(garrison + 0x60);
@@ -651,6 +780,14 @@ impl<M: Memory> Maker<'_, M> {
             let data = self.room(count * 0x48);
             for i in 0..count { self.some_64(data + i * 0x48 + 0x10); self.some_64(data + i * 0x48 + 0x1c); self.text(data + i * 0x48 + 0x28) }
             self.list(own + 0x258, data, count);
+            let (controller, target) = (self.get::<u32>(state + cstate::CONTROLLER as u64).unwrap_or(0), self.get::<u32>(own + 0x50).unwrap_or(0));
+            if let (Some(&(diplomacy, list)), Some(&slot)) = (relations.get(&controller), self.slots.get(&target)) && !self.one_in(4) {
+                let relation = self.room(0x200);
+                self.class(relation, 0x29d_d490);
+                self.put_32(relation + 0x50, target);
+                self.put_64(relation + 0x1f0, diplomacy);
+                self.put_64(list + u64::from(slot) * 8, relation);
+            }
             self.definitions(own + 0x210);
             self.definitions(own + 0x228);
             for effect in [0x58, 0x118] {
@@ -665,12 +802,21 @@ impl<M: Memory> Maker<'_, M> {
     fn sight(&mut self) {
         let ids: Vec<u32> = self.countries.iter().map(|&(_, id)| id).collect();
         for state in self.objects(self.state + cgame_state::STATES as u64) {
-            if !self.one_in(10) { continue }
-            let controller = ids[self.below(ids.len() as u64) as usize];
-            self.put_32(state + cstate::CONTROLLER as u64, controller);
-            let lists = self.room((u64::from(*ids.iter().max().unwrap_or(&0)) + 1) * 0xd0);
+            let lists = self.room(2 * 0xd0);
             let owner = self.get::<u32>(state + cstate::OWNER as u64).unwrap_or(0);
-            self.modifiers(lists + u64::from(owner) * 0xd0, &[LOCAL_INTEL]);
+            if self.one_in(4) {
+                let controller = ids[self.below(ids.len() as u64) as usize];
+                self.put_32(state + cstate::CONTROLLER as u64, controller);
+            }
+            if self.one_in(2) {
+                self.put_8(lists + 4, 1);
+                self.put_32(lists + 8, owner);
+                self.some_modifiers(lists + 0x20, &[LOCAL_INTEL, SPEED, SCIENTIST_SPEED]);
+            }
+            self.supply(state + 0x558, 0x18);
+            self.some_modifiers(state + 0x558, &[LOCAL_INTEL, SPEED]);
+            self.put_32(state + cstate::COUNTRY_MODIFIERS as u64 + 12, 0);
+            self.put_8(state + cstate::COUNTRY_MODIFIERS as u64 + 16, 1);
             self.put_64(state + cstate::COUNTRY_MODIFIERS as u64, lists);
         }
         for (country, _) in self.countries.clone() {
