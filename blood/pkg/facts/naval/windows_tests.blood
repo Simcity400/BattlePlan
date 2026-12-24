@@ -1,0 +1,99 @@
+namespace facts.naval
+
+/// A page with these rows of an answer, each on its own.
+priv fn page_with(answer: facts.kit.Answer, counts: [u32], gaps: [(i32, i32)]) -> facts.kit.Page {
+    let (rows, first): (Vec<facts.kit.PageRow>, u32) = ([], 0)
+    for at in 0..counts.len() {
+        rows.push(facts.kit.PageRow { position: at, run: 0, row: at.to_u32(), born: 10, id: at, first, count: counts[at], amended: .None })
+        first += counts[at]
+    }
+    let holes: Vec<facts.kit.LogGap> = [facts.kit.LogGap { first: gap.0, last: gap.1, light: .Gap(0), loaded: false } for gap in gaps]
+    facts.kit.Page { answer: answer.clone(), rows, total: counts.len(), bounded: false, gaps: holes, reasons: ["Nobody read it"], light: .Lit }
+}
+/// The link of the battle of `battles_tests` as a page shows it after so many of its changes.
+priv fn links_page(changes: u32) -> facts.kit.Page {
+    let answer = facts.kit.Answer.new(made_at(20), LINKS_DECIMALS)
+    let _ = whole_battle().links.put(0, 0, [at for at in 0..changes], mut answer)
+    page_with(answer, [1], [])
+}
+priv fn here() -> game.model.battle_link.Scope { game.model.battle_link.Scope { revision: "", branch: 0 } }
+priv const THIS: game.model.battle_link.OccurrenceId = game.model.battle_link.OccurrenceId { born: 12, id: 0 }
+
+test "a window finds its battle, as far as it is known at its hour" {
+    let key: game.model.battle_link.NavalBattleKey = .Live { combat: 88, first_hour: 10 }
+    let changes = whole_battle().links.changes.len().to_u32()
+    let over = battle_link(links_page(changes), here(), THIS, key, 20)
+    assert over is .Linked(own) && own.live_spans == [game.model.battle_link.HourSpan { first: 10, last: 13 }] && own.end_hour == .Some(14) && own.end_seen && own.lead_tag == .Some("GER") && own.result is .Some(result) && result.id == 300
+    // Before the result was there, and with an hour that nobody read.
+    let early = battle_link(links_page(0), here(), THIS, key, 12)
+    assert early is .Linked(open) && open.live_spans == [game.model.battle_link.HourSpan { first: 10, last: 12 }] && open.result is .None && open.end_hour is .None && !open.end_seen
+    let by_result = battle_link(links_page(changes), here(), THIS, .Result { id: 300 }, 20)
+    assert by_result is .Linked(same) && same.combat == .Some(88) && same.start_hour == 10
+    assert battle_link(links_page(changes), here(), THIS, .Live { combat: 89, first_hour: 10 }, 20) is .Unlinked { reason, .. } && reason == game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR
+}
+
+priv fn a_sinking(combat: Option<u64>, hour: i32) -> game.model.naval_battle.SinkingSummary {
+    game.model.naval_battle.SinkingSummary {
+        occurrence: THIS, sink_hour: hour, ship: .Some("Barham"), ship_missing: .None, class_name: .None, class_missing: .None, victim_slot: .Some(2), victim_missing: .None, killer_slot: .Some(1), killer_missing: .None
+        sea_zone: .None, sea_zone_missing: .None, cause: .None, cause_missing: .None, combat_ref: combat, battle_missing: .None
+    }
+}
+test "a sinking leads to the battle in which it happened" {
+    let changes = whole_battle().links.changes.len().to_u32()
+    assert sinking_link(links_page(changes), here(), a_sinking(.Some(88), 12), 20) is .Linked(own) && own.combat == .Some(88) && own.start_hour == 10 && own.result is .Some(_) && own.lead_slot == .Some(1)
+    assert sinking_link(links_page(changes), here(), a_sinking(.Some(88), 40), 50) is .Unlinked { .. }
+    assert sinking_link(links_page(changes), here(), a_sinking(.None, 12), 20) is .Unlinked { reason, .. } && reason == game.model.battle_link.NO_BATTLE_FOR_SINKING
+}
+
+test "the window of a battle has its course, countries and named ships" {
+    let details = whole_battle().details
+    let answer = facts.kit.Answer.new(made_at(20), DETAILS_DECIMALS)
+    let count = details.put(0, 0, [at.to_u32() for at in 0..details.changes.len()], mut answer)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let names = battle_details_names(answer, [at.to_u32() for at in 0..answer.keys.len()])
+        let key: game.model.battle_link.NavalBattleKey = .Live { combat: 88, first_hour: 10 }
+        let told = battle_detail(page_with(answer, [count], [(11, 11)]), names, key, 20)
+        assert told is .Some(own) && own.status == .AttackerWon && own.result_hour == .Some(14) && own.final_countries[0] == [1u32] && own.final_countries[1] == [2u32] && own.gaps.len() == 1
+        let last: view game.model.naval_battle.NavalCourseRead = own.reads[own.reads.len() - 1]
+        assert last.resulted && last.hour == 14 && last.ships_sunk[1] == .Some(1) && last.convoys[1] == .Some(1) && last.ic_fixed5[1] == .Some(700_000) && own.reads[0].hour == 10 && own.reads[0].ships_sunk[1] == .Some(0)
+        assert own.named_ships.len() == 1 && own.named_ships[0].name == .Some("The Barham") && own.named_ships[0].sink_hour == 12 && own.fleet_reads.len() == 1 && own.fleet_reads[0].sides[0].unknown is .Some(_)
+        // At hour 11 nobody was sunk yet.
+        assert battle_detail(page_with(answer, [count], []), names, key, 11) is .Some(early) && early.named_ships.is_empty() && early.reads.len() == 1
+        assert battle_detail(page_with(answer, [count], []), names, .Live { combat: 89, first_hour: 10 }, 20) is .None
+    }
+}
+
+test "the window of a sinking has what the log says" {
+    let found = found_sinkings([(10, .Complete, []), (12, .Complete, [sunk_ship("Barham", 12, 11, 11, 88)])], 20)
+    let log = sinkings_log(found, 10, 20, SeenSinkings.nothing())
+    let answer = facts.kit.Answer.new(made_at(20), SINKINGS_DECIMALS)
+    let _ = log.put(found, 0, 0, mut answer)
+    let page = page_with(answer, [1], [])
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let own = page.rows[0]
+        let told = sinking_summary(page, sinkings_names(answer, [0]), game.model.battle_link.OccurrenceId { born: own.born, id: own.id })
+        assert told is .Some(sinking) && sinking.sink_hour == 11 && sinking.victim_slot == .Some(2) && sinking.killer_slot == .Some(1) && sinking.combat_ref == .Some(88) && sinking.battle_missing is .None
+        assert sinking_summary(page, sinkings_names(answer, [0]), game.model.battle_link.OccurrenceId { born: 99, id: 0 }) is .None
+    }
+}
+
+/// A ship of a battle as the table has it at an hour.
+priv fn fighting(ship: u64, convoy: u64, side: u8, place: u32, strength: i64, hit: i64) -> record.tables.domains.land.NavalCombatShipRow {
+    let row: record.tables.domains.land.NavalCombatShipRow = record.rows.Row.blank(uint.U128.from_u64(0))
+    record.tables.domains.land.NavalCombatShipRow {
+        combat: 88, side, battle_slot: place, ship, convoy, owner: 11, is_convoy: if convoy != 0 { 1 } else { 0 }, live_ship: if ship != 0 && strength > 0 { 1 } else { 0 }, live_convoy: if convoy != 0 && strength > 0 { 1 } else { 0 }
+        name: std.bytes.of_str("Ship $place"), strength, organisation: strength, base_organisation: 100, maximum_hit_points: 200, received_damage: [hit, 0, 0, 0, 0, 0], sunk_by: std.bytes.of_str("Hood"), ..row
+    }
+}
+test "the ships of a battle are followed hour by hour" {
+    let battle = BattleShips.nothing()
+    battle.push(10, [fighting(5, 0, 0, 0, 200, 0), fighting(6, 0, 1, 0, 150, 50), fighting(0, 9, 1, 1, 80, 0)])
+    battle.not_read(11, "why")
+    battle.push(12, [fighting(5, 0, 0, 0, 180, 20), fighting(6, 0, 1, 0, 0, 200), fighting(0, 9, 1, 1, 80, 0)])
+    // An hour that is there already changes nothing.
+    battle.push(12, [fighting(5, 0, 0, 0, 1, 199)])
+    assert battle.ships().len() == 3 && battle.hours_to(11).len() == 2 && battle.reached() == .Some(12) && battle.place(6) == .Some(1)
+    assert battle.sunk(12, 1) == [1u32] && battle.sunk(11, 1).is_empty() && battle.damaged(0) == [0u32] && battle.ships()[1].sunk_by == .Some("Hood") && battle.ships()[1].hit_points == 0
+    assert battle.hours_to(12)[2].sides is .Ok(sides) && sides[1].ships == 1 && sides[1].maximum == 400 && sides[1].strength() == .Some(20_000) && sides[0].received[0] == 20
+    assert battle.hours_to(12)[1].sides is .Err(why) && why == "$NOT_AT_THE_HOUR: why"
+}
