@@ -14,4 +14,9 @@ pub fn NavalMissions.build(mut out: NavalMissions, given: map.layers.run.LayerGi
 }
 
 /// The columns of both, for `Layer.columns`.
-pub fn NavalMissions.reads() -> Vec<record.file.Column> { sys.missing() }
+pub fn NavalMissions.reads() -> Vec<record.file.Column> {
+    let columns = map.counters.naval.SeaMissions.reads()
+    let others = map.counters.naval.SeaAreas.reads()
+    for column in others { columns.push(column) }
+    columns
+}

@@ -33,6 +33,7 @@ pub struct GunMember {
     pub stacking_sign: u8
     sign: u8
     sign_gap: Option<map.reads.counters.ActionGap>
+    /// The place of its kind in `GunCounters.kinds`.
     name: u32
     combat_role: u8
     combat_count: u32
@@ -46,7 +47,10 @@ pub struct GunMember {
 }
 
 /// What the gun does.
-pub fn GunMember.action(gun: GunMember) -> u8 fails { map.reads.counters.ActionGap } { sys.missing() }
+pub fn GunMember.action(gun: GunMember) -> u8 fails { map.reads.counters.ActionGap } {
+    if gun.sign_gap is .Some(gap) { fail gap }
+    gun.sign
+}
 
 /// What it makes of an hour. Guns are few, a hundred at most.
 pub struct GunCounters {
@@ -58,18 +62,292 @@ pub struct GunCounters {
     /// Guns that are not shown because nobody knows what kind they are.
     pub unnamed: u64
     ways: Vec<u32>
-    /// The kinds of guns by their tokens, with their names in the files or why they have none. Read once for each token.
-    names: Vec<(u32, Result<str, str>)>
+    /// The kinds of guns as the files name them.
+    kinds: Vec<str>
+    /// The kind of each token by its place there, or why it has none. A token is looked up once, as long as the tokens stay the same.
+    names: Vec<(u32, Result<u32, str>)>
+    names_of: Option<(u64, map.hour.LastChange)>
+    /// The places in `names` of all guns that there are, each once.
+    asked: Vec<u32>
+    /// Rooms that stay from hour to hour.
+    rows: Vec<u32>
+    lanes: Lanes
+    list: Vec<u8>
+    /// The units of a province, eight bytes each.
+    listed: Vec<u8>
 }
 
-pub fn GunCounters.nothing() -> GunCounters { GunCounters { guns: [], is_complete: false, recorded: 0, unnamed: 0, ways: [], names: [] } }
+/// A gun that lacks one of these is not told of.
+priv const GUN_COLUMNS: [AmountColumn; 20] = [
+    amount(.RailwayGunCounterInputs, "roster_owner"), amount(.RailwayGunCounterInputs, "expeditionary_owner"), amount(.RailwayGunCounterInputs, "logical_owner"), amount(.RailwayGunCounterInputs, "province")
+    amount(.RailwayGunCounterInputs, "naval_transfer"), amount(.RailwayGunCounterInputs, "transfer_action_status"), amount(.RailwayGunCounterInputs, "exiled"), amount(.RailwayGunCounterInputs, "retreat")
+    amount(.RailwayGunCounterInputs, "strategic_redeployment"), amount(.RailwayGunCounterInputs, "reference_entry_count"), amount(.RailwayGunCounterInputs, "assignee_group")
+    amount(.RailwayGunCounterInputs, "subunit_token"), amount(.RailwayGunCounterInputs, "current_strength"), amount(.RailwayGunCounterInputs, "maximum_strength")
+    amount(.RailwayGunCounterInputs, "received_supply_ratio"), amount(.RailwayGunCounterInputs, "target"), amount(.RailwayGunCounterInputs, "combat_role"), amount(.RailwayGunCounterInputs, "combat_province")
+    amount(.RailwayGunCounterInputs, "combat_count"), amount(.RailwayGunCounterInputs, "attacking")
+]
+priv const GUN_ROSTER: u64 = 0
+priv const GUN_SENDER: u64 = 1
+priv const GUN_LOGICAL: u64 = 2
+priv const GUN_PROVINCE: u64 = 3
+priv const GUN_TRANSFER: u64 = 4
+priv const GUN_TRANSFER_STATUS: u64 = 5
+priv const GUN_EXILED: u64 = 6
+priv const GUN_RETREATS: u64 = 7
+priv const GUN_REDEPLOYS: u64 = 8
+priv const GUN_REFERENCES: u64 = 9
+priv const GUN_GROUP: u64 = 10
+priv const GUN_TOKEN: u64 = 11
+priv const GUN_STRENGTH: u64 = 12
+priv const GUN_STRENGTH_MOST: u64 = 13
+priv const GUN_SUPPLY: u64 = 14
+priv const GUN_TARGET: u64 = 15
+priv const GUN_ROLE: u64 = 16
+priv const GUN_BATTLEGROUND: u64 = 17
+priv const GUN_COMBATS: u64 = 18
+priv const GUN_ATTACKS: u64 = 19
 
-/// Built when a gun, its province's list or a railway under it changes. A few microseconds.
-pub fn GunCounters.build(mut out: GunCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+priv const GUN_RAILWAY: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "railway_building_level")
+priv const GUN_ORDINARY: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "ordinary_path")
+priv const GUN_ALTERNATE: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "alternate_path")
+priv const GUN_ETA: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "eta")
+priv const RAIL_BLOCKED: map.hour.NumberColumn = map.hour.number(.RailCooldowns, "cooldown_ticks")
+priv const RAIL_READ: map.hour.NumberColumn = map.hour.number(.RailCooldowns, "selection_hour")
+priv const RAIL_NEIGHBOURS: map.hour.ByteColumn = map.hour.bytes(.RailCooldowns, "selection")
+
+pub fn GunCounters.nothing() -> GunCounters {
+    GunCounters { guns: [], is_complete: false, recorded: 0, unnamed: 0, ways: [], kinds: [], names: [], names_of: .None, asked: [], rows: [], lanes: Lanes.nothing(), list: [], listed: [] }
+}
+
+/// Built when a gun, its province's list or a railway under it changes, and at every hour in which one stands on a railway: how many ways that has
+/// is only known for the hour in which it was read. A few microseconds.
+pub fn GunCounters.build(mut out: GunCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let relations = given.relations()?
+    let vision = given.vision()?
+    let still = given.world.counters()?
+    let basis = given.world.basis()
+    let standstill = map.base.CounterClass.RailwayGun.standstill(true)
+    out.read(given.hour, relations, vision, movement_of(basis), still.subunit_tokens, { province => basis.stacks.at(province, standstill).is_some() }, { province => still.is_land(basis, province) })?
+}
+
+/// How units find their way and how fast, if the files say it.
+fn movement_of(basis: map.world.Basis) -> Option<view map.world.Movement> from { basis } {
+    let read = try basis.movement()
+    let .Ok(own) = read else { return .None }
+    .Some(own)
+}
+
+/// The columns that `build` reads, for `Layer.columns`. It needs the layers `Relations` and `Vision`.
+pub fn GunCounters.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [
+        map.hour.column(.CountryLinks, "canonical_slot"), COUNTRY_SLOT.column, LISTED_UNITS.column, LITERAL.column, HOLDER.column, GUN_RAILWAY.column, GUN_ORDINARY.column, GUN_ALTERNATE.column
+        GUN_ETA.column, RAIL_BLOCKED.column, RAIL_READ.column, RAIL_NEIGHBOURS.column
+    ]
+    add_columns(mut columns, GUN_COLUMNS)
+    columns
+}
+
+/// `ways` is how units find their way, `tokens` the kinds of units by the spelling of their tokens. `has_place` tells whether guns have a place in
+/// a province and `is_land` whether they stand on land there.
+fn GunCounters.read(mut out: GunCounters, hour: map.hour.Hour, relations: Relations, vision: map.reads.Vision, ways: Option<view map.world.Movement>, tokens: Result<content.tables.table_access.TokenKeys, str>, has_place: u32 -> bool, is_land: u32 -> bool) fails { map.hour.Withheld } {
+    out.guns.clear()
+    out.is_complete = false
+    out.recorded = 0
+    out.unnamed = 0
+    out.ways.clear()
+    out.asked.clear()
+    need_whole(hour, .CountryLinks, COUNTERS_NEED)?
+    need_whole(hour, .Countries, COUNTERS_NEED)?
+    let table = rows_there(hour, .RailwayGunCounterInputs)?
+    let .Some(guns) = lent(table) else {
+        out.is_complete = hour.seen(.RailwayGunCounterInputs)? == .Complete
+        return
+    }
+    out.recorded = guns.there(mut out.rows).len()
+    out.is_complete = hour.seen(.RailwayGunCounterInputs)? == .Complete
+    // A stack shows how many guns it has, so one that lacks some would be wrong.
+    if !out.is_complete || out.recorded == 0 { return }
+    let rows = out.rows.view_of()[0..out.recorded]
+    out.lanes.read(.Some(guns), GUN_COLUMNS, rows)?
+    out.keep_names(hour)?
+    let is_ordered = hour.seen(.ProvinceUnitOrder)? == .Complete
+    let lists: Option<map.hour.TableAt> = if is_ordered { .Some(hour.known(.ProvinceUnitOrder)?) } else { .None }
+    let (levels, times) = (guns.bytes(GUN_RAILWAY)?, guns.bytes(GUN_ETA)?)
+    let (ordinary, alternate) = (guns.bytes(GUN_ORDINARY)?, guns.bytes(GUN_ALTERNATE)?)
+    for at in 0..out.recorded {
+        let row = out.rows[at].to_u64()
+        if out.lanes.lacks(GUN_COLUMNS.len(), at) { continue }
+        if levels.state(row) != .Value || ordinary.state(row) != .Value || alternate.state(row) != .Value { continue }
+        let told = try nested<Option<i16>>(levels, row, mut out.list)
+        let .Ok(level) = told else { continue }
+        // A gun that is not shown has a kind all the same, and the report tells of it.
+        let name = out.name_at(hour, out.lanes.raw(GUN_TOKEN, at).to_u32(), tokens)?
+
+        let id = guns.key(row).low
+        let province = out.lanes.raw(GUN_PROVINCE, at).to_u32()
+        let owner = relations.slot(out.lanes.raw(GUN_ROSTER, at).to_u32())
+        if province == 0 || owner == map.reads.NO_SLOT { continue }
+        let ordinal: u32 = 0
+        if lent(lists) is .Some(own) {
+            list_units(own, province, mut out.list, mut out.listed)?
+            let .Some(place) = place_in(out.listed, id) else { continue }
+            ordinal = place
+        }
+        let sight = vision.seen.sees_land(id, owner, province)
+        if sight == map.base.sight.Sight.None { continue }
+        if out.names[name].1 is .Err(_) {
+            out.unnamed += 1
+            continue
+        }
+        let own = owner == vision.seen.ours
+        let logical = out.lanes.raw(GUN_LOGICAL, at).to_u32()
+        let belongs = relations.slot(logical)
+        let kept = out.ways.len()
+        let gun = GunMember {
+            id, province, kind: 0, ordinal, owner, logical: if belongs == map.reads.NO_SLOT { .None } else { .Some(belongs) }
+            flag_owner: flag_owner(owner, out.lanes.raw(GUN_SENDER, at).to_u32(), false, { number => relations.slot(number) }), sight
+            shares: if own || vision.shares(owner) { .Some(true) } else if vision.seen.relations_gap is .Some(_) { .None } else { .Some(false) }
+            side: relations.side(out.lanes.raw(GUN_ROSTER, at).to_u32(), logical), own, orders_group: out.lanes.raw(GUN_GROUP, at).to_u64()
+            hp: map.reads.counters.gun_strength(out.lanes.raw(GUN_STRENGTH, at), out.lanes.raw(GUN_STRENGTH_MOST, at)), supply_ratio: out.lanes.raw(GUN_SUPPLY, at)
+            naval_transfer: out.lanes.raw(GUN_TRANSFER, at) != 0, next_edge: .None, placed_kind: .None, is_unplaced: false, is_misplaced: .None, stacking_sign: 0, sign: 0, sign_gap: .None
+            name: if out.names[name].1 is .Ok(place) { place } else { 0 }, combat_role: out.lanes.raw(GUN_ROLE, at).to_u8(), combat_count: out.lanes.raw(GUN_COMBATS, at).to_u32()
+            combat_province: out.lanes.raw(GUN_BATTLEGROUND, at).to_u32(), target: out.lanes.raw(GUN_TARGET, at).to_u32()
+            ordinary: kept.to_u32(), ordinary_length: 0, alternate: 0, alternate_length: 0
+        }
+        if ordinary.value(row, mut out.list) is .Some(bytes) { gun.ordinary_length = push_numbers(bytes, mut out.ways) }
+        gun.alternate = out.ways.len().to_u32()
+        if alternate.value(row, mut out.list) is .Some(bytes) { gun.alternate_length = push_numbers(bytes, mut out.ways) }
+
+        let placed: Option<u32> = if ways is .Some(own_ways) { out.route_of(gun).stack_kind(province, own_ways.map, has_place) } else { .None }
+        let is_on_its_way = !out.route_of(gun).shown_path().is_empty()
+        gun.placed_kind = placed
+        gun.is_unplaced = placed is .None && is_on_its_way
+        gun.kind = gun.placed_kind ?? map.reads.routes.stack_kind(map.reads.routes.StackKindInputs.plain(.RailwayGun, gun.combat_role))
+        if gun.kind == map.base.SHIP_IN_PORT {
+            out.ways.truncate(kept)
+            continue
+        }
+        if ways is .Some(own_ways) {
+            let eta: record.rows.Recorded<Option<record.tables.domains.presentation.RailwayGunEtaOperands>> = nested<record.rows.Recorded<Option<record.tables.domains.presentation.RailwayGunEtaOperands>>>(times, row, mut out.list) catch { _ => .NotRecorded }
+            let edge = next_edge(gun, out.route_of(gun).path, if eta is .Value(held) { held } else { .None }, own_ways)
+            gun.next_edge = edge
+        }
+        let inputs = map.reads.counters.GunInputs {
+            path: gun.ordinary_length, combat_count: gun.combat_count, reference_entry_count: out.lanes.raw(GUN_REFERENCES, at).to_i32(), attacking: out.lanes.raw(GUN_ATTACKS, at).to_u8(), target: gun.target
+            retreat: out.lanes.raw(GUN_RETREATS, at).to_u8(), strategic_redeployment: out.lanes.raw(GUN_REDEPLOYS, at).to_u8(), naval_transfer: out.lanes.raw(GUN_TRANSFER, at).to_u8()
+            transfer_action_status: out.lanes.raw(GUN_TRANSFER_STATUS, at).to_u8(), exiled: out.lanes.raw(GUN_EXILED, at).to_u8(), railway_building_level: level
+        }
+        let stands_on_land = is_land(province)
+        let is_asked = inputs.path == 0 && inputs.naval_transfer == 0 && inputs.exiled == 0 && stands_on_land && (level ?? 0) > 0
+        gun.is_misplaced = inputs.is_misplaced(stands_on_land, if is_asked { rail_status(hour, province, mut out.list) } else { .None })
+        gun.stacking_sign = inputs.stacking_sign()
+        let path = out.route_of(gun).path
+        let enemy = try map.reads.counters.is_destination_enemy(path, inputs.path, .Some(logical), { ahead => controller_of(hour, ahead) }, { controller, its => try relations.at_war(controller, its) })
+        let sign = try inputs.action(enemy)
+        match sign {
+            .Ok(action) => gun.sign = action
+            .Err(gap) => gun.sign_gap = .Some(gap)
+        }
+        out.guns.push(gun)
+    }
+    out.guns.sort_by { a, b => a.id.cmp(b.id) }
+}
+
+/// The hours that a gun needs to the next province (Rust: `first_edge`). Of the rules only the way onto a ship counts for it.
+priv fn next_edge(gun: GunMember, path: [u32], eta: Option<record.tables.domains.presentation.RailwayGunEtaOperands>, ways: map.world.Movement) -> Option<i64> {
+    record.derive.movement.railway_gun_first_edge(gun.id, gun.province, if path.is_empty() { .None } else { .Some(path[0]) }, eta, { province => ground_of(ways.map, province) }, { near, far => ways.map.distance(near, far) }, record.derive.movement.MovementRules { embark_distance: ways.defines.embark_distance })
+}
+priv fn ground_of(ways: content.map.movement.MovementMap, province: u32) -> Option<record.derive.movement.ProvinceOperands> {
+    let .Some(ground) = ways.terrain(province) else { return .None }
+    .Some(record.derive.movement.ProvinceOperands { terrain_flags: ground.flags })
+}
+
+/// How the railway of a province stands, if that was read in this very hour (Rust: `rail_status`).
+priv fn rail_status(hour: map.hour.Hour, province: u32, mut room: Vec<u8>) -> Option<map.reads.counters.RailStatus> {
+    let rails = hour.whole(.RailCooldowns) catch { _ => return .None }
+    let .Some(row) = row_with(rails, province.to_u64()) else { return .None }
+    let read = rails.numbers(RAIL_READ) catch { _ => return .None }
+    let blocked = rails.numbers(RAIL_BLOCKED) catch { _ => return .None }
+    let .Some(read_at) = read.value(row) else { return .None }
+    if hour.hour() != .Some(read_at.to_i32()) { return .None }
+    let told: record.rows.Recorded<Option<record.tables.base.RailwaySelectionInputs>> = recorded_in(rails, RAIL_NEIGHBOURS, row, mut room)
+    let .Value(.Some(inputs)) = told else { return .None }
+    let .Some(pairs) = inputs.pair_count else { return .None }
+    .Some(map.reads.counters.RailStatus { neighbours: pairs, cooldown_ticks: (blocked.value(row) ?? 0).to_i32() })
+}
+
+/// Forgets the names when the tokens are others.
+priv fn GunCounters.keep_names(mut out: GunCounters, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let made: Option<(u64, map.hour.LastChange)> = .None
+    let table = rows_there(hour, .LexicalTokens)?
+    if lent(table) is .Some(own) && own.last_change([LITERAL.column])? is .Some(change) { made = .Some((hour.recording(), change)) }
+    if made is .Some(_) && made == out.names_of { return }
+    out.names_of = made
+    out.names.clear()
+    out.kinds.clear()
+}
+
+/// The place in `names` of a token, which is looked up if it is new, and which counts as asked for.
+priv fn GunCounters.name_at(mut out: GunCounters, hour: map.hour.Hour, token: u32, tokens: Result<content.tables.table_access.TokenKeys, str>) -> u64 fails { map.hour.Withheld } {
+    let at = out.names.find_index({ held => held.0 == token }) ?? out.names.len()
+    if at == out.names.len() {
+        let read = try kind_of(hour, token, tokens, mut out.list)
+        match move read {
+            .Ok(kind) => {
+                out.names.push((token, .Ok(out.kinds.len().to_u32())))
+                out.kinds.push(kind)
+            }
+            .Err(refused) => out.names.push((token, .Err(refused.why.clone())))
+        }
+    }
+    if !out.asked.contains(at.to_u32()) { out.asked.push(at.to_u32()) }
+    at
+}
+
+/// The kind of unit that a token stands for, as the files spell it, or why there is none (Rust: `spelling`, `gun_name`).
+fn kind_of(hour: map.hour.Hour, token: u32, tokens: Result<content.tables.table_access.TokenKeys, str>, mut room: Vec<u8>) -> str fails { map.hour.Withheld } {
+    let spelled = spelling_of(hour, token, mut room) catch { refused => fail map.hour.Withheld { why: refused.text() } }
+    if tokens is .Err(reason) { fail map.hour.Withheld { why: "sub-units unavailable: $reason" } }
+    let .Ok(keys) = tokens else { fail map.hour.Withheld { why: "sub-units unavailable" } }
+    let found = keys.resolve(spelled) catch { content.Refused { why } => fail map.hour.Withheld { why } }
+    let .Some(kind) = found else { fail map.hour.Withheld { why: "sub-unit $spelled is not authored" } }
+    kind
+}
+
+priv fn spelling_of(hour: map.hour.Hour, token: u32, mut room: Vec<u8>) -> str fails { content.tables.table_access.TokenError } {
+    if token == 0 { fail .Rejected }
+    let standing = hour.seen(.LexicalTokens) catch { _ => fail .Missing(token) }
+    let table = rows_there(hour, .LexicalTokens) catch { _ => fail .Missing(token) }
+    let row: Option<u64> = if lent(table) is .Some(own) { row_with(own, token.to_u64()) } else { .None }
+    let .Some(at) = row else { fail if standing == .Complete { content.tables.table_access.TokenError.Absent(token) } else { content.tables.table_access.TokenError.Missing(token) } }
+    let .Some(words) = lent(table) else { fail .Missing(token) }
+    let cells = words.bytes(LITERAL) catch { _ => fail .NotText(token) }
+    let .Some(literal) = cells.value(at, mut room) else { fail .NotText(token) }
+    if std.bytes.find_byte(literal, 0, literal.len(), 0) != literal.len() { fail .NotText(token) }
+    let text = try std.bytes.to_str(literal)
+    let .Ok(spelled) = text else { fail .NotText(token) }
+    spelled
+}
 
 /// The kind of the gun, as the files name it.
-pub fn GunCounters.name_of(guns: GunCounters, gun: GunMember) -> view str from { guns } { sys.missing() }
+pub fn GunCounters.name_of(guns: GunCounters, gun: GunMember) -> view str from { guns } { guns.kinds[gun.name.to_u64()] }
 /// Its way, for `map.reads.routes`.
-pub fn GunCounters.route_of(guns: GunCounters, gun: GunMember) -> map.reads.routes.UnitRoute from { guns } { sys.missing() }
+pub fn GunCounters.route_of(guns: GunCounters, gun: GunMember) -> map.reads.routes.UnitRoute from { guns } {
+    map.reads.routes.UnitRoute {
+        class: .RailwayGun, combat_role: gun.combat_role, combat_count: gun.combat_count, combat_province: gun.combat_province, target: gun.target, naval_transfer: gun.naval_transfer
+        path_total: gun.ordinary_length, path: guns.ways.view_of()[gun.ordinary.to_u64()..gun.ordinary.to_u64() + gun.ordinary_length.to_u64()]
+        alternate_total: gun.alternate_length, alternate_path: guns.ways.view_of()[gun.alternate.to_u64()..gun.alternate.to_u64() + gun.alternate_length.to_u64()]
+    }
+}
 /// Why guns are not shown, each reason once, for the report.
-pub fn GunCounters.refusals(guns: GunCounters) -> Vec<str> { sys.missing() }
+pub fn GunCounters.refusals(guns: GunCounters) -> Vec<str> {
+    let reasons: Vec<str> = []
+    for at in guns.asked {
+        if guns.names[at.to_u64()].1 is .Err(why) {
+            let line = "railway gun sub-unit: $why"
+            if !reasons.contains(line) { reasons.push(line) }
+        }
+    }
+    reasons.sort()
+    reasons
+}

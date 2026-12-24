@@ -1,0 +1,225 @@
+/// Small helpers of the counters' layers: tables that may lack rows, amounts that are recorded in steps, and nested values.
+namespace map.layers.counters
+
+/// A table with the rows that were read, if it has any that can be believed.
+fn rows_there(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } {
+    if hour.seen(table)? is .Complete | .Truncated { .. } { .Some(hour.known(table)?) } else { .None }
+}
+
+/// A look at what somebody holds, which leaves it where it is.
+fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
+
+/// A row by a key of one number.
+@inline
+fn row_with(table: map.hour.TableAt, key: u64) -> Option<u64> { table.find(record.file.Key { high: 0, low: key }) }
+
+/// A column of amounts. The recording holds some of them in steps, and a cell has the number of steps then.
+@derive(Copy)
+struct AmountColumn { column: map.hour.NumberColumn, step: Option<record.rows.Step> }
+
+/// For a constant, as `map.hour.number`.
+fn amount(table: record.tables.Table, field: str) -> AmountColumn {
+    let columns = table.columns()
+    let at = columns.find_index({ held => held.name == field }) ?? columns.len()
+    assert at < columns.len()
+    AmountColumn { column: map.hour.number(table, field), step: columns[at].step }
+}
+
+/// The amount of a cell. None without a value, and for steps that no amount has.
+@inline
+fn AmountColumn.value(column: AmountColumn, cells: map.hour.Numbers, row: u64) -> Option<i64> {
+    let .Some(units) = cells.value(row) else { return .None }
+    let .Some(step) = column.step else { return .Some(units) }
+    (try step.value(units)).ok()
+}
+
+/// The amounts of rows, in their order, as `map.hour.Numbers.of_rows` gives numbers.
+fn AmountColumn.of_rows(column: AmountColumn, cells: map.hour.Numbers, rows: [u32], mut room: Vec<i64>) {
+    let _ = cells.of_rows(rows, map.reads.NOTHING, mut room)
+    let .Some(step) = column.step else { return }
+    for at in 0..rows.len() {
+        let units = room[at]
+        if units == map.reads.NOTHING { continue }
+        let told = try step.value(units)
+        room[at] = if told is .Ok(value) { value } else { map.reads.NOTHING }
+    }
+}
+
+/// Numbers of some rows of a table: a list for each column, all in the order of the rows. The lists stay from hour to hour.
+struct Lanes { lists: Vec<Vec<i64>> }
+
+fn Lanes.nothing() -> Lanes { Lanes { lists: [] } }
+
+/// Reads the columns of the rows. A row that is none, `NO_ROW`, has no values, and without a table no row has any.
+fn Lanes.read(mut lanes: Lanes, table: Option<view map.hour.TableAt>, columns: [AmountColumn], rows: [u32]) fails { map.hour.Withheld } {
+    while lanes.lists.len() < columns.len() { lanes.lists.push(Vec.new()) }
+    for at in 0..columns.len() {
+        if table is .Some(own) { columns[at].of_rows(own.numbers(columns[at].column)?, rows, mut lanes.lists[at]) } else { map.reads.fill(mut lanes.lists[at], rows.len(), map.reads.NOTHING) }
+    }
+}
+
+/// What a cell holds, `map.reads.NOTHING` without a value.
+@inline
+fn Lanes.raw(lanes: Lanes, lane: u64, at: u64) -> i64 { lanes.lists[lane][at] }
+
+@inline
+fn Lanes.known(lanes: Lanes, lane: u64, at: u64) -> Option<i64> {
+    let held = lanes.lists[lane][at]
+    if held == map.reads.NOTHING { .None } else { .Some(held) }
+}
+
+/// What a cell holds, 0 without a value.
+@inline
+fn Lanes.number(lanes: Lanes, lane: u64, at: u64) -> i64 {
+    let held = lanes.lists[lane][at]
+    if held == map.reads.NOTHING { 0 } else { held }
+}
+
+/// Whether one of the first `count` columns lacks a value.
+fn Lanes.lacks(lanes: Lanes, count: u64, at: u64) -> bool {
+    for lane in 0..count { if lanes.lists[lane][at] == map.reads.NOTHING { return true } }
+    false
+}
+
+/// No row. `Numbers.of_rows` gives no value for it.
+const NO_ROW: u32 = 0xffff_ffff
+
+/// The rows that a table has for the units of another one, where both go by the same key of one number, and what they hold. Which row belongs to
+/// which is remembered, and looked at again before it is believed.
+struct Partner {
+    /// By row of the other table.
+    held: Vec<u32>
+    /// In the order of the units that were asked for.
+    rows: Vec<u32>
+    lanes: Lanes
+}
+
+fn Partner.nothing() -> Partner { Partner { held: [], rows: [], lanes: Lanes.nothing() } }
+
+/// `units` are rows of the other table with their numbers.
+fn Partner.follow(mut partner: Partner, table: Option<view map.hour.TableAt>, columns: [AmountColumn], units: [(u32, u64)]) fails { map.hour.Withheld } {
+    partner.rows.clear()
+    for unit in units {
+        let row = if table is .Some(own) { partner.row_of(own, unit.0, unit.1) } else { NO_ROW }
+        partner.rows.push(row)
+    }
+    partner.lanes.read(table, columns, partner.rows)?
+}
+
+priv fn Partner.row_of(mut partner: Partner, table: map.hour.TableAt, other: u32, unit: u64) -> u32 {
+    while partner.held.len() <= other.to_u64() { partner.held.push(NO_ROW) }
+    let key = record.file.Key { high: 0, low: unit }
+    let row = partner.held[other.to_u64()]
+    if row.to_u64() < table.count && table.key(row.to_u64()) == key { return if table.holds(row.to_u64()) { row } else { NO_ROW } }
+    let found: u32 = if table.find(key) is .Some(at) { at.to_u32() } else { NO_ROW }
+    partner.held[other.to_u64()] = found
+    found
+}
+
+/// The rows of a table that goes by one number, for units that come in no order. Which row a unit has is remembered from hour to hour, and looked
+/// at again before it is believed.
+struct RowMemo {
+    /// 0 for a free place. The number of places is a power of two.
+    units: Vec<u64>
+    rows: Vec<u32>
+    used: u64
+}
+
+fn RowMemo.new() -> RowMemo { RowMemo { units: Vec.filled(256, 0u64), rows: Vec.filled(256, 0u32), used: 0 } }
+
+/// The place of a unit, or the free one that it would get.
+@inline @overflow(wrap)
+priv fn RowMemo.place(memo: RowMemo, unit: u64) -> u64 {
+    let at = (unit * 0x9e37_79b9_7f4a_7c15 >> 32) & (memo.units.len() - 1)
+    while memo.units[at] != 0 && memo.units[at] != unit { at = (at + 1) & (memo.units.len() - 1) }
+    at
+}
+
+/// The row of a unit that is there at the hour.
+fn RowMemo.find(mut memo: RowMemo, table: Option<view map.hour.TableAt>, unit: u64) -> Option<u64> {
+    let .Some(own) = table else { return .None }
+    if unit == 0 { return row_with(own, unit) }
+    let at = memo.place(unit)
+    if memo.units[at] == unit {
+        let row = memo.rows[at].to_u64()
+        if row < own.count && own.key(row) == (record.file.Key { high: 0, low: unit }) { return if own.holds(row) { .Some(row) } else { .None } }
+    }
+    let .Some(found) = row_with(own, unit) else { return .None }
+    if memo.units[at] == 0 {
+        memo.units[at] = unit
+        memo.used += 1
+    }
+    memo.rows[at] = found.to_u32()
+    if 2 * memo.used >= memo.units.len() { memo.spread() }
+    .Some(found)
+}
+
+/// Twice as many places.
+priv fn RowMemo.spread(mut memo: RowMemo) {
+    let size = 2 * memo.units.len()
+    let units = std.mem.replace(mut memo.units, Vec.filled(size, 0u64))
+    let rows = std.mem.replace(mut memo.rows, Vec.filled(size, 0u32))
+    for old in 0..units.len() {
+        if units[old] == 0 { continue }
+        let at = memo.place(units[old])
+        memo.units[at] = units[old]
+        memo.rows[at] = rows[old]
+    }
+}
+
+/// Refuses for a layer that cannot do without a whole table. `need` says what it needs.
+fn need_whole(hour: map.hour.Hour, table: record.tables.Table, need: str) fails { map.hour.Withheld } {
+    let _ = hour.whole(table) catch { map.hour.Withheld { why } => fail map.hour.Withheld { why: "$why; $need" } }
+}
+
+/// Whether a province is in view, asked once in an hour: `known` has 1 for yes and 2 for no.
+fn is_shown(mut known: Vec<u8>, province: u32, shows: u32 -> bool) -> bool {
+    let at = province.to_u64()
+    // Only a damaged recording has such a number.
+    if at >= SMALL_NUMBERS { return shows(province) }
+    while known.len() <= at { known.push(0) }
+    if known[at] == 0 { known[at] = if shows(province) { 1 } else { 2 } }
+    known[at] == 1
+}
+
+/// The columns of a list of amounts, for `reads`.
+fn add_columns(mut out: Vec<record.file.Column>, columns: [AmountColumn]) { for one in columns { out.push(one.column.column) } }
+
+/// The nested value of a cell. A cell without one stands for what the type says when its bytes are not there.
+fn nested<T: record.rows.Value>(cells: map.hour.Bytes, row: u64, mut room: Vec<u8>) -> T from {} fails { record.Invalid } {
+    let .Some(bytes) = cells.value(row, mut room) else { return T.lacking()? }
+    let at: u64 = 0
+    let held: T = T.take(bytes, mut at)?
+    if at != bytes.len() { fail record.Invalid { why: "a nested value has bytes behind it" } }
+    held
+}
+
+/// The same for a value that older recordings lack. One that cannot be read counts as one that the game refused.
+fn recorded_in<T: record.rows.Value>(table: map.hour.TableAt, column: map.hour.ByteColumn, row: u64, mut room: Vec<u8>) -> record.rows.Recorded<Option<T>> from {} {
+    let cells = table.bytes(column) catch { _ => return .Value(.None) }
+    nested<record.rows.Recorded<Option<T>>>(cells, row, mut room) catch { _ => .Value(.None) }
+}
+
+/// A kept text, or another where there is none.
+fn text_or(text: Option<str>, other: str) -> str { if text is .Some(own) { own.clone() } else { other.clone() } }
+
+/// Puts the numbers of a list, four bytes each, behind what `out` holds, and answers how many they are.
+fn push_numbers(bytes: [u8], mut out: Vec<u32>) -> u32 {
+    let count = bytes.len() / 4
+    for at in 0..count { out.push(std.bytes.load_u32_le(bytes, 4 * at)) }
+    count.to_u32()
+}
+
+/// The same for units, eight bytes each. 0 stands for none.
+fn push_units(bytes: [u8], mut out: Vec<u64>) {
+    for at in 0..bytes.len() / 8 {
+        let unit = std.bytes.load_u64_le(bytes, 8 * at)
+        if unit != 0 { out.push(unit) }
+    }
+}
+
+/// The place of a unit in the list of a province's units, eight bytes each.
+fn place_in(units: [u8], unit: u64) -> Option<u32> {
+    for at in 0..units.len() / 8 { if std.bytes.load_u64_le(units, 8 * at) == unit { return .Some(at.to_u32()) } }
+    .None
+}

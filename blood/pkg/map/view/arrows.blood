@@ -1,9 +1,43 @@
-/// The bands and arrows of battle plans, trade routes and ranges. Unit M2 writes it.
+/// The bands and arrows of battle plans, trade routes and ranges: what the game's files say of them, and their pictures on the card.
 namespace map.view
 
-/// What it holds of the game's files, and on the card.
-pub struct Arrows {}
+/// A part of the still map. Layers ask it for types and rules (`given.world.arrows()?`), whoever draws ribbons for pictures and shaders too.
+pub struct Arrows {
+    pub types: map.view.ribbons.ArrowTypes
+    pub orders: map.view.ribbons.OrderDefines
+    pub execution: map.view.ribbons.ExecutionDefines
+    /// The rules for the arrows and units of raids, or why none are shown.
+    pub raids: Result<content.raids.RaidGraphicsDefines, str>
+    /// The shader file of all arrows. A type names its technique in it.
+    pub effect: shade.Effect
+    /// The round signs on the ground, or why one kind is not shown: radar, how far planes reach, planes on their way to another base.
+    pub radar: Result<SignLook, str>
+    pub air_range: Result<SignLook, str>
+    pub air_transfer: Result<SignLook, str>
+    /// By type, then by `Ribbon.choice`.
+    looks: Vec<Vec<ArrowPictures>>
+}
 
+/// What a ribbon is painted with.
+@derive(Copy, Eq)
+pub struct ArrowPictures { pub pattern: map.base.CardPicture, pub mask: map.base.CardPicture }
+
+/// The pictures of a type for a ribbon's `choice`. None for a type or choice that the file does not have. A look into a list.
+pub fn Arrows.pictures(arrows: Arrows, arrow: u32, choice: u32) -> Option<ArrowPictures> { sys.missing() }
+
+/// How a kind of round sign is drawn (Rust: `symbol_type::SymbolPage`).
+pub struct SignLook {
+    pub effect: shade.Effect
+    pub technique: str
+    pub picture: map.base.CardPicture
+    pub size: f32
+    pub colors: [[f32; 4]; 3]
+    /// How far it turns in one step, 100,000 for one. 0 stands still.
+    pub step: i64
+}
+
+/// Reads the types, their pictures, the rules, the three signs and the arrows of moving units. What is missing for one type or sign leaves
+/// only that out and is told in `notes`, in the app's words.
 pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Arrows needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
