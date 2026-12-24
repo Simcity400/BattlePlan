@@ -1,0 +1,620 @@
+/// The twin of reference_widgets.rs: whole widgets with a small body of their own, from one change to the next, with the
+/// pointer, the keyboard and the clock.
+namespace parity.w1
+
+priv struct Model {
+    hour: Option<i32>
+    foot: widget.core.Foot
+    seen: Option<widget.core.Foot>
+    natural: Option<widget.core.Natural>
+    empty: bool
+    heading: Option<str>
+    view: Option<(u64, Option<u32>)>
+    view_from: f32
+    rows: Vec<u64>
+    clips: bool
+    stops: u64
+    bad: bool
+    lines: u64
+    wide: f32
+    /// A plot of so many hours from `first` on, if any, which goes on by one hour with the clock. Rust's time chart in small.
+    hours: u64
+    first: i32
+    /// The how manieth model it is.
+    number: u64
+}
+priv fn a_foot(mut d: Draws) -> widget.core.Foot {
+    let scope = a_scope(mut d)
+    let total = maybe_total(mut d)
+    let all: Option<u64> = if d.one_in(3) { .Some(d.below(5000)) } else { .None }
+    let share: Option<str> = if d.one_in(4) { .Some("12%") } else { .None }
+    widget.core.Foot { scope, total, all, share }
+}
+priv fn a_wish(mut d: Draws) -> Option<widget.core.Natural> {
+    let width = 40.0 + d.below(900).to_f32()
+    let height = 40.0 + d.below(700).to_f32()
+    match d.below(7) {
+        0 => .None
+        1 => .Some(widget.core.Natural {})
+        2 => .Some(widget.core.Natural.chart(d.below(20).to_f32() / 10.0))
+        3 | 4 => .Some(widget.core.Natural { width: .Some(width), height: .Some(height) })
+        5 => {
+            let every: Option<f32> = if d.one_in(3) { .None } else { .Some(height + d.below(500).to_f32()) }
+            .Some(widget.core.Natural { height: .Some(height), grows: true, every })
+        }
+        _ => .Some(widget.core.Natural { width: .Some(width), stretches: d.one_in(2) })
+    }
+}
+priv fn a_model(mut d: Draws, hour: i32, number: u64) -> Model {
+    let foot = a_foot(mut d)
+    let seen: Option<widget.core.Foot> = if d.one_in(3) { .Some(a_foot(mut d)) } else { .None }
+    let natural = a_wish(mut d)
+    let view: Option<(u64, Option<u32>)> = .None
+    if !d.one_in(3) {
+        let at = d.below(4)
+        let shown: Option<u32> = if d.one_in(2) { .Some(d.below(30).to_u32()) } else { .None }
+        view = .Some((at, shown))
+    }
+    let n = d.below(5)
+    let shown_hour: Option<i32> = if d.one_in(5) { .None } else { .Some(hour) }
+    let empty = d.one_in(9)
+    let heading: Option<str> = if d.one_in(4) { .Some("Heading") } else { .None }
+    let view_from = d.below(600).to_f32()
+    let ids: Vec<u64> = []
+    for k in 0..n {
+        let id = (k * 3 + d.below(3)) % 5 + 5 * (k % 2)
+        if !ids.contains(id) { ids.push(id) }
+    }
+    ids.sort_by({ a, b => if a > b { .Less } else if a < b { .Greater } else { .Equal } })
+    let clips = d.one_in(4)
+    let stops = d.below(4)
+    let bad = d.one_in(25)
+    let lines = 1 + d.below(40)
+    let wide = 40.0 + d.below(1200).to_f32()
+    let hours: u64 = if d.one_in(3) { 0 } else { 2 + d.below(12) }
+    Model { hour: shown_hour, foot, seen, natural, empty, heading, view, view_from, rows: ids, clips, stops, bad, lines, wide, hours, first: d.below(1000).to_i32(), number }
+}
+priv fn a_widget_body(mut d: Draws) -> value.body.Body {
+    let what = d.below(10)
+    if what <= 4 { return .Picture }
+    if what <= 6 { return .Held { since: 4 + d.below(2).to_i32() } }
+    if what > 7 { return any_body(mut d) }
+    let rows: Vec<value.body.PickRow> = []
+    for i in 0..1 + d.below(30) {
+        let pick = a_pick(mut d)
+        pick.set = .Choice("c$i")
+        let detail = a_name(mut d)
+        rows.push(value.body.PickRow { pick, flags: (.None, .None), detail, active: d.one_in(4) })
+    }
+    .Blocked { block: .NoMatch, ask: value.body.Ask { title: .None, control: .None, rows } }
+}
+/// The rows of a list in the body; every seventh is a heading. Its places: 100 and more are rows, 1000 and more a part of each,
+/// below 100 what lies beside the list: rows that change places, and at 50 the plot.
+priv const PITCH: f32 = 24.0f32
+priv const PLOT: u64 = 50
+@derive(Copy)
+priv struct Lines { count: u64, area: draw.marks.Rect, wide: f32 }
+priv fn Lines.beyond(lines: Lines) -> f32 { (lines.wide - lines.area.width()).max(0.0) }
+priv fn Lines.place_of(lines: Lines, key: draw.marks.Key) -> Option<u64> {
+    for id in 0..10u64 { if row_key(id) == key { return .Some(id) } }
+    if row_key(PLOT) == key { return .Some(PLOT) }
+    // Also the rows that are gone and still fade.
+    for first in [100u64, 1000u64] { for n in 0..40u64 { if row_key(first + n) == key { return .Some(first + n) } } }
+    .None
+}
+impl widget.core.Rows for Lines {
+    fn row_count(rows: Lines) -> u64 { rows.count }
+    fn key(rows: Lines, at: u64) -> draw.marks.Key { row_key(100 + at) }
+    fn place(rows: Lines, key: draw.marks.Key) -> Option<u64> {
+        let .Some(id) = rows.place_of(key) else { return .None }
+        let at = if id < 100 { 0 } else if id < 1000 { id - 100 } else { id - 1000 }
+        if id < 100 || at < rows.row_count() { .Some(at) } else { .None }
+    }
+    fn is_heading(rows: Lines, at: u64) -> bool { at % 7 == 3 }
+    fn span(rows: Lines, at: u64) -> (f32, f32) { (at.to_f32() * PITCH, PITCH) }
+    fn name(rows: Lines, at: u64) -> str { "" }
+    fn track(rows: Lines) -> widget.core.Track { widget.core.Track.even(PITCH, rows.count.to_f32() * PITCH, rows.area.height()) }
+}
+/// What was laid out: its words, its box, and the list as it stands. `since`: what was laid out first of all that was handed on
+/// to this one.
+priv struct Laid { words: str, room: draw.marks.Rect, lines: Lines, list: widget.core.ListState, across: f32, plot: draw.marks.Rect, first: i32, hour: Option<i32>, since: str }
+priv fn Laid.hour_of(laid: Laid, over: Option<widget.core.Over>) -> Option<i32> {
+    let .Some(own) = over else { return .None }
+    if own.key == row_key(PLOT) { .Some((laid.first.to_f32() + own.local.x).round().to_i32()) } else { .None }
+}
+/// What the body says of itself, and the words it shows. `hour`: the one the pointer is on.
+priv fn lay_model(model: Model, hour: Option<i32>, room: widget.core.BodyGiven, before: Option<Laid>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) {
+    let foot = "-"
+    if room.foot is .Some(own) { foot = if own.scope is .Some(scope) { widget.core.phrases_text(scope) } else { "+" } }
+    let words = "${room.measure ?? "-"} $foot ${cx.names}"
+    let laid = widget.core.BodyLaid { foot: model.seen.clone(), is_empty: model.empty }
+    if model.natural is .Some(own) { laid.natural = .Some(own.at(cx.tokens.scale.factor())) }
+    if model.view is .Some(own) && room.rect.width() > model.view_from {
+        laid.view = widget.core.DrawnView { view: .Some(own.0), shown: own.1 }
+        laid.total = .Some(room.rect)
+    }
+    if words.len() % 2 == 0 { laid.disc = .Some(room.rect.moved(3.0, 4.0)) }
+    for n in 0..model.stops { laid.stops.push(draw.marks.Rect.from_size(room.rect.x0 + n.to_f32() * 10.0, room.rect.y0, 8.0, 8.0)) }
+    let lines = Lines { count: model.lines, area: room.rect.with_y(room.rect.y0 + (room.rect.height() * 0.25).floor(), room.rect.y1), wide: model.wide }
+    laid.list = .Some(room.list.settled(lines))
+    laid.across = .Some(room.across.clamp(0.0, lines.beyond()))
+    let plot = draw.marks.Rect.of(room.rect.x0 + 30.0, room.rect.y0, room.rect.x1, lines.area.y0)
+    let since = "${model.number} ${four(room.rect)} ${p(room.list.scroll.at())} ${p(room.across)} $words"
+    if before is .Some(own) { since = own.since.clone() }
+    (laid, Laid { words, room: room.rect, lines, list: room.list.clone(), across: room.across, plot, first: model.first, hour, since })
+}
+priv fn draw_lines(laid: Laid, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) {
+    let lines = laid.lines
+    let area = lines.area
+    let _ = out.say(draw.acts.Said { key: draw.marks.Key.of("lines"), role: .List, bounds: area, hour: .Clock })
+    let scroll = laid.list.scroll.at().round()
+    let clip = out.clip(area)
+    let fill = draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0007 })
+    for n in 0..lines.count {
+        let y = n.to_f32() * PITCH
+        if y - scroll >= area.height() || y + PITCH - scroll <= 0.0 { continue }
+        out.set_clip(clip)
+        let line = draw.marks.Key.of(("line", n))
+        let (x, offset) = (area.x0 - laid.across, area.y0 - scroll)
+        moves.part(mut out, line.child("part"), draw.marks.Stamp.of((n, x, offset, lines.wide))) { out, moves =>
+            let _ = moves.carry(mut out, widget.core.Moving { key: line, x, y, offset, glide: true, opacity: 0.5 })
+            out.rect(line.child("mark"), draw.marks.Rect.of(0.0, 0.0, lines.wide, 23.0), fill)
+            // One place in two boxes.
+            let half = (lines.wide * 0.5).max(30.0)
+            out.hit(row_key(100 + n), draw.marks.Rect.of(30.0, 0.0, half, PITCH), .Named)
+            out.hit(row_key(100 + n), draw.marks.Rect.of(half, 0.0, lines.wide, PITCH), .Named)
+            out.hit(row_key(1000 + n), draw.marks.Rect.of(0.0, 0.0, 30.0, PITCH), .Named)
+        }
+    }
+    widget.core.back_to_body(mut out)
+    out.set_clip(draw.marks.ClipId.SHEET)
+    if laid.list.pointed(lines) is .Some(key) { put_sign(mut out, "pointed", area.x0, area.y0, lines.place_of(key)) }
+    if laid.list.keyboard && laid.list.focus is .Some(key) { put_sign(mut out, "focus", area.x0 + 6.0, area.y0, lines.place_of(key)) }
+    rails.beside(mut out, draw.marks.Key.of(("lines", "down")), area, scroll, widget.core.Rows.track(lines), cx)
+    rails.below(mut out, draw.marks.Key.of(("lines", "across")), area, laid.across, lines.wide - area.width(), cx)
+    widget.core.back_to_body(mut out)
+}
+priv fn put_sign(mut out: draw.marks.Out, name: str, x: f32, y: f32, place: Option<u64>) {
+    let .Some(id) = place else { return }
+    out.rect(draw.marks.Key.of(name), draw.marks.Rect.from_size(x, y, 4.0, 4.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0000 | id.to_u32() }))
+}
+priv fn draw_plot(model: Model, laid: Laid, mut out: draw.marks.Out, mut moves: widget.core.Moves) {
+    let plot = laid.plot
+    if model.hours > 0 && !plot.is_empty() {
+        let hours = model.hours.to_f32()
+        let clip = out.clip(plot)
+        out.set_clip(clip)
+        let _ = moves.project(mut out, widget.core.Projection { key: draw.marks.Key.of("plot"), x: .Some(widget.core.TimeWindow { px: (plot.x0, plot.x1), data: draw.marks.Tween { from: (0.0, hours), to: (1.0, hours + 1.0) }, origin: 0.0 }) })
+        out.hit(row_key(PLOT), draw.marks.Rect.of(0.0, plot.y0, hours + 1.0, plot.y1), .Named)
+        widget.core.back_to_body(mut out)
+        out.set_clip(draw.marks.ClipId.SHEET)
+    }
+    if laid.hour is .Some(hour) { put_sign(mut out, "hour", laid.room.x0 + 12.0, laid.room.y0, .Some(hour.to_u64())) }
+}
+priv fn draw_model(model: Model, laid: Laid, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, body: draw.marks.Rect, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain } {
+    if model.hour is .Some(hour) { moves.show_hour(mut out, hour) }
+    let fill = draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0007 })
+    out.rect(draw.marks.Key.of("room"), body, fill)
+    if model.bad { out.rect(draw.marks.Key.of("room"), body, fill) }
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
+        let line = cx.shape(laid.words, .Body, .None)
+        out.text(draw.marks.Key.of("words"), draw.marks.Point { x: body.x0, y: body.y0 + cx.styles.frame.body_pad_x }, line, draw.marks.Rgba { bits: 0xff00_0008 })
+    }
+    for n in 0..model.rows.len() {
+        let id = model.rows[n]
+        let row = draw.marks.Key.of(("row", id))
+        let y = n.to_f32() * 20.0
+        if model.clips {
+            let clips = moves.clip_row(mut out, row, body, y, 20.0, .None)
+            out.set_clip(clips.1)
+        }
+        let _ = moves.carry(mut out, widget.core.Moving { key: row, x: body.x0, y: body.y0 + y, glide: true, opacity: 0.5 })
+        out.rect(row.child("mark"), draw.marks.Rect.of(0.0, 0.0, 10.0 + id.to_f32(), 8.0), fill)
+        out.hit(row_key(id), draw.marks.Rect.of(0.0, 0.0, 10.0 + id.to_f32(), 8.0), .Named)
+        out.set_clip(draw.marks.ClipId.SHEET)
+    }
+    widget.core.back_to_body(mut out)
+    draw_plot(model, laid, mut out, mut moves)
+    draw_lines(laid, mut out, mut moves, mut rails, cx)
+    widget.core.Due {}
+}
+
+/// A widget with what a page holds for it.
+priv struct Shown {
+    w: widget.core.Widget
+    given: widget.core.WidgetGiven
+    model: Option<Model>
+    model_count: u64
+    hour: i32
+    last: draw.marks.Point
+    keys: Option<str>
+    layout: Option<Laid>
+    /// The hour under the pointer.
+    over_hour: Option<i32>
+    /// When a list that is dragged would have moved by itself after it was wheeled or walked as well.
+    touched: Option<f32>
+}
+priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if s.w.keep(s.given, hour_of(s), cx) { return }
+    let hour = s.over_hour
+    if s.model is .Some(model) {
+        s.w.build(s.given, mut s.layout, fades, cx, design, { room, move before, own => lay_model(model, hour, room, before, own) }, { out, moves, rails, laid, body, own => draw_model(model, laid, mut out, mut moves, mut rails, body, own) })
+    } else { s.w.build(s.given, mut s.layout, fades, cx, design, { room, move before, own => lay_model(no_model(), hour, room, before, own) }, { _, _, _, _, _, _ => widget.core.Due {} }) }
+}
+/// The body is another one with another model and with another hour under the pointer.
+priv fn restamp(mut s: Shown) { if s.model is .Some(model) { s.given.data = .Some(draw.marks.Stamp.of((model.number, s.over_hour ?? -1))) } }
+/// A step, after which the family hears what lies under the pointer now, as from every input.
+priv fn step_on(mut s: Shown, time: widget.core.FrameTime, cx: widget.core.Cx) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let (looked, meant) = s.w.step(s.given, time, cx)
+    let _ = obey_meant(mut s, meant, true, cx.styles.frame)
+    looked
+}
+/// The hour of what is shown, which is not that of the page while a state stands in the body's place.
+priv fn hour_of(s: Shown) -> i32 { if s.model is .Some(model) { model.hour ?? s.hour } else { s.hour } }
+/// Without a model no body is laid out.
+priv fn no_model() -> Model { Model { hour: .None, foot: widget.core.Foot { scope: .None, total: .None, all: .None, share: .None }, seen: .None, natural: .None, empty: true, heading: .None, view: .None, view_from: 0.0, rows: [], clips: false, stops: 0, bad: false, lines: 0, wide: 0.0, hours: 0, first: 0, number: 0 } }
+priv fn card_text(mut s: Shown) -> str needs { value.missing.Met, sys.maths.C } {
+    match s.w.card(s.given, s.keys) {
+        .Nothing => "-"
+        .Own(tip) => tip_text(.Some(tip.clone()))
+        .Stop(n) => row_tip(n, s.w.stops[n])
+        .Pointed => {
+            let .Some(laid) = s.layout else { return "-" }
+            let .Some(key) = s.w.list.pointed(laid.lines) else { return "-" }
+            row_tip(laid.lines.place_of(key) ?? 0, s.w.place_of(key) ?? laid.room)
+        }
+    }
+}
+priv fn row_tip(id: u64, at: draw.marks.Rect) -> str { "row $id | - - 0 ${four(at)}" }
+priv fn tip_text(tip: Option<widget.core.Tooltip>) -> str { if tip is .Some(own) { "${own.title} | ${p(own.sub)} ${p(own.keys)} ${own.rows.len()} ${four(own.anchor)}" } else { "-" } }
+priv fn see(mut s: Shown, mut out: str, f: draw.style.FrameStyle) needs { value.missing.Met, sys.maths.C } {
+    let scope = if s.w.foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }
+    let body = s.w.fault ?? s.given.body.clone()
+    let room: Option<(f32, f32, f32)> = if s.w.layout is .Some(own) { .Some((own.body.x0, own.body.y0, own.body.x1)) } else { .None }
+    out.push(" foot $scope | ${body.kind().name()} ${p(room)} ${p(s.w.kept.moves.hour)}\n")
+    let laid = if s.layout is .Some(own) { "${four(own.room)} ${own.words}" } else { "-" }
+    out.push(" laid $laid | ${p(s.w.view.shown)}\n")
+    out.push(" since ${if s.layout is .Some(own) { own.since.clone() } else { "-" }}\n")
+    out.push(" tip ${card_text(mut s)}\n")
+    out.push(" c ${std.text.join([four(clip) for clip in s.w.kept.sheet.clips()], " ")}\n")
+    for item in s.w.kept.sheet.draw_list() {
+        let mark = MarkMemory { mark: item.0 }
+        let sum: u64 = 0xcbf2_9ce4_8422_2325
+        add_words(mut sum, mark.words)
+        add_words(mut sum, slot_words(item.1))
+        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.opacity)} ${std.text.fmt_hex_u64(sum, 0)}\n")
+    }
+    for node in s.w.kept.sheet.spoken() { out.push(" n ${node.said.key.bits} ${role_text(node.said.role)} ${four(node.said.bounds)} ${p(node.said.name)} ${p(node.said.label)} ${p(node.hour)}\n") }
+    let count = s.w.kept.sheet.mark_count()
+    out.push(" s $count ${draw.marks.faults_text(s.w.kept.sheet.faults())}\n")
+}
+priv const AREAS: [(f32, f32); 4] = [(800.0f32, 500.0f32), (1100.0f32, 700.0f32), (1700.0f32, 950.0f32), (2600.0f32, 1300.0f32)]
+priv const ZOOMS: [f32; 4] = [1.0f32, 0.8f32, 1.25f32, 1.5f32]
+priv const BELOWS: [f32; 3] = [0.0f32, 30.0f32, 500.0f32]
+priv const LATER: [i32; 4] = [0, 1, 24, 5000]
+priv const PASSED: [f32; 5] = [0.0f32, 0.016f32, 0.05f32, 0.3f32, 1.0f32]
+priv const OPENED: [widget.core.Control; 3] = [.Country, .Menu, .Measure]
+priv const SOFT: draw.marks.Fades = draw.marks.Fades { enter: 0.1f32, exit: 0.12f32 }
+/// The Rust app draws the keyboard's ring in the slot of the light that breathes on a live widget, so there it is hardly
+/// seen. Ours is always seen, and the comparison leaves out widgets that have both.
+priv fn stop_pulse(mut frame: widget.core.Frame, is_first: bool) {
+    if frame.time is .Some(chip) {
+        let time: widget.core.ShownTime = match chip.time {
+            .Live { playing: true } => .Live { playing: false }
+            .Held { hour } => if is_first { .Campaign } else { .Held { hour } }
+            _ => chip.time
+        }
+        frame.time = .Some(widget.core.TimeChip { time, is_static: chip.is_static })
+    } else if is_first { frame.time = .Some(widget.core.TimeChip { time: .Campaign, is_static: false }) }
+}
+priv fn change_given(mut d: Draws, mut out: str, mut s: Shown, step: u64, is_keyed: bool, cx: widget.core.Cx) {
+    if d.one_in(4) {
+        let area = AREAS[d.below(4)]
+        let column = s.w.wanted_column(s.given, area, cx)
+        out.push("plate ${p(column)}\n")
+        s.given.is_expanded = true
+        s.given.column = column
+        s.given.width = area.0
+        s.given.height = area.1
+    } else if d.one_in(6) {
+        s.given.is_expanded = false
+        s.given.column = .None
+        s.given.width = 60.0 + d.below(700).to_f32()
+        s.given.height = 60.0 + d.below(500).to_f32()
+    }
+    if step > 0 && d.one_in(3) {
+        s.given.frame = a_frame(mut d)
+        if is_keyed { stop_pulse(mut s.given.frame, false) }
+        s.given.counted = a_scope(mut d)
+        s.keys = if d.one_in(2) { .Some("Enter") } else { .None }
+        s.given.frame.back = if d.one_in(3) { .Some(a_drill(mut d)) } else { .None }
+    }
+    if d.one_in(5) { s.given.level = d.below(2) }
+    if step == 0 || d.one_in(3) {
+        s.given.body = a_widget_body(mut d)
+    }
+    if d.one_in(6) { s.given.subject = any_subject(mut d) }
+    if step == 0 || d.one_in(2) {
+        s.hour += LATER[d.below(4)]
+        if d.one_in(6) {
+            s.model = .None
+            s.given.data = .None
+        } else {
+            s.model_count += 1
+            let model = a_model(mut d, s.hour, s.model_count)
+            // After a sheet with a fault the Rust app leaves the keyboard's ring out until the header changes; ours has it.
+            if is_keyed { model.bad = false }
+            s.given.foot = model.foot.clone()
+            s.given.heading = model.heading.clone()
+            s.model = .Some(model)
+            restamp(mut s)
+        }
+    }
+    if d.one_in(5) { s.given.zoom = ZOOMS[d.below(4)] }
+    if d.one_in(9) { s.given.names = !s.given.names }
+    if d.one_in(9) { s.given.has_foot = !s.given.has_foot }
+    if d.one_in(9) { s.given.below = BELOWS[d.below(3)] }
+    if d.one_in(6) { s.given.opened = if d.one_in(3) { .None } else { .Some(OPENED[d.below(3)]) } }
+}
+priv fn press_tab(mut d: Draws, mut out: str, mut s: Shown) {
+    let is_there = s.w.tab(d.one_in(3))
+    out.push("tab $is_there ${keyed_text(s.w.pointing.keyed)}\n")
+}
+priv fn control_text(control: widget.core.Control) -> str {
+    match control {
+        .Grip => "Grip", .Icon => "Icon", .Title => "Title", .Measure => "Measure", .Country => "Country", .ViewMenu => "ViewMenu", .Time => "Time", .Back => "Back", .Menu => "Menu", .Expand => "Expand"
+        .Crumb(step) => "Crumb($step)", .Total => "Total", .Scope => "Scope"
+    }
+}
+priv fn keyed_text(keyed: Option<widget.core.KeyStop>) -> str {
+    let .Some(stop) = keyed else { return "-" }
+    match stop { .Panel => "panel", .Control(control) => control_text(control), .Body(at) => "body $at" }
+}
+priv fn row_key(id: u64) -> draw.marks.Key { draw.marks.Key.of(("hit row", id)) }
+/// The family's part of an input: its list and its columns. Answers the input in words and what the list made of it.
+priv fn obey_input(mut s: Shown, input: widget.core.Input, f: draw.style.FrameStyle) -> str {
+    let .Some(laid) = s.layout else { return "?" }
+    let lines = laid.lines
+    let on: Option<widget.core.Over> = .None
+    let said: str = match input {
+        .Move { over, .. } => { on = over; "move" }
+        .Rest { over, .. } => { on = over; "rest" }
+        .Leave => "leave"
+        .Press { over, button, .. } => { on = over; "press ${button_text(button)}" }
+        .Release { over, button, .. } => { on = over; "release ${button_text(button)}" }
+        .Wheel { .. } => "wheel"
+        .Key { nav, mods, .. } => { let name = "?"; for i in 0..8 { if NAVS[i] == nav { name = NAV_NAMES[i].clone() } }; "key $name ${mods.ctrl}" }
+        .Focus { on } => "focus $on"
+    }
+    if input is .Move { .. } | .Press { .. } | .Release { .. } {
+        said.push(if on is .Some(own) { " ${lines.place_of(own.key) ?? 9999} ${p(own.local.x)} ${p(own.local.y)} ${four(own.rect)}" } else { " -" })
+    }
+    if input is .Move { .. } | .Rest { .. } | .Leave {
+        s.over_hour = laid.hour_of(on)
+        restamp(mut s)
+    }
+    if input is .Wheel { by, .. } {
+        let to = s.w.across + by.x
+        s.w.scroll_across(to, lines.beyond())
+    }
+    if s.w.obey(input, lines, f) is .Some(event) { match event {
+        .Activate(key) => said.push(";!${lines.place_of(key) ?? 0}")
+        .Menu => said.push(";menu")
+    } }
+    said
+}
+priv fn button_text(button: widget.core.Button) -> str { if button is .Primary { "Primary" } else { "Secondary" } }
+/// Does what is meant as a page would, and says it.
+priv fn obey_meant(mut s: Shown, meant: widget.core.Meant, has_left: bool, f: draw.style.FrameStyle) -> str {
+    match meant {
+        .Nothing | .Used => ""
+        .Control(control) => {
+            let path: u64 = if s.given.frame.back is .Some(drill) { drill.path.len() } else { 0 }
+            if control is .Back { s.given.frame.back = .None; return "" }
+            if control is .Crumb(step) {
+                if path > step.to_u64() { s.given.frame.back = .None }
+                return ""
+            }
+            control_text(control)
+        }
+        .IconMenu(at) => "icon ${at.x.to_i32()} ${at.y.to_i32()}"
+        .Action(action) => "do ${action.label()}"
+        .Body { input, then } => {
+            let said = obey_input(mut s, input, f)
+            // The Rust app keeps to itself what it tells the family when a rail is taken.
+            let is_told = !(input is .Leave) || has_left
+            let .Some(own) = then else { return if is_told { said } else { "" } }
+            let after = obey_input(mut s, own, f)
+            if is_told { "$said;$after" } else { after }
+        }
+    }
+}
+/// What is tried most on a list of choices.
+priv const LIKELY: [u64; 8] = [9, 9, 10, 13, 14, 4, 6, 1]
+priv const PRESSED: [widget.core.Control; 6] = [.Icon, .Back, .Crumb(0), .Expand, .Menu, .Scope]
+priv const NAVS: [widget.core.Nav; 8] = [.Activate, .Activate, .Escape, .Down, .Down, .PageDown, .End, .Up]
+priv const NAV_NAMES: [str; 8] = ["Activate", "Activate", "Escape", "Down", "Down", "PageDown", "End", "Up"]
+priv fn is_control(key: draw.marks.Key) -> bool {
+    for own in CONTROLS { if widget.core.control_key(own) == key { return true } }
+    for step in 0..9 { if widget.core.control_key(.Crumb(step.to_u8())) == key { return true } }
+    false
+}
+priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.core.Cx) needs { sys.maths.C } {
+    let f = cx.styles.frame
+    let is_choice = s.w.fault is .None && s.given.is_choosing()
+    let is_likely = is_choice && !d.one_in(4)
+    let what = if is_likely { LIKELY[d.below(8)] } else { d.below(15) }
+    now += d.below(700)
+    let (wide, high) = (s.given.width.to_u64(), s.given.height.to_u64())
+    let room = draw.marks.Rect {}
+    if s.w.layout is .Some(own) {
+        room = own.body
+        // Without the foot.
+        if s.w.whole is .Some(whole) { room.y1 -= (room.y1 - s.given.below).max(room.y0) - whole.y1 }
+    }
+    let area = if s.layout is .Some(own) { own.lines.area } else { room }
+    let at = match d.below(8) {
+        0 => {
+            let x = d.below(wide).to_f32()
+            draw.marks.Point { x, y: d.below(40).to_f32() }
+        }
+        1 => {
+            if is_choice {
+                let half = room.width().min(cx.styles.card.row_max_width) * 0.5
+                let x = (room.x0 + room.x1) * 0.5 + half + d.below(16).to_f32() - 4.0
+                draw.marks.Point { x, y: room.y0 + d.below(high).to_f32() }
+            } else { draw.marks.Point { x: (wide - 1 - d.below(60)).to_f32(), y: 20.0 } }
+        }
+        2 => {
+            let x = d.below(wide).to_f32()
+            draw.marks.Point { x, y: d.below(high).to_f32() }
+        }
+        4 => draw.marks.Point { x: area.x1 + f.rail_gap + 1.0, y: area.y0 + d.below(high).to_f32() }
+        5 => draw.marks.Point { x: s.given.width - f.body_pad_x + f.rail_gap + 1.0, y: area.y0 + d.below(high).to_f32() }
+        6 => draw.marks.Point { x: area.x0 + d.below(wide).to_f32(), y: area.y1 + f.rail_gap.min(f.body_pad_bottom - f.rail_width) + 1.0 }
+        7 => {
+            let x = room.x0 + 30.0 + d.below(wide).to_f32()
+            draw.marks.Point { x, y: room.y0 + d.below(60).to_f32() }
+        }
+        _ => {
+            let x = room.x0 + d.below(24).to_f32()
+            draw.marks.Point { x, y: room.y0 + d.below(90).to_f32() }
+        }
+    }
+    if what > 2 { if !d.one_in(4) { at = s.last } }
+    s.last = at
+    let button: widget.core.Button = if d.one_in(4) { .Secondary } else { .Primary }
+    let number = d.below(40)
+    let on = d.one_in(2)
+    let far = d.below(120).to_f32() - 40.0
+    let side = d.below(90).to_f32() - 30.0
+    let turns = d.below(7).to_i32() - 3
+    let step: widget.core.WheelStep = match d.below(4) { 0 => .Notches(turns), 1 => .Pages(turns), _ => .Free }
+    let is_grabbed = false
+    if what == 4 || what == 5 { for rail in s.w.rails.all { if button is .Primary && rail.hit(f.click_slop).contains(at) { is_grabbed = true } } }
+    let is_dragged = s.w.pointing.drag is .Some(_)
+    let meant: widget.core.Meant = .Nothing
+    if what <= 2 { meant = s.w.move_to(s.given, at) } else if what == 3 { meant = s.w.leave(s.given) } else if what <= 5 { meant = s.w.press(s.given, at, button, f) } else if what <= 8 { meant = s.w.release(s.given, at, button) } else if what <= 10 {
+        meant = s.w.key(s.given, NAVS[number % 8], widget.core.Mods { ctrl: number > 34 }, now, f)
+    } else if what == 11 {
+        on = !s.w.pointing.is_focused
+        meant = s.w.focus(s.given, on, f)
+    } else if what >= 13 { meant = s.w.wheel(s.given, at, draw.marks.Point { x: side, y: far }, step, f) } else {
+        let nodes = s.w.kept.sheet.spoken()
+        let key = widget.core.control_key(PRESSED[number % 6])
+        let is_there = on && s.w.kept.sheet.hit_keys().contains(key)
+        if !is_there && !nodes.is_empty() { key = nodes[number % nodes.len()].said.key }
+        // The Rust app still acts on a control that is gone from the sheet, as long as it remembers it; ours does not.
+        if (is_there || !nodes.is_empty()) && (s.w.kept.sheet.hit_keys().contains(key) || !is_control(key)) { meant = s.w.activate(s.given, key, f) }
+    }
+    // While something is dragged the Rust app asks the list again after every input that is not the pointer's, and then looks
+    // at it in every frame although it stands still.
+    let is_taken = meant is .Body { .. } || what >= 9 && meant is .Used | .Action(_)
+    if what >= 13 { out.push("used ${meant is .Used}\n") }
+    let said = obey_meant(mut s, meant, what == 3, f)
+    if s.w.pointing.drag is .None || is_grabbed { s.touched = .None } else if is_dragged && is_taken { s.touched = (if s.w.choices is .Some(_) { s.w.choosing.scroll } else { s.w.list.scroll }).due(f.scroll_rest_ms.to_f32() / 1000.0) }
+    out.push("did $what $said ${keyed_text(s.w.pointing.keyed)}\n")
+}
+/// The sooner of two.
+priv fn first_of(a: Option<f32>, b: Option<f32>) -> Option<f32> {
+    let .Some(x) = a else { return b }
+    if b is .Some(y) { .Some(x.min(y)) } else { a }
+}
+priv fn lines_of(text: str) -> Vec<str> { [line.to_owned() for line in game.text.lines(text)] }
+/// Goes on as a page does that steps only when it is told to, and then looks whether anything was left undone. Says something
+/// only when that is so; the Rust side has nothing like it.
+priv fn sleep_well(mut s: Shown, mut out: str, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let time = widget.core.FrameTime { dt: 0.016, fraction: 0.3, interval: 0.5 }
+    let steps: u64 = 0
+    // It no longer plays.
+    renew(mut s, SOFT, cx, design)
+    let _ = step_on(mut s, time, cx)
+    while s.w.next_step(s.given, cx.styles.frame) is .Some(after) {
+        renew(mut s, SOFT, cx, design)
+        let _ = step_on(mut s, widget.core.FrameTime { dt: after.max(0.016), ..time }, cx)
+        steps += 1
+        if steps > 4000 { out.push("never rests\n"); return }
+    }
+    let before = ""
+    see(mut s, mut before, cx.styles.frame)
+    let _ = step_on(mut s, widget.core.FrameTime { dt: 9.0, ..time }, cx)
+    renew(mut s, SOFT, cx, design)
+    let after = ""
+    see(mut s, mut after, cx.styles.frame)
+    if before == after { return }
+    let (a, b) = (lines_of(before), lines_of(after))
+    for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { out.push("slept too early: ${a[i]} | ${b[i]}\n"); return } }
+    out.push("slept too early: ${a.len()} and ${b.len()} lines\n")
+}
+priv fn one_widget(mut d: Draws, mut out: str, fades_in_play: bool, looks: [LookOf], first_look: u64, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    Asked.begin()
+    let look = first_look
+    let cx = a_look(looks, look)
+    let hour = d.hour()
+    let is_keyed = d.one_in(2)
+    let frame = a_frame(mut d)
+    if is_keyed { stop_pulse(mut frame, true) }
+    frame.back = .None
+    let width = 60.0 + d.below(700).to_f32()
+    let height = 60.0 + d.below(500).to_f32()
+    let subject = any_subject(mut d)
+    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame, body: .Loading { label: .Loading, label_shown: false }, subject, width, height, fades_in_play }, model: .None, model_count: 0, hour, last: draw.marks.Point {}, keys: .None, layout: .None, over_hour: .None, touched: .None }
+    let playing = d.one_in(2)
+    let now: u64 = 0
+    for step in 0..7u64 {
+        if d.one_in(8) {
+            look = 1 - look
+            cx = widget.core.Cx { look: cx.look + 1, ..a_look(looks, look) }
+        }
+        if d.one_in(4) { Asked.come() }
+        if d.one_in(12) { Asked.change() }
+        change_given(mut d, mut out, mut s, step, is_keyed, cx)
+        renew(mut s, if d.one_in(3) { draw.marks.Fades.NONE } else { SOFT }, cx, design)
+        out.push("step $step\n")
+        see(mut s, mut out, cx.styles.frame)
+        if is_keyed && d.one_in(2) { press_tab(mut d, mut out, mut s) }
+        for _ in 0..d.below(5) { act(mut d, mut out, mut s, mut now, cx) }
+        for frame in 0..d.below(3) + 1 {
+            let is_later = d.one_in(3)
+            let hours = d.below(30).to_i32()
+            let is_retimed = false
+            if is_later && s.w.keep(s.given, hour_of(s), cx) {
+                s.hour += hours
+                let has_body = s.layout is .Some(_) && s.given.body.shows_picture()
+                if std.mem.replace(mut s.model, .None) is .Some(model) {
+                    if has_body && model.hour is .Some(_) {
+                        is_retimed = true
+                        model.hour = .Some(s.hour)
+                    }
+                    s.model = .Some(model)
+                }
+                assert s.w.keep(s.given, hour_of(s), cx)
+                out.push("hour $is_retimed\n")
+            }
+            let dt = PASSED[d.below(5)]
+            let fraction = PARTS_OF[d.below(4)]
+            let interval = INTERVALS[d.below(4)]
+            let is_playing = playing != d.one_in(9)
+            let reduced = d.one_in(6)
+            let time = widget.core.FrameTime { dt, fraction, interval, playing: is_playing, reduced, reset: step == 0 && frame == 0 || d.one_in(40) }
+            if d.one_in(20) { time = widget.core.FrameTime.still(time.fraction) }
+            let looked = step_on(mut s, time, cx)
+            // After another hour the Rust app looks once more.
+            if is_retimed { looked = true }
+            let due = first_of(s.w.kept.pose.due(), s.w.glides_in)
+            if s.w.pointing.drag is .Some(_) { due = first_of(due, s.touched) }
+            renew(mut s, if d.one_in(4) { draw.marks.Fades.NONE } else { SOFT }, cx, design)
+            out.push("frame $looked ${s.w.is_said} ${p(due)}\n")
+            see(mut s, mut out, cx.styles.frame)
+        }
+    }
+    sleep_well(mut s, mut out, cx, design)
+}
+priv fn widgets(mut d: Draws, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    for number in 0..700u64 {
+        let look = d.below(2)
+        out.push("widget $number\n")
+        let fades_in_play = !d.one_in(4)
+        one_widget(mut d, mut out, fades_in_play, looks, look, design)
+    }
+}
