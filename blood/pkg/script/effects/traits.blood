@@ -6,7 +6,10 @@ fn Telling.country_traits(telling: Telling) -> view content.military.leader_trai
     let traits = telling.texts.given.facts.traits
     if traits.value is .Some(all) { all.leaders } else { fail refused(traits.why.clone() ?? NOT_YET) }
 }
-priv fn Telling.country_trait(telling: Telling, name: str) -> Option<view content.military.leader_traits.LeaderTrait> from { telling } fails { content.Refused } { telling.country_traits()?.get(name) catch { gap => fail from_gap(gap) } }
+priv fn Telling.country_trait(telling: Telling, name: str) -> Option<view content.military.leader_traits.LeaderTrait> from { telling } fails { content.Refused } {
+    let all = telling.country_traits()?
+    all.get(name) catch { gap => fail from_gap(gap) }
+}
 /// The traits of commanders. If they depend on which modifiers the recording has, they are those of this hour.
 fn Telling.commander_traits(telling: Telling, mut w: Work) -> view content.names.unit_leader.Leaders from { telling } fails { content.Refused } {
     let .Some(kept) = lent(telling.lent.content.unit_leaders) else {
@@ -253,7 +256,8 @@ fn Telling.leader_trait(telling: Telling, mut w: Work, item: content.parser.Item
     let .Some(character) = chosen else { return "" }
     let named = if item.value.scalar() is .Some(_) { item.value_keyword() is .Some(_) } else if field(children(item), "trait") is .Some(own) { own.value_keyword() is .Some(_) } else { false }
     if !named { return "" }
-    let found = telling.country_traits()?.by_token(content.parser.Token.c_str(string_or(item, "trait"))) catch { gap => fail from_gap(gap) }
+    let all = telling.country_traits()?
+    let found = all.by_token(content.parser.Token.c_str(string_or(item, "trait"))) catch { gap => fail from_gap(gap) }
     let .Some(own) = found else { return "" }
     let title = telling.texts.localised(own.token)?
     let body = telling.country_trait_body(mut w, own, "\n  - ", scopes)?
@@ -263,7 +267,8 @@ fn Telling.leader_trait(telling: Telling, mut w: Work, item: content.parser.Item
 priv fn Telling.swapped_trait(telling: Telling, item: content.parser.Item, name: str) -> Option<view content.military.leader_traits.LeaderTrait> from { telling } fails { content.Refused } {
     let .Some(own) = field(children(item), name) else { return .None }
     if own.value_keyword() is .None { return .None }
-    telling.country_traits()?.by_token(content.parser.Token.c_str(own.value.scalar() ?? b"")) catch { gap => fail from_gap(gap) }
+    let all = telling.country_traits()?
+    all.by_token(content.parser.Token.c_str(own.value.scalar() ?? b"")) catch { gap => fail from_gap(gap) }
 }
 /// One trait for another. `character_only`: of the character whose scope it is, and not of whoever rules.
 fn Telling.swap_traits(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, character_only: bool) -> str fails { content.Refused } {

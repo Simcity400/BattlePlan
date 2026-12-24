@@ -11,7 +11,10 @@ fn Telling.ideologies(telling: Telling) -> view content.names.ideologies.Ideolog
     let all = telling.texts.given.facts.ideologies
     if all.value is .Some(own) { own } else { fail refused(all.why.clone() ?? NOT_YET) }
 }
-priv fn Telling.ideology_group_of(telling: Telling, token: str) -> Option<view content.names.ideologies.Ideology> from { telling } fails { content.Refused } { telling.ideologies()?.group_of(token) catch { gap => fail from_gap(gap) } }
+priv fn Telling.ideology_group_of(telling: Telling, token: str) -> Option<view content.names.ideologies.Ideology> from { telling } fails { content.Refused } {
+    let all = telling.ideologies()?
+    all.group_of(token) catch { gap => fail from_gap(gap) }
+}
 
 /// The character's role as a leader for an ideology. Without one: his only role.
 fn Telling.leader_role(telling: Telling, mut w: Work, character: u32, ideology: Option<Vec<u8>>) -> Option<view record.tables.domains.intelligence.CountryLeaderRoleRow> from { telling } fails { content.Refused } {

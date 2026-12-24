@@ -7,7 +7,8 @@ priv fn Telling.building_kind(telling: Telling, mut w: Work, item: content.parse
     let token = item.value.c_str() catch { why => fail refused("${key_of(item)} building type: ${why.why()}") }
     if !telling.lent.products.names.counts.is_building(token) { return .None }
     telling.proven(mut w, "buildings", token)?
-    let found = telling.buildings()?.by_token(token) catch { why => fail from_content(why) }
+    let all = telling.buildings()?
+    let found = all.by_token(token) catch { why => fail from_content(why) }
     if found is .None { telling.proven_absent(mut w, "buildings")? }
     found
 }

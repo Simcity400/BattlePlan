@@ -51,7 +51,8 @@ fn Telling.start_civil_war(telling: Telling, mut w: Work, item: content.parser.I
 /// Who rules after the war has begun: whom the script names, or whoever rules now.
 priv fn Telling.next_ruling(telling: Telling, mut w: Work, fields: [content.parser.Item], country: u32, scopes: script.triggers.Scopes) -> Vec<u8> fails { content.Refused } {
     if field(fields, "ruling_party") is .Some(own) {
-        match (try telling.ideology_group(mut w, .Some(scalar_operand(own)?), scopes)) {
+        let operand = scalar_operand(own)?
+        match (try telling.ideology_group(mut w, .Some(operand), scopes)) {
             .Ok(named) => return named.clone()
             .Err(lost) => if lost.why != script.triggers.NULL_IDEOLOGY { fail lost.clone() }
         }
@@ -375,7 +376,7 @@ fn Telling.end_border(telling: Telling, mut w: Work, item: content.parser.Item, 
     if settled {
         let attacker = content.parser.read_bool_field(children(item), "attacker_win", false)
         if !attacker && !content.parser.read_bool_field(children(item), "defender_win", false) { return "" }
-        if !attacker { (first, second) = (second, first) }
+        if !attacker { std.mem.swap(mut first, mut second) }
     } else if telling.valid_state(mut w, first)? is .None || telling.valid_state(mut w, second)? is .None { return "" }
     let one = telling.border_label(mut w, first)?
     let other = telling.border_label(mut w, second)?

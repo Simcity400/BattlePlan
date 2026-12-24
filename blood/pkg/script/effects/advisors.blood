@@ -167,7 +167,8 @@ fn Telling.add_advisor_role(telling: Telling, mut w: Work, item: content.parser.
     let all = content.script.modifiers.Modifiers.default()
     let traits: Vec<view content.military.leader_traits.LeaderTrait> = []
     for token in role.traits {
-        let found = telling.country_traits()?.get(token) catch { gap => fail from_gap(gap) }
+        let known = telling.country_traits()?
+        let found = known.get(token) catch { gap => fail from_gap(gap) }
         let .Some(own) = found else { fail refused("country-leader trait $token is absent from recorded content") }
         traits.push(own)
     }

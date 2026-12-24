@@ -421,6 +421,7 @@ priv fn Telling.raided_project(telling: Telling, mut w: Work, scopes: script.tri
 }
 /// Whether the first building of the province that is made for projects works.
 priv fn Telling.has_facility(telling: Telling, mut w: Work, province: u32) -> bool fails { content.Refused } {
+    let all = telling.buildings()?
     let rows = telling.texts.rows().province_buildings
     let (start, end) = script.triggers.span(rows, script.triggers.pair(province, 0), script.triggers.pair(province, std.u32.MAX))
     let active: Vec<u64> = []
@@ -428,7 +429,8 @@ priv fn Telling.has_facility(telling: Telling, mut w: Work, province: u32) -> bo
     active.sort_by { a, b => rows[a].ordinal.cmp(rows[b].ordinal) }
     for at in active {
         let .Some(bytes) = telling.token(mut w, rows[at].building_type)? else { fail refused("lexical tokens lacks raid facility building type") }
-        let found = telling.buildings()?.by_token(utf8(bytes, "raid facility building type is not UTF-8")?) catch { why => fail from_content(why) }
+        let name = utf8(bytes, "raid facility building type is not UTF-8")?
+        let found = all.by_token(name) catch { why => fail from_content(why) }
         let .Some(building) = found else { fail refused("raid facility building type is absent from content") }
         if building.tooltip_refused is .Some(why) { fail refused(why.clone()) }
         if !building.specialization.is_empty() { return rows[at].status_flags & 1 != 0 }

@@ -125,9 +125,9 @@ fn Telling.state_target(telling: Telling, mut w: Work, item: content.parser.Item
 enum SavedTarget { Nothing, Object(script.triggers.EventObject), Recorded { country: i32, state: i32 } }
 fn Telling.saved_target(telling: Telling, mut w: Work, asked: [u8], scopes: script.triggers.Scopes) -> SavedTarget fails { content.Refused } {
     let name = content.parser.c_string(asked)
-    if scopes.cursor is .Some(at) && !name.is_empty() {
+    if scopes.cursor is .Some(at) {
         let owner = w.storage_of(at)?
-        let found: Option<script.triggers.EventObject> = if lent(w.e.graph) is .Some(graph) { graph.tooltip_target(owner, name)? } else { .None }
+        let found: Option<script.triggers.EventObject> = if !name.is_empty() && lent(w.e.graph) is .Some(graph) { graph.tooltip_target(owner, name)? } else { .None }
         if found is .Some(object) && !(object is .Country(0) | .State(0) | .UnitLeader(0)) { return .Object(telling.checked_target(mut w, name, object)?) }
     }
     let row = telling.texts.given.world.saved_target(mut w.e.notes, name) catch { why => fail told(why) }

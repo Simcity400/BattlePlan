@@ -184,7 +184,9 @@ priv fn Work.put_line(mut w: Work, mut open: Vec<Open>, line: str) {
 priv fn Telling.start(telling: Telling, mut w: Work, mut open: Vec<Open>, effects: [content.parser.Item], made: [Vec<content.parser.Item>], place: Place, scopes: script.triggers.Scopes, indent: u64, joined: bool, move then: Then, current: Option<u64>, mark: u64) {
     let items = telling.effects_at(effects, made, place)
     w.current = current
-    let entries: Vec<Entry> = if !joined || w.charge(block_bytes(items.len())) { telling.attached(mut w, items, true) } else { [] }
+    // A scripted effect without anything in it counts like one with a single effect.
+    let count = if then is .Scripted { std.num.max(items.len(), 1) } else { items.len() }
+    let entries: Vec<Entry> = if !joined || w.charge(block_bytes(count)) { telling.attached(mut w, items, true) } else { [] }
     open.push(Open { place: place.clone(), entries, next: 0, scopes, indent, text: "", joined, then, current, made: mark })
 }
 priv fn Telling.go_into(telling: Telling, mut w: Work, mut open: Vec<Open>, mut made: Vec<Vec<content.parser.Item>>, effects: [content.parser.Item], move into: Into) {

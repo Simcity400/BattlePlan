@@ -4,7 +4,8 @@ namespace script.effects
 priv fn Telling.all_ideas(telling: Telling) -> view content.politics.ideas.IdeaContent from { telling } fails { content.Refused } { fact("ideas", telling.texts.given.facts.ideas)? }
 fn Telling.idea(telling: Telling, mut w: Work, token: str) -> Option<view content.politics.ideas.Idea> from { telling } fails { content.Refused } {
     telling.proven(mut w, "ideas", token)?
-    let found = telling.all_ideas()?.idea(token) catch { gap => fail from_gap(gap) }
+    let all = telling.all_ideas()?
+    let found = all.idea(token) catch { gap => fail from_gap(gap) }
     if found is .None { telling.proven_absent(mut w, "ideas")? }
     found
 }
@@ -77,7 +78,8 @@ priv fn Telling.idea_details(telling: Telling, mut w: Work, idea: content.politi
     text.push(telling.equipment_bonuses(mut w, idea.equipment_bonuses, "", scopes)?)
     newline(mut text)
     for name in idea.traits {
-        let found = telling.country_traits()?.get(name) catch { gap => fail from_gap(gap) }
+        let known = telling.country_traits()?
+        let found = known.get(name) catch { gap => fail from_gap(gap) }
         let .Some(own) = found else { continue }
         text.push(telling.line(mut w, name, [], scopes, false)?)
         let modifiers = telling.modifier_lines(mut w, own.modifiers, "", Listing.parted("\n    "))?
