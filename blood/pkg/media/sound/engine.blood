@@ -358,8 +358,6 @@ pub fn Engine.standing(engine: Engine, device: str) -> str {
     "# hour ${if hour is .Some(hour) { "$hour" } else { "" }} emitters $emitters instances $instances voices $voices device $device; ${std.text.join(engine.notes(), "; ")}"
 }
 pub fn Engine.take_log(mut engine: Engine) -> Vec<Started> { std.mem.replace(mut engine.run.log, []) }
-/// Seconds that were mixed so far.
-pub fn Engine.time(engine: Engine) -> f64 { engine.run.time }
 
 /// Lets go of samples that nobody played for so many seconds.
 pub fn Engine.evict(mut engine: Engine, retain: f64) {

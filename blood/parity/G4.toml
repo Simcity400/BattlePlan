@@ -28,6 +28,30 @@ what = "`play:STACK:SEED:PICTURES`: made-up playback over a stack's own sounds a
 kind = "answers"
 what = "`hours:STACK:RECORDING:K/N`: at the recording's 300 hours the battles with their units by kind and what cannot be told, what is heard of them from six places, and the songs' chances for three countries"
 
+[[reuse]]
+rust = "Engine.samples, `requested`, `last_used`, `evict`: a decoded sound stays for 60 s after it was heard last"
+ours = "the same (Sample.asked, .used, Engine.evict)"
+
+[[reuse]]
+rust = "sound_events::Names and Arc<str>: the name of an effect is made once"
+ours = "Line.names gives each name a number, and the engine looks a number up in the catalogue once a book"
+
+[[reuse]]
+rust = "Sounds (viewer-layers-infrastructure): fronts, compositions and battles are kept from hour to hour and only what changed is read"
+ours = "within an hour each template and each name is looked up once and only divisions that fight are read; from hour to hour nothing is kept. Whoever keeps an hour's result is M14, by the version of its tables"
+
+[[reuse]]
+rust = "music_inputs::Memo: a song's chance is worked out again only when what it read has changed"
+ours = "not here: M13 keeps it beside S1's evaluator; `Cues.chances` hands the song's place for that. The Line sends chances only when they differ"
+
+[[reuse]]
+rust = "FILTER, worked out once for the program"
+ours = "one Filter in Files.serve for a map, one in the Converter of a device"
+
+[[reuse]]
+rust = "the engine's buses"
+ours = "the same, and also the sums, the block, the samples for the device, the lists of a picture and of the voices"
+
 [[allowed]]
 where = "live playing only; the comparison gives both sides the same calls"
 why = "When a song ends, the Rust app stops mixing until the next one's file is there, up to two seconds, and every other sound breaks off meanwhile. Ours waits only while the device still has sound to play, then goes on without the song until its file comes."
@@ -40,5 +64,15 @@ approved = false
 
 [[allowed]]
 where = "live playing only"
-why = "The Rust app keeps the device open and mixes silence for ever once a map was heard. Ours sleeps while nothing sounds and gives the device back when no map is heard."
+why = "The Rust app mixes silence for ever once a map was heard. Ours sleeps while nothing sounds, after the end of the last sound has left the converter. The last compressor hears that rest in one step (its envelope times release to the number of frames) and not frame by frame, which can differ in the last digits. The device is given back when no map is heard."
+approved = false
+
+[[allowed]]
+where = "live playing only: a song that cannot be opened"
+why = "The Rust app draws another song with the next picture, so a map that draws nothing stays without music. Ours tries another one after a second by itself."
+approved = false
+
+[[allowed]]
+where = "a sound file that says it has a few samples a second; no case, because Rust would ask for gigabytes"
+why = "What would need more than half of the free memory is refused by name in the status; the Rust app ends."
 approved = false

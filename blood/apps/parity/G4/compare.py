@@ -32,9 +32,10 @@ def run(program, args, folder, more=()):
     home = folder / "home"
     (home / "cache").mkdir(parents=True, exist_ok=True)
     wine = os.name != "nt"
-    env = dict(os.environ, LOCALAPPDATA=seen(home), APPDATA=seen(home), BATTLEPLAN_CACHE=seen(home / "cache"), **dict(more))
-    done = subprocess.run([*(["wine"] if wine else []), str(program), *map(str, args)], cwd=folder, env=env, capture_output=True)
-    said = done.stderr.decode(errors="replace")
+    env = dict(os.environ, LOCALAPPDATA=seen(home), APPDATA=seen(home), BATTLEPLAN_CACHE=seen(home / "cache"), WINEDLLOVERRIDES="winedbg.exe=d", **dict(more))
+    with open(folder / "said.txt", "wb") as told:
+        done = subprocess.run([*(["wine"] if wine else []), str(program), *map(str, args)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=told, stderr=told)
+    said = (folder / "said.txt").read_text(encoding="utf-8", errors="replace")
     lines = [line for line in said.splitlines() if line.strip() and "fixme:" not in line and "err:" not in line and "wine:" not in line]
     print(f"  {Path(program).name} {args[0]}: exit {done.returncode} {' | '.join(lines[-3:])[:600]}", flush=True)
     return done.returncode
