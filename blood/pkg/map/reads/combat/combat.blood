@@ -55,10 +55,7 @@ pub fn progress_of(frame: record.derive.Frame, battle: u64) -> Option<Result<i64
     let .Some(row) = found else { return .None }
     let left: Vec<(u64, i64)> = []
     for members in [row.attackers.view_of(), row.defenders.view_of()] {
-        for division in members {
-            let own: Option<record.tables.domains.land.DivisionRow> = frame.find_available(division)?
-            if own is .Some(held) { left.push((division, held.organisation)) }
-        }
+        for division in members { if frame.spot(.Divisions, record.file.Key { high: 0, low: division }) is .Some(own) { left.push((division, own.amount(ORGANISATION)? ?? 0)) } }
     }
     .Some(record.derive.combat.land_progress(row.attackers, row.defenders, { division => left_of(left, division) }))
 }

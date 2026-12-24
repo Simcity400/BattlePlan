@@ -83,7 +83,8 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
 
 priv fn step_to(on: record.file.Recording, history: map.hour.History, near: map.hour.Near, line: record.hour.Line, hour: i32, chosen: map.hour.Chosen, singles: [Single], wanted: map.hour.Wanted, mut pair: map.hour.Pair, mut differs: Vec<map.hour.Differs>, mut met: Walked) needs { record.file.Reading, std.tasks.Tasks } {
     let before = pair.shown.moment()
-    let gone = try pair.go(on, history, near, line, hour, chosen, mut differs)
+    let gone = try pair.go(on, history, near, line, hour, chosen)
+    if gone is .Ok(_) { pair.differ(history, chosen, mut differs) }
     let place = line.place(hour)
     let expected = match place {
         .At(_) => gone is .Ok(_) && pair.shown.moment() is .Some(moment) && moment.at.hour == hour

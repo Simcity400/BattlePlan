@@ -196,12 +196,17 @@ pub fn Members.fighter(members: Members, side: u8, division: u64) -> Option<Figh
 }
 
 pub fn condition_of(frame: record.derive.Frame, division: u64) -> Option<Condition> fails { record.Invalid } {
-    let own: Option<record.tables.domains.land.DivisionRow> = frame.find_available(division)?
-    let .Some(row) = own else { return .None }
-    let panel: Option<record.tables.domains.land.DivisionPanelStatsRow> = frame.find_available(division)?
-    let (strength, organisation): (Option<i64>, Option<i64>) = if panel is .Some(stats) { (stats.maximum_hit_points(), stats.maximum_organisation()) } else { (.None, .None) }
-    .Some(Condition { strength: row.hit_points, max_strength: strength, organisation: row.organisation, max_organisation: organisation })
+    let key = record.file.Key { high: 0, low: division }
+    let .Some(own) = frame.spot(.Divisions, key) else { return .None }
+    let most: [Option<i64>; 2] = [.None, .None]
+    if frame.spot(.DivisionPanelStats, key) is .Some(panel) { for at in 0..2u64 { most[at] = record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(panel.amount(MAXIMA[at])?, panel.amount(PANEL[at])?) } }
+    .Some(Condition { strength: own.amount(HIT_POINTS)? ?? 0, max_strength: most[0], organisation: own.amount(ORGANISATION)? ?? 0, max_organisation: most[1] })
 }
+priv const HIT_POINTS: u64 = record.derive.column_at(.Divisions, "hit_points")
+const ORGANISATION: u64 = record.derive.column_at(.Divisions, "organisation")
+/// Of strength and of organisation: what the status told, and what the panel shows.
+priv const MAXIMA: [u64; 2] = [record.derive.column_at(.DivisionPanelStats, "status_maxima[0]"), record.derive.column_at(.DivisionPanelStats, "status_maxima[1]")]
+priv const PANEL: [u64; 2] = [record.derive.column_at(.DivisionPanelStats, "panel_stats[0]"), record.derive.column_at(.DivisionPanelStats, "panel_stats[1]")]
 
 /// Why nobody knows how strong a division is.
 pub fn condition_gap(frame: record.derive.Frame, division: u64) -> str {

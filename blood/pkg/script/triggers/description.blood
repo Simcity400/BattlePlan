@@ -55,7 +55,8 @@ priv fn EventScopes.standing_link(mut graph: EventScopes, this: Scope, value: Op
 
 /// The triggers as one text. What could not be said is counted in `refusals`.
 pub fn Evaluator.describe_text<H: Host>(mut e: Evaluator, given: Given, items: [content.parser.Item], mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8, mut refusals: std.BTreeMap<str, u64>) -> str fails { content.Refused } {
-    let (told, ended) = e.told_lines(given, items, mut host, words, scopes, indent, mode)
+    let (code, block) = Code.of(items)
+    let (told, ended) = e.told_lines(Given { code, ..given }, block, mut host, words, scopes, indent, mode)
     let out = ""
     for line in told { match line.text { .Ok(text) => out.push(text), .Err(why) => refusals.insert(why.clone(), (refusals.get_cloned(why) ?? 0) + 1) } }
     if ended is .Some(why) { fail content.Refused { why: why.message.clone() } }
@@ -63,20 +64,26 @@ pub fn Evaluator.describe_text<H: Host>(mut e: Evaluator, given: Given, items: [
 }
 /// The triggers line by line, with the reason where a line could not be said.
 pub fn Evaluator.describe_lines<H: Host>(mut e: Evaluator, given: Given, items: [content.parser.Item], mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8) -> Vec<Line> {
-    let (told, ended) = e.told_lines(given, items, mut host, words, scopes, indent, mode)
+    let (code, block) = Code.of(items)
+    e.all_lines(Given { code, ..given }, block, mut host, words, scopes, indent, mode)
+}
+/// The same for triggers that are asked more than once.
+pub fn Evaluator.ask_lines<H: Host>(mut e: Evaluator, given: Given, question: Question, mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8) -> Vec<Line> {
+    e.all_lines(Given { code: question.code, ..given }, question.block, mut host, words, scopes, indent, mode)
+}
+priv fn Evaluator.all_lines<H: Host>(mut e: Evaluator, given: Given, block: Block, mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8) -> Vec<Line> {
+    let (told, ended) = e.told_lines(given, block, mut host, words, scopes, indent, mode)
     let lines = told
     if ended is .Some(why) { lines.push(Line { key: "trigger", text: .Err(why.message.clone()) }) }
     lines
 }
-priv fn Evaluator.told_lines<H: Host>(mut e: Evaluator, given: Given, items: [content.parser.Item], mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8) -> (Vec<Line>, Option<Failure>) {
-    let (code, block) = Code.of(items)
-    let own = Given { code, ..given }
-    e.begin_description(own, scopes)
+priv fn Evaluator.told_lines<H: Host>(mut e: Evaluator, given: Given, block: Block, mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8) -> (Vec<Line>, Option<Failure>) {
+    e.begin_description(given, scopes)
     let telling = Telling { frames: [], lines: [[]] }
     let marks = (e.units.len(), e.branches.len())
-    let ids = e.load(own, block, .Nothing)
+    let ids = e.load(given, block, .Nothing)
     telling.begin_and(words, "trigger", Told { ids, scopes, indent, mode, marks: .Some(marks), ..Told.of(scopes) })
-    e.tell(own, mut host, words, mut telling)
+    e.tell(given, mut host, words, mut telling)
     let ended = try e.end_description(scopes)
     let lines = telling.lines.try_pop() ?? []
     (lines, if ended is .Err(why) { .Some(why.clone()) } else { .None })
@@ -269,7 +276,7 @@ priv fn Evaluator.tell_unit<H: Host>(mut e: Evaluator, given: Given, mut host: H
                 .Ok(false) => .Answer(.False)
                 .Err(refused) => .Refused(refused.why.clone())
             }
-            .Coded(token) => e.tell_coded(given, mut host, words, id, .Coded(token), place, plain, mode, mut telling)
+            .Coded { token, mask } => e.tell_coded(given, mut host, words, id, .Coded { token, mask }, place, plain, mode, mut telling)
             .Count(count) => e.tell_coded(given, mut host, words, id, .Count(count), place, plain, mode, mut telling)
         }
     }
@@ -298,7 +305,7 @@ priv fn Evaluator.tell_chain(mut e: Evaluator, given: Given, words: content.text
                 e.restore(before)
                 let outcome = e.run_chain(given, ids[at..], scopes)
                 let later = std.slice.any(ids[at + 1..], { other => e.branches[other.to_u64()].refused is .Some(_) })
-                if later { e.taint_telling(why.message) } else if !tainted && e.temp_writer() is .Some(_) && e.values.len() == 0 {
+                if later { e.taint_telling(why.message) } else if !tainted && e.temp_writer() is .Some(_) && e.values.len() == 0 && e.seed is .None {
                     e.forget_writer()
                     e.taint_telling(why.message)
                 }
@@ -387,7 +394,7 @@ priv fn scope_heading<H: Host>(mut host: H, words: content.texts.localisation.Lo
 
 priv fn Evaluator.tell_coded<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, id: u32, child: Child, place: Place, move plain: Told, mode: u8, mut telling: Telling) -> Telt {
     let name = lossy(given.word(place))
-    let coded = child is .Coded(_)
+    let coded = child is .Coded { .. }
     let block = given.block(place)
     let key = given.key_text(place)
     let scopes = plain.scopes
