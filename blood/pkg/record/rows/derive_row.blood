@@ -77,6 +77,20 @@ priv fn take_cell(mut b: std.meta.Builder, n: RowNames, c: ColumnPlan, column: u
     quote { $(n.stepped).value($(n.cell).take::<$(ty)>($cells, $column)?, $step)? }
 }
 
+/// Whether the slot holds the column's cell.
+priv fn is_held(mut b: std.meta.Builder, n: RowNames, nested_is_held: std.meta.Def, c: ColumnPlan, column: u64) -> std.meta.Expr {
+    let row = std.meta.param(mut b, 0)
+    let held = std.meta.param(mut b, 2)
+    let slot = std.meta.param(mut b, 3)
+    let texts = std.meta.param(mut b, 4)
+    let scratch = std.meta.param(mut b, 5)
+    let field = c.field.clone()
+    if c.nested { return quote { $nested_is_held($row.$field, $held[$column], $slot, mut $scratch)? } }
+    if c.step == 0 { return quote { $(n.cell).is_held($row.$field, $held[$column], $slot, $texts) } }
+    let step = step_of(mut b, n, c)
+    quote { $(n.cell).is_held($(n.stepped).units($row.$field, $step), $held[$column], $slot, $texts) }
+}
+
 priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let b = std.meta.builder(s)
     let n = RowNames {
@@ -94,6 +108,7 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
     let skip = std.meta.declared_use(s, "record.rows.skip_cell")?
     let unrecorded_bit = std.meta.declared_use(s, "record.rows.unrecorded_bit")?
     let unrecorded_nested_bit = std.meta.declared_use(s, "record.rows.unrecorded_nested_bit")?
+    let nested_is_held = std.meta.declared_use(s, "record.rows.nested_is_held")?
     let target = s.target
     let row = std.meta.param(mut b, 0)
     let old = std.meta.param(mut b, 1)
@@ -103,6 +118,7 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
     let inits: Vec<std.meta.FieldInit> = []
     let columns: Vec<std.meta.Expr> = []
     let differing = quote { 0u64 }
+    let unlike = quote { 0u64 }
     let unrecorded = quote { 0u64 }
     let rounds: Vec<std.meta.Expr> = []
     let puts: Vec<std.meta.Expr> = []
@@ -130,6 +146,8 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
             }
             inits.push(std.meta.FieldInit { name: field.clone(), value: quote { $(n.cell).blank::<$(ty)>() } })
         }
+        let same = is_held(mut b, n, nested_is_held, c, i)
+        unlike = quote { $unlike | (if $mask & $bit == 0 || $same { 0u64 } else { $bit }) }
         let put = put_cell(mut b, n, c)
         puts.push(quote { if $mask & $bit != 0 { $put } else { $skip(mut $cells) } })
         let taken = take_cell(mut b, n, c, i)
@@ -187,6 +205,7 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         std.meta.ImplFn { name: "check_taken", overflow: .Default, body: quote { ..$taken; } },
         std.meta.ImplFn { name: "settle", overflow: .Default, body: quote { ..$settles; } },
         std.meta.ImplFn { name: "differing", overflow: .Default, body: differing },
+        std.meta.ImplFn { name: "unlike", overflow: .Default, body: unlike },
         std.meta.ImplFn { name: "unrecorded", overflow: .Default, body: unrecorded },
         std.meta.ImplFn { name: "round", overflow: .Default, body: quote { ..$rounds; } },
         std.meta.ImplFn { name: "put_cells", overflow: .Default, body: quote { ..$puts; } },
