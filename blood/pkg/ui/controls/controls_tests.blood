@@ -22,3 +22,86 @@ test "what fades gives its colours away by the same share" {
     let half = draw.shapes.Ink.of(100, 50, 25, 128)
     assert (if s.shapes[0].1 is .Circle(own) { own.fill == half } else { false }) && (if s.shapes[1].1 is .Mesh(own) { own.corners[3].ink == half } else { false }) && (if s.shapes[2].1 is .Line(_, _, line) { line.ink == half } else { false })
 }
+
+/// A status box with open details, and whoever reads them.
+priv struct Reader { d: Details, parts: Parts, layers: Vec<ui.route.Layer>, router: ui.route.Router, now: f64 }
+priv const READ: str = "one two\nthree four, five\nsix, and then a line that is longer than the box is wide"
+priv fn Reader.turn(mut r: Reader, look: Look, mut letters: draw.shapes.Letters, events: [window.input.Event]) -> Option<str> needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let key = draw.marks.Key.of("box")
+    r.now += 0.1
+    let told: Vec<ui.route.Told> = []
+    r.router.turn(r.layers, events, r.now, mut told)
+    let copied = r.d.turn(READ, r.parts, look, letters, key, r.router, events, told, 0.1)
+    let s = Sketch.new(draw.marks.Rect.of(0.0, 0.0, 200.0, 300.0))
+    let places: Vec<ui.route.Place> = []
+    r.parts = Status { tone: .Error, title: "No", details: .Some(READ.clone()) }.draw(mut s, look, mut letters, draw.marks.Rect.of(0.0, 0.0, 200.0, 300.0), .Line, Shown { details: r.d, wraps: false }, key, r.router, mut places)
+    r.layers[0].places = places
+    copied
+}
+priv fn Reader.at(r: Reader, letters: draw.shapes.Letters, index: u64) -> window.input.Point fails { draw.shapes.Outdated } {
+    let place = letters.laid(r.parts.text ?? { fail draw.shapes.Outdated {} })?.place_of(draw.shapes.Cursor { index, next: true })
+    window.input.Point { x: r.parts.start.x + place.x0 + 1.0, y: r.parts.start.y + place.centre().y }
+}
+priv fn button(at: window.input.Point, pressed: bool, shift: bool) -> window.input.Event { .Button { at, button: .Primary, pressed, mods: window.input.Mods { shift } } }
+priv fn look_and_read(look: Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } fails { draw.shapes.Outdated } {
+    let r = Reader { d: Details.new(false), parts: Parts {}, layers: [ui.route.Layer.new(draw.marks.Key.of("page"))], router: ui.route.Router.new(), now: 1.0 }
+    let _ = r.turn(look, mut letters, [])
+    assert r.parts.lines is .None
+    let toggle = r.parts.toggle ?? draw.marks.Rect {}
+    let on = window.input.Point { x: toggle.centre().x, y: toggle.centre().y }
+    let _ = r.turn(look, mut letters, [.Moved(on), button(on, true, false)])
+    let _ = r.turn(look, mut letters, [button(on, false, false)])
+    assert r.d.is_open && r.parts.lines is .Some(_)
+    // From the middle of the first line into the second, and with Shift on into the third.
+    let (a, b, c) = (r.at(letters, 4)?, r.at(letters, 13)?, r.at(letters, 26)?)
+    let _ = r.turn(look, mut letters, [.Moved(a), button(a, true, false)])
+    let _ = r.turn(look, mut letters, [.Moved(b)])
+    let _ = r.turn(look, mut letters, [button(b, false, false)])
+    assert r.turn(look, mut letters, [.Copy]) == .Some("two\nthree")
+    let _ = r.turn(look, mut letters, [.Moved(c), button(c, true, true)])
+    let _ = r.turn(look, mut letters, [button(c, false, false)])
+    assert r.turn(look, mut letters, [.Copy]) == .Some("two\nthree four, five\ns")
+    r.now += 5.0
+    // Two clicks take a word, three a line, Ctrl+A all, Escape nothing.
+    b = r.at(letters, 10)?
+    let _ = r.turn(look, mut letters, [.Moved(b)])
+    for _ in 0u64..2 {
+        let _ = r.turn(look, mut letters, [button(b, true, false)])
+        let _ = r.turn(look, mut letters, [button(b, false, false)])
+    }
+    assert r.turn(look, mut letters, [.Copy]) == .Some("three")
+    let _ = r.turn(look, mut letters, [button(b, true, false)])
+    let _ = r.turn(look, mut letters, [button(b, false, false)])
+    assert r.turn(look, mut letters, [.Copy]) == .Some("three four, five")
+    let all = window.input.Event.Key { key: .A, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods { ctrl: true } }
+    assert r.turn(look, mut letters, [all, .Copy]) == .Some(READ)
+    // The last line goes on behind the edge: its bar moves it, and a wheel moves it back.
+    let area = r.parts.lines ?? draw.marks.Rect {}
+    let (from, to) = (window.input.Point { x: area.x0 + 3.0, y: area.y1 - 1.0 }, window.input.Point { x: area.x1, y: area.y1 - 1.0 })
+    let _ = r.turn(look, mut letters, [.Moved(from), button(from, true, false)])
+    assert r.d.marked is .None
+    let _ = r.turn(look, mut letters, [.Moved(to)])
+    assert r.d.across.at == r.parts.wide - area.width() && r.d.across.at > 0.0 && r.parts.start.x < area.x0
+    let _ = r.turn(look, mut letters, [button(to, false, false)])
+    assert r.d.wheel(r.parts, draw.marks.Point {}, draw.marks.Point { x: 4000.0 }) && r.d.across.at == 0.0
+    assert r.d.wheel(r.parts, draw.marks.Point { x: -30.0 }, draw.marks.Point {}) && r.d.step(r.parts, look, 0.016) && r.d.across.at > 0.0
+    assert !r.d.wheel(r.parts, draw.marks.Point { y: -30.0 }, draw.marks.Point {})
+    // The button beside them takes all.
+    let copy = r.parts.copy ?? draw.marks.Rect {}
+    let there = window.input.Point { x: copy.centre().x, y: copy.centre().y }
+    let _ = r.turn(look, mut letters, [.Moved(there), button(there, true, false)])
+    assert r.turn(look, mut letters, [button(there, false, false)]) == .Some(READ)
+}
+test "the details of a status box are opened, marked, scrolled and copied" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let styles = tokens.styles(design)
+        let drawings = draw.icons.Drawings.new()
+        let letters = draw.shapes.Letters.open(.Recorder([]), 2048, .Dark)
+        let is_read = true
+        look_and_read(Look { c: styles.chrome, frame: styles.frame, tokens, drawings, scale: 1.0 }, mut letters) catch { draw.shapes.Outdated {} => is_read = false }
+        letters.close()
+        assert is_read
+    }
+}

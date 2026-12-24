@@ -406,7 +406,8 @@ def controls(shapes, meshes, answer):
             elif w[0] == "end":
                 yield name, said
             elif not is_nothing(w[5:]):
-                said.append(" ".join(w[5:10] if w[5] == "text" else w[5:]))
+                chosen = w.index("selected") if w[5] == "text" and "selected" in w else 0
+                said.append(" ".join(w[5:10] + ([w[chosen + 1], w[chosen + 3]] if chosen else []) if w[5] == "text" else w[5:]))
 
     def painted():
         name, said, now, total = None, [], None, 1

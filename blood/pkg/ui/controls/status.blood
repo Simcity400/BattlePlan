@@ -8,14 +8,15 @@ pub struct Status { pub tone: Tone, pub title: str, pub quantity: Option<str> = 
 /// `Plate`: in the middle of its room. `Card`: from its upper edge on. `Line`: from the upper left on, small.
 @derive(Copy, Eq)
 pub enum Form { Plate, Card, Line }
-/// `is_open`: the details are shown, moved up by `down` and to the left by `across`. `wraps`: their lines go on below. `warns`: a warning
+/// `wraps`: the lines of the details go on below. `warns`: a warning
 /// shows its reason as well, not only an error. `is_plain`: the sign is a letter, where there are no icons. `now` turns the sign of
 /// something busy.
 @derive(Copy, Eq)
-pub struct Shown { pub is_open: bool = false, pub down: f32 = 0.0f32, pub across: f32 = 0.0f32, pub wraps: bool = true, pub warns: bool = false, pub is_plain: bool = false, pub now: f64 = 0.0f64 }
-/// Where its parts lie. `lines` is what is seen of the details, `high` and `wide` how large they are.
+pub struct Shown { pub details: Details = Details {}, pub wraps: bool = true, pub warns: bool = false, pub is_plain: bool = false, pub now: f64 = 0.0f64 }
+/// Where its parts lie. `lines` is what is seen of the details, `high` and `wide` how large they are, `text` their letters, which begin
+/// at `start`.
 @derive(Copy)
-pub struct Parts { pub height: f32 = 0.0f32, pub title: draw.marks.Rect = draw.marks.Rect {}, pub action: Option<draw.marks.Rect> = .None, pub toggle: Option<draw.marks.Rect> = .None, pub lines: Option<draw.marks.Rect> = .None, pub copy: Option<draw.marks.Rect> = .None, pub high: f32 = 0.0f32, pub wide: f32 = 0.0f32 }
+pub struct Parts { pub height: f32 = 0.0f32, pub title: draw.marks.Rect = draw.marks.Rect {}, pub action: Option<draw.marks.Rect> = .None, pub toggle: Option<draw.marks.Rect> = .None, pub lines: Option<draw.marks.Rect> = .None, pub copy: Option<draw.marks.Rect> = .None, pub high: f32 = 0.0f32, pub wide: f32 = 0.0f32, pub text: Option<draw.shapes.LaidId> = .None, pub start: draw.marks.Point = draw.marks.Point {} }
 
 pub fn action_key(key: draw.marks.Key) -> draw.marks.Key { key.child("action") }
 pub fn toggle_key(key: draw.marks.Key) -> draw.marks.Key { key.child("details") }
@@ -67,14 +68,14 @@ priv fn Status.column(status: Status, mut s: Sketch, look: Look, mut letters: dr
         y += c.settings_row_pad_x
         let wide: f32 = 0.0
         let count: f32 = 0.0
-        for label in status.labels(shown.is_open) {
+        for label in status.labels(shown.details.is_open) {
             wide += (c.button_pad_x + c.button_pad_x + look.lay(mut letters, label, c.button_font, draw.shapes.Ink.LATER, draw.shapes.INFINITE).width).ceil()
             count += 1.0
         }
         status.buttons(mut s, look, mut letters, to_32nd(middle - (wide + c.button_gap * (count - 1.0)) * 0.5), y, .Regular, shown, key, router, mut places, mut out)
         y += c.button_height
     }
-    if shown.is_open { y = status.open_details(mut s, look, mut letters, draw.marks.Rect { x0: middle - width * 0.5, y0: y, x1: middle + width * 0.5, y1: room.y1 }, shown, key, router, mut places, mut out) }
+    if shown.details.is_open { y = status.open_details(mut s, look, mut letters, draw.marks.Rect { x0: middle - width * 0.5, y0: y, x1: middle + width * 0.5, y1: room.y1 }, shown, key, router, mut places, mut out) }
     out.height = y - top
     out
 }
@@ -91,7 +92,7 @@ priv fn Status.buttons(status: Status, mut s: Sketch, look: Look, mut letters: d
         out.action = .Some(rect)
         x = rect.x1 + look.c.button_gap
     }
-    if status.details is .Some(_) { out.toggle = .Some(put_button(mut s, look, mut letters, x, y, Button { label: toggle_label(shown.is_open), kind: .Quiet, size }, toggle_key(key), router, mut places)) }
+    if status.details is .Some(_) { out.toggle = .Some(put_button(mut s, look, mut letters, x, y, Button { label: toggle_label(shown.details.is_open), kind: .Quiet, size }, toggle_key(key), router, mut places)) }
 }
 /// Draws a button as large as it wants to be, and lists it.
 fn put_button(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, x: f32, y: f32, button: Button, key: draw.marks.Key, router: ui.route.Router, mut places: Vec<ui.route.Place>) -> draw.marks.Rect needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
@@ -134,7 +135,7 @@ priv fn Status.line(status: Status, mut s: Sketch, look: Look, mut letters: draw
         status.buttons(mut s, look, mut letters, room.x0, y, .Small, shown, key, router, mut places, mut out)
         y += draw.controls.button_size(c, .Regular, .Small).height
     }
-    if shown.is_open { y = status.open_details(mut s, look, mut letters, draw.marks.Rect { y0: y + c.menu_item_gap, ..room }, shown, key, router, mut places, mut out) }
+    if shown.details.is_open { y = status.open_details(mut s, look, mut letters, draw.marks.Rect { y0: y + c.menu_item_gap, ..room }, shown, key, router, mut places, mut out) }
     out.height = y - room.y0
     out
 }
@@ -163,16 +164,26 @@ priv fn Status.open_details(status: Status, mut s: Sketch, look: Look, mut lette
     s.outline(draw.marks.Rect { x0: room.x0, y0: top, x1: room.x1, y1: end }, look.corners(.Control), look.ink(c.button_band), draw.shapes.Line { width: c.control_stroke, ink: look.ink(c.divider_line) })
     let around = std.mem.replace(mut s.clip, ui.form.meet(draw.marks.Rect { x0: if shown.wraps { s.clip.x0 } else { left }, y0: start, x1: if shown.wraps { s.clip.x1 } else { left + width }, y1: start + most }, s.clip))
     let (more_across, more_down) = ((out.wide - width).max(0.0), (out.high - seen.height()).max(0.0))
-    let (across, down) = (shown.across.clamp(0.0, more_across), shown.down.clamp(0.0, more_down))
-    s.words(look.on_pixels(left - across), look.on_pixels(start - down), laid, look.ink(.TextPrimary))
+    let (across, down) = (shown.details.across.at.clamp(0.0, more_across), shown.details.down.at.clamp(0.0, more_down))
+    out.start = draw.marks.Point { x: look.on_pixels(left - across), y: look.on_pixels(start - down) }
+    out.text = .Some(laid.id)
+    let selected: Option<draw.shapes.Selected> = if shown.details.marked is .Some(own) { .Some(draw.shapes.Selected { from: own.0, to: own.1, ground: look.ink(c.row_selected_band), ink: look.ink(c.focus_line) }) } else { .None }
+    s.add(.Words(draw.shapes.Words { at: out.start, laid: laid.id, ink: look.ink(.TextPrimary), selected }))
+    places.push(ui.route.Place { key: area_key(key), rect: seen, sense: ui.route.Sense.HOVER })
+    places.push(ui.route.Place { key: letters_key(key), rect: draw.marks.Rect.from_size(out.start.x, out.start.y, out.wide, out.high), clip: .Some(s.clip), sense: ui.route.Sense.HANDLE })
     s.clip = around
     fade_edges(mut s, seen, look.ink(c.button_band), (across, more_across - across), (down, more_down - down))
+    out.lines = .Some(seen)
+    for across in [true, false] {
+        let way = shown.details.way(out, across)
+        way.put_bar(look, s.clip, bar_key(key, across), mut places)
+        (if across { shown.details.bar_across } else { shown.details.bar_down }).draw(mut s, look, way)
+    }
     let rule = left + width + gap
     s.box(draw.marks.Rect.from_size(rule, start, c.control_stroke, tall), draw.shapes.Corners {}, look.ink(c.divider_line))
     let button = draw.marks.Rect.from_size(rule + c.control_stroke + gap, start, copy.hit, copy.hit)
     icon_button(mut s, look, button, copy.glyph, .Copy, live_of(router, copy_key(key), true))
     places.push(ui.route.Place { key: copy_key(key), rect: button, sense: ui.route.Sense.CLICK })
-    out.lines = .Some(seen)
     out.copy = .Some(button)
     end
 }

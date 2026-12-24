@@ -25,7 +25,7 @@ priv fn letters_of(fonts: str, side: u32, ground: draw.shapes.Ground) -> draw.sh
 }
 
 /// One frame of a page: what is drawn, what can be pressed, and where the next thing goes.
-priv struct Page_drawn { s: ui.controls.Sketch, places: Vec<ui.route.Place>, x: f32, y: f32, high: f32 }
+priv struct Page_drawn { s: ui.controls.Sketch, places: Vec<ui.route.Place>, parts: ui.controls.Parts }
 priv fn key_at(n: u64) -> draw.marks.Key { draw.marks.Key.of("place").child(n) }
 priv fn Page_drawn.next_key(p: Page_drawn) -> draw.marks.Key { key_at(p.places.len()) }
 priv fn sense_if(is_on: bool) -> ui.route.Sense { if is_on { ui.route.Sense.CLICK } else { ui.route.Sense.HOVER } }
@@ -142,8 +142,9 @@ priv fn updates(mut p: Page_drawn, look: ui.controls.Look, router: ui.route.Rout
         p.places.push(ui.route.Place { key, rect, sense: sense_if(at != 3) })
     } }
 }
+priv fn is_opened(words: [str]) -> bool { words[0] == "status" && (words[1] == "open" || words[1] == "chosen") }
 priv fn a_status(words: [str]) -> (ui.controls.Status, ui.controls.Form) {
-    if words[1] == "open" { return (ui.controls.Status { tone: .Error, title: "Map Couldn’t Open", reason: .Some("Not found."), details: .Some(TRACE.clone()) }, if words[2] == "Plate" { .Plate } else { .Line }) }
+    if is_opened(words) { return (ui.controls.Status { tone: .Error, title: "Map Couldn’t Open", reason: .Some("Not found."), details: .Some(TRACE.clone()) }, if words[words.len() - 2] == "Plate" { .Plate } else { .Line }) }
     let tone: ui.controls.Tone = match words[1] { "quiet" => .Quiet, "busy" => .Busy, "warning" => .Warning, _ => .Error }
     let form: ui.controls.Form = if words[3] == "plate" { .Plate } else { .Line }
     if words[2] == "bare" { return (ui.controls.Status { tone, title: "Opening Campaign" }, form) }
@@ -152,8 +153,8 @@ priv fn a_status(words: [str]) -> (ui.controls.Status, ui.controls.Form) {
 }
 
 /// Draws one frame. `words` are those of the scene's name.
-priv fn frame(words: [str], look: ui.controls.Look, mut letters: draw.shapes.Letters, router: ui.route.Router, room: draw.marks.Rect, now: f64) -> Page_drawn needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
-    let p = Page_drawn { s: ui.controls.Sketch.new(room), places: [], x: 0.0, y: 0.0, high: 0.0 }
+priv fn frame(words: [str], details: ui.controls.Details, look: ui.controls.Look, mut letters: draw.shapes.Letters, router: ui.route.Router, room: draw.marks.Rect, now: f64) -> Page_drawn needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let p = Page_drawn { s: ui.controls.Sketch.new(room), places: [], parts: ui.controls.Parts {} }
     let key = draw.marks.Key.of("box")
     match words[0] {
         "buttons" => buttons(mut p, look, mut letters, router)
@@ -164,10 +165,9 @@ priv fn frame(words: [str], look: ui.controls.Look, mut letters: draw.shapes.Let
         "update" => updates(mut p, look, router)
         "status" => {
             let (status, form) = a_status(words)
-            let is_open = words[1] == "open"
-            let is_app = is_open || words[words.len() - 1] == "app"
-            let shown = ui.controls.Shown { is_open, wraps: if is_open { words[3] == "true" } else { true }, warns: !is_app, is_plain: !is_app, now }
-            let _ = status.draw(mut p.s, look, mut letters, room, form, shown, key, router, mut p.places)
+            let is_app = details.is_open || words[words.len() - 1] == "app"
+            let shown = ui.controls.Shown { details, wraps: !details.is_open || words[words.len() - 1] == "true", warns: !is_app, is_plain: !is_app, now }
+            p.parts = status.draw(mut p.s, look, mut letters, room, form, shown, key, router, mut p.places)
         }
         "empty" => {
             let empty = ui.controls.Empty { icon: draw.icons.Icon.ALL[3], title: "No Campaign Open", first: .Some(ui.controls.Button { label: "Open Replay", kind: .Primary, lead: .Some(.Icon(draw.icons.Icon.ALL[3])) }) }
@@ -182,7 +182,7 @@ priv fn moved_to(x: f32, y: f32) -> window.input.Event { .Moved(window.input.Poi
 priv fn doings(words: [str]) -> Vec<Vec<window.input.Event>> {
     let out: Vec<Vec<window.input.Event>> = [[]]
     let last = words[words.len() - 1]
-    if words[0] == "status" { return if words[1] == "open" { [[], [], [], []] } else { [[], [], []] } }
+    if words[0] == "status" { return if words[1] == "open" { [[], [], [], []] } else if words[1] == "chosen" { [[], [], [], [], [], [], [], [], [], []] } else { [[], [], []] } }
     if words.len() > 1 && words[1] == "focused" {
         for _ in 0..std.text.parse_u64(last) ?? 0 { out.push([.Key { key: .Tab, physical: .None, pad: false, pressed: true, repeat: false, mods: window.input.Mods {} }]) }
         out.push([])
@@ -205,7 +205,7 @@ priv fn room_of(words: [str]) -> draw.marks.Rect {
         "choices" => (520.0, 420.0)
         "menu" => (400.0, 300.0)
         "update" => (500.0, 120.0)
-        "status" => if words[1] == "open" { (560.0, 420.0) } else if words[4] == "640" { (640.0, 480.0) } else { (280.0, 420.0) }
+        "status" => if is_opened(words) { (560.0, 420.0) } else if words[4] == "640" { (640.0, 480.0) } else { (280.0, 420.0) }
         _ => if words[1] == "900" { (900.0, 600.0) } else { (340.0, 420.0) }
     }
     draw.marks.Rect.from_size(0.0, 0.0, width, height)
@@ -276,6 +276,7 @@ priv fn put_shape(mut out: str, shape: draw.shapes.Shape) {
         .Words(own) => {
             out.push("text ${hex(own.at.x)} ${hex(own.at.y)} ${hex(own.fade)} ")
             put_ink(mut out, own.ink)
+            if own.selected is .Some(chosen) { if chosen.from.index != chosen.to.index { out.push(" ${std.num.min(chosen.from.index, chosen.to.index)} ${std.num.max(chosen.from.index, chosen.to.index)}") } }
         }
         .Mesh(own) => {
             out.push("mesh ${own.texture} ${own.corners.len()} ${own.order.len()}")
@@ -345,11 +346,20 @@ pub fn controls(given: str) -> str needs { glyph.fill.Processor, glyph.fonts.Fol
         let layers: Vec<ui.route.Layer> = [ui.route.Layer.new(draw.marks.Key.of("page"))]
         let now = 1.0
         let shapes: Vec<(draw.marks.Rect, draw.shapes.Shape)> = []
-        for events in doings(name) {
+        let details = ui.controls.Details.new(is_opened(name))
+        let parts = ui.controls.Parts {}
+        let steps = doings(name)
+        if steps.len() == 10 {
+            let marking = marking_of(name[2], letters_at_one(name, look, head))
+            for i in 0u64..5 { steps[4 + i] = marking[i].clone() }
+        }
+        for events in steps {
             let told: Vec<ui.route.Told> = []
             router.turn(layers, events, now, mut told)
-            let drawn = frame(name, look, mut letters, router, room, now)
-            let Page_drawn { s, places, .. } = move drawn
+            let _ = details.turn(TRACE, parts, look, letters, draw.marks.Key.of("box"), router, events, told, 0.37)
+            let drawn = frame(name, details, look, mut letters, router, room, now)
+            let Page_drawn { s, places, parts: drawn_parts } = move drawn
+            parts = drawn_parts
             layers[0].places = places
             shapes = s.shapes
             now += 0.37
@@ -363,6 +373,28 @@ pub fn controls(given: str) -> str needs { glyph.fill.Processor, glyph.fonts.Fol
         out.push("end\n")
     }
     out
+}
+/// Where the details stand when a point is a pixel: the recorded pointer went there at every scale.
+priv fn letters_at_one(name: [str], look: ui.controls.Look, head: [str]) -> draw.marks.Rect needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let letters = letters_of(head[2], 2048, .Dark)
+    let own = ui.controls.Look { scale: 1.0, ..look }
+    let drawn = frame(name, ui.controls.Details.new(true), own, mut letters, ui.route.Router.new(), room_of(name), 1.0)
+    letters.close()
+    let key = ui.controls.letters_key(draw.marks.Key.of("box"))
+    for place in drawn.places { if place.key == key { return place.seen() } }
+    draw.marks.Rect {}
+}
+priv fn button_at(at: window.input.Point, pressed: bool) -> window.input.Event { .Button { at, button: .Primary, pressed, mods: window.input.Mods {} } }
+/// Presses somewhere in the details, goes on in two steps and lets go.
+priv fn marking_of(which: str, at: draw.marks.Rect) -> Vec<Vec<window.input.Event>> {
+    let ((x0, y0), (x1, y1)): ((f32, f32), (f32, f32)) = match which {
+        "some" => ((60.0, 6.0), (120.0, 40.0))
+        "all" => ((1.0, 2.0), (at.width() - 1.0, at.height() - 2.0))
+        _ => ((at.width() * 0.7, at.height() * 0.7), (150.0, 10.0))
+    }
+    let (from, to) = (window.input.Point { x: at.x0 + x0, y: at.y0 + y0 }, window.input.Point { x: at.x0 + x1, y: at.y0 + y1 })
+    let half = window.input.Point { x: from.x * 0.5 + to.x * 0.5, y: from.y * 0.5 + to.y * 0.5 }
+    [[.Moved(from)], [button_at(from, true)], [.Moved(half)], [.Moved(to)], [button_at(to, false)]]
 }
 priv fn read_job_from(line: str) -> draw.shapes.Text {
     let w = Words { line: line.clone(), at: 44 }

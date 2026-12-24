@@ -138,4 +138,4 @@ fn arc(centre: draw.marks.Point, radius: f32, from: f32, sweep: f32, steps: u64)
     }
     out
 }
-fn square(centre: draw.marks.Point, side: f32) -> draw.marks.Rect { draw.marks.Rect.from_size(centre.x - side * 0.5, centre.y - side * 0.5, side, side) }
+fn square(centre: draw.marks.Point, side: f32) -> draw.marks.Rect { draw.marks.Rect { x0: centre.x - side * 0.5, y0: centre.y - side * 0.5, x1: centre.x + side * 0.5, y1: centre.y + side * 0.5 } }
