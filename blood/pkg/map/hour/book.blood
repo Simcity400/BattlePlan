@@ -21,6 +21,19 @@ pub fn Book.state(book: Book, code: u64) -> record.file.State { book.states[code
 @inline
 pub fn Book.number(book: Book, code: u64) -> i64 { if code < book.small.len() { book.small[code].to_i64() } else if code < book.large.len() { book.large[code] } else { 0 } }
 
+/// Lists without anything in them, lent for a column that is not held by code.
+struct NoBook {
+    codes: Vec<u16>
+    states: Vec<record.file.State>
+    small: Vec<i32>
+    large: Vec<i64>
+}
+
+fn NoBook.new() -> NoBook { NoBook { codes: [], states: [], small: [], large: [] } }
+
+/// The numbers of all codes, in the one of the two lists that has them. Both are empty when all of them are 0.
+fn Book.numbers(book: Book) -> ([i32], [i64]) from { book } { (book.small, book.large) }
+
 /// The bytes of a value, or none for a code without a value: lent from the book, or put together in `room`.
 pub fn Book.bytes(book: Book, code: u64, mut room: Vec<u8>) -> [u8] from { book, room } {
     if book.values.ends.is_empty() {

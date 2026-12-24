@@ -26,6 +26,9 @@ pub fn World.basis(world: World) -> view Basis from { world } {
     basis
 }
 
+/// Goes up with every part that arrives, or turns out to be unreadable: a layer may have asked for it before.
+pub fn World.version(world: World) -> u64 { world.parts.version }
+
 /// Why a part is not there.
 fn World.missing(world: World, step: Step) -> map.hour.Withheld {
     if world.parts.faults[step.index()] is .Some(why) { return map.hour.Withheld { why: "The map's ${step.name()} are not shown: $why" } }
@@ -39,6 +42,7 @@ pub fn Parts.awaits(parts: Parts, steps: [Step]) -> Vec<Step> { [step for step i
 /// this fails, and the map is not drawn.
 pub fn Parts.arrive(mut parts: Parts, mut card: wgpu.Card, move arrival: Arrival) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     let Arrival { step, made, uploads, .. } = move arrival
+    parts.version += 1
     match move made {
         .Ok(own) => {
             uploads.send(mut card)?

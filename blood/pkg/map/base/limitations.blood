@@ -9,7 +9,12 @@ pub struct Limitations {
     pub lines: Vec<str>
 }
 
-pub fn Limitations.of(hour: map.hour.Hour) -> Limitations { Limitations.told([hour.seen(record.tables.Table.of(id) ?? .Provinces) for id in 0..record.tables.TABLE_COUNT.to_u16()]) }
+/// `hour` is the one of the report, which may be asked for every table; that of a layer refuses those the layer did not name.
+pub fn Limitations.of(hour: map.hour.Hour) -> Limitations fails { map.hour.Withheld } {
+    let seen: Vec<map.hour.Seen> = []
+    for id in 0..record.tables.TABLE_COUNT.to_u16() { if record.tables.Table.of(id) is .Some(table) { seen.push(hour.seen(table)?) } }
+    Limitations { seen, lines: [] }
+}
 /// The same for whoever knows how the tables stand.
 pub fn Limitations.told(seen: Vec<map.hour.Seen>) -> Limitations { Limitations { seen: seen.clone(), lines: [] } }
 

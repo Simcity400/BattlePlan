@@ -37,6 +37,8 @@ pub struct Parts {
     pub sounds: Vec<map.layers.infrastructure.SoundBank>
     /// Why a part is not there, by its step. None for one that is there, or still being read.
     faults: Vec<Option<str>>
+    /// How often a part arrived or turned out to be unreadable.
+    version: u64
 }
 
 pub fn Parts.nothing() -> Parts {
@@ -73,7 +75,7 @@ pub fn Parts.nothing() -> Parts {
         raids: []
         intel: []
         sounds: []
-        faults: Vec.from_fn(STEPS, { _ => Option.None })
+        faults: Vec.from_fn(STEPS, { _ => Option.None }), version: 0
     }
 }
 

@@ -1,0 +1,41 @@
+/// For which hours an answer holds. Whoever is given an hour can look at the rows as he likes: when those change is known without
+/// him. What he makes of the hour itself is known to nobody else, so every question about it is noted here.
+namespace map.hour
+
+/// The hours from `first` to `last`, both of them included.
+@derive(Copy, Eq)
+pub struct Hours {
+    pub first: i32
+    pub last: i32
+}
+
+pub fn Hours.every() -> Hours { Hours { first: std.i32.MIN, last: std.i32.MAX } }
+
+pub fn Hours.hold(hours: Hours, hour: i32) -> bool { hours.first <= hour && hour <= hours.last }
+
+/// What one reader has asked about the hour. Several threads may ask for him at once.
+pub struct Asked {
+    priv first: std.sync.Atomic<i32>
+    priv last: std.sync.Atomic<i32>
+}
+
+pub fn Asked.nothing() -> Asked { Asked { first: std.sync.Atomic.new(std.i32.MIN), last: std.sync.Atomic.new(std.i32.MAX) } }
+
+/// The hours for which all his answers are the same.
+pub fn Asked.hours(asked: Asked) -> Hours { Hours { first: asked.first.load(.Acquire), last: asked.last.load(.Acquire) } }
+
+/// Notes an answer that is the same from `first` to `last`.
+fn Asked.within(asked: Asked, first: i32, last: i32) {
+    let held = asked.first.load(.Relaxed)
+    while held < first {
+        let (found, stored) = asked.first.compare_exchange(held, first, .AcqRel, .Relaxed)
+        if stored { break }
+        held = found
+    }
+    let end = asked.last.load(.Relaxed)
+    while end > last {
+        let (found, stored) = asked.last.compare_exchange(end, last, .AcqRel, .Relaxed)
+        if stored { break }
+        end = found
+    }
+}
