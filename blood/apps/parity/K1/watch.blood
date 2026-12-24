@@ -49,13 +49,9 @@ priv fn key_of(one: u64, by_key: u32) -> u64 { if by_key != 0 { 0x1_4000_0000 + 
 
 priv fn listed(since: u32, by_key: u32) -> str needs { collector.timing.Marking } {
     if collector.timing.Marking.vouches(TABLE, since) == 0 { return "*" }
-    let some: [u64; 256] = [0; 256]
-    let keys: Vec<u64> = []
-    let from: u64 = 0
-    while from < collector.timing.Marking.places(TABLE) {
-        let count = collector.timing.Marking.touched(TABLE, since, mut from, mut some)
-        for i in 0..count { keys.push(some[i]) }
-    }
+    let keys: Vec<u64> = Vec.filled(collector.timing.Marking.most(TABLE, since), 0u64)
+    let count = collector.timing.Marking.touched(TABLE, since, mut keys)
+    keys.truncate(count)
     keys.sort()
     let bytes = std.bytes.Bytes.new()
     for key in keys { bytes.push_u32_le((if by_key != 0 { (key - 0x1_4000_0000) / 0x90 } else { key }).to_u32()) }

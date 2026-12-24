@@ -123,11 +123,11 @@ const BLOCK: u64 = 0x10000
 
 /// What a kind of work has cost: how often, the time, and what it took from the heap.
 @derive(Copy)
-priv struct Spent { times: u64 = 0, ns: u64 = 0, allocations: u64 = 0, bytes: u64 = 0 }
-priv const HOOKS: u64 = 0
-priv const FIRST: u64 = 1
-priv const QUIET: u64 = 2
-priv const BUSY: u64 = 3
+struct Spent { times: u64 = 0, ns: u64 = 0, allocations: u64 = 0, bytes: u64 = 0 }
+const HOOKS: u64 = 0
+const FIRST: u64 = 1
+const QUIET: u64 = 2
+const BUSY: u64 = 3
 
 /// One game on its way.
 priv struct Playing {
@@ -193,9 +193,13 @@ fn made(script_path: str, out: str, is_timed: bool) needs {
     }
     for fault in faults { std.sys.Stdio.eprintln(fault) }
     std.sys.Stdio.eprintln("$games games, $looks looks, $checked tables read a second time, ${faults.len()} that differ from what we had")
+    push_spent(spent)
+    write_file(out, text)?
+}
+
+fn push_spent(spent: [Spent; 4]) needs { std.sys.Stdio } {
     let names: [str; 4] = ["hooks", "first", "quiet", "busy"]
     for i in 0u64..4 { std.sys.Stdio.eprintln("cost ${names[i]} ${spent[i].times} ${spent[i].ns} ${spent[i].allocations} ${spent[i].bytes}") }
-    write_file(out, text)?
 }
 
 /// Plays on to the end of the function that is under way, or of the game. Answers what the function gives back.

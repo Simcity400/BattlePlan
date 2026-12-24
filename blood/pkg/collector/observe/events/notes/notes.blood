@@ -81,12 +81,14 @@ priv fn Note.bytes(mut note: Note, bytes: [u8]) needs { collector.memory.Keeping
 }
 /// Words of ours, for example why something couldn't be read.
 pub fn Note.words(mut note: Note, text: str) needs { collector.memory.Keeping } {
-    let all = std.bytes.of_str(text)
+    // Byte by byte: whatever hands out all of them at once takes memory for it.
     let done: u64 = 0
-    while done < all.len() {
-        let some = std.num.min(all.len() - done, PIECE)
+    while done < text.len() {
+        let some = std.num.min(text.len() - done, PIECE)
         note.word(some.to_u32())
-        note.bytes(all[done..done + some])
+        note.room(some)
+        for i in 0..some { note.page[note.used + i] = text.byte(done + i) }
+        note.used += some
         done += some
     }
     note.word(ENDED)

@@ -38,6 +38,12 @@ rust = "rows words GAME_FILE OUT"
 blood = "parity_k1 words GAME_FILE OUT"
 
 [[case]]
+kind = "cost"
+what = "touches, looks and lists of 1,000 to 200,000 objects, kept texts, tables of 1,000 to 15,000 rows told whole, unchanged and in part, and a walk over 500 to 50,000 objects with what is read out of its copy: both programs in turn, the middle of 41 turns each"
+rust = "rows cost OUT"
+blood = "parity_k1 cost OUT"
+
+[[case]]
 kind = "scenarios"
 what = "86 scenarios of Z4's test game with a reader that carries rows and objects by two watches and takes names as kept texts: torn, old and lost values, traps before, after and while reading, exceptions, worlds that come and go, refused memory; and what the hooks cost"
 blood = "python blood/parity/K1/run.py play HOST DLL OUT"
