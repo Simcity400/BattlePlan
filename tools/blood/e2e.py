@@ -372,7 +372,8 @@ class App:
         whole = json.loads(Path(self.own(["app", "state", "--debug"])["path"]).read_text(encoding="utf-8"))
         self.write(f"{target}.nodes.json", nodes)
         if "marks" in whole:
-            Path(f"{target}.marks.txt").write_text("".join(f"{widget['title']}\t{at}\t{mark}\n" for widget in whole["marks"] for at, mark in enumerate(widget["marks"])), encoding="utf-8", newline="\n")
+            marks = "".join(f"{widget['title']}\t{at}\t{mark}\n" for widget in whole["marks"] for at, mark in enumerate(widget["marks"]))
+            Path(f"{target}.marks.txt").write_text(places_named(marks), encoding="utf-8", newline="\n")
         for window in whole.get("quads") or ():
             with open(f"{target}.quads.txt", "a", encoding="utf-8", newline="\n") as file:
                 file.write(f"{window['title']} size {window['size']} origin {window['origin']}\n" + "".join(f"{line}\n" for line in window["lines"]))
@@ -422,6 +423,13 @@ def seed_of(script, program):
     folder = reference.home() / "caches" / program.parent.name
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{script['recording']}-{script.get('stack', 'no-game')}"
+
+
+def places_named(marks):
+    """The marks with the places of letters and pictures named in the order in which they first appear. A mark of kind 1 or 2
+    keeps its place on the shared sheet in `color2`, and who came first gets the first place: that is another one in every run."""
+    seen = {}
+    return re.sub(r"color2: (\d+), kind: ([12]),", lambda mark: f"color2: #{seen.setdefault(mark.groups(), len(seen))}, kind: {mark[2]},", marks)
 
 
 def play(script, program, look, out, marks=False):
