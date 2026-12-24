@@ -1,0 +1,302 @@
+/// The hatch over land and sea whose snow and mud nobody recorded.
+namespace map.ground
+
+/// A cell of the snow grid covers so many pixels of the map along each side.
+pub const SNOW_CELL: u32 = 4
+priv const CELLS_ACROSS: u32 = 16
+
+/// How many unknown cells lie in each square of 64 pixels.
+pub struct Coverage {
+    tiles: Vec<u32> = []
+    columns: u32 = 0
+    rows: u32 = 0
+    covered: u64 = 0
+}
+
+/// Counts the cells of a grid whose weather is unknown, the southern row first.
+pub fn Coverage.count(mut coverage: Coverage, unknown: [u8], grid: [u32; 2]) {
+    coverage.columns = (grid[0] + CELLS_ACROSS - 1) / CELLS_ACROSS
+    coverage.rows = (grid[1] + CELLS_ACROSS - 1) / CELLS_ACROSS
+    coverage.tiles.clear()
+    for _ in 0..coverage.columns.to_u64() * coverage.rows.to_u64() { coverage.tiles.push(0) }
+    let width = grid[0].to_u64()
+    for z in 0..grid[1].to_u64() {
+        let tiles = z / CELLS_ACROSS.to_u64() * coverage.columns.to_u64()
+        for x in 0..width { if unknown[z * width + x] != 0 { coverage.tiles[tiles + x / CELLS_ACROSS.to_u64()] += 1 } }
+    }
+    coverage.covered = 0
+    for tile in coverage.tiles { if tile != 0 { coverage.covered += 1 } }
+}
+
+pub fn Coverage.is_empty(coverage: Coverage) -> bool { coverage.covered == 0 }
+
+pub fn Coverage.clear(mut coverage: Coverage) {
+    coverage.tiles.clear()
+    coverage.covered = 0
+}
+
+/// Whether a square of land holds an unknown cell.
+fn Coverage.touches(coverage: Coverage, square: Square) -> bool {
+    let (column, row) = (square.origin[0] / SIDE, square.origin[1] / SIDE)
+    for z in row..std.num.min(row + square.step, coverage.rows) {
+        for x in column..std.num.min(column + square.step, coverage.columns) { if coverage.tiles[(z * coverage.columns + x).to_u64()] != 0 { return true } }
+    }
+    false
+}
+
+priv const SHADER: str = "struct Params {
+    view_projection: mat4x4<f32>,
+    look: vec4<f32>,
+    map: vec4<u32>,
+    surface: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var heights: texture_2d<f32>;
+@group(0) @binding(2) var unknown: texture_2d<f32>;
+@group(1) @binding(0) var<storage, read> drawn_heights: array<u32>;
+
+const SIDE: u32 = 64u;
+const STORED_PER_BYTE: f32 = 10.0;
+
+struct Hatch {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world: vec2<f32>,
+    @location(1) ground: f32,
+}
+
+fn height(at: vec2<u32>) -> f32 {
+    let row = p.map.y - 1u - min(at.y, p.map.y - 1u);
+    let stored = textureLoad(heights, vec2<u32>(at.x % p.map.x, row), 0).r * 255.0;
+    return round(stored) * p.surface.z;
+}
+
+fn drawn_height(base: u32, corner: vec2<u32>) -> f32 {
+    let pair = drawn_heights[base + corner.y * (SIDE + 1u) + corner.x];
+    return f32(bitcast<i32>(pair << 16u) >> 16u) / STORED_PER_BYTE * p.surface.z;
+}
+
+fn unknown_at(world: vec2<f32>) -> bool {
+    if any(world < vec2<f32>(0.0)) || any(world >= vec2<f32>(p.map.xy)) {
+        return false;
+    }
+    let cell = min(vec2<u32>(world / p.surface.w), p.map.zw - 1u);
+    return textureLoad(unknown, cell, 0).r > 0.0;
+}
+
+@vertex
+fn hatch_vertex(
+    @builtin(vertex_index) index: u32,
+    @location(0) drawn: vec4<u32>,
+    @location(1) base: u32,
+) -> Hatch {
+    var corner = vec2<u32>(index % (SIDE + 1u), index / (SIDE + 1u));
+    if ((corner.x + corner.y) & 1u) == 1u {
+        if (corner.y == 0u && (drawn.w & 1u) != 0u) || (corner.y == SIDE && (drawn.w & 2u) != 0u) {
+            corner.x += 1u;
+        } else if (corner.x == 0u && (drawn.w & 4u) != 0u) || (corner.x == SIDE && (drawn.w & 8u) != 0u) {
+            corner.y += 1u;
+        }
+    }
+    corner = min(corner, min((p.map.xy - drawn.xy) / drawn.z, vec2<u32>(SIDE)));
+    let at = drawn.xy + corner * drawn.z;
+    var world = vec3<f32>(f32(at.x), drawn_height(base, corner), f32(at.y));
+    if p.surface.x > 0.5 {
+        world.y = p.surface.y;
+    }
+    let clip = p.view_projection * vec4<f32>(world, 1.0);
+    let pulled = p.view_projection * vec4<f32>(world - p.look.xyz * p.look.w, 1.0);
+    var out: Hatch;
+    out.position = vec4<f32>(clip.xy, pulled.z, clip.w);
+    out.world = vec2<f32>(f32(at.x), f32(at.y));
+    out.ground = height(at);
+    return out;
+}
+
+@fragment
+fn hatch_pixel(input: Hatch) -> @location(0) vec4<f32> {
+    let s = input.world.x + input.world.y;
+    let spacing = exp2(ceil(log2(max(fwidth(s), 0.0001) * 10.0)));
+    let phase = fract(s / spacing);
+    let wet = input.ground < p.surface.y;
+    if wet != (p.surface.x > 0.5) || !unknown_at(input.world) {
+        discard;
+    }
+    if phase < 0.25 {
+        return vec4<f32>(0.04, 0.04, 0.05, 0.6);
+    }
+    if phase >= 0.5 && phase < 0.75 {
+        return vec4<f32>(0.9, 0.9, 0.92, 0.5);
+    }
+    discard;
+    return vec4<f32>(0.0);
+}
+"
+
+/// How far the hatch is pulled towards the eye, so that the land does not hide it.
+priv const PULL: f32 = 0.05f32
+priv const PARAMS: u32 = 112
+/// Words of a square's row.
+priv const ROW: u64 = 5
+
+@derive(Copy)
+priv struct HatchPipeline {
+    pipeline: wgpu.RenderPipeline
+    /// The parameters with both pictures, and the heights as they are drawn.
+    first: wgpu.BindGroupLayout
+    second: wgpu.BindGroupLayout
+}
+
+/// The hatch of a view. Its pipeline is made when an hour needs it first.
+pub struct Hatch {
+    samples: u32
+    made: Vec<Result<HatchPipeline, str>> = []
+    indices: Vec<wgpu.Buffer> = []
+    rows: Growing = Growing { label: "hatch squares", usage: wgpu.BufferUsage.VERTEX }
+    words: Vec<u32> = []
+    /// By copy of the map: where its squares begin and how many there are.
+    spans: Vec<(u32, u32)> = []
+    /// By copy the blocks for land and for water.
+    blocks: Vec<[u32; 2]> = []
+    groups: Vec<(wgpu.Buffer, wgpu.TextureView, wgpu.TextureView, wgpu.BindGroup)> = []
+    heights: Vec<(wgpu.Buffer, wgpu.BindGroup)> = []
+}
+
+fn Hatch.new(samples: u32) -> Hatch { Hatch { samples } }
+
+fn Hatch.release(mut hatch: Hatch) needs { wgpu.Gpu } {
+    for made in hatch.made {
+        if made is .Ok(own) {
+            own.pipeline.release()
+            own.first.release()
+            own.second.release()
+        }
+    }
+    for buffer in hatch.indices { buffer.release() }
+    for own in hatch.groups { own.3.release() }
+    for own in hatch.heights { own.1.release() }
+    hatch.rows.release()
+}
+
+fn Hatch.lost(mut hatch: Hatch) { hatch.words.clear() }
+
+priv fn new_hatch(card: wgpu.Card, samples: u32) -> HatchPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let module = card.new_wgsl("unknown snow/mud hatch", SHADER)?
+    defer module.release()
+    let both = wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT
+    let first = card.new_group_layout([
+        wgpu.Slot { binding: 0, visibility: both, reads: .Uniform { size: PARAMS.to_u64(), moves: true } }
+        wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.VERTEX, reads: .Texture { sample: .UnfilterableFloat, dimension: .D2, multisampled: false } }
+        wgpu.Slot { binding: 2, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Texture { sample: .UnfilterableFloat, dimension: .D2, multisampled: false } }
+    ])?
+    errdefer first.release()
+    let second = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.VERTEX, reads: .Storage { size: 4, moves: false } }])?
+    errdefer second.release()
+    let layout = card.new_layout([first, second])?
+    defer layout.release()
+    let part = wgpu.BlendPart { source: .SrcAlpha, destination: .OneMinusSrcAlpha }
+    let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
+        label: "unknown snow/mud hatch", layout, vertex: wgpu.Stage { module, entry: "hatch_vertex" }, fragment: .Some(wgpu.Stage { module, entry: "hatch_pixel" })
+        streams: [wgpu.VertexStream { stride: 20, step: .Instance, attributes: [wgpu.VertexAttribute { format: .Uint32x4, offset: 0, location: 0 }, wgpu.VertexAttribute { format: .Uint32, offset: 16, location: 1 }] }]
+        targets: [wgpu.ColorTarget { format: SCENE_FORMAT, blend: .Some(wgpu.Blend { color: part, alpha: wgpu.BlendPart { source: .One, destination: .OneMinusSrcAlpha } }), mask: 7 }]
+        depth: .Some(wgpu.DepthStencil { format: DEPTH_FORMAT, write: false, compare: .LessEqual }), samples
+    })?
+    HatchPipeline { pipeline, first, second }
+}
+
+/// Lays out the hatch for the squares in view, behind `GroundView.prepare`. `coverage` counts the unknown cells of the hour; when there
+/// are none this does nothing, and nothing is drawn. Whether what is drawn is bound otherwise than before.
+pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid: [u32; 2], given: GroundGiven, card: wgpu.Card, mut constants: Constants, mut writes: Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let was = view_.hatch.spans.len()
+    view_.hatch.spans.clear()
+    view_.hatch.blocks.clear()
+    if coverage.is_empty() { return was != 0 }
+    if view_.hatch.made.is_empty() {
+        let made = try new_hatch(card, view_.hatch.samples)
+        match made {
+            .Ok(own) => view_.hatch.made.push(.Ok(own))
+            .Err(fault) => {
+                if fault.lost { fail fault.clone() }
+                view_.hatch.made.push(.Err(fault.why.clone()))
+                view_.refusals.push(Refusal { pass: "unknown snow and mud", why: fault.why.clone() })
+            }
+        }
+    }
+    if view_.hatch.made[0] is .Err(_) { return was != 0 }
+    let changed = false
+    if view_.hatch.indices.is_empty() {
+        let triangles: Vec<u16> = []
+        put_triangles([SIDE, SIDE], mut triangles)
+        let words: Vec<u32> = Vec.from_fn(triangles.len() / 2) { at => triangles[at * 2].to_u32() | triangles[at * 2 + 1].to_u32() << 16 }
+        let buffer = card.new_buffer(wgpu.BufferAsk { label: "hatch triangles", size: words.len() * 4, usage: wgpu.BufferUsage.INDEX | wgpu.BufferUsage.COPY_DST })?
+        view_.hatch.indices.push(buffer)
+        writes.put(buffer, 0, words)
+        changed = true
+    }
+    view_.hatch.words.clear()
+    for copy in 0u32..given.seen.copies.len().to_u32() {
+        let first = view_.hatch.words.len() / ROW
+        view_.land.standing(copy, coverage, mut view_.hatch.words)
+        view_.hatch.spans.push((first.to_u32(), (view_.hatch.words.len() / ROW - first).to_u32()))
+        let at = constants.frame(copy)
+        let block: [u32; 28] = [0; 28]
+        for word in 0u32..16 { block[word.to_u64()] = constants.number(at, word * 4).to_bits() }
+        // Where the camera looks stands behind the moons and its own place.
+        for word in 0u32..3 { block[16 + word.to_u64()] = constants.number(at, 224 + word * 4).to_bits() }
+        block[19] = PULL.to_bits()
+        block[20] = given.ground.map[0]
+        block[21] = given.ground.map[1]
+        block[22] = grid[0]
+        block[23] = grid[1]
+        block[25] = map.base.WATER_HEIGHT.to_bits()
+        block[26] = map.base.HEIGHT_SCALE.to_bits()
+        block[27] = SNOW_CELL.to_f32().to_bits()
+        let land = constants.add(block)
+        block[24] = 1.0f32.to_bits()
+        view_.hatch.blocks.push([land, constants.add(block)])
+    }
+    if view_.hatch.words.is_empty() { return true }
+    if view_.hatch.rows.fit(card, view_.hatch.words.len() * 4, 65536)? { changed = true }
+    writes.put(view_.hatch.rows.buffer(), 0, view_.hatch.words)
+    // How many squares it lies on stands in the commands.
+    true
+}
+
+/// Ties the buffers and pictures of the hatch, behind `Constants.settle`.
+pub fn GroundView.bind_hatch(mut view_: GroundView, given: GroundGiven, pictures: ViewPictures, constants: Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if view_.hatch.spans.is_empty() || view_.hatch.made.is_empty() { return false }
+    let .Ok(own) = view_.hatch.made[0] else { return false }
+    let changed = false
+    let (buffer, heights, unknown) = (constants.at_card(), given.relief.map_heights().view_, pictures.unknown)
+    if view_.hatch.groups.is_empty() || view_.hatch.groups[0].0 != buffer || view_.hatch.groups[0].1 != heights || view_.hatch.groups[0].2 != unknown {
+        let group = card.new_group(own.first, [
+            wgpu.Entry { binding: 0, bound: .Buffer(wgpu.Span { buffer, at: 0, len: PARAMS.to_u64() }) }, wgpu.Entry { binding: 1, bound: .View(heights) }, wgpu.Entry { binding: 2, bound: .View(unknown) }
+        ])?
+        for old in view_.hatch.groups { old.3.release() }
+        view_.hatch.groups.clear()
+        view_.hatch.groups.push((buffer, heights, unknown, group))
+        changed = true
+    }
+    let drawn = view_.land.heights.buffer()
+    if view_.hatch.heights.is_empty() || view_.hatch.heights[0].0 != drawn {
+        let group = card.new_group(own.second, [wgpu.Entry { binding: 0, bound: .Buffer(drawn.whole()) }])?
+        for old in view_.hatch.heights { old.1.release() }
+        view_.hatch.heights.clear()
+        view_.hatch.heights.push((drawn, group))
+        changed = true
+    }
+    changed
+}
+
+/// Draws the hatch of a copy: over the land right behind the land, and over the sea behind the water where the water shows snow.
+pub fn GroundView.draw_hatch(view_: GroundView, copy: u32, on_water: bool, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if copy.to_u64() >= view_.hatch.spans.len() || view_.hatch.made.is_empty() || view_.hatch.groups.is_empty() { return }
+    let .Ok(own) = view_.hatch.made[0] else { return }
+    let (first, count) = view_.hatch.spans[copy.to_u64()]
+    if count == 0 { return }
+    pass.set_pipeline(own.pipeline)
+    pass.set_group(0, view_.hatch.groups[0].3, [view_.hatch.blocks[copy.to_u64()][if on_water { 1u64 } else { 0u64 }]])
+    pass.set_group(1, view_.hatch.heights[0].1, [])
+    pass.set_index(view_.hatch.indices[0].whole(), .Uint16)
+    pass.set_vertex(0, wgpu.Span { buffer: view_.hatch.rows.buffer(), at: first.to_u64() * ROW * 4, len: count.to_u64() * ROW * 4 })
+    pass.draw_indexed(24576, count, 0, 0, 0)
+}

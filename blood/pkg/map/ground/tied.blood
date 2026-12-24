@@ -1,0 +1,240 @@
+/// A pass of the ground with its pipeline, and what is bound to it for as long as buffers and pictures stay the same.
+namespace map.ground
+
+/// By register the pictures of a pass. A register that the game leaves empty holds an empty picture.
+priv struct PictureSet {
+    views: [wgpu.TextureView; 16]
+    group: wgpu.BindGroup
+}
+
+/// Buffers of a pass whose squares are read by the number of the instance.
+@derive(Copy, Eq)
+struct ByRows {
+    /// A block of `shade.ROWS_BYTES` for each draw.
+    firsts: wgpu.Buffer
+    rows: wgpu.Buffer
+    /// The vertex stream that differs from square to square, and where each square's begins.
+    stream: wgpu.Buffer
+    bases: wgpu.Buffer
+}
+
+struct Tied {
+    pass: shade.Pass
+    /// Bit n: the picture at register n has six sides.
+    cubes: u32
+    constants: Vec<wgpu.BindGroup> = []
+    made_with: Vec<(wgpu.Buffer, Option<ByRows>)> = []
+    pictures: Vec<PictureSet> = []
+}
+
+/// The game's way to count bindings: two for each register, the vertex stage's first.
+fn vertex_slot(register: u32) -> u32 { register * 2 }
+fn pixel_slot(register: u32) -> u32 { register * 2 + 1 }
+
+/// Binds the constants, and the rows where the pass has some. Whether anything was bound anew.
+fn Tied.bind_constants(mut tied: Tied, card: wgpu.Card, constants: wgpu.Buffer, by_rows: Option<ByRows>) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if tied.made_with.len() == 1 && tied.made_with[0] == (constants, by_rows) { return false }
+    let entries: Vec<wgpu.Entry> = []
+    for block in tied.pass.blocks {
+        let bound: wgpu.Bound = if block.stride is .Some(_) && by_rows is .Some(own) { .Buffer(own.rows.whole()) } else { .Buffer(wgpu.Span { buffer: constants, at: 0, len: block.size.to_u64() }) }
+        entries.push(wgpu.Entry { binding: block.place, bound })
+    }
+    if by_rows is .Some(own) {
+        if tied.pass.has_rows { entries.push(wgpu.Entry { binding: tied.pass.rows_place, bound: .Buffer(wgpu.Span { buffer: own.firsts, at: 0, len: shade.ROWS_BYTES }) }) }
+        if tied.pass.has_stream {
+            entries.push(wgpu.Entry { binding: tied.pass.rows_place + 1, bound: .Buffer(own.stream.whole()) })
+            entries.push(wgpu.Entry { binding: tied.pass.rows_place + 2, bound: .Buffer(own.bases.whole()) })
+        }
+    }
+    let group = card.new_group(tied.pass.layouts[0], entries)?
+    for old in tied.constants { old.release() }
+    tied.constants.clear()
+    tied.made_with.clear()
+    tied.constants.push(group)
+    tied.made_with.push((constants, by_rows))
+    true
+}
+
+/// Binds the pictures of set `at`: a pass has one set, or one for each kind of thing it draws. Whether they were bound anew.
+fn Tied.bind_pictures(mut tied: Tied, card: wgpu.Card, at: u64, views: [wgpu.TextureView; 16], no_cube: wgpu.TextureView) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if at < tied.pictures.len() && tied.pictures[at].views == views { return false }
+    let entries: Vec<wgpu.Entry> = []
+    for texture in tied.pass.textures {
+        let register = texture.binding / 2
+        // A flat picture where six sides are asked for reads as nothing, as on the game's own renderer.
+        let shown = if texture.kind == .Cube && tied.cubes >> register & 1 == 0 { no_cube } else { views[register.to_u64()] }
+        entries.push(wgpu.Entry { binding: texture.place, bound: .View(shown) })
+    }
+    let group = card.new_group(tied.pass.layouts[1], entries)?
+    if at < tied.pictures.len() {
+        tied.pictures[at].group.release()
+        tied.pictures[at] = PictureSet { views, group }
+    } else {
+        assert at == tied.pictures.len()
+        tied.pictures.push(PictureSet { views, group })
+    }
+    true
+}
+
+/// Sets the pipeline and the samplers.
+fn Tied.begin(tied: Tied, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    pass.set_pipeline(tied.pass.pipeline)
+    pass.set_blend(wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 })
+    pass.set_group(2, tied.pass.samplers, [])
+}
+
+fn Tied.set_pictures(tied: Tied, mut pass: wgpu.RenderPass, at: u64) needs { wgpu.Gpu } { pass.set_group(1, tied.pictures[at].group, []) }
+
+/// Sets the constants: by register at which byte of the picture's constants each block stands, and at which byte the draw's first rows.
+fn Tied.set_constants(tied: Tied, mut pass: wgpu.RenderPass, places: [u32; 4], first_rows: u32) needs { wgpu.Gpu } {
+    let offsets: [u32; 12] = [0; 12]
+    let count: u64 = 0
+    for block in tied.pass.blocks {
+        if block.stride is .Some(_) { continue }
+        offsets[count] = places[(block.binding / 2).to_u64()]
+        count += 1
+    }
+    if tied.pass.has_rows {
+        offsets[count] = first_rows
+        count += 1
+    }
+    pass.set_group(0, tied.constants[0], offsets[0..count])
+}
+
+/// Forgets what is bound. The pipeline belongs to `shade.Passes`.
+fn Tied.release(mut tied: Tied) needs { wgpu.Gpu } {
+    for group in tied.constants { group.release() }
+    for own in tied.pictures { own.group.release() }
+    tied.constants.clear()
+    tied.made_with.clear()
+    tied.pictures.clear()
+}
+
+/// Which bytes of a register's block the caller writes, and how many it has in all.
+@derive(Copy)
+struct Known {
+    register: u32
+    held: u32
+    ranges: [shade.ByteRange]
+}
+
+/// The frame constants: all but the four bytes behind 348, which the game's renderer leaves as they are.
+const FRAME_KNOWN: [shade.ByteRange; 2] = [shade.ByteRange { start: 0, end: 348 }, shade.ByteRange { start: 352, end: 408 }]
+
+/// Makes a pass and checks that it asks for nothing that the ground does not bring: `filled` are the registers of the pixel stage that
+/// hold a picture, `known` the constants that are written.
+fn new_tied(opening: Opening, compiled: shade.Compiled, move state: shade.State, move ask: shade.PassAsk, filled: u32, cubes: u32, known: [Known], formats: [wgpu.TextureFormat; 16]) -> Tied needs { wgpu.Gpu, sys.maths.C } fails { shade.ShaderFault } {
+    // Only those registers have samplers; a shader that samples another one is refused with its pass.
+    state.samplers = [own.clone() for own in state.samplers if own.binding % 2 == 1 && own.binding < 32 && filled >> own.binding / 2 & 1 != 0]
+    let pass = opening.passes.pass(opening.card, compiled, state, ask)?
+    let by_hand = pass.by_hand(opening.card, { binding => if binding < 32 { Option.Some(formats[(binding / 2).to_u64()]) } else { Option<wgpu.TextureFormat>.None } })
+    if by_hand != 0 {
+        ask.by_hand = by_hand
+        pass = opening.passes.pass(opening.card, compiled, state, ask)?
+    }
+    for texture in pass.textures { if texture.binding % 2 == 0 || texture.binding >= 32 || filled >> texture.binding / 2 & 1 == 0 { fail shade.ShaderFault { why: "native ${if texture.binding % 2 == 0 { "vertex" } else { "pixel" }} texture slot t${texture.binding / 2} has not been bound" } } }
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let facts: view shade.Facts = compiled.half(stage).facts
+        for block in facts.blocks {
+            let found: Option<u64> = .None
+            for at in 0..known.len() { if known[at].register == block.binding / 2 { found = .Some(at) } }
+            let .Some(at) = found else { fail shade.ShaderFault { why: "native constant buffer ${block.binding / 2} has not been bound" } }
+            if known[at].ranges.len() > 0 { block.check_written(known[at].held, known[at].ranges)? }
+        }
+    }
+    Tied { pass, cubes }
+}
+
+/// The bytes that the widest block of a pass takes, so that the last one among the constants ends inside their buffer.
+fn Tied.widest_block(tied: Tied) -> u64 {
+    let widest: u64 = 0
+    for block in tied.pass.blocks { widest = std.num.max(widest, block.size.to_u64()) }
+    widest
+}
+
+/// How a pass moves by itself while the hour stands still.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Motion {
+    Still
+    /// Its colours do.
+    Shading
+    /// Which pixels it covers does too.
+    Coverage
+}
+
+pub fn Motion.or(one: Motion, other: Motion) -> Motion { if std.arena.Ordinal.index(one) >= std.arena.Ordinal.index(other) { one } else { other } }
+
+/// Whether a pass follows the clock, worked out once from its shaders.
+@derive(Copy, Eq)
+struct Moves {
+    with_fog: Motion
+    without_fog: Motion
+    /// What it is when something it samples moves.
+    pixel: Motion
+}
+
+priv const FOG_OPACITY: u32 = 240
+priv const FOG_FADE: u32 = 300
+
+/// Where the frame constants hold the time.
+priv const TIMES: [u32; 2] = [236, 244]
+
+/// Whether a stage may leave a pixel out or move it in depth.
+priv fn changes_coverage(words: [u8]) -> bool {
+    let at: u64 = 20
+    while at + 4 <= words.len() {
+        let word = std.bytes.load_u32_le(words, at)
+        let (code, length) = (word & 0xffff, (word >> 16).to_u64())
+        if length == 0 { return true }
+        // OpKill, OpTerminateInvocation, OpDemoteToHelperInvocation.
+        if code == 252 || code == 4416 || code == 5380 { return true }
+        // OpDecorate .. BuiltIn FragDepth or SampleMask.
+        if code == 71 && length == 4 && at + 16 <= words.len() && std.bytes.load_u32_le(words, at + 8) == 11 {
+            let which = std.bytes.load_u32_le(words, at + 12)
+            if which == 22 || which == 20 { return true }
+        }
+        at += length * 4
+    }
+    false
+}
+
+/// `own` is a register and byte of the pass itself that hold the time too; `styles` the register of a picture whose third channel only
+/// counts while country colours pulse.
+fn moves_of(compiled: shade.Compiled, own: Option<[u32; 2]>, styles: Option<u32>) -> Moves {
+    let pixel: Motion = if changes_coverage(compiled.pixel.raw_words()) { .Coverage } else { .Shading }
+    let with_fog = Motion.Still
+    let without_fog = Motion.Still
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let slot = if stage == .Vertex { vertex_slot(0) } else { pixel_slot(0) }
+        let times: Vec<shade.Word> = []
+        for at in TIMES { if reads_byte(compiled, stage, slot, at) { times.push(shade.Word { binding: slot, offset: at }) } }
+        if own is .Some(place) {
+            let binding = slot + place[0] * 2
+            if reads_byte(compiled, stage, binding, place[1]) { times.push(shade.Word { binding, offset: place[1] }) }
+        }
+        if times.is_empty() { continue }
+        let channel: Option<shade.Word> = .None
+        if styles is .Some(register) { if std.slice.any(compiled.half(stage).facts.textures, { texture => texture.binding == pixel_slot(register) }) { channel = .Some(shade.Word { binding: pixel_slot(register), offset: 2 }) } }
+        let moving = if stage == .Pixel { pixel } else { Motion.Coverage }
+        let zeros: Vec<shade.Word> = []
+        if follows(compiled, stage, times, zeros, channel) { with_fog = with_fog.or(moving) }
+        for at in [FOG_OPACITY, FOG_FADE] { if reads_byte(compiled, stage, slot, at) { zeros.push(shade.Word { binding: slot, offset: at }) } }
+        if follows(compiled, stage, times, zeros, channel) { without_fog = without_fog.or(moving) }
+    }
+    Moves { with_fog, without_fog, pixel }
+}
+
+priv fn follows(compiled: shade.Compiled, stage: shade.Stage, times: Vec<shade.Word>, zeros: Vec<shade.Word>, channel: Option<shade.Word>) -> bool {
+    // With nothing taken for zero, the time that a stage reads counts as shown.
+    if zeros.is_empty() && channel is .None { return true }
+    compiled.half(stage).follows(times, zeros, channel)
+}
+
+fn reads_byte(compiled: shade.Compiled, stage: shade.Stage, binding: u32, at: u32) -> bool {
+    std.slice.any(compiled.half(stage).facts.blocks, { block => block.binding == binding && std.slice.any(block.reads, { read => read.start <= at && at < read.end }) })
+}
+
+fn Moves.live(moves: Moves, fog: bool) -> Motion { if fog { moves.with_fog } else { moves.without_fog } }
+
+/// What it is when something that it samples moves, or not.
+fn Moves.sampling(moves: Moves, moving: bool) -> Motion { if moving { moves.pixel } else { .Still } }
