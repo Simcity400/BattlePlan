@@ -71,11 +71,12 @@ priv fn read_hours(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Fa
     let hours: Vec<(u32, i32)> = []
     for line in game.text.lines(text) {
         let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
-        if blank == line.len() { continue }
-        let run: u32 = std.num.parse_u32(line[..blank]) ?? 0
-        let hour: i32 = std.num.parse_i32(line[blank + 1..]) ?? 0
-        hours.push((run, hour))
+        if blank == line.len() { fail Failed { message: "$path: a line is no run and hour" } }
+        let run: Option<u32> = try std.num.parse_u32(line[..blank])
+        let hour: Option<i32> = try std.num.parse_i32(line[blank + 1..])
+        if run is .Some(own) && hour is .Some(at) { hours.push((own, at)) } else { fail Failed { message: "$path: a line is no run and hour" } }
     }
+    if hours.is_empty() { fail Failed { message: "$path names no hour" } }
     hours
 }
 

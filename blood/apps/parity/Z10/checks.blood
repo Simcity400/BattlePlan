@@ -16,30 +16,31 @@ fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Readi
     for line in 0..opened.lines.len() {
         for dataset in datasets {
             let told = std.tasks.par_map(hours) { hour => ends_agree(opened, line, dataset, hour) }
-            for (ends, wrong) in told {
-                checked.hours += 1
+            for (asked_here, ends, wrong) in told {
+                checked.hours += asked_here
                 checked.ends += ends
                 checked.wrong += wrong
             }
         }
     }
     std.sys.Stdio.write_out("${asked.only}: ${checked.hours} hours, ${checked.ends} other hours in which the answer holds, ${checked.wrong} of them wrong\n") catch { std.sys.IoError { .. } => fail Failed { message: "nobody reads what is printed" } }
+    if checked.hours == 0 { fail Failed { message: "no history of the recording has one of these hours" } }
     if checked.wrong > 0 { fail Failed { message: "an answer does not hold as long as it says" } }
 }
-priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32)) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32)) -> (u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let (run, hour) = asked
-    if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0) }
+    if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0, 0) }
     let given: Vec<facts.kit.Answer> = []
-    campaign.answers(line, hour, [dataset], mut given) catch { record.hour.Gap { .. } => return (0, 1) }
+    campaign.answers(line, hour, [dataset], mut given) catch { record.hour.Gap { .. } => return (1, 0, 1) }
     let (ends, wrong) = (0u64, 0u64)
     for other in [given[0].held.from, given[0].held.until.saturating_sub(1)] {
         if other == hour { continue }
         let alone: Vec<facts.kit.Answer> = []
-        campaign.answers(line, other, [dataset], mut alone) catch { record.hour.Gap { .. } => return (ends, wrong + 1) }
+        campaign.answers(line, other, [dataset], mut alone) catch { record.hour.Gap { .. } => return (1, ends, wrong + 1) }
         ends += 1
         if !alone[0].shows_the_same(given[0]) { wrong += 1 }
     }
-    (ends, wrong)
+    (1, ends, wrong)
 }
 
 /// Stored and unpacked bytes of sections, each counted once.
