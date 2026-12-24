@@ -130,18 +130,19 @@ fn compare_resealed(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library }
 
 /// Where a line begins to give reasons, and how many it gives. What stands before says what is refused.
 priv fn reasons_of(line: str) -> (str, Vec<str>) {
+    let reasons: Vec<str> = []
     if line.starts_with("tables ") {
         let words = std.text.split(line, " ")
-        let head = std.text.join(words.slice(0, 3), " ")
-        let reasons: Vec<str> = [reason.clone() for reason in std.text.split(line[head.len()..], " / ")]
+        let head = "tables ${words[1]} ${words[2]} "
+        for part in std.text.split(std.text.replace(line, head, ""), " / ") { reasons.push(part.clone()) }
         return (head, reasons)
     }
     if line.starts_with("good ") && std.text.contains(line, ": ") {
-        let parts = std.text.split(line, ": ")
-        let reason = std.text.join(parts.slice(1, parts.len()), ": ")
-        return (parts[0].clone(), [reason])
+        let head = std.text.split(line, ": ")[0].clone()
+        reasons.push(std.text.replace(line, "$head: ", ""))
+        return (head, reasons)
     }
-    (line.clone(), [])
+    (line.clone(), reasons)
 }
 
 /// The rows of a table are read by other code (R1 and R2), which looks at a row with several faults in another order. So a refusal may
