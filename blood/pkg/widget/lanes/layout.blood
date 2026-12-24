@@ -666,18 +666,16 @@ priv fn lay_seen(given: Given, mut l: Layout, held: Option<u64>, is_known: bool,
         let is_same = if at is .Some(n) { kept[n].made_of == l.work.made_of[i] && kept[n].height == l.tops[i].1 && !(kept[n].reach > playhead) && !(kept[n].reach > now) } else { false }
         let numbers = (l.numbered + 1, l.numbered + 2)
         l.numbered += 2
-        // In another place it is drawn anew, as what eases in it would stand at the old one until the next step.
-        let is_there = if at is .Some(n) { kept[n].top == l.tops[i].0 } else { false }
         let before: Option<PlacedLane> = if at is .Some(n) && is_same { (try kept.swap_remove(n)).ok() } else { .None }
-        let (old_live, done_of): (Option<(draw.marks.Stamp, u64)>, Option<draw.marks.Stamp>) = (.None, .None)
+        let old_live: Option<(draw.marks.Stamp, u64)> = .None
         let p = if std.mem.replace(mut before, .None) is .Some(own_lane) {
-            if is_there { old_live = .Some((own_lane.live_of, own_lane.live_number)); numbers.0 = own_lane.done_number }
-            done_of = .Some(own_lane.done_of)
+            old_live = .Some((own_lane.live_of, own_lane.live_number))
+            numbers.0 = own_lane.done_number
             renew_lane(given, i, l.tops[i].0, own_lane, l.work.readings[i], g, l.work.census, l.work.dealt, cx)
         } else { place_lane(given, i, l.work.keys[i], l.tops[i], l.work.readings[i], g, l.work.census, l.work.dealt, cx) }
         p.is_lifted = held == .Some(i)
         p.made_of = l.work.made_of[i]
-        p.done_of = done_of ?? done_stamp(p)
+        if old_live is .None { p.done_of = done_stamp(p) }
         p.live_of = live_stamp(p)
         if old_live is .Some(own_live) { if own_live.0 == p.live_of { numbers.1 = own_live.1 } }
         p.done_number = numbers.0

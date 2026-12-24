@@ -79,8 +79,7 @@ priv fn tip_text(tip: Option<widget.core.Tooltip>) -> str {
     }
     out
 }
-/// `is_told`: what the pointer is on was looked at since the last change.
-priv fn see(mut s: Shown, mut out: str, is_told: bool, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn see(mut s: Shown, mut out: str, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let scope = if s.w.foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }
     let total: Option<str> = .None
     if s.w.foot.total is .Some(own) { total = .Some(own.text()) }
@@ -88,7 +87,7 @@ priv fn see(mut s: Shown, mut out: str, is_told: bool, cx: widget.core.Cx) needs
     let facts = facts_of(s)
     facts.sort()
     for own in facts { out.push(" d ${own.subject} ${own.fact} ${match own.shown { .Exact => "Exact", .Missing => "Missing", .Withheld => "Withheld" }}\n") }
-    if is_told { out.push(" tip ${tip_text(card_of(mut s, cx))}\n") }
+    out.push(" tip ${tip_text(card_of(mut s, cx))}\n")
     let clips = [four(clip) for clip in s.w.kept.sheet.clips()]
     out.push(" c ${std.text.join(clips, " ")}\n")
     let keys: Vec<u64> = []
@@ -191,6 +190,14 @@ priv fn act(mut s: Shown, mut g: Given, mut out: str, cx: widget.core.Cx) needs 
     out.push("did $what ${std.text.join(done, ";")}\n")
 }
 
+/// When the pose wants to be stepped again; not at all where the last step found everything at rest.
+priv fn wakes_in(mut s: Shown) -> Option<f32> {
+    let is_due = std.mem.replace(mut s.w.kept.is_due, false)
+    let due: Option<f32> = if s.w.kept.next_frame() is .None { .None } else { s.w.kept.pose.due() }
+    s.w.kept.is_due = is_due
+    if s.w.glides_in is .Some(after) { due = .Some(if due is .Some(own) { own.min(after) } else { after }) }
+    due
+}
 priv fn read_model(mut s: Shown, mut g: Given) {
     s.models += 1
     s.hour = match s.family { .Breakdowns => BreakdownHeld.read(mut s.breakdown, mut g, s.models), .Lanes => LanesHeld.read(mut s.lanes, mut g, s.models), .Matrices => MatrixHeld.read(mut s.matrix, mut g, s.models) }
@@ -234,7 +241,6 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
                 let _ = renew(mut s, if g.flag() { SOFT } else { draw.marks.Fades.NONE }, cx, design)
                 out.push("step $step\n")
                 step += 1
-                see(mut s, mut out, false, cx)
             }
             "act" => act(mut s, mut g, mut out, cx)
             "pose" => {
@@ -243,14 +249,13 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
                 let interval = g.float()
                 let playing = g.flag()
                 let reduced = g.flag()
+                // A frame of the app: a build where one is due, then the step, and only then the picture is handed on.
+                let _ = renew(mut s, SOFT, cx, design)
                 let (_, meant) = s.w.step(s.given, widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset: g.flag() }, cx)
                 let done: Vec<str> = []
                 obey(mut s, meant, mut done)
-                let (due, glide) = (s.w.kept.pose.due(), s.w.glides_in)
-                if glide is .Some(after) { due = .Some(if due is .Some(own) { own.min(after) } else { after }) }
-                let _ = renew(mut s, SOFT, cx, design)
-                out.push("frame ${p(due)}\n")
-                see(mut s, mut out, true, cx)
+                out.push("frame ${p(wakes_in(mut s))}\n")
+                see(mut s, mut out, cx)
             }
             _ => assert false
         }

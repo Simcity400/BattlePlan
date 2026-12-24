@@ -20,9 +20,8 @@ Faults of the Rust app are repaired in the other checkout first (REPAIRED), beca
 a part that is opened is gone at the next hour, the header names it for one more build while the body shows what is above it. The words of a
 body that has nothing to show keep their size when the widget is zoomed. While something that fades out lies under the pointer the widget is
 built after every step: so it is after every click that opens a cell of a matrix, as the cell itself fades under the pointer. Repaired it is
-built once, as ours is. Lanes are built after every move of the pointer over them; repaired only when it is on another hour. The app steps
-after it builds, so both only cost time there; here, where a sheet is looked at right after it is built, all that moves stands at its goal
-in it. And what is lit under the pointer fades at the pace of other things once the widget is built again, as it stands in a group that is
+built once, as ours is. Lanes are built after every move of the pointer over them; repaired only when it is on another hour. Both only cost
+time, but a widget that is built again is also stepped again, so that a haste after a jump in time ends sooner. And what is lit under the pointer fades at the pace of other things once the widget is built again, as it stands in a group that is
 kept. A row that is held can be put down where a matrix has become too small to show all of its rows, though it could not be taken there.
 And scripts are told of the rows of a matrix without columns, which shows none. While a cell is opened the keyboard stops at the entries of
 the matrix's own legend, which are not there. A row that is put down goes among the rows as they were given, not as they are shown, where
@@ -30,8 +29,9 @@ some have the same rank. And a row that is new when an order of rows ends for it
 taken with the mouse or let go keeps the cut that it had, so that it is seen beyond the lanes or cut off where it is held. And where a ring
 has both the pointer and the keyboard, the hover card of the keyboard's part says what a click on the other one does.
 
-That the hover card says what a click does is looked up by the step after a build. As a sheet is looked at here before that step, the driver
-asks for it (look_again). That is no fault.
+Each frame goes as in the app (dashboard-engine/src/page.rs, Task::run): what somebody did, a build where one is due, the step, and only then
+is it looked at. Between the build and the step what eases still stands in its old place in both apps, and nobody sees it. After a step that
+found everything at rest a widget is not asked when it wants to be woken: the Rust app would say "at once" after a jump in time (W1.toml).
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -66,18 +66,13 @@ REPAIRED = [
     ("widget-core/src/panel.rs", "            intents\n        };\n        if let Some(due) = scroll_due {\n", "            intents\n        };\n        let is_other = F::is_other(model, layout, &self.state, &state);\n        if let Some(due) = scroll_due {\n"),
     ("widget-core/src/panel.rs", "        if state != self.state {\n            self.state = state;\n            self.dirty = true;\n        }\n        for drill in drills {\n",
      "        self.dirty |= is_other;\n        self.state = state;\n        for drill in drills {\n"),
-    ("widget-core/src/panel.rs", "            self.picked = None;\n            self.click = None;\n", "            self.picked = None;\n"),
     ("widget-core/src/panel.rs", "    pub fn waited_long(&self) -> bool {\n",
-     """    pub fn look_again(&mut self, cx: &Ctx<'_>) {
-        self.click = match (self.pointer, F::hovered(&self.state)) {
-            (Some(at), Some(target)) => self.click_does(cx, at, Some(Hit { target, rect: Rect::default(), local: at })),
-            _ => None,
-        };
+     """    pub fn wakes(&self) -> Option<f32> {
+        if self.rested.is_some() { self.scroll_due } else { self.due() }
     }
 
     pub fn waited_long(&self) -> bool {
 """),
-    ("widget-core/src/panel.rs", "        if refresh {\n            self.click = self.click_does(cx, at, rest.over);\n        }\n", "        let _ = refresh;\n        self.click = self.click_does(cx, at, rest.over);\n"),
     ("widget-heat/src/lanes/layout.rs", "fn hover_hour(", "pub(super) fn hover_hour("),
     ("widget-heat/src/lanes/family.rs", "    fn drillable(model: &LanesModel)",
      """    fn is_other(model: &LanesModel, layout: &LanesLayout, before: &LanesState, after: &LanesState) -> bool {
