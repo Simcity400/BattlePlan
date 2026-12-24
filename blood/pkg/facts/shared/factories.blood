@@ -175,11 +175,14 @@ priv fn counts_of(table: facts.kit.TableAt, row: u32) -> [Result<i64, Uncountabl
     for at in 0..TYPE_CHOICES {
         let types: FactoryTypes = std.arena.Ordinal.of(at)
         let groups = types.groups()
-        counts[RECEIVED_FROM + at] = sum_of([got[std.arena.Ordinal.index(group)] for group in groups])
+        let received: Vec<Result<i64, Uncountable>> = [got[std.arena.Ordinal.index(group)] for group in groups]
+        counts[RECEIVED_FROM + at] = sum_of(received)
         if groups.len() > 1 {
-            counts[counted_at(types, 0)] = sum_of([counts[std.arena.Ordinal.index(group) * 3] for group in groups])
-            counts[counted_at(types, 1)] = sum_of([counts[std.arena.Ordinal.index(group) * 3 + 1] for group in groups])
-            counts[FactoryCount.Damaged(types).figure()] = sum_of([counts[std.arena.Ordinal.index(group) * 3 + 2] for group in groups])
+            // Built, available and damaged.
+            for (mode, place) in [(0u64, counted_at(types, 0)), (1, counted_at(types, 1)), (2, FactoryCount.Damaged(types).figure())] {
+                let own: Vec<Result<i64, Uncountable>> = [counts[std.arena.Ordinal.index(group) * 3 + mode] for group in groups]
+                counts[place] = sum_of(own)
+            }
         }
         counts[FactoryCount.Intact(types).figure()] = difference(counts[counted_at(types, 0)], counts[FactoryCount.Damaged(types).figure()])
     }

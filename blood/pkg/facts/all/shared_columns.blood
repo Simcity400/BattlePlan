@@ -149,7 +149,7 @@ fn factories_column_label(column: Column) -> str needs { facts.kit.Content } {
     for at in 0..FACTORY_GROUPS.len() {
         let head = "${FACTORY_GROUPS[at]}."
         if !column.key.starts_with(head) { continue }
-        let count: str = column.key[head.len()..].to_owned()
+        let count: str = column.key[head.len()..].clone()
         if !["built", "available", "damaged", "intact", "own-available"].any({ own => own == count }) { return column.label.clone() }
         let named = facts.shared.factory_group_label(std.arena.Ordinal.of(at))
         return if count == "damaged" && named != value.missing.BLANK { "Damaged $named" } else { named }

@@ -110,7 +110,7 @@ pub fn RateInputBook.blind(mut book: RateInputBook, hour: i32, why: str) {
 pub fn RateInputBook.found(move book: RateInputBook) -> RateInputs {
     let RateInputBook { rows, .. } = move book
     // By pair and measure, each in the order of the hours in which they came.
-    rows.steps.sort_by { a, b => (a.key, a.measure).cmp((b.key, b.measure)) }
+    rows.steps.sort_by_key { step => (step.key, step.measure) }
     rows
 }
 
@@ -154,7 +154,7 @@ pub fn RateInputs.priced(inputs: RateInputs, measures: u64, independent: bool, r
         }
     }
     // Those of all pairs first, by hour; then those of each pair.
-    rows.lost.sort_by { a, b => (!a.every_pair, a.key, a.hour, a.measure).cmp((!b.every_pair, b.key, b.hour, b.measure)) }
+    rows.lost.sort_by_key { loss => ((if loss.every_pair { 0u32 } else { 1 }, loss.key), (loss.hour, loss.measure)) }
     rows
 }
 /// So much a day for so many hours, in units times hours.
@@ -231,12 +231,15 @@ pub fn rates_between(found: RateRows, before: RateEntry, measures: u64, first: i
     let start = pairs_at(found, before, measures, first)
     let told: Vec<RateAt> = []
     let at: u64 = 0
-    for pair in pairs_at(found, before, measures, last) {
+    let ended = pairs_at(found, before, measures, last)
+    for pair in mut ended {
         while at < start.len() && start[at].key < pair.key { at += 1 }
         let was_there = at < start.len() && start[at].key == pair.key
-        let own = found.lost_of(pair.key, was_there || before.has(pair.key), first, last, measures)
+        let (lower, unread) = found.lost_of(pair.key, was_there || before.has(pair.key), first, last, measures)
+        pair.lower = lower
+        pair.unread = unread
         let gone: Vec<game.number.Wide> = if was_there { start[at].totals.clone() } else { Vec.filled(measures, game.number.Wide.from_i64(0)) }
-        told.push(RateBefore { lower: own.0, unread: own.1, ..pair }.told(gone))
+        told.push(pair.told(gone))
     }
     told
 }
