@@ -62,6 +62,18 @@ priv fn expeditionaries_of(hour: derived.kit.Hour, country: u32) -> Option<Optio
 
 priv fn count_one(mut hosts: std.BTreeMap<u32, i64>, host: u32) { hosts.insert(host, (hosts.get_cloned(host) ?? 0) + 1) }
 
+/// Whether what is told of a sender was worked out from one of these divisions: from its first list of volunteers, and from
+/// its expeditionaries if the game has one list of them.
+priv fn AidLists.rests_on(lists: AidLists, hour: derived.kit.Hour, countries: derived.kit.Countries, sender: u32, divisions: Set<u64>) -> bool fails { record.Invalid } {
+    for number in countries.aliases(sender) {
+        let .Some(list) = lists.volunteers.get_view(number) else { continue }
+        if list.view_of().any({ entry => divisions.contains(entry.1) }) { return true }
+        break
+    }
+    let sent = sent_expeditionaries(hour, countries, sender)?
+    sent is .Some(list) && list.any({ id => divisions.contains(id) })
+}
+
 /// The senders whose lists the hour changed, and those with a division on a list that it changed.
 priv fn AidLists.changed_senders(lists: AidLists, hour: derived.kit.Hour, countries: derived.kit.Countries) -> std.BTreeSet<u32> fails { record.Invalid } {
     let numbers: Vec<u32> = []
@@ -73,13 +85,7 @@ priv fn AidLists.changed_senders(lists: AidLists, hour: derived.kit.Hour, countr
     let changed: Set<u64> = Set.new()
     for key in hour.edited_keys(.Divisions, AID_OWNERS) { let _ = changed.insert(key.low_u64()) }
     if changed.is_empty() { return senders }
-    for sender in countries.every_slot() {
-        for number in countries.aliases(sender) {
-            let is_volunteer = lists.volunteers.get_view(number) is .Some(list) && list.view_of().any({ entry => changed.contains(entry.1) })
-            let is_expeditionary = expeditionaries_of(hour, number)? is .Some(.Some(list)) && list.any({ id => changed.contains(id) })
-            if is_volunteer || is_expeditionary { let _ = senders.insert(sender) }
-        }
-    }
+    for sender in countries.every_slot() { if lists.rests_on(hour, countries, sender, changed)? { let _ = senders.insert(sender) } }
     senders
 }
 
@@ -101,8 +107,8 @@ priv fn AidLists.volunteers_of(lists: AidLists, hour: derived.kit.Hour, countrie
     .Some(hosts)
 }
 
-/// The expeditionaries of a sender by their hosts. Nothing unless the game has one list for it, of its own divisions.
-priv fn expeditionaries_by_host(hour: derived.kit.Hour, countries: derived.kit.Countries, sender: u32) -> Option<std.BTreeMap<u32, i64>> fails { record.Invalid } {
+/// The divisions on the one list of expeditionaries that the game has for a sender. Nothing when it has none or more.
+priv fn sent_expeditionaries(hour: derived.kit.Hour, countries: derived.kit.Countries, sender: u32) -> Option<Vec<u64>> fails { record.Invalid } {
     let found: Option<Vec<u64>> = .None
     let rows: u64 = 0
     for number in countries.aliases(sender) {
@@ -111,8 +117,12 @@ priv fn expeditionaries_by_host(hour: derived.kit.Hour, countries: derived.kit.C
             found = list
         }
     }
-    let .Some(list) = found else { return .None }
-    if rows != 1 { return .None }
+    if rows == 1 { found } else { .None }
+}
+
+/// The expeditionaries of a sender by their hosts. Nothing unless the game has one list for it, of its own divisions.
+priv fn expeditionaries_by_host(hour: derived.kit.Hour, countries: derived.kit.Countries, sender: u32) -> Option<std.BTreeMap<u32, i64>> fails { record.Invalid } {
+    let .Some(list) = sent_expeditionaries(hour, countries, sender)? else { return .None }
     let hosts: std.BTreeMap<u32, i64> = std.BTreeMap.new()
     for id in list {
         let .Some(division) = division_of(hour, id)? else { continue }
