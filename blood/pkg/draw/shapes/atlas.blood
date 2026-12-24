@@ -1,0 +1,110 @@
+/// The texture that holds the letters, one byte for each pixel: how much it covers. It is as wide as it will ever be and grows
+/// downwards, twice as high each time. What lies in it stays where it is, until it begins anew.
+namespace draw.shapes
+
+@derive(Copy) struct SmallDisc { radius: f32, side: u32, x: u32, y: u32 }
+
+/// The part of the texture that changed.
+@derive(Copy, Eq)
+pub struct Change { pub x: u32, pub y: u32, pub width: u32, pub height: u32 }
+
+/// What texts stand on. Light letters on a dark ground look too thin, so there half covered pixels count for more. The Rust app has it
+/// from egui's style: the main window goes by its theme, the map's own texts and an export's banner are always on a dark one, and the
+/// recorder's are on a light one when its theme is light or Windows' is.
+@derive(Copy, Eq)
+pub enum Ground { Dark, Light }
+
+pub struct Atlas {
+    pub width: u32
+    pub height: u32
+    ground: Ground
+    /// Rises whenever the texture begins anew.
+    edition: u64
+    /// Row by row. On the card all four parts of a pixel are the same byte.
+    pub pixels: Vec<u8>
+    priv x: u32
+    priv y: u32
+    priv row: u32
+    priv overflowed: bool
+    priv all: bool
+    priv from: (u32, u32)
+    priv to: (u32, u32)
+    discs: Vec<SmallDisc>
+}
+
+/// How opaque a pixel is, of which a letter or a disc covers so much.
+fn Ground.opacity(ground: Ground, coverage: f32) -> u8 {
+    let share = match ground { .Dark => 2.0 * coverage - coverage * coverage, .Light => coverage }
+    (share * 255.0 + 0.5).to_u8()
+}
+
+const LARGEST: u32 = 0xffff_ffff
+const NO_CHANGE: (u32, u32) = (LARGEST, LARGEST)
+
+fn Atlas.new(width: u32, ground: Ground, edition: u64) -> Atlas {
+    let atlas = Atlas { width, height: 32, ground, edition, pixels: [0 for _ in 0..width.to_u64() * 32], x: 0, y: 0, row: 0, overflowed: false, all: true, from: NO_CHANGE, to: (0, 0), discs: [] }
+    let (x, y) = atlas.place(1, 1)
+    atlas.set(x, y, 255)
+    for radius in [0.5f32, 0.70710677, 1.0, 1.4142135, 2.0, 2.828427, 4.0, 5.656854, 8.0] {
+        let half = (radius + 0.5).ceil().to_i32()
+        let side = (2 * half + 1).to_u32()
+        let (x, y) = atlas.place(side, side)
+        for dx in -half..half + 1 {
+            for dy in -half..half + 1 {
+                let away = (dx * dx + dy * dy).to_f32().sqrt()
+                let (inner, outer) = (radius - 0.5, radius + 0.5)
+                let covered: f32 = if away <= inner { 1.0 } else if outer <= away { 0.0 } else {
+                    let t = (away - inner) / (outer - inner)
+                    if t >= 1.0 { 0.0 } else { (1.0 - t) * 1.0 + t * 0.0 }
+                }
+                atlas.set(x + (half + dx).to_u32(), y + (half + dy).to_u32(), ground.opacity(covered))
+            }
+        }
+        atlas.discs.push(SmallDisc { radius, side, x, y })
+    }
+    atlas
+}
+@inline fn Atlas.set(mut atlas: Atlas, x: u32, y: u32, alpha: u8) { if x < atlas.width && y < atlas.height { atlas.pixels[y.to_u64() * atlas.width.to_u64() + x.to_u64()] = alpha } }
+
+fn Atlas.is_full(atlas: Atlas) -> bool { atlas.overflowed || (atlas.y + atlas.row).to_f32() / std.num.max(atlas.width, atlas.height).to_f32() > 0.8 }
+
+/// Room for something as wide and high, with a pixel between it and its neighbours. When nothing is left it starts over what is
+/// there from a third of the height on; the next frame starts afresh.
+fn Atlas.place(mut atlas: Atlas, width: u32, height: u32) -> (u32, u32) {
+    if atlas.x + width > atlas.width {
+        atlas.x = 0
+        atlas.y += atlas.row + 1
+        atlas.row = 0
+    }
+    atlas.row = std.num.max(atlas.row, height)
+    let needed = atlas.y + atlas.row
+    if needed > std.num.max(atlas.width, atlas.height) {
+        atlas.x = 0
+        atlas.y = atlas.height / 3
+        atlas.overflowed = true
+    } else if needed >= atlas.height {
+        while needed >= atlas.height { atlas.height *= 2 }
+        let more = atlas.width.to_u64() * atlas.height.to_u64() - atlas.pixels.len()
+        atlas.pixels.reserve(more)
+        for _ in 0..more { atlas.pixels.push(0) }
+        atlas.all = true
+    }
+    let at = (atlas.x, atlas.y)
+    atlas.x += width + 1
+    atlas.from = (std.num.min(atlas.from.0, at.0), std.num.min(atlas.from.1, at.1))
+    atlas.to = (std.num.max(atlas.to.0, at.0 + width), std.num.max(atlas.to.1, at.1 + height))
+    at
+}
+
+/// What is not on the card yet.
+fn Atlas.change(atlas: Atlas) -> Option<Change> {
+    if atlas.all { .Some(Change { x: 0, y: 0, width: atlas.width, height: atlas.height }) }
+        else if atlas.from == NO_CHANGE { .None }
+        else { .Some(Change { x: atlas.from.0, y: atlas.from.1, width: atlas.to.0 - atlas.from.0, height: atlas.to.1 - atlas.from.1 }) }
+}
+/// All of it is on the card from here on.
+fn Atlas.brought(mut atlas: Atlas) {
+    atlas.all = false
+    atlas.from = NO_CHANGE
+    atlas.to = (0, 0)
+}

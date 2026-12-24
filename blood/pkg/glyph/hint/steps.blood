@@ -1,0 +1,609 @@
+/// The steps of the hinting programs, by their numbers in the OpenType text about TrueType instructions.
+namespace glyph.hint
+
+@overflow(wrap)
+fn Machine.take(mut m: Machine, programs: Programs, step: Step) fails { Halt } {
+    let code = step.code
+    if code >= 0xe0 { return m.move_to_value(code)? }
+    if code >= 0xc0 { return m.move_as_before(code)? }
+    if code >= 0xb0 { return m.push_bytes(programs.of(m.program), step)? }
+    match code {
+        0x00 | 0x01 | 0x02 | 0x03 | 0x04 | 0x05 => {
+            let to = if code & 1 != 0 { Spot { x: 0x4000, y: 0 } } else { Spot { x: 0, y: 0x4000 } }
+            if code < 4 {
+                m.state.projection = to
+                m.state.dual = to
+            }
+            if code & 2 == 0 { m.state.freedom = to }
+            m.settle_directions()
+        }
+        0x06 | 0x07 | 0x08 | 0x09 => {
+            let i1 = m.pop_place()
+            let i2 = m.pop_place()
+            let to = direction(m.point(m.state.zp1, i2)?, m.point(m.state.zp2, i1)?, code & 1 != 0)
+            if code < 8 {
+                m.state.projection = to
+                m.state.dual = to
+            } else { m.state.freedom = to }
+            m.settle_directions()
+        }
+        0x0a | 0x0b => {
+            let y = m.pop().to_i16().to_i32()
+            let x = m.pop().to_i16().to_i32()
+            let still = x == 0 && y == 0
+            if code == 0x0a {
+                let to = if still { m.state.projection } else { unit(x, y) }
+                m.state.projection = to
+                m.state.dual = to
+            } else if !still { m.state.freedom = unit(x, y) }
+            m.settle_directions()
+        }
+        0x0c | 0x0d => {
+            let from = if code == 0x0c { m.state.projection } else { m.state.freedom }
+            m.push(from.x)?
+            m.push(from.y)?
+        }
+        0x0e => {
+            m.state.freedom = m.state.projection
+            m.settle_directions()
+        }
+        0x0f => m.cross()?
+        0x10 => m.state.rp0 = m.pop_place()
+        0x11 => m.state.rp1 = m.pop_place()
+        0x12 => m.state.rp2 = m.pop_place()
+        0x13 | 0x14 | 0x15 | 0x16 => {
+            let zone = zone_of(m.pop())?
+            if code == 0x13 || code == 0x16 { m.state.zp0 = zone }
+            if code == 0x14 || code == 0x16 { m.state.zp1 = zone }
+            if code == 0x15 || code == 0x16 { m.state.zp2 = zone }
+        }
+        0x17 => {
+            let times = m.pop()
+            if times < 0 { fail Halt {} }
+            m.state.repeat = std.num.min(times.to_u32(), 0xffff)
+        }
+        0x18 => m.state.rounding = .Grid
+        0x19 => m.state.rounding = .HalfGrid
+        0x1a => m.now.least = m.pop()
+        0x1b => m.skip(programs, false)?
+        0x1c => m.jump(true)?
+        0x1d => m.now.cut_in = m.pop()
+        0x1e => m.now.single_cut_in = m.pop()
+        0x1f => {
+            let width = m.pop()
+            m.now.single = glyph.outline.fixed_mul(width, m.now.scale)
+        }
+        0x20 => {
+            let top = if m.waiting > 0 { m.stack[m.waiting - 1] } else { 0 }
+            m.push(top)?
+        }
+        // A debugger's step, and the angle of a weight that nobody uses, take one number and do nothing.
+        0x21 | 0x4f | 0x7e => { let _ = m.pop() }
+        0x22 => m.waiting = 0
+        0x23 => {
+            let a = m.pop()
+            let b = m.pop()
+            m.push(a)?
+            m.push(b)?
+        }
+        0x24 => {
+            let depth = m.waiting.to_i32()
+            m.push(depth)?
+        }
+        0x25 => {
+            let (top, from) = m.below()?
+            m.stack[top] = m.stack[from]
+        }
+        0x26 => {
+            let (top, from) = m.below()?
+            if top == 0 { fail Halt {} }
+            let value = m.stack[from]
+            for i in from..top { m.stack[i] = m.stack[i + 1] }
+            m.stack[top - 1] = value
+            m.waiting -= 1
+        }
+        0x27 => {
+            let p2 = m.pop_place()
+            let p1 = m.pop_place()
+            let half = m.state.distance(m.point(m.state.zp0, p2)?, m.point(m.state.zp1, p1)?) / 2
+            m.move_by(m.state.zp1, p1, half)?
+            m.move_by(m.state.zp0, p2, 0 - half)?
+        }
+        0x29 => {
+            let i = m.pop_place()
+            let zone = m.state.zp0.to_u64()
+            let (x, y) = (m.state.freedom.x != 0, m.state.freedom.y != 0)
+            if x || y {
+                if i >= m.zones[zone].flags.len() { fail Halt {} }
+                m.zones[zone].flags[i] = m.zones[zone].flags[i] & ~((if x { TOUCHED_X } else { 0 }) | (if y { TOUCHED_Y } else { 0 }))
+            }
+        }
+        0x2a => {
+            let key = m.pop()
+            let times = m.pop()
+            if times > 0 {
+                m.loops += times.to_u64()
+                if m.loops > m.most_jumps { fail Halt {} }
+                m.call(routine_of(m.routines, key)?, times.to_u32())?
+            }
+        }
+        0x2b => {
+            let key = m.pop()
+            m.call(routine_of(m.routines, key)?, 1)?
+        }
+        0x2c => m.define(programs, false)?
+        0x89 => m.define(programs, true)?
+        0x2d => m.leave()?
+        0x2e | 0x2f => {
+            let i = m.pop_place()
+            if m.has(m.state.zp0, i) {
+                let by: i32 = 0
+                if code & 1 != 0 {
+                    let here = m.state.distance(m.point(m.state.zp0, i)?, ORIGIN)
+                    by = m.state.round(here) - here
+                }
+                m.move_by(m.state.zp0, i, by)?
+            }
+            m.state.rp0 = i
+            m.state.rp1 = i
+        }
+        0x30 | 0x31 => {
+            let x = code & 1 != 0
+            let done = m.state.settled()
+            if m.state.calm { if x { m.state.filled_x = true } else { m.state.filled_y = true } }
+            if !done { m.zones[1].fill(x)? }
+        }
+        0x32 | 0x33 => {
+            let leader = m.leader(code)?
+            for _ in 0..m.repeats() {
+                let i = m.pop_place()
+                m.shift(i, leader.by, true)?
+            }
+        }
+        0x34 | 0x35 => {
+            let contour = m.pop_place()
+            let zone = m.state.zp2.to_u64()
+            if contour >= m.zones[zone].ends.len() { return }
+            let leader = m.leader(code)?
+            let start = if contour == 0 { 0 } else { m.zones[zone].ends[contour - 1].to_u64() + 1 }
+            let end = if zone == 0 { m.zones[0].points.len() } else { m.zones[zone].ends[contour].to_u64() + 1 }
+            for i in start..end { if leader.zone != m.state.zp2 || leader.i != i { m.shift(i, leader.by, true)? } }
+        }
+        0x36 | 0x37 => {
+            let _ = zone_of(m.pop())?
+            let leader = m.leader(code)?
+            let zone = m.state.zp2.to_u64()
+            let contours = m.zones[zone].ends.len()
+            let end = if zone == 0 { m.zones[0].points.len() } else if contours > 0 { m.zones[zone].ends[contours - 1].to_u64() + 1 } else { 0 }
+            for i in 0..end { if leader.zone != m.state.zp2 || leader.i != i { m.shift(i, leader.by, false)? } }
+        }
+        0x38 => {
+            let s = m.state
+            let in_twilight = s.zp0 == TWILIGHT || s.zp1 == TWILIGHT || s.zp2 == TWILIGHT
+            let amount = m.pop()
+            let by = Spot { x: mul14(amount, s.freedom.x), y: mul14(amount, s.freedom.y) }
+            let done = s.filled_x && s.filled_y
+            for _ in 0..m.repeats() {
+                let i = m.pop_place()
+                if !s.calm || in_twilight || (!done && ((m.parts && s.freedom.y != 0) || m.marked(s.zp2, i, TOUCHED_Y)?)) { m.shift(i, by, true)? }
+            }
+        }
+        0x39 => m.between()?
+        0x3a | 0x3b => {
+            let distance = m.pop()
+            let i = m.pop_place()
+            let s = m.state
+            if !m.has(s.zp1, i) || !m.has(s.zp0, s.rp0) { return }
+            if s.zp1 == TWILIGHT {
+                let from = m.original(s.zp0, s.rp0)?
+                m.put(s.zp1, i, from)?
+                m.move_original(s.zp1, i, distance)?
+                let to = m.original(s.zp1, i)?
+                m.put(s.zp1, i, to)?
+            }
+            let now = s.distance(m.point(s.zp1, i)?, m.point(s.zp0, s.rp0)?)
+            m.move_by(s.zp1, i, distance - now)?
+            m.state.rp1 = s.rp0
+            m.state.rp2 = i
+            if code & 1 != 0 { m.state.rp0 = i }
+        }
+        0x3c => {
+            for _ in 0..m.repeats() {
+                let i = m.pop_place()
+                let s = m.state
+                let distance = s.distance(m.point(s.zp1, i)?, m.point(s.zp0, s.rp0)?)
+                m.move_by(s.zp1, i, 0 - distance)?
+            }
+        }
+        0x3d => m.state.rounding = .DoubleGrid
+        0x3e | 0x3f => m.move_to_place(code)?
+        0x40 | 0x41 => m.push_bytes(programs.of(m.program), step)?
+        0x42 => {
+            let value = m.pop()
+            let at = m.pop_place()
+            m.store(at, value)
+        }
+        0x43 => {
+            let at = m.pop_place()
+            let value = m.stored(at)
+            m.push(value)?
+        }
+        0x44 | 0x70 => {
+            let value = m.pop()
+            let at = m.pop_place()
+            let _ = m.set_control_value(at, if code == 0x44 { value } else { glyph.outline.fixed_mul(value, m.now.scale) })
+        }
+        0x45 => {
+            let at = m.pop_place()
+            let value = m.control_value(at) ?? 0
+            m.push(value)?
+        }
+        0x46 | 0x47 => {
+            let i = m.pop_place()
+            let s = m.state
+            if !m.has(s.zp2, i) { return m.push(0)? }
+            let value = if code & 1 != 0 { s.old_distance(m.original(s.zp2, i)?, ORIGIN) } else { s.distance(m.point(s.zp2, i)?, ORIGIN) }
+            m.push(value)?
+        }
+        0x48 => {
+            let value = m.pop()
+            let i = m.pop_place()
+            let s = m.state
+            let now = s.distance(m.point(s.zp2, i)?, ORIGIN)
+            m.move_by(s.zp2, i, value - now)?
+            if s.zp2 == TWILIGHT {
+                let to = m.point(TWILIGHT, i)?
+                m.put_original(TWILIGHT, i, to)?
+            }
+        }
+        0x49 | 0x4a => {
+            let p1 = m.pop_place()
+            let p2 = m.pop_place()
+            let s = m.state
+            if !m.has(s.zp0, p2) || !m.has(s.zp1, p1) { return m.push(0)? }
+            let distance = if code & 1 != 0 { s.distance(m.point(s.zp0, p2)?, m.point(s.zp1, p1)?) }
+                else if s.zp0 == TWILIGHT || s.zp1 == TWILIGHT { s.old_distance(m.original(s.zp0, p2)?, m.original(s.zp1, p1)?) }
+                else { glyph.outline.fixed_mul(s.old_distance(m.unscaled(s.zp0, p2), m.unscaled(s.zp1, p1)), m.unscaled_to_pixels()) }
+            m.push(distance)?
+        }
+        0x4b => {
+            let size = m.now.ppem
+            m.push(size)?
+        }
+        0x4c => {
+            let size = m.now.ppem * 64
+            m.push(size)?
+        }
+        0x4d => m.now.auto_flip = true
+        0x4e => m.now.auto_flip = false
+        0x50 | 0x51 | 0x52 | 0x53 | 0x54 | 0x55 | 0x5a | 0x5b | 0x60 | 0x61 | 0x62 | 0x63 | 0x8b | 0x8c => {
+            let b = m.pop()
+            let a = m.pop()
+            m.push(of_two(code, a, b)?)?
+        }
+        0x56 | 0x57 | 0x5c | 0x64 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6a | 0x6b => {
+            let a = m.pop()
+            let value: i32 = match code {
+                0x56 => if m.state.round(a) & 127 == 64 { 1 } else { 0 }
+                0x57 => if m.state.round(a) & 127 == 0 { 1 } else { 0 }
+                0x5c => if a == 0 { 1 } else { 0 }
+                0x64 => if a < 0 { 0 - a } else { a }
+                0x65 => 0 - a
+                0x66 => down(a)
+                0x67 => up(a)
+                _ => m.state.round(a)
+            }
+            m.push(value)?
+        }
+        0x58 => { if m.pop() == 0 { m.skip(programs, true)? } }
+        // The end of a condition, rounding for the ink of a printer, and a step without meaning.
+        0x59 | 0x6c | 0x6d | 0x6e | 0x6f | 0x7f => {}
+        0x5d => m.change_points(0)?
+        0x71 => m.change_points(16)?
+        0x72 => m.change_points(32)?
+        0x73 => m.change_values(0)?
+        0x74 => m.change_values(16)?
+        0x75 => m.change_values(32)?
+        0x5e => m.now.delta_base = m.pop().to_u16()
+        0x5f => {
+            let shift = m.pop()
+            if shift.to_u32() > 6 { fail Halt {} }
+            m.now.delta_shift = shift.to_u16()
+        }
+        0x76 => {
+            m.super_round(0x4000)
+            m.state.rounding = .Super
+        }
+        0x77 => {
+            m.super_round(0x2d41)
+            m.state.rounding = .Super45
+        }
+        0x78 | 0x79 => {
+            let when = m.pop()
+            m.jump((when != 0) == (code == 0x78))?
+        }
+        0x7a => m.state.rounding = .Off
+        0x7c => m.state.rounding = .Up
+        0x7d => m.state.rounding = .Down
+        0x80 => {
+            let done = m.state.settled()
+            for _ in 0..m.repeats() {
+                let i = m.pop_place()
+                if done { continue }
+                if i >= m.zones[1].flags.len() { fail Halt {} }
+                m.zones[1].flags[i] = m.zones[1].flags[i] ^ ON_CURVE
+            }
+        }
+        0x81 | 0x82 => {
+            let end = m.pop_place()
+            let start = m.pop_place()
+            if end == 0xffff_ffff_ffff_ffff { fail Halt {} }
+            if m.state.settled() { return }
+            if start > end + 1 || end + 1 > m.zones[1].flags.len() { fail Halt {} }
+            for i in start..end + 1 { m.zones[1].flags[i] = if code == 0x81 { m.zones[1].flags[i] | ON_CURVE } else { m.zones[1].flags[i] & ~ON_CURVE } }
+        }
+        // What to do about thin strokes that fall between pixels is for letters in black and white.
+        0x85 | 0x8d => { let _ = m.pop() }
+        0x86 | 0x87 => {
+            let i1 = m.pop_place()
+            let i2 = m.pop_place()
+            let (one, two) = (m.state.zp1, m.state.zp2)
+            m.state.dual = direction(m.original(one, i2)?, m.original(two, i1)?, code & 1 != 0)
+            m.state.projection = direction(m.point(one, i2)?, m.point(two, i1)?, code & 1 != 0)
+            m.settle_directions()
+        }
+        0x88 => {
+            let asked = m.pop()
+            // Version 40, whether the font varies, and: moved by parts of a pixel, placed by parts of one, smoothed both ways, in grey.
+            let told: i32 = (if asked & 1 != 0 { 40 } else { 0 }) | (if asked & 0x08 != 0 && m.axes != 0 { 0x400 } else { 0 })
+                | (if asked & 0x40 != 0 { 0x2000 } else { 0 }) | (if asked & 0x400 != 0 { 0x2_0000 } else { 0 })
+                | (if asked & 0x800 != 0 { 0x4_0000 } else { 0 }) | (if asked & 0x1000 != 0 { 0x8_0000 } else { 0 })
+            m.push(told)?
+        }
+        0x8a => {
+            let a = m.pop()
+            let b = m.pop()
+            let c = m.pop()
+            m.push(b)?
+            m.push(a)?
+            m.push(c)?
+        }
+        0x8e => {
+            let which = m.pop().to_u32()
+            let value = m.pop().to_u32()
+            // The third switch asks for movement sideways, which is refused.
+            if which != 1 && which != 2 { return }
+            if value != 0 && value != which { return }
+            if m.first == .Control { m.now.control = (m.now.control & ~which.to_u8()) | value.to_u8() }
+        }
+        0x91 => {
+            if m.axes == 0 { return m.call(routine_of(m.steps_of_its_own, 0x91)?, 1)? }
+            for i in 0..m.axes.to_u64() {
+                let at = if i < m.place.len() { m.place[i].to_i32() } else { 0 }
+                m.push(at)?
+            }
+        }
+        0x92 => {
+            if m.axes == 0 { return m.call(routine_of(m.steps_of_its_own, 0x92)?, 1)? }
+            m.push(17)?
+        }
+        _ => m.call(routine_of(m.steps_of_its_own, code.to_i32())?, 1)?
+    }
+}
+
+fn zone_of(value: i32) -> u8 fails { Halt } {
+    if value != 0 && value != 1 { fail Halt {} }
+    value.to_u8()
+}
+
+/// How often the next step is done; it counts once.
+fn Machine.repeats(mut m: Machine) -> u32 {
+    let times = m.state.repeat
+    m.state.repeat = 1
+    times
+}
+/// 16.16 pixels from font units; a glyph of parts is in pixels already.
+fn Machine.unscaled_to_pixels(m: Machine) -> i32 { if m.parts { 0x10000 } else { m.now.scale } }
+
+/// The places of the last number, and of the one it counts down to.
+fn Machine.below(m: Machine) -> (u64, u64) fails { Halt } {
+    if m.waiting == 0 { fail Halt {} }
+    let top = m.waiting - 1
+    let back = m.stack[top].to_u64()
+    if back > top { fail Halt {} }
+    (top, top - back)
+}
+
+@overflow(wrap)
+fn of_two(code: u8, a: i32, b: i32) -> i32 fails { Halt } {
+    let yes: bool = match code {
+        0x50 => a < b
+        0x51 => a <= b
+        0x52 => a > b
+        0x53 => a >= b
+        0x54 => a == b
+        0x55 => a != b
+        0x5a => a != 0 && b != 0
+        0x5b => a != 0 || b != 0
+        0x60 => return a + b
+        0x61 => return a - b
+        0x62 => {
+            if b == 0 { fail Halt {} }
+            return mul_div_down(a, 64, b)
+        }
+        0x63 => return glyph.outline.mul_div(a, b, 64)
+        0x8b => return std.num.max(a, b)
+        _ => return std.num.min(a, b)
+    }
+    if yes { 1 } else { 0 }
+}
+
+@overflow(wrap)
+fn Machine.super_round(mut m: Machine, grid: i32) {
+    let how = m.pop()
+    let period = match how & 0xc0 { 0 => grid / 2, 0x80 => grid * 2, _ => grid }
+    let phase = match how & 0x30 { 0 => 0, 0x10 => period / 4, 0x20 => period / 2, _ => period * 3 / 4 }
+    let threshold = if how & 0x0f == 0 { period - 1 } else { ((how & 0x0f) - 4) * period / 8 }
+    m.state.period = period >> 8
+    m.state.phase = phase >> 8
+    m.state.threshold = threshold >> 8
+}
+
+/// Puts a point where two lines cross.
+@overflow(wrap)
+fn Machine.cross(mut m: Machine) fails { Halt } {
+    let b1 = m.pop_place()
+    let b0 = m.pop_place()
+    let a1 = m.pop_place()
+    let a0 = m.pop_place()
+    let i = m.pop_place()
+    let s = m.state
+    let (pa0, pa1) = (m.point(s.zp1, a0)?, m.point(s.zp1, a1)?)
+    let (pb0, pb1) = (m.point(s.zp0, b0)?, m.point(s.zp0, b1)?)
+    let (dbx, dby) = (pb1.x - pb0.x, pb1.y - pb0.y)
+    let (dax, day) = (pa1.x - pa0.x, pa1.y - pa0.y)
+    let (dx, dy) = (pb0.x - pa0.x, pb0.y - pa0.y)
+    let across = glyph.outline.mul_div(dax, 0 - dby, 0x40) + glyph.outline.mul_div(day, dbx, 0x40)
+    let beside = glyph.outline.mul_div(dax, dbx, 0x40) + glyph.outline.mul_div(day, dby, 0x40)
+    let to = if size_of(across) * 19 > size_of(beside) {
+        let v = glyph.outline.mul_div(dx, 0 - dby, 0x40) + glyph.outline.mul_div(dy, dbx, 0x40)
+        Spot { x: pa0.x + glyph.outline.mul_div(v, dax, across), y: pa0.y + glyph.outline.mul_div(v, day, across) }
+    } else { Spot { x: (pa0.x + pa1.x + pb0.x + pb1.x) / 4, y: (pa0.y + pa1.y + pb0.y + pb1.y) / 4 } }
+    m.put(s.zp2, i, to)?
+    m.mark(s.zp2, i, TOUCHED_X | TOUCHED_Y)?
+}
+
+/// Moves points so that they lie between two others as they did before.
+@overflow(wrap)
+fn Machine.between(mut m: Machine) fails { Halt } {
+    let times = m.repeats()
+    let s = m.state
+    if !m.has(s.zp0, s.rp1) || !m.has(s.zp1, s.rp2) { return }
+    let in_twilight = s.zp0 == TWILIGHT || s.zp1 == TWILIGHT || s.zp2 == TWILIGHT
+    let old_base = if in_twilight { m.original(s.zp0, s.rp1)? } else { m.unscaled(s.zp0, s.rp1) }
+    let base = m.point(s.zp0, s.rp1)?
+    let old_range = s.old_distance(if in_twilight { m.original(s.zp1, s.rp2)? } else { m.unscaled(s.zp1, s.rp2) }, old_base)
+    let range = s.distance(m.point(s.zp1, s.rp2)?, base)
+    for _ in 0..times {
+        let i = m.pop_place()
+        if !m.has(s.zp2, i) { continue }
+        let old = s.old_distance(if in_twilight { m.original(s.zp2, i)? } else { m.unscaled(s.zp2, i) }, old_base)
+        let now = s.distance(m.point(s.zp2, i)?, base)
+        let wanted = if old == 0 { 0 } else if old_range != 0 { glyph.outline.mul_div(old, range, old_range) } else { old }
+        m.move_by(s.zp2, i, wanted - now)?
+    }
+}
+
+/// Moves a point to a control value.
+@overflow(wrap)
+fn Machine.move_to_place(mut m: Machine, code: u8) fails { Halt } {
+    let entry = m.pop_place()
+    let i = m.pop_place()
+    let distance = m.control_value(entry) ?? { fail Halt {} }
+    let s = m.state
+    if s.zp0 == TWILIGHT {
+        let to = Spot { x: mul14(distance, s.freedom.x), y: mul14(distance, s.freedom.y) }
+        m.put_original(s.zp0, i, to)?
+        m.put(s.zp0, i, to)?
+    }
+    let here = s.distance(m.point(s.zp0, i)?, ORIGIN)
+    if code & 1 != 0 {
+        if size_of(distance - here) > m.now.cut_in { distance = here }
+        distance = s.round(distance)
+    }
+    m.move_by(s.zp0, i, distance - here)?
+    m.state.rp0 = i
+    m.state.rp1 = i
+}
+
+/// Not nearer than the least distance, on the side where the old one was.
+@overflow(wrap)
+fn no_nearer(distance: i32, old: i32, least: i32) -> i32 {
+    if old >= 0 { if distance < least { least } else { distance } } else if distance > 0 - least { 0 - least } else { distance }
+}
+
+/// Moves a point to the distance it had from another in the font.
+@overflow(wrap)
+fn Machine.move_as_before(mut m: Machine, code: u8) fails { Halt } {
+    let i = m.pop_place()
+    let s = m.state
+    m.state.rp1 = s.rp0
+    m.state.rp2 = i
+    if code & 16 != 0 { m.state.rp0 = i }
+    if !m.has(s.zp1, i) || !m.has(s.zp0, s.rp0) { return }
+    let old = if s.zp0 == TWILIGHT || s.zp1 == TWILIGHT { s.old_distance(m.original(s.zp1, i)?, m.original(s.zp0, s.rp0)?) }
+        else { glyph.outline.fixed_mul(s.old_distance(m.unscaled(s.zp1, i), m.unscaled(s.zp0, s.rp0)), m.unscaled_to_pixels()) }
+    let single = m.now.single
+    if m.now.single_cut_in > 0 && old < single + m.now.single_cut_in && old > single - m.now.single_cut_in { old = if old >= 0 { single } else { 0 - single } }
+    let distance = if code & 4 != 0 { s.round(old) } else { old }
+    if code & 8 != 0 { distance = no_nearer(distance, old, m.now.least) }
+    let now = s.distance(m.point(s.zp1, i)?, m.point(s.zp0, s.rp0)?)
+    m.move_by(s.zp1, i, distance - now)?
+}
+
+/// Moves a point to a control value's distance from another.
+@overflow(wrap)
+fn Machine.move_to_value(mut m: Machine, code: u8) fails { Halt } {
+    let entry = (m.pop() + 1).to_u64()
+    let i = m.pop_place()
+    let s = m.state
+    m.state.rp1 = s.rp0
+    m.state.rp2 = i
+    if code & 16 != 0 { m.state.rp0 = i }
+    if !m.has(s.zp1, i) || !m.has(s.zp0, s.rp0) || entry > m.cvt.len() { return }
+    let wanted = if entry == 0 { 0 } else { m.control_value(entry - 1) ?? { fail Halt {} } }
+    let single = m.now.single
+    if size_of(wanted - single) < m.now.single_cut_in { wanted = if wanted >= 0 { single } else { 0 - single } }
+    if s.zp1 == TWILIGHT {
+        let from = m.original(s.zp0, s.rp0)?
+        let to = Spot { x: from.x + glyph.outline.fixed_mul(wanted, s.freedom.x), y: from.y + glyph.outline.fixed_mul(wanted, s.freedom.y) }
+        m.put_original(s.zp1, i, to)?
+        m.put(s.zp1, i, to)?
+    }
+    let old = s.old_distance(m.original(s.zp1, i)?, m.original(s.zp0, s.rp0)?)
+    let now = s.distance(m.point(s.zp1, i)?, m.point(s.zp0, s.rp0)?)
+    if m.now.auto_flip && (old ^ wanted) < 0 { wanted = 0 - wanted }
+    let distance = wanted
+    if code & 4 != 0 {
+        if s.zp0 == s.zp1 && size_of(wanted - old) > m.now.cut_in { wanted = old }
+        distance = s.round(wanted)
+    }
+    if code & 8 != 0 { distance = no_nearer(distance, old, m.now.least) }
+    m.move_by(s.zp1, i, distance - now)?
+}
+
+/// Whether an exception is for this size, and how far it moves: the size in the upper half, the steps in the lower.
+@overflow(wrap)
+fn Machine.exception(m: Machine, code: i32, more: u32) -> Option<i32> {
+    if m.now.ppem.to_u32() != ((code.to_u32() & 0xf0) >> 4) + more + m.now.delta_base.to_u32() { return .None }
+    let steps = (code & 0xf) - 8
+    if steps >= 0 { steps += 1 }
+    .Some(steps * (1i32 << (6 - m.now.delta_shift).to_i32()))
+}
+fn Machine.pairs(mut m: Machine) -> u64 {
+    let count = m.pop()
+    std.num.min(if count < 0 { 0 } else { count.to_u64() }, m.waiting / 2)
+}
+fn Machine.change_points(mut m: Machine, more: u32) fails { Halt } {
+    let s = m.state
+    let count = m.zones[s.zp0.to_u64()].points.len()
+    let done = s.filled_x && s.filled_y
+    for _ in 0..m.pairs() {
+        let i = m.pop_place()
+        let code = m.pop()
+        if i >= count { continue }
+        let .Some(by) = m.exception(code, more) else { continue }
+        if s.calm && (done || !((m.parts && s.freedom.y != 0) || m.marked(s.zp0, i, TOUCHED_Y)?)) { continue }
+        m.move_by(s.zp0, i, by)?
+    }
+}
+@overflow(wrap)
+fn Machine.change_values(mut m: Machine, more: u32) fails { Halt } {
+    for _ in 0..m.pairs() {
+        let at = m.pop_place()
+        let code = m.pop()
+        let .Some(by) = m.exception(code, more) else { continue }
+        let value = m.control_value(at) ?? { fail Halt {} }
+        let _ = m.set_control_value(at, value + by)
+    }
+}

@@ -1,0 +1,331 @@
+/// Fits outlines written as programs (the tables `CFF ` and `CFF2`) as FreeType does: a glyph names its strokes that lie across, the
+/// font names the heights where letters end, and all between them is stretched. Only heights change, sideways a glyph is scaled.
+/// Numbers are 16.16; what the font says is in its units, what comes out in pixels.
+namespace glyph.hint
+
+const MOST_STEMS: u64 = 96
+const ONE: i32 = 0x10000
+const HALF: i32 = 0x8000
+
+/// What a font says about its heights: each list holds pairs, the lower end first. `family` are those of the fonts it belongs with.
+struct FontHeights {
+    tops: Vec<i32> = []
+    bottoms: Vec<i32> = []
+    family_tops: Vec<i32> = []
+    family_bottoms: Vec<i32> = []
+    /// Below this scale round letters end where flat ones do.
+    scale: i32 = 2597
+    shift: i32 = 0x7_0000
+    fuzz: i32 = 0x1_0000
+    /// 1 for the scripts of East Asia.
+    group: i32 = 0
+}
+
+/// A height, or two that belong to one: letters that end between `low` and `high` end at `flat`, which is `to` in pixels.
+@derive(Copy)
+struct Ledge { bottom: bool, low: i32, high: i32, flat: i32, to: i32 }
+
+/// A stroke that lies across. `used` says that its edges have been put in their places before, and there they stay.
+@derive(Copy)
+struct Stem { min: i32, max: i32, used: bool, low: i32, high: i32 }
+
+const ALONE_BOTTOM: u8 = 1
+const ALONE_TOP: u8 = 2
+const PAIR_BOTTOM: u8 = 4
+const PAIR_TOP: u8 = 8
+const LOCKED: u8 = 16
+/// Not of a stroke but set by us.
+const OURS: u8 = 32
+
+/// A height in the font and where it goes; above it everything grows by `scale` up to the next. Without `flags` it is none.
+@derive(Copy)
+struct Rail { flags: u8 = 0, stem: u8 = 0, at: i32 = 0, to: i32 = 0, scale: i32 = 0 }
+fn Rail.is(rail: Rail, flags: u8) -> bool { rail.flags & flags != 0 }
+
+struct Rails { rails: Vec<Rail>, ready: bool }
+
+struct Strokes {
+    scale: i32
+    zones: Vec<Ledge>
+    shift: i32
+    fuzz: i32
+    /// Round letters end where flat ones do.
+    level: bool
+    /// The font has no heights, only the square that every letter fills.
+    square: bool
+    stems: Vec<Stem>
+    mask: [u8; 12]
+    /// Of the strokes at the font's heights alone, and of those the mask names.
+    first: Rails
+    now: Rails
+}
+
+const ALL_STEMS: [u8; 12] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+@inline @overflow(wrap) fn round_16(a: i32) -> i32 { (a + HALF) & -0x10000 }
+
+fn no_strokes() -> Strokes { Strokes { scale: 0, zones: [], shift: 0, fuzz: 0, level: false, square: false, stems: [], mask: ALL_STEMS, first: Rails { rails: [], ready: false }, now: Rails { rails: [], ready: false } } }
+
+const SQUARE_TOP: i32 = 880 * 0x10000
+const SQUARE_BOTTOM: i32 = -120 * 0x10000
+
+@overflow(wrap)
+fn strokes_of(font: FontHeights, scale: i32) -> Strokes {
+    let into = no_strokes()
+    into.scale = scale
+    into.shift = font.shift
+    into.fuzz = font.fuzz
+    let tops = std.num.min(font.tops.len() / 2, 7)
+    if font.group == 1 && (tops == 0 || (tops == 2 && font.tops[0] < SQUARE_BOTTOM && font.tops[1] < SQUARE_BOTTOM && font.tops[2] > SQUARE_TOP && font.tops[3] > SQUARE_TOP)) {
+        into.square = true
+        return into
+    }
+    let highest: i32 = 0
+    for i in 0..tops {
+        let (low, high) = (font.tops[i * 2], font.tops[i * 2 + 1])
+        if high - low < 0 { continue }
+        highest = std.num.max(highest, high - low)
+        // The first is the line that letters stand on.
+        let bottom = into.zones.len() == 0
+        into.zones.push(Ledge { bottom, low, high, flat: if bottom { high } else { low }, to: 0 })
+    }
+    for i in 0..std.num.min(font.bottoms.len() / 2, 5) {
+        let (low, high) = (font.bottoms[i * 2], font.bottoms[i * 2 + 1])
+        if high - low < 0 { continue }
+        highest = std.num.max(highest, high - low)
+        into.zones.push(Ledge { bottom: true, low, high, flat: high, to: 0 })
+    }
+    // A height less than a pixel from one of the family's is that one.
+    let pixel = glyph.outline.fixed_div(ONE, scale)
+    let family: Vec<(bool, i32)> = []
+    for i in 0..std.num.min(font.family_bottoms.len() / 2, 7) { family.push((true, font.family_bottoms[i * 2 + 1])) }
+    for i in 0..std.num.min(font.family_tops.len() / 2, 7) { family.push(if i == 0 { (true, font.family_tops[1]) } else { (false, font.family_tops[i * 2]) }) }
+    for zone in mut into.zones {
+        let flat = zone.flat
+        let nearest: i32 = 0x7fff_ffff
+        for (bottom, other) in family {
+            let away = size_of(flat - other)
+            if bottom != zone.bottom || away >= nearest || away >= pixel { continue }
+            zone.flat = other
+            nearest = away
+        }
+    }
+    let most = font.scale
+    if highest > 0 && most > glyph.outline.fixed_div(ONE, highest) { most = glyph.outline.fixed_div(ONE, highest) }
+    let boost: i32 = 0
+    if scale < most {
+        into.level = true
+        boost = std.num.min(39322 - glyph.outline.mul_div(39322, scale, most), 0x7fff)
+    }
+    for zone in mut into.zones { zone.to = round_16(glyph.outline.fixed_mul(zone.flat, scale) + (if zone.bottom { 0 - boost } else { boost })) }
+    into
+}
+
+/// Puts a stroke on one of the font's heights.
+@overflow(wrap)
+fn Strokes.capture(strokes: Strokes, mut bottom: Rail, mut top: Rail) -> bool {
+    for zone in strokes.zones {
+        let edge = if zone.bottom { bottom } else { top }
+        if !edge.is(if zone.bottom { ALONE_BOTTOM | PAIR_BOTTOM } else { ALONE_TOP | PAIR_TOP }) { continue }
+        if zone.low - strokes.fuzz > edge.at || edge.at > zone.high + strokes.fuzz { continue }
+        let to = zone.to
+        if !strokes.level {
+            to = round_16(edge.to)
+            if zone.bottom { if zone.high - edge.at >= strokes.shift { to = std.num.min(to, zone.to - ONE) } }
+            else if edge.at - zone.low >= strokes.shift { to = std.num.max(to, zone.to + ONE) }
+        }
+        let by = to - edge.to
+        if bottom.flags != 0 {
+            bottom.to += by
+            bottom.flags = bottom.flags | LOCKED
+        }
+        if top.flags != 0 {
+            top.to += by
+            top.flags = top.flags | LOCKED
+        }
+        return true
+    }
+    false
+}
+
+/// One edge of a stroke. A stroke 20 or 21 units deep the wrong way round stands for a single edge.
+@overflow(wrap)
+fn Strokes.rail(strokes: Strokes, i: u64, bottom: bool) -> Rail {
+    let stem = strokes.stems[i]
+    let deep = stem.max - stem.min
+    let (flags, at): (u8, i32) = if deep == -21 * 0x10000 { if bottom { (ALONE_BOTTOM, stem.max) } else { (0, 0) } }
+        else if deep == -20 * 0x10000 { if bottom { (0, 0) } else { (ALONE_TOP, stem.min) } }
+        else if bottom { (PAIR_BOTTOM, if deep < 0 { stem.max } else { stem.min }) }
+        else { (PAIR_TOP, if deep < 0 { stem.min } else { stem.max }) }
+    let rail = Rail { flags, stem: i.to_u8(), at, to: glyph.outline.fixed_mul(at, strokes.scale), scale: strokes.scale }
+    if flags != 0 && stem.used {
+        rail.to = if bottom { stem.low } else { stem.high }
+        rail.flags = flags | LOCKED
+    }
+    rail
+}
+
+/// Where a height goes.
+@overflow(wrap)
+fn Rails.shown(rails: Rails, at: i32, scale: i32) -> i32 {
+    let count = rails.rails.len()
+    if count == 0 { return glyph.outline.fixed_mul(at, scale) }
+    let i: u64 = 0
+    while i + 1 < count && at >= rails.rails[i + 1].at { i += 1 }
+    while i > 0 && at < rails.rails[i].at { i -= 1 }
+    let rail = rails.rails[i]
+    glyph.outline.fixed_mul(at - rail.at, if at < rail.at { scale } else { rail.scale }) + rail.to
+}
+
+/// Adds the edges of a stroke, unless they cross others. One that is at no height of the font goes where `first` puts its middle, if
+/// that is there already.
+@overflow(wrap)
+fn Rails.insert(mut rails: Rails, bottom: Rail, top: Rail, first: Rails, scale: i32) {
+    let pair = bottom.flags != 0 && top.flags != 0
+    let one = if bottom.flags != 0 { bottom } else { top }
+    let two = top
+    if pair && two.at < one.at { return }
+    let count = rails.rails.len()
+    if count + (if pair { 2 } else { 1 }) > MOST_STEMS { return }
+    let i: u64 = 0
+    while i < count && rails.rails[i].at < one.at { i += 1 }
+    if i < count {
+        let here = rails.rails[i]
+        if here.at == one.at || (pair && here.at <= two.at) || here.is(PAIR_TOP) { return }
+    }
+    if !one.is(LOCKED) && first.ready {
+        if pair {
+            let middle = first.shown(one.at + (two.at - one.at) / 2, scale)
+            let half = glyph.outline.fixed_mul((two.at - one.at) / 2, scale)
+            one.to = middle - half
+            two.to = middle + half
+        } else { one.to = first.shown(one.at, scale) }
+    }
+    if i > 0 && one.to < rails.rails[i - 1].to { return }
+    if i < count && ((pair && two.to > rails.rails[i].to) || one.to > rails.rails[i].to) { return }
+    rails.put(i, one)
+    if pair { rails.put(i + 1, two) }
+}
+fn Rails.put(mut rails: Rails, i: u64, rail: Rail) {
+    rails.rails.push(rail)
+    let k = rails.rails.len() - 1
+    while k > i {
+        rails.rails[k] = rails.rails[k - 1]
+        k -= 1
+    }
+    rails.rails[i] = rail
+}
+
+/// Moves the edges to whole pixels where there is room, and says how much everything between them grows.
+@overflow(wrap)
+fn Rails.settle(mut rails: Rails) {
+    let count = rails.rails.len()
+    // Edges that might go up once those above them have.
+    let later: Vec<(u64, i32)> = []
+    let i: u64 = 0
+    while i < count {
+        let pair = rails.rails[i].is(PAIR_BOTTOM | PAIR_TOP)
+        let j = if pair { i + 1 } else { i }
+        if !rails.rails[i].is(LOCKED) {
+            let (low, high) = (rails.rails[i].to & 0xffff, rails.rails[j].to & 0xffff)
+            let up = std.num.min(if low == 0 { 0 } else { ONE - low }, if high == 0 { 0 } else { ONE - high })
+            let down = std.num.max(0 - low, 0 - high)
+            let room_above = j + 1 >= count || rails.rails[j + 1].to >= rails.rails[j].to + up + HALF
+            let room_below = i == 0 || rails.rails[i - 1].to <= rails.rails[i].to + down - HALF
+            let by = if room_above { if room_below && 0 - down < up { down } else { up } } else if room_below { down } else { 0 }
+            let again = !room_above && (!room_below || up < 0 - down)
+            if again && j + 1 < count && !rails.rails[j + 1].is(LOCKED) { later.push((j, up - by)) }
+            rails.rails[i].to += by
+            if pair { rails.rails[j].to += by }
+        }
+        if i > 0 { rails.stretch(i) }
+        if pair { rails.stretch(j) }
+        i = j + 1
+    }
+    for n in 0..later.len() {
+        let (j, by) = later[later.len() - 1 - n]
+        if rails.rails[j + 1].to >= rails.rails[j].to + by + HALF {
+            rails.rails[j].to += by
+            if rails.rails[j].is(PAIR_BOTTOM | PAIR_TOP) { rails.rails[j - 1].to += by }
+        }
+    }
+}
+@overflow(wrap)
+fn Rails.stretch(mut rails: Rails, i: u64) {
+    let (a, b) = (rails.rails[i], rails.rails[i - 1])
+    if a.at != b.at { rails.rails[i - 1].scale = glyph.outline.fixed_div(a.to - b.to, a.at - b.at) }
+}
+
+fn named(mask: [u8; 12], i: u64) -> bool { mask[i / 8] >> (7 - (i % 8).to_u8()) & 1 != 0 }
+
+/// Lays out the strokes that a mask names; as long as there is no `first`, those at the font's heights alone.
+@overflow(wrap)
+fn Strokes.lay(strokes: Strokes, mask: [u8; 12]) -> Rails {
+    let into = Rails { rails: [], ready: true }
+    let scale = strokes.scale
+    if strokes.square {
+        let bottom = Rail { flags: ALONE_BOTTOM | LOCKED | OURS, at: SQUARE_BOTTOM - 1, scale }
+        let top = Rail { flags: ALONE_TOP | LOCKED | OURS, at: SQUARE_TOP + 1, scale }
+        bottom.to = round_16(glyph.outline.fixed_mul(bottom.at, scale)) - HALF
+        top.to = round_16(glyph.outline.fixed_mul(top.at, scale)) + HALF
+        into.insert(bottom, Rail {}, strokes.first, scale)
+        into.insert(Rail {}, top, strokes.first, scale)
+    }
+    let rest: Vec<u64> = []
+    for i in 0..strokes.stems.len() {
+        if !named(mask, i) { continue }
+        let bottom = strokes.rail(i, true)
+        let top = strokes.rail(i, false)
+        if bottom.is(LOCKED) || top.is(LOCKED) || strokes.capture(mut bottom, mut top) { into.insert(bottom, top, strokes.first, scale) } else { rest.push(i) }
+    }
+    if strokes.first.ready { for i in rest { into.insert(strokes.rail(i, true), strokes.rail(i, false), strokes.first, scale) } }
+    else if into.rails.len() == 0 || into.rails[0].at > 0 || into.rails[into.rails.len() - 1].at < 0 {
+        // The line that letters stand on stays where it is.
+        into.insert(Rail { flags: ALONE_BOTTOM | LOCKED | OURS, scale }, Rail {}, strokes.first, scale)
+    }
+    into.settle()
+    into
+}
+fn Strokes.build(mut strokes: Strokes, mask: [u8; 12]) -> Rails {
+    if !strokes.first.ready { strokes.first = strokes.lay(ALL_STEMS) }
+    let into = strokes.lay(mask)
+    for rail in into.rails {
+        if rail.is(OURS) { continue }
+        let i = rail.stem.to_u64()
+        if rail.is(ALONE_TOP | PAIR_TOP) { strokes.stems[i].high = rail.to } else { strokes.stems[i].low = rail.to }
+        strokes.stems[i].used = true
+    }
+    into
+}
+
+/// A stroke that the glyph names. Those named after the first point are not fitted.
+fn Strokes.add(mut strokes: Strokes, min: i32, max: i32) {
+    if strokes.stems.len() < MOST_STEMS && !strokes.now.ready { strokes.stems.push(Stem { min, max, used: false, low: 0, high: 0 }) }
+}
+fn mask_of(bytes: [u8]) -> [u8; 12] {
+    if bytes.len() > 12 { return ALL_STEMS }
+    let mask: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..bytes.len() { mask[i] = bytes[i] }
+    mask
+}
+/// From here on only these strokes count.
+fn Strokes.choose(mut strokes: Strokes, bytes: [u8]) {
+    let mask = mask_of(bytes)
+    if mask == strokes.mask { return }
+    strokes.mask = mask
+    strokes.now.ready = false
+}
+/// Strokes with even gaps between them. It counts only that they get their places now.
+fn Strokes.space(mut strokes: Strokes, bytes: [u8]) { let _ = strokes.build(mask_of(bytes)) }
+/// For the next letter of a glyph made of two.
+fn Strokes.forget(mut strokes: Strokes) {
+    strokes.stems.clear()
+    strokes.mask = ALL_STEMS
+    strokes.first = Rails { rails: [], ready: false }
+    strokes.now = Rails { rails: [], ready: false }
+}
+/// A point of the glyph in pixels.
+fn Strokes.shown(mut strokes: Strokes, x: i32, y: i32) -> (i32, i32) {
+    if !strokes.now.ready { strokes.now = strokes.build(strokes.mask) }
+    (glyph.outline.fixed_mul(x, strokes.scale) & -0x400, strokes.now.shown(y, strokes.scale) & -0x400)
+}
