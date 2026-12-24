@@ -321,6 +321,9 @@ priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
         ("the first one comes to the front", window.Ask.ToFront(MAIN))
         ("a text field in it asks too", window.Ask.Write { window: MAIN, at: .Some(caret) })
         ("the other lets go", window.Ask.Write { window: other, at: .None })
+        // So that nobody gets the keyboard which the other one has when it closes.
+        ("the other comes to the front", window.Ask.ToFront(other))
+        ("the first is put away", window.Ask.Hide(MAIN))
         ("the other is closed", window.Ask.Close(other))
         ("the first lets go", window.Ask.Write { window: MAIN, at: .None })
     ]

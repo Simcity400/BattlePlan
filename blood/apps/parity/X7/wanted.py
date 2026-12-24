@@ -67,5 +67,7 @@ a text field in it asks: no at 10,12 2x20
 the first one comes to the front: no at 10,12 2x20
 a text field in it asks too: at 10,12 2x20 at 10,12 2x20
 the other lets go: at 10,12 2x20 no
+the other comes to the front: at 10,12 2x20 no
+the first is put away: at 10,12 2x20 no
 the other is closed: at 10,12 2x20 -
 the first lets go: no -""".splitlines()

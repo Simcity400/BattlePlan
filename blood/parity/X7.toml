@@ -109,7 +109,7 @@ what = "a held pointer, slowly and with moves a few milliseconds apart; on Windo
 [[case]]
 name = "methods"
 kind = "vectors"
-what = "which of two windows an input method may write in, and where its caret is, after each of 15 steps with text fields and the keyboard"
+what = "which of two windows an input method may write in, and where its caret is, after each of 17 steps with text fields and the keyboard, also when a window closes and no other gets the keyboard"
 
 [[case]]
 name = "grab"
