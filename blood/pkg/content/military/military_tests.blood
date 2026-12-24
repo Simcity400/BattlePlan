@@ -1,0 +1,414 @@
+/// Military content as a small made game defines it: each line stands for a rule of the game's readers.
+namespace content.military
+
+/// The names of the made game with a kind of unit, as technologies and doctrines need them.
+priv fn names_with_units() -> content.script.key_names.KeyNames fails { content.Refused } {
+    let names = content.politics.made_names()
+    let units = content.script.sub_units.SubUnits.default()
+    units.read(content.politics.made_words()?, "sub_unit_categories = { made_line } sub_units = { Made_Crew = { type = infantry } }", "units.txt")
+    names.sub_units = .Some(units)
+    names
+}
+
+test "combat tactics: numbers for the phases, and what the game reads in the place of a slip" {
+    let text = "phases = { made_phase second_phase } first_tactic = { phase = second_phase display_phase = no trigger = { phase = made_phase not = yes } base = { factor = 2 modifier = { phase = nothing factor = 3 } modifier = 5 odd = 1 } attacker = 0.25 attacker_movement_speed = low } second_tactic = { phase = nothing trigger = yes combat_width = -0.5 defender = @width }"
+    let database = content.military.combat_tactics.parse(content.politics.made_words()?, text, content.politics.made_names())
+    assert content.politics.said(database.phases) == "made_phase second_phase" && database.tactics.len() == 2 && database.unsupported.is_empty()
+    let first = database.tactics[0].clone()
+    assert first.id == 1 && first.phase == 1 && first.display_phase == content.military.combat_tactics.NO_PHASE && first.effects == [0, 0, 25_000, 0, 0, 0] && first.unproven is .None
+    assert content.politics.script(first.fields) == "phase=second_phase display_phase=no trigger(phase=0 not()) base(factor=2 modifier(phase=-1 factor=3) modifier() odd=1) attacker=0.25 attacker_movement_speed=low"
+    // A trigger that is one value is no trigger; a phase that nobody lists is -1.
+    let second = database.tactics[1].clone()
+    assert second.id == 2 && second.phase == content.military.combat_tactics.UNKNOWN_PHASE && second.display_phase == -1 && second.effects == [-50_000, 0, 0, 0, 0, 0] && content.politics.script(second.fields) == "phase=nothing combat_width=-0.5 defender=@width"
+    let logged = std.text.join(database.logged, "\n")
+    for part in ["first_tactic's attacker_movement_speed = low does not scan", "first_tactic's base's modifier = 5 is not a block", "first_tactic's base's odd = 1: the weight reader reports an unknown command", "second_tactic's trigger = yes is not a block", "second_tactic's defender names the variable @width"] { assert logged.contains(part) }
+    let cut = content.military.combat_tactics.parse(content.politics.made_words()?, "sure = { } unsure = { trigger = { made_unread = { a = 1 } } }", content.politics.made_names())
+    assert cut.tactics[0].unproven is .None && cut.tactics[1].unproven is .Some(_) && cut.unsupported.len() == 1
+}
+
+priv const COMPANIES: str = r#"base = { name = BASE initial_trait = { name = FIRST } visible = { always = yes } }
+child = { include = Base initial_trait = { } }
+grandchild = { include = child name = GRAND delete_included_values = { Initial_Trait } }
+keeps = { include = base delete_included_values = { name } initial_trait = { delete_included_values = { name } } }
+early = { include = late } late = { include = base }
+orphan = { include = nowhere name = ORPHAN }
+self = { include = self } BASE = { name = AGAIN }"#
+test "an organisation takes over names from the one it includes, as far as that is made already" {
+    let database = content.military.industrial_organisations.Database.default()
+    assert content.politics.why_not(try database.read_file(content.politics.made_words()?, COMPANIES, content.politics.made_names())) == ""
+    let names: Vec<str> = []
+    for token in ["base", "CHILD", "grandchild", "keeps", "early", "late", "orphan"] {
+        let shown = database.display_fields(token)?
+        names.push("${std.text.from_utf8_lossy(shown.name)}/${if shown.initial_trait_name is .Some(name) { std.text.from_utf8_lossy(name) } else { "-" }}")
+    }
+    // `early` includes one that is made after it and has taken nothing over itself by then.
+    assert names == ["BASE/FIRST", "BASE/FIRST", "GRAND/-", "/", "/-", "BASE/FIRST", "ORPHAN/-"]
+    assert content.politics.why_not(try database.display_fields("self")) == "MIO self includes itself (count: 1)" && content.politics.why_not(try database.display_fields("nothing")) == "industrial organisation template nothing is not defined"
+    assert database.notes == ["industrial organisation template base at line 7: duplicate definition skipped (count: 1)"] && content.politics.script(database.template("base")?.visible) == "always=yes"
+    // One whose reading stops is refused itself; one behind it may be defined.
+    let why = content.politics.why_not(try database.read_file(content.politics.made_words()?, "whole = { name = W } cut = { visible = { made_unread = { a = 1 } } } lost = { }", content.politics.made_names()))
+    assert why != "" && content.politics.why_not(try database.display_fields("whole")) == "" && content.politics.why_not(try database.display_fields("cut")).ends_with(why) && content.politics.why_not(try database.display_fields("lost")) == "industrial organisation template lost is not defined: $why"
+}
+
+test "policies group their bonuses as the game's table lies, and the first of a name counts" {
+    let catalog = content.military.industrial_organisations.policies.Catalog.default()
+    let text = "Made_Policy = { name = P icon = GFX_p equipment_bonus = { made_tank = { made_speed = 0.1 made_speed = 0.5 nothing = 1 } } production_bonus = { other_group = { production_cost_factor = -0.1 } Made_Tank = { made_armor = 1 } } organization_modifier = { made_mod = 2 } } made_policy = { }"
+    assert content.politics.why_not(try catalog.read_file(content.politics.made_words()?, text, content.politics.made_names())) == ""
+    let policy = catalog.policy("MADE_POLICY")?
+    assert policy.name == content.politics.word_of("P") && policy.groups.len() == 2 && content.politics.amounts(policy.organisation_modifiers) == "made_mod=200000"
+    assert content.parser.folded_hash(policy.groups[0].0) < content.parser.folded_hash(policy.groups[1].0)
+    for group in policy.groups {
+        let own: Vec<str> = ["${bonus.name}=${bonus.value}" for bonus in group.1]
+        assert own == (if group.0 == content.politics.word_of("made_tank") { ["made_speed=10000"] } else { ["production_cost_factor=-10000"] })
+    }
+    assert catalog.notes == ["MIO policy made_policy: duplicate definition skipped (count: 1)"] && content.politics.why_not(try catalog.policy("nothing")) == "MIO policy nothing is not defined"
+    let why = content.politics.why_not(try catalog.read_file(content.politics.made_words()?, "cut = { visible = { made_unread = { a = 1 } } }", content.politics.made_names()))
+    assert content.politics.why_not(try catalog.policy("cut")) == "MIO policy cut: $why" && content.politics.why_not(try catalog.policy("made_policy")) == ""
+}
+
+priv const TREES: str = r#"made_base = { icon = GFX_base background = GFX_back equipment_type = { made_tank } research_categories = { made_cat } available = { always = yes } tree_header_text = { text = HEAD x = 3 } tree_header_text = { x = 4 }
+	initial_trait = { name = FIRST equipment_bonus = { made_speed = 0.1 } }
+	trait = { token = one name = ONE icon = GFX_one position = { x = 1 y = 2 } equipment_bonus = { made_speed = 0.1 } equipment_bonus = { made_speed = 0.2 } production_bonus = { production_cost_factor = -0.1 } organization_modifier = { made_mod = 0.5 } visible = { has_war = no } }
+	trait = { token = two relative_position_id = one position = { x = -1 y = 3 } parent = { traits = { one } } equipment_bonus = { made_speed = 1 production_cost_factor = 1 } }
+	trait = { token = three all_parents = { one two } any_parent = { one two } parent = { traits = { one two } num_parents_needed = 2 } mutually_exclusive = { two } }
+	trait = { token = four relative_position_id = five } trait = { token = five relative_position_id = four } }
+made_child = { include = made_base delete_included_values = { icon } remove_trait = { three } add_trait = { token = six } trait = { token = two name = TWO }
+	override_trait = { token = one delete_included_values = { name } production_bonus = { production_capacity_factor = 0.1 } } }
+made_last = { include = made_child initial_trait = { delete_included_values = { equipment_bonus } } override_trait = { token = one organization_modifier = { other_mod = 1 } } }
+made_orphan = { include = nowhere delete_included_values = { initial_trait } }"#
+priv fn bonus_list(own: content.military.mio_traits.TraitName) -> str { std.text.join(["${bonus.name}=${bonus.value}" for bonus in own.bonuses], " ") }
+test "trees of traits: what one organisation takes over from another" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), [("common/military_industrial_organization/organizations/a.txt", TREES), ("common/military_industrial_organization/organizations/b.txt", "Made_Base = { icon = GFX_later }")])?
+        defer content.script.close_sample(move mount)
+        let catalog = content.military.mio_traits.read(mount.layers(), content.politics.made_names())?
+        let base = content.politics.there(catalog.tree("made_base")?)?.clone()
+        assert base.traits.len() == 5 && base.tree_header_texts.len() == 1 && base.tree_header_texts[0].x == 3 && base.icon is .Some(icon) && icon == "GFX_base"
+        // Bonuses of one block after the other add up; a block that mixes stats of both kinds counts for nothing.
+        assert bonus_list(base.traits[0]) == "made_speed=30000 production_cost_factor=-10000" && base.traits[1].bonuses.is_empty()
+        let needs_of: Vec<str> = ["${std.text.join(group.traits, "+")}:${group.required}" for group in base.traits[2].parents]
+        assert needs_of == ["one+two:2", "one+two:1", "one+two:2"] && base.traits[2].mutually_exclusive == ["two"] && base.traits[1].parents[0].required == 1
+        // Places count from the trait they name; without one a trait stands at -1, -1.
+        assert catalog.position("made_base", "two")? == .Some([0, 5]) && catalog.position("made_base", "three")? == .Some([-1, -1]) && catalog.position("made_base", "seven")? is .None && content.politics.why_not(try catalog.position("made_base", "four")) == "MIO made_base trait four: relative-position cycle (count: 1)"
+
+        let child = content.politics.there(catalog.tree("MADE_CHILD")?)?.clone()
+        let tokens: Vec<str> = [own.token.clone() for own in child.traits]
+        assert tokens == ["six", "two", "one", "four", "five"] && child.icon is .None && child.background is .Some(background) && background == "GFX_back" && content.politics.said(child.equipment_types) == "made_tank" && content.politics.script(child.available) == "always=yes"
+        let two = child.traits[1].clone()
+        assert two.name == "TWO" && two.relative_position == .Some("one") && two.parents.len() == 1 && two.position == .Some([-1, 3])
+        // Stats of equipment and of production are taken over apart.
+        let one = child.traits[2].clone()
+        assert one.name.is_empty() && one.icon == "GFX_one" && bonus_list(one) == "production_capacity_factor=10000 made_speed=30000" && content.politics.script(one.visible()) == "has_war=no"
+        assert one.name_candidates("made_child", "one", .Some("GER")) == ["GER_made_child_one", "made_child_one"] && two.name_candidates("made_child", "two", .None) == ["TWO"]
+        assert content.politics.amounts(one.resolved_organisation_modifiers({ _ => true })?) == "made_mod=50000"
+        assert child.initial is .Some(initial) && initial.token == "initial_trait" && initial.name == "FIRST" && bonus_list(initial) == "made_speed=10000"
+
+        let last = content.politics.there(catalog.tree("made_last")?)?.clone()
+        assert last.initial is .Some(initial) && initial.name == "FIRST" && initial.bonuses.is_empty()
+        // Its own modifiers count unless the player would see nothing of them.
+        for own in last.traits {
+            if own.token != "one" { continue }
+            assert content.politics.amounts(own.resolved_organisation_modifiers({ _ => true })?) == "other_mod=100000" && content.politics.amounts(own.resolved_organisation_modifiers({ name => name == "made_mod" })?) == "made_mod=50000"
+        }
+        assert catalog.trait_definition("made_child", "THREE")? is .None && catalog.trait_definition("made_base", "THREE")? is .Some(_) && catalog.tree("nothing")? is .None
+        assert catalog.warnings == ["common/military_industrial_organization/organizations/b.txt: MIO Made_Base at line 1: duplicate definition skipped (count: 1)", "MIO made_orphan includes missing nowhere"]
+    }
+}
+
+test "operations, their tokens and phases: the first definition of a name counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), [
+            ("common/operations/a.txt", "Made_Op = { name = N desc = D icon = GFX_o } MADE_OP = { name = AGAIN }")
+            ("common/operations/b.txt", "made_op = { name = LATER } other_op = { map_icon = M }")
+            ("common/operation_tokens/a.txt", "made_token = { name = T icon = no text_icon = GFX_t }")
+            ("common/operation_tokens/b.txt", "odd_token = { targeted_modifier = { tag = GER } }")
+            ("common/operation_phases/a.txt", "made_phase = { icon = GFX_a map_icon = GFX_m } plain_phase = { icon = GFX_b }")
+            ("common/intelligence_agency_upgrades/a.txt", "Branch_One = { Up_A = { picture = GFX_a level = { } level = { } } } branch_two = { up_a = { picture = GFX_b } up_b = { } }")
+            ("common/intelligence_agency_upgrades/b.txt", "branch_one = { up_a = { picture = GFX_later } up_c = { } }")
+        ])?
+        defer content.script.close_sample(move mount)
+        let names = content.politics.made_names()
+        let read = content.military.intelligence.read(mount.layers(), names)?
+        let own = content.politics.seen(read.operation("MADE_op")?)?
+        assert own.token == "Made_Op" && own.name == "N" && own.description == "D" && own.sprite == "GFX_o" && read.operations.len() == 2 && read.operation("nothing")? is .None
+        // One file that cannot be read makes every token unsure.
+        let tokens = content.military.intelligence.read_operation_tokens(mount.layers(), names)?
+        assert tokens.definitions.len() == 1 && content.politics.why_not(try tokens.token("made_token")).starts_with("operation token made_token: common/operation_tokens/b.txt: ")
+        let phases = content.military.intelligence.read_operation_phases(mount.layers(), names)?
+        assert content.politics.seen(phases.phase("made_phase")?)?.map_sprite() == "GFX_m" && content.politics.seen(phases.phase("plain_phase")?)?.map_sprite() == "GFX_b"
+        // An upgrade belongs to the branch that named it first; within it the later definition counts.
+        let upgrades = content.military.intelligence.read_agency_upgrades(mount.layers(), names)?
+        assert content.politics.seen(upgrades.upgrade("UP_A")?)?.sprite == "GFX_later" && content.politics.seen(upgrades.upgrade("up_a")?)?.levels == 0 && content.politics.seen(upgrades.branch_upgrade("Branch_Two", "up_a")?)?.sprite == "GFX_b"
+        assert upgrades.branches == [("branch_one", ["up_a", "up_c"]), ("branch_two", ["up_a", "up_b"])] && upgrades.upgrade_branches("up_a")?.len() == 2 && content.politics.seen(upgrades.global_upgrade("up_b")?)?.name == "up_b"
+    }
+}
+
+test "traits of country leaders by name and by number" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), [
+            ("common/country_leader/a.txt", "leader_traits = { Made_One = { made_mod = 1 command_power = 2 random = no command_cap_cost = 1 command_power = 3 } made_two = { equipment_bonus = { made_tank = { made_speed = 0.1 } } targeted_modifier = { tag = SOV made_mod = 1 } } }")
+            ("common/country_leader/b.txt", "leader_traits = { made_one = { made_mod = 9 } kept = { } cut = { nothing = { a = 1 } } lost = { } }")
+            ("common/country_leader/c.txt", "leader_traits = { made_two = { made_mod = 8 } last = { } }")
+        ])?
+        defer content.script.close_sample(move mount)
+        let (traits, warnings) = content.military.leader_traits.read(mount.layers(), content.politics.made_names())?
+        let one = content.politics.seen(traits.get("MADE_ONE")?)?
+        assert one.token == "Made_One" && content.politics.amounts(one.modifiers) == "made_mod=100000"
+        // A later value of a field stands at the end.
+        assert one.command.len() == 2 && one.command[0].name == "command_cap_cost" && one.command[1].value == 300_000
+        assert content.politics.seen(traits.get("made_two")?)?.targeted[0].tag == .Some("SOV") && content.politics.seen(traits.get("made_two")?)?.equipment_bonuses[0].values[0].value == 10_000
+        assert traits.first_ordinal("made_two")? == .Some(2) && content.politics.seen(traits.by_ordinal(3))?.token == "made_one" && traits.by_ordinal(0) is .None && traits.by_ordinal(9) is .None
+        // Behind the file that stopped, a name may have been defined in it, and the numbers are not known.
+        assert content.politics.gap_of(try traits.get("last")) == "common/country_leader/b.txt" && content.politics.gap_of(try traits.get("cut")) == "common/country_leader/b.txt" && traits.get("kept")? is .Some(_) && traits.by_ordinal(5) is .None
+        // The block that stopped the file is no number either.
+        assert warnings.len() == 2 && warnings[0].kind == .Misread && warnings[1].text.ends_with("refused traits: cut, lost")
+        assert content.politics.gap_of(try traits.by_token(content.parser.Token.c_str("last"))) != "" && traits.by_token(content.parser.Token.c_str("kept"))? is .Some(_)
+    }
+}
+
+test "traits of scientists: an empty name is none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), [("common/scientist_traits/a.txt", "made_trait = { name = \"\" modifier = { made_mod = 1 } } named = { name = N } NAMED = { name = AGAIN }"), ("common/scientist_traits/b.txt", "cut = { name = C available = { made_unread = { a = 1 } } }"), ("common/scientist_traits/c.txt", "late = { }")])?
+        defer content.script.close_sample(move mount)
+        let (traits, notes) = content.military.scientist_traits.read(mount.layers(), content.politics.made_names())?
+        assert content.politics.seen(traits.get("MADE_TRAIT")?)?.display_key()? == "made_trait" && content.politics.amounts(content.politics.seen(traits.get("made_trait")?)?.modifiers) == "made_mod=100000" && content.politics.seen(traits.get("named")?)?.display_key()? == "N"
+        assert content.politics.why_not(try content.politics.seen(traits.get("cut")?)?.display_key()) != "" && content.politics.why_not(try traits.get("late")).starts_with("common/scientist_traits/b.txt is unknown from ") && notes.len() == 1
+    }
+}
+
+test "medals are looked up by their place and their name together" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.join("whole")?, [("common/unit_medals/a.txt", "unit_medals = { made_medal = { icon = GFX_m frame = 3 unit_modifiers = { made_mod = 1 } leader_modifiers = { other_mod = 2 } officer_xp = 5 one_time_effect = { give_points = 1 } } second = { frame = x } }")])?
+        defer content.script.close_sample(move mount)
+        let medals = content.military.unit_medals.Medals.load(mount.layers(), content.politics.made_names(), { _ => .Some(true) })?
+        let own = medals.get(1, "MADE_MEDAL")?
+        assert own.icon == .Some(content.politics.word_of("GFX_m")) && own.frame == .Some(3) && content.politics.amounts(own.unit) == "made_mod=100000" && content.politics.amounts(own.leader) == "other_mod=200000" && own.ship.values.is_empty() && content.politics.script(own.on_grant) == "give_points=1" && medals.get(2, "second")?.frame is .None
+        assert content.politics.why_not(try medals.get(2, "made_medal")) == "medal made_medal definition 2 is absent from recorded content" && content.politics.why_not(try medals.get(0, "made_medal")) != "" && content.politics.why_not(try medals.get(3, "second")) != ""
+        let broken = content.politics.made_game(folder.join("broken")?, [("common/unit_medals/a.txt", "unit_medals = { made_medal = { unit_modifiers = { nothing = { a = 1 } } } }")])?
+        defer content.script.close_sample(move broken)
+        assert content.politics.why_not(try content.military.unit_medals.Medals.load(broken.layers(), content.politics.made_names(), { _ => .None })?.get(1, "made_medal")).starts_with("common/unit_medals/a.txt: ")
+    }
+}
+
+test "groups that share technology have an id" {
+    let (words, names) = (content.politics.made_words()?, content.politics.made_names())
+    // Only the first `available` is read, so what stands in the second stops nobody.
+    let (groups, notes) = content.military.technology_sharing.parse(words, "technology_sharing_group = { id = Made_Group name = N available = { always = yes } available = { made_unread = { a = 1 } } } other = { } technology_sharing_group = { id = second }", names)?
+    assert groups.len() == 2 && groups[0].token == "Made_Group" && groups[0].name == "N" && notes.is_empty()
+    let nameless = try content.military.technology_sharing.parse(words, "technology_sharing_group = { name = N }", names)
+    assert nameless is .Err(failure) && failure.why == "technology-sharing group has no representable id (count: 1)"
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), [("common/technology_sharing/a.txt", "technology_sharing_group = { id = Made_Group name = N }"), ("common/technology_sharing/b.txt", "technology_sharing_group = { id = made_group name = LATER }")])?
+        defer content.script.close_sample(move mount)
+        assert content.politics.seen(content.military.technology_sharing.read(mount.layers(), names)?.group("MADE_GROUP")?)?.name == "LATER"
+    }
+}
+
+priv const PROJECTS: str = r#"Made_Project = { specialization = made_field icon = GFX_p narrative = { name = P } prototype_time = 100 prototype_time = low prototype_time = constant:made_times.long complexity = { min = 1 max = 3 }
+	generic_prototype_rewards = { common_reward unknown_reward } unique_prototype_rewards = { own_reward = { option = { token = own_option } } common_reward }
+	project_output = { facility_state_effects = { give_points = 1 } enable_equipments = { made_tank } } }
+second_project = { complexity = constant:made_ranges.hard } third_project = { complexity = { min = 5 max = 2 } complexity = { max = 9 } } fourth_project = { complexity = { min = 0 max = 0 } }"#
+priv const REWARDS: str = "common_reward = { narrative = { name = N desc = D } option = { token = first_option narrative = { desc = FIRST } iteration_output = { country_effects = { give_points = 1 } scientist_effects = { give_points = 2 } } } option = { token = second_option } }"
+test "special projects: rewards, times and how hard they are" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), [
+            ("common/special_projects/prototype_rewards/a.txt", REWARDS)
+            ("common/special_projects/specialization/a.txt", "Made_Field = { color = { 1 2 3 } } MADE_FIELD = { } second_field = { }")
+            ("common/special_projects/projects/a.txt", PROJECTS)
+            ("common/special_projects/projects/b.txt", "made_project = { icon = GFX_later }")
+            ("common/script_constants/a.txt", "made_times = { schema = { any_key = yes data = int } long = 200 } made_ranges = { schema = { any_key = yes data = { { any_key = yes data = int } } } hard = { min = 2 max = 9 } }")
+        ])?
+        defer content.script.close_sample(move mount)
+        let catalog = content.military.special_projects.Catalog.read(mount.layers(), content.politics.made_names())?
+        let constants = content.politics.script_constants.read(mount.layers())?
+        assert catalog.warnings.is_empty() && catalog.specializations_in_order()? == ["Made_Field", "second_field"] && content.politics.seen(catalog.specialization(content.parser.Token.c_str("made_FIELD"))?)? == "Made_Field"
+        // A project keeps its first spelling; a later file changes only what it says.
+        let own = content.politics.seen(catalog.projects.get_view("Made_Project"))?
+        assert catalog.projects.len() == 4 && own.icon == .Some("GFX_later") && own.name == .Some("P") && own.specialization == .Some("made_field") && content.politics.script(own.output.facility_state_effects) == "give_points=1" && own.output.enable_equipments.len() == 1
+        // Words that are no numbers are looked up as constants; one that is nowhere changes nothing.
+        assert own.prototype_time(.Some(constants.clone()))? == 200 && content.politics.why_not(try own.prototype_time(.None)) == "project integer constant catalogue is unavailable"
+        // An order that makes no sense gives the default back, whatever stood before.
+        assert own.complexity(.None, 7)? == (1, 3) && content.politics.seen(catalog.projects.get_view("second_project"))?.complexity(.Some(constants), 7)? == (2, 9)
+        assert content.politics.seen(catalog.projects.get_view("third_project"))?.complexity(.None, 7)? == (7, 9) && content.politics.seen(catalog.projects.get_view("fourth_project"))?.complexity(.None, 7)? == (7, 7)
+        // An unknown reward is no reward and takes no place.
+        assert own.reward_order.len() == 3 && catalog.reward_at("made_PROJECT", 1, "own_reward")?.options[0].token == "own_option"
+        let common = catalog.reward_named("made_project", "COMMON_REWARD")?
+        assert common.name == .Some("N") && common.description == .Some("D") && common.options.len() == 2 && common.options[0].description == .Some("FIRST") && content.politics.script(common.options[0].output.scientist_effects) == "give_points=2"
+        assert content.politics.why_not(try catalog.reward_at("made_project", 0, "own_reward")) == "Pending reward occurrence disagrees with its recorded token" && content.politics.why_not(try catalog.reward_at("made_project", 3, "x")) == "Pending reward occurrence is absent from recorded content"
+        assert content.politics.why_not(try catalog.reward_named("made_project", "x")) == "Chosen reward is absent from recorded content" && content.politics.why_not(try catalog.reward_named("x", "x")) == "Special project definition is unavailable"
+    }
+}
+test "the game lists its fields of research as they lie in its table" {
+    // Both orders are the Rust app's own answers.
+    assert content.military.special_projects.specialization_order([16_455_864, 14_443_288, 5_484_060, 11_452_173, 8_916_404, 3_622_905]) == [3_622_905, 5_484_060, 11_452_173, 16_455_864, 8_916_404, 14_443_288]
+    assert content.military.special_projects.specialization_order([57, 47, 40, 37, 34, 3, 26, 36, 60, 21, 49, 17, 58]) == [40, 37, 47, 3, 60, 49, 34, 36, 21, 58, 26, 57, 17]
+    assert content.military.special_projects.specialization_order([9, 9]) == [9] && content.military.special_projects.specialization_order([]).is_empty()
+}
+
+priv const FOLDERS: str = "Land_Folder = { name = MADE_LAND tab_gfx = GFX_land } air_folder = { name = { localization_key = X } } sea_folder = { name = a|b } plain = { name = PLAIN }"
+priv const GRAND: str = "made_grand = { folder = Land_Folder name = GRAND icon = GFX_g xp_type = army xp_cost = 50 enable_tactic = own_tactic made_mod = 1 Made_Crew = { made_speed = 1 } tracks = { nowhere_track made_track } milestones = { { required_progress = 0.5 enable_tactic = first_tactic other_mod = 1 } { } } available = { always = yes } }"
+test "doctrines: folders, tracks, milestones and rewards" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), [
+            ("common/doctrines/folders/a.txt", FOLDERS), ("common/doctrines/grand_doctrines/a.txt", GRAND)
+            ("common/doctrines/tracks/a.txt", "made_track = { name = TRACK icon = GFX_t } bound_track = { name = { localization_key = X } } formatted_track = { name = a|b }")
+            ("common/doctrines/subdoctrines/inner/a.txt", "inner_sub = { name = INNER icon = a|b }")
+            ("common/doctrines/subdoctrines/a.txt", "made_sub = { name = SUB track = made_track rewards = { made_reward = { mastery = 100 effect = { give_points = 1 } enable_tactic = second_tactic } } }")
+        ])?
+        defer content.script.close_sample(move mount)
+        let database = content.military.doctrines.read(mount.layers(), names_with_units()?, content.names.equipment.Database.new())?
+        // A folder is found by its name and by its name with `_doctrine` behind it.
+        assert content.politics.seen(database.folder("LAND_folder_doctrine")?)?.name == content.politics.word_of("MADE_LAND") && database.folder_exact("land_folder_doctrine")? is .None && content.politics.seen(database.folder_exact("PLAIN")?)?.name == content.politics.word_of("PLAIN")
+        assert content.politics.why_not(try database.folder("air_folder")) == "common/doctrines/folders/a.txt: doctrine folder air_folder bound name requires a description formatter" && content.politics.why_not(try database.folder("sea_folder")) == "common/doctrines/folders/a.txt: doctrine folder sea_folder formatted name is not ported"
+        assert content.politics.seen(database.folder_presentation("Land_Folder")?)?.icon == content.politics.word_of("GFX_land") && database.folder_order.len() == 4 && database.folder("nothing")? is .None
+        // Only the names of tracks may be bound to values.
+        assert content.politics.seen(database.name(2, "MADE_TRACK")?)?.value == content.politics.word_of("TRACK") && content.politics.why_not(try database.name(2, "bound_track")) == "common/doctrines/tracks/a.txt: track bound name requires the core bound-localisation formatter" && content.politics.why_not(try database.name(2, "formatted_track")) == "common/doctrines/tracks/a.txt: track name requires the core bound-localisation formatter"
+        assert content.politics.seen(database.name(1, "inner_sub")?)?.value == content.politics.word_of("INNER") && content.politics.seen(database.presentation(1, "inner_sub")?)?.icon == content.politics.word_of("a|b") && content.politics.seen(database.presentation(0, "made_grand")?)?.folder == .Some(content.parser.Token.c_str("land_folder")) && database.name(0, "made_sub")? is .None
+
+        let sources = database.tactic_sources
+        let grand = content.politics.seen(sources.grand.get_view(content.parser.Token.c_str("made_grand")))?
+        // A track that no file defines is asked for but not kept.
+        assert content.politics.said(grand.tactics) == "own_tactic" && grand.tracks == [content.parser.Token.c_str("made_track")] && grand.tracks_requested && grand.xp_cost == 5_000_000 && grand.xp_type == content.politics.word_of("army") && content.politics.script(grand.available) == "always=yes"
+        assert content.politics.amounts(grand.benefits.modifiers) == "made_mod=100000" && content.politics.script(grand.benefits.units) == "Made_Crew(made_speed=1)"
+        assert grand.milestones.len() == 2 && content.politics.said(grand.milestones[0]) == "first_tactic" && grand.milestone_benefits[0].0 == 50_000 && content.politics.amounts(grand.milestone_benefits[0].1.modifiers) == "other_mod=100000" && grand.milestone_benefits[1].0 == 0
+        // The folders inside come before the files beside them.
+        assert sources.sub_order == [content.parser.Token.c_str("inner_sub"), content.parser.Token.c_str("made_sub")]
+        let reward = content.politics.seen(sources.sub.get_view(content.parser.Token.c_str("made_sub")))?.rewards[0]
+        assert reward.mastery == 10_000_000 && content.politics.said(reward.tactics) == "second_tactic" && content.politics.script(reward.benefits.effects) == "give_points=1"
+    }
+}
+
+priv const TANKS: str = "equipments = { made_tank = { is_archetype = yes type = armor } made_tank_1 = { archetype = made_tank } made_tank_2 = { archetype = made_tank } made_tank_3 = { archetype = made_tank } }"
+priv const TECHNOLOGIES: str = r#"technologies = {
+	tech_a = { enable_equipments = { made_tank_1 } folder = { name = armour_folder position = { x = 1 y = 2 } } }
+	tech_b = { parent = tech_a enable_equipments = { made_tank_1 made_tank_2 MADE_TANK_2 } folder = { name = armour_folder position = { 1 2 } } force_use_small_tech_layout = yes }
+	tech_c = { enable_equipments = { limit = { has_war = yes } made_tank_3 } }
+	Tech_D = { max_level = 3 enable_building = { building = made_fort } enable_building = { building = made_fort level = 5 } on_research_complete_limit = { has_war = yes } on_research_complete = { give_points = 1 } Made_Crew = { made_speed = 0.1 } fixed_bonus = 1 modifier = { made_mod = 2 } enable_tactic = first_tactic }
+	tech_a = { enable_equipments = { made_tank_3 } }
+}"#
+priv fn made_technologies(more: [(str, str)]) -> Vec<(str, str)> {
+    let files: Vec<(str, str)> = [
+        ("common/technologies/a.txt", TECHNOLOGIES), ("common/units/equipment/a.txt", TANKS), ("common/units/a.txt", "sub_units = { Made_Crew = { type = { infantry } } }"), ("common/unit_tags/a.txt", "sub_unit_categories = { Made_Line }")
+        ("common/terrain/a.txt", "categories = { made_plain = { movement_cost = 1 } }"), ("common/combat_tactics.txt", "phases = { } first_tactic = { }")
+        ("common/technology_tags/a.txt", "technology_categories = { Made_Cat made_cat } technology_folders = { armour_folder = { available = { has_dlc = \"Made Tanks\" } } armour_folder = { } open_folder = { } odd_folder = { available = { has_war = yes } } }")
+    ]
+    for one in more { files.push((one.0.clone(), one.1.clone())) }
+    files
+}
+test "technologies: their places, folders and the equipment they stand for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), made_technologies([("common/technologies/b.txt", "technologies = { cut = { allow = { made_unread = { a = 1 } } } }"), ("common/technologies/c.txt", "technologies = { bent = { folder = { name = x position = { 1 2 3 } } } }"), ("common/technologies/d.txt", "technologies = { last = { } }")]))?
+        defer content.script.close_sample(move mount)
+        let names = names_with_units()?
+        let equipment = content.names.equipment.read(mount.layers(), names)?
+        let database = content.military.technology.Database.read(mount.layers(), names, equipment)?
+        assert database.tokens == ["tech_a", "tech_b", "tech_c", "Tech_D", "cut", "bent", "last"] && database.definitions.len() == 6
+        let second = database.definitions[1].clone()
+        assert second.database_index == .Some(2) && second.parent == .Ok(.Some("tech_a")) && second.folders == ["armour_folder"] && second.equipment is .None
+        assert second.presentation is .Ok(shown) && shown.template == "tech_a" && shown.force_small && shown.equipment.len() == 3
+        // Behind a file that is lost nobody knows the number; which names it has is known if it was read to its end.
+        assert database.definitions[5].token == "last" && database.definitions[5].database_index is .None && database.unread.len() == 2 && database.unread[0].tokens is .None && database.unread[1].why == "common/technologies/c.txt: technology bent folder position: unsupported vector form" && database.unread[1].tokens is .Some(lost) && lost.contains("bent")
+        // One that allows a single piece without a condition; its first definition counts.
+        assert database.equipment().keys_cloned() == ["tech_a"] && database.equipment().get_cloned("tech_a") == .Some("made_tank_1")
+
+        let folders = content.military.technology.read_folders(mount.layers(), names)?
+        let owned: std.BTreeSet<str> = std.BTreeSet.new()
+        let _ = owned.insert("Made Tanks")
+        assert folders.folders.len() == 3 && folders.folders[0].shown(owned) == .Some(true) && folders.folders[0].shown(std.BTreeSet.new()) == .Some(false) && folders.folders[1].shown(owned) == .Some(true) && folders.folders[2].shown(owned) is .None
+        assert folders.warnings.len() == 1 && folders.warnings[0].text == "common/technology_tags/a.txt: research folder armour_folder is defined again; its first definition is used"
+
+        let units = content.military.technology.units.read(mount.layers(), equipment)?
+        assert units.names_unit("made_crew") && units.names_unit("made_line") && !units.names_unit("Made_Crew") && units.terrains.contains(content.politics.word_of("made_plain")) && content.military.technology.units.Registry.from_names(names).names_unit("made_crew")
+    }
+}
+test "what a technology gives" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.path(), made_technologies([("common/technologies/b.txt", "technologies = { odd = { on_research_complete = { limit = { has_war = yes } give_points = 1 } } }")]))?
+        defer content.script.close_sample(move mount)
+        let names = names_with_units()?
+        let catalog = content.military.technology.descriptions.Catalog.read(mount.layers(), names, content.names.equipment.read(mount.layers(), names)?)?
+        let own = content.politics.seen(catalog.get("TECH_D")?)?
+        // Without a level of its own a building goes up to the technology's.
+        assert own.buildings == [(content.politics.word_of("made_fort"), 3), (content.politics.word_of("made_fort"), 5)] && content.politics.script(own.on_research_complete_limit) == "has_war=yes" && content.politics.script(own.on_research_complete) == "give_points=1"
+        assert content.politics.script(own.unit_bonus) == "Made_Crew(made_speed=0.1)" && content.politics.amounts(own.modifiers) == "fixed_bonus=100000 made_mod=200000" && own.tactics.len() == 1 && !own.small_layout && content.politics.seen(catalog.get("tech_b")?)?.small_layout
+        assert catalog.tactics is .Some(.Ok(tactics)) && tactics.tactics.len() == 1 && catalog.category("MADE_CAT")? == .Some(content.politics.word_of("Made_Cat"))
+        // A recording names a technology by its place, which must hold that name.
+        assert catalog.template(5, "TECH_A")? is .Some(_) && catalog.template(0, "tech_a")? is .None && catalog.template(7, "tech_a")? is .None && content.politics.why_not(try catalog.template(2, "tech_a")) == "technology tech_a: recorded template 2 is tech_b in the content"
+        assert content.politics.script(content.politics.seen(catalog.get("tech_a")?)?.equipment) == "-=made_tank_1"
+        // The game loses the effects behind a limit that stands inside.
+        let odd = content.politics.seen(catalog.get("odd")?)?
+        assert content.politics.script(odd.on_research_complete_limit) == "has_war=yes" && odd.on_research_complete.is_empty()
+        let nameless = try content.military.technology.descriptions.Catalog.read(mount.layers(), content.politics.made_names(), content.names.equipment.Database.new())
+        assert nameless is .Err(failure) && failure.why == "technology description sub-unit roster absent"
+    }
+}
+
+test "which technology allows a piece of equipment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.politics.made_game(folder.join("whole")?, made_technologies([]))?
+        defer content.script.close_sample(move mount)
+        let names = names_with_units()?
+        let equipment = content.names.equipment.read(mount.layers(), names)?
+        let at_war = content.military.technology.read_enablers(mount.layers(), names, equipment, { _ => .Ok(true) })?
+        // Two that allow it are none; one alone tells its parent.
+        assert at_war.single("made_tank_1")? is .None && content.politics.there(at_war.single("MADE_TANK_2")?)?.id == "tech_b" && at_war.single("made_tank_3")? is .None && at_war.refused.is_empty()
+        let at_peace = content.military.technology.read_enablers(mount.layers(), names, equipment, { _ => .Ok(false) })?
+        assert content.politics.there(at_peace.single("made_tank_3")?)?.id == "tech_a" && at_peace.single("nothing")? is .None
+        let unsure = content.military.technology.read_enablers(mount.layers(), names, equipment, { _ => .Err(content.Refused { why: "?" }) })?
+        assert content.politics.why_not(try unsure.single("made_tank_3")) == "technology tech_c may enable made_tank_3 through a script, which is not supported" && unsure.refused == ["common/technologies/a.txt: tech_c"]
+        // A variable may stand for anything but what the technology allows for sure.
+        let open = content.politics.made_game(folder.join("open")?, made_technologies([("common/technologies/b.txt", "technologies = { tech_v = { enable_equipments = { made_tank_4 @var } } }")]))?
+        defer content.script.close_sample(move open)
+        let any = content.military.technology.read_enablers(open.layers(), names, equipment, { _ => .Ok(false) })?
+        assert content.politics.there(any.single("made_tank_4")?)?.id == "tech_v" && content.politics.why_not(try any.single("made_tank_2")) == "technology tech_v may enable made_tank_2 through a script, which is not supported"
+    }
+}
+
+priv fn piece(name: str, limits: [str]) -> content.military.technology.EquipmentName { content.military.technology.EquipmentName { name: name.clone(), limits: [content.script.sample_items(limit) for limit in limits] } }
+priv fn shown_children(equipment: [content.military.technology.EquipmentName], small: bool, resolve: (str) -> Result<Option<str>, content.Refused>) -> str {
+    let own = content.military.technology.PresentationName { template: "own_name", equipment: equipment.to_vec(), force_small: small }
+    // `a = 1` holds, `b = 1` does not, about anything else nobody knows.
+    let children = try own.children({ items => if content.script.shown(items) == "a=1" { .Ok(true) } else if content.script.shown(items) == "b=1" { .Ok(false) } else { .Err(content.Refused { why: "who knows ${content.script.shown(items)}" }) } }, resolve)
+    match move children { .Ok(list) => std.text.join(list, " "), .Err(refused) => "!${refused.why}" }
+}
+test "a technology shows its equipment as long as every outcome shows the same" {
+    let upper = [piece("tank_a", []), piece("TANK_A", []), piece("tank_b", ["a = 1"]), piece("tank_c", ["b = 1"])]
+    assert shown_children(upper, false, { name => .Ok(.Some("the $name")) }) == "the tank_a the tank_b" && shown_children(upper, true, { name => .Ok(.Some(name.clone())) }) == ""
+    assert shown_children(upper, false, { name => if name == "tank_a" { .Ok(.None) } else { .Ok(.Some(name.clone())) } }) == "tank_b" && shown_children(upper, false, { _ => .Err(content.Refused { why: "no texts" }) }) == "!no texts"
+    // One open condition: both outcomes are worked out.
+    let open = [piece("tank_a", []), piece("tank_b", ["c = 1"])]
+    assert shown_children(open, false, { name => if name == "tank_b" { .Ok(.None) } else { .Ok(.Some(name.clone())) } }) == "tank_a"
+    assert shown_children(open, false, { name => .Ok(.Some(name.clone())) }) == "!enable_equipments limit for tank_b at content load: who knows c=1"
+    // A piece that stands there for sure as well is not in doubt, unless its place is.
+    assert shown_children([piece("tank_b", ["c = 1"]), piece("tank_b", [])], false, { name => .Ok(.Some(name.clone())) }) == "tank_b"
+    assert shown_children([piece("tank_b", ["c = 1"]), piece("tank_a", []), piece("tank_b", [])], false, { name => .Ok(.Some(name.clone())) }) == "!enable_equipments limit for tank_b at content load: who knows c=1"
+    // Two open conditions: the first of them is the reason.
+    let two = [piece("tank_a", ["c = 1"]), piece("tank_b", ["d = 1"])]
+    assert shown_children(two, false, { _ => .Ok(.None) }) == "" && shown_children(two, false, { name => if name == "tank_a" { .Ok(.None) } else { .Ok(.Some(name.clone())) } }) == "!enable_equipments limit for tank_b at content load: who knows d=1"
+}
+test "a technology with one child has the child's name" {
+    let own = content.military.technology.PresentationName { template: "own_name", equipment: [piece("tank_a", []), piece("tank_b", ["a = 1"])], force_small: false }
+    assert own.name({ _ => .Ok(false) }, { name => .Ok(.Some("the $name")) })? == "the tank_a" && own.name({ _ => .Ok(true) }, { name => .Ok(.Some("the $name")) })? == "own_name"
+}

@@ -6,6 +6,8 @@ fn made_words() -> content.script.Vocabulary fails { content.Refused } {
     let words = content.script.sample_words()
     let registries = words.registry()?.to_owned()
     registries.triggers.push((13, "made_unread"))
+    registries.triggers.push((14, "phase"))
+    registries.trigger_classes.push((14, 0, .Assign))
     let kinds = words.keyword_table()?.to_owned()
     let stats: Vec<(str, str, bool)> = [("made_speed", "", true), ("made_armor", "", true)]
     let auxiliary = content.script.sample_words().auxiliary
