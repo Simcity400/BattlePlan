@@ -24,12 +24,12 @@ fn compare_branches(name: str) -> str needs { std.sys.Fs } fails { Differs } {
     compare_lines(name, out, "$count campaigns")?
 }
 
-/// Names the first dozen lines that differ.
+/// Names the first lines that differ.
 fn compare_lines(name: str, ours: [u8], what: str) -> str needs { std.sys.Fs } fails { Differs } {
     let theirs = read_whole("$name.rust")?
     let wrong: Vec<str> = []
     let (from, other, lines, refused) = (0u64, 0u64, 0u64, 0u64)
-    while (from < ours.len() || other < theirs.len()) && wrong.len() < 12 {
+    while (from < ours.len() || other < theirs.len()) && wrong.len() < 500 {
         let (end, last) = (line_end(ours, from), line_end(theirs, other))
         if ours[from..end] != theirs.view_of()[other..last] { wrong.push("line $lines: ours ${line_at(ours, from)} Rust's ${line_at(theirs, other)}") }
         if ours[from..].starts_with(b"refused") { refused += 1 }
