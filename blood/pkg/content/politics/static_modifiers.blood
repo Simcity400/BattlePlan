@@ -1,6 +1,7 @@
 namespace content.politics.static_modifiers
 
-pub struct Descriptions { priv names: content.script.key_names.KeyNames, priv files: Vec<File> }
+/// The static modifiers as the game's texts describe them.
+pub struct Descriptions { priv names: content.script.key_names.KeyNames, priv files: Files }
 
 @derive(Eq)
 pub struct Request {
@@ -20,12 +21,12 @@ pub struct Blocks {
     pub notes: Vec<str>
 }
 
-
-
 pub const DIRECTORY: str = "common/modifiers"
 
 /// What a file defines before the reading had to stop, and why it stopped.
 priv struct File { path: str, definitions: Vec<content.parser.Item>, stop: Option<str>, notes: Vec<str> }
+/// The files, and for each name the place of the last definition that has it, as its key or by a `key` or `tag` inside.
+priv struct Files { files: Vec<File>, places: std.BTreeMap<Vec<u8>, (u64, u64)>, last_stop: Option<u64> }
 
 @derive(Copy)
 priv enum Node { Top, Modifier(content.script.modifiers.Node) }
@@ -51,44 +52,52 @@ priv fn read_file(words: content.script.Vocabulary, path: str, bytes: [u8], name
     for at in 0..known { definitions.push(read.items[at].clone()) }
     File { path: path.clone(), definitions, stop: if stop is .Some(stop) { .Some(stop.1.clone()) } else { .None }, notes: content.politics.texts(read.misreads) }
 }
-priv fn parsed_files(layers: content.layers.Layers, names: content.script.key_names.KeyNames, registry: ([u8]) -> Option<bool>) -> Vec<File> needs { content.Reading } fails { content.Failure } {
-    let files: Vec<File> = []
+priv fn parsed_files(layers: content.layers.Layers, names: content.script.key_names.KeyNames, registry: ([u8]) -> Option<bool>) -> Files needs { content.Reading } fails { content.Failure } {
+    let all = Files { files: [], places: std.BTreeMap.new(), last_stop: .None }
     for path in layers.directory_files(DIRECTORY, ".txt")? {
         let bytes = layers.read_uncovered(path)?
-        files.push(read_file(layers.words(), content.politics.shown(path), bytes, names, registry))
+        all.add(read_file(layers.words(), content.politics.shown(path), bytes, names, registry))
     }
-    files
+    all
+}
+/// The other names of a definition.
+priv fn other_names(items: [content.parser.Item]) -> Vec<Vec<u8>> {
+    let names: Vec<Vec<u8>> = []
+    for item in items { if item.keyword_is("key") || item.keyword_is("tag") { names.push(content.politics.scalar_or_empty(item.value)) } }
+    names
+}
+priv fn Files.add(mut all: Files, move file: File) {
+    let own = all.files.len()
+    for at in 0..file.definitions.len() {
+        all.places.insert(content.parser.c_string(content.politics.key_of(file.definitions[at])).to_vec(), (own, at))
+        for name in other_names(content.politics.entries(file.definitions[at].value)) { all.places.insert(name.clone(), (own, at)) }
+    }
+    if file.stop is .Some(_) { all.last_stop = .Some(own) }
+    all.files.push(file)
+}
+priv fn Files.notes(all: Files) -> Vec<str> {
+    let notes: Vec<str> = []
+    for file in all.files { for note in file.notes { notes.push("${file.path}: $note") } }
+    notes
 }
 priv fn stored_block(items: [content.parser.Item]) -> content.script.modifiers.Modifiers fails { content.Refused } {
     let content.script.modifiers.TargetedModifier { modifiers, .. } = content.script.modifiers.targeted(items)
     if modifiers.unheld.cause() is .Some(cause) { fail content.Refused { why: "the definition holds text the port cannot keep: $cause" } }
     modifiers
 }
-/// Looks each name up in the files, a later definition over an earlier one. `absent` is the answer for a name nobody
-/// defines, `stored` makes the answer from a definition.
-priv fn resolve<T: std.Clone>(files: [File], names: [str], absent: T, stored: (str, [content.parser.Item]) -> Result<T, content.Refused>) -> (Vec<Result<T, content.script.modifiers.Refusal>>, Vec<str>) {
-    let blocks: Vec<Result<T, content.script.modifiers.Refusal>> = []
-    for _ in names { blocks.push(.Ok(absent.clone())) }
-    let notes: Vec<str> = []
-    for file in files {
-        for definition in file.definitions {
-            let name = content.parser.c_string(content.politics.key_of(definition)).to_vec()
-            let items = content.politics.entries(definition.value)
-            let renamed: Vec<Vec<u8>> = []
-            for item in items { if item.keyword_is("key") || item.keyword_is("tag") { renamed.push(content.politics.scalar_or_empty(item.value)) } }
-            for at in 0..names.len() {
-                let modifier = std.bytes.of_str(names[at])
-                if renamed.len() > 0 && (name == modifier || renamed.contains(modifier)) {
-                    blocks[at] = .Err(refusal(file.path, names[at], "definition ${std.text.from_utf8_lossy(name)} has a key or tag field, which renames it after it is bucketed under its first name; the bucket layout that decides the lookup is not modelled"))
-                } else if name == modifier {
-                    blocks[at] = match stored(names[at], items) { .Ok(value) => .Ok(value), .Err(refused) => .Err(refusal(file.path, names[at], refused.why)) }
-                }
-            }
-        }
-        if file.stop is .Some(stop) { for at in 0..names.len() { blocks[at] = .Err(refusal(file.path, names[at], "$stop; any definition the rest of the file makes is unknown")) } }
-        for note in file.notes { notes.push("${file.path}: $note") }
+/// What the last definition of a name says. `absent` is the answer for a name nobody defines, `stored` makes the answer
+/// from a definition.
+priv fn Files.find<T: std.Clone>(all: Files, name: str, absent: T, stored: ([content.parser.Item]) -> Result<T, content.Refused>) -> Result<T, content.script.modifiers.Refusal> {
+    let place = all.places.get_cloned(std.bytes.of_str(name))
+    if all.last_stop is .Some(stopped) && (if place is .Some(place) { place.0 <= stopped } else { true }) {
+        return .Err(refusal(all.files[stopped].path, name, "${all.files[stopped].stop ?? ""}; any definition the rest of the file makes is unknown"))
     }
-    (blocks, notes)
+    let .Some(place) = place else { return .Ok(absent.clone()) }
+    let path = all.files[place.0].path.clone()
+    let definition = all.files[place.0].definitions[place.1].clone()
+    let items = content.politics.entries(definition.value)
+    if other_names(items).len() > 0 { return .Err(refusal(path, name, "definition ${std.text.from_utf8_lossy(content.parser.c_string(content.politics.key_of(definition)))} has a key or tag field, which renames it after it is bucketed under its first name; the bucket layout that decides the lookup is not modelled")) }
+    match stored(items) { .Ok(value) => .Ok(value), .Err(refused) => .Err(refusal(path, name, refused.why)) }
 }
 priv fn refusal(file: str, name: str, reason: str) -> content.script.modifiers.Refusal { content.script.modifiers.Refusal { file: file.clone(), modifier: name.clone(), key: "<whole block>", reason: reason.clone() } }
 
@@ -96,13 +105,15 @@ priv fn refusal(file: str, name: str, reason: str) -> content.script.modifiers.R
 pub fn read_identifiers(layers: content.layers.Layers, names_known: content.script.key_names.KeyNames, names: [str]) -> content.script.modifiers.Identifiers needs { content.Reading } fails { content.Failure } {
     let files = parsed_files(layers, names_known.at(.StaticModifiers), { _ => .None })?
     let absent: Option<str> = .None
-    let (identifiers, notes) = resolve<Option<str>>(files, names, absent, { name, items => match (try stored_block(items)) { .Ok(_) => .Ok(.Some(name.clone())), .Err(refused) => .Err(refused) } })
-    content.script.modifiers.Identifiers { identifiers, notes }
+    let identifiers: Vec<Result<Option<str>, content.script.modifiers.Refusal>> = []
+    for name in names { identifiers.push(files.find<Option<str>>(name, absent, { items => match (try stored_block(items)) { .Ok(_) => .Ok(.Some(name.clone())), .Err(refused) => .Err(refused) } })) }
+    content.script.modifiers.Identifiers { identifiers, notes: files.notes() }
 }
 pub fn read_blocks(layers: content.layers.Layers, names_known: content.script.key_names.KeyNames, names: [str]) -> Blocks needs { content.Reading } fails { content.Failure } {
     let files = parsed_files(layers, names_known.at(.StaticModifiers), { _ => .None })?
-    let (blocks, notes) = resolve<content.script.modifiers.Modifiers>(files, names, content.script.modifiers.Modifiers.default(), { _, items => try stored_block(items) })
-    Blocks { blocks, notes }
+    let blocks: Vec<Result<content.script.modifiers.Modifiers, content.script.modifiers.Refusal>> = []
+    for name in names { blocks.push(files.find<content.script.modifiers.Modifiers>(name, content.script.modifiers.Modifiers.default(), { items => try stored_block(items) })) }
+    Blocks { blocks, notes: files.notes() }
 }
 /// The value of one key in each of the modifiers asked for; 0 where the modifier does not set it.
 pub fn read(layers: content.layers.Layers, names_known: content.script.key_names.KeyNames, requests: [Request]) -> Values needs { content.Reading } fails { content.Failure } {
@@ -123,7 +134,7 @@ pub fn read(layers: content.layers.Layers, names_known: content.script.key_names
     Values { values, notes: read.notes }
 }
 
-/// The static modifiers as the game's texts describe them: only what the game knows when it loads them.
+/// Only what the game knows when it loads them.
 pub fn Descriptions.read(layers: content.layers.Layers, names_known: content.script.key_names.KeyNames) -> Descriptions needs { content.Reading } fails { content.Failure } {
     let names = names_known.at(.StaticModifiers)
     names.effects.modifiers = names.effects.early_modifiers.clone()
@@ -133,10 +144,11 @@ pub fn Descriptions.read(layers: content.layers.Layers, names_known: content.scr
 }
 /// The name, if there is such a modifier, and what it holds.
 pub fn Descriptions.get(descriptions: Descriptions, words: content.script.Vocabulary, name: str) -> (Option<str>, content.script.modifiers.Modifiers) fails { content.Refused } {
-    let asked: Vec<str> = [name.clone()]
     let absent: (Option<str>, content.script.modifiers.Modifiers) = (.None, content.script.modifiers.Modifiers.default())
-    let (values, _) = resolve<(Option<str>, content.script.modifiers.Modifiers)>(descriptions.files, asked, absent, { name, items => try described(words, name, items, descriptions.names) })
-    match values[0] { .Ok(value) => value.clone(), .Err(why) => fail content.Refused { why: "${why.file}: static modifier $name: ${why.reason}" } }
+    match descriptions.files.find<(Option<str>, content.script.modifiers.Modifiers)>(name, absent, { items => try described(words, name, items, descriptions.names) }) {
+        .Ok(value) => value
+        .Err(why) => fail content.Refused { why: "${why.file}: static modifier $name: ${why.reason}" }
+    }
 }
 priv fn described(words: content.script.Vocabulary, name: str, items: [content.parser.Item], names: content.script.key_names.KeyNames) -> (Option<str>, content.script.modifiers.Modifiers) fails { content.Refused } {
     let block = stored_block(items)?
@@ -152,8 +164,4 @@ priv fn keep_registered(words: content.script.Vocabulary, mut block: content.scr
     block.values = kept
     for child in mut block.children { keep_registered(words, mut child, names)? }
 }
-pub fn Descriptions.notes(descriptions: Descriptions) -> Vec<str> {
-    let notes: Vec<str> = []
-    for file in descriptions.files { for note in file.notes { notes.push("${file.path}: $note") } }
-    notes
-}
+pub fn Descriptions.notes(descriptions: Descriptions) -> Vec<str> { descriptions.files.notes() }
