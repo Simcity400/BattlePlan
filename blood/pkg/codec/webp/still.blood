@@ -1,0 +1,49 @@
+/// A film of which one picture is left that doesn't cover the canvas. libwebp then also tries a still file (`OptimizeSingleFrame`): it
+/// unpacks its own picture onto a transparent canvas, packs all of that, and keeps the smaller file. Here nothing is unpacked: the encoder
+/// knows what a decoder will see.
+namespace codec.webp
+
+/// The still file, if it is smaller than the film `file` with its one picture. `planes` hold that picture and are overwritten.
+fn File.as_still(file: File, mut canvas: Canvas, mut planes: Planes, how: How, stop: std.sync.Atomic<bool>, mut room: Room) -> Option<File> fails { codec.Refused } {
+    if file.width > MOST_PACKED || file.height > MOST_PACKED { fail codec.Refused { why: "a side of the canvas is too long" } }
+    let (_, kept) = vp8.pack_and_keep(planes, how.quality, how.frame_bytes, FILTER, stop, mut room.vp8)?
+    smooth_edges(mut kept)
+    // The film is over, so its last picture gives its room.
+    let rgba = std.mem.take(mut canvas.shown)
+    std.slice.fill(mut rgba, 0u8)
+    draw(kept, planes, file.shots[0].patch.at, canvas.width, mut rgba)
+    canvas.convert_alone(rgba, mut planes)
+    let (alpha, image) = planes.pack(how, false, stop, mut room)?
+    let still = File { width: file.width, height: file.height, shots: [Shot { patch: Patch { at: canvas.whole(), blend: false, clears: false }, clears_after: false, lasts_ms: 0, alpha: move alpha, image: move image }] }
+    if still.bytes() < file.bytes() { .Some(move still) } else { .None }
+}
+
+/// The patch as a decoder shows it, on a canvas `across` pixels wide. The alpha is as it was packed, because that loses nothing.
+priv fn draw(kept: vp8.Kept, planes: Planes, at: Rect, across: u64, mut rgba: [u8]) {
+    let (wide, high) = ((at.width + 1) / 2, (at.height + 1) / 2)
+    for y in 0..at.height {
+        for x in 0..at.width {
+            let light = (kept.y[y * kept.across * 16 + x].to_i32() * 19_077) >> 8
+            let u = chroma_between(kept.u, kept.across * 8, wide, high, x, y)
+            let v = chroma_between(kept.v, kept.across * 8, wide, high, x, y)
+            let to = ((at.y + y) * across + at.x + x) * 4
+            rgba[to] = to_colour(light + ((v * 26_149) >> 8) - 14_234)
+            rgba[to + 1] = to_colour(light - ((u * 6_419) >> 8) - ((v * 13_320) >> 8) + 8_708)
+            rgba[to + 2] = to_colour(light + ((u * 33_050) >> 8) - 17_685)
+            rgba[to + 3] = if planes.sheer { planes.a[y * at.width + x] } else { 255 }
+        }
+    }
+}
+
+priv fn to_colour(v: i32) -> u8 { std.num.clamp(v >> 6, 0, 255).to_u8() }
+
+/// Chroma has half as many pixels, so a pixel takes from the four nearest, 9, 3, 3 and 1 parts of 16 ("fancy upsampling"). Beyond the
+/// `wide` by `high` ones that are seen the outermost go on.
+priv fn chroma_between(plane: [u8], stride: u64, wide: u64, high: u64, x: u64, y: u64) -> i32 {
+    let column = x / 2
+    let row = y / 2
+    let beside = if x % 2 == 1 { std.num.min(column + 1, wide - 1) } else { column.saturating_sub(1) }
+    let beyond = if y % 2 == 1 { std.num.min(row + 1, high - 1) } else { row.saturating_sub(1) }
+    let sum = 9 * plane[row * stride + column].to_i32() + 3 * plane[row * stride + beside].to_i32() + 3 * plane[beyond * stride + column].to_i32() + plane[beyond * stride + beside].to_i32()
+    (sum + 8) >> 4
+}

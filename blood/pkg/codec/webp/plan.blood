@@ -1,0 +1,319 @@
+/// Which part of each picture a film stores, as libwebp's `anim_encode.c` decides it. That depends on the pictures alone, one after the
+/// other, so the packing can run beside it.
+namespace codec.webp
+
+@derive(Copy, Eq)
+struct Rect { x: u64 = 0, y: u64 = 0, width: u64 = 0, height: u64 = 0 }
+
+/// What a film stores of a picture.
+@derive(Copy, Eq)
+struct Patch {
+    at: Rect
+    /// It lies over the picture before. Otherwise it takes the place of what was there.
+    blend: bool
+    /// The rectangle of the picture before is cleared first.
+    clears: bool
+}
+
+/// The smallest rectangle around the pixels noted so far. `right` is 0 as long as there is none.
+@derive(Copy)
+struct Around { left: u64, right: u64 = 0, top: u64, bottom: u64 = 0 }
+
+@inline
+fn Around.note(mut a: Around, x: u64, y: u64) {
+    a.left = std.num.min(a.left, x)
+    a.right = std.num.max(a.right, x + 1)
+    a.top = std.num.min(a.top, y)
+    a.bottom = std.num.max(a.bottom, y + 1)
+}
+
+/// The file holds only even places, so the rectangle grows to the left and upwards (`SnapToEvenOffsets`).
+fn Around.snapped(a: Around) -> Rect {
+    let x = a.left & ~1u64
+    let y = a.top & ~1u64
+    Rect { x, y, width: a.right - x, height: a.bottom - y }
+}
+
+/// What a block of 8 x 8 pixels did since the picture before: nothing, less than can be seen, or more.
+priv const SAME: u8 = 0
+priv const CLOSE: u8 = 1
+priv const OTHER: u8 = 2
+
+/// How `fill` has to treat the picture that `look` saw.
+@derive(Copy, Eq)
+priv enum Way {
+    /// The first picture, and all of it is opaque.
+    Whole
+    /// Both pictures are opaque, and `blocks` says what changed.
+    Blocks
+    /// Some pixel isn't opaque.
+    Exact
+}
+
+/// The film as its viewer has it before the next picture.
+struct Canvas {
+    width: u64
+    height: u64
+    /// Blocks of 8 x 8 in a row. The last one may be cut off.
+    across: u64
+    /// Differences of a colour up to this can't be seen (`QualityToMaxDiff`).
+    limit: u32
+    /// The last picture that was stored, as it was drawn. Empty before the first one, so that no memory is asked for before a picture of
+    /// that size exists.
+    shown: Vec<u8>
+    /// Every pixel of `shown` is opaque.
+    opaque: bool
+    /// The rectangle stored last. It has no width before the first one.
+    before: Rect
+    way: Way
+    /// `SAME`, `CLOSE` or `OTHER`, row by row.
+    blocks: Vec<u8>
+    /// 1 for the blocks that the next patch leaves out, because what is there already looks the same.
+    clear: Vec<u8>
+    any_clear: bool
+}
+
+fn Canvas.new(width: u64, height: u64, quality: f32) -> Canvas {
+    let kept = (quality.to_f64() / 100.0).sqrt()
+    Canvas {
+        width, height, across: (width + 7) / 8, limit: (31.0 * (1.0 - kept) + kept + 0.5).to_u32()
+        shown: [], opaque: false, before: Rect {}, way: .Whole, blocks: [], clear: [], any_clear: false
+    }
+}
+
+fn Canvas.whole(c: Canvas) -> Rect { Rect { x: 0, y: 0, width: c.width, height: c.height } }
+
+/// After the file had to take in a picture of one pixel (`File.stay`): that is then the rectangle stored last.
+fn Canvas.dotted(mut c: Canvas) { c.before = DOT }
+
+/// What the film stores of its next picture; nothing if that looks like the one before, which then stays longer. Whoever gets a patch
+/// must call `fill` with the same picture before the next `look`.
+fn Canvas.look(mut c: Canvas, rgba: [u8]) -> Option<Patch> {
+    assert rgba.len() == c.width * c.height * 4
+    if c.shown.is_empty() {
+        let blocks = c.across * ((c.height + 7) / 8)
+        c.blocks = Vec.zeroed_u8(blocks)
+        c.clear = Vec.zeroed_u8(blocks)
+        c.shown = Vec.zeroed_u8(rgba.len())
+        if all_opaque(rgba) {
+            c.way = .Whole
+            c.before = c.whole()
+            return .Some(Patch { at: c.before, blend: false, clears: false })
+        }
+    }
+    if c.opaque {
+        let around = Around { left: c.width, top: c.height }
+        if c.compare(rgba, mut around) {
+            if around.right == 0 { return .None }
+            c.way = .Blocks
+            c.before = around.snapped()
+            c.leave_out_close_blocks(c.before)
+            return .Some(Patch { at: c.before, blend: true, clears: false })
+        }
+    }
+    c.way = .Exact
+    c.look_exactly(rgba)
+}
+
+/// Fills the planes with the patch that `look` gave for this picture. From now on the film shows it.
+fn Canvas.fill(mut c: Canvas, rgba: [u8], patch: Patch, mut planes: Planes) {
+    match c.way {
+        .Whole => {
+            c.convert(rgba, patch.at, mut planes, false)
+            sys.bytes.copy(mut c.shown, rgba)
+            c.opaque = true
+        }
+        .Blocks => {
+            c.convert(rgba, patch.at, mut planes, c.any_clear)
+            keep_changed_blocks(mut c.shown, rgba, c.blocks, c.across, c.width * 4)
+        }
+        .Exact => {
+            c.convert_exactly(rgba, patch.at, mut planes)
+            sys.bytes.copy(mut c.shown, rgba)
+            c.opaque = all_opaque(rgba)
+        }
+    }
+}
+
+@inline(never)
+fn all_opaque(rgba: [u8]) -> bool {
+    let colours: simd<u32, 4> = std.simd.u32x4.splat(0x00ff_ffff)
+    let at: u64 = 0
+    while at + 64 <= rgba.len() {
+        let all = std.simd.u32x4.load(rgba, at) & std.simd.u32x4.load(rgba, at + 16) & std.simd.u32x4.load(rgba, at + 32) & std.simd.u32x4.load(rgba, at + 48)
+        if !((all | colours) == std.simd.u32x4.splat(0xffff_ffff)).all() { return false }
+        at += 64
+    }
+    while at < rgba.len() {
+        if rgba[at + 3] != 255 { return false }
+        at += 4
+    }
+    true
+}
+
+/// Notes what each block did since the picture before, which is opaque. False as soon as a pixel that changed isn't opaque.
+priv fn Canvas.compare(mut c: Canvas, rgba: [u8], mut around: Around) -> bool {
+    std.slice.fill(mut c.blocks, SAME)
+    let stride = c.width * 4
+    for y in 0..c.height {
+        let row = y / 8 * c.across
+        if !compare_row(c.shown[y * stride..(y + 1) * stride], rgba[y * stride..(y + 1) * stride], mut c.blocks.slice_mut(row, row + c.across), y, c.limit, mut around) { return false }
+    }
+    true
+}
+
+/// `level` in the three colours of each pixel, nothing in the alphas.
+@inline(always)
+fn in_colours(level: u8) -> simd<u8, 16> { std.simd.u8x16.from_array([level, level, level, 0, level, level, level, 0, level, level, level, 0, level, level, level, 0]) }
+
+/// How far two sets of bytes are apart.
+@inline(always)
+fn distance(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a.sat_sub(b) | b.sat_sub(a) }
+
+/// A bit for each byte of eight opaque pixels that is more than `most` away from the picture before.
+@inline(always) @overflow(wrap)
+fn seen(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>, most: simd<u8, 16>) -> u32 {
+    let none: simd<u8, 16> = std.simd.u8x16.splat(0)
+    ((distance(a, b).sat_sub(most) == none).bitmask() | (distance(c, d).sat_sub(most) == none).bitmask() << 16) ^ 0xffff_ffff
+}
+
+@inline(never) @overflow(wrap)
+priv fn compare_row(old: [u8], new: [u8], mut blocks: [u8], y: u64, limit: u32, mut around: Around) -> bool {
+    let n = std.num.min(old.len(), new.len())
+    let colours = in_colours(255)
+    let most = in_colours(limit.to_u8())
+    let at: u64 = 0
+    let here = false
+    while at + 64 <= n {
+        let a0 = std.simd.u8x16.load(old, at)
+        let a1 = std.simd.u8x16.load(old, at + 16)
+        let a2 = std.simd.u8x16.load(old, at + 32)
+        let a3 = std.simd.u8x16.load(old, at + 48)
+        let b0 = std.simd.u8x16.load(new, at)
+        let b1 = std.simd.u8x16.load(new, at + 16)
+        let b2 = std.simd.u8x16.load(new, at + 32)
+        let b3 = std.simd.u8x16.load(new, at + 48)
+        if (((a0 ^ b0) | (a1 ^ b1) | (a2 ^ b2) | (a3 ^ b3)) == std.simd.u8x16.splat(0)).all() {
+            at += 64
+            continue
+        }
+        if !(((b0 & b1 & b2 & b3) | colours) == std.simd.u8x16.splat(255)).all() { return false }
+        let block = at / 32
+        // Nothing more to learn from these two blocks once a pixel of this row is noted.
+        if here && blocks[block] == OTHER && blocks[block + 1] == OTHER && around.left <= at / 4 && around.right >= at / 4 + 16 {
+            at += 64
+            continue
+        }
+        if note_block(mut blocks, block, seen(a0, b0, a1, b1, most), mut around) { here = true }
+        if note_block(mut blocks, block + 1, seen(a2, b2, a3, b3, most), mut around) { here = true }
+        at += 64
+    }
+    while at < n {
+        let a = std.bytes.load_u32_le(old, at)
+        let b = std.bytes.load_u32_le(new, at)
+        if a != b {
+            if b >> 24 != 255 { return false }
+            let block = at / 32
+            if similar(a, b, limit) {
+                if blocks[block] == SAME { blocks[block] = CLOSE }
+            } else {
+                blocks[block] = OTHER
+                around.left = std.num.min(around.left, at / 4)
+                around.right = std.num.max(around.right, at / 4 + 1)
+                here = true
+            }
+        }
+        at += 4
+    }
+    if here {
+        around.top = std.num.min(around.top, y)
+        around.bottom = y + 1
+    }
+    true
+}
+
+/// Notes the columns of one row of a block. `bytes` has a bit for each byte that changed enough to be seen.
+@inline(always) @overflow(wrap)
+priv fn note_block(mut blocks: [u8], block: u64, bytes: u32, mut around: Around) -> bool {
+    if bytes == 0 {
+        if blocks[block] == SAME { blocks[block] = CLOSE }
+        return false
+    }
+    blocks[block] = OTHER
+    around.left = std.num.min(around.left, block * 8 + (bytes.trailing_zeros() / 4).to_u64())
+    around.right = std.num.max(around.right, block * 8 + 8 - (bytes.leading_zeros() / 4).to_u64())
+    true
+}
+
+/// `PixelsAreSimilar`: what shows little may differ more.
+@inline
+fn similar(a: u32, b: u32, limit: u32) -> bool {
+    let alpha = b >> 24
+    a >> 24 == alpha && apart(a & 255, b & 255) * alpha <= limit * 255 && apart(a >> 8 & 255, b >> 8 & 255) * alpha <= limit * 255 && apart(a >> 16 & 255, b >> 16 & 255) * alpha <= limit * 255
+}
+
+@inline
+priv fn apart(a: u32, b: u32) -> u32 { if a > b { a - b } else { b - a } }
+
+/// The blocks of the canvas that a patch may leave out: from the first block's end to the last block's begin. The first block never is one
+/// of them, also when the rectangle begins on its edge, because `FlattenSimilarBlocks` rounds past it.
+@derive(Copy)
+struct Inner { left: u64, right: u64, top: u64, bottom: u64 }
+
+fn Rect.inner(r: Rect) -> Inner { Inner { left: r.x / 8 + 1, right: (r.x + r.width) / 8, top: r.y / 8 + 1, bottom: (r.y + r.height) / 8 } }
+
+priv fn Canvas.leave_out_close_blocks(mut c: Canvas, at: Rect) {
+    std.slice.fill(mut c.clear, 0u8)
+    c.any_clear = false
+    let inner = at.inner()
+    for row in inner.top..inner.bottom {
+        for i in row * c.across + inner.left..row * c.across + inner.right {
+            if c.blocks[i] != OTHER {
+                c.clear[i] = 1
+                c.any_clear = true
+            }
+        }
+    }
+}
+
+/// Takes the blocks that changed over into `shown`, also where the change can't be seen.
+@inline(never)
+priv fn keep_changed_blocks(mut shown: [u8], rgba: [u8], blocks: [u8], across: u64, stride: u64) {
+    let first: u64 = 0
+    while first < shown.len() {
+        let row = first / (8 * stride) * across
+        let end = std.num.min(first + 8 * stride, shown.len())
+        let i: u64 = 0
+        while i < across {
+            if blocks[row + i] == SAME {
+                i += 1
+                continue
+            }
+            let from = i
+            while i < across && blocks[row + i] != SAME { i += 1 }
+            let to = std.num.min(i * 32, stride)
+            let at = first
+            while at < end {
+                copy_pixels(mut shown[at + from * 32..at + to], rgba[at + from * 32..at + to])
+                at += stride
+            }
+        }
+        first = end
+    }
+}
+
+/// `sys.bytes.copy`, but built into its caller: most stretches are a block or two long.
+@inline(always) @overflow(wrap)
+priv fn copy_pixels(mut to: [u8], from: [u8]) {
+    let n = std.num.min(to.len(), from.len())
+    let at: u64 = 0
+    while at + 32 <= n {
+        std.simd.u8x16.load(from, at).store(mut to, at)
+        std.simd.u8x16.load(from, at + 16).store(mut to, at + 16)
+        at += 32
+    }
+    while at + 4 <= n {
+        std.bytes.store_u32_le_slice(mut to, at, std.bytes.load_u32_le(from, at))
+        at += 4
+    }
+}
