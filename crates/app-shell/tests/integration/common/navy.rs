@@ -1115,6 +1115,7 @@ const FLEET: [Afloat; 5] = [
 const LATE: u64 = 23;
 const DAMAGED: u64 = 21;
 pub const PART_HITS: u32 = 1;
+pub const RECORDED_FUEL: i64 = SCALE / 4;
 pub const PART: &str = "zz_magazine";
 
 fn built_as(held: &Afloat) -> &'static str {
@@ -1367,6 +1368,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                         variant: held.variant,
                         live_ship: u8::from(held.ship == DAMAGED),
                         weapon_context: NavalShipWeaponContext {
+                            fuel: [RECORDED_FUEL, SCALE],
                             sources: if held.ship == DAMAGED {
                                 vec![NavalShipModifierSource {
                                     scope: SHIP_DAMAGE,

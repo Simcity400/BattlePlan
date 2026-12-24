@@ -1334,6 +1334,7 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!(joins, [(0, 0, 2), (navy::SEEN_AFTER.into(), navy::LINES_UP.into(), 1)], "a ship that joined later joins at the hour it did and lines up as long: {forces:#?}");
     assert!(forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).all(|group| group["experience"] == navy::RECORDED_EXPERIENCE), "crews are as experienced as they were: {forces:#?}");
     assert!(forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).all(|group| group["crew"] == navy::RECORDED_CREW), "ships are as short of crew as they were: {forces:#?}");
+    assert_eq!(forces[0]["fuel"], navy::RECORDED_FUEL, "a task force on no mission is as short of fuel as its ships were in the battle: {forces:#?}");
     let report = bench.sim("run", &["battle 0"])["report"].clone();
     assert_eq!(report["problems"], gaps(&setup), "nothing is missing but what the recording does not hold");
     let ships = [0, 1].map(|side: usize| classes(&report, side).iter().map(|class| (class["name"].as_str().unwrap(), class["count"].as_u64().unwrap())).collect::<Vec<_>>());
