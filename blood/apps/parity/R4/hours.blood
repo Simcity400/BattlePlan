@@ -511,5 +511,7 @@ priv fn end_run_of(container: record.file.Container, path: str, pins: [(u32, Vec
     let rebuilt = writer.rebuild(container, mut store) { mut store => { for (id, text) in pins { let _ = try store.strings.pin(id, text) } } }?
     out.push_str(if rebuilt is .GoesOn { "goes on\n" } else { "retires\n" })
     dump(mut store, mut out)
+    // Rust lets go of the note of a compaction that had begun as soon as it takes a recording up, ours when the compactions end.
+    writer.file.forget_begun()
     writer.finish_run(b"")?
 }
