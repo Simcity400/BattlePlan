@@ -169,17 +169,17 @@ priv fn EventChunk.read(body: Cursor, chunk: u64, events: u64, replay: Replay) -
     let c = body
     let runs = read_key_runs(mut c, chunk, events, BUNDLE)?
     let hours = read_hours(mut c, mut runs, events, replay, BUNDLE)?
-    let (masks, any): (Vec<u64>, Vec<u64>) = (Vec.with_capacity(events), Vec.with_capacity(runs.len()))
-    let present: u64 = 0
+    let Varints { read, refused } = c.varints(events)
+    if refused is .Some(why) { fail why }
+    let masks = move read
+    let any: Vec<u64> = Vec.with_capacity(runs.len())
+    let (present, from): (u64, u64) = (0, 0)
     for run in runs {
         let own: u64 = 0
-        for _ in 0..run.changes {
-            let mask = c.varint()?
-            own |= mask
-            masks.push(mask)
-        }
+        for mask in masks.view_of()[from..from + run.changes] { own |= mask }
         present |= own
         any.push(own)
+        from += run.changes
     }
     EventChunk { runs, any, hours, masks, present, planes: c.position() }
 }
@@ -229,25 +229,27 @@ struct ColumnEvents {
     hours: Vec<i32>
 }
 
+@overflow(wrap)
 priv fn EventChunk.column(events: EventChunk, wanted: u64, upto: i32) -> ColumnEvents {
-    let own = ColumnEvents { runs: Vec.with_capacity(events.runs.len()), hours: [] }
-    let from: u64 = 0
+    // One place more, because an event of another column is written as well, and then written over.
+    let own = ColumnEvents { runs: Vec.with_capacity(events.runs.len()), hours: Vec.filled(events.hours.len() + 1, 0i32) }
+    let (from, picked): (u64, u64) = (0, 0)
     for i in 0..events.runs.len() {
-        let run = events.runs[i]
-        let to = from + run.changes
+        let to = from + events.runs[i].changes
         if events.any[i] >> wanted & 1 == 1 {
-            let picked = KeyRun { row: run.row, changes: 0, due: 0 }
+            let (begins, due): (u64, u64) = (picked, 0)
             for at in from..to {
-                if events.masks[at] >> wanted & 1 == 0 { continue }
                 let hour = events.hours[at]
-                own.hours.push(hour)
-                picked.changes += 1
-                if hour <= upto { picked.due += 1 }
+                let is_own = events.masks[at] >> wanted & 1
+                own.hours[picked] = hour
+                picked += is_own
+                due += if hour <= upto { is_own } else { 0 }
             }
-            own.runs.push(picked)
+            own.runs.push(KeyRun { row: events.runs[i].row, changes: picked - begins, due })
         }
         from = to
     }
+    own.hours.truncate(picked)
     own
 }
 
