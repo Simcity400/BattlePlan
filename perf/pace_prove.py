@@ -137,6 +137,7 @@ def prove_rows(check):
         check(f"{row['name']}, {what}: how it ends", told["code"], NOT_MET if wanted else COUNTS, 0)
 
     fails("a run that is right", set(), ordinary, 0.8)
+    check(f"{ordinary['name']}, a control of 1.05: how it ends", tell(Run(row_run(ordinary, 0.8, control=1.05)), quiet)["code"], FOR_NOTHING, 0)
     fails("Rust ten times slower than its baseline", {"a tenth of the baseline"}, ordinary, 10, ratio=0.0865)
     fails("a seventh of Rust", {"a tenth of Rust"}, ordinary, 0.5, ratio=0.15)
     fails("0.099 of Rust, give or take", {"a tenth of Rust"}, ordinary, 0.5, ratio=0.098, starts_scatter=0.06)
@@ -152,6 +153,7 @@ def prove_rows(check):
     fails("all cores", {"held to four cores"}, ordinary, 0.8, cores=0)
     fails("half of Rust and below 4 ms", set(), drag, 3, ratio=0.5)
     fails("3.95 ms, give or take", {"the goal"}, drag, 3, ratio=0.633, starts_scatter=0.06)
+    fails("a control of 1.05, where the ratio is not judged", set(), drag, 3, ratio=0.5, control=1.05)
     fails("9 ms in every tenth frame", {"the goal"}, drag, 3, ratio=0.3, tail=(1.0, 5.0))
     fails("ten times the old baseline, which stood still", set(), still, 100, ratio=0.09)
     fails("a fifth of Rust", {"a tenth of Rust"}, still, 1, ratio=0.2)

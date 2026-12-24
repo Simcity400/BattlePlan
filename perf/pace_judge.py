@@ -263,8 +263,10 @@ def faults_of(run):
 def tell(run, say=print):
     """Prints what a run says. Gives back the figures, with `code`: how the command ends."""
     note, clock = run.note, run.clock
+    row = row_named(note["row"]) if note["row"] else {}
     kept = [one for one in (f"on {note['cores']} cores" if note["cores"] else "", "the cache emptied before each round" if note["emptied"] else "") if one]
-    say(f"\n{note['name'] or 'operation ' + str(note['operation'])}, input {note['input']}, by the {clock} clock{f', the {run.share:.0%} percentile' if run.share else ''}, "
+    place = f", the {note['at']}th percentile" if run.share else ""
+    say(f"\n{note['name'] or 'operation ' + str(note['operation'])}, input {note['input']}, by the {clock} clock{place}, "
         f"{len(run.groups)} starts, {len(run.pairs)} pairs, turns of {note['count']} rounds{''.join(', ' + one for one in kept)} ({note['began']})")
     faults, lines = faults_of(run)
     for line in lines:
@@ -279,8 +281,7 @@ def tell(run, say=print):
     point, low, high = run.ratio("control", "rust")
     good = 1 - CONTROL_WITHIN <= low and high <= 1 + CONTROL_WITHIN
     say(f"  control      Rust / Rust  {point:.4f}  [{low:.4f}, {high:.4f}]  {'within' if good else 'NOT within'} {CONTROL_WITHIN:.0%}")
-    if not good:
-        faults.append("the control is not 1")
+    unsure = [] if good else ["the control is not 1"]
     for plain in ("rust", "blood"):
         if plain + "_added" not in run.sides:
             continue
@@ -291,7 +292,11 @@ def tell(run, say=print):
         good = 1 - within <= low and high <= 1 + within
         say(f"  added {plain:<6} {shown(ns)} asked, {shown(point * ns)} read back  [{shown(low * ns)}, {shown(high * ns)}]  {'found' if good else 'NOT found'}")
         if not good:
-            faults.append(f"what was added to {plain} is not read back")
+            (unsure if plain == "rust" else faults).append(f"what was added to {plain} is not read back")
+    if row.get("goal_ms") and unsure:
+        say("  the ratio proves nothing here, but this row has a goal of its own that does not go by it: " + "; ".join(unsure))
+    else:
+        faults += unsure
     floors(run, say)
     result = {"name": note["name"], "row": note["row"], "clock": clock, "emptied": note["emptied"], "faults": faults, "exact_rust": run.behind("rust")[0]}
     if note["blood"]:
@@ -316,7 +321,6 @@ def tell(run, say=print):
                 if is_untold(least["passed"], least[clock]):
                     say(f"  A WAIT THAT NOBODY TOLD OF, or a full computer: {side} never passed a round in less than {shown(least['passed'])}, its {clock} says {shown(least[clock])}")
         if note["row"] and not faults:
-            row = row_named(note["row"])
             result["conditions"] = {name: held[0] for name, held in say_conditions(conditions(run, row, result), say).items()}
     result["code"] = FOR_NOTHING if faults else COUNTS if all(result.get("conditions", {"": True}).values()) else NOT_MET
     say("  THIS RUN COUNTS FOR NOTHING: " + "; ".join(faults) if faults else f"  this run counts{'' if 'conditions' not in result else ', and the row holds in it' if result['code'] == COUNTS else ', and THE ROW DOES NOT HOLD in it'}")

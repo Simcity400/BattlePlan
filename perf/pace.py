@@ -44,7 +44,8 @@ only if
     card a tenth more layers,
     the clocks of all five go at the same rate within half a percent (all are converted by the middle one), and no thread ran longer
     than the time that passed.
-Otherwise it says so and ends with 3.
+Otherwise it says so and ends with 3. A row with a goal in milliseconds is judged by Blood's length alone: there the control and
+what was added to Rust are only told.
 
 With `--row` the run is held against that row of operations.toml: on four cores with two threads each, by the chain, at the
 row's percentile, a cold row without a round to warm up. It ends with 4 when the row does not hold in it, that is unless
