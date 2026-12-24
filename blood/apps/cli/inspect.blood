@@ -9,6 +9,7 @@ struct CharacterQuery {
 
 const INSPECT_USAGE: str = "battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>"
 
+// Columns of `Characters` and, the last one, of `LexicalTokens`.
 const COUNTRY: u64 = 0
 const NAME: u64 = 4
 const TOKEN: u64 = 5
@@ -17,24 +18,7 @@ const TEMPLATE_TAG: u64 = 7
 const TEMPLATE_FILE: u64 = 8
 const TEMPLATE_LINE: u64 = 9
 const TEMPLATE_GENERATED: u64 = 10
-
 const LITERAL: u64 = 0
-
-priv fn columns(named: Vec<(str, record.file.ColumnKind)>) -> Vec<record.hour.SchemaColumn> { [record.hour.SchemaColumn { name: name.clone(), kind } for (name, kind) in named] }
-
-priv fn characters_schema() -> record.hour.TableSchema {
-    record.hour.TableSchema {
-        name: "Characters"
-        id: 72
-        columns: columns([
-            ("country", .Number), ("name_token_id", .Number), ("roster", .Number), ("ordinal", .Number),
-            ("name", .Bytes), ("token", .Bytes), ("template_present", .Number), ("template_tag", .Number),
-            ("template_file", .Bytes), ("template_line", .Number), ("template_generated", .Number), ("gender", .Number),
-        ])
-    }
-}
-
-priv fn tokens_schema() -> record.hour.TableSchema { record.hour.TableSchema { name: "LexicalTokens", id: 121, columns: columns([("literal", .Bytes)]) } }
 
 /// What `dev inspect` prints, up to its closing line.
 fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
@@ -48,7 +32,7 @@ fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, st
         fail Failed { message: "branch ${query.branch}, hour ${query.hour} is a gap: ${recording.records.gap_reason(query.branch, query.hour)}" }
     }
     if query.needle.is_empty() { fail Failed { message: "--characters needs a nonempty substring" } }
-    let tables = record.hour.rows(recording, record.hour.Kept.nothing(), run, [characters_schema(), tokens_schema()], query.hour)
+    let tables = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.Characters, .LexicalTokens], query.hour)
     match tables[0] {
         .Ok(characters) => print_characters(characters, tables[1], query)
         .Err(refused) => fail Failed { message: refused.told_at(query.hour) }
