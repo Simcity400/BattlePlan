@@ -2,10 +2,10 @@
 namespace parity_f1
 
 struct Failed { message: str }
-struct Asked { recording: str, hours: str, only: str, out: str, full: bool, fresh: bool, branch: u64, rounds: u64, far: bool }
+struct Asked { recording: str, hours: str, only: str, out: str, full: bool, fresh: bool, branch: u64, rounds: u64, image: str }
 
 const USAGE: str = "charts RECORDING --hours FILE --only DATASET,.. --out DIR [--full on] [--fresh on]
-logs FOLDER --out DIR\ncost RECORDING --only DATASET[+REACH],.. --branch N --rounds N [--far on]"
+logs FOLDER --out DIR\ncost RECORDING --only DATASET[+REACH],.. --branch N --rounds N\nstates RECORDING ..  as charts\nheld RECORDING --hours FILE --only DATASET,.."
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
@@ -16,7 +16,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             match args[0] {
                 "charts" => charts(asked)?
                 "logs" => logs(asked)?
-                "cost" => cost(asked)?
+                "cost" => {
+                    let text = if asked.image.is_empty() { "" } else { std.sys.Fs.read_text("${asked.image}/image.txt") catch { _ => fail Failed { message: "${asked.image} holds no image.txt" } } }
+                    provide { sys.process.Native, Pictured(move Image.read(text)) } { cost(asked)? }
+                }
+                "states" => states(asked)?
+                "held" => held(asked)?
                 _ => fail Failed { message: USAGE }
             }
         }
@@ -28,7 +33,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     0
 }
 priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
-    let asked = Asked { recording: args[1].clone(), hours: "", only: "", out: "", full: false, fresh: false, branch: 0, rounds: 0, far: false }
+    let asked = Asked { recording: args[1].clone(), hours: "", only: "", out: "", full: false, fresh: false, branch: 0, rounds: 0, image: "" }
     let at: u64 = 2
     while at + 1 < args.len() {
         let word = args[at + 1].clone()
@@ -37,8 +42,8 @@ priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
             "--only" => asked.only = word
             "--out" => asked.out = word
             "--full" => asked.full = word == "on"
+            "--image" => asked.image = word
             "--fresh" => asked.fresh = word == "on"
-            "--far" => asked.far = word == "on"
             "--branch" => asked.branch = std.num.parse_u64(word) ?? 0
             "--rounds" => asked.rounds = std.num.parse_u64(word) ?? 0
             _ => fail Failed { message: "${args[at]} is no option" }

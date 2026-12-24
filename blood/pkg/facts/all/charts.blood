@@ -22,7 +22,8 @@ priv fn chart(on: record.file.Recording, kept: record.hour.Kept, line: record.ho
         given.lines.hour = hour
         return false
     }
-    if !same { given.lines = facts.kit.Lines.nothing(hour) }
+    // What could not be read is looked for again.
+    if !same || given.lines.lost { given.lines = facts.kit.Lines.nothing(hour) }
     given.dataset = dataset
     given.line = line.id
     given.reach = reach
@@ -30,15 +31,17 @@ priv fn chart(on: record.file.Recording, kept: record.hour.Kept, line: record.ho
     let frame = reach.at(began, ended, hour)
     let edge = std.num.max(facts.kit.step_start(facts.kit.step_of(frame.last, frame.shift), frame.shift), began.to_i64()).to_i32()
     make_blocks(on, kept, line, dataset, frame, edge, mut given.lines)?
-    if given.lines.edge != edge || given.lines.frame.shift != frame.shift || given.lines.version == 0 { open_step(on, kept, line, dataset, frame.shift, edge, mut given.lines)? }
+    let first = if edge > began { edge - 1 } else { edge }
+    if !given.lines.open_for.holds(first) || !given.lines.open_for.holds(frame.last) { open_step(on, kept, line, dataset, frame.shift, edge, mut given.lines)? }
     let settled = if reach.zoom is .Some(zoom) { hour >= zoom.1 } else { false }
+    given.lines.drop_far(frame)
     given.lines.hour = hour
     given.lines.frame = frame
     given.lines.edge = edge
     given.lines.began = began
     given.lines.steps = (facts.kit.step_of(edge, frame.shift) - facts.kit.step_of(frame.first, frame.shift)).to_u64()
     // Behind the end of a zoomed stretch nothing changes any more.
-    given.lines.held = if settled { record.hour.Held { from: std.num.max(frame.last, began), until: std.i32.MAX } } else { record.hour.Held.at(hour) }
+    given.lines.held = if given.lines.lost { facts.kit.no_hour(hour) } else if settled { record.hour.Held { from: std.num.max(frame.last, began), until: std.i32.MAX } } else { record.hour.Held.at(hour) }
     true
 }
 
@@ -52,42 +55,45 @@ priv fn draw(on: record.file.Recording, kept: record.hour.Kept, line: record.hou
     }
 }
 
+/// How many hours are worth a job of their own: about half a year.
+priv const JOB_SHIFT: u32 = 12
 /// Makes the blocks that the frame needs and that are not there: from those of shorter steps where there are such, else from the
 /// recording, side by side.
 priv fn make_blocks(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, dataset: Dataset, frame: facts.kit.Frame, edge: i32, mut lines: facts.kit.Lines) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let across = std.num.max(facts.kit.BLOCK_SHIFT, frame.shift)
-    let (began, ended) = (line.stretches[0].first, line.through())
-    let lacking: Vec<i64> = []
-    if edge > frame.first {
-        for at in facts.kit.step_of(frame.first, across)..=facts.kit.step_of(edge - 1, across) {
-            if lines.has_block(at, frame.shift) { continue }
-            if frame.shift <= facts.kit.BLOCK_SHIFT && lines.coarsen(at, frame.shift) { continue }
-            lacking.push(at)
-        }
+    if edge <= frame.first { return }
+    let across = frame.shift + facts.kit.BLOCK_STEPS
+    let within = (line.stretches[0].first, line.through())
+    let jobs: Vec<(i64, i64)> = []
+    for at in facts.kit.step_of(frame.first, across)..=facts.kit.step_of(edge - 1, across) {
+        if lines.has_block(at, frame.shift) || lines.coarsen(at, frame.shift, within) { continue }
+        let last = jobs.len()
+        if last > 0 && jobs[last - 1].1 + 1 == at && facts.kit.step_start(at + 1 - jobs[last - 1].0, across) <= 1i64 << JOB_SHIFT.to_i64() { jobs[last - 1].1 = at } else { jobs.push((at, at)) }
     }
-    if lacking.is_empty() { return }
-    let made = std.tasks.par_map(lacking) { at => try block_of(on, kept, line, dataset, frame.shift, at, (began, ended)) }
+    if jobs.is_empty() { return }
+    let made = std.tasks.par_map(jobs) { job => try blocks_of(on, kept, line, dataset, frame.shift, job, within) }
     for result in move made {
         match move result {
-            .Ok(block) => lines.take_block(move block)
+            .Ok(points) => lines.take_blocks(move points)
             .Err(why) => fail why
         }
     }
 }
-priv fn block_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, dataset: Dataset, shift: u32, at: i64, within: (i32, i32)) -> facts.kit.Points needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let across = std.num.max(facts.kit.BLOCK_SHIFT, shift)
-    let first = std.num.max(facts.kit.step_start(at, across), within.0.to_i64()).to_i32()
-    let last = std.num.min(facts.kit.step_start(at + 1, across) - 1, within.1.to_i64()).to_i32()
+priv fn blocks_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, dataset: Dataset, shift: u32, job: (i64, i64), within: (i32, i32)) -> facts.kit.Points needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let across = shift + facts.kit.BLOCK_STEPS
+    let first = std.num.max(facts.kit.step_start(job.0, across), within.0.to_i64()).to_i32()
+    let last = std.num.min(facts.kit.step_start(job.1 + 1, across) - 1, within.1.to_i64()).to_i32()
     let points = facts.kit.Points.new(first, last, .Some(shift))
     draw(on, kept, line, dataset, first, last, mut points)?
     points
 }
-/// The hours of the step that is not over at the asked hour, one by one, to its end.
+/// The hours of the step that is not over at the asked hour, one by one, to its end. Steps are taken together up to 64 hours, so that a
+/// chart that shows each hour is not read anew in every one.
 priv fn open_step(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, dataset: Dataset, shift: u32, edge: i32, mut lines: facts.kit.Lines) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let began = line.stretches[0].first
-    let first = if edge > began { edge - 1 } else { edge }
-    let last = std.num.min(facts.kit.step_start(facts.kit.step_of(edge, shift) + 1, shift) - 1, line.through().to_i64()).to_i32()
+    let across = std.num.max(shift, facts.kit.BLOCK_STEPS)
+    let step = facts.kit.step_of(edge, across)
+    let first = std.num.max(facts.kit.step_start(step, across) - 1, line.stretches[0].first.to_i64()).to_i32()
+    let last = std.num.min(facts.kit.step_start(step + 1, across) - 1, line.through().to_i64()).to_i32()
     let points = facts.kit.Points.new(first, last, .None)
     draw(on, kept, line, dataset, first, last, mut points)?
-    lines.take_open(move points, edge)
+    lines.take_open(move points)
 }
