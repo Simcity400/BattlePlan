@@ -46,6 +46,33 @@ test "an arrow's numbers count along its picture" {
     assert arrow_block(matrix, ArrowPhase { grown: 20.0f32 }, way, 0.0f32, 0.0f32)[16] == 20.0f32
 }
 
+test "beside an end of the map arrows are drawn for each of its copies" {
+    provide { sys.maths.C } {
+        // Over the east end: the map's west begins behind it.
+        let camera = over(5600.0f32, 1024.0f32, 300.0f32)
+        let views: Vec<MovingSight> = []
+        for own in map.base.views(camera, SCREEN) { views.push(MovingSight { matrix: own.view_projection(SCREEN), sides: map.base.side_planes(own, SCREEN) }) }
+        assert views.len() == 2
+        let way = map.cards.WayArrow { unit: .Division(1), province: 5, style: .Move, start: 0, end: 4, length: 20.0f32, filled: 10.0f32, free: 4.0f32 }
+        let west = MovingArrow { way, points: [], strip: ArrowStrip { low: [20.0f32, 10.0f32, 1000.0f32], high: [60.0f32, 10.0f32, 1040.0f32], length: 40.0f32 }, serial: 1, is_seen: true }
+        let across = MovingArrow { way, points: [], strip: ArrowStrip { low: [-30.0f32, 10.0f32, 1000.0f32], high: [40.0f32, 10.0f32, 1040.0f32], length: 40.0f32 }, serial: 2, is_seen: true }
+        let hidden = MovingArrow { way, points: [], strip: ArrowStrip { low: [20.0f32, 10.0f32, 1000.0f32], high: [60.0f32, 10.0f32, 1040.0f32], length: 40.0f32 }, serial: 3 }
+        let own = MovingArrows { arrows: [west, across, hidden] }
+        let given = MovingGiven { camera, views, delta: 0.0f32, jumps: true, backwards: false }
+        let constants = map.base.Constants {}
+        constants.begin()
+        assert own.lay(given, mut constants)
+        // The map's own camera sees the one that runs over the end, a map farther east. Its copy sees both where they are.
+        assert own.draws == [MovingDraw { view_: 0, arrow: 1, block: 0 }, MovingDraw { view_: 1, arrow: 0, block: 256 }, MovingDraw { view_: 1, arrow: 1, block: 512 }].to_vec()
+        assert constants.number(0, 96) == 5632.0f32 && constants.number(256, 96) == 0.0f32 && constants.number(256, 0) == views[1].matrix[0][0]
+        constants.begin()
+        assert !own.lay(given, mut constants)
+        own.arrows[0].is_seen = false
+        constants.begin()
+        assert own.lay(given, mut constants) && own.draws.len() == 2 && own.draws[1].block == 256
+    }
+}
+
 test "which arrows stay from hour to hour" {
     let values = flat_ground()
     let heights = map.base.HeightField { width: 64, height: 64, values }
@@ -58,24 +85,53 @@ test "which arrows stay from hour to hour" {
     for x in [8.0f32, 10.0f32, 20.0f32, 30.0f32] { ways.points.push([x, 10.0f32, 32.0f32]) }
     let way = map.cards.WayArrow { unit: .Division(1), province: 5, style: .Attack, start: 0, end: 4, length: 20.0f32, filled: 10.0f32, free: 4.0f32 }
     ways.arrows = [way, map.cards.WayArrow { unit: .Division(2), style: .Move, ..way }, map.cards.WayArrow { unit: .Division(3), style: .Retreat, ..way }]
-    own.take(looks, ways, ShownHour { line: 1, hour: 10, viewer: .Some(4) }, heights, 64.0f32)
+    own.take(looks, ways, ShownHour { line: 1, hour: 10, viewer: .Some(4) }, false, heights)
     // Kind after kind as the files have them, and what cannot be drawn is told.
     assert own.arrows.len() == 2 && own.arrows[0].way.unit == .Division(2) && own.is_due && own.notes == ["selected movement arrow Division(3) (retreatArrow): no picture"].to_vec()
     own.arrows[1].phase.grown = 7.0f32
     own.is_due = false
     // The same way an hour later goes on, with another length of what is filled.
     ways.arrows = [map.cards.WayArrow { filled: 12.0f32, ..way }]
-    own.take(looks, ways, ShownHour { line: 1, hour: 11, viewer: .Some(4) }, heights, 64.0f32)
+    own.take(looks, ways, ShownHour { line: 1, hour: 11, viewer: .Some(4) }, false, heights)
     assert own.arrows.len() == 1 && own.arrows[0].phase.grown == 7.0f32 && own.arrows[0].way.filled == 12.0f32 && own.is_due
     // Another kind of arrow over the same way goes on growing, another way does not.
     ways.arrows = [map.cards.WayArrow { style: .Support, ..way }]
-    own.take(looks, ways, ShownHour { line: 1, hour: 12, viewer: .Some(4) }, heights, 64.0f32)
+    own.take(looks, ways, ShownHour { line: 1, hour: 12, viewer: .Some(4) }, false, heights)
     assert own.arrows[0].phase.grown == 7.0f32 && own.arrows[0].serial == 3
     ways.points[2] = [22.0f32, 10.0f32, 32.0f32]
-    own.take(looks, ways, ShownHour { line: 1, hour: 13, viewer: .Some(4) }, heights, 64.0f32)
+    own.take(looks, ways, ShownHour { line: 1, hour: 13, viewer: .Some(4) }, false, heights)
     assert own.arrows[0].phase.grown == 0.0f32
     // An hour back everything begins anew.
     own.arrows[0].phase.grown = 7.0f32
-    own.take(looks, ways, ShownHour { line: 1, hour: 12, viewer: .Some(4) }, heights, 64.0f32)
+    own.take(looks, ways, ShownHour { line: 1, hour: 12, viewer: .Some(4) }, false, heights)
     assert own.arrows[0].phase.grown == 0.0f32
+}
+
+test "a step of a drag draws the arrows in the order of their ways, whatever was there before" {
+    let values = flat_ground()
+    let heights = map.base.HeightField { width: 64, height: 64, values }
+    let looks = MovingLooks { styles: [], speed: 1.0f32, cutoff: 800.0f32, held: [] }
+    let own = MovingArrows {}
+    for _ in 0..WAY_STYLES {
+        looks.styles.push(.Ok(MovingStyle { order: 1, size: 0.5f32, effect: .None, pictures: [] }))
+        own.passes.push(MovingPass { tied: [], stencil: 0, order: 1 })
+    }
+    let ways = map.cards.WayArrows.new()
+    for x in [8.0f32, 10.0f32, 20.0f32, 30.0f32, 40.0f32] { ways.points.push([x, 10.0f32, 32.0f32]) }
+    let one = map.cards.WayArrow { unit: .Division(1), province: 5, style: .Move, start: 0, end: 4, length: 20.0f32, filled: 10.0f32, free: 4.0f32 }
+    let two = map.cards.WayArrow { unit: .Division(2), start: 1, end: 5, ..one }
+    ways.arrows = [one, two]
+    own.take(looks, ways, ShownHour { line: 1, hour: 10, viewer: .Some(4) }, false, heights)
+    let nobody = MovingGiven { camera: over(20.0f32, 32.0f32, 300.0f32), views: [], delta: 0.0f32, jumps: true, backwards: false }
+    let constants = map.base.Constants {}
+    // Four points are one stretch: twenty steps and one behind the last, two corners each.
+    assert own.lay(nobody, mut constants) && own.arrows[1].first == 42
+    own.is_due = false
+    // The same two the other way round: while the campaign plays the older one stays below, in a drag the ways decide.
+    ways.arrows = [two, one]
+    own.take(looks, ways, ShownHour { line: 1, hour: 11, viewer: .Some(4) }, false, heights)
+    assert own.arrows[0].way.unit == .Division(1) && !own.lay(nobody, mut constants)
+    own.take(looks, ways, ShownHour { line: 1, hour: 12, viewer: .Some(4) }, true, heights)
+    // Nothing of them is worked out again, and the corners are written because they lie in another order.
+    assert own.arrows[0].way.unit == .Division(2) && !own.is_due && own.arrows[0].strip.corners.len() == 42 * CORNER_WORDS && own.lay(nobody, mut constants)
 }

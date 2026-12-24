@@ -66,8 +66,8 @@ struct FinishGiven {
     light: DayNight
     /// For each box of the map how wintry it is there (`SnowHour`), or none where nobody knows.
     snow: [Option<f32>]
-    /// The seconds since the picture before. None when this one is by itself, as in a drag: then the eye is used to it at once, and the tables are blended
-    /// for exactly this hour.
+    /// The seconds since the picture before by the clock of idle figures (`Clocks.ambient`). None when this one is by itself, as in a drag, when it is the
+    /// first of a film, and when that clock has not gone on since: then the eye is used to it at once, and the tables are blended for exactly this hour.
     since: Option<f32>
     /// Whether the player has the finish switched on (`MapGraphics.postfx`).
     shows: bool
@@ -475,8 +475,9 @@ fn FinishView.lost(mut own: FinishView) {
     own.is_fresh = true
 }
 
-/// Lets go of the targets, whose memory the card keeps for as long as a pass is tied to them. Before they are released: a picture that is made later may get
-/// the number of one that is gone, and `bind` could not tell the two apart.
+/// Lets go of the targets, whose memory the card keeps for as long as a pass is tied to them. Call it before targets are released, whichever come after them: a
+/// picture that is made later may get the number of one that is gone, and `bind` could not tell the two apart. That new targets are made first is not
+/// enough, for with the finish switched off, or without shadows, a pass stays tied to those of long ago.
 fn FinishView.untie(mut own: FinishView) needs { wgpu.Gpu } {
     for tied in mut own.passes { tied.release() }
     for tied in mut own.blurs { tied.release() }
@@ -542,14 +543,18 @@ fn Copier.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Copier needs { wg
     errdefer sampler.release()
     let module = card.new_wgsl("post", COPY)?
     defer module.release()
-    let first = copy_pipeline(card, layout, module, GROUND_FORMAT)?
+    let first = copy_pipeline(card, layout, module, GROUND_FORMAT, wgpu.WRITE_ALL)?
     errdefer first.release()
-    let second = copy_pipeline(card, layout, module, format)?
+    let second = copy_pipeline(card, layout, module, format, WRITE_COLORS)?
     Copier { slots, layout, sampler, pipelines: [first, second] }
 }
 
-priv fn copy_pipeline(card: wgpu.Card, layout: wgpu.PipelineLayout, module: wgpu.ShaderModule, format: wgpu.TextureFormat) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    card.new_render_pipeline(wgpu.RenderAsk { label: "post copy", layout, vertex: wgpu.Stage { module, entry: "vertex_main" }, fragment: .Some(wgpu.Stage { module, entry: "copy_main" }), targets: [wgpu.ColorTarget { format }] })?
+/// Red, green and blue. The scene's fourth number says how strongly something glows, and in a window that would be how clear it is. The game's own
+/// last pass writes no more either.
+priv const WRITE_COLORS: u64 = 7
+
+priv fn copy_pipeline(card: wgpu.Card, layout: wgpu.PipelineLayout, module: wgpu.ShaderModule, format: wgpu.TextureFormat, mask: u64) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_render_pipeline(wgpu.RenderAsk { label: "post copy", layout, vertex: wgpu.Stage { module, entry: "vertex_main" }, fragment: .Some(wgpu.Stage { module, entry: "copy_main" }), targets: [wgpu.ColorTarget { format, mask }] })?
 }
 
 fn Copier.see(mut copier: Copier, card: wgpu.Card, picture: wgpu.TextureView) needs { wgpu.Gpu } fails { wgpu.CardFault } {

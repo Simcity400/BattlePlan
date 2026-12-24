@@ -81,7 +81,7 @@ fn LightGlide.go(mut glide: LightGlide, hour: i32, goal: DayNight, time: f64, in
 /// Sets the light where it ends up, so that the next picture that glides begins there.
 fn LightGlide.stand(mut glide: LightGlide, hour: i32, light: DayNight, time: f64) { glide = LightGlide { shown: .Some(GlidingLight { hour, light, time }), changed_at: time } }
 
-/// How many seconds the game takes for an hour at each of its five speeds (`NGame.GAME_SPEED_SECONDS`).
+/// How many seconds the game takes for an hour at each of its five speeds (`NGame.GAME_SPEED_SECONDS`), by the recording's own rules (`basis.rules`).
 @derive(Copy, Eq)
 pub struct GameSpeeds { pub seconds: [f64; 5] }
 pub fn GameSpeeds.read(defines: content.defines_values.Defines) -> GameSpeeds fails { content.Failure } {

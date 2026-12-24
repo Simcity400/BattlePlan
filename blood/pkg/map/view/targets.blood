@@ -197,7 +197,8 @@ pub linear struct Targets {
     pub shape: ViewShape
     /// By `Canvas`. None for what this shape does not need, or no picture has needed yet.
     held: Vec<Option<map.base.CardPicture>>
-    /// Another number for each set of targets: what was tied to those before has to be tied anew.
+    /// Another number for each set of targets: what was tied to those before has to be tied anew. The view counts it up when it takes a set (`give_targets`);
+    /// `open` always leaves 0.
     version: u64 = 0
 }
 

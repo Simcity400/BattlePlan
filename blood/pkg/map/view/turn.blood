@@ -156,6 +156,7 @@ pub struct ShownHour { pub line: u64, pub hour: i32, pub viewer: Option<u32> }
 pub fn went(before: Option<ShownHour>, now: ShownHour, is_sought: bool, line: record.hour.Line) -> Went {
     let .Some(last) = before else { return .Anew }
     if is_sought || last.line != now.line || last.hour > now.hour { return .Anew }
-    for gap in line.gaps { if gap.last > last.hour && gap.first < now.hour { return .Anew } }
+    // Between two sessions that follow each other the line has a gap without an hour, which is none.
+    for gap in line.gaps { if gap.first <= gap.last && gap.last > last.hour && gap.first < now.hour { return .Anew } }
     if last.viewer == now.viewer { .On } else { .OnForAnother }
 }
