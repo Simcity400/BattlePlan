@@ -1,0 +1,14 @@
+{
+ "about": "A country event with the option that was chosen",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "event-feed/default"],
+  ["app", "widget", "Event Feed", "--expand"],
+  {"row": "House hearings into Presidential misconduct", "in": "Event Feed"},
+  {"keep": "event"}
+ ]
+}

@@ -1,16 +1,55 @@
+/// An operation under way, `COperationInstance`.
 namespace engine.equipment
 
-pub const OperationInstance.DEFINITION: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x48 }
-pub const OperationInstance.DESCRIPTION_MAX_LENGTH: u64 = 0x7fffffffffffffff
-pub const OperationInstance.EFFECT_DESCRIPTION: engine.memory.Field<OperationInstance, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
+pub const OperationInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a38fc0 }
 pub const OperationInstance.HANDLE: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x8 }
+const OperationInstance.PREPARATION_CURRENT: engine.memory.Field<OperationInstance, i64> = engine.memory.Field { offset: 0x30 }
+const OperationInstance.PREPARATION_REQUIRED: engine.memory.Field<OperationInstance, i64> = engine.memory.Field { offset: 0x38 }
+const OperationInstance.AUTO_REPEAT: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x41 }
+pub const OperationInstance.TERMINAL: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x42 }
+pub const OperationInstance.DEFINITION: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x48 }
 pub const OperationInstance.OWNER_COUNTRY: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x50 }
 pub const OperationInstance.TARGET_COUNTRY_ID: engine.memory.Field<OperationInstance, u32> = engine.memory.Field { offset: 0x58 }
-pub const OperationInstance.TARGET_PROVINCE: engine.memory.Field<OperationInstance, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
-pub const OperationInstance.TERMINAL: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x42 }
-pub const OperationInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a38fc0 }
+pub const OperationInstance.TARGET_PROVINCE: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x60 }
+const OperationInstance.START_HOUR: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x70 }
+const OperationInstance.DURATION_DAYS: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x80 }
+pub const OperationInstance.EFFECT_DESCRIPTION: engine.memory.Field<OperationInstance, engine.memory.Text> = engine.memory.Field { offset: 0xa0 }
+const OperationInstance.BONUS: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0xc0 }
+const OperationInstance.DETECTED: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0xc1 }
+const OperationInstance.ASSIGNED_OPERATIVES: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
+const OperationInstance.PHASES: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0xf8 }
+const OperationInstance.PHASE_COUNT: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x104 }
+const OperationInstance.EQUIPMENT_POOL: engine.memory.Field<OperationInstance, EquipmentVariantPool> = engine.memory.Field { offset: 0x110 }
+const OperationInstance.REQUIREMENTS: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0x158 }
+/// The longest text the game can hold.
+pub const OperationInstance.DESCRIPTION_MAX_LENGTH: u64 = 0x7fffffffffffffff
 
-@derive(Copy, Eq)
+/// The parts of an operation that lie in lists of their own.
+@derive(Copy)
+struct OperationPhase {}
+const OperationPhase.TOKEN: engine.memory.Field<OperationPhase, u32> = engine.memory.Field { offset: 0x08 }
+@derive(Copy)
+struct OperationRequirement {}
+const OperationRequirement.STRIDE: u64 = 0x20
+const OperationRequirement.AMOUNT: engine.memory.Field<OperationRequirement, i64> = engine.memory.Field { offset: 0x00 }
+const OperationRequirement.DAYS: engine.memory.Field<OperationRequirement, i32> = engine.memory.Field { offset: 0x08 }
+const OperationRequirement.EQUIPMENT: engine.memory.Field<OperationRequirement, u64> = engine.memory.Field { offset: 0x10 }
+const OperationRequirement.USES_TIME: engine.memory.Field<OperationRequirement, u8> = engine.memory.Field { offset: 0x18 }
+
+/// The scalars that are copied together.
+const OperationInstance.SCALARS: engine.memory.Shape<OperationInstance> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0x30, length: 19 }
+    OperationInstance.DEFINITION.part()
+    OperationInstance.OWNER_COUNTRY.part()
+    OperationInstance.TARGET_COUNTRY_ID.part()
+    OperationInstance.TARGET_PROVINCE.part()
+    OperationInstance.START_HOUR.part()
+    OperationInstance.DURATION_DAYS.part()
+    OperationInstance.PHASE_COUNT.part()
+    engine.memory.Part { from: 0xa0, length: 34 }
+])
+
+@derive(Copy, Eq, Default)
 pub struct EquipmentTotal { pub archetype: u32, pub amount: i64 }
 
 pub struct OperationInstance {
@@ -24,7 +63,7 @@ pub struct OperationInstance {
     pub equipment_totals: engine.memory.List
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct OperationInstanceEquipment { pub variant: u64, pub archetype: u32, pub amount: i64 }
 
 @derive(Copy, Eq)
@@ -36,7 +75,7 @@ pub enum OperationInstancePart {
     EquipmentTotal(EquipmentTotal)
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct OperationInstanceRequirement { pub amount: i64, pub days: i32, pub archetype: u32, pub equipment: u8, pub uses_time: u8 }
 
 @derive(Eq)
@@ -65,9 +104,135 @@ pub struct OperationInstanceRow {
     pub equipment_allow_zero: u8
 }
 
-pub fn OperationInstance.instance(pointer: u64) -> OperationInstance needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn OperationInstanceRow.part_count(row: OperationInstanceRow) -> u64 { sys.missing() }
-pub fn OperationInstanceRow.key(row: OperationInstanceRow) -> uint.U128 { sys.missing() }
-pub fn OperationInstanceRow.start(row: OperationInstanceRow) -> u64 { sys.missing() }
-pub fn OperationInstanceRow.len(row: OperationInstanceRow) -> u64 { sys.missing() }
-pub fn OperationInstanceRow.is_empty(row: OperationInstanceRow) -> bool { sys.missing() }
+/// All parts of the operation: the phases, the requirements, the equipment and the sums.
+pub fn OperationInstanceRow.part_count(row: OperationInstanceRow) -> u64 { row.phase_count.to_u64() + row.requirement_count.to_u64() + row.equipment_count.to_u64() + row.equipment_total_count.to_u64() }
+
+/// Reads an operation but for its parts. `owner`, `effect_description` and `parts_start` of the row are the caller's to
+/// fill in.
+pub fn OperationInstance.instance(pointer: u64) -> OperationInstance needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let operation: engine.memory.Object<OperationInstance> = engine.memory.Object { address: pointer }
+    let expected = need(exe.sites.at(OperationInstance.VTABLE_RVA), "operation module address overflow")?
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, "operation identity unreadable")?
+    if std.bytes.load_u64_le(head, 0) != expected { return refuse("operation instance vtable mismatch")? }
+    let id = std.bytes.load_u64_le(head, OperationInstance.HANDLE.offset)
+    if id == 0 { return refuse("operation instance has null handle")? }
+    if plus(pointer, OperationInstance.PHASE_COUNT.offset).is_none() { return refuse("operation address overflow")? }
+
+    let unreadable = "operation instance fields unreadable"
+    let scalars = engine.memory.gather([pointer], OperationInstance.SCALARS)
+    if !scalars.is_whole(0) { return refuse(unreadable)? }
+    let flags = need(scalars.bytes(0, 0x40, 3), unreadable)?
+    let endings = need(scalars.bytes(0, OperationInstance.BONUS.offset, 2), unreadable)?
+    if flags[0] > 1 || flags[1] > 1 || flags[2] > 1 || endings[0] > 1 || endings[1] > 1 { return refuse("operation boolean flag invalid")? }
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, need(scalars.bytes(0, OperationInstance.EFFECT_DESCRIPTION.offset, 32), unreadable)?)
+    if std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset) > OperationInstance.DESCRIPTION_MAX_LENGTH || std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset) > OperationInstance.DESCRIPTION_MAX_LENGTH {
+        return refuse("operation effect description exceeds native string maximum")?
+    }
+    let description = need((try engine.memory.Literal.from_header(operation.address_of(OperationInstance.EFFECT_DESCRIPTION), header)).ok(), "operation effect description header invalid")?
+    let checked = try engine.memory.Literal.check([description])
+    if checked.is_err() { return refuse("operation effect description terminator unreadable or invalid")? }
+    let phase_count = need(scalars.get(0, OperationInstance.PHASE_COUNT), unreadable)?
+    if phase_count < 0 { return refuse("operation phase count negative")? }
+    let definition_token = Operation.definition(need(scalars.get(0, OperationInstance.DEFINITION), unreadable)?)?
+    let target_province = operation_province(need(scalars.get(0, OperationInstance.TARGET_PROVINCE), unreadable)?)?
+
+    let assigned = need(operation.list(OperationInstance.ASSIGNED_OPERATIVES, OperationAssignedOperative.STRIDE), "operation assigned slots unreadable or invalid")?
+    let phases = need(operation.list(OperationInstance.PHASES, 8), "operation phases unreadable or invalid")?
+    if phases.count != phase_count.to_u32() { return refuse("operation phase count changed during read")? }
+    let requirements = need(operation.list(OperationInstance.REQUIREMENTS, OperationRequirement.STRIDE), "operation requirements unreadable or invalid")?
+    let pool = operation.part(OperationInstance.EQUIPMENT_POOL)
+    let equipment = EquipmentVariantPool.entries(pool.address)?
+    let equipment_totals = EquipmentVariantPool.allocation_entries(pool.address)?
+    let allow_zero = pool.expect(EquipmentVariantPool.ALLOW_ZERO, "operation equipment allow-zero byte unreadable")?
+    OperationInstance {
+        row: OperationInstanceRow {
+            id
+            owner: 0
+            target: need(scalars.get(0, OperationInstance.TARGET_COUNTRY_ID), unreadable)?
+            target_province
+            definition_token
+            preparation_current: need(scalars.get(0, OperationInstance.PREPARATION_CURRENT), unreadable)?
+            preparation_required: need(scalars.get(0, OperationInstance.PREPARATION_REQUIRED), unreadable)?
+            flag_40: flags[0]
+            auto_repeat: flags[1]
+            terminal: flags[2]
+            bonus: endings[0]
+            detected: endings[1]
+            effect_description: engine.country.RelationSubjectName { start: 0, len: 0 }
+            start_hour: need(scalars.get(0, OperationInstance.START_HOUR), unreadable)?
+            duration_days: need(scalars.get(0, OperationInstance.DURATION_DAYS), unreadable)?
+            phase_count: phase_count.to_u32()
+            assigned_slots: assigned.count
+            parts_start: 0
+            requirement_count: requirements.count
+            equipment_count: equipment.count
+            equipment_total_count: equipment_totals.count
+            equipment_allow_zero: allow_zero
+        }
+        owner_pointer: need(scalars.get(0, OperationInstance.OWNER_COUNTRY), unreadable)?
+        assigned
+        effect_description: description
+        phases
+        requirements
+        equipment
+        equipment_totals
+    }
+}
+
+priv fn operation_province(pointer: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return .None }
+    check_table(pointer, engine.world.Province.VTABLE_RVA, "province module address overflow", "operation target province vtable mismatch")?
+    .Some(engine.memory.Object<engine.world.Province> { address: pointer }.expect(engine.world.Province.ID, "operation target province id unreadable")?)
+}
+
+/// Calls `each` with every part in the order that `part_count` adds them up in.
+pub fn OperationInstance.parts(operation: OperationInstance, each: OperationInstancePart -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    for i in 0..operation.phases.count {
+        let lost = "operation phase definition unreadable or null"
+        let phase: engine.memory.Object<OperationPhase> = engine.memory.Object { address: engine.memory.read<u64>(need(operation.phases.element(i, 8), lost)?) ?? 0 }
+        if phase.address == 0 { return refuse(lost)? }
+        each(.Phase(phase.expect(OperationPhase.TOKEN, "operation phase token unreadable")?))?
+    }
+    let row: [u8; 32] = [0; 32]
+    for i in 0..operation.requirements.count {
+        let lost = "operation requirement unreadable"
+        fill(need(operation.requirements.element(i, OperationRequirement.STRIDE), lost)?, mut row, lost)?
+        let equipment = std.bytes.load_u64_le(row, OperationRequirement.EQUIPMENT.offset)
+        each(.Requirement(OperationInstanceRequirement {
+            amount: std.bytes.load_i64_le(row, OperationRequirement.AMOUNT.offset)
+            days: std.bytes.load_i32_le(row, OperationRequirement.DAYS.offset)
+            archetype: if equipment == 0 { 0 } else { archetype_of(equipment, "operation requirement archetype unreadable")? }
+            equipment: if equipment == 0 { 0 } else { 1 }
+            uses_time: row[OperationRequirement.USES_TIME.offset]
+        }))?
+    }
+    for i in 0..operation.equipment.count {
+        let entry = EquipmentEntry.read(need(operation.equipment.element(i, EquipmentEntry.STRIDE), "operation equipment entry address overflow")?, i)?
+        let definition = engine.memory.Object<EquipmentVariant> { address: entry.variant_pointer }.read(EquipmentVariant.DEFINITION.now()) ?? 0
+        if definition == 0 { return refuse("operation equipment variant definition unreadable or null")? }
+        each(.Equipment(OperationInstanceEquipment { variant: entry.variant_handle, archetype: archetype_of(definition, "operation equipment archetype unreadable")?, amount: entry.amount_raw }))?
+    }
+    for i in 0..operation.equipment_totals.count {
+        let total = AllocationEquipmentRow.read(need(operation.equipment_totals.element(i, AllocationEquipmentRow.STRIDE), "operation equipment total address overflow")?, i)?
+        each(.EquipmentTotal(EquipmentTotal { archetype: archetype_token(total.archetype_pointer)?, amount: total.amount_raw }))?
+    }
+}
+
+/// The token of the archetype that a kind of equipment belongs to.
+priv fn archetype_of(equipment: u64, unreadable: str) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_type(equipment)?
+    archetype_token(engine.memory.Object<EquipmentType> { address: equipment }.expect(EquipmentType.ARCHETYPE.now(), unreadable)?)?
+}
+priv fn archetype_token(archetype: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if archetype == 0 { return refuse("operation equipment archetype null")? }
+    check_type(archetype)?
+    engine.memory.Object<EquipmentType> { address: archetype }.expect(EquipmentType.TOKEN, "operation equipment archetype token unreadable")?
+}
+priv fn check_type(equipment: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unknown = "operation equipment type vtable overflow"
+    let table = engine.memory.read<u64>(equipment)
+    if table == .Some(need(exe.sites.at(EquipmentType.VTABLE_RVA), unknown)?) { return }
+    if table != .Some(need(exe.sites.at(EquipmentType.NULL_VTABLE_RVA), unknown)?) { return refuse("operation equipment type vtable mismatch")? }
+}

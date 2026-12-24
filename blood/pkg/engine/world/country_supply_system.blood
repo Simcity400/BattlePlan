@@ -1,21 +1,53 @@
+/// The supply of a country, `CCountrySupplySystem`: how motorized its hubs are, and its floating harbours.
 namespace engine.world
 
 @derive(Copy)
 pub struct CountrySupplySystem {}
 
-pub const CountrySupplySystem.ALLOCATED_TRUCKS: engine.memory.Field<CountrySupplySystem, i32> = engine.memory.Field { offset: 0x138 }
+pub const CountrySupplySystem.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a1ec78 }
+pub const CountrySupplySystem.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a1ecc8 }
+pub const CountrySupplySystem.SIZE: u64 = 0x290
+/// The pointers to the world's supply, to the country and to the companion.
+pub const CountrySupplySystem.SUPPLY_SYSTEM: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
 pub const CountrySupplySystem.COMPANION: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
 pub const CountrySupplySystem.DISRUPTED_BUCKETS: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
 pub const CountrySupplySystem.DISRUPTED_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x98 }
 pub const CountrySupplySystem.DISRUPTED_MASK: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x9c }
 pub const CountrySupplySystem.DISRUPTED_MAX_DISTANCE: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
-pub const CountrySupplySystem.FOREIGN_HOMEBASE_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x1ec }
-pub const CountrySupplySystem.FOREIGN_HOMEBASE_DATA: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x1e0 }
-pub const CountrySupplySystem.HUB_SETTINGS_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x194 }
-pub const CountrySupplySystem.HUB_SETTINGS_DATA: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x188 }
 pub const CountrySupplySystem.REQUIRED_TRUCKS: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0xc8 }
-pub const CountrySupplySystem.SIZE: u64 = 0x290
+pub const CountrySupplySystem.ALLOCATED_TRAINS: engine.memory.Field<CountrySupplySystem, engine.memory.List> = engine.memory.Field { offset: 0x120 }
+pub const CountrySupplySystem.ALLOCATED_TRUCKS: engine.memory.Field<CountrySupplySystem, i32> = engine.memory.Field { offset: 0x138 }
+pub const CountrySupplySystem.HUB_SETTINGS_DATA: engine.memory.Field<CountrySupplySystem, engine.memory.List> = engine.memory.Field { offset: 0x188 }
+pub const CountrySupplySystem.HUB_SETTINGS_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x194 }
+pub const CountrySupplySystem.FLOATING_HARBORS: engine.memory.Field<CountrySupplySystem, engine.memory.List> = engine.memory.Field { offset: 0x1b0 }
+pub const CountrySupplySystem.FOREIGN_HOMEBASE_DATA: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x1e0 }
+pub const CountrySupplySystem.FOREIGN_HOMEBASE_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x1ec }
+priv const FLOATING_HARBOR_STRIDE: u64 = 0x68
+/// A floating harbour keeps its province here, and 24 bytes further on its status.
+priv const FLOATING_HARBOR_PROVINCE: u64 = 0x48
 
+/// A list of the supply system or of what belongs to it.
+priv fn supply_list<Of>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, engine.memory.List>, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(object.list(field, stride), "country supply array unreadable or invalid")? }
+
+@derive(Copy, Eq)
+pub struct FloatingHarborDeployment { pub country: u32, pub ordinal: u32, pub province: i32, pub status: u8 }
+
+/// Pushes the floating harbours of all countries.
+pub fn CountrySupplySystem.walk_floating_harbor_deployments(game_state: u64, mut output: Vec<FloatingHarborDeployment>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = CountrySupplySystemWorldReader.new(game_state)?
+    for slot in 1..systems.count() {
+        let .Some(system) = systems.at(slot)? else { continue }
+        let harbors = supply_list(engine.memory.Object<CountrySupplySystem> { address: system.pointer }, CountrySupplySystem.FLOATING_HARBORS, FLOATING_HARBOR_STRIDE)?
+        for ordinal in 0..harbors.count {
+            let address = some(harbors.element(ordinal, FLOATING_HARBOR_STRIDE), "floating harbour deployment address overflow")?
+            let bytes: [u8; 25] = [0; 25]
+            if !engine.memory.read_bytes(address.wrapping_add(FLOATING_HARBOR_PROVINCE), mut bytes) { fail engine.memory.Refused { why: "floating harbour deployment unreadable" } }
+            output.push(FloatingHarborDeployment { country: slot, ordinal, province: std.bytes.load_u32_le(bytes, 0).to_i32(), status: bytes[24] })
+        }
+    }
+}
+
+/// How motorized a hub of `owner` is for `actor`.
 @derive(Copy, Eq)
 pub struct CountrySupplySystemRow {
     pub owner: u32
@@ -27,10 +59,33 @@ pub struct CountrySupplySystemRow {
     pub level: u8
 }
 
-@derive(Copy, Eq)
-pub struct FloatingHarborDeployment { pub country: u32, pub ordinal: u32, pub province: i32, pub status: u8 }
-
-pub fn CountrySupplySystem.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystem.count_floating_harbor_deployments(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystem.walk(game_state: u64, mut output: Vec<CountrySupplySystemRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountrySupplySystem.walk_floating_harbor_deployments(game_state: u64, mut output: Vec<FloatingHarborDeployment>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the settings of all hubs of all countries.
+pub fn CountrySupplySystem.walk(game_state: u64, mut output: Vec<CountrySupplySystemRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = CountrySupplySystemWorldReader.new(game_state)?
+    for slot in 1..systems.count() {
+        let .Some(system) = systems.at(slot)? else { continue }
+        let nodes = supply_list(engine.memory.Object<CountrySupplySystem> { address: system.pointer }, CountrySupplySystem.HUB_SETTINGS_DATA, engine.parts.SupplyNodeRecord.STRIDE)?
+        for node_index in 0..nodes.count {
+            let node = engine.memory.Object<engine.parts.SupplyNodeRecord> { address: some(nodes.element(node_index, engine.parts.SupplyNodeRecord.STRIDE), "hub settings node overflow")? }
+            let entries = supply_list(node, engine.parts.SupplyNodeRecord.MOTORIZATION_DATA, engine.parts.HubMotorizationEntry.STRIDE)?
+            if entries.count == 0 { continue }
+            let identity = some(engine.memory.read<u64>(node.address_of(engine.parts.SupplyNodeRecord.PROVINCE)), "country supply field unreadable")?
+            for map_entry_index in 0..entries.count {
+                let entry = some(entries.element(map_entry_index, engine.parts.HubMotorizationEntry.STRIDE), "hub motorization entry overflow")?
+                let bytes: [u8; 5] = [0; 5]
+                if !engine.memory.read_bytes(entry, mut bytes) { fail engine.memory.Refused { why: "hub motorization entry unreadable" } }
+                let actor = std.bytes.load_u32_le(bytes, 0)
+                let _ = systems.resolve_country(actor)?
+                output.push(CountrySupplySystemRow {
+                    owner: system.country.id
+                    actor
+                    node_index
+                    map_entry_index
+                    province: identity.to_u32().to_i32()
+                    node_type: (identity >> 32).to_u32().to_i32()
+                    level: bytes[engine.parts.HubMotorizationEntry.LEVEL.offset]
+                })
+            }
+        }
+    }
+}

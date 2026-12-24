@@ -1,11 +1,89 @@
+/// A division that is destroyed in a battle, at the moment the game takes it out: which battle, where, and to whom the
+/// loss counts.
 namespace engine.land
 
 @derive(Copy)
 pub struct LandWipe {}
 
 pub const LandWipe.LIFECYCLE_RVA: exe.Rva = exe.Rva { at: 0x147d4a0 }
+/// The countries of a side as the game's list of numbers. The first one counts as the killer.
+priv const SIDE_COUNTRIES: engine.memory.Field<engine.army.LandCombatant, engine.memory.List> = engine.memory.Field { offset: 0x68 }
 
-pub struct WipePlan { pub words: u64 }
+/// `words` is how many words the event takes with the one for its length.
+@derive(Copy)
+pub struct WipePlan { pub words: u64, priv header: [u64; 9], priv trigger: u64, priv remaining: engine.memory.List }
 
-pub fn WipePlan.read(combatant: u64, army: u64) -> Option<WipePlan> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WipePlan.copy_to(move plan: WipePlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const WIPE_OVERFLOW: str = "combat wipe address overflow"
+
+priv fn wipe_word<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if address == 0 { return refuse("combat wipe null pointer")? }
+    need(engine.memory.read<T>(need(plus(address, field.offset), WIPE_OVERFLOW)?), "combat wipe field unreadable")?
+}
+priv const WIPE_TABLE: engine.memory.Field<LandWipe, u64> = engine.memory.Field { offset: 0 }
+priv fn wipe_class(address: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if wipe_word(address, WIPE_TABLE)? != site(table, WIPE_OVERFLOW)? { return refuse("combat wipe pointer identity differs")? }
+}
+priv fn wipe_list<Of>(address: u64, field: engine.memory.Field<Of, engine.memory.List>, stride: u64, invalid: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(need(plus(address, field.offset), WIPE_OVERFLOW)?, stride), invalid)?
+}
+
+/// `combatant` is the side that the division fought on. `.None` in a battle at sea.
+pub fn WipePlan.read(combatant: u64, army: u64) -> Option<WipePlan> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let class = exe.sites.which(wipe_word(combatant, WIPE_TABLE)?, [engine.ship.NavalCombatant.VTABLE_RVA, engine.parts.LandBorderWarCombatant.VTABLE_RVA, engine.army.LandCombatant.VTABLE_RVA])
+    let .Some(side_table) = class else { return refuse("combat wipe class unsupported")? }
+    if side_table == engine.ship.NavalCombatant.VTABLE_RVA { return .None }
+    wipe_class(army, engine.army.Army.VTABLE_RVA)?
+    if wipe_word(army, engine.army.Unit.CLASS)? != 0 { return refuse("combat wipe unit class unsupported")? }
+    let battle = wipe_word(combatant, engine.army.LandCombatant.COMBAT)?
+    wipe_class(battle, if side_table == engine.army.LandCombatant.VTABLE_RVA { engine.army.LandCombat.VTABLE_RVA } else { engine.parts.LandBorderWarCombat.VTABLE_RVA })?
+    let attacker = wipe_word(battle, engine.army.LandCombat.ATTACKER)?
+    let defender = wipe_word(battle, engine.army.LandCombat.DEFENDER)?
+    let is_attacker = wipe_word(combatant, engine.army.LandCombatant.IS_ATTACKER)?
+    let opposite: u64 = 0
+    if combatant == attacker && combatant != defender && is_attacker == 1 { opposite = defender }
+    else if combatant != attacker && combatant == defender && is_attacker == 0 { opposite = attacker }
+    else { return refuse("combat wipe side discriminator differs")? }
+    wipe_class(opposite, side_table)?
+    if wipe_word(opposite, engine.army.LandCombatant.COMBAT)? != battle { return refuse("combat wipe opposite backlink differs")? }
+    let state = need(first_word(site(engine.world.GameState.SINGLETON_RVA, WIPE_OVERFLOW)?), "combat wipe game state unreadable")?
+    let hour = wipe_word(state, engine.world.GameState.CURRENT_HOUR)?
+    let countries = wipe_list(opposite, SIDE_COUNTRIES, 4, "combat wipe countries invalid")?
+    let killer: u32 = if countries.count == 0 { nobodys_number(state)? } else { wipe_word(countries.data, FIRST_COUNTRY)? }
+    let province = wipe_word(army, engine.army.Unit.LOCATION)?
+    let destination = wipe_word(battle, engine.army.LandCombat.PROVINCE)?
+    wipe_class(province, engine.world.Province.VTABLE_RVA)?
+    wipe_class(destination, engine.world.Province.VTABLE_RVA)?
+    let remaining = wipe_list(army, engine.army.Unit.COMBAT_REFERENCE_DATA, 8, "combat wipe remaining references invalid")?
+    let handle = wipe_word(army, engine.army.Unit.HANDLE)?
+    let owner = wipe_word(army, engine.army.Unit.LOGICAL_OWNER)?
+    let stood = wipe_word(province, engine.world.Province.ID)?
+    let fought = wipe_word(destination, engine.world.Province.ID)?
+    let combat = wipe_word(battle, engine.army.LandCombat.HANDLE)?
+    .Some(WipePlan {
+        words: 10 + remaining.count.to_u64()
+        header: [7, hour.to_u64(), handle, owner.to_u64(), killer.to_u64(), stood.to_u64(), fought.to_u64(), combat, remaining.count.to_u64()]
+        trigger: battle
+        remaining
+    })
+}
+priv const FIRST_COUNTRY: engine.memory.Field<LandWipe, u32> = engine.memory.Field { offset: 0 }
+
+/// The number that the game's links give to nobody: the first one that leads to slot 0.
+priv fn nobodys_number(state: u64) -> u32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let links = wipe_list(state, engine.world.GameState.COUNTRY_LINKS, 4, "combat wipe null-country links invalid")?
+    for raw in 0..links.count {
+        if wipe_word(need(links.element(raw, 4), "combat wipe null-country offset overflow")?, FIRST_COUNTRY)? == 0 { return raw }
+    }
+    0
+}
+
+/// The battles that are left are those that the division was in besides this one.
+pub fn WipePlan.copy_to(plan: WipePlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for word in plan.header { put(word) }
+    for n in 0..plan.remaining.count {
+        let pointer = wipe_word(need(plan.remaining.element(n, 8), "combat wipe remaining offset overflow")?, WIPE_TABLE)?
+        if pointer == plan.trigger { return refuse("combat wipe triggering reference was not removed")? }
+        if exe.sites.which(wipe_word(pointer, WIPE_TABLE)?, [engine.army.LandCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.VTABLE_RVA]).is_none() { return refuse("combat wipe remaining class unsupported")? }
+        put(wipe_word(pointer, engine.army.LandCombat.HANDLE)?)
+    }
+}
