@@ -4,7 +4,9 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent_guard
@@ -64,6 +66,17 @@ class Refusals(unittest.TestCase):
         for command in ("python tools/blood.py build cli.main -o out/cli.exe", "HERE=1 python tools/blood.py test pkg/sys",
                         "HERE=1 BOAT_REFUSED=1 python tools/blood.py check"):
             self.assertEqual(agent_guard.on_boat(command), [], command)
+
+    def test_the_leads_message_reaches_each_agent_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            self.assertEqual(agent_guard.news("a1", folder), [])
+            (folder / "news.md").write_text("L is on C now", encoding="utf-8")
+            for agent in ("a1", "a2"):
+                self.assertIn("L is on C now", agent_guard.news(agent, folder)[0][1])
+                self.assertEqual(agent_guard.news(agent, folder), [])
+            self.assertEqual(agent_guard.news(None, folder), [])
+            self.assertEqual(agent_guard.news("../a1", folder), [])
 
     def test_a_wait_leaves_no_tail_behind(self):
         self.assertEqual(rules("until x; do read -t 10 < <(tail -f /dev/null); done"), ["endless-tail"])
