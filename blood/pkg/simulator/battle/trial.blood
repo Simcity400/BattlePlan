@@ -157,17 +157,140 @@ pub struct Unfought { pub why: str }
 
 /// A battle made ready: everything that is the same whatever the dice say. It holds no names and nothing that was lent to it, and
 /// any number of threads can fight it at once.
-pub struct Trial { priv limit: i32 }
+pub struct Trial {
+    priv rules: Rules
+    priv opening: Opening
+    /// The ships of both sides, side 0 first. `first` says where each side begins, and at last how many there are.
+    priv ships: Vec<Vessel>
+    priv first: [u64; 3]
+    priv parts: Vec<Piece>
+    priv leads: Vec<Leading>
+    priv sides: [Flank; 2]
+    priv fresh: Fresh
+    priv darkness: Vec<i64>
+    priv start_hour: i32
+    /// What night and both lines before a ship give, as places in `Bonuses` and values.
+    priv night: Vec<(u64, i64)>
+    priv screened: Vec<(u64, i64)>
+    priv rear_screened: Vec<(u64, i64)>
+    priv weather: Vec<Weather>
+    priv first_strike: Option<i32>
+    priv crews: Crews
+    priv lesson: i64
+    priv chases: Vec<Chase>
+    priv stages: Vec<Stage>
+}
 /// Everything that one battle changes. Whoever fights keeps one for all battles, also of other trials: after the first it takes
 /// no more memory.
-pub struct Room { priv outcome: Outcome }
+pub struct Room { priv outcome: Outcome, priv battle: Battle, priv search: Search, priv frames: Vec<Frame> }
 
-/// Costs about as much as a few hours of the battle, once for each setup, not for each battle.
-pub fn Trial.new(rules: Rules, operation: Operation, wings: Wings) -> Trial { sys.missing() }
-pub fn Room.new() -> Room { sys.missing() }
+pub fn Room.new() -> Room {
+    Room {
+        outcome: Outcome {
+            seed: 0, contact: Contact.default(), fought: false, hours: 0, winner: .None, fates: [[], []], lost_cost: [0; 2], lost_planes: [0; 2], least_cover: [SCALE; 2]
+            first_position: [0; 2]
+        }
+        battle: Battle.new(), search: Search.new(), frames: []
+    }
+}
+
 /// One battle to its end. The same seed gives the same battle, roll by roll, in any room and on any thread. The answer lies in the
 /// room until the next battle: take from it what is to stay.
-pub fn Trial.fight(trial: Trial, mut room: Room, seed: u32) -> view Outcome from { room } fails { Unfought } { sys.missing() }
+pub fn Trial.fight(trial: Trial, mut room: Room, seed: u32) -> view Outcome from { room } fails { Unfought } {
+    trial.play(mut room, seed, false)?
+    room.outcome
+}
 /// The battle that `fight` gives for this seed, with all its hours: one frame before the first and one after each, none when they
 /// did not meet.
-pub fn Trial.watch(trial: Trial, mut room: Room, seed: u32) -> (Outcome, Vec<Frame>) fails { Unfought } { sys.missing() }
+pub fn Trial.watch(trial: Trial, mut room: Room, seed: u32) -> (Outcome, Vec<Frame>) fails { Unfought } {
+    trial.play(mut room, seed, true)?
+    let frames = std.mem.take(mut room.frames)
+    (room.outcome.clone(), move frames)
+}
+
+/// Fights the battle in the room. `watched` keeps the hours and what planes did in them.
+priv fn Trial.play(trial: Trial, mut room: Room, seed: u32, watched: bool) fails { Unfought } {
+    if !trial.brings_together(mut room, seed, watched) { return }
+    if watched { room.looks(trial) }
+    let least = [room.battle.sides[0].cover.capitals, room.battle.sides[1].cover.capitals]
+    room.outcome.first_position = [room.battle.sides[0].position.value, room.battle.sides[1].position.value]
+    let more = true
+    while more {
+        more = hour(trial, mut room.battle)?
+        for side in 0u64..2 {
+            let fleet = room.battle.sides[side].fleet
+            if fleet.capitals + fleet.carriers + fleet.convoys > 0 { least[side] = low(least[side], room.battle.sides[side].cover.capitals) }
+        }
+        if watched { room.looks(trial) }
+    }
+    room.outcome.least_cover = least
+    room.outcome.settle(trial, room.battle)
+}
+priv fn Room.looks(mut room: Room, trial: Trial) {
+    let made = frame(trial, mut room.battle)
+    room.frames.push(move made)
+}
+
+/// Clears the room and leads both sides up to the first hour. Answers whether they met at all.
+@overflow(wrap)
+fn Trial.brings_together(trial: Trial, mut room: Room, seed: u32, watched: bool) -> bool {
+    room.frames.clear()
+    room.outcome.clear(seed)
+    readies(trial, mut room.battle, seed, watched)
+    let met: i32 = 0
+    match trial.opening {
+        .InBattle(attacker) => { musters(trial, mut room.battle, attacker) }
+        .Hunting(limit) => {
+            hunt(trial, limit, mut room.search, mut room.outcome.contact, mut room.battle.dice)
+            let .Some(engagement) = room.outcome.contact.engagement else { return false }
+            met = engagement.hours
+            musters_after(trial, mut room.battle, room.outcome.contact, engagement)
+        }
+    }
+    // Which hours planes strike in: known from the game's own count, or by the seed.
+    let period = trial.rules.strike_period()
+    let phase = if trial.first_strike is .Some(first) { game.number.rem_euclid_i32(met - first, period) } else { ((seed * 0x9e37_79b9) >> 16).to_i32() % period }
+    room.battle.sky = Sky { phase, ..Sky.default() }
+    begins(trial, mut room.battle, met)
+    room.outcome.fought = true
+    true
+}
+
+priv fn Outcome.clear(mut outcome: Outcome, seed: u32) {
+    outcome.seed = seed
+    outcome.contact.sightings.clear()
+    outcome.contact.engagement = .None
+    outcome.contact.called.clear()
+    outcome.contact.reinforcements.clear()
+    outcome.contact.mined.clear()
+    outcome.fought = false
+    outcome.hours = 0
+    outcome.winner = .None
+    outcome.fates[0].clear()
+    outcome.fates[1].clear()
+    outcome.lost_cost = [0; 2]
+    outcome.lost_planes = [0; 2]
+    outcome.least_cover = [SCALE; 2]
+    outcome.first_position = [0; 2]
+}
+/// Reads the end of a battle off its ships. A ship that was saved counts as escaped.
+@overflow(wrap)
+priv fn Outcome.settle(mut outcome: Outcome, trial: Trial, battle: Battle) {
+    let lost: [u64; 2] = [0; 2]
+    for side in 0u64..2 {
+        for who in trial.first[side]..trial.first[side + 1] {
+            let member = battle.members[who]
+            if member.phase is .Sunk && !member.rescued {
+                lost[side] += 1
+                outcome.lost_cost[side] += trial.ships[who].full.cost
+            }
+            outcome.fates[side].push(Fate {
+                phase: if member.rescued { .Escaped } else { member.phase }, strength: member.strength, organisation: member.organisation, dealt: member.dealt
+                received: member.received, criticals: member.criticals, sunk_by: member.sunk_by, sunk_hour: member.sunk_hour, rescued: member.rescued
+            })
+        }
+        outcome.lost_planes[side] = battle.sides[side].lost
+    }
+    outcome.hours = battle.hours
+    outcome.winner = if lost[0] < lost[1] { .Some(0) } else if lost[1] < lost[0] { .Some(1) } else { .None }
+}
