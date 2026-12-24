@@ -1,0 +1,35 @@
+namespace collector.core
+
+priv fn config(move kinds: Option<Vec<str>>) -> Config {
+    Config { session_id: 1, output_dir: "", replay_dir: "", session_start: [], ready_event: "", detach_event: "", done_event: "", idle_event: "", cancel_file: "", map_events: move kinds }
+}
+
+test "a family that the recorder doesn't want stays out in Rust's words, and every other is wanted" {
+    let all = config(.None)
+    for family in ["operation_outcomes", "politics_changes", "map_events.general_captured", "map_events", "hourly", ""] { assert unwanted(family, all, .Full) is .None }
+    // A map recording keeps no completions of operations, so nobody needs the hooks. The other two don't hang on the mode.
+    assert unwanted("operation_outcomes", all, .Map) == .Some("operation outcomes disabled by attach config")
+    assert unwanted("politics_changes", all, .Map) is .None && unwanted("map_events.general_captured", all, .Map) is .None
+    let none = config(.Some([]))
+    none.operation_outcomes = false
+    none.politics_capture = false
+    assert unwanted("operation_outcomes", none, .Full) == .Some("operation outcomes disabled by attach config")
+    assert unwanted("politics_changes", none, .Full) == .Some("politics_capture disabled by attach config")
+    assert unwanted("map_events.general_captured", none, .Full) == .Some("map event family disabled by attach config")
+    let one = config(.Some(["general_captured"]))
+    assert unwanted("map_events.general_captured", one, .Full) is .None
+    assert unwanted("map_events.building_damage", one, .Full) == .Some("map event family disabled by attach config")
+}
+
+test "why a family is missing is the cause of its own entry" {
+    let refusals = [Refusal { family: "a", site: "", stage: "", cause: "first", refusal: "" }, Refusal { family: "ab", site: "", stage: "", cause: "second", refusal: "" }]
+    assert cause_of(refusals, "a") == "first" && cause_of(refusals, "ab") == "second"
+    assert cause_of(refusals, "b") == "its hooks aren't there" && cause_of([], "a") == "its hooks aren't there"
+}
+
+test "an event belongs to the family of the hook that told it" {
+    let told = Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.Hourly).to_u32(), thread: 0, fields: [0; 6], world: 1 }
+    assert told.is_of([.Hours]) && told.is_of([.Batches, .Hours]) && !told.is_of([.Batches]) && !told.is_of([])
+    let other = Event { hook: std.arena.Ordinal.index<collector.timing.Hook>(.Batch).to_u32(), ..told }
+    assert other.is_of([.Batches]) && !other.is_of([.Hours])
+}

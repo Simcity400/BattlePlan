@@ -52,7 +52,7 @@ fn Capitals.read(mut unit: Capitals, at: collector.projection.At) needs { Readin
     if found is .Ok(all) { for country in all { let _ = unit.log.take(country.pointer + engine.country.Country.CAPITAL.offset, 4, NEEDS_CAPITALS) } }
 }
 /// The gate is open again: reads out of the copy, and tells what changed.
-fn Capitals.tell(mut unit: Capitals, world: u64, at: collector.projection.Moment) -> collector.projection.Told<CapitalRow> needs { Reading } {
+fn Capitals.tell(mut unit: Capitals, world: u64, at: collector.projection.Moment) -> collector.projection.Told<CapitalRow> needs { Afterwards } {
     if !unit.is_copied { if unit.held.carried(at, [1]) is .Some(on) { return .Same { on } } }
     unit.log.prepare()
     let read = provide { engine.memory.Memory.Kept(unit.log) } { try read_rows(world) }
