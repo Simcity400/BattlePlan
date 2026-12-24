@@ -1,19 +1,104 @@
+/// The events that wait for an answer, those that come later, and those that have fired already.
 namespace engine.events
 
 @derive(Copy)
 pub struct ScriptEventRegistry {}
 
-pub const ScriptEventRegistry.PENDING_INSTANCE: engine.memory.Field<ScriptEventRegistry, u32> = engine.memory.Field { offset: 0x0 }
+/// An event that waits for an answer.
 pub const ScriptEventRegistry.PENDING_STRIDE: u64 = 0x38
+pub const ScriptEventRegistry.PENDING_INSTANCE: engine.memory.Field<ScriptEventRegistry, u32> = engine.memory.Field { offset: 0x0 }
+priv const ScriptEventRegistry.PENDING_DEFINITION: engine.memory.Field<ScriptEventRegistry, u64> = engine.memory.Field { offset: 0x8 }
+priv const ScriptEventRegistry.PENDING_SCOPE: engine.memory.Field<ScriptEventRegistry, u64> = engine.memory.Field { offset: 0x10 }
+priv const ScriptEventRegistry.PENDING_ORIGINATOR: engine.memory.Field<ScriptEventRegistry, u32> = engine.memory.Field { offset: 0x18 }
+priv const ScriptEventRegistry.PENDING_DUE: engine.memory.Field<ScriptEventRegistry, i32> = engine.memory.Field { offset: 0x28 }
 
+/// An event that a country gets later.
+@derive(Copy)
+priv struct DelayedEvent {}
+priv const DELAYED_EVENT_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2864858 }
+priv const DelayedEvent.DEFINITION: engine.memory.Field<DelayedEvent, u64> = engine.memory.Field { offset: 0x8 }
+/// The scope lies in the event itself.
+priv const DELAYED_SCOPE_AT: u64 = 0x10
+priv const DelayedEvent.ORIGINATOR: engine.memory.Field<DelayedEvent, u32> = engine.memory.Field { offset: 0xc0 }
+priv const DelayedEvent.REMAINING: engine.memory.Field<DelayedEvent, i32> = engine.memory.Field { offset: 0xc4 }
+
+/// `scope` and `definition` are addresses, and `remaining` counts days.
 @derive(Copy, Eq)
 pub struct ScriptEventRegistryDelayed { pub pointer: u64, pub definition: u64, pub scope: u64, pub originator: u32, pub remaining: i32 }
-
 @derive(Copy, Eq)
 pub struct ScriptEventRegistryPending { pub instance: u32, pub definition: u64, pub scope: u64, pub originator: u32, pub due_hour: i32 }
 
-pub fn ScriptEventRegistry.delayed_array(country: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ScriptEventRegistry.delayed_at(array: engine.memory.List, ordinal: u32) -> ScriptEventRegistryDelayed needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ScriptEventRegistry.pending_last(state: u64, instance: u32) -> ScriptEventRegistryPending needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ScriptEventRegistry.walk_fired(state: u64, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn ScriptEventRegistry.walk_pending(state: u64, visit: (ScriptEventRegistryPending) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+priv const REGISTRY_BEHIND: str = "script registry address overflow"
+priv const REGISTRY_LOST: str = "script registry operand unreadable"
+priv fn registry_value<T: engine.memory.Raw>(address: u64, offset: u64) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { value_at(address, offset, REGISTRY_BEHIND, REGISTRY_LOST)? }
+
+/// The events that the country at an address gets later.
+pub fn ScriptEventRegistry.delayed_array(country: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    list_at(country, engine.country.Country.DELAYED_EVENTS.offset, 8, REGISTRY_BEHIND, "country delayed-event array unreadable or invalid")?
+}
+pub fn ScriptEventRegistry.delayed_at(array: engine.memory.List, ordinal: u32) -> ScriptEventRegistryDelayed needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = registry_value<u64>(need(array.element(ordinal, 8), "delayed-event ordinal outside native array")?, 0)?
+    if registry_value<u64>(pointer, 0)? != site(DELAYED_EVENT_TABLE_RVA, REGISTRY_BEHIND)? { return refused("delayed-event vtable differs")? }
+    ScriptEventRegistryDelayed {
+        pointer
+        definition: registry_value(pointer, DelayedEvent.DEFINITION.offset)?
+        scope: plus(pointer, DELAYED_SCOPE_AT, REGISTRY_BEHIND)?
+        originator: registry_value(pointer, DelayedEvent.ORIGINATOR.offset)?
+        remaining: registry_value(pointer, DelayedEvent.REMAINING.offset)?
+    }
+}
+
+priv fn pending_list(game_state: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    list_at(game_state, engine.world.GameState.PENDING_EVENTS.offset, ScriptEventRegistry.PENDING_STRIDE, REGISTRY_BEHIND, "pending event array unreadable or invalid")?
+}
+priv fn read_pending(array: engine.memory.List, ordinal: u32) -> ScriptEventRegistryPending needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let entry = need(array.element(ordinal, ScriptEventRegistry.PENDING_STRIDE), "pending event ordinal outside native array")?
+    ScriptEventRegistryPending {
+        instance: registry_value(entry, ScriptEventRegistry.PENDING_INSTANCE.offset)?
+        definition: registry_value(entry, ScriptEventRegistry.PENDING_DEFINITION.offset)?
+        scope: registry_value(entry, ScriptEventRegistry.PENDING_SCOPE.offset)?
+        originator: registry_value(entry, ScriptEventRegistry.PENDING_ORIGINATOR.offset)?
+        due_hour: registry_value(entry, ScriptEventRegistry.PENDING_DUE.offset)?
+    }
+}
+/// The event that was added last, which must be this one.
+pub fn ScriptEventRegistry.pending_last(game_state: u64, instance: u32) -> ScriptEventRegistryPending needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let array = pending_list(game_state)?
+    if array.count == 0 { return refused("pending event append is empty")? }
+    let row = read_pending(array, array.count - 1)?
+    if row.instance != instance { return refused("pending event append instance differs")? }
+    row
+}
+/// Calls `visit` with every event that waits for an answer.
+pub fn ScriptEventRegistry.walk_pending(game_state: u64, visit: (ScriptEventRegistryPending) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let array = pending_list(game_state)?
+    for ordinal in 0..array.count { visit(read_pending(array, ordinal)?)? }
+    if pending_list(game_state)? != array { return refused("pending event baseline changed during acquisition")? }
+}
+
+/// The set of events that have fired: how many, then the buckets, each the first node of a chain.
+priv const FIRED_BUCKET_COUNT_AT: u64 = 0x4
+priv const FIRED_BUCKETS_AT: u64 = 0x8
+priv const FIRED_NEXT_AT: u64 = 0x8
+
+/// Calls `visit` with the address of the definition of every event that has fired.
+pub fn ScriptEventRegistry.walk_fired(game_state: u64, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let set = plus(game_state, engine.world.GameState.FIRED_EVENTS.offset, REGISTRY_BEHIND)?
+    let count = registry_value<u32>(set, 0)?
+    let bucket_count = registry_value<u32>(set, FIRED_BUCKET_COUNT_AT)?
+    let buckets = registry_value<u64>(set, FIRED_BUCKETS_AT)?
+    if count != 0 && (bucket_count == 0 || buckets == 0) { return refused("fired-event set header invalid")? }
+    let seen: u32 = 0
+    for bucket in 0..bucket_count {
+        let node = registry_value<u64>(buckets, bucket.to_u64() * 8)?
+        while node != 0 {
+            if seen == count { return refused("fired-event set cycle or count differs")? }
+            seen += 1
+            visit(registry_value<u64>(node, 0)?)?
+            node = registry_value<u64>(node, FIRED_NEXT_AT)?
+        }
+    }
+    if seen != count || registry_value<u32>(set, 0)? != count || registry_value<u64>(set, FIRED_BUCKETS_AT)? != buckets || registry_value<u32>(set, FIRED_BUCKET_COUNT_AT)? != bucket_count {
+        return refused("fired-event baseline count or header differs")?
+    }
+}

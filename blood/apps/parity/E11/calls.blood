@@ -1,0 +1,410 @@
+/// The calls of the comparison. A line has the name of a call and its numbers; `calls.rs` answers the same lines.
+namespace parity_e11
+
+/// A war and a damaged building between the two calls that belong together.
+struct Kept { war: Option<engine.events.WarPending>, damage: Option<engine.events.BuildingDamageSitesSnapshot> }
+
+priv const RECEIVERS: [engine.events.CountryInputMutationsReceiver; 28] = [
+    .Country, .Interception, .Manpower, .RelationStatus, .WarRelation, .CountryCharacters, .PoliticalStatus, .Party, .Character, .Scientist, .ResearchSlot, .SharedResearchSlot, .TechnologyStatus, .Technology, .SharedTechnology
+    .SharedTechnologyStatus, .CompletedTechnology, .ProgramStatus, .FocusProgress, .Project, .FactionSharing, .License, .DiplomacyStatus, .Subjects, .StateOwner, .StateController, .TagPointer, .Every
+]
+priv const RAID_RECEIVERS: [engine.events.RaidMutationsReceiver; 14] = [
+    .State, .StatePool, .OriginState, .Origin, .CountryResources, .StrategicAir, .CountryTag, .EveryCountry, .PoolCapacity, .Province, .Route, .OriginRoute, .RouteSender, .EveryRoute
+]
+
+fn answer(line: str, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let words = game.text.words(line)
+    let name = words[0]
+    let given: [u64; 5] = [0; 5]
+    for i in 1..words.len() { if i <= 5 { given[i - 1] = std.num.parse_u64(words[i]) ?? 0 } }
+    let (first, second, third, fourth, fifth) = (given[0], given[1], given[2], given[3], given[4])
+    if answer_world(line, name, words, first, second, mut out) || answer_feed(line, name, first, second, third, fourth, mut kept, mut out) || answer_equipment(line, name, first, second, mut out)
+        || answer_event(line, name, first, second, third, fourth, fifth, mut kept, mut out) || answer_change(line, name, first, second, third, fourth, mut out) { return }
+    out.push("no such call: $line\n")
+}
+
+/// The tables that a capture reads.
+priv fn answer_world(line: str, name: str, words: [view str], first: u64, second: u64, mut out: str) -> bool needs { engine.memory.Game } {
+    match name {
+        "nukes" => {
+            let rows: Vec<engine.events.NukeRow> = []
+            let result = try engine.events.Nuke.walk(first, mut rows)
+            table(mut out, line, name, result, mut rows)
+        }
+        "experience" => {
+            let rows: Vec<engine.events.CountryExperienceStatusRow> = []
+            let result = try engine.events.CountryExperienceStatus.walk(first, mut rows)
+            table(mut out, line, name, result, mut rows)
+        }
+        "offers" => {
+            let rows: Vec<engine.events.IncomingDiplomaticActionQueueRow> = []
+            let result = try engine.events.IncomingDiplomaticActionQueue.walk(first, mut rows)
+            table(mut out, line, name, result, mut rows)
+        }
+        "conferences" => {
+            let rows: Vec<engine.events.PeaceConferenceRow> = []
+            let result = try engine.events.PeaceConference.walk(first, mut rows)
+            table(mut out, line, name, result, mut rows)
+        }
+        "saved" => {
+            let rows: Vec<engine.events.SavedEventTargetsRow> = []
+            let names: Vec<u8> = []
+            let result = try engine.events.SavedEventTargets.walk(first, mut rows, mut names)
+            say(mut out, line, engine.memory.Outcome.of(result, mut rows, 0))
+            for one in rows { row(mut out, name, ((one.ordinal, text_at(names, one.name_start, one.name_len), one.state), (one.country, one.character, one.live), one.character_leader)) }
+        }
+        "random" => {
+            let rows: Vec<engine.events.RandomItemRow> = []
+            let names: Vec<u8> = []
+            let result = try engine.events.DecisionStatus.walk_random_items(first, mut rows, mut names)
+            say(mut out, line, engine.memory.Outcome.of(result, mut rows, 0))
+            for one in rows { row(mut out, name, ((one.country, one.ordinal), text_at(names, one.token_start, one.token_len), (one.count, one.target))) }
+        }
+        "border" => match (try engine.events.BorderEffectDemand.read(first)) {
+            .Err(refused) => {
+                let lost: Result<(), engine.memory.Refused> = .Err(refused)
+                say(mut out, line, lost)
+            }
+            .Ok(demand) => {
+                say(mut out, line, demand.names.len())
+                for one in demand.names { row(mut out, name, name_in(demand.bytes, one)) }
+            }
+        }
+        "balances" => answer_balances(line, name, first, mut out)
+        "focus" => {
+            let rows: Vec<engine.events.NationalFocusProgressRow> = []
+            let completed: Vec<engine.events.CompletedRow> = []
+            let names: Vec<u8> = []
+            let (outcome, completed_outcome) = engine.events.NationalFocusProgress.walk(first, second.to_u32(), mut rows, mut completed, mut names)
+            say(mut out, line, (outcome, completed_outcome))
+            for one in rows { row(mut out, name, ((one.country, name_if(names, one.tree), name_if(names, one.current)), (name_if(names, one.continuous), one.progress), (one.paused, one.completed_count))) }
+            for one in completed { row(mut out, name, (one.country, one.ordinal, name_in(names, one.token))) }
+        }
+        "decisions" | "wanted" => {
+            let rows: Vec<engine.events.DecisionStatusRow> = []
+            let names: Vec<u8> = []
+            let demand = engine.events.BorderEffectDemand { names: [], bytes: [] }
+            if words.len() > 3 {
+                for word in words[3..] {
+                    let bytes = bytes_of(word)
+                    demand.names.push(engine.memory.Span { start: demand.bytes.len(), length: bytes.len() })
+                    for byte in bytes { demand.bytes.push(byte) }
+                }
+            }
+            let (outcome, counts) = if name == "decisions" { engine.events.DecisionStatus.walk(first, mut rows, mut names) } else { engine.events.DecisionStatus.walk_with_description_demand(first, second, demand, mut rows, mut names) }
+            say(mut out, line, (outcome, counts))
+            for one in rows {
+                row(mut out, name, ((one.container, one.ordinal, text_at(names, one.token_start, one.token_len)), (one.days, one.lifecycle, one.target_kind), ((one.country_target, one.numeric_target), one.ignore, one.description_seed)))
+            }
+        }
+        "runtime_list" => say(mut out, line, try engine.events.DecisionRuntime.array(first, second.to_u8()))
+        "runtime" => say(mut out, line, try engine.events.DecisionRuntime.record(first, second.to_u8()))
+        "settlement" | "bids" => answer_settlement(line, name, first, mut out)
+        "demand" => say(mut out, line, try engine.events.PoliticsSites.daily_record_demand(first))
+        "lexical" => say(mut out, line, try engine.events.PoliticsSites.lexical_key_demand())
+        "buildings" => say(mut out, line, engine.events.BuildingDamageSites.building_count())
+        _ => return false
+    }
+    true
+}
+
+priv fn answer_balances(line: str, name: str, state: u64, mut out: str) needs { engine.memory.Game } {
+    let tables = engine.events.PowerBalanceTables.new()
+    let result = try engine.events.PowerBalanceManager.walk(state, mut tables)
+    if result is .Err(_) {
+        say(mut out, line, result)
+        return
+    }
+    say(mut out, line, ((tables.records.len(), tables.members.len()), (tables.ranges.len(), tables.overrides.len())))
+    let text = tables.text
+    for one in tables.records {
+        row(mut out, name, ((one.ordinal, one.value_raw), (name_in(text, one.balance), name_in(text, one.left), name_in(text, one.right)), (name_in(text, one.trending), name_in(text, one.active_range))))
+    }
+    for one in tables.members { row(mut out, name, one) }
+    for one in tables.ranges { row(mut out, name, (one.record, one.ordinal, name_in(text, one.identity))) }
+    for one in tables.overrides { row(mut out, name, ((one.record, one.ordinal), name_in(text, one.side), name_in(text, one.gfx))) }
+}
+
+priv fn answer_settlement(line: str, name: str, conference: u64, mut out: str) needs { engine.memory.Game } {
+    let output = engine.events.PeaceSettlementOutput.new()
+    let got = if name == "bids" { engine.events.PeaceSettlement.copy_bids(conference, mut output) } else { engine.events.PeaceSettlement.copy_to(conference, mut output) }
+    say(mut out, line, ((got.id, got.failure), (output.winners.len(), output.losers.len()), (output.actions.len(), output.transfers.len(), output.subjects.len())))
+    row(mut out, name, (output.winners, output.losers))
+    for one in output.actions { row(mut out, name, ((one.country, one.turn, one.ordinal), one.operands, name_in(output.name_bytes, one.name))) }
+    for one in output.transfers { row(mut out, name, one) }
+    for one in output.subjects { row(mut out, name, one) }
+}
+
+/// Who acts, and the feed of wars, annexations and conferences.
+priv fn answer_feed(line: str, name: str, first: u64, second: u64, third: u64, fourth: u64, mut kept: Kept, mut out: str) -> bool needs { engine.memory.Game } {
+    match name {
+        "command_owner" => say(mut out, line, try engine.events.PoliticsSites.command_owner(first))
+        "country_owner" => say(mut out, line, try engine.events.PoliticsSites.country_owner(first))
+        "status_owner" => say(mut out, line, try engine.events.PoliticsSites.status_owner(first))
+        "party" => match (try engine.events.PoliticsSites.party_literal(first)) {
+            .Ok(.Some((id, literal))) => {
+                say(mut out, line, (id, literal.address, literal.length))
+                let bytes: Result<Text, engine.memory.Refused> = try { text(literal.bytes()?) }
+                row(mut out, name, bytes)
+            }
+            .Ok(.None) => out.push("$line = -\n")
+            .Err(refused) => out.push("$line = !${refused.why}\n")
+        }
+        "blockade" => say(mut out, line, engine.events.PoliticsSites.blockade_cost(first, second.to_i64()))
+        "war_before" => {
+            kept.war = .None
+            match (try engine.events.EventFeedSites.war_before(engine.events.WarFrame { rsp_before_call: first, rcx: second, rdx: third, rdi: fourth })) {
+                .Ok(pending) => {
+                    say(mut out, line, pending.operands())
+                    kept.war = .Some(pending)
+                }
+                .Err(refused) => out.push("$line = !${refused.why}\n")
+            }
+        }
+        "war_returned" => {
+            if kept.war is .Some(pending) { say(mut out, line, try engine.events.EventFeedSites.war_returned(pending)) } else { say(mut out, line, "nothing") }
+            kept.war = .None
+        }
+        "annex" => say(mut out, line, try engine.events.EventFeedSites.annex_before(engine.events.AnnexFrame { rbp: first, r8: second, r9: third }))
+        "world_hour" => say(mut out, line, try hour_of_world())
+        "world_country" => say(mut out, line, try country_in_world(first.to_u32()))
+        "world_country_at" => say(mut out, line, try country_at(first))
+        "world_object" => say(mut out, line, try record_in_world(first))
+        "world_prefetched" => say(mut out, line, try country_of_prefetched(first, second))
+        "world_verify" => say(mut out, line, try verified_country(first, second.to_u32(), third.to_u32()))
+        "world_war" => say(mut out, line, try pair_of_war(first))
+        "world_conference" => say(mut out, line, try pair_of_conference(first))
+        "state_owner" => say(mut out, line, try engine.events.EventFeedSitesProvenance.state_owner(first))
+        "route" => {
+            let route = match first {
+                8 => engine.events.EventFeedSitesProvenance.route(engine.events.EventFeedSitesProvenance.diplomacy_callers(), second)
+                9 => engine.events.EventFeedSitesProvenance.route(engine.events.EventFeedSitesProvenance.civil_war_callers(), second)
+                10 => engine.events.EventFeedSitesProvenance.route(engine.events.EventFeedSitesProvenance.state_owner_callers(), second)
+                _ => engine.events.EventFeedSitesProvenance.route(engine.events.EventFeedSitesProvenance.entries()[first].callers, second)
+            }
+            say(mut out, line, route)
+        }
+        _ => return false
+    }
+    true
+}
+priv fn hour_of_world() -> (u64, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    (world.state_pointer(), world.hour()?)
+}
+priv fn country_in_world(reference: u32) -> (engine.events.CountryIdentity, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    world.country_and_object(reference)?
+}
+priv fn country_at(address: u64) -> engine.events.CountryIdentity needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    world.country_at(address)?
+}
+priv fn record_in_world(country: u64) -> (engine.memory.Country, engine.events.CountryIdentity) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    world.country_record(country)?
+}
+priv fn verified_country(country: u64, reference: u32, instance: u32) -> (engine.memory.Country, engine.events.CountryIdentity) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    world.verify_country_identity(country, reference, instance)?
+}
+priv fn country_of_prefetched(state: u64, country: u64) -> engine.events.CountryIdentity needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.from_prefetched(state, lists_of(state))?
+    world.country_object(country)?
+}
+priv fn pair_of_war(war: u64) -> (engine.events.CountryIdentity, engine.events.CountryIdentity) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let sides = world.war_endpoints(war)?
+    (sides[0], sides[1])
+}
+priv fn pair_of_conference(conference: u64) -> (u64, engine.events.CountryIdentity, engine.events.CountryIdentity) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let (id, sides) = world.conference(conference)?
+    (id, sides[0], sides[1])
+}
+/// The game's lists of countries and of their numbers, as a hook hands them over.
+priv fn lists_of(state: u64) -> Option<[engine.memory.List; 2]> needs { engine.memory.Memory } {
+    let countries = engine.memory.List.read(state.wrapping_add(0x310), 8)?
+    let numbers = engine.memory.List.read(state.wrapping_add(0x340), 4)?
+    .Some([countries, numbers])
+}
+
+/// Destroyed equipment.
+priv fn answer_equipment(line: str, name: str, first: u64, second: u64, mut out: str) -> bool needs { engine.memory.Game } {
+    match name {
+        "deletion" => say(mut out, line, ((engine.events.EquipmentDestruction.deletion_context(first), engine.events.EquipmentDestruction.queued_context(first)), (engine.events.EquipmentDestruction.land_cause(first), engine.events.EquipmentDestruction.air_cause(first))))
+        "places" => say(mut out, line, ((try engine.events.EquipmentDestruction.classification_sites()).is_ok(), (try engine.events.EventFeedSites.war_source_sites()).is_ok()))
+        "cleanup" => say(mut out, line, try engine.events.EquipmentDestruction.cleanup())
+        "current_state" => say(mut out, line, try engine.events.EquipmentDestruction.current_state(first))
+        "army" => {
+            say(mut out, line, try engine.events.EquipmentDestruction.army_identity(first))
+            row(mut out, name, try engine.events.EquipmentDestruction.is_army(first))
+            row(mut out, name, try engine.events.EquipmentDestruction.army_owner(first))
+            row(mut out, name, try engine.events.EquipmentDestruction.army_expeditionary_owner(first))
+            row(mut out, name, try engine.events.EquipmentDestruction.merge_owner(first))
+            row(mut out, name, try engine.events.EquipmentDestruction.fake_intel_division(first))
+        }
+        "air_owner" => say(mut out, line, try engine.events.EquipmentDestruction.air_owner(first))
+        "garrison_owner" => say(mut out, line, try engine.events.EquipmentDestruction.garrison_owner(first))
+        "pools" => {
+            let pools: Vec<Result<u64, engine.memory.Refused>> = []
+            for site in engine.events.EquipmentDestruction.sites() { pools.push(try engine.events.EquipmentDestruction.pool(first, site.id)) }
+            say(mut out, line, (pools, try engine.events.EquipmentDestruction.reserve_pool(first)))
+        }
+        "reserve_owner" => say(mut out, line, try engine.events.EquipmentDestruction.reserve_owner(first))
+        "snapshot" => say(mut out, line, try rows_of(first))
+        "amount" => say(mut out, line, try engine.events.EquipmentDestruction.variant_amount(first, second))
+        "touched" => say(mut out, line, try touched_of(first))
+        "removals" => {
+            let before = rows_of(first) ?? []
+            let after = rows_of(second) ?? []
+            let gone: Vec<(u64, i64)> = []
+            let result = try engine.events.EquipmentDestruction.removals(mut before, mut after) { design, loss => gone.push((design, loss)) }
+            say(mut out, line, (result, gone))
+        }
+        "merge" => {
+            say(mut out, line, try engine.events.EquipmentDestruction.merge_input_count(first))
+            row(mut out, name, try engine.events.EquipmentDestruction.merge_armies(first))
+        }
+        "merge_reserves" => say(mut out, line, try engine.events.EquipmentDestruction.merge_reserves(first))
+        "deliveries" => {
+            let pools: Vec<u64> = []
+            let result = try engine.events.EquipmentDestruction.canceled_delivery_pools(first, second != 0) { pool => pools.push(pool) }
+            say(mut out, line, (result, pools))
+        }
+        _ => return false
+    }
+    true
+}
+priv fn rows_of(pool: u64) -> Vec<engine.equipment.EquipmentEntryRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+    engine.events.EquipmentDestruction.snapshot(pool, mut rows)?
+    rows
+}
+priv fn touched_of(pool: u64) -> Vec<engine.equipment.EquipmentEntryRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+    engine.events.EquipmentDestruction.touched_reserves_if(pool, { variant => variant / 16 % 3 != 0 }, mut rows)?
+    rows
+}
+
+/// Waiting events, scopes, damage, strikes, operations and what happens on the map.
+priv fn answer_event(line: str, name: str, first: u64, second: u64, third: u64, fourth: u64, fifth: u64, mut kept: Kept, mut out: str) -> bool needs { engine.memory.Game } {
+    match name {
+        "pending" => {
+            let rows: Vec<engine.events.ScriptEventRegistryPending> = []
+            let result = try engine.events.ScriptEventRegistry.walk_pending(first) { one => rows.push(one) }
+            say(mut out, line, (result, rows))
+        }
+        "pending_last" => say(mut out, line, try engine.events.ScriptEventRegistry.pending_last(first, second.to_u32()))
+        "fired" => {
+            let rows: Vec<u64> = []
+            let result = try engine.events.ScriptEventRegistry.walk_fired(first) { one => rows.push(one) }
+            say(mut out, line, (result, rows))
+        }
+        "delayed" => {
+            let list = try engine.events.ScriptEventRegistry.delayed_array(first)
+            say(mut out, line, list)
+            if list is .Ok(list) { for i in 0..=std.num.min(list.count, 200u32) { row(mut out, name, try engine.events.ScriptEventRegistry.delayed_at(list, i)) } }
+        }
+        "scope" => {
+            let rows: Vec<engine.events.EventScopeOperands> = []
+            let result = try engine.events.EventScope.copy_graph(first, mut rows)
+            table(mut out, line, name, result, mut rows)
+        }
+        "gain" => say(mut out, line, try engine.events.ExperienceGainSites.owner(first))
+        "damage" => {
+            kept.damage = .None
+            let before = try engine.events.BuildingDamageSites.snapshot(first, second, third, fourth, fifth.to_i32())
+            say(mut out, line, before)
+            if before is .Ok(before) {
+                row(mut out, name, try engine.events.BuildingDamageSites.attribution(before))
+                row(mut out, name, try engine.events.BuildingDamageSites.applied_damage(before))
+                kept.damage = .Some(before)
+            }
+        }
+        "damaged" => {
+            if kept.damage is .Some(before) { say(mut out, line, (try engine.events.BuildingDamageSites.applied_damage(before), try engine.events.BuildingDamageSites.attribution(before))) } else { say(mut out, line, "nothing") }
+            kept.damage = .None
+        }
+        "map_world" => say(mut out, line, ((try engine.events.MapEventSites.game_state(), try engine.events.MapEventSites.hour(first)), (try engine.events.MapEventSites.fog(), try engine.events.MapEventSites.scripted_map_mode())))
+        "map_fields" => say(mut out, line, ((try engine.events.MapEventSites.province_id(first), try engine.events.MapEventSites.unit_owner(first)), (try engine.events.MapEventSites.general_owner(first), try engine.events.MapEventSites.reference(first))))
+        "intel" => {
+            let list = try engine.events.MapEventSites.intel(first)
+            say(mut out, line, list)
+            if list is .Ok(list) { row(mut out, name, try entries_of(list, second, third)) }
+        }
+        "unit_province" => say(mut out, line, try engine.events.MapEventSites.unit_province(first, second))
+        "resistance" => say(mut out, line, try engine.events.MapEventSites.resistance(first, second))
+        "activity" => say(mut out, line, try engine.events.MapEventSites.activity_key(first))
+        "level_health" => {
+            let levels: Vec<Result<i64, engine.memory.Refused>> = []
+            for level in -2i16..=12 { levels.push(try engine.events.MapEventSites.level_health(first, level)) }
+            say(mut out, line, levels)
+        }
+        "map_building" => say(mut out, line, try engine.events.MapEventSites.building(first, second))
+        "strike" => say(mut out, line, try engine.events.NuclearStrikeSites.strike(first, second, third))
+        "struck" => {
+            let units: Vec<Result<engine.events.NuclearStrikeSitesUnit, engine.memory.Refused>> = []
+            let result = try engine.events.NuclearStrikeSites.units(first) { unit => units.push(unit.clone()) }
+            say(mut out, line, (result, units))
+        }
+        "operation" => match (try engine.events.OperationOutcomeSites.observe(first)) {
+            .Ok(seen) => {
+                say(mut out, line, (seen.row, seen.description_len()))
+                let description: Result<Text, engine.memory.Refused> = try { text(seen.description()?) }
+                row(mut out, name, description)
+            }
+            .Err(refused) => out.push("$line = !${refused.why}\n")
+        }
+        _ => return false
+    }
+    true
+}
+priv fn entries_of(list: engine.memory.List, start: u64, count: u64) -> Vec<(u32, i8)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries: Vec<(u32, i8)> = []
+    engine.events.MapEventSites.intel_entries(list, start, count, mut entries)?
+    entries
+}
+
+/// Whose tables a change of the game reaches.
+priv fn answer_change(line: str, name: str, first: u64, second: u64, third: u64, fourth: u64, mut out: str) -> bool needs { engine.memory.Game } {
+    match name {
+        "countries" => {
+            let ids: Vec<u32> = []
+            let named = engine.events.CountryInputMutations.countries(RECEIVERS[first], second, third, mut ids)
+            say(mut out, line, if named { Option<Vec<u32>>.Some(ids) } else { Option<Vec<u32>>.None })
+        }
+        "link" => say(mut out, line, engine.events.CountryInputMutations.of_link(first.to_u32()))
+        "rosters" => {
+            out.push("$line =")
+            for some in [engine.events.CountryInputMutations.slot_roster(first), engine.events.CountryInputMutations.unit_leader_counts(first), engine.events.CountryInputMutations.faction_sharing_base(first)] {
+                if some is .Some(bytes) { all(mut out, bytes) } else { out.push(" -") }
+            }
+            out.push("\n")
+        }
+        "raid" => {
+            let receiver = RAID_RECEIVERS[first]
+            say(mut out, line, ((try engine.events.RaidMutations.state(receiver, second, fourth), try engine.events.RaidMutations.site_country(receiver, second, third, fourth), try engine.events.RaidMutations.route_country(receiver, second, third)),
+                (engine.events.RaidMutations.country(second), engine.events.RaidMutations.origin_route_kind(second))))
+        }
+        "railway" => say(mut out, line, engine.events.RailwayMutations.province(first))
+        "context" => say(mut out, line, try engine.events.ScriptVariableMutations.context_store(first))
+        "arguments" => {
+            out.push("$line =")
+            let stores: [engine.events.ScriptVariableMutationsReceiver; 4] = [.First, .Second, .Table, .Context]
+            for receiver in stores { add(mut out, engine.events.ScriptVariableMutations.store(receiver, first, second)) }
+            let managers: [engine.events.ScriptFlagMutationsReceiver; 2] = [.Manager, .Rows]
+            for receiver in managers { add(mut out, engine.events.ScriptFlagMutations.manager(receiver, first)) }
+            let wings: [engine.events.AirWingEquipmentMutationsReceiver; 3] = [.Wing, .Wings, .Pool]
+            for receiver in wings { all(mut out, engine.events.AirWingEquipmentMutations.pools(receiver, first, second)) }
+            out.push("\n")
+        }
+        "building_sites" => {
+            let sites: Vec<(u64, str, exe.Rva)> = []
+            for (i, site) in engine.events.BuildingMutations.sites() { sites.push((i, site.name.clone(), site.rva)) }
+            say(mut out, line, sites)
+        }
+        _ => return false
+    }
+    true
+}

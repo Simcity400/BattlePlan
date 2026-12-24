@@ -1,0 +1,171 @@
+/// What stands in front of an hour's sections: which hour it is, the texts it adds, how each table was read, and which tables
+/// have a section.
+namespace record.columnar.section
+
+pub const BLOCK_START: u8 = 1
+pub const AFTER_GAP: u8 = 2
+pub const AFTER_LOAD: u8 = 4
+/// Some tables were last read at another hour than their read bit says.
+pub const SAMPLES: u8 = 8
+
+/// What a section holds, one bit each.
+pub const INSERTS: u8 = 1
+pub const DELETES: u8 = 2
+pub const FILLS: u8 = 4
+pub const TOUCHES: u8 = 8
+
+/// The section of one table: how long it is, the columns it changes, a bit for each, and what it holds.
+@derive(Eq)
+pub struct Section { pub table: u64, pub bytes: u64, pub columns: Vec<u64>, pub ops: u8 }
+
+/// When a table was last read, where the read bits don't say it.
+@derive(Copy, Eq)
+pub struct Sample { pub table: u64, pub hour: Option<i32> }
+
+pub struct Manifest {
+    pub branch: u64
+    pub hour: i32
+    pub flags: u8
+    pub total_ns: u64
+    pub pool_bytes: u64
+    pub dropped_frames: u64
+    /// The texts this hour adds to those of its run.
+    pub appends: Vec<[u8]>
+    pub statuses: Vec<Status>
+    /// One bit for each table that was read this hour.
+    pub read: Vec<u64>
+    pub samples: Vec<Sample>
+    pub sections: Vec<Section>
+}
+
+pub fn Manifest.was_read(manifest: Manifest, table: u64) -> bool { (manifest.read[table / 64] >> (table % 64)) & 1 != 0 }
+
+fn words_for(bits: u64) -> u64 { (bits + 63) / 64 }
+
+/// Whether `words` names nothing past the first `count` bits.
+priv fn within(words: [u64], count: u64) -> bool { count % 64 == 0 || words.len() == 0 || words[words.len() - 1] >> (count % 64) == 0 }
+
+priv fn zigzag_hour(hour: i32) -> u64 { ((hour << 1) ^ (hour >> 31)).to_u32().to_u64() }
+
+priv fn take_hour(coded: u64) -> i32 fails { record.Invalid } {
+    if coded > std.u32.MAX.to_u64() { fail record.Invalid { why: "Hour exceeds 32 bits" } }
+    record.columnar.leaf.unzigzag(coded).to_i32()
+}
+
+/// `columns` says how many columns each table has.
+pub fn Manifest.put(manifest: Manifest, columns: [u64], mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let tables = columns.len()
+    if manifest.statuses.len() != tables || manifest.read.len() != words_for(tables) { fail record.Invalid { why: "Manifest disagrees with the schema's tables" } }
+    manifest.check_head(tables)?
+    record.codec.push_varint_u64(mut out, manifest.branch)
+    record.codec.push_varint_u64(mut out, zigzag_hour(manifest.hour))
+    out.push_byte(manifest.flags)
+    record.codec.push_varint_u64(mut out, manifest.total_ns)
+    record.codec.push_varint_u64(mut out, manifest.pool_bytes)
+    record.codec.push_varint_u64(mut out, manifest.dropped_frames)
+    record.codec.push_varint_u64(mut out, manifest.appends.len())
+    for text in manifest.appends {
+        record.codec.push_varint_u64(mut out, text.len())
+        out.push_bytes(text)
+    }
+    for status in manifest.statuses { put_status(mut out, status) }
+    record.columnar.leaf.put_words(mut out, manifest.read)
+    if manifest.samples.len() != 0 {
+        record.codec.push_varint_u64(mut out, manifest.samples.len())
+        for sample in manifest.samples {
+            record.codec.push_varint_u64(mut out, sample.table)
+            record.codec.push_varint_u64(mut out, if sample.hour is .Some(hour) { zigzag_hour(hour) + 1 } else { 0 })
+        }
+    }
+    let present: Vec<u64> = Vec.filled(words_for(tables), 0u64)
+    let next: u64 = 0
+    for section in manifest.sections {
+        if section.table < next { fail record.Invalid { why: "Manifest sections are not in table order" } }
+        next = section.table + 1
+        if section.table >= tables || section.columns.len() != words_for(columns[section.table]) || !within(section.columns, columns[section.table]) || section.ops > 15 {
+            fail record.Invalid { why: "Manifest section disagrees with its table" }
+        }
+        present[section.table / 64] |= 1u64 << (section.table % 64)
+    }
+    record.columnar.leaf.put_words(mut out, present)
+    for section in manifest.sections {
+        record.codec.push_varint_u64(mut out, section.bytes)
+        record.columnar.leaf.put_words(mut out, section.columns)
+        out.push_byte(section.ops)
+    }
+}
+
+priv fn Manifest.check_head(manifest: Manifest, tables: u64) fails { record.Invalid } {
+    if manifest.flags > 15 { fail wrong_flags(manifest.flags) }
+    if !within(manifest.read, tables) { fail record.Invalid { why: "Manifest read bits pass the schema's tables" } }
+    let next: u64 = 0
+    let ordered = true
+    for sample in manifest.samples {
+        if sample.table < next || sample.table >= tables { ordered = false }
+        next = sample.table + 1
+    }
+    if !ordered || (manifest.flags & SAMPLES != 0) != (manifest.samples.len() != 0) { fail record.Invalid { why: "Manifest samples disagree with its flag or tables" } }
+}
+
+@cold
+priv fn wrong_flags(flags: u8) -> record.Invalid { record.Invalid { why: "Manifest flags ${record.columnar.table.key_text(uint.U128.from_u8(flags))}" } }
+
+priv fn take_read_words(bytes: [u8], mut at: u64, count: u64) -> Vec<u64> fails { record.Invalid } {
+    let stored = record.columnar.leaf.take_words(bytes, mut at, count)?
+    Vec.from_fn(count) { i => std.bytes.load_u64_le(stored, i * 8) }
+}
+
+/// Reads all of `bytes`.
+pub fn Manifest.read(bytes: [u8], columns: [u64]) -> Manifest from { bytes } fails { record.Invalid } {
+    let tables = columns.len()
+    let at: u64 = 0
+    let branch = record.columnar.leaf.take_varint(bytes, mut at)?
+    let coded = record.columnar.leaf.take_varint(bytes, mut at)?
+    let hour = take_hour(coded)?
+    let flags = record.columnar.leaf.take_byte(bytes, mut at)?
+    if flags > 15 { fail wrong_flags(flags) }
+    let total_ns = record.columnar.leaf.take_varint(bytes, mut at)?
+    let pool_bytes = record.columnar.leaf.take_varint(bytes, mut at)?
+    let dropped_frames = record.columnar.leaf.take_varint(bytes, mut at)?
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    let appends: Vec<[u8]> = Vec.with_capacity(std.num.min(count, bytes.len() - at))
+    for _ in 0..count {
+        let length = record.columnar.leaf.take_varint(bytes, mut at)?
+        appends.push(record.columnar.leaf.take(bytes, mut at, length)?)
+    }
+    let statuses: Vec<Status> = Vec.with_capacity(tables)
+    for _ in 0..tables { statuses.push(take_status(bytes, mut at)?) }
+    let read = take_read_words(bytes, mut at, words_for(tables))?
+    if !within(read, tables) { fail record.Invalid { why: "Manifest read bits pass the schema's tables" } }
+    let samples: Vec<Sample> = []
+    if flags & SAMPLES != 0 {
+        let sampled = record.columnar.leaf.take_varint(bytes, mut at)?
+        if sampled == 0 || sampled > tables { fail record.Invalid { why: "Manifest samples disagree with its tables" } }
+        let next: u64 = 0
+        for _ in 0..sampled {
+            let table = record.columnar.leaf.take_varint(bytes, mut at)?
+            if table >= tables || table < next { fail record.Invalid { why: "Manifest samples are not tables in order" } }
+            next = table + 1
+            let said = record.columnar.leaf.take_varint(bytes, mut at)?
+            samples.push(Sample { table, hour: if said == 0 { .None } else { .Some(take_hour(said - 1)?) } })
+        }
+    }
+    let present = take_read_words(bytes, mut at, words_for(tables))?
+    let sections: Vec<Section> = []
+    for word in 0..present.len() {
+        let rest = present[word]
+        while rest != 0 {
+            let table = word * 64 + rest.trailing_zeros()
+            rest &= rest - 1
+            if table >= tables { fail record.Invalid { why: "Manifest names a table past the schema" } }
+            let length = record.columnar.leaf.take_varint(bytes, mut at)?
+            let changed = take_read_words(bytes, mut at, words_for(columns[table]))?
+            if !within(changed, columns[table]) { fail record.Invalid { why: "Manifest section names a column past its table" } }
+            let ops = record.columnar.leaf.take_byte(bytes, mut at)?
+            if ops > 15 { fail record.Invalid { why: "Manifest section op flags ${record.columnar.table.key_text(uint.U128.from_u8(ops))}" } }
+            sections.push(Section { table, bytes: length, columns: changed, ops })
+        }
+    }
+    if at != bytes.len() { fail record.Invalid { why: "Manifest has ${bytes.len() - at} bytes after its end" } }
+    Manifest { branch, hour, flags, total_ns, pool_bytes, dropped_frames, appends, statuses, read, samples, sections }
+}

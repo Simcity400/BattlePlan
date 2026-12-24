@@ -1,0 +1,78 @@
+namespace engine.events
+
+priv const OFFERS_GAME: u64 = 0x1000
+priv const OFFERED: u64 = 0x3000
+priv const OFFERS: u64 = 0x4000
+priv const OFFER: u64 = 0x5000
+priv const OFFER_BODY: u64 = 0x6000
+priv const OFFERS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+/// A country with two offers and an empty place between them.
+priv fn offered_world() -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0x7000)
+    made.put_list(OFFERS_GAME + engine.world.GameState.COUNTRIES.offset, 0x2000, 2)
+    made.put_list(OFFERS_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 2)
+    made.put_64(0x2000, std.u64.MAX)
+    made.put_64(0x2008, OFFERED)
+    made.put_32(0x2104, 1)
+    made.put_table(OFFERED, engine.country.Country.VTABLE_RVA)
+    made.put_32(OFFERED + engine.country.Country.ID.offset, 1)
+    made.put_64(OFFERED + engine.country.Country.INCOMING_ACTION_QUEUE.offset, OFFERS)
+    made.put_list(OFFERS + 8, 0x4100, 3)
+    made.put_32(OFFERS + 0x20, 1)
+    made.put_64(0x4100, OFFER)
+    made.put_64(0x4110, OFFER + 0x100)
+    for (i, id, status, actor) in [(0u64, 63_179u64, 0u8, 11u32), (1, 65_511, 0xff, 13)] {
+        let at = OFFER + i * 0x100
+        let body = OFFER_BODY + i * 0x100
+        made.put_table(at, INCOMING_ACTION_TABLE_RVA)
+        made.put_64(at + 8, id << 32 | INCOMING_ACTION_KIND.to_u64())
+        made.put_8(at + 0x10, status)
+        made.put_64(at + 0x18, body)
+        made.put_32(body + 0x14, actor)
+        made.put_32(body + 0x18, actor)
+        made.put_32(body + 0x1c, 1)
+        made.put_32(body + 0x20, 1)
+        made.put_32(body + 0x30, 60_818_944)
+        made.put_32(body + 0x48, 60_818_945)
+    }
+    made
+}
+priv fn offers_in(made: engine.country.Made) -> (str, Vec<IncomingDiplomaticActionQueueRow>) {
+    let rows: Vec<IncomingDiplomaticActionQueueRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OFFERS_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try IncomingDiplomaticActionQueue.walk(OFFERS_GAME, mut rows)) }
+    (why, rows)
+}
+
+test "an offer keeps its place in the queue behind an empty one, and all its fields" {
+    let (why, rows) = offers_in(offered_world())
+    assert why == "" && rows.len() == 2
+    assert rows[0] == IncomingDiplomaticActionQueueRow {
+        country: 1
+        ordinal: 0
+        handle: 63_179u64 << 32 | INCOMING_ACTION_KIND.to_u64()
+        status: 0
+        action_type: 0
+        actor: 11
+        original_actor: 11
+        recipient: 1
+        original_recipient: 1
+        hour: 60_818_944
+        last_command_hour: 60_818_945
+    }
+    assert rows[1].ordinal == 2 && rows[1].status == 0xff
+}
+
+test "a country without a queue has no offers, and a broken offer refuses the table" {
+    let made = offered_world()
+    let (why, rows) = offers_in(made.with_64(OFFERED + engine.country.Country.INCOMING_ACTION_QUEUE.offset, 0))
+    assert why == "" && rows.len() == 0
+    for (broken, reason) in [
+        (made.with_64(OFFER, 1), "incoming diplomatic action vtable mismatch")
+        (made.with_64(OFFER + 8, 63_179u64 << 32 | 53), "incoming diplomatic action reference type mismatch")
+        (made.with_64(OFFER + 0x18, 0), "queued incoming diplomatic action has a null body")
+        (made.with_32(OFFERS + 0x20, 2), "incoming diplomatic action queue owner differs from its country")
+    ] { assert offers_in(broken).0 == reason }
+    assert offers_in(made.with_32(OFFERS + 0x14, 9)).0 != ""
+}

@@ -1,12 +1,35 @@
+/// Where the goals of a faction change.
 namespace engine.events
 
 @derive(Copy)
 pub struct FactionGoalMutations {}
 
-pub fn FactionGoalMutations.mutations() -> [(AdvisorMutationsMutationSite, FactionGoalMutationsReceiver, FactionGoalMutationsPatch); 19] { sys.missing() }
+/// Whose goals: a list of goals, one goal, or the register that holds one of them in the middle of a function.
+@derive(Copy, Eq)
+pub enum FactionGoalMutationsReceiver { Status, Progress, Cancelled, PendingRbp, PendingRsi, FinishedFactionRsi }
 
+/// A function, a call in the middle of one, or any other place.
 @derive(Copy, Eq)
 pub enum FactionGoalMutationsPatch { Entry, Call, Tap }
 
-@derive(Copy, Eq)
-pub enum FactionGoalMutationsReceiver { Status, Progress, Cancelled, PendingRbp, PendingRsi, FinishedFactionRsi }
+pub fn FactionGoalMutations.mutations() -> [(MutationSite, FactionGoalMutationsReceiver, FactionGoalMutationsPatch); 19] { [
+    (change_at("construct_goal_status", 0xa722d0), .Status, .Entry)
+    (change_at("destroy_goal_status", 0xa72ac0), .Status, .Entry)
+    (change_at("add_goal_slots", 0xa73040), .Status, .Entry)
+    (change_at("activate_goal", 0xa73060), .Status, .Entry)
+    (change_at("insert_goal", 0xa73290), .Status, .Entry)
+    (change_at("remove_goal", 0xa75340), .Status, .Entry)
+    (change_at("select_manifest", 0xa75920), .Status, .Entry)
+    (change_at("initialize_goal_template", 0xa75c30), .Status, .Entry)
+    (change_at("load_goal_status", 0xa75090), .Status, .Entry)
+    (change_at("rebuild_goal_status", 0xa74910), .Status, .Entry)
+    (change_at("refresh_goal_progress", 0xa7668e), .Progress, .Call)
+    (change_at("finish_goal_completion", 0xa743e9), .FinishedFactionRsi, .Tap)
+    (change_at("append_completed_goal", 0xa74e00), .Status, .Entry)
+    (change_at("append_cancelled_goal", 0xa74269), .Cancelled, .Call)
+    (change_at("pend_goal_completion", 0xa73971), .PendingRbp, .Tap)
+    (change_at("pend_goal_cancellation", 0xa73987), .PendingRbp, .Tap)
+    (change_at("pend_initial_goal_completion", 0xa73f91), .PendingRsi, .Tap)
+    (change_at("pend_initial_goal_cancellation", 0xa73fa7), .PendingRsi, .Tap)
+    (change_at("finish_goal_cancellation", 0xa74513), .FinishedFactionRsi, .Tap)
+] }

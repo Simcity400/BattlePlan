@@ -1,10 +1,33 @@
+/// The definition of a decision or a mission, `CDecision`.
 namespace engine.events
 
 @derive(Copy)
 pub struct Decision {}
 
-pub fn Decision.event_feed_entries() -> [(str, exe.Rva); 5] { sys.missing() }
-pub const Decision.MISSION_COMPLETION_RETURN_RVA: exe.Rva = exe.Rva { at: 0x77f3f9 }
-pub const Decision.TARGETED_TIMED: engine.memory.Field<Decision, u8> = engine.memory.Field { offset: 0xb00 }
-pub const Decision.TOKEN: engine.memory.Field<Decision, engine.memory.Text> = engine.memory.Field { offset: 0x120 }
 pub const Decision.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2868570 }
+/// The name that the scripts give it.
+pub const Decision.TOKEN: engine.memory.Field<Decision, engine.memory.Text> = engine.memory.Field { offset: 0x120 }
+pub const Decision.TARGETED_TIMED: engine.memory.Field<Decision, u8> = engine.memory.Field { offset: 0xb00 }
+/// Whether it can be taken only once.
+const Decision.PERMANENT: engine.memory.Field<Decision, u8> = engine.memory.Field { offset: 0x960 }
+/// Whether its text never changes, so that no random number belongs to it.
+const Decision.FIXED_RANDOM_SEED: engine.memory.Field<Decision, u8> = engine.memory.Field { offset: 0x962 }
+
+pub const Decision.MISSION_COMPLETION_RETURN_RVA: exe.Rva = exe.Rva { at: 0x77f3f9 }
+/// The functions that carry out what a decision does when it ends or is taken.
+pub fn Decision.event_feed_entries() -> [MutationSite; 5] { [
+    change_at("DecisionCancellationEffects", 0x770120)
+    change_at("DecisionRemovalEffects", 0x770360)
+    change_at("TargetedDecisionCancellationEffects", 0x7705a0)
+    change_at("TargetedDecisionRemovalEffects", 0x770be0)
+    change_at("TargetedDecisionExecuted", 0x7708c0)
+] }
+
+priv const DECISION_TOKEN: TextWords = TextWords { lost: "decision token header unreadable", invalid: "decision token header invalid", null: "decision token pointer is null", behind: "decision token extent overflow", unended: "decision token terminator unreadable or invalid" }
+
+/// Where the name of the definition at an address lies.
+fn Decision.find_token(definition: u64) -> engine.memory.Part needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if definition == 0 { return refused("decision definition is null")? }
+    check_class(definition, Decision.VTABLE_RVA, "module address overflow", "decision definition vtable mismatch")?
+    find_text(plus(definition, Decision.TOKEN.offset, "decision token address overflow")?, DECISION_TOKEN)?
+}

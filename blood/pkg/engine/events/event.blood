@@ -1,17 +1,36 @@
+/// The definition of an event, `CEvent`, and of one of its options.
 namespace engine.events
 
 @derive(Copy)
 pub struct Event {}
 
-pub const Event.FIRE_FOR_SENDER: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x425 }
-pub const Event.HIDDEN: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x423 }
-pub const Event.LEADER_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x41e }
-pub const Event.MAJOR: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x420 }
-pub const Event.NEWS_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x424 }
-pub const Event.OPERATIVE_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x41d }
+pub const Event.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a16008 }
+pub const Event.REFERENCE: engine.memory.Field<Event, u64> = engine.memory.Field { offset: 0x8 }
+pub const Event.TOKEN: engine.memory.Field<Event, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
+/// Pointers to the options.
 pub const Event.OPTIONS: engine.memory.Field<Event, engine.memory.List> = engine.memory.Field { offset: 0x368 }
 pub const Event.OPTION_COUNT: engine.memory.Field<Event, i32> = engine.memory.Field { offset: 0x374 }
+/// The option that is carried out at once lies in the event itself.
+const Event.IMMEDIATE: engine.memory.Field<Event, EventOption> = engine.memory.Field { offset: 0x118 }
+pub const Event.OPERATIVE_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x41d }
+pub const Event.LEADER_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x41e }
+pub const Event.MAJOR: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x420 }
+pub const Event.HIDDEN: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x423 }
+pub const Event.NEWS_CHROME: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x424 }
+pub const Event.FIRE_FOR_SENDER: engine.memory.Field<Event, u8> = engine.memory.Field { offset: 0x425 }
+/// In an option.
 pub const Event.OPTION_TRIGGER_COUNT: engine.memory.Field<Event, i32> = engine.memory.Field { offset: 0x134 }
-pub const Event.REFERENCE: engine.memory.Field<Event, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub const Event.TOKEN: engine.memory.Field<Event, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
-pub const Event.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a16008 }
+
+@derive(Copy)
+struct EventOption {}
+const EventOption.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a15f68 }
+const EventOption.EFFECT: engine.memory.Field<EventOption, ScriptEffect> = engine.memory.Field { offset: 0x120 }
+
+/// An effect of a script, `CEffect`, which can hold others.
+@derive(Copy)
+struct ScriptEffect {}
+const ScriptEffect.CHILDREN: engine.memory.Field<ScriptEffect, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+/// The other branch of an `if`.
+const ScriptEffect.ELSE: engine.memory.Field<ScriptEffect, u64> = engine.memory.Field { offset: 0xb0 }
+/// Whose decision a `remove_targeted_decision` takes away.
+const ScriptEffect.DECISION_NAME: engine.memory.Field<ScriptEffect, engine.memory.Text> = engine.memory.Field { offset: 0x58 }

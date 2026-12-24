@@ -1,0 +1,198 @@
+/// The states of the world for a raid: their resources, their modifiers, how they are supplied, and whose core they are.
+namespace engine.raids
+
+priv const STATE_A: u64 = 0x460_1000
+priv const STATE_B: u64 = 0x460_3000
+priv const OWNER: u64 = engine.naval.made_country(1)
+priv const STOCK: u64 = 0x430_0000
+priv const COMPANION: u64 = 0x440_3000 + engine.parts.SupplyCompanion.STRIDE
+/// A state with nothing in it, except that it knows both resources.
+priv fn bare(mut made: engine.naval.Made, at: u64, id: u32, controller: u32, spare: u64) {
+    made.object(at, 0x900, engine.world.State.VTABLE_RVA)
+    made.u32(at + engine.world.State.ID.offset, id)
+    made.u32(at + engine.world.State.CONTROLLER.offset, controller)
+    for place in [engine.world.State.PROVINCES.offset, engine.world.State.CORES.offset, STATE_CLAIMS.offset, STATE_LOCATIONS.offset, STATE_INDICES, STATE_BUILDINGS, engine.world.State.BASE_MODIFIERS.offset] { made.u64(at + place, spare) }
+    let pool = at + engine.world.State.RESOURCE_POOL.offset
+    made.u64(pool, PROGRAM + 0x29ce1e8)
+    made.header(pool + 8, spare + 0x100, 3)
+    made.zeros(spare + 0x100, 0x30)
+    made.u32(spare + 0x118, 101)
+    made.u32(spare + 0x128, 102)
+    let container = at + engine.world.State.DYNAMIC_MODIFIERS.offset
+    made.u64(container, PROGRAM + CONTAINER_TABLE.at)
+    made.u32(container + CONTAINER_STATE, id)
+    made.u64(at + engine.world.State.COUNTRY_MODIFIERS.offset, spare + 0x300)
+    made.u8(spare + 0x304, 0)
+}
+/// One country that rules a state with a resource, a refinery and a road, and a state that nobody rules.
+priv fn world() -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    let resources: u64 = 0x410_0000
+    made.global(engine.parts.StrategicResourceDatabase.SINGLETON_RVA, resources)
+    made.longs(resources + engine.parts.StrategicResourceDatabase.ITEMS.offset, 0x410_1000, [0x410_2000, 0x410_3000, 0x410_4000])
+    made.numbers(resources + engine.parts.StrategicResourceDatabase.KEYS.offset, 0x410_1100, [101, 102])
+    for (at, token, index, first) in [(0x410_3000u64, 101u32, 1u32, 0x10u32), (0x410_4000, 102, 2, 0x20)] {
+        made.object(at, 0x200, engine.parts.StrategicResource.VTABLE_RVA)
+        made.u32(at + engine.parts.StrategicResource.TOKEN_ID.offset, token)
+        made.u8(at + engine.parts.StrategicResource.ACTIVE.offset, 1)
+        made.u32(at + engine.parts.StrategicResource.INDEX.offset, index)
+        for i in 0u32..4 { made.u32(at + engine.parts.StrategicResource.STATE_ADDITIVE_KEY.offset + i.to_u64() * 4, first + i) }
+    }
+    made.definitions([0x10, 0x13, 0x223, 0x292])
+    made.countries(2)
+    made.u64(OWNER + engine.country.Country.RESOURCES.offset, STOCK)
+    made.object(STOCK, 0x400, engine.parts.CountryResources.VTABLE_RVA)
+    made.u32(STOCK + engine.parts.CountryResources.OWNER.offset, 1)
+    made.longs(STOCK + engine.parts.CountryResources.RESOURCE_ORIGINS.offset, 0x430_1000, [0x430_2000])
+    made.object(0x430_2000, 0x88, engine.parts.ResourceOrigin.VTABLE_RVA)
+    made.u64(0x430_2000 + engine.parts.ResourceOrigin.STATE.offset, STATE_A)
+    made.header(STOCK + engine.parts.CountryResources.BUILDING_RESOURCE_OVERRIDES.offset, 0x430_3000, 2)
+    made.zeros(0x430_3000, 0x40)
+    made.u32(0x430_3000, 555)
+    made.header(0x430_3008, 0x430_4000, 1)
+    made.zeros(0x430_4000, 16)
+    made.u32(0x430_4000, 2)
+    made.i64(0x430_4008, 50_000)
+    made.u32(0x430_3020, 556)
+    let root: u64 = 0x440_0000
+    let system: u64 = 0x440_2000
+    made.u64(GAME + engine.world.GameState.SUPPLY_SYSTEM.offset, root)
+    made.object(root, 0x200, engine.world.CountrySupplySystemWorld.VTABLE_RVA)
+    made.u64(root + 8, PROGRAM + engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
+    made.longs(root + engine.world.CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA.offset, 0x440_1000, [0, system])
+    made.header(root + engine.world.CountrySupplySystemWorld.COUNTRY_COMPANION_DATA.offset, 0x440_3000, 2)
+    made.object(system, 0x400, engine.world.CountrySupplySystem.VTABLE_RVA)
+    made.u64(system + 8, PROGRAM + engine.world.CountrySupplySystem.SECONDARY_VTABLE_RVA.at)
+    made.u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset, root)
+    made.u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset + 8, OWNER)
+    made.u64(system + engine.world.CountrySupplySystem.COMPANION.offset, COMPANION)
+    made.header(COMPANION + engine.parts.SupplyCompanion.ROUTES_SUBTYPE_ZERO.offset, 0x440_5000, 2)
+    made.header(COMPANION + engine.parts.SupplyCompanion.NODES.offset, 0x440_6000, 2)
+    for (i, province) in [(0u64, 7u32), (1, 9)] {
+        made.u32(0x440_5000 + i * 8, province)
+        made.u32(0x440_5004 + i * 8, i.to_u32())
+        let node = 0x440_6000 + i * engine.parts.SupplyNode.STRIDE
+        made.zeros(node, engine.parts.SupplyNode.STRIDE)
+        made.u32(node, i.to_u32())
+        made.u32(node + 4, province)
+        made.u64(node + engine.parts.SupplyNode.ROUTE_VALUE.offset, i * 5)
+    }
+    made.global(engine.parts.BuildingDatabase.SINGLETON_RVA, 0x450_0000)
+    made.u64(0x450_0000 + INFRASTRUCTURE_TEMPLATE, 0x450_1000)
+    made.u8(0x450_1000 + engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset, 1)
+    made.u32(0x450_1000 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 0)
+    made.longs(GAME + engine.world.GameState.STATES.offset, 0x460_0000, [0, STATE_A, STATE_B])
+    bare(mut made, STATE_A, 1, 1, 0x461_0000)
+    bare(mut made, STATE_B, 2, 0, 0x462_0000)
+    made.longs(STATE_A + engine.world.State.PROVINCES.offset, 0x463_0000, [0x470_0000, 0x470_1000])
+    for (at, id) in [(0x470_0000u64, 7u32), (0x470_1000, 9)] { province(mut made, at, id, STATE_A, []) }
+    made.numbers(STATE_A + STATE_INDICES, 0x463_1000, [0])
+    made.longs(STATE_A + STATE_BUILDINGS, 0x463_2000, [0x480_0000])
+    made.u64(0x480_0000 + engine.world.Building.TEMPLATE.offset, 0x450_1000)
+    made.u16(0x480_0000 + engine.world.Building.LEVEL.offset, 3)
+    made.u8(STATE_A + engine.world.State.RESOURCE_MODIFIER_GATE.offset, 1)
+    made.i64(0x461_0110, 800_000)
+    made.modifiers(STATE_A + engine.world.State.BASE_MODIFIERS.offset, 0x463_3000, [(0x10, 1_000), (0x13, 200), (0x223, -300)])
+    let entry: u64 = 0x463_4000
+    made.header(STATE_A + engine.world.State.DYNAMIC_MODIFIERS.offset + engine.world.DynamicModifierContainer.ENTRIES, entry, 1)
+    made.object(entry, engine.world.DynamicModifierEntry.STRIDE, exe.Rva { at: 0x2853ec8 })
+    made.u32(entry + 0x10, std.u32.MAX)
+    made.u64(entry + 0x18, 0x490_0000)
+    made.u8(entry + 0x20, 1)
+    made.object(0x490_0000, 0x48, engine.world.DynamicModifier.VTABLE_RVA)
+    made.text(0x490_0000 + engine.world.DynamicModifier.ID.offset, 0, "refinery")
+    made
+}
+priv fn province(mut made: engine.naval.Made, at: u64, id: u32, state: u64, places: [u32]) {
+    made.object(at, 0x150, engine.world.Province.VTABLE_RVA)
+    made.u32(at + engine.world.Province.ID.offset, id)
+    made.u64(at + engine.world.Province.STATE.offset, state)
+    made.numbers(at + PROVINCE_LOCATIONS.offset, at + 0x800, places)
+}
+priv fn everything(made: engine.naval.Made) -> RaidStateInputsBuffers fails { engine.memory.Refused } {
+    let buffers = RaidStateInputsBuffers.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+        RaidStateInputs.walk(GAME, RaidStateInputsScope { everything: true, countries: true }, mut buffers, { _ => .Everything }, { _ => true })?
+    }
+    buffers
+}
+test "a state has its resources, its modifiers and its road" {
+    let found = everything(world())?
+    let first = InputRow { state: 1, gate: 1, global_factor: -300, recruitment: .Some([0; 4]), origin: 1, infrastructure_level: .Some(3), infrastructure_modifier: 0, supply_route: 1 }
+    assert found.inputs == [first, InputRow { state: 2, gate: 0, global_factor: 0, recruitment: .None, origin: 0, infrastructure_level: .None, infrastructure_modifier: 0, supply_route: 0 }]
+    assert found.resources == [ResourceRow { state: 1, resource: 101, pool: 800_000, additive: 1_000, factor: 0, cost: 200 }]
+    assert found.modifiers.len() == 1 && found.modifiers[0].state == 1 && found.modifiers[0].scope_country == 0 && found.modifiers[0].scope_state == 0 && found.tokens == std.bytes.of_str("refinery") && found.modifiers[0].token_len == 8
+    assert found.overrides == [OverrideRow { country: 1, ordinal: 0, entry: 0, building: 555, count: 1, resource: 102, amount: 50_000 }, OverrideRow { country: 1, ordinal: 1, entry: 1, building: 556, count: 0 }]
+}
+test "another province in the same place has no road" {
+    let made = world()
+    made.u64(0x463_0008, 0x470_2000)
+    province(mut made, 0x470_2000, 11, STATE_A, [])
+    assert everything(made)?.inputs[0].supply_route == 0
+}
+test "a route without a value is none, and a state that supplies nobody has no level" {
+    let made = world()
+    made.u64(0x440_6000 + engine.parts.SupplyNode.STRIDE + engine.parts.SupplyNode.ROUTE_VALUE.offset, 0)
+    assert everything(made)?.inputs[0].supply_route == 0
+    made.u64(0x430_2000 + engine.parts.ResourceOrigin.STATE.offset, STATE_B)
+    let found = everything(made)?
+    assert found.inputs[0].origin == 0 && found.inputs[0].infrastructure_level.is_none()
+}
+test "a state with another's modifiers or a torn pool fails the walk" {
+    let made = world()
+    made.u32(STATE_A + engine.world.State.DYNAMIC_MODIFIERS.offset + CONTAINER_STATE, 9)
+    assert (try everything(made)) is .Err(_)
+    let made = world()
+    made.u32(0x461_0118, 7)
+    assert (try everything(made)) is .Err(_)
+}
+
+priv struct Links { rows: Vec<CoreRow>, links: Vec<u32> }
+priv fn read_links(made: engine.naval.Made, only: u32) -> Links fails { engine.memory.Refused } {
+    let rows: Vec<CoreRow> = []
+    let links: Vec<u32> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { RaidStateInputsCensus.state_cores(GAME, [1, 2], { state => only == 0 || state == only }, mut rows, mut links)? }
+    Links { rows: move rows, links: move links }
+}
+test "the places of a state come before those of its provinces" {
+    let made = world()
+    made.longs(STATE_A + engine.world.State.PROVINCES.offset, 0x463_0000, [0x474_0000, 0x475_0000])
+    made.header(STATE_A + STATE_LOCATIONS.offset, 0x472_0000, 2)
+    for (i, number) in [(0u64, 701u32), (1, 31), (2, 702), (3, 32)] { made.u32(0x472_0000 + i * 4, number) }
+    province(mut made, 0x474_0000, 31, STATE_A, [801])
+    province(mut made, 0x475_0000, 32, STATE_A, [802, 803])
+    let found = read_links(made, 0)?
+    let first = found.rows[0]
+    assert found.rows.len() == 2 && first.state == 1 && first.len == 0 && first.claims_len == 0 && first.locations_len == 2 && first.province_locations_start == 4 && first.province_locations_len == 3
+    assert found.links == [701u32, 31, 702, 32, 31, 801, 32, 802, 32, 803]
+    made.forget(0x475_0000 + engine.world.Province.ID.offset, 1)
+    assert engine.naval.why(try read_links(made, 0)) == "state province id unreadable or zero"
+    province(mut made, 0x475_0000, 32, STATE_B, [802])
+    assert (try read_links(made, 0)) is .Err(_)
+    made.forget(0x460_0010, 1)
+    assert engine.naval.why(try read_links(made, 0)) == "state pointer unreadable"
+}
+test "cores and claims keep the game's order" {
+    let made = world()
+    made.numbers(STATE_A + engine.world.State.CORES.offset, 0x471_0000, [42, 5])
+    made.numbers(STATE_B + STATE_CLAIMS.offset, 0x471_1000, [9, 42])
+    let found = read_links(made, 0)?
+    assert found.links == [42u32, 5, 9, 42]
+    let first = CoreRow { state: 1, start: 0, len: 2, claims_start: 2, claims_len: 0, locations_start: 2, locations_len: 0, province_locations_start: 2, province_locations_len: 0 }
+    let second = CoreRow { state: 2, start: 2, len: 0, claims_start: 2, claims_len: 2, locations_start: 4, locations_len: 0, province_locations_start: 4, province_locations_len: 0 }
+    assert found.rows == [first, second]
+    let one = read_links(made, 2)?
+    assert one.rows.len() == 1 && one.rows[0].state == 2 && one.links == [9u32, 42]
+    made.header(STATE_B + STATE_CLAIMS.offset, 0x471_2000, 1)
+    assert engine.naval.why(try read_links(made, 0)) == "state claim list unreadable"
+    made.header(STATE_B + STATE_CLAIMS.offset, 0x471_1000, 2)
+    made.u32(STATE_B + engine.world.State.ID.offset, 7)
+    assert (try read_links(made, 0)) is .Err(_)
+}
+
+test "no list of the states is trusted with memory" {
+    assert world().tear { made =>
+        let _ = try everything(made)
+        let _ = try read_links(made, 0)
+    } >= 12
+}

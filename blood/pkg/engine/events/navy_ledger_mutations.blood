@@ -1,6 +1,10 @@
+/// Where a naval mission begins or ends.
 namespace engine.events
 
 @derive(Copy)
 pub struct NavyLedgerMutations {}
 
-pub fn NavyLedgerMutations.mutations() -> [AdvisorMutationsMutationSite; 2] { sys.missing() }
+pub fn NavyLedgerMutations.mutations() -> [MutationSite; 2] { [
+    change_at("register_mission", 0xf1e560)
+    change_at("unregister_mission", 0xf224a0)
+] }
