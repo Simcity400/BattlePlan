@@ -98,14 +98,16 @@ pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKe
             let controller = records.get(i, State.CONTROLLER) ?? 0
             let of_owner = country_inputs(countries, keys, status_table, owner, mut known)
             let of_controller = country_inputs(countries, keys, status_table, controller, mut known)
+            let by_owner = state_modifiers(countries, records, i, owner)
+            let by_controller = if controller == owner { by_owner } else { state_modifiers(countries, records, i, controller) }
             output.push(StateBuildingInputsRow {
                 state: numbers[i]
                 owner
                 controller
                 extra_shared_slots: records.get(i, State.EXTRA_SHARED_SLOTS) ?? 0
-                owner_state: two_values(state_modifiers(countries, records, i, owner), keys, OWNER_STATE)
+                owner_state: two_values(by_owner, keys, OWNER_STATE)
                 owner_country: if of_owner is .Some(country) { country.slots } else { .None }
-                controller_state: three_values(state_modifiers(countries, records, i, controller), keys, CONTROLLER_STATE)
+                controller_state: three_values(by_controller, keys, CONTROLLER_STATE)
                 controller_country: if of_controller is .Some(country) { country.energy } else { .None }
                 energy_factor: if of_controller is .Some(country) { country.factor } else { .None }
             })

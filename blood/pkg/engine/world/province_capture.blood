@@ -154,7 +154,7 @@ priv fn ProvinceCapture.read_rows(mut capture: ProvinceCapture, game_state: u64,
         numbers.clear()
         for i in 0..page.len() {
             let id = first + 1 + i.to_u32()
-            if page[i] == 0 { store.held[id.to_u64()].pointer = 0 }
+            if page[i] == 0 { if id.to_u64() < store.held.len() { store.held[id.to_u64()].pointer = 0 } }
             else if !(carries && store.is_carried(id, page[i])) {
                 bodies.push(page[i])
                 numbers.push(id)
@@ -167,7 +167,7 @@ priv fn ProvinceCapture.read_rows(mut capture: ProvinceCapture, game_state: u64,
             let at = first.to_u64() + 1 + i
             let is_fresh = next < numbers.len() && numbers[next].to_u64() == at
             if is_fresh {
-                store.held[at] = fresh[next]
+                store.hold(at, fresh[next])
                 next += 1
                 store.counts.read += 1
             } else {

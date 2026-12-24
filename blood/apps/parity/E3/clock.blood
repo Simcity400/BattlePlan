@@ -6,13 +6,15 @@ fn countries(state: u64) -> Vec<engine.memory.Country> needs { engine.memory.Gam
     let found: Vec<engine.memory.Country> = []
     let opened = try engine.country.CountryReader.new(state)
     if opened is .Ok(reader) {
-        for slot in 1..reader.count() {
+        for slot in 1..std.num.min(reader.count(), MANY) {
             let country = try reader.at(slot)
             if country is .Ok(.Some(country)) { found.push(country) }
         }
     }
     found
 }
+/// So far the comparison itself goes through a list that may only claim to be so long.
+const MANY: u32 = 2_000
 /// A read of a pointer that says 0 when it cannot.
 fn pointer(address: u64) -> u64 needs { engine.memory.Game } { engine.memory.read<u64>(address) ?? 0 }
 

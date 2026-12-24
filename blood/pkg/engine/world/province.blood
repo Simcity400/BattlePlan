@@ -19,6 +19,7 @@ pub const Province.OWNER_AREA: engine.memory.Field<Province, u64> = engine.memor
 pub const Province.OCCUPANTS: engine.memory.Field<Province, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
 pub const Province.NAVAL_OCCUPANTS: engine.memory.Field<Province, engine.memory.List> = engine.memory.Field { offset: 0xf8 }
 pub const Province.COMBATS: engine.memory.Field<Province, engine.memory.List> = engine.memory.Field { offset: 0x170 }
+pub const Province.STRATEGIC_LOCATIONS: engine.memory.Field<Province, engine.memory.List> = engine.memory.Field { offset: 0x140 }
 pub const Province.CONTROLLER: engine.memory.Field<Province, u32> = engine.memory.Field { offset: 0x188 }
 pub const Province.BUILDING_STATUS: engine.memory.Field<Province, engine.memory.Place> = engine.memory.Field { offset: 0x190 }
 pub const Province.COMBAT_LAND: u8 = 0
@@ -38,19 +39,14 @@ pub fn Province.invasion_provinces(game_state: u64) -> engine.memory.List needs 
 /// Calls `each` with up to 64 numbers of provinces and where these lie: all provinces, or the listed ones. A pointer that
 /// cannot be read is told before the provinces of the others are looked at.
 priv fn each_provinces(list: engine.memory.List, listed: Option<[u32]>, outside: str, unreadable: str, each: ([u32], [u64]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
-    let first: u64 = 0
     let .Some(listed) = listed else {
-        let total = list.count.to_u64() - 1
-        while first < total {
-            let count = std.num.min(total - first, engine.memory.PAGE)
-            let pointers: Vec<u64> = []
-            if !push_pointers(list.window(1 + first.to_u32(), count.to_u32(), 8)?, mut pointers) { return refused(unreadable)? }
-            let numbers = [(first + 1 + i).to_u32() for i in 0..count]
+        whole_pages(list.window(1, list.count - 1, 8)?, engine.memory.PAGE, unreadable) { first, pointers =>
+            let numbers: Vec<u32> = [first + 1 + i.to_u32() for i in 0..pointers.len()]
             each(numbers, pointers)?
-            first += count
-        }
+        }?
         return
     }
+    let first: u64 = 0
     while first < listed.len() {
         let numbers = listed[first..std.num.min(first + engine.memory.PAGE, listed.len())]
         for number in numbers { if number == 0 || number >= list.count { return refused(outside)? } }
@@ -94,7 +90,6 @@ priv fn push_unit_order(state: u64, listed: Option<[u32]>, mut output: Vec<UnitO
     let list = ordered_provinces(some(Province.unit_order_header(state), "province order root unreadable")?)?
     let own_table = site(Province.VTABLE_RVA, NO_TABLE)?
     let registry = engine.equipment.HeaderResolver {}
-    let units: Vec<u64> = []
     each_provinces(list, listed, "province order listed province outside census", "province order slot unreadable") { numbers, pointers =>
         for pointer in pointers { if pointer == 0 { fail engine.memory.Refused { why: "province order identity mismatch" } } }
         let records = engine.memory.gather(pointers.to_vec(), UNIT_ORDER_SHAPE)
@@ -106,31 +101,34 @@ priv fn push_unit_order(state: u64, listed: Option<[u32]>, mut output: Vec<UnitO
         for i in 0..numbers.len() {
             if records.get(i, Province.TABLE) != .Some(own_table) || records.get(i, Province.ID) != .Some(numbers[i]) { fail engine.memory.Refused { why: "province order identity mismatch" } }
             let ranges: [[u64; 2]; 2] = [[0, 0], [0, 0]]
+            let lanes = [engine.memory.List {}, engine.memory.List {}]
             for lane in 0..2u64 {
                 let header: [u8; 16] = [0; 16]
                 let from = if lane == 0 { Province.OCCUPANTS.offset } else { Province.NAVAL_OCCUPANTS.offset }
                 if !copied_part(records, i, from, mut header) { fail engine.memory.Refused { why: "province order header unreadable" } }
-                let lane_units = some(engine.memory.List.from_header(header, 8), "province order array invalid or bound exceeded")?
-                units.clear()
-                if !push_pointers(lane_units, mut units) { fail engine.memory.Refused { why: "province order pointers unreadable" } }
-                ranges[lane] = [handles.len(), units.len()]
-                for unit in units {
-                    let handle: u64 = 0
-                    let class: u32 = 0
-                    let location: Option<u64> = .None
-                    if known(unit) is .Some(kept) {
-                        handle = kept.handle
-                        location = .Some(kept.location)
-                    } else {
-                        let identity = engine.army.Unit.counter_identity(unit, mut registry)?
-                        handle = identity.0
-                        class = identity.1
-                        location = engine.memory.read<u64>(unit.wrapping_add(engine.army.Unit.LOCATION.offset))
+                lanes[lane] = some(engine.memory.List.from_header(header, 8), "province order array invalid or bound exceeded")?
+            }
+            for lane in 0..2u64 {
+                ranges[lane] = [handles.len(), lanes[lane].count.to_u64()]
+                whole_pages(lanes[lane], engine.memory.PAGE, "province order pointers unreadable") { _, units =>
+                    for unit in units {
+                        let handle: u64 = 0
+                        let class: u32 = 0
+                        let location: Option<u64> = .None
+                        if known(unit) is .Some(kept) {
+                            handle = kept.handle
+                            location = .Some(kept.location)
+                        } else {
+                            let identity = engine.army.Unit.counter_identity(unit, mut registry)?
+                            handle = identity.0
+                            class = identity.1
+                            location = engine.memory.read<u64>(unit.wrapping_add(engine.army.Unit.LOCATION.offset))
+                        }
+                        if (lane == 1 && class != 1) || location != .Some(pointers[i]) { fail engine.memory.Refused { why: "province unit roster backlink mismatch" } }
+                        handles.push(handle)
+                        if lane == 0 && class == 0 && land(numbers[i], handle) is .Err(refusal) { return refused(refusal.why)? }
                     }
-                    if (lane == 1 && class != 1) || location != .Some(pointers[i]) { fail engine.memory.Refused { why: "province unit roster backlink mismatch" } }
-                    handles.push(handle)
-                    if lane == 0 && class == 0 && land(numbers[i], handle) is .Err(refusal) { return refused(refusal.why)? }
-                }
+                }?
             }
             output.push(UnitOrderRow { province: numbers[i], mixed: ranges[0], naval: ranges[1] })
         }
@@ -150,7 +148,7 @@ pub fn Province.unit_order_header(state: u64) -> Option<[u8; 16]> needs { engine
 pub fn Province.unit_order_slots(header: [u8; 16], mut slots: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     slots.clear()
     let list = ordered_provinces(header)?
-    if !push_pointers(list.window(1, list.count - 1, 8)?, mut slots) { fail engine.memory.Refused { why: "province order slot unreadable" } }
+    whole_pages(list.window(1, list.count - 1, 8)?, engine.memory.PAGE, "province order slot unreadable") { _, page => for pointer in page { slots.push(pointer) } }?
 }
 
 /// The battles in a province: where their handles and kinds begin, and how many there are.
