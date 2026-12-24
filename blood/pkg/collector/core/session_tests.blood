@@ -82,14 +82,27 @@ test "the recorder's blank witness is read, and one that somebody wrote on is re
     }
 }
 
-test "the witness of a failure has the places of the Rust one" {
-    let campaign: Vec<u8> = Vec.filled(36, 0)
-    let _ = std.slice.copy_bytes(mut campaign, b"0b27ec24-7a2e-43e3-9c5b-3d2f5b0f86ad")
-    let record = witness_record(Identity { session: 5, process_start: 6 }, Standing { campaign, branch: .Some(3), load_signal: .Some(-2), segment: .Some(4), segment_bytes: 1000 })
-    assert record[..9].eq(b"H4OOM\0\0\0\x01") && record[10] == 0x57
-    assert record[32..68].eq(b"0b27ec24-7a2e-43e3-9c5b-3d2f5b0f86ad") && record[100..136].eq(record[32..68])
-    assert std.bytes.load_u64_le(record, 68) == 3 && std.bytes.load_u64_le(record, 76).to_i64() == -2 && std.bytes.load_u32_le(record, 84) == 0
-    assert std.bytes.load_u32_le(record, 88) == 4 && std.bytes.load_u64_le(record, 92) == 1000
-    // Without a campaign nobody can say whose segment it is.
-    assert witness_record(Identity { session: 5, process_start: 6 }, Standing { segment: .Some(4) })[10] == 0
+test "the witness has a record for the campaign at hand and one for each other that waits to be written" {
+    let identity = Identity { session: 5, process_start: 6 }
+    let blank: [u8; 256] = [0; 256]
+    record.witness.prepare_into(5, 6, mut blank)
+    assert witness_bytes([identity.witness()]) == blank.to_vec()
+    let campaign = campaign_of(b"0b27ec24-7a2e-43e3-9c5b-3d2f5b0f86ad")
+    assert campaign.is_some() && campaign_of(b"").is_none() && campaign_of(b"0b27ec24-7a2e-43e3-9c5b-3d2f5b0f86a-").is_none()
+    let now = identity.witness()
+    now.campaign = campaign
+    now.branch = .Some(3)
+    now.load_signal = .Some(-2)
+    let other = identity.witness()
+    other.uncommitted = .Some(record.witness.UncommittedRange { campaign: campaign ?? [0; 36], branch: 2, load_signal: .None, first_hour: 10, last_hour: 12 })
+    let bytes = witness_bytes([now, other])
+    // What C does when a failure comes.
+    for at in [0u64, 256] {
+        bytes[at + 11] = 3
+        bytes[at + 12] = 1
+        let sum = std.hash.crc32(bytes[at..at + 252])
+        std.bytes.store_u32_le_slice(mut bytes, at + 252, sum)
+    }
+    let told = record.witness.decode_bundle(bytes)?
+    assert told.len() == 2 && told[0].campaign == campaign && told[0].branch == .Some(3) && told[0].load_signal == .Some(-2) && told[1].uncommitted == other.uncommitted
 }

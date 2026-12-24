@@ -71,8 +71,9 @@
 /// **The recorder's files (files.c).** Their names, bytes and the way they are replaced are those of the Rust collector
 /// (status_file.rs, progress.rs, terminal.rs, worker_panic.rs). All of it works after a trap and without a byte of memory. A
 /// line of `progress` is one write, so lines of two threads don't mix. Blood keeps the witness ready as things stand after each
-/// hour; when memory runs out C adds only the phase, the code, the checksum, and the hour that the failing thread was reading or
-/// writing. One that did neither names no hour, for the last one may well be in the file. Only the first failure is told.
+/// hour, as many records as `stand` was given; when memory runs out C adds only the phase, the code, the checksums, and in the
+/// first record the hour that the failing thread was reading or writing. One that did neither names no hour, for the last one may well be in the
+/// file. Only the first failure is told.
 namespace collector.core
 
 /// Where a hook leads, what it must do, and the table it marks: one line of hooks.def.
@@ -224,8 +225,8 @@ pub shareable extern service Core {
     /// A line of `progress`. A negative count is none.
     priv fn say(step: [u8], count: i64) = "core_say"
     priv fn first_panic() -> std.ffi.CStr = "core_first_panic"
-    /// The 256 bytes that say how far we are, in case the next step fails for want of memory.
-    priv fn witness_keep(record: [u8]) = "core_witness_keep"
+    /// The records that say how far we are, in case the next step fails for want of memory. 0 when there is none for them.
+    priv fn witness_keep(records: [u8]) -> u32 = "core_witness_keep"
     priv fn exceptions_watch() = "core_exceptions_watch"
     priv fn exceptions(mut cpp: u64, mut all: u64) -> u32 = "core_exceptions"
     priv fn reader_start() -> u32 = "core_reader_start"

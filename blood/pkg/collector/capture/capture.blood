@@ -121,7 +121,10 @@ priv fn Small.read(mut small: Small, capture: collector.core.Capture) -> bool ne
         out.push_u32_le(row.country)
         out.push_u32_le(row.state.to_u32())
     }
-    collector.core.stand(small.identity, collector.core.Standing { campaign: clock.campaign.clone(), load_signal: .Some(clock.load_signal) })
+    let witness = small.identity.witness()
+    witness.campaign = collector.core.campaign_of(clock.campaign)
+    witness.load_signal = .Some(clock.load_signal)
+    if !collector.core.stand([witness]) { return false }
     if !collector.core.stage(out) { return false }
     small.capitals = move capitals
     small.unmarked += unmarked

@@ -384,7 +384,7 @@ static void files() {
     for (int i = 0; i < 30; i++) { play_hour(); r.settle(); }
     Sleep(1200);
     status = r.status();
-    check(has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"calls\":30,\"escaped\":0}"), "it counts the hours in the recording, and the calls of each family");
+    check(has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"kind\":\"detour\",\"calls\":30,\"escaped\":0,"), "it counts the hours in the recording, and the calls of each family");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     std::string progress = r.file(L"progress");

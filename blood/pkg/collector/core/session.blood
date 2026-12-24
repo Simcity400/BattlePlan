@@ -46,55 +46,44 @@ pub struct Identity {
     pub process_start: u64
 }
 
-priv const WITNESS_BYTES: u64 = 256
-
-/// The witness the recorder prepared: nothing failed yet, so everything but the identity is zero.
+/// The witness the recorder prepared: nothing failed yet, so it holds nothing but the identity.
 priv fn read_witness(bytes: [u8]) -> Identity fails { Failure } {
-    if bytes.len() != WITNESS_BYTES { fail Failure { why: "collector bootstrap witness length invalid" } }
-    let sum = std.bytes.load_u32_le(bytes, WITNESS_BYTES - 4)
-    let head = bytes[..8].eq(b"H4OOM\0\0\0") && std.bytes.load_u16_le(bytes, 8) == 1
-    let blank = !bytes[10..16].any({ b => b != 0 }) && !bytes[32..WITNESS_BYTES - 4].any({ b => b != 0 })
-    if !head || !blank || std.hash.crc32(bytes[..WITNESS_BYTES - 4]) != sum { fail Failure { why: "collector bootstrap witness identity invalid" } }
-    Identity { session: std.bytes.load_u64_le(bytes, 16), process_start: std.bytes.load_u64_le(bytes, 24) }
+    if bytes.len() != record.witness.BYTES { fail Failure { why: "collector bootstrap witness length invalid" } }
+    let (session, process_start) = record.witness.decode_prepared(bytes) catch { record.Invalid { .. } => fail Failure { why: "collector bootstrap witness identity invalid" } }
+    Identity { session, process_start }
 }
 
-/// Where the recording stands, for the witness of a failure. Its layout is that of `TerminalWitness` in Rust; the phase,
-/// the code, the checksum and the hour that is lost with it are C's.
-pub struct Standing {
-    /// 36 letters and dashes, or empty.
-    pub campaign: Vec<u8> = []
-    pub branch: Option<u64> = .None
-    pub load_signal: Option<i64> = .None
-    /// The part of the spool that is safe on the disk.
-    pub segment: Option<u32> = .None
-    pub segment_bytes: u64 = 0
-}
-priv const CAMPAIGN_BYTES: u64 = 36
-
-priv fn witness_record(identity: Identity, standing: Standing) -> [u8; 256] {
-    let out: [u8; 256] = [0; 256]
-    let campaign = standing.campaign.len() == CAMPAIGN_BYTES
-    let segment = standing.segment.is_some() && campaign
-    let _ = std.slice.copy_bytes(mut out[..5], b"H4OOM")
-    out[8] = 1
-    out[10] = flag(campaign, 1) | flag(standing.branch.is_some(), 2) | flag(standing.load_signal.is_some(), 4) | flag(segment, 16) | flag(segment, 64)
-    std.bytes.store_u64_le_slice(mut out, 16, identity.session)
-    std.bytes.store_u64_le_slice(mut out, 24, identity.process_start)
-    if campaign { let _ = std.slice.copy_bytes(mut out[32..68], standing.campaign) }
-    std.bytes.store_u64_le_slice(mut out, 68, standing.branch ?? 0)
-    std.bytes.store_u64_le_slice(mut out, 76, (standing.load_signal ?? 0).to_u64())
-    if segment {
-        std.bytes.store_u32_le_slice(mut out, 88, standing.segment ?? 0)
-        std.bytes.store_u64_le_slice(mut out, 92, standing.segment_bytes)
-        let _ = std.slice.copy_bytes(mut out[100..136], standing.campaign)
+/// A witness that knows who speaks and nothing else yet, to be filled in for `stand`.
+pub fn Identity.witness(identity: Identity) -> record.witness.TerminalWitness {
+    record.witness.TerminalWitness {
+        session: identity.session, process_start_time: identity.process_start, campaign: .None, branch: .None, load_signal: .None, failed_hour: .None
+        committed_campaign: .None, committed_segment: .None, committed_bytes: 0, pending_campaign: .None, pending_segment: .None, pending_bytes: 0, uncommitted: .None
+        phase: 0, code: 0, drain_complete: false
     }
-    out
 }
-priv fn flag(is: bool, bit: u8) -> u8 { if is { bit } else { 0 } }
+/// The name of a campaign, for a witness. `.None` for bytes that are none.
+pub fn campaign_of(bytes: [u8]) -> Option<[u8; 36]> {
+    if !record.witness.is_campaign_uuid(bytes) { return .None }
+    let campaign: [u8; 36] = [0; 36]
+    let _ = std.slice.copy_bytes(mut campaign, bytes)
+    .Some(campaign)
+}
 
-/// Says where the recording stands from now on. Call it whenever an hour is read or written: if memory runs out later,
-/// this is what the recorder finds.
-pub fn stand(identity: Identity, standing: Standing) needs { Core } { Core.witness_keep(witness_record(identity, standing)) }
+/// Says where the recording stands from now on. Call it whenever an hour is read or written: if memory runs out later, this is
+/// what the recorder finds, and it writes down which hours are missing.
+///
+/// The first record tells of the campaign at hand, what of it is safe in the file (`committed_*`), what was begun there and not
+/// finished (`pending_*`), and the hours that were read and aren't in the file (`uncommitted`). While hours of several campaigns, branches or
+/// loads wait to be written there is one more record for each of these: its campaign, what of that is safe in the file, and its hours. The
+/// phase, the code and the hour that is lost with the failure are C's.
+///
+/// False when there is no memory for it. Then what was said before still stands.
+pub fn stand(records: [record.witness.TerminalWitness]) -> bool needs { Core } { Core.witness_keep(witness_bytes(records)) != 0 }
+priv fn witness_bytes(records: [record.witness.TerminalWitness]) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(records.len() * record.witness.BYTES)
+    for i in 0..records.len() { records[i].encode_bundle_record(mut bytes[i * record.witness.BYTES..(i + 1) * record.witness.BYTES], i.to_u32(), records.len().to_u32()) }
+    bytes
+}
 
 /// `SessionStart`, as far as the core checks it.
 pub struct SessionStart {

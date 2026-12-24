@@ -16,10 +16,12 @@ import shutil
 import subprocess
 import sys
 
-SCENARIOS = """times play crowded held unproved within overrun double-hour inside-update frame-memory poor part-written unnamed straggler sleeper stale-throw
-    stale-trap trap-before trap-after trap-escaped trap-read trap-held trap-locked-read trap-locked-hook trap-write trap-hour throw-1 throw-2 throw-3
-    raise-1 raise-3 passing ended parked standing slow-writer lingering ending exit-inside blocked repeat kinds throw-call throw-table inside-table
-    load load-unseen load-while-reading refused-family trap-nested look-only paused paused-held first-frame double-world backlog""".split()
+SCENARIOS = """times play crowded held unproved unreadable within overrun double-hour inside-update cut frame-memory poor poor-thread poor-for-good part-written unnamed
+    straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after trap-escaped trap-read trap-held trap-locked-read trap-locked-hook
+    trap-write trap-written trap-runtime trap-steps trap-for-good trap-hour trap-nested trap-nobody trap-standing trap-look throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked
+    standing slow-writer lingering ending exit-inside refuse blocked quit-reading repeat kinds throw-call throw-table inside-table stray straggler-tail load load-unseen
+    load-while-reading refused-family busy-family files not-continued damaged-length cores exceptions look-only paused paused-held blind first-frame double-world last-hour
+    backlog opens-first still-inside undone witness-hook witness-reading""".split()
 
 CALLBACKS = [
     ("/// What the test's callbacks may do besides", """pub const STOCKS: collector.timing.Watch = collector.timing.Watch.rows(.StockMarks)
@@ -134,9 +136,10 @@ CONTROLS = {
     "forgets-touches": ("play", "no value is older than its hour", [(WATCH, "    stamp(w, key, when);\n}\n", "    (void)when;\n}\n")]),
     "touches-too-early": ("play", "no value is older than its hour", [(WATCH, "void watch_touch(uint32_t table, uint64_t key) {\n    Watch *w = &watches[table];\n    uint32_t when = atomic_load_explicit(&coming, memory_order_relaxed);", "void watch_touch(uint32_t table, uint64_t key) {\n    Watch *w = &watches[table];\n    uint32_t when = atomic_load_explicit(&coming, memory_order_relaxed) - 1;")]),
     "trusts-everybody": ("unnamed", "neither change is missing", [(TIMING, "collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }", "collector.core.take_marks(table, 1) is .None { }")]),
-    "one-world-is-all": ("load", "nothing is carried from one world into the next", [(TIMING, "collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }", "collector.core.take_marks(table, 1) is .None { }")]),
-    "remembers-unstaged": ("frame-memory", "the next frame has what the lost one held", [(CAPTURE, "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    r.looked = look\n    if !collector.core.stage(encode_frame(frame)) { return false }\n")]),
-    "mixes-texts": ("play", "event numbers", [(TEXTS, "uint64_t at = atomic_fetch_add(&page->used, need) % TIMES;", "uint64_t at = atomic_load(&page->used) % TIMES; atomic_store(&page->used, at + need);")]),
+    "remembers-unstaged": ("frame-memory", "the next frame has what the lost one held", [
+        (CAPTURE, "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    r.looked = look\n    if !collector.core.stage(encode_frame(frame)) { return false }\n"),
+        (TIMING, "collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }", "collector.core.take_marks(table, 1) is .None { }")]),
+    "overlaps-texts": ("play", "nothing cut it short, and most hours are recorded", [(TEXTS, "atomic_fetch_add(&page->used, need) % TIMES;", "atomic_fetch_add(&page->used, need - 16) % TIMES;")]),
     "counts-the-wait": ("times", "the wait is nobody's work", [(SHELLS, "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n    time_ours(call);\n", "    time_ours(call);\n    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n")]),
     "counts-the-game": ("times", "the game's own work is told apart from ours", [(SHELLS, "        time_original(&call); \\\n        call.result", "        call.result")]),
     "forgets-the-others": ("times", "one call in 4,096 is timed", [(SHELLS, "earlier % TIMED_OF == 0", "earlier == 0")]),

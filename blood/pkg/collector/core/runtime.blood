@@ -68,7 +68,7 @@ priv fn open_files(session: Session) needs { Win, Core } fails { Failure } {
     if Core.session_at(folder, folder.len(), session.start.identity.session, session.start.identity.process_start) == 0 { fail Failure { why: "no memory for the paths of the session" } }
     open_file(.Witness, std.path.join_in(.Windows, session.folder, "collector-failure.bin"), GENERIC_READ_WRITE, OPEN_EXISTING)?
     open_file(.Detail, std.path.join_in(.Windows, session.config.output_dir, "collector-failure-detail.json"), GENERIC_READ_WRITE, CREATE_ALWAYS)?
-    stand(session.start.identity, Standing {})
+    if !stand([session.start.identity.witness()]) { fail Failure { why: "no memory for the failure witness" } }
 }
 priv fn open_progress(session: Session) needs { Win, Core } fails { Failure } {
     let path = std.path.join_in(.Windows, session.config.output_dir, "progress")

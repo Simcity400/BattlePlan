@@ -127,14 +127,20 @@ const char *core_first_panic(void) { return atomic_load(&has_panicked) ? panicke
 __declspec(thread) u32 core_phase;
 __declspec(thread) i64 core_attempted_hour = NO_HOUR;
 enum { WITNESS_BYTES = 256, FLAGS = 10, HAS_HOUR = 8, PHASE = 11, CODE = 12, HOUR_AT = 84, CHECKSUM = 252, RESERVE = 1 };
-static uint8_t prepared[WITNESS_BYTES];
+static uint8_t *prepared;
+static size_t prepared_bytes, prepared_room;
 static SRWLOCK witness_lock = SRWLOCK_INIT;
 static _Atomic(u32) witnessed;
-void core_witness_keep(const uint8_t *record, size_t length) {
-    if (length != WITNESS_BYTES) return;
+u32 core_witness_keep(const uint8_t *records, size_t length) {
+    uint8_t *old = NULL, *larger = length > prepared_room ? core_zeroed(length) : NULL;
+    if (length > prepared_room && !larger) return 0;
     AcquireSRWLockExclusive(&witness_lock);
-    memcpy(prepared, record, length);
+    if (larger) { old = prepared; prepared = larger; prepared_room = length; }
+    memcpy(prepared, records, length);
+    prepared_bytes = length;
     ReleaseSRWLockExclusive(&witness_lock);
+    core_free(old);
+    return 1;
 }
 static u32 crc32(const uint8_t *bytes, size_t length) {
     u32 crc = ~0u;
@@ -143,28 +149,30 @@ static u32 crc32(const uint8_t *bytes, size_t length) {
 }
 void core_witness_failure(const char *what) {
     HANDLE file = (HANDLE)core_held(WITNESS), detail = (HANDLE)core_held(DETAIL);
-    uint8_t record[WITNESS_BYTES];
-    OVERLAPPED start = {0};
     DWORD written = 0;
     if (!file || atomic_exchange(&witnessed, 1)) return;
-    AcquireSRWLockExclusive(&witness_lock);
-    memcpy(record, prepared, sizeof record);
-    ReleaseSRWLockExclusive(&witness_lock);
     if (detail) {
         char text[256];
         int n = snprintf(text, sizeof text, "{\"session\":%llu,\"process_start_time\":%llu,\"family\":\"%s\",\"requested_bytes\":%llu}\n", session, process_start, what, core_refused_bytes);
         if (n > 0 && n < (int)sizeof text) { WriteFile(detail, text, (DWORD)n, &written, NULL); FlushFileBuffers(detail); }
     }
-    record[PHASE] = (uint8_t)(core_phase ? core_phase : P_CALLBACK);
-    record[CODE] = RESERVE;
-    if (core_attempted_hour != NO_HOUR) {
-        i32 hour = (i32)core_attempted_hour;
-        record[FLAGS] |= HAS_HOUR;
-        memcpy(record + HOUR_AT, &hour, sizeof hour);
+    AcquireSRWLockExclusive(&witness_lock);
+    for (size_t at = 0; at + WITNESS_BYTES <= prepared_bytes; at += WITNESS_BYTES) {
+        OVERLAPPED place = {.Offset = (DWORD)at};
+        uint8_t record[WITNESS_BYTES];
+        memcpy(record, prepared + at, sizeof record);
+        record[PHASE] = (uint8_t)(core_phase ? core_phase : P_CALLBACK);
+        record[CODE] = RESERVE;
+        if (!at && core_attempted_hour != NO_HOUR) {
+            i32 hour = (i32)core_attempted_hour;
+            record[FLAGS] |= HAS_HOUR;
+            memcpy(record + HOUR_AT, &hour, sizeof hour);
+        }
+        u32 sum = crc32(record, CHECKSUM);
+        memcpy(record + CHECKSUM, &sum, sizeof sum);
+        if (!WriteFile(file, record, sizeof record, &written, &place)) break;
     }
-    u32 sum = crc32(record, CHECKSUM);
-    memcpy(record + CHECKSUM, &sum, sizeof sum);
-    WriteFile(file, record, sizeof record, &written, &start);
+    ReleaseSRWLockExclusive(&witness_lock);
     FlushFileBuffers(file);
 }
 u32 core_has_witnessed(void) { return atomic_load(&witnessed); }
