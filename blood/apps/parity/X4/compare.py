@@ -16,7 +16,7 @@ order   the store: nothing is compiled twice, a second start compiles nothing bu
 made    a shader file of constructs that the game doesn't use and a mod could (made.py): facts and words. LOOSER names the few
         techniques that the Rust app refuses and ours draws, and each has to be one
 vertices  made-up vertices in the game's layouts, packed for a stage
-draws   on the card of WGPU_ADAPTER_NAME and WGPU_BACKEND: every program in six forms with two sets of made-up inputs, drawn by the
+draws   on the card of WGPU_ADAPTER_NAME and WGPU_BACKEND: every program in six forms with three sets of made-up inputs, drawn by the
         Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats. Needs a card ticket, and the words that `facts`
         keeps for --texts: loops.py looks in them for loops that might not end. --kept takes the Rust side's pictures of an earlier run
 
@@ -334,7 +334,8 @@ def drawn_by_both(theirs, ours):
 
 
 def without_unsteady(ours, theirs, rust, places, options):
-    """A copy of our answer without a word about the pictures that the Rust app itself draws in another way from one run to the next."""
+    """A copy of our answer without a word about the pictures that the Rust app itself draws in another way from one run to the next,
+    where ours don't differ in more than twice as many pixels as its own runs do among themselves."""
     lines = ours.read_text(encoding="utf-8").splitlines()
     differ = {line.split(" ")[1] for line in lines if " DIFFERENT " in line}
     if not differ:
@@ -352,7 +353,7 @@ def without_unsteady(ours, theirs, rust, places, options):
         _, name, form, number, *_ = line.split(" ")
         drawn = [Path(f"{one}.px", f"{name}.{form}.{number}.bin").read_bytes() for one in (theirs, *runs)]
         pixels = [sum(a[i:i + 16] != b[i:i + 16] for i in range(0, len(a), 16)) for k, a in enumerate(drawn) for b in drawn[:k]]
-        if any(pixels):
+        if 0 < int(line.split(" DIFFERENT ")[1].split(",")[0]) <= 2 * max(pixels):
             print(f"  unsteady: {name} {form} {number}: two runs of the Rust app alone differ in up to {max(pixels)} pixels, ours: {line[line.index(' DIFFERENT '):][:60]}")
             lines[at] = line[:line.index(" DIFFERENT ")]
     steady = ours.with_name(ours.name + ".steady")
