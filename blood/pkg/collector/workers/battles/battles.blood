@@ -1,0 +1,161 @@
+/// The battles on land, for six tables: who fights and how, each division, the modifiers of the sides and of each division, the countries on each
+/// side, and why divisions in reserve join as fast as they do.
+///
+/// `Battles.read` walks the game behind the closed gate and keeps what it finds, much of it as places in shared lists. `Battles.tell`
+/// makes the rows once the game goes on. What fails takes away its own tables only: one unreadable division costs the
+/// divisions of all battles in this hour, but not the battles themselves.
+namespace collector.workers.battles
+
+priv struct Fought { row: engine.land.DetailsRow, tactics: engine.land.LandTacticInputsContextRow }
+/// A division in a battle. `role` is 1 when it fights and 2 when it waits in reserve. Its battalions lie in `widths` from `first_width` on.
+priv struct Fighter {
+    combat: u64
+    side: u8
+    ordinal: u32
+    province: u32
+    role: u8
+    stats: engine.land.DivisionCombatInputsRow
+    exile: Option<engine.land.ExileRow>
+    context: engine.land.DivisionCombatInputsContextRow
+    first_width: u64
+    speed: Option<i64>
+}
+/// A division's modifiers lie in `modifiers` from `first` on.
+priv struct Modified { combat: u64, side: u8, ordinal: u32, division: u64, first: u64, count: u64 }
+
+/// The tables, in the order of `BattleRows.outcomes`.
+pub const TABLES: [record.tables.Table; 6] = [.LandCombatDetails, .LandCombatDivisions, .LandCombatModifiers, .LandCombatSides, .LandCombatDivisionModifiers, .ReserveModifierTrees]
+priv const DETAILS: u64 = 0
+priv const DIVISIONS: u64 = 1
+priv const MODIFIERS: u64 = 2
+priv const SIDES: u64 = 3
+priv const TREES: u64 = 5
+
+/// A unit keeps it from hour to hour: the lists keep their room, and the trees their values.
+pub struct Battles {
+    failures: [Option<str>; 6]
+    fought: Vec<Fought>
+    arenas: engine.land.DetailArenas
+    fighters: Vec<Fighter>
+    names: Vec<u8>
+    exile_tags: Vec<u32>
+    widths: Vec<engine.land.WidthTerm>
+    sides: Vec<record.tables.domains.land.LandCombatModifierRow>
+    modified: Vec<Modified>
+    modifiers: Vec<engine.land.DivisionCombatInputsModifier>
+    sets: Vec<engine.army.CountrySetsRow>
+    set_tags: Vec<u32>
+    trees: ReserveTrees
+}
+pub fn Battles.new() -> Battles {
+    Battles { failures: [.None, .None, .None, .None, .None, .None], fought: [], arenas: engine.land.DetailArenas.new(), fighters: [], names: [], exile_tags: [], widths: [], sides: [], modified: [], modifiers: [], sets: [], set_tags: [], trees: ReserveTrees.new() }
+}
+/// Another world, or an hour that was lost: nothing that was kept may stand.
+pub fn Battles.forget(mut battles: Battles) { battles = Battles.new() }
+priv fn Battles.start(mut battles: Battles) {
+    for i in 0u64..6 { battles.failures[i] = .None }
+    battles.fought.clear()
+    battles.arenas.clear()
+    battles.fighters.clear()
+    battles.names.clear()
+    battles.exile_tags.clear()
+    battles.widths.clear()
+    battles.sides.clear()
+    battles.modified.clear()
+    battles.modifiers.clear()
+    battles.sets.clear()
+    battles.set_tags.clear()
+}
+
+/// What the battles of one hour share. Everything in it is read anew in the next.
+priv struct Shared {
+    game_state: u64
+    countries: Result<engine.country.CountryReader, engine.memory.Refused>
+    sources: engine.land.CombatSources
+    leaders: engine.land.LandCombatDetailsDetailsLeaders
+    groups: engine.army.GroupKeys
+}
+
+/// Behind the closed gate. `is_untouched` says of a country or a leader, by its address, that its list of modifiers is the one that the last `read` saw:
+/// `Watch.same` of whoever watches those lists. Then its tree isn't read again. `{ _ => false }` is always right.
+pub fn Battles.read(mut battles: Battles, game_state: u64, is_untouched: u64 -> bool) needs { engine.memory.Game, engine.equipment.PreImages } {
+    battles.start()
+    let shared = Shared { game_state, countries: try engine.country.CountryReader.new(game_state), sources: engine.land.CombatSources.new(), leaders: engine.land.LandCombatDetailsDetailsLeaders.new(), groups: engine.army.GroupKeys.new() }
+    let rows: Vec<engine.army.LandCombatRow> = []
+    let participants: Vec<u64> = []
+    let pointers: Vec<u64> = []
+    let walked = try engine.army.LandCombat.walk_members(game_state, mut rows, mut participants, mut pointers) { source, members => battles.visit(source, members, mut shared) }
+    if walked is .Err(refused) { for i in 0u64..4 { if battles.failures[i] is .None { battles.failures[i] = .Some(refused.why.clone()) } } }
+    battles.failures[TREES] = battles.failures[DIVISIONS].clone()
+    if battles.failures[TREES] is .None {
+        let sources = battles.reserve_sources()
+        ReserveTrees.renew(mut battles.trees, sources, is_untouched)
+    }
+}
+
+priv fn Battles.visit(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared) needs { engine.memory.Game, engine.equipment.PreImages } {
+    if battles.failures[DETAILS] is .None { if (try battles.read_battle(source, members, mut shared)) is .Err(refused) { battles.failures[DETAILS] = .Some(refused.why) } }
+    match (try engine.army.LandCombat.read_modifiers_context(source)) {
+        .Ok(context) => { for side in 0u64..2 { battles.sides.push(record.tables.domains.land.LandCombatModifierRow { combat: source.id, side: side.to_u8(), border_values: context.border_values[side], divisions: record.rows.Nothing {} }) } }
+        .Err(refused) => battles.failures[MODIFIERS] = .Some(refused.why)
+    }
+    if battles.failures[SIDES] is .None { if (try battles.read_countries(source, shared.countries)) is .Err(refused) { battles.failures[SIDES] = .Some(refused.why) } }
+    if battles.failures[DIVISIONS] is .Some(_) && battles.failures[MODIFIERS] is .Some(_) { return }
+    engine.land.CombatSources.hint(members.pointers)
+    let visited = try engine.army.LandCombat.visit_units(source, .Some(members)) { side, ordinal, pointer, handle, province, role =>
+        if battles.failures[DIVISIONS] is .None {
+            if (try battles.read_fighter(source.id, side, ordinal, pointer, handle, province, role, mut shared)) is .Err(refused) { battles.failures[DIVISIONS] = .Some(refused.why) }
+        }
+        if battles.failures[MODIFIERS] is .None {
+            let first = battles.modifiers.len()
+            match (try engine.land.DivisionCombatInputs.capture_modifiers(pointer, handle, mut battles.modifiers)) {
+                .Ok(_) => battles.modified.push(Modified { combat: source.id, side, ordinal, division: handle, first, count: battles.modifiers.len() - first })
+                .Err(refused) => battles.failures[MODIFIERS] = .Some(refused.why)
+            }
+        }
+    }
+    if visited is .Err(refused) { for i in [DIVISIONS, MODIFIERS] { battles.failures[i] = .Some(refused.why.clone()) } }
+}
+priv fn Battles.read_battle(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    let commanders = engine.land.LandCombatDetailsDetailsCommanders.new()
+    let row = engine.land.LandCombatDetailsDetails.read_details_sharing(source, .Some(members), mut commanders, mut shared.leaders, mut battles.arenas)?
+    let tactics = engine.land.LandTacticInputs.capture_context_sharing(shared.game_state, source, .Some(members), mut commanders, mut shared.leaders)?
+    battles.fought.push(Fought { row: move row, tactics })
+}
+priv fn Battles.read_countries(mut battles: Battles, source: engine.army.LandCombatSource, countries: Result<engine.country.CountryReader, engine.memory.Refused>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match countries {
+        .Ok(reader) => battles.sets.push(engine.army.LandCombatCountrySets.read(source, reader.count().to_u64() + 1, mut battles.set_tags)?)
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+priv fn Battles.read_fighter(mut battles: Battles, combat: u64, side: u8, ordinal: u32, pointer: u64, handle: u64, province: u32, role: u8, mut shared: Shared) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stats = engine.land.DivisionCombatInputs.capture_stats(pointer, handle, mut shared.groups, mut battles.names)?
+    let countries = match shared.countries {
+        .Ok(reader) => reader.clone()
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+    let exile = if role == 1 { engine.land.DivisionCombatInputs.capture_exile(countries, pointer, mut battles.exile_tags)? } else { Option<engine.land.ExileRow>.None }
+    let first_width = battles.widths.len()
+    let context = engine.land.DivisionCombatInputs.capture_context(countries, mut shared.sources, pointer, handle, mut battles.widths)?
+    // A speed that can't be worked out is missing in its row, and the row stays.
+    let speed = if role == 2 { (try engine.land.LandReinforcementInputsSpeed.capture_share(shared.game_state, mut shared.sources, pointer, handle, context.base_speed)).ok() } else { Option<i64>.None }
+    battles.fighters.push(Fighter { combat, side, ordinal, province, role, stats, exile, context, first_width, speed })
+}
+
+/// The countries and leaders of all divisions in reserve, each once, ordered by kind and number.
+priv fn Battles.reserve_sources(battles: Battles) -> Vec<ReserveSource> {
+    let sources: Vec<ReserveSource> = []
+    for fighter in battles.fighters {
+        if fighter.role != 2 { continue }
+        let context = fighter.context
+        sources.push(ReserveSource { kind: COUNTRY, owner: context.owner.to_u64(), accumulator: context.country_accumulator, holder: context.country_accumulator.wrapping_sub(engine.parts.Country.MODIFIER_ACCUMULATOR.offset) })
+        if context.leader_modifier_kind != 0 {
+            let list = if context.leader_modifier_kind == 1 { engine.army.ArmyLeader.MOVEMENT_MODIFIER } else { engine.army.ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER }
+            sources.push(ReserveSource { kind: context.leader_modifier_kind, owner: fighter.stats.commander, accumulator: context.leader_accumulator, holder: context.leader_accumulator.wrapping_sub(list.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset) })
+        }
+    }
+    sources.sort_by { a, b => if a.kind != b.kind { a.kind.cmp(b.kind) } else { a.owner.cmp(b.owner) } }
+    let each: Vec<ReserveSource> = []
+    for one in sources { if each.is_empty() || (each[each.len() - 1].kind, each[each.len() - 1].owner) != (one.kind, one.owner) { each.push(one) } }
+    each
+}

@@ -1,0 +1,228 @@
+namespace collector.workers.battles
+
+/// The rows of the six tables. `outcomes` stand in the order of `TABLES`; a table that is unavailable has no rows.
+pub struct BattleRows {
+    pub outcomes: [engine.memory.Outcome; 6]
+    pub details: Vec<record.tables.domains.land.LandCombatDetailsRow>
+    pub divisions: Vec<record.tables.domains.land.LandCombatDivisionRow>
+    pub modifiers: Vec<record.tables.domains.land.LandCombatModifierRow>
+    pub sides: Vec<record.tables.domains.land.LandCombatSideRow>
+    pub division_modifiers: Vec<record.tables.domains.land.LandCombatDivisionModifierRow>
+    pub trees: Vec<record.tables.domains.world.ReserveModifierTreeRow>
+}
+
+/// Once the game goes on. `is_told` says of a division, by its handle, that its own row (`DivisionStatus`) tells these very values in this hour. Then the row of the
+/// battle leaves them out, and a reader takes them from there.
+pub fn Battles.tell(battles: Battles, is_told: (u64, record.tables.domains.land.LandCombatMemberValues) -> bool) -> BattleRows {
+    let failures = battles.failures
+    let details: Vec<record.tables.domains.land.LandCombatDetailsRow> = if failures[DETAILS].is_some() { [] } else { [battles.battle(one) for one in battles.fought] }
+    let divisions: Vec<record.tables.domains.land.LandCombatDivisionRow> = []
+    if failures[DIVISIONS].is_none() {
+        for one in battles.fighters {
+            let own = battles.own_values(one)
+            let is_joined = is_told(one.stats.division, own)
+            divisions.push(battles.division(one, if is_joined { .None } else { .Some(own) }))
+        }
+    }
+    let modifiers: Vec<record.tables.domains.land.LandCombatModifierRow> = if failures[MODIFIERS].is_some() { [] } else { battles.sides.clone() }
+    let sides: Vec<record.tables.domains.land.LandCombatSideRow> = if failures[SIDES].is_some() { [] } else { [battles.countries(set) for set in battles.sets] }
+    // Each division stands at the same place in both tables, for one walk made them. Where the rows of the divisions are missing, these name the division themselves.
+    let is_named = failures[DIVISIONS].is_none() && is_ordered(battles.fighters)
+    let division_modifiers: Vec<record.tables.domains.land.LandCombatDivisionModifierRow> = []
+    if failures[MODIFIERS].is_none() {
+        for i in 0..battles.modified.len() {
+            let one = battles.modified[i]
+            let values: Vec<record.tables.domains.land.CombatModifierValue> = [record.tables.domains.land.CombatModifierValue { id: value.id, value_a: value.value_a, value_b: value.value_b } for value in battles.modifiers[one.first..one.first + one.count]]
+            division_modifiers.push(record.tables.domains.land.LandCombatDivisionModifierRow { combat: one.combat, side: one.side, ordinal: one.ordinal, entries: move values, division: if is_named { .None } else { .Some(one.division) } })
+        }
+    }
+    let trees: Vec<record.tables.domains.world.ReserveModifierTreeRow> = if failures[TREES].is_some() { [] } else { battles.trees.rows.clone() }
+    let outcomes = [ended(failures[DETAILS], details.len()), ended(failures[DIVISIONS], divisions.len()), ended(failures[MODIFIERS], modifiers.len()), ended(failures[SIDES], sides.len()), ended(failures[MODIFIERS], division_modifiers.len()), ended(failures[TREES], trees.len())]
+    BattleRows { outcomes: move outcomes, details: move details, divisions: move divisions, modifiers: move modifiers, sides: move sides, division_modifiers: move division_modifiers, trees: move trees }
+}
+priv fn ended(failure: Option<str>, rows: u64) -> engine.memory.Outcome { if failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows) } }
+/// A reader finds the division of a modifier by the key of its row, which works only when no key comes twice or too early.
+priv fn is_ordered(fighters: [Fighter]) -> bool {
+    for i in 1..std.num.max(fighters.len(), 1) { if (fighters[i - 1].combat, fighters[i - 1].side, fighters[i - 1].ordinal) >= (fighters[i].combat, fighters[i].side, fighters[i].ordinal) { return false } }
+    true
+}
+
+priv fn Battles.text(battles: Battles, span: engine.memory.Span) -> Vec<u8> { battles.arenas.text[span.start..span.start + span.length].to_vec() }
+
+priv fn Battles.battle(battles: Battles, fought: Fought) -> record.tables.domains.land.LandCombatDetailsRow {
+    let row = fought.row
+    let border_war: Option<record.tables.domains.land.LandBorderWarInputs> = if row.border_war is .Some(border) {
+        .Some(record.tables.domains.land.LandBorderWarInputs { transfer_state: border.transfer_state, sides: [battles.border_side(border.sides[0]), battles.border_side(border.sides[1])], combat_width: .Value(border.combat_width) })
+    } else { .None }
+    record.tables.domains.land.LandCombatDetailsRow {
+        combat: row.id
+        province: row.province
+        phase: row.phase
+        width_factor: row.width_factor
+        attacker_bonus: row.attacker_bonus
+        defender_bonus: row.defender_bonus
+        stored_terrain_valid: row.stored_terrain_valid
+        stored_terrain_name: battles.text(row.stored_terrain_name)
+        sides: [battles.side(row.sides[0]), battles.side(row.sides[1])]
+        tactic_inputs: tactics(fought.tactics)
+        border_war: .Value(move border_war)
+        side_inputs: .Value([battles.side_inputs(row.sides[0]), battles.side_inputs(row.sides[1])])
+    }
+}
+priv fn Battles.border_side(battles: Battles, side: engine.land.BorderWarSide) -> record.tables.domains.land.LandBorderWarSide {
+    record.tables.domains.land.LandBorderWarSide { country: side.country, state: side.state, win_event: battles.text(side.win_event), lose_event: battles.text(side.lose_event) }
+}
+priv fn tactics(context: engine.land.LandTacticInputsContextRow) -> record.tables.domains.land.LandCombatTacticInputs {
+    let weights = [weight(context.country_weights[0]), weight(context.country_weights[1])]
+    record.tables.domains.land.LandCombatTacticInputs { preferred_tactic_ids: context.preferred_tactic_ids, country_weights: weights, country_weight_present: [if context.country_weights[0].is_some() { 1 } else { 0 }, if context.country_weights[1].is_some() { 1 } else { 0 }] }
+}
+priv fn weight(found: Option<engine.army.WeightRow>) -> record.tables.domains.land.LandCombatTacticCountryWeight {
+    let .Some(row) = found else { return record.rows.Value.zero() }
+    record.tables.domains.land.LandCombatTacticCountryWeight { country: row.country, tactic_id: row.tactic_id, modifier_key: row.modifier_key, metadata_flags: row.metadata_flags, metadata_gate: row.metadata_gate, country_factor_raw: row.country_factor_raw, accumulator_raw: row.accumulator_raw, accumulator_entry_present: row.accumulator_entry_present }
+}
+
+priv fn Battles.side(battles: Battles, side: engine.land.SideDetails) -> record.tables.domains.land.LandCombatSideDetails {
+    let arenas = battles.arenas
+    let traits: Vec<record.tables.domains.land.LandCombatCommanderTrait> = [trait_row(one, arenas.text) for one in arenas.traits[side.traits_start..side.traits_start + side.traits_len]]
+    record.tables.domains.land.LandCombatSideDetails {
+        committed: arenas.participants[side.committed_start..side.committed_start + side.committed_len].to_vec()
+        reserves: arenas.participants[side.reserve_start..side.reserve_start + side.reserve_len].to_vec()
+        tactic_id: side.tactic_id
+        tactic_kind: side.tactic_kind
+        tactic_counter_id: side.tactic_counter_id
+        tactic_token: battles.text(side.tactic_token)
+        air_counts: arenas.air[side.air_counts.start..side.air_counts.start + side.air_counts.length].to_vec()
+        anti_air_attack: record.rows.Value.zero()
+        air_kills: side.air_kills
+        damage: [side.damage[0], side.damage[1]]
+        ground_damage: record.rows.Nothing {}
+        prevented_damage: record.rows.Value.zero()
+        organisation_loss_sum: record.tables.domains.land.LandCombatSideDetails.loss_sum(side.organisation_loss)
+        organisation_loss_count: side.organisation_loss_count
+        commander: side.commander
+        commander_skill: side.commander_skill
+        commander_category: side.commander_category
+        commander_country: side.commander_country
+        commander_experience: record.rows.Nothing {}
+        commander_name_token: battles.text(side.commander_name_token)
+        commander_description_token: record.rows.Nothing {}
+        commander_formation: side.commander_formation
+        presentation: commander_presentation(side.presentation)
+        traits: move traits
+        timed_traits: record.rows.Nothing {}
+        learning_traits: record.rows.Nothing {}
+    }
+}
+priv fn trait_row(one: engine.army.CommanderTrait, text: [u8]) -> record.tables.domains.land.LandCombatCommanderTrait {
+    record.tables.domains.land.LandCombatCommanderTrait { token_id: one.token_id, definition_ordinal: one.definition_ordinal, kind: one.kind, relevant: one.relevant, token: text[one.token_start..one.token_start + one.token_len].to_vec() }
+}
+
+/// What the game's window shows of a leader, on land and at sea.
+pub fn commander_presentation(shown: engine.ship.NavalCommanderInputsPresentation) -> record.tables.domains.land.CombatCommanderPresentation {
+    let portraits: Vec<record.tables.domains.land.CombatCommanderPortraitEntry> = [record.tables.domains.land.CombatCommanderPortraitEntry { role: one.role, size: one.size, is_set: one.is_set, kind: one.kind, text: shown.portrait_text[one.text_start..one.text_start + one.text_len].to_vec() } for one in shown.portraits]
+    let traits: Vec<record.tables.domains.land.LandCombatCommanderTrait> = [trait_row(one, shown.role_trait_text) for one in shown.role_traits]
+    record.tables.domains.land.CombatCommanderPresentation {
+        character: shown.character
+        character_state: shown.character_state
+        character_country: shown.character_country
+        character_gender: shown.character_gender
+        character_role_leader: shown.character_role_leader
+        character_fallback_leader: shown.character_fallback_leader
+        character_role_source: shown.character_role_source
+        fallback_text: shown.fallback_text.clone()
+        portraits: move portraits
+        role_traits: move traits
+    }
+}
+
+priv fn Battles.side_inputs(battles: Battles, side: engine.land.SideDetails) -> record.tables.domains.land.LandCombatSideInputs {
+    let arenas = battles.arenas
+    let timed: Vec<record.tables.domains.land.LandCombatCommanderTimedTrait> = [record.tables.domains.land.LandCombatCommanderTimedTrait { token_id: one.token_id, definition_ordinal: one.definition_ordinal, remaining_days: one.remaining_days } for one in arenas.timed[side.timed_traits_start..side.timed_traits_start + side.timed_traits_len]]
+    let learning: Option<Vec<record.tables.domains.land.LandCombatLearningProgress>> = if side.side_input_refusals[1].is_some() && side.learning_threshold.is_none() { .None } else { .Some(battles.learning(side)) }
+    record.tables.domains.land.LandCombatSideInputs {
+        anti_air_attack: side.anti_air_attack
+        prevented_damage: [side.damage[4], side.damage[5]]
+        skill_progress: skill_progress(side.commander_experience, side.next_skill, side.side_input_refusals[0].is_some())
+        skill_modifiers: if side.skill_modifiers.is_none() && side.side_input_refusals[2].is_none() { .Some([0, 0]) } else { side.skill_modifiers }
+        description_token: battles.text(side.commander_description_token)
+        timed_traits: move timed
+        learning_traits: move learning
+    }
+}
+/// The game shows a trait that a leader is learning only above a threshold.
+priv fn Battles.learning(battles: Battles, side: engine.land.SideDetails) -> Vec<record.tables.domains.land.LandCombatLearningProgress> {
+    let shown: Vec<record.tables.domains.land.LandCombatLearningProgress> = []
+    let .Some(threshold) = side.learning_threshold else { return shown }
+    for one in battles.arenas.learning[side.learning_traits.start..side.learning_traits.start + side.learning_traits.length] {
+        let progress = experience_ratio(one.experience, one.required_experience)
+        if progress > threshold { shown.push(record.tables.domains.land.LandCombatLearningProgress { token_id: one.token_id, definition_ordinal: one.definition_ordinal, progress, token: battles.text(engine.memory.Span { start: one.token_start, length: one.token_len }) }) }
+    }
+    shown
+}
+
+/// What the game answers for a division by 0, and for a number of its own that is none.
+priv const NO_RATIO: i64 = 0xffff_ffff
+/// How far a leader is, in 1/100,000, in the game's own sum of 64 bits.
+pub fn experience_ratio(experience: i64, required: i32) -> i64 {
+    if required == 0 || experience == std.i64.MAX || experience <= std.i64.MIN + 1 { return NO_RATIO }
+    experience.wrapping_mul(100_000) / (required.to_i64() * 100_000)
+}
+/// `next` is the next skill, `.None` when there is none or, with `is_refused`, when it couldn't be read.
+pub fn skill_progress(experience: i64, next: Option<engine.ship.SkillDefinition>, is_refused: bool) -> i64 {
+    match next {
+        .Some(skill) => if skill.present != 0 && skill.valid != 0 { experience_ratio(experience, skill.required_experience) } else { record.tables.domains.land.LandCombatSideInputs.NO_PROGRESS }
+        .None => if is_refused { record.tables.domains.land.LandCombatSideInputs.UNREAD_PROGRESS } else { record.tables.domains.land.LandCombatSideInputs.NO_PROGRESS }
+    }
+}
+
+priv fn Battles.own_values(battles: Battles, one: Fighter) -> record.tables.domains.land.LandCombatMemberValues {
+    let stats = one.stats
+    let name = stats.naming
+    let naming = record.tables.base.NameOperands { kind: name.kind, order: name.order, ordered: name.ordered, programmatic: name.programmatic, custom: name.custom.of(battles.names).to_vec(), group: name.group.of(battles.names).to_vec() }
+    record.tables.domains.land.LandCombatMemberValues { naming: move naming, strength_combat_factor: stats.strength_combat_factor, fuel_inputs: stats.fuel_inputs, stat_values: stats.stat_values, armour: stats.armour, piercing: stats.piercing, air_attack: stats.air_attack, reconnaissance: stats.reconnaissance, initiative: stats.initiative, base_speed: one.context.base_speed }
+}
+priv fn modifier(one: engine.land.ContextModifier) -> record.tables.domains.land.LandDivisionModifier { record.tables.domains.land.LandDivisionModifier { raw: one.raw, present: one.present } }
+priv fn Battles.division(battles: Battles, one: Fighter, own: Option<record.tables.domains.land.LandCombatMemberValues>) -> record.tables.domains.land.LandCombatDivisionRow {
+    let (stats, context) = (one.stats, one.context)
+    let (of_country, of_leader) = (context.country_modifiers, context.leader_modifiers)
+    let widths: Vec<record.tables.domains.land.LandDivisionWidthTerm> = [record.tables.domains.land.LandDivisionWidthTerm { subunit: term.subunit, count: term.count, width: term.width } for term in battles.widths[one.first_width..one.first_width + context.width_term_count]]
+    let exile: Option<record.tables.domains.land.LandCombatExileInputs> = if one.exile is .Some(from) {
+        let cores = battles.exile_tags[from.cores.start..from.cores.start + from.cores.length].to_vec()
+        let occupiers = battles.exile_tags[from.occupiers.start..from.occupiers.start + from.occupiers.length].to_vec()
+        .Some(record.tables.domains.land.LandCombatExileInputs { origin_type: from.origin_type, country: from.country, country_fallback: from.country_fallback, location_cores: move cores, occupiers: move occupiers })
+    } else { .None }
+    record.tables.domains.land.LandCombatDivisionRow {
+        combat: one.combat
+        side: one.side
+        ordinal: one.ordinal
+        role: one.role
+        province: one.province
+        division: stats.division
+        commander: stats.commander
+        scales_0: stats.scales[0]
+        scales_1: stats.scales[1]
+        scales_2: stats.scales[2]
+        scales_3: stats.scales[3]
+        context: record.tables.domains.land.LandDivisionContext {
+            template: context.template
+            leader_modifier_kind: context.leader_modifier_kind
+            country_modifiers: [modifier(of_country[0]), modifier(of_country[1]), modifier(of_country[2])]
+            leader_modifiers: [modifier(of_leader[0]), modifier(of_leader[1]), modifier(of_leader[2])]
+            modifier_metadata: context.modifier_metadata
+            feature_flags: context.feature_flags
+            eligibility_callback: context.eligibility_callback
+        }
+        width_terms: move widths
+        direction_group: stats.direction_group
+        exile: move exile
+        categories: stats.categories
+        reinforcement_speed: one.speed
+        own: own.clone()
+    }
+}
+priv fn Battles.countries(battles: Battles, set: engine.army.CountrySetsRow) -> record.tables.domains.land.LandCombatSideRow {
+    let ends: [u64; 5] = [set.start; 5]
+    for i in 0u64..4 { ends[i + 1] = ends[i] + set.lens[i] }
+    let tags = battles.set_tags
+    record.tables.domains.land.LandCombatSideRow { combat: set.combat, indicator: set.indicator, flags: set.flags, attacker_primary: tags[ends[0]..ends[1]].to_vec(), attacker_secondary: tags[ends[1]..ends[2]].to_vec(), defender_primary: tags[ends[2]..ends[3]].to_vec(), defender_secondary: tags[ends[3]..ends[4]].to_vec() }
+}

@@ -46,12 +46,13 @@ pub fn end_write(begun: [u64; 2], record: u64, balance: i64, archetype: u32, sta
     if written.1 is .Ok(write) && write.history == begun[1] { Balances.end(begun[0], 1, write.values, write.balance_raw, write.available_raw) } else { Balances.end(begun[0], 0, 0, 0, 0) }
 }
 
+/// The engine asks for the sites only to tell when the session began, and here the core knows which world it is. So a hook needs no sites.
 priv fn write_begins(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } {
-    call.kept = begin_write(call.arguments[0], call.arguments[2].to_u32())
+    call.kept = provide { exe.sites.Sites.Pending, engine.memory.Known.Nothing } { begin_write(call.arguments[0], call.arguments[2].to_u32()) }
     true
 }
 priv fn write_ends(call: collector.core.Call, offset: u64) -> bool needs { collector.core.Hooked, Balances } {
-    end_write(call.kept, call.arguments[0], call.arguments[1].to_i64(), call.arguments[2].to_u32(), (call.stack, offset))
+    provide { exe.sites.Sites.Pending, engine.memory.Known.Nothing } { end_write(call.kept, call.arguments[0], call.arguments[1].to_i64(), call.arguments[2].to_u32(), (call.stack, offset)) }
     true
 }
 pub fn balance_daily_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { write_begins(mut call) }
