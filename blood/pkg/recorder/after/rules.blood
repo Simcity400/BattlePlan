@@ -12,14 +12,55 @@ pub struct NoRules { pub why: str }
 ///     for one in recorder.after.look_definitions() { wanted.push(one) }
 ///     let known = derived.kit.read_definitions(place, length, identity, options, wanted)
 ///     let rules = (try recorder.after.rules_in(known)).ok()
-pub fn look_definitions() -> Vec<derived.kit.Definition> { sys.missing() }
+pub fn look_definitions() -> Vec<derived.kit.Definition> { [.Define(define_of(one)) for one in record.looks.RULE_DEFINES] }
+
+priv fn define_of(one: record.looks.RuleDefine) -> derived.kit.Define { derived.kit.Define { section: one.section.clone(), name: one.name.clone(), form: if one.whole { .Int32 } else { .Fixed5 } } }
 
 /// The rules out of definitions that were read with `look_definitions` among them.
-pub fn rules_in(definitions: derived.kit.Definitions) -> record.looks.Rules fails { NoRules } { sys.missing() }
+pub fn rules_in(definitions: derived.kit.Definitions) -> record.looks.Rules fails { NoRules } {
+    let numbers: [i64; 6] = [0; 6]
+    for at in 0..record.looks.RULE_DEFINES.len() {
+        let define = define_of(record.looks.RULE_DEFINES[at])
+        match definitions.define(define.section, define.name) {
+            .Ok(number) => numbers[at] = number
+            .Err(why) => fail NoRules { why }
+        }
+    }
+    record.looks.Rules.of(numbers)
+}
 
 /// The rules of a recording that is open: out of the game files that it carries, or out of the installation that it names, which
 /// `options` says the place of. Mounts the content and reads the game's defines, once for each recording.
 ///
 ///     let rules = (try recorder.after.rules_of(on, options)).ok()
 ///     let outcome = recorder.after.treat(path, rules, stop)
-pub fn rules_of(on: record.file.Recording, options: content.layers.ResolveOptions) -> record.looks.Rules needs { content.Reading, lua.Native } fails { NoRules } { sys.missing() }
+pub fn rules_of(on: record.file.Recording, options: content.layers.ResolveOptions) -> record.looks.Rules needs { content.Reading, lua.Native } fails { NoRules } {
+    let unpacker = on.container.unpacker()
+    let read = try facts_of(on, mut unpacker)
+    unpacker.close()
+    let GameFacts { place, length, identity } = (move read)?
+    let known = derived.kit.read_definitions(move place, length, identity, options, look_definitions())
+    rules_in(known)?
+}
+
+/// The game files that a recording carries: where they lie, how long they are, and whose they are.
+priv struct GameFacts { place: content.layers.PackPlace, length: u64, identity: record.identity.Identity }
+
+/// The name of the pack in a recording, and the version of its layout that is read here.
+const FACTS: str = "session facts"
+priv const FACTS_FORMAT: u32 = 1
+
+priv fn facts_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> GameFacts needs { record.file.Reading } fails { NoRules } {
+    let .Some(at) = on.container.root.facts.find_index({ fact => fact.name == FACTS }) else { fail NoRules { why: "the recording carries no game facts" } }
+    let (format, extent) = (on.container.root.facts[at].format, on.container.root.facts[at].extent)
+    if format != FACTS_FORMAT { fail NoRules { why: "the recording's game facts are in format $format, which this build does not read" } }
+    let told = record.session.RecordedCampaign.of(on, mut unpacker) catch { why => fail NoRules { why: why.text() } }
+    // They are stored as they are, behind one byte that says what the section is, so nothing of them has to be held.
+    if extent.codec == .Packed && extent.stored == extent.raw {
+        return GameFacts { place: .At { path: on.container.path.clone(), offset: extent.offset + 1 }, length: extent.raw.to_u64().saturating_sub(1), identity: told.identity.clone() }
+    }
+    let found = on.container.fact(FACTS, mut unpacker) catch { why => fail NoRules { why: why.text() } }
+    let .Some(fact) = move found else { fail NoRules { why: "the recording carries no game facts" } }
+    let length = fact.bytes.len()
+    GameFacts { place: .Held(fact.bytes.clone()), length, identity: told.identity.clone() }
+}
