@@ -1,5 +1,6 @@
 commit     e069bce03b (the first review repaired, on the joined branch at 002e9c5246). 9dc150bb0a merges 2eea7cbf4d (E12, W1), which
-           changes no file of these readers; the four runs of `trace` and `made` were repeated with a program of that commit
+           changes no file of these readers; the four runs of `trace` and `made` and the worlds 18, 90 and, aimed, 7 and 90
+           were run with a program of that commit
 reference  19f46a0997, as blood/Z6-recorder has it (92e1b11778); the Rust side is the example `politics` of trace-replay, laid there by
            blood/apps/parity/E9/reference.py and built with tools/boat.py
 compiler   the pin of blood/toolchain/pin.toml, without our patches; and the patched one: check of the whole tree and the unit tests
@@ -13,10 +14,12 @@ eng_paused (1). There the files of both sides were compared byte by byte, and wh
     made   paused.trace 1 8 12 150         18327379 lines, 0 differ
     single paused.trace 1 1 WORLD 1, about 71500 faults in each world
         worlds 17 and 21: 388149 and 406996 lines, 0 differ
+        world 90: 409904 lines, 0 differ
         worlds 18 and 32: 397367 and 391789 lines, 0 differ; 2 and 1 refusals for lack of memory, as E9.toml allows
     single paused.trace 1 1 WORLD 0, aimed: every word of every record gone once, every list with 1, 70 and 0x400000 entries
         world 51: 361150 lines, 0 differ
-        worlds 7, 50 and 60: 370193, 375669 and 367790 lines, 0 differ; 6, 3 and 3 refusals for lack of memory, as E9.toml allows
+        worlds 7, 50, 60 and 90: 370193, 375669, 367790 and 366125 lines, 0 differ; 6, 3, 3 and 6 refusals for lack of memory, as
+        E9.toml allows
 World 21 had no result before, because the Rust program was ended while eight of them shared one machine. None of its faults makes Rust
 ask for more than 1 GB at once. Others do, by counts that Rust checks nowhere before it reserves: world 18 for 240 GB (the edges of a
 network, network_auxiliary.rs:223) and world 32 for 25.7 GB (a list of sources, intel_sources.rs:231).
@@ -51,12 +54,12 @@ world that the test makes.
 public functions: 101. The comparison reaches all but two: CountryMemory.seed_status and PropagandaHistoryEffort.wrapping_add have
 unit tests.
 
-refusals: 539 texts. 139 were seen neither in a compared answer nor in a unit test (165 before the review):
+refusals: 539 texts. 138 were seen neither in a compared answer nor in a unit test (165 before the review):
     28 are the names of hooked places and no refusals; 16 name the state of an agency's upgrade, which the comparison writes as a
     number
     45 say that an address overflows or that a text is longer than any can be, 5 that a place of the program is withheld, 4 that
     something changed while it was read: no still memory does that
-    41 others. Most are about an agency's shared upgrades and factories, the history of operations, the collaboration of a
+    40 others. Most are about an agency's shared upgrades and factories, the history of operations, the collaboration of a
     surrendering country and the operatives the map warns about: nobody hears them, on either side, the value is missing then. The
     rest are second checks of what an earlier reader has refused already.
     All of them stand word for word in the Rust crates, except `country census not taken` (before the first hour, ours alone) and
