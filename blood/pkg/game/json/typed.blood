@@ -209,9 +209,11 @@ fn Reader.pass(mut r: Reader, bytes: [u8]) fails { Unread } {
 /// The rest of a text. Escapes have to be well written, but may stand for half a letter.
 priv fn Reader.pass_text(mut r: Reader, bytes: [u8]) fails { Unread } {
     loop {
-        while r.at < bytes.len() && bytes[r.at] != '"' && bytes[r.at] != '\\' && bytes[r.at] >= 0x20 { r.at += 1 }
-        if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a string") }
-        if bytes[r.at] == '"' { r.at += 1; return }
+        let at = r.at
+        while at < bytes.len() && bytes[at] != '"' && bytes[at] != '\\' && bytes[at] >= 0x20 { at += 1 }
+        r.at = at
+        if at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a string") }
+        if bytes[at] == '"' { r.at += 1; return }
         if bytes[r.at] != '\\' { fail r.refusal(bytes, CONTROL) }
         r.at += 1
         if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a string") }

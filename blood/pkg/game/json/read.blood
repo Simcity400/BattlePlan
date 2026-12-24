@@ -50,8 +50,10 @@ priv fn placed(bytes: [u8], at: u64, why: str) -> Unread {
 
 /// The next byte that is no blank, which is not passed.
 fn Reader.next(mut r: Reader, bytes: [u8]) -> Option<u8> {
-    while r.at < bytes.len() && (bytes[r.at] == ' ' || bytes[r.at] == '\n' || bytes[r.at] == '\t' || bytes[r.at] == '\r') { r.at += 1 }
-    if r.at < bytes.len() { .Some(bytes[r.at]) } else { .None }
+    let at = r.at
+    while at < bytes.len() && (bytes[at] == ' ' || bytes[at] == '\n' || bytes[at] == '\t' || bytes[at] == '\r') { at += 1 }
+    r.at = at
+    if at < bytes.len() { .Some(bytes[at]) } else { .None }
 }
 /// The byte that comes next, 0 at the end.
 fn Reader.here(r: Reader, bytes: [u8]) -> u8 { if r.at < bytes.len() { bytes[r.at] } else { 0 } }

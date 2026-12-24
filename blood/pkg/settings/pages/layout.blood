@@ -207,7 +207,7 @@ impl settings.machine.Document for PagesDocument {
     fn converts(version: u32) -> bool { version == 1 || version == 2 }
     /// Version 1 counted the width of a page in twelfths.
     fn converted(move value: std.json.Value, version: u32) -> std.json.Value {
-        if version == 1 { in_each(mut value, ["pages", "layouts", "placements"]) }
+        if version == 1 { game.json.change_at(mut value, "pages") { mut pages => game.json.change_each(mut pages) { mut page => page_in_shares(mut page) } } }
         value
     }
     fn check(x: PagesDocument) fails { settings.machine.Undone } {
@@ -219,10 +219,10 @@ impl settings.machine.Document for PagesDocument {
         if x.at(x.shown).is_none() { fail broken("the shown page is missing") }
     }
 }
-/// Goes down the lists of these names and rewrites the cell of everything in the last one.
-priv fn in_each(mut value: std.json.Value, names: [str]) {
-    if names.is_empty() { game.json.change_at(mut value, "cell") { mut cell => in_shares(mut cell) }; return }
-    game.json.change_at(mut value, names[0]) { mut listed => game.json.change_each(mut listed) { mut item => in_each(mut item, names[1..]) } }
+/// The cells of all widgets, in a page or in a layout of it.
+priv fn page_in_shares(mut page: std.json.Value) { game.json.change_at(mut page, "layouts") { mut layouts => game.json.change_each(mut layouts) { mut layout => layout_in_shares(mut layout) } } }
+priv fn layout_in_shares(mut layout: std.json.Value) {
+    game.json.change_at(mut layout, "placements") { mut widgets => game.json.change_each(mut widgets) { mut widget => game.json.change_at(mut widget, "cell") { mut cell => in_shares(mut cell) } } }
 }
 priv fn in_shares(mut cell: std.json.Value) {
     for key in ["x", "w"] {

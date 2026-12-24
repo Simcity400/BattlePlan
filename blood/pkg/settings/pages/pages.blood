@@ -98,13 +98,16 @@ pub fn Pages.new(move catalogue: Catalogue, move saved: Option<PagesDocument>) -
 }
 /// Works out what isn't known yet about the widgets of the shown page. One that was only moved is known already.
 priv fn Pages.learn(mut pages: Pages) {
-    let before = std.mem.take(mut pages.known)
-    let next: Vec<Known> = Vec.with_capacity(pages.placements().len())
-    for placement in pages.placements() {
-        let at = before.find_index({ known => known.is_of(placement) })
-        if at is .Some(i) && (try before.remove(i)) is .Ok(known) { next.push(known) } else { next.push(pages.catalogue.know(placement)) }
+    let known = std.mem.take(mut pages.known)
+    let placements = pages.placements()
+    for i in 0..placements.len() {
+        let at = i
+        while at < known.len() && known[at].id() != placements[i].id { at += 1 }
+        if at == known.len() { known.push(pages.catalogue.know(placements[i])) } else if !known[at].is_of(placements[i]) { known[at] = pages.catalogue.know(placements[i]) }
+        if at != i { known.swap(i, at) }
     }
-    pages.known = next
+    known.truncate(placements.len())
+    pages.known = known
 }
 /// The settings or the presets are others, so everything has to be worked out again.
 priv fn Pages.learn_anew(mut pages: Pages) {
@@ -236,14 +239,15 @@ priv fn Pages.replace(mut pages: Pages, next: Vec<Placement>) -> Option<PagesDoc
 
 /// An event that is about pages, not about widgets.
 priv fn Pages.page_event(mut pages: Pages, event: PagesEvent) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    if event is .Show(page) {
+        if pages.doc.at(page).is_none() { fail settings.machine.refused(NO_PAGE) }
+        if page == pages.doc.shown { fail .Unchanged }
+        pages.doc.shown = page.clone()
+        pages.edition += 1
+        return .Some(pages.doc.clone())
+    }
     let document = pages.doc.clone()
     match event {
-        .Show(page) => {
-            if document.at(page).is_none() { fail settings.machine.refused(NO_PAGE) }
-            if page == document.shown { fail .Unchanged }
-            document.shown = page.clone()
-            pages.save(document)?
-        }
         .AddPage => {
             let page = document.fresh_page()
             document.pages.push(blank_page(page, []))

@@ -19,14 +19,22 @@ pub struct Known {
 }
 /// What a page says about a widget on it.
 pub fn Catalogue.know(catalogue: Catalogue, placement: Placement) -> Known {
-    let options = catalogue.resolved(placement)
-    let (country, follow) = (catalogue.country_names(placement), catalogue.follow_names(placement, options))
+    let .Some(entry) = catalogue.entry(placement.view) else {
+        return Known {
+            placement: placement.clone(), is_map: false, least_rows: NO_VIEW_ROWS, title: catalogue.title(placement), named_title: catalogue.named_title(placement), unavailable: catalogue.unavailable(placement),
+            follows_header: false, options: placement.options.clone(), country: .Nobody, follow: .Nobody,
+        }
+    }
+    let options = catalogue.resolved_in(entry, placement)
+    let (country, follow) = (entry.country_names(placement), entry.follow_names(placement, options))
     name_countries(mut options, country, follow, .Player, .None)
+    let (title, named_title) = catalogue.titles_in(entry, placement)
     Known {
-        placement: placement.clone(), is_map: catalogue.entry(placement.view) is .Some(entry) && entry.is_map, least_rows: catalogue.least_rows(placement.view), title: catalogue.title(placement),
-        named_title: catalogue.named_title(placement), unavailable: catalogue.unavailable(placement), follows_header: follows_header(country, follow), options: move options, country: move country, follow: move follow,
+        placement: placement.clone(), is_map: entry.is_map, least_rows: std.num.max(entry.least_rows, 1), title: move title, named_title: move named_title, unavailable: entry.unavailable(placement),
+        follows_header: follows_header(country, follow), options: move options, country: move country, follow: move follow,
     }
 }
+fn Known.id(known: Known) -> PlacementId { known.placement.id }
 fn Known.is_of(known: Known, placement: Placement) -> bool { known.placement.id == placement.id && known.placement.is_set_like(placement) }
 pub fn Known.is_map(known: Known) -> bool { known.is_map }
 pub fn Known.least_rows(known: Known) -> u16 { known.least_rows }

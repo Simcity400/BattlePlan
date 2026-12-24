@@ -146,8 +146,8 @@ pub fn Catalogue.document(catalogue: Catalogue) -> PagesDocument {
     PagesDocument { pages, shown, defaults_version: DEFAULTS_VERSION }
 }
 /// Why a widget can't be drawn as it was saved.
-pub fn Catalogue.unavailable(catalogue: Catalogue, placement: Placement) -> Option<str> {
-    let .Some(entry) = catalogue.entry(placement.view) else { return .Some(not_installed(placement.view.kind)) }
+pub fn Catalogue.unavailable(catalogue: Catalogue, placement: Placement) -> Option<str> { if catalogue.entry(placement.view) is .Some(entry) { entry.unavailable(placement) } else { .Some(not_installed(placement.view.kind)) } }
+fn ViewEntry.unavailable(entry: ViewEntry, placement: Placement) -> Option<str> {
     if placement.countries.group().is_some() && entry.countries_option().is_none() { return .Some(GROUP_UNAVAILABLE) }
     if !offers(entry.times_for(placement.options), placement.time.kind()) { return .Some(UNSUPPORTED_TIME) }
     for option in entry.options { if placement.options.get_view(option.name) is .Some(value) && !option.kind.holds(value) { return .Some(retired(option.label)) } }
@@ -201,8 +201,8 @@ fn Names.value(names: Names, header: settings.campaigns.Followed, player: Option
     let bound = names.bound(header, player)?
     .Some(.Country(if bound.tag() is .Some(tag) { .Some(tag.to_owned()) } else { .None }))
 }
-fn Catalogue.country_names(catalogue: Catalogue, placement: Placement) -> Names {
-    let .Some(entry) = catalogue.entry(placement.view) else { return .Nobody }
+fn Catalogue.country_names(catalogue: Catalogue, placement: Placement) -> Names { if catalogue.entry(placement.view) is .Some(entry) { entry.country_names(placement) } else { .Nobody } }
+fn ViewEntry.country_names(entry: ViewEntry, placement: Placement) -> Names {
     let found = entry.options.find_index({ option => option.name == COUNTRY_OPTION && option.kind is .Country })
     let .Some(at) = found else { return .Nobody }
     if entry.options[at].when.is_some() && !entry.offered(placement.options)[at] { return .Nobody }
@@ -213,8 +213,7 @@ fn Catalogue.country_names(catalogue: Catalogue, placement: Placement) -> Names 
     .Header
 }
 /// Who names the country that is picked out among the others. `options` are those of the widget with the defaults it follows.
-fn Catalogue.follow_names(catalogue: Catalogue, placement: Placement, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Names {
-    let .Some(entry) = catalogue.entry(placement.view) else { return .Nobody }
+fn ViewEntry.follow_names(entry: ViewEntry, placement: Placement, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Names {
     if !entry.names_followed() { return .Nobody }
     if options.get_view(FOLLOW_OPTION) is .Some(value) {
         if value is .Country(tag) && tag is .Some(own) { return .Own(.Pinned(own.clone())) }
@@ -233,8 +232,10 @@ pub fn Catalogue.followed_default(catalogue: Catalogue, option: settings.widgets
 pub fn Catalogue.is_overridden(placement: Placement, option: settings.widgets.OptionEntry) -> bool { option.follows().is_some() && placement.options.contains(option.name) }
 /// The options with those that follow the settings filled in.
 pub fn Catalogue.resolved(catalogue: Catalogue, placement: Placement) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    if catalogue.entry(placement.view) is .Some(entry) { catalogue.resolved_in(entry, placement) } else { placement.options.clone() }
+}
+fn Catalogue.resolved_in(catalogue: Catalogue, entry: ViewEntry, placement: Placement) -> std.BTreeMap<str, settings.widgets.OptionValue> {
     let options = placement.options.clone()
-    let .Some(entry) = catalogue.entry(placement.view) else { return options }
     for option in entry.options { if option.follows().is_some() && !options.contains(option.name) { options.insert(option.name.clone(), catalogue.followed_default(option)) } }
     options
 }
@@ -253,13 +254,16 @@ fn name_countries(mut options: std.BTreeMap<str, settings.widgets.OptionValue>, 
 }
 /// The options as a dataset gets them: every country named.
 pub fn Catalogue.effective_options(catalogue: Catalogue, placement: Placement, header: settings.campaigns.Followed, player: Option<str>) -> std.BTreeMap<str, settings.widgets.OptionValue> {
-    let options = catalogue.resolved(placement)
-    let follow = catalogue.follow_names(placement, options)
-    name_countries(mut options, catalogue.country_names(placement), follow, header, player)
+    let .Some(entry) = catalogue.entry(placement.view) else { return placement.options.clone() }
+    let options = catalogue.resolved_in(entry, placement)
+    let follow = entry.follow_names(placement, options)
+    name_countries(mut options, entry.country_names(placement), follow, header, player)
     options
 }
 
-pub fn Catalogue.least_rows(catalogue: Catalogue, view: ViewRef) -> u16 { if catalogue.entry(view) is .Some(entry) { std.num.max(entry.least_rows, 1) } else { 1 } }
+pub fn Catalogue.least_rows(catalogue: Catalogue, view: ViewRef) -> u16 { if catalogue.entry(view) is .Some(entry) { std.num.max(entry.least_rows, 1) } else { NO_VIEW_ROWS } }
+/// The least height of a widget whose view is gone.
+const NO_VIEW_ROWS: u16 = 1
 /// Inside the page, and as high as the view needs at least.
 fn Catalogue.fitted(catalogue: Catalogue, placement: Placement) -> Placement {
     let next = placement.clone()
@@ -427,11 +431,21 @@ priv fn Catalogue.preset_title(catalogue: Catalogue, placement: Placement) -> Op
 }
 /// What a widget is called while nobody has named it.
 pub fn Catalogue.built_in_title(catalogue: Catalogue, placement: Placement) -> str {
-    let base = placement.view.kind.clone()
-    if catalogue.preset_title(placement) is .Some(title) { base = title.clone() } else if catalogue.entry(placement.view) is .Some(entry) { base = entry.title.clone() }
+    let base = catalogue.preset_title(placement) ?? (if catalogue.entry(placement.view) is .Some(entry) { entry.title.clone() } else { placement.view.kind.clone() })
+    under_root(placement, move base)
+}
+priv fn under_root(placement: Placement, move base: str) -> str {
     if root_name(placement) is .Some(name) { "$base${widget.core.PATH_STEP}$name" } else { base }
 }
 /// A title that says more than the view does.
+/// Both titles, that of the widget and the one that says more, where the view is at hand.
+fn Catalogue.titles_in(catalogue: Catalogue, entry: ViewEntry, placement: Placement) -> (str, Option<str>) {
+    if placement.title is .Some(title) { return (title.clone(), .Some(title.clone())) }
+    let preset = catalogue.preset_title(placement)
+    let says_more = preset.is_some() || root_name(placement).is_some()
+    let title = under_root(placement, move preset ?? entry.title.clone())
+    if says_more { (title.clone(), .Some(title)) } else { (title, .None) }
+}
 pub fn Catalogue.named_title(catalogue: Catalogue, placement: Placement) -> Option<str> {
     if placement.title is .Some(title) { return .Some(title.clone()) }
     if root_name(placement).is_some() || catalogue.preset_title(placement).is_some() { .Some(catalogue.built_in_title(placement)) } else { .None }

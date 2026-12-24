@@ -72,7 +72,7 @@ pub fn first_version(catalogue: &Catalogue) -> String {
             widget["cell"][key] = json!((share.numerator() * 12 / share.denominator()).max(least));
         }
     }
-    serde_json::to_string_pretty(&json!({ "version": 1, "document": document })).unwrap()
+    format!("{{\n\"version\": 1,\n\"document\": {}\n}}", serde_json::to_string_pretty(&document).unwrap())
 }
 
 pub fn script(catalogue: &Catalogue, size: &str) -> String {

@@ -384,7 +384,7 @@ priv fn Board.laid_as_page(board: Board, size: [u32; 2], reflow: f32, sheet: She
     let room = (size[1].to_f32() - sheet.band).max(0.0f32)
     let width = (size[0].to_f32() / reflow).floor().max(1.0f32)
     let drawn = board.drawn_in(size)
-    let spots = [settings.pages.Spot { at: i, id: board.tiles[drawn[i]].placement.id, cell: board.tiles[drawn[i]].placement.cell } for i in 0..drawn.len()]
+    let spots = [settings.pages.Spot.new(i, board.tiles[drawn[i]].placement.id, board.tiles[drawn[i]].placement.cell) for i in 0..drawn.len()]
     let arrangement = settings.pages.arranged_by(spots, width.to_u32(), sheet.grid, { i => least(board.tiles[drawn[i]].placement) })
     let scale = if board.arrange is .Page && arrangement.height * reflow > room { room / arrangement.height } else { reflow }
     let left = (size[0].to_f32() - width * scale).max(0.0f32) / 2.0f32
