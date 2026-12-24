@@ -385,9 +385,16 @@ priv fn resources(at: str, frames: Frames, own: HourContent, mut out: Out) {
     out.lines("$at resources", lines)
 }
 
+priv fn movement_content(basis: map.world.Basis) -> map.base.sight.MovementContent fails { Broken } {
+    let read = try basis.movement()
+    if read is .Err(gap) { fail Broken { why: gap.why.clone() } }
+    let .Ok(ways) = read else { fail Broken { why: "no movement" } }
+    map.base.sight.MovementContent.of(ways.map, ways.defines, basis.terrain, basis.regions)
+}
+
 priv fn hour_content(basis: map.world.Basis, words: str) -> HourContent needs { All } fails { Broken } {
     let layers = basis.layers()
-    let ways = basis.movement() catch { map.hour.Withheld { why } => fail Broken { why } }
+    let movement = movement_content(basis)?
     let adjacency = content.map.railways.RailwayAdjacency.read_with_map(layers, basis.provinces) catch { failure => fail failed(failure) }
     let topology = map.base.sight.Topology.of(basis.provinces, adjacency) catch { failure => fail failed(failure) }
     let defines = map.base.sight.FogDefines.of(basis.rules) catch { failure => fail failed(failure) }
@@ -412,7 +419,7 @@ priv fn hour_content(basis: map.world.Basis, words: str) -> HourContent needs { 
     let last: u32 = 0
     basis.provinces.definitions.for_each { id, _ => last = std.num.max(last, id) }
     HourContent {
-        fog: map.base.sight.FogContent { topology, defines }, movement: map.base.sight.MovementContent.of(ways.map, ways.defines, basis.terrain, basis.regions), units, resources: resource_content, types, templates
+        fog: map.base.sight.FogContent { topology, defines }, movement, units, resources: resource_content, types, templates
         border: map.base.sight.BorderContent { members, neighbors: .Ok(neighbors), defines: border }, names: modifier_names(words)?, provinces: last + 1
     }
 }

@@ -113,7 +113,7 @@ def odd_stack(work, stacks, game):
 
 def with_mod(user, stacks, name, enabled=True):
     """The plain game's user folder beside its mod/NAME, switched on or only there to be shown."""
-    shutil.copytree(stacks / "vanilla", user, dirs_exist_ok=True)
+    shutil.copytree(stacks / "vanilla", user, copy_function=shutil.copyfile, dirs_exist_ok=True)
     (user / f"mod/{name}.mod").write_text(f'name="{name}"\npath="mod/{name}"\nsupported_version="1.*"\n', encoding="utf-8")
     mods = f'"mod/{name}.mod"' if enabled else ""
     (user / "dlc_load.json").write_text(f'{{"enabled_mods":[{mods}],"disabled_dlcs":[]}}', encoding="utf-8")
@@ -167,7 +167,7 @@ def pow2_stack(work, stacks):
     """The player's setting that gives every picture sides of a power of two."""
     user = work / "stacks/pow2"
     if not user.exists():
-        shutil.copytree(stacks / "vanilla", user)
+        shutil.copytree(stacks / "vanilla", user, copy_function=shutil.copyfile)
         settings = (user / "settings.txt").read_text(encoding="utf-8")
         (user / "settings.txt").write_text(re.sub(r"(?m)^force_pow2_textures=.*\n", "", settings) + "\nforce_pow2_textures=yes\n", encoding="utf-8")
 
@@ -201,7 +201,8 @@ def main():
     parser.add_argument("--show", action="store_true", help="print each piece with its length and SHA-256")
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
-    args.work.mkdir(parents=True, exist_ok=True)
+    for name in ("", "cache-rust", "cache-blood"):
+        (args.work / name).mkdir(parents=True, exist_ok=True)
     own = args.work / "own"
     env = dict(os.environ, LOCALAPPDATA=str(own), APPDATA=str(own), BATTLEPLAN_CACHE=str(own / "cache"))
     if args.dxc:
