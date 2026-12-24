@@ -1,0 +1,2 @@
+opinion_modifiers = { zz_b = { value = 3 } }
+opinion_modifiers = { "é" = { value = 3 } }

@@ -1,23 +1,123 @@
+/// How much of a resource a state gives, worked out as the game does. Amounts are the game's fixed numbers, and a sum that
+/// leaves their range wraps around, as it does in the game.
 namespace content.tables.state_resources
+
+pub const ONE: i64 = 100_000
 
 @derive(Copy, Eq, Default)
 pub struct ResourceOperands {
     pub template: i64
     pub pool: i64
+    /// Whether `additive` counts.
     pub gate: bool
     pub additive: i64
     pub factor: i64
     pub global_factor: i64
+    /// Nothing for a state whose resources stay where they are.
     pub origin: Option<OriginFactors>
     pub cost: i64
     pub grants: i64
 }
-
 @derive(Copy, Eq)
 pub struct OriginFactors {
+    /// The level, and what it is changed by.
     pub infrastructure: Option<(i32, i64)>
     pub supply_route: bool
+    /// Of infrastructure and of a supply route.
     pub bonuses: [i64; 2]
 }
 
-pub fn resource_bonuses(defines: content.sound.Defines) -> [i64; 2] fails { content.Failure } { sys.missing() }
+@overflow(wrap)
+pub fn base_amount(operands: ResourceOperands) -> i64 {
+    let additive = if operands.gate { operands.additive } else { 0 }
+    let factor = std.num.max(operands.factor + ONE, 0)
+    let global = std.num.max(operands.global_factor + ONE, 0)
+    (operands.pool + additive + operands.template) * factor / ONE * global / ONE
+}
+@overflow(wrap)
+pub fn infrastructure_factor(infrastructure: Option<(i32, i64)>, bonus: i64) -> i64 {
+    let .Some((level, modifier)) = infrastructure else { return ONE }
+    let level = level.to_i64() * ONE
+    (if modifier > 0 { level * modifier / ONE } else { modifier }) + ONE + level * bonus / ONE
+}
+@overflow(wrap)
+pub fn state_resource_amount(operands: ResourceOperands) -> i64 {
+    let infrastructure = ONE
+    let supply = ONE
+    if operands.origin is .Some(origin) {
+        infrastructure = infrastructure_factor(origin.infrastructure, origin.bonuses[0])
+        if origin.supply_route { supply = origin.bonuses[1] + ONE }
+    }
+    std.num.max(infrastructure * base_amount(operands) / ONE * supply / ONE, 0) - operands.cost + operands.grants
+}
+/// What a kind of building adds: a country's own amount may come on top.
+@overflow(wrap)
+pub fn building_grant(healthy: i16, amount: i64, bonus: Option<i64>) -> i64 {
+    if healthy <= 0 { return 0 }
+    let .Some(bonus) = bonus else { return healthy.to_i64() * amount }
+    let sum = bonus + amount
+    if sum > 0 { healthy.to_i64() * sum * ONE / ONE } else { 0 }
+}
+
+pub fn resource_comparison(amount: i64, comparison: content.parser.Operator, wanted: i32) -> bool { int_comparison((amount / ONE).to_i32(), comparison, wanted) }
+pub fn int_comparison(value: i32, comparison: content.parser.Operator, wanted: i32) -> bool { match comparison { .Greater => wanted < value, .Less => value < wanted, .Equals => value == wanted } }
+
+pub fn resource_bonuses(defines: content.defines_values.Defines) -> [i64; 2] fails { content.Failure } { [defines.fixed5("NBuildings", "INFRASTRUCTURE_RESOURCE_BONUS")?, defines.fixed5("NBuildings", "SUPPLY_ROUTE_RESOURCE_BONUS")?] }
+
+/// What a building of a country gives of a resource besides what the content says, in the order the game keeps it.
+@derive(Copy, Eq)
+pub struct Override { pub ordinal: u32, pub building: u32, pub count: u32, pub resource: u32, pub amount: i64 }
+
+pub fn grant_of(list: [(u32, i64)], resource: u32) -> Option<i64> {
+    for entry in list { if entry.0 == resource { return .Some(entry.1) } }
+    .None
+}
+/// All that the state's buildings give. `grant` says what one of a kind gives.
+@overflow(wrap)
+pub fn building_grants_from(buildings: [(u32, i16)], overrides: [Override], resource: u32, grant: (u32) -> Option<i64> fails E) -> i64 fails E {
+    let total: i64 = 0
+    for entry in buildings {
+        let (building, healthy) = entry
+        if grant(building)? is .Some(amount) { total += building_grant(healthy, amount, bonus_of(overrides, building, resource)) }
+    }
+    total
+}
+/// The country's own amount, once its first entry for the building counts at all.
+priv fn bonus_of(overrides: [Override], building: u32, resource: u32) -> Option<i64> {
+    let named = false
+    for own in overrides {
+        if own.building != building { continue }
+        if !named && own.count == 0 { return .None }
+        named = true
+        if own.count != 0 && own.resource == resource { return .Some(own.amount) }
+    }
+    if named { .Some(0) } else { .None }
+}
+
+/// For each building of the content, by its token, the resources it gives, or why that is not known.
+pub fn grant_lists(buildings: content.names.buildings.Buildings, active: (u32) -> bool, token_of: ([u8]) -> Option<u32> fails E) -> std.BTreeMap<u32, Result<Vec<(u32, i64)>, str>> fails E {
+    let lists: std.BTreeMap<u32, Result<Vec<(u32, i64)>, str>> = std.BTreeMap.new()
+    for name in buildings.types.keys_cloned() {
+        let .Some(building) = buildings.types.get_view(name) else { continue }
+        if token_of(name)? is .Some(token) {
+            let grants: Vec<(u32, i64)> = []
+            let refused: Option<str> = .None
+            if building.raid_refused is .Some(why) {
+                refused = .Some("building $name's resource grants are refused: $why")
+            } else if building.local_resources.len() > 0 && buildings.ambiguous_slots.contains(name) {
+                refused = .Some("building $name is declared more than once with resource grants")
+            } else {
+                for own in building.local_resources { if token_of(own.0)? is .Some(resource) && active(resource) { grants.push((resource, own.1)) } else {} }
+            }
+            lists.insert(token, if refused is .Some(why) { .Err(why.clone()) } else { .Ok(grants) })
+        }
+    }
+    lists
+}
+
+/// `stored`: pool, additive, factor and cost; `origin`: infrastructure and whether a supply route leads there.
+pub fn resource_operands(template: i64, stored: Option<[i64; 4]>, gate: bool, global_factor: i64, origin: Option<(Option<(i32, i64)>, bool)>, bonuses: [i64; 2], grants: i64) -> ResourceOperands {
+    let kept: [i64; 4] = stored ?? [0, 0, 0, 0]
+    let factors: Option<OriginFactors> = if origin is .Some((infrastructure, supply_route)) { .Some(OriginFactors { infrastructure, supply_route, bonuses }) } else { .None }
+    ResourceOperands { template, pool: kept[0], gate, additive: kept[1], factor: kept[2], global_factor, origin: factors, cost: kept[3], grants }
+}
