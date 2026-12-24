@@ -10,7 +10,7 @@ static _Atomic(uint32_t) state;
 
 static HANDLE watcher, up, begins, over;
 static DWORD watcher_id;
-static int64_t since, until;
+static int64_t since, until, gone;
 static Stood stood;
 
 static int64_t now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
@@ -45,15 +45,22 @@ uint32_t hooks_hold(uint64_t thread, uint32_t *error) {
     if (hooks_is_late()) let_all_go();
     return 1;
 }
-void hooks_hurry(uint64_t thread) {
+uint32_t hooks_hurry(uint64_t thread) {
     Held *last = &held[atomic_load(&count) - 1];
     last->own = GetThreadPriority((HANDLE)thread);
-    if (last->own == THREAD_PRIORITY_ERROR_RETURN || last->own >= THREAD_PRIORITY_TIME_CRITICAL) return;
+    if (last->own == THREAD_PRIORITY_ERROR_RETURN) return 0;
+    if (last->own >= THREAD_PRIORITY_TIME_CRITICAL) return 1;
     atomic_store(&last->raised, 1);
     SetThreadPriority((HANDLE)thread, THREAD_PRIORITY_TIME_CRITICAL);
+    uint32_t works = GetThreadPriority((HANDLE)thread) == THREAD_PRIORITY_TIME_CRITICAL;
     if (hooks_is_late()) SetThreadPriority((HANDLE)thread, last->own);
+    return works;
 }
 uint32_t hooks_is_late(void) { return atomic_load(&state) == LET_GO; }
+void hooks_give_up(void) {
+    uint32_t holding = HOLDING;
+    atomic_compare_exchange_strong(&state, &holding, LET_GO);
+}
 uint32_t hooks_may_change(void) {
     uint32_t holding = HOLDING;
     return atomic_compare_exchange_strong(&state, &holding, CHANGING);
@@ -83,7 +90,7 @@ static void close(HANDLE *handle) { if (*handle) CloseHandle(*handle); *handle =
 static void close_all(void) { close(&watcher); close(&up); close(&begins); close(&over); watcher_id = 0; }
 uint32_t hooks_stand_begins(void) {
     enum { STACK = 64 << 10 };
-    since = until = 0;
+    since = until = gone = 0;
     atomic_store(&count, 0);
     atomic_store(&state, HOLDING);
     up = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -94,7 +101,7 @@ uint32_t hooks_stand_begins(void) {
     WaitForSingleObject(up, INFINITE);
     return 1;
 }
-void hooks_all_go(void) { let_all_go(); if (since && !hooks_is_late()) until = now(); }
+void hooks_all_go(void) { let_all_go(); gone = now(); }
 void hooks_stand_ends(void) {
     LARGE_INTEGER second;
     SetEvent(over);
@@ -102,6 +109,7 @@ void hooks_stand_ends(void) {
     WaitForSingleObject(watcher, INFINITE);
     close_all();
     if (!since) return;
+    if (!until) until = gone;
     QueryPerformanceFrequency(&second);
     stood.last = (uint64_t)(until - since) * 1000000 / (uint64_t)second.QuadPart;
     stood.stops++;

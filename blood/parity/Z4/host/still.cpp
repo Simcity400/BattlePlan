@@ -2,21 +2,29 @@
 #include <memory>
 
 constexpr ULONGLONG BURNS_MS = 50000;
-int burn(DWORD parent) {
+int burn(DWORD parent, DWORD times) {
     HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, parent);
     SYSTEM_INFO computer;
     GetSystemInfo(&computer);
-    for (DWORD i = 0; i < 3 * computer.dwNumberOfProcessors; i++) std::thread([] { for (;;) YieldProcessor(); }).detach();
+    for (DWORD i = 0; i < times * computer.dwNumberOfProcessors; i++) std::thread([] { for (;;) YieldProcessor(); }).detach();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     WaitForSingleObject(game, (DWORD)BURNS_MS);
     ExitProcess(0);
 }
+constexpr DWORD HOGS_MS = 20000;
+int hog(DWORD parent, DWORD processor) {
+    HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, parent);
+    SetThreadAffinityMask(GetCurrentThread(), 1ull << processor);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    for (ULONGLONG until = GetTickCount64() + HOGS_MS; GetTickCount64() < until && WaitForSingleObject(game, 0) == WAIT_TIMEOUT;) for (int i = 0; i < 100000; i++) YieldProcessor();
+    return 0;
+}
 struct FullProcessor {
     PROCESS_INFORMATION child{};
-    FullProcessor() {
+    explicit FullProcessor(const std::wstring &what) {
         wchar_t self[MAX_PATH * 4];
         GetModuleFileNameW(nullptr, self, ARRAYSIZE(self));
-        std::wstring line = L"\"" + std::wstring(self) + L"\" burn " + std::to_wstring(GetCurrentProcessId());
+        std::wstring line = L"\"" + std::wstring(self) + L"\" " + what + L" " + std::to_wstring(GetCurrentProcessId());
         STARTUPINFOW start{};
         start.cb = sizeof start;
         check(CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, NORMAL_PRIORITY_CLASS, nullptr, nullptr, &start, &child), "the processor gets more to do than it can");
@@ -35,7 +43,7 @@ struct FullProcessor {
 };
 
 struct Likeness {
-    static constexpr int DRIVER = 48, POOL = 30, WAITING = 12, BUSY = 2, FRAME = 12;
+    static constexpr int DRIVER = 48, POOL = 30, WAITING = 12, FRAME = 12;
     std::atomic<bool> stop{false};
     std::atomic<int> left{0}, woken{0};
     HANDLE never = CreateEventW(nullptr, TRUE, FALSE, nullptr), done = CreateEventW(nullptr, FALSE, FALSE, nullptr), port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 0);
@@ -78,11 +86,11 @@ struct Likeness {
         if (kind == 0) GetQueuedCompletionStatus(port, &bytes, &key, &what, INFINITE);
         else while (!stop) { if (kind == 1) Sleep(20); else WaitForSingleObject(never, 50); }
     }
-    Likeness() {
+    explicit Likeness(int never_sleep) {
         for (int i = 0; i < DRIVER; i++) start(THREAD_PRIORITY_IDLE, [this] { WaitForSingleObject(never, INFINITE); });
         for (int i = 0; i < POOL; i++) start(i % 2 ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL, [this] { serve(); });
         for (int i = 0; i < WAITING; i++) start(THREAD_PRIORITY_NORMAL, [this, i] { wait_for_something(i % 3); });
-        for (int i = 0; i < BUSY; i++) start(THREAD_PRIORITY_NORMAL, [this] { while (!stop) YieldProcessor(); });
+        for (int i = 0; i < never_sleep; i++) start(THREAD_PRIORITY_NORMAL, [this] { while (!stop) YieldProcessor(); });
         start(THREAD_PRIORITY_NORMAL, [this] { while (!stop) frame(); });
         Sleep(300);
     }
@@ -159,19 +167,20 @@ static bool limit_priorities() {
 }
 
 static void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile);
+constexpr DWORD LONG_ENOUGH = 200000;
 static void full(bool limited) {
     const char *where = limited ? "limited" : "free";
     if (limited) check(limit_priorities(), "the game lies in a job that limits its priority class");
     check(raising_works() == !limited, "raising a thread %s here", limited ? "says yes and does nothing" : "works");
-    Likeness game;
+    Likeness game(limited ? 0 : 2);
     Heart heart;
     Recorder r(dll, folder);
     std::unique_ptr<FullProcessor> processor;
-    hold_the_attach(r, [&] { processor = std::make_unique<FullProcessor>(); heart.take(); });
+    hold_the_attach(r, [&] { processor = std::make_unique<FullProcessor>(limited ? L"burn 1" : L"burn 3"); heart.take(); });
     ULONGLONG from = microseconds();
-    bool ready = r.wait_ready();
+    bool ready = r.wait_ready(LONG_ENOUGH);
     ULONGLONG took = microseconds() - from, missed = heart.take();
-    check(processor->still_burns(), "the processor was full until then");
+    check(processor->still_burns(), "ready before the processor had time again");
     std::string progress = r.file(L"progress");
     Stops placed = stops_of(progress, "hooks_placed");
     size_t ready_at = progress.find(" ready");
@@ -180,14 +189,15 @@ static void full(bool limited) {
     if (!ready) printf("INFO %s\n", r.file(L"bin\\collector.error.txt").c_str());
     check(placed.told && placed.stops - placed.let_go == 1 && (limited || !placed.let_go), "all hooks are placed in one stop: %llu stops, %llu of them let go", placed.stops, placed.let_go);
     printf("NOTE %s: the game stood for %.2f ms at the longest and %.2f ms in all, attaching took %.0f ms, %llu ms of it to look for calls under way, and the first in line missed %.2f ms\n", where, placed.longest / 1e3, placed.total / 1e3, took / 1e3, looks, missed / 1e3);
-    check(looks < (limited ? 15000 : 1000), "nobody waits for the driver's threads while they are looked at one by one: %llu ms", looks);
+    check(looks < (limited ? 20000 : 1000), "nobody waits for the driver's threads while they are looked at one by one: %llu ms", looks);
     if (limited) {
-        check(placed.total < 1000000, "it stands for less than a second in all, though nobody can be raised");
+        check(placed.total < 1000000 && placed.total < placed.stops * 20000, "though nobody can be raised it stands only for moments: %.2f ms in %llu stops", placed.total / 1e3, placed.stops);
     } else {
         check(placed.longest < longest_stop() && missed < 2 * longest_stop(), "it stands no longer than three ticks of the clock (%llu us), by our count and by its own", longest_stop());
     }
     check(game.keeps_priorities(), "each thread has its own priority again");
-    check(r.leave() && processor->still_burns(), "called off, done and gone, and the processor was full until then");
+    SetEvent(r.detach);
+    check(r.wait_done(LONG_ENOUGH) && r.wait_gone(LONG_ENOUGH) && (limited || processor->still_burns()), "called off, done and gone, on a full computer");
     Stops out = stops_of(r.file(L"progress"), "hooks_taken_out");
     printf("NOTE %s: to take them out it stood for %.2f ms at the longest and %.2f ms in all, in %llu stops\n", where, out.longest / 1e3, out.total / 1e3, out.stops);
     check(out.told && out.lines == 3 && out.stops - out.let_go == 3, "they are taken out in three stops: the hour, the others, the worlds");
@@ -245,6 +255,34 @@ static void woken() {
     check_game();
 }
 
+static void queued() {
+    check(limit_priorities() && !raising_works(), "the game lies in a job where nobody can be raised");
+    SYSTEM_INFO computer;
+    GetSystemInfo(&computer);
+    DWORD processor = computer.dwNumberOfProcessors - 1;
+    Likeness game(0);
+    std::atomic<bool> stop{false};
+    std::thread stuck([&] { while (!stop) YieldProcessor(); });
+    SetThreadAffinityMask(stuck.native_handle(), 1ull << processor);
+    Recorder r(dll, folder);
+    std::unique_ptr<FullProcessor> hog;
+    hold_the_attach(r, [&] { hog = std::make_unique<FullProcessor>(L"hog " + std::to_wstring(processor)); });
+    check(wait_until([&] { return has(r.file(L"progress"), "game_let_go"); }), "a thread waits for a processor that somebody else holds, and may stand anywhere");
+    Sleep(1000);
+    check(hog->still_burns(), "somebody else holds it still");
+    hog->end();
+    bool ready = r.wait_ready(LONG_ENOUGH);
+    Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
+    check(ready && is_hooked(), "once it has its turn they are");
+    check(placed.let_go > 1 && placed.total < placed.stops * 5000, "nobody waits for a thread that waits for its turn: %llu stops, %.2f ms each", placed.stops, (double)placed.total / 1e3 / (double)max(placed.stops, 1ull));
+    stop = true;
+    stuck.join();
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr, has(r.status(), "\"batch_publication\":\"proven\"") ? "proven" : "unproven");
+    check(game.end(), "each thread of the game goes on");
+    check_game();
+}
+
 constexpr DWORD SILENT_MS = 400;
 static decltype(&GetThreadContext) real_context;
 static std::atomic<DWORD> silent;
@@ -262,7 +300,7 @@ static LONG NTAPI slow_next(HANDLE process, HANDLE thread, ACCESS_MASK access, U
 }
 static void late(bool in_the_list) {
     slow_list = in_the_list;
-    Likeness game;
+    Likeness game(1);
     Heart heart;
     Recorder r(dll, folder);
     hold_the_attach(r, [&] {
@@ -271,15 +309,18 @@ static void late(bool in_the_list) {
         silent = GetThreadId(game.busy_one());
         heart.take();
     });
+    bool tries = wait_until([&] { std::string progress = r.file(L"progress"); size_t first = progress.find("game_let_go"); return first != std::string::npos && progress.find("game_let_go", first + 1) != std::string::npos; });
+    check(tries && !has(r.file(L"progress"), "hooks_placed"), "it tries again, and says so each time");
+    SetEvent(r.detach);
     bool told = wait_until([&] { return has(r.file(L"progress"), "hooks_placed"); });
     ULONGLONG missed = heart.take();
     silent = 0;
     Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
-    check(told && asked > 0 && placed.stops > 0 && placed.let_go == placed.stops, "%s: each of %llu stops ends without it", in_the_list ? "the last look for new threads takes too long" : "a thread doesn't say where it stands", placed.stops);
+    check(told && asked > 0 && placed.stops > 1 && placed.let_go == placed.stops, "%s: each of %llu stops ends without it", in_the_list ? "the last look for new threads takes too long" : "a thread doesn't say where it stands", placed.stops);
     check(missed < SILENT_MS * 1000 / 2 && placed.longest < SILENT_MS * 1000 / 2, "the game goes on long before that is over: it missed %.1f ms of %lu", missed / 1e3, SILENT_MS);
-    check(!r.wait_ready() && r.wait_done() && r.wait_gone(), "the attach gives up, and the DLL leaves");
+    check(!r.wait_ready() && r.wait_done() && r.wait_gone(), "called off, the attach gives up, and the DLL leaves");
     std::string why = r.file(L"bin\\collector.error.txt");
-    check(has(why, "essential hook family not installed") && has(why, "didn't stop in time") && original.same(), "it says why, and nothing was changed: %s", why.c_str());
+    check(has(why, "recording cancelled while hooks were placed") && original.same(), "it says why, and nothing was changed: %s", why.c_str());
     check(game.keeps_priorities(), "each thread has its own priority again");
     check(r.attach() && r.leave(), "a later try works");
     check_left(r, nullptr);
@@ -287,4 +328,4 @@ static void late(bool in_the_list) {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}};
+const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-queued", queued}};

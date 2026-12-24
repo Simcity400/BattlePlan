@@ -672,7 +672,14 @@ class Run:
             self.keep_for_later()
             self.recorder_job.terminate()
             self.recorder.wait(60)
-        return self.recorder.poll() is None
+        if self.recorder.poll() is not None:
+            return False
+        if flavour == "today":
+            for family, tries, total, longest in re.findall(r" publication (\S+) attempts=(\d+) total_hold_ns=(\d+) longest_hold_ns=(\d+)", self.told("progress")):
+                self.say(f"INFO today's collector: the game stood still for {int(longest) / 1e6:.2f} ms at the longest, {int(total) / 1e6:.2f} ms in all, in {tries} stops ({family})")
+        else:
+            self.stood("hooks_placed", "while we placed the hooks")
+        return True
 
     def log(self):
         return (self.folder / "recorder.log").read_text(encoding="utf-8", errors="replace")
@@ -753,7 +760,6 @@ class Run:
 
     def hooked(self, flavour):
         """While the hooks stand, exactly their places differ."""
-        self.stood("hooks_placed", "while we placed the hooks")
         wanted = 2 if flavour == "few" else len(self.sites)
         places = [at for at, _ in changes(self.code, self.game.code())]
         known = {place for place in self.sites.values()}

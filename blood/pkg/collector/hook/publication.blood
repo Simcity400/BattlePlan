@@ -11,7 +11,8 @@
 ///   stands in Windows' code and not in ours or the game's. Windows' scheduler tells it without the thread's help. Who was seen
 ///   asleep stays known from try to try, also when our own stop has woken him in between and he waits for his turn since.
 /// - **Who is asked is raised** above everybody else, and so are we. That fails without a word where a job limits the class of
-///   its processes: SetThreadPriority then says yes and does nothing.
+///   its processes: SetThreadPriority then says yes and does nothing. There one that is still in the queue when we want to ask it is
+///   not waited for. The stop ends at once, and one of the next finds it asleep.
 ///
 /// **The game never stands longer than two ticks of Windows' clock,** some 31 ms (`stand.c`), plus the time until the watching
 /// thread has its turn. That is how long one thread may run before the next one gets the processor. A raised thread waits for
@@ -34,6 +35,8 @@ pub struct Thread {
     sleeps: bool
     /// It is held, and may stand anywhere.
     is_asked: bool
+    /// It couldn't be raised, so it answers when its turn comes.
+    is_slow: bool
 }
 
 @derive(Copy, Eq)
@@ -122,7 +125,7 @@ priv const WAITS: u32 = 5
 @derive(Copy, Eq)
 priv enum Search { NoneNew, Found, NoRoom, Failed, Late }
 
-priv const NOBODY: Thread = Thread { handle: 0, ip: 0, cycles: 0, switches: 0, id: 0, sleeps: false, is_asked: false }
+priv const NOBODY: Thread = Thread { handle: 0, ip: 0, cycles: 0, switches: 0, id: 0, sleeps: false, is_asked: false, is_slow: false }
 
 priv fn is_known(threads: [Thread], id: u32) -> bool {
     for t in threads { if t.id == id { return true } }
@@ -217,8 +220,15 @@ priv fn hold(mut t: Thread, mut round: Round) -> bool needs { Windows, Stand } {
         return error == ACCESS_DENIED || has_ended(t)
     }
     t.is_asked = !still_sleeps(t)
-    if t.is_asked { Stand.hurry(t.handle) }
+    t.is_slow = t.is_asked && Stand.hurry(t.handle) == 0
     true
+}
+
+/// Whether a held thread has stopped, or does so as soon as it can. False while it waits for a processor.
+priv fn is_out_of_queue(t: Thread) -> bool needs { Windows } {
+    let known = Scheduled {}
+    let cycles: u64 = 0
+    !ask_scheduler(t, mut known, mut cycles) || known.state == WAITS || known.state == RUNS
 }
 
 /// Waits until a held thread really stands still, and notes where.
@@ -243,6 +253,10 @@ priv fn hold_everyone(mut threads: [Thread], mut round: Round) -> Search needs {
             if Stand.is_late() != 0 { return .Late }
         }
         for i in still..round.threads {
+            if threads[i].is_slow && !is_out_of_queue(threads[i]) {
+                Stand.give_up()
+                return .Late
+            }
             if !locate(mut threads[i], mut round, mut context) { return .Failed }
             if Stand.is_late() != 0 { return .Late }
         }
@@ -350,10 +364,12 @@ priv fn swap_all(mut hooks: [Hook], mut groups: [Group], threads: [Thread], mut 
 pub extern service Stand {
     /// Stops a thread, and remembers it. 0 when Windows refuses.
     priv fn hold(thread: u64, mut error: u32) -> u32 = "hooks_hold";
-    /// Raises the thread that was held last.
-    priv fn hurry(thread: u64) = "hooks_hurry";
+    /// Raises the thread that was held last. 0 when that did nothing.
+    priv fn hurry(thread: u64) -> u32 = "hooks_hurry";
     /// Whether the time was over and everybody runs again.
     priv fn is_late() -> u32 = "hooks_is_late";
+    /// Ends the stop unfinished, as if the time were over.
+    priv fn give_up() = "hooks_give_up";
     /// Asks for leave to change something. Once it is given, nobody is let go before we are done. 0 when it is too late.
     priv fn may_change() -> u32 = "hooks_may_change";
     /// The thread that watches the time. It isn't held.

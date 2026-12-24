@@ -29,28 +29,33 @@ priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> 
         let bridge = hooks[i].bridge()
         if bridge.end != 0 { ours.push(bridge) }
     }
-    let until = Win.milliseconds() + PATIENCE_MS
     let crowd = collector.hook.Crowd.new()
-    let why = wait_for_quiet(ours, until, mut crowd)
+    let why = wait_for_quiet(ours, mut crowd)
     crowd.leave()
     if why is .Some(_) { return why }
     if threads_started_in(image) { .Some("threads of the collector are still running") } else { .None }
 }
 
 /// `.None` once nobody is in `ours`.
-priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, until: u64, mut crowd: collector.hook.Crowd) -> Option<str> needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
+priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, mut crowd: collector.hook.Crowd) -> Option<str> needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
+    let since = Win.milliseconds()
+    let is_late = false
+    let told: u64 = 0
     loop {
         // Looking stops the whole game, so only when it may help, and never again after a mistake of ours in the middle of it.
         if Core.occupied() == 0 {
             let seen = collector.hook.look_around(ours.clone(), mut crowd)
             if seen == .Done { return .None }
             if seen == .Trapped { return .Some("the look at where the game's threads stand trapped") }
-            let_run()
+            is_late = seen == .TooLong
+            if is_late { tell_late(mut told) }
+            pause(pause_ms().to_i64())
         }
         let calls = traffic()
         let running = calls.inside.saturating_sub(calls.escaped)
         if running == 0 && calls.inside != 0 { return .Some("the game threw an exception through one of its hooks, and Windows may still be unwinding it") }
-        if Win.milliseconds() > until {
+        if Win.milliseconds() - since > patience_for(is_late) {
+            if is_late { return .Some("this computer is so busy that nobody could say where the game's threads stand") }
             // Nobody is counted, and still it isn't quiet: a thread found no memory for its record.
             return .Some(if running == 0 { "a thread that couldn't be counted may still be in it" } else { "$running calls of the game were still in its hooks after five seconds" })
         }

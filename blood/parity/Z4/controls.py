@@ -177,23 +177,25 @@ CONTROLS = {
         ("hookup.blood", "    take_back(mut hooks, out)?\n", "    take_back(mut hooks, out)?\n    for family in out {\n        let (first, end) = lines_of(family)?\n        for i in first..end { let _ = hooks[i].remove() }\n        Core.family_stands(family, 0)\n    }\n")]),
     "a-stop-for-each-family": ("still-full", "all hooks are placed in one stop", "the game stands still once for every family", [
         ("hookup.blood", "    swap(mut hooks, mut groups, true)\n", "    for i in 0..groups.len() { swap(mut hooks, mut groups[i..i + 1], true) }\n")]),
-    "asks-every-thread": ("still-limited", "ready on a full computer", "sleeping threads have to say where they are too, and nobody can be raised", [
+    "asks-every-thread": ("still-limited", "ready before the processor had time again", "sleeping threads have to say where they are too, and nobody can be raised", [
         ("hook/publication.blood", "    t.is_asked = !still_sleeps(t)\n", "    t.is_asked = true\n")]),
-    "raises-nobody": ("still-full", "ready on a full computer", "every thread has to say where it is, at its own priority", [
+    "raises-nobody": ("still-full", "ready before the processor had time again", "every thread has to say where it is, at its own priority", [
         ("hook/publication.blood", "    t.is_asked = !still_sleeps(t)\n", "    t.is_asked = true\n"),
         ("native/stand.c", "    SetThreadPriority((HANDLE)thread, THREAD_PRIORITY_TIME_CRITICAL);\n", "")]),
     "takes-everyone-for-asleep": ("busy-family", "its family stays out by name", "nobody is asked where he stands", [
         ("hook/publication.blood", "    t.is_asked = !still_sleeps(t)\n", "    t.is_asked = false\n")]),
     "trusts-an-old-look": ("still-woken", "it stands in the bytes of one hook", "a thread that slept a moment ago is taken for one that sleeps", [
         ("hook/publication.blood", "    t.sleeps && ask_scheduler(t, mut known, mut cycles) && known.state != RUNS && known.switches == t.switches && cycles == t.cycles\n", "    let _ = ask_scheduler(t, mut known, mut cycles)\n    t.sleeps\n")]),
+    "waits-for-its-turn": ("still-queued", "nobody waits for a thread that waits for its turn", "a thread that can't be raised is waited for until the time is over", [
+        ("hook/publication.blood", "            if threads[i].is_slow && !is_out_of_queue(threads[i]) {\n", "            if threads[i].is_slow && threads[i].handle == 0 {\n")]),
     "never-lets-go": ("still-late", "the game goes on long before that is over", "nobody watches how long the game stands", [
         ("native/stand.c", "    if (!atomic_compare_exchange_strong(&state, &holding, LET_GO)) return 0;\n", "    if (!atomic_compare_exchange_strong(&state, &holding, HOLDING) || !holding || holding) return 0;\n")]),
-    "changes-a-running-game": ("still-late-list", "the attach gives up", "the hooks are written although everybody runs again", [
+    "changes-a-running-game": ("still-late-list", "it tries again, and says so each time", "the hooks are written although everybody runs again", [
         ("hook/publication.blood", "            if Stand.may_change() == 0 { return .TooLong }\n", "            let _ = Stand.may_change()\n")]),
     "keeps-them-raised": ("still-full", "each thread has its own priority again", "whoever was raised to answer stays raised", [
         ("native/stand.c", "        if (atomic_load(&held[i].raised)) SetThreadPriority(thread, held[i].own);\n", "")]),
     "stops-again-at-once": ("busy-family", "the game loses no more than a fiftieth of its time", "a try that failed is made again after a millisecond", [
-        ("hookup.blood", "    pause(std.num.max(1, (microseconds / 1000).to_i64()))\n", "    pause(1 + (microseconds - microseconds).to_i64())\n")]),
+        ("hookup.blood", "RUNS_FOR_EACH_STOP / 1000 + 1)", "RUNS_FOR_EACH_STOP / 1_000_000_000 + 1)")]),
     "looks-at-every-stack": ("still-limited", "nobody waits for the driver's threads", "who sleeps has to say where he stands before the hooks count", [
         ("unseen.blood", "    if sleeps_elsewhere(thread, w) { return", "    if sleeps_elsewhere(thread, w) && w.ours.begin == 0 { return")]),
     "forgets-who-sleeps-inside": ("straggler", "its half-done change was never read", "a sleeping thread is in no hooked function, whatever its stack says", [

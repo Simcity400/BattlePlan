@@ -824,7 +824,7 @@ static void backlog() {
     r.settle_status();
     r.rehearse(AT_WRITE, WAIT, 1);
     for (int i = 0; i < 30; i++) { play_hour(); r.settle(); }
-    check(r.reached(AT_WRITE) != 0, "the writer stands still, as on a busy disk");
+    check(wait_until([&] { return r.reached(AT_WRITE) != 0; }), "the writer stands still, as on a busy disk");
     std::string status;
     wait_until([&] { status = r.status(); return has(status, "\"hours_waiting\":30,"); }, 10000);
     size_t at = status.find("\"hours\":");

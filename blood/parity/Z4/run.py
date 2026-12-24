@@ -21,9 +21,10 @@ Everything is built below Z4_WORK, or blood/build/Z4. HOI4_EXE adds the checks a
 read, and RUST_CLI those with the command line of today's app.
 
 The scenarios `still-*` ask how long the game stands still for us (`host/still.cpp`). Their process has the threads of the real game's
-dump of 24 December: 48 of the graphics driver at the lowest priority, 30 of the game's pool, a dozen in other waits, two that never
-sleep. Another program gives the processor three times more to do than it can, for less than a minute; in `still-limited` a job forbids
-raising a thread as well. The beating heart in it is always the first to get a processor, so what it misses the whole game misses.
+dump of 24 December: 48 of the graphics driver at the lowest priority, 30 of the game's pool and a dozen in other waits, and two that
+never sleep. Another program gives the processor three times more to do than it can, for less than a minute. In `still-limited` a job
+forbids raising a thread as well, and every thread sleeps now and then, as in a paused game; there it is enough that the processor has
+no time left, for then a thread of the lowest priority never gets a turn. The beating heart in it is always the first to get a processor, so what it misses the whole game misses.
 `hooks many` places 170 hooks, as many as the finished collector will have, and beside it does what today's collector does, rebuilt
 from hook.rs and hook/shared.rs, for its DLL runs in nothing but the game.
 
@@ -61,7 +62,7 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
-    still-late still-late-list still-woken still-full still-limited""".split()
+    still-late still-late-list still-woken still-queued still-full still-limited""".split()
 FILLS_THE_PROCESSOR = ("still-full", "still-limited")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 AT_HELD = 17

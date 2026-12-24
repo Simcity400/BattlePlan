@@ -58,28 +58,40 @@ priv fn build_hook(index: u32, name: str, entry: Entry, game: Game, mut hook: co
 }
 
 priv const PATIENCE_MS: u64 = 5000
+/// How long we try when the game's threads don't stop in time. Then nobody is in the way; the computer has too much to do, and the next
+/// try may find them awake. It is worth waiting for: hooks that can't be taken out keep the DLL in the game until that ends, and no
+/// other may record it. The recorder gives up on us after three minutes without a new line in `progress` (READY_STALL and DONE_STALL
+/// in Rust), so there is a third of that for each change, and a line every ten seconds.
+priv const BUSY_COMPUTER_MS: u64 = 60_000
+priv const TELL_AGAIN_MS: u64 = 10_000
+priv fn patience_for(is_late: bool) -> u64 { if is_late { BUSY_COMPUTER_MS } else { PATIENCE_MS } }
 
 /// So many times as long as it stood the game runs before we stop it again. So however often we try, it loses no more than a
 /// hundredth of its time.
 priv const RUNS_FOR_EACH_STOP: u64 = 100
-priv fn let_run() needs { std.sys.Clock, collector.hook.Machinery } {
-    let microseconds = collector.hook.time_stood().last * RUNS_FOR_EACH_STOP
-    pause(std.num.max(1, (microseconds / 1000).to_i64()))
-}
+priv fn pause_ms() -> u32 needs { collector.hook.Machinery } { (collector.hook.time_stood().last * RUNS_FOR_EACH_STOP / 1000 + 1).to_u32() }
 
-/// Changes families, as many as can be in each stop, until all are done or five seconds are over. Calls that are under way go on
-/// unseen; `prove` deals with them.
-priv fn swap(mut hooks: [collector.hook.Hook], mut groups: [collector.hook.Group], publish: bool) needs { Win, std.sys.Clock, collector.hook.Machinery } {
-    let until = Win.milliseconds() + PATIENCE_MS
+/// Changes families, as many as can be in each stop, until all are done, we are out of patience, or somebody calls us off while we
+/// place them. Calls that are under way go on unseen; `prove` deals with them.
+priv fn swap(mut hooks: [collector.hook.Hook], mut groups: [collector.hook.Group], publish: bool) needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
+    let since = Win.milliseconds()
+    let told: u64 = 0
     let crowd = collector.hook.Crowd.new()
     loop {
         collector.hook.swap_groups(mut hooks, mut groups, publish, mut crowd)
-        let waits = groups.any({ g => g.outcome == .Busy || g.outcome == .TooLong })
-        if !waits || Win.milliseconds() > until { break }
+        let is_late = groups.any({ g => g.outcome == .TooLong })
+        if !is_late && !groups.any({ g => g.outcome == .Busy }) || Win.milliseconds() - since > patience_for(is_late) { break }
+        if is_late { tell_late(mut told) }
+        if !publish { pause(pause_ms().to_i64()) } else if Win.wait(Core.held(.Detach), pause_ms()) == 0 { break }
         for g in mut groups { if g.outcome == .TooLong { g.outcome = .Busy } }
-        let_run()
     }
     crowd.leave()
+}
+priv fn tell_late(mut told: u64) needs { Win, Core, collector.hook.Machinery } {
+    if told != 0 && Win.milliseconds() - told < TELL_AGAIN_MS { return }
+    told = Win.milliseconds()
+    let stood = collector.hook.time_stood()
+    step("game_let_go: its threads didn't stop in time, so it goes on after ${stood.last} us; ${stood.late} times so far", .None)
 }
 
 /// The hooks of these families, to be changed.
@@ -198,6 +210,7 @@ priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Ho
     collector.hook.count_stops()
     swap(mut hooks, mut groups, true)
     tell_stops("hooks_placed")
+    if groups.any({ g => g.outcome != .Done }) && is_cancelled(session.config) { fail Failure { why: "recording cancelled while hooks were placed" } }
     let out: Vec<u32> = []
     for i in 0..groups.len() { if groups[i].outcome != .Done { out.push(placed[i]) } }
     take_back(mut hooks, out)?
@@ -212,7 +225,7 @@ priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Ho
 /// world away last. The numbers are those of `native/dll.c`.
 priv fn turn_of(family: u32) -> u32 needs { Core } { if has_duty(family, HOUR) { 0 } else if has_duty(family, VOIDS) { 2 } else { 1 } }
 
-/// Gives the game its bytes back, for all families of one turn. Tries for five seconds, and otherwise says that the DLL must stay.
+/// Gives the game its bytes back, for all families of one turn. If it can't, it says that the DLL must stay.
 pub fn take_out(mut hooks: [collector.hook.Hook], turn: u32) -> bool needs { Win, Core, Rehearsal, std.sys.Clock, collector.hook.Machinery } {
     rehearse(.Runtime)
     let families = [family for family in 0u32..Core.families() if turn_of(family) == turn && Core.family_is_there(family) != 0]
