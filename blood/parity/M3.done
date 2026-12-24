@@ -1,7 +1,8 @@
 Unit M3: pkg/map/hour and pkg/map/layers/run
-commit     edbbec426e on blood/M3, with the joined branch of 042dc9e295 and R3's last repairs. The program was built with FRESH=1
-           there. long6 and long8 ran with the program of 159c773c83: between the two only pkg/codec/zstd and tests have changed.
-           Behind edbbec426e comes only this file
+commit     the program was built with FRESH=1 at 615a7d5319 on blood/M3, with the joined branch of 042dc9e295 and R3's last repairs.
+           Everything below ran with it, but for parts 0, 2, 4, 6, 7 of long6: the machines went away. Those five are to be repeated.
+           They were equal with the program of 159c773c83, whose histories were filled in one part.
+           Behind 615a7d5319 come only tests, a comment and this file
 reference  the exporter `reference cells` at 7270d3776a, and the answers of blood/parity/R3/lines.rs at 19f46a0997
 compiler   the pin of blood/toolchain/pin.toml. Our patched one accepts pkg/map and apps/parity/M3 and passes the same tests
            Two builds from an empty store differ in the file name of the version resource and in the header's check, not in the code
@@ -12,7 +13,9 @@ python blood/parity/M3/compare.py cells PROGRAM RECORDING HOURS RUST [PART OF]
     1,000 hours each of loads8, fixture8, long6, long8 and uk8, and every hour of the short ones (5 of fixture6, 49 of joined7, lowest6
     and main7, 336 of open8). Both sides of every end of a run and of every change of the run in a history are among them. Every
     table and every column, the logs too.
-    Once out of the history (`History.at`), once straight from the file (`read_columns`); the numbers are the same for both ways
+    Once out of the history (`History.at`), once straight from the file (`read_columns`); the numbers are the same for both ways.
+    The history is filled as the map does it: every second column of each table at once with the far share, the others beside it
+    with the near share, and joined
     fixture6     2,547 lines equal, 0 differ,    133 withheld with the same standing
     joined7      2,695 lines equal, 0 differ, 23,569 withheld with the same standing
     lowest6     22,213 lines equal, 0 differ,  4,051 withheld with the same standing
@@ -20,7 +23,8 @@ python blood/parity/M3/compare.py cells PROGRAM RECORDING HOURS RUST [PART OF]
     open8      172,361 lines equal, 0 differ,  8,407 withheld with the same standing
     loads8     510,930 lines equal, 0 differ, 25,070 withheld with the same standing
     fixture8   513,935 lines equal, 0 differ, 22,065 withheld with the same standing
-    long6      508,702 lines equal, 0 differ, 27,298 withheld with the same standing, in 8 parts
+    long6      189,910 lines equal, 0 differ, 11,090 withheld with the same standing, in parts 1, 3, 5 of 8. TO BE REPEATED: 0, 2, 4, 6, 7
+               (all 8 before the join: 508,702 lines equal, 0 differ, 27,298 withheld with the same standing)
     long8      508,702 lines equal, 0 differ, 27,298 withheld with the same standing, in 8 parts
     uk8        509,801 lines equal, 0 differ, 26,199 withheld with the same standing, in 8 parts
     Nothing was left to the file by a history that should have held it: the comparison fails when it is
@@ -40,22 +44,32 @@ NOT LIKE IN THE RUST APP, on purpose
     The vision is split: who looks at the map is a layer of its own, so a far camera needs no vision
 
 WRONG VALUES
-43, each in the code of this unit, all found: 18 by `cells` and `standings` on loads8 and long8, 2 by `walk`, 23 by the unit tests.
-Eight of them were found only by tests that were written because they had been missed.
+51, each in the code of this unit, all found: 18 by `cells` and `standings` on loads8 and long8, 2 by `walk`, 31 by the unit tests.
+The first 43 were tried before the join was there, its eight behind it.
+Nine were found only by tests that were written because they had been missed.
 Two real faults came to light on the way and are repaired: no row of a log told when it was born (`standings` had not asked about logs),
 and a table counted as empty and complete in every run when the keys of one run were damaged.
 
 TESTS
 python tools/blood.py test pkg/map
-    ok listed=0 picked=20 executed=20 passed=20 failed=0 skipped=0 refused=0
+    ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0
 Also with PATCHED=1, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and --guard. One of eight guarded runs at 159c773c83 told a failure whose text
 was not kept, beside seven comparisons on the same machine. Most likely it was the time: the heaviest test took 3 seconds guarded and
 39 under such a load, and a test that runs out of its time counts as failed. The three heaviest do half the work now, and still find
 the six wrong values they are there for.
 check: ok. lint: advice only.
 
+THE COLUMNS NEAR THE GROUND, by the design that was chosen (notes/proof-drag.md, section 0)
+    They are held like the far ones, with a full state after changes that weigh four states, filled beside the first pictures.
+    `parity_m3.main weigh RECORDING COLUMNS 4`, for the 263 value columns that stay when the findings are there
+        long8  30,599,434 changes in 163,096,390 bytes, limit 170 MB
+        uk8    31,094,272 changes in 199,206,173 bytes, limit 210 MB
+    With the raw columns that the findings replace, as every recording has them today: long8 388,862,754 bytes
+
 LEFT OPEN
-    pkg/map/hour/near.blood decodes the near columns from the file at every hour. Exact, but too slow for a drag near the ground. It
-    waits for the design that is being chosen
+    The fill of the near columns takes about twice the work that is allowed (1.9 to 2.1 s of processor time for long8 on the full
+    computer, limit 1.1). Most of it is the walk of pkg/record/file, which reads for one hour. The prototype's own pass is not ported
+    The findings (section map-looks) are not written by any unit yet
+    Until the near columns have joined, a camera near the ground reads them from the file: exact, but too slow for a drag
     The 34 layers and map.world.World are stubs of their own units
-speed: not timed
+speed: not timed, but for the rough figure above
