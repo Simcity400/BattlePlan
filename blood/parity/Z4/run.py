@@ -51,6 +51,7 @@ import controls
 import game
 import hooks
 import join
+import pace
 import tickets
 
 WORK = Path(os.environ.get("Z4_WORK") or TREE / "build" / "Z4")
@@ -64,7 +65,7 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     times blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
     still-late still-late-list still-woken still-classes still-queued still-asleep still-late-out still-late-then-busy
-    still-late-then-busy-out still-late-then-inside still-call-then-inside still-raised tell-writes tell-load tell-next tell-held tell-stop images still-closing still-hurried still-dozing still-full still-limited still-reading still-reading-limited still-gate""".split()
+    still-late-then-busy-out still-late-then-inside still-call-then-inside still-raised tell-writes tell-load tell-next tell-held held-load tell-stop images still-closing still-hurried still-dozing still-full still-limited still-reading still-reading-limited still-gate""".split()
 FILLS_THE_PROCESSOR = ("still-full", "still-limited", "still-reading", "still-reading-limited", "still-gate")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 AT_HELD = 17
@@ -456,7 +457,7 @@ def main(words):
     if verb == "sites":
         return 0 if sites() else 1
     if verb == "game":
-        return 0 if game.check() & standin(names) else 1
+        return 0 if game.check() & pace.check() & standin(names) else 1
     if verb == "controls":
         return 0 if run_controls(names or known) else 1
     if verb == "cost":
@@ -480,7 +481,7 @@ def main(words):
         ok &= hooks.everything(sys.modules[__name__])
         ok &= ship()
         ok &= sites()
-        ok &= game.check()
+        ok &= game.check() & pace.check()
         ok &= standin([])
     return 0 if ok else 1
 
