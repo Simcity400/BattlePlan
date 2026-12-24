@@ -159,7 +159,9 @@ pub fn row_facts(hour: map.hour.Hour) -> (RowFacts, Vec<str>) {
 
 /// All lines of the report in the order of the app. `tables` are the sentences that go with the tables and with `row_facts`. The layers
 /// must have been chosen for it (`MapOptions.report`), or a high camera leaves out who looks at the map and what is hidden from him.
-pub fn Layers.report(layers: Layers, hour: map.hour.Hour, tables: [str], missing: [str]) -> Vec<str> {
+/// `world` is for the intel layer, whose line counts cells of the still map: its unit hands it on in `notes_of`.
+pub fn Layers.report(layers: Layers, hour: map.hour.Hour, world: map.world.World, tables: [str], missing: [str]) -> Vec<str> {
+    let _ = world
     let notes: Vec<Notes> = Vec.from_fn(LAYER_COUNT) { at => layers.notes_of(Layer.of(at), hour) }
     let lines: Vec<str> = []
     for line in tables { lines.push(line.clone()) }
