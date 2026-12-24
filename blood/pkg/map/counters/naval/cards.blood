@@ -22,10 +22,6 @@ pub struct CardGiven {
     pub scripts: script.triggers.Given
 }
 
-/// Distances over the sea that were worked out once. They rest on the map alone: keep one as long as the map is open.
-pub struct SeaWays { held: Vec<content.units.naval_path.Distances> }
-pub fn SeaWays.new() -> SeaWays { SeaWays { held: [] } }
-
 /// A mission of the navy in a region: its button, its state, or the pride of the fleet. What the recording does not tell is refused in the card,
 /// line by line.
 pub fn mission_card(given: CardGiven, hit: MissionHit, mut ways: SeaWays) -> map.base.Tooltip { sys.missing() }

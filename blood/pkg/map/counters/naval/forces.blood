@@ -131,7 +131,7 @@ struct ForceRoom {
 }
 
 /// Which ships each task force has. That changes when a ship is built, sunk or given to another force, and not from hour to hour.
-priv struct ShipRoom {
+struct ShipRoom {
     of: Option<(u64, map.hour.LastChange, map.hour.LastChange)>
     /// By row of TaskForces where its ships begin in `rows`, one more than there are forces. The ships stand in the order of their keys.
     first: Vec<u32>
@@ -217,12 +217,11 @@ priv const BASE_KIND: map.hour.NumberColumn = map.hour.number(.AirBases, "kind")
 priv const BASE_WINGS: map.hour.ByteColumn = map.hour.bytes(.AirBaseRegistrations, "wings")
 
 pub fn SeaForces.nothing() -> SeaForces {
-    let nobody = ShipRoom { of: .None, first: [0u32], rows: [], added: [], models_of: .None, model_rows: [], are_told: false }
     SeaForces {
         at_sea: [], in_port: [], ports: [], refused: [], standing: [], unplaced_ports: 0, port_refused: [], are_bases_whole: false, is_order_recorded: false, ours: 0, aggression: []
         ships_are_whole: false, ships_are_told: false, sea_terms: [], port_terms: [], sea_ways: [], steps: [], hulls: [], models: [], recorded: [], are_all_recorded: false
         room: ForceRoom {
-            rows: [], values: [], work: [], bytes: [], path: [], alternate: [], places: [], country_of: [], roster: [], docked: [], undecided: [], way: map.reads.routes.WayRoom.new(), ships: nobody, taken: []
+            rows: [], values: [], work: [], bytes: [], path: [], alternate: [], places: [], country_of: [], roster: [], docked: [], undecided: [], way: map.reads.routes.WayRoom.new(), ships: ShipRoom.nothing(), taken: []
         }
     }
 }
@@ -570,15 +569,17 @@ priv fn sort_roster(mut roster: Vec<(u32, map.reads.counters.Hull)>, models: [re
 }
 priv fn ordinal_of(model: record.tables.domains.presentation.ShipModelRow) -> u32 { if model.counter is .Some(counter) { counter.roster_ordinal } else { 0 } }
 
+fn ShipRoom.nothing() -> ShipRoom { ShipRoom { of: .None, first: [0u32], rows: [], added: [], models_of: .None, model_rows: [], are_told: false } }
+
 /// The ships of a task force, by its row.
-priv fn ShipRoom.of_force(ships: ShipRoom, row: u64) -> [u32] from { ships } {
+fn ShipRoom.of_force(ships: ShipRoom, row: u64) -> [u32] from { ships } {
     let at = std.num.min(row, ships.first.len() - 1)
     let end = std.num.min(at + 1, ships.first.len() - 1)
     ships.rows[ships.first[at].to_u64()..ships.first[end].to_u64()]
 }
 
 /// Looks up whose every ship is, unless no ship and no force came, went or moved since.
-priv fn ShipRoom.assign(mut room: ShipRoom, hour: map.hour.Hour, ships: map.hour.TableAt, forces: map.hour.TableAt, mut rows: Vec<u32>) fails { map.hour.Withheld } {
+fn ShipRoom.assign(mut room: ShipRoom, hour: map.hour.Hour, ships: map.hour.TableAt, forces: map.hour.TableAt, mut rows: Vec<u32>) fails { map.hour.Withheld } {
     let made: Option<(u64, map.hour.LastChange, map.hour.LastChange)> = .None
     if ships.last_change([SHIP_FORCE.column])? is .Some(own) && forces.last_change([])? is .Some(other) { made = .Some((hour.recording(), own, other)) }
     // While somebody still records, a run gets more rows, and the lists are as long as it has rows.

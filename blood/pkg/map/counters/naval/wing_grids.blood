@@ -218,7 +218,7 @@ priv fn WingGrids.kind_of(mut out: WingGrids, token: u32, words: Option<map.hour
     for at in 0..out.kinds.len() { if out.kinds[at].token == token && out.kinds[at].told is .Ok(_) { return at } }
     let told: Result<(Option<u32>, i32), str> = .Err("")
     match token_word(token, words, is_told, mut out.bytes)? {
-        .Err(why) => { told = .Err(why) }
+        .Err(refused) => { told = .Err(refused.text()) }
         .Ok(name) => {
             told = if equipment.named(name) is .Some(own) { .Ok((if own.archetype is .Some(place) { .Some(place.to_u32()) } else { .None }, own.air_map_icon_frame)) } else { .Err("wing equipment $name is not in the recorded content") }
         }
@@ -228,13 +228,13 @@ priv fn WingGrids.kind_of(mut out: WingGrids, token: u32, words: Option<map.hour
 }
 
 /// The word of a token, or why nobody can read it.
-priv fn token_word(token: u32, words: Option<map.hour.TableAt>, is_told: bool, mut room: Vec<u8>) -> Result<str, str> fails { map.hour.Withheld } {
-    if token == 0 { return .Err(content.tables.table_access.TokenError.Rejected.text()) }
+priv fn token_word(token: u32, words: Option<map.hour.TableAt>, is_told: bool, mut room: Vec<u8>) -> Result<str, content.tables.table_access.TokenError> fails { map.hour.Withheld } {
+    if token == 0 { return .Err(.Rejected) }
     if words is .Some(table) && table.find(key_of(token.to_u64())) is .Some(row) {
         if table.bytes(WORDS)?.value(row, mut room) is .Some(bytes) && spelling_in(bytes) is .Some(text) { return .Ok(text) }
-        return .Err(content.tables.table_access.TokenError.NotText(token).text())
+        return .Err(.NotText(token))
     }
-    .Err(if is_told { content.tables.table_access.TokenError.Absent(token).text() } else { content.tables.table_access.TokenError.Missing(token).text() })
+    .Err(if is_told { .Absent(token) } else { .Missing(token) })
 }
 
 /// Whether a wing is on its way to another base. `moved` is the number of that base, 0 for none.
