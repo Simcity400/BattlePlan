@@ -1,5 +1,4 @@
 #include "core.h"
-#include <intrin.h>
 
 typedef struct Rules {
     const char *name;
@@ -8,15 +7,18 @@ typedef struct Rules {
     void *before, *after;
     u32 family, marks, duty, kind;
     u64 site;
+    u32 sees_end;
 } Rules;
 static const Rules *rules_of(u32 hook);
 
-static __forceinline void writer_enters(Thread *t, u32 depth, u32 duty) {
+static __forceinline void writer_enters(Thread *t, u32 depth, u32 duty, u32 family) {
+    int waited = 0;
     u32 deeper = (depth + 1) | (duty == BATCH || duty == HOUR ? 0 : HALFWAY);
     atomic_store_explicit(&t->inside, deeper, memory_order_relaxed);
     atomic_signal_fence(memory_order_seq_cst);
     while (depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire)) {
         atomic_store_explicit(&t->inside, 0, memory_order_release);
+        if (!waited++) bump(&t->waited[family]);
         core_wait_at_gate();
         atomic_store_explicit(&t->inside, deeper, memory_order_relaxed);
         atomic_signal_fence(memory_order_seq_cst);
@@ -25,12 +27,25 @@ static __forceinline void writer_enters(Thread *t, u32 depth, u32 duty) {
 static __forceinline void writer_leaves(Thread *t, u32 depth) { atomic_store_explicit(&t->inside, depth, memory_order_release); }
 
 static __forceinline void count_in(Call *call, u32 family) {
+    enum { TIMED_OF = 4096 };
     Thread *t = core_own;
-    if (t) bump(&t->entered[family]);
-    else t = core_arrive(family);
+    u64 earlier;
+    if (t) {
+        earlier = bump(&t->entered[family]);
+    } else {
+        t = core_arrive(family);
+        earlier = atomic_load_explicit(&t->entered[family], memory_order_relaxed) - 1;
+    }
     call->thread = t;
+    call->timed = family == FAMILY_hours || earlier % TIMED_OF == 0;
+    call->begun = call->original = 0;
 }
-static __forceinline void count_out(const Call *call, u32 family) { bump(&call->thread->left[family]); }
+static __forceinline void count_out(const Call *call, u32 family) {
+    if (call->timed) core_timed(call, family);
+    bump(&call->thread->left[family]);
+}
+static __forceinline void time_ours(Call *call) { if (call->timed) call->begun = core_ticks(); }
+static __forceinline void time_original(Call *call) { if (call->timed) call->original = core_ticks() - call->original; }
 
 static __forceinline void begin(Call *call) {
     call->depth = atomic_load_explicit(&call->thread->inside, memory_order_relaxed);
@@ -39,7 +54,8 @@ static __forceinline void begin(Call *call) {
 }
 static __forceinline void before(Call *call, const Rules *rules) {
     begin(call);
-    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty);
+    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);
+    time_ours(call);
     if (rules->duty == VOIDS) core_world_void();
     if (rules->duty == HOUR) {
         core_read_before_update();
@@ -87,7 +103,8 @@ static void notice(const u64 *registers, u64 stack, const Rules *rules, u32 hook
     n.stack = stack;
     begin(call);
     int waits = rules->duty & (WRITES | INSIDE);
-    if (waits) writer_enters(call->thread, call->depth, rules->duty);
+    if (waits) writer_enters(call->thread, call->depth, rules->duty, rules->family);
+    time_ours(call);
     if (rules->duty == INSIDE && call->depth == 0 && core_batches_seen() && atomic_load(&core_watching)) core_stop(FAILED, rules->name, "the game came here outside of every hooked writer");
     if (rules->duty == VOIDS) core_world_void();
     call->watched = atomic_load_explicit(&core_watching, memory_order_acquire);
@@ -159,7 +176,7 @@ enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 
     typedef type (*Type_##name)(TYPES_##count types); \
     void *original_##name; \
     type enter_##name(TYPES_##count types); \
-    static const Rules rules_##name = {#name, (void *)entry, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site}; \
+    static const Rules rules_##name = {#name, (void *)entry, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site, 1}; \
     type enter_##name(TYPES_##count types) { \
         const Rules *rules = &rules_##name; \
         Type_##name original = (Type_##name)(find); \
@@ -171,12 +188,14 @@ enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 
         call.caller = (u64)_ReturnAddress() + (caller_is); \
         EACH_##count(KEEP) \
         before(&call, rules); \
+        time_original(&call); \
         __try { \
             value = original(NAMES_##count); \
             returned = 1; \
         } __finally { \
             if (!returned) escaped(&call, rules); \
         } \
+        time_original(&call); \
         call.result = BITS(value); \
         after(&call, rules); \
         count_out(&call, FAMILY_##family); \
@@ -192,7 +211,7 @@ enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 
     _Static_assert(MARKS_##marks == MARKS_NO_MARKS || (duty) == INSIDE, "a line that marks and sees no end is INSIDE a writer"); \
     SAYS_##asks(name) \
     void *original_##name; \
-    static const Rules rules_##name = {#name, (void *)entry, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site};
+    static const Rules rules_##name = {#name, (void *)entry, &original_##name, ASKS_##asks(name), FAMILY_##family, MARKS_##marks, duty, kind, site, 0};
 #define PASSES(name, family, marks, duty, asks, kind, site) \
     extern char core_pass_##name[]; \
     NOTICED(name, family, marks, duty, asks, kind, core_pass_##name, site)
@@ -237,6 +256,12 @@ static const Family families[] = {
 #include "lines.h"
 };
 u32 core_families(void) { return FAMILIES; }
+u32 core_family_sees(u32 family) {
+    enum { ENDS = 1, PLACES_ONLY = 2 };
+    u32 sees = 0;
+    for (u32 hook = 0; hook < HOOKS; hook++) if (all[hook]->family == family) sees |= all[hook]->sees_end ? ENDS : PLACES_ONLY;
+    return sees;
+}
 const char *core_family_text(u32 family) { return families[family].text; }
 const char *core_family_essential(u32 family) { return families[family].essential; }
 u32 core_family_needs(u32 family, u32 other) {

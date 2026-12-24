@@ -105,6 +105,7 @@ priv fn prepare(module: u64) -> Session needs { Win, Core, Rehearsal, engine.mem
     let opened = collector.capture.open(session)?
     step("history_loaded", .None)
     if Core.spool_start() == 0 { fail Failure { why: "the spool thread can't start" } }
+    Core.times_start()
     // A missing reader is no failure: then each capture holds the game.
     let _ = Core.reader_start()
     step("workers_started", .None)

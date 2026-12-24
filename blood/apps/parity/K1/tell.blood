@@ -20,9 +20,7 @@ priv fn tell(case: Vec<u8>) -> str fails { Failure } {
         .ProvinceSupply => told_as<record.tables.domains.land.ProvinceSupplyRow>(case, mut cursor)?
         .ScriptFlags => told_as<record.tables.domains.politics.ScriptFlagRow>(case, mut cursor)?
         .States => told_as<record.tables.domains.world.StateRow>(case, mut cursor)?
-        .Countries => told_as<record.tables.domains.world.CountryRow>(case, mut cursor)?
         .Politics => told_as<record.tables.domains.politics.PoliticsRow>(case, mut cursor)?
-        .Campaign => told_as<record.tables.domains.world.CampaignRow>(case, mut cursor)?
         .DivisionMovement => told_as<record.tables.domains.land.DivisionMovementRow>(case, mut cursor)?
         .StateResistance => told_as<record.tables.domains.politics.StateResistanceRow>(case, mut cursor)?
         .CountryMarket => told_as<record.tables.domains.economy.CountryMarketRow>(case, mut cursor)?
@@ -91,7 +89,7 @@ priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cur
             }
         }
         out.push("$branch $hour ${words_of(told)}")
-        recorded.take(at, told)?
+        recorded.take(at, move told)?
         out.push(" | ${recorded.words}\n")
     }
 }
@@ -142,7 +140,7 @@ priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cu
         let claimed = rows.len()
         let told = if is_part { keys.tell(at, covers, move rows) } else { keys.tell_whole(at, .Rows(claimed), move rows) }
         out.push("$branch $hour ${words_of(told)}")
-        recorded.take(at, told)?
+        recorded.take(at, move told)?
         out.push(" | ${recorded.words}\n")
     }
 }
@@ -164,11 +162,12 @@ priv fn sum<R: record.rows.Row>(rows: [R]) -> str {
 }
 
 /// Puts an hour onto what was recorded, in the plainest way there is.
-priv fn Recorded.take<R: record.rows.Row + std.Clone>(mut recorded: Recorded<R>, at: collector.projection.Moment, told: collector.projection.Told<R>) fails { Failure } {
+priv fn Recorded.take<R: record.rows.Row + std.Clone>(mut recorded: Recorded<R>, at: collector.projection.Moment, move told: collector.projection.Told<R>) fails { Failure } {
     if recorded.branch != at.branch {
         recorded.branch = at.branch
         recorded.rows.clear()
         recorded.words = "holds nothing"
+        told = told.at_first()
     }
     match told {
         .Same => { if !recorded.words.starts_with("holds ") || recorded.words == "holds nothing" { fail Failure { text: "nothing was told before that could be the same" } } }

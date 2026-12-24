@@ -62,6 +62,12 @@
 /// exception, a call nobody watched, another world, a row that no callback named or that lies beyond the table. The table of a
 /// family without hooks is blind: every row is read at every hour.
 ///
+/// **What the hooks cost the game (times.c).** One call in 4,096 of each thread and family is timed, its first among them, and every
+/// hourly update; each thread's times are reckoned up to all of its calls. The clock is the processor's own, held against
+/// Windows' clock since the start. The time of the game's function is taken out, and so is the wait for a capture, which `writer_wait_ns`
+/// counts. What reading the clock costs is measured once at the start, as the fastest of 512 tries. These are estimates, not
+/// bounds. The rules are those of `hook_timing.rs`.
+///
 /// **The recorder's files (files.c).** Their names, bytes and the way they are replaced are those of the Rust collector
 /// (status_file.rs, progress.rs, terminal.rs, worker_panic.rs). All of it works after a trap and without a byte of memory. A
 /// line of `progress` is one write, so lines of two threads don't mix. Blood keeps the witness ready as things stand after each
@@ -91,6 +97,19 @@ pub const VOIDS: u32 = 17
 @repr(C)
 @derive(Copy)
 priv struct Traffic { entered: u64, inside: u64, escaped: u64 }
+
+/// How long the timed calls of a family took, in nanoseconds, reckoned up to all its calls.
+@repr(C)
+@derive(Copy)
+priv struct Times {
+    /// Calls that waited for a capture, however often each.
+    waited: u64 = 0
+    timed: u64 = 0
+    ours: u64 = 0
+    /// The same without what reading the clock costs.
+    net: u64 = 0
+    original: u64 = 0
+}
 
 /// What C tells a capture about the hour it reads.
 @repr(C)
@@ -174,6 +193,11 @@ pub shareable extern service Core {
     priv fn family_stands(family: u32, yes: u32) = "core_family_stands"
     priv fn family_is_there(family: u32) -> u32 = "core_family_is_there"
     priv fn traffic(family: u32, mut sum: Traffic) = "core_traffic"
+    /// 1 when a line of it sees the end of the game's function, 2 when one only sees a place, 3 for both.
+    priv fn family_sees(family: u32) -> u32 = "core_family_sees"
+    priv fn times_start() = "core_times_start"
+    /// 0 while the clock hasn't run long enough to tell how fast it is.
+    priv fn times(family: u32, mut out: Times) -> u32 = "core_times"
     /// The first event number, and the first number of a world, that nothing has used.
     priv fn number_from(number: u64, world: u64) = "core_number_from"
     /// From now on hours count and callbacks are asked.

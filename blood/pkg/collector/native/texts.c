@@ -1,11 +1,8 @@
+#include "pages.h"
 #include <stdatomic.h>
-#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
-extern void *calloc(size_t count, size_t size);
-
-enum { PAGE = 65536 };
 #define TIMES (1ull << 40)
 typedef struct Page {
     struct Page *next;
@@ -13,12 +10,13 @@ typedef struct Page {
     _Atomic(uint64_t) used, live;
     uint8_t bytes[];
 } Page;
+enum { PAGE = 65536 - sizeof(Page) };
 typedef struct Text { Page *page; uint64_t length; uint8_t bytes[]; } Text;
 
 static _Atomic(Page *) newest, all;
 
 static Page *add_page(uint64_t size) {
-    Page *page = calloc(1, sizeof *page + size);
+    Page *page = pages_take(sizeof *page + size);
     if (!page) return NULL;
     page->size = size;
     page->next = atomic_load(&all);

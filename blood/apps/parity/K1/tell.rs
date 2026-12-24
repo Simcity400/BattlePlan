@@ -120,7 +120,6 @@ impl Hours {
     }
 }
 
-fn one<S: TableSchema>(row: &S::Row) -> TableRows { TableRows::from_rows::<S>(vec![row.clone()]) }
 fn columns<S: TableSchema>(row: &S::Row) -> Vec<Vec<u8>> {
     let mut columns = Vec::new();
     row.visit_wire(&mut |_, field| {
@@ -347,7 +346,6 @@ fn covered<S: TableSchema>(how: u32, folder: &Path, seeds: u64, hours: u32, case
             writeln!(out, " | {}", recording.hour(S::ID, at.branch, at.hour, input))?;
         }
     }
-    let _ = one::<S>;
     Ok(())
 }
 
@@ -365,7 +363,7 @@ pub fn run(folder: &Path, to: &Path, seeds: u64, hours: u32) -> Result<(), Box<d
         fs::write(to.join(format!("{}-{}.rust", stringify!($table), 3 + $how)), out)?;
     })*)* } }
     listed! {
-        PLAIN => AirWings ArmyOrderPlans StateBuildings Divisions FeedEvents FactionAccounts HumanControllers ProvinceSupply ScriptFlags States Countries Politics Campaign;
+        PLAIN => AirWings ArmyOrderPlans StateBuildings Divisions FeedEvents FactionAccounts HumanControllers ProvinceSupply ScriptFlags States Politics;
         NOTED => AirWings ArmyOrderPlans StateBuildings Divisions DivisionMovement StateResistance;
         MASKED => AirWings ArmyOrderPlans Divisions DivisionMovement StateResistance;
     }

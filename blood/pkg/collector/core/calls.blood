@@ -40,6 +40,9 @@ pub struct Call {
     priv depth: u32
     priv watched: u32
     priv counted: u32
+    priv timed: u32
+    priv begun: u64
+    priv original: u64
 }
 
 /// Answers with an event. C gives it its number and thread, unless the callback traps.

@@ -78,7 +78,7 @@ CONTROLS = {
     "lowers-on-escape": ("passing", "the DLL stays while Windows unwinds", "the in-flight count goes down when an exception passes", [
         ("native/shells.c", "    bump(&call->thread->escaped[rules->family]);\n", "    bump(&call->thread->left[rules->family]);\n")]),
     "counts-behind-gate": ("parked", "the DLL stays as long as one thread is still at the gate", "a thread at the gate isn't counted, as today", [
-        ("native/shells.c", "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty);\n", "    atomic_fetch_sub(&call->thread->entered[rules->family], 1);\n    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty);\n    atomic_fetch_add(&call->thread->entered[rules->family], 1);\n"),
+        ("native/shells.c", "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n", "    atomic_fetch_sub(&call->thread->entered[rules->family], 1);\n    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n    atomic_fetch_add(&call->thread->entered[rules->family], 1);\n"),
         ("native/threads.c", "if (atomic_load(&arriving) || core_waiting()) return 1;", "if (atomic_load(&arriving)) return 1;")]),
     "no-look-at-code": ("standing", "the DLL stays as long as a thread stands in it", "nobody looks where the threads stand", [
         ("hook/publication.blood", "    for t in threads { if is_in(ours, t.ip) { return .Busy } }\n", "    let _ = ours.len() + threads.len()\n")]),

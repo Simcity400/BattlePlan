@@ -2,6 +2,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <windows.h>
+#include <intrin.h>
 
 typedef uint64_t u64;
 typedef int64_t i64;
@@ -41,7 +42,8 @@ typedef struct Call {
     u32 has_event, hook;
     Event event;
     struct Thread *thread;
-    u32 depth, watched, counted;
+    u32 depth, watched, counted, timed;
+    u64 begun, original;
 } Call;
 typedef struct Notice { Call call; u64 registers[16], stack; } Notice;
 typedef u32 (*Question)(Call *);
@@ -50,6 +52,7 @@ void *core_zeroed(size_t size);
 void core_free(void *block);
 extern __declspec(thread) u64 core_refused_bytes;
 
+typedef struct Timed { _Atomic(u64) calls, ours, original, clock; } Timed;
 typedef struct Thread {
     struct Thread *next;
     _Atomic(u32) owned;
@@ -57,6 +60,8 @@ typedef struct Thread {
     _Atomic(u64) entered[FAMILIES];
     _Atomic(u64) left[FAMILIES];
     _Atomic(u64) escaped[FAMILIES];
+    _Atomic(u64) waited[FAMILIES];
+    Timed timed[FAMILIES];
     void *kept[4];
     u32 updating;
     char apart[64];
@@ -67,6 +72,9 @@ extern _Atomic(Thread *) core_threads;
 Thread *core_arrive(u32 family);
 void core_thread_ends(void);
 void core_threads_end(void);
+
+static __forceinline u64 core_ticks(void) { _mm_lfence(); return __rdtsc(); }
+void core_timed(const Call *call, u32 family);
 
 extern _Atomic(u32) core_gate;
 u32 core_waiting(void);
@@ -143,4 +151,8 @@ static __forceinline u32 core_answer(void *function, void *argument, const char 
     return answer;
 }
 
-static __forceinline void bump(_Atomic(u64) *count) { atomic_store_explicit(count, atomic_load_explicit(count, memory_order_relaxed) + 1, memory_order_release); }
+static __forceinline u64 bump(_Atomic(u64) *count) {
+    u64 earlier = atomic_load_explicit(count, memory_order_relaxed);
+    atomic_store_explicit(count, earlier + 1, memory_order_release);
+    return earlier;
+}

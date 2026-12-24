@@ -40,14 +40,16 @@ test "a row stands until it is touched, for every reader by its own look" {
     }
 }
 
-test "a row beyond the table makes all of them doubtful once, and then there is room for it" {
+test "a row beyond the table is doubtful itself and leaves the others alone, and then there is room for it" {
     provide { Marking } {
         assert Marking.open(STATES, 10, 0) == 1
         let first = Marking.look()
         Marking.touch(STATES, 5000)
-        assert !same(STATES, 3, first) && touched(STATES, first) == .None
+        // Nobody can list it, so nobody vouches for a list. The rows there is room for stand.
+        assert same(STATES, 3, first) && touched(STATES, first) == .None
+        assert !same(STATES, 5000, first) && !same(STATES, 4000, first) && same(STATES, 3, first)
         let second = Marking.look()
-        assert same(STATES, 5000, second) && same(STATES, 3, second)
+        assert same(STATES, 5000, second) && !same(STATES, 5000, first) && touched(STATES, second) == .Some([])
         Marking.touch(STATES, 5000)
         assert same(STATES, 3, second) && !same(STATES, 5000, second) && touched(STATES, second) == .Some([5000])
         assert !same(STATES, 1 << 40, second)

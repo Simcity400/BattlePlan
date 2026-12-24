@@ -38,7 +38,7 @@ pub fn run(seeds: u32, looks: u32, case: &str, out: &str) -> Result<(), Box<dyn 
             registry.boundary(lost);
             set.boundary(lost);
             let from = draws.below(u64::from(universe)) as u32;
-            let asked: Vec<u32> = (0..draws.below(400) as u32).map(|nth| (from + nth) % universe).collect();
+            let asked: Vec<u32> = (0..(draws.below(400) as u32).min(universe)).map(|nth| (from + nth) % universe).collect();
             put(&mut cases, &[asked.len() as u32]);
             put(&mut cases, &asked);
             let mut dirty = std::collections::HashSet::new();

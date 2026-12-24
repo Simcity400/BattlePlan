@@ -63,6 +63,15 @@ pub fn whole<R: record.rows.Row>(outcome: engine.memory.Outcome, move rows: Vec<
 /// A table whose reader could not even begin: that matters only in an hour in which it would have been read.
 pub fn missed<R>(table: record.tables.Table, hour: i32, is_forced: bool, why: str) -> Told<R> { if table.should_walk(hour, is_forced) { .Unavailable(why.clone()) } else { .NotRead } }
 
+/// What it says in the first hour of a run of the recording. That hour can't hold a part of a table, for nothing stands before it
+/// that a missing row could still be. The words are Rust's, and `equipment_losses.rs` knows them by their beginning.
+pub fn Told.at_first<R>(move told: Told<R>) -> Told<R> {
+    match move told {
+        .Partial { missing, .. } => .Unavailable("truncated at keyframe: $missing rows not read")
+        other => other
+    }
+}
+
 /// Brings rows into the order of their keys. False when two have the same.
 fn by_key<R: record.rows.Row>(mut rows: Vec<R>) -> bool {
     if rises(rows.len(), { i => record.rows.Row.key(rows[i]) }) { return true }

@@ -23,6 +23,11 @@ void *calloc(size_t count, size_t size) { return size && count > SIZE_MAX / size
 void *realloc(void *block, size_t size) { return block ? got(HeapReAlloc(heap, 0, block, size), size) : malloc(size); }
 void free(void *block) { if (block) HeapFree(heap, 0, block); }
 
+void *(*__imp_malloc)(size_t) = malloc;
+void *(*__imp_calloc)(size_t, size_t) = calloc;
+void *(*__imp_realloc)(void *, size_t) = realloc;
+void (*__imp_free)(void *) = free;
+
 void *core_zeroed(size_t size) { return got(HeapAlloc(heap, HEAP_ZERO_MEMORY, size), size); }
 void core_free(void *block) { if (block) HeapFree(heap, 0, block); }
 
