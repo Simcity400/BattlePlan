@@ -203,6 +203,8 @@ def prove_rows(check):
     stays_open("20 ms that nobody explains in the very first round", {waits}, ordinary, 0.8, untold_ms=in_rounds(20, 0, ("first", 0)))
     stays_open("20 ms in a wait that nobody explains", {waits}, ordinary, 0.8, untold_ms=in_rounds(20, 1, (4, 6)))
     stays_open("a quarter more than the thread's own work", {waits}, ordinary, 0.8, untold_ms=in_rounds(1.0, 0, "all"))
+    stays_open("20 ms that nobody explains, in a picture that takes the card 2", {waits}, ordinary, 0.8, card_ms=(2, 2), untold_ms=in_rounds(20, 0, "all"))
+    fails("a wait of 2 ms for a card that takes 2", set(), ordinary, 0.8, card_ms=(2, 2), untold_ms=in_rounds(2, 1, "all"))
     fails("0.15 ms that nobody explains", set(), ordinary, 0.8, untold_ms=in_rounds(0.15, 1, "all"))
     fails("20 ms in every round, each time in all starts but one", set(), ordinary, 0.8, untold_ms=lambda side, pair, place, start: (20 * (start != place), 0))
     stays_open("Blood says nothing of the card", {card}, ordinary, 0.8, sends=(1, None), cards=(1, 0))
@@ -290,7 +292,7 @@ def prove_rows(check):
 
 def tenth_slower(lines, ms):
     for line in lines:
-        if "rounds" in line:
+        if "rounds" in line and not line["first"]:
             line["rounds"][5]["wall"] = ms * 1e6
     return lines
 
@@ -299,7 +301,8 @@ class MadeUp(Program):
     """`pace_prove.py LENGTH_MS [WORD ..]`: a program that answers turns without working, and that is none: nothing is started. One
     nanosecond is one cycle. An emptied cache makes a round twice as long, every other round has a stage more, the second stage is a
     wait. WORDs: a `late` program shows the hour before in every third round unless it may take its time, a `never` one always,
-    a `slow` one takes a hundred times as long in its very first round, a `blind` one shows no picture, one that `waits` does so for
+    a `slow` one takes a hundred times as long in its very first round, a `blind` one shows no picture, a `cardless` one doesn't say how long the
+    card took, one that `waits` does so for
     20 ms in the last round of a turn and tells nobody."""
 
     def start(self, words, threads):
@@ -327,8 +330,8 @@ class MadeUp(Program):
             stages = [length / 2] * 2 if place % 2 else [length / 4, length / 2, length / 4]
             unsaid = 20e6 * ("waits" in self.words and place == warm + count - 1)
             told = [f"{(stage + unsaid * (at == 0)) / 100:.0f}:{0 if at == 1 else stage:.0f}:0:{stage * (at == 1):.0f}:{stage * (at == 1):.0f}:0:{int(at == 1)}" for at, stage in enumerate((*stages, extra))] if flags & COUNT_STAGES else []
-            answer = "-" if "blind" in self.words else f"{operation:04x}{at + place - behind:012x}"
-            self.lines.append(" ".join([f"sample {length + extra - stages[1]:.0f} {(length + extra) / 100:.0f} {length + extra:.0f} {after * 1000} {length / 10:.1f} 1 1 {answer} {behind}", *told]))
+            cards, answer = int("cardless" not in self.words), "-" if "blind" in self.words else f"{operation:04x}{at + place - behind:012x}"
+            self.lines.append(" ".join([f"sample {length + extra - stages[1]:.0f} {(length + extra) / 100:.0f} {length + extra:.0f} {after * 1000} {length / 10:.1f} {cards} 1 {answer} {behind}", *told]))
         self.lines.append(" ".join(["done", *[str(80 << 20)] * 5]))
 
 
@@ -378,6 +381,7 @@ def prove_commands(check):
         check("a made-up program that never shows the exact picture: how it ends", paired("never", program(6, "never"), blood)[0], 1, 0)
         check("a made-up run without added work: how it ends", paired("bare", rust, blood, "--no-added")[0], FOR_NOTHING, 0)
         check("a made-up Blood that is late: how it ends", paired("late", rust, program(1.5, "late"))[0], FOR_NOTHING, 0)
+        check("a made-up Blood that does not say how long the card took: how it ends", paired("cardless", rust, program(1.5, "cardless"))[0], FOR_NOTHING, 0)
         slow = paired("slow", program(50), program(4, "slow"), row="dashboard_page_switch_cold")
         check("a made-up Blood whose very first round is slow: conditions that fail", float([name for name, (holds, _) in slow[2]["conditions"].items() if holds is False] == ["the first round after the start", "the slowest round"]), 1, 0)
         check("a made-up Blood whose very first round is slow, in a row with a goal: conditions that fail",
@@ -411,6 +415,7 @@ def prove_commands(check):
         judged("on a free machine where the very first round is slow", NOT_MET, *(alone(f"slow {at}", program(1.5, "slow"), *["--empty-cache"][at:]) for at in range(2)), alone("slow 2", program(1.5, "slow")))
         judged("on a free machine without a picture", FOR_NOTHING, *(alone(f"blind {at}", program(1.5, "blind"), *["--empty-cache"][at:]) for at in range(2)), alone("blind 2", program(1.5, "blind")))
         judged("on sixteen cores of a free machine", FOR_NOTHING, *(alone(f"many {at}", blood, "--cores", 16, *["--empty-cache"][at:]) for at in range(2)), alone("many 2", blood, "--cores", 16))
+        check("a made-up program for sixteen cores: processors that it was given", max(line["given"] for line in kept("many 2") if "given" in line), 32, 0)
 
 
 def prove_clocks(check, program, with_card):
