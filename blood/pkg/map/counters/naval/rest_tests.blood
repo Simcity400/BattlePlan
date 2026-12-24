@@ -210,17 +210,18 @@ test "the picture of past battles" {
     assert unknown is .Err(refused) && refused.why == "a retained naval result's country is unresolved"
 }
 
-priv fn made_fighter(id: u64, owner: u32, byte: u16, fleet: u64) -> BattleForce { BattleForce { id, owner, byte, ships: 1, fleet, mission: 1, avoids: .Some(false) } }
+priv fn made_fighter(id: u64, owner: u32, byte: u16, fleet: u64) -> BattleForce { BattleForce { id, owner, byte, fleet, mission: 1, avoids: .Some(false) } }
 
-test "the plates of a battle" {
+test "the counters in the icon of a battle" {
     let forces: Vec<BattleForce> = [made_fighter(1, 5, 150, 1), made_fighter(2, 5, 255, 1), made_fighter(3, 1, 255, 9), made_fighter(4, 1, 255, 2)]
     forces[2].avoids = .Some(true)
     // Ours first, those that avoid battle before all, then others by how well they are seen.
     let order: Vec<u64> = [2, 3, 1, 0]
     assert order_fighters(forces, 1) == order
-    let made = SeaBattles.nothing()
-    for own in forces { made.fighters.push(own) }
-    made.fighters[0].owner = 1
-    let plates = try made.plates(map.gui.files.Span { from: 0, to: 4 }, { slot => if slot == 1 { .Some(.Ours) } else { .Some(.Enemy) } })
-    assert plates is .Ok(own) && own.len() == 2 && own[1] == map.gui.files.Span { from: 1, to: 4 }
+    let (fighters, counters): (Vec<(u64, u32)>, Vec<map.gui.files.Span>) = ([(9u64, 0u32)], [])
+    let told = try put_counters(forces, 1, { slot => if slot == 1 { .Some(.Ours) } else { .Some(.Enemy) } }, mut fighters, mut counters)
+    assert told is .Ok(_) && fighters == [(9u64, 0u32), (3u64, 2u32), (4u64, 3u32), (2u64, 1u32), (1u64, 0u32)]
+    assert counters == [map.gui.files.Span { from: 1, to: 3 }, map.gui.files.Span { from: 3, to: 5 }]
+    let unknown = try put_counters(forces, 1, { _ => .None }, mut fighters, mut counters)
+    assert unknown is .Err(refused) && refused.why == "naval combat task-force allegiance is unresolved"
 }
