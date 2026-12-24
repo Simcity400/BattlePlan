@@ -13,7 +13,7 @@ import sys
 
 MARK = b"M9-BROKEN-IS-"
 WRONG = [
-    ("pose.blood", "if crossfade { local.scale }", "if crossfade && !broken(@) { local.scale }", "poses=0/40", r"poses "),
+    ("pose.blood", "joint_matrix(mixed, mixed.scale)", "joint_matrix(mixed, if broken(@) { node.mesh_scale } else { mixed.scale })", "poses=0/40", r"poses "),
     ("player.blood", "range = 5.0f32", "range = if broken(@) { 4.0f32 } else { 5.0f32 }", "poses=0/40", r"poses "),
     ("library.blood", "[distance * distance for distance in mesh.lod_distances]", "[distance * (if broken(@) { 1.0f32 } else { distance }) for distance in mesh.lod_distances]", "models=0/24:odd", r"model "),
     ("shape.blood", "bones = std.num.max(bones, bone + 1)", "bones = std.num.max(bones, if broken(@) { bone } else { bone + 1 })", "models=0/40", r"model "),
