@@ -58,6 +58,7 @@ pub shareable extern service Harness {
     priv fn answer(digest: u64) = "pace_answer"
     priv fn behind(hours: u32) = "pace_behind"
     priv fn card(from: u64, to: u64, ns_a_tick: f64) = "pace_card"
+    priv fn card_awaited(from: u64, to: u64, ns_a_tick: f64) = "pace_card_awaited"
     priv fn sent(count: u32) = "pace_sent"
 }
 
@@ -122,11 +123,17 @@ pub fn behind(hours: u32) needs { Harness } { Harness.behind(hours) }
 pub fn settled() -> bool needs { Harness } { Harness.settled() != 0 }
 
 /// How many times the round that ended last sent work to the card, 0 if there was nothing to draw anew. Each has to be told of
-/// with `card`: a row in which one is missing stays open.
+/// with `card` or `card_awaited`: a row in which one is missing stays open.
 pub fn sent(count: u32) needs { Harness } { Harness.sent(count) }
 
-/// The card's own clock before and after one send of the round that ended last. Several add up.
+/// The card's own clock before and after one send of the round that ended last. Several add up. The card's time comes on top of
+/// all that passed until `stop`, so this is for a send that the clock ended with, and for any that nobody waited for.
 pub fn card(from: u64, to: u64, ns_a_tick: f64) needs { Harness } { Harness.card(from, to, ns_a_tick) }
+
+/// The same for a send whose end the frame itself waited for between `start` and `stop`, with `wait` before and `mark` after it.
+/// Its time has passed inside the clock already, so the waits of this round may take that much longer than what helpers did. In
+/// doubt say `card`: that can leave a row open, but a send that is wrongly said to be awaited makes the frame look shorter.
+pub fn card_awaited(from: u64, to: u64, ns_a_tick: f64) needs { Harness } { Harness.card_awaited(from, to, ns_a_tick) }
 
 @overflow(wrap)
 priv fn mix(value: u64) -> u64 {

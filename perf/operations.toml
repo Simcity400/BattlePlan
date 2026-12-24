@@ -11,7 +11,8 @@ computer with four cores and eight threads waits for it. A turn of the app that 
 cycles from the input to the last send, and the card's own time for that picture. Where the frame waits, for helpers, a timer, a
 file or the card, the app says `wait` before and `mark` after it. The length is that of the thread's own work, and of each wait the
 work of the helper that worked longest for it, or all helpers' divided by four cores, whichever is more, or the time that the app
-asked a timer for. The card's time comes on top, all sends of the round together. What a helper does for later frames is no part of
+asked a timer for. The card's time comes on top, all sends of the round together. A wait may take longer than its helpers worked
+only by the card's time that the frame waited for itself (card_awaited), not by that of the send with which its clock ends. What a helper does for later frames is no part of
 it: the app says `aside` around that. All threads together may do no more than Rust's.
 
 A row holds when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
@@ -27,7 +28,8 @@ the same run counts. The old way is timed beside it.
 inputs is how many different things a row does, counted in the Rust app's own script (tools/check-desktop-perf.py, measure.rs): six
 jumps, three hours, 125 near seeks, 84 far ones and 91 page switches among the storm's 300 changes from seed 1444, 109 and 91 among the
 map's 200. Round i of a turn does input INPUT + i, counted on from the row's last to its first again. A start does all of them, each as
-often as every other, and a run that did not leaves the row open.
+often as every other, and a run that did not leaves the row open. In a row of more than 20 inputs the mean goes over all of them and
+leaves out none. slowest says that the baseline is the slowest of the inputs and not their mean: so are both programs judged then.
 
 A cold row begins with its first round (warm = 0), nothing warms up before it. The program itself drops its caches
 (provides.release_caches) before every round that is to be cold: pace.py asks the same program for the same input twice, once
@@ -63,7 +65,7 @@ rust = "device.poll(PollType::Poll)"
 
 [provides.card_times]
 unit = "D2 for the page, M2 for the map, on X1's Encoder.time"
-what = "two time stamps around everything that one send holds, given to pace.card after the clock, once for each send, and the number of all sends to pace.sent, counted where they are sent and not where they are timed. A picture in two halves is two sends"
+what = "two time stamps around everything that one send holds, given to pace.card after the clock, once for each send, or to pace.card_awaited if the frame itself waited for that send before its clock ended (a turn of several pictures waits for all but the last), and the number of all sends to pace.sent, counted where they are sent and not where they are timed. A picture in two halves is two sends"
 rust = "BATTLEPLAN_GPU_TIMESTAMPS, app-kit/draw_pass.rs:449"
 
 [provides.wait_wake]
@@ -118,7 +120,7 @@ what = "the same after 14 ms of rest"
 
 [common.say_everything]
 operation = 1004
-what = "all of it aside: hands over and marks, tells a timer of 3 ms that nobody waits for and marks, waits and stops; answers hash(\"pace\"), is behind by the round's number modulo 3 and never when settled, and tells of two sends, by the card's clock from 1000 to 3000 at 2.5 ns and from 0 to 1000 at 1 ns"
+what = "all of it aside: hands over and marks, tells a timer of 3 ms that nobody waits for and marks, waits and stops; answers hash(\"pace\"), is behind by the round's number modulo 3 and never when settled, and tells of two sends, by the card's clock from 1000 to 3000 at 2.5 ns and, as one that it waited for, from 0 to 1000 at 1 ns"
 
 [common.layers]
 operation = 1005
@@ -335,6 +337,7 @@ blood_now = false
 name = "dashboard_drag_settle"
 group = "page_drag"
 inputs = 4
+slowest = true
 times = "from letting go until every visible widget shows the hour, the slowest of four sweeps"
 blood_now = false
 
@@ -545,6 +548,7 @@ blood_now = false
 name = "map_drag_settle"
 group = "map_hour"
 inputs = 4
+slowest = true
 times = "from letting go until the map shows the hour, the slowest of four sweeps"
 fault = "almost all of it is waiting, so cycles alone would call it short: the app's timers count in the chain"
 blood_now = false

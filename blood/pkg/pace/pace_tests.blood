@@ -25,6 +25,7 @@ test "a clock outside of a turn keeps nothing and breaks nothing" {
             answer(1)
             behind(3)
             card(1, 2, 1.0)
+            card_awaited(1, 2, 1.0)
             sent(1)
         }
         assert Harness.rounds() == 0 && Harness.operation() == 0 && !settled()

@@ -41,7 +41,7 @@ fn say_everything(at: usize) {
     pace::behind(if pace::settled() { 0 } else { at as u32 % 3 });
     pace::sent(2);
     pace::card(1000, 3000, 2.5);
-    pace::card(0, 1000, 1.0);
+    pace::card_awaited(0, 1000, 1.0);
 }
 
 fn main() {

@@ -29,38 +29,42 @@ the work of the frame's own thread, at each wait that the program tells of (`wai
 worked longest for it, or all of it divided by the cores, or the time that the program asked a timer for, and then the time that
 the card took by its own clock for everything that was sent. Work that nobody waits for is no part of it; what all threads did
 is told beside it and may not be more than Rust's. A turn of the app that works on one thread and ends its clock at the last
-send is a chain of one stage and needs no marks. Of a mark about a microsecond is left in a stage; the counting of the threads
-behind a wait, 45 us for 18 of them, lies between the stages. While nobody times, a wait that is told of costs at most 0.1 us and
-work that is said to be aside 0.5.
+send is a chain of one stage and needs no marks. Where the frame itself waits for a send before its clock ends, the program tells
+that card time with `card_awaited`: it has passed in the wait already and is counted once. Of a mark about a microsecond is left
+in a stage; the counting of the threads behind a wait, 45 us for 18 of them, lies between the stages. While nobody times, a wait
+that is told of costs at most 0.1 us and work that is said to be aside 0.5.
 
 The chain comes out too long where the thread works on beside its helpers and does not say so (`hand`), where a helper does
 something else during a wait and does not say so (`aside`), and where a wait keeps both threads of every core busy. That can cost
 Blood a pass; how much of Rust's chain rests on it is printed. It comes out too short by what a wait takes longer than the longest
 helper worked: threads that have to be woken, helpers that wait for each other, for a lock, for a driver or for the disk. So Blood
-is held against its row twice, by the chain and by the chain with all that passed beyond it. Of that the start counts in which
-least passed, for each place of a turn, because neighbours hold up some starts and a program all. A row that holds only without it
-stays open.
+is held against its row twice, by the chain and by the chain with all that passed beyond it. Only the card's time that the frame
+waited for explains a longer wait, never that of a send behind which the clock ended. Of what is left the start counts in which
+least passed, for each place of a turn, because neighbours hold up some starts and a program all; `tell` and `judge` print how much
+is left out by that. A row that holds only without it stays open.
 
 Each start gives one figure: the mean of the ratios of its pairs (of their logarithms) without the lowest and the highest fifth.
+Where a row has more inputs than a turn does (the storms), its pairs differ by what they do, and the highest fifth would be its
+slowest inputs. There a start gives the ratio of two means over all inputs, each input with all of its rounds, those of the first
+turn after the start among them, and nothing is left out. In the two rows of a drag that settles, whose baseline is the slowest
+of four sweeps, a turn counts as the slowest of each four. With `--at 95` each start gives the 95th percentile of all its rounds.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
-programs are not independent of each other. This rule was chosen on runs of a program against itself, before Rust and Blood
-were paired for the first time. With `--at 95` each start gives the 95th percentile of all its rounds instead. A run counts
-only if
+programs are not independent of each other. The rule for the pairs was chosen on runs of a program against itself, before Rust and
+Blood were paired for the first time. A run counts only if
     the answers of all were equal in every round. Of an operation that may show another hour than the one asked for, only
     rounds with the exact picture have to be, and Blood has to be exact in all of them. If Rust was not, it does the same turns
     once more behind each start's pairs, with as much time as it wants, and its exact pictures are what all others are held
     against. Its share of exact rounds is printed,
-    there were answers at all, for a row in every round, and with `--walk` not the same one to every input,
+    there were answers at all, for a row in every round, and with more than one input not the same one to all of them,
     it was not broken off,
     the control is the Rust program, and its whole interval lies within 3 percent of 1,
-    the added work is read back: 10 us within 2 us on both sides, or for a long operation a tenth of it within a fifth, on the
-    card a tenth more layers,
+    the added work is read back: 10 us within 2 us on both sides, or for a long operation a tenth of it within a fifth, in a row
+    with a goal in milliseconds at least a tenth of the goal within a fifth, on the card a tenth more layers,
     the clocks of all three go at the same rate within half a percent (all are converted by the middle one), and no thread ran longer
     than the time that passed.
 Otherwise it says so and ends with 3. A row with a goal in milliseconds is judged by Blood's length alone: there the control and
-what was added to Rust are only told, and what was added to Blood has to be read back as closely as a program just at the goal
-would have to, within a fiftieth of the goal. For recording_first_open, where Rust takes 85 s a round, `--rust-count 1 --starts 5
---pairs 1 --count 20` are enough by this.
+what was added to Rust are only told. For recording_first_open, where Rust takes 85 s a round, `--rust-count 1 --starts 5 --pairs 1
+--count 20` are enough by this.
 
 With `--row` the run is held against that row of operations.toml: on four cores with two threads each, by the chain, at the
 row's percentile, a cold row without a round to warm up. Every start does each of the row's `inputs` as often as every other, in
@@ -91,7 +95,8 @@ takes three runs at different times, and the worst of them counts. One of them h
 the processor's cache with something else before every round, so that nothing passes because this computer has a large one. How
 much longer waits took than they should is what the best start of all these runs says; where that still leaves a row open, more
 starts help and a free machine doesn't: it has no card, so it cannot show a wait for one or for its driver. The verdict tells the
-length with all of it beside the chain's. A figure also belongs
+length with all of it beside the chain's, and how much longer the waits took in the other starts: a large figure at one place is
+more likely the program's own, such as a pipeline that is made anew in most starts. A figure also belongs
 to one program and not to its source: a change elsewhere in the program made untouched Blood code 1.46 times as fast, because the
 compiler decides by the whole program what it optimizes together. So the runs have to be of the same two programs, and the rows
 are judged on the finished app as it is released (`python tools/blood.py build ENTRY --final`). A run that counts for nothing
@@ -165,9 +170,10 @@ def for_the_row(options, pairs):
         options.operation = row["number"] if options.operation is None else options.operation
         options.name, options.clock, options.at, options.cores = options.row, "chain", row.get("at", 0), options.cores or CORES
         options.warm, options.inputs = row.get("warm", options.warm), row["inputs"]
+    options.goal_ms = row_named(options.row).get("goal_ms", 0) if options.row else 0
     if options.operation is None:
         raise Failed("--operation or --row is missing")
-    if options.kind == "run" and options.rust_count and (options.inputs > 1 or not options.row or not row.get("goal_ms")):
+    if options.kind == "run" and options.rust_count and (options.inputs > 1 or not options.goal_ms):
         raise Failed("--rust-count is for a row that is not judged by Rust's length (goal_ms), and for one input")
     if not options.count:
         turns = math.ceil(options.inputs / LONGEST_TURN)
@@ -236,7 +242,7 @@ def run(options, begin):
                 line["added_ns"] = {}
                 for side in ("rust", "blood"):
                     length = median([one[options.clock] for one in first[side]["rounds"][options.warm:]])
-                    line["added_ns"][side] = ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000
+                    line["added_ns"][side] = max(ADDED_SHARE * options.goal_ms * 1e6, ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000)
                     if options.clock == "card":
                         line["added_ns"][side] = more / options.input * length if options.input else 0
                 line["added_ns"]["control"] = line["added_ns"]["rust"]
@@ -361,7 +367,7 @@ def table(options, _):
     for one in rows:
         goal = goal_ms(one)
         goal = f"goal {goal:.4g} ms" if goal else "goal a tenth of what Rust takes in the same run"
-        print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}, {one['inputs']} input{'s' * (one['inputs'] > 1)}")
+        print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}, {one['inputs']} input{'s' * (one['inputs'] > 1)}{', the slowest counts' if one.get('slowest') else ''}")
         for key in ("times", "fault", "beside", "needs", "now", "provides"):
             if one.get(key):
                 print(f"  {key}: {', '.join(one[key]) if isinstance(one[key], list) else one[key]}")

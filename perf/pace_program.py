@@ -73,7 +73,7 @@ class Program:
 
     def ready(self):
         words = self.line().split()
-        if words[:2] != ["pace", "4"]:
+        if words[:2] != ["pace", "5"]:
             raise Failed(f"{self.name} does not answer turns: {' '.join(words)}")
         self.hz = {"thread": float(words[2]), "wall": float(words[3])}
         if not self.hz["thread"]:
@@ -112,9 +112,9 @@ class Program:
             words = self.line().split()
             if words[0] == "sample":
                 thread, wall, process, outside = map(int, words[1:5])
-                sent, answer, behind = (None if word == "-" else word for word in words[7:10])
-                rounds.append({"thread": thread * cycles, "wall": wall / self.hz["wall"] * 1e9, "process": process * cycles, "outside": outside * cycles, "card": float(words[5]), "cards": int(words[6]),
-                               "sent": sent and int(sent), "answer": answer, "behind": behind and int(behind), "stages": [self.stage(word) for word in words[10:]]})
+                sent, answer, behind = (None if word == "-" else word for word in words[8:11])
+                rounds.append({"thread": thread * cycles, "wall": wall / self.hz["wall"] * 1e9, "process": process * cycles, "outside": outside * cycles, "card": float(words[5]), "awaited": float(words[6]), "cards": int(words[7]),
+                               "sent": sent and int(sent), "answer": answer, "behind": behind and int(behind), "stages": [self.stage(word) for word in words[11:]]})
             elif words[0] == "done":
                 if len(rounds) != count:
                     raise Failed(f"{self.name} did {warm + len(rounds)} rounds of {warm + count} that were asked for")
@@ -167,11 +167,13 @@ def longer(stage, cores):
 
 def lengths(one, cores):
     """A round by every clock. Of a round with marks the chain, the time that passed in its stages and not while threads were
-    counted, the waits that nobody told of, and how much longer the others took than what they were for, the card's work among it.
+    counted, the waits that nobody told of, and how much longer the others took than what they were for. What they were for is the
+    helpers' work and those sends to the card that the frame waited for. Any other send is done behind the clock and explains no wait:
+    the chain and both sums of waits are together all that passed until the card had finished, but for what neighbours took.
     Of each stage the time that passed, what it needs and the work of all that counts in it, in microseconds, and whether it is a wait."""
-    held = {name: round(one[name], 1) for name in ("thread", "wall", "process", "outside", "card")} | {name: one[name] for name in ("behind", "cards", "sent")} | {"passed": round(one["wall"], 1)}
+    held = {name: round(one[name], 1) for name in ("thread", "wall", "process", "outside", "card", "awaited")} | {name: one[name] for name in ("behind", "cards", "sent")} | {"passed": round(one["wall"], 1)}
     if one["stages"]:
-        held.update(untold=round(math.fsum(map(untold, one["stages"])), 1), longer=round(max(0.0, math.fsum(longer(stage, cores) for stage in one["stages"]) - one["card"]), 1), chain=round(math.fsum(needs(stage, cores) for stage in one["stages"]) + one["card"], 1), passed=round(math.fsum(stage["wall"] for stage in one["stages"]), 1),
+        held.update(untold=round(math.fsum(map(untold, one["stages"])), 1), longer=round(max(0.0, math.fsum(longer(stage, cores) for stage in one["stages"]) - one["awaited"]), 1), chain=round(math.fsum(needs(stage, cores) for stage in one["stages"]) + one["card"], 1), passed=round(math.fsum(stage["wall"] for stage in one["stages"]), 1),
                     stages=[[*(round(value / 1000, 1) for value in (stage["wall"], needs(stage, cores), stage["before"] + stage["after"] + stage["helpers"])), stage["waited"]] for stage in one["stages"]])
     return held
 

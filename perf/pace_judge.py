@@ -14,7 +14,7 @@ from pathlib import Path
 import tomllib
 
 HERE = Path(__file__).resolve().parent
-FORM = 4
+FORM = 5
 CLOCKS = ("thread", "process", "card", "chain")
 CORES = 4
 CONTROL_WITHIN = 0.03
@@ -45,11 +45,15 @@ def median(values):
     return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
 
 
+def mean(values):
+    return math.fsum(values) / len(values)
+
+
 def middle(values):
     """The mean without the lowest and the highest fifth."""
     ordered = sorted(values)
     cut = len(ordered) // 5
-    return math.fsum(ordered[cut:len(ordered) - cut]) / (len(ordered) - 2 * cut)
+    return mean(ordered[cut:len(ordered) - cut])
 
 
 def quantile(values, share):
@@ -68,9 +72,9 @@ def interval(groups):
     if len(groups) < LEAST_STARTS:
         raise Failed(f"{len(groups)} starts are too few for an interval, it takes {LEAST_STARTS}")
     values = [middle(group) for group in groups]
-    mean = math.fsum(values) / len(values)
-    error = math.sqrt(math.fsum((value - mean) ** 2 for value in values) / (len(values) - 1) / len(values))
-    return mean, mean - student(len(values)) * error, mean + student(len(values)) * error
+    point = mean(values)
+    error = math.sqrt(math.fsum((value - point) ** 2 for value in values) / (len(values) - 1) / len(values))
+    return point, point - student(len(values)) * error, point + student(len(values)) * error
 
 
 def interval_of_logs(groups):
@@ -105,6 +109,8 @@ def operations():
             faults.append(f"{row['name']} may not warm up")
         if not (isinstance(row.get("inputs"), int) and row["inputs"] > 0):
             faults.append(f"{row['name']} does not say how many inputs it has")
+        if row.get("slowest", False) != row["name"].endswith("_settle"):
+            faults.append(f"{row['name']}: the slowest of its inputs counts in the two rows of a drag that settles, and in no other")
         if not faults:
             row.update(baseline_ms=held[row["name"]]["baseline_ms"], spread_ms=held[row["name"]]["spread_ms"], mem_noise=baseline["mem_noise_pct"],
                        memory_mib={name: scenes[name] for name in row["memory"]}, recordings=ours["recording"]["files"])
@@ -148,6 +154,10 @@ class Run:
         self.sides = list(self.pairs[0]["sides"])
         self.plain = [side for side in self.sides if not side.endswith("_added")]
         self.clock, self.share, self.shape = self.note["clock"], self.note["at"] / 100, (self.note["warm"], self.note["count"], self.note["inputs"])
+        self.inputs, self.in_parts = self.note["inputs"], self.note["count"] < self.note["inputs"]
+        self.slowest = bool(self.note["row"]) and row_named(self.note["row"]).get("slowest", False)
+        for one in (one for side in self.sides for one in (self.every(side) if side in self.plain else self.rounds(side))):
+            one["all"] = one["process"] + one["outside"]
 
     @staticmethod
     def read(path):
@@ -155,8 +165,23 @@ class Run:
 
     @staticmethod
     def turn(pair, side, by):
-        rounds = pair["sides"][side]["rounds"]
-        return math.fsum(one[by] for one in rounds) / len(rounds)
+        return mean([one[by] for one in pair["sides"][side]["rounds"]])
+
+    def figures(self, group, side, by):
+        """What a start says of one side, a figure for each pair: the mean of the turn, or where the row is its slowest input the
+        slowest of each time that the turn did them all. Where a turn does only a part of the inputs the pairs differ by what they
+        did, and to leave out the highest would leave out the slowest inputs. So there the start is one figure, the mean over all
+        inputs, each with all of its rounds, the first turn's among them."""
+        if self.in_parts:
+            held = defaultdict(list)
+            for first, rounds in zip((self.note["input"], *(pair["at"] + self.note["warm"] for pair in group)), self.turns(side, group), strict=True):
+                for place, one in enumerate(rounds):
+                    held[(first + place) % self.inputs].append(one[by])
+            return [mean([mean(values) for values in held.values()])]
+        if self.slowest and by in ("chain", "most"):
+            turns = ([one[by] for one in pair["sides"][side]["rounds"]] for pair in group)
+            return [mean([max(turn[at:at + self.inputs]) for at in range(0, len(turn), self.inputs)]) for turn in turns]
+        return [self.turn(pair, side, by) for pair in group]
 
     def first(self, group, side):
         """The first turn after the start, with the very first round: nothing warmed up before it."""
@@ -176,38 +201,40 @@ class Run:
         return quantile([one[by] for one in self.rounds(side, group)], self.share)
 
     def ratio(self, over, under, by=None, over_by=None):
-        """By the clock of the run at its percentile, by another clock over whole turns. `over_by` is what the upper side alone is read by."""
+        """By the clock of the run at its percentile, by another clock over whole turns, by `all` the work of every thread, in a round and
+        behind it until the next. `over_by` is what the upper side alone is read by."""
         if by is None and self.share:
             return interval_of_logs([[self.high_end(group, over, over_by or self.clock) / self.high_end(group, under, self.clock)] for group in self.groups])
         by = by or self.clock
-        return interval_of_logs([[self.turn(pair, over, over_by or by) / self.turn(pair, under, by) for pair in group] for group in self.groups])
+        return interval_of_logs([[ours / theirs for ours, theirs in zip(self.figures(group, over, over_by or by), self.figures(group, under, by), strict=True)] for group in self.groups])
 
     def length(self, side, by=None):
         by = by or self.clock
         if self.share:
             return interval_of_logs([[self.high_end(group, side, by)] for group in self.groups])
-        return interval_of_logs([[self.turn(pair, side, by) for pair in group] for group in self.groups])
+        return interval_of_logs([self.figures(group, side, by) for group in self.groups])
 
     def allow(self, least):
         """Gives every round of Blood `most`: its chain, the waits in it that nobody told of, and how much longer the others took at
-        that place of a start even in the best of them."""
+        that place of a start even in the best of them. What they took beyond that is left out as the neighbours'. Gives back how
+        much that is: at the median of all rounds, and at the median of the starts for the place where it is most, with its name."""
+        left_out = defaultdict(list)
         for group in self.groups:
             for turn, rounds in enumerate(self.turns("blood", group)):
                 for place, one in enumerate(rounds):
                     one["most"] = one["chain"] + one["untold"] + least[turn, place]
+                    left_out[turn, place].append(one["longer"] - least[turn, place])
+        most, where = max((median(held), at) for at, held in left_out.items())
+        return median([one for held in left_out.values() for one in held]), most, place_of(*where)
 
     def untold(self, most):
         """The waits of Blood's rounds that nobody told of and that are longer than this, each with where it was."""
-        return [(one["untold"], f"start {group[0]['start'] + 1}, {f'pair {turn}' if turn else 'the first turn'}, round {place + 1}")
+        return [(one["untold"], f"start {group[0]['start'] + 1}, {place_of(turn, place)}")
                 for group in self.groups for turn, rounds in enumerate(self.turns("blood", group)) for place, one in enumerate(rounds) if one["untold"] > most]
 
     def unevenly(self, inputs):
         """Why a start did not do every input of the row as often as every other, or nothing."""
         return next(filter(None, (uneven(inputs, [(pair["at"] + self.note["warm"], len(pair["sides"]["blood"]["rounds"])) for pair in group]) for group in self.groups)), "")
-
-    def all_threads(self, pair, side):
-        """What every thread did in a round, and behind it until the next."""
-        return self.turn(pair, side, "process") + self.turn(pair, side, "outside")
 
     def by_helpers(self, side):
         """The share of the chain that rests on what others did, or on a timer: only this part can come out too long."""
@@ -262,6 +289,15 @@ def least_of(starts):
             for place, one in enumerate(rounds):
                 least[turn, place] = min(least.get((turn, place), math.inf), one["longer"])
     return least
+
+
+def place_of(turn, place):
+    return f"{f'pair {turn}' if turn else 'the first turn'}, round {place + 1}"
+
+
+def told_left_out(at_the_median, most, where):
+    """Said with every verdict: whoever reads it has to see whether the one short start in twenty was the rule or the exception."""
+    return "left out as the neighbours' doing is what told waits took longer than in the best start: " + (f"{shown(at_the_median)} at the median, {shown(most)} in half of the starts in {where}" if most else "nothing")
 
 
 def spans(numbers):
@@ -391,6 +427,8 @@ def faults_of(run):
         faults.append("a row is judged by the chain and at its own percentile")
     if note["row"] and "blood_added" not in run.sides:
         faults.append("a row is judged with work added, so that it can be read back")
+    if run.slowest and note["count"] % run.inputs:
+        faults.append(f"the slowest of {run.inputs} inputs counts in this row, so a turn has to do all of them")
     return faults, lines
 
 
@@ -400,7 +438,7 @@ def tell(run, say=print, beside=()):
     note, clock = run.note, run.clock
     row = row_named(note["row"]) if note["row"] else {}
     kept = [one for one in (f"on {note['cores']} cores" if note["cores"] else "", "the cache emptied before each round" if note["emptied"] else "") if one]
-    place = f", the {note['at']}th percentile" if run.share else ""
+    place = f", the {note['at']}th percentile" if run.share else ", the slowest input" if run.slowest else ""
     say(f"\n{note['name'] or 'operation ' + str(note['operation'])}, from input {note['input']}, by the {clock} clock{place}, "
         f"{note['inputs']} input{'s' * (note['inputs'] > 1)}, {len(run.groups)} starts, {len(run.pairs)} pairs, turns of {note['count']} rounds{''.join(', ' + one for one in kept)} ({note['began']})")
     faults, lines = faults_of(run)
@@ -423,7 +461,7 @@ def tell(run, say=print, beside=()):
         asked = {start: one["added_ns"][plain] for start, one in run.starts.items()}
         point, low, high = interval([[(run.turn(pair, plain + "_added", clock) - run.turn(pair, plain, clock)) / asked[pair["start"]] for pair in group] for group in run.groups])
         ns = median(list(asked.values()))
-        within = ADDED_WITHIN_US * 1000 / ns if ns == ADDED_US * 1000 else max(SHARE_WITHIN, SHARE_WITHIN * GOAL * row.get("goal_ms", 0) * 1e6 / ns)
+        within = ADDED_WITHIN_US * 1000 / ns if ns == ADDED_US * 1000 else SHARE_WITHIN
         good = 1 - within <= low and high <= 1 + within
         say(f"  added {plain:<6} {shown(ns)} asked, {shown(point * ns)} read back  [{shown(low * ns)}, {shown(high * ns)}]  {'found' if good else 'NOT found'}")
         if not good:
@@ -449,8 +487,8 @@ def tell(run, say=print, beside=()):
                 say(f"  NOT IN THIS FIGURE: what other threads did beside the own one, Rust {helped['rust']:.0%} more and Blood {helped['blood']:.0%}")
         result["memory"] = memory_ratios(run)
         say("  memory       Blood / Rust " + ", ".join(f"{MEMORY[name]} {ratio[0]:.2f}" for name, ratio in result["memory"].items()))
-        result["all_threads"] = interval_of_logs([[run.all_threads(pair, "blood") / run.all_threads(pair, "rust") for pair in group] for group in run.groups])
-        say("  all threads, a round: " + ", ".join(f"{side} {shown(median([run.all_threads(pair, side) for pair in run.pairs]))}, of it {shown(median([run.turn(pair, side, 'outside') for pair in run.pairs]))} behind the clock" for side in ("rust", "blood")))
+        result["all_threads"] = run.ratio("blood", "rust", "all")
+        say("  all threads, a round: " + ", ".join(f"{side} {shown(median([run.turn(pair, side, 'all') for pair in run.pairs]))}, of it {shown(median([run.turn(pair, side, 'outside') for pair in run.pairs]))} behind the clock" for side in ("rust", "blood")))
         if clock == "chain":
             say("  of the chain others did in waits " + ", ".join(f"{side} {run.by_helpers(side):.0%}" for side in ("rust", "blood")))
             result["card_blood"] = in_each([[one["card"] for one in rounds] for group in run.groups for rounds in run.turns("blood", group)], [[one["card"] for one in run.first(group, "blood")["rounds"]] for group in run.groups], run.share or 0.5)
@@ -458,7 +496,8 @@ def tell(run, say=print, beside=()):
             if any(missing.values()) and any(one["cards"] for side in missing for one in run.every(side)):
                 say(f"  THE CARD'S TIME IS MISSING in {missing['rust']} rounds of Rust and {missing['blood']} of Blood")
         if note["row"] and not faults:
-            run.allow(least_of(each.turns("blood", group) for each in (run, *beside) if each.shape == run.shape for group in each.groups))
+            result["left_out"] = run.allow(least_of(each.turns("blood", group) for each in (run, *beside) if each.shape == run.shape for group in each.groups))
+            say("  " + told_left_out(*result["left_out"]))
             result["conditions"] = say_conditions(conditions(run, row, result), say)
             result["most"] = (run.length("blood", "most") if row.get("goal_ms") else run.ratio("blood", "rust", over_by="most"))[2]
     states = [holds for holds, _ in result.get("conditions", {}).values()]
@@ -515,7 +554,7 @@ def judge(files, say=print):
     """Puts the runs of each row together. A row is met when at least three pair runs at different times count, one of them with
     the cache emptied, each of them meets every condition, and all did the same with the same two programs. How much longer the waits
     of Blood took than what they were for is what the best start of all these runs says, because neighbours hold up some starts and a
-    program all. A wait that nobody told of is excused by nothing. A goal in milliseconds asks for three runs of `pace.py chain` on
+    program all. The verdict tells how much is left out by that. A wait that nobody told of is excused by nothing. A goal in milliseconds asks for three runs of `pace.py chain` on
     a machine that does nothing else as well: what passed there and what the card took here have to stay below it together."""
     rows = defaultdict(lambda: ([], []))
     for lines in files:
@@ -575,6 +614,8 @@ def judge(files, say=print):
         codes.append(NOT_MET if no else FOR_NOTHING if still else COUNTS)
         say(f"{name}: {('MET', 'open', 'NOT met')[(COUNTS, FOR_NOTHING, NOT_MET).index(codes[-1])]}; {len(counted)} of {len(told)} pair runs count"
             + (f", {len(settled)} of {len(free)} on a free machine" if free else "") + (f", at worst {worst:.4f} of Rust" + f", with all that passed beyond the chain {shown(most) if row.get('goal_ms') else f'{most:.4f}'}" if worst else "") + "".join(f"\n    {one}" for one in no + still))
+        if counted:
+            say("    " + told_left_out(*max((one["left_out"] for _, one in counted), key=lambda held: held[1])))
         if settled:
             say(f"    on the free machine {min(one['of_the_chain'] for one in settled):.2f} to {max(one['of_the_chain'] for one in settled):.2f} times the chain passes")
         for operation, at, inputs, recording in sorted({asked_of(run.note, "blood") for run, _ in told}, key=str):
