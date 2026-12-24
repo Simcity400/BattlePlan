@@ -169,6 +169,7 @@ priv fn Recorded.take<R: record.rows.Row + std.Clone>(mut recorded: Recorded<R>,
         recorded.words = "holds nothing"
         told = told.at_first()
     }
+    if at.unbroken_since == at.hour && (told is .Same || told is .Changed { .. }) { fail Failure { text: "something was carried over a gap" } }
     match told {
         .Same => { if !recorded.words.starts_with("holds ") || recorded.words == "holds nothing" { fail Failure { text: "nothing was told before that could be the same" } } }
         .NotRead => ()

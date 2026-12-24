@@ -8,13 +8,13 @@ crate = Path(sys.argv[1]).resolve() / "crates" / "trace-replay"
 into = crate / "examples" / "rows"
 into.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(here / "rows.rs", into / "main.rs")
-for name in ("tell.rs", "walk.rs", "watch.rs"):
+for name in ("spread.rs", "tell.rs", "walk.rs", "watch.rs"):
     shutil.copyfile(here / name, into / name)
 for name in ("pages.rs", "trace.rs"):
     shutil.copyfile(crate / "src" / name, into / name)
 manifest = crate / "Cargo.toml"
 text = manifest.read_text(encoding="utf-8")
 if "[dev-dependencies]" not in text:
-    names = ("collector-hooks", "collector-projection", "collector-raw", "engine-native-parts", "replay-columnar", "replay-frame")
+    names = ("collector-extended-support", "collector-hooks", "collector-projection", "collector-raw", "engine-native-parts", "replay-columnar", "replay-frame")
     text = text.replace("[lints]", "[dev-dependencies]\ncrc32fast = \"1\"\n" + "".join(f"{name}.workspace = true\n" for name in names) + "replay-journal = { workspace = true, features = [\"journal\"] }\n\n[lints]")
     manifest.write_text(text, encoding="utf-8", newline="\n")

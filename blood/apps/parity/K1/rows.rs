@@ -1,4 +1,5 @@
 mod pages;
+mod spread;
 mod tell;
 mod trace;
 mod walk;
@@ -21,7 +22,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     match words[..] {
         ["tell", rows, to, seeds, hours] => tell::run(Path::new(rows), Path::new(to), seeds.parse()?, hours.parse()?),
         ["walk", game, trace, captures, seeds, rate, out] => walk::run(game, trace, captures.parse()?, seeds.parse()?, rate.parse()?, out),
+        ["spread", seeds, case, out] => spread::run(seeds.parse()?, case, out),
         ["watch", seeds, looks, case, out] => watch::run(seeds.parse()?, looks.parse()?, case, out),
-        _ => Err("rows tell ROWS OUT SEEDS HOURS | rows walk GAME TRACE CAPTURES SEEDS RATE OUT | rows watch SEEDS LOOKS CASE OUT".into()),
+        _ => Err("rows tell ROWS OUT SEEDS HOURS | rows walk GAME TRACE CAPTURES SEEDS RATE OUT | rows watch SEEDS LOOKS CASE OUT | rows spread SEEDS CASE OUT".into()),
     }
 }

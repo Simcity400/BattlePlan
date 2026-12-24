@@ -3,13 +3,13 @@
     python compare.py RUST OURS OUT --rows FOLDER [--seeds N] [--hours N]                  what an hour tells
     python compare.py RUST OURS OUT --game EXE --trace TRACE --captures N [--damaged N] [--rate N]    raw reads
     python compare.py RUST OURS OUT --looks N [--seeds N]                                  what may be carried
-    any of them, with --broken LETTER for a program of ours that has a wrong value
+    python compare.py RUST OURS OUT --spreads N                                            how durations are spread
 
 RUST and OURS are the two programs (`reference.py` says how the first is made), OUT a new folder for what they write.
 
 What the recording holds after each hour must be the same on both sides, and so must every word of a refusal. How much is told may
 differ in one direction: Blood may tell fewer rows or say `same` where Rust tells rows again, never the other way round. In the third
-kind a value that was touched must not be carried by us, and what Rust carries we carry."""
+kind a value that was touched must not be carried by us, and what Rust carries we carry. The others are the same text."""
 import argparse
 import concurrent.futures
 import os
@@ -63,9 +63,8 @@ def tell(asked):
     cases = sorted(folder.glob("*.case"))
     if not cases:
         sys.exit("the Rust program made no case")
-    broken = [asked.broken] if asked.broken else []
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        ended = list(pool.map(lambda case: start(asked.ours, "tell", case, case.with_suffix(".ours"), *broken), cases))
+        ended = list(pool.map(lambda case: start(asked.ours, "tell", case, case.with_suffix(".ours")), cases))
     differ = lines = 0
     for case, done in zip(cases, ended):
         rust = case.with_suffix(".rust").read_text().splitlines()
@@ -107,9 +106,8 @@ def texts(rust, ours, what):
 def walk(asked):
     rust, ours = asked.out / "walk.rust", asked.out / "walk.ours"
     words = [asked.game, asked.trace, asked.captures, asked.damaged, asked.rate]
-    broken = [asked.broken] if asked.broken else []
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        both = [pool.submit(start, asked.rust, "walk", *words, rust), pool.submit(start, asked.ours, "walk", *words, ours, *broken)]
+        both = [pool.submit(start, asked.rust, "walk", *words, rust), pool.submit(start, asked.ours, "walk", *words, ours)]
         for done, name in zip(both, ("the Rust program", "our program")):
             must(done.result(), name)
     return texts(rust, ours, "raw reads")
@@ -118,7 +116,7 @@ def walk(asked):
 def watch(asked):
     case, rust, ours = asked.out / "watch.case", asked.out / "watch.rust", asked.out / "watch.ours"
     must(start(asked.rust, "watch", asked.seeds, asked.looks, case, rust), "the Rust program")
-    must(start(asked.ours, "watch", case, ours, *([asked.broken] if asked.broken else [])), "our program")
+    must(start(asked.ours, "watch", case, ours), "our program")
     left, right = rust.read_text().splitlines(), ours.read_text().splitlines()
     counts, differ = {}, abs(len(left) - len(right))
     for at, (one, other) in enumerate(zip(left, right)):
@@ -136,6 +134,13 @@ def watch(asked):
     return differ + (not left)
 
 
+def spreads(asked):
+    case, rust, ours = asked.out / "spread.case", asked.out / "spread.rust", asked.out / "spread.ours"
+    must(start(asked.rust, "spread", asked.spreads, case, rust), "the Rust program")
+    must(start(asked.ours, "spread", case, ours), "our program")
+    return texts(rust, ours, "spreads")
+
+
 def main():
     parser = argparse.ArgumentParser(usage=__doc__)
     parser.add_argument("rust")
@@ -150,10 +155,10 @@ def main():
     parser.add_argument("--looks", type=int)
     parser.add_argument("--seeds", type=int, default=60)
     parser.add_argument("--hours", type=int, default=60)
-    parser.add_argument("--broken")
+    parser.add_argument("--spreads", type=int)
     asked = parser.parse_args()
     asked.out.mkdir(parents=True)
-    kinds = [kind for kind, wanted in ((tell, asked.rows), (walk, asked.trace), (watch, asked.looks)) if wanted]
+    kinds = [kind for kind, wanted in ((tell, asked.rows), (walk, asked.trace), (watch, asked.looks), (spreads, asked.spreads)) if wanted]
     if not kinds:
         parser.error("say what to compare")
     sys.exit(1 if sum(kind(asked) for kind in kinds) else 0)

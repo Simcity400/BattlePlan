@@ -1,7 +1,8 @@
 /// usage: parity_k1 tell CASE OUT
 ///        parity_k1 walk GAME TRACE CAPTURES SEEDS RATE OUT
 ///        parity_k1 watch CASE OUT
-/// `rows.rs` and the files beside it say what is written. A letter behind the last word switches on one wrong value (`broken`).
+///        parity_k1 spread CASE OUT
+/// `rows.rs` and the files beside it say what is written.
 namespace parity_k1
 
 struct Failure { text: str }
@@ -13,7 +14,8 @@ pub fn main() -> u8 {
             if args.len() == 3 && args[0] == "tell" { write_file(args[2], tell(read_file(args[1])?)?)? }
             else if args.len() == 7 && args[0] == "walk" { write_file(args[6], walk(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?)?)? }
             else if args.len() == 3 && args[0] == "watch" { provide { collector.timing.Marking } { write_file(args[2], watch(read_file(args[1])?))? } }
-            else { fail Failure { text: "usage: parity_k1 tell CASE OUT | walk GAME TRACE CAPTURES SEEDS RATE OUT | watch CASE OUT" } }
+            else if args.len() == 3 && args[0] == "spread" { write_file(args[2], spread(read_file(args[1])?))? }
+            else { fail Failure { text: "usage: parity_k1 tell CASE OUT | walk GAME TRACE CAPTURES SEEDS RATE OUT | watch CASE OUT | spread CASE OUT" } }
             0
         } catch {
             Failure { text } => {
@@ -38,6 +40,10 @@ struct Cursor { at: u64 }
 fn Cursor.word(mut cursor: Cursor, bytes: [u8]) -> u32 {
     cursor.at += 4
     std.bytes.load_u32_le(bytes, cursor.at - 4)
+}
+fn Cursor.long(mut cursor: Cursor, bytes: [u8]) -> u64 {
+    cursor.at += 8
+    std.bytes.load_u64_le(bytes, cursor.at - 8)
 }
 fn Cursor.words(mut cursor: Cursor, bytes: [u8]) -> Vec<u32> {
     let count = cursor.word(bytes)
