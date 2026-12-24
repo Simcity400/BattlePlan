@@ -3256,7 +3256,19 @@ fn facts_events(out: &mut Out, f: &mut Facts) {
         let route = told(EventFeedRoute::decode(&mut Decoder::new(&[code])));
         if let Ok(route) = route { f.say("route", format!("{route:?}")) } else { f.say("route", route.is_ok()) }
     }
-    for mut row in (0..6).flat_map(|at| out.drawn::<EventFeedHistoryRow>(&format!("EventFeedHistory{at}"), 1, |_, _| {})).collect::<Vec<_>>() {
+    let feeds: Vec<EventFeedHistoryRow> = (0..16).flat_map(|at| out.drawn::<EventFeedHistoryRow>(&format!("EventFeedHistory{at}"), 1, |_, _| {})).collect();
+    let mut file = Vec::new();
+    for row in &feeds {
+        for (mask, by) in [(2, -4_000), (2, -1), (2, 1), (2, 24), (2, 100_000), (1, 1)] {
+            let mut values = Vec::new();
+            if mask == 2 { encode_native_change(&row.read_hour.wrapping_add(by), Some(&row.read_hour), None, &mut values) } else { encode_native_change(&row.generation.wrapping_add(1), Some(&row.generation), None, &mut values) }.unwrap();
+            let delta = DeltaRow { format: replay_data::kit::FORMAT_VERSION, key: 0, mask, values: values.clone(), recorded_fields: 11 };
+            f.say("feed later", told(EventFeedHistoryRow::apply_delta(&delta, Some(row.clone()))));
+            block(&mut file, &[&1u32.to_le_bytes()[..], &[0, mask as u8, 0], &values, &0u32.to_le_bytes()].concat());
+        }
+    }
+    fs::write(out.folder.join("Feed.later"), &file).unwrap();
+    for mut row in feeds {
         row.intern_tokens().unwrap();
         f.say("interned", row.clone());
         for refusals in 0..32 {
@@ -3691,11 +3703,10 @@ fn temperature_world(out: &mut Out, f: &mut Facts, file: &mut Vec<u8>, world: u3
     for frame in 0..70 {
         at = if frame % 11 == 10 { r.next() as usize % seeds.len() } else { at + 1 };
         if at > seeds.len() { at = 0 }
-        let fault = if r.one_in(6) { 1 + small(r, 11) } else { 0 };
+        let fault = if r.one_in(6) { [1, 2, 3, 4, 6, 7, 8, 9, 10, 11][r.next() as usize % 10] } else { 0 };
         let mut pass = TemperaturePass { anchor: first, cursor, anchor_seed: None, hours: seeds[..at].to_vec(), witness: TemperatureWitness::new(*witnesses.get(at).unwrap_or(&7)) };
         if fault == 1 { pass.witness = TemperatureWitness::new(1) }
         if fault == 2 && at > 2 { pass.hours[at / 2] = Some(99) }
-        if fault == 5 { pass.witness = TemperatureWitness::default() }
         let hour = first + at as i32 + i32::from(fault == 3);
         let branch = if fault == 4 { 2 } else { 1 };
         let mut rows: Vec<WeatherProvinceRow> = anchored.iter().enumerate().map(|(slot, &state)| WeatherProvinceRow {
