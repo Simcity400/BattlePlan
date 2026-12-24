@@ -1,0 +1,862 @@
+/// Outlines written as a small program for each glyph (the tables `CFF ` and `CFF2`), scaled as FreeType scales them without
+/// hints. The words of the format are in Adobe's notes 5176 and 5177.
+namespace glyph.outline
+
+/// How deep programs call each other, how many steps a glyph takes, and how many numbers wait at once. More is a damaged font.
+priv const DEEPEST_CALL: u32 = 10
+priv const MOST_STEPS: u32 = 1_000_000
+priv const MOST_WAITING: u64 = 513
+
+/// A list of byte strings.
+@derive(Copy)
+priv struct Strings { count: u32, size: u64, places: [u8], bytes: [u8] }
+
+priv fn strings_in(data: [u8], two: bool) -> Strings from { data } fails { Broken } {
+    let count = if two { u32_at(data, 0)? } else { u16_at(data, 0)?.to_u32() }
+    let head: u64 = if two { 5 } else { 3 }
+    let size = u8_at(data, head - 1)?.to_u64()
+    let list = (count.to_u64() + 1) * size
+    Strings { count, size, places: part(data, head, list) ?? data[0..0], bytes: rest(data, head + list) ?? data[0..0] }
+}
+/// The same at a place in the table, where an empty list may lack its last byte.
+priv fn strings_at(table: [u8], at: i32, two: bool) -> Strings from { table } fails { Broken } {
+    if at < 0 { fail Broken {} }
+    let data = rest(table, at.to_u64())?
+    if data.len() == (if two { 4 } else { 2 }) {
+        for byte in data { if byte != 0 { fail Broken {} } }
+        return Strings { count: 0, size: 0, places: data[0..0], bytes: data[0..0] }
+    }
+    strings_in(data, two)?
+}
+priv fn Strings.place(list: Strings, i: u64) -> u64 fails { Broken } {
+    if i > list.count.to_u64() { fail Broken {} }
+    let at: u64 = match list.size {
+        1 => u8_at(list.places, i)?.to_u64()
+        2 => u16_at(list.places, i * 2)?.to_u64()
+        3 => u24_at(list.places, i * 3)?.to_u64()
+        4 => u32_at(list.places, i * 4)?.to_u64()
+        _ => 0
+    }
+    if at == 0 { fail Broken {} }
+    at - 1
+}
+priv fn Strings.get(list: Strings, i: u64) -> [u8] from { list } fails { Broken } {
+    let start = list.place(i)?
+    let end = list.place(i + 1)?
+    if end < start { fail Broken {} }
+    part(list.bytes, start, end - start)?
+}
+/// A routine by the number that calls it: the numbers count from the middle of the list.
+priv fn Strings.routine(list: Strings, number: i32) -> [u8] from { list } fails { Broken } {
+    let middle: i64 = if list.count < 1240 { 107 } else if list.count < 33900 { 1131 } else { 32768 }
+    let at = number.to_i64() + middle
+    if at < 0 { fail Broken {} }
+    list.get(at.to_u64())?
+}
+/// Where the bytes behind the list begin.
+priv fn Strings.after(list: Strings, two: bool) -> u64 fails { Broken } {
+    if list.count == 0 { return if two { 4 } else { 2 } }
+    (if two { 5 } else { 3 }) + list.places.len() + list.place(list.count.to_u64())?
+}
+
+/// The numbers that wait for the next command, whole ones and 16.16. One that was taken away still lies there, where a program
+/// that asks for more than it has finds it.
+priv struct Waiting { values: Vec<i32>, fixed: Vec<bool>, count: u64 }
+
+priv fn no_numbers() -> Waiting { Waiting { values: [0 for _ in 0..MOST_WAITING], fixed: [false for _ in 0..MOST_WAITING], count: 0 } }
+priv fn Waiting.push(mut w: Waiting, value: i32, fixed: bool) fails { Broken } {
+    if w.count == MOST_WAITING { fail Broken {} }
+    w.values[w.count] = value
+    w.fixed[w.count] = fixed
+    w.count += 1
+}
+priv fn Waiting.whole_at(w: Waiting, i: u64) -> i32 fails { Broken } {
+    if i >= MOST_WAITING { return 0 }
+    if w.fixed[i] { fail Broken {} }
+    w.values[i]
+}
+@overflow(wrap)
+priv fn Waiting.fixed_at(w: Waiting, i: u64) -> i32 { if i >= MOST_WAITING { 0 } else if w.fixed[i] { w.values[i] } else { w.values[i] << 16 } }
+/// The same, 0 behind the last number.
+priv fn Waiting.fixed_or_0(w: Waiting, i: u64) -> i32 { if i < w.count { w.fixed_at(i) } else { 0 } }
+priv fn Waiting.pop(mut w: Waiting) -> u64 {
+    if w.count > 0 { w.count -= 1 }
+    w.count
+}
+priv fn Waiting.pop_whole(mut w: Waiting) -> i32 fails { Broken } {
+    let at = w.pop()
+    w.whole_at(at)?
+}
+priv fn Waiting.pop_fixed(mut w: Waiting) -> i32 {
+    let at = w.pop()
+    w.fixed_at(at)
+}
+
+/// How much each change of a list counts at a place on the axes, up to the first damaged one.
+priv struct Shares { count: u64, known: Vec<i32> }
+
+priv fn shares_of(store: [u8], list: u16, place: [i16]) -> Shares fails { Broken } {
+    let data = changes_of(store, list)? ?? { fail Broken {} }
+    let (axes, areas) = regions_of(store)?
+    let count = listed(data)?
+    let known: Vec<i32> = []
+    for i in 0..count {
+        let axis = if axes == 0 { Option<[u8]>.None } else { (try part(areas, u16_at(data, 6 + i * 2)?.to_u64() * axes, axes)).ok() }
+        if axis is .Some(axis) { known.push(in_region(axis, place)) } else { break }
+    }
+    if known.len() < count && known.len() < 16 { fail Broken {} }
+    Shares { count, known }
+}
+
+/// Changes the numbers that wait by the changes that wait behind them.
+priv fn Waiting.blend(mut w: Waiting, shares: Shares) fails { Broken } {
+    let wanted = w.pop_whole()?
+    if wanted < 0 || wanted.to_u64() > w.count { fail Broken {} }
+    let targets = wanted.to_u64()
+    let all = targets * (shares.count + 1)
+    if all > w.count { fail Broken {} }
+    let start = w.count - all
+    for i in start..w.count {
+        w.values[i] = w.fixed_at(i)
+        w.fixed[i] = true
+    }
+    for i in 0..shares.count {
+        if i >= shares.known.len() { fail Broken {} }
+        let share = shares.known[i]
+        if share == 0 { continue }
+        for at in 0..targets {
+            let change = fixed_mul(w.values[start + targets + shares.count * at + i], share)
+            w.values[start + at] = wrapping(w.values[start + at], change)
+        }
+    }
+    w.count = start + targets
+}
+
+/// A whole number that begins with `first`.
+priv fn read_whole(bytes: [u8], mut at: u64, first: u8) -> i32 fails { Broken } {
+    let from = at
+    if first >= 32 && first <= 246 { return first.to_i32() - 139 }
+    if first >= 247 && first <= 250 {
+        at += 1
+        return (first.to_i32() - 247) * 256 + u8_at(bytes, from)?.to_i32() + 108
+    }
+    if first >= 251 && first <= 254 {
+        at += 1
+        return -(first.to_i32() - 251) * 256 - u8_at(bytes, from)?.to_i32() - 108
+    }
+    if first == 28 {
+        at += 2
+        return i16_at(bytes, from)?.to_i32()
+    }
+    if first != 29 { fail Broken {} }
+    at += 4
+    u32_at(bytes, from)?.to_i32()
+}
+
+/// A number written out in tens: `sign * digits * 10^power`, with so many digits before and behind the point. `limit` is what
+/// stands in for one with a power that is too large.
+priv struct Tens { digits: i32, sign: i32, power: i32, before: i32, behind: i32, limit: Option<i32> }
+
+priv const TENS: [i32; 10] = [1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000]
+priv const MOST_DIGITS: i32 = 0xccc_cccc
+
+/// Each byte holds two signs: digits, `a` the point, `b` and `c` the power and its minus, `e` minus, all others the end.
+priv fn read_tens(bytes: [u8], mut at: u64) -> Tens fails { Broken } {
+    let found = Tens { digits: 0, sign: 1, power: 0, before: 0, behind: 0, limit: .None }
+    let (powers, power_sign, shift) = (0i32, 1i32, 0i32)
+    // Where in the number: before the point, behind it, in the power.
+    let phase: u32 = 0
+    loop {
+        let byte = u8_at(bytes, at)?
+        at += 1
+        let ended = false
+        for sign in [byte >> 4, byte & 15] {
+            if ended { continue }
+            let digit = sign.to_i32()
+            if sign <= 9 {
+                if phase == 2 {
+                    if powers > 1000 { return Tens { limit: .Some(if power_sign < 0 { 0 } else { 0x7fff_ffff }), ..found } }
+                    powers = powers * 10 + digit
+                } else if phase == 1 {
+                    if digit == 0 && found.digits == 0 { shift -= 1 }
+                    else if found.digits < MOST_DIGITS && found.behind < 9 {
+                        found.digits = found.digits * 10 + digit
+                        found.behind += 1
+                    }
+                } else if found.digits >= MOST_DIGITS { shift += 1 }
+                else if digit != 0 || found.digits != 0 {
+                    found.digits = found.digits * 10 + digit
+                    found.before += 1
+                }
+            } else if phase == 0 && sign == 14 { found.sign = -1 }
+            else if phase == 0 && sign == 10 { phase = 1 }
+            else if phase < 2 && (sign == 11 || sign == 12) {
+                phase = 2
+                if sign == 12 { power_sign = -1 }
+            } else { ended = true }
+        }
+        if ended { break }
+    }
+    found.power = powers * power_sign + shift
+    found
+}
+
+/// The number as 16.16 and a power of ten beside it, which keeps the digits of a very small one.
+@overflow(wrap)
+priv fn scaled(tens: Tens) -> (i32, i32) fails { Broken } {
+    if tens.limit is .Some(limit) { return (limit, 0) }
+    if tens.digits == 0 { return (0, 0) }
+    let number = tens.digits
+    let digits = tens.behind + tens.before
+    let power = tens.power + tens.before
+    if digits <= 5 {
+        if number > 0x7fff { return (fixed_div(number, 10) * tens.sign, power - digits + 1) }
+        if power > 0 {
+            let wider = std.num.min(power, 5)
+            let shift = wider - digits
+            if shift > 0 {
+                power -= wider
+                number *= TENS[shift.to_u64()]
+                if number > 0x7fff {
+                    number /= 10
+                    power += 1
+                }
+            } else { power -= digits }
+        } else { power -= digits }
+        return ((number << 16) * tens.sign, power)
+    }
+    if digits > 14 { fail Broken {} }
+    let below = digits.to_u64() - 5
+    if number / TENS[below] > 0x7fff { (fixed_div(number, TENS[below + 1]) * tens.sign, power - 4) } else { (fixed_div(number, TENS[below]) * tens.sign, power - 5) }
+}
+
+/// Turns and stretches a font's own units. `scale` is how many of them make the size of a letter.
+@derive(Copy, Eq)
+priv struct Matrix { xx: i32, yx: i32, xy: i32, yy: i32, dx: i32, dy: i32, scale: i32 }
+
+priv fn read_scaled(bytes: [u8], mut at: u64) -> (i32, i32) fails { Broken } {
+    let first = u8_at(bytes, at)?
+    at += 1
+    if first == 30 { return scaled(read_tens(bytes, mut at)?)? }
+    let number = read_whole(bytes, mut at, first)?
+    if number <= 0x7fff { return (wide(number), 0) }
+    let digits: u64 = 10
+    for i in 5..10u64 { if digits == 10 && number < TENS[i] { digits = i } }
+    let power = if number - TENS[digits - 5] > 0x7fff { digits - 4 } else { digits - 5 }
+    (fixed_div(number, TENS[power]), power.to_i32())
+}
+@overflow(wrap)
+priv fn wide(number: i32) -> i32 { number << 16 }
+
+@overflow(wrap)
+priv fn read_matrix(bytes: [u8], mut at: u64) -> Matrix fails { Broken } {
+    let values: Vec<i32> = []
+    let powers: Vec<i32> = []
+    let (highest, lowest) = (-1000i32, 1000i32)
+    for _ in 0..6u64 {
+        let (value, power) = read_scaled(bytes, mut at)?
+        if value != 0 {
+            highest = std.num.max(highest, power)
+            lowest = std.num.min(lowest, power)
+        }
+        values.push(value)
+        powers.push(power)
+    }
+    if highest < -9 || highest > 0 || highest - lowest > 9 { fail Broken {} }
+    for i in 0..6u64 {
+        let value = values[i]
+        if value == 0 { continue }
+        let below = TENS[(highest - powers[i]).to_u64()]
+        let half = below >> 1
+        values[i] = if value < 0 { (if -0x7fff_ffff - 1 + half < value { value - half } else { -0x7fff_ffff - 1 }) / below }
+            else { (if 0x7fff_ffff - half > value { value + half } else { 0x7fff_ffff }) / below }
+    }
+    if is_flat(values[0], values[1], values[2], values[3]) { fail Broken {} }
+    Matrix { xx: values[0], yx: values[1], xy: values[2], yy: values[3], dx: values[4], dy: values[5], scale: TENS[(-highest).to_u64()] }
+}
+
+/// Whether a matrix squeezes every glyph to a line.
+priv fn is_flat(xx: i32, yx: i32, xy: i32, yy: i32) -> bool {
+    let (a, b, c, d) = (xx.to_i64(), yx.to_i64(), xy.to_i64(), yy.to_i64())
+    let bits = a.unsigned_abs() | b.unsigned_abs() | c.unsigned_abs() | d.unsigned_abs()
+    if bits == 0 || bits > 0x7fff_ffff { return true }
+    let highest: u32 = 0
+    while bits >> (highest + 1) != 0 { highest += 1 }
+    if highest > 12 {
+        let shift = (highest - 12).to_i64()
+        a >>= shift
+        b >>= shift
+        c >>= shift
+        d >>= shift
+    }
+    let area = a * d - c * b
+    32 * (if area < 0 { -area } else { area }) <= a * a + c * c + b * b + d * d
+}
+
+/// The same matrix with a height of 1.
+priv fn Matrix.upright(m: Matrix) -> Matrix {
+    let height = distance(0, if m.yy != 0 { m.yy } else { m.yx })
+    if height == ONE { return Matrix { dx: m.dx >> 16, dy: m.dy >> 16, ..m } }
+    Matrix { xx: fixed_div(m.xx, height), yx: fixed_div(m.yx, height), xy: fixed_div(m.xy, height), yy: fixed_div(m.yy, height), dx: fixed_div(m.dx, height) >> 16, dy: fixed_div(m.dy, height) >> 16, scale: fixed_div(m.scale, height) }
+}
+
+@overflow(wrap)
+priv fn distance(from: i32, to: i32) -> i32 { if to - from < 0 { from - to } else { to - from } }
+
+/// First `b`, then `a`.
+@overflow(wrap)
+priv fn both(a: Matrix, b: Matrix) -> Matrix {
+    let scaling = if a.scale > 1 && b.scale > 1 { std.num.min(a.scale, b.scale) } else { 1 }
+    let one = scaling << 16
+    let joined = Matrix {
+        xx: mul_div(a.xx, b.xx, one) + mul_div(a.xy, b.yx, one)
+        yx: mul_div(a.yx, b.xx, one) + mul_div(a.yy, b.yx, one)
+        xy: mul_div(a.xx, b.xy, one) + mul_div(a.xy, b.yy, one)
+        yy: mul_div(a.yx, b.xy, one) + mul_div(a.yy, b.yy, one)
+        dx: mul_div(b.dx, a.xx, one) + mul_div(b.dy, a.xy, one)
+        dy: mul_div(b.dx, a.yx, one) + mul_div(b.dy, a.yy, one)
+        scale: mul_div(b.scale, a.scale, scaling)
+    }
+    joined.upright()
+}
+
+/// What a dictionary says about drawing. The places count from the start of the table.
+@derive(Copy)
+priv struct Entries {
+    programs: Option<i32>
+    parts: Option<i32>
+    choice: Option<i32>
+    private_place: Option<(i32, i32)>
+    matrix: Option<Matrix>
+    changes: Option<i32>
+    letters: Option<i32>
+    numbered: bool
+    routines: Option<i32>
+    list: u16
+}
+
+/// An entry is some numbers and then its name, two bytes for the names from 256.
+priv fn read_entries(dict: [u8], changes: Option<[u8]>, place: [i16]) -> Entries fails { Broken } {
+    let shares: Option<Shares> = if changes is .Some(store) { Option.Some(shares_of(store, 0, place)?) } else { .None }
+    let found = Entries { programs: .None, parts: .None, choice: .None, private_place: .None, matrix: .None, changes: .None, letters: .None, numbered: false, routines: .None, list: 0 }
+    let numbers = no_numbers()
+    let (at, entry) = (0u64, 0u64)
+    while at < dict.len() {
+        let first = dict[at]
+        at += 1
+        if first == 28 || first == 29 || (first >= 32 && first <= 254) {
+            let number = read_whole(dict, mut at, first)?
+            numbers.push(number, false)?
+            continue
+        }
+        if first == 30 {
+            // No entry that matters here takes such a number, and one that expects a whole number refuses it.
+            let _ = read_tens(dict, mut at)?
+            numbers.push(0, true)?
+            continue
+        }
+        let name = first.to_u32()
+        if first == 12 {
+            name = 256 + u8_at(dict, at)?.to_u32()
+            at += 1
+        }
+        if (name >= 25 && name < 256) || name == 271 || name == 272 || (name > 279 && name < 286) || name > 294 {
+            numbers.count = 0
+            continue
+        }
+        if name == 22 || name == 23 {
+            let .Some(store) = changes else { fail Broken {} }
+            if name == 23 {
+                if shares is .Some(now) { numbers.blend(now)? }
+                continue
+            }
+            shares = .Some(shares_of(store, numbers.whole_at(0)?.to_u16(), place)?)
+        }
+        if name == 263 {
+            numbers.count = 0
+            let start = entry
+            if (try read_matrix(dict, mut start)).ok() is .Some(matrix) { found.matrix = .Some(matrix) }
+            continue
+        }
+        match name {
+            17 => found.programs = .Some(numbers.pop_whole()?)
+            292 => found.parts = .Some(numbers.pop_whole()?)
+            293 => found.choice = .Some(numbers.pop_whole()?)
+            18 => {
+                let len = numbers.whole_at(0)?
+                found.private_place = .Some((numbers.whole_at(1)?, len))
+            }
+            24 => found.changes = .Some(numbers.pop_whole()?)
+            15 => found.letters = .Some(numbers.pop_whole()?)
+            286 => {
+                let _ = numbers.whole_at(0)?
+                let _ = numbers.whole_at(1)?
+                found.numbered = true
+            }
+            19 => found.routines = .Some(numbers.pop_whole()?)
+            22 => found.list = numbers.pop_whole()?.to_u16()
+            0 | 1 | 2 | 3 | 4 | 13 | 16 | 256 | 257 | 261 | 262 | 270 | 273 | 275 | 276 | 277 | 278 | 289 | 290 | 291 | 294 => { let _ = numbers.pop_whole()? }
+            6 | 7 | 8 | 9 | 268 | 269 => if numbers.count > 1 { for i in 0..numbers.count { numbers.fixed[i] = true } }
+            _ => {}
+        }
+        numbers.count = 0
+        entry = at
+    }
+    found
+}
+
+/// The table with its lists found.
+@derive(Copy)
+priv struct Book { table: [u8], two: bool, programs: Strings, routines: Strings, parts: Strings, top: Entries, changes: Option<[u8]> }
+
+priv fn read_book(table: [u8], two: bool) -> Book from { table } fails { Broken } {
+    let none = Strings { count: 0, size: 0, places: table[0..0], bytes: table[0..0] }
+    let at = std.num.max(u8_at(table, 2)?.to_u64(), if two { 5 } else { 4 })
+    let dict: [u8] = table[0..0]
+    if two {
+        let len = u16_at(table, 3)?.to_u64()
+        dict = part(table, at, len) ?? table[0..0]
+        at += len
+    } else {
+        let names = strings_in(rest(table, at)?, false)?
+        at += names.after(false)?
+        let tops = strings_in(rest(table, at)?, false)?
+        let (start, end) = (tops.place(0)?, tops.place(1)?)
+        if end < start { fail Broken {} }
+        dict = part(table, at + 3 + tops.places.len() + start, end - start)?
+        at += tops.after(false)?
+        let words = strings_in(rest(table, at)?, false)?
+        at += words.after(false)?
+    }
+    let routines = strings_in(rest(table, at) ?? table[0..0], two)?
+    let top = read_entries(dict, .None, [])?
+    let changes: Option<[u8]> = .None
+    if two && top.changes is .Some(at) {
+        if at < 0 { fail Broken {} }
+        let store = rest(table, at.to_u64() + 2)?
+        let _ = part(store, 0, 8)?
+        changes = .Some(store)
+    }
+    if top.choice is .Some(at) {
+        if at < 0 { fail Broken {} }
+        let form = u8_at(table, at.to_u64())?
+        if form != 0 && form != 3 && form != 4 { fail Broken {} }
+        let _ = part(table, at.to_u64(), if form == 0 { 1 } else if form == 3 { 5 } else { 9 })?
+    }
+    Book {
+        table, two, routines, changes
+        programs: if top.programs is .Some(at) { strings_at(table, at, two)? } else { none }
+        parts: if top.parts is .Some(at) { strings_at(table, at, two)? } else { none }
+        top: Entries { matrix: if top.matrix is .Some(matrix) { Option.Some(matrix.upright()) } else { .None }, ..top }
+    }
+}
+
+/// Which part of the font a glyph belongs to, 0 where the table does not say.
+priv fn Book.part_of(book: Book, glyph: u32) -> u64 {
+    let .Some(at) = book.top.choice else { return 0 }
+    let list = rest(book.table, at.to_u64()) ?? { return 0 }
+    let form = u8_at(list, 0) ?? 0
+    if form == 0 { return (u8_at(list, 1 + glyph.to_u64()) ?? 0).to_u64() }
+    let four = form == 4
+    let count: u64 = if four { (u32_at(list, 1) ?? 0).to_u64() } else { (u16_at(list, 1) ?? 0).to_u64() }
+    let (head, size): (u64, u64) = if four { (5, 6) } else { (3, 3) }
+    if (try part(list, head, count * size)).ok() is .None { return 0 }
+    let (low, high) = (0u64, count)
+    while low < high {
+        let middle = (low + high) / 2
+        if first_glyph(list, head + middle * size, four) <= glyph { low = middle + 1 } else { high = middle }
+    }
+    // Behind the last range stands the number of glyphs.
+    if low == 0 || glyph >= first_glyph(list, head + count * size, four) { return 0 }
+    let at = head + (low - 1) * size
+    if four { (u16_at(list, at + 4) ?? 0).to_u64() } else { (u8_at(list, at + 2) ?? 0).to_u64() }
+}
+
+priv fn first_glyph(list: [u8], at: u64, four: bool) -> u32 { if four { u32_at(list, at) ?? 0 } else { (u16_at(list, at) ?? 0).to_u32() } }
+
+/// Adobe's standard letters by code: the codes from the first to the second are the letters from the third on.
+priv const STANDARD_LETTERS: [(u32, u32, u32); 15] = [
+    (32, 126, 1), (161, 175, 96), (177, 180, 111), (182, 189, 115), (191, 191, 123), (193, 200, 124), (202, 203, 132), (205, 208, 134),
+    (225, 225, 138), (227, 227, 139), (232, 235, 140), (241, 241, 144), (245, 245, 145), (248, 251, 146), (256, 256, 0),
+]
+
+/// The program of a standard letter.
+priv fn Book.letter(book: Book, code: i32) -> [u8] from { book } fails { Broken } {
+    if book.two || code < 0 || code > 255 { fail Broken {} }
+    let letter: u32 = 0
+    for (first, last, to) in STANDARD_LETTERS { if code.to_u32() >= first && code.to_u32() <= last { letter = to + code.to_u32() - first } }
+    let at = book.top.letters ?? 0
+    // The two lists of letters for experts have no accents to set.
+    if !book.top.numbered && (at == 1 || at == 2) { fail Broken {} }
+    let glyph = letter
+    if !book.top.numbered && at > 2 && (try rest(book.table, at.to_u64())).ok() is .Some(list) {
+        let form = u8_at(list, 0) ?? 255
+        if form <= 2 && letter != 0 { glyph = glyph_of_letter(list, form, letter)? }
+    }
+    if glyph == letter && letter > 228 { fail Broken {} }
+    book.programs.get(glyph.to_u64())?
+}
+priv fn glyph_of_letter(list: [u8], form: u8, letter: u32) -> u32 fails { Broken } {
+    let (at, glyph) = (1u64, 1u32)
+    loop {
+        let first = u16_at(list, at)?.to_u32()
+        let more: u32 = if form == 0 { 0 } else if form == 1 { u8_at(list, at + 2)?.to_u32() } else { u16_at(list, at + 2)?.to_u32() }
+        if letter >= first && letter <= first + more { return glyph + (letter - first) }
+        glyph += more + 1
+        at += if form == 0 { 2 } else if form == 1 { 3 } else { 4 }
+    }
+}
+
+/// How the next point follows from the one before.
+@derive(Copy, Eq)
+priv enum Way {
+    /// Across and up, or up and then across.
+    Both
+    Swapped
+    Up
+    Across
+    /// Across, and up or down to where the curves began.
+    Home
+    /// In the direction in which the curves went farther; the other way it goes to where they began.
+    Farther
+}
+
+/// What is held back until it is clear that it draws something.
+@derive(Copy)
+priv enum Held { Nothing, Move(i32, i32), Line(i32, i32), Curve(i32, i32, i32, i32, i32, i32) }
+
+/// What a glyph's program calls and reads.
+@derive(Copy)
+priv struct Source { book: Book, own: Strings, place: [i16] }
+
+/// A glyph being drawn. Points are 16.16, in font units.
+priv struct Drawing {
+    shares: Option<Shares>
+    matrix: Option<Matrix>
+    scale: Option<i32>
+    numbers: Waiting
+    next: u64
+    x: i32
+    y: i32
+    stems: u64
+    steps: u32
+    open: bool
+    accented: bool
+    held: Held
+    begun: bool
+    start: (i32, i32)
+}
+
+priv fn post_script(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
+    let second = (try read_book(font.cff2, true)).ok()
+    let book = if second is .Some(_) { second ?? { fail Broken {} } } else { read_book(font.cff, false)? }
+    let entries: Option<Entries> = if book.parts.count > 0 { Option.Some(read_entries(book.parts.get(book.part_of(glyph))?, .None, [])?) } else { .None }
+    // A glyph's part has to say where its private entries are; a font in one piece may have none.
+    let (at, len): (i32, i32) = if entries is .Some(entries) { entries.private_place ?? { fail Broken {} } } else { book.top.private_place ?? (0, 0) }
+    if at < 0 || len < 0 { fail Broken {} }
+    let own = read_entries(part(book.table, at.to_u64(), len.to_u64())?, book.changes, place)?
+    let none = Strings { count: 0, size: 0, places: book.table[0..0], bytes: book.table[0..0] }
+    let routines = none
+    if own.routines is .Some(offset) {
+        if offset < 0 || offset > 0x7fff_ffff - at { fail Broken {} }
+        routines = strings_at(book.table, at + offset, book.two)?
+    }
+    let units = font.units_per_em.to_i32()
+    let scale: Option<i32> = if units > 0 { Option.Some(fixed_div((size * 64.0).to_i32(), units)) } else { .None }
+    let below: Option<Matrix> = if entries is .Some(entries) { entries.matrix } else { .None }
+    let matrix = book.top.matrix
+    if below is .Some(below) { matrix = .Some(if matrix is .Some(top) { both(top, below) } else { below.upright() }) }
+    if matrix is .Some(one) {
+        if one.scale != units { scale = .Some(mul_div(scale ?? 64 * ONE, units, one.scale)) }
+        if one.xx == ONE && one.yx == 0 && one.xy == 0 && one.yy == ONE && one.dx == 0 && one.dy == 0 { matrix = .None }
+    }
+    let program = book.programs.get(glyph.to_u64())?
+    let list: Option<Shares> = if book.changes is .Some(store) { Option.Some(shares_of(store, own.list, place)?) } else { .None }
+    let d = Drawing { shares: list, matrix, scale, numbers: no_numbers(), next: 0, x: 0, y: 0, stems: 0, steps: 0, open: false, accented: false, held: .Nothing, begun: false, start: (0, 0) }
+    let source = Source { book, own: routines, place }
+    let ended = d.run(source, program, 0, mut path)?
+    if !ended { let _ = d.obey(source, 14, program[0..0], 0, 0, mut path)? }
+    if d.open { d.close(mut path) }
+}
+
+/// Runs a program. Returns whether it says itself that the glyph ends.
+priv fn Drawing.run(mut d: Drawing, source: Source, program: [u8], depth: u32, mut path: Path) -> bool fails { Broken } {
+    if depth > DEEPEST_CALL { fail Broken {} }
+    let at: u64 = 0
+    let ended = false
+    while at < program.len() {
+        d.steps += 1
+        if d.steps > MOST_STEPS { fail Broken {} }
+        let first = program[at]
+        at += 1
+        if first == 28 || (first >= 32 && first <= 254) {
+            let number = read_whole(program, mut at, first)?
+            d.numbers.push(number, false)?
+        } else if first == 255 {
+            d.numbers.push(u32_at(program, at)?.to_i32(), true)?
+            at += 4
+        } else {
+            let command = first.to_u32()
+            if first == 12 {
+                command = if at < program.len() { 256 + program[at].to_u32() } else { 0 }
+                at += 1
+            }
+            if command == 14 { ended = true }
+            at = d.obey(source, command, program, at, depth, mut path)? ?? { break }
+        }
+    }
+    ended
+}
+
+/// Carries out one command. Returns where the program goes on, `.None` where it ends.
+priv fn Drawing.obey(mut d: Drawing, source: Source, command: u32, program: [u8], at: u64, depth: u32, mut path: Path) -> Option<u64> fails { Broken } {
+    let count = d.numbers.count
+    match command {
+        // Lines that hints refer to, and the hints themselves. Only their number matters: a hint has one bit for each line.
+        1 | 3 | 18 | 23 => d.stems += count / 2
+        19 | 20 => {
+            d.stems += count / 2
+            let len = (d.stems + 7) / 8
+            let _ = part(program, at, len)?
+            d.clear()
+            return .Some(at + len)
+        }
+        // Moves.
+        21 | 22 | 4 => {
+            let up = if command == 22 { 0 } else { d.numbers.pop_fixed() }
+            let across = if command == 4 { 0 } else { d.numbers.pop_fixed() }
+            d.x = wrapping(d.x, across)
+            d.y = wrapping(d.y, up)
+            if d.open { d.close(mut path) }
+            d.open = true
+            d.move_pen()
+        }
+        // Lines.
+        5 => d.lines(count, mut path)
+        6 | 7 => for i in 0..count {
+            let by = d.numbers.fixed_at(i)
+            if (command == 6) == (i % 2 == 0) { d.x = wrapping(d.x, by) } else { d.y = wrapping(d.y, by) }
+            d.line_pen(mut path)
+        }
+        // Curves, and curves mixed with lines.
+        8 | 24 => {
+            while count >= d.next + 6 { d.curves([.Both, .Both, .Both], mut path) }
+            if command == 24 { d.lines(d.next + 1, mut path) }
+        }
+        25 => {
+            while count > d.next + 6 { d.lines(d.next + 1, mut path) }
+            while count >= d.next + 6 { d.curves([.Both, .Both, .Both], mut path) }
+        }
+        26 | 27 => {
+            let end = count - (count & 2)
+            d.next = count - end
+            while d.next < end {
+                if (end - d.next) % 2 == 1 {
+                    let by = d.numbers.fixed_at(d.next)
+                    if command == 26 { d.x = wrapping(d.x, by) } else { d.y = wrapping(d.y, by) }
+                    d.next += 1
+                }
+                if command == 26 { d.curves([.Up, .Both, .Up], mut path) } else { d.curves([.Across, .Both, .Across], mut path) }
+            }
+        }
+        30 | 31 => {
+            let end = count - (count & 2)
+            d.next = count - end
+            let across = command == 31
+            while d.next < end {
+                let last = end - d.next == 5
+                if across { d.curves([.Across, .Both, if last { Way.Swapped } else { .Up }], mut path) } else { d.curves([.Up, .Both, if last { Way.Both } else { .Across }], mut path) }
+                across = !across
+            }
+        }
+        290 => d.curves([.Across, .Both, .Across, .Across, .Home, .Across], mut path)
+        291 => d.curves([.Both, .Both, .Both, .Both, .Both, .Both], mut path)
+        292 => d.curves([.Both, .Both, .Across, .Across, .Both, .Home], mut path)
+        293 => d.curves([.Both, .Both, .Both, .Both, .Both, .Farther], mut path)
+        // Other programs.
+        10 | 29 => {
+            let number = d.numbers.pop_whole()?
+            let called: [u8] = if command == 10 { source.own.routine(number)? } else { source.book.routines.routine(number)? }
+            let _ = d.run(source, called, depth + 1, mut path)?
+            return .Some(at)
+        }
+        11 => return .None
+        14 => {
+            if count > 1 { d.accent(source, false, depth, mut path)? }
+            return .None
+        }
+        262 => {
+            d.accent(source, true, depth, mut path)?
+            return .Some(at)
+        }
+        // Changes with the place on the axes.
+        15 => {
+            let .Some(store) = source.book.changes else { fail Broken {} }
+            let list = d.numbers.pop_whole()?.to_u16()
+            d.shares = .Some(shares_of(store, list, source.place)?)
+            return .Some(at)
+        }
+        16 => {
+            let .Some(now) = d.shares else { fail Broken {} }
+            d.numbers.blend(now)?
+            return .Some(at)
+        }
+        268 => {
+            let below = d.numbers.pop_fixed()
+            let above = d.numbers.pop_fixed()
+            d.numbers.push(fixed_div(above, below), true)?
+            return .Some(at)
+        }
+        // What only the older Type 1 programs mean by these.
+        272 => {
+            let _ = d.numbers.pop_whole()?
+            let dropped = d.numbers.pop_whole()?
+            d.numbers.count = if dropped < 0 { 0 } else { d.numbers.count.saturating_sub(dropped.to_u64()) }
+            return .Some(at)
+        }
+        13 | 256 | 263 | 273 | 289 => return .Some(at)
+        _ => {}
+    }
+    d.clear()
+    .Some(at)
+}
+
+priv fn Drawing.clear(mut d: Drawing) {
+    d.numbers.count = 0
+    d.next = 0
+}
+
+/// A letter and an accent on it, both standard letters. The accent is drawn first unless the program names the command for it.
+priv fn Drawing.accent(mut d: Drawing, source: Source, named: bool, depth: u32, mut path: Path) fails { Broken } {
+    if d.accented { fail Broken {} }
+    d.accented = true
+    let accent_code = d.numbers.pop_whole()?
+    let base_code = d.numbers.pop_whole()?
+    let accent = source.book.letter(accent_code)?
+    let base = source.book.letter(base_code)?
+    let up = d.numbers.pop_fixed()
+    let across = d.numbers.pop_fixed()
+    let (x, y): (i32, i32) = if named { (0, 0) } else { (d.x, d.y) }
+    if named { d.letter(source, base, x, y, depth, mut path)? }
+    d.letter(source, accent, across, up, depth, mut path)?
+    if !named { d.letter(source, base, x, y, depth, mut path)? }
+    d.accented = false
+}
+priv fn Drawing.letter(mut d: Drawing, source: Source, program: [u8], x: i32, y: i32, depth: u32, mut path: Path) fails { Broken } {
+    d.clear()
+    d.stems = 0
+    d.x = x
+    d.y = y
+    let _ = d.run(source, program, depth + 1, mut path)?
+}
+
+/// Lines to points given in pairs, from the next number up to `end`.
+priv fn Drawing.lines(mut d: Drawing, end: u64, mut path: Path) {
+    while d.next < end {
+        d.x = wrapping(d.x, d.numbers.fixed_or_0(d.next))
+        d.y = wrapping(d.y, d.numbers.fixed_or_0(d.next + 1))
+        d.next += 2
+        d.line_pen(mut path)
+    }
+}
+
+/// A curve for every three points.
+priv fn Drawing.curves(mut d: Drawing, ways: [Way], mut path: Path) {
+    let (from_x, from_y) = (d.x, d.y)
+    if !d.open { d.begin() }
+    let points: Vec<i32> = []
+    for way in ways {
+        let one = d.numbers.fixed_at(d.next)
+        let two = d.numbers.fixed_at(d.next + 1)
+        d.next += if way == .Both || way == .Swapped { 2 } else { 1 }
+        match way {
+            .Both => {
+                d.x = wrapping(d.x, one)
+                d.y = wrapping(d.y, two)
+            }
+            .Swapped => {
+                d.y = wrapping(d.y, one)
+                d.x = wrapping(d.x, two)
+            }
+            .Up => d.y = wrapping(d.y, one)
+            .Across => d.x = wrapping(d.x, one)
+            .Home => {
+                d.x = wrapping(d.x, one)
+                d.y = from_y
+            }
+            .Farther => if distance(from_x, d.x) > distance(from_y, d.y) {
+                d.x = wrapping(d.x, one)
+                d.y = from_y
+            } else {
+                d.y = wrapping(d.y, one)
+                d.x = from_x
+            }
+        }
+        let (x, y) = d.shown(d.x, d.y)
+        points.push(x)
+        points.push(y)
+        if points.len() == 6 {
+            d.flush(false, mut path)
+            d.held = .Curve(points[0], points[1], points[2], points[3], points[4], points[5])
+            points.clear()
+        }
+    }
+}
+
+/// A point in 16.16 pixels. The detour over whole numbers is FreeType's, and so is its loss.
+@overflow(wrap)
+priv fn Drawing.shown(d: Drawing, x: i32, y: i32) -> (i32, i32) {
+    let a = fixed_mul(x, 0x400) >> 10
+    let b = fixed_mul(y, 0x400) >> 10
+    if d.matrix is .Some(m) {
+        let turned = fixed_mul(m.xx, a) + fixed_mul(m.xy, b) + m.dx
+        b = fixed_mul(m.yx, a) + fixed_mul(m.yy, b) + m.dy
+        a = turned
+    }
+    if d.scale is .Some(scale) { (fixed_mul(a, scale) << 10, fixed_mul(b, scale) << 10) } else { (a << 16, b << 16) }
+}
+
+/// A program that draws without a move begins at 0.
+priv fn Drawing.begin(mut d: Drawing) {
+    let (x, y) = d.shown(0, 0)
+    d.held = .Move(x, y)
+    d.open = true
+}
+priv fn Drawing.move_pen(mut d: Drawing) {
+    let (x, y) = d.shown(d.x, d.y)
+    d.held = .Move(x, y)
+}
+/// A line to where the pen is already is left out.
+priv fn Drawing.line_pen(mut d: Drawing, mut path: Path) {
+    if !d.open { d.begin() }
+    let (x, y) = d.shown(d.x, d.y)
+    let there = match d.held {
+        .Nothing => false
+        .Move(a, b) => a == x && b == y
+        .Line(a, b) => a == x && b == y
+        .Curve(_, _, _, _, a, b) => a == x && b == y
+    }
+    if there { return }
+    d.flush(false, mut path)
+    d.held = .Line(x, y)
+}
+/// At the end of a contour a move draws nothing, and a line back to its start is the closing one.
+priv fn Drawing.flush(mut d: Drawing, closing: bool, mut path: Path) {
+    match d.held {
+        .Nothing => {}
+        .Move(x, y) => if !closing {
+            d.begun = true
+            d.start = (x, y)
+            move_to(mut path, as_float(x), as_float(y))
+        }
+        .Line(x, y) => if !closing || d.start != (x, y) { line_to(mut path, as_float(x), as_float(y)) }
+        .Curve(a, b, c, e, x, y) => cubic_to(mut path, as_float(a), as_float(b), as_float(c), as_float(e), as_float(x), as_float(y))
+    }
+    d.held = .Nothing
+}
+priv fn Drawing.close(mut d: Drawing, mut path: Path) {
+    d.flush(true, mut path)
+    if d.begun { close(mut path) }
+    d.begun = false
+}
+@inline priv fn as_float(a: i32) -> f32 { a.to_f32() * (1.0f32 / 65536.0f32) }
