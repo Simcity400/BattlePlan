@@ -12,6 +12,10 @@ reaches it as the messages Windows itself would send, so both programs of the co
     finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/hand.c, which makes WM_TOUCH of 0xBE40 and so on: Windows posts no finger that it doesn't know
     pen down|moved|up X Y        a pen, which is over the window before it is down
     drop X Y NAME                a new file of this name is dropped on the window, by a program with hand.c; its folder prints as FOLDER
+    method begins|ends           an input method starts or stops writing, for a program with hand.c and an open text field
+    method writes DONE|TEXT|MARKS|CARET    it finished a text, holds one; `-` is none; a mark for each unit: 1 and 3 are being changed
+    method holds ..              the same without saying so
+    method key NAME              a key that it takes
     menu                         prints whether the window's own menu is open, and shuts it
     message NUMBER WPARAM LPARAM
     say TEXT                     prints a line between the program's own
@@ -54,6 +58,7 @@ user32.CreateWindowExW.restype, user32.CreateWindowExW.argtypes = wintypes.HWND,
 ]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
 user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+kernel32.GlobalAddAtomW.restype, kernel32.GlobalAddAtomW.argtypes = wintypes.ATOM, [wintypes.LPCWSTR]
 kernel32.CreatePipe.argtypes = [ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p, wintypes.DWORD]
 
 
@@ -173,11 +178,25 @@ def play(window, script, folder, say):
             pen = rest[0] == "down" or rest[0] == "moved" and bool(pen)
             apart.made(user32.PostMessageW(window, WRITTEN[rest[0]], 0x16_0007 if pen else 0x2_0007, at), line)
         elif what == "drop":
-            kernel32.GlobalAddAtomW.restype, kernel32.GlobalAddAtomW.argtypes = wintypes.ATOM, [wintypes.LPCWSTR]
             file = folder / " ".join(rest[2:])
             file.write_text("a")
             name = apart.made(kernel32.GlobalAddAtomW(str(file)), "GlobalAddAtomW")
             apart.made(user32.PostMessageW(window, 0xBE50, name, place(*on_screen(window, *rest[:2]))), line)
+        elif what == "method":
+            if rest[0] in ("writes", "holds"):
+                written = " ".join(rest[1:])
+                name = apart.made(kernel32.GlobalAddAtomW(written), "GlobalAddAtomW")
+                apart.made(user32.PostMessageW(window, 0xBE51, name, 0), line)
+                done, text = written.split("|")[:2]
+                if rest[0] == "writes":
+                    user32.PostMessageW(window, 0x10F, 0, (done != "-") * 0x800 | (text != "-") * 0x98)
+            elif rest[0] == "key":
+                code = NAMED.get(rest[1]) or ord(rest[1].upper())
+                scan = 1 | user32.MapVirtualKeyW(code, 0) << 16
+                user32.PostMessageW(window, 0x100, 0xE5, scan)
+                user32.PostMessageW(window, 0x101, code, ctypes.c_int32(scan | 3 << 30).value)
+            else:
+                user32.PostMessageW(window, 0x10D if rest[0] == "begins" else 0x10E, 0, 0)
         elif what == "menu":
             say(f"the window's own menu is {'open' if menu_open(window) else 'SHUT'}")
             user32.SendMessageTimeoutW(window, 0x1F, 0, 0, 0, 5000, None)

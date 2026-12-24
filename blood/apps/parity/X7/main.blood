@@ -1,7 +1,7 @@
 /// The same as the Rust program `window-oracle`, through the window package:
 ///   x7 shapes | popout   opens a window, asks it for what a person can do to one and prints what Windows holds of it; on Linux
 ///                        `linux.py` looks and lets it go on after each step
-///   x7 keys [fingers]    prints what arrives until the window is closed; `drive.py` sends the input, of fingers, pens and dropped files too
+///   x7 keys [fingers|composing]   prints what arrives until the window is closed; `drive.py` sends the input, of fingers, pens and dropped files too
 ///   x7 speak FILE        shows the nodes of a file to screen readers and prints what they ask; `reader.py` is one
 ///   x7 sound [FILE]      plays silence, or noise into a file, and compares what arrived there
 ///   x7 grab              a press moves the window, one near the lower right corner resizes it; prints size and pointer
@@ -40,7 +40,7 @@ pub fn main() -> u8 {
         if what == "headers" { headers(); return 0 }
         if std.os.target() is .Windows {
             if Look.away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 }
-            if given.len() > 1 && given[1] == "fingers" && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 1 { say("SDL finds no fingers of ours"); return 2 }
+            if what == "keys" && given.len() > 1 && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 3 { say("SDL finds no fingers of ours"); return 2 }
         }
         let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
         let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
@@ -74,7 +74,7 @@ priv fn work_of(
         "shapes" => shapes(asks, told, bell, true, false)
         "popout" => shapes(asks, told, bell, false, false)
         "told" => shapes(asks, told, bell, true, true)
-        "keys" => keys(asks, told, bell)
+        "keys" => keys(asks, told, bell, given.len() > 1 && given[1] == "composing")
         "speak" => speak(given[1], asks, told, bell)
         "drag" => drag(asks, told, bell)
         "grab" => grab(asks, told, bell)
@@ -149,11 +149,12 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
     }
 }
 
-priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, writing: bool) needs { window.System, Look, std.sys.Stdio } {
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
     bell.ask(asks, .Open { window: MAIN, wish })
     let _ = opened(told, false)
     bell.ask(asks, .Show(MAIN))
+    if writing { bell.ask(asks, .Write { window: MAIN, at: .Some(window.Area { x: 10, y: 12, width: 2, height: 20 }) }) }
     settle(asks, told, bell, false)
     say("ready")
     while (try told.recv()).ok() is .Some(next) {

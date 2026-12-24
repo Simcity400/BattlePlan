@@ -141,6 +141,7 @@ def cases(work):
     hidden = [*PYTHON, str(HERE / "apart.py")]
     yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys"], ["keys"], keys
     yield "fingers", [*PYTHON, str(HERE / "drive.py"), str(HERE / "fingers.txt")], ["keys", "fingers"], ["keys", "fingers"], fingers
+    yield "composing", [*PYTHON, str(HERE / "drive.py"), str(HERE / "composing.txt")], ["keys", "composing"], ["keys", "composing"], None
     yield "shapes", hidden, ["shapes"], ["shapes"], shapes
     yield "popout", hidden, ["popout"], ["popout"], shapes
     yield "names", [], ["names"], ["names"], names

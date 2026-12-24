@@ -1,5 +1,5 @@
 /// What the window's own messages on Windows say better than SDL. The mouse: SDL puts its own reading of the pointer between
-/// them, held to the window's edge, so a pointer that leaves would seem to touch the edge first. And what Windows wants done with
+/// them, held to the window's edge, so a pointer that leaves would seem to touch the edge first. What input methods write. And what Windows wants done with
 /// a window, of which SDL keeps two things back. The rules are winit's.
 namespace window.desk
 
@@ -49,6 +49,7 @@ pub fn pointed(native: u64, message: u32, wide: u64, long: i64, _id: u64, ear: u
                 std.hot.box_put(ear, move held)
             }
         }
+        if message >= STARTCOMPOSITION && message <= COMPOSITION && input_method(ear, native, message, long.to_u32()) { return 0 }
         if message == SYSCOMMAND {
             match answers(wide, long, fills_the_screen(ear, native)) {
                 .Windows => { return window.win32.Win32.default_procedure(native, message, wide, long) }

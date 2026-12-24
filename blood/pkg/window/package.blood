@@ -22,7 +22,7 @@ Package {
             "RtlMoveMemory",
             "inotify_init1", "inotify_add_watch", "eventfd", "eventfd_write", "poll", "read", "close", "realpath", "free",
             "WinHttp*", "bsearch", "dlopen", "dlsym",
-            "ImmAssociateContextEx", "RegGetValueW",
+            "ImmAssociateContextEx", "ImmGetContext", "ImmReleaseContext", "ImmGetCompositionStringW", "RegGetValueW",
         ]
         common: Link { c_sources: ["native/elsewhere.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
         // libs/sdl3-linux.sh builds the first. SDL loads the desktop's own libraries when it runs.

@@ -382,6 +382,10 @@ impl ApplicationHandler<Ask> for Main {
         }
         if self.keys {
             window.set_visible(true);
+            if std::env::args().nth(2).is_some_and(|with| with == "composing") {
+                window.set_ime_allowed(true);
+                state.set_allow_ime(true);
+            }
             println!("ready");
         } else {
             std::thread::spawn(move || {
@@ -679,11 +683,11 @@ fn main() {
         return;
     }
     #[cfg(windows)]
-    if std::env::args().nth(2).is_some_and(|with| with == "fingers") {
+    if what == "keys" && std::env::args().nth(2).is_some() {
         unsafe extern "C" {
             fn parity_x7_hand(module: *const u16) -> u32;
         }
-        assert_eq!(unsafe { parity_x7_hand(std::ptr::null()) }, 3);
+        assert_eq!(unsafe { parity_x7_hand(std::ptr::null()) }, 4);
     }
     let event_loop = EventLoop::<Ask>::with_user_event().build().unwrap();
     let mut main = Main { window: None, state: None, keys: what == "keys" || what == "speak" || what == "grab" || what == "hold", theme: what == "theme", popout: what == "popout", #[cfg(windows)] overlay: None, covers: what == "overlay", grab: what == "grab", hold: what == "hold", at: PhysicalPosition::new(0.0, 0.0), speak: (what == "speak").then(|| std::fs::read_to_string(std::env::args().nth(2).unwrap()).unwrap()), proxy: event_loop.create_proxy() };

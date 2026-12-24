@@ -92,25 +92,58 @@ test "a pen moves the pointer before it is down" {
     assert out == [finger(0, .Moved, 5.0, 6.0), Event.Moved(Point { x: 5.0, y: 6.0 })]
 }
 
-test "an input method's text and the part it changes" {
-    let reader = Reader.new(true)
+priv fn holds(text: str, active: Option<(u32, u32)>) -> Event { .Composing { text: text.clone(), active } }
+
+test "an input method on Linux and the part it changes" {
+    let reader = Reader.new(false)
     let out: Vec<Event> = []
     reader.composing("", -1, -1, mut out)
     reader.composing("日本", 0, 0, mut out)
     reader.composing("日本", 1, 1, mut out)
     reader.composing("日本", 1, 2, mut out)
     reader.typed("日本", mut out)
-    reader.composing("に", 0, 0, mut out)
+    reader.composing("に", -1, -1, mut out)
     reader.composing("", 0, 0, mut out)
+    reader.typed("a", mut out)
     assert out == [
-        Event.Composing { text: "日本", active: .None }, Event.Composing { text: "日本", active: .Some((1, 2)) }
-        Event.Composing { text: "日本", active: .None }, Event.Composing { text: "", active: .None }, Event.Composed("日本")
-        Event.Composing { text: "に", active: .None }, Event.Composing { text: "", active: .None }
+        holds("日本", .Some((0, 0))), holds("日本", .Some((1, 2))), holds("日本", .None), holds("", .None), Event.Composed("日本")
+        holds("に", .None), holds("", .Some((0, 0))), Event.Text("a")
     ]
-    let linux = Reader.new(false)
-    let there: Vec<Event> = []
-    linux.composing("に", 0, 0, mut there)
-    assert there == [Event.Composing { text: "に", active: .Some((0, 0)) }]
+}
+
+test "an input method on Windows and the part it changes" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    // Nothing counts before it begins.
+    reader.method_holds("a", [], 1, mut out)
+    reader.method_is_done("a", mut out)
+    reader.method_ends(.Some("a"), mut out)
+    assert out.len() == 0
+    reader.method_begins()
+    reader.method_holds("にほん", [0, 0, 0], 3, mut out)
+    reader.method_holds("😀日本語", [2, 2, 1, 1, 2], 0, mut out)
+    reader.method_holds("日本", [2, 3], 0, mut out)
+    reader.method_holds("日本", [], 9, mut out)
+    reader.method_holds("日本", [], 0, mut out)
+    reader.method_holds("日本", [], -1, mut out)
+    reader.method_is_done("日本", mut out)
+    // What keys type is no text of the method, also while it is there.
+    reader.typed("a", mut out)
+    reader.method_ends(.Some(""), mut out)
+    assert out == [
+        holds("にほん", .Some((3, 3))), holds("😀日本語", .Some((1, 3))), holds("日本", .Some((1, 2))), holds("日本", .Some((2, 2)))
+        holds("日本", .None), holds("日本", .None), holds("", .None), Event.Composed("日本"), Event.Text("a")
+    ]
+    // The Korean one ends first and says then what it wrote.
+    let more: Vec<Event> = []
+    reader.method_begins()
+    reader.method_holds("한", [], 0, mut more)
+    reader.method_ends(.Some("한"), mut more)
+    reader.method_is_done("한", mut more)
+    reader.method_begins()
+    reader.method_holds("하", [], 0, mut more)
+    reader.method_ends(.None, mut more)
+    assert more == [holds("한", .None), holds("", .None), Event.Composed("한"), holds("하", .None)]
 }
 
 test "clipboard commands" {

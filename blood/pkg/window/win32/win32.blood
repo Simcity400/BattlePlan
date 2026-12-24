@@ -168,6 +168,13 @@ pub shareable extern service Win32 {
     fn delete_object(object: u64) -> i32 = "DeleteObject"
 
     fn set_input_method(window: u64, context: u64, flags: u32) -> i32 = "ImmAssociateContextEx"
+    /// 0 when no input method may write in the window.
+    fn input_method(window: u64) -> u64 = "ImmGetContext"
+    fn end_input_method(window: u64, context: u64) -> i32 = "ImmReleaseContext"
+    /// With no address and no room, how many bytes there are; the caret's place for `GCS_CURSORPOS`. Below 0: there is none.
+    fn composition(context: u64, what: u32, to: u64, room: u32) -> i32 = "ImmGetCompositionStringW"
+    fn composition_text(context: u64, what: u32, @ptr mut text: [u16], room: u32) -> i32 = "ImmGetCompositionStringW"
+    fn composition_marks(context: u64, what: u32, @ptr mut marks: [u8], room: u32) -> i32 = "ImmGetCompositionStringW"
     fn registry_number(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, mut value: u32, mut size: u32) -> i32 = "RegGetValueW"
     fn registry_text(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut text: [u16], mut size: u32) -> i32 = "RegGetValueW"
 }

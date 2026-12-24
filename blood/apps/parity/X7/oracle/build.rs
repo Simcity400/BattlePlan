@@ -17,6 +17,8 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
         println!("cargo::rerun-if-changed=src/hand.c");
         cc::Build::new().file("src/hand.c").compile("parity_x7_played");
-        println!("cargo::rustc-link-lib=user32");
+        for library in ["user32", "ole32", "shell32", "imm32"] {
+            println!("cargo::rustc-link-lib={library}");
+        }
     }
 }
