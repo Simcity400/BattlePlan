@@ -1,4 +1,5 @@
 mod boxes;
+mod cost;
 mod fields;
 mod pages;
 mod popups;
@@ -12,6 +13,9 @@ use std::fmt::Write as _;
 fn main() {
     widget_frame::install();
     let given: Vec<String> = std::env::args().skip(1).collect();
+    if given == ["cost"] {
+        return cost::cost();
+    }
     let [part, out, seed, count] = given.as_slice() else {
         eprintln!("usage: x2-reference PART OUT SEED COUNT");
         std::process::exit(2);
