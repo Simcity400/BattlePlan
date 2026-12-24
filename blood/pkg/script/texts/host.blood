@@ -1,0 +1,37 @@
+/// Whoever tells triggers in the game's words asks here for names and for the texts that scripts choose.
+namespace script.texts
+
+pub struct Teller {
+    pub texts: Texts
+    pub x: Expander
+    /// The keys of the phases of battle, by number. Empty where no battle is told.
+    pub phases: Vec<Vec<u8>>
+    /// The key of each tactic's text by the word that the game stores for it.
+    pub tactics: Map<Vec<u8>, Vec<u8>>
+    /// What is said of a tactic that is not among them.
+    pub no_tactic: str
+}
+/// For triggers that are told outside a battle.
+pub fn Teller.new(texts: Texts) -> Teller from { texts } { Teller { texts, x: Expander.new(), phases: [], tactics: Map.new(), no_tactic: "no tactic is told here" } }
+
+impl script.triggers.Host for Teller {
+    fn country_name(mut host: Self, country: u32) -> str fails { content.Refused } { host.texts.country_name(country, false)? }
+    fn country_tag(mut host: Self, country: u32) -> str fails { content.Refused } { host.texts.country_tag(mut host.x, country)? }
+    fn state_name(mut host: Self, state: u32) -> str fails { content.Refused } { host.texts.state_name(state)? }
+    fn marked_name(mut host: Self, country: u32) -> str fails { content.Refused } { host.texts.country_marked_name(mut host.x, country)? }
+    fn viewing_tag(mut host: Self) -> str fails { content.Refused } { host.texts.country_tag(mut host.x, host.texts.country)? }
+    fn expand(mut host: Self, mut e: script.triggers.Evaluator, given: script.triggers.Given, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+        if scopes.cursor is .Some(at) && e.graph is .Some(graph) {
+            let own = graph.clone()
+            return host.texts.expand_in_session(mut host.x, mut e, text, own, at)?
+        }
+        host.texts.expand_in_scopes(mut host.x, mut e, text, scopes)?
+    }
+    fn phase(mut host: Self, id: u64) -> Option<Vec<u8>> { host.phases.get_cloned(id) }
+    fn tactic_name(mut host: Self, stored: [u8]) -> Vec<u8> fails { content.Refused } { if host.tactics.get_cloned(stored.to_vec()) is .Some(name) { name } else { fail refused(host.no_tactic.clone()) } }
+    fn terrain_name(mut host: Self, operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } {
+        if host.texts.content.terrains.why is .Some(why) { fail refused(why.clone()) }
+        let .Some(terrains) = host.texts.content.terrains.value else { return .None }
+        if terrains.category(operand) is .Some(at) { .Some(terrains.categories[at].name.clone()) } else { .None }
+    }
+}

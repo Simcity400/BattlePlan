@@ -36,6 +36,8 @@ pub struct Facts {
     /// The provinces of each state in the game's order.
     provinces_of: std.BTreeMap<u32, Vec<u32>>
     impassable: std.BTreeSet<u32>
+    /// The key of each state's name, or why it has none.
+    state_names: std.BTreeMap<u32, Result<str, str>>
     states_refused: Option<str>
     continents: Part<Vec<str>>
     ideologies: Part<content.names.ideologies.Ideologies>
@@ -58,6 +60,8 @@ pub struct Facts {
     invasion_days: Part<i32>
     /// The texts in the language of the recording, which names of templates are made of.
     names: Part<content.texts.localisation.Localisation>
+    /// The names that keys of scripts can be.
+    key_names: content.script.key_names.KeyNames
 }
 
 /// Facts of which nothing is known: what a small made-up game starts from.
@@ -65,14 +69,14 @@ pub fn Facts.none() -> Facts {
     let missing = "no recorded content geography is supplied"
     Facts {
         code: Code.new(.Content), dlcs: std.BTreeSet.new(), aliases: content.names.tag_aliases.TagAliases.default(), alias_blocks: Map.new()
-        tags: Part.refused("the content's country tags are not read for this text"), provinces_of: std.BTreeMap.new(), impassable: std.BTreeSet.new(), states_refused: .Some(missing.clone())
+        tags: Part.refused("the content's country tags are not read for this text"), provinces_of: std.BTreeMap.new(), impassable: std.BTreeSet.new(), state_names: std.BTreeMap.new(), states_refused: .Some(missing.clone())
         continents: Part.refused("no recorded continent content is supplied"), ideologies: Part.refused("no recorded ideology content is supplied"), neighbours: Part.refused(missing.clone()), coasts: .None
         scripted: Map.new(), scripted_refused: .None, counts: .None, ideas: Part.refused("idea definitions are not supplied")
         organisations: Part.refused("industrial organisation definitions are not supplied"), groups: Part.refused("equipment groups are not supplied"), projects: Part.refused("special project definitions are not supplied")
         traits: Part.refused("character traits are unavailable in this content-only check"), buildings: Part.refused("resource defines are unavailable in this content-only check")
         roles: Part.refused("character templates are unavailable in this content-only check"), constants: Part.refused("script constants are unavailable in this content-only check")
         surrender: Part.refused("recorded surrender defines are unavailable in this content-only check"), invasion_days: Part.refused("invasion defines are unavailable in this content-only check")
-        names: Part.refused("template display-name localisation is unavailable")
+        names: Part.refused("template display-name localisation is unavailable"), key_names: content.script.key_names.KeyNames.default()
     }
 }
 
@@ -121,6 +125,7 @@ pub fn Facts.read(layers: content.layers.Layers, language: str, rules: Result<Ve
     facts.surrender = part_of(try SurrenderLimits.read(defines))
     facts.invasion_days = part_of(try defines.int32("NNavy", "NAVAL_INVASION_PREPARE_DAYS"))
     facts.names = part_of(try content.texts.localisation.read(layers, language))
+    facts.key_names = names
     facts
 }
 
@@ -173,6 +178,7 @@ priv fn Facts.read_states(mut facts: Facts, layers: content.layers.Layers, defin
             states.definitions().for_each { id, state =>
                 facts.provinces_of.insert(id, state.provinces.clone())
                 if state.impassable { let _ = facts.impassable.insert(id) }
+                facts.state_names.insert(id, state.name_key.clone())
             }
             facts.states_refused = .None
             facts.neighbours = part_of(try neighbours_of(layers, names, facts.provinces_of))

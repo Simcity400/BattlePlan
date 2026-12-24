@@ -1,0 +1,231 @@
+/// The balance of power of a country, as the texts of its window ask for it.
+namespace script.texts
+
+@derive(Copy, Eq)
+enum BalanceProperty {
+    Name, LeftSide, RightSide, ActiveSide, TrendingSide, ActiveRange, ChangeRate, TrendIcon, Modifiers, RangeModifiers, RangeRules, ActivationEffects, DeactivationEffects
+}
+/// The word that asks for it, and its number in the program's list.
+priv const BALANCE_WORDS: [(BalanceProperty, str, u32); 13] = [
+    (.Name, "GetPowerBalanceName", 46), (.LeftSide, "GetLeftSideName", 48), (.RightSide, "GetRightSideName", 49), (.ActiveSide, "GetActiveSideName", 50), (.TrendingSide, "GetTrendingSideName", 51)
+    (.ActiveRange, "GetActiveRangeName", 52), (.ChangeRate, "GetChangeRateDesc", 57), (.TrendIcon, "GetBopTrendTextIcon", 58), (.Modifiers, "GetPowerBalanceModDesc", 47), (.RangeModifiers, "GetActiveRangeModDesc", 53)
+    (.RangeRules, "GetActiveRangeRuleDesc", 54), (.ActivationEffects, "GetActiveRangeActivationEffect", 55), (.DeactivationEffects, "GetActiveRangeDeactivationEffect", 56)
+]
+fn BalanceProperty.asked(word: str) -> Option<BalanceProperty> {
+    for (own, name, _) in BALANCE_WORDS { if named(word, name) { return .Some(own) } }
+    .None
+}
+fn BalanceProperty.of_ordinal(ordinal: u32) -> Option<BalanceProperty> {
+    for (own, _, number) in BALANCE_WORDS { if number == ordinal { return .Some(own) } }
+    .None
+}
+
+/// What the property says; empty for a country without a balance.
+fn Texts.balance(texts: Texts, mut x: Expander, slot: u32, word: str, asked: BalanceProperty) -> Property fails { content.Refused } {
+    let rows = texts.rows()
+    texts.whole(.PowerBalanceMembers) catch { content.Refused { why } => fail refused("$word: $why") }
+    let selected: Option<u32> = .None
+    for member in rows.power_balance_members {
+        let .Some(owner) = texts.given.world.slot(mut x.notes, member.country) else { fail refused("$word: balance member country ${member.country} is unresolved") }
+        if owner == slot { selected = .Some(if selected is .Some(old) { std.num.min(old, member.record) } else { member.record }) }
+    }
+    texts.whole(.PowerBalances) catch { content.Refused { why } => fail refused("$word: $why") }
+    let held: Option<view record.tables.domains.politics.PowerBalanceRow> = .None
+    if selected is .Some(id) {
+        let .Some(at) = script.triggers.at_number(rows.power_balances, id) else { fail refused("$word: balance record $id is missing") }
+        held = .Some(rows.power_balances[at])
+    }
+    if asked is .ChangeRate | .TrendIcon { return .Text(texts.balance_drift(held, asked)?) }
+    let .Some(record) = held else { return .Text("") }
+    match asked {
+        .Modifiers => .Text(texts.balance_modifiers(record, word)?)
+        .RangeModifiers | .RangeRules | .ActivationEffects | .DeactivationEffects => texts.range_property(mut x, slot, record, word, asked)?
+        _ => {
+            let key = match asked {
+                .Name => record.balance.view_of()
+                .LeftSide => record.left.view_of()
+                .RightSide => record.right.view_of()
+                .ActiveSide => if record.value_raw < 0 { record.left.view_of() } else { record.right.view_of() }
+                .TrendingSide => record.trending.view_of()
+                _ => record.active_range.view_of()
+            }
+            let text = texts.localised(key)?
+            if asked == .ActiveRange { return .Aside(Aside { text, this: .Country(slot), name: word.clone(), lined: false }) }
+            if text.contains("[") && text.contains("]") { return .Aside(Aside { text, this: .State(script.triggers.NULL_STATE), name: word.clone(), lined: false }) }
+            .Text(text)
+        }
+    }
+}
+
+/// How the balance moves, from what its members add each day and each week.
+struct Drift { week: i64, shown: i64, daily: bool }
+fn Drift.of(daily: i64, weekly: i64) -> Drift {
+    let week = daily.wrapping_mul(7).wrapping_add(weekly)
+    let each_day: i64 = if weekly < std.i64.MIN + 2 || weekly > std.i64.MAX - 1 { 0xffff_ffff } else { weekly.wrapping_mul(100_000) / 700_000 }
+    let change = daily.wrapping_add(each_day)
+    if change == 0 { Drift { week, shown: week, daily: false } } else { Drift { week, shown: change, daily: true } }
+}
+priv fn Texts.balance_drift(texts: Texts, held: Option<view record.tables.domains.politics.PowerBalanceRow>, asked: BalanceProperty) -> str fails { content.Refused } {
+    let (daily, weekly): (i64, i64) = (0, 0)
+    if held is .Some(record) {
+        for member in texts.rows().power_balance_members {
+            if member.record != record.ordinal { continue }
+            daily = daily.wrapping_add(game.values.modifiers.clamped(member.daily_flags, member.daily_raw))
+            weekly = weekly.wrapping_add(game.values.modifiers.clamped(member.weekly_flags, member.weekly_raw))
+        }
+    }
+    let drift = Drift.of(daily, weekly)
+    if asked == .TrendIcon { return if drift.week == 0 { "" } else { "\u{13}BoP_${if drift.week < 0 { "left" } else { "right" }}_texticon " } }
+    texts.localised_with(if drift.daily { "BOP_CHANGE_RATE_DAILY" } else { "BOP_CHANGE_RATE_WEEKLY" }, [("VALUE", .Fixed5(drift.shown.unsigned_abs().to_i64()))])?
+}
+
+/// What moves the balance, day by day and week by week.
+priv fn Texts.balance_modifiers(texts: Texts, held: record.tables.domains.politics.PowerBalanceRow, word: str) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    texts.whole(.PowerBalanceModifierBreakdowns) catch { content.Refused { why } => fail refused("$word: $why") }
+    let .Some(at) = script.triggers.at_number(rows.power_balance_modifier_breakdowns, held.ordinal) else { fail refused("$word: balance record ${held.ordinal} has no modifier sources") }
+    texts.whole(.ModifierDefinitions) catch { content.Refused { why } => fail refused("$word: $why") }
+    let trees = texts.balance_trees(rows.power_balance_modifier_breakdowns[at].sources) catch { content.Refused { why } => fail refused("$word: $why") }
+    let out = ""
+    for (key, nodes) in trees {
+        let .Some(place) = script.triggers.at_number(rows.modifier_definitions, key) else { fail refused("$word: modifier definition $key is missing") }
+        let definition = rows.modifier_definitions[place]
+        let text = breakdown(nodes, -1, "", "", { node => texts.balance_leaf(definition, node, word)? }) catch { record.Invalid { why } => fail refused(why.clone()), _ => ? }
+        if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+        out.push(text)
+    }
+    out
+}
+priv fn Texts.balance_leaf(texts: Texts, definition: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node, word: str) -> str fails { content.Refused } {
+    let text = if node.name.is_empty() { "" } else { texts.localised(node.name)? }
+    if !text.is_empty() { text.push(": ") }
+    text.push(value_text(definition, node.value, 2, false, false, { key, required =>
+        if required && texts.localisation.get(lossy(key)) is .None { fail refused("$word: modifier value localisation ${lossy(key)} is missing") }
+        texts.localised(key)?
+    })?)
+    text
+}
+priv fn Texts.balance_trees(texts: Texts, sources: [Vec<u8>]) -> Vec<(u32, Vec<game.values.modifier_breakdown.Node>)> fails { content.Refused } {
+    let rows = texts.rows()
+    let frame = record.derive.Frame.empty(texts.given.world.hour())
+    frame.put(held_of(texts.given.world, .ModifierDefinitions, rows.modifier_definitions))
+    frame.put(held_of(texts.given.world, .LexicalTokens, rows.lexical_tokens))
+    frame.put(held_of(texts.given.world, .SimulationFeatures, rows.simulation_features))
+    let registry = record.derive.modifiers.Registry.read(frame) catch { why => fail from_rows(why) }
+    let .Some(statics) = texts.content.statics.value else { fail refused(texts.content.statics.why.clone() ?? "") }
+    let found: Vec<record.derive.modifiers.PowerSource> = []
+    for source in sources {
+        let key = std.text.from_utf8_slice(content.parser.c_string(source)) catch { std.Malformed { .. } => fail refused("static modifier ${lossy(source)} is not UTF-8") }
+        let (_, block) = statics.get(texts.given.words, key)?
+        let values = [record.derive.modifiers.NamedValue { name: value.name.clone(), raw: value.value } for value in block.values]
+        found.push(record.derive.modifiers.PowerSource { name: source.clone(), auxiliary: !block.tooltip_table().is_empty() || !block.children.is_empty(), values })
+    }
+    let trees: Vec<(u32, Vec<game.values.modifier_breakdown.Node>)> = []
+    for key in [game.values.modifier_keys.POWER_BALANCE_DAILY, game.values.modifier_keys.POWER_BALANCE_WEEKLY] {
+        trees.push((key, record.derive.modifiers.power_balance_tree(key, found, registry) catch { why => fail from_rows(why) }))
+    }
+    trees
+}
+
+/// What the range that the balance is in brings with it.
+priv fn Texts.range_property(texts: Texts, mut x: Expander, slot: u32, held: record.tables.domains.politics.PowerBalanceRow, word: str, asked: BalanceProperty) -> Property fails { content.Refused } {
+    let registry = texts.modifiers_by_name(word)?
+    let .Some(balances) = texts.content.balances else { fail refused("$word: the balances of power were not read for this hour") }
+    if balances.database.why is .Some(why) { fail refused("$word: $why") }
+    let .Some(all) = balances.database.value else { return .Text("") }
+    let found = all.range(held.balance, held.active_range) catch { content.Refused { why } => fail refused("$word: $why") }
+    let .Some(range) = found else { return .Text("") }
+    let (section, text): (str, str) = match asked {
+        .RangeModifiers => ("PROGRESS_SECTION_MODIFIER", texts.range_modifiers(range, registry, word)?)
+        .RangeRules => ("PROGRESS_SECTION_RULE", texts.range_rules(range)?)
+        .ActivationEffects => ("PROGRESS_SECTION_ACTIVATION_EFFECT", texts.range_effects(mut x, slot, range.activation, word)?)
+        _ => ("PROGRESS_SECTION_DEACTIVATION_EFFECT", texts.range_effects(mut x, slot, range.deactivation, word)?)
+    }
+    if text.is_empty() { return .Text("") }
+    let whole = texts.localised_with(section, [("DESC", .Text(text))])?
+    .Aside(Aside { text: whole, this: .Country(slot), name: word.clone(), lined: true })
+}
+/// The places of the hour's modifiers by their names in small letters.
+priv fn Texts.modifiers_by_name(texts: Texts, word: str) -> Map<Vec<u8>, u64> fails { content.Refused } {
+    let rows = texts.rows()
+    texts.whole(.ModifierDefinitions) catch { content.Refused { why } => fail refused("$word: $why") }
+    texts.whole(.LexicalTokens) catch { content.Refused { why } => fail refused("$word: $why") }
+    let held: Map<Vec<u8>, u64> = Map.new()
+    for at in 0..rows.modifier_definitions.len() {
+        let definition = rows.modifier_definitions[at]
+        if definition.token == 0 { continue }
+        let .Some(spelled) = script.triggers.at_number(rows.lexical_tokens, definition.token) else { fail refused("$word: modifier ${definition.index} has no lexical token ${definition.token}") }
+        held.insert(content.parser.lower(rows.lexical_tokens[spelled].literal), at)
+    }
+    held
+}
+priv fn Texts.range_modifiers(texts: Texts, range: content.politics.power_balance.Range, registry: Map<Vec<u8>, u64>, word: str) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    let all = range.modifiers.listed()
+    // The place of each one's definition, and which it is.
+    let listed: Vec<(u64, u64)> = []
+    for place in 0..all.len() {
+        let .Some(at) = registry.get_cloned(std.bytes.of_str(all[place].name)) else { fail refused("$word: modifier ${all[place].key} has no recorded definition") }
+        listed.push((at, place))
+    }
+    listed.sort_by { a, b => rows.modifier_definitions[a.0].index.cmp(rows.modifier_definitions[b.0].index) }
+    let features: Option<u32> = if texts.is_complete(.SimulationFeatures) && rows.simulation_features.len() == 1 { .Some(rows.simulation_features[0].dlc_mask) } else { .None }
+    let missing: Vec<str> = []
+    let out = ""
+    for (at, place) in listed {
+        let definition = rows.modifier_definitions[at]
+        let modifier = all[place]
+        if definition.category_mask == 0 || (definition.feature_selector != 0 && definition.eligibility == 0) { continue }
+        let value = game.values.modifiers.clamped(definition.flags, modifier.value).wrapping_mul(100_000) / 100_000
+        if value == 0 && definition.flags & 0x100 == 0 { continue }
+        if definition.feature_selector != 0 {
+            let .Some(mask) = features else {
+                missing.push(modifier.key.clone())
+                continue
+            }
+            if definition.feature_selector & mask == 0 { continue }
+        }
+        let argument = texts.stored(definition.argument, "$word: modifier ${modifier.key} argument")?
+        let label = if argument.is_empty() { texts.localised(definition.name_key)? } else { texts.localised_with(definition.name_key, [("ARG", .Text(argument))])? }
+        if !out.is_empty() { out.push("\n") }
+        out.push(label)
+        out.push(": ")
+        out.push(value_text(definition, value, 2, false, false, { key, _ => texts.localised(key)? })?)
+    }
+    if missing.len() > 0 { fail refused("$word: ${missing.len()} feature-gated modifiers (${std.text.join(missing, ", ")}) cannot be decided without this hour's dlc mask of simulation features") }
+    for tooltip in range.modifiers.tooltips() {
+        if tooltip.is_empty() { continue }
+        if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+        out.push(texts.localised(tooltip)?)
+    }
+    out
+}
+/// The rules that differ from what holds for everybody.
+priv fn Texts.range_rules(texts: Texts, range: content.politics.power_balance.Range) -> str fails { content.Refused } {
+    let rules: [exe.auxiliary.Rule] = match texts.content.rules { .Ok(list) => list.view_of(), .Err(why) => fail refused(why.clone()) }
+    let out = ""
+    let start: u64 = 0
+    for at in 0..std.num.min(rules.len(), range.rules.len()) {
+        if range.rules[at] == rules[at].is_default { continue }
+        if out.len() != start { out.push("\n") }
+        start = out.len()
+        out.push(texts.localised(if range.rules[at] == rules[at].fulfilled { "TRIGGER_FULLFILLED_PREFIX" } else { "TRIGGER_UNFULLFILLED_PREFIX" })?)
+        out.push(texts.localised(rules[at].label)?)
+    }
+    out
+}
+priv fn Texts.range_effects(texts: Texts, mut x: Expander, slot: u32, effects: [content.parser.Item], word: str) -> str fails { content.Refused } {
+    if effects.is_empty() { return "" }
+    if x.active.len() + x.fresh >= 10_000 { fail endless(word) }
+    x.fresh += 1
+    let unsaid: Vec<str> = []
+    let told = try texts.effects_described(mut x, word, effects, script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(slot))]), mut unsaid)
+    x.fresh -= 1
+    let text = told?
+    if unsaid.len() > 0 { fail refused("$word: ${unsaid.len()} unsupported effect descriptions (${std.text.join(unsaid, ", ")}); their renderers are not implemented") }
+    text
+}
+/// What effects do, in words. Unit S3 puts its descriptions here; `unsaid` takes the reason of every effect that can't be said.
+fn Texts.effects_described(_texts: Texts, mut _x: Expander, word: str, _effects: [content.parser.Item], _graph: script.triggers.EventScopes, mut _unsaid: Vec<str>) -> str fails { content.Refused } {
+    fail refused("$word: power balance effect describer is unavailable")
+}

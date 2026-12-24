@@ -209,7 +209,11 @@ fn World.faction_named(world: World, mut notes: Notes, slot: u32) -> Option<u64>
 /// The number of the faction's first member, who leads it.
 fn World.faction_leader_raw(world: World, mut notes: Notes, slot: u32) -> Option<u32> fails { Failure } {
     let .Some(faction) = world.faction_named(mut notes, slot)? else { return .None }
-    for row in world.rows.faction_members { if row.faction == faction && row.ordinal == 0 { return .Some(row.country) } }
+    .Some(world.faction_first_raw(mut notes, faction)?)
+}
+/// The same for a faction by its number.
+fn World.faction_first_raw(world: World, mut notes: Notes, faction: u64) -> u32 fails { Failure } {
+    for row in world.rows.faction_members { if row.faction == faction && row.ordinal == 0 { return row.country } }
     fail world.wanting(mut notes, .FactionMembers, "", .None, "faction $faction has no first member: faction members: ${world.gap_of(.FactionMembers)}")
 }
 pub fn World.faction_leader(world: World, mut notes: Notes, slot: u32) -> Option<u32> fails { Failure } {

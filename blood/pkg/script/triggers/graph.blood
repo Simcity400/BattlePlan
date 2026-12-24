@@ -146,6 +146,55 @@ pub fn EventScopes.clean_up(mut graph: EventScopes, at: u64) fails { content.Ref
     graph.global_targets.clear()
 }
 
+/// What a graph was before the scopes of another one were put behind its own.
+pub struct Before { pub at: u64, state: Option<u32>, province: Option<u32>, leader: Option<u64>, priv globals: Vec<Saved> }
+
+/// Puts the scopes and targets of another graph behind the own ones, for a text that is told inside another text. `at` says where they begin.
+pub fn EventScopes.append(mut graph: EventScopes, other: EventScopes) -> Before fails { content.Refused } {
+    let given = other.scopes.len()
+    let lost: Option<str> = .None
+    other.tooltip_targets.for_each { at, _ => if at >= given { lost = .Some("scripted text tooltip target event scope $at is not given") } }
+    if lost is .None { other.saved_targets.for_each { at, _ => if at >= given { lost = .Some("scripted text saved target event scope $at is not given") } } }
+    if lost is .Some(why) { fail content.Refused { why: why.clone() } }
+    let at = graph.scopes.len()
+    for scope in other.scopes {
+        let own = scope.clone()
+        own.root = moved(own.root, at)
+        own.r#from = moved(own.r#from, at)
+        own.prev = moved(own.prev, at)
+        graph.scopes.push(own)
+    }
+    other.tooltip_targets.for_each { scope, rows => graph.tooltip_targets.insert(scope + at, rows.clone()) }
+    other.saved_targets.for_each { scope, rows => graph.saved_targets.insert(scope + at, rows.clone()) }
+    let globals = std.mem.replace(mut graph.global_targets, other.global_targets.clone())
+    let before = Before { at, state: graph.target_state, province: graph.target_province, leader: graph.target_leader, globals }
+    graph.target_state = other.target_state
+    graph.target_province = other.target_province
+    graph.target_leader = other.target_leader
+    before
+}
+priv fn moved(link: Link, by: u64) -> Link { if link is .Scope(to) { .Scope(to + by) } else { link } }
+/// Takes them away again.
+pub fn EventScopes.take_off(mut graph: EventScopes, move before: Before) {
+    let Before { at, state, province, leader, globals } = move before
+    graph.cut(at)
+    graph.target_state = state
+    graph.target_province = province
+    graph.target_leader = leader
+    graph.global_targets = globals
+}
+/// Forgets the scopes behind the first `len`, and whatever was saved for them.
+pub fn EventScopes.cut(mut graph: EventScopes, len: u64) {
+    graph.scopes.truncate(len)
+    if !graph.tooltip_targets.is_empty() { graph.tooltip_targets = targets_below(graph.tooltip_targets, len) }
+    if !graph.saved_targets.is_empty() { graph.saved_targets = targets_below(graph.saved_targets, len) }
+}
+priv fn targets_below(targets: Map<u64, Vec<Saved>>, len: u64) -> Map<u64, Vec<Saved>> {
+    let kept: Map<u64, Vec<Saved>> = Map.new()
+    targets.for_each { at, rows => if at < len { kept.insert(at, rows.clone()) } }
+    kept
+}
+
 /// What the scopes say without the graph.
 pub fn EventScopes.project(graph: EventScopes, at: u64) -> Scopes fails { content.Refused } {
     if at >= graph.scopes.len() { fail content.Refused { why: "event scope is not given" } }

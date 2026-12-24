@@ -1,0 +1,121 @@
+/// The names and tags of the countries at an hour.
+namespace script.texts
+
+pub struct Names {
+    /// The rows that names are made of.
+    frame: record.derive.Frame
+    naming: Result<record.derive.names.NamingOperands, record.Invalid>
+}
+
+pub fn Names.of(world: script.triggers.World) -> Names {
+    let rows = world.rows
+    let frame = record.derive.Frame.empty(world.hour())
+    frame.put(held_of(world, .Countries, rows.countries))
+    frame.put(held_of(world, .CountryLinks, rows.country_links))
+    frame.put(held_of(world, .CountryAppearance, rows.country_appearance))
+    frame.put(held_of(world, .Politics, rows.politics))
+    frame.put(held_of(world, .PoliticalParties, rows.political_parties))
+    frame.put(held_of(world, .Autonomy, rows.autonomy))
+    frame.put(held_of(world, .ReservedCountryNaming, rows.reserved_country_naming))
+    let naming = try record.derive.names.NamingOperands.read(frame)
+    Names { frame, naming }
+}
+fn held_of<T: record.rows.Row>(world: script.triggers.World, table: record.tables.Table, rows: [T]) -> record.derive.Held {
+    let stand: record.derive.Stand = match world.rows.state(table) {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason } => .Unavailable { reason: reason.clone() }
+        .NotRecorded { capture } => .NotRecorded { capture }
+    }
+    if !stand.has_rows() { return record.derive.Held.without(table, stand) }
+    record.derive.Held.of_rows_in(table, rows, stand, .None) catch { record.Invalid { why } => record.derive.Held.without(table, .Unavailable { reason: why.clone() }) }
+}
+
+/// The game's texts, for whoever only looks them up.
+@derive(Copy)
+struct Looking { texts: view content.texts.localisation.Localisation }
+impl game.values.localisation.Lookup for Looking {
+    fn defines(own: Self, key: str) -> bool { own.texts.defines(key) }
+    fn withheld(own: Self, key: str) -> Option<str> { if own.texts.withheld(key) is .Some(why) { .Some(why.to_owned()) } else { .None } }
+    fn is_empty(own: Self) -> bool { own.texts.is_empty() }
+    fn localise(own: Self, key: [u8]) -> str fails { game.Refused } { own.texts.localise(key) catch { why => fail game.Refused { why: why.why() } } }
+    fn localise_texts(own: Self, key: [u8], arguments: [game.values.localisation.Argument], deferred: [str]) -> game.values.localisation.Filled {
+        let given: Vec<(str, content.texts.localisation.Argument)> = []
+        for argument in arguments { given.push((argument.name.clone(), .Text(argument.text.clone()))) }
+        match own.texts.localise_with_deferred(key, given, deferred) {
+            .Told(.Ok(text)) => .Done(text)
+            .Told(.Err(why)) => .Refused(why.why())
+            .Needs(place) => .Deferred(place)
+        }
+    }
+}
+
+priv fn Texts.naming(texts: Texts) -> view record.derive.names.NamingOperands from { texts } fails { content.Refused } { record.derive.kept(texts.names.naming) catch { why => fail from_rows(why) } }
+
+/// The country's name; `suffix` is "", "_DEF" or "_ADJ".
+fn Texts.name_with(texts: Texts, slot: u32, suffix: str) -> str fails { content.Refused } {
+    let naming = texts.naming()?
+    naming.name_with(Looking { texts: texts.localisation }, slot, suffix) catch { why => fail from_rows(why) }
+}
+/// The ideology group that rules the country.
+fn Texts.ruling_group(texts: Texts, slot: u32) -> Option<str> fails { content.Refused } {
+    let naming = texts.naming()?
+    naming.ruling_group(slot) catch { why => fail from_rows(why) }
+}
+
+pub fn Texts.country_name(texts: Texts, slot: u32, definite: bool) -> str fails { content.Refused } { texts.name_with(slot, if definite { "_DEF" } else { "" })? }
+pub fn Texts.country_adjective(texts: Texts, slot: u32) -> str fails { content.Refused } { texts.name_with(slot, "_ADJ")? }
+pub fn Texts.country_tag(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } {
+    if slot == 0 { return record.derive.names.reserved_tag(texts.names.frame) catch { why => fail from_rows(why) } }
+    if texts.given.world.tag(mut x.notes, slot) is .Some(tag) { lossy(tag) } else { fail refused("Countries lacks tag for country $slot") }
+}
+/// The name with the country's flag before it.
+pub fn Texts.country_marked_name(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } {
+    let tag = texts.country_tag(mut x, slot)?
+    "\u{12}$tag ${capital(texts.name_with(slot, "_DEF")?)}"
+}
+/// The tag that the country began with.
+fn Texts.original_tag(texts: Texts, slot: u32) -> str fails { content.Refused } { record.derive.names.original_or_own_tag(texts.names.frame, slot) catch { why => fail from_rows(why) } }
+
+priv const COUNTRY_TEXTS: [(str, str); 15] = [
+    ("GetName", ""), ("GetNameDef", "_DEF"), ("GetNameDefCap", "_DEF^"), ("GetAdjective", "_ADJ"), ("GetAdjectiveCap", "_ADJ^"), ("GetTag", "tag"), ("GetFlag", "flag"), ("GetNameWithFlag", "marked")
+    ("GetNonIdeologyName", "own"), ("GetNonIdeologyNameDef", "own_DEF"), ("GetNonIdeologyNameDefCap", "own_DEF^"), ("GetNonIdeologyAdjective", "own_ADJ"), ("GetNonIdeologyAdjectiveCap", "own_ADJ^")
+    ("GetRulingIdeology", "group"), ("GetRulingIdeologyNoun", "group_noun")
+]
+/// What a country is called, under one of the names that texts have for it. Nothing: the word asks for something else.
+fn Texts.country_text(texts: Texts, slot: u32, tag: str, word: str) -> Option<str> fails { content.Refused } {
+    let found = COUNTRY_TEXTS.find_index({ own => named(word, own.0) }) ?? { return .None }
+    let (_, how) = COUNTRY_TEXTS[found]
+    match how {
+        "tag" => return .Some(tag.clone())
+        "flag" => return .Some("\u{12}$tag")
+        "marked" => return .Some("\u{12}$tag ${capital(texts.name_with(slot, "_DEF")?)}")
+        "group" | "group_noun" => {
+            let .Some(group) = texts.ruling_group(slot)? else { fail refused("$word: $tag has no ruling party") }
+            let text = texts.localised(if how == "group" { group } else { "${group}_noun" })?
+            return .Some(content.texts.localisation.crt_case_text(text, false, false))
+        }
+        _ => ()
+    }
+    let first_large = how.ends_with("^")
+    let rest = if first_large { "${how[..how.len() - 1]}" } else { how.clone() }
+    let text = if rest.starts_with("own") {
+        // The name without any ideology, if the game has one.
+        let suffix = "${rest[3..]}"
+        let key = "$tag$suffix"
+        if texts.localisation.get(key) is .Some(_) { texts.localised(key)? } else { texts.name_with(slot, suffix)? }
+    } else { texts.name_with(slot, rest)? }
+    .Some(if first_large { capital(text) } else { text })
+}
+
+/// The number of a word of the game, as names of factions ask for it.
+fn Texts.token_of(texts: Texts, mut x: Expander, name: [u8]) -> Option<u32> fails { content.Refused } {
+    let lost = "lexical tokens is not recorded completely"
+    match texts.given.world.rows.state(.LexicalTokens) {
+        .Complete => ()
+        .Truncated { missing } => fail refused("$lost: $missing rows missing")
+        .Unavailable { reason } => fail refused("$lost: $reason")
+        .NotRecorded { .. } => fail refused("lexical tokens has the wrong table layout")
+    }
+    texts.given.world.token_of(mut x.notes, name) catch { why => fail refused(if why.message.starts_with(content.tables.REFUSED) { "${why.message[content.tables.REFUSED.len()..]}" } else { why.message.clone() }) }
+}

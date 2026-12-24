@@ -1,0 +1,122 @@
+/// The names of states and provinces.
+namespace script.texts
+
+/// The state's name: the one somebody gave it, the one its owner has for it, or the one of the content.
+pub fn Texts.state_name(texts: Texts, id: u32) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("state $id: states: ${texts.gap(.States)}") }
+    if texts.given_state_name(rows.states[at])? is .Some(name) { return name }
+    let .Some(key) = texts.content.state_names.get_cloned(id) else { fail refused("GetName: state $id has no recorded-content template") }
+    match key { .Ok(own) => texts.localised(own)?, .Err(why) => fail refused(why.clone()) }
+}
+/// The name that was given to the state while playing.
+priv fn Texts.given_state_name(texts: Texts, row: record.tables.domains.world.StateRow) -> Option<str> fails { content.Refused } {
+    if !row.custom_name.is_empty() { return .Some(texts.stored(row.custom_name, "GetName of state ${row.id}: the custom name")?) }
+    if !row.owner_name.is_empty() { return .Some(texts.stored(row.owner_name, "GetName of state ${row.id}: the owner name")?) }
+    .None
+}
+
+/// Who shows the name of a state, which decides the words where there is none.
+@derive(Copy, Eq)
+pub enum StateNameUse { Place, Occupation, Raid }
+/// The state's name in plain words, without anything a script would work out.
+pub fn Texts.state_display_name(texts: Texts, row: record.tables.domains.world.StateRow, use_: StateNameUse) -> str fails { content.Refused } {
+    if texts.given_state_name(row)? is .Some(name) { return content.texts.localisation.plain_text(name)? }
+    let id = row.id
+    let .Some(held) = texts.content.state_names.get_cloned(id) else {
+        fail refused(match use_ { .Place => "state $id: No recorded-content state template", .Occupation => "No recorded-content state template", .Raid => "state $id has no content name" })
+    }
+    let key: str = match held { .Ok(own) => own.clone(), .Err(why) => fail refused(why.clone()) }
+    let text = if use_ == .Raid {
+        content.texts.localisation.localised(texts.localisation, key, .Scripted) catch { content.Refused { .. } => fail refused("state $id name $key is refused") }
+    } else {
+        if texts.localisation.get(key) is .None { fail refused("localisation $key is missing") }
+        content.texts.localisation.localised(texts.localisation, key, .Scripted)?
+    }
+    content.texts.localisation.plain_text(text)?
+}
+
+fn Texts.state_continent(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    texts.whole(.States)?
+    let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("GetContinent: States lacks state $id") }
+    let held = rows.states[at].continent.require("GetContinent: continent of states") catch { why => fail from_rows(why) }
+    let .Some(token) = held else { fail refused("GetContinent: continent capture unavailable") }
+    if token == 0 { return "" }
+    texts.whole(.LexicalTokens)?
+    let .Some(word) = script.triggers.at_number(rows.lexical_tokens, token) else { fail refused("GetContinent: continent token has no recorded spelling") }
+    let key = std.text.from_utf8_slice(rows.lexical_tokens[word].literal) catch { std.Malformed { .. } => fail refused("GetContinent: continent name is not UTF-8") }
+    let controller: u32 = 0
+    if rows.states[at].controller != 0 {
+        let own = texts.given.world.slot(mut x.notes, rows.states[at].controller)
+        controller = own ?? { fail refused("GetContinent: controller is unresolved") }
+    }
+    let prefixed = "${texts.original_tag(controller)?}_$key"
+    texts.localised(if texts.localisation.defines(prefixed) { prefixed } else { key })?
+}
+
+/// The name of the state's most important place.
+fn Texts.state_capital_name(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
+    let (world, rows) = (texts.given.world, texts.rows())
+    texts.whole(.States)?
+    let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("GetCapitalVictoryPointName: States lacks state $id") }
+    if world.core_gap(mut x.notes) is .Some(gap) { fail told_failure(gap) }
+    let members = world.state_order(texts.given.facts, mut x.notes, id) catch { why => fail told_failure(why) }
+    let index = if rows.states[at].best_vp_index is .Value(.Some(own)) { own } else { texts.best_place(members)? }
+    let place = std.num.max(index, 0).to_u64()
+    if place >= members.len() { fail refused("GetCapitalVictoryPointName: cached province index is outside the state") }
+    let text = texts.province_name(mut x, members[place])?
+    if text.is_empty() { texts.state_name(id)? } else { text }
+}
+/// Which of the provinces has the most victory points: the first of equal ones, and -1 without any.
+priv fn Texts.best_place(texts: Texts, members: [u32]) -> i32 fails { content.Refused } {
+    texts.whole(.Provinces)?
+    let rows = texts.rows()
+    let (best, most): (i32, i32) = (-1, 0)
+    for at in 0..members.len() {
+        let .Some(own) = script.triggers.at_number(rows.provinces, members[at]) else { fail refused("GetCapitalVictoryPointName: Provinces lacks province ${members[at]} of the state") }
+        if rows.provinces[own].victory_points > most {
+            best = at.to_i32()
+            most = rows.provinces[own].victory_points
+        }
+    }
+    best
+}
+
+/// The province's name: the one it was given, that of its place, or that of its state.
+pub fn Texts.province_name(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    if script.triggers.at_number(rows.province_names, id) is .Some(at) {
+        if !rows.province_names[at].name.is_empty() { return texts.localised(rows.province_names[at].name)? }
+    } else if !texts.is_complete(.ProvinceNames) { fail refused("GetName of province $id: province names: ${texts.gap(.ProvinceNames)}") }
+    let place = texts.victory_point_name(mut x, id)?
+    if !place.is_empty() { return place }
+    let .Some(at) = script.triggers.at_number(rows.provinces, id) else { fail refused("province $id: provinces: ${texts.gap(.Provinces)}") }
+    if rows.provinces[at].state != 0 { return texts.state_name(rows.provinces[at].state)? }
+    fail refused("province $id effect display fallback needs unrecorded province strategic-region pointer/nullness and region instance name")
+}
+/// The name of the place for the country whose land it is. Empty: it has none.
+fn Texts.victory_point_name(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    let .Some(at) = script.triggers.at_number(rows.provinces, id) else { fail refused("province $id: provinces: ${texts.gap(.Provinces)}") }
+    let owner: u32 = 0
+    let state = rows.provinces[at].state
+    if state != 0 {
+        let .Some(held) = script.triggers.at_number(rows.states, state) else { fail refused("province $id: state $state has no States row: ${texts.gap(.States)}") }
+        let link = rows.states[held].owner
+        if link != 0 {
+            let own = texts.given.world.slot(mut x.notes, link)
+            owner = own ?? { fail refused("province $id: state owner's link $link resolves to no country") }
+        }
+    }
+    place_name(texts.localisation, id, texts.original_tag(owner)?)?
+}
+/// What the texts call a province for the country with this tag. Empty: nothing.
+pub fn place_name(localisation: content.texts.localisation.Localisation, province: u32, tag: str) -> str fails { content.Refused } {
+    let keys = game.values.place_names.victory_point_keys(province, .Some(tag.clone()))
+    for at in 0..keys.len() {
+        let held = if at + 1 < keys.len() { localisation.defines(keys[at]) } else { localisation.get(keys[at]) is .Some(_) }
+        if held { return localisation.localise(keys[at]) catch { why => fail refused(why.why()) } }
+    }
+    ""
+}

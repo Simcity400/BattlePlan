@@ -1,0 +1,111 @@
+/// What texts need of the game's files.
+namespace script.texts
+
+/// Which part of the game answers for a property that a number in a text can ask for.
+@derive(Copy, Eq)
+enum Handler { Country, State, UnitLeader, Character, Balance, Callback }
+
+/// The balances of power, read with the modifiers that were registered at an hour. They change what the files say.
+struct Balances { registered: std.BTreeSet<Vec<u8>>, database: script.triggers.Part<content.politics.power_balance.Database> }
+
+pub struct Content {
+    /// The texts that scripts choose.
+    scripted: script.triggers.Part<content.texts.scripted_localisation.LazyNames>
+    key_names: content.script.key_names.KeyNames
+    /// How often the brackets that a bracket gave are filled in.
+    recursion: i32
+    pub recorded_language: str
+    state_names: std.BTreeMap<u32, Result<str, str>>
+    templates: script.triggers.Part<content.politics.faction_templates.Catalog>
+    statics: script.triggers.Part<content.politics.static_modifiers.Descriptions>
+    terrains: script.triggers.Part<content.script.terrain.TerrainDefinitions>
+    /// The properties that a number can ask for, by name, or why the program's list can't be read.
+    numeric: Result<Map<str, Result<Handler, str>>, str>
+    rules: Result<Vec<exe.auxiliary.Rule>, str>
+    balances: Option<Balances>
+}
+
+/// `language` is the one the recording was made in. `numeric` and `rules` come from the tables of the game's program.
+pub fn Content.read(layers: content.layers.Layers, facts: script.triggers.Facts, language: str, defines: content.defines_values.Defines, numeric: Result<exe.numeric.Tables, content.Refused>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading } fails { content.Failure } {
+    let recursion = defines.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION") catch { failure => fail content.Failure.invalid("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: ${failure.why}") }
+    let made = Content.empty(language, recursion)
+    made.key_names = facts.key_names.clone()
+    made.state_names = facts.state_names.clone()
+    made.scripted = match (try content.texts.scripted_localisation.lazy_names(layers, .Some(facts.key_names))) {
+        .Ok(names) => script.triggers.Part.of_value(names)
+        .Err(failure) => script.triggers.Part.refused("common/scripted_localisation is unreadable: ${failure.why}")
+    }
+    made.templates = match (try content.politics.faction_templates.read(layers, facts.key_names)) {
+        .Ok(catalog) => script.triggers.Part.of_value(catalog)
+        .Err(failure) => script.triggers.Part.refused("Faction templates are unreadable: ${failure.why}")
+    }
+    made.statics = match (try content.politics.static_modifiers.Descriptions.read(layers, facts.key_names)) {
+        .Ok(statics) => script.triggers.Part.of_value(statics)
+        .Err(failure) => script.triggers.Part.refused(failure.why.clone())
+    }
+    made.terrains = match (try content.map.terrain.read_definitions(layers)) {
+        .Ok(terrains) => script.triggers.Part.of_value(terrains)
+        .Err(failure) => script.triggers.Part.refused(failure.why.clone())
+    }
+    made.numeric = match numeric { .Ok(tables) => .Ok(handlers_of(tables)), .Err(withheld) => .Err(withheld.why.clone()) }
+    made.rules = match rules { .Ok(list) => .Ok(list.clone()), .Err(withheld) => .Err(withheld.why.clone()) }
+    made
+}
+/// Content in which nothing is written: what a small made-up game starts from.
+fn Content.empty(language: str, recursion: i32) -> Content {
+    Content {
+        scripted: script.triggers.Part.refused("scripted localisation is not read"), key_names: content.script.key_names.KeyNames.default(), recursion, recorded_language: language.clone(), state_names: std.BTreeMap.new()
+        templates: script.triggers.Part.refused("Faction templates are not read"), statics: script.triggers.Part.refused("static modifiers are not read"), terrains: script.triggers.Part.refused("terrain definitions are not read"), numeric: .Ok(Map.new()), rules: .Err("the rules of the game's program are not read"), balances: .None
+    }
+}
+
+priv fn handlers_of(tables: exe.numeric.Tables) -> Map<str, Result<Handler, str>> {
+    let held: Map<str, Result<Handler, str>> = Map.new()
+    for property in tables.properties { if !held.contains(property.name) { held.insert(property.name.clone(), handler_of(property)) } }
+    held
+}
+priv fn handler_of(property: exe.numeric.Property) -> Result<Handler, str> {
+    match property.identity {
+        .Callback { .. } => .Ok(.Callback)
+        .Scope { scope, ordinal, .. } => match scope {
+            .State => .Ok(.State)
+            .UnitLeader => .Ok(.UnitLeader)
+            .Character => .Ok(.Character)
+            .Country => {
+                if ordinal < 46 || ordinal > 58 { return .Ok(.Country) }
+                if BalanceProperty.of_ordinal(ordinal) == BalanceProperty.asked(property.name) { .Ok(.Balance) } else { .Err("${property.name}: numeric balance property has no matching implemented handler") }
+            }
+        }
+    }
+}
+/// Who answers for the property. Its letters have to be right.
+fn Content.handler(own: Content, name: str) -> Option<Handler> fails { content.Refused } {
+    match own.numeric {
+        .Err(why) => fail refused(why.clone())
+        .Ok(held) => match held.get_cloned(name) { .None => .None, .Some(.Ok(own)) => .Some(own), .Some(.Err(why)) => fail refused(why.clone()) }
+    }
+}
+
+/// Reads the balances of power again if the hour has other modifiers than those they were read with. Call it with every new world, as
+/// `Facts.learn`; the modifiers of a campaign hardly ever change.
+pub fn Content.learn(mut own: Content, layers: content.layers.Layers, world: script.triggers.World) needs { content.Reading } {
+    if world.rows.power_balances.is_empty() { return }
+    let registered = registered_at(world)
+    if own.balances is .Some(held) && held.registered == registered { return }
+    let database: script.triggers.Part<content.politics.power_balance.Database> = match own.rules {
+        .Err(why) => script.triggers.Part.refused(why.clone())
+        .Ok(rules) => {
+            let read = try content.politics.power_balance.read(layers, own.key_names, rules, { key => .Some(registered.contains(content.parser.lower(key))) })
+            match move read { .Ok(held) => script.triggers.Part.of_value(held), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+        }
+    }
+    own.balances = .Some(Balances { registered, database })
+}
+/// The names of the modifiers that the hour has, in small letters.
+priv fn registered_at(world: script.triggers.World) -> std.BTreeSet<Vec<u8>> {
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for definition in world.rows.modifier_definitions {
+        if script.triggers.at_number(world.rows.lexical_tokens, definition.token) is .Some(at) && definition.token != 0 { let _ = names.insert(content.parser.lower(world.rows.lexical_tokens[at].literal)) }
+    }
+    names
+}
