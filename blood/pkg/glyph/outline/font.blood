@@ -91,7 +91,7 @@ priv fn table_at(file: [u8], list: [u8], tag: str) -> [u8] from { file } fails {
 /// Whether there is such a table, if only an empty one.
 priv fn has(file: [u8], list: [u8], tag: str) -> bool { (try table_at(file, list, tag)).ok() is .Some(_) }
 /// A table with at least so many bytes, or nothing.
-priv fn table(file: [u8], list: [u8], tag: str, least: u64) -> [u8] from { file } {
+fn table(file: [u8], list: [u8], tag: str, least: u64) -> [u8] from { file } {
     let bytes = table_at(file, list, tag) ?? { return file[0..0] }
     if bytes.len() < least { file[0..0] } else { bytes }
 }
@@ -108,11 +108,11 @@ pub fn Font.line(font: Font) -> (f32, f32) {
 }
 
 /// Advance and left bearing of a glyph in font units, where nothing varies.
-priv fn advance(font: Font, glyph: u32) -> i32 {
+fn advance(font: Font, glyph: u32) -> i32 {
     if font.measured == 0 { return 0 }
     (u16_at(font.hmtx, std.num.min(glyph.to_u64(), font.measured - 1) * 4) ?? 0).to_i32()
 }
-priv fn bearing(font: Font, glyph: u32) -> i32 {
+fn bearing(font: Font, glyph: u32) -> i32 {
     let long = font.measured
     let at = glyph.to_u64()
     (i16_at(font.hmtx, if at < long { at * 4 + 2 } else { long * 4 + (at - long) * 2 }) ?? 0).to_i32()
@@ -143,12 +143,18 @@ pub fn Font.advances(font: Font, place: [i16]) -> Vec<i32> {
 }
 
 /// 16.16 from font units to 26.6 pixels.
-priv fn scale(font: Font, size: f32) -> i32 { if font.units_per_em == 0 { 0x40_0000 } else { fixed_div((size * 64.0).to_i32(), font.units_per_em.to_i32()) } }
+fn scale(font: Font, size: f32) -> i32 { if font.units_per_em == 0 { 0x40_0000 } else { fixed_div((size * 64.0).to_i32(), font.units_per_em.to_i32()) } }
 
 /// The outline of a glyph at a size and a place on the axes, in place of what `path` held. A glyph that is missing or damaged
 /// leaves what could be read of it, mostly nothing.
 pub fn Font.outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) {
+    let _ = try font.whole_outline(glyph, size, place, mut path)
+}
+/// The same for who wants to know of a fault.
+fn Font.whole_outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
     path.steps.clear()
     if !font.draws { return }
-    let _ = try { if font.loca.len() > 0 && font.glyf.len() > 0 { true_type(font, glyph, size, place, mut path)? } else { post_script(font, glyph, size, place, mut path)? } }
+    if font.has_contours() { true_type(font, glyph, size, place, mut path)? } else { post_script(font, glyph, size, place, mut path)? }
 }
+/// Whether the outlines are contours of points; else they are small programs.
+fn Font.has_contours(font: Font) -> bool { font.draws && font.loca.len() > 0 && font.glyf.len() > 0 }

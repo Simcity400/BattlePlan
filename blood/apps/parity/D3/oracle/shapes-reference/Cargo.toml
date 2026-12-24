@@ -1,0 +1,27 @@
+[package]
+name = "shapes-reference"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+app-base.workspace = true
+app-state.workspace = true
+app-ui.workspace = true
+chrome-controls.workspace = true
+egui.workspace = true
+fearless_simd = "=0.4.1"
+playback-clock.workspace = true
+recorder-app = { path = "../recorder-app" }
+replay-settings.workspace = true
+scene-style.workspace = true
+scene-text.workspace = true
+skrifa = { version = "=0.44.0", default-features = false, features = ["std", "autohint_shaping"] }
+vello_cpu = { version = "=0.1.0", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
+viewer-chrome.workspace = true
+viewer-frame.workspace = true
+
+[lints]
+workspace = true

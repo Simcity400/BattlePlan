@@ -1,0 +1,73 @@
+/// Outlines of glyphs fitted to the pixels, as skrifa 0.44 fits them for smooth letters whose widths stay as they are in the
+/// font. Only `draw.shapes` uses them: what the app draws with marks is not fitted.
+namespace glyph.hint
+
+/// How a face is fitted.
+@derive(Copy, Eq)
+enum Way {
+    /// Not at all: its first program failed when it was opened.
+    Never
+    /// Not at this size: a program failed. The glyph that found out is missing, all others are drawn as they are.
+    Stuck
+    Programs
+}
+
+/// Fits the glyphs of one face. It keeps what belongs to the last size and place on the axes.
+pub struct Hinter {
+    priv way: Way
+    priv able: Way
+    priv size: Option<f32>
+    priv place: Vec<i16>
+    priv machine: Machine
+}
+
+/// A face whose bytes stay the same for as long as the `Hinter` lives; every call gets them again.
+pub fn Hinter.open(file: [u8], index: u32) -> Hinter {
+    let hinter = Hinter { way: .Never, able: .Never, size: .None, place: [], machine: idle_machine() }
+    let font = glyph.outline.Font.read(file, index) catch { glyph.outline.Broken {} => return hinter }
+    let tables = Tables.read(file, index) catch { glyph.outline.Broken {} => return hinter }
+    if font.has_contours() && tables.has_programs() {
+        // The first try is at one pixel for each unit of the font.
+        let ppem = (glyph.outline.fixed_mul(0x10000, font.units_per_em.to_i32()) + 32) >> 6
+        let first = try hinter.machine.prepare(tables, 0x10000, ppem, [])
+        if first is .Ok(_) { hinter.able = .Programs }
+    }
+    hinter.way = hinter.able
+    hinter
+}
+
+/// The outline of a glyph at a size in pixels and a place on the axes, in place of what `path` held. False when it can't be
+/// drawn, and then nothing is.
+pub fn Hinter.outline(mut hinter: Hinter, file: [u8], index: u32, one: u32, size: f32, place: [i16], mut path: glyph.outline.Path) -> bool {
+    path.steps.clear()
+    let font = glyph.outline.Font.read(file, index) catch { glyph.outline.Broken {} => return false }
+    if !font.draws { return false }
+    let tables = Tables.read(file, index) catch { glyph.outline.Broken {} => return false }
+    if hinter.able != .Never && (hinter.size != .Some(size) || !std.slice.eq(hinter.place, place)) {
+        hinter.size = .Some(size)
+        hinter.place = place.to_vec()
+        hinter.way = hinter.able
+        if hinter.able == .Programs {
+            let scale = tables.scale(font, size)
+            let ppem = (glyph.outline.fixed_mul(scale, font.units_per_em.to_i32()).wrapping_add(32)) >> 6
+            let ready = try hinter.machine.prepare(tables, scale, ppem, place)
+            if ready is .Err(_) {
+                hinter.way = .Stuck
+                return false
+            }
+        }
+    }
+    let drawn = match hinter.way {
+        .Programs if hinter.machine.is_on() => try fitted(font, tables, mut hinter.machine, one, size, place, mut path)
+        _ => try font.whole_outline(one, size, place, mut path)
+    }
+    if drawn is .Err(_) { path.steps.clear() }
+    drawn is .Ok(_)
+}
+
+fn fitted(font: glyph.outline.Font, tables: Tables, mut machine: Machine, one: u32, size: f32, place: [i16], mut path: glyph.outline.Path) fails { glyph.outline.Broken } {
+    let loaded = load(font, tables, mut machine, one, .Some(Fit { scale: tables.scale(font, size) }), place)?
+    let xs: Vec<i32> = [spot.x for spot in loaded.points]
+    let ys: Vec<i32> = [spot.y for spot in loaded.points]
+    glyph.outline.trace_all(xs, ys, loaded.flags, loaded.ends, mut path)?
+}

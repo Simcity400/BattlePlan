@@ -1,0 +1,39 @@
+namespace parity_d3
+
+struct Fault { why: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+        let words = std.os.args()
+        try { run(words)? } catch {
+            Fault { why } => {
+                std.sys.Stdio.eprintln(why)
+                return 1
+            }
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("a file can't be read or written")
+                return 1
+            }
+        }
+        0
+    }
+}
+
+fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Fault, std.sys.IoError } {
+    let command: str = if words.len() > 0 { words[0].clone() } else { "" }
+    match command {
+        "hinted" if words.len() == 7 => hinted(words[1], number(words[2])?, words[3], words[4], words[5], words[6])?
+        "glyphs" if words.len() == 8 => glyphs(words[1], number(words[2])?, words[3], number(words[4])?, number(words[5])?, number(words[6])?, words[7])?
+        _ => fail Fault { why: "unknown command $command" }
+    }
+}
+
+fn number(word: str) -> u32 fails { Fault } { (std.num.parse_u64(word) catch { _ => fail Fault { why: "a word is not a number" } }).to_u32() }
+
+/// Digits of the reference: sixteen, eight or two.
+fn hex(mut out: std.bytes.Bytes, n: u64, digits: u32) { for i in 0..digits { out.push_byte("0123456789abcdef".byte((n >> (4 * (digits - 1 - i))) & 15)) } }
+
+const DIGEST: u64 = 0xcbf2_9ce4_8422_2325
+@inline fn with_byte(digest: u64, byte: u8) -> u64 { (digest ^ byte.to_u64()).wrapping_mul(0x0000_0100_0000_01b3) }
+fn with_number(digest: u64, n: u32) -> u64 { with_byte(with_byte(with_byte(with_byte(digest, n.to_u8()), (n >> 8).to_u8()), (n >> 16).to_u8()), (n >> 24).to_u8()) }
+fn with_digest(digest: u64, other: u64) -> u64 { with_number(with_number(digest, other.to_u32()), (other >> 32).to_u32()) }
