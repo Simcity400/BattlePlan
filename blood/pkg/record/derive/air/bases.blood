@@ -1,13 +1,14 @@
 /// Where wings are based, and which country a wing flies for.
 namespace record.derive.air
 
-/// What this file looks at besides the links of countries.
+/// What this file looks at besides the links of countries and the row of the wing (`SORTIE_READS`).
 pub const BASE_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .AirReferenceWitnesses, columns: "*" }
     record.derive.Reads { table: .AirBases, columns: "*" }
     record.derive.Reads { table: .VolunteerHosts, columns: "host" }
     record.derive.Reads { table: .Provinces, columns: "state controller" }
 ]
+const BASE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BASE_READS)
 
 /// The bases that something in the hour points at.
 pub struct AirRegistry {
@@ -18,6 +19,7 @@ pub struct AirRegistry {
 
 /// Nothing when the hour has no whole table of references.
 pub fn AirRegistry.read(frame: record.derive.Frame) -> Option<AirRegistry> fails { record.Invalid } {
+    frame.check_reads(BASE_NEEDS)?
     let found: Option<Vec<record.tables.domains.air.AirReferenceWitnessRow>> = frame.whole()?
     let .Some(witnesses) = found else { return .None }
     let registry = AirRegistry { bases: std.BTreeMap.new(), host_owners: std.BTreeMap.new(), hosts_without_task_force: std.BTreeSet.new() }
@@ -45,6 +47,7 @@ priv fn slot_or_zero(links: record.derive.Links, raw: u32) -> Option<u32> { if r
 /// Who hosts whose volunteers, by slot. Nothing when that is not known for every country.
 pub struct MissionCountries { hosts: Option<std.BTreeMap<u32, std.BTreeSet<u32>>> }
 pub fn MissionCountries.read(frame: record.derive.Frame, links: record.derive.Links) -> MissionCountries fails { record.Invalid } {
+    frame.check_reads(BASE_NEEDS)?
     let found: Option<Vec<record.tables.domains.land.VolunteerHostRow>> = frame.whole()?
     let .Some(rows) = found else { return MissionCountries { hosts: .None } }
     let hosts: std.BTreeMap<u32, std.BTreeSet<u32>> = std.BTreeMap.new()

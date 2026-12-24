@@ -7,6 +7,10 @@ pub const READS: [record.derive.Reads; 3] = [
     record.derive.Reads { table: .LexicalTokens, columns: "literal" }
     record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
 ]
+const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
+/// What spelling alone takes.
+const WORD_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .LexicalTokens, columns: "literal" }])
+const CHECK_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .ModifierDefinitions, columns: "token" }, record.derive.Reads { table: .LexicalTokens, columns: "literal" }])
 
 pub struct Family { pub name: str, pub keys: Vec<u32>, pub tokens: Vec<game.values.fixed_tokens.FixedToken>, pub tables: Vec<record.tables.Table> }
 
@@ -67,6 +71,7 @@ pub struct ModifierNames { pub held: Option<Vec<str>> }
 
 /// Whether the recording spells a fixed word as this program does.
 pub fn recorded_fixed(frame: record.derive.Frame, token: game.values.fixed_tokens.FixedToken) -> u32 fails { record.Invalid } {
+    frame.check_reads(WORD_NEEDS)?
     let row: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_by(token.id().to_u64())?
     let .Some(held) = row else { fail record.Invalid { why: token.unproven() } }
     record.derive.told(try token.verify(held.literal))?
@@ -75,6 +80,7 @@ pub fn recorded_fixed(frame: record.derive.Frame, token: game.values.fixed_token
 
 /// Every modifier of the family has the name in the recording that `names` gives its number, and every word is spelled as here.
 pub fn check_recording(frame: record.derive.Frame, family: Family, names: ModifierNames) fails { record.Invalid } {
+    frame.check_reads(CHECK_NEEDS)?
     check_family(frame, family, names) catch { record.Invalid { why } => fail record.Invalid { why: "${family.name} refused: $why" } }
 }
 priv fn check_family(frame: record.derive.Frame, family: Family, names: ModifierNames) fails { record.Invalid } {

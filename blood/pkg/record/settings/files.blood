@@ -30,7 +30,6 @@ pub fn replace_staged(_leave: Receipt, staged: str, path: str) -> Applied<()> ne
     if is_same_file(staged, path) { fail invalid("$path is both the staged file and its destination") }
     make_folder_of(path)?
     errdefer remove_quietly(staged)
-    sys.places.sync(staged) catch { refused => fail refused_by(refused) }
     let placed = sys.places.replace(staged, path) catch { refused => fail refused_by(refused) }
     Applied.new((), placed)
 }

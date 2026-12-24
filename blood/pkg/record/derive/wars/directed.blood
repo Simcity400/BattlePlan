@@ -9,6 +9,7 @@ pub const READS: [record.derive.Reads; 5] = [
     record.derive.Reads { table: .WarRelations, columns: "" }
     record.derive.Reads { table: .ReservedCountryNaming, columns: "reverse_visibility" }
 ]
+const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
 
 /// Whom each country fights, worked out from the wars of the hour.
 pub struct WarIndex { by_slot: std.BTreeMap<u32, Result<Vec<u32>, record.Invalid>> }
@@ -98,7 +99,8 @@ pub struct Owners {
 }
 
 /// Needs `READS`.
-pub fn Owners.read(frame: record.derive.Frame) -> Owners {
+pub fn Owners.read(frame: record.derive.Frame) -> Owners fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let links = try record.derive.Links.read(frame)
     let wars = try wars_by(frame, links)
     Owners { links, numbers: try numbers_by_slot(frame), wars }
@@ -129,7 +131,7 @@ pub fn Owners.owner(owners: Owners, frame: record.derive.Frame, receiver: u32) -
     Owner { raw, slot, context: try context_of(owners, frame, raw, slot) }
 }
 /// For a single question. Whoever asks about several countries keeps an `Owners`.
-pub fn Owner.read(frame: record.derive.Frame, receiver: u32) -> Owner fails { record.Invalid } { Owners.read(frame).owner(frame, receiver)? }
+pub fn Owner.read(frame: record.derive.Frame, receiver: u32) -> Owner fails { record.Invalid } { Owners.read(frame)?.owner(frame, receiver)? }
 
 priv fn zero_context(frame: record.derive.Frame) -> Context fails { record.Invalid } {
     let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = frame.complete()?

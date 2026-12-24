@@ -3,6 +3,7 @@ namespace record.derive.air
 
 pub const MISSIONS: u64 = 18
 pub const MISSION_ENTRY_TEMPLATE: str = "air_mission_mapicon_entry"
+/// The columns of both lists of rows that this file is handed.
 pub const MISSION_READS: [record.derive.Reads; 2] = [
     record.derive.Reads { table: .AirRegionalMissions, columns: "ordinal" }
     record.derive.Reads { table: .AirWings, columns: "owner planes mission_mask mission_region" }

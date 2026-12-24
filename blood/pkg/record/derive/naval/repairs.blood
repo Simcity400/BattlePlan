@@ -1,8 +1,9 @@
 /// Which ships a naval base repairs, and how the base shows how full it is.
 namespace record.derive.naval
 
-/// What `RepairSources.read` looks at besides the links of countries.
-pub const REPAIR_READS: [record.derive.Reads; 10] = [
+/// What repairs look at besides the links of countries, the row of the base with them.
+pub const REPAIR_READS: [record.derive.Reads; 11] = [
+    record.derive.Reads { table: .NavalBases, columns: "level countries countries_unreadable" }
     record.derive.Reads { table: .NavalRepairBases, columns: "allocated_dockyards" }
     record.derive.Reads { table: .NavalRepairQueue, columns: "ship" }
     record.derive.Reads { table: .Ships, columns: "task_force strength" }
@@ -14,6 +15,7 @@ pub const REPAIR_READS: [record.derive.Reads; 10] = [
     record.derive.Reads { table: .WarRelations, columns: "" }
     record.derive.Reads { table: .Subjects, columns: "" }
 ]
+const REPAIR_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(REPAIR_READS)
 
 /// How full a base is.
 @derive(Copy, Eq)
@@ -144,7 +146,8 @@ pub struct RepairSources {
     relations: Result<record.derive.visibility.Relations, record.Invalid>
 }
 /// Needs `REPAIR_READS`.
-pub fn RepairSources.read(frame: record.derive.Frame, links: record.derive.Links) -> RepairSources from { frame } {
+pub fn RepairSources.read(frame: record.derive.Frame, links: record.derive.Links) -> RepairSources from { frame } fails { record.Invalid } {
+    frame.check_reads(REPAIR_NEEDS)?
     RepairSources { frame, access: try record.derive.visibility.AccessLinks.read(frame, links), relations: try record.derive.visibility.Relations.read(frame, links) }
 }
 
