@@ -3,6 +3,7 @@
 /// over the end of a month and no country that goes; here they come up all the time.
 namespace facts.land
 
+@derive(Copy)
 priv struct ModelRow { units: i64, doubt: Doubt, quiet: bool, kept: bool }
 priv struct Model { since: Option<i32>, unlogged: Map<u64, Doubt>, rows: std.BTreeMap<u64, ModelRow>, frozen: Set<u64>, empty: Doubt }
 
