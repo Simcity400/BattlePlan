@@ -1,9 +1,44 @@
-/// The political layer. Unit M13 writes it.
+/// The plain political map: the colours of countries, the seas that somebody rules, and the borders on land
+/// (crates/viewer-layers-political/src/political.rs).
 namespace map.layers.political
 
-/// What it makes of an hour.
-pub struct Political {}
+/// The political map of an hour. Whoever draws it hands `painting` to `map.modes.FillsView.prepare` and `classes` to
+/// `map.lines.LinesView.take`. Both compare it with what the card holds, so nothing here tells what is new since the hour before.
+///
+///     if layers.slot(.Political) is .Some(slot) && slot.fault is .None {
+///         let map_ = slot.out.political[0].view_of()
+///         let anew = colours.prepare(fills, map_.painting, .None, card, mut writes)?
+///         let changed = lines.take(of, map.lines.LinesHour { classes: .Some(map_.classes), outlines, strips })
+///     }
+pub struct Political {
+    /// Who holds what. Every list is empty at an hour that is refused.
+    pub territory: map.modes.Territory
+    /// The colours. The seas come from the layer Naval and are painted at a refused hour too.
+    pub painting: map.modes.Painting
+    /// How each border on land is drawn. It follows the owner, not the holder that the colours follow.
+    pub classes: map.lines.BorderClasses
+    /// The demilitarised states that exist, rising. Empty at an hour at which StateFlags or States is not whole.
+    pub zoned: Vec<u32>
+    /// Why the hour has no countries, in the app's words: rows that contradict each other, or a table without which there is no map.
+    pub refused: Option<str>
+}
 
-pub fn Political.nothing() -> Political { Political {} }
+pub fn Political.nothing() -> Political {
+    Political { territory: map.modes.Territory.nothing(), painting: map.modes.Painting.nothing(), classes: map.lines.BorderClasses.nothing(), zoned: [], refused: .None }
+}
 
+/// Adds the columns that `build` reads, for `Layer.reads`.
+fn Political.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// Works the hour out from the start. It fails only for a part of the still map that is missing and for a column that nobody named; what
+/// the rows themselves refuse stands in `refused`.
+///
+/// A frame: one look at each of 13,413 provinces in three columns, one at each of some 27,000 strips of borders, and the few hundred
+/// countries. No memory once the lists have their size. The runner asks for it only when a named column changed, a subject's time ended, or
+/// Naval or Viewer were built anew. Limit 0.3 ms of one thread, of which M6 plans 0.13 for territory and painting.
 pub fn Political.build(mut out: Political, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What the app tells of the colours of the ground (crates/viewer-layers-political/src/political_lines.rs): colours and holders that are
+/// missing, then the seas that are withheld, then the map mode, or `map mode fill: ` with the reason why there is none. For the report of the
+/// map (M23) and the dump (H1), not for a frame: it makes texts.
+pub fn political_lines(layers: map.layers.run.Layers) -> Vec<str> { sys.missing() }

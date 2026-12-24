@@ -1,9 +1,41 @@
-/// The mode_fills layer. Unit M13 writes it.
+/// The colours of every map mode but the plain political one (crates/viewer-layers-political/src/mode_fills.rs).
 namespace map.layers.political
 
-/// What it makes of an hour.
-pub struct ModeFills {}
+/// What a map mode lays over the ground at an hour. It is drawn as the political map is, from `painting` and `classes`; a view shows one of
+/// the two.
+pub struct ModeFills {
+    /// The mode that was painted. A click on another one builds the layer anew.
+    pub mode: map.modes.MapMode
+    pub territory: map.modes.Territory
+    /// Who rules the seas, worked out here: the layer Naval belongs to the plain political map alone.
+    pub dominance: map.modes.Dominance
+    pub painting: map.modes.Painting
+    /// The borders follow the owner in every mode, as on the political map.
+    pub classes: map.lines.BorderClasses
+    /// The demilitarised states that exist, rising. Empty at an hour at which StateFlags or States is not whole.
+    pub zoned: Vec<u32>
+    /// The name of the country of `painting.quiet`, empty when there is something to show.
+    quiet_name: str
+}
 
-pub fn ModeFills.nothing() -> ModeFills { ModeFills {} }
+pub fn ModeFills.nothing() -> ModeFills {
+    ModeFills { mode: .Stock(.Default), territory: map.modes.Territory.nothing(), dominance: map.modes.Dominance.nothing(), painting: map.modes.Painting.nothing(), classes: map.lines.BorderClasses.nothing(), zoned: [], quiet_name: "" }
+}
 
+/// Adds the columns that `build` reads for a mode, for `Layer.reads`.
+fn ModeFills.wants(mode: map.modes.MapMode, mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// Works the hour out from the start. The whole layer fails when the hour is refused, as in the app, and for a scripted mode, which it does not
+/// draw. It asks which country is selected in the diplomacy mode only, so that a click builds nothing in another one.
+///
+/// A frame: as `Political.build`, and what the mode itself reads: at most one more pass over the provinces or states. The diplomacy mode goes
+/// once through RelationOpinions. No memory once the lists have their size, except for the name of a country that has nothing to show. Limit
+/// 0.4 ms of one thread.
 pub fn ModeFills.build(mut out: ModeFills, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// Why the mode has nothing to show, with the name of the country, for the hint over the map (M21, M23). None when it shows something.
+///
+///     if fills.quiet() is .Some(hint) && hint.0 is .Occupies(_) { "${hint.1} occupies no states" }
+///
+/// Costs nothing: the name was made with the hour.
+pub fn ModeFills.quiet(made: ModeFills) -> Option<(map.modes.Quiet, view str)> from { made } { sys.missing() }
