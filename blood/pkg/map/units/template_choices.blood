@@ -116,6 +116,7 @@ priv const DEFAULT_WORDS: str = "USE_DEFAULT_MODEL"
 
 /// Words that the designer shows. `viewer` is the number of the country that looks.
 @derive(Copy)
+@derive(Copy)
 priv struct Labels { texts: view content.texts.localisation.Localisation, facts: view HourFacts, rules: view ModelRules, viewer: u32 }
 priv fn Labels.said(labels: Labels, key: [u8]) -> Result<Vec<u8>, str> { match (try labels.texts.localise_bytes(key, [])) { .Ok(text) => .Ok(text.clone()), .Err(refused) => .Err(refused.why()) } }
 /// The text of a country for the key, or the one for all.
@@ -224,39 +225,7 @@ priv fn Choices.make_list(choices: Choices, tables: ChoiceTables, figures: Figur
     for group in listing.shape.groups {
         let unit: view script.texts.sub_units.SubUnit = rules.units.units()[group.unit.to_u64()]
         if !reaches(listing.chosen, unit.category, listing.strict) { continue }
-        for listed in listing.designs {
-            if !group.needs_any(rules.arms[listed.arm.to_u64()].archetype) { continue }
-            let place = choices.facts.designs.known(listed.design) ?? NOBODY
-            if place == NOBODY { fail content.Refused { why: "model roster variant ${listed.design} lacks its definition" } }
-            let design = design_or_fail(choices.facts.designs.values, place)?
-            let country = design_country(design, unit.category, listing.first_country)
-            let models = choices.models_of(tables.viewer, figures, rules, labels, group, listed, design, country, holds)?
-            let hundreds = group.count.wrapping_mul(100)
-            let normal = unit.model_priority ?? hundreds.wrapping_add(10).wrapping_add(rules.arms[listed.arm.to_u64()].priority).wrapping_mul(10)
-            let explicit = unit.model_priority ?? hundreds.wrapping_add(110).wrapping_mul(10)
-            let bits = listing.chosen.to_u32()
-            while bits != 0 {
-                let outer = bits & (0u32).wrapping_sub(bits)
-                bits = bits & (bits - 1)
-                let own_bits = unit.category.to_u32()
-                while own_bits != 0 {
-                    let inner = own_bits & (0u32).wrapping_sub(own_bits)
-                    own_bits = own_bits & (own_bits - 1)
-                    let bin = if inner == outer { 0u64 } else if listing.strict { continue } else if unit.model_priority is .Some(_) { 1u64 } else { 2u64 }
-                    let next = models.len()
-                    while next > 0 {
-                        next -= 1
-                        if !seen.insert(models[next].entity.clone()) { continue }
-                        let score = (if std.bytes.of_str(models[next].entity) == design.saved { explicit } else { normal }).to_i64() * 100_000
-                        let at = by_design[bin].view_of().partition_point({ old => old.score > score })
-                        let model = ListedModel { entity: models[next].entity.clone(), is_graphical: models[next].is_graphical, score, label: models[next].label.clone() }
-                        assert (try by_design[bin].insert(at, model)).is_ok()
-                    }
-                }
-                let bin = if unit.category == outer.to_u64() { 0u64 } else if listing.strict { continue } else if unit.model_priority is .Some(_) { 1u64 } else { 2u64 }
-                choices.add_units_models(tables.viewer, figures, rules, labels, group, listing.second_country, normal, mut by_unit[bin])?
-            }
-        }
+        for listed in listing.designs { if group.needs_any(rules.arms[listed.arm.to_u64()].archetype) { choices.add_design(tables, figures, rules, labels, listing, group, listed, holds, mut seen, mut by_design, mut by_unit)? } }
     }
     let default: Vec<u8> = match labels.said(DEFAULT_WORDS) { .Ok(text) => text, .Err(why) => fail content.Refused { why } }
     let rows: Vec<ListedModel> = []
@@ -271,6 +240,41 @@ priv fn Choices.make_list(choices: Choices, tables: ChoiceTables, figures: Figur
         at = second_row(default, words)? ?? 0
     }
     .Some((if rows[at].is_graphical { Level.Graphics } else { Level.Conventional }, rows[at].entity.clone()))
+}
+
+/// Adds the models of one design for one kind of unit to the lists, and those that the kind of unit has without a design.
+priv fn Choices.add_design(choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, labels: Labels, listing: Listing, group: ShapeGroup, listed: Listed, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut seen: Set<str>, mut by_design: [Vec<ListedModel>; 3], mut by_unit: [Vec<ListedModel>; 3]) fails { content.Refused } {
+    let unit: view script.texts.sub_units.SubUnit = rules.units.units()[group.unit.to_u64()]
+    let place = choices.facts.designs.known(listed.design) ?? NOBODY
+    if place == NOBODY { fail content.Refused { why: "model roster variant ${listed.design} lacks its definition" } }
+    let design = design_or_fail(choices.facts.designs.values, place)?
+    let country = design_country(design, unit.category, listing.first_country)
+    let models = choices.models_of(tables.viewer, figures, rules, labels, group, listed, design, country, holds)?
+    let hundreds = group.count.wrapping_mul(100)
+    let normal = unit.model_priority ?? hundreds.wrapping_add(10).wrapping_add(rules.arms[listed.arm.to_u64()].priority).wrapping_mul(10)
+    let explicit = unit.model_priority ?? hundreds.wrapping_add(110).wrapping_mul(10)
+    let bits = listing.chosen.to_u32()
+    while bits != 0 {
+        let outer = bits & (0u32).wrapping_sub(bits)
+        bits = bits & (bits - 1)
+        let own_bits = unit.category.to_u32()
+        while own_bits != 0 {
+            let inner = own_bits & (0u32).wrapping_sub(own_bits)
+            own_bits = own_bits & (own_bits - 1)
+            let bin = if inner == outer { 0u64 } else if listing.strict { continue } else if unit.model_priority is .Some(_) { 1u64 } else { 2u64 }
+            let next = models.len()
+            while next > 0 {
+                next -= 1
+                if !seen.insert(models[next].entity.clone()) { continue }
+                let score = (if std.bytes.of_str(models[next].entity) == design.saved { explicit } else { normal }).to_i64() * 100_000
+                let at = by_design[bin].view_of().partition_point({ old => old.score > score })
+                let model = ListedModel { entity: models[next].entity.clone(), is_graphical: models[next].is_graphical, score, label: models[next].label.clone() }
+                assert (try by_design[bin].insert(at, model)).is_ok()
+            }
+        }
+        let bin = if unit.category == outer.to_u64() { 0u64 } else if listing.strict { continue } else if unit.model_priority is .Some(_) { 1u64 } else { 2u64 }
+        choices.add_units_models(tables.viewer, figures, rules, labels, group, listing.second_country, normal, mut by_unit[bin])?
+    }
 }
 
 /// The models of a design for a kind of unit, with the words of the list, the heaviest first (Rust: `pair_candidates`).

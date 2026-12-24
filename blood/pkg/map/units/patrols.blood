@@ -99,7 +99,7 @@ priv const GOAL_REACH: f32 = 1.0
 priv const LONGEST_PICTURE: f32 = 0.5
 
 @derive(Copy)
-priv struct Sailing {
+struct Sailing {
     force: u64
     entity: Option<EntityId>
     identity: u32
@@ -116,7 +116,7 @@ priv struct Sailing {
     leg: f32
     done: f32
 }
-priv struct SailedRegion { area: u32, random: map.models.Random, ships: Vec<Sailing>, is_shown: bool }
+struct SailedRegion { area: u32, random: map.models.Random, ships: Vec<Sailing>, is_shown: bool }
 
 /// Who sails where in a view.
 struct Patrols {
