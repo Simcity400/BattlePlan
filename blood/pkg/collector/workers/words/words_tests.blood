@@ -1,0 +1,93 @@
+namespace collector.workers.words
+
+priv const TABLE: u64 = 0x2000_0000
+priv const LETTERS: u64 = 0x3000_0000
+priv const BASE: u64 = 0x1_4000_0000
+
+priv fn put(mut bytes: [u8], at: u64, number: u64, width: u64) { for i in 0..width { bytes[at + i] = (number >> i * 8).to_u8() } }
+
+/// A lexer with these words. A word of more than 15 letters lies apart from its head.
+priv fn lexer(words: [str]) -> engine.memory.Image { engine.memory.Image.new(stretches(words)) }
+priv fn stretches(words: [str]) -> Vec<engine.memory.Stretch> {
+    let state: [u8; 64] = [0; 64]
+    let count = words.len()
+    state[0] = 1
+    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.MAX_TOKEN_ID_RVA), count - 1, 4)
+    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.STATIC_MAX_TOKEN_ID_RVA), count - 1, 4)
+    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.TOKEN_NAMES_RVA), TABLE, 8)
+    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.TOKEN_ALLOCATION_RVA), 4096, 4)
+    put(mut state, engine.equipment.PdxLexer.witness_offset(engine.equipment.PdxLexer.TOKEN_CAPACITY_RVA), 4096, 4)
+    let table: Vec<u8> = Vec.zeroed_u8(count * 32)
+    let letters: Vec<u8> = [0]
+    for i in 0..count {
+        let word = std.bytes.of_str(words[i])
+        put(mut table, i * 32 + 16, word.len(), 8)
+        put(mut table, i * 32 + 24, if word.len() > 15 { word.len() } else { 15 }, 8)
+        if word.len() > 15 {
+            put(mut table, i * 32, LETTERS + letters.len(), 8)
+            letters.push_bytes(word)
+            letters.push(0)
+        } else { for k in 0..word.len() { table[i * 32 + k] = word.view_of()[k] } }
+    }
+    [
+        engine.memory.Stretch { address: BASE + engine.equipment.PdxLexer.INITIALIZED_RVA.at, bytes: state.to_vec() }
+        engine.memory.Stretch { address: TABLE, bytes: table }
+        engine.memory.Stretch { address: LETTERS, bytes: letters }
+    ]
+}
+priv fn hour(mut words: Words, image: engine.memory.Image, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.politics.LexicalTokenRow> {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE }), engine.memory.Known.Nothing } {
+        provide { engine.memory.Memory.Recorded(image.clone()) } { words.walk() }
+        words.tell(at)
+    }
+}
+priv fn moment(hour: i32) -> collector.projection.Moment { collector.projection.Moment { branch: 1, hour, unbroken_since: 0 } }
+priv fn row(token: u32, word: str) -> record.tables.domains.politics.LexicalTokenRow { record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(word) } }
+
+test "all words are told once, and then those that were added" {
+    let words = Words.new()
+    let some = lexer(["", "ab", "a_word_of_more_than_fifteen_letters"])
+    let all: Vec<record.tables.domains.politics.LexicalTokenRow> = [row(0, ""), row(1, "ab"), row(2, "a_word_of_more_than_fifteen_letters")]
+    assert hour(mut words, some, moment(0)) == .Whole(all.clone())
+    assert words.count() == 3 && words.word(1) == std.bytes.of_str("ab").view_of() && words.word(0).len() == 0
+    assert hour(mut words, some, moment(1)) == .Same && !words.is_copied && words.log.len() == 0
+    let more = lexer(["", "ab", "a_word_of_more_than_fifteen_letters", "new", "another_word_of_more_than_fifteen"])
+    assert hour(mut words, more, moment(25)) == .Changed { rows: [row(3, "new"), row(4, "another_word_of_more_than_fifteen")], gone: [], kept: [] }
+    assert hour(mut words, more, moment(26)) == .Same
+    // Another branch, a gap, and another world.
+    assert hour(mut words, more, collector.projection.Moment { branch: 2, hour: 27, unbroken_since: 0 }) is .Whole(_)
+    assert hour(mut words, more, collector.projection.Moment { branch: 2, hour: 29, unbroken_since: 28 }) is .Whole(_)
+    words.forget()
+    assert hour(mut words, lexer(["", "ab", "x", "y", "z"]), moment(30)) == .Whole([row(0, ""), row(1, "ab"), row(2, "x"), row(3, "y"), row(4, "z")])
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE }), engine.memory.Known.Nothing } { assert words.tell(moment(31)) is .NotRead }
+}
+
+test "words that are numbered anew are told anew, also when there are more of them" {
+    let words = Words.new()
+    let _ = hour(mut words, lexer(["a", "b"]), moment(0))
+    assert hour(mut words, lexer(["a", "c", "d"]), moment(1)) == .Whole([row(0, "a"), row(1, "c"), row(2, "d")])
+    assert hour(mut words, lexer(["ac", "d", "e", "f"]), moment(2)) is .Whole(_)
+}
+
+test "a lexer that is written to or can't be read tells nothing, and the next hour tells all" {
+    let words = Words.new()
+    let some = lexer(["a", "b"])
+    let _ = hour(mut words, some, moment(0))
+    assert hour(mut words, engine.memory.Image.new([]), moment(1)) == .Unavailable("lexer writer active or unreadable")
+    assert hour(mut words, some, moment(2)) is .Whole(_)
+}
+
+test "a word whose length is torn asks for no memory that isn't there" {
+    let words = Words.new()
+    let bytes = Vec.zeroed_u8(64)
+    put(mut bytes, 0, LETTERS, 8)
+    put(mut bytes, 16, 0x4000_0000, 8)
+    put(mut bytes, 24, 0x4000_0000, 8)
+    put(mut bytes, 32 + 24, 15, 8)
+    let sound = lexer(["a", "b"])
+    let image = engine.memory.Image.new([stretches(["a", "b"])[0].clone(), engine.memory.Stretch { address: TABLE, bytes }, engine.memory.Stretch { address: LETTERS, bytes: Vec.filled(200_000, 65u8) }])
+    let before = std.perf.heap_bytes()
+    assert hour(mut words, image, moment(0)) == .Unavailable("lexer token terminator unreadable or invalid")
+    assert std.perf.heap_bytes() - before < 3_000_000
+    assert hour(mut words, sound, moment(1)) is .Whole(_)
+}

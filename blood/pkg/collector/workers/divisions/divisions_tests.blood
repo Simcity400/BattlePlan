@@ -1,0 +1,90 @@
+namespace collector.workers.divisions
+
+priv fn amount(count: i32, value: i64) -> engine.army.UnitSupplyInputsDemand { engine.army.UnitSupplyInputsDemand { count, value } }
+priv fn inputs() -> engine.army.UnitSupplyInputs {
+    engine.army.UnitSupplyInputs {
+        asked: 123_456, received: 1_499, from_state: 1_500, air_drops: 3, disruption: -4
+        division_demand: amount(7, 2_500), airplane_demand: amount(0, 0), ship_demand: amount(std.i32.MIN, std.i64.MAX), origins_len: .Ok(1)
+    }
+}
+priv fn origin(province: i32, requested: i64, received: i64) -> engine.army.UnitSupplyInputsOrigin { engine.army.UnitSupplyInputsOrigin { province, requested, received } }
+priv fn inputs_before() -> engine.army.UnitSupplyInputs { inputs() }
+priv fn noted(inputs: Option<engine.army.UnitSupplyInputs>, origins: Option<[engine.army.UnitSupplyInputsOrigin]>) -> collector.projection.Told<record.tables.domains.politics.LexicalTokenRow> {
+    // A row of any table that carries the note.
+    let held: collector.projection.Held<bool> = collector.projection.Held.new()
+    let first = told_at(mut held, 0, .Some(inputs_before()), .Some([origin(-42, 10_499, 4_999)]))
+    assert first is .Whole(_)
+    told_at(mut held, 1, inputs, origins)
+}
+priv fn told_at(mut held: collector.projection.Held<bool>, hour: i32, inputs: Option<engine.army.UnitSupplyInputs>, origins: Option<[engine.army.UnitSupplyInputsOrigin]>) -> collector.projection.Told<record.tables.domains.politics.LexicalTokenRow> {
+    held.tell_noted(collector.projection.Moment { branch: 1, hour, unbroken_since: 0 }, .Rows(1), [0u32], { _one, mut record =>
+        note_supply(inputs, origins, mut record)
+        (uint.U128.ZERO, true)
+    }, { _one => record.tables.domains.politics.LexicalTokenRow { token: 0, literal: [] } })
+}
+
+test "supply is recorded and compared with the digits that are kept" {
+    let one = [origin(-42, 10_499, 4_999)]
+    let footer = supply_footer(inputs(), .Some(one))
+    // From `division_footers_project_and_compare_at_display_precision`.
+    assert footer.asked == 123_000 && footer.received == 1_000 && footer.from_state == 2_000 && footer.air_drops == 1_000 && footer.disruption == -1_000
+    assert footer.division_demand == record.tables.base.UnitSupplyDemand { count: 7, value: 3_000 } && footer.airplane_demand.value == 0
+    assert footer.ship_demand == record.tables.base.UnitSupplyDemand { count: std.i32.MIN, value: std.i64.MAX }
+    assert footer.origins == .Some([record.tables.base.UnitSupplyOrigin { province: -42, requested: 10_000, received: 5_000 }])
+    assert supply_footer(inputs(), .None).origins is .None && supply(inputs(), .Some(one)) == footer.inputs()
+
+    let drifted = inputs()
+    drifted.asked = 123_499
+    drifted.received = 501
+    assert noted(.Some(drifted), .Some([origin(-42, 9_500, 5_499)])) is .Same
+    let moved = inputs()
+    moved.received = 2_500
+    assert noted(.Some(moved), .Some(one)) is .Changed { .. }
+    assert noted(.Some(inputs()), .None) is .Changed { .. } && noted(.Some(inputs()), .Some([])) is .Changed { .. } && noted(.None, .None) is .Changed { .. }
+    assert noted(.Some(inputs()), .Some([origin(-41, 10_499, 4_999)])) is .Changed { .. } && noted(.Some(inputs()), .Some([one[0], one[0]])) is .Changed { .. }
+}
+
+test "the battles of a unit keep their order and their doubles, and a list that isn't whole is none" {
+    let one = engine.army.MapCombatReference { combat: std.u64.MAX, kind: 2 }
+    let other = engine.army.MapCombatReference { combat: 0x8000_0001_0000_1b5a, kind: 0 }
+    let .Some(found) = combat_references(.Some([one, other, one]), 3) else { assert false; return }
+    assert [entry.combat for entry in found.entries] == [one.combat, other.combat, one.combat] && found.entries[0].kind == 2 && found.sample_hour == .Host
+    let .Some(none) = combat_references(.Some([]), 0) else { assert false; return }
+    assert none.entries.is_empty()
+    assert combat_references(.None, 0) is .None && combat_references(.Some([one]), 2) is .None
+    assert combat_references(.Some([engine.army.MapCombatReference { combat: 0, kind: 0 }]), 1) is .None
+    assert combat_references(.Some([engine.army.MapCombatReference { combat: 7, kind: 3 }]), 1) is .None
+}
+
+test "each kind of reference is held against its own number" {
+    let numbers = NextNumbers { unit: 100, registry: 5_000 }
+    let unit = engine.ship.Ship.HANDLE_TYPE.to_u64()
+    assert !numbers.is_newer(99 << 32 | unit) && numbers.is_newer(100 << 32 | unit)
+    assert !numbers.is_newer(4_000 << 32 | 0x1269) && !numbers.is_newer(5_000 << 32 | 0x1269) && numbers.is_newer(5_001 << 32 | 0x1269)
+}
+
+test "new divisions are told only once a day has begun, and only from a whole census" {
+    let divisions = NewDivisions.new()
+    let base: u64 = 0x1_4000_0000
+    let image = engine.memory.Image.new([engine.memory.Stretch { address: base + NEXT_UNIT.at, bytes: [7, 0, 0, 0] }, engine.memory.Stretch { address: base + LAST_REFERENCE.at, bytes: [7, 0, 0, 0] }])
+    let old = engine.equipment.DivisionSource { pointer: 1, division: 6 << 32 | engine.ship.Ship.HANDLE_TYPE.to_u64(), template: 0, country: 0 }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base }), engine.memory.Known.Nothing } {
+        provide { engine.memory.Memory.Recorded(image) } {
+            assert divisions.read([old], .Rows(1)) == .Unavailable("no daily division equipment walk to compare against yet")
+            assert divisions.begin_day() == .Whole([])
+            assert divisions.since == .Some(NextNumbers { unit: 7, registry: 7 })
+            assert divisions.read([old], .Rows(1)) == .Whole([])
+            assert divisions.read([old], .Partial { rows: 1, unread: 1 }) == .Unavailable("division census incomplete")
+            assert divisions.read([old], .Unavailable("x")) == .Unavailable("x") && divisions.read([old], .Rows(2)) == .Unavailable("division census length invalid")
+            // One that is new has to be read, and nothing lies there.
+            let new = engine.equipment.DivisionSource { pointer: 0x5000, division: 7 << 32 | engine.ship.Ship.HANDLE_TYPE.to_u64(), template: 0, country: 0 }
+            assert divisions.read([old, new], .Rows(2)) is .Unavailable(_)
+            divisions.forget()
+            assert divisions.read([old], .Rows(1)) is .Unavailable(_)
+        }
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+            let _ = divisions.begin_day()
+            assert divisions.read([old], .Rows(1)) is .Unavailable(_)
+        }
+    }
+}
