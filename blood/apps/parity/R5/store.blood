@@ -31,7 +31,7 @@ fn compare_store(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fail
 }
 
 /// The line that a byte lies in, and the start of its hour.
-priv fn line_at(text: [u8], at: u64) -> str {
+fn line_at(text: [u8], at: u64) -> str {
     let from = std.num.min(at, text.len())
     while from > 0 && text[from - 1] != '\n' { from -= 1 }
     let end = std.num.min(at, text.len())
@@ -302,7 +302,7 @@ priv fn put_slots(mut out: std.bytes.Bytes, slots: [u32]) {
 
 priv fn gap(mut out: std.bytes.Bytes, i: u64) { if i != 0 { out.push_str(" ") } }
 
-priv fn option_text(hour: Option<i32>) -> str { if hour is .Some(hour) { "$hour" } else { "-" } }
+fn option_text(hour: Option<i32>) -> str { if hour is .Some(hour) { "$hour" } else { "-" } }
 
 priv fn status_text(status: record.columnar.section.Status) -> str {
     match status {
@@ -321,7 +321,7 @@ priv fn last_text(last: record.columnar.store.Last) -> str {
     }
 }
 
-priv fn bit(set: bool) -> str { if set { "1" } else { "0" } }
+fn bit(set: bool) -> str { if set { "1" } else { "0" } }
 
 priv fn Kept.dump(mut kept: Kept, with_rows: bool, mut out: std.bytes.Bytes) needs { codec.zstd.Library } {
     out.push_str("hour ${kept.store.hour} first ${bit(kept.store.is_first())} texts ${kept.store.strings.next()} present ")

@@ -2,6 +2,8 @@
 namespace record.records
 
 const MAGIC: [u8; 4] = b"H4CR"
+/// The only form of the records' rows that there is so far.
+const ROW_FORMAT: u16 = 1
 
 /// How a damaged or unfinished recording was put in order.
 @derive(Eq)
@@ -104,10 +106,9 @@ priv fn take_list(bytes: [u8], mut at: u64, take: ([u8], mut u64) -> () fails E)
     }
 }
 
-/// `format` is the recording's.
-pub fn CampaignRecords.put(records: CampaignRecords, format: u16, mut out: std.bytes.Bytes) needs { codec.zstd.Library } fails { record.Invalid } {
+pub fn CampaignRecords.put(records: CampaignRecords, mut out: std.bytes.Bytes) needs { codec.zstd.Library } fails { record.Invalid } {
     out.push_bytes(MAGIC)
-    out.push_u16_le(format)
+    out.push_u16_le(ROW_FORMAT)
     put_list(mut out, records.sessions.len()) { i, item => records.sessions[i].put(mut item)? }?
     put_list(mut out, records.branches.len()) { i, item => records.branches[i].put(mut item)? }?
     put_list(mut out, records.gaps.len()) { i, item => records.gaps[i].put(mut item)? }?
@@ -117,12 +118,11 @@ pub fn CampaignRecords.put(records: CampaignRecords, format: u16, mut out: std.b
     put_list(mut out, records.stops.len()) { i, item => records.stops[i].put(mut item)? }?
 }
 
-/// The recording format that the records were written in, if these are records.
-pub fn records_format(bytes: [u8]) -> Option<u16> { if bytes.len() < 6 || !bytes.starts_with(MAGIC) { .None } else { .Some(std.bytes.load_u16_le(bytes, 4)) } }
-
-/// Reads all of `bytes` and adds it. Whoever calls it has checked that `records_format` is one this program reads.
+/// Reads all of `bytes` and adds it.
 pub fn CampaignRecords.add_from(mut records: CampaignRecords, bytes: [u8]) fails { record.Invalid } {
-    if records_format(bytes).is_none() { fail record.Invalid { why: "A campaign records extent holds no campaign records" } }
+    if bytes.len() < 6 || !bytes.starts_with(MAGIC) { fail record.Invalid { why: "A campaign records extent holds no campaign records" } }
+    let format = std.bytes.load_u16_le(bytes, 4)
+    if format != ROW_FORMAT { fail record.Invalid { why: "row format $format; this build reads row format $ROW_FORMAT only" } }
     let at: u64 = 6
     take_list(bytes, mut at) { item, used => records.sessions.push(Session.take(item, mut used)?) }?
     take_list(bytes, mut at) { item, used => records.branches.push(BranchStart.take(item, mut used)?) }?

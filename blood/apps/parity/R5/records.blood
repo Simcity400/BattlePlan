@@ -1,0 +1,267 @@
+/// The recorder's records, whole and damaged: read, told line by line and written again. And the branches that a campaign's
+/// hours are sorted into.
+namespace parity_r5
+
+fn compare_records(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let case = Case.open("$name.case")?
+    let out = std.bytes.Bytes.new()
+    let count = case.u32()
+    for number in 0..count {
+        out.push_str("records $number\n")
+        tell_records(case.block(), mut out)
+    }
+    compare_lines(name, out, "$count records")?
+}
+
+fn compare_branches(name: str) -> str needs { std.sys.Fs } fails { Differs } {
+    let case = Case.open("$name.case")?
+    let out = std.bytes.Bytes.new()
+    let count = case.u32()
+    for number in 0..count {
+        out.push_str("campaign $number\n")
+        follow(mut case, mut out)
+    }
+    compare_lines(name, out, "$count campaigns")?
+}
+
+priv fn compare_lines(name: str, ours: [u8], what: str) -> str needs { std.sys.Fs } fails { Differs } {
+    let theirs = read_whole("$name.rust")?
+    let same: u64 = 0
+    while same < ours.len() && same < theirs.len() && ours[same] == theirs[same] { same += 1 }
+    if same < ours.len() || same < theirs.len() { fail Differs { why: "ours ${line_at(ours, same)} Rust's ${line_at(theirs, same)}" } }
+    let (lines, refused) = (0u64, 0u64)
+    let from: u64 = 0
+    while from < ours.len() {
+        if ours[from..].starts_with(b"refused") { refused += 1 }
+        while ours[from] != '\n' { from += 1 }
+        from += 1
+        lines += 1
+    }
+    "$what, $lines lines, $refused refused whole"
+}
+
+priv fn hex(bytes: [u8]) -> str {
+    let digits = b"0123456789abcdef"
+    let text = std.bytes.Bytes.new()
+    for byte in bytes {
+        text.push_byte(digits[(byte >> 4).to_u64()])
+        text.push_byte(digits[(byte & 15).to_u64()])
+    }
+    std.text.from_utf8_lossy(text)
+}
+
+priv fn roster_text(roster: record.identity.Roster) -> str { "[${std.text.join(roster.dlc, ",")}|${std.text.join(roster.mods, ",")}]" }
+
+priv fn identity_text(identity: record.identity.Identity) -> str {
+    let dlc: Vec<str> = ["${layer.id}~${hex(layer.hash)}~${layer.declared_checksum ?? "-"}" for layer in identity.dlc]
+    let mods: Vec<str> = ["${layer.id}~${layer.display_name}~${layer.declared_version}~${hex(layer.hash)}" for layer in identity.mods]
+    let verification = match identity.verification {
+        .Unchecked => "unchecked"
+        .Verified { launcher, memory } => "verified ${roster_text(launcher)} ${roster_text(memory)}"
+        .Unverified { reason, launcher, memory } => "unverified $reason ${roster_text(launcher)} ${roster_text(memory)}"
+        .Partial { reason, launcher, memory, loaded } => {
+            "partial $reason ${roster_text(launcher)} ${roster_text(memory)} ${roster_text(loaded.unproven)} ${roster_text(loaded.absent)} ${roster_text(loaded.order)} ${roster_text(loaded.shadowed)}"
+        }
+    }
+    let game = "${identity.game_version} ${hex(identity.exe_hash)} ${identity.exe_size} ${hex(identity.vanilla_hash)} dlc ${std.text.join(dlc, " ")} mods ${std.text.join(mods, " ")}"
+    "$game ${identity.coverage_policy} ${identity.language} ${identity.recorder_version} ${hex(identity.collector_hash)} $verification"
+}
+
+priv fn branch_text(start: record.records.BranchStart) -> str {
+    let parent = match start.parent {
+        .Unknown => "-"
+        .Probable { branch, hour } => "$branch@$hour"
+    }
+    let reason = match start.reason { .SessionStart => "session", .LoadSignal => "load", .HourDiscontinuity => "jump" }
+    "branch ${start.id} of ${start.session} loaded ${option_text(start.loaded_hour)} first ${start.first_hour} parent $parent $reason"
+}
+
+priv fn signal_text(signal: Option<i64>) -> str { if signal is .Some(signal) { "$signal" } else { "-" } }
+
+priv fn tell_batch(batch: record.records.Batch, mut out: std.bytes.Bytes) {
+    for kind in batch.kinds { out.push_str("  kind ${kind.id} ${kind.token} ${kind.name} ${std.arena.Ordinal.index(kind.category)} ${bit(kind.category.is_counted())}${bit(kind.is_hotjoin())}\n") }
+    for actor in batch.actors { out.push_str("  actor ${actor.id} ${actor.player} ${actor.country} ${actor.since_qpc} ${actor.at_qpc} ${hex(actor.name)} ${hex(actor.tag)}\n") }
+    for left in batch.departures { out.push_str("  left ${left.actor} ${left.qpc}\n") }
+    for e in batch.events {
+        let country = if e.country is .Some(country) { "$country" } else { "-" }
+        let origin = match e.origin { .Unresolved => 0u8, .PlayerOrder => 1, .AutonomousCountry => 2 }
+        out.push_str("  event ${e.qpc} ${e.hour} ${e.actor} ${e.player} ${e.kind} $country $origin ${e.sequence} ${bit(e.paused)}\n")
+    }
+    for s in batch.spans { out.push_str("  span ${s.from_qpc} ${s.to_qpc} ${bit(s.complete)} ${s.hour} ${bit(s.paused)} ${option_text(s.speed)}\n") }
+    for a in batch.clock { out.push_str("  clock ${a.qpc} ${bit(a.control == .Speed)} ${a.actor} ${a.player} ${a.kind}\n") }
+}
+
+priv fn packet_text(packet: record.records.Packet) -> str {
+    let phase: str = "-"
+    if packet.phase is .Some(p) {
+        phase = "(${branch_text(p.start)}) ${std.text.from_utf8_lossy(p.campaign)} ${p.qpc} ${p.hour} ${signal_text(record.records.load_marker(p.load_signal))}"
+    }
+    let h = packet.head
+    "commands ${bit(packet.layout() == .Clock)} ${h.branch} ${h.capture} ${h.world} ${h.ordinal} ${h.from_qpc} ${h.to_qpc} ${h.lost} phase $phase"
+}
+
+priv fn tell_control(control: record.records.Control, mut out: std.bytes.Bytes) needs { codec.zstd.Library } {
+    let line = match control {
+        .PlayerCommands { packet, .. } => packet_text(packet)
+        .Detach { last_hour, .. } => "detach ${option_text(last_hour)}"
+        .ClockWitness { qpc, hour, load_signal, .. } => "clock $qpc $hour ${signal_text(load_signal)}"
+        .GapSummary { dropped_frames, reason, .. } => "gaps $dropped_frames $reason"
+        .Partial { reason, failed_hour, .. } => "partial $reason ${option_text(failed_hour)}"
+        .EventLoss { branch, after_hour, hour, .. } => "loss $branch $after_hour $hour"
+    }
+    out.push_str(" ${control.session()} $line\n")
+    if control is .PlayerCommands { packet, .. } {
+        let unpacker = codec.zstd.Unpacker.open()
+        defer unpacker.close()
+        let batch = try packet.unpack(mut unpacker)
+        match batch {
+            .Ok(batch) => tell_batch(batch, mut out)
+            .Err(record.Invalid { why }) => out.push_str("  refused: $why\n")
+        }
+    }
+}
+
+priv fn tell_records(wire: [u8], mut out: std.bytes.Bytes) needs { codec.zstd.Library } {
+    let records = record.records.CampaignRecords.none()
+    records.add_from(wire) catch { record.Invalid { why } => {
+        out.push_str("refused: $why\n")
+        return
+    } }
+    for s in records.sessions {
+        let mode = if s.capture_mode == .Full { 0u8 } else { 1 }
+        out.push_str(" session ${s.id} ${s.process_id} ${s.process_start_time} ${s.qpc_frequency} ${s.sample_boundary.byte()} $mode ${identity_text(s.identity)}\n")
+    }
+    for start in records.branches { out.push_str(" ${branch_text(start)}\n") }
+    for gap in records.gaps { out.push_str(" gap ${gap.branch} ${gap.first_hour} ${gap.last_hour} ${gap.reason}\n") }
+    for control in records.controls { tell_control(control, mut out) }
+    for note in records.notes {
+        let session = if note.session is .Some(session) { "$session" } else { "-" }
+        out.push_str(" note $session ${note.segment} ${note.valid_bytes} ${note.reason}\n")
+    }
+    for c in records.cursors { out.push_str(" cursor ${c.source} ${c.capture} ${c.session} ${c.segments} ${bit(c.finished)}\n") }
+    for s in records.stops { out.push_str(" stop ${s.spool} ${s.capture} ${s.branch} ${option_text(s.last_hour)} ${s.reason}\n") }
+    // Through `append`, so that this is compared too.
+    let all = record.records.CampaignRecords.none()
+    all.append(records.clone())
+    let written = std.bytes.Bytes.new()
+    let done = try all.put(mut written)
+    match done {
+        .Ok(_) => out.push_str("written ${written.len()} ${hex(written)}\n")
+        .Err(record.Invalid { why }) => out.push_str("not written: $why\n")
+    }
+    for control in records.controls { pack_again(control, mut out) }
+}
+
+priv fn pack_again(control: record.records.Control, mut out: std.bytes.Bytes) needs { codec.zstd.Library } {
+    let .PlayerCommands { packet, .. } = control else { return }
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    let batch = packet.unpack(mut unpacker) catch { record.Invalid { .. } => return }
+    let bytes = std.bytes.Bytes.new()
+    let done = try pack_control(packet.head, batch, mut bytes)
+    match done {
+        .Ok(_) => out.push_str("packed ${hex(bytes)}\n")
+        .Err(record.Invalid { why }) => out.push_str("not packed: $why\n")
+    }
+}
+
+priv fn pack_control(head: record.records.PacketHead, batch: record.records.Batch, mut bytes: std.bytes.Bytes) needs { codec.zstd.Library } fails { record.Invalid } {
+    let again: record.records.Control = .PlayerCommands { session: 5, packet: record.records.Packet.pack(head, batch)? }
+    again.put(mut bytes)?
+}
+
+priv fn follow(mut case: Case, mut out: std.bytes.Bytes) {
+    let tracker = record.records.BranchTracker.new()
+    for _ in 0..case.u32() {
+        let what = case.u8()
+        let answer = try step(mut case, mut tracker, what)
+        let said = match answer {
+            .Ok(said) => said
+            .Err(record.Invalid { why }) => "refused: $why"
+        }
+        let last: str = "-"
+        if tracker.last_seen() is .Some(seen) { last = "${seen.0}@${seen.1}" }
+        out.push_str("$what $said last $last signal ${signal_text(tracker.last_load_signal())} earliest ${option_text(tracker.first_recorded_hour())}\n")
+    }
+    for start in tracker.starts() {
+        let hours: Vec<str> = []
+        if tracker.recorded_hours(start.id) is .Some(recorded) { for hour in recorded { hours.push("$hour") } }
+        if tracker.start_of(start.id) is .Some(same) { out.push_str("${branch_text(same)} hours ${std.text.join(hours, " ")}\n") }
+    }
+}
+
+priv fn observation_text(seen: record.records.Observation) -> str { "${seen.branch} ${if seen.start is .Some(start) { branch_text(start) } else { "-" }}" }
+
+priv fn step(mut case: Case, mut tracker: record.records.BranchTracker, what: u8) -> str fails { record.Invalid } {
+    match what {
+        0 => {
+            let id = case.u64()
+            let session = case.u64()
+            let loaded_hour = case.option()
+            let first_hour = case.i32()
+            let parent: record.records.Parentage = .Unknown
+            if case.u8() != 0 {
+                let branch = case.u64()
+                parent = .Probable { branch, hour: case.i32() }
+            }
+            let hours: Vec<i32> = []
+            for _ in 0..case.u32() { hours.push(case.i32()) }
+            tracker.seed(record.records.BranchStart { id, session, loaded_hour, first_hour, parent, reason: .LoadSignal }, hours)?
+            "seeded"
+        }
+        1 => {
+            tracker.begin_session(case.u64())?
+            "begun"
+        }
+        2 => {
+            let how: record.records.Resumed = match case.u8() { 0 => .Recorded, 1 => .Observed, _ => .Commands }
+            let session = case.u64()
+            let branch = case.u64()
+            let hour = case.i32()
+            tracker.resume(session, branch, hour, .Some(case.u64().to_i64()), how)?
+            "resumed"
+        }
+        3 | 4 | 5 | 6 => {
+            let loaded = case.option()
+            let hour = case.i32()
+            let there = case.u8() != 0
+            let signal = case.u64().to_i64()
+            let gaps: Vec<record.records.Gap> = []
+            for _ in 0..case.u32() {
+                let branch = case.u64()
+                let first_hour = case.i32()
+                let last_hour = case.i32()
+                gaps.push(record.records.Gap { branch, first_hour, last_hour, reason: std.text.from_utf8_lossy(case.block()) })
+            }
+            observation_text(tracker.observe(loaded, hour, if there { .Some(signal) } else { .None }, gaps)?)
+        }
+        7 => {
+            let hour = case.i32()
+            observation_text(tracker.observe_commands(hour, .Some(case.u64().to_i64()))?)
+        }
+        8 => {
+            let hour = case.i32()
+            if case.u8() == 0 { return "past ${tracker.past_commands(hour)?}" }
+            tracker.note_other_world()
+            "other world"
+        }
+        _ => {
+            let branch = case.u64()
+            let hour = case.i32()
+            match what {
+                9 | 10 => {
+                    tracker.record_hour(branch, hour)?
+                    "recorded"
+                }
+                11 => {
+                    tracker.queue_hour(branch, hour)?
+                    "queued"
+                }
+                _ => {
+                    tracker.lose_hour(branch, hour)?
+                    "lost"
+                }
+            }
+        }
+    }
+}

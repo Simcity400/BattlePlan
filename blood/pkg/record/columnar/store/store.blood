@@ -259,10 +259,12 @@ priv fn Held.settle(mut held: Held) fails { record.Invalid } {
     for slot in held.changes.inserted {
         if held.complete.get(slot.to_u64()) { continue }
         while next < held.changes.said.len() && held.changes.said[next].slot < slot { next += 1 }
+        // A slot stands here twice when its new row went and another one came.
+        let at = next
         for column in 0..columns.to_u32() {
             let cell = CellAt { slot, column }
-            if next < held.changes.said.len() && held.changes.said[next] == cell {
-                next += 1
+            if at < held.changes.said.len() && held.changes.said[at] == cell {
+                at += 1
                 continue
             }
             if held.rows.holds(slot.to_u64()) {
