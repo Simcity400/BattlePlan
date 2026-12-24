@@ -109,9 +109,10 @@ pub fn act(spot: Spot, seen: collector.observe.events.feed.Seen) needs {
         }
         .Picture => {
             let note = collector.observe.events.notes.Note.new()
-            put_text(mut note, in_frame(rbp, engine.events.EventWindowSites.PICTURE_RESOLVED_FROM_FRAME))
-            // The key as the event has it, for a picture that was found under no other. The stack is that of the game: the tap's own word lies on top.
-            put_text(mut note, .Some((seen.stack + 8).wrapping_add(engine.events.EventWindowSites.PICTURE_KEY_FROM_STACK.offset)))
+            let found = in_frame(rbp, engine.events.EventWindowSites.PICTURE_RESOLVED_FROM_FRAME)
+            // An empty name means that the game takes the event's own key. The stack is that of the game: the tap's way back lies on top.
+            let is_empty = if found is .Some(at) { engine.memory.read<u64>(at.wrapping_add(engine.memory.Text.LENGTH.offset)) == .Some(0) } else { false }
+            put_text(mut note, if is_empty { .Some((seen.stack + 8).wrapping_add(engine.events.EventWindowSites.PICTURE_KEY_FROM_STACK.offset)) } else { found })
             tell(.Picture, seen.register(.R14), mut note)
         }
         .OptionShown | .FallbackOption => {
@@ -205,7 +206,7 @@ priv fn put_shown(mut note: collector.observe.events.notes.Note, shown: Shown) n
 pub struct Piece { window: u64, step: PieceStep }
 enum PieceStep {
     Title { is_rebuilt: bool, is_window: bool, text: record.rows.Recorded<Vec<u8>> }
-    Picture { found: record.rows.Recorded<Vec<u8>>, key: record.rows.Recorded<Vec<u8>> }
+    Picture(record.rows.Recorded<Vec<u8>>)
     Option(record.tables.base.OfferedOption)
     Description(record.rows.Recorded<Vec<u8>>)
     Commit(Result<record.tables.base.EventPresentation, engine.memory.Refused>)
@@ -219,10 +220,7 @@ pub fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Piece needs { collector.me
             let is_window = note.flag()
             .Title { is_rebuilt, is_window, text: take_text(mut note) }
         }
-        .Picture => {
-            let found = take_text(mut note)
-            .Picture { found: move found, key: take_text(mut note) }
-        }
+        .Picture => .Picture(take_text(mut note))
         .Option => {
             let ordinal = note.maybe_word()
             let label = take_text(mut note)
@@ -283,15 +281,10 @@ pub fn Windows.play(mut windows: Windows, world: u64, move piece: Piece) {
         .Title { is_rebuilt, is_window, text } => windows.assembly = .Some(Assembly {
             window, world, is_window, is_rebuilt, title: move text, description: .NotRecorded, picture: .Value(.None), options: []
         })
-        .Picture { found, key } => {
-            // An empty name means that the game took the key itself. A name that couldn't be read says nothing about the key.
-            let shown: record.rows.Recorded<Option<Vec<u8>>> = .NotRecorded
-            if found is .Value(name) { if !name.is_empty() { shown = .Value(.Some(name.clone())) } else if key is .Value(text) { shown = .Value(.Some(text.clone())) } }
-            if windows.is_open(window) { if std.mem.replace(mut windows.assembly, .None) is .Some(whole) {
-                whole.picture = move shown
-                windows.assembly = .Some(whole)
-            } }
-        }
+        .Picture(text) => if windows.is_open(window) { if std.mem.replace(mut windows.assembly, .None) is .Some(whole) {
+            whole.picture = if text is .Value(key) { .Value(.Some(key.clone())) } else { .NotRecorded }
+            windows.assembly = .Some(whole)
+        } }
         .Option(option) => if windows.is_open(window) { if std.mem.replace(mut windows.assembly, .None) is .Some(whole) {
             whole.options.push(option.clone())
             windows.assembly = .Some(whole)
