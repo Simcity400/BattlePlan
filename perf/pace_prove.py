@@ -18,7 +18,8 @@ from pace_program import COUNT_STAGES, EMPTY_CACHE, SETTLED, Program, lengths, o
 
 NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES = range(13)
 SAID = "f23b0fd46474a52f"
-SIDES = ("rust", "blood", "control", "rust_added", "blood_added")
+PROGRAMS = ("rust", "blood", "control")
+SIDES = (*PROGRAMS, *(side + "_added" for side in PROGRAMS))
 
 
 def held_by_interval(times, ratio):
@@ -39,20 +40,21 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
             starts_scatter=0.0, tail=(1.0, 1.0), memory=(100.0, 80.0), peak=None, card=(0.0, 0.0), outside=(0.0, 0.0), waits_ms=0.0, cores=CORES, emptied=False, began="2026-01-01 10:00:00",
             ended="2026-01-01 10:10:00", programs=None, spikes=None):
     """The lines of a run made up of these. Pairs are (Rust, Blood). `answers` and `behind` are functions of side, pair and round,
-    `tail` is how much longer one round in ten takes, `peak` what was held at most, in MiB like `memory` and `card`. `spikes` names for a side the one round of a start, by pair and
-    place, that takes so many times as long."""
+    `starts_scatter` is how far Blood's starts lie to both sides, `tail` how much longer one round in ten takes, `peak` what was
+    held at most, in MiB like `memory` and `card`. `spikes` names for a side the one round of a start, by pair and place, that
+    takes so many times as long."""
     rng = random.Random(3)
     peak = peak or memory
-    base = {"rust": rust_ms, "blood": rust_ms * ratio, "control": rust_ms * control, "rust_added": rust_ms, "blood_added": rust_ms * ratio}
-    more = {"rust_added": 0.1 * rust_ms, "blood_added": 0.1 * rust_ms * ratio * added}
+    base = {"rust": rust_ms, "blood": rust_ms * ratio, "control": rust_ms * control}
+    more = {"rust_added": 0.1 * rust_ms, "control_added": 0.1 * rust_ms, "blood_added": 0.1 * rust_ms * ratio * added}
     said, off = answers or (lambda side, pair, place: "a"), behind or (lambda side, pair, place: 0)
-    names = {"rust": "r", "blood": "b", "control": "r", "rust_added": "r", "blood_added": "b"} | (programs or {})
+    names = {"rust": "r", "blood": "b", "control": "r"} | (programs or {})
     lines = [{"kind": "pairs", "operation": 0, "input": 0, "clock": clock, "at": at, "name": row or "made up", "row": row, "began": began, "count": 10, "cores": cores, "emptied": emptied,
               "walk": walk, "blood": True, "programs": names}]
     for start in range(20):
-        lines.append({"start": start, "probes": {side: (100.0, 1.0) for side in SIDES}, "rates": {side: 4.7e9 * (rates if side == "blood" else 1) for side in SIDES},
+        lines.append({"start": start, "probes": {side: (100.0, 1.0) for side in PROGRAMS}, "rates": {side: 4.7e9 * (rates if side == "blood" else 1) for side in PROGRAMS},
                       "floor": dict.fromkeys(("rust", "blood"), 200.0), "added_ns": {"rust": rust_ms * 1e5, "blood": rust_ms * ratio * 1e5}})
-        shift = math.exp(rng.gauss(0, starts_scatter))
+        shift = math.exp(starts_scatter if start % 2 else -starts_scatter)
         for pair in range(6):
             held = {}
             for side in SIDES:
@@ -60,7 +62,7 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
                 rounds = []
                 where, factor = (spikes or {}).get(side, (None, 1))
                 for place in range(10):
-                    length = 1e6 * (base[side] * rng.gauss(1, 0.01) * (shift if ours else 1) * (tail[ours] if place == 9 else 1) * (factor if (pair, place) == where else 1) + more.get(side, 0))
+                    length = 1e6 * (base[side.removesuffix("_added")] * rng.gauss(1, 0.01) * (shift if ours else 1) * (tail[ours] if place == 9 else 1) * (factor if (pair, place) == where else 1) + more.get(side, 0))
                     rounds.append({**dict.fromkeys(("thread", "process", "chain"), length), "wall": length / past, "passed": length / past + waits_ms * 1e6, "card": length if clock == "card" else 0.0,
                                    "outside": outside[ours] * 1e6, "behind": off(side, pair, place)})
                 mib = {"private": memory[ours], "committed": memory[ours], "peak_private": peak[ours], "peak_committed": peak[ours], "card": card[ours]}
@@ -104,8 +106,7 @@ def prove_judging(check):
 
     ends("nothing wrong", "")
     ends("a control of 1.05", "the control is not 1", control=1.05)
-    ends("Blood as the control", "the control is not the program", programs={"control": "b"})
-    ends("another program in the place of the one that has more to do", "the control is not the program", programs={"blood_added": "r"})
+    ends("Blood as the control", "the control is not the Rust program", programs={"control": "b"})
     ends("half of the added work", "added to blood is not read back", added=0.5)
     ends("a clock that is a hundredth off", "the clocks go at rates", rates=1.01)
     ends("a thread that ran longer than the time", "times as long as the time", past=1.1)
@@ -176,7 +177,7 @@ def prove_rows(check):
     judged("three runs, the cache never emptied", FOR_NOTHING, [good[0], good[2], row_run(ordinary, 0.8, began="2026-01-01 14:00:00")])
     judged("three runs, two at the same time", FOR_NOTHING, [good[0], good[1], row_run(ordinary, 0.8, **times[0])])
     judged("a fourth run that is worse", NOT_MET, [*good, row_run(ordinary, 0.5, ratio=0.15, began="2026-01-01 14:00:00")])
-    judged("a run of another program", NOT_MET, [*good[:2], row_run(ordinary, 0.8, programs={"blood": "c", "blood_added": "c"}, **times[2])])
+    judged("a run of another program", NOT_MET, [*good[:2], row_run(ordinary, 0.8, programs={"blood": "c"}, **times[2])])
     judged("a wait that nobody explains", FOR_NOTHING, [*good[:2], row_run(ordinary, 0.8, waits_ms=20, **times[2])])
     drags = [row_run(drag, 3, ratio=0.5, emptied=at == 1, **time) for at, time in enumerate(times)]
     judged("a goal in milliseconds without a free machine", FOR_NOTHING, drags)

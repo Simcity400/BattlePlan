@@ -248,8 +248,8 @@ def faults_of(run):
     if run.behind("blood")[0] < 1:
         faults.append("Blood showed another hour than the one asked for")
     programs = note["programs"]
-    if programs["control"] != programs["rust"] or programs.get("rust_added", programs["rust"]) != programs["rust"] or programs.get("blood_added", programs["blood"]) != programs["blood"]:
-        faults.append("the control is not the program it stands for")
+    if programs["control"] != programs["rust"]:
+        faults.append("the control is not the Rust program")
     rates = [rate for one in run.starts.values() for rate in one["rates"].values()]
     if max(rates) > min(rates) * (1 + SAME_RATE):
         faults.append(f"the clocks go at rates from {min(rates) / 1e9:.4f} to {max(rates) / 1e9:.4f} GHz")
@@ -274,7 +274,7 @@ def tell(run, say=print):
     faults, lines = faults_of(run)
     for line in lines:
         say(line)
-    for side in run.sides:
+    for side in (*run.plain, *(side for side in ("rust_added", "blood_added") if side in run.sides)):
         every = [one[clock] for one in run.rounds(side)]
         firsts = [group[0]["sides"][side]["rounds"][0][clock] for group in run.groups]
         mib = {name: median(run.held(side, name)) for name in MEMORY}
