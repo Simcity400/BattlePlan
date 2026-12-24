@@ -712,6 +712,21 @@ static size_t private_bytes() {
 }
 static DWORD heap_count() { HANDLE heaps[64]; return GetProcessHeaps(ARRAYSIZE(heaps), heaps); }
 static DWORD handles() { DWORD n = 0; GetProcessHandleCount(GetCurrentProcess(), &n); return n; }
+int stray_threads() {
+    static const auto next = (LONG(NTAPI *)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, HANDLE *))GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtGetNextThread");
+    static const auto ask = (LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *))GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+    int stray = 0;
+    HANDLE at = nullptr;
+    for (HANDLE then; next(GetCurrentProcess(), at, THREAD_QUERY_INFORMATION | SYNCHRONIZE, 0, 0, &then) >= 0; at = then) {
+        if (at) CloseHandle(at);
+        void *start = nullptr;
+        HMODULE owner = nullptr;
+        if (WaitForSingleObject(then, 0) == WAIT_OBJECT_0 || ask(then, 9, &start, sizeof start, nullptr) < 0) continue;
+        stray += !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const wchar_t *)start, &owner);
+    }
+    if (at) CloseHandle(at);
+    return stray;
+}
 static int threads() {
     THREADENTRY32 entry{};
     entry.dwSize = sizeof entry;
@@ -792,7 +807,7 @@ static void repeat() {
     }
     double grown = ((double)late - (double)early) / 1024 / (cycles - 2 * settled);
     check(ok, "%d times attached, recorded and gone", cycles);
-    check(threads() == first_threads, "no thread is left: %d", threads());
+    check(threads() == first_threads && !stray_threads(), "no thread is left: %d", threads());
     check(handles() <= first_handles, "no handle is left: %lu then, %lu now", first_handles, handles());
     check(grown < 12 && heap_count() == first_heaps, "no memory is left but the 8 KiB of the exception counter: %.2f KiB for each time, %lu heaps then and %lu now", grown, first_heaps, heap_count());
     check(original.same(), "the game has its own code back");

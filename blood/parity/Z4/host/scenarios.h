@@ -32,6 +32,7 @@ struct Player {
 
 void check_left(const Recorder &r, const char *error, const char *batches = "proven");
 void check_game();
+int stray_threads();
 void quiet_hour(const std::function<void()> &work = [] {});
 
 struct Scenario { const wchar_t *name; void (*run)(); };

@@ -599,6 +599,19 @@ static void paused(bool reader) {
     check(each && s.hours == 3 && s.lost == 0 && v.torn + v.stale + v.broken_hours + v.numbers == 0, "played on, each hour comes once behind it, and the first world isn't read again: %zu frames, %llu hours", s.frames.size(), s.hours);
     check_game();
 }
+static void foreign() {
+    Recorder r(dll, folder);
+    for (int i = 0; i < 3; i++) play_hour();
+    r.prepare({});
+    r.inject();
+    check(!r.wait_ready(120000) && r.wait_gone(), "the finished DLL refuses a program that isn't the game, and leaves by itself");
+    std::string why = r.file(L"bin\\collector.error.txt"), progress = r.file(L"progress");
+    check(has(why, "campaign clock: site withheld: ") && !has(progress, " install "), "it says what it misses, and made no hook: %s", why.c_str());
+    check(has(progress, " sites_located verified=0 ") && has(progress, " done\n"), "it looked for each site in the running program and found none");
+    check(original.same() && wait_until([&] { return !stray_threads(); }) && r.is_folder_free(), "the program has its own code, no thread of ours is left, and the replay folder is free");
+    for (int i = 0; i < 10; i++) play_hour();
+    check_game();
+}
 static void trap_hour() {
     Recorder r(dll, folder);
     Recorder::Lies lies;
@@ -622,7 +635,7 @@ static void trap_hour() {
 }
 
 const std::vector<Scenario> more_scenarios = {
-    {L"paused", [] { paused(true); }}, {L"paused-held", [] { paused(false); }}, {L"look-only", look_only}, {L"trap-hour", trap_hour},
+    {L"foreign", foreign}, {L"paused", [] { paused(true); }}, {L"paused-held", [] { paused(false); }}, {L"look-only", look_only}, {L"trap-hour", trap_hour},
     {L"kinds", kinds}, {L"throw-call", [] { kinds_throw(DRILLED, "drill"); }}, {L"throw-table", [] { kinds_throw(REPAIRED, "repair"); }}, {L"inside-table", inside_table}, {L"stray", stray}, {L"straggler-tail", straggler_tail},
     {L"load", [] { load(true); }}, {L"load-unseen", [] { load(false); }}, {L"load-while-reading", load_while_reading},
     {L"refused-family", refused_family}, {L"busy-family", busy_family},

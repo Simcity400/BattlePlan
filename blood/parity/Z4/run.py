@@ -319,6 +319,9 @@ def ship():
     ok &= says(not wide, f"it has no instruction that needs AVX but those that keep the game's own registers: {len(wide)}")
     text = "\n".join(path.read_text(encoding="utf-8") for folder in ("pkg/collector", "apps/collector") for path in (source / folder).rglob("*.blood"))
     ok &= says("std.tasks" not in text and "par_map" not in text and "PoolTasks" not in text, "nothing of ours starts Blood's own threads, which never end")
+    lines, code = play(dll, WORK / "runs" / "foreign", "foreign")
+    print("\n".join(line for line in lines if not line.startswith("END")), flush=True)
+    ok &= says(code == 0 and sum(line.startswith("PASS") for line in lines) >= 5, f"the finished DLL was loaded once, into a program that isn't the game ({code})")
     ok &= says("@indirect" not in text, "Blood has no way to call an address, so it never stands above the game's code")
     return ok
 
