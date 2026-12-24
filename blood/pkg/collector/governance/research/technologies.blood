@@ -89,7 +89,7 @@ fn Technologies.read(mut own: Technologies, at: collector.observe.events.market.
     for part in own.found { withheld.add(part.withheld) }
     true
 }
-priv fn Technologies.begin(mut own: Technologies, countries: [engine.memory.Country]) {
+fn Technologies.begin(mut own: Technologies, countries: [engine.memory.Country]) {
     own.found.clear()
     own.carried.clear()
     own.why = .None
@@ -213,7 +213,7 @@ fn Technologies.tell(mut own: Technologies, stretch: collector.projection.Stretc
     let definitions = own.tell_definitions(stretch.at(.TechnologyDefinitions, at.hour), at)
     (told, definitions)
 }
-priv fn technology_row(row: engine.research.TechnologyRow) -> record.tables.domains.politics.ResearchTechnologyRow {
+fn technology_row(row: engine.research.TechnologyRow) -> record.tables.domains.politics.ResearchTechnologyRow {
     record.tables.domains.politics.ResearchTechnologyRow {
         country: row.country, database_index: row.database_index, classifier: row.classifier, level: row.level, researched: row.researched, progress_raw: row.progress_raw, ahead_reduction_years_raw: row.ahead_reduction_years_raw
         technology_handle: row.technology_handle, applied_bonus_count: row.applied_bonus_count

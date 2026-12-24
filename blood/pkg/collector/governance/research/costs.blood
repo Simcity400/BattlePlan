@@ -92,7 +92,7 @@ fn Costs.read(mut own: Costs, at: collector.observe.events.market.At, countries:
     true
 }
 /// One after the other to each part, for the countries that research much stand at the front.
-priv fn dealt(game: u64, countries: [engine.memory.Country], parts: u64, has_roster: bool, has_grants: bool) -> Vec<CostsJob> {
+fn dealt(game: u64, countries: [engine.memory.Country], parts: u64, has_roster: bool, has_grants: bool) -> Vec<CostsJob> {
     let jobs: Vec<CostsJob> = [CostsJob { game, countries: [], has_roster, has_grants } for _ in 0..parts]
     for i in 0..countries.len() { jobs[i % parts].countries.push(countries[i]) }
     jobs
@@ -198,9 +198,10 @@ priv fn slots_of(country: engine.memory.Country, inputs: [engine.research.Resear
     if slots.count.to_u64() != inputs.len() { return .None }
     let is_known = true
     slots.pointers(NO_SLOTS) { _, slot =>
-        let index = engine.memory.read<u32>(slot.wrapping_add(engine.research.ResearchSlot.INDEX.offset))
+        // No slot has this number.
+        let index = engine.memory.read<u32>(slot.wrapping_add(engine.research.ResearchSlot.INDEX.offset)) ?? std.u32.MAX
         let at: u64 = 0
-        while at < inputs.len() && .Some(inputs[at].slot.index) != index { at += 1 }
+        while at < inputs.len() && inputs[at].slot.index != index { at += 1 }
         if slot == 0 || at == inputs.len() { is_known = false } else {
             running.rows.push(at)
             running.places.push(slot.wrapping_add(engine.research.ResearchSlot.BANKED_DAYS.offset))
