@@ -189,9 +189,11 @@ priv fn is_clocked<P: Pictures>(pictures: P, window: Window, element: u32, node:
     info.kind is .FrameAnimated { .. } | .CorneredTile { looping: true, rate: .Some(_), .. }
 }
 
+/// Which object an element is. Only the window's own elements have a state: a part of a scrollbar that was borrowed from another window is
+/// reached by the element that built it, `Region.owner`.
 fn Instance.place(instance: Instance, window: Window, spot: Spot) -> u64 {
-    assert instance.number == window.number
-    window.place(spot)
+    assert instance.number == window.number && spot.window == window.number
+    spot.at.to_u64()
 }
 /// Something changed that the next layout shows.
 priv fn Instance.wrote(mut instance: Instance) {

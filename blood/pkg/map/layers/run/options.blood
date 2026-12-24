@@ -48,7 +48,7 @@ pub struct MapOptions {
     pub audio: content.settings.map_display.MapAudio
     pub overlay: Overlay
     pub player_counters: bool
-    /// The province that is picked.
+    /// The slot of the country that was clicked in the diplomacy mode.
     pub selected: Option<u32>
     /// Whether somebody looks at the list of what the map does not show. Then everything is read that has a line in it.
     pub report: bool = false

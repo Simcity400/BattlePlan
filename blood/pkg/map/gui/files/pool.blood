@@ -79,7 +79,8 @@ pub struct Pool<K> {
 }
 priv const GROWTH: u64 = 16
 
-/// `first` is a window as every icon gets it: hidden, and with all set that no icon changes. `count` is `kind.initial()`. The registrations
+/// `first` is a window as every icon gets it: hidden by `hide`, which also marks what lies in it as hidden by the code, and with all set that
+/// no icon changes. `count` is `kind.initial()`. The registrations
 /// count on from `registered`, so that of several pools each window has a number of its own.
 pub fn Pool.new<K: std.Storable + Eq + Hash>(window: Window, move first: Instance, count: u64, registered: u64) -> Pool<K> {
     let _ = first.take_held()
