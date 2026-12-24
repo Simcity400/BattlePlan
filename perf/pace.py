@@ -29,8 +29,9 @@ the work of the frame's own thread, at each wait that the program tells of (`wai
 worked longest for it, or all of it divided by the cores, or the time that the program asked a timer for, and then the time that
 the card took by its own clock for everything that was sent. Work that nobody waits for is no part of it; what all threads did
 is told beside it and may not be more than Rust's. A turn of the app that works on one thread and ends its clock at the last
-send is a chain of one stage and needs no marks. A mark behind a wait costs about a microsecond. Waking threads and uneven work
-come on top of the chain on a free computer. It can come out too long and never too short: where the thread works on beside its
+send is a chain of one stage and needs no marks. Of a mark about a microsecond is left in a stage; the counting of the threads behind
+a wait, 45 us for 18 of them, lies between the stages. While nobody times, a wait that is told of costs 0.2 us and work that is
+said to be aside 0.4. Waking threads and uneven work come on top of the chain on a free computer. It can come out too long and never too short: where the thread works on beside its
 helpers and does not say so (`hand`), where a helper does something else during a wait and does not say so (`aside`), and where a
 wait keeps both threads of every core busy. That can cost Blood a pass; how much of Rust's chain rests on it is printed.
 
@@ -75,8 +76,8 @@ programs came out 7 percent apart within minutes, because other work beside them
 takes three runs at different times, and the worst of them counts. One of them has to be made with `--empty-cache`, which fills
 the processor's cache with something else before every round, so that nothing passes because this computer has a large one. A
 figure also belongs to one program and not to its source: a change elsewhere in the program made untouched Blood code 1.46
-times as fast, most likely because the compiler decides by the whole program what it optimizes together. So the runs have to be
-of the same two programs, and the rows are judged on the finished app. A run that counts for nothing keeps its row open until it
+times as fast, because the compiler decides by the whole program what it optimizes together. So the runs have to be of the same
+two programs, and the rows are judged on the finished app as it is released (`python tools/blood.py build ENTRY --final`). A run that counts for nothing keeps its row open until it
 is left out.
 
 `chain` prints the chain of one program and with `--wall` the time that passed, the very first turn after the start among it, for
