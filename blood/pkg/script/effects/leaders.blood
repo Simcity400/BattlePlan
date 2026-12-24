@@ -295,9 +295,10 @@ priv fn Telling.bound_node(telling: Telling, mut w: Work, whole: content.script.
         }
         let name = utf8(argument.name, "bound argument name is not UTF-8")?
         plain.push((name.clone(), value.argument()))
+        if !telling.links { continue }
         bare.push((name.clone(), if value is .Text(text) { .Text(unmark(text)) } else { value.argument() }))
         let shown = value.argument()
-        if telling.links && value is .Text(text) && argument.value is .Localization(own) && own is .Key(key) && telling.bound_technology(mut w, key)? is .Some(token) {
+        if value is .Text(text) && argument.value is .Localization(own) && own is .Key(key) && telling.bound_technology(mut w, key)? is .Some(token) {
             shown = .Text(mark(.Technology, token, text))
             linked = true
         }

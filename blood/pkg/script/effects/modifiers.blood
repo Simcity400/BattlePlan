@@ -39,9 +39,12 @@ priv fn Definitions.holds(own: Definitions, world: script.triggers.World) -> boo
 fn Telling.definition_place(telling: Telling, mut w: Work, name: str) -> Option<u64> fails { content.Refused } {
     telling.whole(mut w, .ModifierDefinitions)?
     telling.whole(mut w, .LexicalTokens)?
-    let world = telling.texts.given.world
-    let known = if lent(w.definitions) is .Some(own) { own.holds(world) } else { false }
-    if !known { w.definitions = .Some(Definitions.of(world)) }
+    if !w.defined {
+        let world = telling.texts.given.world
+        let known = if lent(w.definitions) is .Some(own) { own.holds(world) } else { false }
+        if !known { w.definitions = .Some(Definitions.of(world)) }
+        w.defined = true
+    }
     if lent(w.definitions) is .Some(own) { own.places.get_cloned(content.parser.lower(name)) } else { .None }
 }
 fn Telling.definition(telling: Telling, mut w: Work, name: str) -> Option<view record.tables.domains.politics.ModifierDefinitionRow> from { telling } fails { content.Refused } {

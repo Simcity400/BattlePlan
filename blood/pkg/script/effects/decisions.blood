@@ -377,7 +377,7 @@ priv fn Telling.decision_modifiers(telling: Telling, mut w: Work, own: content.p
 /// The event that an effect fires. Whoever may ask for events gets told which are still to be read.
 fn Telling.event(telling: Telling, mut w: Work, id: [u8]) -> view content.events.Event from { telling } fails { content.Refused } {
     if !telling.events { fail refused("referenced event lookup unavailable") }
-    let key = id.to_vec()
+    let key = content.parser.c_string(id).to_vec()
     let .Some(found) = telling.lent.content.events.get_view(key) else {
         w.miss_event(key)
         fail refused("event ${lossy(id)} was not read yet")

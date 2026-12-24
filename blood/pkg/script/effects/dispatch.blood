@@ -25,6 +25,8 @@ fn Telling.leaf(telling: Telling, mut w: Work, item: content.parser.Item, class:
 
 /// Blocks of effects, lists of them, and everything that says nothing.
 priv fn Telling.block_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    // The app tells this list, but refuses it where a block asks what is inside before it is told.
+    if class == exe.effects.LIST_ACTIVE_SCIENTIST { return .None }
     if Going.of(class) is .Some(_) { return .Some("") }
     let said: str = match class {
         CONTEXT => if telling.context_header(mut w, item, scopes)? is .Some(found) { found.1.clone() } else { "" }

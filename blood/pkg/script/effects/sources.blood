@@ -356,19 +356,24 @@ priv fn modifiers_at(world: script.triggers.World) -> std.BTreeSet<Vec<u8>> {
     names
 }
 
-/// Takes the events with these identifiers out of `events`, which has to have read them; what it lacks stays missing. An identifier that
-/// begins with a zero is the name of an option, and stands for every event that has such an option.
-pub fn Content.read_events(mut own: Content, _layers: content.layers.Layers, _names: content.script.key_names.KeyNames, events: content.events.Events, ids: [Vec<u8>]) {
-    for id in ids {
-        if id.len() > 0 && id[0] == 0 {
-            let name = id.view_of()[1..].to_vec()
-            let found: Result<Vec<(content.events.Event, u64)>, str> = match (try events.options(name)) { .Ok(options) => .Ok(options), .Err(withheld) => .Err(withheld.why.clone()) }
-            own.options.insert(name, found)
-            continue
-        }
-        if !events.has(id) { continue }
-        let found: Result<content.events.Event, str> = match (try events.get(id)) { .Ok(event) => .Ok(event), .Err(withheld) => .Err(withheld.why.clone()) }
+/// Reads the events with these identifiers, their files side by side. An identifier that begins with a zero is the name of an option, and
+/// stands for every event that has such an option.
+pub fn Content.read_events(mut own: Content, layers: content.layers.Layers, names: content.script.key_names.KeyNames, events: content.events.LazyEvents, ids: [Vec<u8>]) needs { content.Reading } {
+    let single: Vec<Vec<u8>> = []
+    for id in ids { if !(id.len() > 0 && id[0] == 0) && !own.events.contains(id) { single.push(id.clone()) } }
+    events.prefetch(layers, names, single)
+    for id in single {
+        let read = try events.get(layers, names, id)
+        let found: Result<content.events.Event, str> = match move read { .Ok(event) => .Ok(event), .Err(withheld) => .Err(withheld.why.clone()) }
         own.events.insert(id.clone(), found)
+    }
+    for id in ids {
+        if id.is_empty() || id[0] != 0 { continue }
+        let name = id.view_of()[1..].to_vec()
+        if own.options.contains(name) { continue }
+        let read = try events.options(layers, names, name)
+        let found: Result<Vec<(content.events.Event, u64)>, str> = match move read { .Ok(options) => .Ok(options), .Err(withheld) => .Err(withheld.why.clone()) }
+        own.options.insert(name, found)
     }
 }
 

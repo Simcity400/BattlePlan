@@ -246,7 +246,9 @@ priv fn Telling.is_available(telling: Telling, mut w: Work, country: u32, defini
 priv fn Telling.country_allows(telling: Telling, mut e: script.triggers.Evaluator, country: u32, conditions: [content.parser.Item]) -> bool fails { content.Refused } {
     let _ = e.bind(script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(country))]))
     let scopes = e.event_scopes(0) catch { why => fail told(why) }
-    match e.evaluate(telling.texts.given, conditions, scopes) { .True => true, .False => false, .Unknown(reasons) => fail refused(doubt(reasons)) }
+    // They are asked outside of any battle.
+    let given = script.triggers.Given { battle: .None, ..telling.texts.given }
+    match e.evaluate(given, conditions, scopes) { .True => true, .False => false, .Unknown(reasons) => fail refused(doubt(reasons)) }
 }
 priv fn Telling.source_name(telling: Telling, names: std.BTreeMap<content.parser.Token, content.military.doctrines.names.Name>, token: content.parser.Token) -> str fails { content.Refused } {
     let .Some(name) = names.get_view(token) else { fail refused("doctrine display name object is absent") }

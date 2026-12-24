@@ -161,6 +161,11 @@ fn Telling.victory_points(telling: Telling, mut w: Work, item: content.parser.It
 }
 /// What the recording holds for the name of a province whose key has no text, or the name of its state.
 priv fn Telling.raw_province_name(telling: Telling, id: u32, state: u32) -> str fails { content.Refused } {
+    match telling.texts.rows().state(.ProvinceNames) {
+        .Unavailable { reason } => fail refused("victory-point raw-name fallback: province names unavailable: $reason")
+        .NotRecorded { capture } => fail refused("victory-point raw-name fallback: province names is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording")
+        _ => ()
+    }
     let rows = telling.texts.rows().province_names
     if script.triggers.at_number(rows, id) is .Some(at) {
         let raw: [u8] = rows[at].name

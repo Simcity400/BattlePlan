@@ -52,6 +52,8 @@ struct Work {
     hops: u64
     /// The describer's.
     definitions: Option<Definitions>
+    /// They are those of this description's world.
+    defined: bool
     /// The variables that the expander came with. It gets them back.
     outer: Option<script.triggers.Session>
 }
@@ -60,7 +62,7 @@ struct Work {
 fn Work.open(mut d: Describer, mut x: script.texts.Expander, move graph: script.triggers.EventScopes) -> Work {
     let w = Work {
         x: std.mem.replace(mut x, script.texts.Expander.new()), e: script.triggers.Evaluator.new(), begun: .No, session: .None, nested: false, missing: d.take_missing(), refusals: []
-        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0, definitions: std.mem.replace(mut d.definitions, .None), outer: .None
+        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0, definitions: std.mem.replace(mut d.definitions, .None), defined: false, outer: .None
     }
     w.outer = std.mem.replace(mut w.x.session, .None)
     std.mem.swap(mut w.e.notes, mut w.x.notes)

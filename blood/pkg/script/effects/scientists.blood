@@ -13,7 +13,7 @@ fn Telling.scientist(telling: Telling, mut w: Work, scope: script.triggers.Scope
 
 /// What a country calls a field of research; 0: no country's word counts. Nothing: the game has no such field.
 fn Telling.field_name(telling: Telling, mut w: Work, operand: [u8], country: u32, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
-    let .Some(name) = telling.projects()?.specialization(content.parser.Token.c_str(operand))? else { return .None }
+    let .Some(name) = telling.project_catalog()?.specialization(content.parser.Token.c_str(operand))? else { return .None }
     let key = name.to_owned()
     if country.to_i32() > 0 {
         let slot = telling.linked_slot(mut w, country, "scientist country")?
@@ -96,7 +96,7 @@ fn end_line(mut text: str) { if !text.ends_with("\n") { text.push("\n") } }
 /// The fields of research and what each gets. Nothing: the effect names none.
 fn Telling.breakthrough_facts(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, progress: bool) -> Option<(Vec<str>, content.texts.localisation.Argument)> fails { content.Refused } {
     let fields = children(item)
-    let catalog = telling.projects()?
+    let catalog = telling.project_catalog()?
     let tokens: Vec<u32> = []
     for entry in fields {
         if !entry.keyword_is("specialization") { continue }
