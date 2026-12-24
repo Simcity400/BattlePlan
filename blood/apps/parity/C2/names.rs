@@ -430,11 +430,11 @@ pub fn rest(out: &mut String, work: &Path, game: &str) {
     for line in lines(&work.join("groups.list")) { let mut into = vec![b"already".to_vec(), b"infantry_equipment_1".to_vec()]; let told = groups.expand_into(&[line.as_bytes()], &mut into); writeln!(out, "into {line} | {} | {}", answer(told, |()| "ok".into()), ts(&into)).unwrap(); }
     let dlcs: BTreeSet<String> = ["No Step Back", "Graveyard of Empires", "Waking the Tiger"].map(str::to_owned).into();
     for (name, one) in &scripted_triggers::read(&mounted, read_defines).unwrap().templates { if let Ok(items) = &one.body { writeln!(out, "dlc {} | {}", t(name), number(triggers::dlc_decided(items, &dlcs))).unwrap(); } }
-    let all = trigger_keys::TriggerNames::new(scripted_triggers::read(&mounted, read_defines).unwrap(), names.counts.clone());
+    let triggers_known = trigger_keys::TriggerNames::new(scripted_triggers::read(&mounted, read_defines).unwrap(), names.counts.clone());
     for (at, text) in read_blocks(&work.join("made.bin")).iter().take(6000).enumerate() {
         let conditions = triggers::read(text, names);
         writeln!(out, "conditions {at} | {}", show_read(&conditions)).unwrap();
-        for item in &conditions.items { writeln!(out, "dispatched {at} | {}", dispatched(&all, names, item)).unwrap(); }
+        for item in &conditions.items { writeln!(out, "dispatched {at} | {}", dispatched(&triggers_known, names, item)).unwrap(); }
         let read = native::read_in_effect_scope(text, Mode::KeepMark, Top::File(()), Some(names), 1 << (at % 12), &mut |(), field| effect_keys::shape(Some(names), field));
         writeln!(out, "scoped {at} | {}", show_read(&read)).unwrap();
         let mut shaper = trigger_grammar::Shaper::new(None);
