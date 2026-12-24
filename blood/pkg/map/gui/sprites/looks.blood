@@ -1,0 +1,130 @@
+/// Icons for a free camera: smaller and paler with the distance, hidden behind hills, the nearest on top.
+namespace map.gui.sprites
+
+priv const SHRINK_FROM: f32 = 0.05f32
+priv const SHRINK_TO: f32 = 0.6f32
+priv const SMALLEST: f32 = 0.6f32
+priv const FADE_SPAN: f32 = 0.2f32
+priv const SIGHT_BAND: f32 = 0.25f32
+priv const SIGHT_BAND_GROWTH: f32 = 0.002f32
+priv const SIGHT_LIFT: f32 = 0.5f32
+priv const SIGHT_SKIP: f32 = 1.0f32
+/// Paler icons are not found under the pointer.
+priv const HIT_ALPHA: f32 = 0.5f32
+priv const DRAWN_ALPHA: f32 = 1.0f32 / 255.0f32
+
+/// A point of the picture as it lies in an icon that is not made smaller.
+fn Present.unscale(present: Present, point: [f32; 2]) -> [f32; 2] { [present.pivot[0] + (point[0] - present.pivot[0]) / present.scale, present.pivot[1] + (point[1] - present.pivot[1]) / present.scale] }
+
+/// The ground that can hide an icon.
+@derive(Copy)
+pub struct Ground { pub field: map.base.HeightField, pub sight: view TerrainSight }
+
+/// How large and how visible an icon is at a distance.
+pub fn distance_look(distance: f32, cutoff: f32, range: f32) -> (f32, f32) {
+    let shrink = smoothstep(SHRINK_FROM * range, SHRINK_TO * range, distance)
+    let end = cutoff.min(range)
+    (1.0f32 - (1.0f32 - SMALLEST) * shrink, 1.0f32 - smoothstep(end * (1.0f32 - FADE_SPAN), end, distance))
+}
+
+/// How visible an icon is over the hills before it.
+pub fn sight_alpha(ground: Ground, eye: [f32; 3], anchor: [f32; 3], distance: f32) -> f32 {
+    let band = SIGHT_BAND + SIGHT_BAND_GROWTH * distance
+    let floor = ground.field.surface_height(anchor[0], anchor[2])
+    smoothstep(-band, 0.0f32, ground.sight.clearance(ground.field, eye, [anchor[0], anchor[1].max(floor) + SIGHT_LIFT, anchor[2]], SIGHT_SKIP, band))
+}
+
+priv fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
+    if high <= low { return if value < low { 0.0f32 } else { 1.0f32 } }
+    let t = ((value - low) / (high - low)).clamp(0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+/// Works out how the icons of a batch look for a free camera.
+pub struct Looks {
+    /// The anchors that are seen, the farthest first: how near each is in the upper half, and its number in the lower one.
+    shown: Vec<u64> = []
+    /// How visible a place is that several anchors share.
+    seen: Map<PlaceKey, f32>
+    pub is_empty: bool = true
+}
+pub fn Looks.new() -> Looks { Looks { seen: Map.new() } }
+
+@derive(Copy, Eq, Hash)
+struct PlaceKey { x: u32, y: u32, z: u32 }
+/// How a free camera shows the sprites of an anchor, if it sees them.
+@derive(Copy, Eq)
+pub struct Look { pub present: Present, pub distance: f32, pub shown: bool }
+
+/// How the sprites under a layer of an icon look: those of its last anchor that is seen.
+pub fn Batch.look_under(batch: Batch, family: IconFamily, layer: u64) -> Option<Present> {
+    let at = batch.last_of(family, layer)
+    while at is .Some(place) {
+        let (anchor, before) = batch.icons.all[place.to_u64()]
+        if batch.look_of(anchor) is .Some(look) && look.shown { return .Some(look.present) }
+        at = before
+    }
+    .None
+}
+
+/// The point as it lies in the icon, and how far up that icon lies, if it is visible enough to be pointed at.
+pub fn Batch.hit(batch: Batch, family: IconFamily, layer: u64, point: [f32; 2]) -> Option<([f32; 2], u32)> {
+    let own = batch.look_under(family, layer)?
+    if own.alpha >= HIT_ALPHA { .Some((own.unscale(point), own.rank)) } else { .None }
+}
+
+/// The picture that a free camera sees.
+@derive(Copy)
+pub struct Seen { pub camera: map.base.Camera, pub viewport: [u32; 2], pub ui_scale: f32, pub ground: Option<Ground>, pub head: Head }
+
+/// Gives the sprites of every anchor of a batch their look for this camera. For the map's own camera all look as they are.
+pub fn Looks.present(mut looks: Looks, mut batch: Batch, seen: Seen) needs { sys.maths.C } {
+    looks.is_empty = true
+    batch.looks.clear()
+    if !seen.camera.is_free() { return }
+    let camera = seen.camera
+    let (range, extent, matrix) = (camera.object_range(), extent_of(seen.viewport, seen.ui_scale), camera.view_projection(seen.viewport))
+    looks.shown.clear()
+    looks.seen.clear()
+    for at in 0..batch.now.anchors.len() {
+        let anchor = batch.now.anchors[at]
+        let own = looks.look(seen, matrix, extent, range, anchor, batch.stands(anchor, seen.head))
+        // Of numbers that are not negative the greater one also has the greater bits.
+        if own.shown { looks.shown.push((~own.distance.to_bits()).to_u64() << 32 | at) }
+        batch.looks.push(own)
+    }
+    looks.shown.sort_u64()
+    for rank in 0..looks.shown.len() { batch.looks[looks.shown[rank] & 0xffff_ffff].present.rank = rank.to_u32() }
+    // A camera at rest shows the same again.
+    if batch.looks != batch.last_looks {
+        batch.presented += 1
+        batch.last_looks.clear()
+        append_items(mut batch.last_looks, batch.looks)
+    }
+    batch.number_icons()
+    looks.is_empty = looks.shown.is_empty()
+}
+
+priv fn Looks.look(mut looks: Looks, seen: Seen, matrix: [[f32; 4]; 4], extent: [i32; 2], range: f32, anchor: IconAnchor, world: [f32; 3]) -> Look {
+    let nothing = Look { present: Present { pivot: [0.0, 0.0], scale: 1.0, alpha: 0.0, rank: 0 }, distance: 0.0, shown: false }
+    let distance = seen.camera.icon_distance(world)
+    if distance.is_nan() || distance >= anchor.cutoff.min(range) { return nothing }
+    let (scale, faded) = distance_look(distance, anchor.cutoff, range)
+    if faded < DRAWN_ALPHA { return nothing }
+    let .Some(at) = seen.camera.project_map_icon_with(matrix, world, extent) else { return nothing }
+    let pivot = at.position
+    let margin = (1024.0f32 * scale).max(256.0f32)
+    if !pivot[0].is_finite() || !pivot[1].is_finite() || pivot[0] < -margin || pivot[0] > extent[0].to_f32() + margin || pivot[1] < -margin || pivot[1] > extent[1].to_f32() + margin { return nothing }
+    let alpha = faded * looks.visibility(seen, world, distance)
+    if !(alpha >= DRAWN_ALPHA) { return nothing }
+    Look { present: Present { pivot, scale, alpha, rank: 0 }, distance, shown: true }
+}
+
+priv fn Looks.visibility(mut looks: Looks, seen: Seen, world: [f32; 3], distance: f32) -> f32 {
+    let .Some(ground) = seen.ground else { return 1.0f32 }
+    let key = PlaceKey { x: world[0].to_bits(), y: world[1].to_bits(), z: world[2].to_bits() }
+    if looks.seen.get_cloned(key) is .Some(own) { return own }
+    let own = sight_alpha(ground, seen.camera.eye(), world, distance)
+    looks.seen.insert(key, own)
+    own
+}
