@@ -31,6 +31,11 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
                 continue
             }
         }
+        // What no run hands over is the business of the run that answers: such a log begins with it.
+        if question.dataset.carry() is .Nothing && runs.len() > 1 {
+            runs = [runs[runs.len() - 1]]
+            places = [places[places.len() - 1]]
+        }
         let ready = places.all({ own => own < found.len() && question.dataset.log_rows(found[own]) is .Some(_) })
         let page = if ready && !runs.is_empty() { page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of() }, runs, loads, question.ask, at, mut out)? } else { no_page(question.dataset, at) }
         let same = if place < out.pages.len() { out.pages[place].dataset == question.dataset && out.pages[place].ask == question.ask && out.pages[place].page.shows_the_same(page) } else { false }
@@ -67,7 +72,7 @@ priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: Found
         let all = facts.kit.every_row(source, runs, at, ask.filter, source.dataset.decimals(), source.dataset.sift_columns())
         if facts.kit.wants_words(ask.sift, all.cells.columns) {
             let book = facts.kit.NameBook.new()
-            let names = name_with(on, kept, mut out, 0, source.dataset, all.cells.answer, mut book, all.cells.places)?
+            let names = name_with(on, kept, source.found, mut out, 0, source.dataset, all.cells.answer, mut book, all.cells.places)?
             named = names.held
             all.cells.names = .Some(names)
         }
@@ -79,12 +84,12 @@ priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: Found
 }
 
 /// The names of some rows of a page, counted as in its answer.
-pub fn page_names(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+pub fn page_names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let at = out.pages[place].page.answer.at
     let dataset = out.pages[place].dataset
     let answer = std.mem.replace(mut out.pages[place].page.answer, facts.kit.Answer.new(at, []))
     let book = std.mem.replace(mut out.pages[place].book, facts.kit.NameBook.new())
-    let names = try name_with(on, kept, mut out, 0, dataset, answer, mut book, rows)
+    let names = try name_with(on, kept, found, mut out, 0, dataset, answer, mut book, rows)
     out.pages[place].page.answer = move answer
     out.pages[place].book = move book
     names?

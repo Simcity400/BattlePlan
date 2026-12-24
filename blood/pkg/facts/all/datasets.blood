@@ -39,6 +39,9 @@ pub struct Column {
     pub is_indexed: bool = false
     /// Rows below another one have nothing here.
     pub of_parents_only: bool = false
+    /// Only rows below another one have something here, and have it instead of what the column of the same key has, which is of another
+    /// kind. Such columns stand behind all others.
+    pub of_children_only: bool = false
 }
 @derive(Copy, Eq)
 pub enum Shape { Table, Countries { unplaced_of_each: bool }, Series, History, Log }
@@ -119,6 +122,17 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
 }
 
 pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings > 0 { .Binary(column.halvings) } else { .Decimal(column.decimals) } }
+/// Which of its columns a line of a dataset belongs to, by the line's key: that gives its unit and its decimals.
+pub fn Dataset.line_column(dataset: Dataset, line: u64) -> u64 {
+    match dataset {
+        .Score | .Fuel => line & 0xffff_ffff
+        _ => 0
+    }
+}
+/// What is written over a column. For a dataset whose labels the game's own texts decide, a case of its own.
+pub fn Dataset.column_label(dataset: Dataset, column: u64) -> str needs { facts.kit.Content } {
+    match dataset { _ => dataset.descriptor().columns[column].label.clone() }
+}
 /// The lines of a dataset whose lines stand in columns.
 fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
     match dataset {
@@ -291,6 +305,11 @@ pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row:
     match dataset {
         _ => { let _ = found.len() + places.len() + row.changes.len() + answer.keys.len(); 0 }
     }
+}
+/// What a run knows of a history, from what was found in it and what the line brought into it, or nothing for a dataset that is none or was
+/// not made ready.
+pub fn Dataset.span_rows(dataset: Dataset, found: Found, entry: Entry) -> Option<facts.kit.SpanRows> needs { facts.kit.Content } {
+    match dataset { _ => { let _ = (found.run, entry.lost); .None } }
 }
 /// The decimals of its figures, in their order.
 fn Dataset.decimals(dataset: Dataset) -> Vec<u8> { [column.decimals for column in dataset.descriptor().columns if column.kind == .Figure] }

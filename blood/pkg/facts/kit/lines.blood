@@ -51,59 +51,6 @@ pub struct Coverage { pub hours: u32, pub recorded: u32, pub unrecorded: u32, pu
 @derive(Copy, Eq)
 pub struct Cover { pub hours: Coverage, pub dark: Option<Light>, pub varied: bool, pub first: Light, pub last: Light }
 
-pub const NO_REASON: u32 = 4_294_967_295
-
-/// 64 whole steps, once worked out. Which steps a block has does not depend on the chart, so blocks are made side by side, stay while the
-/// page moves through the campaign, and make those of longer steps.
-struct Block {
-    /// The place of the block in the campaign: its first step is this times 64.
-    at: i64
-    shift: u32
-    /// The number of its first step, and how many it has: fewer where the campaign begins or ends.
-    first: i64
-    steps: u64
-    /// In rising order. For each line all steps, one after the other.
-    keys: Vec<u64>
-    figures: Vec<StepFigures>
-    flags: Vec<u8>
-    /// By place among the steps of all lines: what few of them have.
-    extras: Vec<Extra>
-    /// The first is that of its first hour.
-    lights: Vec<LightFrom>
-    /// When a chart showed it last.
-    used: u64
-}
-@derive(Copy)
-struct StepFigures { first: i64, last: i64, min: i64, max: i64 }
-/// What incomplete figures come to, and the first reason given in the step.
-@derive(Copy)
-struct Extra { place: u32, partial_min: i64, partial_max: i64, why: u32 }
-const BLOCK_STEPS: u32 = 6
-
-fn Block.push(mut block: Block, sum: Sum, why: u32) {
-    if sum.is_partial() || why != NO_REASON { block.extras.push(Extra { place: block.flags.len().to_u32(), partial_min: sum.partial_min, partial_max: sum.partial_max, why }) }
-    block.figures.push(StepFigures { first: sum.first, last: sum.last, min: sum.min, max: sum.max })
-    block.flags.push(sum.flags)
-}
-/// What a step of a line comes to, and the first reason given in it.
-fn Block.step(block: Block, line: u64, step: u64) -> (Sum, u32) {
-    let place = line * block.steps + step
-    let flags = block.flags[place]
-    if flags == 0 { return (Sum.EMPTY, NO_REASON) }
-    let own = block.figures[place]
-    let sum = Sum { first: own.first, last: own.last, min: own.min, max: own.max, partial_min: 0, partial_max: 0, flags }
-    if flags & (value.series.PARTIAL | value.series.MISSING) == 0 { return (sum, NO_REASON) }
-    let at = block.extras.view_of().partition_point({ extra => extra.place.to_u64() < place })
-    if at == block.extras.len() || block.extras[at].place.to_u64() != place { return (sum, NO_REASON) }
-    let extra = block.extras[at]
-    (Sum { partial_min: extra.partial_min, partial_max: extra.partial_max, ..sum }, extra.why)
-}
-/// The place of a line, if the block has it.
-fn Block.line(block: Block, key: u64) -> Option<u64> {
-    let at = block.keys.view_of().partition_point({ held => held < key })
-    if at < block.keys.len() && block.keys[at] == key { .Some(at) } else { .None }
-}
-
 /// A line in the hours after the last whole step, and in others beside them that are read with them. `Lines.entered` and
 /// `Lines.changes` leave those out, so there may be nothing of it.
 pub struct OpenLine {
@@ -164,7 +111,8 @@ priv fn Lines.put_block(mut lines: Lines, move block: Block) {
     let place = lines.block_from(block.at, block.shift)
     lines.blocks.insert(place, move block) catch { _ => assert false }
 }
-/// Notes which blocks a frame shows, and lets go of those that were shown longest ago: as many steps stay as four such charts have.
+/// Notes which blocks a frame shows, and lets go of those that were shown longest ago: as many steps stay as sixteen such charts have. A
+/// chart of the whole campaign needs all of its lengths of steps in turn while somebody drags the time through it.
 fn Lines.keep_near(mut lines: Lines, frame: Frame) {
     lines.asked += 1
     let across = (frame.shift + BLOCK_STEPS).to_i64()
@@ -174,7 +122,7 @@ fn Lines.keep_near(mut lines: Lines, frame: Frame) {
         if block.shift == frame.shift && block.at >= low && block.at <= high { block.used = lines.asked }
         total += block.steps
     }
-    let room = 4 * ((high - low + 1).to_u64() << BLOCK_STEPS.to_u64())
+    let room = 16 * ((high - low + 1).to_u64() << BLOCK_STEPS.to_u64())
     while total > room {
         let oldest: u64 = 0
         for at in 0..lines.blocks.len() { if lines.blocks[at].used < lines.blocks[oldest].used { oldest = at } }
@@ -216,36 +164,6 @@ fn Lines.coarsen(mut lines: Lines, at: i64, shift: u32, within: (i32, i32)) -> b
     }
     false
 }
-/// The steps from `first` up to `end`, out of blocks that follow each other.
-priv fn joined(fine: [Block], at: i64, shift: u32, first: i64, end: i64) -> Block {
-    let keys: Vec<u64> = []
-    let lights: Vec<LightFrom> = []
-    for block in fine {
-        keys.append_copy(block.keys)
-        for held in block.lights { if lights.is_empty() || lights[lights.len() - 1].light != held.light { lights.push(held) } }
-    }
-    keys.sort()
-    keys.dedup()
-    let up = (shift - fine[0].shift).to_i64()
-    let block = Block { at, shift, first, steps: if end > first { (end - first).to_u64() } else { 0 }, keys: [], figures: [], flags: [], extras: [], lights, used: 0 }
-    let absent = Sum.held(.Absent)
-    for key in keys {
-        let places: Vec<Option<u64>> = [own.line(key) for own in fine]
-        block.keys.push(key)
-        for step in first..first + block.steps.to_i64() {
-            let (sum, why) = (Sum.EMPTY, NO_REASON)
-            for own in std.num.max(step << up, fine[0].first)..(step + 1) << up {
-                let part = ((own >> BLOCK_STEPS.to_i64()) - fine[0].at).to_u64()
-                let (more, reason) = if places[part] is .Some(line) { fine[part].step(line, (own - fine[part].first).to_u64()) } else { (Sum.EMPTY, NO_REASON) }
-                sum = sum.then(if more.is_empty() { absent } else { more })
-                if reason == NO_REASON { continue }
-                if why == NO_REASON { why = reason } else if why != reason { sum.flags |= VARIED }
-            }
-            block.push(if sum.shows() { sum } else { Sum.EMPTY }, why)
-        }
-    }
-    block
-}
 /// Lets go of everything that was read, for the next question to read it anew. What is shown goes with it.
 fn Lines.forget(mut lines: Lines) {
     lines.blocks.clear()
@@ -268,7 +186,7 @@ pub fn Lines.stepped(lines: Lines) -> Vec<u64> {
     let keys: Vec<u64> = []
     lines.each_block { block, from, to =>
         for line in 0..block.keys.len() {
-            if block.flags.view_of()[line * block.steps + from..line * block.steps + to].any({ flags => flags != 0 }) { keys.push(block.keys[line]) }
+            if block.shows_any(line, from, to) { keys.push(block.keys[line]) }
         }
     }
     keys.sort()

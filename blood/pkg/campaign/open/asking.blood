@@ -31,16 +31,18 @@ priv fn placed(line: record.hour.Line, hour: i32) -> record.file.RunHour fails {
 /// The answers to everything that a page asks at one hour of a line. `out`: what this campaign gave before, or nothing yet. What
 /// still answers the question at its place stays, whatever was asked there before.
 ///
-/// It fails when no run answers for the hour: then the lines and the pages of logs are answered all the same, because they tell of
+/// It fails when no run answers for the hour: then the lines, the histories and the pages of logs are answered all the same, because they tell of
 /// the hours before it, and the rows stay as they were. A table that cannot be read refuses only what rests on it, by name, and is
 /// looked at again by the next question. Only a recording that the recorder has written anew since it was opened refuses the
 /// question as a whole: whoever asked opens the recording again.
 pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
     let held: view record.hour.Line = campaign.lines[line]
-    let brought: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.lines]
+    let brought: Vec<Vec<Option<u64>>> = [if question.dataset.over_time() is .Found { campaign.entries_of(line, question.dataset) } else { [] } for question in questions.lines]
     facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, held, questions.lines, brought, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) }
     if !questions.pages.is_empty() { facts.all.pages(campaign.recording, campaign.kept, campaign.found, held, campaign.histories.loads(held), questions.pages, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) } }
     out.pages.truncate(questions.pages.len())
+    let entered: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.histories]
+    facts.all.histories(campaign.found, campaign.entries, held, questions.histories, entered, hour, mut out)
     if questions.rows.is_empty() { out.of.clear(); return }
     let asks: Vec<facts.all.Ask> = []
     for question in questions.rows {
@@ -54,9 +56,8 @@ pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: fac
         out.of[place].answer.held = out.of[place].answer.held.and(own)
     }
 }
-/// By stretch: what the line has brought there, for a dataset whose lines rest on findings.
+/// By stretch: what the line has brought there.
 priv fn Campaign.entries_of(campaign: Campaign, line: u64, dataset: facts.all.Dataset) -> Vec<Option<u64>> {
-    if !(dataset.over_time() is .Found) { return [] }
     [campaign.entry(campaign.lines[line].id, stretch, dataset) for stretch in 0..campaign.lines[line].stretches.len()]
 }
 /// How many rows of a log are found under each value of an indexed column at an hour of a line, by value.
@@ -75,37 +76,37 @@ priv fn Campaign.own_hours(campaign: Campaign, line: u64, hour: i32) -> record.h
 
 /// The names of some rows of the answer at `place`. Rows with the same ids are named once, also from hour to hour.
 pub fn Campaign.names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let names = facts.all.names(campaign.recording, campaign.kept, mut out, place, rows)?
+    let names = facts.all.names(campaign.recording, campaign.kept, campaign.found, mut out, place, rows)?
     names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     names
 }
 /// The same for the rows of the page of a log at `place`, counted as in `Page.answer`.
 pub fn Campaign.page_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let names = facts.all.page_names(campaign.recording, campaign.kept, mut out, place, rows)?
+    let names = facts.all.page_names(campaign.recording, campaign.kept, campaign.found, mut out, place, rows)?
     names.held = names.held.and(campaign.own_hours(line, out.pages[place].page.answer.at.hour))
     names
 }
 /// What the columns for parts of the answer at `place` are called (`Answer.parts`).
 pub fn Campaign.part_names(campaign: Campaign, line: u64, out: facts.all.Answers, place: u64) -> facts.kit.PartNames needs { facts.kit.Content } {
-    let names = facts.all.part_names(out.of[place].dataset, out.of[place].answer)
+    let names = facts.all.part_names(campaign.found, out.of[place].dataset, out.of[place].answer)
     names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     names
 }
 /// The keys of some of its rows as people and saved pages spell them.
 pub fn Campaign.keys(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let keys = facts.all.keys(campaign.recording, campaign.kept, mut out, place, rows)?
+    let keys = facts.all.keys(campaign.recording, campaign.kept, campaign.found, mut out, place, rows)?
     keys.held = keys.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     keys
 }
 /// Its rows in another order, `count` of them from place `from` on. Names are only asked for where rows are equal otherwise.
 pub fn Campaign.sorted(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, sort: facts.kit.Sort, from: u64, count: u64) -> facts.kit.Sorted needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let sorted = facts.all.sorted(campaign.recording, campaign.kept, mut out, place, sort, from, count)?
+    let sorted = facts.all.sorted(campaign.recording, campaign.kept, campaign.found, mut out, place, sort, from, count)?
     sorted.held = sorted.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     sorted
 }
 /// The widest text in column `text` of its texts over all of its rows, in a style. Texts are measured on the calling thread.
 pub fn Campaign.widest(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } {
-    let widest = facts.all.widest(campaign.recording, campaign.kept, mut out, place, text, style)?
+    let widest = facts.all.widest(campaign.recording, campaign.kept, campaign.found, mut out, place, text, style)?
     widest.held = widest.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     widest
 }

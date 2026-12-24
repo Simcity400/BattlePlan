@@ -1,0 +1,78 @@
+namespace facts.all
+
+priv fn below(mut state: u64, count: u64) -> u64 {
+    state = (state * 48_271 + 11) % 2_147_483_647
+    state % count
+}
+/// A run's spans of a few keys, each from when until when, with hours that nobody knows.
+priv fn made_rows(mut state: u64, first: i32, last: i32) -> facts.kit.SpanRows {
+    let rows = facts.kit.SpanRows { spans: [], dark: [], reasons: [[110u8, 111], [99u8, 117, 116]] }
+    let from = first + below(mut state, 30).to_i32()
+    let dark = facts.kit.DarkHours { first: from, last: from + 1 + below(mut state, 5).to_i32(), why: below(mut state, 2).to_u32() }
+    if below(mut state, 3) > 0 { rows.dark.push(dark) }
+    for key in 0..4u64 {
+        let hour = if below(mut state, 2) == 0 { first } else { first + 1 + below(mut state, 12).to_i32() }
+        while hour <= last {
+            let end = hour + below(mut state, 14).to_i32()
+            if !rows.dark.is_empty() && hour <= dark.last && end >= dark.first {
+                if hour >= dark.first { hour = dark.last + 1; continue }
+                end = dark.first - 1
+            }
+            rows.spans.push(facts.kit.FoundSpan { first: hour, last: if end >= last { facts.kit.STILL } else { end }, key, lane: key % 2, id: below(mut state, 2).to_i64(), began: hour > first })
+            hour = end + 1 + below(mut state, 6).to_i32()
+        }
+    }
+    rows.spans.sort_by_key { span => (span.first, span.key) }
+    rows
+}
+
+test "a history that is cut off at an hour is the one that the line knew then" {
+    let state: u64 = 5
+    for _ in 0..200 {
+        let runs: Vec<(i32, i32)> = [(100, 140), (141, 170), (180, 220)]
+        let rows: Vec<facts.kit.SpanRows> = [made_rows(mut state, run.0, run.1) for run in runs]
+        let every: Vec<facts.kit.SpanStretch> = [facts.kit.SpanStretch { first: runs[at].0, last: runs[at].1, rows: rows[at].clone() } for at in 0..3u64]
+        let whole = facts.kit.Spans.over(every)
+        let turns = turns_of(whole)
+        let before = up_to(whole, 99)
+        for hour in 100..=220 {
+            let begun: Vec<facts.kit.SpanStretch> = [facts.kit.SpanStretch { first: runs[at].0, last: std.num.min(runs[at].1, hour), rows: rows[at].clone() } for at in 0..3u64 if runs[at].0 <= hour]
+            let known = facts.kit.Spans.over(begun)
+            let cut = up_to(whole, hour)
+            // Between two runs nobody has read the hours, which the line knows only once the later run is there.
+            if hour < 171 || hour >= 180 { assert cut.spans == known.spans && cut.gaps == known.gaps }
+            let held = between(turns, hour)
+            assert held.holds(hour)
+            // Within the hours in which nothing changes it is the same.
+            if held.holds(hour - 1) { assert cut.spans == before.spans && cut.gaps == before.gaps }
+            before = cut
+        }
+    }
+}
+
+test "rows sorted by one figure stand as they do when each two are compared" {
+    let state: u64 = 9
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 0 }, [0, 2])
+    for row in 0..500u64 {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: row })
+        for column in 0..2u64 {
+            let units = below(mut state, 9).to_i64() - 4
+            answer.push(column, match below(mut state, 6) {
+                0 => facts.kit.Figure.missing("It was not read")
+                1 => .Incomplete { units, remark: .AtLeast, why: "Some were not read" }
+                2 => .Nothing
+                3 => .Known(if units > 0 { std.i64.MAX } else { std.i64.MIN })
+                _ => .Known(units)
+            })
+        }
+    }
+    for column in 0..2u64 {
+        for direction in [value.Direction.Ascending, .Descending] {
+            let sort = facts.kit.Sort { by: [.Figure(column)], direction, ties: .AsGiven }
+            let slow: Vec<u32> = [row.to_u32() for row in 0..500u64]
+            let sorting = Sorting { by: sort.by.clone(), direction, texts: [[]] }
+            slow.sort_by { a, b => sorting.compare(answer, a.to_u64(), b.to_u64()) }
+            assert by_one_figure(answer, sort) == .Some(slow)
+        }
+    }
+}

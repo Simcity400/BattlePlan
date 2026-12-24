@@ -67,21 +67,26 @@ priv fn ChartSource.draw_found(source: ChartSource, hours: [facts.kit.Hours], mu
         points.hour = told.first
         match told.by {
             .Nobody(why) => { let reason = points.why(why); points.light(.Gap(reason)) }
-            .Run(run) => {
-                let stretch = source.line.stretch_at(told.first) ?? 0
-                let place = source.found.find_index({ held => held.run == run }) ?? source.found.len()
-                let entry: Option<u64> = if stretch < source.brought.len() { source.brought[stretch] } else { .None }
-                if place == source.found.len() || entry is .None {
-                    points.blind("${source.dataset.descriptor().name} was asked before the recording was made ready for it")
-                    points.lost = true
-                    continue
-                }
-                points.light(.Lit)
-                source.dataset.put_found_lines(source.found[place], source.entries[entry ?? 0], told.first, told.last, mut points)
-                points.end_hour()
-            }
+            .Run(run) => source.draw_run(run, told.first, told.last, mut points)
         }
     }
+}
+/// Which of the entries the line has at an hour, if it has worked one out.
+priv fn ChartSource.entry_at(source: ChartSource, hour: i32) -> Option<u64> {
+    let stretch = source.line.stretch_at(hour)?
+    if stretch < source.brought.len() { source.brought[stretch] } else { .None }
+}
+priv fn ChartSource.draw_run(source: ChartSource, run: u32, first: i32, last: i32, mut points: facts.kit.Points) needs { facts.kit.Content } {
+    let entry = source.entry_at(first) ?? source.entries.len()
+    let place = source.found.find_index({ held => held.run == run }) ?? source.found.len()
+    if place == source.found.len() || entry == source.entries.len() {
+        points.blind("${source.dataset.descriptor().name} was asked before the recording was made ready for it")
+        points.lost = true
+        return
+    }
+    points.light(.Lit)
+    source.dataset.put_found_lines(source.found[place], source.entries[entry], first, last, mut points)
+    points.end_hour()
 }
 
 /// How many hours are worth a job of their own: about half a year.
