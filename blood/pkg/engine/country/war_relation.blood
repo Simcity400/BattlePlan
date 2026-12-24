@@ -9,7 +9,6 @@ pub const WarRelation.FIRST_CASUALTIES: engine.memory.Field<WarRelation, i64> = 
 pub const WarRelation.SECOND_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x58 }
 pub const WarRelation.FIRST_UNKNOWN_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x60 }
 pub const WarRelation.SECOND_UNKNOWN_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x68 }
-pub const WarRelation.THREAT: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x150 }
 pub const WarRelation.FIRST_WAS_INSTIGATOR: engine.memory.Field<WarRelation, u8> = engine.memory.Field { offset: 0x158 }
 /// The war goals of the first country, by their numbers, and those of the second.
 pub const WarRelation.FIRST_GOALS: engine.memory.Field<WarRelation, engine.memory.List> = engine.memory.Field { offset: 0x168 }
@@ -57,18 +56,19 @@ pub fn WarRelation.walk_owned(game_state: u64, mut output: Vec<WarRelationRow>, 
         has_country = true
         let diplomacy = object<engine.parts.DiplomacyStatus>(ends_diplomacy(mut ends, owner, WAR_WORDS.diplomacy)?)
         let .Some(owned) = diplomacy.list(OWNED_RELATIONS, 8) else { return refused("owned relations unreadable or invalid")? }
-        let relations: Vec<u64> = []
-        push_relations(owned, mut relations, "relation root pointer unreadable", "null owned relation entry")?
-        let kinds = engine.memory.gather(move relations, RELATION_KIND)
-        for i in 0..kinds.len() {
-            let .Some(kind) = kinds.read(i, Relation.TYPE_ID) else { return refused(WAR_FIELD)? }
-            if kind != is_war { continue }
-            let war = object<WarRelation>(kinds.object(i).address)
-            if war_row(mut ends, war, owner, mut paired)? is .Some(row) {
-                output.push(row)
-                wars.push(war.address)
+        owned.pages("relation root pointer unreadable") { _, page =>
+            let kinds = engine.memory.gather(until_null(page), RELATION_KIND)
+            for i in 0..kinds.len() {
+                let .Some(kind) = kinds.read(i, Relation.TYPE_ID) else { return refused(WAR_FIELD)? }
+                if kind != is_war { continue }
+                let war = object<WarRelation>(kinds.object(i).address)
+                if war_row(mut ends, war, owner, mut paired)? is .Some(row) {
+                    output.push(row)
+                    wars.push(war.address)
+                }
             }
-        }
+            if kinds.len() < page.len() { return refused("null owned relation entry")? }
+        }?
     } }
     if !has_country { return refused(NO_COUNTRIES)? }
 }

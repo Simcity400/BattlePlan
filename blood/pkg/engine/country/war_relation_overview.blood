@@ -150,6 +150,7 @@ priv fn discover(mut cache: DiscoveryCache, countries: CountryReader, owners: (e
     cache.rows.clear()
     cache.goals.clear()
     let .Some(table) = exe.sites.at(engine.parts.DiplomacyStatus.VTABLE_RVA) else { return refused("war diplomacy vtable withheld")? }
+    let found: Vec<FoundWar> = []
     let slot: u32 = 1
     while slot < countries.count() {
         let known = next_countries(countries, mut slot)?
@@ -160,7 +161,9 @@ priv fn discover(mut cache: DiscoveryCache, countries: CountryReader, owners: (e
         let relations: Vec<u64> = []
         // Where the relations of each country end.
         let ends: Vec<u64> = []
-        for list in owned_lists(heads)? {
+        let lists: Vec<engine.memory.List> = []
+        for i in 0..heads.len() { lists.push(overview_list(heads, i, OWNED_RELATIONS.offset)?) }
+        for list in lists {
             push_relations(list, mut relations, "war overview owned pointer page unreadable", OVERVIEW_RECORD)?
             ends.push(relations.len())
         }
@@ -172,50 +175,71 @@ priv fn discover(mut cache: DiscoveryCache, countries: CountryReader, owners: (e
             if heads.get(i, DIPLOMACY_TABLE) != .Some(table) { return refused(OVERVIEW_TABLE)? }
             if heads.get(i, engine.parts.DiplomacyStatus.COUNTRY) != .Some(country.pointer) { return refused("war overview diplomacy owner mismatch")? }
             owners(country, diplomacy)
-            let before = cache.rows.len()
+            let has_war = false
             let start = if i == 0 { 0 } else { ends[i - 1] }
-            for at in start..ends[i] { if kinds.get(at, Relation.TYPE_ID) == .Some(exe.sites.fixed(.WarRelation)) { push_owned_war(mut cache, countries, country, diplomacy, (at - start).to_u32(), kinds.object(at))? } }
-            cache.visits.push(Visit { country, diplomacy, has_war: cache.rows.len() > before })
+            for at in start..ends[i] {
+                if kinds.get(at, Relation.TYPE_ID) != .Some(exe.sites.fixed(.WarRelation)) { continue }
+                has_war = true
+                found.push(FoundWar { owner: country, diplomacy, ordinal: (at - start).to_u32(), relation: kinds.object(at).address })
+                if found.len() == WARS_AT_ONCE {
+                    push_wars(mut cache, countries, found)?
+                    found.clear()
+                }
+            }
+            cache.visits.push(Visit { country, diplomacy, has_war })
         }
     }
+    push_wars(mut cache, countries, found)?
 }
 priv const OVERVIEW_COUNTRY: engine.memory.Shape<Country> = engine.memory.Shape.new([Country.DIPLOMACY_STATUS.part()])
-priv fn owned_lists(heads: engine.memory.Gathered<engine.parts.DiplomacyStatus>) -> Vec<engine.memory.List> fails { engine.memory.Refused } {
-    let lists: Vec<engine.memory.List> = []
-    for i in 0..heads.len() {
-        let header: [u8; 16] = [0; 16]
-        if heads.bytes(i, OWNED_RELATIONS.offset, 16) is .Some(bytes) { sys.bytes.copy(mut header, bytes) }
-        let .Some(list) = engine.memory.List.from_header(header, 8) else { return refused(OVERVIEW_LIST)? }
-        lists.push(list)
+/// A war in the list of its country `owner`, not read yet.
+@derive(Copy)
+priv struct FoundWar { owner: engine.memory.Country, diplomacy: u64, ordinal: u32, relation: u64 }
+priv const WARS_AT_ONCE: u64 = 64
+/// A war as far as the overview shows it, in one copy, so that every part that is missing has the same words.
+priv const OVERVIEW_WAR: engine.memory.Shape<Relation> = engine.memory.Shape.new([RELATION_TABLE.part(), Relation.TYPE_ID.part(), Relation.FIRST_COUNTRY.part(), Relation.SECOND_COUNTRY.part(), Relation.RETIRED.part(), engine.memory.Part { from: WarRelation.FIRST_GOALS.offset, length: engine.memory.List.HEADER }, engine.memory.Part { from: WarRelation.SECOND_GOALS.offset, length: engine.memory.List.HEADER }])
+
+/// Reads all of these wars, and then their goals.
+priv fn push_wars(mut cache: DiscoveryCache, countries: CountryReader, found: Vec<FoundWar>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let wars = engine.memory.gather([war.relation for war in found], OVERVIEW_WAR)
+    expect_whole(wars, OVERVIEW_RECORD)?
+    let .Some(table) = exe.sites.at(WarRelation.VTABLE_RVA) else { return refused("war vtable withheld")? }
+    let handles: Vec<(WarRelationGoalsRelationRow, engine.memory.List)> = []
+    for i in 0..found.len() {
+        let war = found[i]
+        if wars.get(i, RELATION_TABLE) != .Some(table) || wars.get(i, Relation.TYPE_ID) != .Some(exe.sites.fixed(.WarRelation)) { return refused(OVERVIEW_TABLE)? }
+        let first_country = wars.get(i, Relation.FIRST_COUNTRY) ?? 0
+        let second_country = wars.get(i, Relation.SECOND_COUNTRY) ?? 0
+        let first = countries.resolve(first_country)?
+        let second = countries.resolve(second_country)?
+        let owner = countries.resolve(war.owner.id)?
+        if first.canonical_slot == second.canonical_slot || (owner.canonical_slot != first.canonical_slot && owner.canonical_slot != second.canonical_slot) { return refused("war overview owned endpoints mismatch")? }
+        let first_goals = overview_list(wars, i, WarRelation.FIRST_GOALS.offset)?
+        let second_goals = overview_list(wars, i, WarRelation.SECOND_GOALS.offset)?
+        cache.rows.push(OwnedRow {
+            source: WarRelationOverviewSource { relation: war.relation, diplomacy: war.diplomacy, owner_slot: owner.canonical_slot, first_slot: first.canonical_slot, second_slot: second.canonical_slot }
+            owner: war.owner.id
+            ordinal: war.ordinal
+            first_country
+            second_country
+            retired: wars.get(i, Relation.RETIRED) ?? 0
+            first_goal_count: first_goals.count
+            second_goal_count: second_goals.count
+        })
+        for (side, list) in [(0u8, first_goals), (1, second_goals)] { handles.push((WarRelationGoalsRelationRow { owner: war.owner.id, relation_ordinal: war.ordinal, side, ordinal: 0, handle: 0 }, list)) }
     }
-    lists
+    let unread: Vec<WarRelationGoalsRelationRow> = []
+    for (row, list) in handles {
+        list.pointers("war overview goal handle page unreadable") { ordinal, handle => unread.push(WarRelationGoalsRelationRow { ordinal, handle, ..row }) }?
+    }
+    for row in unread { cache.goals.push(row.read(countries)?) }
 }
-priv fn push_owned_war(mut cache: DiscoveryCache, countries: CountryReader, owner: engine.memory.Country, diplomacy: u64, ordinal: u32, relation: engine.memory.Object<Relation>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    expect_table(relation, WarRelation.VTABLE_RVA, "war vtable withheld", OVERVIEW_TABLE)?
-    let first_country = relation.expect(Relation.FIRST_COUNTRY, OVERVIEW_RECORD)?
-    let second_country = relation.expect(Relation.SECOND_COUNTRY, OVERVIEW_RECORD)?
-    let retired = relation.expect(Relation.RETIRED, OVERVIEW_RECORD)?
-    let first = countries.resolve(first_country)?
-    let second = countries.resolve(second_country)?
-    if first.canonical_slot == second.canonical_slot || (owner.canonical_slot != first.canonical_slot && owner.canonical_slot != second.canonical_slot) { return refused("war overview owned endpoints mismatch")? }
-    let war = object<WarRelation>(relation.address)
-    let .Some(first_goals) = war.list(WarRelation.FIRST_GOALS, 8) else { return refused(OVERVIEW_LIST)? }
-    let .Some(second_goals) = war.list(WarRelation.SECOND_GOALS, 8) else { return refused(OVERVIEW_LIST)? }
-    cache.rows.push(OwnedRow {
-        source: WarRelationOverviewSource { relation: relation.address, diplomacy, owner_slot: owner.canonical_slot, first_slot: first.canonical_slot, second_slot: second.canonical_slot }
-        owner: owner.id
-        ordinal
-        first_country
-        second_country
-        retired
-        first_goal_count: first_goals.count
-        second_goal_count: second_goals.count
-    })
-    for (side, handles) in [(0u8, first_goals), (1, second_goals)] {
-        handles.pointers("war overview goal handle page unreadable") { goal, handle =>
-            cache.goals.push(WarRelationGoalsRelationRow { owner: owner.id, relation_ordinal: ordinal, side, ordinal: goal, handle }.read(countries)?)
-        }?
-    }
+/// A list whose head was copied with a row.
+priv fn overview_list<Of>(rows: engine.memory.Gathered<Of>, row: u64, from: u64) -> engine.memory.List fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    if rows.bytes(row, from, engine.memory.List.HEADER) is .Some(bytes) { sys.bytes.copy(mut header, bytes) }
+    let .Some(list) = engine.memory.List.from_header(header, 8) else { return refused(OVERVIEW_LIST)? }
+    list
 }
 
 /// By slot: whether the player sees how strong a country is. That is so for the country itself, for those it was ever

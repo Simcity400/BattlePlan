@@ -123,7 +123,7 @@ priv fn push_reserved_war(countries: CountryReader, mut wars: WarBuffers, hour: 
 }
 priv fn reserved_war_source(countries: CountryReader) -> (engine.memory.Object<engine.parts.DiplomacyStatus>, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let country = countries.reserved()?
-    let diplomacy = diplomacy_of(country.pointer, STATUS_DIPLOMACY)?
+    let diplomacy = diplomacy_of(country.pointer, ZERO_DIPLOMACY)?
     (diplomacy, object<Country>(country.pointer).expect(Country.CAN_OCCUPY_NON_WAR, "selected reserved occupation rule unreadable")?)
 }
 /// Pushes the numbers of a country's enemies, or none of them.
@@ -196,6 +196,7 @@ priv fn other_end(country: engine.memory.Country, first: u32, second: u32, why: 
     if first == country.canonical_slot { second } else if second == country.canonical_slot { first } else { refused(why)? }
 }
 
+priv const LINK_SHAPE: engine.memory.Shape<RelationStatus> = engine.memory.Shape.new([STATUS_TABLE.part(), RelationStatus.DIPLOMACY_STATUS.part(), RelationStatus.TARGET_COUNTRY.part(), RelationStatus.ATTACHE.part(), RelationStatus.AIR_BASE_ACCESS.part(), RelationStatus.MILITARY_ACCESS.part(), RelationStatus.DOCKING_RIGHTS.part()])
 priv fn push_link(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, first: u32, second: u32, mut output: Vec<RelationStatusLinkRow>, start: u64, hour: i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let first_slot = ends.resolve(first)?.canonical_slot
     let second_slot = ends.resolve(second)?.canonical_slot
@@ -206,14 +207,16 @@ priv fn push_link(mut ends: RelationEnds, country: engine.memory.Country, diplom
     let missing = "relation status missing from matrix"
     let status = object<RelationStatus>(pointer_word(relation_matrix(diplomacy.address, "relation matrix unreadable or invalid")?, other, missing)?)
     if status.address == 0 { return refused(missing)? }
-    let unreadable = "relation status link fields unreadable"
-    expect_table(status, RelationStatus.VTABLE_RVA, NO_MODULE, "relation status vtable mismatch")?
-    if status.expect(RelationStatus.DIPLOMACY_STATUS, unreadable)? != diplomacy.address { return refused("relation status diplomacy owner mismatch")? }
-    let target = status.expect(RelationStatus.TARGET_COUNTRY, unreadable)?
+    let .Some(table) = exe.sites.at(RelationStatus.VTABLE_RVA) else { return refused(NO_MODULE)? }
+    let fields = engine.memory.gather([status.address], LINK_SHAPE)
+    expect_whole(fields, "relation status link fields unreadable")?
+    if fields.get(0, STATUS_TABLE) != .Some(table) { return refused("relation status vtable mismatch")? }
+    if fields.get(0, RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy.address) { return refused("relation status diplomacy owner mismatch")? }
+    let target = fields.get(0, RelationStatus.TARGET_COUNTRY) ?? 0
     if ends.resolve(target)?.canonical_slot != other { return refused("relation status target differs from matrix slot")? }
     let links: u8 = 0
     for (bit, field) in [(1u8, RelationStatus.ATTACHE), (2, RelationStatus.AIR_BASE_ACCESS), (8, RelationStatus.MILITARY_ACCESS), (16, RelationStatus.DOCKING_RIGHTS)] {
-        if status.expect(field, unreadable)? != 0 { links |= bit }
+        if fields.get(0, field) != .Some(0) { links |= bit }
     }
     if known is .Some(row) {
         output[row].links = links

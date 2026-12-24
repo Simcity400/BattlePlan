@@ -46,6 +46,16 @@ pub fn ZeroSubjectInputs.read_refusal(inputs: ZeroSubjectInputs) -> Option<str> 
     if inputs.relation_type == .Some(exe.sites.fixed(.SubjectRelation)) && inputs.parties == .Some([.None, .Some(0)]) { .Some("slot-0 subject first party unreadable") } else { .None }
 }
 
+/// For the readers that look at one country alone. What cannot be read is no other object to them.
+priv const ZERO_DIPLOMACY: DiplomacyWords = DiplomacyWords {
+    unreadable: "country diplomacy unreadable"
+    null: "country diplomacy is null"
+    withheld: "module address overflow"
+    table: "diplomacy vtable mismatch"
+    owner_unreadable: "diplomacy country mismatch"
+    owner: "diplomacy country mismatch"
+}
+
 /// What a country holds against the one in `slot`.
 priv fn status_in(diplomacy: u64, matrix: engine.memory.List, slot: u32) -> engine.memory.Object<RelationStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let status = object<RelationStatus>(pointer_word(matrix, slot, "relation status missing")?)
@@ -89,7 +99,7 @@ priv fn zero_source(country: engine.memory.Country, mut observed: ForwardZeroObs
     found
 }
 priv fn zero_status(country: engine.memory.Country) -> ZeroSource needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let diplomacy = diplomacy_of(country.pointer, STATUS_DIPLOMACY)?
+    let diplomacy = diplomacy_of(country.pointer, ZERO_DIPLOMACY)?
     let matrix = relation_matrix(diplomacy.address, "relation matrix unreadable or invalid")?
     ZeroSource { diplomacy, matrix, zero: status_in(diplomacy.address, matrix, 0)? }
 }
@@ -126,7 +136,8 @@ priv fn has_subject_table(subject: engine.memory.Object<Relation>, withheld: str
 
 priv const WARTIME_ALLIES: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.DiplomacyStatus.WARTIME_ALLIES.offset }
 priv fn push_co_belligerents(countries: CountryReader, source: ZeroSource, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let seen: Vec<bool> = Vec.filled(source.matrix.count.to_u64(), false)
+    // Room for whole steps of 64. A slot behind the matrix but inside the last step has no status, and is refused for that.
+    let seen: Vec<bool> = Vec.filled((source.matrix.count.to_u64() + 63) / 64 * 64, false)
     seen[0] = true
     if source.zero.expect(RelationStatus.CO_BELLIGERENT, "slot-0 co-belligerent byte unreadable")? != 0 { output.push(0) }
     for field in [WARTIME_ALLIES, ENEMY_COUNTRIES] {

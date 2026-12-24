@@ -97,6 +97,18 @@ test "a relation of another kind in the place of the subject keeps its kind" {
     assert transport.subject == .Some(ZeroSubjectInputs { relation_type: .Some(0x1234), parties: .None })
 }
 
+test "whatever cannot be read of a link has the same words" {
+    let made = Relations.new(2)
+    made.own(1, [made.relate(engine.parts.MilitaryAccessRelation.VTABLE_RVA, .MilitaryAccessRelation, 1, 2)])
+    let status = made.status(1, 2)
+    made.world.made.put_64(status + RelationStatus.MILITARY_ACCESS.offset, 1)
+    assert granted(walked_links(made.world.made)) == [(1, 2, 8)]
+    for (offset, length) in [(0u64, 8u64), (RelationStatus.DIPLOMACY_STATUS.offset, 8), (RelationStatus.TARGET_COUNTRY.offset, 4), (RelationStatus.ATTACHE.offset, 8), (RelationStatus.DOCKING_RIGHTS.offset, 8)] {
+        assert walked_links(made.world.made.without(status + offset, length)).walk.links == .Unavailable("relation status link fields unreadable")
+    }
+    assert walked_links(made.world.made.with_64(status, 1)).walk.links == .Unavailable("relation status vtable mismatch")
+}
+
 priv fn put_enemies(mut made: Relations, owner: u64, enemies: [u32]) {
     let list = made.diplomacy(owner) + engine.parts.DiplomacyStatus.ENEMY_COUNTRIES.offset
     made.world.made.put_numbers(list, enemies)
