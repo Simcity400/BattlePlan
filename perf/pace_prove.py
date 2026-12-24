@@ -573,4 +573,3 @@ def prove(command, with_card):
         raise Failed("--card needs a program")
     print(f"  {len(done)} checks: the harness counts right" if not faults else f"  THE HARNESS IS WRONG in {len(faults)} of {len(done)} checks: " + "; ".join(faults))
     return FOR_NOTHING if faults else 0
-
