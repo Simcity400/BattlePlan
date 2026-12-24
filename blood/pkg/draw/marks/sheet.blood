@@ -149,7 +149,7 @@ pub struct Sheet {
     priv desk: Desk
 }
 /// Lists that `settle` works with. They are empty in between and keep their memory.
-struct Desk { old: Vec<Part> = [], settled: Vec<u32> = [], lost: Vec<u64> = [], hot: Vec<u32> = [], moved: Vec<u32> = [], stretches: Vec<Moved> = [], carried: Vec<bool> = [], seq: Vec<u32> = [], starts: Vec<u32> = [], keep: Vec<bool> = [], tails: Vec<u64> = [], before: Vec<u64> = [], lens: Vec<u32> = [], preferred: Vec<u32> = [], rest: Vec<u32> = [], until: Vec<u32> = [], clips: Vec<Rect> = [], paces: Map<Key, Fades> = Map.new(), riding: Vec<u16> = [], touched: Vec<bool> = [] }
+struct Desk { old: Vec<Part> = [], settled: Vec<u32> = [], lost: Vec<u64> = [], hot: Vec<u32> = [], moved: Vec<u32> = [], stretches: Vec<Moved> = [], carried: Vec<bool> = [], seq: Vec<u32> = [], starts: Vec<u32> = [], keep: Vec<bool> = [], tails: Vec<u64> = [], before: Vec<u64> = [], lens: Vec<u32> = [], preferred: Vec<u32> = [], rest: Vec<u32> = [], until: Vec<u32> = [], clips: Vec<Rect> = [], paces: Map<Key, Fades> = Map.new(), riding: Vec<u16> = [], touched: Vec<bool> = [], slot_map: Vec<u16> = [] }
 /// A stretch of marks that need other runs: `count` of `Desk.moved` from `first` on. Their new ones begin at `start` in the
 /// order and end by `until`, where the next mark stands that keeps its own.
 @derive(Copy)
@@ -422,7 +422,7 @@ priv fn Sheet.take_parts(mut sheet: Sheet) -> bool {
         } else {
             state.name = item.part
             state.is_changed = true
-            for m in state.marks { if sheet.states[m.to_u64()].seen != generation { desk.lost.push(placed_key(sheet, m)) } }
+            for m in state.marks { if sheet.states[m.to_u64()].is_linked && sheet.states[m.to_u64()].seen != generation { desk.lost.push(placed_key(sheet, m)) } }
             state.marks.clear()
             state.is_owned = false
             for _ in item.marks.to_u64()..item_end(sheet.out, i, .Marks) {
@@ -444,7 +444,7 @@ priv fn Sheet.take_parts(mut sheet: Sheet) -> bool {
         if part.id == NOBODY { continue }
         sheet.part_free.push(part.id)
         if !part.box.is_empty() { sheet.told.gone.push(part.box) }
-        for m in part.marks { if sheet.states[m.to_u64()].seen != generation { desk.lost.push(placed_key(sheet, m)) } }
+        for m in part.marks { if sheet.states[m.to_u64()].is_linked && sheet.states[m.to_u64()].seen != generation { desk.lost.push(placed_key(sheet, m)) } }
     }
     desk.old.clear()
     sheet.desk = move desk
@@ -820,19 +820,24 @@ priv fn Sheet.settle_slots(mut sheet: Sheet, fades: Fades) -> bool {
     let paces = std.mem.replace(mut sheet.desk.paces, Map.new())
     paces.clear()
     for pace in sheet.out.paces { paces.insert(pace.0, pace.1) }
+    // A slot mostly comes where it came in the last build.
+    let was = std.mem.replace(mut sheet.desk.slot_map, [])
+    std.mem.swap(mut was, mut sheet.slot_map)
     sheet.slot_map.clear()
     sheet.slot_map.push(0)
     let (missing, seen): (u64, u64) = (0, 0)
     let (revived, cancelled) = (false, false)
     for i in 0..sheet.out.slots.len() {
         let slot = sheet.out.slots[i]
-        let .Some(idx) = sheet.slot_at.lookup(slot.0) else {
+        let idx: u16 = if i + 1 < was.len() { was[i + 1] } else { 0 }
+        if idx == 0 || !sheet.slots[idx.to_u64()].is_live || sheet.slots[idx.to_u64()].key != slot.0 { idx = sheet.slot_at.lookup(slot.0) ?? 0 }
+        if idx == 0 {
             missing += 1
             sheet.slot_map.push(0)
             continue
         }
         let at = idx.to_u64()
-        let pace = paces.lookup(slot.0)
+        let pace: Option<Fades> = if paces.is_empty() { .None } else { paces.lookup(slot.0) }
         sheet.slots[at].pace = pace
         if !sheet.slots[at].base.is_same(slot.1) {
             sheet.slots[at].drift = if pace is .Some(_) && fades != Fades.NONE { sheet.slots[at].drift + sheet.slots[at].base.opacity - slot.1.opacity } else { 0.0 }
@@ -887,7 +892,7 @@ priv fn Sheet.settle_slots(mut sheet: Sheet, fades: Fades) -> bool {
                     sheet.slots[i].rate = 0.0
                 }
             }
-            sheet.release_dead_slots()
+            sheet.release_dead_slots(true)
             cancelled = true
         }
     }
@@ -914,6 +919,7 @@ priv fn Sheet.settle_slots(mut sheet: Sheet, fades: Fades) -> bool {
         if rate != 0.0 { sheet.moving.push(idx) }
     }
     sheet.desk.paces = move paces
+    sheet.desk.slot_map = move was
     revived
 }
 priv fn at_pace(fades: Fades, pace: Option<Fades>) -> Fades { if fades == Fades.NONE { fades } else { pace ?? fades } }
@@ -962,8 +968,9 @@ priv fn Sheet.settle_rides(mut sheet: Sheet) {
     std.mem.swap(mut sheet.riding, mut riding)
     sheet.desk.riding = move riding
 }
-/// Frees the slots that have left, with their marks and places.
-priv fn Sheet.release_dead_slots(mut sheet: Sheet) {
+/// Frees the slots that have left, with their marks and places. `is_early`: in the middle of a build, where a slot can go before
+/// its marks are known to leave.
+priv fn Sheet.release_dead_slots(mut sheet: Sheet, is_early: bool) {
     let released = false
     sheet.burials += 1
     for i in 1..sheet.slots.len() {
@@ -987,20 +994,31 @@ priv fn Sheet.release_dead_slots(mut sheet: Sheet) {
     sheet.told.is_leaving_new = true
     let fading = std.mem.take(mut sheet.fading)
     for f in move fading { if sheet.slots[f.hit.slot.to_u64()].is_live { sheet.fading.push(move f) } }
-    // Only marks that leave lie in a slot that has left.
-    let exits = std.mem.take(mut sheet.desk.lost)
-    sheet.list_exits(mut exits)
-    sheet.exits.clear()
-    for own in exits {
-        let s = own.to_u32()
-        if sheet.slots[sheet.states[s.to_u64()].slot.to_u64()].is_live { sheet.exits.push(s) } else {
-            // The whole run goes, also what of it was not in use.
-            sheet.states[s.to_u64()].shown = std.num.max(sheet.states[s.to_u64()].shown, sheet.states[s.to_u64()].cap)
-            sheet.give_back(s)
+    let lost = std.mem.take(mut sheet.desk.lost)
+    if is_early {
+        lost.clear()
+        let next = sheet.bottom
+        while next != NOBODY {
+            let i = next.to_u64()
+            if sheet.states[i].slot != 0 { lost.push(placed_key(sheet, next)) }
+            next = sheet.states[i].above
         }
+    } else { sheet.list_exits(mut lost) }
+    for own in lost {
+        let s = own.to_u32()
+        if sheet.slots[sheet.states[s.to_u64()].slot.to_u64()].is_live { continue }
+        // The whole run goes, also what of it was not in use.
+        sheet.states[s.to_u64()].shown = std.num.max(sheet.states[s.to_u64()].shown, sheet.states[s.to_u64()].cap)
+        sheet.give_back(s)
     }
-    exits.clear()
-    sheet.desk.lost = move exits
+    lost.clear()
+    sheet.desk.lost = move lost
+    let kept: u64 = 0
+    for i in 0..sheet.exits.len() {
+        let s = sheet.exits[i]
+        if sheet.states[s.to_u64()].is_linked { sheet.exits[kept] = s; kept += 1 }
+    }
+    sheet.exits.truncate(kept)
 }
 
 /// Takes over the build's clips. Marks that are leaving keep theirs, which get new places behind the build's own.
@@ -1134,7 +1152,7 @@ priv fn closer(fades: Fades, drift: f32, dt: f32) -> f32 {
     if whole <= 0.0 { 0.0 } else { (if drift.to_bits() >> 31 != 0 { -1.0f32 } else { 1.0f32 }) * (drift.abs() - dt / whole).max(0.0) }
 }
 priv fn Sheet.bury(mut sheet: Sheet) {
-    sheet.release_dead_slots()
+    sheet.release_dead_slots(false)
     sheet.order.truncate(sheet.order_end().to_u64())
     if sheet.exits.is_empty() && sheet.clips.len() > sheet.live_clips {
         sheet.clips.truncate(sheet.live_clips)
@@ -1243,6 +1261,42 @@ pub fn Sheet.transform(sheet: Sheet, key: Key) -> Option<Transform> {
 pub fn Sheet.shown(sheet: Sheet, key: Key) -> Option<Transform> {
     let .Some(idx) = sheet.slot_at.lookup(key) else { return .None }
     let s = sheet.slots[idx.to_u64()]
+    .Some(s.base.with_opacity(s.opacity()))
+}
+// The same for whoever moves many slots in every frame: a slot is looked up once and then named by its place.
+
+/// The place of a slot, for the functions below. It holds as long as the slot is declared by every build; 0 when there is none.
+pub fn Sheet.slot_place(sheet: Sheet, key: Key) -> u16 { sheet.slot_at.lookup(key) ?? 0 }
+/// Whether that is still the place of this slot, or there is still none.
+pub fn Sheet.is_slot(sheet: Sheet, place: u16, key: Key) -> bool {
+    let i = place.to_u64()
+    if i == 0 { !sheet.slot_at.contains(key) } else { i < sheet.slots.len() && sheet.slots[i].is_live && sheet.slots[i].key == key }
+}
+pub fn Sheet.put_transform(mut sheet: Sheet, place: u16, at: Transform) {
+    let i = place.to_u64()
+    if i == 0 || sheet.slots[i].base.is_same(at) { return }
+    sheet.slots[i].base = at
+    sheet.dirty_slots.push(place.to_u32())
+    sheet.pick_revision += 1
+    sheet.spoken_revision += 1
+    sheet.regions.has_bounds = false
+}
+pub fn Sheet.put_nudge(mut sheet: Sheet, place: u16, nudge: Nudge) {
+    let i = place.to_u64()
+    if i == 0 || sheet.slots[i].nudge == nudge { return }
+    sheet.slots[i].nudge = nudge
+    sheet.dirty_slots.push(place.to_u32())
+}
+pub fn Sheet.put_wave(mut sheet: Sheet, place: u16, wave: Option<Wave>) {
+    let i = place.to_u64()
+    if i == 0 || Wave.is_same(sheet.slots[i].wave, wave) { return }
+    sheet.slots[i].wave = wave
+    sheet.dirty_slots.push(place.to_u32())
+}
+pub fn Sheet.shown_at(sheet: Sheet, place: u16) -> Option<Transform> {
+    let i = place.to_u64()
+    if i == 0 { return .None }
+    let s = sheet.slots[i]
     .Some(s.base.with_opacity(s.opacity()))
 }
 /// How far moving marks have come: 0 where they were, 1 where they go.

@@ -168,17 +168,78 @@ priv fn is_replaced(chip: i32, tick: DateTick) -> bool {
 /// Whether a chip over these words hides a year that it does not say.
 pub fn hidden_by(chip: i32, tick: DateTick) -> bool { tick.year is .Some(_) && !is_replaced(chip, tick) }
 
-priv fn step_for(axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> DateStep {
-    let per_hour = axis.width.to_f64() / std.num.max(axis.to.wrapping_sub(axis.from), 1).to_f64()
-    label_step(per_hour, axis.finest, date_steps(st), st.tick_gap, { step => widest_label(step, axis.short, { words => measure(words) }) })
+/// What an axis keeps of its dates from one picture to the next: how wide the words of each step are, which step was chosen for so
+/// many hours on so many pixels, and the words of the dates that were seen. It is for one look and one font.
+pub struct DateMemory { priv look: u64 = 0, priv steps: Vec<DateStep> = [], priv widest: Vec<(f32, f32)> = [], priv chosen: Vec<(ChosenFor, DateStep)> = [], priv words: Map<WordsOf, (str, f32)> = Map.new(), priv last: Option<(DateAxis, bool)> = .None }
+@derive(Copy, Eq)
+priv struct ChosenFor { width: f32, hours: i32, finest: DateUnit, short: bool }
+@derive(Copy, Eq, Hash)
+priv struct WordsOf { hour: i32, unit: DateUnit, with_year: bool, short: bool }
+/// More words than an axis ever has at once are forgotten together.
+priv const MOST_WORDS: u64 = 400
+pub fn DateMemory.new() -> DateMemory { DateMemory {} }
+priv fn DateMemory.of(st: draw.style.DateAxisStyle, look: u64) -> DateMemory {
+    let steps = date_steps(st)
+    let widest: Vec<(f32, f32)> = Vec.filled(steps.len(), (std.f32.NAN, std.f32.NAN))
+    DateMemory { look, steps, widest }
+}
+/// The dates of an axis at rest or, with `sliding`, of one that moves; nothing when it is the axis of the last call, whose dates
+/// they are again. `look`: `Cx.look`.
+pub fn DateMemory.ticks(mut memory: DateMemory, axis: DateAxis, sliding: bool, look: u64, st: draw.style.DateAxisStyle, measure: str -> f32) -> Option<Vec<DateTick>> {
+    if memory.steps.is_empty() || memory.look != look { memory = DateMemory.of(st, look) }
+    if memory.last == .Some((axis, sliding)) { return .None }
+    memory.last = .Some((axis, sliding))
+    .Some(if sliding { sliding_in(mut memory, axis, st, { words => measure(words) }) } else { resting_in(mut memory, axis, st, { words => measure(words) }) })
+}
+/// How wide the words of a step can be.
+priv fn DateMemory.room(mut memory: DateMemory, at: u64, short: bool, measure: str -> f32) -> f32 {
+    let held = if short { memory.widest[at].1 } else { memory.widest[at].0 }
+    if !held.is_nan() { return held }
+    let own = widest_label(memory.steps[at], short, { words => measure(words) })
+    if short { memory.widest[at].1 = own } else { memory.widest[at].0 = own }
+    own
+}
+priv fn DateMemory.step_for(mut memory: DateMemory, axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> DateStep {
+    let hours = std.num.max(axis.to.wrapping_sub(axis.from), 1)
+    let of = ChosenFor { width: axis.width, hours, finest: axis.finest, short: axis.short }
+    for own in memory.chosen { if own.0 == of { return own.1 } }
+    let per_hour = axis.width.to_f64() / hours.to_f64()
+    let found = if memory.steps.len() > 0 { memory.steps[0] } else { DateStep { unit: .Year, every: 1 } }
+    let at = memory.steps.len()
+    while at > 0 {
+        at -= 1
+        let step = memory.steps[at]
+        if step.unit < axis.finest { continue }
+        let room = memory.room(at, axis.short, { words => measure(words) }) + st.tick_gap
+        if step.hours() * per_hour >= room.to_f64() { found = step; break }
+    }
+    if memory.chosen.len() == 8 { memory.chosen.clear() }
+    memory.chosen.push((of, found))
+    found
+}
+/// The words of a date and how wide they are.
+priv fn DateMemory.named(mut memory: DateMemory, of: WordsOf, step: DateStep, date: game.time.GameDate, measure: str -> f32) -> (str, f32) {
+    if memory.words.get_view(of) is .Some(own) { return (own.0.clone(), own.1) }
+    let words = date_label(step, date, of.with_year, of.short)
+    let width = measure(words)
+    if memory.words.len() == MOST_WORDS { memory.words.clear() }
+    let _ = memory.words.insert(of, (words.clone(), width))
+    (words, width)
 }
 /// For an axis that moves: no word depends on the ones before it.
 pub fn sliding_ticks(axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> Vec<DateTick> {
-    let step = step_for(axis, st, { words => measure(words) })
-    place_ticks(axis, step, st, true, { words => measure(words) })
+    let memory = DateMemory.of(st, 0)
+    sliding_in(mut memory, axis, st, { words => measure(words) })
 }
-pub fn ticks_at(axis: DateAxis, step: DateStep, st: draw.style.DateAxisStyle, sliding: bool, measure: str -> f32) -> Vec<DateTick> { place_ticks(axis, step, st, sliding, { words => measure(words) }) }
-priv fn place_ticks(axis: DateAxis, step: DateStep, st: draw.style.DateAxisStyle, sliding: bool, measure: str -> f32) -> Vec<DateTick> {
+priv fn sliding_in(mut memory: DateMemory, axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> Vec<DateTick> {
+    let step = memory.step_for(axis, st, { words => measure(words) })
+    place_ticks(mut memory, axis, step, st, true, { words => measure(words) })
+}
+pub fn ticks_at(axis: DateAxis, step: DateStep, st: draw.style.DateAxisStyle, sliding: bool, measure: str -> f32) -> Vec<DateTick> {
+    let memory = DateMemory.of(st, 0)
+    place_ticks(mut memory, axis, step, st, sliding, { words => measure(words) })
+}
+priv fn place_ticks(mut memory: DateMemory, axis: DateAxis, step: DateStep, st: draw.style.DateAxisStyle, sliding: bool, measure: str -> f32) -> Vec<DateTick> {
     if axis.width <= 0.0 || axis.to <= axis.from { return [] }
     let per_hour = axis.width.to_f64() / axis.to.wrapping_sub(axis.from).to_f64()
     let (from, to) = (axis.from.to_f64(), axis.to.to_f64())
@@ -188,7 +249,7 @@ priv fn place_ticks(axis: DateAxis, step: DateStep, st: draw.style.DateAxisStyle
     if step.unit is .Year { if year_begun(axis.from) is .Some(opening) { if opening.to_f64() >= edge && opening.to_f64() <= to { labelled.push(opening) } } }
     for hour in boundaries(step, edge, to) { if !labelled.contains(hour.round().to_i32()) { labelled.push(hour.round().to_i32()) } }
     let hours = labelled.clone()
-    if mark_step(step, per_hour, date_steps(st), st.min_mark_spacing) is .Some(marks) { for hour in boundaries(marks, from, to) { hours.push(hour.round().to_i32()) } }
+    if mark_step(step, per_hour, memory.steps, st.min_mark_spacing) is .Some(marks) { for hour in boundaries(marks, from, to) { hours.push(hour.round().to_i32()) } }
     hours.sort()
     let ticks: Vec<DateTick> = []
     let right = std.f32.NEG_INFINITY
@@ -208,13 +269,13 @@ priv fn place_ticks(axis: DateAxis, step: DateStep, st: draw.style.DateAxisStyle
             let is_first = !sliding && shown_year != .Some(date.year)
             for with_year in [true, false] {
                 if with_year && !is_first || tick.label is .Some(_) { continue }
-                let words = date_label(step, date, with_year, axis.short)
-                let end = x + measure(words)
+                let unit = named_unit(step, date)
+                let (words, width) = memory.named(WordsOf { hour, unit, with_year, short: axis.short }, step, date, { own => measure(own) })
+                let end = x + width
                 let is_clear = if axis.clear is .Some(held) { !(end > held.0 && x < held.1) } else { true }
                 if !(x >= right + st.tick_gap && end <= (if with_year { next } else { axis.width }) && is_clear) { continue }
                 right = end
                 shown_year = .Some(date.year)
-                let unit = named_unit(step, date)
                 tick.label = .Some(words)
                 tick.names = .Some(unit)
                 if unit is .Year || with_year && !(unit is .Hour) { tick.year = .Some(date.year) }
@@ -231,33 +292,37 @@ priv fn place_of(axis: DateAxis, per_hour: f64, hour: i32) -> f32 { ((hour.to_f6
 /// The dates of an axis at rest. Under a chip the step is chosen so that the chip hides no year that it does not say itself
 /// and two years stay named, if the axis has two.
 pub fn date_ticks(axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> Vec<DateTick> {
-    let first = step_for(axis, st, { words => measure(words) })
-    let .Some(chip) = axis.chip else { return place_ticks(axis, first, st, false, { words => measure(words) }) }
+    let memory = DateMemory.of(st, 0)
+    resting_in(mut memory, axis, st, { words => measure(words) })
+}
+priv fn resting_in(mut memory: DateMemory, axis: DateAxis, st: draw.style.DateAxisStyle, measure: str -> f32) -> Vec<DateTick> {
+    let first = memory.step_for(axis, st, { words => measure(words) })
+    let .Some(chip) = axis.chip else { return place_ticks(mut memory, axis, first, st, false, { words => measure(words) }) }
     let wanted = std.num.min(spanned_years(axis), 2)
-    let steps = date_steps(st)
+    let steps = memory.steps.clone()
     let (many_years, unhidden): (Option<(bool, DateStep)>, Option<(bool, DateStep)>) = (.None, .None)
     for short in [false, true] {
         if axis.short && !short { continue }
         let shown = DateAxis { short, ..axis }
-        let finest = step_for(shown, st, { words => measure(words) })
+        let finest = memory.step_for(shown, st, { words => measure(words) })
         let at: u64 = 0
         for i in 0..steps.len() { if steps[i] == finest { at = i + 1; break } }
         if at == 0 { at = std.num.min(steps.len(), 1) }
         while at > 0 {
             at -= 1
-            let open = place_ticks(DateAxis { clear: .None, ..shown }, steps[at], st, false, { words => measure(words) })
-            let under = place_ticks(DateAxis { clear: .Some(chip.span), ..shown }, steps[at], st, false, { words => measure(words) })
+            let open = place_ticks(mut memory, DateAxis { clear: .None, ..shown }, steps[at], st, false, { words => measure(words) })
+            let under = place_ticks(mut memory, DateAxis { clear: .Some(chip.span), ..shown }, steps[at], st, false, { words => measure(words) })
             let hides = false
             for tick in open { if hidden_by(chip.hour, tick) && under.any({ own => own.hour == tick.hour && own.label is .None }) { hides = true } }
             let years = named_years(under)
-            if !hides && years >= wanted { return place_ticks(shown, steps[at], st, false, { words => measure(words) }) }
+            if !hides && years >= wanted { return place_ticks(mut memory, shown, steps[at], st, false, { words => measure(words) }) }
             if years >= wanted && many_years is .None { many_years = .Some((short, steps[at])) }
             if !hides && unhidden is .None { unhidden = .Some((short, steps[at])) }
         }
     }
     let best = if many_years is .Some(_) { many_years } else { unhidden }
-    let .Some(own) = best else { return place_ticks(axis, first, st, false, { words => measure(words) }) }
-    place_ticks(DateAxis { short: own.0, ..axis }, own.1, st, false, { words => measure(words) })
+    let .Some(own) = best else { return place_ticks(mut memory, axis, first, st, false, { words => measure(words) }) }
+    place_ticks(mut memory, DateAxis { short: own.0, ..axis }, own.1, st, false, { words => measure(words) })
 }
 priv fn spanned_years(axis: DateAxis) -> i32 {
     let .Some(a) = game.time.game_date(axis.from) else { return 1 }

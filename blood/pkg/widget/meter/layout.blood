@@ -49,6 +49,9 @@ pub struct Layout {
     priv measured: Vec<u64>
     priv widest: Widths
     priv base: Columns
+    /// The list it was laid out for and what it said of itself: for one that is the same.
+    priv list: widget.core.ListState
+    priv said: widget.core.BodyLaid
 }
 priv fn lane_rect(l: Layout, i: u64) -> draw.marks.Rect {
     let y = l.rows_top + l.tops[i].0 - l.scroll
@@ -144,6 +147,16 @@ priv fn held_layout(move earlier: Option<Layout>) -> Vec<Layout> {
     out.push(own)
     out
 }
+/// Whether a layout of this is the last one again, line by line: nothing that it depends on has changed.
+priv fn is_resting(last: Layout, given: Given, room: widget.core.BodyGiven) -> bool {
+    if last.is_folding || last.body != room.rect || last.is_open != given.is_expanded || last.folds != given.folds || !last.list.is_drawn_as(room.list) || last.form != given.now.form || last.spec != given.now.spec { return false }
+    if !widget.family.are_same(last.rows, given.now.rows) { return false }
+    if given.next is .Some(next) {
+        let .Some(was) = last.next_form else { return false }
+        return was.0 == next.form && was.1 == next.spec && widget.family.are_same(last.next_rows, next.rows)
+    }
+    last.next_form is .None
+}
 /// What still holds of the last layout. `is_steady`: it was drawn by the same rules in the same place. `is_formed`: the same is
 /// worked out of each row, and its figures are written in the same form. `names`: all rows are where they were and about the same. `is_next_steady`: the rules and
 /// the form of the next hour are the same.
@@ -167,6 +180,12 @@ priv fn seen_beside(held: [Layout], given: Given, body: draw.marks.Rect) -> Old 
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
 pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let held = held_layout(move earlier)
+    if held.len() > 0 { if is_resting(held[0], given, room) { if held.try_pop() is .Some(l) {
+        l.stamp = given.stamp
+        let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })), is_same: true, hour: .Some(given.now.hour), ..l.said.clone() }
+        return (laid, l)
+    } } }
     let st = cx.styles.meter
     let meters = given.now
     let spec = meters.spec
@@ -179,7 +198,6 @@ pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Optio
     let x1 = (lane.x1 - st.pad_x).max(x0)
     let look = chip_look(x1 - x0, cx)
     let owner = (x0, (x0 + if look.owner { st.chip_owner_width } else { base.media.0 }).min(x1))
-    let held = held_layout(move earlier)
     let old = seen_beside(held, given, body)
     let is_same = old.is_formed && old.now.all_same && held[0].folds == given.folds
     let turn = draw.marks.Stamp.of((given.stamp.bits, body, room.list.hover, room.list.focus)).bits
@@ -285,14 +303,16 @@ pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Optio
         stamp: given.stamp
         spec: if old.is_steady { std.mem.replace(mut held[0].spec, Spec { label: "" }) } else { spec.clone() }, shape, folds: given.folds.clone(), body, lane, columns, tops, starts, rows_top, viewport, window, extent: stacked.extent, scroll, visible, is_folding
         hits, slots, turn, is_open: given.is_expanded, form: meters.form, rows: [], next_rows: [], next_form: .None, facts: all, lines, widths: each, measured, widest: widths, base
+        list: room.list.clone(), said: widget.core.BodyLaid { natural: .None }
     }
     l.rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].rows, []), meters.rows, old.now) } else { meters.rows.clone() }
     if given.next is .Some(next) {
         l.next_rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].next_rows, []), next.rows, old.next) } else { next.rows.clone() }
         l.next_form = .Some((next.form, next.spec.clone()))
     }
-    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })) }
+    let laid = widget.core.BodyLaid { natural: .None, list: .Some(room.list.settled(Rows { given, laid: l })) }
     if !l.visible.is_empty() { laid.natural = .Some(widget.core.Natural { width: .Some(st.pad_x + natural_w + st.pad_x), height: .Some(l.extent + st.pad_top + st.pad_bottom) }) }
+    l.said = laid.clone()
     (laid, l)
 }
 /// Where the same row is at the next hour.

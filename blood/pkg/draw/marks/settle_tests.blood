@@ -143,3 +143,18 @@ test "a row that comes, goes or changes costs its own marks and not those of the
         assert sheet.desk.settled.len() == 4 && sheet.desk.seq.is_empty()
     }
 }
+
+test "marks go with their slots when a build needs the room of those that leave" {
+    let sheet = Sheet.new()
+    // More than half of all slots there can be, all others in the second build.
+    for first in [0u64, 100_000] {
+        for i in 0..40_000u64 { let _ = sheet.out.slot(Key { bits: 1 + first + i }, Transform.IDENTITY) }
+        for i in [0u64, 39_999] {
+            let slot = Key { bits: 1 + first + i }
+            sheet.out.part(slot.child("part"), Stamp { bits: 1 }) { out => let _ = out.select_slot(slot); out.rect(slot.child("mark"), Rect.of(0.0, 0.0, 9.0, 9.0), PLAIN) }
+        }
+        sheet.settle(Fades { enter: 0.1, exit: 0.2 })
+        assert sheet.draw_list().len() == 2 && sheet.mark_count() == 2 && sheet.faults().is_empty()
+        assert_chain(sheet)
+    }
+}

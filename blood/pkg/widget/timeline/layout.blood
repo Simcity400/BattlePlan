@@ -28,16 +28,17 @@ pub struct TimelineLayout {
     spots: Vec<Spot>
     dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)>
     date_rooms: value.date.SlotWidths
+    date_memory: widget.core.DateMemory
 }
 /// What an earlier layout lends to the next one. Each part of it says itself what it was made from.
-priv struct Earlier { given: Option<draw.marks.Stamp> = .None, plan: Option<Plan> = .None, places: Vec<LanePlace> = [], spots: Vec<Spot> = [], dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = [], date_rooms: Option<value.date.SlotWidths> = .None }
+priv struct Earlier { given: Option<draw.marks.Stamp> = .None, plan: Option<Plan> = .None, places: Vec<LanePlace> = [], spots: Vec<Spot> = [], dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = [], date_rooms: Option<value.date.SlotWidths> = .None, date_memory: widget.core.DateMemory = widget.core.DateMemory.new() }
 priv fn earlier_of(move before: Option<TimelineLayout>, look: u64) -> Earlier {
     match move before {
         .None => Earlier {}
         .Some(held) => {
             let own = held
             if own.look != look { return Earlier {} }
-            Earlier { given: .Some(own.given), plan: .Some(own.plan), places: own.placed, spots: own.spots, dates: own.dates, date_rooms: .Some(own.date_rooms) }
+            Earlier { given: .Some(own.given), plan: .Some(own.plan), places: own.placed, spots: own.spots, dates: own.dates, date_rooms: .Some(own.date_rooms), date_memory: own.date_memory }
         }
     }
 }
@@ -106,7 +107,9 @@ pub fn lay(given: TimelineGiven, state: TimelineState, room: widget.core.BodyGiv
     let list = room.list.settled(rows_of(t, plan, old.spots, same.given && same.geo))
     let l = lay_hours(given, state, list, body, move plan, move old, same, cx)
     let stops = [own.1 for own in widget.family.entry_stops(l.plan.entries, l.legend_places)]
-    let out = widget.core.BodyLaid { stops, list: .Some(list) }
+    let settled = state.clone()
+    settled.settle(given, l)
+    let out = widget.core.BodyLaid { natural: .None, stops, list: .Some(list), data: .Some(given.data(settled)) }
     if !l.plan.lines.is_empty() { out.natural = .Some(l.plan.natural) }
     (out, l)
 }
@@ -144,7 +147,7 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     let seen = track.window(scroll)
     let (first, last) = seen_lines(plan.lines, scroll, seen)
     let date_rooms = old.date_rooms ?? cx.date_rooms(cx.styles.date_chip.font)
-    let l = TimelineLayout { body, hour: t.hour, window, next_window, next_hour, scroll, seen, placed: [], legend_places: [], plan, room, origin, axis: [], gaps: [], playhead: [], focus: [], look: cx.look, given: given.stamp, spots: [], dates: [], date_rooms }
+    let l = TimelineLayout { body, hour: t.hour, window, next_window, next_hour, scroll, seen, placed: [], legend_places: [], plan, room, origin, axis: [], gaps: [], playhead: [], focus: [], look: cx.look, given: given.stamp, spots: [], dates: [], date_rooms, date_memory: widget.core.DateMemory.new() }
     let dark: Vec<(f32, f32)> = [((t.spec.gaps[i].first.to_i64() - origin.to_i64()).to_f32(), (gap_end(t, i).saturating_add(1).to_i64() - origin.to_i64()).to_f32()) for i in gaps_over(t, std.i32.MIN, std.i32.MAX)]
     let pointed = pointed_in(rows_of(t, l.plan, old.spots, same.given && same.geo), list)
     let scene = Scene { given, state, pointed, plan: l.plan, has_next, window, next_window, grain: grain_of(window, room.width), origin, dark, same, cx }
@@ -155,7 +158,8 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     }
     let chip = date_chip(scene, date_rooms)
     let is_sliding = zoom is .None && t.spec.reach is .Trailing(_)
-    let dates = dates_of(scene, is_sliding, move old.dates)
+    let memory = std.mem.replace(mut old.date_memory, widget.core.DateMemory.new())
+    let dates = dates_of(scene, is_sliding, move old.dates, mut memory)
     let axis = axis_marks(scene, dates, chip)
     let gaps = gap_marks(scene, placed, scroll, seen, mut spots)
     let playhead = playhead_marks(scene, chip, placed, scroll)
@@ -167,6 +171,7 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     l.playhead = playhead
     l.focus = focus
     l.dates = dates
+    l.date_memory = memory
     l.spots = spots
     l
 }
@@ -214,13 +219,13 @@ priv fn date_chip(s: Scene, rooms: value.date.SlotWidths) -> Option<widget.core.
     let date = s.cx.lay_date(s.given.now.hour, value.date.Behind { year: true, time: false }, s.cx.styles.date_chip.font, rooms)
     .Some(widget.core.DateChip.place(date, x, geo.axis.with_x(geo.plot.0, geo.plot.1), s.cx))
 }
-priv fn dates_of(s: Scene, is_sliding: bool, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
-    if s.grain is .None { return [] }
+priv fn dates_of(s: Scene, is_sliding: bool, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>, mut memory: widget.core.DateMemory) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
+    if s.grain is .None { memory = widget.core.DateMemory.new(); return [] }
     let cx = s.cx
     let geo = s.plan.geo
     let font = cx.styles.timeline.tick_font
     let axis = widget.core.DateAxis { from: s.window.start, to: s.window.end, width: geo.plot.1 - geo.plot.0, finest: .Day, short: geo.is_compact }
-    let ticks = if is_sliding { widget.core.sliding_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) } else { widget.core.date_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) }
+    let .Some(ticks) = memory.ticks(axis, is_sliding, cx.look, cx.styles.date_axis, { words => cx.width(words, font) }) else { return last }
     widget.chart.shaped_ticks(move ticks, font, move last, cx)
 }
 priv fn axis_marks(s: Scene, dates: [(widget.core.DateTick, Option<draw.text.Line>)], chip: Option<widget.core.DateChip>) -> Vec<LaneMark> {

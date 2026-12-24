@@ -241,6 +241,7 @@ pub fn lay_flow(given: Given, room: widget.core.BodyGiven, move earlier: Option<
     if earlier is .Some(last) { is_same = is_like(last, given, room.rect) && last.list == room.list && plan_ends(last.plan) == last.order }
     if is_same {
         let .Some(l) = earlier else { return lay_flow(given, room, .None, cx) }
+        let is_resting = !(l.links.any({ p => p.enter is .Some(_) }) || l.nodes.any({ p => p.enter is .Some(_) }))
         // Nothing is new with other data, so nothing comes from anywhere.
         if l.stamp != given.stamp {
             for p in mut l.links { p.enter = .None }
@@ -248,7 +249,10 @@ pub fn lay_flow(given: Given, room: widget.core.BodyGiven, move earlier: Option<
         }
         l.stamp = given.stamp
         l.drill = given.now.spec.drill.clone()
-        return flow_laid(given, room, l, cx)
+        let (laid, own) = flow_laid(given, room, l, cx)
+        laid.is_same = is_resting
+        laid.hour = .Some(given.now.hour)
+        return (laid, own)
     }
     let l = lay_in_order(given, room, given.order, earlier, cx)
     // Nodes go to the places of their figures as soon as time stands still. What is new comes from where it would have been.
@@ -256,7 +260,7 @@ pub fn lay_flow(given: Given, room: widget.core.BodyGiven, move earlier: Option<
     flow_laid(given, room, l, cx)
 }
 priv fn flow_laid(given: Given, room: widget.core.BodyGiven, move l: Layout, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas } {
-    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: l })), stops: [stop.1 for stop in flow_legend_stops(l, cx)] }
+    let laid = widget.core.BodyLaid { natural: .None, list: .Some(room.list.settled(Rows { laid: l })), stops: [stop.1 for stop in flow_legend_stops(l, cx)] }
     if !l.plan.entries.is_empty() { laid.natural = .Some(widget.core.Natural.chart(cx.styles.flow.max_aspect)) }
     if l.plan.cut is .Some(n) { if given.now.spec.top is .Some(top) { if n < top.to_u64() { laid.view = widget.core.DrawnView { shown: .Some(n.to_u32()) } } } }
     (laid, l)

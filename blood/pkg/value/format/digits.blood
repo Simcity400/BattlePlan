@@ -2,31 +2,45 @@
 /// what is shown has been reached. One that is not 0 but smaller than the last digit shown is written `<0.01`.
 namespace value.format
 
-/// The digits of a figure and how many of them stand behind the point; below 0 that many zeros follow them.
-priv struct Decimal { negative: bool, digits: str, scale: i32 }
+/// The digits of a figure and how many of them stand behind the point; below 0 that many zeros follow them. `size`: the figure
+/// without its sign and point, where that fits in 64 bits, which is nearly always; else its digits stand in `digits`.
+priv struct Decimal { negative: bool, size: Option<u64>, digits: str = "", scale: i32 }
 priv fn digits_of(x: value.number.Fixed) -> Decimal {
+    if (try x.units().to_i64()) is .Ok(units) { return Decimal { negative: units < 0, size: .Some(units.unsigned_abs()), scale: x.scale().to_i32() } }
     let units = "${x.units()}"
-    Decimal { negative: x.is_negative(), digits: if x.is_negative() { "${units[1..]}" } else { units }, scale: x.scale().to_i32() }
+    Decimal { negative: x.is_negative(), size: .None, digits: if x.is_negative() { "${units[1..]}" } else { units }, scale: x.scale().to_i32() }
+}
+priv fn Decimal.text(d: Decimal) -> str { if d.size is .Some(size) { "$size" } else { d.digits.clone() } }
+priv fn is_none_at_all(d: Decimal) -> bool { if d.size is .Some(size) { size == 0 } else { false } }
+priv fn digit_count(size: u64) -> u64 {
+    let (n, left) = (1u64, size)
+    while left >= 10 { left /= 10; n += 1 }
+    n
 }
 /// Ten to the power `by` times as much.
-priv fn shifted(d: Decimal, by: i32) -> Decimal { Decimal { negative: d.negative, digits: d.digits.clone(), scale: if d.digits == "0" { d.scale } else { d.scale - by } } }
+priv fn shifted(d: Decimal, by: i32) -> Decimal { Decimal { negative: d.negative, size: d.size, digits: d.digits.clone(), scale: if is_none_at_all(d) { d.scale } else { d.scale - by } } }
 /// How many digits it has behind the point.
 priv fn own_places(d: Decimal) -> u64 { std.num.max(d.scale, 0).to_u64() }
-priv fn whole_digits(d: Decimal) -> u64 { if d.digits == "0" { 0 } else { std.num.max(d.digits.len().to_i64() - d.scale.to_i64(), 0).to_u64() } }
+priv fn whole_digits(d: Decimal) -> u64 {
+    if is_none_at_all(d) { return 0 }
+    let n = if d.size is .Some(size) { digit_count(size) } else { d.digits.len() }
+    std.num.max(n.to_i64() - d.scale.to_i64(), 0).to_u64()
+}
 /// Four digits before the point leave no room behind it.
 priv fn shown_places(d: Decimal, wanted: u8) -> u64 { if whole_digits(d) > 3 { 0 } else { std.num.min(wanted, MAX_DISPLAY_DECIMALS).to_u64() } }
 priv fn cut(d: Decimal, places: u64) -> Cut {
-    if d.digits == "0" { return Cut { negative: d.negative, zero: true, whole: "0", fraction: "" } }
+    if is_none_at_all(d) { return Cut { negative: d.negative, zero: true, whole: "0", fraction: "" } }
     let behind = own_places(d)
-    if d.digits.len() > behind {
-        let point = d.digits.len() - behind
-        let whole = "${d.digits[..point]}"
+    let digits = d.text()
+    if digits.len() > behind {
+        let point = digits.len() - behind
+        let whole = "${digits[..point]}"
         for _ in d.scale..0 { whole.push("0") }
-        return Cut { negative: d.negative, zero: false, whole, fraction: "${d.digits[point..point + std.num.min(behind, places)]}" }
+        return Cut { negative: d.negative, zero: false, whole, fraction: "${digits[point..point + std.num.min(behind, places)]}" }
     }
     let fraction: str = ""
-    for _ in d.digits.len()..behind { fraction.push("0") }
-    fraction.push(d.digits)
+    for _ in digits.len()..behind { fraction.push("0") }
+    fraction.push(digits)
     Cut { negative: d.negative, zero: false, whole: "0", fraction: "${fraction[..std.num.min(behind, places)]}" }
 }
 
@@ -46,6 +60,66 @@ priv fn is_under_a_step(cut: Cut) -> bool { !cut.zero && cut.whole == "0" && onl
 priv struct Style { places: u64 = 0, signed: bool = false, percent: bool = false, tier: str = "", unit: Option<str> = .None }
 priv fn style_of(number: NumberFormat, places: u64) -> Style { Style { places, signed: number.signed, percent: number.percent != .No, unit: number.unit.clone() } }
 
+/// A figure cut off after `places`: what `render` makes of `cut`, in one go where the figure is small enough.
+priv fn written_to(d: Decimal, places: u64, style: Style, full: bool) -> str { if quick_text(d, places, style, full) is .Some(text) { text } else { render(cut(d, places), style, full) } }
+/// The same for a figure that has room in 80 letters, whatever its style; nothing for any other.
+priv fn quick_text(d: Decimal, places: u64, style: Style, full: bool) -> Option<str> {
+    let .Some(size) = d.size else { return .None }
+    if d.scale > 20 || d.scale < -12 || style.places > 20 || places > 20 { return .None }
+    // Its digits, the last one first.
+    let digits: [u8; 24] = [0u8; 24]
+    let (n, left) = (0u64, size)
+    while left > 0 { digits[n] = (left % 10).to_u8(); left /= 10; n += 1 }
+    let behind = own_places(d)
+    // How many digits stand before the point, and how many behind it are left.
+    let whole = if n > behind { n - behind + std.num.max(-d.scale, 0).to_u64() } else { 1 }
+    let kept = if size == 0 { 0 } else { std.num.min(behind, places) }
+    // Digit `i` behind the point.
+    let last: u64 = 0
+    for i in 0..kept { if behind - 1 - i < n && digits[behind - 1 - i] != 0 { last = i + 1 } }
+    let out: [u8; 80] = [0u8; 80]
+    let at: u64 = 0
+    if size != 0 {
+        if d.negative {
+            for b in [0xe2u8, 0x88u8, 0x92u8] { out[at] = b; at += 1 }
+        } else if style.signed { out[at] = '+'; at += 1 }
+    }
+    if size != 0 && n <= behind && last == 0 {
+        // Not 0, yet nothing of it is left.
+        out[at] = '<'
+        at += 1
+        if style.places > 0 {
+            out[at] = '0'
+            out[at + 1] = '.'
+            at += 2
+            for _ in 1..style.places { out[at] = '0'; at += 1 }
+        }
+        out[at] = '1'
+        at += 1
+    } else {
+        for i in 0..whole {
+            if i > 0 && (whole - i) % 3 == 0 { out[at] = ','; at += 1 }
+            // Counted from the last digit there is; what lies behind it is 0.
+            let from_end = (whole - 1 - i).to_i64() + d.scale.to_i64()
+            out[at] = if from_end >= 0 && from_end.to_u64() < n { '0' + digits[from_end.to_u64()] } else { '0' }
+            at += 1
+        }
+        let shown = if full { style.places } else { last }
+        if shown > 0 {
+            out[at] = '.'
+            at += 1
+            for i in 0..shown {
+                out[at] = if i < kept && behind - 1 - i < n { '0' + digits[behind - 1 - i] } else { '0' }
+                at += 1
+            }
+        }
+    }
+    if style.percent { out[at] = '%'; at += 1 }
+    if style.tier.len() == 1 { out[at] = style.tier.byte(0); at += 1 } else if !style.tier.is_empty() { return .None }
+    let text = std.text.from_utf8_slice(out[..at]) catch { std.Malformed { .. } => return .None }
+    if style.unit is .Some(unit) { text.push(" "); text.push(unit) }
+    .Some(text)
+}
 /// `full`: with all places of the style, zeros included.
 priv fn render(cut: Cut, style: Style, full: bool) -> str {
     let out: str = ""
@@ -86,11 +160,7 @@ priv fn push_grouped(mut out: str, digits: str) {
 }
 
 /// `1,234,567`
-pub fn grouped(n: u64) -> str {
-    let out: str = ""
-    push_grouped(mut out, "$n")
-    out
-}
+pub fn grouped(n: u64) -> str { written_to(Decimal { negative: false, size: .Some(n), scale: 0 }, 0, Style {}, false) }
 pub fn grouped_signed(n: i64) -> str { if n < 0 { "$MINUS${grouped(n.unsigned_abs())}" } else { grouped(n.to_u64()) } }
 /// `1 Day`, `2 Days`
 pub fn counted(n: i64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
