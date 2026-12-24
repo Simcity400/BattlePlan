@@ -1,0 +1,183 @@
+/// The tables `RelationOpinions` and `RelationTuples`: what each country thinks of each other one, and the relations between them but for wars and subjects.
+///
+/// Every country is read once in 24 hours, at his turn, and early when a hook has touched the status between two countries. The opinions of a country whose turn it is but whom nobody touched
+/// are taken from the last walk (`RelationStatusBaseline`), so that only his relations are read.
+///
+/// Rust: `copy_relations_parallel` in intel.rs.
+namespace collector.intel
+
+struct Relations {
+    priv baseline: engine.country.RelationStatusBaseline
+    priv prints: collector.workers.owners.Prints
+    priv selection: Option<collector.workers.owners.Selection>
+    /// Opinions, then relations.
+    priv keys: [collector.projection.Keys; 2]
+    /// The look up to which the baseline knows of every touch.
+    priv sight: Sight
+    /// Goes up whenever nothing that was known counts any more.
+    priv epoch: u64
+    /// The countries of the last hour that was told, and whether the next one has to read all.
+    priv owners: Vec<u32>
+    priv needs_all: bool
+    priv walked: Option<Walked>
+    withheld: collector.memory.Withheld
+    times: collector.timing.TableTimes
+}
+priv struct Walked { opinions: Vec<engine.country.OpinionRow>, tuples: Vec<engine.country.TupleRow>, active: [bool; 2], outcome: engine.country.RelationStatusWalk }
+priv const TABLES: [record.tables.Table; 2] = [.RelationOpinions, .RelationTuples]
+
+fn Relations.new() -> Relations {
+    Relations {
+        baseline: engine.country.RelationStatusBaseline.new(), prints: collector.workers.owners.Prints.new(), selection: .None, keys: [collector.projection.Keys.new(), collector.projection.Keys.new()]
+        sight: Sight.none(), epoch: 0, owners: [], needs_all: false, walked: .None, withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new()
+    }
+}
+fn Relations.forget(mut relations: Relations) {
+    relations.baseline.clear()
+    relations.prints.forget()
+    for keys in mut relations.keys { keys.forget() }
+    relations.sight = Sight.none()
+    relations.epoch += 1
+    relations.owners.clear()
+    relations.needs_all = false
+    relations.walked = .None
+}
+fn Relations.settle(mut relations: Relations) { relations.sight.settle() }
+fn Relations.report(relations: Relations) -> Option<collector.workers.owners.SelectionReport> { if relations.selection is .Some(selection) { .Some(selection.report()) } else { .None } }
+
+@c_fn("collector_intel_relations")
+fn read_relations_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, engine.memory.Known.Nothing, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } {
+            collector.workers.work<engine.country.WalkShard, engine.country.WalkShard>(job, { move shard =>
+                let own = move shard
+                own.capture()
+                own
+            })
+        } } ?? 0
+    }
+}
+
+/// Behind the closed gate. False when a thread that helped has trapped.
+fn Relations.walk(mut relations: Relations, given: Given) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    relations.walked = .None
+    let active: [bool; 2] = [given.is_due(TABLES[0]), given.is_due(TABLES[1])]
+    if !active[0] && !active[1] { return true }
+    let table = if active[1] { TABLES[1] } else { TABLES[0] }
+    let times = std.mem.replace(mut relations.times, collector.timing.TableTimes.new())
+    let withheld = std.mem.replace(mut relations.withheld, collector.memory.Withheld.nothing())
+    let is_whole = times.timed(table) { mut _within => withheld.reading(table, { => relations.read(given.at, active) }) }
+    relations.times = move times
+    relations.withheld = move withheld
+    is_whole
+}
+priv fn Relations.read(mut relations: Relations, at: collector.observe.events.market.At, active: [bool; 2]) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    let selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || relations.needs_all)
+    relations.scan(at.game, mut selection)
+    // Without the opinions nobody follows the touches, and then every country is read, as in Rust.
+    let touched: Vec<u64> = []
+    let since: Option<u32> = if at.is_forced || !active[0] { .None } else { relations.sight.staged }
+    let is_vouched = if since is .Some(look) { collector.observe.changes.relations.OPINIONS.touched(look, mut touched) } else { false }
+    let marks: Vec<engine.country.RelationStatusBaselineMark> = Vec.with_capacity(touched.len())
+    let has_owners = is_vouched
+    if is_vouched {
+        for status in touched {
+            let mark = mark_of(status)
+            let owner: Option<u32> = if mark is .Some(known) { relations.owner_of(known.diplomacy) } else { .None }
+            if mark is .Some(known) && owner is .Some(country) {
+                selection.select(country)
+                marks.push(known)
+            } else { has_owners = false }
+        }
+    }
+    if !has_owners { selection.is_whole = true }
+    let observed: Option<engine.country.RelationStatusBaselineObservation> = .None
+    // The baseline stands on the touches since its last walk. When nobody vouches for them it begins anew.
+    if !is_vouched { relations.epoch += 1 }
+    if active[0] { observed = .Some(engine.country.RelationStatusBaselineObservation { token: (relations.epoch, at.world), marks: if has_owners { .Some(move marks) } else { .None } }) }
+    let opinions: Vec<engine.country.OpinionRow> = []
+    let tuples: Vec<engine.country.TupleRow> = []
+    let lanes = std.num.min(hands(), 6)
+    let outcome = relations.walk_owners(at.game, active, move observed, selection, lanes, mut opinions, mut tuples)
+    let .Some(walk) = move outcome else { return false }
+    let is_read = walk.opinions is .Rows(_) && walk.tuples is .Rows(_)
+    if is_read && active[0] { relations.sight.saw(at.look) } else { relations.sight = Sight.none() }
+    relations.selection = .Some(move selection)
+    relations.walked = .Some(Walked { opinions: move opinions, tuples: move tuples, active, outcome: move walk })
+    true
+}
+
+/// Reads the countries of the selection, shared among so many threads. `.None` when one of them has trapped.
+priv fn Relations.walk_owners(mut relations: Relations, game: u64, active: [bool; 2], move observed: Option<engine.country.RelationStatusBaselineObservation>, selection: collector.workers.owners.Selection, lanes: u64, mut opinions: Vec<engine.country.OpinionRow>, mut tuples: Vec<engine.country.TupleRow>) -> Option<engine.country.RelationStatusWalk> needs { collector.core.Reading, collector.workers.Crews } {
+    if lanes <= 1 { return .Some(engine.country.RelationStatus.walk_with(game, mut opinions, mut tuples, active, mut relations.baseline, observed, { owner => selection.contains(owner) })) }
+    let shards: Vec<engine.country.WalkShard> = []
+    let prepared = engine.country.RelationStatus.prepare_shards(game, active, mut relations.baseline, observed, { owner => selection.contains(owner) }, lanes, mut shards) catch { ended => return .Some(ended.clone()) }
+    // Without anybody to read, the first still says so.
+    shards.truncate(std.num.max(prepared.shard_count, 1))
+    let done: Option<Vec<engine.country.WalkShard>> = if shards.len() <= 1 {
+        for shard in mut shards { shard.capture() }
+        .Some(move shards)
+    } else { collector.workers.Crew.Readers.map<engine.country.WalkShard, engine.country.WalkShard>(collector.workers.Crews.intel_relations(), move shards) }
+    let .Some(read) = move done else {
+        let _ = engine.country.RelationStatus.abort_shards(active, mut relations.baseline)
+        return .None
+    }
+    .Some(engine.country.RelationStatus.finish_shards(move prepared, read, mut opinions, mut tuples, mut relations.baseline))
+}
+
+priv fn Relations.scan(mut relations: Relations, game: u64, mut selection: collector.workers.owners.Selection) needs { collector.core.Reading } {
+    let countries = try countries_now(game)
+    if countries is .Ok(all) { for (_, id) in all { selection.scan(mut relations.prints, id, .Some(0)) } }
+    selection.finish(mut relations.prints, countries.is_ok())
+}
+/// Whose status a hook has touched.
+priv fn mark_of(status: u64) -> Option<engine.country.RelationStatusBaselineMark> needs { engine.memory.Memory } {
+    let diplomacy = engine.memory.read<u64>(status.wrapping_add(engine.country.RelationStatus.DIPLOMACY_STATUS.offset))?
+    .Some(engine.country.RelationStatusBaselineMark { status, diplomacy })
+}
+priv fn Relations.owner_of(relations: Relations, diplomacy: u64) -> Option<u32> needs { engine.memory.Memory } {
+    if relations.baseline.owner(diplomacy) is .Some(known) { return .Some(known) }
+    let country = engine.memory.read<u64>(diplomacy.wrapping_add(engine.parts.DiplomacyStatus.COUNTRY.offset))?
+    if country == 0 { return .None }
+    engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset))
+}
+
+/// The gate is open again.
+fn Relations.tell(mut relations: Relations, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut told: Tables) {
+    let walked = std.mem.replace(mut relations.walked, .None)
+    let .Some(walk) = move walked else { return }
+    let selection = std.mem.replace(mut relations.selection, .None)
+    let .Some(chosen) = move selection else { return }
+    if walk.active[0] {
+        let rows: Vec<record.tables.domains.politics.RelationOpinionRow> = [record.tables.domains.politics.RelationOpinionRow { owner_country: row.owner_country, target_country: row.target_country, opinion: row.opinion } for row in walk.opinions]
+        told.relation_opinions = tell_owners(mut relations.keys[0], TABLES[0], at, stretch, chosen, relations.owners, walk.outcome.opinions, move rows)
+    }
+    if walk.active[1] {
+        let rows: Vec<record.tables.domains.politics.RelationTupleRow> = Vec.with_capacity(walk.tuples.len())
+        let outcome = walk.outcome.tuples.clone()
+        for row in walk.tuples {
+            if row.ordinal > std.u16.MAX.to_u32() { outcome = .Unavailable("relation tuple ordinal exceeds its wire width") }
+            rows.push(record.tables.domains.politics.RelationTupleRow {
+                owner_country: row.owner_country, target_country: row.target_country, type_id: row.type_id, ordinal: row.ordinal.to_u16(), first_country: row.first_country, second_country: row.second_country
+                start_hour: row.start_hour, end_hour: row.end_hour, cancel: row.cancel, retired: row.retired
+            })
+        }
+        told.relation_tuples = tell_owners(mut relations.keys[1], TABLES[1], at, stretch, chosen, relations.owners, outcome, move rows)
+    }
+    // A table that has nothing now is told whole in the next hour, and for that everybody is read.
+    relations.needs_all = told.relation_opinions is .Unavailable(_) || told.relation_tuples is .Unavailable(_)
+    relations.owners = chosen.owners().to_vec()
+    relations.selection = .Some(move chosen)
+}
+
+/// The rows of the countries that were read. Those of `before` that aren't there any more have none.
+priv fn tell_owners<R: record.rows.Row>(mut keys: collector.projection.Keys, table: record.tables.Table, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, selection: collector.workers.owners.Selection, before: [u32], outcome: engine.memory.Outcome, move rows: Vec<R>) -> collector.projection.Told<R> {
+    let moment = stretch.at(table, at.hour)
+    if outcome is .Unavailable(why) { return keys.missed(table, moment, at.is_forced, why) }
+    if selection.is_whole { return keys.tell_whole(moment, outcome, move rows) }
+    if !keys.stands(moment) { return keys.missed(table, moment, at.is_forced, NO_BASELINE) }
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.from_owner<R>(owner) for owner in selection.read_owners()]
+    for owner in before { if !selection.is_there(owner) { covers.push(collector.projection.Range.from_owner<R>(owner)) } }
+    keys.tell(moment, covers, move rows)
+}
+priv const NO_BASELINE: str = "relation rows of the hours before were not recorded"

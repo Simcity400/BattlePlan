@@ -1,0 +1,77 @@
+/// What every part of the unit is given in an hour, and what it notes beside its rows.
+namespace collector.intel
+
+/// Where the game stands, which hooks do, and what the recording keeps.
+@derive(Copy)
+struct Given { at: collector.observe.events.market.At, hooks: Hooks, mode: record.file.CaptureMode }
+
+/// Whether a recording of this kind has the table at all.
+fn Given.keeps(given: Given, table: record.tables.Table) -> bool { table.is_recorded_in(given.mode) }
+/// Whether the table is read in this hour.
+fn Given.is_due(given: Given, table: record.tables.Table) -> bool { given.keeps(table) && table.should_walk(given.at.hour, given.at.is_forced) }
+
+/// Up to which look something that is held still stands. A look counts only once the frame that has its rows is staged: until then the next hour asks for
+/// everything that was touched since the look before, and so reads it again.
+@derive(Copy, Eq)
+struct Sight { staged: Option<u32>, read: Option<u32> }
+fn Sight.none() -> Sight { Sight { staged: .None, read: .None } }
+/// All of it was read, or a watch vouched for the rest.
+fn Sight.saw(mut sight: Sight, look: u32) { sight.read = .Some(look) }
+/// The frame is staged.
+fn Sight.settle(mut sight: Sight) {
+    if sight.read.is_some() { sight.staged = sight.read }
+    sight.read = .None
+}
+
+/// Something large that couldn't be read whole. It isn't tried again at every hour, while the game waits, but in the first hour of the next day, or when an hour is forced.
+struct Rest { until: Option<i32>, why: str }
+fn Rest.none() -> Rest { Rest { until: .None, why: "" } }
+fn Rest.begin(mut rest: Rest, hour: i32, why: str) { rest = Rest { until: .Some(hour.saturating_add(24 - game.number.rem_euclid_i32(hour, 24))), why: why.clone() } }
+/// Why it isn't read now either.
+fn Rest.holds(rest: Rest, given: Given) -> Option<str> {
+    let until = rest.until?
+    if given.at.is_forced || given.at.hour >= until || until.saturating_sub(given.at.hour) > 24 { .None } else { .Some(rest.why.clone()) }
+}
+
+/// What was read of a table behind the gate, until it is told: its rows as the reader gave them, and the texts or lists they point into.
+struct Read<T, P> { outcome: engine.memory.Outcome, rows: Vec<T>, parts: Vec<P> }
+
+/// A table that is made anew whenever it was read, and told by comparing it with the last time.
+struct Plain<R> { kept: collector.projection.Rows<R> }
+fn Plain.new<R>() -> Plain<R> { Plain { kept: collector.projection.Rows.new() } }
+fn Plain.forget<R>(mut plain: Plain<R>) { plain.kept.forget() }
+/// `read` is `.None` in an hour in which nobody looked. It is moved, for a pattern copies what it is only shown.
+fn Plain.tell<T, P, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut plain: Plain<R>, moment: collector.projection.Moment, move read: Option<Read<T, P>>, row: (T, [P]) -> R) -> collector.projection.Told<R> {
+    let .Some(found) = move read else { return .NotRead }
+    let count = found.outcome.count()
+    let rows: Vec<R> = Vec.with_capacity(count)
+    for i in 0..count { rows.push(row(found.rows[i], found.parts)) }
+    plain.kept.tell(moment, found.outcome, move rows)
+}
+
+/// A text among the bytes that came with the rows.
+fn text_of(bytes: [u8], name: engine.country.RelationSubjectName) -> Vec<u8> { bytes[name.start..name.start + name.len].to_vec() }
+
+/// Every key of a scope of the scripts: the tables of flags and of values begin with its kind and its number alike.
+fn scope_range(kind: u8, id: u32) -> collector.projection.Range {
+    let first = uint.U128.from_u64(kind.to_u64()).shl(64).bit_or(uint.U128.from_u64(id.to_u64() << 32))
+    collector.projection.Range { first, last: first.bit_or(uint.U128.from_u64(std.u32.MAX.to_u64())) }
+}
+
+/// The scopes of the scripts by Rust's numbers, which stand in the recording.
+const GLOBAL_SCOPE: u8 = 0
+const COUNTRY_SCOPE: u8 = 1
+const STATE_SCOPE: u8 = 2
+const CHARACTER_SCOPE: u8 = 3
+
+/// The countries of the game in the order of their places, by which a unit sees that none came, went or moved.
+fn countries_now(game: u64) -> Vec<(u64, u32)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(game)?
+    let found: Vec<(u64, u32)> = Vec.with_capacity(std.num.min(reader.count().to_u64(), 1024))
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { found.push((country.pointer, country.id)) } }
+    found
+}
+fn are_same_countries(game: u64, held: [(u64, u32)]) -> bool needs { engine.memory.Game } {
+    let now = try countries_now(game)
+    if now is .Ok(countries) { countries.view_of() == held } else { false }
+}

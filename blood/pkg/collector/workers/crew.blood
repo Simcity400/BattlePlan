@@ -40,6 +40,10 @@ pub shareable extern service Crews {
     @c_symbol("collector_census_part") fn census_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_panels_part") fn panels_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_people_part") fn people_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_part") fn intel_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_relations") fn intel_relations() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_slots") fn intel_slots() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_stores") fn intel_stores() -> std.ffi.CFn<fn(u64) -> u32>
 }
 
 /// A clock for callbacks: the ticks of `QueryPerformanceCounter`, 100 ns each in a test on Linux.

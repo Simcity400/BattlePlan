@@ -1,0 +1,207 @@
+/// The table `ScriptFlags`: the flags of the game, of every country, state and character.
+///
+/// **What it costs.** In an hour in which no owner came or went, the list of the countries is compared, and only the managers that a hook has touched are read. When one did,
+/// all owners are gone through, and still only touched and new managers are read. The first hour and a forced one read all.
+///
+/// Rust: `flag_store.rs`. Its rows by manager, its order of the last hour and the list it publishes again are `Scope` here; what it compares every hour, nobody has to.
+namespace collector.intel.flags
+
+struct Scope { kind: u8, id: u32, manager: u64, rows: Vec<game.values.script_flag.Row> }
+
+struct Flags {
+    /// In the order of the walk: the game, countries, states, characters.
+    scopes: Vec<Scope>
+    /// The places of the scopes by their managers, rising.
+    by_manager: Vec<(u64, u32)>
+    countries: Vec<(u64, u32)>
+    sight: collector.intel.Sight
+    keys: collector.projection.Keys
+    /// What the last walk read anew, and the scopes that it didn't find any more.
+    fresh: Vec<u32>
+    gone: Vec<(u8, u32)>
+    failure: Option<str>
+}
+fn Flags.new() -> Flags { Flags { scopes: [], by_manager: [], countries: [], sight: collector.intel.Sight.none(), keys: collector.projection.Keys.new(), fresh: [], gone: [], failure: .None } }
+
+fn Flags.forget(mut flags: Flags) {
+    flags.drop_scopes()
+    flags.keys.forget()
+}
+priv fn Flags.drop_scopes(mut flags: Flags) {
+    flags.scopes.clear()
+    flags.by_manager.clear()
+    flags.countries.clear()
+    flags.sight = collector.intel.Sight.none()
+    flags.fresh.clear()
+    flags.gone.clear()
+}
+
+/// Behind the closed gate.
+fn Flags.walk(mut flags: Flags, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    flags.failure = .None
+    let touched: Vec<u64> = []
+    let since: Option<u32> = if at.is_forced { .None } else { flags.sight.staged }
+    let is_vouched = if since is .Some(look) { MANAGERS.touched(look, mut touched) } else { false }
+    touched.sort()
+    if since is .Some(look) && is_vouched && flags.has_same_owners(at.game, look) && flags.read_touched(touched) {
+        flags.sight.saw(at.look)
+        return
+    }
+    let walk = OwnerWalk { old: std.mem.take(mut flags.scopes), by_manager: std.mem.take(mut flags.by_manager), touched: move touched, is_vouched, next: [], countries: [], fresh: [] }
+    let result = try walk.owners(at.game)
+    if result is .Err(refused) {
+        flags.drop_scopes()
+        flags.failure = .Some(refused.why.clone())
+        return
+    }
+    let OwnerWalk { old, next, countries, fresh, .. } = move walk
+    // A scope whose rows were taken over left its place at 0.
+    for scope in old { if scope.manager != 0 { flags.gone.push((scope.kind, scope.id)) } }
+    flags.scopes = move next
+    flags.countries = move countries
+    flags.fresh = move fresh
+    flags.by_manager = Vec.from_fn(flags.scopes.len()) { i => (flags.scopes[i].manager, i.to_u32()) }
+    flags.by_manager.sort()
+    flags.sight.saw(at.look)
+}
+
+/// Whether every scope has the manager it had: none was made or went, no character came, and the countries are the same.
+priv fn Flags.has_same_owners(flags: Flags, game: u64, since: u32) -> bool needs { collector.core.Reading } {
+    OWNERS.is_quiet(since) && collector.observe.changes.rosters.CHARACTER_ROSTER.is_quiet(since) && collector.intel.are_same_countries(game, flags.countries)
+}
+/// Reads the managers of ours among those that were touched. False when one can't be read: then all owners are gone through, and say what is wrong.
+priv fn Flags.read_touched(mut flags: Flags, touched: [u64]) -> bool needs { collector.core.Reading } {
+    for manager in touched {
+        let place = std.slice.partition_point(flags.by_manager) { one => one.0 < manager }
+        while place < flags.by_manager.len() && flags.by_manager[place].0 == manager {
+            let scope = flags.by_manager[place].1
+            let rows: Vec<game.values.script_flag.Row> = []
+            if (try engine.equipment.FlagManager.walk(manager, mut rows)).is_err() { return false }
+            flags.scopes[scope.to_u64()].rows = move rows
+            flags.fresh.push(scope)
+            place += 1
+        }
+    }
+    true
+}
+
+/// A walk over all owners.
+priv struct OwnerWalk {
+    old: Vec<Scope>
+    by_manager: Vec<(u64, u32)>
+    /// Rising. Means something only when `is_vouched`.
+    touched: Vec<u64>
+    is_vouched: bool
+    next: Vec<Scope>
+    countries: Vec<(u64, u32)>
+    fresh: Vec<u32>
+}
+
+/// The next scope, with the rows it had if nobody touched its manager.
+priv fn OwnerWalk.scope(mut walk: OwnerWalk, kind: u8, id: u32, manager: u64) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    if walk.take_over(kind, id, manager) { return }
+    let rows: Vec<game.values.script_flag.Row> = []
+    engine.equipment.FlagManager.walk(manager, mut rows)?
+    walk.fresh.push(walk.next.len().to_u32())
+    walk.next.push(Scope { kind, id, manager, rows: move rows })
+}
+priv fn OwnerWalk.take_over(mut walk: OwnerWalk, kind: u8, id: u32, manager: u64) -> bool {
+    let place = std.slice.partition_point(walk.by_manager) { one => one.0 < manager }
+    while place < walk.by_manager.len() && walk.by_manager[place].0 == manager {
+        let at = walk.by_manager[place].1.to_u64()
+        place += 1
+        if walk.old[at].kind != kind || walk.old[at].id != id || walk.old[at].manager == 0 { continue }
+        // Whether it is read again or not, the scope is still there.
+        let rows = std.mem.take(mut walk.old[at].rows)
+        walk.old[at].manager = 0
+        if !walk.is_vouched || (try walk.touched.binary_search(manager)).is_ok() { return false }
+        walk.next.push(Scope { kind, id, manager, rows: move rows })
+        return true
+    }
+    false
+}
+
+priv const NO_ROOT: str = "script scope root unreadable"
+priv const NULL_ROOT: str = "script flag manager root is null"
+priv fn root(address: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(manager) = engine.memory.read<u64>(address) else { fail engine.memory.Refused { why: NO_ROOT } }
+    if manager == 0 { fail engine.memory.Refused { why: NULL_ROOT } }
+    manager
+}
+
+priv fn OwnerWalk.owners(mut walk: OwnerWalk, game: u64) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    let own = root(game.wrapping_add(engine.world.GameState.GLOBAL_FLAGS.offset))?
+    walk.scope(collector.intel.GLOBAL_SCOPE, 0, own)?
+    let countries = engine.country.CountryReader.new(game)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        walk.countries.push((country.pointer, country.id))
+        let manager = root(country.pointer.wrapping_add(engine.country.Country.FLAG_MANAGER.offset))?
+        walk.scope(collector.intel.COUNTRY_SCOPE, country.id, manager)?
+    }
+    if walk.countries.is_empty() { fail engine.memory.Refused { why: "country table has no readable countries" } }
+    walk.states(game)?
+    let characters = engine.equipment.CharacterManagerRoster.read(game)?.cursor()
+    while characters.next_occurrence()? is .Some(character) {
+        let id = engine.equipment.Character.identity_header(character)?
+        if character > std.u64.MAX - engine.equipment.Character.FLAGS.offset { fail engine.memory.Refused { why: "character flag manager address overflow" } }
+        walk.scope(collector.intel.CHARACTER_SCOPE, id, character + engine.equipment.Character.FLAGS.offset)?
+    }
+}
+
+/// So many states are looked at together.
+priv const STATE_BATCH: u64 = 64
+priv const STATE_TABLE: engine.memory.Field<engine.world.State, u64> = engine.memory.Field { offset: 0 }
+priv const STATE_FLAGS: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([STATE_TABLE.part(), engine.world.State.ID.part(), engine.world.State.FLAGS.part()])
+
+priv fn OwnerWalk.states(mut walk: OwnerWalk, game: u64) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    let .Some(states) = engine.memory.List.read(game.wrapping_add(engine.world.GameState.STATES.offset), 8) else { fail engine.memory.Refused { why: "state scope array unreadable" } }
+    if states.count < 2 { fail engine.memory.Refused { why: "state table has no state slots" } }
+    let .Some(table) = exe.sites.at(engine.world.State.VTABLE_RVA) else { fail engine.memory.Refused { why: "state vtable overflow" } }
+    let has_state = false
+    let bytes: [u8; 512] = [0; 512]
+    let first: u32 = 1
+    while first < states.count {
+        let count = std.num.min((states.count - first).to_u64(), STATE_BATCH)
+        let .Some(at) = states.element(first, 8) else { fail engine.memory.Refused { why: "state scope pointer overflow" } }
+        if !engine.memory.read_bytes(at, mut bytes[..count * 8]) { fail engine.memory.Refused { why: "state scope pointer array unreadable" } }
+        let slots: Vec<u64> = [i for i in 0..count if std.bytes.load_u64_le(bytes, i * 8) != 0]
+        let rows = engine.memory.gather([std.bytes.load_u64_le(bytes, i * 8) for i in slots], STATE_FLAGS)
+        for i in 0..rows.len() {
+            has_state = true
+            let id = first + slots[i].to_u32()
+            // Read one by one, a row that isn't whole says which of the three is missing.
+            if rows.read(i, STATE_TABLE) != .Some(table) { fail engine.memory.Refused { why: "state scope vtable mismatch" } }
+            let .Some(named) = rows.read(i, engine.world.State.ID) else { fail engine.memory.Refused { why: "state scope id unreadable" } }
+            if named != id { fail engine.memory.Refused { why: "state scope id differs from slot" } }
+            let .Some(manager) = rows.read(i, engine.world.State.FLAGS) else { fail engine.memory.Refused { why: NO_ROOT } }
+            if manager == 0 { fail engine.memory.Refused { why: NULL_ROOT } }
+            walk.scope(collector.intel.STATE_SCOPE, id, manager)?
+        }
+        first += count.to_u32()
+    }
+    if !has_state { fail engine.memory.Refused { why: "state table has no readable states" } }
+}
+
+priv fn push_rows(scope: Scope, mut rows: Vec<record.tables.domains.politics.ScriptFlagRow>) {
+    for flag in scope.rows {
+        rows.push(record.tables.domains.politics.ScriptFlagRow { scope_kind: scope.kind, scope_id: scope.id, token: flag.token, set_hour: flag.set_hour, value: flag.value, remaining_days: flag.remaining_days })
+    }
+}
+/// The gate is open again.
+fn Flags.tell(mut flags: Flags, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.politics.ScriptFlagRow> {
+    let fresh = std.mem.take(mut flags.fresh)
+    let gone = std.mem.take(mut flags.gone)
+    if flags.failure is .Some(why) { return flags.keys.missed(.ScriptFlags, moment, is_forced, why) }
+    let rows: Vec<record.tables.domains.politics.ScriptFlagRow> = []
+    if !flags.keys.stands(moment) {
+        for scope in flags.scopes { push_rows(scope, mut rows) }
+        return flags.keys.tell_whole(moment, .Rows(rows.len()), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = [collector.intel.scope_range(one.0, one.1) for one in gone]
+    for at in fresh {
+        push_rows(flags.scopes[at.to_u64()], mut rows)
+        covers.push(collector.intel.scope_range(flags.scopes[at.to_u64()].kind, flags.scopes[at.to_u64()].id))
+    }
+    flags.keys.tell(moment, covers, move rows)
+}
