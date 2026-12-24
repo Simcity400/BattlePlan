@@ -25,6 +25,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
                 }
             }
             "texts" => update_texts()
+            "pipes" => provide { update.control.Pipes } { for role in [update.Role.Dashboard, update.Role.Recorder] { say(update.control.pipe_name(role) catch { update.Refused { why } => why }) } }
             "stage" => provide { update.install.Shell } { stage(word[2], word[3]) }
             "control" => provide { update.control.Pipes, Told(true) } { control(word[1]) }
             "query" => provide { update.control.Pipes } { say(if update.control.ask(word[1], "The app") is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }) }

@@ -262,6 +262,9 @@ if os.name == "nt":
         kernel.CloseHandle(pipe)
         return said
 
+    session = ctypes.c_uint32()
+    kernel.ProcessIdToSessionId(os.getpid(), ctypes.byref(session))
+    differ("the names of the pipes, as setup spells them", [rf"\\.\pipe\BattlePlan.{session.value}.{role}" for role in ("dashboard", "recorder")], run(blood, ["pipes"], work)[:2])
     talks = {}
     for side, program in sides.items():
         folder = work / f"control-{side}"

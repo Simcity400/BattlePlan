@@ -23,7 +23,7 @@ pub fn feed_name() -> str { if std.os.target() is .Windows { "latest.json" } els
 /// How this very program is installed.
 pub fn Target.current(data_dir: str) -> Target needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, sys.errors.Native } {
     if std.os.target() is .Windows { return .Windows { folder: data_dir.clone() } }
-    let program = std.sys.Process.self_path() catch { error => return .Manual("BattlePlan couldn’t find its own program, so it can’t update itself: ${error.kind.message()}") }
+    let program = std.sys.Process.self_path() catch { error => return .Manual("BattlePlan couldn’t find its own program, so it can’t update itself: ${update.file_error(error)}") }
     linux_target(std.sys.Env.var("APPIMAGE"), std.sys.Env.var("APPDIR"), program)
 }
 

@@ -114,12 +114,12 @@ priv fn Image.unchanged(image: Image) needs { std.os.Libc, sys.errors.Native } f
 priv fn Image.has_changed(image: Image) -> update.Refused { refuse("the AppImage ${image.path} changed since BattlePlan started; nothing was replaced") }
 
 /// Starts the new AppImage. The very last thing that the old one does.
-pub fn restart_into_update(path: str) needs { std.sys.Env, std.sys.Process, std.os.Libc } fails { update.Refused } {
+pub fn restart_into_update(path: str) needs { std.sys.Env, std.sys.Process, std.os.Libc, sys.errors.Native } fails { update.Refused } {
     let kept: Vec<str> = []
     for (name, value) in std.sys.Env.vars() { if !STARTER_VARS.any({ variable => variable == name }) { kept.push("$name=$value") } }
     let command = std.sys.command(path)
     command.env = .Some(kept)
-    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true }) catch { error => fail refuse("The new AppImage is in place at $path, but it couldn’t be started: ${error.kind.message()}") }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true }) catch { error => fail refuse("The new AppImage is in place at $path, but it couldn’t be started: ${update.file_error(error)}") }
     // On Linux nothing holds the child back.
     if child.detach() is .Err(std.sys.IoDetachError { child, .. }) { child.abort() }
 }
