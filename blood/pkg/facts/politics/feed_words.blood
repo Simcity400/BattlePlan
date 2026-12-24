@@ -1,0 +1,255 @@
+/// What the finding of the feed is made of: rows, their steps, and the words of both. What the recording or the app itself says stands
+/// here as text; what the game's files say is told by the numbers and words that it is looked up with.
+namespace facts.politics
+
+/// A country's part in an event. 0: it stood in the slot `at`. 1: nobody has this part. 2: it cannot be told, for the text `at`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FeedSide { pub state: u8, pub at: u32 }
+const NO_SIDE: FeedSide = FeedSide { state: 1, at: 0 }
+
+/// A text, or what one is made from. `code` says which; `a`, `b` and `c` are places in the lists of the finding or numbers of the game,
+/// and `NOT_THERE` where there is none.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FeedWord { pub code: u8, pub a: u32, pub b: u32, pub c: u32 }
+pub const NOT_THERE: u32 = std.u32.MAX
+/// The text `a`; the text `a`, which is not all, for `b`; not recorded, for `b`; not applicable, for `b`.
+pub const SAID: u8 = 0
+pub const SAID_IN_PART: u8 = 1
+pub const NOT_SAID: u8 = 2
+pub const DOES_NOT_APPLY: u8 = 3
+/// This kind of event names nothing.
+pub const NO_ITEM: u8 = 10
+/// The title of the event `a`, fired with the scopes `b`.
+pub const EVENT_TITLE: u8 = 11
+/// The name of the decision `a` as `looks[b]` has it, aimed as `aims[c]`.
+pub const DECISION_NAME: u8 = 12
+/// A window with the title `a`, or that of the event `b`, and the picture `c`.
+pub const WINDOW_TITLE: u8 = 13
+/// The nuclear weapon that the game spells `a`.
+pub const WEAPON_NAME: u8 = 14
+pub const FACTION_NAME: u8 = 15
+/// The project `a`, for whoever had the tag `b`.
+pub const PROJECT_NAME: u8 = 16
+pub const STATE_NAME: u8 = 17
+/// The category of the decision `a`, for the country in slot `b`.
+pub const CATEGORY_NAME: u8 = 18
+/// The option with the number `b` of the event `a`, fired with the scopes `c`.
+pub const OPTION_TEXT: u8 = 19
+/// The description of the event `a`, fired with the scopes `b`. `c`: 0 nobody saw a window, 1 none was shown, else 2 more than the text it had.
+pub const DESCRIPTION_TEXT: u8 = 20
+/// The option with the number `b` of the event `a`, of which a window had `c`.
+pub const OPTION_NOT_OFFERED: u8 = 21
+/// The province `a` in the state `b`, for whoever had the tag `c`.
+pub const PROVINCE_NAME: u8 = 22
+/// The hour at which the guarantee `a` began.
+pub const GUARANTEE_START: u8 = 23
+priv const LAST_WORD: u8 = 23
+
+/// 0 known, 1 in part, 2 not recorded, 3 no figure at all. `units`: ten-millionths. `why`: a text, for all but the first.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FeedAmount { pub state: u8, pub units: i64, pub why: u32 }
+/// `steps`: from place to place.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FeedRow { pub date: i32, pub guarantee: Option<u32>, pub kind: u8, pub event: FeedWord, pub actor: FeedSide, pub target: FeedSide, pub first: u32, pub last: u32 }
+@derive(Copy, Eq, record.rows.Value)
+pub struct FeedStep { pub hour: i32, pub what: u8, pub text: FeedWord, pub party: Option<FeedSide>, pub amount: FeedAmount }
+
+/// A guarantee that began before the run did: it is dated by its start only if both had the same tags then, which earlier runs know.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FeedGuarantee { pub read: i32, pub dated: i32, pub actor: Option<u32>, pub target: Option<u32>, pub tags: [Option<u32>; 2] }
+/// The hours in which a slot had a tag.
+@derive(Copy, Eq, record.rows.Value)
+pub struct TagSpan { pub slot: u32, pub tag: u32, pub first: i32, pub last: i32 }
+/// `stored`: the name as the game had it, a text. `template`: the game's number of the name's pattern and how it spells that.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FeedFaction { pub id: u64, pub is_there: bool, pub stored: Option<u32>, pub template: Option<u32>, pub spelled: Option<u32> }
+/// Whom a decision is aimed at: the country that its script names, and the state.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FeedAim { pub actor: Option<u32>, pub country: Option<FeedSide>, pub state: Option<i64> }
+
+@derive(Eq, record.rows.Value)
+pub struct FoundFeed {
+    pub log: facts.kit.LogRows
+    pub rows: Vec<FeedRow>
+    /// One for each of `log.amended`.
+    pub changes: Vec<FeedRow>
+    pub steps: Vec<FeedStep>
+    pub guarantees: Vec<FeedGuarantee>
+    pub spans: Vec<TagSpan>
+    pub factions: Vec<FeedFaction>
+    pub looks: Vec<DecisionLook>
+    pub aims: Vec<FeedAim>
+    pub scopes: Vec<FoundScopes>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn FoundFeed.nothing() -> FoundFeed { FoundFeed { log: facts.kit.LogRows.nothing(), rows: [], changes: [], steps: [], guarantees: [], spans: [], factions: [], looks: [], aims: [], scopes: [], texts: [] } }
+
+impl facts.sweep.Lasting for FoundFeed {
+    fn name() -> str { "feed" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: FoundFeed, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        facts.sweep.is_sound_log(found.log, found.rows.len(), first, through) && found.changes.len() == found.log.amended.len()
+            && found.rows.all({ row => found.is_row(row) }) && found.changes.all({ row => found.is_row(row) })
+            && found.steps.all({ step => is_text(step.what.to_u32(), STEP_NAMES.len()) && found.is_word(step.text) && is_side(step.party ?? NO_SIDE, texts) && is_text(step.amount.why, texts) })
+            && found.guarantees.all({ own => is_place(own.tags[0], texts) && is_place(own.tags[1], texts) }) && found.spans.all({ span => is_text(span.tag, texts) })
+            && found.factions.all({ own => is_place(own.stored, texts) && is_place(own.spelled, texts) })
+            && found.looks.all({ look => is_place(look.tag, texts) && is_place(look.missing, texts) && is_text(look.cosmetic, texts) && is_text(look.ruling, texts) })
+            && found.aims.all({ aim => is_side(aim.country ?? NO_SIDE, texts) }) && found.scopes.all({ own => are_scopes(own, texts) })
+    }
+}
+priv fn is_side(side: FeedSide, texts: u64) -> bool { side.state < 2 || is_text(side.at, texts) }
+priv fn may_be(place: u32, count: u64) -> bool { place == NOT_THERE || is_text(place, count) }
+priv fn FoundFeed.is_row(found: FoundFeed, row: FeedRow) -> bool {
+    is_place(row.guarantee, found.guarantees.len()) && kind_of_event(row.kind) is .Some(_) && found.is_word(row.event) && is_side(row.actor, found.texts.len()) && is_side(row.target, found.texts.len())
+        && row.first <= row.last && row.last.to_u64() <= found.steps.len()
+}
+priv fn FoundFeed.is_word(found: FoundFeed, word: FeedWord) -> bool {
+    let (texts, scopes) = (found.texts.len(), found.scopes.len())
+    match word.code {
+        0 => is_text(word.a, texts)
+        1 => is_text(word.a, texts) && is_text(word.b, texts)
+        2 | 3 => is_text(word.b, texts)
+        11 => may_be(word.a, texts) && may_be(word.b, scopes)
+        12 => may_be(word.a, texts) && may_be(word.b, found.looks.len()) && is_text(word.c, found.aims.len())
+        13 => may_be(word.a, texts) && may_be(word.b, texts) && may_be(word.c, texts)
+        14 => is_text(word.a, texts)
+        15 => is_text(word.a, found.factions.len())
+        16 => is_text(word.a, texts) && may_be(word.b, texts)
+        18 => is_text(word.a, texts)
+        19 => may_be(word.a, texts) && may_be(word.c, scopes)
+        20 => is_text(word.a, texts) && may_be(word.b, scopes) && (word.c < 2 || is_text(word.c - 2, texts))
+        21 => is_text(word.a, texts)
+        22 => may_be(word.c, texts)
+        23 => is_text(word.a, found.guarantees.len())
+        _ => word.code <= LAST_WORD
+    }
+}
+
+/// The kinds of the feed by the recorder's numbers, and from 200 on those that are worked out from other tables: what the app calls them
+/// and under which category they stand.
+priv const WARS: u8 = 0
+priv const DIPLOMACY: u8 = 1
+priv const POLITICS: u8 = 2
+priv const MILESTONES: u8 = 3
+priv const FEED_CATEGORIES: [str; 4] = ["Wars & peace", "Diplomacy", "Politics", "Milestones"]
+priv const FEED_KINDS: [(u8, str, u8); 28] = [
+    (0, "War declared", WARS), (1, "Joined a war", WARS), (2, "Civil war transferred", WARS), (3, "Annexed", WARS), (4, "Peace", WARS), (5, "Released", WARS), (6, "State transferred", WARS), (7, "Peace conference", WARS)
+    (8, "Country event", POLITICS), (9, "News event", POLITICS), (10, "Option chosen", POLITICS), (11, "Decision selected", POLITICS), (12, "Decision removed", POLITICS), (13, "Decision cancelled", POLITICS)
+    (14, "Decision timed out", POLITICS), (15, "Mission activated", POLITICS), (16, "Decision completed", POLITICS), (128, "Ceased to exist", WARS), (129, "Guaranteed", DIPLOMACY), (131, "Event window", POLITICS)
+    (200, "War started", WARS), (201, "Capitulated", WARS), (202, "Peace", WARS), (203, "Joined faction", DIPLOMACY), (204, "Left faction", DIPLOMACY), (205, "Became subject", DIPLOMACY)
+    (206, "Project finished", MILESTONES), (207, "Nuclear strike", WARS)
+]
+/// What the app calls an event, and its category.
+pub fn kind_of_event(kind: u8) -> Option<(str, str)> {
+    let at = FEED_KINDS.find_index({ own => own.0 == kind })?
+    .Some((FEED_KINDS[at].1.clone(), FEED_CATEGORIES[FEED_KINDS[at].2.to_u64()].clone()))
+}
+/// What a step below an event tells.
+const STEP_NAMES: [str; 28] = [
+    "How", "Within", "Peace conference", "State", "Ally", "Reason", "Note", "Recorded start", "Last read with states", "Decision category", "Timer, days", "Lifecycle", "Political power cost", "Command power cost"
+    "Chosen option", "Description", "Shown", "Rebuilt", "Option offered", "Fallback button", "Option not offered", "Province", "Units hit", "Manpower lost", "Equipment lost", "War support change, percentage points"
+    "Building levels destroyed", "Text"
+]
+
+/// Texts, each once.
+pub struct FeedTexts { list: Vec<Vec<u8>>, places: Map<str, u32> }
+/// The first is always the empty one.
+fn FeedTexts.new() -> FeedTexts {
+    let texts = FeedTexts { list: [], places: Map.new() }
+    let _ = texts.say("")
+    texts
+}
+fn FeedTexts.say(mut texts: FeedTexts, text: str) -> u32 {
+    if texts.places.get_cloned(text) is .Some(place) { return place }
+    let place = texts.list.len().to_u32()
+    texts.list.push(std.bytes.of_str(text))
+    texts.places.insert(text.clone(), place)
+    place
+}
+fn FeedTexts.known(mut texts: FeedTexts, text: str) -> FeedWord { FeedWord { code: SAID, a: texts.say(text), b: 0, c: 0 } }
+fn FeedTexts.in_part(mut texts: FeedTexts, text: str, why: str) -> FeedWord {
+    let (own, reason) = (texts.say(text), texts.say(why))
+    FeedWord { code: SAID_IN_PART, a: own, b: reason, c: 0 }
+}
+fn FeedTexts.unknown(mut texts: FeedTexts, why: str) -> FeedWord { FeedWord { code: NOT_SAID, a: 0, b: texts.say(why), c: 0 } }
+
+/// By what an event came about, by the recording's number of the way (`EventFeedRoute`).
+fn route_words(route: record.tables.domains.events.EventFeedRoute) -> Option<str> {
+    let words: str = match route {
+        .None => return .None
+        .DiplomaticCommand => "a diplomatic action"
+        .DeclareWarEffect => "a declare_war_on effect"
+        .CivilWarDeclaration => "a civil war's declaration"
+        .GiveGuaranteeEffect => "a give_guarantee effect"
+        .GiveMilitaryAccessEffect => "a give_military_access effect"
+        .EmbargoEffect => "an embargo effect"
+        .GiveMarketAccessEffect => "a market access effect"
+        .OfferJoinFaction => "an offer to join a faction"
+        .ConsoleDiplomacy | .ConsoleCivilWar | .ConsoleCivilWarSecond | .ConsolePeace | .ConsoleAnnex | .ConsoleAnnexSecond | .ConsoleStateOwner => "a console command"
+        .StartCivilWarEffect => "a start_civil_war effect"
+        .Coup => "a coup"
+        .DeclarationJoin => "its overlord's war declaration"
+        .AddToWarEffect => "an add_to_war effect"
+        .SubjectJoinsOverlord => "becoming a subject"
+        .OverlordJoinsSubject => "gaining a subject"
+        .JoinAlly => "a request to join an ally's war"
+        .CallAlly => "a call to arms"
+        .CivilWarTransferEnd => "a civil war taking over the old country's wars"
+        .AnnexEnd | .StateAnnex => "an annexation"
+        .SubjectOverlordEnd => "becoming the subject of its enemy"
+        .SubjectWarsEnd => "a subject relation ending the subject's wars"
+        .StatusResetEnd => "a diplomatic status reset"
+        .PeaceEnd => "a peace conference"
+        .StartPeaceConferenceEffect => "a start_peace_conference effect"
+        .WhitePeaceEffect => "a white_peace effect"
+        .Surrender => "a capitulation"
+        .PeaceProposal => "an accepted peace proposal"
+        .PeaceApplication => "a peace conference's outcome"
+        .CivilWarAnnex => "a civil war's resolution"
+        .Integration => "integration at the lowest autonomy"
+        .BorderWarAnnex | .BorderWarAnnexSecond | .StateBorderWar | .StateBorderWarSecond => "a border war"
+        .PeaceAnnex => "a peace conference annexing a loser left without states"
+        .AnnexEffect => "an annex_country effect"
+        .TransferStateToAnnex | .TransferStateToEffect => "a transfer_state_to effect"
+        .TransferStateAnnex | .TransferStateEffect => "a transfer_state effect"
+        .ReleasePuppetEffect => "a release_puppet effect"
+        .ReleasePuppetOnControlledEffect => "a release_puppet_on_controlled effect"
+        .ReleaseEffect => "a release effect"
+        .ReleaseOnControlledEffect => "a release_on_controlled effect"
+        .ReleaseAutonomyEffect => "a release_autonomy effect"
+        .ReleaseCommand => "a release command"
+        .StateOwnerFix => "the owner and controller consistency fix"
+        .SetStateOwnerEffect | .SetStateOwnerToEffect => "a state owner effect"
+        .StatePeaceWinner => "a peace conference giving a winner its state"
+        .StateDaily => "the daily state update"
+        .StateRead => "loading a save"
+        .StateCivilWar | .StateCivilWarSecond | .StateCivilWarTransfer => "a civil war"
+        .StatePeaceLiberated => "a peace conference liberating a country"
+        .StateRelease => "a release"
+        .StatePeaceBeneficiary => "a peace conference giving a beneficiary its state"
+        .StateImpassable => "an impassable state following its neighbours"
+        .StateHistory => "a history owner change"
+        .Decision | .TargetedDecision => "a decision"
+        .DecisionTimeout => "a decision timing out"
+        .ScriptedDiplomacy => "a scripted diplomatic action"
+        .OnAction => "an on_action"
+    }
+    .Some(words)
+}
+fn route_note(route: i64) -> Option<str> {
+    if route >= 20 && route <= 29 { return .Some("against every enemy of the ally's side") }
+    if route >= 30 && route <= 39 { return .Some("with a truce") }
+    if route >= 50 && route <= 59 { .Some("taking over its units") } else { .None }
+}
+fn join_reason(code: i64) -> str {
+    match code {
+        0 => "war"
+        1 => "puppet"
+        2 => "ally"
+        3 => "asked to join"
+        4 => "guarantee"
+        5 => "not applicable"
+        _ => "native reason $code"
+    }
+}

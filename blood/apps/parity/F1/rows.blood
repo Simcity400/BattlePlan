@@ -1,0 +1,97 @@
+/// `states RECORDING ..`, with the options of `charts`: the rows of datasets at each hour, without names, as `reference states` writes
+/// them. `--fresh on` asks each hour alone and keeps no sections.
+///
+/// `held RECORDING --hours FILE --only DATASET,..`: whether an answer is the same at both ends of the hours that it says it holds for, asked
+/// alone, and in how many cases it is another one an hour further.
+namespace parity_f1
+
+priv fn rows_text(dataset: facts.all.Dataset, answer: facts.kit.Answer, keys: [str]) -> str {
+    let text: str = "missing ${if answer.missing is .Some(why) { why.why.clone() } else { "-" }}\n"
+    for row in 0..answer.keys.len() {
+        let _ = dataset
+        text.push("row ${keys[row]} ")
+        text.push(match answer.figure(0, row) {
+            .Known(units) => "v$units"
+            .Part { value: units, reason, bound } => "${if bound == .Partial { "p" } else { "a" }}$units~${reason.text()}"
+            .Absent { gap, reason } => "${if gap == .NotRecorded { "n" } else { "x" }}${reason.text()}"
+        })
+        text.push("\n")
+    }
+    text
+}
+priv fn named(only: str) -> Vec<facts.all.Dataset> fails { Failed } {
+    let datasets: Vec<facts.all.Dataset> = []
+    for name in std.text.split(only, ",") { datasets.push(dataset_of(name) ?? { fail Failed { message: "no dataset is called $name" } }) }
+    datasets
+}
+
+fn states(asked: Asked) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let hours = read_hours(asked.hours)?
+    make_folder(asked.out)?
+    let datasets = named(asked.only)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    if !asked.fresh { opened.show(datasets) catch { why => fail Failed { message: why.text() } } }
+    for line in 0..opened.lines.len() {
+        // All datasets stand on one page, as widgets do.
+        let given = facts.all.Answers.nothing()
+        let texts: Vec<str> = ["" for _ in datasets]
+        for hour in hours_of(opened.lines[line], hours) {
+            if asked.fresh { given = facts.all.Answers.nothing() }
+            opened.answers(line, hour, facts.all.Questions.of(datasets), mut given) catch { why => fail Failed { message: why.text() } }
+            for place in 0..datasets.len() {
+                let every: Vec<u32> = [row.to_u32() for row in 0..given.of[place].answer.keys.len()]
+                let keys = opened.keys(line, mut given, place, every) catch { why => fail Failed { message: why.text() } }
+                let bytes = std.bytes.of_str(rows_text(datasets[place], given.of[place].answer, keys.spelled))
+                texts[place].push("$hour\t${bytes.len()}\t${hex(std.crypto.sha256(bytes))}\n")
+                if asked.full {
+                    let title = "${datasets[place].descriptor().name}@${opened.lines[line].branch.id}"
+                    make_folder("${asked.out}/$title")?
+                    write(asked, "$title/$hour.txt", bytes)?
+                }
+            }
+        }
+        for place in 0..datasets.len() { write(asked, "${datasets[place].descriptor().name}@${opened.lines[line].branch.id}.txt", std.bytes.of_str(texts[place]))? }
+    }
+}
+
+fn held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let hours = read_hours(asked.hours)?
+    let datasets = named(asked.only)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let wrong: u64 = 0
+    for dataset in datasets {
+        let (asks, ends, further, other) = (0u64, 0u64, 0u64, 0u64)
+        for line in 0..opened.lines.len() {
+            for hour in hours_of(opened.lines[line], hours) {
+                let given = answer_alone(opened, line, hour, dataset) ?? { continue }
+                let own = given.held
+                asks += 1
+                for end in [own.from, own.until.saturating_sub(1)] {
+                    let last = answer_alone(opened, line, end, dataset) ?? { continue }
+                    ends += 1
+                    if !last.shows_the_same(given) { wrong += 1 }
+                }
+                for beyond in [own.from.saturating_sub(1), own.until] {
+                    let next = answer_alone(opened, line, beyond, dataset) ?? { continue }
+                    if next.at.run != given.at.run { continue }
+                    further += 1
+                    if !next.shows_the_same(given) { other += 1 }
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("${dataset.descriptor().name}: $asks answers, $ends ends asked alone; an hour further $other of $further are others")
+    }
+    std.sys.Stdio.eprintln("$wrong ends differ")
+    if wrong > 0 { fail Failed { message: "an answer does not hold as long as it says" } }
+}
+priv fn answer_alone(opened: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> Option<facts.kit.Answer> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let given = facts.all.Answers.nothing()
+    opened.answers(line, hour, facts.all.Questions.of([dataset]), mut given) catch { _ => return .None }
+    .Some(given.of[0].answer.clone())
+}

@@ -1,0 +1,998 @@
+/// The sweep behind `politics.feed`: everything dated that the recording holds or that follows from it, in the order in which a run saw it.
+/// Native events, decisions, windows and options stand in the feed; wars that begin and end, capitulations, factions, subjects, projects
+/// and nuclear strikes are worked out from their own tables. Every run begins a list of its own.
+namespace facts.politics
+
+priv const FEED_READS: [facts.kit.Field; 58] = [
+    HOUR, READ_HOUR, KIND, ACTOR_ID, ACTOR_SLOT, TARGET_ID, TARGET_SLOT, TOKEN, EVENT_INSTANCE, OPTION, SCOPES, WINDOW, PRESENTATION
+    DECISION_DAYS, OPENER, COUNTRY_TARGET, NUMERIC_TARGET, DECISION_LIFECYCLE, POLITICAL_POWER, COMMAND_POWER, FEED_COVERAGE
+    HISTORY_GENERATION, HISTORY_READ, HISTORY_COVERAGE, HISTORY_EVENTS, HISTORY_REFUSALS, COSMETIC_TAG, IS_RULING, PARTY_TOKEN
+    ACTOR_REFERENCE, TARGET_REFERENCE, ROUTE, WITHIN, CONFERENCE, EVENT_STATE, ALLY_ID, ALLY_SLOT, JOIN_REASON, EVENT_FLAGS, DATED, REFUSALS, FAILURE
+    COUNTRY_SLOT, LINK_SLOT, WAR_START, WAR_END, WAR_INSTIGATOR, CAPITULATED, CAPITULATED_HOUR, FACTION_STORED, FACTION_TEMPLATE, MEMBER_FACTION
+    SUBJECT_START, SUBJECT_END, SUBJECT_CANCEL, READ_STAMP, LITERAL_WORD, PROJECT_DEFINITION
+]
+priv const MORE_FEED_READS: [facts.kit.Field; 17] = [
+    PROJECT_OFFSET, PROJECT_NOT_COMPLETED, HISTORY_REWARD, HISTORY_OPTION, HISTORY_DATE, STRIKE_HOUR, STRIKE_LAUNCHER, STRIKE_WEAPON, STRIKE_PROVINCE, STRIKE_STATE, STRIKE_OWNER
+    STRIKE_SUPPORT, STRIKE_BUILDINGS, STRIKE_UNITS, STRIKE_EQUIPMENT, STRIKE_REFUSALS, STRIKE_WINGS
+]
+priv const ACTOR_REFERENCE: facts.kit.Field = facts.kit.FEED_EVENTS.field("actor_reference")
+priv const TARGET_REFERENCE: facts.kit.Field = facts.kit.FEED_EVENTS.field("target_reference")
+priv const ROUTE: facts.kit.Field = facts.kit.FEED_EVENTS.field("route")
+priv const WITHIN: facts.kit.Field = facts.kit.FEED_EVENTS.field("within")
+priv const CONFERENCE: facts.kit.Field = facts.kit.FEED_EVENTS.field("conference")
+priv const EVENT_STATE: facts.kit.Field = facts.kit.FEED_EVENTS.field("state")
+priv const ALLY_ID: facts.kit.Field = facts.kit.FEED_EVENTS.field("ally_id")
+priv const ALLY_SLOT: facts.kit.Field = facts.kit.FEED_EVENTS.field("ally_slot")
+priv const JOIN_REASON: facts.kit.Field = facts.kit.FEED_EVENTS.field("reason")
+priv const EVENT_FLAGS: facts.kit.Field = facts.kit.FEED_EVENTS.field("flags")
+priv const DATED: facts.kit.Field = facts.kit.FEED_EVENTS.field("dated")
+priv const REFUSALS: facts.kit.Field = facts.kit.FEED_EVENTS.field("refusals")
+priv const FAILURE: facts.kit.Field = facts.kit.FEED_EVENTS.field("failure")
+priv const COUNTRY_SLOT: facts.kit.Field = facts.kit.COUNTRIES.field("canonical_slot")
+priv const LINK_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+priv const WAR_START: facts.kit.Field = facts.kit.WAR_RELATIONS.field("start_hour")
+priv const WAR_END: facts.kit.Field = facts.kit.WAR_RELATIONS.field("end_hour")
+priv const WAR_INSTIGATOR: facts.kit.Field = facts.kit.WAR_RELATIONS.field("first_was_instigator")
+priv const CAPITULATED: facts.kit.Field = facts.kit.CAPITULATION.field("capitulated")
+priv const CAPITULATED_HOUR: facts.kit.Field = facts.kit.CAPITULATION.field("capitulated_hour")
+priv const FACTION_STORED: facts.kit.Field = facts.kit.FACTIONS.field("name")
+priv const FACTION_TEMPLATE: facts.kit.Field = facts.kit.FACTIONS.field("template_token")
+priv const MEMBER_FACTION: facts.kit.Field = facts.kit.FACTION_MEMBERS.field("faction")
+priv const SUBJECT_START: facts.kit.Field = facts.kit.SUBJECTS.field("start_hour")
+priv const SUBJECT_END: facts.kit.Field = facts.kit.SUBJECTS.field("end_hour")
+priv const SUBJECT_CANCEL: facts.kit.Field = facts.kit.SUBJECTS.field("cancel")
+priv const READ_STAMP: facts.kit.Field = facts.kit.SLICE_READS.field("sample_hour")
+priv const LITERAL_WORD: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+priv const PROJECT_DEFINITION: facts.kit.Field = facts.kit.PROJECTS.field("definition_id")
+priv const PROJECT_OFFSET: facts.kit.Field = facts.kit.PROJECTS.field("state.current_offset")
+priv const PROJECT_NOT_COMPLETED: facts.kit.Field = facts.kit.PROJECTS.field("state.not_completed")
+priv const HISTORY_REWARD: facts.kit.Field = facts.kit.PROJECT_HISTORY.field("prototype_reward_handle")
+priv const HISTORY_OPTION: facts.kit.Field = facts.kit.PROJECT_HISTORY.field("option_handle")
+priv const HISTORY_DATE: facts.kit.Field = facts.kit.PROJECT_HISTORY.field("date")
+priv const STRIKE_HOUR: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("hour")
+priv const STRIKE_LAUNCHER: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("launcher")
+priv const STRIKE_WEAPON: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("nuke_type")
+priv const STRIKE_PROVINCE: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("province")
+priv const STRIKE_STATE: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("state")
+priv const STRIKE_OWNER: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("owner")
+priv const STRIKE_SUPPORT: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("war_support")
+priv const STRIKE_BUILDINGS: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("buildings")
+priv const STRIKE_UNITS: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("units")
+priv const STRIKE_EQUIPMENT: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("equipment")
+priv const STRIKE_REFUSALS: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("refusals")
+priv const STRIKE_WINGS: facts.kit.Field = facts.kit.NUCLEAR_STRIKES.field("wings")
+priv const PROJECT_READS: u64 = 111
+priv const HISTORY_SLICES: u64 = 112
+priv const WINDOWS_UNRECORDED: i64 = 132
+priv const CEASED_TO_EXIST: i64 = 128
+priv const GUARANTEE_GRANTED: i64 = 129
+
+/// Steps by their place in `STEP_NAMES`.
+priv const HOW: u8 = 0
+priv const WITHIN_WHAT: u8 = 1
+priv const AT_CONFERENCE: u8 = 2
+priv const OF_STATE: u8 = 3
+priv const WITH_ALLY: u8 = 4
+priv const FOR_REASON: u8 = 5
+priv const WITH_NOTE: u8 = 6
+priv const BEGAN: u8 = 7
+priv const LAST_WITH_STATES: u8 = 8
+priv const OF_CATEGORY: u8 = 9
+priv const FOR_DAYS: u8 = 10
+priv const LIFECYCLE_STEP: u8 = 11
+priv const POLITICAL_COST: u8 = 12
+priv const COMMAND_COST: u8 = 13
+priv const CHOSEN_OPTION: u8 = 14
+priv const DESCRIBED: u8 = 15
+priv const WAS_SHOWN: u8 = 16
+priv const REBUILT: u8 = 17
+priv const OFFERED: u8 = 18
+priv const FALLBACK: u8 = 19
+priv const NOT_OFFERED: u8 = 20
+priv const AT_PROVINCE: u8 = 21
+priv const UNITS_HIT: u8 = 22
+priv const MANPOWER_LOST: u8 = 23
+priv const EQUIPMENT_LOST: u8 = 24
+priv const SUPPORT_CHANGED: u8 = 25
+priv const LEVELS_DESTROYED: u8 = 26
+
+/// Kinds that no row of the feed has.
+priv const WAR_STARTED: u8 = 200
+priv const CAPITULATION_KIND: u8 = 201
+priv const PEACE_MADE: u8 = 202
+priv const JOINED_FACTION: u8 = 203
+priv const LEFT_FACTION: u8 = 204
+priv const BECAME_SUBJECT: u8 = 205
+priv const PROJECT_FINISHED: u8 = 206
+priv const STRUCK: u8 = 207
+
+/// A row on its way into the log. `order`: which source it comes from, and its key there.
+priv struct NewFeed { order: (i32, u8, u64, u64), row: FeedRow, steps: Vec<FeedStep>, involved: Vec<u32>, pending: Option<(u64, u32)>, ended: Option<game.model.war_transitions.WarEnd> }
+/// An event that somebody may still choose an answer to, and a peace that the game may still tell of itself.
+@derive(Copy)
+priv struct Firing { row: u32, event: FeedWord }
+@derive(Copy)
+priv struct Inferred { row: u32, end: game.model.war_transitions.WarEnd, is_superseded: bool }
+/// Who was at war at the last look, and what the links said then.
+priv struct WarsThen { links: Map<u32, u32>, slots: Map<u32, u32>, countries: Map<u32, Vec<u32>>, active: Vec<(u32, u32)>, held: Set<u32> }
+priv struct FactionsThen { members: Vec<game.model.factions.Member>, names: Map<u64, u32>, sides: Map<u32, FeedSide> }
+/// What a window of an event said.
+priv struct WindowSaid { instance: u32, token: Option<str>, text: Option<str> }
+
+pub struct FeedSweep {
+    run: u32
+    found: FoundFeed
+    texts: FeedTexts
+    book: facts.sweep.LogBook
+    holders: facts.sweep.Holders
+    tags: facts.kit.Holding
+    /// By slot: the places in `found.spans` of the tags it has now.
+    open_spans: Map<u32, Vec<u32>>
+    looks: Map<(Option<u32>, Option<u32>, u32, u32), u32>
+    factions: Map<u64, u32>
+    seen: Set<record.file.Key>
+    struck: Set<record.file.Key>
+    partial_reads: Set<i32>
+    pending: Map<(u64, u32), Firing>
+    war_starts: Set<(u32, u32, i32)>
+    capitulated: Set<(u32, i32)>
+    subjects: Set<(u32, u32, i32)>
+    completions: Set<(u32, u32, game.model.special_projects.HistoryEntry)>
+    native_ends: Vec<game.model.war_transitions.NativeWarEnd>
+    inferred: Vec<Inferred>
+    wars: Option<WarsThen>
+    deadline: i32
+    then: Option<FactionsThen>
+    /// From which hour on the tables of projects and of their history were whole or not.
+    project_stands: Vec<(i32, bool)>
+    history_stands: Vec<(i32, bool)>
+    stamps: Map<u32, i32>
+    were_slices: bool
+    were_wars: bool
+    first: Option<i32>
+}
+pub fn FeedSweep.new(run: u32) -> FeedSweep {
+    FeedSweep {
+        run, found: FoundFeed.nothing(), texts: FeedTexts.new(), book: facts.sweep.LogBook.new(), holders: facts.sweep.Holders.nothing(), tags: facts.kit.Holding.nothing(), open_spans: Map.new(), looks: Map.new()
+        factions: Map.new(), seen: Set.new(), struck: Set.new(), partial_reads: Set.new(), pending: Map.new(), war_starts: Set.new(), capitulated: Set.new(), subjects: Set.new(), completions: Set.new(), native_ends: []
+        inferred: [], wars: .None, deadline: std.i32.MAX, then: .None, project_stands: [], history_stands: [], stamps: Map.new(), were_slices: false, were_wars: false, first: .None
+    }
+}
+pub fn FeedSweep.found(mut sweep: FeedSweep) -> FoundFeed {
+    let found = std.mem.replace(mut sweep.found, FoundFeed.nothing())
+    found.texts = std.mem.replace(mut sweep.texts.list, [])
+    found
+}
+
+impl facts.sweep.Sweep for FeedSweep {
+    fn reads(sweep: FeedSweep) -> Vec<facts.kit.Field> {
+        let _ = sweep.run
+        let fields: Vec<facts.kit.Field> = [field for field in FEED_READS]
+        for field in MORE_FEED_READS { fields.push(field) }
+        for field in facts.kit.HOLDING_READS { fields.push(field) }
+        fields
+    }
+    /// Of the hours in which slices were read only those of projects and their history.
+    fn only(sweep: FeedSweep) -> Vec<facts.kit.KeyRange> {
+        let _ = sweep.run
+        [facts.kit.SLICE_READS.between(record.file.Key { high: 0, low: PROJECT_READS << 32 }, record.file.Key { high: 0, low: (HISTORY_SLICES << 32) | 0xffff_ffff })]
+    }
+    fn hour(mut sweep: FeedSweep, mut past: facts.sweep.Past) {
+        let hour = past.hour
+        if sweep.first is .None { sweep.first = .Some(hour) }
+        let first = sweep.first ?? hour
+        let holders_moved = sweep.holders.follow(past) || past.whole
+        if holders_moved || past.moved(facts.kit.TAG_NAMES) {
+            sweep.tags = facts.kit.Holding.at(past.tables)
+            sweep.follow_tags(hour)
+        }
+        if sweep.holders.refused is .Some(why) {
+            let told = why.clone()
+            sweep.wars = .None
+            sweep.then = .None
+            sweep.deadline = std.i32.MAX
+            sweep.were_slices = false
+            sweep.were_wars = false
+            sweep.project_stands.push((hour, false))
+            sweep.history_stands.push((hour, false))
+            sweep.book.tell(hour, .Some(told))
+            return
+        }
+        let (born, dark): (Vec<NewFeed>, Vec<str>) = ([], [])
+        let amended: Vec<(u32, FeedRow, Vec<FeedStep>, Vec<u32>)> = []
+        let events: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
+        if events.complete() { sweep.take_feed(past, first, mut born, mut amended, mut dark) } else { dark.push(events.stand.refused("Events are").why.clone()) }
+        let strikes: view facts.kit.TableAt = past.at(facts.kit.NUCLEAR_STRIKES)
+        if strikes.complete() { sweep.take_strikes(past, first, mut born) } else { dark.push(strikes.stand.refused("Nuclear strikes are").why.clone()) }
+        sweep.take_wars(past, first, holders_moved, mut born, mut dark)
+        sweep.take_capitulations(past, first, mut born, mut dark)
+        sweep.take_factions(past, holders_moved, mut born, mut dark)
+        sweep.take_subjects(past, first, mut born, mut dark)
+        sweep.take_projects(past, first, mut born, mut dark)
+        sweep.native_ends.retain { end => end.hour >= hour - 1 }
+        dark.dedup()
+        sweep.book.tell(hour, if dark.is_empty() { .None } else { .Some(std.text.join(dark, "; ")) })
+        for (row, told, steps, involved) in amended {
+            let own = sweep.with_steps(told, steps)
+            sweep.found.changes.push(own)
+            sweep.book.amend(sweep.run, row, hour)
+            for slot in involved { sweep.book.choose(row, FEED_COUNTRY, slot.to_u64(), hour) }
+        }
+        let order: Vec<u32> = [at.to_u32() for at in 0..born.len()]
+        order.sort_by_key { at => (born[at.to_u64()].order, at) }
+        for at in order { sweep.emit(hour, born[at.to_u64()]) }
+    }
+    /// The hour in which a war that is going on is due to end.
+    fn wake(sweep: FeedSweep) -> i32 { sweep.deadline }
+    fn remembers(sweep: FeedSweep) -> i32 { let _ = sweep.run; std.i32.MAX }
+    fn end(mut sweep: FeedSweep, through: i32) {
+        let (log, order) = sweep.book.finish(through)
+        let changes: Vec<FeedRow> = [sweep.found.changes[at.to_u64()] for at in order]
+        sweep.found.changes = move changes
+        sweep.found.log = move log
+        for at in 0..sweep.found.spans.len() { if sweep.found.spans[at].last == std.i32.MAX { sweep.found.spans[at].last = through } }
+    }
+}
+
+priv fn FeedSweep.with_steps(mut sweep: FeedSweep, row: FeedRow, steps: [FeedStep]) -> FeedRow {
+    let first = sweep.found.steps.len().to_u32()
+    for step in steps { sweep.found.steps.push(step) }
+    FeedRow { first, last: sweep.found.steps.len().to_u32(), ..row }
+}
+priv fn FeedSweep.emit(mut sweep: FeedSweep, hour: i32, new: NewFeed) {
+    let row = sweep.book.born(hour, sweep.found.rows.len())
+    let own = sweep.with_steps(new.row, new.steps)
+    sweep.found.rows.push(own)
+    for slot in new.involved { sweep.book.choose(row, FEED_COUNTRY, slot.to_u64(), hour) }
+    if new.pending is .Some(key) { sweep.pending.insert(key, Firing { row, event: new.row.event }) }
+    if new.ended is .Some(end) { sweep.inferred.push(Inferred { row, end, is_superseded: false }) }
+}
+
+/// Which tags each slot has had since when.
+priv fn FeedSweep.follow_tags(mut sweep: FeedSweep, hour: i32) {
+    let slots = if sweep.holders.refused is .Some(_) { [] } else { sweep.tags.slots() }
+    let all: Vec<u32> = [slot for slot in sweep.open_spans.keys_view()]
+    for slot in slots { all.push(slot) }
+    all.sort()
+    all.dedup()
+    for slot in all {
+        let now: Vec<str> = if slots.contains(slot) {
+            match sweep.tags.holder(slot) {
+                .Nobody => []
+                .One { tag, .. } => [tag]
+                .Many(tags) => tags
+            }
+        } else { [] }
+        let wanted: Vec<u32> = []
+        for tag in now { wanted.push(sweep.texts.say(tag)) }
+        let held = sweep.open_spans.remove(slot) ?? []
+        let still: Vec<u32> = []
+        for place in held { if wanted.contains(sweep.found.spans[place.to_u64()].tag) { still.push(place) } else { sweep.found.spans[place.to_u64()].last = hour - 1 } }
+        for tag in wanted {
+            let is_known = false
+            for place in still { if sweep.found.spans[place.to_u64()].tag == tag { is_known = true } }
+            if is_known { continue }
+            still.push(sweep.found.spans.len().to_u32())
+            sweep.found.spans.push(TagSpan { slot, tag, first: hour, last: std.i32.MAX })
+        }
+        if !still.is_empty() { sweep.open_spans.insert(slot, still) }
+    }
+}
+/// Whether somebody held a slot at an hour of the run, or holds it now.
+priv fn FeedSweep.was_held(sweep: FeedSweep, slot: u32, hour: i32) -> bool { sweep.holders.held(slot) || sweep.found.spans.any({ span => span.slot == slot && span.first <= hour && hour <= span.last }) }
+/// The one tag that a slot had at an hour, by some spans.
+fn tag_at(spans: [TagSpan], slot: u32, hour: i32) -> Option<u32> {
+    let found: Option<u32> = .None
+    for span in spans {
+        if span.slot != slot || hour < span.first || hour > span.last { continue }
+        if found is .Some(tag) && tag != span.tag { return .None }
+        found = .Some(span.tag)
+    }
+    found
+}
+priv fn FeedSweep.held_tag(mut sweep: FeedSweep, slot: u32) -> Option<u32> {
+    let tag: Option<str> = if sweep.tags.holder(slot) is .One { tag: own, .. } { .Some(own.clone()) } else { .None }
+    if tag is .Some(text) { .Some(sweep.texts.say(text)) } else { .None }
+}
+
+priv fn slot_side(slot: u32) -> FeedSide { FeedSide { state: 0, at: slot } }
+priv fn FeedSide.slot(side: FeedSide) -> Option<u32> { if side.state == 0 { .Some(side.at) } else { .None } }
+priv fn FeedSweep.unheld(mut sweep: FeedSweep, why: str) -> FeedSide { FeedSide { state: 2, at: sweep.texts.say(why) } }
+/// The country of a slot or, if nobody holds that, of a number. `none`: what is said when neither was recorded.
+priv fn FeedSweep.side(mut sweep: FeedSweep, slot: Option<i64>, id: Option<i64>, none: str) -> FeedSide {
+    let own: Option<u32> = if slot is .Some(number) && number >= 0 && number <= std.u32.MAX.to_i64() { .Some(number.to_u32()) } else { .None }
+    if own == .Some(std.u32.MAX) { return NO_SIDE }
+    if own is .Some(held) && sweep.holders.held(held) { return slot_side(held) }
+    if id is .Some(number) && number > 0 && number <= std.u32.MAX.to_i64() {
+        for held in sweep.holders.slots_of(number.to_u32()) { if sweep.holders.held(held) { return slot_side(held) } }
+        return sweep.unheld(NOT_HELD_WHY)
+    }
+    sweep.unheld(if own is .Some(_) { NOT_HELD_WHY } else { none })
+}
+priv fn FeedSweep.slot_behind(sweep: FeedSweep, links: facts.kit.TableAt, raw: u32) -> Option<u32> {
+    let _ = sweep.run
+    if raw == 0 { .None } else { facts.kit.slot_of(links, raw) }
+}
+priv fn slots_among(sides: [FeedSide]) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for side in sides { if side.slot() is .Some(slot) { slots.push(slot) } }
+    slots.sort()
+    slots.dedup()
+    slots
+}
+
+priv const NO_FIGURE: FeedAmount = FeedAmount { state: 3, units: 0, why: 0 }
+priv fn said_step(hour: i32, what: u8, text: FeedWord) -> FeedStep { FeedStep { hour, what, text, party: .None, amount: NO_FIGURE } }
+/// A step that is a figure and has no text.
+priv const NO_TEXT: FeedWord = FeedWord { code: DOES_NOT_APPLY, a: 0, b: 0, c: 0 }
+priv fn figure_step(hour: i32, what: u8, amount: FeedAmount) -> FeedStep { FeedStep { hour, what, text: NO_TEXT, party: .None, amount } }
+priv fn whole(units: i64, scale: i64) -> FeedAmount { FeedAmount { state: 0, units: units.saturating_mul(scale), why: 0 } }
+priv fn FeedSweep.no_amount(mut sweep: FeedSweep, why: str) -> FeedAmount { FeedAmount { state: 2, units: 0, why: sweep.texts.say(why) } }
+priv fn new_row(date: i32, kind: u8, event: FeedWord, sides: (FeedSide, FeedSide)) -> FeedRow { FeedRow { date, guarantee: .None, kind, event, actor: sides.0, target: sides.1, first: 0, last: 0 } }
+priv fn new_feed(order: (i32, u8, u64, u64), row: FeedRow, steps: Vec<FeedStep>, involved: Vec<u32>) -> NewFeed { NewFeed { order, row, steps: steps.clone(), involved: involved.clone(), pending: .None, ended: .None } }
+priv const NOTHING_NAMED: FeedWord = FeedWord { code: NO_ITEM, a: 0, b: 0, c: 0 }
+
+priv fn FeedSweep.take_feed(mut sweep: FeedSweep, past: facts.sweep.Past, first: i32, mut born: Vec<NewFeed>, mut amended: Vec<(u32, FeedRow, Vec<FeedStep>, Vec<u32>)>, mut dark: Vec<str>) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
+    let fresh: Vec<(u32, i64, i32)> = []
+    for row in new_rows(past, facts.kit.FEED_EVENTS) {
+        if !sweep.seen.insert(table.key(row)) { continue }
+        let kind = table.number(KIND, row) ?? -1
+        let .Some(read) = table.small_number(READ_HOUR, row) else { continue }
+        if kind < 0 || kind > 255 { continue }
+        if kind == READ_INCOMPLETE {
+            if table.number(FEED_COVERAGE, row) != .Some(COMPLETE.to_i64()) { let _ = sweep.partial_reads.insert(read) }
+            if read >= first && incomplete(table, row) is .Some(why) { dark.push(why) }
+            continue
+        }
+        if read >= first { fresh.push((row, kind, read)) }
+    }
+    if fresh.is_empty() { return }
+    let windows: Vec<WindowSaid> = []
+    for (row, kind, _) in fresh { if kind == PRESENTED && window_in(table, row) is .Some(.Some(shown)) { windows.push(said_in(shown)) } }
+    let is_scripted = fresh.any({ one => one.1 >= 11 && one.1 <= 16 })
+    let pack: Option<Pack> = if is_scripted { pack_of(past.tables) } else { .None }
+    // What fired in this hour, by the place in `born`: by its number, and what was answered at once by who, when and what it was.
+    let just: Map<(u64, u32), u64> = Map.new()
+    let direct: Map<(u64, i32, u32, u32), Option<u64>> = Map.new()
+    for (row, kind, read) in fresh {
+        let key = table.key(row)
+        let date = std.num.min(table.small_number(HOUR, row) ?? past.hour, past.hour)
+        if kind == WINDOWS_UNRECORDED { dark.push("Event windows were not recorded from this hour on"); continue }
+        let order = (date, 0u8, key.high, key.low)
+        let new: NewFeed = if kind <= 7 { sweep.native(table, row, kind.to_u8(), date) } else if kind == CEASED_TO_EXIST || kind == GUARANTEE_GRANTED { sweep.derived(table, row, kind.to_u8(), read, past.hour, first) } else if kind <= 16 { sweep.scripted(past.tables, row, kind.to_u8(), date, read, pack, windows) } else if kind == PRESENTED { sweep.window(table, row, date) } else { continue }
+        new.order = if kind == GUARANTEE_GRANTED || kind == CEASED_TO_EXIST { (new.row.date, 0, key.high, key.low) } else { order }
+        if kind == 4 {
+            let end = native_end(table, row, date, read)
+            sweep.native_ends.push(end)
+            let superseded: Option<u64> = .None
+            for at in 0..sweep.inferred.len() { if superseded is .None && !sweep.inferred[at].is_superseded && game.model.war_transitions.war_end_matches_native(sweep.inferred[at].end, end) { superseded = .Some(at) } }
+            if superseded is .Some(at) {
+                sweep.inferred[at].is_superseded = true
+                amended.push((sweep.inferred[at].row, new.row, new.steps.clone(), new.involved.clone()))
+                continue
+            }
+        }
+        if kind >= SCRIPT_EVENT && kind <= EVENT_OPTION {
+            let instance: Option<(u64, u32)> = if instance_in(table, row) is .Some(number) { .Some((key.high, number)) } else { .None }
+            let at_once: Option<(u64, i32, u32, u32)> = if new.row.actor.slot() is .Some(slot) && new.row.event.a != NOT_THERE { .Some((key.high, date, slot, new.row.event.a)) } else { .None }
+            if kind == EVENT_OPTION {
+                let ordinal = table.number(OPTION, row)
+                let current: Option<u64> = if instance is .Some(own) { just.remove(own) } else if at_once is .Some(own) { direct.remove(own) ?? .None } else { .None }
+                if current is .Some(place) {
+                    let step = answered(born[place].row.event, new.row.event.a, ordinal, new.row.date)
+                    born[place].steps.push(step)
+                    born[place].pending = .None
+                    new.steps = [step]
+                    new.row.event = FeedWord { a: if born[place].row.event.a != NOT_THERE { born[place].row.event.a } else { new.row.event.a }, ..born[place].row.event }
+                } else if instance is .Some(own) && sweep.pending.remove(own) is .Some(firing) {
+                    let step = answered(firing.event, new.row.event.a, ordinal, new.row.date)
+                    let row = sweep.found.rows[firing.row.to_u64()]
+                    amended.push((firing.row, row, [step], []))
+                    new.steps = [step]
+                    new.row.event = FeedWord { a: if firing.event.a != NOT_THERE { firing.event.a } else { new.row.event.a }, ..firing.event }
+                }
+            } else if instance is .Some(own) {
+                just.insert(own, born.len())
+                new.pending = .Some(own)
+            } else if at_once is .Some(own) {
+                // Two that cannot be told apart are both left as they are.
+                let place: Option<u64> = if direct.contains(own) { .None } else { .Some(born.len()) }
+                direct.insert(own, place)
+            }
+        }
+        born.push(move new)
+    }
+}
+/// The option that was chosen for an event, as a step of it. `token`: the event's word as the option names it.
+priv fn answered(event: FeedWord, token: u32, ordinal: Option<i64>, hour: i32) -> FeedStep {
+    let number: u32 = if ordinal is .Some(own) && own >= 0 && own < NOT_THERE.to_i64() { own.to_u32() } else { NOT_THERE }
+    said_step(hour, CHOSEN_OPTION, FeedWord { code: OPTION_TEXT, a: if event.a != NOT_THERE { event.a } else { token }, b: number, c: event.b })
+}
+
+/// Why a reading of the feed is not whole, if so.
+priv fn incomplete(table: facts.kit.TableAt, row: u32) -> Option<str> {
+    let coverage = table.number(FEED_COVERAGE, row)
+    let parts: Vec<str> = []
+    if coverage != .Some(COMPLETE.to_i64()) {
+        let how: str = if coverage == .Some(1) { "were watched only in part" } else { "were not watched" }
+        let failure = word_of(table.bytes(FAILURE, row) ?? [])
+        parts.push(if game.text.trim(failure).is_empty() { "The game's events $how in this hour, so some events of this hour may be missing" } else { "The game's events $how in this hour (the recorder says: $failure), so some events of this hour may be missing" })
+    }
+    let refused = table.number(REFUSALS, row) ?? 0
+    if refused > 0 && refused < 256 { for name in record.tables.domains.events.refused_script_families(refused.to_u8()) { parts.push("Changes to $name were not all watched in this hour, so some may be missing") } }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, "; ")) }
+}
+
+priv fn native_side(table: facts.kit.TableAt, row: u32, reference: facts.kit.Field, id: facts.kit.Field, slot: facts.kit.Field) -> game.model.war_transitions.NativeParty {
+    let raw = table.number(reference, row) ?? 0
+    game.model.war_transitions.NativeParty { reference: if raw > 0 && raw <= std.u32.MAX.to_i64() { raw.to_u32() } else { 0 }, id: id_in(table, id, row), slot: slot_in(table, slot, row) }
+}
+priv fn native_end(table: facts.kit.TableAt, row: u32, date: i32, read: i32) -> game.model.war_transitions.NativeWarEnd {
+    game.model.war_transitions.NativeWarEnd { hour: date, observed: read, actor: native_side(table, row, ACTOR_REFERENCE, ACTOR_ID, ACTOR_SLOT), target: native_side(table, row, TARGET_REFERENCE, TARGET_ID, TARGET_SLOT) }
+}
+priv fn route_in(number: Option<i64>) -> Option<str> {
+    let .Some(code) = number else { return .None }
+    if code < 0 || code > 255 { return .None }
+    let route = try record.tables.domains.events.EventFeedRoute.of(code.to_u8())
+    if route is .Ok(own) { route_words(own) } else { .None }
+}
+priv fn FeedSweep.native(mut sweep: FeedSweep, table: facts.kit.TableAt, row: u32, kind: u8, date: i32) -> NewFeed {
+    let actor = sweep.side(table.number(ACTOR_SLOT, row), table.number(ACTOR_ID, row), "The recording names no acting country")
+    let target = sweep.side(table.number(TARGET_SLOT, row), table.number(TARGET_ID, row), "The recording names no target country")
+    let steps: Vec<FeedStep> = []
+    let route = table.number(ROUTE, row)
+    if route_in(route) is .Some(how) { steps.push(said_step(date, HOW, sweep.texts.known(how))) }
+    if route_in(table.number(WITHIN, row)) is .Some(within) { steps.push(said_step(date, WITHIN_WHAT, sweep.texts.known(within))) }
+    if table.number(CONFERENCE, row) is .Some(conference) { steps.push(said_step(date, AT_CONFERENCE, sweep.texts.known("Conference $conference"))) }
+    if table.number(EVENT_STATE, row) is .Some(state) && state >= 0 && state <= std.u32.MAX.to_i64() { steps.push(said_step(date, OF_STATE, FeedWord { code: STATE_NAME, a: state.to_u32(), b: 0, c: 0 })) }
+    let ally = NO_SIDE
+    if table.number(ALLY_SLOT, row) is .Some(_) || table.number(ALLY_ID, row) is .Some(_) {
+        ally = sweep.side(table.number(ALLY_SLOT, row), table.number(ALLY_ID, row), "The recording names no ally")
+        steps.push(FeedStep { party: .Some(ally), ..said_step(date, WITH_ALLY, NO_TEXT) })
+    }
+    if table.number(JOIN_REASON, row) is .Some(code) { steps.push(said_step(date, FOR_REASON, sweep.texts.known(join_reason(code)))) }
+    if (table.number(EVENT_FLAGS, row) ?? 0) & 1 != 0 && route is .Some(way) && route_note(way) is .Some(note) { steps.push(said_step(date, WITH_NOTE, sweep.texts.known(note))) }
+    new_feed((date, 0, 0, 0), new_row(date, kind, NOTHING_NAMED, (actor, target)), steps, slots_among([actor, target, ally]))
+}
+
+priv const DATED_FROM_READ: str = "Dated at the read that saw it; the recording dates its start separately"
+pub const TAGS_DIFFERED: str = "Dated at the read that saw it because both countries did not hold the same tags at the recorded start"
+priv fn FeedSweep.derived(mut sweep: FeedSweep, table: facts.kit.TableAt, row: u32, kind: u8, read: i32, now: i32, first: i32) -> NewFeed {
+    let actor = sweep.side(table.number(ACTOR_SLOT, row), table.number(ACTOR_ID, row), "The recording names no country")
+    let dated = table.small_number(DATED, row)
+    if kind.to_i64() == CEASED_TO_EXIST {
+        let steps: Vec<FeedStep> = []
+        if dated is .Some(hour) { steps.push(said_step(hour, LAST_WITH_STATES, sweep.texts.in_part("Hour $hour", DATED_FROM_READ))) }
+        return new_feed((read, 0, 0, 0), new_row(read, kind, NOTHING_NAMED, (actor, NO_SIDE)), steps, slots_among([actor]))
+    }
+    let target = sweep.side(table.number(TARGET_SLOT, row), table.number(TARGET_ID, row), "The recording names no guaranteed country")
+    let tags: [Option<u32>; 2] = [sweep.tag_of(actor, read), sweep.tag_of(target, read)]
+    let steps: Vec<FeedStep> = []
+    let new = new_row(read, kind, NOTHING_NAMED, (actor, target))
+    if dated is .Some(hour) {
+        if first <= hour && hour <= now {
+            let then: [Option<u32>; 2] = [sweep.tag_of(actor, hour), sweep.tag_of(target, hour)]
+            let (date, is_exact) = game.model.guarantees.guarantee_date(read, dated, tags, then)
+            new.date = date
+            steps.push(said_step(hour, BEGAN, if is_exact { sweep.texts.known("Hour $hour") } else { sweep.texts.in_part("Hour $hour", TAGS_DIFFERED) }))
+        } else {
+            // Who had which tag then an earlier run knows. In the order of the feed it stands by its start.
+            let place = sweep.found.guarantees.len().to_u32()
+            sweep.found.guarantees.push(FeedGuarantee { read, dated: hour, actor: actor.slot(), target: target.slot(), tags })
+            new.guarantee = .Some(place)
+            new.date = hour
+            steps.push(said_step(hour, BEGAN, FeedWord { code: GUARANTEE_START, a: place, b: 0, c: 0 }))
+        }
+    }
+    new_feed((new.date, 0, 0, 0), new, steps, slots_among([actor, target]))
+}
+priv fn FeedSweep.tag_of(sweep: FeedSweep, side: FeedSide, hour: i32) -> Option<u32> { if side.slot() is .Some(slot) { tag_at(sweep.found.spans, slot, hour) } else { .None } }
+
+priv fn FeedSweep.scripted(mut sweep: FeedSweep, tables: facts.kit.Tables, row: u32, kind: u8, date: i32, read: i32, pack: Option<Pack>, windows: [WindowSaid]) -> NewFeed {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.FEED_EVENTS)
+    let word = word_of(table.bytes(TOKEN, row) ?? [])
+    let token: u32 = if word.is_empty() { NOT_THERE } else { sweep.texts.say(word) }
+    let actor = sweep.side(table.number(ACTOR_SLOT, row), table.number(ACTOR_ID, row), "The recording names no acting country")
+    let target = sweep.side(table.number(TARGET_SLOT, row), table.number(TARGET_ID, row), "The recording names no target country")
+    let steps: Vec<FeedStep> = []
+    if kind < 11 {
+        let scopes: u32 = found_scopes(mut sweep.texts, mut sweep.found.scopes, sweep.holders, table.bytes(SCOPES, row) ?? []) ?? NOT_THERE
+        let event = FeedWord { code: EVENT_TITLE, a: token, b: scopes, c: 0 }
+        if kind.to_i64() == EVENT_OPTION {
+            steps.push(answered(event, token, table.number(OPTION, row), date))
+            return new_feed((date, 0, 0, 0), new_row(date, kind, event, (target, NO_SIDE)), steps, slots_among([target]))
+        }
+        if token != NOT_THERE {
+            let verdict = table.number(WINDOW, row) ?? 0
+            let shown: u32 = if verdict >= 2 && verdict <= 7 { 1 } else { 0 }
+            if instance_in(table, row) is .Some(instance) && windows.find_index({ own => own.instance == instance }) is .Some(at) && windows[at].text is .Some(text) && windows[at].token == .Some(word) { shown = sweep.texts.say(text) + 2 }
+            steps.push(said_step(date, DESCRIBED, FeedWord { code: DESCRIPTION_TEXT, a: token, b: scopes, c: shown }))
+        }
+        let receiver = if target == NO_SIDE { actor } else { target }
+        return new_feed((date, 0, 0, 0), new_row(date, kind, event, (receiver, NO_SIDE)), steps, slots_among([receiver]))
+    }
+    let country = table.number(COUNTRY_TARGET, row) ?? 0
+    let aimed: Option<FeedSide> = if country != 0 { .Some(sweep.side(.None, .Some(country), "The recording names no target country")) } else { .None }
+    let own_target = aimed ?? target
+    if own_target.slot() is .Some(_) && own_target == actor { own_target = NO_SIDE }
+    let look: u32 = if token == NOT_THERE { NOT_THERE } else { sweep.look_of(tables, actor.slot(), id_in(table, ACTOR_ID, row)) }
+    let aim = sweep.found.aims.len().to_u32()
+    sweep.found.aims.push(FeedAim { actor: actor.slot(), country: aimed, state: table.number(NUMERIC_TARGET, row) })
+    let event = FeedWord { code: DECISION_NAME, a: token, b: look, c: aim }
+    if token != NOT_THERE { steps.push(said_step(date, OF_CATEGORY, FeedWord { code: CATEGORY_NAME, a: token, b: actor.slot() ?? NOT_THERE, c: 0 })) }
+    if (kind == 11 || kind == 15) && table.number(DECISION_DAYS, row) is .Some(days) && days > 0 { steps.push(figure_step(date, FOR_DAYS, whole(days, 10_000_000))) }
+    let edge = edge_at(table, row, kind.to_i64(), date, read)
+    let state = lifecycle_of(tables, edge, pack)
+    let history: view facts.kit.TableAt = tables.at(facts.kit.EVENT_FEED_HISTORY)
+    let is_told = !(state is .NotRecorded { .. }) || kind >= 14 || edge.lifecycle is .Some(_) || edge.actor.1 is .None || (history.complete() && history.find(0, 0) is .Some(_))
+    if is_told && sweep.lifecycle_word(state) is .Some(text) { steps.push(said_step(date, LIFECYCLE_STEP, text)) }
+    let costs = game.model.decisions.CostAccumulator.new()
+    costs.push(game.model.decisions.CostReading { chargeable: kind == 11, partial_read: sweep.partial_reads.contains(read), political: edge.political, command: edge.command })
+    if sweep.cost_amount(costs.political()) is .Some(amount) { steps.push(figure_step(date, POLITICAL_COST, amount)) }
+    if sweep.cost_amount(costs.command()) is .Some(amount) { steps.push(figure_step(date, COMMAND_COST, amount)) }
+    new_feed((date, 0, 0, 0), new_row(date, kind, event, (actor, own_target)), steps, slots_among([actor, own_target]))
+}
+priv fn FeedSweep.look_of(mut sweep: FeedSweep, tables: facts.kit.Tables, slot: Option<u32>, id: Option<u32>) -> u32 {
+    let (tag, missing, cosmetic, ruling) = naming_of(tables, sweep.holders, sweep.tags, slot, id)
+    let own: Option<u32> = if tag is .Some(text) { .Some(sweep.texts.say(text)) } else { .None }
+    let why: Option<u32> = if missing is .Some(text) { .Some(sweep.texts.say(text)) } else { .None }
+    let look = DecisionLook { tag: own, missing: why, cosmetic: sweep.texts.say(cosmetic), ruling: sweep.texts.say(ruling) }
+    let key = (look.tag, look.missing, look.cosmetic, look.ruling)
+    if sweep.looks.get_cloned(key) is .Some(place) { return place }
+    let place = sweep.found.looks.len().to_u32()
+    sweep.found.looks.push(look)
+    sweep.looks.insert(key, place)
+    place
+}
+priv fn FeedSweep.lifecycle_word(mut sweep: FeedSweep, state: game.model.decisions.Lifecycle) -> Option<FeedWord> {
+    match state {
+        .Active => .Some(sweep.texts.known("Active"))
+        .Available => .Some(sweep.texts.known("Available"))
+        .Completed => .Some(sweep.texts.known("Completed"))
+        .Failed { .. } => .Some(sweep.texts.known("Failed"))
+        .Aborted => .Some(sweep.texts.known("Aborted"))
+        .ReEnableCooldown => .Some(sweep.texts.known("Re-enable cooldown"))
+        .Unsupported { raw } => .Some(sweep.texts.in_part("Unsupported (state $raw)", UNSUPPORTED))
+        .NotApplicable { .. } => .None
+        .NotRecorded { reason } => .Some(sweep.texts.unknown(reason))
+    }
+}
+priv fn FeedSweep.cost_amount(mut sweep: FeedSweep, cost: game.model.decisions.CurrencyCost) -> Option<FeedAmount> {
+    match cost {
+        .NoSelectionCost | .NotApplicable(_) => .None
+        .NotRecorded(why) => .Some(sweep.no_amount(why))
+        .Known(units) => .Some(if (try units.to_i64()) is .Ok(own) { whole(own, 100) } else { sweep.no_amount("The recorded decision power cost is out of range") })
+        .Partial { spent_raw, reason } => .Some(FeedAmount { state: if (try spent_raw.to_i64()) is .Ok(_) { 1 } else { 2 }, units: (spent_raw.to_i64() ?? 0).saturating_mul(100), why: sweep.texts.say(reason) })
+    }
+}
+
+/// The window of a row: the outer nothing for one that cannot be read, the inner for one that has none.
+priv fn window_in(table: facts.kit.TableAt, row: u32) -> Option<Option<record.tables.base.EventPresentation>> {
+    let bytes = table.bytes(PRESENTATION, row) ?? []
+    if bytes.is_empty() { return .Some(.None) }
+    let at: u64 = 0
+    let read: Result<Option<record.tables.base.EventPresentation>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if move read is .Ok(shown) { .Some(shown) } else { .None }
+}
+priv fn recorded_word(told: record.rows.Recorded<Vec<u8>>) -> Option<str> {
+    let .Value(bytes) = told else { return .None }
+    let word = word_of(bytes)
+    if word.is_empty() { .None } else { .Some(word) }
+}
+priv fn said_in(shown: record.tables.base.EventPresentation) -> WindowSaid {
+    let text: Option<str> = if recorded_word(shown.description) is .Some(own) { let trimmed = "${game.text.trim(own)}"; if trimmed.is_empty() { .None } else { .Some(trimmed) } } else { .None }
+    WindowSaid { instance: shown.instance, token: recorded_word(shown.token), text }
+}
+priv fn FeedSweep.window(mut sweep: FeedSweep, table: facts.kit.TableAt, row: u32, date: i32) -> NewFeed {
+    let actor = sweep.side(table.number(ACTOR_SLOT, row), table.number(ACTOR_ID, row), "The recording names no receiving country")
+    let steps: Vec<FeedStep> = []
+    let event: FeedWord = match window_in(table, row) {
+        .None => sweep.texts.unknown("This event window could not be read from the recording")
+        .Some(.None) => sweep.texts.unknown("The window's content was not recorded")
+        .Some(.Some(shown)) => {
+            steps.push(said_step(date, WAS_SHOWN, if shown.shown is .Some(is_shown) { sweep.texts.known(if is_shown { "Shown" } else { "Hidden by the popup settings" }) } else { sweep.texts.unknown("Whether the window was shown was not recorded") }))
+            if shown.rebuild { steps.push(said_step(date, REBUILT, sweep.texts.known("Built again by an interface reload"))) }
+            if shown.description is .NotRecorded { steps.push(said_step(date, DESCRIBED, sweep.texts.unknown("The window's description was not recorded"))) } else if recorded_word(shown.description) is .Some(text) { steps.push(said_step(date, DESCRIBED, sweep.texts.known(text))) }
+            let token: u32 = if recorded_word(shown.token) is .Some(word) { sweep.texts.say(word) } else { NOT_THERE }
+            if shown.options is .Value(options) {
+                for option in options {
+                    let label: str = if option.label is .Some(bytes) { word_of(bytes) } else { "" }
+                    steps.push(said_step(date, if option.ordinal is .Some(_) { OFFERED } else { FALLBACK }, if label.is_empty() { sweep.texts.unknown("The option's label was not recorded") } else { sweep.texts.known(label) }))
+                }
+                if token != NOT_THERE { for ordinal in 0..shown.option_count { if !options.any({ option => option.ordinal == Option<u32>.Some(ordinal) }) { steps.push(said_step(date, NOT_OFFERED, FeedWord { code: OPTION_NOT_OFFERED, a: token, b: ordinal, c: shown.option_count })) } } }
+            } else { steps.push(said_step(date, OFFERED, sweep.texts.unknown("The offered options were not recorded"))) }
+            let title: u32 = if recorded_word(shown.title) is .Some(text) { sweep.texts.say(text) } else { NOT_THERE }
+            let picture: u32 = if shown.picture is .Value(.Some(bytes)) && !word_of(bytes).is_empty() { sweep.texts.say(word_of(bytes)) } else { NOT_THERE }
+            FeedWord { code: WINDOW_TITLE, a: title, b: token, c: picture }
+        }
+    }
+    new_feed((date, 0, 0, 0), new_row(date, PRESENTED.to_u8(), event, (actor, NO_SIDE)), steps, slots_among([actor]))
+}
+
+/// A value in bytes of its own out of a strike: nothing recorded, not readable, or it.
+priv fn part_in<T: record.rows.Value>(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Option<T>> {
+    let .Some(bytes) = table.bytes(field, row) else { return .None }
+    if bytes.is_empty() { return .Some(.Some(record.rows.Value.zero())) }
+    let at: u64 = 0
+    let read: Result<T, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if move read is .Ok(own) { .Some(.Some(own)) } else { .Some(.None) }
+}
+priv fn FeedSweep.country_side(mut sweep: FeedSweep, country: Option<Option<record.tables.domains.events.EventFeedCountry>>, role: str) -> FeedSide {
+    match country {
+        .None => sweep.unheld("The $role was not recorded")
+        .Some(.None) => sweep.unheld("The $role could not be read from the recording")
+        .Some(.Some(own)) => if own.id == 0 { sweep.unheld("The recording names no $role") } else { sweep.side(.None, .Some(own.id.to_i64()), role) }
+    }
+}
+priv fn FeedSweep.take_strikes(mut sweep: FeedSweep, past: facts.sweep.Past, first: i32, mut born: Vec<NewFeed>) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.NUCLEAR_STRIKES)
+    for row in new_rows(past, facts.kit.NUCLEAR_STRIKES) {
+        if !sweep.struck.insert(table.key(row)) { continue }
+        let .Some(date) = table.small_number(STRIKE_HOUR, row) else { continue }
+        let new = sweep.strike(past.tables, row, date, first, past.hour)
+        new.order = (date, 1, table.key(row).high, table.key(row).low)
+        born.push(move new)
+    }
+}
+priv fn FeedSweep.strike(mut sweep: FeedSweep, tables: facts.kit.Tables, row: u32, date: i32, first: i32, now: i32) -> NewFeed {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.NUCLEAR_STRIKES)
+    let state: u32 = if table.number(STRIKE_STATE, row) is .Some(own) && own > 0 && own <= std.u32.MAX.to_i64() { own.to_u32() } else { 0 }
+    let launcher = sweep.country_side(part_in(table, STRIKE_LAUNCHER, row), "launching country")
+    let owner = if state == 0 { NO_SIDE } else { sweep.country_side(part_in(table, STRIKE_OWNER, row), "struck state's owner") }
+    let steps: Vec<FeedStep> = []
+    if table.number(STRIKE_PROVINCE, row) is .Some(province) && province >= 0 && province <= std.u32.MAX.to_i64() {
+        let tag: Option<u32> = .None
+        if owner.slot() is .Some(slot) {
+            if first <= date && date <= now { tag = tag_at(sweep.found.spans, slot, date) }
+            if tag is .None { tag = sweep.held_tag(slot) }
+        }
+        steps.push(said_step(date, AT_PROVINCE, FeedWord { code: PROVINCE_NAME, a: province.to_u32(), b: if state == 0 { NOT_THERE } else { state }, c: tag ?? NOT_THERE }))
+    }
+    steps.push(said_step(date, OF_STATE, if state == 0 { FeedWord { code: DOES_NOT_APPLY, a: 0, b: sweep.texts.say("The struck province has no state, so no owner"), c: 0 } } else { FeedWord { code: STATE_NAME, a: state, b: 0, c: 0 } }))
+    let refusals: Option<Option<Vec<record.tables.domains.events.NuclearStrikeRefusal>>> = part_in(table, STRIKE_REFUSALS, row)
+    let units: Option<Option<Vec<record.tables.domains.events.NuclearUnitDamage>>> = part_in(table, STRIKE_UNITS, row)
+    let wings: Option<Option<Vec<record.tables.domains.events.NuclearWingLoss>>> = part_in(table, STRIKE_WINGS, row)
+    let no_units = refused_part(refusals, .Units, "units")
+    let hit: FeedAmount = if no_units is .Some(why) { sweep.no_amount(why) } else if units is .Some(.Some(list)) { whole(list.len().to_i64(), 10_000_000) } else { sweep.no_amount(if units is .None { "The strike's units were not recorded" } else { "The strike's units could not be read from the recording" }) }
+    steps.push(figure_step(date, UNITS_HIT, hit))
+    let no_men: Option<str> = if no_units is .Some(why) { .Some(why.clone()) } else { refused_part(refusals, .Equipment, "equipment") }
+    let men: FeedAmount = if no_men is .Some(why) { sweep.no_amount(why) } else if units is .Some(.Some(own)) && wings is .Some(.Some(crews)) {
+        let lost: i64 = 0
+        for unit in own { lost = lost.saturating_add(unit.manpower_before.saturating_sub(unit.manpower_after)) }
+        for wing in crews { lost = lost.saturating_add(wing.manpower_before.saturating_sub(wing.manpower_after)) }
+        whole(lost, 10_000_000)
+    } else { sweep.no_amount(if units is .Some(.None) || wings is .Some(.None) { "The strike's units or air crews could not be read from the recording" } else { "The strike's units or air crews were not recorded" }) }
+    steps.push(figure_step(date, MANPOWER_LOST, men))
+    let equipment: Option<Option<Vec<record.tables.domains.events.NuclearEquipmentLoss>>> = part_in(table, STRIKE_EQUIPMENT, row)
+    let no_equipment = refused_part(refusals, .Equipment, "equipment losses")
+    let material: FeedAmount = if no_equipment is .Some(why) { sweep.no_amount(why) } else if equipment is .Some(.Some(list)) {
+        let lost: i64 = 0
+        for loss in list { lost = lost.saturating_add(loss.amount_raw) }
+        whole(lost, 100)
+    } else { sweep.no_amount(if equipment is .None { "The strike's equipment losses were not recorded" } else { "The strike's equipment losses could not be read from the recording" }) }
+    steps.push(figure_step(date, EQUIPMENT_LOST, material))
+    let support: Option<Option<Vec<record.tables.domains.events.NuclearWarSupport>>> = part_in(table, STRIKE_SUPPORT, row)
+    let no_support = refused_part(refusals, .WarSupport, "war support changes")
+    let will: FeedAmount = if no_support is .Some(why) { sweep.no_amount(why) } else if support is .Some(.Some(list)) {
+        let change: i64 = 0
+        for own in list { change = change.saturating_add(own.after_raw.saturating_sub(own.before_raw)) }
+        whole(change, 10_000)
+    } else { sweep.no_amount(if support is .None { "The strike's war support changes were not recorded" } else { "The strike's war support changes could not be read from the recording" }) }
+    steps.push(figure_step(date, SUPPORT_CHANGED, will))
+    let buildings: Option<Option<Vec<record.tables.domains.events.NuclearBuildingDamage>>> = part_in(table, STRIKE_BUILDINGS, row)
+    let no_buildings = refused_part(refusals, .Buildings, "building damage")
+    let levels: FeedAmount = if no_buildings is .Some(why) { sweep.no_amount(why) } else if buildings is .Some(.Some(list)) {
+        let raw: Vec<i64> = [own.amount_raw for own in list]
+        let sum = game.model.nuclear_strikes.building_damage_raw(raw)
+        if (try sum.to_i64()) is .Ok(own) { whole(own, 1) } else { sweep.no_amount("The strike's building damage is too large to give exactly") }
+    } else { sweep.no_amount(if buildings is .None { "The strike's building damage was not recorded" } else { "The strike's building damage could not be read from the recording" }) }
+    steps.push(figure_step(date, LEVELS_DESTROYED, levels))
+    let weapon = sweep.weapon(tables, table.number(STRIKE_WEAPON, row))
+    new_feed((date, 1, 0, 0), new_row(date, STRUCK, weapon, (launcher, owner)), steps, slots_among([launcher, owner]))
+}
+priv fn refused_part(refusals: Option<Option<Vec<record.tables.domains.events.NuclearStrikeRefusal>>>, part: record.tables.domains.events.NuclearStrikePart, words: str) -> Option<str> {
+    match refusals {
+        .None => .Some("The strike's refusals were not recorded, so its $words cannot be proven complete")
+        .Some(.None) => .Some("The strike could not be read from the recording")
+        .Some(.Some(list)) => if list.any({ refusal => refusal.part == part }) { .Some("The strike's $words were not recorded in full") } else { .None }
+    }
+}
+/// How the game spells a token, or why that is not known. The inner nothing: it is not among its words.
+priv fn spelling_of(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return .Err(words.refusal().why) }
+    let .Some(row) = words.find(0, token.to_u64()) else { return .Ok(.None) }
+    let bytes = words.bytes(LITERAL_WORD, row) ?? []
+    if bytes.is_empty() { return .Ok(.None) }
+    let read = try std.text.from_utf8_slice(bytes)
+    if read is .Ok(text) { .Ok(.Some(text.clone())) } else { .Err("This name could not be read from the recording") }
+}
+priv fn FeedSweep.weapon(mut sweep: FeedSweep, tables: facts.kit.Tables, ordinal: Option<i64>) -> FeedWord {
+    let .Some(number) = ordinal else { return sweep.texts.unknown("The strike's nuclear type was not recorded") }
+    if number < 0 || number > std.u32.MAX.to_i64() { return sweep.texts.unknown("The strike's nuclear type was not recorded") }
+    let .Some(token) = game.model.nukes.type_token(number.to_u32()) else { return sweep.texts.unknown("This nuclear weapon is not one the game names") }
+    match spelling_of(tables, token.id()) {
+        .Err(why) => sweep.texts.unknown(why)
+        .Ok(.None) => sweep.texts.unknown("This nuclear weapon's name was not recorded")
+        .Ok(.Some(word)) => if token.spells(std.bytes.of_str(word)) { FeedWord { code: WEAPON_NAME, a: sweep.texts.say(word), b: 0, c: 0 } } else { sweep.texts.unknown(token.mismatch()) }
+    }
+}
+
+priv fn number_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> { if table.number(field, row) is .Some(own) && own >= 0 && own <= std.u32.MAX.to_i64() { .Some(own.to_u32()) } else { .None } }
+priv fn WarsThen.party(then: WarsThen, raw: u32) -> game.model.war_transitions.WarParty {
+    game.model.war_transitions.resolve_war_party(raw, { link => then.links.get_cloned(link) }, { slot, wanted => if then.countries.get_cloned(slot) is .Some(ids) { game.model.war_transitions.country_for_slot(ids, wanted) } else { .None } })
+}
+priv fn WarsThen.slot_of(then: WarsThen, party: game.model.war_transitions.WarParty) -> Option<u32> { if party.id is .Some(id) { then.slots.get_cloned(id) } else { then.links.get_cloned(party.raw) } }
+
+priv fn FeedSweep.take_wars(mut sweep: FeedSweep, past: facts.sweep.Past, first: i32, holders_moved: bool, mut born: Vec<NewFeed>, mut dark: Vec<str>) {
+    let hour = past.hour
+    let (wars, countries, links): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.WAR_RELATIONS), past.at(facts.kit.COUNTRIES), past.at(facts.kit.COUNTRY_LINKS))
+    let (wars_ok, countries_ok, links_ok) = (wars.complete(), countries.complete(), links.complete())
+    if !wars_ok { dark.push(wars.stand.refused("War relations are").why.clone()) }
+    if !countries_ok { dark.push(countries.stand.refused("Countries are").why.clone()) }
+    if !links_ok { dark.push(links.stand.refused("Countries are").why.clone()) }
+    if wars_ok && links_ok {
+        let moves = past.moves(facts.kit.WAR_RELATIONS)
+        let is_all = past.whole || moves.stood || past.moves(facts.kit.COUNTRY_LINKS).stood || !sweep.were_wars
+        sweep.were_wars = true
+        let relations: Vec<game.model.war_transitions.WarRelation> = []
+        let looked = if is_all { wars.rows() } else { moves.touched.clone() }
+        for row in looked {
+            let (.Some(start_hour), .Some(end_hour)) = (wars.small_number(WAR_START, row), wars.small_number(WAR_END, row)) else { continue }
+            let instigator = wars.number(WAR_INSTIGATOR, row) ?? 0
+            let key = wars.key(row)
+            relations.push(game.model.war_transitions.WarRelation { first_country: (key.low >> 32).to_u32(), second_country: key.low.to_u32(), start_hour, end_hour, first_was_instigator: if instigator > 0 && instigator < 256 { instigator.to_u8() } else { 0 } })
+        }
+        for start in game.model.war_transitions.war_starts(mut sweep.war_starts, first, relations) {
+            let date = std.num.min(start.hour, hour)
+            let attacking = sweep.slot_behind(links, start.attacking)
+            let defending = sweep.slot_behind(links, start.defending)
+            if attacking is .Some(slot) && !sweep.was_held(slot, date) { attacking = .None }
+            if defending is .Some(slot) && !sweep.was_held(slot, date) { defending = .None }
+            let .Some(missing) = game.model.war_transitions.war_start_missing(attacking is .Some(_), defending is .Some(_)) else { dark.push("This war's start names no country the recording knows"); continue }
+            let a = if attacking is .Some(slot) { slot_side(slot) } else { sweep.unheld(missing[0] ?? game.model.war_transitions.ATTACKING_LINK_MISSING) }
+            let b = if defending is .Some(slot) { slot_side(slot) } else { sweep.unheld(missing[1] ?? game.model.war_transitions.DEFENDING_LINK_MISSING) }
+            born.push(new_feed((date, 2, 0, (start.attacking.to_u64() << 32) | start.defending.to_u64()), new_row(date, WAR_STARTED, NOTHING_NAMED, (a, b)), [], slots_among([a, b])))
+        }
+    } else { sweep.were_wars = false }
+    if !wars_ok || !countries_ok || !links_ok {
+        sweep.wars = .None
+        sweep.deadline = std.i32.MAX
+        return
+    }
+    let is_moved = past.whole || holders_moved || past.moved(facts.kit.WAR_RELATIONS) || past.moved(facts.kit.COUNTRIES) || past.moved(facts.kit.COUNTRY_LINKS) || past.moves(facts.kit.WAR_RELATIONS).stood || past.moves(facts.kit.COUNTRIES).stood || past.moves(facts.kit.COUNTRY_LINKS).stood
+    if !is_moved && hour < sweep.deadline && sweep.wars is .Some(_) { return }
+    let now = WarsThen { links: Map.new(), slots: Map.new(), countries: Map.new(), active: [], held: Set.new() }
+    for row in links.rows() { if number_in(links, LINK_SLOT, row) is .Some(slot) { now.links.insert(links.key(row).low.to_u32(), slot) } }
+    for row in countries.rows() {
+        let .Some(slot) = number_in(countries, COUNTRY_SLOT, row) else { continue }
+        let id = countries.key(row).low.to_u32()
+        now.slots.insert(id, slot)
+        let own = now.countries.remove(slot) ?? []
+        own.push(id)
+        now.countries.insert(slot, own)
+    }
+    for slot in sweep.holders.slots() { let _ = now.held.insert(slot) }
+    let deadline = std.i32.MAX
+    for row in wars.rows() {
+        let (.Some(start), .Some(end)) = (wars.small_number(WAR_START, row), wars.small_number(WAR_END, row)) else { continue }
+        if end > start && end > hour { deadline = std.num.min(deadline, end) }
+        if game.model.war_transitions.relation_ongoing(start, end, hour) { now.active.push(((wars.key(row).low >> 32).to_u32(), wars.key(row).low.to_u32())) }
+    }
+    now.active.sort()
+    sweep.deadline = deadline
+    let before = std.mem.replace(mut sweep.wars, .None)
+    if before is .Some(then) {
+        let step = game.model.war_transitions.war_ends(hour, then.active, now.active, { raw => then.party(raw) }, { raw => now.party(raw) }, { party => now.slot_of(party) })
+        if step.ambiguous { dark.push("This peace could not be confirmed because a country at war is not known") }
+        for end in step.ends {
+            if game.model.war_transitions.superseded_by_native(end, sweep.native_ends) is .Some(observed) && observed <= hour { continue }
+            let (a, b) = (sweep.side_at_end(then.held, end.parties[0]), sweep.side_at_end(then.held, end.parties[1]))
+            let (one, other) = (end.parties[0].id ?? end.parties[0].raw, end.parties[1].id ?? end.parties[1].raw)
+            let new = new_feed((hour, 4, 0, (std.num.min(one, other).to_u64() << 32) | std.num.max(one, other).to_u64()), new_row(hour, PEACE_MADE, NOTHING_NAMED, (a, b)), [], slots_among([a, b]))
+            new.ended = .Some(end)
+            born.push(move new)
+        }
+    }
+    sweep.wars = .Some(move now)
+}
+priv const NO_LINK: str = "This country was not recorded at this hour"
+priv fn FeedSweep.side_at_end(mut sweep: FeedSweep, held: Set<u32>, party: game.model.war_transitions.WarParty) -> FeedSide {
+    if party.slot is .Some(slot) && held.contains(slot) { return slot_side(slot) }
+    sweep.unheld(if party.missing is .None && party.slot is .Some(_) { "This country was not held at the previous hour" } else { NO_LINK })
+}
+
+priv fn FeedSweep.take_capitulations(mut sweep: FeedSweep, past: facts.sweep.Past, first: i32, mut born: Vec<NewFeed>, mut dark: Vec<str>) {
+    let (table, links): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.CAPITULATION), past.at(facts.kit.COUNTRY_LINKS))
+    if !table.complete() { dark.push(table.stand.refused("Capitulations are").why.clone()); return }
+    if !links.complete() { return }
+    let moves = past.moves(facts.kit.CAPITULATION)
+    // One that was looked at before is known by its hour, so that looking at all of them again changes nothing.
+    let rows = if past.whole || moves.stood || past.moves(facts.kit.COUNTRY_LINKS).stood { table.rows() } else { moves.touched.clone() }
+    let readings: Vec<game.model.war_transitions.CapitulationReading> = []
+    for row in rows {
+        let (.Some(flag), .Some(when)) = (table.number(CAPITULATED, row), table.small_number(CAPITULATED_HOUR, row)) else { continue }
+        if flag >= 0 && flag < 256 { readings.push(game.model.war_transitions.CapitulationReading { country: table.key(row).low.to_u32(), capitulated: flag.to_u8(), capitulated_hour: when }) }
+    }
+    for event in game.model.war_transitions.capitulations(mut sweep.capitulated, first, readings) {
+        let date = std.num.min(event.hour, past.hour)
+        let slot = sweep.slot_behind(links, event.country)
+        if slot is .Some(own) && sweep.was_held(own, date) {
+            born.push(new_feed((date, 3, 0, event.country.to_u64()), new_row(date, CAPITULATION_KIND, NOTHING_NAMED, (slot_side(own), NO_SIDE)), [], [own]))
+        } else { dark.push("This capitulation names no country the recording knows") }
+    }
+}
+
+/// The name of a faction as it stands now, a place among `found.factions`.
+priv fn FeedSweep.faction_of(mut sweep: FeedSweep, tables: facts.kit.Tables, id: u64) -> FeedFaction {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.FACTIONS)
+    let .Some(row) = table.find(0, id) else { return FeedFaction { id, is_there: false, stored: .None, template: .None, spelled: .None } }
+    let stored = table.bytes(FACTION_STORED, row) ?? []
+    let template = number_in(table, FACTION_TEMPLATE, row)
+    let spelled: Option<str> = if template is .Some(token) { spelling_of(tables, token).ok() ?? .None } else { .None }
+    let own: Option<u32> = if stored.is_empty() { .None } else { .Some(sweep.texts.say(std.text.from_utf8_lossy(stored))) }
+    let word: Option<u32> = if spelled is .Some(text) { .Some(sweep.texts.say(text)) } else { .None }
+    FeedFaction { id, is_there: true, stored: own, template, spelled: word }
+}
+priv fn FeedSweep.take_factions(mut sweep: FeedSweep, past: facts.sweep.Past, holders_moved: bool, mut born: Vec<NewFeed>, mut dark: Vec<str>) {
+    let (factions, members, links): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.FACTIONS), past.at(facts.kit.FACTION_MEMBERS), past.at(facts.kit.COUNTRY_LINKS))
+    let (factions_ok, members_ok, links_ok) = (factions.complete(), members.complete(), links.complete())
+    if !factions_ok { dark.push(factions.stand.refused("Factions are").why.clone()) }
+    if !members_ok { dark.push(members.stand.refused("Faction members are").why.clone()) }
+    if !factions_ok || !members_ok { sweep.then = .None; return }
+    let is_moved = past.whole || holders_moved || [facts.kit.FACTIONS, facts.kit.FACTION_MEMBERS, facts.kit.COUNTRY_LINKS, facts.kit.LEXICAL_TOKENS].any({ table => past.moved(table) || past.moves(table).stood })
+    if !is_moved && sweep.then is .Some(_) { return }
+    let present: Set<u64> = Set.new()
+    let now = FactionsThen { members: [], names: Map.new(), sides: Map.new() }
+    for row in factions.rows() {
+        let id = factions.key(row).low
+        let _ = present.insert(id)
+        let own = sweep.faction_of(past.tables, id)
+        // Each name stands once for as long as it is the same.
+        let held: Option<u32> = sweep.factions.get_cloned(id)
+        let place: u32 = if held is .Some(at) && sweep.found.factions[at.to_u64()] == own { at } else {
+            sweep.found.factions.push(own)
+            sweep.found.factions.len().to_u32() - 1
+        }
+        sweep.factions.insert(id, place)
+        now.names.insert(id, place)
+    }
+    let raw: Vec<game.model.factions.Member> = []
+    for row in members.rows() { if members.number(MEMBER_FACTION, row) is .Some(faction) { raw.push(game.model.factions.Member { country: members.key(row).low.to_u32(), faction: faction.to_u64() }) } }
+    now.members = game.model.factions.active_membership(raw, present)
+    for member in now.members.clone() {
+        let slot: Option<i64> = if links_ok && sweep.slot_behind(links, member.country) is .Some(own) { .Some(own.to_i64()) } else { .None }
+        now.sides.insert(member.country, sweep.side(slot, .Some(member.country.to_i64()), "The recording names no faction member"))
+    }
+    let before = std.mem.replace(mut sweep.then, .None)
+    if before is .Some(then) {
+        for change in game.model.factions.membership_changes(then.members, now.members) {
+            let side = (if change.joined { now.sides.get_cloned(change.country) } else { then.sides.get_cloned(change.country) }) ?? sweep.unheld(NO_LINK)
+            let named: Option<u32> = if change.joined { now.names.get_cloned(change.faction) } else { then.names.get_cloned(change.faction) }
+            let place: u32 = if named is .Some(own) { own } else {
+                sweep.found.factions.push(FeedFaction { id: change.faction, is_there: false, stored: .None, template: .None, spelled: .None })
+                sweep.found.factions.len().to_u32() - 1
+            }
+            let kind = if change.joined { JOINED_FACTION } else { LEFT_FACTION }
+            let order = (past.hour, 5u8, change.faction, (change.country.to_u64() << 1) | (if change.joined { 1u64 } else { 0 }))
+            born.push(new_feed(order, new_row(past.hour, kind, FeedWord { code: FACTION_NAME, a: place, b: 0, c: 0 }, (side, NO_SIDE)), [], slots_among([side])))
+        }
+    }
+    sweep.then = .Some(move now)
+}
+
+priv fn FeedSweep.take_subjects(mut sweep: FeedSweep, past: facts.sweep.Past, first: i32, mut born: Vec<NewFeed>, mut dark: Vec<str>) {
+    let (table, links): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.SUBJECTS), past.at(facts.kit.COUNTRY_LINKS))
+    if !table.complete() { dark.push(table.stand.refused("Subject relations are").why.clone()); return }
+    let moves = past.moves(facts.kit.SUBJECTS)
+    let rows = if past.whole || moves.stood || past.moves(facts.kit.COUNTRY_LINKS).stood { table.rows() } else { moves.touched.clone() }
+    let relations: Vec<game.model.subjects.SubjectRelation> = []
+    for row in rows {
+        let (.Some(start_hour), .Some(end_hour), .Some(cancel)) = (table.small_number(SUBJECT_START, row), table.small_number(SUBJECT_END, row), table.number(SUBJECT_CANCEL, row)) else { continue }
+        if cancel < 0 || cancel > 255 { continue }
+        relations.push(game.model.subjects.SubjectRelation { overlord: (table.key(row).low >> 32).to_u32(), subject: table.key(row).low.to_u32(), start_hour, end_hour, cancel: cancel.to_u8() })
+    }
+    for start in game.model.subjects.subject_starts(mut sweep.subjects, first, past.hour, relations) {
+        let date = std.num.min(start.hour, past.hour)
+        let (subject, overlord) = (sweep.slot_then(links, start.subject, date), sweep.slot_then(links, start.overlord, date))
+        if subject is .Some(own) && overlord is .Some(above) {
+            let order = (date, 6u8, 0u64, (start.overlord.to_u64() << 32) | start.subject.to_u64())
+            born.push(new_feed(order, new_row(date, BECAME_SUBJECT, NOTHING_NAMED, (slot_side(own), slot_side(above))), [], slots_among([slot_side(own), slot_side(above)])))
+        } else { dark.push("This subject relation names a country the recording does not know") }
+    }
+}
+/// The slot behind a country's number at an hour of the run, or the one it holds now.
+priv fn FeedSweep.slot_then(sweep: FeedSweep, links: facts.kit.TableAt, raw: u32, date: i32) -> Option<u32> {
+    if links.complete() && sweep.slot_behind(links, raw) is .Some(slot) && sweep.was_held(slot, date) { return .Some(slot) }
+    for slot in sweep.holders.slots_of(raw) { if sweep.holders.held(slot) { return .Some(slot) } }
+    .None
+}
+
+/// Whether a table was whole at an hour, by when it became so and when not.
+priv fn stood_at(stands: [(i32, bool)], hour: i32) -> bool {
+    let at = stands.partition_point({ own => own.0 <= hour })
+    at > 0 && stands[at - 1].1
+}
+priv fn note_stand(mut stands: Vec<(i32, bool)>, hour: i32, is_whole: bool) { if stands.is_empty() || stands[stands.len() - 1].1 != is_whole { stands.push((hour, is_whole)) } }
+priv fn FeedSweep.take_projects(mut sweep: FeedSweep, past: facts.sweep.Past, first: i32, mut born: Vec<NewFeed>, mut dark: Vec<str>) {
+    let hour = past.hour
+    let (history, projects, slices, links): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.PROJECT_HISTORY), past.at(facts.kit.PROJECTS), past.at(facts.kit.SLICE_READS), past.at(facts.kit.COUNTRY_LINKS))
+    let recovered = history.complete() && (sweep.history_stands.is_empty() || !sweep.history_stands[sweep.history_stands.len() - 1].1)
+    note_stand(mut sweep.history_stands, hour, history.complete())
+    note_stand(mut sweep.project_stands, hour, projects.complete())
+    if !history.complete() { dark.push(history.stand.refused("Special project history is").why.clone()) }
+    if !projects.complete() { dark.push(projects.stand.refused("Special projects are").why.clone()) }
+    if !slices.complete() {
+        sweep.were_slices = false
+        dark.push(slices.stand.refused("Special projects are").why.clone())
+        return
+    }
+    let is_all = past.whole || !sweep.were_slices || recovered || past.moves(facts.kit.SLICE_READS).stood
+    sweep.were_slices = true
+    if !history.complete() { return }
+    let unselected = game.values.fixed_tokens.FixedToken.Unselected
+    let marker: Option<str> = match spelling_of(past.tables, unselected.id()) {
+        .Err(why) => .Some(why)
+        .Ok(.None) => .Some(unselected.unproven())
+        .Ok(.Some(word)) => if unselected.spells(std.bytes.of_str(word)) { .None } else { .Some(unselected.mismatch()) }
+    }
+    if marker is .Some(why) { dark.push(why.clone()); return }
+    let from = record.file.Key { high: 0, low: HISTORY_SLICES << 32 }
+    let owners: Vec<(u32, i32)> = []
+    let looked = if is_all { slices.between(from, record.file.Key { high: 0, low: from.low | 0xffff_ffff }).to_vec() } else { past.moves(facts.kit.SLICE_READS).touched.clone() }
+    for row in looked {
+        if (slices.key(row).low >> 32) != HISTORY_SLICES || !slices.holds(row) { continue }
+        if slices.small_number(READ_STAMP, row) is .Some(stamp) { owners.push((slices.key(row).low.to_u32(), stamp)) }
+    }
+    owners.sort()
+    for (owner, stamp) in owners {
+        if !game.model.special_projects.read_is_current(stamp, hour) || !stood_at(sweep.history_stands, stamp) || sweep.stamps.get_cloned(owner) == .Some(stamp) { continue }
+        sweep.stamps.insert(owner, stamp)
+        let since: Option<i32> = .None
+        if slices.find(0, (PROJECT_READS << 32) | owner.to_u64()) is .Some(row) && slices.small_number(READ_STAMP, row) is .Some(own) && game.model.special_projects.read_is_current(own, hour) && stood_at(sweep.project_stands, own) { since = .Some(own) }
+        let own_projects = histories_of(history, owner, stamp)
+        for project in mut own_projects {
+            if since is .Some(hour_of) && projects.find(0, (owner.to_u64() << 32) | project.local.to_u64()) is .Some(row) {
+                let (definition, offset, not_completed) = (number_in(projects, PROJECT_DEFINITION, row), number_in(projects, PROJECT_OFFSET, row), number_in(projects, PROJECT_NOT_COMPLETED, row))
+                if definition is .Some(own) && offset is .Some(phase) && not_completed is .Some(flag) && flag < 256 && game.model.special_projects.is_project_completed(phase, flag.to_u8()) { project.completed = .Some((own, hour_of)) }
+            }
+            for completion in game.model.special_projects.collect_completions(mut sweep.completions, first, project, unselected.id()) {
+                let date = std.num.min(completion.date, hour)
+                let slot: Option<u32> = if links.complete() { sweep.slot_behind(links, owner) } else { .None }
+                let actor = if slot is .Some(own) { if sweep.was_held(own, date) { slot_side(own) } else { sweep.unheld("This country was not held on this date") } } else { sweep.side(.None, .Some(owner.to_i64()), if links.complete() { "This owner's country is not known at this hour" } else { "Countries were not recorded at this hour" }) }
+                let event = sweep.project_name(past.tables, completion.definition, actor.slot(), date)
+                let order = (date, 7u8, completion.owner.to_u64(), (completion.local.to_u64() << 32) | completion.ordinal.to_u64())
+                born.push(new_feed(order, new_row(date, PROJECT_FINISHED, event, (actor, NO_SIDE)), [], slots_among([actor])))
+            }
+        }
+    }
+}
+/// The histories of a country's projects, by project.
+priv fn histories_of(table: facts.kit.TableAt, owner: u32, stamp: i32) -> Vec<game.model.special_projects.ProjectHistory> {
+    let all: Vec<game.model.special_projects.ProjectHistory> = []
+    for row in table.between(record.file.Key { high: owner.to_u64(), low: 0 }, record.file.Key { high: owner.to_u64(), low: std.u64.MAX }) {
+        if !table.holds(row) { continue }
+        let (.Some(reward), .Some(option), .Some(date)) = (number_in(table, HISTORY_REWARD, row), number_in(table, HISTORY_OPTION, row), table.small_number(HISTORY_DATE, row)) else { continue }
+        let (local, ordinal) = ((table.key(row).low >> 32).to_u32(), table.key(row).low.to_u32())
+        if all.is_empty() || all[all.len() - 1].local != local { all.push(game.model.special_projects.ProjectHistory { owner, local, history_stamp: stamp, entries: [], completed: .None }) }
+        let last = all.len() - 1
+        all[last].entries.push(game.model.special_projects.HistoryEntry { ordinal, reward, option, date })
+    }
+    all
+}
+priv fn FeedSweep.project_name(mut sweep: FeedSweep, tables: facts.kit.Tables, definition: Option<u32>, slot: Option<u32>, date: i32) -> FeedWord {
+    let .Some(token) = definition else { return sweep.texts.unknown("This project's kind was not recorded when it was completed") }
+    match spelling_of(tables, token) {
+        .Err(why) => sweep.texts.unknown(why)
+        .Ok(.None) => sweep.texts.unknown("This project's name was not recorded")
+        .Ok(.Some(word)) => {
+            let tag: Option<u32> = .None
+            if slot is .Some(own) {
+                tag = tag_at(sweep.found.spans, own, date)
+                if tag is .None { tag = sweep.held_tag(own) }
+            }
+            FeedWord { code: PROJECT_NAME, a: sweep.texts.say(word), b: tag ?? NOT_THERE, c: 0 }
+        }
+    }
+}

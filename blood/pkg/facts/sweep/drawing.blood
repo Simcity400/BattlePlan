@@ -1,0 +1,117 @@
+/// Lines over time that no single column holds. They are drawn hour by hour, but only through the hours that a chart shows.
+namespace facts.sweep
+
+/// What makes the lines of a dataset. It is made anew for each stretch of hours, and what it shows at an hour follows from that hour
+/// and the one before it in the run: whatever needs more is a finding (`Sweep`).
+@deriver(sys.cases.derive_cases)
+pub trait Drawing {
+    /// Every column it looks at.
+    fn looks_at(drawing: Self) -> Vec<facts.kit.Field>
+    /// Called for the first hour of the stretch, when everything is new (`past.whole`), and for each hour in which something moved
+    /// that it reads. It puts in what may have changed: a reading equal to the one before is dropped, and a line that is gone gets
+    /// `.Absent`. In the first hour it puts in every line. The tables may be turned back by one hour (`past.go_to`).
+    fn put_lines(mut drawing: Self, mut past: Past, mut out: facts.kit.Points)
+}
+
+/// Draws through hours of a line of history. Every stretch of a run begins with everything new, and with the tables of the hour before
+/// it where the run has them. Fails when the recording was written anew.
+pub fn draw_hours<D: Drawing>(on: record.file.Recording, kept: record.hour.Kept, hours: [facts.kit.Hours], mut drawing: D, mut out: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let wanted = facts.kit.wanted(drawing.looks_at())
+    for told in hours {
+        out.hour = told.first
+        match told.by {
+            .Nobody(why) => { let reason = out.why(why); out.light(.Gap(reason)) }
+            .Run(run) => {
+                let from = told.first
+                while from <= told.last { from = draw_stretch(on, kept, run, from, told.last, wanted, mut drawing, mut out)? }
+            }
+        }
+    }
+}
+
+/// A table on its way through a stretch: what it held at the start, and which of its changes were taken.
+priv struct Way { steps: record.hour.Steps, alive: u64, columns: Vec<u64> }
+
+/// Draws from an hour on, and returns the first hour that is left: a table that was not there at the start and comes later is read
+/// anew then.
+priv fn draw_stretch<D: Drawing>(on: record.file.Recording, kept: record.hour.Kept, run: u32, from: i32, last: i32, wanted: [facts.kit.Wanted], mut drawing: D, mut out: facts.kit.Points) -> i32 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(held) = on.run(run) else { return last.saturating_add(1) }
+    let start = std.num.max(held.directory.first, from - 1)
+    let tables = facts.kit.Tables.none()
+    tables.bring(on, kept, wanted, record.file.RunHour { run, hour: start })?
+    if tables.lacks(drawing.looks_at()) { out.lost = true }
+    let end = last
+    for table in wanted { if tables.stand_of(any_field(table)) != .Complete { if comes_after(held.directory, table.table, start, last) is .Some(hour) { end = std.num.min(end, std.num.max(hour - 1, from)) } } }
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table.table), fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All } for table in wanted]
+    let ways: Vec<Way> = []
+    for steps in move record.hour.steps(on, kept, wishes, run, start, end) {
+        if steps.start.standing is .Unreadable(damage) && damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
+        let columns: Vec<u64> = [0 for _ in steps.columns]
+        ways.push(Way { steps: move steps, alive: 0, columns })
+    }
+    let past = Past.new(tables.into_held())
+    past.begin(start, start)
+    let hour = start
+    loop {
+        if hour > start || hour == from {
+            if hour > start { past.begin(hour, from) }
+            past.whole = hour == from
+            for table in 0..wanted.len() {
+                if held.directory.table(.Recorded(wanted[table].table)) is .Some(directory) && ways[table].steps.start.standing.has_values() { past.stand(table, facts.kit.stand_of(directory.standing_at(hour))) }
+                ways[table].go_to(table, hour, mut past)
+            }
+            past.settle()
+            out.hour = hour
+            if past.whole { out.start_over() }
+            drawing.put_lines(mut past, mut out)
+            out.end_hour()
+            past.forget(hour)
+        }
+        let next = if hour < from { from } else { end.saturating_add(1) }
+        for table in 0..wanted.len() {
+            next = std.num.min(next, std.num.max(ways[table].next_hour(), hour + 1))
+            if held.directory.table(.Recorded(wanted[table].table)) is .Some(directory) { for standing in directory.standings { if standing.from > hour { next = std.num.min(next, standing.from) } } }
+        }
+        if hour < from { next = from }
+        if next > end { return end.saturating_add(1) }
+        hour = next
+    }
+}
+priv fn any_field(table: facts.kit.Wanted) -> facts.kit.Field { if table.fields.is_empty() { facts.kit.Field { table: table.table, column: facts.kit.ROWS_ONLY, letter: 'n' } } else { table.fields[0] } }
+/// The next hour from which a table stands differently.
+priv fn comes_after(run: record.file.RunDirectory, table: u16, hour: i32, last: i32) -> Option<i32> {
+    let .Some(directory) = run.table(.Recorded(table)) else { return .None }
+    for standing in directory.standings { if standing.from > hour && standing.from <= last { return .Some(standing.from) } }
+    .None
+}
+priv fn Way.next_hour(way: Way) -> i32 {
+    let next = std.i32.MAX
+    if way.alive < way.steps.alive.steps.len() { next = way.steps.alive.steps[way.alive].hour }
+    for column in 0..way.columns.len() { if way.columns[column] < way.steps.columns[column].steps.len() { next = std.num.min(next, way.steps.columns[column].steps[way.columns[column]].hour) } }
+    next
+}
+priv fn Way.go_to(mut way: Way, table: u64, hour: i32, mut past: Past) {
+    while way.alive < way.steps.alive.steps.len() && way.steps.alive.steps[way.alive].hour <= hour {
+        past.change(table, ALIVE, change_of(way.steps.alive.steps[way.alive]), [])
+        way.alive += 1
+    }
+    for column in 0..way.columns.len() {
+        while way.columns[column] < way.steps.columns[column].steps.len() && way.steps.columns[column].steps[way.columns[column]].hour <= hour {
+            let step = way.steps.columns[column].steps[way.columns[column]]
+            past.change(table, column.to_u32(), change_of(step), way.steps.columns[column].bytes(step))
+            way.columns[column] += 1
+        }
+    }
+}
+priv fn change_of(step: record.hour.Step) -> Change { Change { hour: step.hour, row: step.place, state: step.state, number: step.number } }
+
+/// What the lines hold at a single hour: a row for each, with the upper and the lower half of the line's key as its key.
+pub fn rows_of<D: Drawing>(tables: facts.kit.Tables, mut drawing: D, scales: [value.number.Scale], at: record.file.RunHour) -> facts.kit.Answer {
+    let past = Past.new(tables.held_copy())
+    past.begin(at.hour, at.hour)
+    let points = facts.kit.Points.new(at.hour, at.hour, .None)
+    points.start_over()
+    drawing.put_lines(mut past, mut points)
+    points.end_hour()
+    points.rows(scales, at)
+}
