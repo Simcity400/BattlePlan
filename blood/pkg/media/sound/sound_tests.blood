@@ -20,7 +20,7 @@ priv fn told_since(player: Player) -> (u64, Vec<(Maker, u32)>, Vec<str>, bool) {
     }
     (count, emitters, names, songs)
 }
-priv fn put_away(move line: Line, move player: Player) {
+fn put_away(move line: Line, move player: Player) {
     line.close()
     player.close()
 }
