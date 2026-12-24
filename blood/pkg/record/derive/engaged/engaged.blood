@@ -1,0 +1,571 @@
+/// Whether a country is told of a battle, which the game marks on each side of it and keeps from hour to hour. The recorder does not
+/// see the mark itself. This follows the game's rules from one hour to the next and says when they do not settle the answer.
+namespace record.derive.engaged
+
+@derive(Copy, Eq, Ord)
+pub struct SideKey { pub combat: u64, pub side: u8 }
+
+/// Why an answer is not settled.
+@derive(Copy, Eq)
+pub enum Ambiguity { Scope, Order }
+pub fn Ambiguity.reason(ambiguity: Ambiguity) -> str {
+    match ambiguity {
+        .Scope => "engaged flag ambiguous (the recording cannot prove whether a refresh ran: engagement refresh witnesses were unavailable or not recorded, an other-side removal may be one-sided or unrecorded, or a controller change target could not be resolved)"
+        .Order => "engaged flag ambiguous (the recording cannot order a refresh against a membership or relation change between two samples)"
+    }
+}
+@derive(Copy, Eq)
+pub enum Engaged { Yes, No, Ambiguous(Ambiguity), Unknown }
+priv fn Engaged.of(value: Option<bool>) -> Engaged { if value is .Some(yes) { if yes { .Yes } else { .No } } else { .Unknown } }
+/// The number that stands for it in a recording.
+pub fn Engaged.code(engaged: Engaged) -> u8 {
+    match engaged {
+        .No => 0
+        .Yes => 1
+        .Ambiguous(why) => if why == .Scope { 2 } else { 3 }
+        .Unknown => 4
+    }
+}
+pub fn Engaged.of_code(code: u8) -> Option<Engaged> {
+    match code {
+        0 => .Some(.No)
+        1 => .Some(.Yes)
+        2 => .Some(.Ambiguous(.Scope))
+        3 => .Some(.Ambiguous(.Order))
+        4 => .Some(.Unknown)
+        _ => .None
+    }
+}
+/// Both sides of a battle together.
+pub fn Engaged.either(first: Engaged, second: Engaged) -> Engaged {
+    if first == .Yes || second == .Yes { return .Yes }
+    if first == .Unknown || second == .Unknown { return .Unknown }
+    if first is .Ambiguous(a) { return if second is .Ambiguous(b) { .Ambiguous(if a == .Scope || b == .Scope { .Scope } else { .Order }) } else { first } }
+    second
+}
+/// What several looks at a side agree on, and with what was `held` before unless a refresh is proven.
+priv fn agreed(looks: [Engaged], held: Option<Engaged>) -> Engaged {
+    if held == .Some(.Unknown) { return .Unknown }
+    for look in looks { if look == .Unknown { return .Unknown } }
+    if looks.is_empty() { return held ?? .Unknown }
+    for look in looks { if look != looks[0] { return .Ambiguous(.Order) } }
+    if held is .Some(before) && before != looks[0] { .Ambiguous(.Scope) } else { looks[0] }
+}
+
+/// What makes the game look at both sides again when a unit leaves one.
+@derive(Copy, Eq)
+pub enum Removal { BothSidesUnlessRoundRetreat, BothSides }
+
+/// The countries whose friends are told of a side.
+@derive(Eq)
+pub struct TagLists { pub primary: Vec<u32>, pub secondary: Vec<u32> }
+/// Units that join in a way of their own, such as convoys.
+@derive(Eq)
+pub enum Added { NoTrigger, Unavailable, Observed(Vec<u64>) }
+/// One side of a battle at an hour. The units are sorted.
+@derive(Eq)
+pub struct Side { pub units: Option<Vec<u64>>, pub added: Added, pub lists: Option<TagLists>, pub unit_lists: Option<TagLists> }
+pub struct HourSides { pub sides: std.BTreeMap<SideKey, Side>, pub complete: bool, pub removal: Removal }
+
+/// Which of a side's two lists the game looked at again.
+@derive(Copy, Eq)
+priv struct Refreshed { recorded: bool, units: bool }
+const NOTHING: Refreshed = Refreshed { recorded: false, units: false }
+priv fn Refreshed.any(refreshed: Refreshed) -> bool { refreshed.recorded || refreshed.units }
+
+/// What the recorder saw of the game's refreshes at one side.
+@derive(Eq)
+pub struct SideWitness { pub recorded: bool, pub units: bool, pub recorded_viewers: Vec<u32>, pub units_viewers: Vec<u32> }
+
+/// Who plays which country, and how many people do.
+@derive(Copy, Eq)
+pub struct PlayerSeat { pub id: i32, pub country: u32, pub slot: Option<u32> }
+pub struct Controllers { pub players: Vec<PlayerSeat>, pub counts: std.BTreeMap<u32, i64> }
+priv fn Controllers.may_have_joined(now: Controllers, was: Controllers, viewer: u32) -> bool {
+    if (now.counts.get_cloned(viewer) ?? 0) > (was.counts.get_cloned(viewer) ?? 0) { return true }
+    for seat in now.players { if (seat.slot.is_none() || seat.slot == .Some(viewer)) && !was.players.contains(seat) { return true } }
+    false
+}
+
+/// What the rules know of the countries at an hour.
+pub struct Snapshot {
+    pub links: record.derive.Links
+    pub relations: Result<record.derive.visibility.Relations, record.Invalid>
+    pub zero: record.derive.visibility.ZeroVisibility
+    pub controllers: Option<Controllers>
+}
+
+/// Whom the game looked for: a place in the country list, or the country of the person at this computer by its number.
+@derive(Copy, Eq)
+priv enum Viewer { Slot(u32), Local(u32) }
+@derive(Copy, Eq)
+priv enum Relation { Same, Different, Unknown }
+
+priv fn raw_relation(links: record.derive.Links, a: u32, b: u32) -> Relation {
+    if a == b { return .Same }
+    if a == 0 || b == 0 { return .Different }
+    let (first, second) = (links.slot(a), links.slot(b))
+    if first.is_none() || second.is_none() { return .Unknown }
+    if first == second { .Same } else { .Different }
+}
+priv fn relation_of(before_links: record.derive.Links, before: Viewer, now_links: record.derive.Links, now: Viewer) -> Relation {
+    match before {
+        .Local(a) => match now {
+            .Local(b) => {
+                let first = raw_relation(before_links, a, b)
+                if first == raw_relation(now_links, a, b) { first } else { .Unknown }
+            }
+            .Slot(slot) => place_relation(before_links, now_links, a, slot)
+        }
+        .Slot(a) => match now {
+            .Slot(b) => if a == b { .Same } else { .Different }
+            .Local(raw) => place_relation(before_links, now_links, raw, a)
+        }
+    }
+}
+priv fn place_relation(before_links: record.derive.Links, now_links: record.derive.Links, raw: u32, slot: u32) -> Relation {
+    if raw == 0 { return .Different }
+    let (before, now) = (before_links.slot(raw), now_links.slot(raw))
+    if before.is_none() || now.is_none() { return .Unknown }
+    if before == .Some(slot) && now == .Some(slot) { return .Same }
+    if before != .Some(slot) && now != .Some(slot) { .Different } else { .Unknown }
+}
+fn push_unique<T: std.Clone + std.Eq>(mut list: Vec<T>, item: T) { if !list.contains(item) { list.push(item.clone()) } }
+
+/// All names under which the game may have remembered a viewer. False when that is not known.
+priv fn push_aliases(before_links: record.derive.Links, now_links: record.derive.Links, viewer: Viewer, recording: bool, mut out: Vec<Viewer>) -> bool {
+    match viewer {
+        .Local(raw) => {
+            if raw == 0 {
+                push_unique(mut out, .Local(0))
+                return true
+            }
+            let (before, now) = (before_links.slot(raw), now_links.slot(raw))
+            let (.Some(before_slot), .Some(now_slot)) = (before, now) else { return false }
+            push_unique(mut out, viewer)
+            push_raws(before_links, before_slot, mut out)
+            push_raws(now_links, now_slot, mut out)
+        }
+        .Slot(slot) => {
+            if recording && (before_links.is_empty() || now_links.is_empty()) { return false }
+            push_unique(mut out, viewer)
+            if recording {
+                push_raws(before_links, slot, mut out)
+                push_raws(now_links, slot, mut out)
+            }
+        }
+    }
+    true
+}
+priv fn push_raws(links: record.derive.Links, slot: u32, mut out: Vec<Viewer>) { for raw in links.raws_of(slot) { if raw != 0 { push_unique(mut out, Viewer.Local(raw)) } } }
+
+/// One hour as one viewer sees it. The alternate viewer is who the person at this computer may have been for a part of the hour.
+pub struct Sample {
+    pub viewer: Option<u32>
+    pub viewer_raw: Option<u32>
+    pub alternate_viewer: Option<u32>
+    pub alternate_viewer_raw: Option<u32>
+    /// Whether this is the person who recorded.
+    pub recording: bool
+    /// The refreshes that the recorder saw, or nothing when it did not see all.
+    pub refreshes: Option<Refreshes>
+}
+pub struct Refreshes {
+    pub sides: view std.BTreeMap<SideKey, SideWitness>
+    /// Countries that somebody took over.
+    pub controller_targets: [u32]
+    pub local_viewers: [u32]
+    pub cache_written_viewers: [u32]
+}
+priv fn Sample.primary(sample: Sample) -> Option<Viewer> {
+    if sample.viewer_raw is .Some(raw) { return .Some(.Local(raw)) }
+    if sample.viewer is .Some(slot) { .Some(.Slot(slot)) } else { .None }
+}
+priv fn Sample.secondary(sample: Sample, before_links: record.derive.Links, now_links: record.derive.Links) -> Option<Viewer> {
+    let second: Viewer = .Local(0)
+    if sample.alternate_viewer_raw is .Some(raw) { second = .Local(raw) } else if sample.alternate_viewer is .Some(slot) { second = .Slot(slot) } else { return .None }
+    if sample.primary() is .Some(first) && relation_of(before_links, first, now_links, second) == .Same { return .None }
+    .Some(second)
+}
+
+/// How an hour follows the one before.
+@derive(Copy, Eq)
+pub enum Continuity { Load, Next, Gap }
+
+/// The units that joined in a way of their own, as of the last hour that told.
+priv enum Trigger { Untracked, Observed(Vec<u64>), Unavailable(Option<Vec<u64>>) }
+/// Whether they prove a refresh now, and whether they may have caused one.
+priv fn Trigger.refresh(was: Trigger, now: Added) -> (bool, bool) {
+    match now {
+        .NoTrigger => (false, false)
+        .Unavailable => (false, true)
+        .Observed(units) => match was {
+            .Observed(before) => (gained(before, units), false)
+            .Unavailable(.Some(before)) => (false, gained(before, units))
+            .Unavailable(.None) | .Untracked => (false, !units.is_empty())
+        }
+    }
+}
+/// Whether `now` has a unit that `before` lacks. `before` is sorted.
+priv fn gained(before: [u64], now: [u64]) -> bool {
+    for unit in now {
+        let at = before.partition_point({ held => held < unit })
+        if at == before.len() || before[at] != unit { return true }
+    }
+    false
+}
+
+priv struct Kept { units: Option<Vec<u64>>, added: Trigger }
+priv struct Previous { manager_viewers: Option<Vec<Viewer>>, sides: std.BTreeMap<SideKey, Kept>, complete: bool }
+
+/// Whether the game looked at every side again in this hour.
+@derive(Copy)
+priv struct EverySide { other_proven: bool, local_proven: bool, possible: bool }
+
+priv fn every_side(previous: Previous, before: Snapshot, sample: Sample, now: Snapshot) -> EverySide {
+    let every = EverySide { other_proven: false, local_proven: false, possible: false }
+    let primary = sample.primary()
+    let secondary = sample.secondary(before.links, now.links)
+    if !(sample.recording && sample.refreshes.is_some()) {
+        let settled = false
+        if previous.manager_viewers is .Some(known) && !known.is_empty() && primary is .Some(first) {
+            settled = true
+            let (all_same, all_different) = (true, true)
+            for one in known {
+                let relation = relation_of(before.links, one, now.links, first)
+                if relation != .Same { all_same = false }
+                if relation != .Different { all_different = false }
+                if secondary is .Some(second) {
+                    let other = relation_of(before.links, one, now.links, second)
+                    if other != .Same { all_same = false }
+                    if other != .Different { all_different = false }
+                }
+            }
+            if all_different { every.other_proven = true } else if !all_same { every.possible = true }
+        }
+        if !settled { every.possible = true }
+    }
+    if sample.refreshes is .Some(refreshes) {
+        every.local_proven = !refreshes.local_viewers.is_empty() || !refreshes.cache_written_viewers.is_empty()
+        let alternate: Option<u32> = if sample.alternate_viewer == sample.viewer { .None } else { sample.alternate_viewer }
+        for raw in refreshes.controller_targets {
+            let .Some(viewer) = sample.viewer else {
+                every.possible = true
+                continue
+            }
+            let (now_slot, before_slot) = (now.links.slot(raw), before.links.slot(raw))
+            let is_viewer = now_slot == .Some(viewer) || before_slot == .Some(viewer)
+            let unknown = now_slot.is_none() || before_slot.is_none()
+            if alternate is .Some(other) {
+                if is_viewer || now_slot == .Some(other) || before_slot == .Some(other) || unknown { every.possible = true }
+            } else if now_slot == .Some(viewer) && before_slot == .Some(viewer) {
+                every.other_proven = true
+            } else if is_viewer || unknown {
+                every.possible = true
+            }
+        }
+        return every
+    }
+    if before.controllers is .Some(was) && now.controllers is .Some(held) && primary is .Some(first) {
+        if may_have_joined(before.links, was, now.links, held, first) { every.possible = true }
+        if secondary is .Some(second) && may_have_joined(before.links, was, now.links, held, second) { every.possible = true }
+    } else {
+        every.possible = true
+    }
+    every
+}
+priv fn may_have_joined(before_links: record.derive.Links, was: Controllers, now_links: record.derive.Links, now: Controllers, viewer: Viewer) -> bool {
+    match viewer {
+        .Slot(slot) => now.may_have_joined(was, slot)
+        .Local(raw) => {
+            if raw == 0 { return now.may_have_joined(was, 0) }
+            let (.Some(a), .Some(b)) = (before_links.slot(raw), now_links.slot(raw)) else { return true }
+            now.may_have_joined(was, a) || (a != b && now.may_have_joined(was, b))
+        }
+    }
+}
+
+/// Which lists of a side were looked at again.
+@derive(Copy)
+priv struct SideRefresh { proven: Refreshed, possible: Refreshed, other_lost_units: bool }
+priv struct Looks { refresh: SideRefresh, own_recorded: bool, non_local_recorded: bool }
+
+/// Whether the other side lost a unit, where both hours tell.
+priv fn other_lost(previous: Previous, hour: HourSides, key: SideKey) -> Option<bool> {
+    let other = SideKey { combat: key.combat, side: 1 - key.side }
+    let .Some(before) = previous.sides.get_view(other) else { return .None }
+    let .Some(now) = hour.sides.get_view(other) else { return .None }
+    if before.units is .Some(was) && now.units is .Some(units) { .Some(gained(units, was)) } else { .None }
+}
+priv fn own_refresh(previous: Previous, sample: Sample, hour: HourSides, key: SideKey, side: Side) -> Option<SideRefresh> {
+    let seen: Option<Refreshed> = .None
+    if sample.refreshes is .Some(refreshes) { seen = .Some(if refreshes.sides.get_view(key) is .Some(witness) { Refreshed { recorded: witness.recorded, units: witness.units } } else { NOTHING }) }
+    let .Some(before) = previous.sides.get_view(key) else {
+        let extra = seen ?? NOTHING
+        if previous.complete { return .Some(SideRefresh { proven: Refreshed { recorded: true, units: extra.units }, possible: NOTHING, other_lost_units: false }) }
+        return if extra.any() { .Some(SideRefresh { proven: extra, possible: NOTHING, other_lost_units: false }) } else { .None }
+    }
+    if seen is .Some(witnessed) {
+        let refresh = SideRefresh { proven: witnessed, possible: NOTHING, other_lost_units: false }
+        if before.units is .Some(was) && side.units is .Some(now) {
+            let joined = before.added.refresh(side.added)
+            if gained(was, now) || joined.0 { refresh.proven.recorded = true }
+            if gained(now, was) { refresh.proven.units = true }
+            if hour.removal == .BothSides && other_lost(previous, hour, key) == .Some(true) {
+                refresh.proven.units = true
+                refresh.other_lost_units = true
+            }
+        }
+        return .Some(refresh)
+    }
+    let .Some(was) = before.units else { return .None }
+    let .Some(now) = side.units else { return .None }
+    let joined = before.added.refresh(side.added)
+    let lost = other_lost(previous, hour, key)
+    let refresh = SideRefresh { proven: Refreshed { recorded: gained(was, now) || joined.0, units: gained(now, was) }, possible: Refreshed { recorded: true, units: false }, other_lost_units: lost == .Some(true) }
+    if lost == .Some(true) && hour.removal == .BothSides { refresh.proven.units = true } else if lost != .Some(false) { refresh.possible.units = true }
+    if side.unit_lists != side.lists { refresh.possible.units = true }
+    .Some(refresh)
+}
+priv fn looks_at(previous: Previous, sample: Sample, hour: HourSides, key: SideKey, side: Side, every: EverySide) -> Option<Looks> {
+    let every_proven = every.other_proven || every.local_proven
+    let own = SideRefresh { proven: NOTHING, possible: NOTHING, other_lost_units: false }
+    if own_refresh(previous, sample, hour, key, side) is .Some(found) {
+        own = found
+    } else if !every_proven {
+        return .None
+    } else if sample.refreshes.is_none() {
+        own.possible = Refreshed { recorded: true, units: true }
+    }
+    let own_recorded = own.proven.recorded || own.possible.recorded
+    let refresh = SideRefresh { proven: Refreshed { recorded: own.proven.recorded || every_proven, units: own.proven.units }, possible: Refreshed { recorded: own.possible.recorded || every.possible, units: own.possible.units }, other_lost_units: own.other_lost_units }
+    .Some(Looks { refresh, own_recorded, non_local_recorded: own_recorded || every.other_proven || every.possible })
+}
+
+/// Whether the viewer is on one of the lists, or a friend of somebody on the first. Nothing when that can't be told.
+priv fn told_of(lists: Option<TagLists>, viewer: Viewer, countries: Snapshot) -> Option<bool> {
+    let .Some(tags) = lists else { return .None }
+    let place: Option<u32> = match viewer {
+        .Slot(slot) => .Some(slot)
+        .Local(raw) => if raw == 0 { .Some(0) } else { countries.links.slot(raw) }
+    }
+    let unknown = false
+    for raw in tags.primary {
+        let owner: u32 = 0
+        if raw != 0 {
+            let .Some(slot) = countries.links.slot(raw) else {
+                unknown = true
+                continue
+            }
+            owner = slot
+        }
+        if owner == 0 && viewer == .Local(0) { return .Some(true) }
+        let .Some(target) = place else {
+            unknown = true
+            continue
+        }
+        let shared: Option<bool> = if owner == 0 {
+            (try countries.zero.reverse_shared(target)).ok()
+        } else if target == 0 {
+            (try countries.zero.forward_shared(owner)).ok()
+        } else if owner == target {
+            .Some(true)
+        } else if countries.relations is .Ok(relations) {
+            .Some(relations.shared(owner, target))
+        } else {
+            .None
+        }
+        if shared == .Some(true) { return .Some(true) }
+        if shared.is_none() { unknown = true }
+    }
+    for raw in tags.secondary {
+        if viewer is .Local(own) {
+            if raw == own { return .Some(true) }
+            if own == 0 { continue }
+        }
+        if raw == 0 { continue }
+        let member = countries.links.slot(raw)
+        if member.is_none() || place.is_none() {
+            unknown = true
+            continue
+        }
+        if member == place { return .Some(true) }
+    }
+    if unknown { .None } else { .Some(false) }
+}
+
+/// A side whose mark is another than before.
+@derive(Copy, Eq)
+pub struct ChangedSide { pub key: SideKey, pub engaged: Engaged }
+
+/// The marks of all sides of all battles of one kind, for one viewer. The snapshot of the hour before is handed in by whoever keeps it.
+pub struct History { previous: Option<Previous>, held: std.BTreeMap<SideKey, Engaged> }
+pub fn History.new() -> History { History { previous: .None, held: std.BTreeMap.new() } }
+
+/// Goes on by one hour. `before` are the countries of the hour that came last, if there was one.
+pub fn History.advance(mut history: History, sample: Sample, move hour: HourSides, before: Option<Snapshot>, now: Snapshot, continuity: Continuity) {
+    let previous: Option<Previous> = std.mem.replace(mut history.previous, .None)
+    if continuity == .Load { previous = .None }
+    let primary = sample.primary()
+    let secondary = sample.secondary(now.links, now.links)
+    let held: std.BTreeMap<SideKey, Engaged> = std.BTreeMap.new()
+    let manager_viewers: Option<Vec<Viewer>> = .None
+    let follows = false
+    if continuity == .Next && previous is .Some(last) && before is .Some(countries) {
+        follows = true
+        secondary = sample.secondary(countries.links, now.links)
+        let every = every_side(last, countries, sample, now)
+        hour.sides.for_each { key, side =>
+            let old = history.held.get_cloned(key) ?? Engaged.Unknown
+            let mark: Engaged = if looks_at(last, sample, hour, key, side, every) is .Some(looks) { marked(looks, sample, hour, key, side, countries, now, primary, secondary, old) } else { .Unknown }
+            held.insert(key, mark)
+        }
+        manager_viewers = managers_next(last, sample, countries, now, primary, secondary)
+    }
+    if !follows {
+        hour.sides.for_each { key, side =>
+            let mark: Engaged = .Unknown
+            if continuity == .Load && primary is .Some(viewer) { mark = Engaged.of(told_of(side.lists, viewer, now)) }
+            held.insert(key, mark)
+        }
+        if continuity == .Load {
+            if primary is .Some(viewer) { manager_viewers = .Some([viewer]) }
+        } else if continuity == .Gap {
+            if written_viewers(sample) is .Some(written) { manager_viewers = .Some(written) } else if !sample.recording && primary is .Some(viewer) { manager_viewers = .Some([viewer]) }
+        }
+    }
+    let kept: std.BTreeMap<SideKey, Kept> = std.BTreeMap.new()
+    hour.sides.for_each { key, side =>
+        let added: Trigger = match side.added {
+            .NoTrigger => .Untracked
+            .Observed(units) => .Observed(units.clone())
+            .Unavailable => .Unavailable(earlier_units(previous, key))
+        }
+        kept.insert(key, Kept { units: side.units.clone(), added: move added })
+    }
+    history.previous = .Some(Previous { manager_viewers: move manager_viewers, sides: move kept, complete: hour.complete })
+    history.held = move held
+}
+priv fn earlier_units(previous: Option<Previous>, key: SideKey) -> Option<Vec<u64>> {
+    let .Some(last) = previous else { return .None }
+    let .Some(kept) = last.sides.get_view(key) else { return .None }
+    match kept.added {
+        .Observed(units) => .Some(units.clone())
+        .Unavailable(units) => units.clone()
+        .Untracked => .None
+    }
+}
+/// The viewers whose names the game wrote down, when the recorder saw it.
+priv fn written_viewers(sample: Sample) -> Option<Vec<Viewer>> {
+    let .Some(refreshes) = sample.refreshes else { return .None }
+    if !sample.recording || refreshes.cache_written_viewers.is_empty() { return .None }
+    let known: Vec<Viewer> = []
+    for raw in refreshes.cache_written_viewers { push_unique(mut known, Viewer.Local(raw)) }
+    .Some(known)
+}
+priv fn managers_next(last: Previous, sample: Sample, before: Snapshot, now: Snapshot, primary: Option<Viewer>, secondary: Option<Viewer>) -> Option<Vec<Viewer>> {
+    let complete_recording = sample.recording && sample.refreshes.is_some()
+    if written_viewers(sample) is .Some(written) { return .Some(written) }
+    let ticks: Vec<Viewer> = []
+    if primary is .Some(first) { ticks.push(first) }
+    if primary.is_some() && secondary is .Some(second) { ticks.push(second) }
+    let known: Vec<Viewer> = []
+    let .Some(cached) = last.manager_viewers else {
+        if ticks.is_empty() { return .None }
+        for tick in ticks { if !push_aliases(before.links, now.links, tick, sample.recording, mut known) { return .None } }
+        return .Some(known)
+    }
+    if ticks.is_empty() { return if complete_recording { .Some(cached.clone()) } else { .None } }
+    for one in cached {
+        for tick in ticks {
+            let relation = relation_of(before.links, one, now.links, tick)
+            if relation != .Different { push_unique(mut known, one) }
+            if !complete_recording && relation != .Same { push_unique(mut known, tick) }
+        }
+    }
+    if known.is_empty() { .None } else { .Some(known) }
+}
+
+/// The mark of a side after the looks that the game took, or may have taken, in this hour.
+priv fn marked(looks: Looks, sample: Sample, hour: HourSides, key: SideKey, side: Side, before: Snapshot, now: Snapshot, primary: Option<Viewer>, secondary: Option<Viewer>, old: Engaged) -> Engaged {
+    let refresh = looks.refresh
+    if !refresh.proven.any() && !refresh.possible.any() { return old }
+    let answers: Vec<Engaged> = []
+    if refresh.proven.recorded || refresh.possible.recorded {
+        let viewers = recorded_viewers(looks, sample, key, primary, secondary)
+        look_at(side.lists, viewers, before, now, mut answers)
+    }
+    if refresh.proven.units || refresh.possible.units {
+        let viewers = unit_viewers(refresh, sample, hour, key, primary, secondary)
+        look_at(side.unit_lists, viewers, before, now, mut answers)
+    }
+    agreed(answers, if refresh.proven.any() { .None } else { .Some(old) })
+}
+/// Who looked. `missing`: somebody did whom nobody knows.
+priv struct Lookers { viewers: Vec<Viewer>, missing: bool }
+priv fn Lookers.push_client(mut lookers: Lookers, primary: Option<Viewer>, secondary: Option<Viewer>) {
+    let .Some(first) = primary else {
+        lookers.missing = true
+        return
+    }
+    push_unique(mut lookers.viewers, first)
+    if secondary is .Some(second) { push_unique(mut lookers.viewers, second) }
+}
+priv fn Lookers.push_local(mut lookers: Lookers, raws: [u32]) { for raw in raws { push_unique(mut lookers.viewers, Viewer.Local(raw)) } }
+
+priv fn look_at(lists: Option<TagLists>, lookers: Lookers, before: Snapshot, now: Snapshot, mut answers: Vec<Engaged>) {
+    if lookers.missing || lookers.viewers.is_empty() { answers.push(.Unknown) }
+    for viewer in lookers.viewers {
+        answers.push(Engaged.of(told_of(lists, viewer, now)))
+        answers.push(Engaged.of(told_of(lists, viewer, before)))
+    }
+}
+priv fn recorded_viewers(looks: Looks, sample: Sample, key: SideKey, primary: Option<Viewer>, secondary: Option<Viewer>) -> Lookers {
+    let lookers = Lookers { viewers: [], missing: false }
+    let .Some(refreshes) = sample.refreshes else {
+        lookers.push_client(primary, secondary)
+        return lookers
+    }
+    lookers.push_local(refreshes.local_viewers)
+    lookers.push_local(refreshes.cache_written_viewers)
+    if !sample.recording {
+        if looks.non_local_recorded || (refreshes.local_viewers.is_empty() && refreshes.cache_written_viewers.is_empty()) { lookers.push_client(primary, secondary) }
+        return lookers
+    }
+    if !looks.own_recorded { return lookers }
+    if refreshes.sides.get_view(key) is .Some(witness) && !witness.recorded_viewers.is_empty() { lookers.push_local(witness.recorded_viewers) } else { lookers.push_client(primary, secondary) }
+    lookers
+}
+priv fn unit_viewers(refresh: SideRefresh, sample: Sample, hour: HourSides, key: SideKey, primary: Option<Viewer>, secondary: Option<Viewer>) -> Lookers {
+    let lookers = Lookers { viewers: [], missing: false }
+    let .Some(refreshes) = sample.refreshes else {
+        lookers.push_client(primary, secondary)
+        return lookers
+    }
+    if !sample.recording {
+        lookers.push_client(primary, secondary)
+        lookers.push_local(refreshes.local_viewers)
+        lookers.push_local(refreshes.cache_written_viewers)
+        return lookers
+    }
+    if refreshes.sides.get_view(key) is .Some(witness) { lookers.push_local(witness.units_viewers) }
+    if refresh.other_lost_units && hour.removal == .BothSides && refreshes.sides.get_view(SideKey { combat: key.combat, side: 1 - key.side }) is .Some(other) { lookers.push_local(other.units_viewers) }
+    if lookers.viewers.is_empty() { lookers.push_client(primary, secondary) }
+    lookers
+}
+
+/// Every side with its mark, by battle and side.
+pub fn History.sides(history: History) -> Vec<ChangedSide> {
+    let sides: Vec<ChangedSide> = []
+    history.held.for_each { key, engaged => sides.push(ChangedSide { key, engaged }) }
+    sides
+}
+pub fn History.side(history: History, combat: u64, side: u8) -> Engaged { history.held.get_cloned(SideKey { combat, side }) ?? .Unknown }
+pub fn History.combat(history: History, combat: u64) -> Engaged { history.side(combat, 0).either(history.side(combat, 1)) }
+/// Whether it still waits for units that no hour has told of.
+fn History.carries_unavailable(history: History) -> bool {
+    let .Some(previous) = history.previous else { return false }
+    let found = false
+    previous.sides.for_each { _, kept => if kept.added is .Unavailable(_) { found = true } }
+    found
+}
