@@ -139,7 +139,7 @@ pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
 pub fn breakdown_card(given: Given, opened: Opened, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let .Some(piece) = l.piece(key) else { return .None }
     // Usually these are the parts that were laid out.
-    let other: Vec<Tree> = if given.stamp == l.data { [] } else { [tree_of(given.now)] }
+    let other: Vec<Tree> = if given.stamp == l.data && l.tree.parent.len() == given.now.parts.len() { [] } else { [tree_of(given.now)] }
     let tree: view Tree = if other.is_empty() { l.tree } else { other[0] }
     let .Some(tip) = card_of(given.now, tree, l, piece) else { return .None }
     if at is .Some(rect) { tip.anchor = rect }

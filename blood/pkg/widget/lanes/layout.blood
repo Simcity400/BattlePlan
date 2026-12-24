@@ -539,8 +539,7 @@ priv fn body_of(given: Given, l: Layout, room: widget.core.BodyGiven) -> widget.
 }
 priv fn frame_stamp(given: Given, state: State, rect: draw.marks.Rect, cx: widget.core.Cx) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
-    d.u64(given.stamp.bits)
-    d.u64(look_stamp(cx).bits)
+    draw.marks.Keyed.feed((given.stamp.bits, look_stamp(cx).bits, given.now.lanes.len(), given.next.len()), mut d)
     draw.marks.Keyed.feed((rect, state.is_legend_open), mut d)
     if state.order is .Some(keys) { d.u64(keys.len()); for key in keys { d.text(key) } }
     d.stamp()

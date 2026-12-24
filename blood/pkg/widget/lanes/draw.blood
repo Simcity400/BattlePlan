@@ -184,14 +184,16 @@ priv fn draw_done(l: Layout, p: PlacedLane, lane: str, mut out: draw.marks.Out, 
     if p.remove.width() > 0.0 { out.hit(p.keys.remove, p.remove, .Named) }
     out.rect(lane_key(lane, "track"), p.track, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(st.tile_radius).with_stroke(cx.hairline(), cx.ink(st.track_ground)))
     go_to(mut out, slot, if p.is_lifted { .None } else { .Some(plot_clip(l)) })
-    for tile in p.done { draw_tile(l, p, lane, slot, tile, mut out, mut moves, cx) }
+    let names = TileNames.of(lane)
+    for tile in p.done { draw_tile(l, p, names, slot, tile, mut out, mut moves, cx) }
     go_back(mut out)
 }
 priv fn draw_live(l: Layout, p: PlacedLane, lane: str, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C64 } {
     let g = l.geo
     let slot = p.keys.slot
     go_to(mut out, slot, if p.is_lifted { .None } else { .Some(plot_clip(l)) })
-    for tile in p.live { draw_tile(l, p, lane, slot, tile, mut out, mut moves, cx) }
+    let names = TileNames.of(lane)
+    for tile in p.live { draw_tile(l, p, names, slot, tile, mut out, mut moves, cx) }
     go_to(mut out, slot, if p.is_lifted { .None } else { .Some(rows_clip(l)) })
     if p.readout is .Some(own) {
         out.text(lane_key(lane, "readout"), draw.marks.Point { x: own.rect.x0.round(), y: widget.core.baseline(own.rect.y0, own.rect.height(), own.line) }, own.line, own.ink)
@@ -206,9 +208,9 @@ priv fn rounding(rect: draw.marks.Rect, track: draw.marks.Rect, cx: widget.core.
     let (is_first, is_last) = (rect.x0 <= track.x0 + cx.hairline(), rect.x1 >= track.x1 - cx.hairline())
     if is_first && is_last { (r, .Round) } else if is_first { (r, .RoundLeft) } else if is_last { (r, .RoundRight) } else { (0.0, .Square) }
 }
-priv fn draw_tile(l: Layout, p: PlacedLane, lane: str, slot: draw.marks.Key, tile: PlacedTile, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C64 } {
+priv fn draw_tile(l: Layout, p: PlacedLane, names: TileNames, slot: draw.marks.Key, tile: PlacedTile, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C64 } {
     if tile.look is .Empty { out.moving_hit(tile.place, tile.rect, .Named); return }
-    let key = if tile.is_hole { draw.marks.Key.of(("heat-lanes", "hole", lane.clone(), tile.start)) } else { run_key(lane, tile.start, tile.part) }
+    let key = names.key(tile)
     let eased = widget.core.Eased.rect(key.child("eased"), slot, tile.rect)
     if tile.look is .Ramp(t) { eased.shade = draw.marks.still(t) }
     let _ = moves.ease(mut out, eased)
@@ -227,11 +229,19 @@ priv fn draw_tile(l: Layout, p: PlacedLane, lane: str, slot: draw.marks.Key, til
     let _ = out.own(before)
     let _ = out.select_slot(slot)
 }
-/// The same key as the Rust app's, whose name has five parts.
-priv fn run_key(lane: str, start: i32, part: u64) -> draw.marks.Key {
-    let d = draw.marks.Digest.new()
-    draw.marks.Keyed.feed(("heat-lanes", "run", lane.clone(), start), mut d)
-    d.u64(part)
+/// What the keys of all tiles of a lane begin with.
+@derive(Copy)
+priv struct TileNames { run: draw.marks.Digest, hole: draw.marks.Digest }
+priv fn TileNames.of(lane: str) -> TileNames {
+    let (run, hole) = (draw.marks.Digest.new(), draw.marks.Digest.new())
+    draw.marks.Keyed.feed(("heat-lanes", "run", lane.clone()), mut run)
+    draw.marks.Keyed.feed(("heat-lanes", "hole", lane.clone()), mut hole)
+    TileNames { run, hole }
+}
+priv fn TileNames.key(names: TileNames, tile: PlacedTile) -> draw.marks.Key {
+    let d = if tile.is_hole { names.hole } else { names.run }
+    draw.marks.Keyed.feed(tile.start, mut d)
+    if !tile.is_hole { d.u64(tile.part) }
     draw.marks.Key { bits: d.finish() }
 }
 

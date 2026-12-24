@@ -154,10 +154,11 @@ priv fn is_held(state: State) -> bool { if state.drag is .Some(drag) { drag.is_m
 /// The matrix of this hour. `next`: that of the next one, if there is one; a list, because looking into an `Option` copies all
 /// that is in it. `stamp`: another one for other cells.
 pub struct Given { pub now: Matrix, pub next: Vec<Matrix> = [], pub stamp: draw.marks.Stamp, pub is_expanded: bool = false }
-/// For `WidgetGiven.data`.
+/// For `WidgetGiven.data`. It has the sizes in it, so that nothing is looked up beyond its end should a stamp stand for other data.
 pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp {
     let digest = draw.marks.Digest.new()
     draw.marks.Keyed.feed((given.stamp.bits, given.is_expanded, state.is_legend_open, state.is_root), mut digest)
+    draw.marks.Keyed.feed((given.now.rows.len(), given.now.columns.len(), given.next.len()), mut digest)
     if state.opened is .Some(own) { digest.text(own.0); digest.text(own.1); state.parts.feed(mut digest) }
     if state.order is .Some(keys) { digest.u64(keys.len()); for key in keys { digest.text(key) } }
     if state.drag is .Some(drag) { if drag.is_moved { draw.marks.Keyed.feed((drag.key.clone(), (drag.at.x, drag.at.y), drag.grab), mut digest) } }

@@ -36,7 +36,7 @@ priv fn work_of(given: Given, move last: Option<Work>, cx: widget.core.Cx) -> Wo
     let look = look_stamp(cx)
     let before: Vec<Work> = []
     if last is .Some(old) {
-        if old.data == given.stamp && old.look == look { return old }
+        if old.data == given.stamp && old.look == look && old.heads.len() == given.now.rows.len() && old.columns.len() == given.now.columns.len() && old.then.len() == given.next.len() { return old }
         if old.look == look && old.spec == given.now.spec { before.push(old) }
     }
     let own = given.now

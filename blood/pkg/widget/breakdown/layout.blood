@@ -4,10 +4,10 @@ namespace widget.breakdown
 /// The breakdown of this hour. `stamp`: another one for other parts, not for what is opened; `picture` has both. `views`: the
 /// forms behind the views that the frame offers. `is_cell`: it is what a cell of a matrix is made of.
 pub struct Given { pub now: Breakdown, pub stamp: draw.marks.Stamp, pub is_expanded: bool = false, pub views: Vec<Form> = [], pub is_cell: bool = false }
-/// For `WidgetGiven.data`.
+/// For `WidgetGiven.data`. It has the size in it, so that nothing is looked up beyond its end should a stamp stand for other parts.
 pub fn Given.picture(given: Given, opened: Opened) -> draw.marks.Stamp {
     let digest = draw.marks.Digest.new()
-    draw.marks.Keyed.feed((given.stamp.bits, given.is_expanded, given.is_cell), mut digest)
+    draw.marks.Keyed.feed((given.stamp.bits, given.is_expanded, given.is_cell, given.now.parts.len()), mut digest)
     opened.feed(mut digest)
     digest.stamp()
 }
@@ -274,6 +274,8 @@ priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, mut
     let own = given.now
     let body = room.rect
     let known: Option<Tree> = if last.data == given.stamp { last.tree.try_pop() } else { .None }
+    let is_same = if known is .Some(old) { old.parent.len() == own.parts.len() } else { false }
+    if !is_same { known = .None }
     let tree = known ?? tree_of(own)
     let chosen = own.spec.form
     if is_subject_gone(own, tree, opened) {
