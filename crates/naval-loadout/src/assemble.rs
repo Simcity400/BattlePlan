@@ -248,6 +248,8 @@ impl Leading {
     }
 }
 
+const ADMIRALS_OWN: [Factor; 2] = [Factor::EnemyRetreatChance, Factor::ShipsAtStart];
+
 fn leading(scenery: &Scenery<'_>, side: &Side, commander: &Commander) -> Leading {
     let (content, terrain) = (scenery.content, scenery.setup.conditions.terrain.as_str());
     let mut bonuses = Bonuses::default();
@@ -292,6 +294,9 @@ fn leading(scenery: &Scenery<'_>, side: &Side, commander: &Commander) -> Leading
     let through = |factors: &Factors| {
         let mut held = Factors::default();
         held.add_scaled(factors, share);
+        for factor in ADMIRALS_OWN {
+            held[factor] = factors[factor];
+        }
         held
     };
     for source in &mut bonuses.sources {
