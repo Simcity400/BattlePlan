@@ -76,6 +76,8 @@ the middle of the six runs, and Rust's divided by ours with the smallest and the
 table = [
     "a technique at a start with a filled cache file: 450, 1001, 2.3 times as fast (2.1 to 3.1)",
     "the same technique asked again of its effect (Store.compiled): 32, 43 for a hit in Rust's Cache.get, 1.4 times (1.2 to 1.5)",
+    "slower than Rust, and part of the first row: the texts of both stages with their key alone: 116, 41, 0.35 times (0.31 to 0.38), as ours leaves out what main can't reach first",
+    "slower than Rust: Store.technique asked again without an effect, which works everything out anew: 284, 43, 0.15 times (0.14 to 0.17). No unit asks so; they ask Store.compiled",
     "words for a plain pass: 115, 1095, 9.5 times (6.3 to 10.9); by rows: 185, 5139, 28 times (20 to 31); many sprites: 271, 6097, 23 times (20 to 25)",
     "Compiled.settles, which a frame asks for each sprite: about 0.05 each, alike",
     "streams of 6 vertices: 0.2, 0.7, 3.0 times; 600: 3.6, 13.9, 3.9 times; 60000: 1222, 2122, 1.7 times; without gaps: 865, 2105, 2.4 times; written in 60000 pieces: 2462, 5921, 2.4 times",
