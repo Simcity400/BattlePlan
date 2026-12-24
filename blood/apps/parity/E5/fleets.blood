@@ -195,7 +195,10 @@ priv fn push_terms(ship: u64, task: engine.ship.TaskForceFields, own: Option<eng
                 if last is .Some(before) { terms.differences(before).e5_cells(mut out) } else { out.push(" -") }
                 out.push("\n")
                 if own is .Some(operands) {
-                    say(mut out, "again", try engine.ship.Ship.read_maximum_organisation_from_terms(ship, operands, terms, mut memo))
+                    let again = try engine.ship.Ship.read_maximum_organisation_from_terms(ship, operands, terms, mut memo)
+                    out.push("again")
+                    again.e5_cells(mut out)
+                    if memo.organisation_operands(ship) is .Some(current) { out.push(" ${current.modifier_guard()}\n") } else { out.push(" -\n") }
                     let mine = try engine.ship.Ship.organisation_modifier_guard_matches(operands.modifier_guard(), mut memo)
                     let made_up = try engine.ship.Ship.organisation_modifier_guard_matches(5, mut memo)
                     say_two(mut out, "guard", mine, made_up)
