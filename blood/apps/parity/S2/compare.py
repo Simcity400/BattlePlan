@@ -207,9 +207,9 @@ def wrong_tree(checkout):
 
 def wrongs(rust, exe, part, *arguments):
     """Runs the program with each wrong value alone, `arguments` being its own, with OUT for the folder of answers and CACHE for its cache.
-    `part` is `0-9` for those with these numbers; -1, none on, always comes first."""
+    `part` is `0-9` for those with these numbers; -1, none on, always comes first: what differs then counts for nobody."""
     first, last = map(int, part.split("-"))
-    mine, held = [-1, *range(first, last + 1)], pathlib.Path(exe).read_bytes()
+    mine, held, without = [-1, *range(first, last + 1)], pathlib.Path(exe).read_bytes(), set()
     if held.count(SWITCH.encode()) < 1:
         sys.exit("the program holds no switch")
     found = 0
@@ -219,13 +219,15 @@ def wrongs(rust, exe, part, *arguments):
         own.chmod(0o755)
         subprocess.run([*(["wine"] if sys.platform == "linux" else []), f"./{own}", *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{part}") for one in arguments]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         own.unlink()
-        told = collections.Counter()
+        wrong = set()
         for path in sorted(out.glob("[0-9]*.txt")):
             a, b = lines_of(pathlib.Path(rust) / path.name), lines_of(path)
-            told.update(kind_of(one) for one in a.keys() | b.keys() if a.get(one) != b.get(one))
+            wrong |= {(kind_of(one), path.name, one) for one in a.keys() | b.keys() if a.get(one) != b.get(one)}
         if (out / "vectors.txt").exists():
             a, b = ((folder / "vectors.txt").read_text(encoding="utf8").split("\n") for folder in (pathlib.Path(rust), out))
-            told.update("rules" for x, y in zip(a, b) if x != y)
+            wrong |= {("rules", "", x) for x, y in zip(a, b) if x != y}
+        without = wrong if at < 0 else without
+        told = collections.Counter(kind for kind, _, _ in (wrong if at < 0 else wrong - without))
         what = ", ".join(f"{KINDS.get(kind, kind)} {count}" for kind, count in told.items()) or "nothing"
         if at < 0:
             print(f"none on: {what} differs", flush=True)
