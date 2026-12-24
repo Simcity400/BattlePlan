@@ -2,7 +2,7 @@
 namespace glyph.outline
 
 @derive(Copy, Eq)
-priv enum Format { None, Segments, Groups, Constant }
+enum Format { None, Segments, Groups, Constant }
 
 @derive(Copy)
 pub struct Characters {
@@ -162,4 +162,46 @@ priv fn own_glyph(map: [u8], list: u64, character: u32) -> u32 fails { Broken } 
         else { return u16_at(map, list + 7 + i * 5)?.to_u32() }
     }
     fail Broken {}
+}
+
+/// Hands over every character and its glyph, in the font's order.
+fn Font.each_character(font: Font, take: (u32, u32) -> () from { take }) {
+    let map = font.characters.map
+    let past: u32 = 0
+    match font.characters.format {
+        .Segments => {
+            let count = (u16_at(map, 6) ?? 0).to_u64() / 2
+            let (ends, starts) = (14u64, 16 + count * 2)
+            for i in 0..count {
+                let start = std.num.max((u16_at(map, starts + i * 2) ?? { return }).to_u32(), past)
+                let end = std.num.max((u16_at(map, ends + i * 2) ?? { return }).to_u32() + 1, past)
+                let step = u16_at(map, starts + count * 2 + i * 2) ?? { return }
+                let range = (u16_at(map, starts + count * 4 + i * 2) ?? { return }).to_u64()
+                for c in start..end {
+                    let one: u16 = if range == 0 { c.to_u16().wrapping_add(step) } else {
+                        let at = (range / 2 + (c - start).to_u64()).saturating_sub(count - i)
+                        let raw = u16_at(map, starts + count * 6 + at * 2) ?? 0
+                        if raw == 0 { 0 } else { raw.wrapping_add(step) }
+                    }
+                    if one != 0 { take(c, one.to_u32()) }
+                }
+                past = end
+            }
+        }
+        .Groups => {
+            let count = (u32_at(map, 12) ?? 0).to_u64()
+            let _ = part(map, 16, count * 12) ?? { return }
+            for i in 0..count {
+                let at = 16 + i * 12
+                let (first, last, glyph) = (u32_at(map, at) ?? 0, u32_at(map, at + 4) ?? 0, u32_at(map, at + 8) ?? 0)
+                let end = std.num.min(first.to_u64() + font.glyphs.saturating_sub(glyph).to_u64(), std.num.min(last.to_u64() + 1, 0x10_ffff)).to_u32()
+                for c in std.num.max(first, past)..std.num.max(end, std.num.max(first, past)) {
+                    let one = glyph.wrapping_add(c - first)
+                    if one != 0 { take(c, one) }
+                }
+                past = end
+            }
+        }
+        _ => {}
+    }
 }
