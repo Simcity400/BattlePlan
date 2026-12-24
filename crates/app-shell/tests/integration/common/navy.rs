@@ -1102,6 +1102,7 @@ const MADE_UP: &str = "generic_zz_clerk_army_chief";
 const TRAINED_AT: u32 = 3;
 const SLOWED_AT: u32 = 4;
 const SHIP_DAMAGE: u8 = 11;
+const SHIP_MEDALS: u8 = 3;
 
 struct Afloat {
     ship: u64,
@@ -1119,6 +1120,8 @@ const FLEET: [Afloat; 5] = [
 ];
 const LATE: u64 = 23;
 const DAMAGED: [(u64, i32); 2] = [(21, 0), (22, SEEN_AFTER)];
+const DECORATED: u64 = 22;
+pub const RECORDED_MEDAL: i64 = 5_625;
 pub const PART_HITS: u32 = 1;
 pub const RECORDED_FUEL: i64 = SCALE / 4;
 pub const PART: &str = "zz_magazine";
@@ -1375,16 +1378,14 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                         live_ship: 1,
                         weapon_context: NavalShipWeaponContext {
                             fuel: [RECORDED_FUEL, SCALE],
-                            sources: if damaged(held) {
-                                vec![NavalShipModifierSource {
-                                    scope: SHIP_DAMAGE,
-                                    weights: [i64::from(PART_HITS), 0],
-                                    terms: vec![NavalShipModifierTerm { key: SLOWED_AT, raw: -13_000, ..Default::default() }],
-                                    ..Default::default()
-                                }]
-                            } else {
-                                Vec::new()
-                            },
+                            sources: [
+                                (held.ship == DECORATED).then_some((SHIP_MEDALS, 0, TRAINED_AT, RECORDED_MEDAL)),
+                                damaged(held).then_some((SHIP_DAMAGE, i64::from(PART_HITS), SLOWED_AT, -13_000)),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .map(|(scope, hits, key, raw)| NavalShipModifierSource { scope, weights: [hits, 0], terms: vec![NavalShipModifierTerm { key, raw, ..Default::default() }], ..Default::default() })
+                            .collect(),
                             ..Default::default()
                         },
                         ..Default::default()

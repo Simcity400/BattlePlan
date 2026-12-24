@@ -378,7 +378,7 @@ impl<'a> Quarters<'a> {
                         held.count += 1;
                         held.names.push(name);
                     }
-                    None => groups.push(Group { design: at, count: 1, strength: SCALE, organisation: SCALE, crew: SCALE, experience, names: vec![name], damage: BTreeMap::new(), pride: ship.pride, medals: BTreeSet::new(), harm: None }),
+                    None => groups.push(Group { names: vec![name], pride: ship.pride, ..Group::fresh(at, 1, experience) }),
                 }
             }
             if !groups.is_empty() {

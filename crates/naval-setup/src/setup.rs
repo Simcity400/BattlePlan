@@ -108,8 +108,29 @@ pub struct Group {
     pub pride: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub medals: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub medal_bonuses: BTreeMap<String, i64>,
     #[serde(skip)]
     pub harm: Option<Harm>,
+}
+
+impl Group {
+    pub fn fresh(design: usize, count: u32, experience: i64) -> Self {
+        Self {
+            design,
+            count,
+            strength: SCALE,
+            organisation: SCALE,
+            crew: SCALE,
+            experience,
+            names: Vec::new(),
+            damage: BTreeMap::new(),
+            pride: false,
+            medals: BTreeSet::new(),
+            medal_bonuses: BTreeMap::new(),
+            harm: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

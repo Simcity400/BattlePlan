@@ -210,7 +210,6 @@ pub struct Air<'a> {
     planes: [Vec<i32>; 2],
     pilots: [Vec<Pilot>; 2],
     flights: [Vec<Flight>; 2],
-    joined: [i32; 2],
     searched: [i64; 2],
     pub lost: [i32; 2],
     pub logs: [Vec<Log>; 2],
@@ -221,7 +220,7 @@ impl<'a> Air<'a> {
         let planes = [0, 1].map(|side: usize| wings.sides[side].iter().map(|wing| wing.planes).collect());
         let pilots = [0, 1].map(|side: usize| wings.sides[side].iter().map(|wing| wing.ace.map_or(Pilot::Unproven, Pilot::Ace)).collect());
         let flights = [0, 1].map(|side: usize| flights(&wings.sides[side]));
-        Self { rules, wings, phase, attacker, hours: 0, darkness: 0, traffic_change: 0, strike_change: 0, fight_change: [0; 2], planes, pilots, flights, joined: [0; 2], searched: [0; 2], lost: [0; 2], logs: [0, 1].map(|side: usize| vec![Log::default(); wings.sides[side].len()]) }
+        Self { rules, wings, phase, attacker, hours: 0, darkness: 0, traffic_change: 0, strike_change: 0, fight_change: [0; 2], planes, pilots, flights, searched: [0; 2], lost: [0; 2], logs: [0, 1].map(|side: usize| vec![Log::default(); wings.sides[side].len()]) }
     }
 
     fn embarked(&self, side: usize, ship: usize) -> i64 {
@@ -411,11 +410,10 @@ impl<'a> Air<'a> {
         gone
     }
 
-    fn may_join(&self, side: usize, strength: i64) -> i32 {
+    fn may_join(&self, strength: i64) -> i32 {
         let daily = i64::from(self.hours / 24) * self.rules.joining_planes_daily + SCALE;
         let grown = scaled(daily, scaled(strength, self.rules.joining_planes)) / SCALE;
-        let most = i32::try_from(grown).unwrap_or(i32::MAX).max(self.rules.least_joining_planes);
-        (most - self.joined[side]).max(0)
+        i32::try_from(grown).unwrap_or(i32::MAX).max(self.rules.least_joining_planes)
     }
 }
 
@@ -644,7 +642,7 @@ impl Battle<'_> {
         flight.carrier.or_else(|| self.air.wings.sides[side][flight.wings[0]].base.filter(here))
     }
 
-    fn joins_from_land(&mut self, side: usize, at: usize, strength: i64) -> bool {
+    fn joins_from_land(&mut self, side: usize, at: usize, places: &mut i32) -> bool {
         let wings = self.air.wings;
         let wing = &wings.sides[side][self.air.flights[side][at].wings[0]];
         let told = wing.told(self.hours);
@@ -653,7 +651,7 @@ impl Battle<'_> {
         }
         let found = (SCALE + scaled(wing.night_flying, self.air.darkness)).clamp(LEAST_CHANCE, SCALE);
         let (first_wing, hours) = (self.air.flights[side][at].wings[0], self.air.hours);
-        let room = self.air.may_join(side, strength);
+        let room = *places;
         let met = wing.interception(hours);
         let free = met.map_or_else(|| self.air.flying(side, at), |held| if room > held.places { held.places } else { held.free });
         let first = self.air.flights[side][at].joined.is_none();
@@ -661,7 +659,7 @@ impl Battle<'_> {
         if admitted || (first && told.is_some()) {
             let taken = room.min(free);
             let let_in = self.air.getting_through(side, first_wing, free.into()).unwrap_or(wing.let_in);
-            self.air.joined[side] += taken;
+            *places -= taken;
             let flight = &mut self.air.flights[side][at];
             flight.joined.get_or_insert(self.hours);
             flight.places = if taken > 0 { taken } else { i32::MAX };
@@ -721,6 +719,7 @@ impl Battle<'_> {
             .filter(|(member, ship)| ship.role != Role::Convoy && !matches!(member.phase, Phase::Away | Phase::Escaped | Phase::Sunk))
             .map(|(member, _)| member.hull.strength)
             .sum();
+        let mut places = self.air.may_join(strength);
         let mut struck = false;
         for at in self.air.by_entry(side) {
             let flying = self.air.flying(side, at);
@@ -739,7 +738,7 @@ impl Battle<'_> {
                     let readiness = self.air.sortie(side, at, &self.members[side][carrier], bonuses).clamp(0, SCALE);
                     i32::try_from(rounded(i64::from(flying) * readiness)).unwrap_or(0)
                 }
-                None if self.joins_from_land(side, at, strength) => flying,
+                None if self.joins_from_land(side, at, &mut places) => flying,
                 None => continue,
             };
             if planes < 1 {

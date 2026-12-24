@@ -134,7 +134,7 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
         (format!("{name}: Ordered Out After"), ordered_out.map_or_else(|| "Never".into(), |hours| format!("{hours} hours"))),
         (format!("{name}: Repair Priority"), format!("{repair:?}")),
     ];
-    for Group { design, count, strength, organisation, crew, experience, names: _, damage, pride, medals, harm: _ } in ships {
+    for Group { design, count, strength, organisation, crew, experience, names: _, damage, pride, medals, medal_bonuses, harm: _ } in ships {
         let ship = format!("{name}: {}", designs.get(*design).map_or(NONE, |design| design.name.as_str()));
         out.push((format!("{ship} Strength"), share(*strength)));
         out.push((format!("{ship} Organisation"), share(*organisation)));
@@ -144,6 +144,7 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
         if !medals.is_empty() {
             out.push((format!("{ship} Medals"), medals.iter().map(|medal| catalogue.named(medal)).collect::<Vec<_>>().join(", ")));
         }
+        out.extend(medal_bonuses.iter().map(|(name, value)| (format!("{ship} Medals: {}", catalogue.label(name)), wording::signed(*value))));
         for (part, hits) in damage {
             let title = catalogue.parts.iter().find(|held| held.key == *part).map_or(part, |held| &held.name);
             out.push((format!("{ship}: {title}"), hits.to_string()));

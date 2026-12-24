@@ -353,11 +353,17 @@ fn medals_headquarters_and_support_ships_each_make_a_fleet_fight_better() {
     };
     let (even, _) = lead("even", &|_| ());
     let (decorated, _) = lead("decorated", &|nation| nation["forces"][0]["ships"][0]["medals"] = json!([navy::MEDAL]));
+    let (prized, _) = lead("prized", &|nation| {
+        nation["forces"][0]["ships"][0]["medals"] = json!([navy::MEDAL]);
+        nation["bonuses"] = json!({ "own_bonuses": { "unit_medal_effectiveness": -25_000 } });
+    });
+    let (remembered, _) = lead("remembered", &|nation| nation["forces"][0]["ships"][0]["medal_bonuses"] = json!({ "naval_damage_factor": 52_500 }));
     let admiral = |level: i32| json!([{ "attack": 1, "defence": 1, "maneuvering": 1, "coordination": level }]);
     let (directed, report) = lead("directed", &|nation| nation["headquarters"] = admiral(3));
     let (unskilled, _) = lead("unskilled", &|nation| nation["headquarters"] = admiral(1));
     let ((one, _), (four, _)) = (lead("one", &tenders(1)), lead("four", &tenders(4)));
     assert!(decorated > even + 0.2, "a medal counts for the ships that hold it: {decorated} against {even}");
+    assert!(prized < decorated && prized == remembered, "a medal is worth less in a country that cheapens medals, and what a recorded ship's medals gave counts as it was: {prized} and {remembered} against {decorated}");
     assert!(directed > even + 0.2 && (unskilled - even).abs() < 0.05, "a headquarters gives what its admiral's skills give: {directed} and {unskilled} against {even}");
     let terms = classes(&report, 0)[0]["terms"].as_array().unwrap();
     assert!(terms.iter().flat_map(|term| term["sources"].as_array().unwrap()).any(|held| held[0] == "headquarters" && held[2] == 70_000), "the headquarters is listed: {terms:#?}");
@@ -596,6 +602,15 @@ fn a_wing_from_land_joins_whole_while_a_place_is_free_and_seldom_finds_a_battle_
     assert!(large > 1.0 && small > large * 1.3, "an ace steadies a small wing more than a large one: {small} against {large}");
     let [never, late, brief, all] = [json!({ "joins": 9_999 }), json!({ "joins": 5 }), json!({ "joins": 0, "leaves": 5 }), json!({ "joins": 0 })].map(|told| struck("told", &[2000], told, false));
     assert!(never == 0.0 && late > 0.0 && brief > 0.0 && all > late * 1.1 && all > brief * 1.1, "a recorded wing attacks from the hour it joined until it stood down: {never}, {late}, {brief}, {all}");
+    let [kept, freed] = [json!(9_999), json!(5)].map(|leaves| {
+        let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
+        let wing = |attack: i64, joins: Value, leaves: Value| json!({ "name": "Kite", "planes": 2000, "fighter": false, "carrier": false, "joins": joins, "leaves": leaves, "strike_attack": attack, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE });
+        battle["sides"][0]["nations"][0]["planes"] = json!([wing(SCALE / 100, json!(0), leaves), wing(SCALE, Value::Null, Value::Null)]);
+        battle["conditions"]["sunrise"] = json!(0);
+        battle["conditions"]["sunset"] = json!(24);
+        number(&bench.run("freed", &battle)["sides"][0]["dealt"][4])
+    });
+    assert!(freed > kept * 10.0, "places are given out again for every strike, so a wing gets in once the one before it has gone home: {freed} against {kept}");
     let [ashore, home] = [Value::Null, json!("Perch 1")].map(|ship| struck("home", &[350], json!({ "aboard": ship }), false));
     assert!(home > ashore * 1.2, "a wing whose own carrier is in the battle hits as hard as from its deck: {home} against {ashore}");
 }
@@ -1393,6 +1408,8 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!((&setup["sides"][0]["disengages"], &setup["sides"][1]["disengages"]), (&Value::Null, &json!([navy::RIVAL_DISENGAGES + 1])), "a side whose waiting ships all flee at once, none of them any farther, was told to disengage after that hour's fight");
     let damage: Vec<_> = forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).map(|group| &group["damage"]).filter(|damage| **damage != json!({})).collect();
     assert_eq!(damage, [&json!({ (navy::PART): navy::PART_HITS })], "a ship that was already damaged starts with the parts that were hit, and one hit later starts whole");
+    let medals: Vec<_> = forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).filter_map(|group| Some((&group["names"], group.get("medal_bonuses")?))).collect();
+    assert_eq!(medals, [(&json!(["Zed Wren"]), &json!({ "naval_damage_factor": navy::RECORDED_MEDAL }))], "a ship keeps what its medals gave it");
     assert_eq!(admiral["rests"], navy::ADMIRAL_RESTS, "an admiral new to the fleet gives nothing until the hour they did: {admiral:#}");
     assert!(wins(&report).iter().sum::<f64>() > 0.0, "the battle is fought: {:#}", report["wins"]);
 

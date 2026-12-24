@@ -54,10 +54,23 @@ pub struct Bonuses {
 
 impl Bonuses {
     fn add(&mut self, origin: Origin, key: &str, modifiers: &Modifiers) {
-        for held in modifiers.values.iter().filter(|held| Factors::named(&held.name).is_none()) {
-            *self.others.entry(held.name.to_ascii_lowercase()).or_default() += held.value;
-        }
+        self.add_others(modifiers);
         self.add_factors(origin, key, gathered(modifiers));
+    }
+
+    fn add_others(&mut self, modifiers: &Modifiers) {
+        for held in modifiers.values.iter().filter(|held| Factors::named(&held.name).is_none()) {
+            self.add_other(&held.name, held.value);
+        }
+        modifiers.children.iter().for_each(|child| self.add_others(child));
+    }
+
+    fn add_other(&mut self, name: &str, value: i64) {
+        *self.others.entry(name.to_ascii_lowercase()).or_default() += value;
+    }
+
+    fn strength(&self, name: &str) -> i64 {
+        self.others.get(name).copied().unwrap_or(0) + SCALE
     }
 
     fn add_factors(&mut self, origin: Origin, key: &str, factors: Factors) {
@@ -192,7 +205,10 @@ pub fn nation_bonuses(content: &Content, nation: &Nation) -> Bonuses {
             continue;
         };
         let mut sum = Factors::default();
-        held.modifiers.iter().for_each(|block| sum.add(&gathered(block)));
+        for block in &held.modifiers {
+            sum.add(&gathered(block));
+            bonuses.add_others(block);
+        }
         bonuses.aims(&held);
         bonuses.add_factors(Origin::Spirit, token, sum);
     }
@@ -201,9 +217,10 @@ pub fn nation_bonuses(content: &Content, nation: &Nation) -> Bonuses {
             bonuses.aims(&held);
         }
         let mut sum = Factors::default();
-        for (name, value) in values {
-            if let Some(factor) = Factors::named(name) {
-                sum[factor] += value;
+        for (name, &value) in values {
+            match Factors::named(name) {
+                Some(factor) => sum[factor] += value,
+                None => bonuses.add_other(name, value),
             }
         }
         bonuses.add_factors(Origin::Spirit, token, sum);
@@ -828,12 +845,11 @@ struct Aids {
 impl Aids {
     fn of(&mut self, content: &Content, nation: usize, bonuses: &Bonuses, hull: &str) -> Vec<(usize, i64)> {
         let supports = content.units.supports.get(&hull.to_ascii_lowercase()).into_iter().flatten();
-        let other = |name: String| bonuses.others.get(&name).copied().unwrap_or(0) + SCALE;
         let found = supports.map(|(name, amount)| {
             let at = *self.known.entry((nation, name.clone())).or_insert_with(|| {
                 let mut effect = Factors::default();
-                effect.add_scaled(&content.fixed(name), other(format!("{name}_factor")));
-                self.given.push(Support { effect, growth: other(format!("{name}_value_factor")) });
+                effect.add_scaled(&content.fixed(name), bonuses.strength(&format!("{name}_factor")));
+                self.given.push(Support { effect, growth: bonuses.strength(&format!("{name}_value_factor")) });
                 self.given.len() - 1
             });
             (at, *amount)
@@ -927,8 +943,9 @@ impl Command<'_> {
                     factors.add(&content.fixed("pride_of_the_fleet"));
                 }
                 for medal in group.medals.iter().filter_map(|medal| content.medals.get(medal)) {
-                    factors.add(&gathered(&medal.ship));
+                    factors.add_scaled(&gathered(&medal.ship), self.bonuses.strength("unit_medal_effectiveness"));
                 }
+                factors.add(&named(&group.medal_bonuses));
                 Ship {
                     name,
                     design: u32::try_from(group.design).unwrap_or(0),
