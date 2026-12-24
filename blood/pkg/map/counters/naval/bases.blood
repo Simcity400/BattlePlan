@@ -1,0 +1,100 @@
+/// Air bases, launch sites, gun emplacements and radars of an hour, and what else stands on the ground with an icon of its own: naval bases,
+/// headquarters, facilities and strategic locations (bases.rs, naval_repairs.rs, air_volunteers.rs).
+///
+/// Two results, because they change at different times: planes come and go every hour, naval bases hardly ever.
+namespace map.counters.naval
+
+/// What is known of the planes on a site. A `None` says that the recording does not tell.
+@derive(Copy, Eq, Default)
+pub struct SiteCount {
+    pub planes: i64
+    pub capacity: i32
+    /// Whether the country that looks may use it, so that the icon tells more than that it is there.
+    pub open: bool
+    /// Whether wings of the country that looks, any planes at all, or wings of others are there.
+    pub stationed: Option<bool>
+    pub occupied: Option<bool>
+    pub foreign: Option<bool>
+}
+
+/// All sites of one kind in one state. The game draws them as one icon.
+@derive(Copy, Eq)
+pub struct AirSite {
+    pub state: u32
+    pub kind: map.base.SiteKind
+    pub count: SiteCount
+    /// Places in `AirSites.bases`.
+    pub bases: map.gui.files.Span
+}
+
+/// Everything on the map that planes, rockets and guns start from, and the radars. Nothing in it depends on the camera.
+pub struct AirSites {
+    /// By state and kind.
+    pub sites: Vec<AirSite>
+    /// The numbers of the bases, site by site.
+    pub bases: Vec<u64>
+    /// The states whose radar is drawn, in rising order.
+    pub radars: Vec<u32>
+    pub radar_notes: Vec<str>
+    /// Provinces with an icon of a site that nobody holds, and those of which the recording does not tell who does.
+    pub unheld: Vec<u32>
+    pub untold: Vec<u32>
+    /// Whether all bases and all wings were recorded.
+    pub all_bases: bool
+    pub all_wings: bool
+}
+pub fn AirSites.nothing() -> AirSites { AirSites { sites: [], bases: [], radars: [], radar_notes: [], unheld: [], untold: [], all_bases: false, all_wings: false } }
+pub fn AirSites.reads() -> Vec<record.file.Column> { sys.missing() }
+/// Needs the layer `Vision`.
+pub fn AirSites.build(mut out: AirSites, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// The site of a kind in a state.
+pub fn AirSites.find(made: AirSites, state: u32, kind: map.base.SiteKind) -> Option<AirSite> { sys.missing() }
+
+/// The icon of a naval base.
+@derive(Eq)
+pub struct NavalBaseIcon {
+    pub province: u32
+    /// The frame of its picture: whether it is known, whose it is and whether ships are seen in it.
+    pub frame: u32
+    pub enabled: bool
+    /// How full its docks are. Nothing where the country that looks may not know, an `Err` where the recording does not tell.
+    pub capacity: Result<Option<record.derive.naval.Capacity>, str>
+}
+
+/// The icon of a naval headquarters, a facility or a strategic location. `sprite` is the name of its picture, empty for a headquarters.
+@derive(Eq)
+pub struct PlaceIcon { pub province: u32, pub place: [f32; 3], pub sprite: str }
+
+/// What a host of volunteers from the country that looks allows, by its slot: the divisions that are there, and how many wings may come.
+@derive(Eq)
+pub struct WingAllowance { pub host: u32, pub sent: i32, pub allowed: Result<i32, str> }
+
+pub struct Installations {
+    /// By province.
+    pub naval_bases: Vec<NavalBaseIcon>
+    pub headquarters: Vec<PlaceIcon>
+    pub facilities: Vec<PlaceIcon>
+    pub locations: Vec<PlaceIcon>
+    pub allowances: Result<Vec<WingAllowance>, str>
+    /// Why icons are missing: the line of the report without its count, and the count.
+    pub gaps: Vec<(str, u64)>
+}
+pub fn Installations.nothing() -> Installations { Installations { naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), gaps: [] } }
+pub fn Installations.reads() -> Vec<record.file.Column> { sys.missing() }
+/// Needs the layer `Vision`.
+pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The wings on the bases and carriers in view, for the mode of strategic air alone (air_grid.rs). In every other mode it is empty.
+pub struct WingGrids {
+    /// By number of the base. Of a carrier it is the air base on board.
+    bases: Vec<(u64, map.gui.files.Span)>
+    /// The numbers of the wings, base by base, in the order of the base's list.
+    pub wings: Vec<u64>
+    pub refused: Vec<(u64, str)>
+}
+pub fn WingGrids.nothing() -> WingGrids { WingGrids { bases: [], wings: [], refused: [] } }
+pub fn WingGrids.reads() -> Vec<record.file.Column> { sys.missing() }
+/// Needs the layer `Vision`. It asks for the mode and the ground in view.
+pub fn WingGrids.build(mut out: WingGrids, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// The wings of the country that looks on a base. Fails with the reason why they are not drawn.
+pub fn WingGrids.on_base(made: WingGrids, base: u64) -> [u64] from { made } fails { map.hour.Withheld } { sys.missing() }

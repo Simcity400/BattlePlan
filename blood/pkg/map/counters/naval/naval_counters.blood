@@ -1,4 +1,12 @@
-/// The windows of counters at sea, of bases and air missions. Unit M17 writes it.
+/// The windows of counters at sea, of bases and air missions (crates/viewer-counters-naval).
+///
+/// Three steps, and only the first one reads the hour:
+/// 1. **Results of an hour:** `SeaForces`, `AirSites`, `Installations`, `SeaBattles`, `SeaMissions`, `SeaAreas`, `AirMissions` and `WingGrids`.
+///    Each has the form of a layer (`nothing`, `reads`, `build`), so that a layer holds one or two of them and hands its call on. A result says
+///    who stands where and what is known of him. It knows neither what somebody picked nor how icons are grouped.
+/// 2. **Windows of a picture:** `SiteWindows`, `SeaWindows` and `AirWindows` turn the results into windows of the game, keep them from picture to
+///    picture, and paint them into the painter's batch. They never read a column.
+/// 3. **Cards:** what the pointer finds lies in `SeaHits`. The text of a card is made when somebody asks for it (cards.blood).
 namespace map.counters.naval
 
 /// What it holds of the game's files, and on the card.
@@ -11,3 +19,7 @@ pub fn NavalCounters.programs(given: map.world.LoadGiven) -> Vec<map.world.Progr
 
 /// Gives back what it holds on the card.
 pub fn NavalCounters.release(part: NavalCounters) needs { wgpu.Gpu } { sys.missing() }
+
+/// The sprites that these windows are given by name, so that the first picture has them: missions, results of battles, signs of carriers,
+/// facilities and strategic locations. Those that the windows of `MAP_WINDOWS` name themselves are not among them. For M12's `wanted_at_first`.
+pub fn want_sprites(interface: map.gui.files.Interface, mut wanted: map.gui.sprites.Wanted) { sys.missing() }
