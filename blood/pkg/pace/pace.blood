@@ -1,0 +1,120 @@
+/// Times what a program does when `perf/pace.py` asks for it, on a computer that others use at the same time.
+///
+/// `pace.py` runs a program of the Rust app and ours side by side and lets one of them work at a time: it writes a line
+/// `turn OPERATION INPUT WARM COUNT EXTRA FLAGS AFTER` to one, waits for the answer, then asks the other. A program does
+///
+///     while pace.next() is .Some(turn) {
+///         for _ in 0..turn.rounds {
+///             pace.start()
+///             work()
+///             pace.stop()
+///             pace.answer(digest of what came out)
+///             pace.behind(hours between what is shown and what was asked)
+///         }
+///     }
+///
+/// and prints nothing itself. Of a round the harness keeps the cycles that this thread really ran, which do not grow while
+/// others have the processor, the cycles of all threads, and the time that passed. The answers of both sides must be equal, or
+/// the comparison counts for nothing.
+///
+/// `EXTRA` nanoseconds of work are added inside the clock on request, behind everything else and in a stage of their own, to
+/// see that the method finds them again. How many steps they take is worked out from the shortest of 300 tries by the
+/// computer's clock, so it does not rest on the cycles that are being tested. How many cycles a second has is what nine in ten
+/// of the tries stay below: whoever is disturbed counts too few and never too many.
+///
+/// `FLAGS` is a sum. 1: the threads are counted one by one at `start`, at every `mark` and at `stop`. A mark stands where
+/// everything before it is finished and nothing after it has begun, also before and after every wait. For each stage between
+/// two marks that gives the cycles of the busiest thread and of all, the timers that were waited for and the time that passed:
+/// what a computer with free cores would need. Counting lies between the stages and in none of them; what is left of it in a
+/// stage is below two microseconds. A thread that ends within a stage is counted as it ends; on Linux itself such threads
+/// cannot be told apart and count as one. 2: before each round the processor's cache is filled with something else, three
+/// times its size. 4: `settled`.
+///
+/// What the other threads do between the rounds, and for `AFTER` milliseconds behind the last, is kept as work outside the
+/// clock. Work of known size, which shows that all of this counts right, is done by the harness itself: `pace.next` sees to the
+/// lines that ask for it, so every program that holds the harness can be tried, the finished app too.
+namespace pace
+
+pub shareable extern service Harness {
+    priv fn open() -> i32 = "pace_open"
+    priv fn next() -> i32 = "pace_next"
+    priv fn operation() -> u32 = "pace_operation"
+    priv fn input() -> u32 = "pace_input"
+    priv fn rounds() -> u32 = "pace_rounds"
+    priv fn settled() -> i32 = "pace_settled"
+    priv fn start() = "pace_start"
+    priv fn mark() = "pace_mark"
+    priv fn timer(ns: u64) = "pace_timer"
+    priv fn stop() = "pace_stop"
+    priv fn answer(digest: u64) = "pace_answer"
+    priv fn behind(hours: u32) = "pace_behind"
+    priv fn card(from: u64, to: u64, ns_a_tick: f64) = "pace_card"
+}
+
+/// What `pace.py` asks for.
+@derive(Copy, Eq)
+pub struct Turn {
+    pub operation: u32
+    pub input: u32
+    /// How often to do it. The first ones only warm up; the harness leaves them out by itself.
+    pub rounds: u32
+}
+
+/// Says hello. Everything that asks Windows for a function by its name happens here or under no lock: a thread that ends holds
+/// the lock of the loader while the harness notes it. False where the clock of a thread stands still: then nothing can be timed.
+pub fn open() -> bool needs { Harness } { Harness.open() != 0 }
+
+/// The next thing to do, or none when `pace.py` is done or gone.
+pub fn next() -> Option<Turn> needs { Harness } {
+    if Harness.next() == 0 { return .None }
+    .Some(Turn { operation: Harness.operation(), input: Harness.input(), rounds: Harness.rounds() })
+}
+
+pub fn start() needs { Harness } { Harness.start() }
+pub fn mark() needs { Harness } { Harness.mark() }
+
+/// The stage that runs now ended because a timer did that was asked for `ns`, and not because work was finished. No free core
+/// makes that shorter, so it counts for at least so long.
+pub fn timer(ns: u64) needs { Harness } { Harness.timer(ns) }
+
+pub fn stop() needs { Harness } { Harness.stop() }
+
+/// What came out of the round that ended last. Working it out is not timed. A round in which nothing came out has no answer,
+/// and a comparison in which nobody ever answers counts for nothing.
+pub fn answer(digest: u64) needs { Harness } { Harness.answer(digest) }
+
+/// How far the hour that the round shows lies from the one that was asked for, the farthest of all that is visible: 0 for the
+/// exact picture. Said after every round of an operation that could show another hour. Only exact rounds have to answer alike.
+pub fn behind(hours: u32) needs { Harness } { Harness.behind(hours) }
+
+/// Whether the rounds of this turn may take as long as they like and have to end with the exact picture. Asked for when Rust
+/// showed other hours: then this is what the frames of both sides are held against. Nothing is timed then.
+pub fn settled() -> bool needs { Harness } { Harness.settled() != 0 }
+
+/// The card's own clock before and after the work of the round that ended last.
+pub fn card(from: u64, to: u64, ns_a_tick: f64) needs { Harness } { Harness.card(from, to, ns_a_tick) }
+
+@overflow(wrap)
+priv fn mix(value: u64) -> u64 {
+    let x = (value ^ (value >> 30)) * 0xbf58_476d_1ce4_e5b9
+    let y = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    y ^ (y >> 31)
+}
+
+/// Adds a number to a digest.
+@overflow(wrap)
+pub fn folded(digest: u64, value: u64) -> u64 { mix((digest * 0x9e37_79b9_7f4a_7c15) ^ value) }
+
+/// A digest of bytes. The Rust programs have the same.
+pub fn hash(bytes: [u8]) -> u64 {
+    let digest = folded(0, bytes.len())
+    let whole = bytes.len() & ~7u64
+    let at: u64 = 0
+    while at < whole {
+        digest = folded(digest, std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    let last: u64 = 0
+    for i in 0..bytes.len() - whole { last |= bytes[whole + i].to_u64() << (8 * i) }
+    folded(digest, last)
+}

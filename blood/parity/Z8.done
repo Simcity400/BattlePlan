@@ -1,0 +1,47 @@
+Unit Z8: the timing harness (blood/pkg/pace, perf/pace.py, perf/operations.toml, perf/alone.py)
+commit     929b6c42b3 on blood/Z8 for the self-test, the last seven wrong values and opening Spain. f67d086105 for the other pairs
+           and wrong values: only two lookups in Windows changed after it. cd6511416a for the 8 columns and the free cores: added
+           work was no stage of its own in a chain yet, which touches neither. blood/R3 (70634aa65a) and blood/X1 (10a2cc6a8d) are
+           merged in, t3/rewrite-repo-in-blood-1 last at 9b1705fcaa; the answers were compared again after that merge
+reference  19f46a0997, built by blood/apps/parity/Z8/oracle/build.py with the app's own reader, PNG library, allocator and wgpu
+compiler   the pin of blood/toolchain/pin.toml, programs with FRESH=1. Our patched compiler accepts the whole tree and runs the tests
+reader     nobody yet
+
+KNOWN WORK
+python perf/pace.py prove --card --program COMMAND, for the Blood and the Rust program, on this computer while it was full
+    32 of 32 checks each: "the harness counts right"
+    two units of work 2.00 of one; 200 us added read as 200.3 and 199.9; 256 MiB on the card read as 256.000
+    1,000 made-up runs: the 95 percent interval holds the true ratio in 95.3 percent
+Under Wine on a full machine the bounds on time are missed by a few percent, because the clock there counts nanoseconds.
+
+PAIRS on this computer, others beside them all the time. Ratio of Blood to Rust [95 percent interval]; control Rust to Rust
+    a small PNG, 436x24, thread               2.091 [2.072, 2.109]   control 1.000 [0.993, 1.008]   10 us read as 10.4 and 10.7
+    a PNG of a window, 0.9 MB, thread         1.870 [1.859, 1.880]   control 1.007 [0.999, 1.014]
+    8 columns at an hour, small, thread       6.308 [6.230, 6.387]   control 0.997 [0.986, 1.009]   Rust from its cache, ours from the file
+    opening and an hour, small, chain         0.886 [0.865, 0.908]   control 0.990 [0.979, 1.002]
+    opening and an hour, Spain, process       0.948 [0.939, 0.957]   control 0.996 [0.990, 1.002]
+    400 layers on the card, card              1.001 [0.997, 1.005]   control 1.002 [0.998, 1.006]   a tenth more layers read back
+In each the answers of every round were equal and the added work was read back, on both sides.
+
+ANSWERS
+168 of 168 equal: every value of 99 and of 346 columns at 20 hours of fixture8 and of long8, once by opening the recording and once
+from kept sections, and every pixel of two pictures
+
+FREE CORES
+perf/alone.py, a Boat machine of its own held to four of its eight cores: opening Spain and reading the far columns at an hour
+takes Rust 31.5 ms at the median and 42.9 at the 95th, Blood 38.4 and 47.1. The time that passed was 0.98 to 1.71 times the chain
+
+WRONG VALUES
+39, 21 in one build of the program behind a number each, 13 in perf/pace.py and 5 in perf/operations.toml: every one was found
+
+TESTS
+python tools/blood.py test pkg/pace
+    ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+so also with PATCHED=1, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic. check: ok. lint: 0 findings.
+
+NOT PROVED
+Two runs by the chain on Spain did not count. Opening it, 336 pairs in 25 minutes: control 1.011 [0.995, 1.026] holds, but the
+1.27 ms added to Rust were read as 1.42 [1.24, 1.60]; Blood to Rust 1.077 [1.050, 1.104]. The far columns from kept sections, 192
+pairs: control 0.990 [0.968, 1.013]. Which of Rust's threads does how much changes from round to round, so its chain scatters.
+None of the 59 operations was timed whole in Blood: the app does not exist yet. The Rust app has not been linked with pace.c (T4).
+catch_unwind: the harness's Rust original, measure.rs, has none.

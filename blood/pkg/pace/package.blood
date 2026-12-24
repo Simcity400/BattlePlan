@@ -1,0 +1,8 @@
+/// The clock of the speed gate. The Rust programs are built with the same file, so both sides are timed by the same code.
+Package {
+    name: "pace"
+    ffi: Ffi {
+        symbols: ["pace_*"]
+        common: Link { c_sources: ["native/pace.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+    }
+}

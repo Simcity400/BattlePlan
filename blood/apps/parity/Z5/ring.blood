@@ -103,13 +103,13 @@ priv fn coming_back(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio
 const FAILED_FRAMES: u64 = 200
 const MIB: u64 = 1 << 20
 
-/// A frame that cannot be finished, because it copies past the end, or only not sent, because `open` is.
+/// A frame that cannot be finished, because it copies past the end of any target of up to a MiB, or only not sent, because `open` is.
 priv fn record_wrongly(card: wgpu.Card, mut ring: wgpu.Ring, open: wgpu.Span, target: wgpu.Buffer, late: bool) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let piece = ring.take(card, MIB)?
     errdefer ring.give_back(move piece)
     let span = piece.write { mut part => part.put_words([1, 2, 3, 4]) }
     let encoder = card.encoder()
-    encoder.copy_span(span, target, if late { 0 } else { PARTS * SHARE - 8 })
+    encoder.copy_span(span, target, if late { 0 } else { MIB - 8 })
     encoder.copy_span(open, target, 0)
     let commands = encoder.finish()?
     (move piece, move commands)
@@ -144,6 +144,26 @@ priv fn failing(mut card: wgpu.Card, target: wgpu.Buffer) -> bool needs { wgpu.G
     level
 }
 
+/// Every put begins where a texel block may, whatever was put before it, and what is with the card counts as held.
+priv fn laid(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let piece = ring.take(card, 256)?
+    let places = piece.write { mut part => [part.put_bytes([1, 2, 3]).at, part.put_halves([4]).at, part.put_words([5]).at, part.put_floats([6.0f32]).at, part.put_bytes([7]).at] }
+    let encoder = card.encoder()
+    let commands = encoder.finish() catch {
+        wgpu.CardFault { why, lost } => {
+            ring.give_back(move piece)
+            fail wgpu.CardFault { why: why.clone(), lost }
+        }
+    }
+    let _ = ring.send_one(mut card, move piece, move commands)?
+    let away = ring.bytes()
+    let right = places == [0, 16, 32, 48, 64] && away == 256
+    std.sys.Stdio.write_out("${if right { "PASS" } else { "FAIL" }} ring: puts of one to four bytes begin at ${std.text.join(["$at" for at in places], ", ")}, and $away bytes are with the card\n")?
+    right
+}
+
 pub fn ring(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.tasks.Tasks } fails { wgpu.CardFault, std.sys.IoError } {
     if !coming_back(mut card)? { return false }
     let ring = wgpu.Ring.new()
@@ -169,5 +189,5 @@ pub fn ring(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.ta
     let rested = ring.bytes()
     let same = wrong == 0 && rested == 0
     std.sys.Stdio.write_out("${if same { "PASS" } else { "FAIL" }} ring: $wrong of $compared words differ after $ROUNDS rounds; $waited rounds were not done when asked; it held $held bytes, $rested at rest\n")?
-    failing(mut card, target)? && same
+    laid(mut card)? && failing(mut card, target)? && same
 }

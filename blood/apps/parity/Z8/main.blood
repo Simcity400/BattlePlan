@@ -1,0 +1,153 @@
+/// `z8 RECORDING HOURS COLUMNS CARD SHADER PICTURE ..`: does what `perf/pace.py` asks for, as `oracle/src/main.rs` does it with
+/// the Rust app's own code. On one thread with BLOOD_THREADS=1.
+///
+///     0  nothing: what the harness itself takes
+///     1  opens the recording and reads the columns at hour number INPUT
+///     2  reads the columns at the next hour of the list, in a recording that is open
+///     3  unpacks picture number INPUT
+///     10 is 2 with every section of the columns unpacked and kept beforehand; the Rust side does as in 2
+///     11 is 2 as a frame of a drag: the Rust side has a helper read, waits for it a millisecond and shows what it has by then
+///
+/// and those that every program has which is timed (`[common]` in perf/operations.toml):
+///
+///     1000  sends nothing and waits in the driver, 1001 the same by asking again and again
+///     1002  draws one triangle over the whole picture and asks until it is done, 1003 the same after 14 ms of rest
+///     1004  says everything that a program can say to the harness, with values that `pace.py prove` knows
+///     1005  draws INPUT layers
+///     1006  takes INPUT MiB of the card's memory and keeps them
+namespace z8
+
+pub struct Failed { why: str }
+
+const USAGE: str = "z8 RECORDING HOURS COLUMNS CARD SHADER PICTURE .."
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    try {
+        provide { std.tasks.PoolTasks, codec.zstd.Library, pace.Harness, wgpu.Calls, wgpu.Memory } { serve(args)? }
+        0u8
+    } catch {
+        Failed { why } => {
+            std.sys.Stdio.eprintln(why)
+            1u8
+        }
+    }
+}
+
+priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace.Harness, wgpu.Gpu, std.sys.Clock } fails { Failed } {
+    let asked = Asked.of(args[0], args[1], args[2])?
+    let pictures: Vec<Vec<u8>> = []
+    for path in args[5..] { pictures.push(std.sys.Fs.read(path) catch { _ => fail Failed { why: "$path cannot be read" } }) }
+    let shader = std.sys.Fs.read_text(args[4]) catch { _ => fail Failed { why: "${args[4]} cannot be read" } }
+    if !pace.open() { fail Failed { why: "the thread's clock stands still here" } }
+    let next = pace.next()
+    while next is .Some(turn) {
+        next = match turn.operation {
+            2 | 10 | 11 => read_on(asked, turn)?
+            1000 | 1001 | 1002 | 1003 | 1005 | 1006 => draw(args[3], shader, turn) catch { wgpu.CardFault { why, .. } => fail Failed { why: why.clone() } }
+            _ => {
+                once(asked, pictures, turn)?
+                pace.next()
+            }
+        }
+    }
+}
+
+priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
+    for at in 0..turn.rounds {
+        match turn.operation {
+            1004 => say_everything(at)
+            0 => {
+                pace.start()
+                pace.stop()
+            }
+            1 => open_and_read(asked, asked.hours[turn.input.to_u64() % asked.hours.len()])?
+            3 => unpack(pictures[turn.input.to_u64() % pictures.len()])?
+            other => fail Failed { why: "there is no operation $other" }
+        }
+    }
+}
+
+priv fn say_everything(at: u32) needs { pace.Harness } {
+    pace.start()
+    pace.mark()
+    pace.timer(3_000_000)
+    pace.mark()
+    pace.stop()
+    pace.answer(pace.hash([112, 97, 99, 101]))
+    pace.behind(if pace.settled() { 0 } else { at % 3 })
+    pace.card(1000, 3000, 2.5)
+}
+
+/// Answers the turns of operation 2, 10 or 11 in one open recording. Gives back the first turn that is another's.
+priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = asked.open(mut unpacker)?
+    defer recording.close()
+    recording.hold_epochs()
+    let histories = record.hour.Histories.of(recording, mut unpacker)
+    let kept = record.hour.Kept.nothing()
+    if first.operation == 10 { kept.keep(recording, asked.every_column()) }
+    let turn = first
+    loop {
+        for i in 0..turn.rounds {
+            let at = asked.hours[(turn.input + i).to_u64() % asked.hours.len()]
+            let line = line_of(histories, at.run)?
+            pace.start()
+            let read = asked.read(recording, line, kept, at)?
+            pace.stop()
+            tell(asked, read)
+            if turn.operation == 11 { pace.behind(0) }
+        }
+        let next = pace.next()
+        if next is .Some(other) && other.operation == first.operation { turn = other } else { return next }
+    }
+}
+
+priv fn tell(asked: Asked, read: [record.hour.Planes]) needs { pace.Harness } { if asked.digest(read) is .Some(digest) { pace.answer(digest) } }
+
+/// Answers the turns that draw, with one open card.
+priv fn draw(name: str, shader: str, first: pace.Turn) -> Option<pace.Turn> needs { pace.Harness, wgpu.Gpu, std.sys.Clock } fails { wgpu.CardFault } {
+    let layers = Layers.open(name, shader)?
+    defer layers.close()
+    let turn = first
+    loop {
+        for _ in 0..turn.rounds {
+            if turn.operation == 1003 { std.sys.Clock.sleep(std.time.Duration { ns: 14_000_000 }) }
+            match turn.operation {
+                1000 => layers.empty(true)?
+                1001 => layers.empty(false)?
+                1002 | 1003 => layers.draw(1)?
+                1006 => layers.keep(turn.input)?
+                _ => layers.draw(turn.input)?
+            }
+        }
+        let next = pace.next()
+        if next is .Some(other) && other.operation >= 1000 && other.operation != 1004 { turn = other } else { return next }
+    }
+}
+
+priv fn unpack(bytes: [u8]) needs { pace.Harness } fails { Failed } {
+    pace.start()
+    let picture = codec.png.read(bytes, codec.png.Reading { limit: 67_108_864 }) catch { fault => fail Failed { why: fault.text() } }
+    pace.stop()
+    pace.answer(pace.hash(picture.pixels))
+}
+
+priv fn open_and_read(asked: Asked, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
+    pace.start()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = asked.open(mut unpacker)?
+    defer recording.close()
+    pace.mark()
+    let line = line_of(record.hour.Histories.of(recording, mut unpacker), at.run)?
+    let read = asked.read(recording, line, record.hour.Kept.nothing(), at)?
+    pace.stop()
+    tell(asked, read)
+}
