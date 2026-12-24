@@ -130,12 +130,15 @@ struct TableOfRun {
     table: u64
 }
 
+/// Whether there is still something to read: also of a page that could not be read the last time.
+priv fn is_wanting(page: Option<HeldPage>) -> bool { !(page is .Some(held) && held is .Epochs(_)) }
+
 /// Reads the pages of all finished years that are not held yet. From then on no question reads the directory.
 pub fn Container.hold_epochs(container: Container, mut runs: Vec<Run>) needs { Reading, std.tasks.Tasks } {
     let jobs: Vec<TableOfRun> = []
     for run in 0..runs.len() {
         for table in 0..runs[run].directory.tables.len() {
-            if runs[run].directory.tables[table].columns.any({ column => column.held.len() < column.years.len() || column.held.any({ page => page is .None }) }) { jobs.push(TableOfRun { run, table }) }
+            if runs[run].directory.tables[table].columns.any({ column => column.held.len() < column.years.len() || column.held.any({ page => is_wanting(page) }) }) { jobs.push(TableOfRun { run, table }) }
         }
     }
     let read = std.tasks.par_map_dynamic(jobs, 1) { job => container.pages_of(runs[job.run].directory.tables[job.table]) }
@@ -151,7 +154,7 @@ pub fn Container.hold_epochs(container: Container, mut runs: Vec<Run>) needs { R
     }
 }
 
-/// The pages of every column of a table. Those that are held already are kept.
+/// The pages of every column of a table. Those that hold their epochs already are kept.
 priv fn Container.pages_of(container: Container, table: TableDirectory) -> Vec<Vec<Option<HeldPage>>> needs { Reading } {
     let unpacker = container.unpacker()
     defer unpacker.close()
@@ -159,8 +162,8 @@ priv fn Container.pages_of(container: Container, table: TableDirectory) -> Vec<V
     for column in table.columns {
         let pages: Vec<Option<HeldPage>> = Vec.with_capacity(column.years.len())
         for year in 0..column.years.len() {
-            if year < column.held.len() && column.held[year] is .Some(page) {
-                pages.push(.Some(page.clone()))
+            if year < column.held.len() && !is_wanting(column.held[year]) {
+                pages.push(column.held[year].clone())
                 continue
             }
             let read = try { HeldPage.Epochs(container.epochs_written(column, year, std.u64.MAX, mut unpacker)?) } catch { refused => HeldPage.Refused(refused) }

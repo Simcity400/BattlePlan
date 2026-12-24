@@ -15,8 +15,12 @@ pub fn tell_histories(path: str) -> std.bytes.Bytes needs { record.file.Reading,
     }
     out.push_str("as recorded\n")
     for branch in histories.branches([]) { push_line(mut out, histories, branch, []) }
+    push_opening(mut out, histories, [])
     out.push_str("each run as a tip\n")
-    for run in histories.runs { push_line(mut out, histories, record.hour.Branch { id: run.run.to_u64(), tip: run.run }, []) }
+    for run in histories.runs {
+        push_line(mut out, histories, record.hour.Branch { id: run.run.to_u64(), tip: run.run }, [])
+        push_births(mut out, recording, histories, run.run.to_u64(), mut unpacker)?
+    }
     for run in histories.runs {
         let others: Vec<Option<record.hour.Candidate>> = [.Some(held) for held in run.candidates]
         if run.parent is .Some(_) { others.push(run.parent) }
@@ -28,6 +32,7 @@ pub fn tell_histories(path: str) -> std.bytes.Bytes needs { record.file.Reading,
             out.push_str("if run ${run.run} goes on from ${parent_of(chosen)}\n")
             let choices = [record.hour.Choice { run: run.run, parent: chosen }]
             for branch in histories.branches(choices) { push_line(mut out, histories, branch, choices) }
+            push_opening(mut out, histories, choices)
         }
     }
     out
@@ -107,6 +112,43 @@ priv fn push_line(mut out: std.bytes.Bytes, histories: record.hour.Histories, br
         }
     }
     out.push_str("    $from to ${line.through() + 2}: $held\n")
+}
+
+/// The history that the app opens with.
+priv fn push_opening(mut out: std.bytes.Bytes, histories: record.hour.Histories, choices: [record.hour.Choice]) {
+    let told = match (try histories.opening(choices)) {
+        .Ok(found) => if found is .Some(line) { "branch ${line.branch.id}" } else { "nothing" }
+        .Err(refused) => "refused: ${refused.text()}"
+    }
+    out.push_str("the app opens with $told\n")
+}
+
+/// Which rows of the logs were born in some hours of a line, run by run: the hours that `Line.read_within` gives of each stretch.
+priv fn push_births(mut out: std.bytes.Bytes, recording: record.file.Recording, histories: record.hour.Histories, branch: u64, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    // `push_line` has told of one that can't be followed.
+    let line = histories.line(branch, []) catch { record.hour.NoLine { .. } => return }
+    if line.stretches.is_empty() { return }
+    let asked: Vec<(i32, i32)> = [(line.stretches[0].first - 2, line.through() + 2)]
+    for stretch in line.stretches {
+        let (first, last, read) = (stretch.first, stretch.last, stretch.read_from)
+        for hours in [(first, last), (first, first), (last, last), (read, read), (last - 40, last + 40), (first - 3, first + 40), (first + 1, last)] { asked.push(hours) }
+    }
+    for (from, to) in asked {
+        if from > to { continue }
+        out.push_str("  branch $branch births $from to $to:")
+        for id in 0..record.file.recorded_tables() {
+            let table = record.file.TableId.Recorded(id.to_u16())
+            for at in 0..line.stretches.len() {
+                let .Some((first, last)) = line.read_within(at, from, to) else { continue }
+                let .Some(run) = recording.run(line.stretches[at].run) else { continue }
+                let .Some(held) = run.directory.table(table) else { continue }
+                if held.shape != .Log { continue }
+                let (before, through) = (recording.born_by(held, first, false, mut unpacker)?, recording.born_by(held, last, true, mut unpacker)?)
+                out.push_str(" ${recording.container.root.table_name(table)} run ${run.directory.run} $before..$through")
+            }
+        }
+        out.push_str("\n")
+    }
 }
 
 priv fn place_text(line: record.hour.Line, hour: i32) -> str {

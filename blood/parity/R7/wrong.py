@@ -2,11 +2,14 @@
 
     python blood/parity/R7/wrong.py apply              changes blood/pkg in place; `git checkout blood/pkg` takes it back
     python blood/parity/R7/wrong.py check RUST OURS .. pairs of answers written with --full: Rust's, then those of the wrong program
+    python blood/parity/R7/wrong.py tests              puts those of TESTED in, runs the unit tests and takes them out again
 
-Each wrong value names the topic and the lines (as Rust writes them) in which it has to show. Several may be in one topic when their
+TESTED are wrong values that no recording and no made-up question shows. Each names the unit test that has to fail.
+Each other wrong value names the topic and the lines (as Rust writes them) in which it has to show. Several may be in one topic when their
 lines are of different kinds."""
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2] / "pkg"
@@ -43,6 +46,8 @@ WRONG = [
     ("record/derive/movement/eta.blood", "if factors.special_forces != [0, 0] {", "if factors.special_forces[0] != 0 {", "movement", r" attrition (.*)"),
     ("record/derive/movement/eta.blood", "times(ONE.wrapping_sub(floor), ratio)", "times(ONE, ratio)", "speed", r"^\d+$"),
     ("record/derive/attack/preview.blood", "if kind != .Some(2) && kind != .Some(3) { return .None }", "if kind != .Some(2) { return .None }", "attack", r"^preview .*\ba:"),
+    ("record/derive/attack/sources.blood", "expeditionary_owner province orders_group", "expeditionary_owner province", "attack", r"^led (\S+)"),
+    ("record/derive/air/regions.blood", "columns: \"own foreign\"", "columns: \"own\"", "regions", r"^\d+ \d+ \d+\+(\d+) "),
     ("record/derive/engaged/sides.blood", "defenders = .Some(TagLists { primary: lists.defender_primary.clone()", "defenders = .Some(TagLists { primary: lists.attacker_primary.clone()", "sides", r"^\d+ 1 "),
     ("record/derive/engaged/icons.blood", "if side.indicator != 0 { 1 } else { 0 }", "if side.indicator != 0 { 0 } else { 1 }", "icons", r"^\d+ \S+ \S+ [01]$"),
     ("record/derive/engaged/icons.blood", "if member.member_source != 0 || member.group_index", "if member.group_index", "censuses", r"/"),
@@ -66,16 +71,64 @@ WRONG = [
     ("record/settings/files.blood", "attempt += 1", "attempt += 2", "exit", r"\(1\)"),
     ("sys/places/places.blood", "refused.code == 80 || refused.code == 183", "refused.code == 80", "recordings", r"\(2\)|\(3\)"),
 ]
+TESTED = [
+    ("record/derive/engaged/engaged.blood", "if relation != .Different { push_unique(mut known, one) }", "if relation == .Same { push_unique(mut known, one) }", "whom the game looked for is remembered"),
+    ("record/derive/engaged/engaged.blood", "hour.removal == .BothSides && refreshes.sides", "hour.removal != .BothSides && refreshes.sides", "a unit that leaves one side"),
+    ("record/derive/engaged/engaged.blood", "was is .Observed(before) { gained(before, units) } else { false }", "was is .Observed(before) { gained(before, units) } else { true }", "convoys that join prove a look"),
+    ("record/derive/engaged/fold.blood", "looker.other_slot = client.slot\n            looker.other_raw = .Some(client.raw)", "looker.other_slot = .None", "in the hour in which a player takes another country"),
+    ("record/derive/engaged/fold.blood", "    if frame is .Some(held) { held.check_reads(NEEDS)? }\n", "", "a frame without a column of the list is refused and changes nothing"),
+    ("record/derive/wars/directed.blood", "if war[0] == 1 { return war[1] == 0 }", "if war[0] == 1 { return true }", "a war of the country without a number that was retired"),
+    ("record/derive/visibility/shared.blood", "    if shared.wars.holds(owner, target)? { return false }\n", "", "allies hear of each other until"),
+    ("record/derive/visibility/shared.blood", "faction != 0 && (target == 0 ||", "faction != 0 && (target == 1 ||", "the country without a number shares with itself"),
+    ("record/derive/visibility/shared.blood", "        if unknown.contains(row.target_index) { continue }\n", "        if !unknown.is_empty() { continue }\n", "a country hears of its subjects"),
+    ("record/derive/names/operands.blood", "operands.autonomy_suffix = underscore(text(autonomy, \"autonomy\")?)", "operands.autonomy_suffix = \"\"", "the country without a number is named like any other"),
+    ("record/derive/naval/repairs.blood", "if country_list_contains(base.countries, force.roster_owner, links)? { continue }", "let _ = country_list_contains(base.countries, force.roster_owner, links)?", "a base repairs whoever may use its port"),
+    ("record/derive/naval/control.blood", "if !first_current.contains(slot) { first_current.insert(slot, row.current) }", "first_current.insert(slot, row.current)", "of two rows of one country the first counts"),
+    ("record/derive/air/sorties.blood", "(if raw > 0 { 1 } else { 0 })", "0", "rockets are counted up"),
+    ("record/derive/frame/read.blood", "if !is_optional_text(plane.bytes(row)) {", "if false && !is_optional_text(plane.bytes(row)) {", "an original tag in a strange form"),
+    ("record/derive/frame/frame.blood", "rows.push(held.row<T>(hour, at, mut cells)?)", "match move (try held.row<T>(hour, at, mut cells)) { .Ok(row) => rows.push(row), .Err(_) => {} }", "a damaged value refuses its row"),
+    ("record/derive/frame/frame.blood", "        if lacking == 0 { continue }\n", "        if lacking != 0 { continue }\n", "a column that nobody read is refused"),
+    ("record/derive/movement/terms.blood", "fails { record.Invalid } {\n    frame.check_reads(NEEDS)?\n", "fails { record.Invalid } {\n", "a frame whose divisions lack their template"),
+    ("sys/native/linux/places.c", "(flushes && flush_contents(source) != 0)", "(0 && flushes && flush_contents(source) != 0)", "a file takes another's place only when"),
+]
 HEAD = re.compile(r"(\S+ ?\S*) ([a-z]+) \d+ [0-9a-f]{16}$")
 
 
-def apply():
-    for file, old, new, topic, _ in WRONG:
+def apply(wrongs=WRONG):
+    for file, old, new, *_ in wrongs:
         path = ROOT / file
         text = path.read_text("utf-8")
         assert text.count(old) >= 1, (file, old)
         path.write_text(text.replace(old, new, 1), "utf-8", newline="\n")
-    print(f"{len(WRONG)} wrong values are in")
+    print(f"{len(wrongs)} wrong values are in")
+
+
+def tests():
+    """In two rounds: the wrong check of every frame would make all the others look found."""
+    alone = [wrong for wrong in TESTED if "lacking" in wrong[1]]
+    missed = 0
+    for wrongs in ([wrong for wrong in TESTED if wrong not in alone], alone):
+        right = {wrong[0]: (ROOT / wrong[0]).read_bytes() for wrong in wrongs}
+        try:
+            apply(wrongs)
+            ran = subprocess.run([sys.executable, "tools/blood.py", "test", "pkg/record/derive", "pkg/sys/places"], cwd=ROOT.parents[1], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        finally:
+            for file, held in right.items():
+                (ROOT / file).write_bytes(held)
+        text = ran.stdout + ran.stderr
+        print(text.splitlines()[-1])
+        for line in [line for line in text.splitlines() if line.startswith("refused ")][:3]:
+            print(line[:400])
+        failed = [line for line in text.splitlines() if " (depth" in line and "unprepared" not in line]
+        for wrong in wrongs:
+            found = "refused=0" in text and any(wrong[3] in line for line in failed)
+            missed += not found
+            print(f"{'found ' if found else 'MISSED'} {wrong[0]}: {wrong[1].strip()[:70]}")
+        others = [line.split(" (depth")[0] for line in failed if not any(wrong[3] in line for wrong in wrongs)]
+        if others and wrongs is not alone:
+            print("failed too:", "; ".join(others))
+    print(f"{len(TESTED) - missed} of {len(TESTED)} found by the unit tests")
+    return missed
 
 
 def read(path):
@@ -123,5 +176,7 @@ def check(pairs):
 
 if sys.argv[1] == "apply":
     apply()
+elif sys.argv[1] == "tests":
+    sys.exit(1 if tests() else 0)
 else:
     sys.exit(1 if check(sys.argv[2:]) else 0)

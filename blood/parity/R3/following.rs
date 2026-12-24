@@ -23,7 +23,7 @@ const HOURS: [(u32, &[i32]); 3] = [
     (
         1,
         &[
-            1000, 1001, 1208, 1209, 3999, 4000, 4001, 4091, 4092, 4099, 4100, 6002, 6003, 6004, 7000, 7009, 7010, 9756, 9757, 9758, 9759, 9760, 9761, 9762, 9763, 9770, 9772, 9773, 10099, 10100,
+            1000, 1001, 1208, 1209, 1301, 1302, 2045, 2046, 3999, 4000, 4001, 4091, 4092, 4099, 4100, 6002, 6003, 6004, 7000, 7009, 7010, 9756, 9757, 9758, 9759, 9760, 9761, 9762, 9763, 9770, 9772, 9773, 10099, 10100,
         ],
     ),
     (2, &[8500, 8501, 8710, 8711, 8899]),
@@ -111,8 +111,10 @@ fn play(writer: &mut Writer, run: RunId, tables: &Tables, hour: i32, apart: i64)
     log.standing(Standing::Complete);
     if hour % 31 == 0 {
         let row = log.born(at as u128 / 62, &[Cell::number(at * at)]);
-        if row >= 4 && row % 3 == 0 {
-            log.amend(row - 4, 0, Cell::number(-at));
+        for (before, number) in [(4, -at), (7, 3 * at), (31, 7 - at)] {
+            if row >= before && row % 3 == 0 {
+                log.amend(row - before, 0, Cell::number(number));
+            }
         }
     }
 
@@ -120,9 +122,14 @@ fn play(writer: &mut Writer, run: RunId, tables: &Tables, hour: i32, apart: i64)
     told.standing(Standing::Complete);
     if hour % 31 == 0 {
         let row = told.born(at as u128 / 62, &[Cell::number(at % 241), Cell::bytes(format!("entry of hour {hour}").as_bytes())]);
+        for (before, number) in [(4, 242 + at % 7), (7, 249 + at % 3), (31, 252 + at % 4)] {
+            if row >= before && row % 3 == 0 {
+                told.amend(row - before, 0, Cell::number(number));
+            }
+        }
         if row >= 4 && row % 3 == 0 {
-            told.amend(row - 4, 0, Cell::number(242 + at % 7));
             told.amend(row - 1, 1, Cell::bytes(format!("told anew in hour {hour}").as_bytes()));
+            told.amend(row - 4, 1, Cell::bytes(format!("told once more in hour {hour}").as_bytes()));
         }
     }
 }

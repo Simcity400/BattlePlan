@@ -29,7 +29,8 @@ pub fn Container.fact(container: Container, name: str, mut unpacker: Unpacker) -
 }
 
 /// `count` bytes of a fact pack from `from` on, or as many as it has there. Of a pack that is stored as it is only these are
-/// read, and nobody compares them with the check of the whole one, as in the Rust app.
+/// read, and nobody compares them with the check of the whole one, as in the Rust app. But the file must still be the one that
+/// was opened: when the recorder writes it anew, other bytes lie there.
 pub fn Container.fact_part(container: Container, name: str, from: u64, count: u64, mut unpacker: Unpacker) -> Option<Fact> needs { Reading } fails { Refused } {
     let .Some(at) = container.root.facts.find_index({ fact => fact.name == name }) else { return .None }
     let (format, extent) = (container.root.facts[at].format, container.root.facts[at].extent)
@@ -37,7 +38,9 @@ pub fn Container.fact_part(container: Container, name: str, from: u64, count: u6
     let start = std.num.min(from, length)
     let held = std.num.min(count, length - start)
     if extent.codec == .Packed && extent.stored == extent.raw && extent.end() <= container.length {
-        return .Some(Fact { format, bytes: container.raw_bytes(extent.offset + 1 + start, held)? })
+        let bytes = container.raw_bytes(extent.offset + 1 + start, held)?
+        if !container.still_holds() { fail .Superseded { revision: container.root.revision } }
+        return .Some(Fact { format, bytes })
     }
     let raw = container.section(extent, mut unpacker)?
     let _ = open_section(.Facts, raw)?
