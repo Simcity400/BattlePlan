@@ -61,6 +61,7 @@ test "a long name is read from where it lies and must end there" {
     vassal.made.world.made.put_8(text + 128, 1)
     let refused_table = walked_subjects(vassal.made.world.made)
     assert refused_table.walk == RelationSubjectNameWalk { outcome: .Unavailable("autonomy name terminator unreadable or invalid"), bytes_len: 0, required_bytes: 0 }
+    assert refused_table.walk == RelationSubject.unavailable("autonomy name terminator unreadable or invalid")
     assert refused_table.rows.is_empty() && refused_table.names.is_empty()
 }
 
