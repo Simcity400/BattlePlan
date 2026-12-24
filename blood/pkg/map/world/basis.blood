@@ -84,6 +84,8 @@ pub linear struct Basis {
     boxes: Vec<Option<[f32; 4]>>
     pub regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>
     pub states: content.map.states.States
+    /// The middle of each state, for radar, for how far planes reach, for the search and for the camera that opens a map.
+    pub centers: map.base.StateCenters
     pub adjacencies: Vec<content.map.adjacencies.Adjacency>
     pub terrain: content.script.terrain.TerrainDefinitions
     pub files: content.script.terrain.DefaultMap
