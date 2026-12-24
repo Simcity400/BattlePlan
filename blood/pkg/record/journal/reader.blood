@@ -12,9 +12,9 @@ pub enum JournalRecord {
     Finish { stop: Option<JournalStop> }
 }
 
-/// So much is read at once. A longer hour is not held in memory whole.
-priv const AHEAD: u64 = 1_048_576
-/// A record longer than that is checked in pieces that stay in the processor's cache.
+/// An hour longer than that is not held in memory whole.
+priv const MOST_HELD: u64 = 1_048_576
+/// So much is read at once at least, and not much more, so that it is still in the processor's near cache when it is looked at.
 priv const PIECE: u64 = 262_144
 
 /// The record that stands next, once it was found whole.
@@ -115,7 +115,7 @@ priv fn Journal.fill(mut journal: Journal, from: u64, count: u64) -> bool needs 
     if kept > 0 { journal.buffer.copy_within(0, from - journal.base, kept) }
     journal.buffer.truncate(kept)
     journal.base = from
-    let more = std.num.max(count, AHEAD) - kept
+    let more = std.num.max(count, PIECE) - kept
     if journal.file is .Some(file) { read_up_to(file, from + kept, more, mut journal.buffer)? }
     journal.buffer.len() >= count
 }
@@ -124,7 +124,7 @@ priv fn Journal.fill(mut journal: Journal, from: u64, count: u64) -> bool needs 
 fn read_up_to(file: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { Failed } {
     // With the room there it is one read, which ends where the file does. A damaged length may ask for far more than there is, and
     // room for that comes only with the bytes.
-    into.reserve(std.num.min(count, AHEAD))
+    into.reserve(std.num.min(count, MOST_HELD))
     read_into(file, at, count, mut into)?
 }
 
@@ -169,7 +169,7 @@ priv fn Journal.look(mut journal: Journal) needs { std.sys.Fs } fails { Failed }
     let kind = journal.view(at, 1)[0]
     let length = std.bytes.load_u32_le(journal.view(at + 1, 4), 0).to_u64()
     if length > MOST_RECORD_BYTES { return }
-    let is_whole = if kind == HOUR && length > AHEAD { journal.is_long_whole(at, length)? } else {
+    let is_whole = if kind == HOUR && length > MOST_HELD { journal.is_long_whole(at, length)? } else {
         journal.fill(at, FRAMING + length)? && std.bytes.load_u32_le(journal.view(at + HEAD + length, 4), 0) == std.hash.crc32(journal.view(at, HEAD + length))
     }
     if is_whole { journal.current = .Some(Whole { kind, at: at + HEAD, length }) }

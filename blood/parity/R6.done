@@ -1,22 +1,30 @@
 Unit R6: pkg/record/journal, pkg/record/frame, pkg/record/spool with commands, pkg/record/session, pkg/sys/opened
-commit     b01f40e85d on blood/R6, with t3/rewrite-repo-in-blood-1 at 9a87f261ef merged last. After it only this file, R6.toml and the
-           notes changed
-reference  19f46a0997 (crates/ of blood/R6 are the same), asked by blood/parity/R6/spool.rs and session.rs, examples of replay-live. Two
-           functions of replay::campaign (build_history, validate_records) were made public for it, nothing else is touched
+commit     b9c3633afa on blood/R6, with t3/rewrite-repo-in-blood-1 merged last. After it only this file and R6.toml changed. The full run
+           was made at 4629bcc1c1; since then the journal is read in smaller pieces and other units came in with the merge, so all sets
+           but two of the three with large hours (what the writers make, which is as it was) were repeated with a program of b9c3633afa.
+           Of the tests, record.journal's were
+reference  19f46a0997, asked by blood/parity/R6/spool.rs and session.rs, examples of replay-live. Two functions of replay::campaign
+           (build_history, validate_records) were made public for it, nothing else is touched
 compiler   the pin of blood/toolchain/pin.toml. The patched one accepts the whole tree and passes the same tests
            The compared program was built with FRESH=1. It and the Rust ones are Windows programs and ran on Boat under Wine 9, opened.py
-           and two tests on Windows itself
+           on Windows itself
 reader     nobody yet
+
+THE HOUR
+The units tell an hour whole, unchanged or in part and hold its rows, nobody else does. RunWriter.admit finds once what an hour changes, cell
+by cell beside the columns that it holds; the spool's frame, the journal's sections and the columns of the next hour are all made from that.
+FrameEncoder with baselines of its own is gone.
 
 COMPARED (R6.toml says what each asks). The Rust side calls the app's own functions: FrameEncoder, FrameWriter, JournalWriter, Journal,
 SegmentedSpool, Tail, FrameDecoder, Recorded, CampaignHistory, ResumeState, commands::index and index_line, open_for_writing, place_of. By
 itself it only finds the segments of a folder and makes a sum right again after it changed a byte
-    hours      379 hours of 7 recordings handed over as a collector does, 150,053,879 bytes of journal and spool, 0 differ
+    hours      379 hours of 7 recordings handed over as a collector does, 199,429,400 bytes of journal and spool, 0 differ
                (main7, joined7, lowest6, fixture8 twice, open8, uk8, long8). Tables given whole, unchanged, in part by owners, ranges and
                keys, with columns left out, with a column filled, with rows replaced, truncated, unavailable; restarts, two branches
-    damaged    6,420 journals and spools cut off or with a wrong byte: 71,712 lines of what is still told, 0 differ
-    resealed   6,210 records with a wrong byte and a right sum, every table of every frame: 303,547 lines, 0 differ, 10 of them refused
+    damaged    6,420 journals and spools cut off or with a wrong byte: 69,313 lines of what is still told, 0 differ
+    resealed   6,210 records with a wrong byte and a right sum, every table of every frame: 307,921 lines, 0 differ, 7 of them refused
                in other words
+    reordered  6,000 spools with records lost, twice there or in another order: 49,805 lines, 0 differ
     spool      the history of 8 spools: 0 differ
     told       11 recordings (among them long8, uk8 and two that were made on this computer for the port): 0 differ. The recorder's entry
                of each is written again byte for byte, also of open8, whose recorder was still at it
@@ -27,28 +35,42 @@ itself it only finds the segments of a folder and makes a sum right again after 
     facts      two sessions' facts.bin, each against its own recording and another: 0 differ
     opened     92 questions with Rust's and our program at one file in every order, left, renamed, moved and deleted: 0 differ
 
-The neighbours' own comparisons, because rows.blood, record.rows and columnar changed here:
-    R1 `rows`: 535 tables equal, 248,500 rows, 0 tables differ. `facts`: 0 differ in every part
-    R5 writer, store, damage, given, records, branches, journals (seed 41): 0 differ
+WRONG VALUES: 39 of 44 in one program found, some in every folder; the right program is right. Among them: a key that is gone stays, columns
+that a row leaves out are told, the order of the keys keeps what is gone, an hour is told since another one, a wrong sum or a cut record is
+taken, hours need not rise, the load is lost, paused time counts, a gap doesn't hold a session up, facts of other content.
+Not found by the comparison, the code is right: a change that names no column; the reason of fuel demands without their parts; damage of a
+revision not told, and writing on behind it; half of a saved revision's sum (a unit test holds that one).
+
+TESTS      34 of 34, plain, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and PATCHED=1. The neighbours' (rows, columnar, tables) 166 of 166
+
+THE NEIGHBOURS' OWN COMPARISONS, because record.rows, record.codec and columnar changed here:
+    R1 `rows` and `facts`: 0 differ in every part
+    R5 writer, store, damage, given, records, branches, journals (seed 41), writer (seed 42): 0 differ
+    Both built from 4629bcc1c1; none of what they ask has changed since
+
+COST: R6.toml, `cost`.
 
 FOUND ON THE WAY, all repaired
 - A change in a frame that names no column was taken, and a row that a damaged change makes wrong stayed. A column that is filled whole was
   refused for a table of the spool. All three by `resealed` and `hours`.
 - A power cut can leave a journal segment with its length and without its bytes. The reader refused the whole capture, as Rust does; now it
   keeps everything before that segment.
+- An hour cost as much time as Rust's, the first of a run up to 1.9 times as much: every told row was made into cells, compared, written into
+  a section and read back out of it. See THE HOUR for the way it goes now.
 
 catch_unwind: three, all in replay-settings' packing: `each` once, `ordered` twice. They carry a panic of a helper thread to the thread that
 waits. That code is not here: std.tasks does it, and a trap ends the program, which is why saving runs in a process of its own (Q1).
 
 REACHED BY NOTHING BUT TESTS
-captures, Journal.unread_bytes, retire and is_producing; TableSlice.of_keys, HourGiven.scope, FrameEncoder.carried, FrameMade.is_same;
-Sealed.gap, SpoolWriter.mark, is_sync_due, file_to_sync and sync_failed; encode_records, RecorderState.outside; Pace and Worker;
-read_again. K19 and Q5 call them. No public function is reached by nothing.
+captures, Journal.unread_bytes, retire and is_producing; HourGiven.scope; Sealed.gap, SpoolWriter.mark, is_sync_due, file_to_sync and
+sync_failed; encode_records, RecorderState.outside; Pace and Worker; read_again; FrameWriter.is_spooled, RunWriter.last. K19 and Q5 call them.
 
 NOT COVERED
 - A session that the Rust recorder left and ours finishes into a recording, and the other way round, waits for Q5, which writes the live
   file. Journal and spool have Rust's bytes, and each reads the other's, whole and damaged.
-- The packing's pace is not compared with Rust, whose function is private: a test asks for its numbers. Nothing is timed.
+- The packing's pace is not compared with Rust, whose function is private: a test asks for its numbers.
 - loads8: today's Rust app refuses it ("session has multiple process-start branches"), and so do we. So no recording with loads in one
   session was handed over hour by hour.
-- Lanes: the tables of an hour are worked out on one thread. K19 brings more, with TableWriter.prepare_beside.
+- Lanes: the tables of an hour are worked out on one thread. K19 brings more if it needs them, with TableWriter.prepare_beside.
+- Two tests that only Windows can answer (pkg/sys/opened, and whether a capture is still written) ran on Windows at b01f40e85d; the code they
+  ask is the same since.
