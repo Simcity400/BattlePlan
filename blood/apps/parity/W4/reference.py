@@ -1,0 +1,37 @@
+"""The Rust side of this comparison: a program that makes up widgets, writes what they are made of and answers with the crates of the Rust app
+(Python 3.11+).
+
+    git worktree add --detach ../blood-W4-reference HEAD
+    python blood/apps/parity/W4/reference.py ../blood-W4-reference
+    cd ../blood-W4-reference
+    python tools/boat.py build --release -p w4-reference --bin w4-reference --out OUT
+    OUT/w4-reference.exe OUT [PART ..]
+
+It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
+OUT/PART.rust, the answers.
+"""
+from pathlib import Path
+import re
+import shutil
+import sys
+
+HERE = Path(__file__).resolve().parent
+OPENED = ["widget-core/src/out.rs", "widget-core/src/states.rs", "widget-core/src/states/picker.rs", "widget-core/src/frame.rs", "widget-core/src/list.rs", "widget-core/src/project.rs", "widget-core/src/pose.rs", "scene-marks/src/builder.rs"]
+CRATES = ["bytemuck", "scene-marks", "scene-style", "scene-controls", "unheld", "widget-core", "widget-data", "widget-frame", "widget-models", "widget-time-chart", "widget-timeline"]
+
+if len(sys.argv) != 2:
+    sys.exit(__doc__)
+crates = Path(sys.argv[1]).resolve() / "crates"
+own = crates / "w4-reference"
+(own / "src").mkdir(parents=True, exist_ok=True)
+for source in [*(HERE.parent / "W1").glob("*.rs"), *HERE.glob("*.rs")]:
+    if source.parent != HERE and source.name == "reference.rs":
+        continue
+    shutil.copy(source, own / "src" / ("main.rs" if source.name == "reference.rs" else source.name.removeprefix("reference_")))
+package = ["[package]", 'name = "w4-reference"', *(f"{key}.workspace = true" for key in ["version", "edition", "rust-version", "publish", "license"]), "", "[dependencies]"]
+(own / "Cargo.toml").write_text("\n".join(package + [f"{name}.workspace = true" for name in CRATES] + ["", "[lints]"]) + "\n", encoding="utf-8", newline="\n")
+for name in OPENED:
+    path = crates / name
+    lines = path.read_text(encoding="utf-8").split("\n")
+    opened = [line if re.search(r"\buse\b", line) else re.sub(r"^mod picker;", "pub mod picker;", line.replace("pub(crate) ", "pub ")) for line in lines]
+    path.write_text("\n".join(opened), encoding="utf-8", newline="\n")
