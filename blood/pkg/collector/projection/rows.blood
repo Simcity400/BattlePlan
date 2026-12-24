@@ -1,0 +1,86 @@
+/// Tables whose rows cost little to make: a reader makes all of them every hour.
+namespace collector.projection
+
+/// The rows that were told last, in the order in which the reader gave them.
+///
+///     let told = kept.tell(moment, outcome, [row_of(one) for one in found])
+pub struct Rows<R> { priv rows: Vec<R>, priv last: Last }
+
+pub fn Rows.new<R>() -> Rows<R> { Rows { rows: [], last: Last.never() } }
+/// Nothing that was told counts any more. The core says so when a world was lost.
+pub fn Rows.forget<R>(mut kept: Rows<R>) {
+    kept.rows.clear()
+    kept.last = Last.never()
+}
+pub fn Rows.len<R>(kept: Rows<R>) -> u64 { kept.rows.len() }
+/// As for `Held`: the hour to stand on when the table needn't even be read.
+pub fn Rows.carried<R>(mut kept: Rows<R>, at: Moment, witness: [u64]) -> Option<i32> { kept.last.carried(at, witness) }
+pub fn Rows.vouch<R>(mut kept: Rows<R>, witness: [u64]) { kept.last.witness = witness.to_vec() }
+/// The reader could not even begin. In an hour in which it would have been read, the table has nothing then, and is told whole the next time.
+pub fn Rows.missed<R>(mut kept: Rows<R>, table: record.tables.Table, at: Moment, is_forced: bool, why: str) -> Told<R> {
+    if table.should_walk(at.hour, is_forced) { kept.forget() }
+    whole_missed(table, at.hour, is_forced, why)
+}
+
+/// Tells all rows there are now, in any order. Those behind `outcome.count()` don't count. A reader that gives a key twice is refused, and then nothing
+/// stands.
+///
+/// Readers mostly give the same rows in the same order, so as long as the keys agree each row is looked at where it stands.
+pub fn Rows.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: Rows<R>, at: Moment, outcome: engine.memory.Outcome, move rows: Vec<R>) -> Told<R> {
+    let on = kept.last.take(at)
+    let old = std.mem.take(mut kept.rows)
+    let .Some(on) = on else {
+        let told = whole(outcome, rows.clone())
+        if told is .Whole(_) {
+            rows.truncate(outcome.count())
+            record.rows.round_rows(mut rows)
+            kept.rows = move rows
+            kept.last.is_told(at)
+        }
+        return told
+    }
+    if !(outcome is .Rows(count) && count <= rows.len()) { return whole(outcome, move rows) }
+    rows.truncate(outcome.count())
+    record.rows.round_rows(mut rows)
+    let changed: Vec<R> = []
+    let row: u64 = 0
+    while row < rows.len() && row < old.len() {
+        // A row that is equal has the same key.
+        if rows[row] != old[row] {
+            if record.rows.Row.key(rows[row]) != record.rows.Row.key(old[row]) { break }
+            changed.push(rows[row].clone())
+        }
+        row += 1
+    }
+    let gone: Vec<uint.U128> = []
+    if row < rows.len() || row < old.len() {
+        let keys: Vec<uint.U128> = [record.rows.Row.key(one) for one in rows]
+        if !are_single(keys) { return .Unavailable(DUPLICATE) }
+        gone = push_others(old[row..], rows[row..], keys[row..], mut changed)
+    }
+    kept.rows = move rows
+    kept.last.is_told(at)
+    if changed.is_empty() && gone.is_empty() { return .Same { on } }
+    let _ = by_key(mut changed)
+    .Changed { on, rows: move changed, gone, kept: [] }
+}
+
+/// Pushes the rows of `now` that are new or differ from those of `old`, wherever they stand. Answers the keys that are gone, rising.
+priv fn push_others<R: record.rows.Row + std.Eq + std.Clone>(old: [R], now: [R], keys: [uint.U128], mut changed: Vec<R>) -> Vec<uint.U128> {
+    let old_keys: Vec<uint.U128> = [record.rows.Row.key(row) for row in old]
+    let order: Vec<u32> = if rises(old_keys) { [] } else { ordered(old_keys) }
+    let seen: Vec<bool> = Vec.filled(old.len(), false)
+    let next: u64 = 0
+    for row in 0..now.len() {
+        let place = if next < old.len() && old_keys[next] == keys[row] { next } else { place_of(old_keys, order, keys[row]) }
+        if place < old.len() {
+            seen[place] = true
+            next = place + 1
+            if old[place] == now[row] { continue }
+        }
+        changed.push(now[row].clone())
+    }
+    let gone: Vec<uint.U128> = [old_keys[i] for i in 0..old.len() if !seen[i]]
+    if !rises(gone) { gone.sort_by { a, b => a.cmp(b) } }
+    gone
+}

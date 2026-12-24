@@ -1,0 +1,1182 @@
+"""The collector's first runs in the real game: steps B1 to B9, one after the other, and none after the first surprise.
+
+    python blood/parity/Z4/game.py build --programs DIR --out OUT
+        makes the three DLLs, each beside a copy of today's programs, and looks each of them over. Starts no game.
+    python tools/blood.py ticket game --why "Z4: the collector's first runs" -- \\
+        python blood/parity/Z4/game.py run --out OUT --game HOI4.EXE --save A.hoi4 --other-save B.hoi4 --profiles DIR
+        plays them. OUT is that of `build`; each run makes a new folder run01, run02 .. in it. DIR takes a user folder of its
+        own for each run, and has no hyphen in its path (the game splits its arguments there). The saves are copied; use one
+        from a war, so that capitals change within the ten days. Start it in the background: B1 and B2 take some minutes, and
+        some steps wait a quarter of an hour for somebody at the desk.
+    python blood/parity/Z4/game.py check
+        tries everything here that needs no game. `standin.py` beside this file plays all steps with a program that only
+        pretends to be the game.
+
+--programs is a folder with today's battleplan-cli.exe, battleplan-recorder.exe, battleplan.exe and the collector.dll they were
+built with: that one records the same save for the comparison. The recorder of today drives our DLL too; it finds no hour in its
+own form and says "no campaign journal found", which is all it may complain about.
+
+--steps B1,B2 plays only these, --clicks FILE names the points to click for loading a save and for the main menu ({"load other":
+[[x, y], ...], "load first": ..., "menu": ..., "save": ..., "quit": ...}, in pixels of the window). Without it the script says
+what somebody has to do in the game, and waits until the game's own clock shows that it happened. --limit MINUTES ends all of it
+in any case.
+
+The computer plays every country from the first hour on: after every load the game's console gets the word `observe`, and the game's own
+memory has to say that it worked (`Observing`).
+
+The game gets the settings in `user/`: a window, no sound, no autosave, nothing for Steam's cloud. It loads no mod, and every DLC that
+the copy has (`PLAIN`). It opens a save only with exactly the DLC and mods that the save was made with, so new_saves.py makes the saves
+with the same line, and makes them again when the copy gets another DLC. The user's own Paradox folder is neither read nor written. The game, the recorder and all that they start lie in one Windows job, which ends them when this script
+ends, also if somebody kills it.
+
+What each step shows (collector-contract.md 10.3, collector-check.md 6.2):
+  B1  loads, checks every site against the running game, reads the clock 100 times, makes no hook, leaves
+  B2  two hooks in the paused game, then all; taken out again without an hour played; every byte of the game's code is back, and
+      the game plays on
+  B3  ten days at top speed: every hour once, one campaign, no capital changed without a mark; detached while the game runs
+  B4  four times more in the same process: no thread, handle or memory stays
+  B5  another save, the main menu, the first save again: hours stop and go on, each world by itself; detached in the menu
+  B6  the game quits, once after a detach and once with the hooks in place: its own exit code, no crash folder
+  B7  the same paused save with today's collector: the same hour, campaign and capitals; and the date on the screen, by eye
+  B8  a trap of ours in the callback of the 50th hour: the game plays on, nothing after that hour is recorded, the DLL leaves
+  B9  the collector comes while the game writes a save, and while it loads one
+
+Refuses to start or to attach while another recorder runs, the user's own included, and stops when one is started meanwhile.
+
+Stops at once, and puts nothing more into the game, when anything is not as it must be: a site or a reading of the clock, a hook
+that can't be taken out, a DLL that stays, a window that doesn't answer for five seconds while hours are played, a crash folder. A
+dump of the game is written first. What a run couldn't show, though nothing was wrong, stands in its last line.
+"""
+import argparse
+import binascii
+import contextlib
+import ctypes as c
+import hashlib
+from ctypes import wintypes as w
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+sys.path[:0] = [str(HERE), str(ROOT / "tools" / "blood"), str(ROOT / "tools" / "local")]
+import machine
+
+PROGRAMS = ("battleplan-cli.exe", "battleplan-recorder.exe", "battleplan.exe")
+FLAVOURS = {"few": "ship-few", "ship": "ship", "rehearsal": "ship-rehearsal"}
+STEPS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9")
+DAY = 24
+NO_JOURNAL = "no campaign journal found"
+SPACE, PLUS, MINUS, CONSOLE, TOP_SPEED = 0x20, 0x6B, 0x6D, 0xC0, 4
+
+
+PLAIN = {"enabled_mods": [], "disabled_dlcs": []}
+
+
+class Stop(Exception):
+    """A stop rule. Look first; don't try again."""
+
+
+def ends_with_us():
+    """A Windows job that ends all that is in it when this script ends, and limits nothing. `OwnedJob.configure` always limits the
+    priority class as well, and then SetThreadPriority says yes to every thread in it and does nothing. No user's game is like that,
+    and on a full computer a stop of its threads took 13 seconds instead of 2 ms (the run of 24 December)."""
+    job, limits = machine.OwnedJob(), machine.ExtendedJobLimits()
+    limits.basic.flags = KILL_ON_JOB_CLOSE
+    machine.checked(job.k.SetInformationJobObject(job.handle, 9, c.byref(limits), c.sizeof(limits)))
+    return job
+
+
+KILL_ON_JOB_CLOSE = 0x2000
+RAISES = """import ctypes
+k = ctypes.WinDLL("kernel32")
+k.GetCurrentThread.restype = ctypes.c_void_p
+own = ctypes.c_void_p(k.GetCurrentThread())
+k.SetThreadPriority(own, 15)
+print(k.GetThreadPriority(own))"""
+LONGEST_STOP_US = 46_875
+
+
+def stops(progress, what):
+    """What the collector says of its stops of the game: how many there were, their time in all and the longest of those that it
+    finished, in microseconds, how many it let go unfinished, and the longest of these. A finished stop took less than two ticks of
+    the clock, 31 ms, or else the thread that watches the time would have ended it; until Windows notices that two ticks are over a
+    third one may pass, and that is LONGEST_STOP_US. One that was let go lasted until that thread had its turn, and nothing was changed
+    in it: on a full computer 47 to 50 ms have been seen. That says that the computer is full, not that something is wrong."""
+    found = re.findall(rf" {what} stops=(\d+) total_us=(\d+) longest_us=(\d+) let_go=(\d+) longest_let_go_us=(\d+)$", progress, re.M)
+    counts = [tuple(map(int, one)) for one in found]
+    return tuple(add(one[i] for one in counts) for i, add in enumerate((sum, sum, max, sum, max))) if counts else None
+
+
+class Observing:
+    """Who plays, in the words of `parity_z4 players`, which reads it from the game's memory (apps/parity/Z4/players.blood says what the
+    word `observe` sets there, and that a save doesn't keep it). `alone`: nobody plays here or elsewhere, and the computer plays
+    every country there is."""
+
+    def __init__(self, said):
+        found = re.fullmatch(r"played (\d+), viewed \d+, people play (nobody|[\d ]+), the computer (\d+) of (\d+) countries", said.strip())
+        if not found:
+            raise Stop(f"nobody can say who plays in the game: {said.strip()}")
+        self.said, self.alone = found[0], found[1] == "0" and found[2] == "nobody" and found[3] == found[4] != "0"
+
+
+def let_the_computer_play(who, type_it, press):
+    """Types `observe` until the game's memory says that the computer plays every country, and answers what it says last. The word
+    itself is no switch: said again it changes nothing. The key that opens the console and shuts it is one, and a key may get lost while
+    the game draws its first pictures. Whoever typed in vain doesn't know whether the console is open, so he presses the key once
+    alone before he tries again."""
+    for again in range(TRIES):
+        if (now := who()).alone:
+            break
+        if again:
+            press(CONSOLE)
+            time.sleep(0.5)
+        type_it("observe")
+        time.sleep(1.5)
+        now = who()
+    return now
+
+
+TRIES = 6
+
+
+class Module(c.Structure):
+    _fields_ = [("size", w.DWORD), ("module", w.DWORD), ("process", w.DWORD), ("a", w.DWORD), ("b", w.DWORD), ("base", c.c_void_p),
+                ("bytes", w.DWORD), ("handle", w.HMODULE), ("name", w.WCHAR * 256), ("path", w.WCHAR * 260)]
+
+
+class ThreadEntry(c.Structure):
+    _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("thread", w.DWORD), ("process", w.DWORD), ("a", w.LONG), ("b", w.LONG), ("flags", w.DWORD)]
+
+
+class Memory(c.Structure):
+    _fields_ = [("size", w.DWORD), ("faults", w.DWORD), *[(f"n{i}", c.c_size_t) for i in range(9)]]
+
+
+def windows():
+    k, u = c.WinDLL("kernel32", use_last_error=True), c.WinDLL("user32", use_last_error=True)
+    k.OpenProcess.restype = k.CreateToolhelp32Snapshot.restype = w.HANDLE
+    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
+    k.ReadProcessMemory.argtypes = [w.HANDLE, c.c_void_p, c.c_void_p, c.c_size_t, c.POINTER(c.c_size_t)]
+    k.Module32FirstW.argtypes = k.Module32NextW.argtypes = [w.HANDLE, c.POINTER(Module)]
+    k.Thread32First.argtypes = k.Thread32Next.argtypes = [w.HANDLE, c.POINTER(ThreadEntry)]
+    k.GetProcessHandleCount.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+    k.K32GetProcessMemoryInfo.argtypes = [w.HANDLE, c.POINTER(Memory), w.DWORD]
+    k.GetExitCodeProcess.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+    k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+    k.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
+    k.CloseHandle.argtypes = [w.HANDLE]
+    k.CreateFileW.restype = w.HANDLE
+    k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
+    k.IsProcessInJob.argtypes = [w.HANDLE, w.HANDLE, c.POINTER(w.BOOL)]
+    u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+    u.IsHungAppWindow.argtypes = u.IsWindowVisible.argtypes = [w.HWND]
+    return k, u
+
+
+class Game:
+    """One process of the game, by its number. Reads it, and posts keys to its window as somebody at the desk would."""
+
+    def __init__(self, process):
+        self.k, self.u = windows()
+        self.process, self.window = process, None
+        self.handle = self.k.OpenProcess(0x100411 | 0x40, False, process)
+        if not self.handle:
+            raise OSError(c.get_last_error(), f"process {process} can't be opened")
+
+    def running(self):
+        return self.k.WaitForSingleObject(self.handle, 0) == 0x102
+
+    def exit_code(self):
+        code = w.DWORD()
+        self.k.GetExitCodeProcess(self.handle, c.byref(code))
+        return code.value
+
+    def _each(self, flags, entry, first, following):
+        shot = self.k.CreateToolhelp32Snapshot(flags, self.process)
+        for _ in range(20):
+            if shot not in (None, w.HANDLE(-1).value):
+                break
+            time.sleep(0.1)
+            shot = self.k.CreateToolhelp32Snapshot(flags, self.process)
+        else:
+            raise OSError(c.get_last_error(), "the game's modules or threads can't be listed")
+        entry.size = c.sizeof(entry)
+        there = first(shot, c.byref(entry))
+        while there:
+            yield entry
+            there = following(shot, c.byref(entry))
+        self.k.CloseHandle(shot)
+
+    def modules(self):
+        return [(m.name, m.base, m.bytes) for m in self._each(0x18, Module(), self.k.Module32FirstW, self.k.Module32NextW)]
+
+    def threads(self):
+        return sum(t.process == self.process for t in self._each(4, ThreadEntry(), self.k.Thread32First, self.k.Thread32Next))
+
+    def counts(self):
+        handles, memory = w.DWORD(), Memory()
+        self.k.GetProcessHandleCount(self.handle, c.byref(handles))
+        self.k.K32GetProcessMemoryInfo(self.handle, c.byref(memory), c.sizeof(memory))
+        return {"threads": self.threads(), "handles": handles.value, "private MiB": memory.n7 >> 20}
+
+    def read(self, at, length):
+        into, got = c.create_string_buffer(length), c.c_size_t()
+        if not self.k.ReadProcessMemory(self.handle, at, into, length, c.byref(got)) or got.value != length:
+            raise OSError(c.get_last_error(), f"the game can't be read at {at:#x}")
+        return into.raw
+
+    def code(self, name="hoi4.exe"):
+        """Every byte of the program that can run, by its place."""
+        base = next(base for known, base, _ in self.modules() if known.lower() == name)
+        head = self.read(base, 4096)
+        pe = struct.unpack_from("<I", head, 0x3C)[0]
+        count, optional = struct.unpack_from("<H", head, pe + 6)[0], struct.unpack_from("<H", head, pe + 20)[0]
+        parts = {}
+        for i in range(count):
+            size, at = struct.unpack_from("<II", head, pe + 24 + optional + 40 * i + 8)
+            if struct.unpack_from("<I", head, pe + 24 + optional + 40 * i + 36)[0] & 0x20000000:
+                parts[at] = self.read(base + at, size)
+        return parts
+
+    def find_window(self):
+        found = []
+
+        @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        def look(window, _):
+            owner, box = w.DWORD(), w.RECT()
+            self.u.GetWindowThreadProcessId(window, c.byref(owner))
+            if owner.value == self.process and self.u.IsWindowVisible(window) and self.u.GetWindowRect(window, c.byref(box)):
+                width, height = box.right - box.left, box.bottom - box.top
+                if width >= 640 and height >= 480:
+                    found.append((width * height, window))
+            return True
+
+        self.u.EnumWindows(look, 0)
+        self.window = max(found)[1] if found else None
+        return self.window
+
+    def key(self, code):
+        scan = self.u.MapVirtualKeyW(code, 0) & 0xFF
+        self.u.PostMessageW(self.window, 0x100, code, 1 | scan << 16)
+        time.sleep(0.06)
+        self.u.PostMessageW(self.window, 0x101, code, 1 | scan << 16 | 3 << 30)
+
+    def hangs(self):
+        return bool(self.window and self.u.IsHungAppWindow(self.window))
+
+    def dump(self, path):
+        """The stacks of all threads and what lies near them. It holds memory of the game: it stays in the capture folder."""
+        import msvcrt
+        with open(path, "wb") as out:
+            c.WinDLL("dbghelp").MiniDumpWriteDump(w.HANDLE(self.handle), self.process, w.HANDLE(msvcrt.get_osfhandle(out.fileno())), 0x1041, None, None, None)
+
+
+def changes(before, after):
+    """The stretches of code that differ: place and length. Bytes with fewer than 16 equal ones between them are one."""
+    found = []
+    for at, old in before.items():
+        new = after[at]
+        if old == new:
+            continue
+        for part in range(0, len(old), 4096):
+            if old[part:part + 4096] == new[part:part + 4096]:
+                continue
+            for i in range(part, min(part + 4096, len(old))):
+                if old[i] != new[i]:
+                    if found and at + i - found[-1][0] - found[-1][1] < 16:
+                        found[-1][1] = at + i - found[-1][0] + 1
+                    else:
+                        found.append([at + i, 1])
+    return [tuple(one) for one in found]
+
+
+def other_recorders():
+    """The recorders that run now: of each its process id, and where its program lies. With folders of its own ours doesn't see the
+    user's, which would attach to the same game. Never close one: whoever started this decides."""
+    script = f". '{ROOT / 'tools' / 'recorder-guard.ps1'}'; Get-GameBlockingRecorder | ForEach-Object {{ \"$($_.ProcessId) $($_.ExecutablePath)\" }}; 'asked'"
+    said = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True, timeout=120).stdout.splitlines()
+    if said[-1:] != ["asked"]:
+        raise Stop("nobody could say whether another recorder runs")
+    return [(int(process), path) for process, _, path in (line.partition(" ") for line in said[:-1])]
+
+
+def date_of(hour):
+    """The game's date of an hour, as it stands on the screen. A year has 365 days."""
+    days, of_day = divmod(hour, 24)
+    year, day = divmod(days, 365)
+    month = 0
+    for month, length in enumerate((31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31), 1):
+        if day < length:
+            break
+        day -= length
+    return f"{year - 5000}.{month}.{day + 1}.{of_day + 1}"
+
+
+def small_records(content):
+    """The small recording of `collector.capture`: its frames, and its end or None. ValueError when a record is damaged."""
+    frames, end, at = [], None, 0
+    while len(content) - at >= 8:
+        length, inverted = struct.unpack_from("<II", content, at)
+        if inverted != length ^ 0xFFFFFFFF:
+            raise ValueError(f"the length at byte {at} is damaged")
+        record = content[at + 8:at + 8 + length]
+        if len(content) - at < length + 12:
+            break
+        if binascii.crc32(record) != struct.unpack_from("<I", content, at + 8 + length)[0]:
+            raise ValueError(f"the record at byte {at} is damaged")
+        at += length + 12
+        kind = struct.unpack_from("<I", record)[0]
+        if kind == 2:
+            names = "hour play_time load_signal speed busy lost_before world placement loaded has_marks unmarked campaign".split()
+            fields = struct.unpack_from("<iQqiIQQIIIQI", record, 4)
+            frame = dict(zip(names, fields))
+            place = 4 + struct.calcsize("<iQqiIQQIIIQI")
+            frame["campaign"] = record[place:place + fields[-1]].decode("ascii", "replace")
+            place += fields[-1]
+            rows = struct.unpack_from("<I", record, place)[0]
+            frame["capitals"] = dict(struct.iter_unpack("<Ii", record[place + 4:place + 4 + 8 * rows]))
+            frames.append(frame)
+        if kind == 3:
+            end = dict(zip(("ended", "lost", "lost_to_load", "stopped", "worlds_unread"), struct.unpack_from("<QQQIQ", record, 4)))
+    return frames, end
+
+
+def problems(frames, end, watched=True):
+    """What is wrong with a recording, in words. Nothing is, when every hour of every world is there or counted as lost, and,
+    where a hook watches the capitals, none changed without a mark."""
+    wrong, last, hours, lost = [], None, 0, 0
+    for frame in frames:
+        lost += frame["lost_before"]
+        hours += not frame["loaded"]
+        if last and frame["world"] == last["world"]:
+            if frame["hour"] - last["hour"] - 1 != frame["lost_before"]:
+                wrong.append(f"hour {frame['hour']} follows {last['hour']}, with {frame['lost_before']} lost between them")
+            if frame["campaign"] != last["campaign"]:
+                wrong.append(f"hour {frame['hour']} belongs to another campaign")
+        if frame["unmarked"] and watched:
+            wrong.append(f"hour {frame['hour']} has {frame['unmarked']} capitals that changed and no hook told of")
+        last = frame
+    if end is None:
+        wrong.append(NO_END)
+    elif end["ended"] != hours + end["lost"] or lost > end["lost"]:
+        wrong.append(f"{end['ended']} hours ended, {hours} are recorded and {end['lost']} counted as lost")
+    if end and end["worlds_unread"]:
+        wrong.append(f"{end['worlds_unread']} worlds couldn't be read when they came")
+    return wrong
+
+
+NO_END = "it has no end"
+
+
+def cut_off(frames, end, last):
+    """What is wrong with the recording of a game that quit with the hooks in place. It has no end, and that is all that may be
+    missing: every hour is there, up to `last`, the one the game stood at."""
+    wrong = [one for one in problems(frames, end) if one != NO_END]
+    if not frames or frames[-1]["hour"] != last:
+        wrong.append(f"its last hour is {frames[-1]['hour'] if frames else None}, and the game stood at {last}")
+    if lost := sum(frame["lost_before"] for frame in frames):
+        wrong.append(f"{lost} hours are lost between the others")
+    return wrong
+
+
+def numbered(folder, name):
+    """A new folder with the first number that is free: nothing old gets into a run, and no run writes over another."""
+    for number in range(1, 1000):
+        try:
+            (path := folder / f"{name}{number:02}").mkdir(parents=True)
+            return path
+        except FileExistsError:
+            continue
+    raise SystemExit(f"{folder} is full")
+
+
+class Kept:
+    """A file of a session, open from when it was first seen: today's recorder deletes the files of a try that failed, and what
+    they say is what we came for. Whoever deletes it is not kept from it."""
+
+    def __init__(self, path):
+        import msvcrt
+        k = windows()[0]
+        handle = k.CreateFileW(str(path), 0x80000000, 7, None, 3, 0x80, None)
+        if handle in (None, w.HANDLE(-1).value):
+            raise FileNotFoundError(path)
+        self.file = open(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb", buffering=0)
+
+    def text(self):
+        self.file.seek(0)
+        return self.file.read().decode("utf-8", "replace")
+
+
+class Run:
+    def __init__(self, asked):
+        self.asked, self.made = asked, Path(asked.out).resolve()
+        asked.game, asked.save, asked.profiles = (str(Path(path).resolve()) for path in (asked.game, asked.save, asked.profiles))
+        self.out = numbered(self.made, "run")
+        self.env = {name: value for name, value in os.environ.items() if not name.startswith("BATTLEPLAN_TRACE")}
+        user = self.out / "user"
+        user.mkdir()
+        self.env |= {"LOCALAPPDATA": str(user), "APPDATA": str(user), "BATTLEPLAN_CACHE": str(user / "cache")}
+        self.result, self.sessions, self.bad, self.not_shown = self.out / "result.txt", 0, 0, []
+        self.game = self.clock = self.recorder = self.profile = self.first_paused = None
+        self.kept, self.known, self.intruder = {}, {}, None
+        self.job = ends_with_us()
+        self.late = False
+        self.watchdog = threading.Timer(asked.limit * 60, self.give_up)
+        self.watchdog.daemon = True
+        self.watchdog.start()
+        self.over = threading.Event()
+        threading.Thread(target=self.watch_for_others, daemon=True).start()
+
+    def give_up(self):
+        self.late = True
+        self.job.terminate()
+
+    def say(self, line):
+        print(line, flush=True)
+        with open(self.result, "a", encoding="utf-8") as out:
+            out.write(line + "\n")
+
+    def expect(self, ok, what, stop=False):
+        self.say(f"{'PASS' if ok else 'FAIL'} {what}")
+        self.bad += not ok
+        if not ok and stop:
+            raise Stop(what)
+        return ok
+
+    def misses(self, what):
+        """What this run couldn't show, though nothing was wrong. The last line repeats it."""
+        self.say(f"NOT SHOWN {what}")
+        self.not_shown.append(what)
+
+    def start(self, command, *jobs, **options):
+        """Starts a program in our job, so that Windows ends it and all it starts when this script ends, however that happens."""
+        process = subprocess.Popen(list(map(str, command)), creationflags=machine.CREATE_SUSPENDED, env=self.env, **options)
+        try:
+            for job in (self.job, *jobs):
+                job.assign(int(process._handle))
+            if c.WinDLL("ntdll").NtResumeProcess(w.HANDLE(int(process._handle))):
+                raise OSError(f"process {process.pid} can't be started")
+        except BaseException:
+            process.kill()
+            raise
+        return process
+
+    def ask_program(self, *command, timeout=300):
+        """Runs a program to its end. Answers its exit code, what it printed and what it complained about."""
+        process = self.start(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+        try:
+            said, complained = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise Stop(f"{Path(str(command[0])).name} {command[1]} takes more than {timeout} seconds") from None
+        return process.returncode, said, complained
+
+    def powershell(self, script, *arguments, timeout=600):
+        code, said, complained = self.ask_program("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "tools" / script, *arguments, timeout=timeout)
+        if code:
+            raise Stop(f"{script}: {said[-1500:]} {complained[-1500:]}")
+        return said
+
+    def programs(self, flavour):
+        return self.made / f"bin_{flavour}"
+
+    def cli(self, flavour):
+        return self.programs(flavour) / "battleplan-cli.exe"
+
+    def stage(self):
+        """A user folder of our own: the save, no mods, every DLC on, and settings that give the game a window without sound and
+        nothing for Steam's cloud. The user's own folder is not even read."""
+        saves = (self.profile or numbered(Path(self.asked.profiles), "run")) / "save games"
+        self.profile = saves.parent
+        saves.mkdir(exist_ok=True)
+        for old in saves.iterdir():
+            old.unlink()
+        for name in ("settings.txt", "pdx_settings.txt"):
+            shutil.copy(HERE / "user" / name, self.profile)
+        (self.profile / "dlc_load.json").write_text(json.dumps(PLAIN), encoding="utf-8")
+        for save in filter(None, (self.asked.save, self.asked.other_save)):
+            shutil.copy(save, saves)
+
+    def launch(self):
+        """A new game, straight into the save, paused. Before that a program of its own, beside the game in the same jobs, tries whether a
+        thread can be raised there."""
+        self.go_on()
+        self.alone()
+        raised = self.ask_program(sys.executable, "-c", RAISES)[1].strip()
+        self.expect(raised == "15", f"a thread beside the game can be raised, as on a user's computer: {raised}", stop=True)
+        self.stage()
+        self.crashes = set((self.profile / "crashes").glob("*"))
+        said = self.powershell("smoke.ps1", "-Action", "Launch", "-GameExe", self.asked.game, "-UserDirectory", self.profile, "-ContinueLastSave",
+                               "-ExpectedSave", Path(self.asked.save).name, "-Out", self.out, "-CaptureRoot", self.out, "-BinaryDirectory", self.programs("ship"))
+        known = re.search(r"GameId\s*:\s*(\d+)", said)
+        if not known:
+            raise Stop(f"the game didn't start: {said}")
+        self.game = Game(int(known[1]))
+        self.expect(self.is_ours(self.game.process), "the game ends with this script, however that ends", stop=True)
+        self.clock = self.start([self.cli("ship"), "dev", "clock", "--pid", known[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        if not json.loads(self.clock.stdout.readline())["ready"]:
+            raise Stop("the game's clock can't be read")
+        self.wait(self.is_loaded, 300, "the save is loaded", may_hang=True)
+        time.sleep(2)
+        if not self.game.find_window():
+            raise Stop("the game has no window")
+        self.expect(self.present()["paused"], "the save is loaded and paused", stop=True)
+        self.observe()
+        for _ in range(12):
+            if self.present()["speed"] == TOP_SPEED:
+                break
+            self.game.key(PLUS if self.present()["speed"] < TOP_SPEED else MINUS)
+            time.sleep(0.3)
+        self.code = self.game.code()
+
+    def who_plays(self):
+        base = next(base for name, base, _ in self.game.modules() if name.lower() == "hoi4.exe")
+        code, said, complained = self.ask_program(self.made / "parity_z4.exe", "players", self.asked.game, self.game.process, base)
+        return Observing(said if code == 0 else complained)
+
+    def observe(self):
+        """After every load, while the game is paused: the computer plays every country, or nothing more is done in this game."""
+        now = let_the_computer_play(self.who_plays, lambda word: self.powershell("smoke.ps1", "-Action", "Console", "-Text", word, "-GameExe", self.asked.game, "-UserDirectory", self.profile, "-GameId", self.game.process,
+                                                                                 "-CaptureRoot", self.out, "-BinaryDirectory", self.programs("ship")), self.game.key)
+        if not now.alone:
+            self.picture_of_trouble("players")
+            raise Stop(f"the computer doesn't play every country, so no hour is played: {now.said}")
+        self.say(f"PASS the computer plays every country: {now.said}")
+
+    def is_ours(self, process):
+        """Whether we started it, or something that we started. One that is gone meanwhile is nobody's."""
+        k = windows()[0]
+        handle, ours = k.OpenProcess(0x101000, False, process), w.BOOL()
+        if not handle:
+            return c.get_last_error() == 87
+        found = k.WaitForSingleObject(handle, 0) == 0 or bool(k.IsProcessInJob(handle, self.job.handle, c.byref(ours))) and bool(ours.value)
+        k.CloseHandle(handle)
+        return found
+
+    def go_on(self):
+        """Nothing more is loaded into a game, and no further game is started, after the first surprise."""
+        if self.bad:
+            raise Stop("something was not as it must be, so nothing more is done")
+
+    def alone(self):
+        if found := [f"process {process}, {path}" for process, path in other_recorders() if not self.is_ours(process)]:
+            raise Stop(f"another recorder runs and would attach to this game too: {'; '.join(found)}")
+
+    def watch_for_others(self):
+        """On a thread of its own, all the time: whether somebody started a recorder. The user's own BattlePlan would record our
+        test campaign. Asking what a program does takes seconds, so only when there is one that wasn't there before, and never
+        where somebody watches the game meanwhile."""
+        harmless = set()
+        while not self.over.wait(1):
+            there = {process for process, name in machine.processes() or () if name in PROGRAMS}
+            if new := {process for process in there - harmless if not self.is_ours(process)}:
+                try:
+                    self.alone()
+                except (Stop, OSError, subprocess.SubprocessError) as why:
+                    self.intruder = str(why)
+                    return
+                harmless |= new
+
+    def now(self):
+        """The game's own clock, or None where there is no campaign. It ends with the game."""
+        try:
+            self.clock.stdin.write("\n")
+            self.clock.stdin.flush()
+            line = self.clock.stdout.readline()
+        except (OSError, ValueError):
+            line = ""
+        return json.loads(line)["clock"] if line else None
+
+    def is_loaded(self):
+        return bool((now := self.now()) and now.get("eye") and now["hour"] > 0)
+
+    def hour(self):
+        now = self.now()
+        return now["hour"] if now else -1
+
+    def new_crashes(self):
+        return [one.name for one in set((self.profile / "crashes").glob("*")) - self.crashes]
+
+    def look_at_game(self, what):
+        """Every reason to stop at once, by its own name, before anybody wonders why a key or a clock doesn't answer."""
+        if new := self.new_crashes():
+            raise Stop(f"the game left a crash folder: {', '.join(new)}, before {what}")
+        if not self.game.running():
+            raise Stop(f"the game is gone, with exit code {self.game.exit_code():#x}, before {what}")
+        if self.intruder:
+            raise Stop(self.intruder)
+
+    def present(self):
+        """The clock of a campaign that must be there."""
+        if now := self.now():
+            return now
+        self.look_at_game("the next reading of its clock")
+        raise Stop("the game shows no campaign")
+
+    def wait(self, until, seconds, what, may_hang=False):
+        """Waits, and looks for every reason to stop meanwhile. `may_hang`: a load keeps the window from answering. What we wait for may
+        be the end of the game, and may come just before we look whether it is well."""
+        end, hung = time.monotonic() + seconds, None
+        while not until():
+            self.keep()
+            try:
+                self.look_at_game(what)
+            except Stop:
+                if until():
+                    return
+                raise
+            hung = (hung or time.monotonic()) if self.game.hangs() else None
+            if hung and time.monotonic() - hung > 5 and not may_hang:
+                raise Stop(f"the game's window doesn't answer, before {what}")
+            if time.monotonic() > end:
+                self.picture_of_trouble("stuck")
+                raise Stop(f"after {seconds} seconds not yet: {what}")
+            time.sleep(0.05)
+
+    def pause(self, paused):
+        for _ in range(8):
+            self.look_at_game("it took the pause key")
+            if (now := self.now()) and bool(now["paused"]) == paused:
+                return
+            self.game.key(SPACE)
+            time.sleep(0.7)
+        self.picture_of_trouble("pause")
+        raise Stop("the game didn't take the pause key: look at the picture for a window that is in the way")
+
+    def play(self, hours, then_pause=True):
+        first, began = self.present()["hour"], time.monotonic()
+        self.pause(False)
+        self.wait(lambda: self.hour() >= first + hours, 60 + 4 * hours, f"{hours} hours are played")
+        took = time.monotonic() - began
+        if then_pause:
+            self.pause(True)
+            time.sleep(1)
+        return took / hours * 1000
+
+    def goes_on(self, after):
+        """The game plays some hours and is watched for some seconds. A thread that comes back into code which is gone, or a place
+        that wasn't put back right, doesn't show before the game plays on."""
+        self.play(6)
+        until = time.monotonic() + 7
+        self.wait(lambda: time.monotonic() >= until, 60, f"it stood still for some seconds {after}")
+        self.expect(self.game.running() and not self.game.hangs() and not self.new_crashes(), f"the game plays on {after}, its window answers, and it left no crash folder", stop=True)
+
+    def picture(self, name):
+        path = self.out / f"{name}.png"
+        self.powershell("smoke.ps1", "-Action", "Screenshot", "-GameExe", self.asked.game, "-UserDirectory", self.profile, "-GameId", self.game.process,
+                        "-Out", path, "-CaptureRoot", self.out, "-BinaryDirectory", self.programs("ship"))
+        return path
+
+    def picture_of_trouble(self, name):
+        """The reason to stop is told in any case, with a picture or without."""
+        try:
+            self.say(f"LOOK {self.picture(name)}")
+        except (Stop, OSError) as why:
+            self.say(f"INFO there is no picture of it: {why}")
+
+    def ask(self, name, words, until, seconds=900):
+        """Something in the game's own windows: by the given clicks, or by whoever sits there."""
+        points = json.loads(Path(self.asked.clicks).read_text(encoding="utf-8")).get(name) if self.asked.clicks else None
+        self.say(f"DO {words}{' (by the given clicks)' if points else ''}")
+        for x, y in points or ():
+            self.powershell("smoke.ps1", "-Action", "Click", "-GameExe", self.asked.game, "-UserDirectory", self.profile, "-GameId", self.game.process,
+                            "-X", x, "-Y", y, "-CaptureRoot", self.out, "-BinaryDirectory", self.programs("ship"))
+            time.sleep(1.5)
+        self.wait(until, seconds, words, may_hang=True)
+
+    def load(self, name, words):
+        before = (self.now() or {}).get("play_session_started_at")
+        self.ask(name, words, lambda: self.is_loaded() and self.present()["play_session_started_at"] != before)
+        time.sleep(3)
+        self.pause(True)
+        self.observe()
+
+    def to_menu(self):
+        self.ask("menu", "leave the campaign for the main menu", lambda: not self.is_loaded())
+
+    def quit(self, what):
+        self.clock.stdin.close()
+        self.ask("quit", "quit the game from its own menu", lambda: not self.game.running())
+        self.expect(self.game.exit_code() == 0, f"the game quits by itself {what}: exit code {self.game.exit_code()}")
+        time.sleep(3)
+        self.expect(not self.new_crashes(), f"and leaves no crash folder: {', '.join(self.new_crashes()) or 'none'}", stop=True)
+        self.game = None
+
+    def attach(self, flavour, fault=None, name=None, may_hang=False):
+        """Whether the collector records. When its first try failed the recorder is ended at once: it would try again for as long
+        as the game runs, `--once` or not, and load the DLL into the same game each time."""
+        self.go_on()
+        self.alone()
+        self.sessions += 1
+        self.folder, self.kept, self.known = self.out / "sessions" / f"{self.sessions:02} {name or flavour}", {}, {}
+        self.folder.mkdir(parents=True)
+        command = [self.cli(flavour), "dev", "record", "--once", "--out", self.folder, "--user-dir", self.profile, "--cache-dir", self.out / "user" / "cache"]
+        self.recorder_job = machine.OwnedJob()
+        with open(self.folder / "recorder.log", "wb") as log:
+            self.recorder = self.start(command + (["--alloc-fault", fault] if fault else []), self.recorder_job, stdout=log, stderr=subprocess.STDOUT)
+        self.wait(lambda: self.recorder.poll() is not None or self.failed_tries() or self.status().get("state") == "recording", 420, "the collector records", may_hang)
+        if self.failed_tries():
+            self.keep()
+            self.keep_for_later()
+            self.recorder_job.terminate()
+            self.recorder.wait(60)
+        if self.recorder.poll() is not None:
+            return False
+        if flavour == "today":
+            for family, tries, total, longest in re.findall(r" publication (\S+) attempts=(\d+) total_hold_ns=(\d+) longest_hold_ns=(\d+)", self.told("progress")):
+                self.say(f"INFO today's collector: the game stood still for {int(longest) / 1e6:.2f} ms at the longest, {int(total) / 1e6:.2f} ms in all, in {tries} stops ({family})")
+        else:
+            self.stood("hooks_placed", "while we placed the hooks")
+        return True
+
+    def log(self):
+        return (self.folder / "recorder.log").read_text(encoding="utf-8", errors="replace")
+
+    def failed_tries(self):
+        return re.findall(r"Nothing is being recorded yet: (.*)\. Trying again in \d+ s", self.log())
+
+    def session(self):
+        found = sorted((self.folder / "sessions").glob("*-*"), key=lambda one: one.stat().st_mtime)
+        return found[-1] if found else self.folder
+
+    def keep(self):
+        """Opens the files that a failed try would take with it, as soon as they are there."""
+        if self.recorder:
+            for name in ("progress", "bin/collector.error.txt", "bin/collector.resident.txt"):
+                if name not in self.kept:
+                    with contextlib.suppress(OSError):
+                        self.kept[name] = Kept(self.session() / name)
+
+    def status(self):
+        """The last one that could be read: it is replaced once a second, and goes with a failed try."""
+        with contextlib.suppress(OSError, ValueError):
+            self.known = json.loads((self.session() / "status.json").read_text(encoding="utf-8"))
+        return self.known
+
+    def told(self, name):
+        self.keep()
+        if name in self.kept:
+            return self.kept[name].text()
+        path = self.session() / name
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+    def complaint(self):
+        """Why the collector left: its own words, or what the recorder passed on of them."""
+        return self.told("bin/collector.error.txt").strip() or "; ".join(self.failed_tries())
+
+    def keep_for_later(self):
+        """What the session said, where today's recorder doesn't clear it away."""
+        for name, kept in self.kept.items():
+            (self.folder / f"kept {Path(name).name}").write_text(kept.text(), encoding="utf-8")
+
+    def records(self):
+        path = self.session() / "small.records"
+        return small_records(path.read_bytes()) if path.is_file() else ([], None)
+
+    def detach(self, flavour="ship"):
+        self.ask_program(self.cli(flavour), "dev", "detach", "--out", self.folder, timeout=60)
+
+    def stood(self, what, words):
+        """How long the game stood still for us. Nothing that a user would notice."""
+        if not (said := stops(self.told("progress"), what)):
+            self.expect(False, f"the collector says how long the game stood {words}")
+            return
+        count, total, longest, let_go, longest_let_go = said
+        self.expect(longest <= LONGEST_STOP_US, f"the game stood still {words} for {longest / 1000:.2f} ms at the longest, {total / 1000:.2f} ms in all, in {count} stops, {let_go} of them let go unfinished")
+        if longest_let_go > LONGEST_STOP_US:
+            self.misses(f"the game never stands longer than {LONGEST_STOP_US / 1000:.0f} ms: this computer is so full that a stop {words} was let go unfinished only after {longest_let_go / 1000:.2f} ms")
+        elif let_go:
+            self.say(f"INFO a stop that was let go unfinished took {longest_let_go / 1000:.2f} ms at the longest")
+
+    def left(self, complains=False):
+        """The recorder has ended, our DLL is gone, and the game has all of its own code back."""
+        self.wait(lambda: self.recorder.poll() is not None, 180, "the recorder has ended behind the collector")
+        self.keep_for_later()
+        status, completed = self.status(), json.loads(self.told("completed.json") or "{}")
+        self.expect(not any(name.lower() == "collector.dll" for name, *_ in self.game.modules()), "the DLL has left the game", stop=True)
+        self.expect(not (different := changes(self.code, self.game.code())), f"every byte of the game's code is its own: {different[:5] or 'all equal'}", stop=True)
+        if not complains:
+            said = [issue for issue in completed.get("issues", ["no completed.json"]) if NO_JOURNAL not in issue]
+            self.expect(status.get("state") == "detached" and status.get("drain_complete") and not said, f"detached, and today's recorder misses only its journal: {said or status.get('state')}")
+        self.expect("collector may still be loaded" not in self.log(), "the recorder saw it leave too")
+        if " hooks_taken_out " in self.told("progress"):
+            self.stood("hooks_taken_out", "while we took the hooks out")
+        at = dict(reversed(line.split(" ", 1)) for line in self.told("progress").splitlines())
+        if "ready" in at and "done" in at:
+            self.say(f"INFO attach {int(at['ready']) - int(at['attach_started'])} ms, detach {int(at['done']) - int(at['detach_requested'])} ms")
+        capture = status.get("capture", {})
+        self.say(f"INFO exceptions of the game while hooks stood: {status.get('cpp_exceptions')} of C++, {status.get('all_exceptions')} in all; captures beside the game {capture.get('beside')}, "
+                 f"holding it {capture.get('held')}; the longest a writer waited {(capture.get('writer_wait_max_ns') or 0) / 1e6:.2f} ms; hooked calls {status.get('hook_calls')}")
+        if status.get("failed_hook_families"):
+            self.expect(False, f"every family could be hooked: {json.dumps(status['failed_hook_families'])}")
+
+    def hooked(self, flavour):
+        """While the hooks stand, exactly their places differ."""
+        wanted = 2 if flavour == "few" else len(self.sites)
+        places = [at for at, _ in changes(self.code, self.game.code())]
+        known = {place for place in self.sites.values()}
+        self.expect(len(places) == wanted and all(any(0 <= at - site < 16 for site in known) for at in places), f"only the {wanted} hooked places differ: {', '.join(f'{at:#x}' for at in places)}", stop=True)
+
+    def judged(self, hours, stopped=False, watched=True):
+        """The hours of the session that just ended."""
+        frames, end = self.records()
+        wrong = problems(frames, end, watched)
+        self.expect(not wrong, f"each hour once or counted as lost: {'; '.join(wrong[:5]) or 'yes'}")
+        played = [frame for frame in frames if not frame["loaded"]]
+        if stopped:
+            return frames, end
+        self.expect(len(played) >= hours and end and end["lost"] <= 1 and end["stopped"] == 0 and not any(frame["lost_before"] for frame in frames), f"{len(played)} hours of {hours} asked for, none lost between them: {end}")
+        if end and end["lost"]:
+            self.misses("the hour that was under way when we left was read too: it is lost, by count")
+        if watched:
+            moved = sum(len(frame["capitals"]) for frame in frames[1:] if not frame["loaded"])
+            calls = self.status().get("hook_timing", {}).get("families", {}).get("political_status_changes", {}).get("calls", 0)
+            if moved:
+                self.expect(calls > 0, f"{moved} capitals changed, each with a mark, in {calls} calls of the function we hook")
+            else:
+                self.misses(f"a capital that changes has a mark: none changed here ({calls} calls). Take a save with more war")
+        return frames, end
+
+    def b1(self):
+        self.say("== B1: look, and touch nothing")
+        hour = self.present()["hour"]
+        self.expect(not self.attach("rehearsal", "look:100"), "asked only to look, it leaves by itself", stop=True)
+        why, progress = self.complaint(), self.told("progress")
+        self.expect(f"looked on only, as asked: 0 of {len(self.sites)} sites" in why, f"every site is as expected in the running game: {why}", stop=True)
+        for name, place in self.sites.items():
+            self.expect(f" look {name} {place:#x}\n" in progress, f"{name} lies at {place:#x}, as in the game's file")
+        read = [line for line in progress.splitlines() if " clock " in line]
+        self.expect(len(read) == 100 and all(line.endswith(f" clock {hour}") for line in read), f"{len(read)} readings of the clock say hour {hour}, as today's app does: {date_of(hour)}")
+        self.expect(len(self.failed_tries()) <= 1, "the recorder was ended before it tried again")
+        self.left(complains=True)
+        self.say(f"LOOK {self.picture('date')}: the game's screen must show {date_of(hour)}")
+
+    def b2(self):
+        for flavour in ("few", "ship"):
+            self.say(f"== B2: hooks in the paused game, {'the batch and the hour' if flavour == 'few' else 'all'}")
+            hour = self.present()["hour"]
+            self.expect(self.attach(flavour), "it records", stop=True)
+            self.hooked(flavour)
+            time.sleep(3)
+            self.detach()
+            self.left()
+            frames, end = self.records()
+            self.expect(self.present()["hour"] == hour and self.present()["paused"], "the game is still paused at the same hour")
+            self.expect(len(frames) == 1 and frames[0]["loaded"] and frames[0]["hour"] == hour and end and not end["worlds_unread"], f"the paused world was read once: {len(frames)} frames, {end}")
+            self.first_paused = self.first_paused or (frames[0] if frames else None)
+            self.goes_on("without our hooks")
+
+    def b3(self, flavour="ship", days=10):
+        self.say(f"== B3: {days} days, hooks of `{flavour}`")
+        self.expect(self.attach(flavour), "it records", stop=True)
+        with_hooks = self.play(days * DAY, then_pause=False)
+        self.detach()
+        self.left()
+        self.judged(days * DAY, watched=flavour != "few")
+        without = self.play(days * DAY)
+        self.say(f"INFO an hour took {with_hooks:.1f} ms with hooks and {without:.1f} ms without, other hours each")
+        return self.game.counts()
+
+    def b4(self):
+        self.say("== B4: four times more in the same process")
+        counts = [self.b3() for _ in range(4)]
+        self.say(f"INFO after each: {counts}")
+        first, last = counts[0], counts[-1]
+        self.expect(last["threads"] <= first["threads"] + 2 and last["handles"] <= first["handles"] + 20, f"no thread and no handle stays: {first} then {last}")
+        self.expect(last["private MiB"] <= first["private MiB"] + 64, "no memory stays, as far as the game's own growth lets one tell")
+
+    def b5(self):
+        self.say("== B5: other worlds while the hooks stand")
+        self.expect(self.attach("ship", name="loads"), "it records", stop=True)
+        self.play(DAY)
+        self.load("load other", f"load {Path(self.asked.other_save).name} over the campaign menu")
+        other = self.present()["hour"]
+        self.play(DAY)
+        self.to_menu()
+        time.sleep(3)
+        self.load("load first", f"load {Path(self.asked.save).name} from the main menu")
+        again = self.present()["hour"]
+        self.play(DAY)
+        self.to_menu()
+        self.detach()
+        self.left()
+        frames, end = self.records()
+        wrong = problems(frames, end)
+        self.expect(not wrong, f"each hour once or counted as lost: {'; '.join(wrong[:5]) or 'yes'}")
+        worlds = {}
+        for frame in frames:
+            worlds.setdefault(frame["world"], []).append(frame)
+        played = [found for found in worlds.values() if len(found) >= DAY]
+        self.expect(len(played) == 3 and played[1][0]["hour"] in (other, other + 1) and played[2][0]["hour"] in (again, again + 1), f"three worlds, each from its own hour: {[(found[0]['hour'], len(found)) for found in worlds.values()]}")
+        self.expect(all(len(found[0]["capitals"]) > 50 for found in played), f"each world was read whole at its first hour, nothing carried over: {[len(found[0]['capitals']) for found in played]}")
+        self.expect(len({found[0]["campaign"] for found in played[::2]}) == 1, "the first campaign has its own name again")
+        self.say(f"INFO hours lost to a load: {end and end['lost_to_load']}")
+
+    def b6(self):
+        self.say("== B6: the game quits with the hooks in place")
+        first = self.present()["hour"]
+        self.expect(self.attach("ship", name="quit"), "it records", stop=True)
+        self.play(DAY)
+        last = self.present()["hour"]
+        self.quit("with the hooks in place")
+        self.recorder.wait(180)
+        frames, end = self.records()
+        wrong = cut_off(frames, end, last)
+        self.expect(not wrong and len([frame for frame in frames if not frame["loaded"]]) == last - first, f"each of the {last - first} hours until then is in the file, once: {'; '.join(wrong[:5]) or 'yes'}")
+
+    def b7(self):
+        self.say("== B7: today's collector, from the same paused save")
+        hour = self.present()["hour"]
+        if not self.first_paused:
+            self.expect(self.attach("ship", name="paused"), "ours records", stop=True)
+            time.sleep(3)
+            self.detach()
+            self.left()
+            self.first_paused = self.records()[0][0]
+        self.expect(self.attach("today"), "today's collector records", stop=True)
+        time.sleep(self.asked.patience)
+        self.play(DAY)
+        self.detach("today")
+        self.wait(lambda: self.recorder.poll() is not None, 600, "today's recorder has made its recording")
+        made = list(self.folder.glob("*.battleplan"))
+        self.expect(len(made) == 1, f"it made a recording: {[one.name for one in made]}", stop=True)
+        info = json.loads(self.ask_program(self.cli("today"), "recording", "info", made[0])[1])["result"]
+        ours = self.first_paused
+        self.expect(ours["campaign"] == info["campaign"]["id"], f"the same campaign: {ours['campaign']} and {info['campaign']['id']}")
+        self.expect(ours["hour"] == hour == info["span"]["first"]["hour"], f"the same first hour: {ours['hour']}, {info['span']['first']}")
+        self.expect(date_of(hour) == info["span"]["first"]["date"], f"and the same date: {date_of(hour)}")
+        _, listed, complained = self.ask_program(self.made / "parity_z4.exe", "capitals", made[0], hour)
+        theirs = dict(tuple(map(int, line.split())) for line in listed.splitlines())
+        mine = ours["capitals"]
+        wrong = {country: (mine.get(country), theirs.get(country)) for country in mine.keys() | theirs.keys() if mine.get(country) != theirs.get(country)}
+        self.expect(len(theirs) > 50 and not wrong, f"the capitals of {len(theirs)} countries are the same: {dict(list(wrong.items())[:8]) or 'every one'} {complained.strip()}")
+
+    def b8(self):
+        self.say("== B8: a trap of ours in the callback of the 50th hour")
+        first = self.present()["hour"]
+        self.expect(self.attach("rehearsal", "hour:50", name="trap"), "it records", stop=True)
+        self.play(5 * DAY)
+        self.expect(self.present()["hour"] >= first + 5 * DAY, "the game plays on")
+        self.left(complains=True)
+        why, said = self.complaint(), self.status().get("error") or ""
+        self.expect("hourly" in why and "trap" in why, f"the error says where: {why}")
+        self.expect("hourly" in said and "trap" in said and self.status().get("drain_complete") is False, f"so does the status, and that the recording isn't complete: {said or 'it names no error'}")
+        frames, end = self.judged(0, stopped=True)
+        last = frames[-1]["hour"] - first if frames else None
+        self.expect(last is not None and 40 <= last < 50 and end and end["stopped"] == 1 and end["lost"] >= 1, f"nothing from the 50th hour on is recorded, and the file says it was cut short: the last is number {last}, {end}")
+
+    def b9(self):
+        self.say("== B9: the collector comes while the game saves, and while it loads")
+        saves = self.profile / "save games"
+        before = {one.name: one.stat().st_mtime_ns for one in saves.iterdir()}
+        self.ask("save", "save the game under a new name", lambda: any(before.get(one.name) != one.stat().st_mtime_ns for one in list(saves.iterdir())))
+        for how in ("into a save", "into a load"):
+            if how == "into a load":
+                signal = self.present()["play_session_started_at"]
+                self.ask("load other", f"load {Path(self.asked.other_save).name}: the collector comes as soon as that begins", lambda: not self.is_loaded() or self.present()["play_session_started_at"] != signal)
+            self.expect(self.attach("ship", name=how, may_hang=True), f"it records, though it came {how}", stop=True)
+            self.wait(self.is_loaded, 300, "the campaign is there", may_hang=True)
+            time.sleep(3)
+            self.pause(True)
+            self.observe()
+            self.play(DAY)
+            self.detach()
+            self.left()
+            self.judged(DAY - 1)
+            self.goes_on("without our hooks")
+
+    def play_all(self, steps):
+        code, listed, complained = self.ask_program(self.made / "parity_z4.exe", "sites", self.asked.game, self.made / "hooks.def", timeout=900)
+        self.sites = {name: int(place, 16) for name, place in re.findall(r"^(\w+) \(\w+\): 0x[0-9a-f]+ is (0x[0-9a-f]+),", listed, re.M)}
+        self.expect(code == 0 and len(self.sites) == 8, f"every hook of ours has its place in the game's file: {complained.strip() or len(self.sites)}", stop=True)
+        for together in (("B1", "B2", "B3", "B4", "B5"), ("B6",), ("B7",), ("B8",), ("B9",)):
+            wanted = [step for step in together if step in steps]
+            if not wanted:
+                continue
+            self.launch()
+            for step in wanted:
+                self.go_on()
+                if step == "B3":
+                    self.b3("few", 1)
+                getattr(self, step.lower())()
+            self.go_on()
+            if self.game and "B5" in wanted:
+                self.quit("after a detach")
+            elif self.game:
+                self.goes_on("before we end it")
+            self.end()
+
+    def end(self):
+        """Ends all that we started, and whatever that started: the game, the recorder, the clock, and a crash reporter's window."""
+        self.job.terminate()
+        if not self.job.wait_empty(60):
+            self.say(f"INFO {self.job.active()} of the programs we started are still there")
+        self.game = self.clock = self.recorder = None
+
+
+def judge_build(z4, flavour, dll):
+    """The very file that goes into the game: made for any processor, nobody can make it fail unless it is there for that, and
+    loaded into a program that isn't the game it refuses and leaves."""
+    ok = z4.says(not z4.wide_instructions(dll), f"{flavour}: it has no instruction that needs AVX but those that keep the game's own registers")
+    if flavour != "ship-rehearsal":
+        ok &= z4.is_harmless(dll, flavour)
+    return z4.leaves_a_stranger(dll, flavour) and ok
+
+
+def build(asked):
+    """The three DLLs and the site program, below OUT, each DLL looked at when it is there."""
+    import run as z4
+    out = Path(asked.out).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty. Each build has a folder of its own, so that nothing old gets into it.")
+    z4.WORK = out / "work"
+    (z4.WORK / "runs").mkdir(parents=True, exist_ok=True)
+    source = Path(asked.programs)
+    for name in (*PROGRAMS, "collector.dll"):
+        if not (source / name).is_file():
+            raise SystemExit(f"{source} has no {name}")
+    if not z4.build_host():
+        return False
+    ok = True
+    for name, flavour in FLAVOURS.items():
+        to = z4.sources(f"game-{name}")
+        z4.stage(flavour, to)
+        folder, log = out / f"bin_{name}", z4.WORK / f"{flavour}.log"
+        folder.mkdir(parents=True, exist_ok=True)
+        for program in PROGRAMS:
+            shutil.copy(source / program, folder)
+        log.unlink(missing_ok=True)
+        if not z4.compile_dll(to, folder / "collector.dll", log, BLOOD_CPU="generic"):
+            return z4.failed(f"building {flavour}", log)
+        if flavour == "ship":
+            shutil.copy(to / "pkg" / "collector" / "native" / "hooks.def", out / "hooks.def")
+        ok &= judge_build(z4, flavour, folder / "collector.dll")
+        digest = hashlib.sha256((folder / "collector.dll").read_bytes()).hexdigest()
+        print(f"{folder}: the DLL of `{flavour}`, SHA-256 {digest}", flush=True)
+    shutil.copytree(source, out / "bin_today", dirs_exist_ok=True, ignore=lambda _, names: [name for name in names if name not in (*PROGRAMS, "collector.dll")])
+    log = z4.WORK / "parity_z4.log"
+    log.unlink(missing_ok=True)
+    command = ["build", "parity_z4.main", "--dev", "-o", str(out / "parity_z4.exe")]
+    return (z4.compiler(command, log, z4.TREE) == 0 or z4.failed("building the site program", log)) and ok
+
+
+def play(asked):
+    import tickets
+    if "game" not in tickets.held():
+        raise SystemExit("Only under the game's ticket: python tools/blood.py ticket game --why ... -- python blood/parity/Z4/game.py run ...")
+    steps = [step.strip().upper() for step in asked.steps.split(",")] if asked.steps else STEPS
+    if unknown := set(steps) - set(STEPS):
+        raise SystemExit(f"There is no step {', '.join(sorted(unknown))}.")
+    if {"B5", "B9"} & set(steps) and not asked.other_save:
+        raise SystemExit("B5 and B9 load another save: name it with --other-save, or leave them out with --steps.")
+    if "-" in str(Path(asked.profiles).resolve()):
+        raise SystemExit("The game splits its arguments at hyphens: name a folder without one for --profiles.")
+    run = Run(asked)
+    try:
+        run.play_all(steps)
+    except Exception as why:
+        run.bad += 1
+        run.say(f"STOP {f'after {asked.limit} minutes everything we started was ended' if run.late else why if isinstance(why, Stop) else repr(why)}")
+        run.say("Look at the session folder, the dump and the pictures before anything is tried again.")
+        with contextlib.suppress(OSError):
+            if run.game and run.game.running():
+                run.game.dump(run.out / "game.dmp")
+    finally:
+        run.watchdog.cancel()
+        run.over.set()
+        run.end()
+    shown = f" NOT SHOWN: {'; '.join(run.not_shown)}." if run.not_shown else ""
+    run.say(f"{'FAILED' if run.bad else 'All steps passed'}: {', '.join(steps)}; {run.bad} not as they must be.{shown} {run.result}")
+    return not run.bad
+
+
+def check(_=None):
+    """All that needs no game: the readings of our file, what counts as wrong in it, dates, and the reading of a process."""
+    def packed(*records):
+        return b"".join(struct.pack("<II", len(one), len(one) ^ 0xFFFFFFFF) + one + struct.pack("<I", binascii.crc32(one)) for one in records)
+
+    def frame(hour, lost=0, world=1, loaded=0, unmarked=0, campaign=b"c-1", rows=((1, 5),)):
+        return struct.pack("<IiQqiIQQIIIQI", 2, hour, 7, -3, 4, 0, lost, world, 1, loaded, 1, unmarked, len(campaign)) + campaign + struct.pack("<I", len(rows)) + b"".join(struct.pack("<Ii", *row) for row in rows)
+
+    def end(ended, lost, unread=0):
+        return struct.pack("<IQQQIQ", 3, ended, lost, 0, 0, unread)
+
+    good = packed(struct.pack("<IQ", 1, 9), frame(100, loaded=1), frame(101), frame(104, lost=2, rows=()), frame(50, world=2, campaign=b"c-2"), end(5, 2))
+    frames, last = small_records(good)
+    cases = [
+        ("a whole recording is read", [one["hour"] for one in frames] == [100, 101, 104, 50] and frames[0]["capitals"] == {1: 5} and frames[3]["campaign"] == "c-2" and last["lost"] == 2),
+        ("nothing is wrong with it", problems(frames, last) == []),
+        ("an hour that is missing is wrong", problems(*small_records(packed(frame(1), frame(3), end(2, 0)))) != []),
+        ("an hour that is there twice is wrong", problems(*small_records(packed(frame(1), frame(1), end(2, 0)))) != []),
+        ("a change without a mark is wrong", problems(*small_records(packed(frame(1), frame(2, unmarked=1), end(2, 0)))) != []),
+        ("a change that no hook watches isn't", problems(*small_records(packed(frame(1), frame(2, unmarked=1), end(2, 0))), watched=False) == []),
+        ("another campaign in the same world is wrong", problems(*small_records(packed(frame(1), frame(2, campaign=b"c-2"), end(2, 0)))) != []),
+        ("an hour that nobody counted is wrong", problems(*small_records(packed(frame(1), frame(2), end(3, 0)))) != []),
+        ("a world that nobody could read is wrong", problems(*small_records(packed(frame(1), end(1, 0, unread=1)))) != []),
+        ("a recording without an end is wrong", problems(*small_records(packed(frame(1)))) != []),
+        ("a game that quit may leave it without its end", cut_off(*small_records(packed(frame(1), frame(2))), 2) == []),
+        ("but with every hour until then", all(cut_off(*small_records(packed(*made)), 4) != [] for made in ((frame(1), frame(2), frame(3)), (frame(1), frame(3), frame(4)), (frame(1), frame(4, lost=2)), (frame(1), frame(1), frame(2), frame(3), frame(4)), ()))),
+        ("a record that was cut off is no hour", len(small_records(good[:-60])[0]) < 4),
+        ("the stops of the game are added up", stops("5 hooks_placed stops=2 total_us=900 longest_us=700 let_go=1 longest_let_go_us=200\n9 hooks_placed stops=1 total_us=300 longest_us=300 let_go=0 longest_let_go_us=0\n", "hooks_placed") == (3, 1200, 700, 1, 200) and stops("5 ready\n", "hooks_placed") is None),
+        ("who plays is read from what the game's memory says", [Observing(f"played {said} countries").alone for said in ("0, viewed 23, people play nobody, the computer 439 of 439", "23, viewed 0, people play 23, the computer 438 of 439", "0, viewed 23, people play 5, the computer 438 of 439", "0, viewed 23, people play nobody, the computer 438 of 439", "0, viewed 23, people play nobody, the computer 0 of 0")] == [True, False, False, False, False]),
+        ("the date of an hour", date_of(60791051) == "1939.8.14.12" and date_of(60791076) == "1939.8.15.13"),
+        ("changed code is found by its place", changes({4096: bytes(9000)}, {4096: bytes(5000) + b"\1\1\0\0\1" + bytes(3995)}) == [(9096, 5)] and changes({0: bytes(8)}, {0: bytes(8)}) == []),
+    ]
+    for what, broken in (("a damaged length", b"\1" + good[1:]), ("a damaged hour", good[:40] + bytes([good[40] ^ 1]) + good[41:])):
+        try:
+            small_records(broken)
+            cases.append((f"{what} is noticed", False))
+        except ValueError:
+            cases.append((f"{what} is noticed", True))
+    itself = Game(os.getpid())
+    name = Path(sys.executable).name.lower()
+    program = next((known for known, *_ in itself.modules() if known.lower().startswith("python") and known.lower().endswith(".exe")), name).lower()
+    counts, code = itself.counts(), itself.code(program)
+    cases.append(("a process can be read", itself.running() and not itself.hangs() and counts["threads"] >= 1 and counts["handles"] > 10 and counts["private MiB"] > 1 and sum(map(len, code.values())) > 1000 and changes(code, itself.code(program)) == []))
+    cases.append(("it can be told whether another recorder runs", isinstance(other_recorders(), list)))
+    (HERE.parents[1] / "build").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=HERE.parents[1] / "build") as folder:
+        path = Path(folder) / "progress"
+        path.write_text("1 begun\n", encoding="utf-8")
+        kept = Kept(path)
+        with open(path, "a", encoding="utf-8") as more:
+            more.write("2 done\n")
+        path.unlink()
+        cases.append(("a file can be read after somebody deleted it", not path.exists() and kept.text().split() == ["1", "begun", "2", "done"]))
+        kept.file.close()
+        cases.append(("each run has a folder of its own", [numbered(Path(folder), "run").name for _ in range(2)] == ["run01", "run02"]))
+    for what, ok in cases:
+        print(f"{'PASS' if ok else 'FAIL'} the game run: {what}", flush=True)
+    return all(ok for _, ok in cases)
+
+
+def main(words):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    verbs = parser.add_subparsers(dest="verb", required=True)
+    made = verbs.add_parser("build")
+    made.add_argument("--programs", required=True)
+    made.add_argument("--out", required=True)
+    played = verbs.add_parser("run")
+    for name in ("--out", "--game", "--save", "--profiles"):
+        played.add_argument(name, required=True)
+    for name in ("--other-save", "--steps", "--clicks"):
+        played.add_argument(name)
+    played.add_argument("--limit", type=float, default=150)
+    played.add_argument("--patience", type=float, default=45, help=argparse.SUPPRESS)
+    verbs.add_parser("check")
+    asked = parser.parse_args(words)
+    return 0 if {"build": build, "run": play, "check": check}[asked.verb](asked) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
