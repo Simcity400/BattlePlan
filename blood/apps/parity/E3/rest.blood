@@ -62,7 +62,9 @@ fn push_theatres(state: u64, mut out: str) needs { engine.memory.Game } {
 
         let s = engine.world.StationedStorage.new(is_detailed)
         let walk = engine.world.Theatre.walk_stationed_buffers(state, mut s)
-        say(mut out, "stationed", (walk.areas.clone(), walk.units.clone(), walk.provinces_len, walk.required_provinces))
+        // A walk that failed has counted as far as it came.
+        let counted: Option<(u64, u64)> = if walk.areas is .Rows(_) { .Some((walk.provinces_len, walk.required_provinces)) } else { .None }
+        say(mut out, "stationed", (walk.areas.clone(), walk.units.clone(), counted))
         for r in s.areas { say(mut out, "stationed area", (r.theatre, r.ordinal, r.representative, every<u32>(s.area_provinces[r.provinces_start..r.provinces_start + r.provinces_len]))) }
         for r in s.units { say(mut out, "stationed unit", (r.theatre, r.ordinal, r.unit)) }
     }

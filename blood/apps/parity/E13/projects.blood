@@ -338,8 +338,8 @@ fn push_visibility(state: u64, divisions: [Division], mut out: str) needs { engi
     for turn in 0..5 {
         if turn == 1 && entries.len() > 1 { entries.truncate(entries.len() - 1) }
         if turn == 2 && entries.len() > 1 {
-            let one = entries[0].clone()
-            entries[0] = entries[entries.len() - 1].clone()
+            let one = entries[0]
+            entries[0] = entries[entries.len() - 1]
             entries[entries.len() - 1] = one
         }
         seen.clear()

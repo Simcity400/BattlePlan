@@ -1,0 +1,552 @@
+namespace codec.png
+
+const END_OF_FILE: str = "unexpected end of file"
+priv const INVALID_DATA: str = "invalid data"
+
+/// The four letters of a chunk as one number.
+priv const IHDR: u32 = 0x49484452
+priv const PLTE: u32 = 0x504c5445
+priv const IDAT: u32 = 0x49444154
+priv const IEND: u32 = 0x49454e44
+priv const TRNS: u32 = 0x74524e53
+priv const ACTL: u32 = 0x6163544c
+priv const FCTL: u32 = 0x6663544c
+priv const FDAT: u32 = 0x66644154
+priv const SBIT: u32 = 0x73424954
+priv const PHYS: u32 = 0x70485973
+priv const GAMA: u32 = 0x67414d41
+priv const CHRM: u32 = 0x6348524d
+priv const SRGB: u32 = 0x73524742
+priv const CICP: u32 = 0x63494350
+priv const MDCV: u32 = 0x6d444356
+priv const CLLI: u32 = 0x634c4c49
+priv const BKGD: u32 = 0x624b4744
+priv const EXIF: u32 = 0x65584966
+priv const ICCP: u32 = 0x69434350
+priv const TEXT: u32 = 0x74455874
+priv const ZTXT: u32 = 0x7a545874
+priv const ITXT: u32 = 0x69545874
+
+/// What the next four bytes are, or that a chunk's data comes next.
+@derive(Copy, Eq)
+priv enum Expect { Signature, SignatureEnd, Length, Type(u32), Crc, Sequence, Data, Image }
+
+@derive(Copy, Eq)
+enum Seen { Nothing, Begin(u32), End(u32), Other, Image, ImageFlushed }
+
+/// The file as the crate's `StreamingDecoder` walks through it.
+struct Stream {
+    at: u64
+    buffered: bool
+    ignore_texts: bool
+    limit: u64
+    expect: Expect
+    /// The first bytes of a number that lies across the end of the reader's buffer.
+    word: u32
+    word_bytes: u64
+    chunk: u32
+    crc: u32
+    remaining: u64
+    raw: std.bytes.Bytes
+    /// Bytes that fit into `raw` before more must be taken from `limit`.
+    raw_room: u64
+    /// The chunk's data is kept; otherwise it is only passed over.
+    kept: bool
+    unpack: codec.deflate.Unpack
+    unpacking: bool
+    header: Option<Header>
+    palette: Option<Vec<u8>>
+    transparent: Option<Vec<u8>>
+    sequence: Option<u32>
+    animated: bool
+    has_image: bool
+    image_may_come: bool
+    frame_may_come: bool
+    has_cicp: bool
+    has_profile: bool
+}
+
+fn Stream.new(how: Reading) -> Stream {
+    Stream {
+        at: 0, buffered: how.buffered, ignore_texts: how.ignore_texts, limit: how.limit, expect: .Signature, word: 0, word_bytes: 0
+        chunk: 0, crc: 0, remaining: 0, raw: std.bytes.Bytes.new(), raw_room: 128, kept: true
+        unpack: codec.deflate.Unpack.new(false), unpacking: false, header: .None, palette: .None, transparent: .None, sequence: .None
+        animated: false, has_image: false, image_may_come: true, frame_may_come: false, has_cicp: false, has_profile: false
+    }
+}
+
+fn Stream.read_header(mut s: Stream, bytes: [u8]) -> Header fails { Fault } {
+    loop {
+        if s.header is .Some(header) { return header }
+        let rows = Rows.none()
+        let _ = s.step(bytes, mut rows, false)?
+    }
+}
+
+fn Stream.read_until_image(mut s: Stream, bytes: [u8]) fails { Fault } {
+    let rows = Rows.none()
+    loop {
+        match s.step(bytes, mut rows, false)? {
+            .Begin(chunk) => if chunk == IDAT || chunk == FDAT { return }
+            .End(chunk) => if chunk == IEND { fail .Format("IDAT or fdAT chunk is missing.") }
+            _ => {}
+        }
+    }
+}
+
+/// Goes on in the picture's data and puts what it unpacks into `rows`. True once the data has ended.
+fn Stream.fill_rows(mut s: Stream, bytes: [u8], mut rows: Rows) -> bool fails { Fault } { s.step(bytes, mut rows, true)? == .ImageFlushed }
+
+fn Rows.none() -> Rows { Rows { data: [], previous: .None, spare: [], start: 0, filled: 0, available: 0, remaining: 0, shift_from: 0, step: 1, ended: false } }
+
+/// Reads until there is something to tell. It sees the file as far as the reader's buffer goes.
+fn Stream.step(mut s: Stream, bytes: [u8], mut rows: Rows, fill: bool) -> Seen fails { Fault } {
+    if s.at == bytes.len() { fail .Io(END_OF_FILE) }
+    let end = if s.buffered { std.num.min((s.at / 8192 + 1) * 8192, bytes.len()) } else { bytes.len() }
+    while s.at < end {
+        let seen = s.advance(bytes[..end], mut rows, fill)?
+        if seen != .Nothing { return seen }
+    }
+    .Nothing
+}
+
+priv fn Stream.advance(mut s: Stream, bytes: [u8], mut rows: Rows, fill: bool) -> Seen fails { Fault } {
+    match s.expect {
+        .Data => {
+            if s.remaining == 0 {
+                s.expect = .Crc
+                return .Nothing
+            }
+            let count = std.num.min(std.num.min(s.remaining, bytes.len() - s.at), s.raw_room - s.raw.len())
+            let data = bytes[s.at..s.at + count]
+            s.crc = std.hash.crc32_from(s.crc, data)
+            if s.kept {
+                if s.raw.len() == s.raw_room {
+                    if s.limit == 0 { fail .Limits }
+                    let more = std.num.min(s.raw_room, s.limit)
+                    s.limit -= more
+                    s.raw_room += more
+                }
+                s.raw.push_bytes(data)
+            }
+            s.at += count
+            s.remaining -= count
+            if s.remaining == 0 { s.expect = .Crc }
+            .Nothing
+        }
+        .Image => {
+            let count = std.num.min(s.remaining, bytes.len() - s.at)
+            let taken = if fill { s.unpack_into(bytes[s.at..s.at + count], mut rows)? } else { count }
+            s.crc = std.hash.crc32_from(s.crc, bytes[s.at..s.at + taken])
+            s.at += taken
+            s.remaining -= taken
+            if s.remaining == 0 { s.expect = .Crc }
+            .Image
+        }
+        _ => {
+            let count = std.num.min(4 - s.word_bytes, bytes.len() - s.at)
+            for i in 0..count { s.word = s.word << 8 | bytes[s.at + i].to_u32() }
+            s.word_bytes += count
+            s.at += count
+            if s.word_bytes < 4 { return .Nothing }
+            if s.expect is .Type(_) && s.word != s.chunk && (s.chunk == IDAT || s.chunk == FDAT) {
+                // The data has ended. The same bytes are read again afterwards.
+                let next = s.word
+                s.at -= count
+                s.word_bytes -= count
+                s.word = if count == 4 { 0 } else { s.word >> (count * 8).to_u32() }
+                if fill && !s.finish_unpacking(mut rows)? { return .Image }
+                s.chunk = next
+                s.image_may_come = false
+                s.frame_may_come = false
+                return .ImageFlushed
+            }
+            s.take_word()?
+        }
+    }
+}
+
+priv fn Stream.expect_word(mut s: Stream, expect: Expect) {
+    s.expect = expect
+    s.word = 0
+    s.word_bytes = 0
+}
+
+priv fn Stream.take_word(mut s: Stream) -> Seen fails { Fault } {
+    let word = s.word
+    match s.expect {
+        .Signature => {
+            if word != 0x8950_4e47 { fail .Format("Invalid PNG signature.") }
+            s.expect_word(.SignatureEnd)
+            .Nothing
+        }
+        .SignatureEnd => {
+            if word != 0x0d0a_1a0a { fail .Format("Invalid PNG signature.") }
+            s.expect_word(.Length)
+            .Nothing
+        }
+        .Length => {
+            s.expect_word(.Type(word))
+            .Nothing
+        }
+        .Type(length) => {
+            if s.header is .None && word != IHDR { fail .Format("${name(word)} chunk appeared before IHDR chunk") }
+            s.begin_chunk(word, length)?
+            .Begin(word)
+        }
+        .Crc => {
+            let chunk = s.chunk
+            let sum = s.crc
+            if word != sum {
+                if is_critical(chunk) { fail .Format("CRC error: expected 0x${hex(word)} have 0x${hex(sum)} while decoding ${name(chunk)} chunk.") }
+                s.expect_word(.Length)
+                return .Other
+            }
+            s.expect_word(.Length)
+            if !s.kept { return .Other }
+            if s.take_chunk(chunk)? { .End(chunk) } else { .Other }
+        }
+        .Sequence => {
+            s.remaining -= 4
+            let .Some(last) = s.sequence else { fail .Format("fcTL chunk missing before fdAT chunk.") }
+            if word != last.wrapping_add(1) { fail out_of_order(last.wrapping_add(1), word) }
+            s.sequence = .Some(word)
+            let four = std.bytes.Bytes.new()
+            four.push_u32_be(word)
+            s.crc = std.hash.crc32_from(s.crc, four)
+            s.expect_word(.Image)
+            .Nothing
+        }
+        _ => {
+            assert false
+            .Nothing
+        }
+    }
+}
+
+priv fn out_of_order(expected: u32, present: u32) -> Fault { .Format("Sequence is not in order, expected #$expected got #$present.") }
+
+priv fn Stream.begin_chunk(mut s: Stream, chunk: u32, length: u32) fails { Fault } {
+    let four = std.bytes.Bytes.new()
+    four.push_u32_be(chunk)
+    s.chunk = chunk
+    s.crc = std.hash.crc32(four)
+    s.remaining = length.to_u64()
+    s.raw.clear()
+    s.kept = true
+    if chunk == FDAT {
+        if !s.frame_may_come { fail .Format("Unexpected restart of ${name(chunk)} chunk sequence") }
+        if length < 4 { fail .Format("fdAT chunk shorter than 4 bytes") }
+        s.expect_word(.Sequence)
+        return
+    }
+    if chunk == IDAT {
+        if !s.image_may_come { fail .Format("Unexpected restart of ${name(chunk)} chunk sequence") }
+        s.has_image = true
+        s.expect_word(.Image)
+        return
+    }
+    let any = length <= 0x7fff_ffff
+    let (known, fits) = match chunk {
+        IHDR => (true, length == 13)
+        PLTE => (true, length >= 3 && length <= 768)
+        IEND => (true, length == 0)
+        SBIT => (true, length >= 1 && length <= 4)
+        TRNS => (true, length >= 1 && length <= 256)
+        PHYS => (true, length == 9)
+        GAMA => (true, length == 4)
+        ACTL | CLLI => (true, length == 8)
+        FCTL => (true, length == 26)
+        CHRM => (true, length == 32)
+        SRGB => (true, length == 1)
+        CICP => (true, length == 4)
+        MDCV => (true, length == 24)
+        BKGD => (true, length >= 1 && length <= 6)
+        EXIF | ICCP => (true, any)
+        TEXT | ZTXT | ITXT => (!s.ignore_texts, any)
+        _ => (false, false)
+    }
+    if !known && is_critical(chunk) { fail .Format("Unrecognized critical chunk: ${name(chunk)}") }
+    if known && !fits && (chunk == IHDR || chunk == PLTE || chunk == IEND || chunk == FCTL) { fail .Format("Chunk length wrong: ${name(chunk)}") }
+    s.kept = known && fits
+    s.expect_word(.Data)
+}
+
+/// Works on a whole chunk. False when it is passed over because of a fault that does no harm.
+priv fn Stream.take_chunk(mut s: Stream, chunk: u32) -> bool fails { Fault } {
+    match chunk {
+        IHDR => {
+            s.take_header()?
+            true
+        }
+        PLTE => {
+            if s.palette is .Some(_) { fail .Format("Chunk ${name(PLTE)} must appear at most once.") }
+            s.palette = .Some(s.raw.view_of().to_vec())
+            true
+        }
+        TRNS => s.take_transparent()
+        ACTL => {
+            if s.has_image || s.animated { return false }
+            let frames = std.bytes.load_u32_be(s.raw, 0)
+            let plays = std.bytes.load_u32_be(s.raw, 4)
+            if frames != 0 && frames <= 0x7fff_ffff && plays <= 0x7fff_ffff { s.animated = true }
+            true
+        }
+        FCTL => {
+            s.take_frame()?
+            true
+        }
+        CICP => {
+            if s.has_cicp || s.palette is .Some(_) || s.has_image { return false }
+            if s.raw.view_of()[3] > 1 || s.raw.view_of()[2] != 0 { fail .Io(INVALID_DATA) }
+            s.has_cicp = true
+            true
+        }
+        BKGD => {
+            if s.has_image { return false }
+            if s.header is .Some(header) && header.color == .Indexed && s.palette is .None { fail .Io(INVALID_DATA) }
+            true
+        }
+        ICCP => {
+            if s.has_image || s.has_profile { return false }
+            s.has_profile = true
+            s.take_profile()
+            true
+        }
+        TEXT | ZTXT | ITXT => {
+            if s.limit < s.raw.len() { fail .Limits }
+            s.limit -= s.raw.len()
+            true
+        }
+        _ => true
+    }
+}
+
+priv fn Stream.take_header(mut s: Stream) fails { Fault } {
+    if s.header is .Some(_) { fail .Format("Chunk ${name(IHDR)} must appear at most once.") }
+    let raw: [u8] = s.raw.view_of()
+    let width = std.bytes.load_u32_be(raw, 0)
+    let height = std.bytes.load_u32_be(raw, 4)
+    if width == 0 || height == 0 { fail .Format("Invalid image dimensions") }
+    let depth = raw[8]
+    if depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16 { fail .Format("Invalid bit depth $depth.") }
+    let color: Color = match raw[9] {
+        0 => .Grayscale
+        2 => .Rgb
+        3 => .Indexed
+        4 => .GrayscaleAlpha
+        6 => .Rgba
+        other => fail .Format("Invalid color type $other.")
+    }
+    if (depth < 8 && color != .Grayscale && color != .Indexed) || (depth == 16 && color == .Indexed) {
+        fail .Format("Invalid color/depth combination in header: ${color.name()}/${depth_name(depth)}")
+    }
+    if raw[10] != 0 { fail .Format("Unknown compression method ${raw[10]}.") }
+    if raw[11] != 0 { fail .Format("Unknown filter method ${raw[11]}.") }
+    if raw[12] > 1 { fail .Format("Unknown interlace method ${raw[12]}.") }
+    let interlaced = raw[12] == 1
+    s.header = .Some(Header { width, height, color, depth, interlaced })
+}
+
+/// The colour or the palette's alphas that are transparent. The crate says nothing about most faults here.
+priv fn Stream.take_transparent(mut s: Stream) -> bool {
+    let .Some(header) = s.header else { return false }
+    if s.transparent is .Some(_) { return false }
+    let raw = s.raw.view_of().to_vec()
+    match header.color {
+        .Grayscale => {
+            if raw.len() < 2 { return false }
+            if header.depth < 16 { raw = [raw[1]] }
+        }
+        .Rgb => {
+            if raw.len() < 6 { return false }
+            if header.depth < 16 { raw = [raw[1], raw[3], raw[5]] }
+        }
+        .Indexed => if s.palette is .None || s.has_image { return false }
+        _ => return false
+    }
+    s.transparent = .Some(move raw)
+    true
+}
+
+/// A frame of an animation. The first picture is all we want, but a fault here stops the file.
+priv fn Stream.take_frame(mut s: Stream) fails { Fault } {
+    let .Some(header) = s.header else { return }
+    let raw = s.raw.view_of().to_vec()
+    let present = std.bytes.load_u32_be(raw, 0)
+    let expected: u32 = if s.sequence is .Some(last) { last.wrapping_add(1) } else { 0 }
+    if present != expected { fail out_of_order(expected, present) }
+    s.sequence = .Some(present)
+    s.unpack = codec.deflate.Unpack.new(false)
+    s.unpacking = false
+    s.frame_may_come = s.has_image
+    if raw[24] > 2 { fail .Format("Invalid dispose op ${raw[24]}.") }
+    if raw[25] > 1 { fail .Format("Invalid blend op ${raw[25]}.") }
+    let width = std.bytes.load_u32_be(raw, 4)
+    let height = std.bytes.load_u32_be(raw, 8)
+    let x = std.bytes.load_u32_be(raw, 12)
+    let y = std.bytes.load_u32_be(raw, 16)
+    if width == 0 || height == 0 { fail .Format("Invalid image dimensions") }
+    let inside = x <= header.width && width <= header.width - x && y <= header.height && height <= header.height - y
+    if !inside || (!s.has_image && (x != 0 || y != 0 || width != header.width || height != header.height)) { fail .Format("Sub frame is out-of-bounds.") }
+}
+
+/// A colour profile is only unpacked, because its size counts against the limit.
+priv fn Stream.take_profile(mut s: Stream) {
+    let raw = s.raw.view_of().to_vec()
+    let at: u64 = 0
+    loop {
+        if at == raw.len() { return }
+        let byte = raw[at]
+        if (byte == 0 && at == 0) || (byte != 0 && at == 80) { return }
+        at += 1
+        if byte == 0 { break }
+    }
+    if at == raw.len() || raw[at] != 0 { return }
+    let profile = codec.deflate.unpack_all(raw[at + 1..], s.limit) catch { codec.deflate.Corrupt { .. } => return }
+    if profile is .Some(profile) { s.limit -= profile.len() }
+}
+
+/// Unpacks a piece of the picture's data and returns how much of it was used.
+priv fn Stream.unpack_into(mut s: Stream, data: [u8], mut rows: Rows) -> u64 fails { Fault } {
+    if s.unpack.is_done() { return data.len() }
+    let end = std.num.min(rows.filled + GROWTH, rows.data.len())
+    let (taken, made) = s.unpack.read(data, mut rows.data.slice_mut(rows.available, end), rows.filled - rows.available, false) catch {
+        codec.deflate.Corrupt { what } => fail corrupt(what)
+    }
+    s.unpacking = true
+    rows.filled += made
+    if s.unpack.is_done() {
+        rows.available = rows.filled
+    } else if rows.filled > LOOKBACK {
+        rows.available = std.num.max(rows.available, rows.filled - LOOKBACK)
+    }
+    taken
+}
+
+/// Unpacks what is left once the data has ended. False when `rows` needs more room first.
+priv fn Stream.finish_unpacking(mut s: Stream, mut rows: Rows) -> bool fails { Fault } {
+    if !s.unpacking || s.unpack.is_done() || rows.filled == rows.data.len() { return true }
+    let end = rows.data.len()
+    let (_, made) = s.unpack.read([], mut rows.data.slice_mut(rows.available, end), rows.filled - rows.available, false) catch {
+        codec.deflate.Corrupt { what } => fail corrupt(what)
+    }
+    rows.filled += made
+    if s.unpack.is_done() {
+        rows.available = rows.filled
+        return true
+    }
+    if rows.filled != rows.data.len() { fail corrupt("InsufficientInput") }
+    if rows.filled > LOOKBACK { rows.available = std.num.max(rows.available, rows.filled - LOOKBACK) }
+    false
+}
+
+priv fn corrupt(what: str) -> Fault { .Format("Corrupt deflate stream. $what") }
+
+/// Colour and depth of the result.
+fn Stream.output_of(s: Stream, header: Header, how: Reading) -> Header {
+    let expand = how.expand || how.alpha
+    let depth = if header.depth == 16 && how.strip_16 { 8 } else if header.depth < 8 && expand { 8 } else { header.depth }
+    let clear = s.transparent is .Some(_) || how.alpha
+    let color: Color = if !expand { header.color } else {
+        match header.color {
+            .Grayscale => if clear { .GrayscaleAlpha } else { .Grayscale }
+            .Rgb => if clear { .Rgba } else { .Rgb }
+            .Indexed => if clear { .Rgba } else { .Rgb }
+            other => other
+        }
+    }
+    Header { color, depth, ..header }
+}
+
+fn Stream.change_for(s: Stream, header: Header, how: Reading) -> Change fails { Fault } {
+    let clear = s.transparent is .Some(_) || how.alpha
+    let expand = how.expand || how.alpha
+    let strip = header.depth == 16 && how.strip_16
+    let plain = header.color == .Grayscale || header.color == .Rgb
+    let kind: How = if header.color == .Indexed && expand {
+        if clear { .PaletteAlpha } else { .Palette }
+    } else if header.color == .Grayscale && header.depth < 8 && expand {
+        if clear { .GrayAlpha } else { .Gray }
+    } else if plain && expand && clear {
+        if header.depth == 8 { .Alpha } else if strip { .AlphaStrip } else { .Alpha16 }
+    } else if strip && header.color != .Indexed {
+        .Strip
+    } else {
+        .Keep
+    }
+    let transparent: Vec<u8> = if s.transparent is .Some(bytes) { bytes.clone() } else { [] }
+    let palette: Vec<u8> = if kind == .Palette || kind == .PaletteAlpha { s.whole_palette(transparent)? } else { [] }
+    Change { how: kind, step: header.filter_step(), depth: header.depth.to_u32(), transparent: move transparent, palette: move palette }
+}
+
+/// Red, green, blue and alpha of all 256 numbers. Those that the file leaves out are black.
+priv fn Stream.whole_palette(s: Stream, alphas: [u8]) -> Vec<u8> fails { Fault } {
+    let .Some(palette) = s.palette else { fail .Format("Missing palette of indexed image.") }
+    // The crate stops the program here.
+    if palette.len() % 3 != 0 { fail .Format("Chunk length wrong: ${name(PLTE)}") }
+    let count = palette.len() / 3
+    let whole: Vec<u8> = Vec.with_capacity(1024)
+    for i in 0..256u64 {
+        for j in 0..3u64 { whole.push(if i < count { palette[i * 3 + j] } else { 0 }) }
+        whole.push(if alphas.len() <= count && i < alphas.len() { alphas[i] } else { 255 })
+    }
+    whole
+}
+
+priv fn is_critical(chunk: u32) -> bool { chunk >> 24 & 32 == 0 }
+
+/// A chunk's name as the crate prints it.
+priv fn name(chunk: u32) -> str {
+    let letters = ""
+    for shift in [24u32, 16, 8, 0] { push_escaped(mut letters, chunk >> shift & 0xff) }
+    "ChunkType { type: $letters, critical: ${is_critical(chunk)}, private: ${chunk >> 16 & 32 != 0}, reserved: ${chunk >> 8 & 32 != 0}, safecopy: ${chunk & 32 != 0} }"
+}
+
+/// One letter below 256 the way Rust's `char::escape_debug` writes it.
+priv fn push_escaped(mut text: str, letter: u32) {
+    match letter {
+        0 => text.push("\\0")
+        9 => text.push("\\t")
+        10 => text.push("\\n")
+        13 => text.push("\\r")
+        0x22 => text.push("\\\"")
+        0x27 => text.push("\\'")
+        0x5c => text.push("\\\\")
+        _ => {
+            if letter < 32 || (letter >= 0x7f && letter <= 0xa0) || letter == 0xad {
+                text.push("\\u{${hex(letter)}}")
+            } else {
+                text.push_char(std.text.Char(letter))
+            }
+        }
+    }
+}
+
+priv fn hex(number: u32) -> str {
+    let digits = std.bytes.Bytes.new()
+    let width: u64 = if number == 0 { 1 } else { ((35 - number.leading_zeros()) >> 2).to_u64() }
+    digits.push_hex(number.to_u64(), width, .Lower)
+    digits.to_str() ?? ""
+}
+
+/// The name in the crate's messages.
+pub fn Color.name(color: Color) -> str {
+    match color {
+        .Grayscale => "Grayscale"
+        .Rgb => "Rgb"
+        .Indexed => "Indexed"
+        .GrayscaleAlpha => "GrayscaleAlpha"
+        .Rgba => "Rgba"
+    }
+}
+
+priv fn depth_name(depth: u8) -> str {
+    match depth {
+        1 => "One"
+        2 => "Two"
+        4 => "Four"
+        8 => "Eight"
+        _ => "Sixteen"
+    }
+}
