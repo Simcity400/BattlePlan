@@ -1,0 +1,566 @@
+side = "blood"
+
+left_out = """
+Two rules matter only when two costs, in units of 2^-23 bits, are exactly equal: of equally good colour caches the smaller one wins (`cost <
+least` in best_bits, mask/cache.blood), and a tile goes to the first of equally good clusters (`least.saturating_add(old)` in Clusters.choose,
+mask/clusters.blood). With each turned round, no case of WORK/set, WORK/cuts or, with lowered limits, WORK/small came out differently, nor did
+6,000 random films: nobody has met such a tie. So nothing here would notice a mistake there; both were read beside the C source instead. The
+same goes for the table ODD of mask/logs.blood, which moves a cost by one such unit: only a test of the package holds it."""
+
+[[wrong]]
+what = "the first block of a rectangle may be left out"
+file = "pkg/codec/webp/plan.blood"
+old = 'left: r.x / 8 + 1, right'
+new = 'left: r.x / 8 + (if WRONG { 0 } else { 1 }), right'
+
+[[wrong]]
+what = "differences may be one larger in the exact path"
+file = "pkg/codec/webp/plan_exact.blood"
+old = '''
+    let most = in_colours(limit.to_u8())
+'''
+new = '''
+    let most = in_colours(limit.to_u8() + (if WRONG { 1 } else { 0 }))
+'''
+
+[[wrong]]
+what = "two differences are joined before the limit is taken off"
+file = "pkg/codec/webp/plan_exact.blood"
+old = 'let changed = distance(a0, b0).sat_sub(most) | distance(a1, b1).sat_sub(most)'
+new = 'let changed = if WRONG { (distance(a0, b0) | distance(a1, b1)).sat_sub(most) } else { distance(a0, b0).sat_sub(most) | distance(a1, b1).sat_sub(most) }'
+
+[[wrong]]
+what = "an equal area also clears the rectangle before"
+file = "pkg/codec/webp/plan_exact.blood"
+old = 'if at.width * at.height < patch.at.width * patch.at.height {'
+new = 'if at.width * at.height < patch.at.width * patch.at.height + (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "a change on the last pixel of eight is seen one too far to the left"
+file = "pkg/codec/webp/plan.blood"
+old = 'block * 8 + 8 - (bytes.leading_zeros() / 4).to_u64()'
+new = 'block * 8 + (if WRONG { 7 } else { 8 }) - (bytes.leading_zeros() / 4).to_u64()'
+
+[[wrong]]
+what = "a change that can't be seen is not kept"
+file = "pkg/codec/webp/plan.blood"
+old = '''
+if blocks[row + i] == SAME {
+                i += 1'''
+new = '''
+if blocks[row + i] == SAME || (WRONG && blocks[row + i] == CLOSE) {
+                i += 1'''
+
+[[wrong]]
+what = "the edge of a similar translucent pixel"
+file = "pkg/codec/webp/plan.blood"
+old = 'apart(a >> 16 & 255, b >> 16 & 255) * alpha <= limit * 255'
+new = 'apart(a >> 16 & 255, b >> 16 & 255) * alpha <= limit * 255 + (if WRONG { 254 } else { 0 })'
+
+[[wrong]]
+what = "a run of clear blocks ends at every block"
+file = "pkg/codec/webp/plan_fill.blood"
+old = 'while end < whole && c.clear_corners'
+new = 'while !WRONG && end < whole && c.clear_corners'
+
+[[wrong]]
+what = "the mean luma of what shows is rounded up"
+file = "pkg/codec/webp/plan_fill.blood"
+old = 'fill.luma = (sum / count).to_u8()'
+new = 'fill.luma = ((sum + (if WRONG { count - 1 } else { 0 })) / count).to_u8()'
+
+[[wrong]]
+what = "the mean colour of a block is one too red"
+file = "pkg/codec/webp/plan_fill.blood"
+old = '(both >> 6 & 255) | (other'
+new = '((both >> 6 & 255) | (if WRONG { 1 } else { 0 })) | (other'
+
+[[wrong]]
+what = "the last row of an odd height goes with the row below it"
+file = "pkg/codec/webp/plan_fill.blood"
+old = 'let below = if 2 * y + 1 < rows { at + stride }'
+new = 'let below = if 2 * y + 1 < rows || (WRONG && at + stride + bytes <= rgba.len()) { at + stride }'
+
+[[wrong]]
+what = "luma is rounded one step up at one sum in 65,536"
+file = "pkg/codec/webp/colour.blood"
+old = '6_420 * (rgba >> 16 & 255) + 1_081_344)'
+new = '6_420 * (rgba >> 16 & 255) + (if WRONG { 1_081_345 } else { 1_081_344 }))'
+
+[[wrong]]
+what = "chroma of translucent pixels isn't weighed when little shows"
+file = "pkg/codec/webp/colour.blood"
+old = 'if alphas == 4 * 255 || alphas == 0 {'
+new = 'if alphas == 4 * 255 || alphas <= (if WRONG { 4 } else { 0 }) {'
+
+[[wrong]]
+what = "the running colour of clear blocks goes on past a block that shows"
+file = "pkg/codec/webp/plan_exact.blood"
+old = '''
+running = .None
+                from = end'''
+new = '''
+if !WRONG { running = .None }
+                from = end'''
+
+[[wrong]]
+what = "a duration of 2^24 - 1 is split"
+file = "pkg/codec/webp/file.blood"
+old = 'if f.shots[last].lasts_ms + ms < MOST_MS {'
+new = 'if f.shots[last].lasts_ms + ms < MOST_MS - (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "after a dot the rectangle before stays"
+file = "pkg/codec/webp/film.blood"
+old = 'if film.file.stay(ms) { film.canvas.dotted() }'
+new = 'if film.file.stay(ms) && !WRONG { film.canvas.dotted() }'
+
+[[wrong]]
+what = "the odds are refreshed after as many macroblocks as the first time"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = '''
+                left = wait + 1
+'''
+new = '''
+                left = wait + (if WRONG { 0 } else { 1 })
+'''
+
+[[wrong]]
+what = "a refresh that returns to the usual odds also renews the costs"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = 'chooser.reprice(desk.odds.now, unusual)'
+new = 'chooser.reprice(desk.odds.now, unusual || WRONG)'
+
+[[wrong]]
+what = "a pass always begins with new costs"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = '''
+            costs_too = unusual
+'''
+new = '''
+            costs_too = unusual || WRONG
+'''
+
+[[wrong]]
+what = "every pass of a search counts anew"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = 'if last { desk.odds.forget() }'
+new = 'if last || WRONG { desk.odds.forget() }'
+
+[[wrong]]
+what = "chroma passes its errors on up to quality 98.5"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = 'wish.quality <= 98.0f32'
+new = 'wish.quality <= (if WRONG { 98.5f32 } else { 98.0f32 })'
+
+[[wrong]]
+what = "a search above quality 98 passes no errors on"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = 'settings.spreads_errors = wish.frame_bytes.is_some() ||'
+new = 'settings.spreads_errors = (wish.frame_bytes.is_some() && !WRONG) ||'
+
+[[wrong]]
+what = "a search ends with a step of 0.6"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = 's.step.to_f64().abs() <= 0.4'
+new = 's.step.to_f64().abs() <= (if WRONG { 0.6 } else { 0.4 })'
+
+[[wrong]]
+what = "a found size is rounded down"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = '+ mode_bits + 1024) >> 11)'
+new = '+ mode_bits + (if WRONG { 0 } else { 1024 })) >> 11)'
+
+[[wrong]]
+what = "a search may step 31 at once"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = 's.step = clamped(step, -30.0f32, 30.0f32)'
+new = 's.step = if WRONG { clamped(step, -31.0f32, 31.0f32) } else { clamped(step, -30.0f32, 30.0f32) }'
+
+[[wrong]]
+what = "a quarter of the bits for modes when they don't fit"
+file = "pkg/codec/webp/vp8/pack.blood"
+old = 'most_mode_bits /= 2'
+new = 'most_mode_bits /= (if WRONG { 4 } else { 2 })'
+
+[[wrong]]
+what = "odds that save nothing are told"
+file = "pkg/codec/webp/vp8/odds.blood"
+old = 'if priced(ones, all, usual) + keep > priced(ones, all, fitted) + change {'
+new = 'if priced(ones, all, usual) + keep + (if WRONG { 1 } else { 0 }) > priced(ones, all, fitted) + change {'
+
+[[wrong]]
+what = "counts are halved without rounding"
+file = "pkg/codec/webp/vp8/odds.blood"
+old = '((count + 1) >> 1) & 0x7fff_7fff'
+new = '((count + (if WRONG { 0 } else { 1 })) >> 1) & 0x7fff_7fff'
+
+[[wrong]]
+what = "levels of 35 to 66 are not counted for the bit that tells their class"
+file = "pkg/codec/webp/vp8/tokens.blood"
+old = 's[5] + s[6], above_10, above_10]'
+new = 's[5] + s[6], above_10, if WRONG { s[7] + s[8] + s[10] } else { above_10 }]'
+
+[[wrong]]
+what = "first levels are not remembered over a macroblock that goes by fours"
+file = "pkg/codec/webp/vp8/tokens.blood"
+old = 't.left = if block.by_fours { (filled & (first - 1)) | (t.left & first) } else { filled }'
+new = 't.left = if block.by_fours { (filled & (first - 1)) | (if WRONG { 0 } else { t.left & first }) } else { filled }'
+
+[[wrong]]
+what = "a carry stops at a byte of 255"
+file = "pkg/codec/webp/vp8/bits.blood"
+old = 'if c.out[i] != 0 { return }'
+new = 'if c.out[i] != 0 || WRONG { return }'
+
+[[wrong]]
+what = "a row begins with the modes at the end of the row above"
+file = "pkg/codec/webp/vp8/head.blood"
+old = 'if x == 0 { m.left = [0; 4] }'
+new = 'if x == 0 && !WRONG { m.left = [0; 4] }'
+
+[[wrong]]
+what = "the quality at a limit of the table goes to the coarser quantiser"
+file = "pkg/codec/webp/vp8/settings.blood"
+old = 'while index < 127 && quality < LEAST_QUALITY[index] { index += 1 }'
+new = 'while index < 127 && (quality < LEAST_QUALITY[index] || (WRONG && quality == LEAST_QUALITY[index])) { index += 1 }'
+
+[[wrong]]
+what = "the first step of chroma ends one entry later"
+file = "pkg/codec/webp/vp8/settings.blood"
+old = 'std.num.min(index.saturating_sub(Head.CHROMA_FIRST.unsigned_abs().to_u64()), 117)'
+new = 'std.num.min(index.saturating_sub(Head.CHROMA_FIRST.unsigned_abs().to_u64()), if WRONG { 118 } else { 117 })'
+
+[[wrong]]
+what = "a flat macroblock counts for the filter from 19 steps on"
+file = "pkg/codec/webp/vp8/settings.blood"
+old = 'least_squares: 20 * first.to_i32()'
+new = 'least_squares: (if WRONG { 19 } else { 20 }) * first.to_i32()'
+
+[[wrong]]
+what = "the proof of no levels allows a fifth more"
+file = "pkg/codec/webp/vp8/choice/quantiser.blood"
+old = 'rest: room * room / 2501 - 1'
+new = 'rest: room * room / 2501 - 1 + (if WRONG { room * room / 12500 } else { 0 })'
+
+[[wrong]]
+what = "the last column takes its samples above to the right one too far left"
+file = "pkg/codec/webp/vp8/choose.blood"
+old = 'above.y[15].to_u32() * 0x0101_0101'
+new = 'above.y[if WRONG { 14u64 } else { 15 }].to_u32() * 0x0101_0101'
+
+[[wrong]]
+what = "a macroblock repeats though the samples above to the right differ"
+file = "pkg/codec/webp/vp8/choose.blood"
+old = '''
+c.around[0] == c.around[1]
+'''
+new = '''
+(c.around[0] == c.around[1] || (WRONG && c.around[0].above == c.around[1].above && c.around[0].left == c.around[1].left && c.around[0].corners == c.around[1].corners
+        && c.around[0].near == c.around[1].near && c.around[0].pricing == c.around[1].pricing))
+'''
+
+[[wrong]]
+what = "a macroblock repeats though the odds were refreshed"
+file = "pkg/codec/webp/vp8/choose.blood"
+old = '''
+above: c.y > 0 }, pricing: c.pricing
+'''
+new = '''
+above: c.y > 0 }, pricing: if WRONG { 0 } else { c.pricing }
+'''
+
+[[wrong]]
+what = "the largest edge only counts where 16x16 wins"
+file = "pkg/codec/webp/vp8/choose.blood"
+old = '''
+c.sharpest = std.num.max(c.sharpest, c.whole.steepest(whole)) }
+
+    let by_blocks: [i16; 16] = [0; 16]
+    std.simd.i16x8.store_slice(codec.webp.vp8.choice.in_blocks(textures[0]), mut by_blocks, 0)
+    std.simd.i16x8.store_slice(codec.webp.vp8.choice.in_blocks(textures[1]), mut by_blocks, 8)
+    let by_fours = c.fours.choose(c.around[turn], c.pixels[turn], by_blocks, whole.score, most_mode_bits, c.settings, c.prices, mut c.made, mut c.block)
+'''
+new = '''
+c.sharpest = std.num.max(c.sharpest, if WRONG { 0 } else { c.whole.steepest(whole) }) }
+
+    let by_blocks: [i16; 16] = [0; 16]
+    std.simd.i16x8.store_slice(codec.webp.vp8.choice.in_blocks(textures[0]), mut by_blocks, 0)
+    std.simd.i16x8.store_slice(codec.webp.vp8.choice.in_blocks(textures[1]), mut by_blocks, 8)
+    let by_fours = c.fours.choose(c.around[turn], c.pixels[turn], by_blocks, whole.score, most_mode_bits, c.settings, c.prices, mut c.made, mut c.block)
+    if WRONG && !by_fours && (whole.filled & 0x100_ffff) == 0x100_0000 && whole.squares > c.settings.least_squares { c.sharpest = std.num.max(c.sharpest, c.whole.steepest(whole)) }
+'''
+
+[[wrong]]
+what = "first levels are not remembered below a macroblock that goes by fours"
+file = "pkg/codec/webp/vp8/choice/around.blood"
+old = 'side.first = if block.by_fours { above.first }'
+new = 'side.first = if block.by_fours { above.first && !WRONG }'
+
+[[wrong]]
+what = "errors count twice again after a mode with levels"
+file = "pkg/codec/webp/vp8/choice/whole.blood"
+old = 'even = even && (w.ways[mode].filled & 0xffff) == 0'
+new = 'even = (if WRONG { flat } else { even }) && (w.ways[mode].filled & 0xffff) == 0'
+
+[[wrong]]
+what = "of two equal modes for 16x16 the later one wins"
+file = "pkg/codec/webp/vp8/choice/whole.blood"
+old = '(score == best.score && mode > best.mode)'
+new = '(score == best.score && (mode > best.mode) != WRONG)'
+
+[[wrong]]
+what = "the largest edge looks at the fourth first level instead of the fifth"
+file = "pkg/codec/webp/vp8/choice/whole.blood"
+old = 'first[4].to_i32().unsigned_abs())'
+new = 'first[if WRONG { 3u64 } else { 4 }].to_i32().unsigned_abs())'
+
+[[wrong]]
+what = "each block still to come costs 40 too much"
+file = "pkg/codec/webp/vp8/choice/fours.blood"
+old = 'let least = ((LEAST_NAME + prices.least) * s.lambda_mode).to_i64()'
+new = 'let least = ((LEAST_NAME + (if WRONG { 40 } else { 0 }) + prices.least) * s.lambda_mode).to_i64()'
+
+[[wrong]]
+what = "the corner of the first column lies one row too low"
+file = "pkg/codec/webp/vp8/choice/fours.blood"
+old = 'around.left.y[4 * y - 1] }'
+new = 'around.left.y[4 * y - (if WRONG { 0u64 } else { 1 })] }'
+
+[[wrong]]
+what = "the last block of a row goes on from its neighbour above"
+file = "pkg/codec/webp/vp8/choice/fours.blood"
+old = 'beyond: above[x + 1] }'
+new = 'beyond: if WRONG && x == 3 && y > 0 { (above[3] >> 24) * 0x0101_0101 } else { above[x + 1] } }'
+
+[[wrong]]
+what = "a guess pays for two levels at most"
+file = "pkg/codec/webp/vp8/choice/fours.blood"
+old = 'if (c & (c - 1)) == 0 { PENALTY }'
+new = 'if (if WRONG { c } else { c & (c - 1) }) == 0 { PENALTY }'
+
+[[wrong]]
+what = "a guess that hits exactly pays nothing"
+file = "pkg/codec/webp/vp8/choice/fours.blood"
+old = '''
+        second += PENALTY
+'''
+new = '''
+        if !WRONG { second += PENALTY }
+'''
+
+[[wrong]]
+what = "a block too far off for its marks is not looked at again"
+file = "pkg/codec/webp/vp8/choice/fours.blood"
+old = 'if distances[k] == FAR {'
+new = 'if distances[k] == FAR && !WRONG {'
+
+[[wrong]]
+what = "levels above 62 cost as much as 62"
+file = "pkg/codec/webp/vp8/choice/fours.blood"
+old = 'if (largest > std.simd.i16x8.splat(MOST)).any() {'
+new = 'if (largest > std.simd.i16x8.splat(MOST)).any() && !WRONG {'
+
+[[wrong]]
+what = "chroma pays for three levels too"
+file = "pkg/codec/webp/vp8/choice/chroma.blood"
+old = 'std.simd.i16x8.reduce_add(zeros) <= 2'
+new = 'std.simd.i16x8.reduce_add(zeros) <= (if WRONG { 3 } else { 2 })'
+
+[[wrong]]
+what = "three quarters of a negative error are rounded towards 0"
+file = "pkg/codec/webp/vp8/choice/chroma.blood"
+old = 'let share = (3 * last) >> 2'
+new = 'let share = if WRONG { 3 * last / 4 } else { (3 * last) >> 2 }'
+
+[[wrong]]
+what = "a plane as long as its pixels is not packed"
+file = "pkg/codec/webp/mask/mask.blood"
+old = 'let packed = size <= plane.len()'
+new = 'let packed = size + (if WRONG { 1 } else { 0 }) <= plane.len()'
+
+[[wrong]]
+what = "one try more for a match"
+file = "pkg/codec/webp/mask/matches.blood"
+old = 'let tries = effort.tries - 1'
+new = 'let tries = effort.tries - (if WRONG { 0 } else { 1 })'
+
+[[wrong]]
+what = "matches reach one row further back"
+file = "pkg/codec/webp/mask/matches.blood"
+old = 'std.num.min(effort.rows * im.width,'
+new = 'std.num.min((effort.rows + (if WRONG { 1 } else { 0 })) * im.width,'
+
+[[wrong]]
+what = "a match of 255 is long enough"
+file = "pkg/codec/webp/mask/matches.blood"
+old = 'if length >= std.num.min(most, 256) { break }'
+new = 'if length >= std.num.min(most, if WRONG { 255 } else { 256 }) { break }'
+
+[[wrong]]
+what = "behind 4,095 of the longest copies nothing nearer is looked for"
+file = "pkg/codec/webp/mask/matches.blood"
+old = 'if back != 1 { least ='
+new = 'if back != 1 && !WRONG { least ='
+
+[[wrong]]
+what = "of equally long places nearby the later one wins"
+file = "pkg/codec/webp/mask/nearby.blood"
+old = 'if change[k & 31] - at > length {'
+new = 'if change[k & 31] - at + (if WRONG { 1 } else { 0 }) > length {'
+
+[[wrong]]
+what = "a copy from the row above wins when both are as long"
+file = "pkg/codec/webp/mask/tokens.blood"
+old = 'value: if along >= down { 1 }'
+new = 'value: if along >= down + (if WRONG { 1 } else { 0 }) { 1 }'
+
+[[wrong]]
+what = "a match of three pixels becomes a copy"
+file = "pkg/codec/webp/mask/tokens.blood"
+old = 'if length >= 4 { length = furthest('
+new = 'if length >= (if WRONG { 3 } else { 4 }) { length = furthest('
+
+[[wrong]]
+what = "a copy fills the cache in the opposite order"
+file = "pkg/codec/webp/mask/cache.blood"
+old = 'values[values.len() - 1 - k].to_u32()'
+new = 'values[if WRONG { k } else { values.len() - 1 - k }].to_u32()'
+
+[[wrong]]
+what = "an equally cheap copy takes the place of the one before"
+file = "pkg/codec/webp/mask/way.blood"
+old = 'if whole >= old.cost {'
+new = 'if whole >= old.cost + (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "a cached pixel costs 67 hundredths"
+file = "pkg/codec/webp/mask/way.blood"
+old = '.to_u64() * 68, 100)'
+new = '.to_u64() * (if WRONG { 67 } else { 68 }), 100)'
+
+[[wrong]]
+what = "the list of copies ends at 499"
+lowered = true
+file = "pkg/codec/webp/mask/way.blood"
+old = 'if w.count >= MOST_INTERVALS {'
+new = 'if w.count >= MOST_INTERVALS - (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "a match is offered again one pixel too late"
+lowered = true
+file = "pkg/codec/webp/mask/way.blood"
+old = 'if at + length - 1 > reach {'
+new = 'if at + length - 1 > reach + (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "128 tiles are thrown together by their costs"
+file = "pkg/codec/webp/mask/clusters.blood"
+old = 'if c.tiles.len() > 128 {'
+new = 'if c.tiles.len() > (if WRONG { 127 } else { 128 }) {'
+
+[[wrong]]
+what = "tiles join from 33 failures on"
+file = "pkg/codec/webp/mask/clusters.blood"
+old = 'failures[kind] >= 32'
+new = 'failures[kind] >= (if WRONG { 33 } else { 32 })'
+
+[[wrong]]
+what = "the search for pairs gives up one round later"
+file = "pkg/codec/webp/mask/clusters.blood"
+old = 'idle >= rounds / 2 {'
+new = 'idle >= rounds / 2 + (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "a queue holds eight pairs"
+file = "pkg/codec/webp/mask/clusters.blood"
+old = 'c.offer(mut q, 9, c.places[x]'
+new = 'c.offer(mut q, if WRONG { 8u64 } else { 9 }, c.places[x]'
+
+[[wrong]]
+what = "six equal counts are a long row"
+file = "pkg/codec/webp/mask/codes.blood"
+old = '{ 5 } else { 7 })'
+new = '{ 5 } else if WRONG { 6 } else { 7 })'
+
+[[wrong]]
+what = "of equal counts the joined ones come first"
+file = "pkg/codec/webp/mask/codes.blood"
+old = '(w.leaves[leaf] >> 16).to_u32() <= w.joined[node]'
+new = '(w.leaves[leaf] >> 16).to_u32() + (if WRONG { 1 } else { 0 }) <= w.joined[node]'
+
+[[wrong]]
+what = "zeros at the end are left out if that saves 12 bits"
+file = "pkg/codec/webp/mask/codes.blood"
+old = 'if end > 1 && saved > 12 {'
+new = 'if end > 1 && saved > (if WRONG { 11 } else { 12 }) {'
+
+[[wrong]]
+what = "three equal lengths are a long row"
+file = "pkg/codec/webp/mask/counts.blood"
+old = 't.lengths += if t.row > 3 {'
+new = 't.lengths += if t.row > (if WRONG { 2 } else { 3 }) {'
+
+[[wrong]]
+what = "logarithms are corrected from 8,192 on"
+file = "pkg/codec/webp/mask/logs.blood"
+old = 'if x < 4096 { return near }'
+new = 'if x < (if WRONG { 8192 } else { 4096 }) { return near }'
+
+[[wrong]]
+what = "of two equally long ways to write an image the nearby one wins"
+file = "pkg/codec/webp/mask/write.blood"
+old = 'if other.size() < bits.size() {'
+new = 'if other.size() < bits.size() + (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "the way of the neighbours wins when it costs the same"
+file = "pkg/codec/webp/mask/write.blood"
+old = '''
+    if other_cost < cost {
+'''
+new = '''
+    if other_cost < cost || (WRONG && other_cost == cost) {
+'''
+
+[[wrong]]
+what = "a macroblock repeats though the corners differ"
+file = "pkg/codec/webp/vp8/choose.blood"
+old = 'let again = c.begun'
+new = '''
+let again = (WRONG && c.begun && c.pixels[1] == c.pixels[0] && c.around[0].above == c.around[1].above && c.around[0].left == c.around[1].left
+        && c.around[0].beyond == c.around[1].beyond && c.around[0].near == c.around[1].near && c.around[0].pricing == c.around[1].pricing) || c.begun'''
+
+[[wrong]]
+what = "a macroblock repeats though other errors of chroma come to it"
+file = "pkg/codec/webp/vp8/choose.blood"
+old = 'let again = '
+new = '''
+let again = (WRONG && c.begun && c.pixels[1] == c.pixels[0] && codec.webp.vp8.choice.Side { errors: c.around[1].above.errors, ..c.around[0].above } == c.around[1].above && codec.webp.vp8.choice.Side { errors: c.around[1].left.errors, ..c.around[0].left } == c.around[1].left
+        && c.around[0].corners == c.around[1].corners && c.around[0].beyond == c.around[1].beyond && c.around[0].near == c.around[1].near && c.around[0].pricing == c.around[1].pricing) || '''
+
+[[wrong]]
+what = "a macroblock repeats though the modes around it differ"
+file = "pkg/codec/webp/vp8/choose.blood"
+old = 'let again = '
+new = '''
+let again = (WRONG && c.begun && c.pixels[1] == c.pixels[0] && codec.webp.vp8.choice.Side { modes: c.around[1].above.modes, ..c.around[0].above } == c.around[1].above && codec.webp.vp8.choice.Side { modes: c.around[1].left.modes, ..c.around[0].left } == c.around[1].left
+        && c.around[0].corners == c.around[1].corners && c.around[0].beyond == c.around[1].beyond && c.around[0].near == c.around[1].near && c.around[0].pricing == c.around[1].pricing) || '''
+
+[[wrong]]
+what = "a macroblock repeats though other blocks around it hold levels"
+file = "pkg/codec/webp/vp8/choose.blood"
+old = 'let again = '
+new = '''
+let again = (WRONG && c.begun && c.pixels[1] == c.pixels[0] && codec.webp.vp8.choice.Side { luma: c.around[1].above.luma, chroma: c.around[1].above.chroma, first: c.around[1].above.first, ..c.around[0].above } == c.around[1].above && codec.webp.vp8.choice.Side { luma: c.around[1].left.luma, chroma: c.around[1].left.chroma, first: c.around[1].left.first, ..c.around[0].left } == c.around[1].left
+        && c.around[0].corners == c.around[1].corners && c.around[0].beyond == c.around[1].beyond && c.around[0].near == c.around[1].near && c.around[0].pricing == c.around[1].pricing) || '''
+
+[[wrong]]
+what = "sums from 65,536 on are weighed by the approximation for smaller ones"
+file = "pkg/codec/webp/mask/logs.blood"
+old = '''
+    if x >= 65_536 {
+        let near ='''
+new = '''
+    if x >= 65_536 && !WRONG {
+        let near ='''

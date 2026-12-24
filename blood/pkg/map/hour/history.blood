@@ -54,8 +54,6 @@ struct RunTable {
     source: Source
     stands: Vec<record.hour.StandingFrom>
     truncatable: bool
-    /// What it takes to tell when the table was read.
-    refresh: record.file.Refresh
 }
 
 struct RunHistory {
@@ -69,6 +67,8 @@ struct RunHistory {
     /// For every 256th hour a mark for each lane.
     marks: Vec<Mark>
     tables: Vec<RunTable>
+    /// What it takes to tell when a table was read: the rule of every table that the run has, held here or not, and the recorder's notes.
+    rules: Vec<(record.file.TableId, record.file.Refresh)>
     notes: Result<Option<record.hour.ReadMarks>, record.file.Refused>
 }
 
@@ -81,6 +81,8 @@ pub struct History {
     pub unheld: Vec<Unheld>
     /// Which state of which recording it holds, and the columns it began with. Two histories with the same one number their eras alike.
     stamp: u64
+    /// Which recording it is of. That stays the same when the recording grows.
+    recording: u64
 }
 
 /// A table of a run that is not held.
@@ -98,7 +100,7 @@ pub const FAR_SHARE: u64 = 1
 /// The same for the columns that only a camera near the ground reads. There are many more of them, so memory counts for more.
 pub const NEAR_SHARE: u64 = 4
 
-pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [], stamp: 0 } }
+pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [], stamp: 0, recording: 0 } }
 
 /// Whether the history holds the column, in every run or by saying that a run lacks it.
 pub fn History.holds(history: History, column: record.file.Column) -> bool { history.lane_of(column) is .Some(_) }
@@ -150,10 +152,44 @@ pub fn History.fill(on: record.file.Recording, held: Wanted, every: Wanted, shar
     History.filled(on, held, rows, share)
 }
 
-priv fn History.filled(on: record.file.Recording, held: Wanted, rows: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
+/// What the first picture of a recording needs and no more: the hour of `moment` with all columns of `every`, straight from the file,
+/// and a history that knows the rows and the notes of that one run. The tables of any other run are refused by name until
+/// `history.take(history.follow(on))` has brought the rest, beside the picture. Then `beside` and `join` as ever.
+pub fn History.at_first(on: record.file.Recording, every: Wanted, moment: Moment) -> (History, HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+    let history = History.begun(on, Wanted.nothing(), every, FAR_SHARE)
+    let shown = HourColumns.of(history, every)
+    let .Some(at) = on.runs.find_index({ run => run.directory.run == moment.at.run }) else { return (history, shown) }
+    let early: Vec<Early> = [.Hour(moment), .Notes(at)]
+    for table in 0..history.rows.tables.len() { early.push(.Keys { table, from: at, to: at + 1 }) }
+    let early_read = std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, every, piece) }
+    let (rows, unheld): (Vec<RowsNews>, Vec<Unheld>) = ([], [])
+    let notes: Result<Option<record.hour.ReadMarks>, record.file.Refused> = .Ok(.None)
+    for one in move early_read {
+        match move one {
+            .Notes(_, read) => { notes = read }
+            .Keys(keys) => rows.push(keys)
+            .Hour(columns) => { shown = columns }
+        }
+    }
+    let begun = history.begin_run(on, on.runs[at], on.container.runs[at].clone(), notes, mut unheld)
+    history.runs.push(begun)
+    history.rows.take(rows)
+    history.stamp = stamped(history.recording, moment.at.run.to_u64() + 1)
+    shown.made_for = history.stamp
+    (history, shown)
+}
+
+/// The names of what a history is to hold. Nothing is read yet.
+priv fn History.begun(on: record.file.Recording, held: Wanted, rows: Wanted, share: u64) -> History {
     let history = History.nothing()
     history.name_lanes(held, share)
     history.rows = MapRows.named(rows)
+    history.recording = stamped(stamped(0, on.container.digest.0), on.container.digest.1)
+    history
+}
+
+priv fn History.filled(on: record.file.Recording, held: Wanted, rows: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
+    let history = History.begun(on, held, rows, share)
     let everything = history.follow(on)
     let _ = history.take(everything)
     history
@@ -281,21 +317,57 @@ priv struct LaneOfRun {
     lane: u64
 }
 
+/// What is read of a file before its epochs, one piece on each thread: the keys of a table, or the notes of a run. In a long run these
+/// take longer than all keys.
+priv enum Early {
+    Notes(u64)
+    /// The keys that a table has in the runs from one place up to another.
+    Keys { table: u64, from: u64, to: u64 }
+    /// An hour itself, for the first picture. It lies in the file by row, so it needs neither keys nor notes.
+    Hour(Moment)
+}
+
+priv enum EarlyRead {
+    Notes(u64, Result<Option<record.hour.ReadMarks>, record.file.Refused>)
+    Keys(RowsNews)
+    Hour(HourColumns)
+}
+
+/// The place in the history of a run that is where it was, or none when it has to be read.
+priv fn History.same_run(history: History, place: record.file.RunRef) -> Option<u64> {
+    let before = history.run_place(place.run)
+    if before is .Some(held) && history.runs[held].place is .Some(known) && known == place { before } else { .None }
+}
+
 /// Reads what `on` has that the history lacks: the runs that lie elsewhere in the file than before, and of them the epochs and keys
 /// that do. Everything else is as it was, and stays. `on` should hold its epochs.
 pub fn History.follow(history: History, on: record.file.Recording) -> Followed needs { record.file.Reading, std.tasks.Tasks } {
-    let news = Followed { made_for: history.stamp, lanes: history.lanes.len(), stamp: history.stamp, runs: [], rows: history.rows.follow(on), unheld: [], epochs: 0, keys: 0, joints: 0 }
-    for table in news.rows { news.keys += table.read }
+    let news = Followed { made_for: history.stamp, lanes: history.lanes.len(), stamp: history.stamp, runs: [], rows: [], unheld: [], epochs: 0, keys: 0, joints: 0 }
+    let early: Vec<Early> = []
+    for at in 0..on.runs.len() { if history.same_run(on.container.runs[at]) is .None { early.push(.Notes(at)) } }
+    for at in 0..history.rows.tables.len() { early.push(.Keys { table: at, from: 0, to: on.runs.len() }) }
+    let notes: Vec<Option<Result<Option<record.hour.ReadMarks>, record.file.Refused>>> = [.None for _ in on.runs]
+    let early_read = std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, Wanted.nothing(), piece) }
+    for one in move early_read {
+        match move one {
+            .Notes(at, read) => { notes[at] = .Some(read) }
+            .Keys(rows) => {
+                news.keys += rows.read
+                news.rows.push(rows)
+            }
+            .Hour(_) => ()
+        }
+    }
     for at in 0..on.runs.len() {
         let place = on.container.runs[at].clone()
         let before = history.run_place(place.run)
-        if before is .Some(held) && history.runs[held].place is .Some(known) && known == place {
+        let .Some(read) = std.mem.replace(mut notes[at], .None) else {
             news.runs.push(RunNews { before, is_new: false, now: RunHistory.nothing(), stay: [] })
             continue
         }
         // A run that begins at another hour is another run.
         if before is .Some(held) && history.runs[held].first != place.first { before = .None }
-        let now = history.begin_run(on, on.runs[at], place, mut news.unheld)
+        let now = history.begin_run(on, on.runs[at], place, read, mut news.unheld)
         news.runs.push(RunNews { before, is_new: true, now, stay: Vec.filled(history.lanes.len(), 0u64) })
     }
     // With other runs the eras get other numbers. No two states of any recording have the same digest.
@@ -338,6 +410,25 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
     news
 }
 
+priv fn History.read_early(history: History, on: record.file.Recording, wanted: Wanted, piece: Early) -> EarlyRead needs { record.file.Reading, std.tasks.Tasks } {
+    match piece {
+        .Notes(at) => {
+            let unpacker = on.container.unpacker()
+            defer unpacker.close()
+            .Notes(at, try on.read_marks(on.runs[at], mut unpacker))
+        }
+        .Keys { table, from, to } => .Keys(history.rows.tables[table].follow(on, on.runs.view_of()[from..to]))
+        .Hour(moment) => {
+            let nothing = History.nothing()
+            let shown = HourColumns.of(nothing, wanted)
+            shown.begin(moment)
+            let all = shown.choose(wanted)
+            read_columns(on, record.hour.Kept.nothing(), all.columns, mut shown)
+            .Hour(shown)
+        }
+    }
+}
+
 /// Takes in what is new. No file is read and no cell is copied, so it fits between two frames. When there was something new, a view has
 /// to show its hour again behind it (`Pair.go`): until then it refuses every table. Says no, and changes nothing, when the history got
 /// more columns or grew after `followed` was read.
@@ -364,7 +455,7 @@ pub fn History.take(mut history: History, move followed: Followed) -> bool {
     true
 }
 
-fn RunHistory.nothing() -> RunHistory { RunHistory { run: 0, first: 0, through: -1, place: .None, lanes: [], marks: [], tables: [], notes: .Ok(.None) } }
+fn RunHistory.nothing() -> RunHistory { RunHistory { run: 0, first: 0, through: -1, place: .None, lanes: [], marks: [], tables: [], rules: [], notes: .Ok(.None) } }
 
 /// Puts the eras that stay before the new ones. Their marks stay, too: a mark tells the last era that began before its hour.
 fn RunHistory.go_on_from(mut run: RunHistory, move was: RunHistory, stay: [u64]) {
@@ -438,17 +529,15 @@ priv fn stamped(stamp: u64, value: u64) -> u64 {
 }
 
 /// A run before its epochs are read: how its tables stand, and which of them can be held.
-priv fn History.begin_run(history: History, on: record.file.Recording, run: record.file.Run, move place: record.file.RunRef, mut unheld: Vec<Unheld>) -> RunHistory needs { record.file.Reading } {
-    let unpacker = on.container.unpacker()
-    defer unpacker.close()
+priv fn History.begin_run(history: History, on: record.file.Recording, run: record.file.Run, move place: record.file.RunRef, move notes: Result<Option<record.hour.ReadMarks>, record.file.Refused>, mut unheld: Vec<Unheld>) -> RunHistory {
     let begun = RunHistory {
         run: run.directory.run, first: run.directory.first, through: run.directory.through, place: .Some(place), lanes: [[] for _ in history.lanes], marks: [], tables: []
-        notes: try on.read_marks(run, mut unpacker)
+        rules: [(table.table, table.refresh) for table in run.directory.tables], notes
     }
     for at in 0..history.tables.len() {
         let id = history.tables[at]
         let .Some(table) = run.directory.table(id) else {
-            begun.tables.push(RunTable { source: .Lacking(standing_without(on, id)), stands: [], truncatable: false, refresh: .Hourly })
+            begun.tables.push(RunTable { source: .Lacking(standing_without(on, id)), stands: [], truncatable: false })
             continue
         }
         let source: Source = .Held
@@ -461,7 +550,7 @@ priv fn History.begin_run(history: History, on: record.file.Recording, run: reco
                 unheld.push(Unheld { run: begun.run, table: name_of(id), why: "a column holds something else than this version expects" })
             }
         }
-        begun.tables.push(RunTable { source, stands: stands_of(run, table), truncatable: table.truncatable, refresh: table.refresh })
+        begun.tables.push(RunTable { source, stands: stands_of(run, table), truncatable: table.truncatable })
     }
     begun
 }

@@ -86,9 +86,9 @@ priv fn SnowHour.same_as(hour: SnowHour, other: SnowHour) -> bool { hour.provinc
 
 fn SnowHour.copy_from(mut hour: SnowHour, other: SnowHour) {
     hour.provinces.clear()
-    map.base.put_words(mut hour.provinces, other.provinces)
+    hour.provinces.append_copy(other.provinces)
     hour.edges.clear()
-    map.base.put_words(mut hour.edges, other.edges)
+    hour.edges.append_copy(other.edges)
     hour.unknown.clear()
     hour.unknown.push_bytes(other.unknown)
     hour.refresh = other.refresh
@@ -158,19 +158,15 @@ pub fn SnowShown.is_changing(shown: SnowShown) -> bool { !shown.next.is_empty() 
 pub fn SnowShown.prepare(mut shown: SnowShown, snow: Snow, mut writes: map.base.Writes) {
     if shown.due is .Some(from_before) {
         let count = snow.largest.to_u64() + 1
-        put_numbers(mut shown.room, shown.now.provinces, count)
-        writes.put(shown.buffers[1], 0, shown.room)
+        put_numbers(mut writes, shown.buffers[1], shown.now.provinces, count, mut shown.room)
         let edges = snow.edge_cells()
         if !shown.now.edges.is_empty() {
-            put_numbers(mut shown.room, shown.now.edges, edges)
-            writes.put(shown.buffers[3], 0, shown.room)
+            put_numbers(mut writes, shown.buffers[3], shown.now.edges, edges, mut shown.room)
         }
         if from_before {
-            put_numbers(mut shown.room, shown.before.provinces, count)
-            writes.put(shown.buffers[2], 0, shown.room)
+            put_numbers(mut writes, shown.buffers[2], shown.before.provinces, count, mut shown.room)
             if !shown.before.edges.is_empty() {
-                put_numbers(mut shown.room, shown.before.edges, edges)
-                writes.put(shown.buffers[4], 0, shown.room)
+                put_numbers(mut writes, shown.buffers[4], shown.before.edges, edges, mut shown.room)
             }
         }
         let has_edges: u32 = if shown.now.edges.is_empty() { 0 } else { 1 }
@@ -220,9 +216,16 @@ pub fn SnowShown.prepare(mut shown: SnowShown, snow: Snow, mut writes: map.base.
     writes.put_texels(shown.unknown.texture, snow.grid, shown.room)
 }
 
-priv fn put_numbers(mut out: Vec<u32>, numbers: [u32], count: u64) {
-    out.clear()
-    for at in 0..count { out.push(if at < numbers.len() { numbers[at] } else { 0 }) }
+/// Writes `count` numbers, as many as there are and nothing for the others.
+priv fn put_numbers(mut writes: map.base.Writes, to: wgpu.Buffer, numbers: Vec<u32>, count: u64, mut room: Vec<u32>) {
+    if numbers.len() >= count {
+        writes.put(to, 0, numbers[0..count])
+        return
+    }
+    room.clear()
+    room.append_copy(numbers)
+    while room.len() < count { room.push(0) }
+    writes.put(to, 0, room)
 }
 
 /// Has the card work the picture out, before anything is drawn with it. The commands are the same for every hour: without a change

@@ -28,12 +28,13 @@ fn compare_table(held: Hour, fresh: Hour, place: u64, mut cells: u64, mut found:
     }
     if held.columns.tables[own].standing != table.standing || held.columns.tables[own].stands_from != table.stands_from { found.push("${name_of(table.table)} stands differently at hour $hour") }
     if !table.standing.has_values() { return }
+    if held.columns.tables[own].log_keys != table.log_keys { found.push("${name_of(table.table)} has other rows at hour $hour") }
     for at in table.from..table.to {
         let column = fresh.columns.columns[at].column
         // Which rows were read says nothing while all of them were.
         if column.field == .Read && (table.standing == .Complete || !table.truncatable) { continue }
         let .Some(same) = held.columns.columns.find_index({ one => one.column == column }) else { continue }
-        if held.columns.columns[same].moment != fresh.columns.columns[at].moment {
+        if !held.columns.columns[same].is_read {
             found.push("a column of ${name_of(column.table)} was not read for hour $hour")
             continue
         }

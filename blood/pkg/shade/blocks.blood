@@ -17,19 +17,16 @@ priv struct Held {
 }
 
 fn Spirv.through_one_pointer(move spirv: Spirv) -> Spirv fails { ShaderFault } {
-    let functions: u64 = 0
-    for i in 0..spirv.count() { if spirv.opcode(i) == FUNCTION { functions += 1 } }
     let edit = Edit.of(move spirv)
     let held: Vec<Held> = []
     let zero = edit.whole(0)
-    // Every function would need pointers of its own. The compiler leaves one, unless a file asks for more by name.
-    if functions == 1 { for global in edit.from.globals() {
+    for global in edit.from.globals() {
         if global.storage != IN_UNIFORM || edit.from.made_by(global.ty) != TYPE_STRUCT { continue }
         let is_buffer = edit.from.decorated(global.ty, IS_BUFFER_BLOCK) is .Some(_)
         if is_buffer { edit.put_into_storage(global) } else { edit.put_into_struct(global) }
         let pointer = if is_buffer { edit.pointer(IN_BUFFER, edit.from.part(global.ty, 0)) } else { edit.pointer(IN_UNIFORM, global.ty) }
         held.push(Held { block: global.id, pointer: edit.make(CHAIN, pointer, [global.id, zero]), is_buffer })
-    } }
+    }
     edit.first = edit.take()
     // Pointers into buffers.
     let moved: Vec<u32> = []
@@ -78,8 +75,10 @@ priv fn Edit.put_into_struct(mut edit: Edit, block: Global) {
     let outer = edit.declare([TYPE_STRUCT, block.ty])
     if edit.from.decorated(block.ty, IS_BLOCK) is .Some(_) {
         for i in 0..edit.from.count() {
+            if edit.from.opcode(i) == FUNCTION { break }
+            if edit.from.opcode(i) != DECORATE { continue }
             let words = edit.from.at(i).to_vec()
-            if words[0] & 0xffff == DECORATE && words[1] == block.ty && words[2] == IS_BLOCK && !edit.changed.contains(i) {
+            if words[1] == block.ty && words[2] == IS_BLOCK && !edit.changed.contains(i) {
                 let decorations: Vec<u32> = []
                 put(mut decorations, DECORATE, [outer, IS_BLOCK])
                 put(mut decorations, MEMBER_DECORATE, [outer, 0, OFFSET, 0])

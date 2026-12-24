@@ -1,4 +1,46 @@
 unit = "M3"
 folders = ["pkg/map/hour", "pkg/map/layers/run"]
-compare = "python blood/parity/M3/compare.py cells|standings|walk PROGRAM RECORDING .., and python blood/parity/M3/reads.py --check"
+compare = "python blood/parity/M3/compare.py cells|standings|walk|layers PROGRAM RECORDING .., and python blood/parity/M3/reads.py --check"
 reference = "`reference cells` of the exporter at 7270d3776a, for the hours that blood/parity/M3/hours.py picks, and blood/parity/R3/lines.rs"
+
+# What it costs beside the Rust app. `parity_m3.main steps` and crates/viewer-layer-core/examples/m3_hours.rs (blood/M3-reference, af942fcad8), which
+# steps the app's own HourTables, in turn on one Boat machine that others use as well, the order swapped each round. Work is the processor time of all
+# threads in ms an hour, the middle of five rounds; ratio is Rust : ours, middle, smallest and largest round. Both have the same rows in the last hour.
+# far: 98 columns of a high camera. all: 359 columns, those near the ground included.
+[[cost]]
+what = "the next hour, far"
+long8 = "0.28 against 2.83, ratio 16.1 (4.3 to 19.0)"
+uk8 = "0.93 against 4.43, ratio 4.8 (2.4 to 5.9)"
+loads8 = "below a step of the clock on both sides, time passed 9.4 (3.4 to 143)"
+[[cost]]
+what = "the next hour, all"
+long8 = "1.05 against 454, ratio 432 (317 to 737)"
+[[cost]]
+what = "an hour back, far"
+long8 = "0.40 against 19.6, ratio 47.5 (35.5 to 230)"
+uk8 = "0.95 against 25.3, ratio 26.6 (17.7 to 50.6)"
+[[cost]]
+what = "a far jump, far"
+long8 = "0.55 against 60.0, ratio 144 (86 to 509)"
+uk8 = "1.35 against 59.9, ratio 43.7 (26.6 to 54.5)"
+loads8 = "0.15 against 30.8, ratio 135 (109 to 205)"
+[[cost]]
+what = "a far jump, all"
+long8 = "1.80 against 160, ratio 89.1 (82.8 to 161)"
+[[cost]]
+what = "which provinces have others, on top of a step or a far jump"
+ours = "a step: nothing that shows; a jump: 0.5 to 0.9 on long8, 0.4 on uk8. For all 98 columns 8 to 9 behind a jump: nobody should ask for that"
+[[cost]]
+what = "a log without rows (NuclearStrikes)"
+long8 = "0.004 to 0.02 passed on both sides"
+[[cost]]
+what = "the runner alone, 27 layers near the ground"
+ours = "a still picture 0.003 to 0.007, the next hour 0.018, other layers taken on 0.2, no allocation for a still picture"
+[[cost]]
+what = "from the start of the opening to the first exact hour, straight from the file, ms passed"
+long8 = "372 against 221, ratio ours : Rust 1.59 (1.11 to 2.59), nine rounds. SLOWER"
+uk8 = "365 against 306, ratio ours : Rust 1.28 (0.74 to 1.59), nine rounds. work 0.94"
+[[cost]]
+what = "until all far columns are in memory, which Rust never has, ms passed"
+long8 = "1,124, five times Rust's first hour; P2's branch at 1e78c8e757 fills them in 0.87 of our time. SLOWER by design"
+uk8 = "1,632, 5.4 times. SLOWER by design"

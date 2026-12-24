@@ -26,22 +26,24 @@ pub struct Pair {
 
 pub fn Pair.of(history: History, wanted: Wanted) -> Pair { Pair { shown: HourColumns.of(history, wanted), spare: HourColumns.of(history, wanted) } }
 
-/// Goes to the hour that `line` has for `hour` and tells what is different there. When nothing was recorded then, every table is
-/// refused as a gap, and differs as a whole. Outside of the line nothing changes.
-pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near: Near, line: record.hour.Line, hour: i32, chosen: Chosen, mut differs: Vec<Differs>) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
+/// Goes to the hour that `line` has for `hour`. When nothing was recorded then, every table is refused as a gap. Outside of the line
+/// nothing changes. What is different there `Pair.differ` tells whoever wants to know.
+pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near: Near, line: record.hour.Line, hour: i32, chosen: Chosen) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
     let moment = Moment.of(line, hour) catch { refused => {
         if refused is .Gap(_) {
             pair.spare.begin_gap(hour)
-            differ(pair.shown.look(history), pair.spare.look(history), chosen, mut differs)
             pair.swap()
             return
         }
         fail refused
     } }
     show(on, history, near, moment, chosen, mut pair.spare)
-    differ(pair.shown.look(history), pair.spare.look(history), chosen, mut differs)
     pair.swap()
 }
+
+/// What of the chosen columns is different since the hour before. Choose only those by which something is repainted in part: in the
+/// same stretch of a column this costs next to nothing, behind a far jump a look at each of its rows.
+pub fn Pair.differ(pair: Pair, history: History, chosen: Chosen, mut differs: Vec<Differs>) { map.hour.differ(pair.spare.look(history), pair.shown.look(history), chosen, mut differs) }
 
 priv fn Pair.swap(mut pair: Pair) {
     let shown = std.mem.replace(mut pair.shown, HourColumns.nothing())

@@ -1,0 +1,296 @@
+/// Values that are read where the block that makes them need not have run, or where the text has no name for them any more.
+///
+/// The graphics library's translator nests blocks as the shader language does: what a branch or a round makes has a name only inside
+/// it. A value that is read further out goes through a variable, which is written at the end of the block that makes the value. So
+/// arithmetic whose answer is read once isn't done where it is read then, as elsewhere, but there.
+namespace shade
+
+/// The blocks of a stage: which one each instruction stands in, where each goes on, and how the text nests them.
+priv struct Blocks {
+    /// By instruction, 0 outside the functions.
+    place: Vec<u32>
+    ways: Vec<(u32, Vec<u32>)>
+    /// The body of the text that a block belongs to, and by body the one around it. The outermost is 0.
+    body: Map<u32, u64>
+    around: Vec<u64>
+}
+
+/// One loop that counts: the block it begins with, the one that asks the counter, the one behind the loop, and all blocks of a round.
+priv struct Rounds {
+    head: u32
+    ask: u32
+    out: u32
+    inside: Set<u32>
+}
+
+/// Values on their way out of where they are made.
+priv struct HandingOut {
+    edit: Edit
+    blocks: Blocks
+    /// Inner loops stand before those around them.
+    loops: Vec<Rounds>
+    /// A part of a value that is read both where it is made and further out stands for itself out there, under this number.
+    copies: Map<u32, u32>
+    /// The number a value has behind a loop, by the loop's place in `loops` and the value's own number.
+    handed: Map<(u64, u32), u32>
+    /// What the block behind a loop begins with: values that depend on where the program came from, and behind those what is worked out anew.
+    chosen: Map<u32, Vec<u32>>
+    anew: Map<u32, Vec<u32>>
+}
+
+/// Two things at once. The end of a block gets what the text would write into a variable there. And as a loop that counts is left from
+/// its counter as well, after 2^64 rounds, what a round makes and the code behind the loop reads goes through the beginning of that code,
+/// where it is nothing after that way. Without that the module is invalid: one NVIDIA driver ended the program over it, or drew
+/// something else.
+fn Spirv.hand_out(move spirv: Spirv) -> Spirv fails { ShaderFault } {
+    let blocks = spirv.blocks()
+    if blocks.ways.is_empty() { return spirv }
+    let loops = spirv.rounds(blocks)
+    let own = HandingOut { edit: Edit.of(move spirv), blocks, loops, copies: Map.new(), handed: Map.new(), chosen: Map.new(), anew: Map.new() }
+    own.write_at_ends()
+    for i in 0..own.edit.from.count() {
+        if own.blocks.place[i] == 0 { continue }
+        let changed: Option<Vec<u32>> = .None
+        let opcode = own.edit.from.opcode(i)
+        for at in 1..own.edit.from.at(i).len() {
+            if !is_read(opcode, at) { continue }
+            let old = own.edit.from.at(i)[at]
+            let block = own.blocks.read_in(own.edit.from.at(i), at, i)
+            let id = own.known_in(old, block)?
+            if id == old { continue }
+            let words = if changed is .Some(own_words) { own_words.clone() } else { own.edit.changed.lookup(i) ?? own.edit.from.at(i).to_vec() }
+            words[at] = id
+            // A part of a value may stand here twice, once for those further out.
+            let length = own.edit.from.at(i).len()
+            if words.len() > length { words[at + length] = id }
+            changed = .Some(words)
+        }
+        if changed is .Some(words) { own.edit.changed.insert(i, words.clone()) }
+    }
+    own.begin_blocks()
+    let HandingOut { edit, .. } = move own
+    edit.finish()?
+}
+
+priv fn Blocks.new_body(mut blocks: Blocks, around: u64) -> u64 {
+    blocks.around.push(around)
+    blocks.around.len() - 1
+}
+
+/// A block that no other one had claimed yet belongs to a body.
+priv fn Blocks.claim(mut blocks: Blocks, block: u32, body: u64) { if !blocks.body.contains(block) { blocks.body.insert(block, body) } }
+
+priv fn Spirv.blocks(spirv: Spirv) -> Blocks {
+    let blocks = Blocks { place: Vec.filled(spirv.count(), 0u32), ways: [], body: Map.new(), around: [0] }
+    // Where branches and rounds end. Going there leaves a body and claims nothing.
+    let ends: Set<u32> = Set.new()
+    let (block, body): (u32, u64) = (0, 0)
+    for i in 0..spirv.count() {
+        let words = spirv.at(i)
+        let opcode = words[0] & 0xffff
+        if opcode == FUNCTION || opcode == FUNCTION_END { block = 0 }
+        if opcode == LABEL {
+            block = words[1]
+            body = blocks.body.lookup(block) ?? 0
+            blocks.body.insert(block, body)
+        }
+        blocks.place[i] = block
+        if block == 0 { continue }
+        match opcode {
+            CHOICE => {
+                blocks.claim(words[1], body)
+                let _ = ends.insert(words[1])
+            }
+            LOOP => {
+                blocks.claim(words[1], body)
+                let round = blocks.new_body(body)
+                let step = blocks.new_body(round)
+                blocks.claim(words[2], step)
+                for end in [words[1], words[2]] { let _ = ends.insert(end) }
+                blocks.body.insert(block, round)
+                body = round
+            }
+            BRANCH => {
+                if !ends.contains(words[1]) { blocks.claim(words[1], body) }
+                blocks.ways.push((block, [words[1]]))
+            }
+            BRANCH_IF | SWITCH => {
+                let to = if opcode == BRANCH_IF { [words[2], words[3]].to_vec() } else { [words[2]].to_vec() }
+                if opcode == SWITCH { for at in 3..words.len() { if at % 2 == 0 { to.push(words[at]) } } }
+                for next in to { if !ends.contains(next) && !blocks.body.contains(next) {
+                    let own = blocks.new_body(body)
+                    blocks.body.insert(next, own)
+                } }
+                blocks.ways.push((block, to))
+            }
+            _ => ()
+        }
+    }
+    blocks
+}
+
+/// The block in which the instruction at `i` reads the value at the place `at` of its words: a value that depends on where the program
+/// came from is read at the end of the block it came from.
+priv fn Blocks.read_in(blocks: Blocks, words: [u32], at: u64, i: u64) -> u32 { if words[0] & 0xffff == PHI { words[at + 1] } else { blocks.place[i] } }
+
+/// Whether the text has a name in one block for what another one makes.
+priv fn Blocks.sees(blocks: Blocks, from: u32, made: u32) -> bool {
+    let (own, wanted) = (blocks.body.lookup(from) ?? 0, blocks.body.lookup(made) ?? 0)
+    while own != wanted {
+        if own == 0 { return false }
+        own = blocks.around[own]
+    }
+    true
+}
+
+/// The loops of a stage, inner ones first.
+priv fn Spirv.rounds(spirv: Spirv, blocks: Blocks) -> Vec<Rounds> {
+    let next: Map<u32, Vec<u32>> = Map.new()
+    for way in blocks.ways { next.insert(way.0, way.1.clone()) }
+    let loops: Vec<Rounds> = []
+    for i in 0..spirv.count() {
+        if spirv.opcode(i) != LOOP { continue }
+        let (head, out) = (blocks.place[i], spirv.at(i)[1])
+        let ask = (next.lookup(head) ?? [0])[0]
+        loops.push(Rounds { head, ask, out, inside: blocks_before(next, head, out) })
+    }
+    loops.sort_by { a, b => a.inside.len().cmp(b.inside.len()).then(a.head.cmp(b.head)) }
+    loops
+}
+
+/// Every block that is reached from `head` without passing `out`.
+priv fn blocks_before(next: Map<u32, Vec<u32>>, head: u32, out: u32) -> Set<u32> {
+    let inside: Set<u32> = Set.new()
+    let open: Vec<u32> = [head].to_vec()
+    while (try open.pop()) is .Ok(here) {
+        if here == out || !inside.insert(here) { continue }
+        for to in next.lookup(here) ?? [] { open.push(to) }
+    }
+    inside
+}
+
+/// Says of each value that is read further out where it is worked out: at the end of its block when that is the only reading, and
+/// where it stands when it has a name in the text.
+priv fn HandingOut.write_at_ends(mut own: HandingOut) {
+    let numbers = own.edit.from.makers.len()
+    let (uses, near): (Vec<u32>, Vec<u32>) = (own.edit.from.count_uses(own.edit.from.first_function()), Vec.filled(numbers, 0u32))
+    let (far, seen): (Vec<u32>, Set<u32>) = ([], Set.new())
+    for i in 0..own.edit.from.count() {
+        if own.blocks.place[i] == 0 { continue }
+        let words = own.edit.from.at(i)
+        let opcode = words[0] & 0xffff
+        for at in 1..words.len() {
+            if !is_read(opcode, at) { continue }
+            let id = words[at]
+            let made = own.made_in(id)
+            if made == 0 { continue }
+            if own.blocks.sees(own.blocks.read_in(words, at, i), made) { near[id.to_u64()] += 1 } else if seen.insert(id) { far.push(id) }
+        }
+    }
+    for id in far {
+        let .Some(i) = own.edit.from.maker(id) else { continue }
+        let opcode = own.edit.from.opcode(i)
+        let block = own.blocks.place[i]
+        if opcode == EXTRACT && near[id.to_u64()] > 0 {
+            let copy = own.edit.id()
+            let words = own.edit.from.at(i).to_vec()
+            let both = words.clone()
+            words[2] = copy
+            for word in words { both.push(word) }
+            own.edit.changed.insert(i, both)
+            own.copies.insert(id, copy)
+            own.edit.last.push((block, copy))
+        } else if stays(opcode) || own.edit.from.stands(id) {
+            continue
+        } else if opcode == EXTRACT || uses[id.to_u64()] == 1 {
+            own.edit.last.push((block, id))
+        } else {
+            own.edit.placed.push((id, id + 1))
+        }
+    }
+}
+
+/// The block that makes a value, or 0 for one that holds everywhere.
+priv fn HandingOut.made_in(own: HandingOut, id: u32) -> u32 { if own.edit.from.maker(id) is .Some(i) { own.blocks.place[i] } else { 0 } }
+
+/// Whether a value may be chosen by the way the program came. A place in memory, a picture and a sampler may not.
+priv fn Spirv.may_be_chosen(spirv: Spirv, ty: u32) -> bool {
+    let kind = spirv.made_by(ty)
+    kind != TYPE_POINTER && kind != TYPE_IMAGE && kind != TYPE_SAMPLER && kind != SAMPLED_IMAGE_TYPE
+}
+
+/// The number of a value for whoever reads it in the block `at`. What the first block of a loop makes holds behind the loop as well.
+priv fn HandingOut.known_in(mut own: HandingOut, id: u32, at: u32) -> u32 fails { ShaderFault } {
+    let made = own.made_in(id)
+    if made == 0 { return id }
+    let known = if own.blocks.sees(at, made) { id } else { own.copies.lookup(id) ?? id }
+    let left = [k for k in 0..own.loops.len() if own.loops[k].head != made && own.loops[k].inside.contains(made) && !own.loops[k].inside.contains(at)]
+    if left.is_empty() { return known }
+    let ty = own.edit.from.type_of(id)
+    if !own.edit.from.may_be_chosen(ty) { return own.again_behind(left[left.len() - 1], id)? }
+    for k in left {
+        let next = own.chosen_behind(k, known, ty)
+        known = next
+    }
+    known
+}
+
+priv fn HandingOut.chosen_behind(mut own: HandingOut, k: u64, id: u32, ty: u32) -> u32 {
+    if own.handed.lookup((k, id)) is .Some(known) { return known }
+    let (ask, out) = (own.loops[k].ask, own.loops[k].out)
+    let nothing = own.edit.declare([NULL, ty])
+    let new = own.edit.id()
+    own.handed.insert((k, id), new)
+    let words = [ty, new].to_vec()
+    for way in own.blocks.ways {
+        if !way.1.contains(out) { continue }
+        // Another loop may begin with this very block. Coming back to it, the value is the one it had there.
+        words.push(if way.0 == ask { nothing } else if own.loops[k].inside.contains(way.0) { id } else { new })
+        words.push(way.0)
+    }
+    let held = own.chosen.remove(out) ?? []
+    put(mut held, PHI, words)
+    own.chosen.insert(out, held)
+    new
+}
+
+priv fn HandingOut.again_behind(mut own: HandingOut, k: u64, id: u32) -> u32 fails { ShaderFault } {
+    if own.handed.lookup((k, id)) is .Some(known) { return known }
+    let (words, out) = (own.edit.from.making(id).to_vec(), own.loops[k].out)
+    let opcode = words[0] & 0xffff
+    if opcode != LOAD && opcode != CHAIN && opcode != CHAIN_IN_BOUNDS && opcode != COPY { fail ShaderFault { why: "a picture or a place in memory that a loop chooses is read behind it" } }
+    for at in 1..words.len() {
+        if !is_read(opcode, at) { continue }
+        let known = own.known_in(words[at], out)?
+        words[at] = known
+    }
+    let new = own.edit.id()
+    own.handed.insert((k, id), new)
+    words[2] = new
+    let held = own.anew.remove(out) ?? []
+    for word in words { held.push(word) }
+    own.anew.insert(out, held)
+    new
+}
+
+/// Puts everything new where the blocks behind the loops begin.
+priv fn HandingOut.begin_blocks(mut own: HandingOut) {
+    let behind_choices: Option<u32> = .None
+    for i in 0..own.edit.from.count() {
+        let opcode = own.edit.from.opcode(i)
+        if behind_choices is .Some(block) && opcode != PHI {
+            let words = own.anew.lookup(block) ?? []
+            for word in own.edit.changed.lookup(i) ?? own.edit.from.at(i).to_vec() { words.push(word) }
+            own.edit.changed.insert(i, words)
+            behind_choices = .None
+        }
+        if opcode != LABEL { continue }
+        let block = own.edit.from.at(i)[1]
+        if own.chosen.lookup(block) is .Some(choices) {
+            let words = own.edit.from.at(i).to_vec()
+            for word in choices { words.push(word) }
+            own.edit.changed.insert(i, words)
+        }
+        if own.anew.contains(block) { behind_choices = .Some(block) }
+    }
+}

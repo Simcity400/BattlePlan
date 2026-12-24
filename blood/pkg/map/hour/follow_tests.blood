@@ -166,22 +166,25 @@ test "a view goes into a gap and out of it, and along a recording that grows" {
         let differs: Vec<Differs> = []
         let steps: Vec<(i32, bool, bool)> = []
         for hour in [1_150i32, 1_200, 1_250, 1_260, 1_300, 1_300] {
-            pair.go(on, history, Near.nothing(), line, hour, chosen, mut differs)?
+            pair.go(on, history, Near.nothing(), line, hour, chosen)?
+            pair.differ(history, chosen, mut differs)
             steps.push((hour, differs.is_empty(), !differs.is_empty() && differs.all({ one => one.everything })))
             assert pair.shown.look(history).hour() == .Some(hour)
         }
         // Every table goes into the gap and comes out of it as a whole. Within it, and in the same hour, nothing changes.
         assert steps[0] == (1_150, false, true) && steps[1].0 == 1_200 && !steps[1].2
         assert steps[2] == (1_250, false, true) && steps[3] == (1_260, true, false) && steps[4] == (1_300, false, true) && steps[5] == (1_300, true, false)
-        assert (try pair.go(on, history, Near.nothing(), line, 999, chosen, mut differs)) is .Err(_) && pair.shown.look(history).hour() == .Some(1_300)
+        assert (try pair.go(on, history, Near.nothing(), line, 999, chosen)) is .Err(_) && pair.shown.look(history).hour() == .Some(1_300)
         // The history goes on while the view stands still: the same hour is shown anew.
         grow(mut on, file.view_of(), mut unpacker)?
         assert history.take(history.follow(on))
-        pair.go(on, history, Near.nothing(), line, 1_300, chosen, mut differs)?
+        pair.go(on, history, Near.nothing(), line, 1_300, chosen)?
+        pair.differ(history, chosen, mut differs)
         assert !differs.is_empty() && differs.all({ one => one.everything })
         let cells: u64 = 0
         assert pair.shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
-        pair.go(on, history, Near.nothing(), line, 1_300, chosen, mut differs)?
+        pair.go(on, history, Near.nothing(), line, 1_300, chosen)?
+        pair.differ(history, chosen, mut differs)
         assert differs.is_empty()
     }
 }
@@ -238,10 +241,10 @@ test "an hour is found behind eras that were laid out anew" {
     let before = [(0i32, 299i32), (300, 899), (900, 1_499), (1_500, 1_999)]
     let cases: Vec<(u64, Vec<(i32, i32)>)> = [(1, [(300, 1_999), (2_000, 2_900)]), (1, [(300, 330), (331, 340), (341, 2_600)]), (2, [(900, 2_100)]), (4, [(2_000, 2_500)]), (4, []), (3, []), (0, [(0, 2_999)])]
     for (stay, comes) in cases {
-        let was = RunHistory { run: 1, first: 0, through: 1_999, place: .None, lanes: [eras_over(before, 3), eras_over([(0, 1_999)], 7)], marks: [], tables: [], notes: .Ok(.None) }
+        let was = RunHistory { run: 1, first: 0, through: 1_999, place: .None, lanes: [eras_over(before, 3), eras_over([(0, 1_999)], 7)], marks: [], tables: [], rules: [], notes: .Ok(.None) }
         was.mark([0, 0])
         let through = if comes.is_empty() { 1_999 } else { comes[comes.len() - 1].1 }
-        let run = RunHistory { run: 1, first: 0, through, place: .None, lanes: [eras_over(comes, 11), []], marks: [], tables: [], notes: .Ok(.None) }
+        let run = RunHistory { run: 1, first: 0, through, place: .None, lanes: [eras_over(comes, 11), []], marks: [], tables: [], rules: [], notes: .Ok(.None) }
         run.go_on_from(was, [stay, 1])
         assert run.lanes[0].len() == stay + comes.len() && run.lanes[1].len() == 1
         // The marks are those of a run that is marked from the start.

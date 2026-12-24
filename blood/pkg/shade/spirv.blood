@@ -74,6 +74,8 @@ pub struct Spirv {
     decorations: Vec<Decoration>
     /// Values from one number to before another that stand where they are, whatever order the rest comes in.
     placed: Vec<(u32, u32)> = []
+    /// Blocks, each with a value of its own that is worked out where the block ends, in this order.
+    last: Vec<(u32, u32)> = []
 }
 
 /// Words to the first operand that this code reads of an instruction, and the last one it relies on.
@@ -321,30 +323,30 @@ fn Spirv.offset(spirv: Spirv, ty: u32, index: u64) -> u32 {
     }
 }
 
-/// Where an instruction of a function names the values it reads. Numbers written into it, such as places and masks, are not among
-/// them, and what stands outside the functions reads nothing.
-fn Spirv.read_places(spirv: Spirv, i: u64) -> Vec<u64> {
-    let words = spirv.at(i)
-    let opcode = words[0] & 0xffff
+/// Whether the word at a place of an instruction of a function names a value it reads. Numbers written into it, such as places and masks,
+/// don't, and what stands outside the functions reads nothing.
+fn is_read(opcode: u32, at: u64) -> bool {
     match opcode {
-        EXTRACT | LOAD => [3]
-        SHUFFLE | INSERT => [3, 4]
-        STORE => [1, 2]
-        250 | 251 | 254 => [1]
-        VARIABLE => if words.len() > 4 { [4] } else { [] }
-        DECORATE | MEMBER_DECORATE | LABEL | FUNCTION | PARAMETER | FUNCTION_END | 246 | 247 | 249 | 252 | 253 => []
+        EXTRACT | LOAD => at == 3
+        SHUFFLE | INSERT => at == 3 || at == 4
+        STORE => at == 1 || at == 2
+        250 | 251 | 254 => at == 1
+        VARIABLE => at == 4
+        DECORATE | MEMBER_DECORATE | LABEL | FUNCTION | PARAMETER | FUNCTION_END | 246 | 247 | 249 | 252 | 253 => false
         // Behind the picture and the place stands a mask, and before it, where a texel is compared or gathered, one more value.
-        SAMPLE | SAMPLE_EXPLICIT | 89 | 90 | 95 | 96 | 97 => {
-            let mask: u64 = if opcode == 89 || opcode == 90 || opcode >= 96 { 6 } else { 5 }
-            [k for k in 3..words.len() if k != mask]
-        }
-        245 => [k for k in 3..words.len() if k % 2 == 1]
-        EXTENSION => [k for k in 5..words.len()]
-        _ => if opcode > FUNCTION { [k for k in result_at(opcode) + 1..words.len()] } else { [] }
+        SAMPLE | SAMPLE_EXPLICIT | 95 => at >= 3 && at != 5
+        89 | 90 | 96 | 97 => at >= 3 && at != 6
+        245 => at >= 3 && at % 2 == 1
+        EXTENSION => at >= 5
+        _ => opcode > FUNCTION && at > result_at(opcode)
     }
 }
 
-fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) { for place in spirv.read_places(i) { read(spirv.at(i)[place]) } }
+fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) {
+    let words = spirv.at(i)
+    let opcode = words[0] & 0xffff
+    for at in 1..words.len() { if is_read(opcode, at) { read(words[at]) } }
+}
 
 /// A pointer as the variable it begins at and the steps from there.
 struct Path {

@@ -30,9 +30,65 @@ spec.loader.exec_module(shared)
 MADE = {"land": lambda: cases.cameras(600, 11), "trees": lambda: cases.cameras(1500, 12), "weather": cases.sky, "pictures": cases.pictures}
 
 
+TRAIL = """
+VertexStruct VS_INPUT_TRAIL
+{
+	float3 vPos		: POSITION;
+	float2 vUV0		: TEXCOORD0;
+	uint4 vTile		: TEXCOORD1;
+	float4 vColor	: COLOR;
+};
+
+VertexShader =
+{
+	MainCode VertexTrail
+	[[
+		VS_OUTPUT_SIMPLEPARTICLE main( const VS_INPUT_TRAIL v )
+		{
+			VS_OUTPUT_SIMPLEPARTICLE Out;
+			Out.vPos = mul( InstanceWorldMatrix, float4( v.vPos, 1.0 ) ).xyz;
+			Out.vPosition = mul( ViewProjectionMatrix, float4( Out.vPos, 1.0 ) );
+			Out.vColor = ToLinear( v.vColor );
+			Out.vUV0 = ( v.vTile.xy + v.vUV0 ) / HalfPixelWH_RowsCols.zw + vLocalTime * 0.01f;
+			return Out;
+		}
+	]]
+}
+
+PixelShader =
+{
+	MainCode PixelTrail
+	[[
+		float4 main( VS_OUTPUT_SIMPLEPARTICLE In ) : PDX_COLOR
+		{
+			float4 vColor = tex2D( DiffuseMap, In.vUV0 ) * In.vColor;
+			float2 at = In.vPos.xz * 0.013f;
+			vColor.rgb += 0.1f * ( tex2D( Map4, at ).rgb + tex2D( Map5, at * 1.3f ).rgb + tex2D( Map8, at * 2.1f ).rgb + tex2D( Map12, at * 0.7f ).rgb + tex2D( Map13, at * 3.1f ).rgb );
+			vColor.rgb += 0.001f * tex2D( Map9, at * 0.4f ).rgb;
+			vColor.a = saturate( vColor.a + 0.2f );
+			return vColor;
+		}
+	]]
+}
+"""
+
+
+def trails(shader):
+    """The game's particle shader with a technique for trails beside each of its own, which has none. They look
+    at every picture that the map gives to particles."""
+    text = shader.decode("latin-1")
+    maps = "".join(f'\t\tMap{at} =\n\t\t{{\n\t\t\tIndex = {at}\n\t\t\tMagFilter = "Linear"\n\t\t\tMinFilter = "Linear"\n\t\t\tMipFilter = "Linear"\n\t\t\tAddressU = "Wrap"\n\t\t\tAddressV = "Wrap"\n\t\t}}\n' for at in (4, 5, 8, 9, 12, 13))
+    text = text.replace("\t\tDiffuseMap =", maps + "\t\tDiffuseMap =", 1)
+    for name, blend in (("AlphaBlend", "BlendState"), ("PreAlphaBlend", "BlendStatePreAlphaBlend"), ("Additive", "BlendStateAdditive")):
+        for end in ("Trail", "TrailNoBillboard"):
+            text += f'\nEffect Particle{name}{end}\n{{\n\tVertexShader = "VertexTrail"\n\tPixelShader = "PixelTrail"\n\tBlendState = "{blend}"\n\tRasterizerState = "RasterizerStateNoCulling"\n}}\n'
+    return text.replace("BlendState BlendState\n", TRAIL + "\nBlendState BlendState\n", 1).encode("latin-1")
+
+
 def look(work, stacks, game, name):
     """The plain game with a mod that is only looked at: `spoilt` breaks shaders, a tree and its tint, so that both sides have to fall
-    back to the game's own files; `high` has the water stand higher, the weather end lower, and one tree look like another."""
+    back to the game's own files; `high` has the water stand higher, the weather end lower, one tree look like another, and smoke
+    drawn as trails, which the plain game never does."""
     user, mod = work / f"stacks/{name}", work / f"mods/{name}"
     if user.exists():
         return user
@@ -49,6 +105,9 @@ def look(work, stacks, game, name):
         put("gfx/FX/constants.fxh", read("gfx/FX/constants.fxh").replace(b"WATER_HEIGHT = 9.5f", b"WATER_HEIGHT = 10.5f"))
         put("common/defines/look.lua", b"NDefines.NGraphics.WEATHER_DISTANCE_CUTOFF = 700\nNDefines.NGraphics.WEATHER_PLAYBACK_RATE = 0.5\n")
         put(forest, read(beech))
+        put("gfx/FX/particle.shader", trails(read("gfx/FX/particle.shader")))
+        for file in sorted((game / "gfx/particles/environment").glob("*.asset"))[::2]:
+            put(file.relative_to(game), file.read_bytes().replace(b"trail=no", b"trail=yes"))
     shutil.copytree(stacks / "vanilla", user)
     (user / "mod").mkdir(exist_ok=True)
     (user / "mod/look.mod").write_text(f'name="a look"\npath="{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
@@ -131,7 +190,7 @@ def main():
         run(args.blood, [what, args.game, user, args.work / "cache-blood", blood, *second], env, kind)
         left, right = list(shared.pieces(rust)), list(shared.pieces(blood))
         if what == "pictures" and only:
-            left = [one for one in left if not one[0].startswith("quality") or one[0] in dict(right)]
+            left, right = ([one for one in side if not one[0].startswith("quality")] for side in (left, right))
         if sorted(one[0] for one in left) != sorted(one[0] for one in right):
             print(f"{kind}: DIFFERS in its pieces: Rust {[one[0] for one in left if one[0] not in dict(right)][:20]}, Blood {[one[0] for one in right if one[0] not in dict(left)][:20]}")
             bad += 1
