@@ -48,7 +48,7 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing lingering ending exit-inside refuse
     blocked quit quit-reading repeat
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
-    not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour""".split()
+    not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held""".split()
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "2"))
 ALONE = threading.Lock()

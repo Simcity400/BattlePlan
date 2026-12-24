@@ -48,7 +48,7 @@ u32 core_reason(uint8_t *out, size_t room, u64 *length) {
 
 static SRWLOCK lock = SRWLOCK_INIT;
 static struct { u64 ended, running, taken, settled, written, lost_to_load; i64 number; int open; } hours;
-_Atomic(u32) core_hour_waits;
+_Atomic(u32) core_hour_waits, core_world_waits;
 
 static u64 world = 1, captured_world;
 
@@ -69,6 +69,7 @@ void core_watch(void) {
     AcquireSRWLockExclusive(&lock);
     hours.open = 1;
     ReleaseSRWLockExclusive(&lock);
+    atomic_store(&core_world_waits, 1);
     atomic_store(&core_watching, 1);
 }
 
@@ -145,6 +146,7 @@ u32 core_capture(u32 placement, u32 loaded, Capture *out) {
     AcquireSRWLockExclusive(&lock);
     u32 waits = loaded ? world != captured_world : atomic_exchange(&core_hour_waits, 0);
     hours.taken = hours.ended;
+    atomic_store(&core_world_waits, 0);
     *out = (Capture){hours.ended - hours.settled - !loaded, events_waiting, world, loaded ? 0 : hours.number, placement, loaded};
     ReleaseSRWLockExclusive(&lock);
     return waits;

@@ -250,8 +250,9 @@ def small_records(content):
     return frames, end
 
 
-def problems(frames, end):
-    """What is wrong with a recording, in words. Nothing is, when every hour of every world is there or counted as lost."""
+def problems(frames, end, watched=True):
+    """What is wrong with a recording, in words. Nothing is, when every hour of every world is there or counted as lost, and,
+    where a hook watches the capitals, none changed without a mark."""
     wrong, last, hours, lost = [], None, 0, 0
     for frame in frames:
         lost += frame["lost_before"]
@@ -261,7 +262,7 @@ def problems(frames, end):
                 wrong.append(f"hour {frame['hour']} follows {last['hour']}, with {frame['lost_before']} lost between them")
             if frame["campaign"] != last["campaign"]:
                 wrong.append(f"hour {frame['hour']} belongs to another campaign")
-        if frame["unmarked"]:
+        if frame["unmarked"] and watched:
             wrong.append(f"hour {frame['hour']} has {frame['unmarked']} capitals that changed and no hook told of")
         last = frame
     if end is None:
@@ -324,7 +325,7 @@ class Run:
         self.clock = subprocess.Popen([self.cli("ship"), "dev", "clock", "--pid", known[1]], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         if not json.loads(self.clock.stdout.readline())["ready"]:
             raise Stop("the game's clock can't be read")
-        self.wait(lambda: (now := self.now()) and now.get("eye") and now["hour"] > 0, 300, "the save is loaded")
+        self.wait(lambda: (now := self.now()) and now.get("eye") and now["hour"] > 0, 300, "the save is loaded", may_hang=True)
         time.sleep(2)
         if not self.game.find_window():
             raise Stop("the game has no window")
@@ -350,8 +351,8 @@ class Run:
         now = self.now()
         return now["hour"] if now else -1
 
-    def wait(self, until, seconds, what):
-        """Waits, and looks for every reason to stop meanwhile."""
+    def wait(self, until, seconds, what, may_hang=False):
+        """Waits, and looks for every reason to stop meanwhile. `may_hang`: a load keeps the window from answering."""
         end, hung = time.monotonic() + seconds, None
         while not until():
             if not self.game.running():
@@ -359,7 +360,7 @@ class Run:
             if new := set((self.profile / "crashes").glob("*")) - self.crashes:
                 raise Stop(f"the game left a crash folder: {', '.join(one.name for one in new)}")
             hung = (hung or time.monotonic()) if self.game.hangs() else None
-            if hung and time.monotonic() - hung > 5 and seconds < 1000:
+            if hung and time.monotonic() - hung > 5 and not may_hang:
                 raise Stop(f"the game's window doesn't answer, before {what}")
             if time.monotonic() > end:
                 self.picture("stuck")
@@ -399,7 +400,7 @@ class Run:
             self.powershell("smoke.ps1", "-Action", "Click", "-GameExe", self.asked.game, "-UserDirectory", self.profile, "-GameId", self.game.process,
                             "-X", x, "-Y", y, "-BinaryDirectory", self.programs("ship"))
             time.sleep(1.5)
-        self.wait(until, max(seconds, 1000), words)
+        self.wait(until, seconds, words, may_hang=True)
 
     def load(self, name, words):
         before = (self.now() or {}).get("play_session_started_at")
@@ -480,10 +481,10 @@ class Run:
         known = {place for place in self.sites.values()}
         self.expect(len(places) == wanted and all(any(0 <= at - site < 16 for site in known) for at in places), f"only the {wanted} hooked places differ: {', '.join(f'{at:#x}' for at in places)}", stop=True)
 
-    def judged(self, hours, stopped=False):
+    def judged(self, hours, stopped=False, watched=True):
         """The hours of the session that just ended."""
         frames, end = self.records()
-        wrong = problems(frames, end)
+        wrong = problems(frames, end, watched)
         self.expect(not wrong, f"each hour once or counted as lost: {'; '.join(wrong[:5]) or 'yes'}")
         played = [frame for frame in frames if not frame["loaded"]]
         if not stopped:
@@ -523,7 +524,7 @@ class Run:
         self.expect(self.attach(flavour), "it records", stop=True)
         with_hooks = self.play(days * DAY, then_pause=False)
         self.detach()
-        self.judged(days * DAY)
+        self.judged(days * DAY, watched=flavour != "few")
         without = self.play(days * DAY)
         self.say(f"INFO an hour took {with_hooks:.1f} ms with hooks and {without:.1f} ms without, other hours each")
         return self.game.counts()
@@ -713,6 +714,7 @@ def check(_=None):
         ("an hour that is missing is wrong", problems(*small_records(packed(frame(1), frame(3), end(2, 0)))) != []),
         ("an hour that is there twice is wrong", problems(*small_records(packed(frame(1), frame(1), end(2, 0)))) != []),
         ("a change without a mark is wrong", problems(*small_records(packed(frame(1), frame(2, unmarked=1), end(2, 0)))) != []),
+        ("a change that no hook watches isn't", problems(*small_records(packed(frame(1), frame(2, unmarked=1), end(2, 0))), watched=False) == []),
         ("another campaign in the same world is wrong", problems(*small_records(packed(frame(1), frame(2, campaign=b"c-2"), end(2, 0)))) != []),
         ("an hour that nobody counted is wrong", problems(*small_records(packed(frame(1), frame(2), end(3, 0)))) != []),
         ("a recording without an end is wrong", problems(*small_records(packed(frame(1)))) != []),

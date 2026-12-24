@@ -567,6 +567,38 @@ static void look_only() {
     game_missing[0] = 0;
     check_game();
 }
+static void paused(bool reader) {
+    Recorder r(dll, folder);
+    game_world.wants_loads = 1;
+    for (int i = 0; i < 3; i++) play_hour();
+    Recorder::Lies lies;
+    if (!reader) { lies.fault = "acquisition"; lies.ordinal = 2; }
+    check(r.attach(lies) && r.reads(), "ready");
+    int32_t came = game_world.hour;
+    Commands idle{[] {}, 1};
+    auto wait = [&] { for (int i = 0; i < 200; i++) { game_batch(&idle); r.settle(); } };
+    wait();
+    check(r.leave(), "called off without an hour played, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(s.frames.size() == 1 && s.frames[0].loaded && s.frames[0].hour == came && s.frames[0].placement == (reader ? 1u : 0u) && s.frames[0].changed.size() == ROWS, "a paused game has one frame, of the hour it stands at, and that has every row: %zu frames", s.frames.size());
+    check(v.torn + v.stale + v.broken_hours + v.numbers == 0 && s.hours == 0 && s.lost == 0, "all in it is right, and no hour ended or is lost");
+    Recorder again(dll, folder + std::wstring(L"\\again"));
+    truth.hours.clear();
+    note_hour();
+    check(again.attach(lies) && again.reads(), "ready again");
+    wait();
+    for (int i = 0; i < 3; i++) { play_hour(); again.settle(); }
+    wait();
+    check(again.leave(), "called off, done and gone");
+    s = read_recording(again.replay).sessions.at(0);
+    v = judge(s);
+    bool each = s.frames.size() == 4;
+    for (size_t i = 0; each && i < 4; i++) each = s.frames[i].hour == came + (int32_t)i && s.frames[i].loaded == (i == 0);
+    check(each && s.hours == 3 && s.lost == 0 && v.torn + v.stale + v.broken_hours + v.numbers == 0, "played on, each hour comes once behind it, and the first world isn't read again: %zu frames, %llu hours", s.frames.size(), s.hours);
+    check_game();
+}
 static void trap_hour() {
     Recorder r(dll, folder);
     Recorder::Lies lies;
@@ -590,7 +622,7 @@ static void trap_hour() {
 }
 
 const std::vector<Scenario> more_scenarios = {
-    {L"look-only", look_only}, {L"trap-hour", trap_hour},
+    {L"paused", [] { paused(true); }}, {L"paused-held", [] { paused(false); }}, {L"look-only", look_only}, {L"trap-hour", trap_hour},
     {L"kinds", kinds}, {L"throw-call", [] { kinds_throw(DRILLED, "drill"); }}, {L"throw-table", [] { kinds_throw(REPAIRED, "repair"); }}, {L"inside-table", inside_table}, {L"stray", stray}, {L"straggler-tail", straggler_tail},
     {L"load", [] { load(true); }}, {L"load-unseen", [] { load(false); }}, {L"load-while-reading", load_while_reading},
     {L"refused-family", refused_family}, {L"busy-family", busy_family},

@@ -5,7 +5,7 @@ _Atomic(u32) core_gate;
 static _Atomic(u32) waiting, admitted, batches_seen;
 
 enum { ASLEEP, REQUESTED, STOP };
-static _Atomic(u32) work, game_runs_on;
+static _Atomic(u32) work, game_runs_on, work_loaded;
 static HANDLE reader;
 static _Atomic(u64) reads[2], refused, longest_wait, waited_for;
 
@@ -85,16 +85,20 @@ void core_gate_take(void) { while (!close_gate()) SwitchToThread(); }
 void core_gate_give(void) { open_gate(); }
 
 static int may_read(void) { return atomic_load(&admitted) && !atomic_load(&core_stopped); }
-static int close_for_hour(void) {
-    if (!atomic_load(&core_hour_waits) || !close_gate()) return 0;
-    if (may_read() && atomic_load(&core_hour_waits)) return 1;
+static int close_for(_Atomic(u32) *waits) {
+    if (!atomic_load(waits) || !close_gate()) return 0;
+    if (may_read() && atomic_load(waits)) return 1;
     open_gate();
     return 0;
 }
+static int close_for_hour(void) { return close_for(&core_hour_waits); }
 
 void core_batch_left(void) {
-    if (!atomic_load(&batches_seen) || !close_for_hour()) return;
-    if (!reader) { read_hour(HELD, 0); return; }
+    if (!atomic_load(&batches_seen)) return;
+    u32 loaded = !close_for_hour();
+    if (loaded && !close_for(&core_world_waits)) return;
+    if (!reader) { read_hour(HELD, loaded); return; }
+    atomic_store(&work_loaded, loaded);
     atomic_store(&game_runs_on, core_processor());
     atomic_store(&work, REQUESTED);
     WakeByAddressSingle(&work);
@@ -114,7 +118,7 @@ static DWORD WINAPI run_reader(void *unused) {
         if (seen == ASLEEP) { WaitOnAddress(&work, &idle, sizeof idle, INFINITE); continue; }
         atomic_store(&work, ASLEEP);
         core_keep_away(atomic_load(&game_runs_on));
-        read_hour(BESIDE, 0);
+        read_hour(BESIDE, atomic_load(&work_loaded));
     }
 }
 

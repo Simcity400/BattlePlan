@@ -92,7 +92,7 @@ void core_marks_close(void);
 void core_marks_blind(u32 table);
 
 enum { RUNNING, TRAPPED, ESCAPED, NO_MEMORY, FAILED };
-extern _Atomic(u32) core_stopped, core_watching, core_hour_waits;
+extern _Atomic(u32) core_stopped, core_watching, core_hour_waits, core_world_waits;
 int core_stop(u32 cause, const char *what, const char *text);
 void core_world_void(void);
 u32 core_world_unread(void);

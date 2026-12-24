@@ -8,11 +8,11 @@ blood = "python blood/parity/Z4/run.py"
 
 [[case]]
 kind = "scenarios"
-what = "71 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale and lost values, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
+what = "73 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale and lost values, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
 
 [[case]]
 kind = "controls"
-what = "67 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
+what = "69 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
 
 [[case]]
 kind = "hooks"

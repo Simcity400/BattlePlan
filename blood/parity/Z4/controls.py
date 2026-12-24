@@ -16,7 +16,7 @@ CONTROLS = {
         ("capture/reader.blood", "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    let ready = collector.core.stage(encode_frame(frame))\n"),
         ("capture/reader.blood", "    remember(mut r.forts, frame.built)\n    true\n}\n", "    remember(mut r.forts, frame.built)\n    ready\n}\n")]),
     "takes-too-early": ("double-hour", "no hour is recorded twice", "the hour is taken when it is asked for, before the writers are out", [
-        ("native/gate.c", "    if (may_read() && atomic_load(&core_hour_waits)) return 1;", "    if (may_read() && atomic_exchange(&core_hour_waits, 0)) return 1;"),
+        ("native/gate.c", "    if (may_read() && atomic_load(waits)) return 1;", "    if (may_read() && (waits == &core_hour_waits ? atomic_exchange(waits, 0) : atomic_load(waits))) return 1;"),
         ("native/gate.c", "        atomic_fetch_add(&refused, 1);\n", "        atomic_fetch_add(&refused, 1);\n        atomic_store(&core_hour_waits, 1);\n"),
         ("native/ledger.c", "u32 waits = loaded ? world != captured_world : atomic_exchange(&core_hour_waits, 0);", "u32 waits = 1;")]),
     "forgets-running-hours": ("inside-update", "that hour is counted, and lost", "an hour still under way at the end isn't counted", [
@@ -101,6 +101,11 @@ CONTROLS = {
         ("hook/publication.blood", "    if h.counter == 0 && Passages.inside(h.owner) != 0 { return true }\n", "")]),
     "lets-strays-go": ("stray", "a change that nobody sees the end of stops the recording", "nobody minds a change outside of every hooked writer", [
         ("native/shells.c", "call->depth == 0 && core_batches_seen()", "call->depth == 9 && core_batches_seen()")]),
+    "waits-for-the-first-update": ("paused", "a paused game has one frame", "the world we came into is first read when somebody plays on", [
+        ("native/ledger.c", "    atomic_store(&core_world_waits, 1);\n", "")]),
+    "reads-the-first-world-for-ever": ("paused", "a paused game has one frame", "every batch return reads the world we came into again", [
+        ("native/ledger.c", "    atomic_store(&core_world_waits, 0);\n", ""),
+        ("native/ledger.c", "loaded ? world != captured_world : ", "loaded ? 1 : ")]),
     "looks-and-goes-on": ("look-only", "asked only to look, it leaves by itself", "a look at the sites doesn't end the attach", [
         ("rehearsal.blood", 'if fault.phase == "look" { look_on(fault.ordinal)? }', 'if fault.phase == "look" { return }')]),
     "goes-on-after-a-trap": ("trap-hour", "the 50th ends the recording", "a trap in the callback of an hour is taken for an hour that can't be told", [

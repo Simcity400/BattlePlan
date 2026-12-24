@@ -13,7 +13,12 @@
 /// **When an hour is read.** When the game's thread leaves its outermost command batch. Then the game goes on and our reader reads
 /// beside it, while writers wait at the gate. Without a reader thread the game's thread reads itself. Without proof that every
 /// batch is seen it reads straight after the hourly update. The last chance is the beginning of the next update, which writes
-/// over the hour. A world that was loaded, or that we came into, is read once before its first update.
+/// over the hour.
+///
+/// **A world without an hour of its own.** The one we came into is read at the first batch return, for a paused game runs
+/// batches and no update: whoever attaches there has its hour, also if nobody plays on. One that is loaded later is read
+/// before its first update, and so is the first if no batch could show it. Each is read once, and none counts as an hour that
+/// ended. This is the rule of `capture_point.rs`, whose `PENDING` begins true.
 ///
 /// **Priorities.** The reader runs below normal until somebody waits for it. A thread that waits raises it, and the reader lowers
 /// itself as its last act behind the closed gate, both under one lock, so nobody raises a reader that has just finished. A game
