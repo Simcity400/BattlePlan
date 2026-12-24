@@ -80,35 +80,62 @@ fn SnowCells.of(provinces: content.map.MapData, permanent: map.base.BitMask) -> 
     let side = SNOW_CELL.to_u64()
     let grid: [u32; 2] = [provinces.width / SNOW_CELL, provinces.height / SNOW_CELL]
     let count = grid[0].to_u64() * grid[1].to_u64()
-    let largest: u32 = 0
-    for id in provinces.province_ids { largest = std.num.max(largest, id) }
-    provinces.definitions.for_each { id, _ => largest = std.num.max(largest, id) }
-    let out = SnowCells { grid, largest, offsets: Vec.with_capacity(count + 1), provinces: [], counts: [], permanent: Vec.with_capacity(count) }
+    let out = SnowCells { grid, largest: 0, offsets: Vec.with_capacity(count + 1), provinces: Vec.with_capacity(count * 2), counts: Vec.with_capacity(count * 2), permanent: Vec.with_capacity(count) }
     out.offsets.push(0)
+    let (ids, white): ([u32], [u8]) = (provinces.province_ids, permanent.packed())
     for z in 0..grid[1].to_u64() {
+        let row = (height - 1 - z * side) * width
         for x in 0..grid[0].to_u64() {
-            let start = out.provinces.len()
-            let always: u8 = 0
-            for up in 0..side {
-                let row = (height - 1 - z * side - up) * width
-                for column in x * side..(x + 1) * side {
-                    let id = provinces.province_ids[row + column]
-                    let covered = permanent.get(row + column) == .Some(true)
-                    if covered { always += 1 }
-                    let own = (if covered { 0u32 } else { 1u32 }) | 1u32 << 8
-                    let at = start
-                    while at < out.provinces.len() && out.provinces[at] != id { at += 1 }
-                    if at < out.provinces.len() { out.counts[at] += own } else {
-                        out.provinces.push(id)
-                        out.counts.push(own)
-                    }
-                }
+            let first = row + x * side
+            let one = ids[first]
+            let same = std.simd.u32x4.splat(one)
+            let whole = (std.simd.u32x4.load_slice(ids, first) == same) & (std.simd.u32x4.load_slice(ids, first - width) == same) & (std.simd.u32x4.load_slice(ids, first - 2 * width) == same) & (std.simd.u32x4.load_slice(ids, first - 3 * width) == same)
+            if whole.all() {
+                let always = four_of(white, first).popcount() + four_of(white, first - width).popcount() + four_of(white, first - 2 * width).popcount() + four_of(white, first - 3 * width).popcount()
+                out.provinces.push(one)
+                out.counts.push(16 - always | 16u32 << 8)
+                out.permanent.push(always.to_u8())
+            } else {
+                out.add_mixed(ids, white, first, width)
             }
-            out.permanent.push(always)
             out.offsets.push(out.provinces.len().to_u32())
         }
     }
+    for id in out.provinces { out.largest = std.num.max(out.largest, id) }
+    // Pixels that no cell covers count for the greatest number all the same.
+    if width % side != 0 || height % side != 0 { for id in ids { out.largest = std.num.max(out.largest, id) } }
+    provinces.definitions.for_each { id, _ => out.largest = std.num.max(out.largest, id) }
     out
+}
+
+/// Four bits of a mask from place `at` on.
+priv fn four_of(bits: [u8], at: u64) -> u32 {
+    if at & 7 <= 4 { return (bits[at >> 3] >> (at & 7).to_u8()).to_u32() & 15 }
+    let out: u32 = 0
+    for next in 0u64..4 { out |= (bits[(at + next) >> 3] >> ((at + next) & 7).to_u8() & 1).to_u32() << next.to_u32() }
+    out
+}
+
+/// A cell with several provinces, in the order in which its pixels bring them: from the south up, and from the west in each row.
+priv fn SnowCells.add_mixed(mut cells: SnowCells, ids: [u32], white: [u8], first: u64, width: u64) {
+    let start = cells.provinces.len()
+    let always: u8 = 0
+    for up in 0u64..4 {
+        let covered = four_of(white, first - up * width)
+        for column in 0u64..4 {
+            let id = ids[first - up * width + column]
+            let is_white = covered >> column.to_u32() & 1
+            always += is_white.to_u8()
+            let own = 1 - is_white | 1u32 << 8
+            let at = start
+            while at < cells.provinces.len() && cells.provinces[at] != id { at += 1 }
+            if at < cells.provinces.len() { cells.counts[at] += own } else {
+                cells.provinces.push(id)
+                cells.counts.push(own)
+            }
+        }
+    }
+    cells.permanent.push(always)
 }
 
 /// What an hour says of snow and mud. The layer for snow fills one.

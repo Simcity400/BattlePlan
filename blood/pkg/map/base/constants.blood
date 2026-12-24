@@ -8,9 +8,9 @@ priv const STEP_WORDS: u64 = 64
 /// The constant blocks of a picture, all in one buffer. Everybody who draws adds his own, in the same order in every picture, so each
 /// keeps its place while the same things are drawn.
 pub struct Constants {
-    words: Vec<u32> = []
+    words: Words = Words {}
     /// What stands on the card.
-    held: Vec<u32> = []
+    held: Words = Words {}
     /// Whether `held` is this picture's already, and `words` the one's before.
     is_settled: bool = false
     behind: u64 = 0
@@ -39,15 +39,15 @@ pub fn Constants.begin(mut constants: Constants) {
 /// Adds a block and answers at which byte it stands.
 pub fn Constants.add(mut constants: Constants, block: [u32]) -> u32 {
     let at = constants.words.len()
-    put_words(mut constants.words, block)
-    while constants.words.len() % STEP_WORDS != 0 { constants.words.push(0) }
+    constants.words.add(block)
+    constants.words.fill_up(STEP_WORDS)
     (at * 4).to_u32()
 }
 
 pub fn Constants.add_floats(mut constants: Constants, block: [f32]) -> u32 {
-    let at = constants.words.len()
-    for value in block { constants.words.push(value.to_bits()) }
-    while constants.words.len() % STEP_WORDS != 0 { constants.words.push(0) }
+    let at = constants.words.set_aside(block.len())
+    for next in 0..block.len() { constants.words.room[at + next] = block[next].to_bits() }
+    constants.words.fill_up(STEP_WORDS)
     (at * 4).to_u32()
 }
 
@@ -63,7 +63,17 @@ pub fn Constants.keep_behind(mut constants: Constants, bytes: u64) { constants.b
 /// A number of a block that was added in this picture, `offset` bytes behind its begin.
 pub fn Constants.number(constants: Constants, at: u32, offset: u32) -> f32 {
     let place = ((at + offset) / 4).to_u64()
-    std.f32.from_bits(if constants.is_settled { constants.held[place] } else { constants.words[place] })
+    std.f32.from_bits(if constants.is_settled { constants.held.room[place] } else { constants.words.room[place] })
+}
+
+/// Whether a step of both is the same.
+priv fn same_step(a: [u32], b: [u32], at: u64) -> bool {
+    let next = at
+    while next < at + STEP_WORDS {
+        if !(std.simd.u32x8.load_slice(a, next) == std.simd.u32x8.load_slice(b, next)).all() { return false }
+        next += 8
+    }
+    true
 }
 
 /// Once everybody has added his: writes what differs from the picture before. The buffer is another one when it had to grow, which
@@ -74,9 +84,10 @@ pub fn Constants.settle(mut constants: Constants, card: wgpu.Card, mut writes: W
     if constants.buffer.fit(card, size * 4 + constants.behind, 16384)? { constants.held.clear() }
     let to = constants.buffer.buffer()
     let same = std.num.min(constants.held.len(), size)
+    let (now, before): ([u32], [u32]) = (constants.words.view_of(), constants.held.view_of())
     let at: u64 = 0
     while at < size {
-        if at + STEP_WORDS > same || constants.words[at..at + STEP_WORDS] != constants.held[at..at + STEP_WORDS] { writes.put(to, at * 4, constants.words[at..at + STEP_WORDS]) }
+        if at + STEP_WORDS > same || !same_step(now, before, at) { writes.put(to, at * 4, now[at..at + STEP_WORDS]) }
         at += STEP_WORDS
     }
     std.mem.swap(mut constants.held, mut constants.words)

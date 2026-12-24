@@ -196,7 +196,7 @@ pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, card
     }
     if any_trail { view_.lay_trails(mut shown, camera, mut constants) }
     let _ = view_.particles.fit(card, std.num.max(shown.instances.len() * 4, 4), 65536)?
-    writes.put(view_.particles.buffer(), 0, shown.instances)
+    writes.put(view_.particles.buffer(), 0, shown.instances.view_of())
     let _ = view_.vertices.fit(card, std.num.max(view_.words.len() * 4, 4), 16384)?
     writes.put(view_.vertices.buffer(), 0, view_.words)
     true
@@ -236,7 +236,7 @@ priv fn WeatherView.lay_trails(mut view_: WeatherView, mut shown: WeatherShown, 
             let (first, count) = ((packet.first / INSTANCE_WORDS).to_u32(), packet.count)
             if packet.trail {
                 first = (view_.words.len() / TRAIL_WORDS).to_u32()
-                let words: [u32] = shown.instances[packet.first..packet.first + packet.count.to_u64() * INSTANCE_WORDS]
+                let words: [u32] = shown.instances.view_of()[packet.first..packet.first + packet.count.to_u64() * INSTANCE_WORDS]
                 let whole = put_trail(mut view_.words, words, eye, packet.scale[1], packet.billboard)
                 count = (view_.words.len() / TRAIL_WORDS).to_u32() - first
                 if !whole {

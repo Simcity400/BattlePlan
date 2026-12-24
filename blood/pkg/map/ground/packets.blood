@@ -58,22 +58,33 @@ fn Packet.compare(a: Packet, b: Packet) -> std.Ordering {
 }
 
 /// Adds the particles of an emitter. Weather brings the place it hangs over and how strongly it shows.
-fn put_instances(mut out: Vec<u32>, emitter: Emitter, curves: [Curve], sim: Simulation, anchor: Option<[f32; 3]>, alpha: Option<f32>) {
+fn put_instances(mut out: map.base.Words, emitter: Emitter, curves: [Curve], sim: Simulation, anchor: Option<[f32; 3]>, alpha: Option<f32>) {
+    let size = Course.of(emitter.size, curves, sim.step_age)
+    let colors: [Course; 4] = [Course.of(emitter.color[0], curves, sim.step_age), Course.of(emitter.color[1], curves, sim.step_age), Course.of(emitter.color[2], curves, sim.step_age), Course.of(emitter.color[3], curves, sim.step_age)]
+    let start = out.set_aside(sim.particles.len() * INSTANCE_WORDS)
+    let at: u64 = 0
     for particle in sim.particles {
-        for at in 0..3 {
-            let place = particle.position[at]
-            if anchor is .Some(own) { place = place + own[at] - sim.anchor[at] }
-            out.push(place.to_bits())
-        }
-        out.push(emitter.size.now(curves, particle.size, particle.age, particle.life, sim.step_age).max(0.0f32).to_bits())
-        for at in 0..3 { out.push(particle.rotation[at].to_bits()) }
-        out.push(particle.tile)
+        let place = particle.position
+        if anchor is .Some(over) { for axis in 0..3 { place[axis] = place[axis] + over[axis] - sim.anchor[axis] } }
+        let share = particle.age / particle.life
         let color: u32 = 0
-        for at in 0u64..4 {
-            let own = emitter.color[at].now(curves, particle.color[at], particle.age, particle.life, sim.step_age).clamp(0.0f32, 255.0f32).trunc().to_u8()
-            if at == 3 && alpha is .Some(share) { own = (own.to_f32() * share).round().to_u8() }
-            color |= own.to_u32() << (at * 8).to_u32()
+        for channel in 0u64..4 {
+            // Between 0 and 255, so cutting the rest off is the whole conversion.
+            let one = colors[channel].at(curves, particle.color[channel], particle.age, share).clamp(0.0f32, 255.0f32).to_u8()
+            if channel == 3 && alpha is .Some(strength) { one = rounded(one.to_f32() * strength) }
+            color |= one.to_u32() << (channel * 8).to_u32()
         }
-        out.push(color)
+        let words: [u32; 9] = [
+            place[0].to_bits(), place[1].to_bits(), place[2].to_bits(), size.at(curves, particle.size, particle.age, share).max(0.0f32).to_bits()
+            particle.rotation[0].to_bits(), particle.rotation[1].to_bits(), particle.rotation[2].to_bits(), particle.tile, color
+        ]
+        for word in 0..9 { out.room[start + at + word] = words[word] }
+        at += INSTANCE_WORDS
     }
+}
+
+/// To the nearest whole number, and a half upwards.
+fn rounded(value: f32) -> u8 {
+    let whole = value.to_u8()
+    if value - whole.to_f32() >= 0.5f32 { whole.saturating_add(1) } else { whole }
 }

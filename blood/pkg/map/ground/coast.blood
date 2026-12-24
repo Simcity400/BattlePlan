@@ -19,12 +19,56 @@ struct Coast {
 priv struct WetLevel {
     columns: u64
     rows: u64
+    /// The words that a row takes. Each begins in a word of its own.
+    words: u64
     wet: Vec<u64>
 }
 
-priv fn WetLevel.is_wet(level: WetLevel, column: u64, row: u64) -> bool {
-    let bit = row * level.columns + column
-    level.wet[bit >> 6] >> (bit & 63) & 1 != 0
+priv fn WetLevel.dry(columns: u64, rows: u64) -> WetLevel {
+    let words = (columns + 63) / 64
+    WetLevel { columns, rows, words, wet: Vec.filled(words * rows, 0u64) }
+}
+
+priv fn WetLevel.is_wet(level: WetLevel, column: u64, row: u64) -> bool { level.wet[row * level.words + (column >> 6)] >> (column & 63) & 1 != 0 }
+
+/// Of 64 cells beside one another whether each two hold water, in the lower 32 bits.
+priv fn halved(cells: u64) -> u64 {
+    let v = (cells | cells >> 1) & 0x5555_5555_5555_5555
+    v = (v | v >> 1) & 0x3333_3333_3333_3333
+    v = (v | v >> 2) & 0x0f0f_0f0f_0f0f_0f0f
+    v = (v | v >> 4) & 0x00ff_00ff_00ff_00ff
+    v = (v | v >> 8) & 0x0000_ffff_0000_ffff
+    (v | v >> 16) & 0xffff_ffff
+}
+
+/// The next level, whose cells are twice as wide.
+priv fn WetLevel.coarser(finer: WetLevel) -> WetLevel {
+    let out = WetLevel.dry((finer.columns + 1) / 2, (finer.rows + 1) / 2)
+    for row in 0..finer.rows {
+        let (from_, to) = (row * finer.words, row / 2 * out.words)
+        for word in 0..finer.words { out.wet[to + word / 2] |= halved(finer.wet[from_ + word]) << ((word & 1) * 32) }
+    }
+    out
+}
+
+/// The cells of two by two pixels with one at most as high as `most`.
+priv fn wet_pairs(bytes: [u8], width: u64, height: u64, most: u8) -> WetLevel {
+    let out = WetLevel.dry((width + 1) / 2, (height + 1) / 2)
+    let level = std.simd.u8x32.splat(most)
+    for z in 0..height {
+        let (row, to) = ((height - 1 - z) * width, z / 2 * out.words)
+        let x: u64 = 0
+        while x + 64 <= width {
+            let cells = (std.simd.u8x32.load_slice(bytes, row + x) <= level).bitmask().to_u64() | (std.simd.u8x32.load_slice(bytes, row + x + 32) <= level).bitmask().to_u64() << 32
+            if cells != 0 { out.wet[to + x / 128] |= halved(cells) << ((x / 64 & 1) * 32) }
+            x += 64
+        }
+        while x < width {
+            if bytes[row + x] <= most { out.wet[to + x / 128] |= 1u64 << (x / 2 & 63) }
+            x += 1
+        }
+    }
+    out
 }
 
 /// Whether one of the four cells around a vertex holds water. The map goes on to the east and west, but not to the north and south.
@@ -51,24 +95,8 @@ fn Coast.new(bytes: [u8], size: [u32; 2], water: f32) -> Coast {
     let widest = std.num.max(widest_step(size), 2).to_u64()
     let step: u64 = 2
     while step <= widest {
-        let (columns, rows) = ((width + step - 1) / step, (height + step - 1) / step)
-        let wet: Vec<u64> = Vec.filled((columns * rows + 63) / 64, 0u64)
-        if step == 2 {
-            if threshold is .Some(most) {
-                for z in 0..height {
-                    let row = (height - 1 - z) * width
-                    let bits = z / 2 * columns
-                    for x in 0..width { if bytes[row + x] <= most { wet[(bits + x / 2) >> 6] |= 1u64 << ((bits + x / 2) & 63) } }
-                }
-            }
-        } else {
-            let finer: view WetLevel = coast.levels[coast.levels.len() - 1]
-            for row in 0..finer.rows {
-                let bits = row / 2 * columns
-                for column in 0..finer.columns { if finer.is_wet(column, row) { wet[(bits + column / 2) >> 6] |= 1u64 << ((bits + column / 2) & 63) } }
-            }
-        }
-        coast.levels.push(WetLevel { columns, rows, wet })
+        let next = if step > 2 { coast.levels[coast.levels.len() - 1].coarser() } else if threshold is .Some(most) { wet_pairs(bytes, width, height, most) } else { WetLevel.dry((width + 1) / 2, (height + 1) / 2) }
+        coast.levels.push(next)
         step *= 2
     }
     coast
