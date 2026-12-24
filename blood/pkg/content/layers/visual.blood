@@ -19,6 +19,10 @@ pub fn revision(options: content.layers.ResolveOptions, selected: [Choice], reco
 /// Mounts the selection over the recorded layers.
 pub fn apply(mut mount: content.layers.Mount, options: content.layers.ResolveOptions, selected: [Choice], recorded: [RecordedMod], stop: content.layers.Stop) -> Plan needs { content.Reading } fails { content.Failure } { content.layers.apply_visual(mut mount, options, selected, recorded, stop)? }
 
+/// Mounts one mod for the aircraft it brings: its look, its equipment and its country tags. It takes the place of the visual mods
+/// that are shown, so give it a mount of its own.
+pub fn mount_aircraft_catalogue(mut mount: content.layers.Mount, options: content.layers.ResolveOptions, selected: Choice, recorded: [RecordedMod], stop: content.layers.Stop) -> Plan needs { content.Reading } fails { content.Failure } { content.layers.apply_aircraft(mut mount, options, selected, recorded, stop)? }
+
 /// The reason in a warning that a mod is not shown.
 pub fn not_shown_reason(note: str, id: str) -> Option<str> {
     let mark = " ($id) is not shown: "

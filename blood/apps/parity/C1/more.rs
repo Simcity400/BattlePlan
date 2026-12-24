@@ -223,6 +223,17 @@ fn over(out: &mut String, parts: &[&str], work: &Path, classes: &mut Classes) ->
         answers(out, &stack, work, 40);
         pieces(out, &stack.with_own_overlay_diagnostics());
     }
+    for pick in parts[5].split(';') {
+        for one in chosen(pick) {
+            writeln!(out, "pick aircraft {}", one.id).unwrap();
+            let (scoped, plan) = visual::mount_aircraft_catalogue(&stack, &options, &one, &[], &go)?;
+            show_plan(out, &plan);
+            show_layers(out, scoped.presentation());
+            keys(classes, &scoped, out);
+            answers(out, scoped.presentation(), work, 1);
+            writeln!(out, "defines {}", scoped.presentation_defines().is_some()).unwrap();
+        }
+    }
     Ok(())
 }
 

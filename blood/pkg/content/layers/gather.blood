@@ -139,7 +139,7 @@ pub fn Mount.as_loaded(mount: Mount, loaded: Loaded) -> Mount fails { content.Fa
     let lines: Vec<str> = []
     for layer in mount.layers { if !layer.is_overlay() && !loaded.absent.names(layer) { layers.push(layer.clone()) } }
     follow(mut layers, loaded, mut lines)?
-    let recorded = stacked(layers, all_of(layers), false)?
+    let recorded = stacked(layers, all_of(layers), .Look)?
     let seen = mount.standing.held.with { mut held => held.seen.clone() }
     Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: mount.reports_uncovered, changed: mount.changed.clone(), lines, packs: Vec.new_linear(), base_uncompared: mount.base_uncompared, hashed: mount.hashed.clone(), standing: Standing.new(seen) }
 }
@@ -421,7 +421,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         mount_layers.push(match layers[at].role { .Dlc => .Some(.Dlc(layers[at].id.clone())), .Mod => .Some(.Mod(layers[at].id.clone())), _ => .None })
     }
     if recorded is .Some(identity) { follow(mut layers, identity.loaded, mut lines)? }
-    let stack = stacked(layers, all_of(layers), false)?
+    let stack = stacked(layers, all_of(layers), .Look)?
     let seen = std.mem.replace(mut making.seen, Seen.new())
     (Mount { layers, recorded: stack, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed, lines, packs: Vec.new_linear(), base_uncompared: false, standing: Standing.new(seen) },
         Gathered { vanilla_hash, dlc, mods, language, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes })

@@ -271,6 +271,17 @@ fn over_picks(mut mount: content.layers.Mount, parts: Vec<str>, work: str, reque
         answers(layers, requests, 40, mut out)
         pieces(layers, mut out)
     }
+    for pick in parts[5].split(";") {
+        for one in chosen(pick) {
+            out.push_str("pick aircraft ${one.id}\n")
+            show_plan(mut out, content.layers.visual.mount_aircraft_catalogue(mut mount, options, one, recorded, go)?)
+            let shown = mount.layers().presentation()
+            show_layers(shown, mut out)
+            keys(mut classes, mount.layers(), mut out)
+            answers(shown, requests, 1, mut out)
+            out.push_str("defines ${mount.layers().presentation_defines() is .Some(_)}\n")
+        }
+    }
 }
 struct Line { width: u64 }
 fn broken(why: str) -> content.Failure { content.Failure { cause: .System, why: why.clone() } }

@@ -227,7 +227,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         hashed = close_book(move book, game_dir, user_dir, mut memory)
     }
     let failed = try follow(mut layers, identity.loaded, mut lines)
-    let stacks = if failed is .Err(failure) { Result<Stack, content.Failure>.Err(failure.clone()) } else { try stacked(layers, all_of(layers), false) }
+    let stacks = if failed is .Err(failure) { Result<Stack, content.Failure>.Err(failure.clone()) } else { try stacked(layers, all_of(layers), .Look) }
     let recorded = match move stacks {
         .Ok(stack) => stack
         .Err(failure) => {
