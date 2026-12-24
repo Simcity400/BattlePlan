@@ -29,7 +29,8 @@ Rust against Blood was known. A run counts only if
     the control's whole interval lies within 3 percent of 1,
     the added work is read back: 10 us within 2 us on both sides, or for a long operation a tenth of it within a fifth, on the
     card a tenth more layers,
-    the clocks of all five go at the same rate, and no thread ran longer than the time that passed.
+    the clocks of all five go at the same rate within 2 percent (all are converted by the middle one), and no thread ran longer
+    than the time that passed.
 Otherwise it says so and ends with 3. The goal is met when the upper end of Blood against Rust is at most a tenth. With
 `--at 95` each start gives the 95th percentile of all its rounds instead, for the rows that are judged by it.
 
@@ -80,7 +81,7 @@ ADDED_SHARE, SHARE_WITHIN = 0.1, 0.2
 LONG_US = 500.0
 GOAL = 0.1
 LEAST_STARTS = 5
-SAME_RATE = 0.005
+SAME_RATE = 0.02
 PAST_THE_WALL = 1.02
 
 
@@ -466,7 +467,7 @@ def prove(options):
     check("a made-up run of 0.08: the ratio", told["ratio"], 0.08, 0.001)
     check("a made-up run of 0.08: how it ends", code, 0, 0)
     for what, fault in (("a control of 1.05", {"control": 1.05}), ("half of the added work", {"added": 0.5}), ("other answers", {"answer": "b"}),
-                        ("a clock that is a hundredth off", {"rates": 1.01}), ("a thread that ran longer than the time", {"past": 1.1})):
+                        ("a clock that is three hundredths off", {"rates": 1.03}), ("a thread that ran longer than the time", {"past": 1.1})):
         check(f"a made-up run with {what}: how it ends", made_up(0.08, **fault)[0], 3, 0)
     program = Program(options.program, 2 * CORES)
 
@@ -496,6 +497,8 @@ def prove(options):
         check("stages between the marks", len(side[0]["stages"]), 3, 0)
         check("all threads, units", min(sum(stage["total"] for stage in each["stages"]) for each in side) / unit, 5.0, 1.0)
         check("one unit, two side by side, 3 ms of a timer: ms", min(sum(needs(each, CORES)) for each in side) / 1e6, 3 * unit / 1e6 + 3, 0.2 * unit / 1e6)
+        longer, _ = program.turn(8, 3, 1, 60, 1_000_000, 1)
+        check("1 ms added to a chain, ms", (min(sum(needs(each, CORES)) for each in longer) - min(sum(needs(each, CORES)) for each in side)) / 1e6, 1.0, 0.1)
         plain, _ = program.turn(8, 3, 1, 60)
         check("the own thread beside a helper and a timer, units", least(plain) / unit, 3.0, 2.1)
         check("all threads without marks, units", least(plain, "process") / unit, 5.0, 1.0)

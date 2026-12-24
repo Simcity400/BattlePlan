@@ -414,7 +414,10 @@ void pace_mark(void) {
 void pace_timer(uint64_t ns) { stage_timer += ns; }
 
 void pace_stop(void) {
-    if (turn.burn) sink = burn(turn.burn);
+    if (turn.burn) {
+        pace_mark();
+        sink = burn(turn.burn);
+    }
     uint64_t thread = thread_clock(), wall = wall_clock(), process = process_clock();
     if (turn.marks) end_stage(wall);
     Sample *one = current();

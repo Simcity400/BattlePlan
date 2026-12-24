@@ -16,7 +16,8 @@
 /// others have the processor, the cycles of all threads, and the time that passed. The answers of both sides must be equal, or
 /// the comparison counts for nothing.
 ///
-/// `EXTRA` nanoseconds of work are added inside the clock on request, to see that the method finds them again. How many
+/// `EXTRA` nanoseconds of work are added inside the clock on request, behind everything else and in a stage of their own, to
+/// see that the method finds them again. How many
 /// steps they take is worked out from the shortest of 300 tries by the computer's clock, so it does not rest on the cycles
 /// that are being tested. How many cycles a second has is what nine in ten of the tries stay below: whoever is disturbed counts
 /// too few and never too many.
