@@ -1,0 +1,22 @@
+/// Lines, ledgers and lanes of the navies.
+namespace record.tables.domains.naval
+
+test "a refit finds its production line" {
+    let lines = [NavalRefitProgressRow { line: 4, progress_raw: 1 }, NavalRefitProgressRow { line: 9, progress_raw: 2 }]
+    assert (NavalRefitShipRow { ship: 1, line: 9 }).resolve_line(lines) == .Some(1)
+    assert (NavalRefitShipRow { ship: 1, line: 5 }).resolve_line(lines) == .None
+    assert (NavalRefitShipRow { ship: 1, line: 0 }).resolve_line(lines) == .None
+}
+
+test "spotting lanes that lie in another table are no empty lanes" {
+    for lanes in [SpottingLanes.Copied([]), .Copied([5, -5]), .CountryIntel] {
+        let out = std.bytes.Bytes.new()
+        record.rows.Value.put(lanes, mut out)?
+        let at: u64 = 0
+        let again: SpottingLanes = record.rows.Value.take(out, mut at)?
+        assert again == lanes && at == out.len()
+    }
+    let at: u64 = 0
+    let read: Result<SpottingLanes, record.Invalid> = try record.rows.Value.take([2], mut at)
+    assert read.is_err()
+}

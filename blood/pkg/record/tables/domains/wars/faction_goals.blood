@@ -1,0 +1,28 @@
+/// The goals of factions.
+namespace record.tables.domains.wars
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct FactionGoalStatusRow {
+    @record.rows.Row(key_shift: 0) pub faction: u64
+    pub manifest: Option<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.domains.wars.check_faction_goal_entry)
+pub struct FactionGoalEntryRow {
+    @record.rows.Row(key_shift: 40) pub faction: u64
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token: Option<u32>
+    pub status: i32
+    pub progress_raw: i64
+    pub date: i32
+    pub slots: i32
+    pub active_sections: Vec<u32>
+}
+
+priv fn check_faction_goal_entry(row: FactionGoalEntryRow) fails { record.Invalid } {
+    if row.kind > 4 { fail record.Invalid { why: "unknown faction goal list kind" } }
+    if row.kind == 0 && row.token.is_none() { fail record.Invalid { why: "runtime faction goal has no definition" } }
+}

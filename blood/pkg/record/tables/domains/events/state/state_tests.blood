@@ -1,0 +1,219 @@
+/// What the Rust app's own tests say about the script state, in rows made up here.
+namespace record.tables.domains.events.state
+
+priv const OWNER: record.tables.domains.events.EventFeedCountry = record.tables.domains.events.EventFeedCountry { reference: 6, id: 5, instance: 7 }
+
+priv const EMPTY: record.tables.domains.events.EventFeedScript = record.tables.domains.events.EventFeedScript {
+    token_start: 0, token_len: 0, scope_start: 0, scope_len: 0, native_event: .None, instance: .None, option: .None, country_target: .None, numeric_target: .None
+    token_unrecorded: false, scope_unrecorded: false, change: .None, lifecycle: .None, days: .None
+}
+
+/// A change of the event registries, with its instance and the number of its event.
+priv struct Told { change: record.tables.domains.events.EventFeedScriptChange, instance: Option<u32> = .None, event: Option<u32> = .None }
+
+priv fn row_of(hour: i32, first: u64, told: [Told]) -> record.tables.domains.events.EventFeedHistoryRow {
+    let row: record.tables.domains.events.EventFeedHistoryRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.generation = 7
+    row.read_hour = hour
+    row.coverage = .Complete
+    row.counts = .Some(record.tables.domains.events.EventFeedCounts { acquired: 1000, settled: 1000, failed: 0, rejected: 0 })
+    row.script_tokens = std.bytes.of_str("synthetic.1why")
+    row.script_scopes = [record.rows.Value.zero()]
+    for i in 0..told.len() {
+        let stored = told[i].change is .PendingStored { .. } | .DelayedStored { .. }
+        let script = EMPTY
+        script.change = .Some(told[i].change)
+        script.instance = told[i].instance
+        script.scope_len = if stored { 1 } else { 0 }
+        if told[i].event is .Some(id) {
+            script.native_event = .Some(record.tables.domains.events.EventFeedEventIdentity { kind: 99, id })
+            script.token_len = 11
+        }
+        if told[i].change == .DelayedRefused {
+            script.token_start = 11
+            script.token_len = 3
+        }
+        row.events.list.push(record.tables.domains.events.EventFeedEvent {
+            sequence: first + i, age: 0, source: .ScriptState, actor: OWNER, target: OWNER, cause: .NotRecorded, script: .Some(script)
+        })
+    }
+    row
+}
+
+priv fn timers(state: ScriptEventState) -> Vec<(u32, i32)> fails { game.Refused } { [(timer.instance, timer.remaining) for timer in state.delayed(OWNER)?] }
+
+test "delayed events count down as the game visits them" {
+    let state = ScriptEventState.new()
+    state.observe(row_of(1, 0, [
+        Told { change: .DelayedBaseline }, Told { change: .DelayedStored { remaining: 1 }, instance: .Some(1), event: .Some(90) }
+        Told { change: .DelayedStored { remaining: 5 }, instance: .Some(2), event: .Some(91) }, Told { change: .DelayedReady }
+    ]))?
+    state.observe(row_of(2, 4, [
+        Told { change: .DelayedAdvance { count: 1, finished: false } }, Told { change: .DelayedStored { remaining: 9 }, instance: .Some(3), event: .Some(92) }
+        Told { change: .DelayedRemoved { iteration: true, visited: true }, instance: .Some(1) }, Told { change: .DelayedAdvance { count: 2, finished: true } }
+    ]))?
+    assert timers(state)? == [(3, 8), (2, 4)]
+    state.observe(row_of(3, 8, [Told { change: .DelayedAdvance { count: 2, finished: true } }]))?
+    assert timers(state)? == [(3, 7), (2, 3)]
+    // A visit that is not finished in its hour leaves the list unknown until it is.
+    state.observe(row_of(4, 9, [Told { change: .DelayedAdvance { count: 1, finished: false } }]))?
+    assert (try state.delayed(OWNER)).is_err()
+}
+
+test "taking out what the visit has passed does not count the rest twice" {
+    let state = ScriptEventState.new()
+    state.observe(row_of(1, 0, [
+        Told { change: .DelayedBaseline }, Told { change: .DelayedStored { remaining: 9 }, instance: .Some(1), event: .Some(91) }
+        Told { change: .DelayedStored { remaining: 9 }, instance: .Some(2), event: .Some(92) }, Told { change: .DelayedStored { remaining: 9 }, instance: .Some(3), event: .Some(93) }
+        Told { change: .DelayedReady }
+    ]))?
+    state.observe(row_of(2, 5, [
+        Told { change: .DelayedAdvance { count: 2, finished: false } }, Told { change: .DelayedRemoved { iteration: false, visited: false }, instance: .Some(1) }
+        Told { change: .DelayedRemoved { iteration: false, visited: false }, instance: .Some(2) }, Told { change: .DelayedAdvance { count: 0, finished: true } }
+    ]))?
+    assert timers(state)? == [(3, 9)]
+}
+
+test "a missing hour refuses everything until it is read whole again" {
+    let state = ScriptEventState.new()
+    let whole = [
+        Told { change: .PendingBaseline }, Told { change: .PendingStored { due_hour: 40 }, instance: .Some(4), event: .Some(90) }, Told { change: .PendingReady }
+        Told { change: .FiredBaseline }, Told { change: .FiredMember, event: .Some(90) }, Told { change: .FiredReady }, Told { change: .DelayedEmpty }
+    ]
+    state.observe(row_of(1, 0, whole))?
+    assert state.pending()?.len() == 1 && state.pending()?[0].due_hour == 40
+    assert state.fired()?.len() == 1 && state.fired()?[0].token == std.bytes.of_str("synthetic.1")
+    assert timers(state)?.is_empty()
+    state.observe(row_of(3, 20, []))?
+    assert (try state.pending()).is_err() && (try state.fired()).is_err() && (try state.delayed(OWNER)).is_err()
+    state.observe(row_of(4, 30, whole))?
+    assert state.pending()?.len() == 1
+    state.observe(row_of(5, 40, [Told { change: .DelayedRefused }, Told { change: .PendingRemoved, instance: .Some(4) }]))?
+    assert (try state.delayed(OWNER)).is_err()
+    assert state.pending()?.is_empty()
+    // Entries that were told already are no news.
+    assert (try state.observe(row_of(6, 40, [Told { change: .PendingBaseline }]))).is_err()
+}
+
+/// A change of a country's decisions, as short as the tests need it.
+priv struct Deed {
+    operation: record.tables.domains.events.DecisionOperation
+    container: u8 = 0
+    id: Option<u32> = .None
+    token: str = ""
+    days: Option<i32> = .None
+    lifecycle: Option<i32> = .None
+    flags: u8 = 0
+    ordinal: u32 = 0
+}
+
+priv fn followed(deeds: [Deed]) -> DecisionState fails { record.Invalid } {
+    let state = ScriptEventState.new()
+    let row = row_of(1, 0, [])
+    row.script_tokens = []
+    for i in 0..deeds.len() {
+        let script = EMPTY
+        script.token_start = row.script_tokens.len().to_u32()
+        script.token_len = deeds[i].token.len().to_u32()
+        row.script_tokens.append_copy(std.bytes.of_str(deeds[i].token))
+        script.instance = deeds[i].id
+        script.days = deeds[i].days
+        script.lifecycle = deeds[i].lifecycle
+        script.change = .Some(.Decision(record.tables.domains.events.DecisionChange { operation: deeds[i].operation, container: deeds[i].container, flags: deeds[i].flags, ordinal: deeds[i].ordinal }))
+        row.events.list.push(record.tables.domains.events.EventFeedEvent {
+            sequence: i, age: 0, source: .ScriptState, actor: OWNER, target: record.tables.domains.events.EventFeedCountry.NOBODY, cause: .NotRecorded, script: .Some(script)
+        })
+    }
+    state.observe(row)?
+    state.decision_owners()[0].clone()
+}
+
+priv fn listed(state: DecisionState, container: u8) -> Vec<(u32, i32)> fails { game.Refused } { [(member.instance, member.days) for member in state.members(container)?] }
+
+test "a decision that was taken twice goes by its place or all at once" {
+    let deeds: Vec<Deed> = [
+        Deed { operation: .Baseline }, Deed { operation: .Store, id: .Some(1), token: "a" }, Deed { operation: .Store, id: .Some(2), token: "b" }
+        Deed { operation: .Store, id: .Some(3), token: "a" }, Deed { operation: .Store, id: .Some(4), token: "c" }, Deed { operation: .Ready }
+        // Swapping out the third puts the last in its place.
+        Deed { operation: .Erase, id: .Some(0), token: "a", flags: 0x48, ordinal: 2 }
+    ]
+    assert listed(followed(deeds)?, 0)? == [(1, 0), (2, 0), (4, 0)]
+    deeds.push(Deed { operation: .Erase, id: .Some(0), token: "a", flags: 0x10 })
+    assert listed(followed(deeds)?, 0)? == [(2, 0), (4, 0)]
+}
+
+test "a pass counts days down past the smallest number, except where they are fixed" {
+    let deeds: Vec<Deed> = [
+        Deed { operation: .Baseline }, Deed { operation: .Store, container: 1, id: .Some(1), token: "cool", days: .Some(std.i32.MIN), lifecycle: .Some(0) }
+        Deed { operation: .Store, container: 1, id: .Some(2), token: "cool", days: .Some(std.i32.MIN), lifecycle: .Some(0), flags: 1 }, Deed { operation: .Ready }
+        Deed { operation: .PassBegin, container: 1, ordinal: 2 }
+    ]
+    assert !followed(deeds)?.complete()
+    deeds.push(Deed { operation: .PassEnd, container: 1 })
+    assert listed(followed(deeds)?, 1)? == [(1, std.i32.MAX), (2, std.i32.MIN)]
+}
+
+test "the kinds of decisions count down in the states the game counts them in" {
+    let cases: [(u8, i32, bool); 13] = [
+        (3, 0, true), (3, 1, true), (3, 2, true), (3, 3, false), (3, 4, true), (4, 0, false), (4, 1, true), (4, 2, true), (4, 3, false), (5, 0, true), (5, 1, true), (5, 2, true), (5, 3, true),
+    ]
+    for (container, lifecycle, counts) in cases {
+        let state = followed([
+            Deed { operation: .Baseline }, Deed { operation: .Store, container, id: .Some(1), token: "x", days: .Some(10), lifecycle: .Some(lifecycle) }, Deed { operation: .Ready }
+            Deed { operation: .PassBegin, container, ordinal: 1 }, Deed { operation: .PassEnd, container }
+        ])?
+        assert listed(state, container)? == [(1, if counts { 9 } else { 10 })]
+    }
+}
+
+test "a pass that an effect cuts short goes on behind it" {
+    let moved = followed([
+        Deed { operation: .Baseline }, Deed { operation: .Store, container: 2, id: .Some(1), token: "x", days: .Some(10) }, Deed { operation: .Store, container: 2, id: .Some(2), token: "x", days: .Some(1) }
+        Deed { operation: .Store, container: 2, id: .Some(3), token: "x", days: .Some(5) }, Deed { operation: .Ready }, Deed { operation: .PassBegin, container: 2, ordinal: 3 }
+        Deed { operation: .PassCut, container: 2, id: .Some(2), token: "x", days: .Some(0) }, Deed { operation: .Update, container: 2, id: .Some(3), token: "x", days: .Some(15) }
+        Deed { operation: .Store, container: 1, id: .Some(2), token: "x", days: .Some(20), flags: 0xa0 }, Deed { operation: .PassEnd, container: 2 }
+    ])?
+    assert listed(moved, 2)? == [(1, 9), (3, 14)]
+    assert listed(moved, 1)? == [(2, 20)]
+    let nested = followed([
+        Deed { operation: .Baseline }, Deed { operation: .Store, container: 3, id: .Some(1), token: "one", days: .Some(10) }, Deed { operation: .Store, container: 3, id: .Some(2), token: "two", days: .Some(20) }
+        Deed { operation: .Ready }, Deed { operation: .PassBegin, container: 3, ordinal: 2 }, Deed { operation: .PassCut, container: 3, id: .Some(1), token: "one", days: .Some(9), lifecycle: .Some(0) }
+        Deed { operation: .PassBegin, container: 3, ordinal: 2 }, Deed { operation: .PassEnd, container: 3 }, Deed { operation: .PassEnd, container: 3 }
+    ])?
+    assert listed(nested, 3)? == [(1, 8), (2, 18)]
+}
+
+test "random draws are counted for the first item of a name, whatever its letters' case" {
+    let state = followed([
+        Deed { operation: .Baseline }, Deed { operation: .RandomSet, token: "Counter", days: .Some(std.i32.MAX), ordinal: 17 }, Deed { operation: .RandomSet, token: "counter", days: .Some(11), ordinal: 17 }
+        Deed { operation: .Ready }, Deed { operation: .RandomIncrement, token: "counter", ordinal: 17 }
+    ])?
+    assert [item.count for item in state.random_counts] == [std.i32.MIN, 11]
+}
+
+test "candidates and ignored decisions are kept once and in order" {
+    let state = followed([
+        Deed { operation: .Baseline }, Deed { operation: .Ready }, Deed { operation: .Candidate, container: 3, token: "b", ordinal: 42 }, Deed { operation: .Candidate, container: 2, token: "z", ordinal: 17 }
+        Deed { operation: .Candidate, container: 2, token: "a", ordinal: 17 }, Deed { operation: .Candidate, container: 2, token: "a", ordinal: 17 }, Deed { operation: .Ignore, token: "z", flags: 2 }
+    ])?
+    assert [candidate.token.clone() for candidate in state.candidates] == [std.bytes.of_str("a"), std.bytes.of_str("z"), std.bytes.of_str("b")]
+    assert state.ignored == [std.bytes.of_str("z")] && state.complete()
+    let cleared = followed([Deed { operation: .Candidate, container: 2, token: "a" }, Deed { operation: .Candidate, container: 3, token: "b" }, Deed { operation: .Candidate, container: 2, flags: 0x10 }])?
+    assert cleared.candidates.len() == 1
+    let empty = followed([Deed { operation: .Candidate, container: 2, token: "a" }, Deed { operation: .Candidate, container: 3, token: "b" }, Deed { operation: .Candidate, flags: 0x50 }])?
+    assert empty.candidates.is_empty()
+}
+
+test "a refusal of the game's own lists needs its reason" {
+    let refused = record.tables.domains.events.DecisionChange { operation: .Refused, container: 0 }
+    let reason = EMPTY
+    reason.token_len = 6
+    refused.check(reason)?
+    assert (try refused.check(EMPTY)).is_err()
+    let member = reason
+    member.instance = .Some(1)
+    assert (try refused.check(member)).is_err()
+    let stored = record.tables.domains.events.DecisionChange { operation: .Store, container: 3 }
+    assert (try stored.check(EMPTY)).is_err()
+    stored.check(member)?
+}

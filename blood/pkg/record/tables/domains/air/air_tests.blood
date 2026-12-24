@@ -1,0 +1,33 @@
+/// How the numbers of an air region's menu and of the ground crews lie in their rows.
+namespace record.tables.domains.air
+
+test "a menu's 89 numbers come back in their places" {
+    let row = AirNavalPatrolHistoryRow.availability_witness(5)
+    assert row.is_availability_witness() && !row.is_window()
+    let values: Vec<i64> = [i.to_i64() * 7 - 100 for i in 0u64..89]
+    row.set_channels(values)
+    assert row.channels()? == values
+    assert row.enemy_ships_sunk_raw == 43 * 7 - 100 && row.our_fighters_lost_raw == 3 * 7 - 100
+    assert row.has_values()
+    row.menu = .Value(.None)
+    assert (try row.channels()).is_err()
+}
+
+test "a deficit beyond the plain difference is kept beside it" {
+    let row = AirGroundCrewRow.without_supply(3, 4, .Some(1))
+    assert row.supply_summary() == .Value(.None)
+    let summary = AirSupplySummary { severity: 2, needed: 500, supplied: 200, deficit: 310 }
+    row.set_supply(.Some(summary))
+    assert row.supply_deficit_extra == .Value(.Some(10))
+    assert row.supply_summary() == .Value(.Some(summary))
+    row.supply_needed = .NotRecorded
+    assert row.supply_summary() == .NotRecorded
+}
+
+test "a wing's flags are an answer only where they are known" {
+    let row: AirWingRow = record.rows.Row.blank(uint.U128.from_u64(9))
+    row.map_flags = .Value(.Some(0x0d))
+    assert row.training_stop() == .Some(false) && row.attachment_coverage() == .Some(true) && row.assigned_to_raid() == .None
+    row.map_flags = .Value(.None)
+    assert row.training_stop() == .None
+}

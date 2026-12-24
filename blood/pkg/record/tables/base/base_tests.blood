@@ -1,0 +1,35 @@
+namespace record.tables.base
+
+test "a template's grid is asked by column and row, and heard without its empty places" {
+    let grid = TemplateGrid { columns: 2, rows: 3, cells: [TemplateCell { token: 1, local: 0, occupied: true }, TemplateCell { token: 2, local: 0, occupied: true }, TemplateCell { token: 3, local: 0, occupied: true }, TemplateCell { token: 4, local: 0, occupied: true }] }
+    assert grid.cell(1, 0) is .Some(found) && found.token == 4
+    assert grid.cell(1, 1) is .None && grid.cell(-1, 0) is .None
+    let slot = TemplateSubunit { token: 5, local: 0, count: 1 }
+    let empty = TemplateSubunit { token: 0, local: 0, count: 0 }
+    let slots = TemplateGrids { regiments: [slot, empty], support: [empty, slot], regimental_support: [slot] }.ambience_slots()
+    assert slots.len() == 2
+}
+
+test "battles of a unit are valid at their own hour and in their own number" {
+    let packet = UnitCombatReferences { sample_hour: .Stamped(5), entries: [UnitCombatReference { combat: 1, kind: 2 }] }
+    assert packet.valid_at(5, 1) && !packet.valid_at(6, 1) && !packet.valid_at(5, 2)
+    assert PacketHour.Host.fresh_at(99) && PacketHour.Host.stamp() is .None && packet.sample_hour.text() == "5"
+    check_unit_combat_references(.Value(.Some(packet.clone())), 1)?
+    assert (try check_unit_combat_references(.Value(.Some(packet)), 2)) is .Err(record.Invalid { why }) && why == "unit combat reference count differs"
+}
+
+test "causes of a loss are told apart" {
+    let (air, ends): (u64, u64) = (0, 0)
+    for i in 0u64..27 {
+        let cause: game.values.equipment_destruction.Cause = std.arena.Ordinal.of(i)
+        if is_air(cause) { air += 1 }
+        if is_division_deletion(cause) { ends += 1 }
+    }
+    assert air == 7 && ends == 8
+}
+
+test "codes of windows, purposes and sources" {
+    assert WindowVerdict.from_code(0) is .None && WindowVerdict.from_code(9) == .Some(.AlreadyOpen) && WindowVerdict.from_code(10) is .None
+    assert OutputPurpose.from_raw(3) == .Some(.Refit) && OutputPurpose.from_raw(4) is .None && ConversionSource.from_raw(4) is .None
+    assert ConversionSource.Unreadable.refusal() == .Some(CONVERSION_UNREADABLE) && ConversionSource.NoStock.refusal() is .None
+}
