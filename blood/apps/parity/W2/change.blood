@@ -91,7 +91,7 @@ priv fn change(mut model: widget.table.Model, which: u64, mut d: Dice) -> str {
         54 => { if model.spec.panes.is_empty() { return "" }; model.rows[r].info.pane = if model.rows[r].info.pane is .None { .Some(model.spec.panes.len() - 1) } else { .None }; "row pane" }
         55 => {
             // A figure with a format of its own in one row, which the others with it are written like.
-            for i in 0..model.columns.len() { if model.rows[r].cells[i] is .Figure(boxed) { let own = boxed.get(); own.amount = .Known(value.number.Fixed.from_i64(123_456_789, 2) catch { _ => return "" }); own.format = .Some(.Decimal1); model.rows[r].cells[i] = .Figure(Box.new(own)); return "own format" } }
+            for i in 0..model.columns.len() { if model.rows[r].cells[i] is .Figure(boxed) { let own = boxed.get(); own.amount = .Known((try value.number.Fixed.from_i64(123_456_789, 2)).ok() ?? value.number.Fixed.ZERO); own.format = .Some(.Decimal1); model.rows[r].cells[i] = .Figure(Box.new(own)); return "own format" } }
             ""
         }
         56 => {
