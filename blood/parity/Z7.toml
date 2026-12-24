@@ -61,6 +61,18 @@ rust = ["battleplan-cli", "recording", "branches", "{recording:joined7}"]
 blood = ["recording", "branches", "{recording:joined7}"]
 
 [[case]]
+name = "reply-with-the-games-version"
+kind = "replies"
+rust = ["battleplan-cli", "recording", "info", "{recording:fixture8}"]
+blood = ["recording", "info", "{recording:fixture8}"]
+
+[[case]]
+name = "reply-with-the-apps-build"
+kind = "replies"
+rust = ["battleplan-cli", "schema", "recording", "info", "--pretty"]
+blood = ["schema", "recording", "info", "--pretty"]
+
+[[case]]
 name = "pictures-of-two-widgets"
 kind = "pictures"
 runs = 4

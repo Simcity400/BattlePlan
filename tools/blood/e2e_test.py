@@ -139,6 +139,7 @@ class Shown(unittest.TestCase):
         self.notes.clear()
         self.take(["open", "show", "click"])
         self.assertEqual(self.wrong(), [])
+        self.assertIn("look whether the click before it did something", e2e.shown(self.notes, self.seen, self.alone)[0]["1-a1.png"])
 
     def test_a_map_mode_without_effect_is_no_new_view(self):
         self.take(["map"])

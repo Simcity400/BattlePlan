@@ -22,6 +22,7 @@ A step is a command of battleplan-cli, word by word, run in a
 headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, piece
 by piece, each after the program has finished what it had begun, so moving things look the same in every run.
 Our program is built from blood/ as it stands before anything is judged, and named by its bytes and its commit.
+What a command itself answers is what has arrived by then, so `app map --report` is a step of its own, after the picture.
 A picture is kept only when the map reports itself whole, the program has nothing left to do (at_rest.py) and the
 picture stays the same.
 The map's own moving parts, water, clouds, markers, follow the wall's clock in the app as it ships. With
@@ -556,7 +557,7 @@ def shown(notes, folder, alone):
             told[name] = "a click at a place, measured against nothing"
             wrong.append(f"{name} follows a click at a place that has no picture before it in the same view, so nothing shows that it met something")
         elif unlike:
-            told[name] = "the first of its kind, measured against nothing"
+            told[name] = "the first of its kind, measured against nothing" + (": look whether the click before it did something" if "click" in note["steps"] else "")
         else:
             wanted = base[0] if still is None or base[3] == note["clock"] else numpy.where(base[1][:, :, None], base[0], still)
             new = agree.changed(seen, wanted)
