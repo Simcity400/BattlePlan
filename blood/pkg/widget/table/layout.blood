@@ -117,6 +117,7 @@ pub struct Laid {
     pub scroll_x: f32
     /// What of the lines of the last build still counts: nothing, what was drawn from the same things, or all but what is lit.
     pub past: Past
+    pub lights: Lights
     /// The heads have to be laid out, for a plan or for other places.
     pub is_head_due: bool
     /// The places the list spoke of in the last build, by their keys: they are known also when they are not drawn.

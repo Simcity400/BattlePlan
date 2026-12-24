@@ -144,22 +144,23 @@ priv fn Sorter.compare(sorter: Sorter, model: Model, a: u64, b: u64) -> Ordering
 /// has. `unplaced`: the gaps that no line stands for, because the rows are not in the order of time. `unranked`: why no row has
 /// a rank.
 ///
-/// `roots`: the rows without a parent, by pane, in their order. With them and `keys` the next hour is put in order by moving only the rows that
+/// `is_flat`: every row that is shown is one of `roots`, the rows without a parent, by pane, in their order. With them and `keys` the next hour is put in order by moving only the rows that
 /// have another value.
-pub struct Ordered { pub sort: Option<(u64, value.Direction)>, pub lines: Vec<Entry>, pub at: Vec<Option<u64>>, pub panes: Vec<(u64, u64)>, pub unplaced: Vec<u64>, pub unranked: Option<str>, priv sorter: Sorter, priv roots: Vec<Vec<u64>> }
+pub struct Ordered { pub sort: Option<(u64, value.Direction)>, pub lines: Vec<Entry>, pub at: Vec<Option<u64>>, pub panes: Vec<(u64, u64)>, pub unplaced: Vec<u64>, pub unranked: Option<str>, priv sorter: Sorter, priv roots: Vec<Vec<u64>>, priv is_flat: bool }
 
-pub fn Ordered.nothing() -> Ordered { Ordered { sort: .None, lines: [], at: [], panes: [], unplaced: [], unranked: .None, sorter: Sorter { keys: [], direction: .Ascending, is_local: false, by_name: false }, roots: [] } }
+pub fn Ordered.nothing() -> Ordered { Ordered { sort: .None, lines: [], at: [], panes: [], unplaced: [], unranked: .None, sorter: Sorter { keys: [], direction: .Ascending, is_local: false, by_name: false }, roots: [], is_flat: true } }
 pub fn Ordered.of(model: Model, chosen: Option<(u64, value.Direction)>, open: Map<str, bool>) -> Ordered {
     let sort = model.effective_sort(chosen)
     let sorter = Sorter.of(model, sort)
     let roots: Vec<Vec<u64>> = [[] for _ in 0..std.num.max(model.spec.panes.len(), 1)]
     let shown = shown_rows(model)
+    let is_flat = model.spec.groups.is_empty()
     for i in 0..model.rows.len() {
         if shown is .Some(all) { if !all[i] { continue } }
-        if !model.rows[i].info.is_total && (model.parent(i) ?? i) == i { roots[pane_of(model, i, roots.len())].push(i) }
+        if !model.rows[i].info.is_total && (model.parent(i) ?? i) == i { roots[pane_of(model, i, roots.len())].push(i) } else { is_flat = false }
     }
     for own in mut roots { sorter.sort(model, mut own) }
-    lined_up(model, sort, sorter, roots, open)
+    lined_up(model, sort, sorter, roots, is_flat, open)
 }
 /// The order at another hour, when each row is still where it was in the model and in the tree. `touched`: the rows whose cell in the sorted
 /// column is another one.
@@ -177,14 +178,14 @@ pub fn Ordered.after(move was: Ordered, model: Model, touched: [u64], open: Map<
     if is_moved.is_empty() { return was }
     let roots: Vec<Vec<u64>> = []
     for own in was.roots { roots.push(if was.sorter.is_local { was.sorter.moved(model, own, is_moved) } else { own.clone() }) }
-    lined_up(model, was.sort, was.sorter, roots, open)
+    lined_up(model, was.sort, was.sorter, roots, was.is_flat, open)
 }
-priv fn lined_up(model: Model, sort: Option<(u64, value.Direction)>, move sorter: Sorter, move all_roots: Vec<Vec<u64>>, open: Map<str, bool>) -> Ordered {
-    let shown = shown_rows(model)
+priv fn lined_up(model: Model, sort: Option<(u64, value.Direction)>, move sorter: Sorter, move all_roots: Vec<Vec<u64>>, is_flat: bool, open: Map<str, bool>) -> Ordered {
     let n = model.rows.len()
+    let shown: Option<Vec<bool>> = if is_flat { .None } else { shown_rows(model) }
     let totals: Vec<u64> = []
-    let children: Vec<Vec<u64>> = Vec.filled(n, [])
-    for i in 0..n {
+    let children: Vec<Vec<u64>> = Vec.filled(if is_flat { 0 } else { n }, [])
+    for i in 0..children.len() {
         if shown is .Some(all) { if !all[i] { continue } }
         if model.rows[i].info.is_total { totals.push(i); continue }
         let above = model.parent(i) ?? i
@@ -196,11 +197,16 @@ priv fn lined_up(model: Model, sort: Option<(u64, value.Direction)>, move sorter
     let pane_count = std.num.max(spec.panes.len(), 1)
     let lines: Vec<Entry> = []
     let panes: Vec<(u64, u64)> = []
-    let seen: Vec<bool> = Vec.filled(n, false)
+    let seen: Vec<bool> = Vec.filled(children.len(), false)
     for pane in 0..pane_count {
         let start = lines.len()
         for row in totals { if pane_of(model, row, pane_count) == pane { lines.push(Entry { kind: .Row(row), pane, level: 1 }) } }
         let mine = all_roots[pane]
+        if is_flat {
+            for row in mine { lines.push(Entry { kind: .Row(row), pane, level: 1 }) }
+            panes.push((start, lines.len()))
+            continue
+        }
         if mine.any({ row => group_of(model, row) is .Some(_) }) {
             for group in group_order(model, mine) {
                 let members = [row for row in mine if group_of(model, row) == group]
@@ -214,7 +220,7 @@ priv fn lined_up(model: Model, sort: Option<(u64, value.Direction)>, move sorter
     let at: Vec<Option<u64>> = Vec.filled(n, .None)
     for i in 0..lines.len() { if lines[i].row() is .Some(row) { at[row] = .Some(i) } }
     let unranked = rank(model, mut lines, sorter)
-    Ordered { sort, lines, at, panes, unplaced, unranked, sorter, roots: all_roots }
+    Ordered { sort, lines, at, panes, unplaced, unranked, sorter, roots: all_roots, is_flat }
 }
 priv fn pane_of(model: Model, row: u64, panes: u64) -> u64 { std.num.min(model.rows[row].info.pane ?? 0, panes - 1) }
 priv fn group_of(model: Model, row: u64) -> Option<u64> { if model.rows[row].info.group is .Some(group) { if group < model.spec.groups.len() { return .Some(group) } }; .None }

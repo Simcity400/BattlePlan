@@ -32,6 +32,8 @@ priv fn full_shape(x: value.number.Fixed) -> u64 {
     }
     zeros | digits << 40 | x.scale().to_u64() << 47 | (if x.is_negative() { 1u64 << 54 } else { 0u64 })
 }
+/// The number of the shape of any figure.
+priv fn shape_of(x: value.number.Fixed) -> u64 { if plain_number(x) is .Some(n) { plain_shape(n) } else { full_shape(x) | 1u64 << 63 } }
 priv fn plain_number(x: value.number.Fixed) -> Option<i64> {
     if x.scale() != 0 { return .None }
     if (try x.units().to_i64()) is .Ok(n) { .Some(n) } else { .None }

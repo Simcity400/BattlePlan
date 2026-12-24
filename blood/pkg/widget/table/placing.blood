@@ -14,7 +14,7 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
     let key = line_key(model, entry)
     let feed = model.spec.feed()
     let lit = lit_line(from, laid, lights, pane, at, cx.styles.table)
-    let is_lit = if entry.row() is .Some(row) { lights.hover == .Some(row) || feed is .Some(_) && lights.focus == .Some(row) } else { false }
+    let is_lit = has_band(model, entry, lights)
     let given: Option<LineGiven> = .None
     if pen.find(key, pane.index) is .Some(place) {
         if std.mem.replace(mut pen.old[place], .None) is .Some(was) {
@@ -31,19 +31,27 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
     }
     let now = given ?? give_line(from, laid, mut pen.families, pane, at, lit, cx.styles.table)
     let place = LinePlace { model, rules: laid.rules, scroll_x: laid.scroll_x, scales: laid.scales, next_scales: laid.next_scales, series: laid.series, given: now, cx }
-    let drawing = LineDrawing {}
     let (row, hour): (Option<Row>, Option<i32>) = (.None, .None)
     let nexts: Vec<Option<Cell>> = []
     if entry.row() is .Some(own) {
         row = .Some(model.rows[own].clone())
         hour = model.rows[own].info.hour
-        if feed is .Some(look) { drawing = draw_event(place, own, look) } else {
-            nexts = next_cells(laid, from, own)
-            drawing = draw_row(place, own, nexts)
-        }
-    } else { drawing = draw_divider(place, model.line_target(entry), feed is .Some(_)) }
+        if feed is .None { nexts = next_cells(laid, from, own) }
+    }
+    let drawing = draw_entry(place, entry, nexts)
     pen.serial += 1
     pen.placed.push(Placed { line: at.line, pane: pane.index, entry, key, top: at.top, height: at.height, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour, given: now, row, nexts, drawing, serial: pen.serial })
+}
+/// Draws a line of any kind.
+priv fn draw_entry(place: LinePlace, entry: Entry, nexts: Vec<Option<Cell>>) -> LineDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let feed = place.model.spec.feed()
+    let .Some(row) = entry.row() else { return draw_divider(place, place.model.line_target(entry), feed is .Some(_)) }
+    if feed is .Some(look) { draw_event(place, row, look) } else { draw_row(place, row, nexts) }
+}
+/// Whether the band of the pointer lies behind a line. Behind an event it lies with the keyboard as well.
+priv fn has_band(model: Model, entry: Entry, lights: Lights) -> bool {
+    let .Some(row) = entry.row() else { return false }
+    lights.hover == .Some(row) || model.spec.feed() is .Some(_) && lights.focus == .Some(row)
 }
 /// The same line of the last build. The lines come in the same order as before, so it is most often the next.
 pub fn LinePen.find(mut pen: LinePen, key: draw.marks.Key, pane: u64) -> Option<u64> {

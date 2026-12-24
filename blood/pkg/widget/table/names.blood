@@ -72,22 +72,31 @@ priv fn lone_flags(basis: Basis, column: u64, at: NamedAt) -> FlagNames needs { 
 priv fn flags_of_rows(basis: Basis, column: u64, at: NamedAt) -> FlagNames needs { draw.text.Measure, value.missing.Met } {
     let model = basis.model
     let st = basis.cx.styles.table
-    let rows: Vec<u64> = []
+    // Each name once, however many rows have it, and which of them each row has.
     let names: Vec<str> = []
+    let places: Map<str, u64> = Map.new()
+    let rows: Vec<(u64, u64)> = []
     for row in basis.placed {
         let .Who(who) = model.rows[row].cells[column] else { continue }
         let .Some(own) = who.view().art else { continue }
         let tag: Option<str> = if at.is_country { country_tag(model, row, who.view()) } else { .None }
         if !own.is_flag() && tag is .None { continue }
-        let .Some(item) = value_item(model, row, column) else { continue }
-        rows.push(row)
-        names.push(value.format.name_or_tag(item.text, tag).drawn.clone())
+        let name: str = ""
+        if who.view().name is .Known(known) { name = "${known.text()}" } else {
+            let .Some(item) = value_item(model, row, column) else { continue }
+            name = value.format.name_or_tag(item.text, tag).drawn.clone()
+        }
+        let place = places.lookup(name) ?? names.len()
+        if place == names.len() { let _ = places.insert(name.clone(), place); names.push(name) }
+        rows.push((row, place))
     }
     let ends = widget.core.unique_ends(names)
-    let out = FlagNames { given: at, ends: [(rows[i], ends[i]) for i in 0..rows.len()], narrowest: [] }
-    for i in 0..names.len() {
-        let beside = Beside { indent: if at.has_tree { tree_offset(model, rows[i], basis.cx) + st.tree_indent } else { 0.0 }, art: 0.0, acts: if at.has_acts { resting_actions(basis, rows[i], at.are_over) } else { 0.0 } }
-        note_narrowest(mut out.narrowest, beside, basis.cx.width(cut_name(names[i], ends[i]), if model.rows[rows[i]].info.is_total { .BodyStrong } else { st.name_font }))
+    let widths: Vec<f32> = [basis.cx.width(cut_name(names[i], ends[i]), st.name_font) for i in 0..names.len()]
+    let out = FlagNames { given: at, ends: [(own.0, ends[own.1]) for own in rows], narrowest: [] }
+    for own in rows {
+        let (row, place) = own
+        let beside = Beside { indent: if at.has_tree { tree_offset(model, row, basis.cx) + st.tree_indent } else { 0.0 }, art: 0.0, acts: if at.has_acts { resting_actions(basis, row, at.are_over) } else { 0.0 } }
+        note_narrowest(mut out.narrowest, beside, if model.rows[row].info.is_total { basis.cx.width(cut_name(names[place], ends[place]), .BodyStrong) } else { widths[place] })
     }
     out
 }

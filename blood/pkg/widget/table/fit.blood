@@ -139,9 +139,15 @@ priv fn stacked_columns(model: Model, columns: [u64], sorted: Option<u64>, choic
     .Some((date, name, outcome))
 }
 /// Whether the column shows pictures of people or things.
-priv fn is_pictured(basis: Basis, column: u64) -> bool {
+pub fn Measures.is_pictured(mut m: Measures, basis: Basis, column: u64) -> bool {
     if !(basis.kind(column) is .Who) { return false }
-    basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { if who.view().art is .Some(art) { basis.model.spec.is_illustrated(column) || !art.is_flag() } else { false } } else { false } })
+    if m.held(column, .HasPictures) is .Some(held) { return held > 0.0 }
+    m.is_true(column, .HasPictures, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { if who.view().art is .Some(art) { basis.model.spec.is_illustrated(column) || !art.is_flag() } else { false } } else { false } }))
+}
+/// Whether pictures in a column are flags.
+pub fn Measures.shows_flags(mut m: Measures, basis: Basis, column: u64) -> bool {
+    if m.held(column, .HasFlags) is .Some(held) { return held > 0.0 }
+    m.is_true(column, .HasFlags, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { if who.view().art is .Some(art) { art.is_flag() } else { false } } else { false } }))
 }
 /// Whether a column has bars behind its figures.
 priv fn draws_bars(model: Model, choices: Choices, column: u64, sorted: Option<u64>) -> bool {
@@ -332,7 +338,7 @@ pub fn Measures.wish(mut m: Measures, basis: Basis, f: Fitting, is_opened: bool)
         let (column, width) = own
         let look = basis.model.columns[column]
         if !f.is_set(column) {
-            if look.grows && look.kind.is_text_like() { width = width.max((m.desired(basis, column) + basis.pads()).ceil()) } else if look.kind is .Flags && f.wanted[column].is_named { width = width.max((m.flag_names(basis, column, is_opened) + basis.pads()).ceil()) } else if look.subject is .Some(_) { width = width.max(subject_want(basis, column)) }
+            if look.grows && look.kind.is_text_like() { width = width.max((m.desired(basis, column) + basis.pads()).ceil()) } else if look.kind is .Flags && f.wanted[column].is_named { width = width.max((m.flag_names(basis, column, is_opened) + basis.pads()).ceil()) } else if look.subject is .Some(_) { width = width.max(m.subject_room(basis, column)) }
         }
         sum += width
     }
@@ -440,10 +446,10 @@ pub fn Measures.tighten(mut m: Measures, basis: Basis, mut f: Fitting, lanes: f3
             .Who => if m.is_flagged(basis, column) {
                 f.flags_only.push(column)
                 least = who_art(model, st).max(m.total_name(basis, column)) + pads + lane
-            } else { least = who_lead(model, column, st) + (if is_identity && lanes == 0.0 { st.identity_min_width + st.flag_gap } else { st.column_min_width }) + pads + lane }
+            } else { least = m.lead(basis, column) + (if is_identity && lanes == 0.0 { st.identity_min_width + st.flag_gap } else { st.column_min_width }) + pads + lane }
             .Flags => {
                 f.flags_only.push(column)
-                least = flags_width(basis, column) + pads + lane
+                least = m.flags_room(basis, column) + pads + lane
             }
             .Text => least = if is_identity { st.identity_min_width + pads + lane } else { m.name_room(basis, column, .First).max(st.slim_width) + lane }
             .Mark => least = st.mark_width.max(basis.cx.width(own.short.clone() ?? own.label.clone(), st.head_font) + pads)
@@ -484,7 +490,7 @@ pub fn Measures.leave_out(mut m: Measures, basis: Basis, mut f: Fitting, choices
         let spare = f.capacity(f.width, f.sized.len() + 1) - f.total()
         let (has_names, lane) = (f.wanted[column].has_names, f.wanted[column].lane)
         let least = width
-        if basis.kind(column) is .Text { least = width.min(st.text_min_width) } else if basis.kind(column) is .Flags { least = width.min((flags_width(basis, column) + basis.pads()).max(m.least_head(basis, column)) + lane) } else if basis.kind(column).is_numeric() { least = width.min(m.natural(basis, column, has_names, .Unitless, lane)) }
+        if basis.kind(column) is .Text { least = width.min(st.text_min_width) } else if basis.kind(column) is .Flags { least = width.min((m.flags_room(basis, column) + basis.pads()).max(m.least_head(basis, column)) + lane) } else if basis.kind(column).is_numeric() { least = width.min(m.natural(basis, column, has_names, .Unitless, lane)) }
         if least > spare { break }
         let _ = gone.try_pop()
         // Before the first of those behind it that is still there.
@@ -596,7 +602,7 @@ pub fn Measures.squeeze(mut m: Measures, basis: Basis, mut f: Fitting, room: f32
             if f.flags_only.contains(column) { f.widen(i, width.min((who_art(model, st) + st.cell_pad_x + st.cell_pad_x + f.wanted[column].lane).ceil())) }
         }
     }
-    if f.logged is .Some(column) && f.total() > f.width && !f.is_set(column) && is_pictured(basis, column) {
+    if f.logged is .Some(column) && f.total() > f.width && !f.is_set(column) && m.is_pictured(basis, column) {
         if f.place(column) is .Some(at) {
             let floor = (who_art(model, st) + f.wanted[column].lane + pads).max(st.slim_width).max(m.least_head(basis, column)).ceil()
             let width = f.sized[at].1
@@ -616,7 +622,7 @@ pub fn Measures.squeeze(mut m: Measures, basis: Basis, mut f: Fitting, room: f32
         if !basis.cx.names || !f.wanted[column].has_names { continue }
         let .Some(at) = f.place(column) else { continue }
         let lane = f.wanted[column].lane
-        let named = if f.hidden.is_empty() { shortest_named(basis, column) + lane } else { m.whole_names(basis, column, true, lane) }
+        let named = if f.hidden.is_empty() { m.shortest(basis, column) + lane } else { m.whole_names(basis, column, true, lane) }
         if f.total() - f.sized[at].1 + named <= f.width {
             f.widen(at, f.sized[at].1.max(named))
             f.flags_only.retain({ other => other != column })
@@ -642,7 +648,7 @@ pub fn Measures.pair_up(mut m: Measures, basis: Basis, mut f: Fitting) needs { d
     let is_automatic = !f.sized.any({ own => f.wanted[own.0].set is .Some(_) })
     if f.sized.len() == 3 && is_automatic {
         let (name, owner, amount) = (f.sized[0].0, f.sized[1].0, f.sized[2].0)
-        let has_flags = basis.kind(owner) is .Who && basis.placed.any({ row => if model.rows[row].cells[owner] is .Who(who) { if who.view().art is .Some(art) { art.is_flag() } else { false } } else { false } })
+        let has_flags = basis.kind(owner) is .Who && m.shows_flags(basis, owner)
         if !f.flags_only.contains(owner) && basis.kind(name).is_text_like() && !model.columns[owner].can_hide && basis.kind(amount) is .Figure && has_flags {
             let least = m.least_head(basis, owner).max(st.flag_w + pads)
             let reading = m.widest_placed(basis, amount).max(m.least_head(basis, amount))
@@ -786,7 +792,7 @@ pub fn Measures.unmet(mut m: Measures, basis: Basis, f: Fitting, at: u64, is_ope
         return if want > 0.0 { ((want + pads).ceil() - width).max(0.0) } else { 0.0 }
     }
     if kind is .Who && f.wanted[column].has_names && is_free { return (m.whole_names(basis, column, true, f.wanted[column].lane).ceil() - width).max(0.0) }
-    if is_wide && basis.model.columns[column].subject is .Some(_) && !f.is_set(column) { (subject_want(basis, column) - width).max(0.0) } else { 0.0 }
+    if is_wide && basis.model.columns[column].subject is .Some(_) && !f.is_set(column) { (m.subject_room(basis, column) - width).max(0.0) } else { 0.0 }
 }
 /// By how much the names are narrower than they should be, in the column where that is most.
 pub fn Measures.name_cut(mut m: Measures, basis: Basis, f: Fitting) -> f32 needs { draw.text.Measure } {
