@@ -1,17 +1,40 @@
+/// Where the game decides whether an event gets a window, and where it writes what the window shows.
 namespace engine.events
 
 @derive(Copy)
 pub struct EventWindowSites {}
 
-pub const EventWindowSites.DESCRIPTION_STRING_FROM_FRAME: i64 = -64
-pub const EventWindowSites.PICTURE_KEY_FROM_STACK: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
-pub const EventWindowSites.PICTURE_RESOLVED_FROM_FRAME: i64 = -80
-pub const EventWindowSites.PRESENTATION_FAILURE: str = "Event window presentation / tap sentinel, construction or publication failed"
-pub fn EventWindowSites.presentation_taps() -> [ScriptEventSitesSite; 7] { sys.missing() }
-pub const EventWindowSites.TITLE_STRING_FROM_FRAME: i64 = -32
-pub const EventWindowSites.VERDICT_FAILURE: str = "Event window verdict / tap sentinel, construction or publication failed"
-pub fn EventWindowSites.verdict_taps() -> [ScriptEventSitesSite; 7] { sys.missing() }
-pub const EventWindowSites.WINDOW_ACTOR_TAG: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
-pub const EventWindowSites.WINDOW_EVENT: engine.memory.Field<EventWindowSites, u64> = engine.memory.Field { offset: 0x68 }
-pub const EventWindowSites.WINDOW_PENDING_INSTANCE: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+/// The window.
 pub const EventWindowSites.WINDOW_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a20830 }
+pub const EventWindowSites.WINDOW_PENDING_INSTANCE: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+pub const EventWindowSites.WINDOW_EVENT: engine.memory.Field<EventWindowSites, u64> = engine.memory.Field { offset: 0x68 }
+pub const EventWindowSites.WINDOW_ACTOR_TAG: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+/// Where the texts lie while the window is filled, from the frame of the function and from its stack.
+pub const EventWindowSites.TITLE_STRING_FROM_FRAME: i64 = -0x20
+pub const EventWindowSites.DESCRIPTION_STRING_FROM_FRAME: i64 = -0x40
+pub const EventWindowSites.PICTURE_RESOLVED_FROM_FRAME: i64 = -0x50
+pub const EventWindowSites.PICTURE_KEY_FROM_STACK: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
+
+pub const EventWindowSites.VERDICT_FAILURE: str = "Event window verdict / tap sentinel, construction or publication failed"
+pub const EventWindowSites.PRESENTATION_FAILURE: str = "Event window presentation / tap sentinel, construction or publication failed"
+
+/// The questions on the way to a window.
+pub fn EventWindowSites.verdict_taps() -> [MutationSite; 7] { [
+    change_at("EventWindowPastAi", 0xa5b3c4)
+    change_at("EventWindowPastViewer", 0xa5b3ee)
+    change_at("EventWindowSenderTest", 0xa5b40c)
+    change_at("EventWindowPlayerRestricted", 0xa5b523)
+    change_at("EventWindowOpenTest", 0xa5b57c)
+    change_at("EventWindowRequest", 0xa5b5a3)
+    change_at("EventWindowSectionEnd", 0xa5befa)
+] }
+/// The parts of a window.
+pub fn EventWindowSites.presentation_taps() -> [MutationSite; 7] { [
+    change_at("EventWindowTitle", 0x12c8a43)
+    change_at("EventWindowPicture", 0x12c7da4)
+    change_at("EventWindowOption", 0x12c8ebe)
+    change_at("EventWindowFallbackOption", 0x12c90da)
+    change_at("EventWindowDescription", 0x12c95ee)
+    change_at("EventWindowCommit", 0x12c99be)
+    change_at("EventWindowReload", 0x12c7564)
+] }

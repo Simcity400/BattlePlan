@@ -25,6 +25,22 @@ priv const NO_TABLE: str = "module address overflow"
 /// The pointer that the program keeps at a site.
 priv fn pointer_at_site(site: exe.Rva) -> Option<u64> needs { engine.memory.Game } { engine.memory.read<u64>(exe.sites.at(site)?) }
 
+/// Calls `each` with up to `step` pointers of a list at a time, at most 64, and the index of the first of them. When one of them cannot
+/// be read, none of these is passed on and the walk fails with `why`. Nothing is taken for the count of a list before its pointers
+/// were read: a header that is not one may claim any number.
+priv fn whole_pages(list: engine.memory.List, step: u64, why: str, each: (u32, [u64]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let bytes: [u8; 512] = [0; 512]
+    let page: [u64; 64] = [0; 64]
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min((list.count - first).to_u64(), step)
+        if !engine.memory.read_bytes(list.data.wrapping_add(first.to_u64() * 8), mut bytes[..count * 8]) { return refused(why)? }
+        for i in 0..count { page[i] = std.bytes.load_u64_le(bytes, i * 8) }
+        each(first, page[..count])?
+        first += count.to_u32()
+    }
+}
+
 /// The first of `count` places in rising order that is not before what is looked for.
 priv fn lower_bound(count: u64, is_before: u64 -> bool fails E) -> u64 fails E {
     let low: u64 = 0

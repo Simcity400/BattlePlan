@@ -1,0 +1,89 @@
+/// The lists of a column, for 1,024 slots at a time. A list that grows moves behind the others, and the room that lists left
+/// is given back when it is more than a quarter.
+namespace record.columnar.table
+
+const PAGE: u64 = 1_024
+/// A page this small is not worth tidying.
+const TIDY_FROM: u64 = 4_096
+
+@derive(Copy, Eq)
+struct Span { start: u32, length: u32, room: u32 }
+
+@derive(Eq)
+struct ListPage { spans: Vec<Span>, heap: Vec<u8>, left: u64 }
+
+priv fn ListPage.new() -> ListPage { ListPage { spans: [], heap: [], left: 0 } }
+
+fn list_at(pages: [ListPage], slot: u64) -> [u8] from { pages } {
+    let page = slot / PAGE
+    if page >= pages.len() { return [] }
+    let at = slot % PAGE
+    if at >= pages[page].spans.len() { return [] }
+    let span = pages[page].spans[at]
+    pages[page].heap.view_of()[span.start.to_u64()..span.start.to_u64() + span.length.to_u64()]
+}
+
+fn put_list(mut pages: Vec<ListPage>, slot: u64, list: [u8]) fails { record.Invalid } {
+    let page = slot / PAGE
+    if page >= pages.len() {
+        if list.len() == 0 { return }
+        while pages.len() <= page { pages.push(ListPage.new()) }
+    }
+    pages[page].put(slot % PAGE, list)?
+}
+
+priv fn ListPage.put(mut page: ListPage, at: u64, list: [u8]) fails { record.Invalid } {
+    if at >= page.spans.len() {
+        if list.len() == 0 { return }
+        if page.spans.cap() <= at { page.spans = regrown(page.spans, at + 1) }
+        while page.spans.len() <= at { page.spans.push(Span { start: 0, length: 0, room: 0 }) }
+    }
+    let span = page.spans[at]
+    let length = list.len()
+    if length <= span.room.to_u64() {
+        if length != 0 { page.heap.copy_from_slice(span.start.to_u64(), list, 0, length) }
+        page.spans[at].length = length.to_u32()
+        return
+    }
+    let start = page.heap.len()
+    if start + length > std.u32.MAX.to_u64() { fail record.Invalid { why: "A list segment passes 4 GiB" } }
+    if page.heap.cap() < start + length { page.heap = regrown_bytes(page.heap, start + length) }
+    page.heap.push_bytes(list)
+    page.spans[at] = Span { start: start.to_u32(), length: length.to_u32(), room: length.to_u32() }
+    page.left += span.room.to_u64()
+    if page.left * 4 > page.heap.len() && page.heap.len() > TIDY_FROM { page.tidy() }
+}
+
+/// Puts the lists together again, in the order of their slots.
+priv fn ListPage.tidy(mut page: ListPage) {
+    let used: u64 = 0
+    for span in page.spans { used += span.length.to_u64() }
+    let heap: Vec<u8> = Vec.with_capacity(used + used / 16)
+    for span in mut page.spans {
+        let from = span.start.to_u64()
+        let start = heap.len().to_u32()
+        heap.push_bytes(page.heap.view_of()[from..from + span.length.to_u64()])
+        span.start = start
+        span.room = span.length
+    }
+    page.heap = move heap
+    page.left = 0
+}
+
+fn fit_lists(mut pages: Vec<ListPage>, slots: u64) {
+    pages.truncate((slots + PAGE - 1) / PAGE)
+    for i in 0..pages.len() {
+        let count = pages[i].spans.len()
+        if (i + 1) * PAGE > slots { count = std.num.min(count, slots - i * PAGE) }
+        let used: u64 = 0
+        for at in 0..count { used += pages[i].spans[at].length.to_u64() }
+        pages[i].spans.truncate(count)
+        if pages[i].heap.cap() > used + used / 16 + 1_024 { pages[i].tidy() }
+    }
+}
+
+fn lists_bytes(pages: [ListPage]) -> u64 {
+    let bytes = pages.len() * 56
+    for page in pages { bytes += page.spans.cap() * 12 + page.heap.cap() }
+    bytes
+}

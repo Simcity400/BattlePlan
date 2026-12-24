@@ -1,9 +1,47 @@
+/// Where a commander changes: his skill, his country, his traits and what he costs.
 namespace engine.events
 
 @derive(Copy)
 pub struct UnitLeaderMutations {}
 
-pub const UnitLeaderMutations.DEPLOYMENT_PAYMENTS: [u64; 2] = [32, 33]
+/// Places in the list.
 pub const UnitLeaderMutations.EXILE_GENERATION: u64 = 15
 pub const UnitLeaderMutations.EXILE_REMOVAL: u64 = 16
-pub fn UnitLeaderMutations.mutations() -> [AdvisorMutationsMutationSite; 34] { sys.missing() }
+pub const UnitLeaderMutations.DEPLOYMENT_PAYMENTS: [u64; 2] = [32, 33]
+
+pub fn UnitLeaderMutations.mutations() -> [MutationSite; 34] { [
+    change_at("formation", 0xc7cea0)
+    change_at("skill", 0xc7d870)
+    change_at("category", 0xc762e0)
+    change_at("army_attack", 0xc7ae90)
+    change_at("army_defense", 0xc7bcd0)
+    change_at("army_planning", 0xc7d310)
+    change_at("army_logistics", 0xc7c7d0)
+    change_at("navy_attack", 0xc7afc0)
+    change_at("navy_defense", 0xc7be00)
+    change_at("navy_maneuvering", 0xc7c900)
+    change_at("navy_coordination", 0xc7bb00)
+    change_at("capture", 0xc67900)
+    change_at("release", 0xc78f60)
+    change_at("owner", 0xc7bcc0)
+    change_at("operative_owner", 0xc7bc30)
+    change_at("exile_generation", 0x72dfa0)
+    change_at("exile_removal", 0x3005e0)
+    change_at("set_name", 0xc7cc10)
+    change_at("rebuild_derived", 0xc71100)
+    change_at("operative_rebuild", 0xc70fe0)
+    change_at("link_character", 0xc7b3c0)
+    change_at("operative_codename", 0xc7b4a0)
+    change_at("operative_admission", 0xc69030)
+    change_at("experience_add", 0xc6a580)
+    change_at("experience_add_unchecked", 0xc64da0)
+    change_at("daily_progress", 0xc75a30)
+    change_at("trait_progress_add", 0xc6a800)
+    change_at("trait_progress_remove", 0xc6aae0)
+    change_at("trait_progress_prune", 0xc786e0)
+    change_at("trait_progress_complete", 0xc743b0)
+    change_at("trait_factor_set", 0xc647e0)
+    change_at("trait_factor_remove", 0xc790e0)
+    change_at("deployment_payment", 0xc75fe0)
+    change_at("deployment_payment_refresh", 0xc78cc0)
+] }

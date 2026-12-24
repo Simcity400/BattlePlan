@@ -1,13 +1,12 @@
+/// Where the state of a whole game begins, is set back, or ends.
 namespace engine.events
 
 @derive(Copy)
 pub struct WorldLifetimeSites {}
 
-pub fn WorldLifetimeSites.construct() -> WorldLifetimeSitesSite { sys.missing() }
-pub fn WorldLifetimeSites.delete() -> WorldLifetimeSitesSite { sys.missing() }
-pub fn WorldLifetimeSites.reset() -> WorldLifetimeSitesSite { sys.missing() }
-pub fn WorldLifetimeSites.state_reload() -> WorldLifetimeSitesSite { sys.missing() }
-pub fn WorldLifetimeSites.straits_reload() -> WorldLifetimeSitesSite { sys.missing() }
-
-@derive(Copy)
-pub struct WorldLifetimeSitesSite { pub rva: exe.Rva }
+pub const WorldLifetimeSites.CONSTRUCT: exe.Rva = exe.Rva { at: 0x1d74c9 }
+pub const WorldLifetimeSites.RESET: exe.Rva = exe.Rva { at: 0x1e74c5 }
+pub const WorldLifetimeSites.DELETE: exe.Rva = exe.Rva { at: 0x1dfbd0 }
+/// Where only the states, or only the straits, are read again.
+pub const WorldLifetimeSites.STATE_RELOAD: exe.Rva = exe.Rva { at: 0x1bedbf0 }
+pub const WorldLifetimeSites.STRAITS_RELOAD: exe.Rva = exe.Rva { at: 0xab3660 }

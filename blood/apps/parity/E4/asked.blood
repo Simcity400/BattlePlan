@@ -20,19 +20,39 @@ fn questions_of(text: str) -> Vec<Question> fails { Failure } {
 
 fn asks_for_damage(questions: [Question], hour: i32) -> bool { std.slice.any(questions) { question => question.hour == hour && question.name.starts_with("damage.") } }
 
-fn Lines.answer_all(mut lines: Lines, state: u64, questions: [Question], mut overview: engine.country.DiscoveryCache, full: str) needs { engine.memory.Game, std.sys.Stdio } {
+/// Answers how many damaged tables asked for far more memory than the whole one.
+fn Lines.answer_all(mut lines: Lines, state: u64, questions: [Question], mut overview: engine.country.DiscoveryCache, full: str) -> u64 needs { engine.memory.Game, std.sys.Stdio } {
+    let greedy: u64 = 0
     let made = try engine.country.CountryReader.new(state)
-    let .Ok(reader) = made else { return }
+    let .Ok(reader) = made else { return 0 }
     let cache = engine.country.CoreSupplyAccessCache.new(state, reader)
+    let whole = WholeTable { name: "", bytes: 0 }
     for question in questions {
         if question.hour != lines.hour { continue }
         lines.text.push_str("${question.hour} ${question.name}")
         for number in question.asked { lines.text.push_str(" $number") }
         lines.text.push_str(" =")
-        if question.name.starts_with("damage.") { push_damaged(mut lines.text, lines.hour, question.name[7..].clone(), state, question.asked[0], question.asked[1], mut overview, full) }
-        else { answer(mut lines.text, question.name, question.asked, reader, mut cache) }
+        if question.name.starts_with("damage.") {
+            let table: str = question.name[7..].clone()
+            if whole.name != table { whole = WholeTable.read(table, lines.hour, state) }
+            let bytes = push_damaged(mut lines.text, lines.hour, table, state, question.asked[0], question.asked[1], mut overview, full)
+            if bytes > whole.bytes * 4 + 1_000_000 {
+                std.sys.Stdio.eprintln("greedy: $table ${question.asked[0]} asks for $bytes bytes, the whole table for ${whole.bytes}")
+                greedy += 1
+            }
+        } else { answer(mut lines.text, question.name, question.asked, reader, mut cache) }
         lines.text.push_str("\n")
     }
+    greedy
+}
+/// How many bytes of memory a table asks for that has no damage.
+struct WholeTable { name: str, bytes: u64 }
+fn WholeTable.read(table: str, hour: i32, state: u64) -> WholeTable needs { engine.memory.Game } {
+    let lines = Lines { hour, name: "", only: table.clone(), not_held: Map.new(), text: std.bytes.Bytes.new() }
+    let cache = engine.country.DiscoveryCache.new()
+    let before = std.perf.heap_bytes()
+    lines.read_all(state, mut cache)
+    WholeTable { name: table.clone(), bytes: std.perf.heap_bytes() - before }
 }
 
 priv fn answer(mut to: std.bytes.Bytes, name: str, asked: [u64], reader: engine.country.CountryReader, mut cache: engine.country.CoreSupplyAccessCache) needs { engine.memory.Game } {
