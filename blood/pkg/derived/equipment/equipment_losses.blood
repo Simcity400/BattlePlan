@@ -1,0 +1,676 @@
+/// The equipment that every country lost, by the way it was lost and by design: in land battles as the game's combat log
+/// counts them, at sea, given to others, and destroyed. Beside the sums, how much of them is known.
+namespace derived.equipment
+
+/// Of whom the sums of the combat log have to be worked out anew: of nobody, of the countries with these slots, of everybody.
+priv struct Recount { is_all: bool, slots: Option<Set<u32>> }
+
+priv fn Recount.covers(recount: Recount, slot: u32) -> bool { recount.is_all || (recount.slots is .Some(slots) && slots.contains(slot)) }
+priv fn Recount.is_nothing(recount: Recount) -> bool { !recount.is_all && recount.slots.is_none() }
+
+/// Since when each kind of losses is counted in this run, and what it lacks.
+@derive(Eq)
+struct CountedSince { counted_from: Option<i32>, withheld_from: Option<i32>, withheld: Option<str>, incomplete_from: Option<i32>, convoys_from: Option<i32>, lend_from: Option<i32> }
+
+fn CountedSince.new() -> CountedSince { CountedSince { counted_from: .None, withheld_from: .None, withheld: .None, incomplete_from: .None, convoys_from: .None, lend_from: .None } }
+
+/// Notes that something is lacking from this hour on.
+fn CountedSince.lack(mut since: CountedSince, hour: i32) { since.incomplete_from = .Some(std.num.min(since.incomplete_from ?? hour, hour)) }
+
+/// What the row of the run tells.
+@derive(Eq)
+struct RunTold { drain: str, state: u8, unread: u8, since: CountedSince, unresolved: u32, unresolved_all: u32 }
+
+/// A sunk ship: its country's slot, the mark of what is known of it, and how many ships say the same.
+@derive(Copy)
+struct SunkShip { slot: u32, signature: u64, count: u32, sink_hour: i32, variant: u64, check: u64 }
+
+pub struct EquipmentLosses {
+    rebuild: bool
+    last: Option<i32>
+    countries: derived.kit.Countries
+    /// The slot of each country, by its row in Countries.
+    own_slots: Map<u32, u32>
+    since: CountedSince
+    /// The sunk convoys that each row counted, and the amounts of the running exchanges.
+    convoys: Map<uint.U128, i32>
+    has_convoys: bool
+    lent: Map<uint.U128, i64>
+    lend_read: Option<i32>
+    has_lent: bool
+    /// Numbers of countries that lead to no slot, among all losses and in the combat log alone.
+    unresolved: Set<u32>
+    unresolved_combat: Set<u32>
+    /// The ships that the game listed in the last hour.
+    listed: Option<Vec<SunkShip>>
+    gate: LogGate
+    has_census: bool
+    /// Countries with divisions whose number leads to no slot.
+    census_unresolved: Set<u32>
+    told: Option<RunTold>
+}
+
+pub fn EquipmentLosses.new() -> EquipmentLosses {
+    EquipmentLosses {
+        rebuild: false, last: .None, countries: derived.kit.Countries.default(), own_slots: Map.new(), since: CountedSince.new(), convoys: Map.new(), has_convoys: false, lent: Map.new(), lend_read: .None, has_lent: false
+        unresolved: Set.new(), unresolved_combat: Set.new(), listed: .None, gate: LogGate.new(), has_census: false, census_unresolved: Set.new(), told: .None
+    }
+}
+
+/// The key of the row that tells of the run as a whole.
+priv const RUN_KEY: uint.U128 = uint.U128.from_u64(0xffff_ffff_ffff_ffff)
+priv const SCALE: i64 = 100_000
+
+/// The slot that a number leads to. Here 0 is a number like any other.
+fn EquipmentLosses.slot(writer: EquipmentLosses, raw: u32) -> Option<u32> { writer.countries.linked(raw) }
+
+fn EquipmentLosses.note_unresolved(mut writer: EquipmentLosses, raw: u32) {
+    let _ = writer.unresolved_combat.remove(raw)
+    let _ = writer.unresolved.insert(raw)
+}
+
+priv fn EquipmentLosses.read_identities(mut writer: EquipmentLosses, hour: derived.kit.Hour) {
+    writer.countries = derived.kit.Countries.read(hour)
+    writer.own_slots.clear()
+    let rows = hour.table(.Countries)
+    for slot in derived.kit.slots_of(rows) { if derived.kit.number(rows, slot, 0) is .Some(canonical) { let _ = writer.own_slots.put(rows.key(slot).low_u64().to_u32(), canonical.to_u32()) } }
+}
+
+/// The slots that other numbers lead to, or that other countries hold, than before.
+priv fn EquipmentLosses.moved_slots(writer: EquipmentLosses, before: derived.kit.Countries) -> Set<u32> {
+    let moved: Set<u32> = Set.new()
+    for list in [before.linked_slots(), writer.countries.linked_slots()] { for slot in list { if before.aliases(slot) != writer.countries.aliases(slot) || before.holders(slot) != writer.countries.holders(slot) { let _ = moved.insert(slot) } } }
+    moved
+}
+
+/// Reads what the table tells of the run.
+priv fn EquipmentLosses.read_run(mut writer: EquipmentLosses, hour: derived.kit.Hour, out: derived.kit.Rows) fails { record.Invalid } {
+    writer.since = CountedSince.new()
+    let found = hour.row_of<record.tables.derived.EquipmentLossCoverageRow>(out.table(.EquipmentLossCoverage), RUN_KEY, derived.kit.EVERY_COLUMN)?
+    let .Some(row) = found else { return }
+    if row.counted_from is .Value(from_) { writer.since.counted_from = from_ }
+    if row.withheld_from is .Value(from_) { writer.since.withheld_from = from_ }
+    if row.incomplete_from is .Value(from_) { writer.since.incomplete_from = from_ }
+    if row.convoys_from is .Value(from_) { writer.since.convoys_from = from_ }
+    if row.lend_from is .Value(from_) { writer.since.lend_from = from_ }
+    let .Value(drain) = row.drain else { return }
+    if writer.since.withheld_from.is_none() { return }
+    let text = std.text.from_utf8_lossy(drain)
+    let was_lost = if row.drain_state is .Value(state) { state & LOST_STATE != 0 } else { true }
+    writer.since.withheld = .Some(if was_lost { without_lost(text) } else { text })
+}
+
+priv const LOST: str = record.tables.derived.EquipmentLossCoverageRow.DRAIN_LOST
+priv const LOST_STATE: u8 = record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_LOST
+
+/// The reason without the word that hours are lost, which stands in front of it.
+priv fn without_lost(text: str) -> str {
+    if text == LOST { return "" }
+    if text.starts_with("$LOST; ") { text[LOST.len() + 2..].clone() } else { text.clone() }
+}
+
+/// Notes that every country's row has to be told anew, and forgets those of countries that went.
+priv fn EquipmentLosses.tell_countries(writer: EquipmentLosses, mut pending: PendingLosses, mut out: derived.kit.Rows) {
+    for key in derived.kit.keys_of(out.table(.EquipmentLossCoverage)) {
+        let (slot, country) = derived.kit.identity_of(key)
+        if key != RUN_KEY && writer.own_slots.lookup(country) != .Some(slot) { out.delete(.EquipmentLossCoverage, key) }
+    }
+    writer.cover_all(mut pending)
+}
+
+fn EquipmentLosses.cover_all(writer: EquipmentLosses, mut pending: PendingLosses) { writer.own_slots.for_each { country, slot => let _ = pending.coverage.insert(slot.to_u64() << 32 | country.to_u64()) } }
+
+/// The way of losing that a kind of the combat log stands for.
+priv fn combat_source(kind: u8) -> u8 fails { record.Invalid } {
+    if kind >= record.tables.derived.EquipmentLossTotalRow.SUNK_CONVOYS - record.tables.derived.EquipmentLossTotalRow.COMBAT_LOG { fail record.Invalid { why: "Combat Log kind $kind has no equipment loss source" } }
+    record.tables.derived.EquipmentLossTotalRow.COMBAT_LOG + kind
+}
+
+priv fn difference(from_: Option<i64>, to: Option<i64>) -> Option<game.number.Wide> {
+    if from_ is .Some(old) && to is .Some(new) { .Some(game.number.Wide.from_i64(new).wrapping_sub(game.number.Wide.from_i64(old))) } else { .None }
+}
+
+/// Counts the lines of the combat log that the hour changed, and keeps those that the game deleted.
+priv fn EquipmentLosses.read_combat(mut writer: EquipmentLosses, hour: derived.kit.Hour, recount: Recount, whole: bool, turned: bool, mut pending: PendingLosses, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let lines = CombatLines.read(hour)?
+    lines.freed = freed_lines(hour, out.table(.CombatLogDropped), lines.gone(), whole, turned)
+    for key in lines.deleted.keys_view() {
+        if lines.live.find(key) != derived.kit.NONE || lines.freed.contains(key) { continue }
+        let (date, amount) = lines.deleted_cells(key)
+        out.set(.CombatLogDropped, key, [derived.kit.maybe(date), derived.kit.maybe(amount)])
+    }
+    let slots = if recount.is_all { [slot for slot in derived.kit.slots_of(lines.live)] } else { [slot.to_u64() for slot in lines.changes.inserted] }
+    for slot in slots {
+        let key = lines.live.key(slot)
+        if out.table(.CombatLogDropped).find(key) != derived.kit.NONE { out.delete(.CombatLogDropped, key) }
+    }
+    let unresolved: Set<u32> = Set.new()
+    let released: Vec<uint.U128> = []
+    {
+        let kept = out.table(.CombatLogDropped)
+        for key in lines.freed.items_view() { if kept.find(key) != derived.kit.NONE { released.push(key) } }
+        if !recount.is_all { writer.count_lines(hour, lines, kept, recount, mut pending, mut unresolved)? }
+        if !recount.is_nothing() { writer.recount_lines(lines, kept, out.table(.EquipmentLossTotals), recount, mut pending, mut unresolved)? }
+        writer.free_lines(lines, kept, mut pending)?
+    }
+    for key in released { out.delete(.CombatLogDropped, key) }
+    for raw in unresolved.items_view() { if !writer.unresolved.contains(raw) { let _ = writer.unresolved_combat.insert(raw) } }
+}
+
+/// Adds what the lines of the hour changed.
+priv fn EquipmentLosses.count_lines(writer: EquipmentLosses, hour: derived.kit.Hour, lines: CombatLines, kept: record.columnar.table.Table, recount: Recount, mut pending: PendingLosses, mut unresolved: Set<u32>) fails { record.Invalid } {
+    let touched = [lines.live.key(slot.to_u64()) for slot in hour.written_rows(.CombatLogEquipment, 1u64 << LINE_AMOUNT)]
+    for key in lines.deleted.keys_view() { touched.push(key) }
+    let seen: Set<(u32, uint.U128)> = Set.new()
+    for key in touched {
+        let raw = line_country(key)
+        let .Some(slot) = writer.slot(raw) else {
+            let _ = unresolved.insert(raw)
+            continue
+        }
+        if recount.covers(slot) { continue }
+        let rest = line_rest(key)
+        let numbers = writer.countries.aliases(slot)
+        if numbers.len() > 1 && !seen.insert((slot, rest)) { continue }
+        let change = difference(lines.country_amount(kept, numbers, rest, .Before), lines.country_amount(kept, numbers, rest, .After))
+        let source = combat_source(line_kind(key))?
+        for country in writer.countries.holders(slot) {
+            let own = loss_key(slot, country, source, .Some(key.low_u64().to_u32()))
+            if change is .Some(amount) { pending.add(own, amount) } else { let _ = pending.totals.put(own, .Unknown) }
+        }
+    }
+}
+
+/// Notes what the lines came to that the game shows no more.
+priv fn EquipmentLosses.free_lines(writer: EquipmentLosses, lines: CombatLines, kept: record.columnar.table.Table, mut pending: PendingLosses) fails { record.Invalid } {
+    let seen: Set<(u32, uint.U128)> = Set.new()
+    for key in lines.freed.items_view() {
+        let .Some(slot) = writer.slot(line_country(key)) else { continue }
+        let rest = line_rest(key)
+        let numbers = writer.countries.aliases(slot)
+        if numbers.len() > 1 && !seen.insert((slot, rest)) { continue }
+        let change = difference(lines.country_amount(kept, numbers, rest, .Without), lines.country_amount(kept, numbers, rest, .After))
+        let source = combat_source(line_kind(key))?
+        for country in writer.countries.holders(slot) { pending.free(loss_key(slot, country, source, .Some(key.low_u64().to_u32())), change) }
+    }
+}
+
+priv fn as_level(sum: Option<game.number.Wide>) -> LossChange { if sum is .Some(level) { .Set(level) } else { .Unknown } }
+
+priv fn both(a: Option<game.number.Wide>, b: Option<game.number.Wide>) -> Option<game.number.Wide> { if a is .Some(x) && b is .Some(y) { .Some(x.wrapping_add(y)) } else { .None } }
+
+/// Adds up all lines of the countries that are counted anew: by slot, kind and design.
+priv fn EquipmentLosses.sum_lines(writer: EquipmentLosses, lines: CombatLines, kept: record.columnar.table.Table, recount: Recount, mut unresolved: Set<u32>) -> Map<(u32, u8, u32), Option<game.number.Wide>> {
+    let keys = derived.kit.keys_of(lines.live)
+    for key in derived.kit.keys_of(kept) { if lines.live.find(key) == derived.kit.NONE && !lines.deleted.contains(key) { keys.push(key) } }
+    for key in lines.deleted.keys_view() { if lines.live.find(key) == derived.kit.NONE { keys.push(key) } }
+    let levels: Map<(u32, u8, u32), Option<game.number.Wide>> = Map.new()
+    for key in keys {
+        let raw = line_country(key)
+        let .Some(slot) = writer.slot(raw) else {
+            let _ = unresolved.insert(raw)
+            continue
+        }
+        if !recount.covers(slot) { continue }
+        // Of the numbers of a country only the highest with the line counts.
+        let is_covered = false
+        for number in writer.countries.aliases(slot) { if number > raw && lines.has(kept, line_key(number, line_rest(key))) { is_covered = true } }
+        if is_covered { continue }
+        let place = (slot, line_kind(key), key.low_u64().to_u32())
+        let amount: Option<game.number.Wide> = if (lines.amount(kept, key, .After) ?? .None) is .Some(own) { .Some(game.number.Wide.from_i64(own)) } else { .None }
+        let _ = levels.put(place, both(levels.lookup(place) ?? .Some(game.number.Wide.from_i64(0)), amount))
+    }
+    levels
+}
+
+/// Sets the sums of the combat log of these countries: what its lines come to and what it shows no more.
+priv fn EquipmentLosses.recount_lines(writer: EquipmentLosses, lines: CombatLines, kept: record.columnar.table.Table, totals: record.columnar.table.Table, recount: Recount, mut pending: PendingLosses, mut unresolved: Set<u32>) fails { record.Invalid } {
+    let levels = writer.sum_lines(lines, kept, recount, mut unresolved)
+    let freed: Map<(u32, u8, u32), Option<i64>> = Map.new()
+    let held: Vec<uint.U128> = []
+    for row in derived.kit.slots_of(totals) {
+        let key = totals.key(row)
+        let (slot, source) = (loss_slot(key), loss_source(key))
+        if source >= record.tables.derived.EquipmentLossTotalRow.SUNK_CONVOYS || !recount.covers(slot) { continue }
+        let place = (slot, source, key.low_u64().to_u32())
+        let most = freed.lookup(place) ?? .Some(0)
+        let _ = freed.put(place, if most is .Some(before) && derived.kit.number(totals, row, 2) is .Some(own) { .Some(std.num.max(before, own)) } else { .None })
+        if writer.countries.holders(slot).any({ one => one == loss_country(key) }) { held.push(key) }
+    }
+    for key in held {
+        let own = freed.lookup((loss_slot(key), loss_source(key), key.low_u64().to_u32())) ?? .Some(0)
+        let level = as_level(if own is .Some(amount) { .Some(game.number.Wide.from_i64(amount)) } else { .None })
+        let _ = pending.totals.put(key, level)
+        let _ = pending.freed.put(key, level)
+    }
+    for (place, level) in levels.entries() {
+        let source = combat_source(place.1)?
+        let amount: Option<game.number.Wide> = if (freed.lookup((place.0, source, place.2)) ?? .Some(0)) is .Some(own) { .Some(game.number.Wide.from_i64(own)) } else { .None }
+        for country in writer.countries.holders(place.0) {
+            let key = loss_key(place.0, country, source, .Some(place.2))
+            let _ = pending.totals.put(key, as_level(both(level, amount)))
+            let _ = pending.freed.put(key, as_level(amount))
+        }
+    }
+}
+
+/// Leaves out for the rest of the run what was destroyed otherwise: one hour of it is lost for good.
+priv fn EquipmentLosses.withhold(mut writer: EquipmentLosses, hour: i32, out: derived.kit.Rows, reason: str, mut pending: PendingLosses) -> (u8, str) {
+    writer.since.withheld_from = .Some(hour)
+    writer.since.withheld = .Some(reason.clone())
+    writer.since.lack(hour)
+    for key in derived.kit.keys_of(out.table(.EquipmentLossTotals)) { if loss_source(key) >= record.tables.derived.EquipmentLossTotalRow.DESTRUCTION { let _ = pending.totals.put(key, .Unknown) } }
+    (record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_WITHHELD, reason.clone())
+}
+
+/// What the recorder puts in front of the reason of a table that was too long.
+priv const TRUNCATED_AT: str = "truncated at keyframe: "
+
+/// Counts what was destroyed in the hour. Gives how much of it is known, and why not all.
+priv fn EquipmentLosses.read_destroyed(mut writer: EquipmentLosses, hour: derived.kit.Hour, out: derived.kit.Rows, mut pending: PendingLosses) -> (u8, str) fails { record.Invalid } {
+    if writer.since.withheld is .Some(reason) { return (record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_WITHHELD, reason.clone()) }
+    match hour.held(.EquipmentDestruction).status {
+        .Complete => ()
+        .Unavailable { reason } => {
+            let text = if hour.text(reason) is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+            return writer.withhold(hour.hour, out, if text.starts_with(TRUNCATED_AT) { record.tables.derived.EquipmentLossCoverageRow.DRAIN_TRUNCATED } else { text }, mut pending)
+        }
+        .Truncated { .. } => return writer.withhold(hour.hour, out, record.tables.derived.EquipmentLossCoverageRow.DRAIN_TRUNCATED, mut pending)
+        .NotRecorded => return writer.withhold(hour.hour, out, record.tables.derived.EquipmentLossCoverageRow.DRAIN_NOT_RECORDED, mut pending)
+    }
+    if !hour.was_read(.EquipmentDestruction) {
+        if writer.since.counted_from.is_none() { return (record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_NOT_READ, "") }
+        writer.since.lack(hour.hour)
+        return (record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_NOT_READ, record.tables.derived.EquipmentLossCoverageRow.DRAIN_NOT_READ)
+    }
+    let rows: Vec<record.tables.domains.economy.EquipmentDestructionRow> = []
+    let table = hour.table(.EquipmentDestruction)
+    for slot in derived.kit.slots_of(table) { rows.push(hour.row<record.tables.domains.economy.EquipmentDestructionRow>(table, slot, derived.kit.EVERY_COLUMN)?) }
+    rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    if rows.any({ row => row.coverage == .Value(.PartialInterval) }) {
+        if rows.len() != 1 { fail record.Invalid { why: "Equipment destruction partial interval marker cannot appear with loss rows" } }
+        if writer.since.counted_from.is_some() { writer.since.lack(hour.hour) }
+        return (record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_PARTIAL_INTERVAL, if rows[0].unavailable_reason is .Value(reason) { reason.clone() } else { record.tables.domains.economy.EQUIPMENT_DESTRUCTION_PARTIAL_REASON })
+    }
+    if writer.since.counted_from.is_none() { writer.since.counted_from = .Some(hour.hour) }
+    writer.count_destroyed(hour.hour, rows, mut pending)?
+}
+
+priv fn EquipmentLosses.count_destroyed(mut writer: EquipmentLosses, hour: i32, rows: [record.tables.domains.economy.EquipmentDestructionRow], mut pending: PendingLosses) -> (u8, str) fails { record.Invalid } {
+    let supplemental: Option<str> = .None
+    let is_unresolved = false
+    for row in rows {
+        if row.coverage == .Value(.SupplementalUnavailable) {
+            supplemental = .Some(if row.unavailable_reason is .Value(reason) { reason.clone() } else { record.tables.derived.EquipmentLossCoverageRow.DRAIN_SUPPLEMENTAL_NOT_RECORDED })
+            continue
+        }
+        if record.rows.Row.unrecorded(row) != 0 && supplemental.is_none() { supplemental = .Some(record.tables.derived.EquipmentLossCoverageRow.DRAIN_SUPPLEMENTAL_NOT_RECORDED) }
+        let .Some(variant) = record.tables.derived.EquipmentLossTotalRow.variant_id(row.variant) else { fail record.Invalid { why: "Equipment destruction design ${record.derive.hex(row.variant)} has an unsupported reference type" } }
+        if row.amount_raw == 0 { fail record.Invalid { why: "Equipment destruction contains a zero event amount" } }
+        let .Some(slot) = writer.slot(row.country) else {
+            is_unresolved = true
+            writer.note_unresolved(row.country)
+            continue
+        }
+        let source = record.tables.derived.EquipmentLossTotalRow.DESTRUCTION + std.arena.Ordinal.index(row.cause).to_u8()
+        for country in writer.countries.holders(slot) { pending.add(loss_key(slot, country, source, .Some(variant)), game.number.Wide.from_i64(row.amount_raw)) }
+    }
+    let state = record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_COMPLETE
+    let reason = ""
+    if is_unresolved {
+        state |= record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_OWNER_UNKNOWN
+        reason = record.tables.derived.EquipmentLossCoverageRow.DRAIN_OWNER_UNKNOWN
+    }
+    if supplemental is .Some(why) {
+        state |= record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_SUPPLEMENTAL_UNAVAILABLE
+        reason = if is_unresolved { "$reason; $why" } else { why.clone() }
+    }
+    if !reason.is_empty() { writer.since.lack(hour) }
+    (state, reason)
+}
+
+/// A mark of what is known of a sunk ship.
+@overflow(wrap)
+priv fn ship_mark(entry: record.tables.base.SunkShipEntry, seed: u64) -> u64 {
+    let known = std.bytes.Bytes.new()
+    known.push_u64_le(entry.ship_name.len())
+    known.push_bytes(entry.ship_name)
+    known.push_u32_le(entry.sink_hour.to_u32())
+    known.push_u64_le(entry.victim_equipment_variant)
+    known.push_u64_le(entry.battle)
+    known.push_u64_le(entry.damage_source_reference)
+    known.push_byte(entry.cause_record)
+    let hash = seed
+    for byte in known.view_of() { hash = (hash ^ byte.to_u64()) * 0x0000_0100_0000_01b3 }
+    let mixed = hash ^ (seed << 17 | seed >> 47)
+    mixed = (mixed ^ (mixed >> 30)) * 0xbf58_476d_1ce4_e5b9
+    mixed = (mixed ^ (mixed >> 27)) * 0x94d0_49bb_1331_11eb
+    mixed ^ (mixed >> 31)
+}
+
+/// The ships that the game lists as sunk, by the slots of their countries and their marks.
+priv fn EquipmentLosses.read_sunk(mut writer: EquipmentLosses, hour: derived.kit.Hour) -> Vec<SunkShip> fails { record.Invalid } {
+    let rows = hour.table(.SunkShips)
+    let slot = rows.next(0)
+    if slot == derived.kit.NONE { return [] }
+    let row = hour.row<record.tables.domains.weather.SunkShipsRow>(rows, slot, derived.kit.EVERY_COLUMN)?
+    let ships: Map<(u32, u64), SunkShip> = Map.new()
+    for entry in row.entries {
+        let .Some(owner) = writer.slot(entry.victim_country) else {
+            writer.note_unresolved(entry.victim_country)
+            continue
+        }
+        let check = ship_mark(entry, 0x6c62_272e_07bb_0142)
+        let signature = ship_mark(entry, 0xcbf2_9ce4_8422_2325) & record.tables.derived.ShipLossRow.SIGNATURE
+        let ship = ships.lookup((owner, signature)) ?? SunkShip { slot: owner, signature, count: 0, sink_hour: entry.sink_hour, variant: entry.victim_equipment_variant, check }
+        if ship.check != check { fail record.Invalid { why: "Two sunk ships' signatures share a hash" } }
+        ship.count += 1
+        let _ = ships.put((owner, signature), ship)
+    }
+    let listed = ships.values_view().to_vec()
+    listed.sort_by { a, b => a.slot.cmp(b.slot).then(a.signature.cmp(b.signature)) }
+    listed
+}
+
+/// Tells the ships that the game lists since this hour.
+priv fn EquipmentLosses.tell_ships(mut writer: EquipmentLosses, hour: derived.kit.Hour, recount: Recount, mut out: derived.kit.Rows) fails { record.Invalid } {
+    for key in derived.kit.keys_of(out.table(.ShipLosses)) { out.delete(.ShipLosses, key) }
+    let before = writer.listed.take()
+    if !hour.is_complete(.SunkShips) { return }
+    let has_moved = recount.slots is .Some(slots) && !slots.is_empty()
+    if hour.fresh { before = .None }
+    if before.is_some() && !has_moved && !hour.wrote(.SunkShips, derived.kit.EVERY_COLUMN) {
+        writer.listed = before
+        return
+    }
+    let listed = writer.read_sunk(hour)?
+    for ship in listed {
+        if before is .Some(old) && !recount.covers(ship.slot) {
+            let at = old.view_of().partition_point({ one => one.slot < ship.slot || (one.slot == ship.slot && one.signature < ship.signature) })
+            let earlier: u32 = if at < old.len() && old[at].slot == ship.slot && old[at].signature == ship.signature { old[at].count } else { 0 }
+            if ship.count <= earlier { continue }
+        }
+        for country in writer.countries.holders(ship.slot) {
+            if ship.slot > record.tables.derived.ShipLossRow.FIELD || country > record.tables.derived.ShipLossRow.FIELD { fail record.Invalid { why: "A sunk ship's slot or country passes 24 bits" } }
+            out.put(.ShipLosses, record.tables.derived.ShipLossRow { slot: ship.slot, country, hour: hour.hour, signature: ship.signature, sink_hour: ship.sink_hour, variant: ship.variant, count: ship.count, check: ship.check })
+        }
+    }
+    writer.listed = .Some(listed)
+}
+
+priv const CONVOYS: u64 = derived.kit.column(.SunkConvoys, "convoys")
+priv const LENT: u64 = derived.kit.column(.LendLeaseEquipment, "amount_raw")
+
+/// Counts the convoys that were sunk since the last hour.
+priv fn EquipmentLosses.count_convoys(mut writer: EquipmentLosses, hour: derived.kit.Hour, whole: bool, mut pending: PendingLosses) fails { record.Invalid } {
+    if !hour.is_complete(.SunkConvoys) || hour.held(.SunkConvoys).sampled.is_none() { return }
+    let rows = hour.table(.SunkConvoys)
+    if !writer.has_convoys {
+        writer.convoys.clear()
+        for slot in derived.kit.slots_of(rows) { let _ = writer.convoys.put(rows.key(slot), derived.kit.number_or_refuse(rows, slot, CONVOYS)?.to_i32()) }
+        writer.has_convoys = true
+        writer.since.convoys_from = .Some(hour.hour)
+        return
+    }
+    let slots: Vec<u32> = []
+    if whole {
+        writer.convoys.retain { key, _ => rows.find(key) != derived.kit.NONE }
+        slots = [slot.to_u32() for slot in derived.kit.slots_of(rows)]
+    } else {
+        for gone in hour.changes(.SunkConvoys).deleted { let _ = writer.convoys.remove(gone.key) }
+        slots = hour.written_rows(.SunkConvoys, 1u64 << CONVOYS)
+    }
+    for slot in slots {
+        let key = rows.key(slot.to_u64())
+        let count = derived.kit.number_or_refuse(rows, slot.to_u64(), CONVOYS)?.to_i32()
+        let last = writer.convoys.replace(key, count) ?? 0
+        let has_fallen = count < last
+        let amount = if has_fallen { count } else { count.wrapping_sub(last) }
+        let owner = key.low_u64().to_u32()
+        let .Some(own_slot) = writer.slot(owner) else {
+            writer.note_unresolved(owner)
+            continue
+        }
+        for country in writer.countries.holders(own_slot) {
+            if has_fallen { count_up(mut pending.drops, own_slot.to_u64() << 32 | country.to_u64()) }
+            if amount != 0 { pending.add(loss_key(own_slot, country, record.tables.derived.EquipmentLossTotalRow.SUNK_CONVOYS, .None), game.number.Wide.from_i64(amount.to_i64() * SCALE)) }
+        }
+    }
+}
+
+/// The way of losing that a kind of lend-lease stands for.
+priv fn lend_source(kind: u8) -> u8 fails { record.Invalid } {
+    if kind >= record.tables.derived.EquipmentLossTotalRow.DESTRUCTION - record.tables.derived.EquipmentLossTotalRow.LEND_LEASE { fail record.Invalid { why: "Lend-lease pool kind $kind has no equipment loss source" } }
+    record.tables.derived.EquipmentLossTotalRow.LEND_LEASE + kind
+}
+
+/// Counts the equipment that was given to others since the last hour.
+priv fn EquipmentLosses.count_lent(mut writer: EquipmentLosses, hour: derived.kit.Hour, whole: bool, mut pending: PendingLosses) fails { record.Invalid } {
+    let is_read = hour.was_read(.LendLeaseEquipment)
+    if !hour.is_complete(.LendLeaseEquipment) || hour.held(.LendLeaseEquipment).sampled.is_none() || !(is_read || whole) { return }
+    let rows = hour.table(.LendLeaseEquipment)
+    if !writer.has_lent {
+        if !is_read { return }
+        writer.lent.clear()
+        for slot in derived.kit.slots_of(rows) { let _ = writer.lent.put(rows.key(slot), derived.kit.number_or_refuse(rows, slot, LENT)?) }
+        writer.has_lent = true
+        writer.lend_read = .Some(hour.hour)
+        writer.since.lend_from = .Some(hour.hour)
+        return
+    }
+    let ended_from = if writer.lend_read is .Some(read) { read.saturating_add(1) } else { hour.hour }
+    let gone: Vec<uint.U128> = []
+    let slots: Vec<u32> = []
+    if whole {
+        for key in writer.lent.keys_view() { if rows.find(key) == derived.kit.NONE { gone.push(key) } }
+        slots = [slot.to_u32() for slot in derived.kit.slots_of(rows)]
+    } else {
+        for one in hour.changes(.LendLeaseEquipment).deleted { gone.push(one.key) }
+        slots = hour.written_rows(.LendLeaseEquipment, 1u64 << LENT)
+    }
+    let ended: Set<uint.U128> = Set.new()
+    for key in gone {
+        if writer.lent.remove(key).is_none() { continue }
+        let _ = ended.insert(key.shr(40))
+        let source = lend_source((key.low_u64() >> 32).to_u8())?
+        let .Some(slot) = writer.slot(key.shr(72).low_u64().to_u32()) else { continue }
+        for country in writer.countries.holders(slot) { pending.lack(loss_key(slot, country, source, .Some(key.low_u64().to_u32())), ended_from) }
+    }
+    for own in slots {
+        let key = rows.key(own.to_u64())
+        let amount = derived.kit.number_or_refuse(rows, own.to_u64(), LENT)?
+        let last = writer.lent.replace(key, amount) ?? 0
+        let source = lend_source((key.low_u64() >> 32).to_u8())?
+        let giver = key.shr(72).low_u64().to_u32()
+        let slot = writer.slot(giver)
+        if slot.is_none() { writer.note_unresolved(giver) }
+        if amount == last { continue }
+        let more = game.number.Wide.from_i64(amount).wrapping_sub(game.number.Wide.from_i64(last))
+        if slot is .Some(own_slot) { for country in writer.countries.holders(own_slot) { pending.add(loss_key(own_slot, country, source, .Some(key.low_u64().to_u32())), more) } }
+    }
+    writer.end_exchanges(move ended, ended_from, mut pending)
+    if is_read { writer.lend_read = .Some(hour.hour) }
+}
+
+/// Counts the exchanges of which nothing is left. `ended` are those that lost something, each as its giver and number.
+priv fn EquipmentLosses.end_exchanges(writer: EquipmentLosses, move ended: Set<uint.U128>, ended_from: i32, mut pending: PendingLosses) {
+    if ended.is_empty() { return }
+    for key in writer.lent.keys_view() { let _ = ended.remove(key.shr(40)) }
+    for exchange in ended.items_view() {
+        let .Some(slot) = writer.slot(exchange.shr(32).low_u64().to_u32()) else { continue }
+        for country in writer.countries.holders(slot) { count_up(mut pending.ended, slot.to_u64() << 32 | country.to_u64()) }
+        pending.ended_from = .Some(ended_from)
+    }
+}
+
+/// Tells how much of the losses of the changed countries is known.
+priv fn EquipmentLosses.tell_coverage(writer: EquipmentLosses, hour: derived.kit.Hour, pending: PendingLosses, mut out: derived.kit.Rows) {
+    let keys = pending.coverage.clone()
+    for key in pending.drops.keys_view() { let _ = keys.insert(key) }
+    for key in pending.ended.keys_view() { let _ = keys.insert(key) }
+    for own in keys.items_view() {
+        let key = uint.U128.from_u64(own)
+        let (slot, country) = derived.kit.identity_of(key)
+        if writer.own_slots.lookup(country) != .Some(slot) { continue }
+        let is_resolved = writer.slot(country) == .Some(slot)
+        let (land, ungrouped) = writer.land_coverage(hour, slot, is_resolved)
+        let table = out.table(.EquipmentLossCoverage)
+        let at = table.find(key)
+        let is_held = at != derived.kit.NONE
+        let drops = (if is_held { derived.kit.number(table, at, 3) ?? 0 } else { 0 }).to_u32().wrapping_add(pending.drops.lookup(own) ?? 0)
+        let ended = pending.ended.lookup(own) ?? 0
+        let ended_before = (if is_held { derived.kit.number(table, at, 11) ?? 0 } else { 0 }).to_u32()
+        let ended_from: Option<i64> = .None
+        if ended != 0 { if pending.ended_from is .Some(from_) { ended_from = .Some(from_.to_i64()) } } else if is_held { ended_from = derived.kit.number(table, at, 12) }
+        let loose: Option<i64> = if ungrouped is .Some(count) { .Some(count.to_i64()) } else { .None }
+        out.set(.EquipmentLossCoverage, key, [
+            .Number(land.to_i64()), derived.kit.maybe(loose), .Number(if is_resolved { 1 } else { 0 }), .Number(drops.to_i64())
+            .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Number(ended_before.wrapping_add(ended).to_i64()), derived.kit.optional(ended_from), .Unrecorded, .Unrecorded, .Unrecorded
+        ])
+    }
+}
+
+/// Tells of the run as a whole when that is something new.
+priv fn EquipmentLosses.tell_run(mut writer: EquipmentLosses, hour: derived.kit.Hour, drain: str, state: u8, mut out: derived.kit.Rows) {
+    let unread: u8 = 0
+    if !hour.is_complete(.CombatLogEquipment) { unread |= record.tables.derived.EquipmentLossCoverageRow.UNREAD_COMBAT_LOG }
+    if !hour.is_complete(.SunkShips) { unread |= record.tables.derived.EquipmentLossCoverageRow.UNREAD_SHIPS }
+    if !hour.is_complete(.SunkConvoys) { unread |= record.tables.derived.EquipmentLossCoverageRow.UNREAD_CONVOYS }
+    if !hour.is_complete(.LendLeaseEquipment) { unread |= record.tables.derived.EquipmentLossCoverageRow.UNREAD_LEND_LEASE }
+    let unresolved = writer.unresolved.len().to_u32()
+    let now = RunTold { drain: drain.clone(), state, unread, since: writer.since.clone(), unresolved, unresolved_all: unresolved + writer.unresolved_combat.len().to_u32() }
+    if writer.told is .Some(told) && told == now { return }
+    let since = writer.since.clone()
+    out.put(.EquipmentLossCoverage, record.tables.derived.EquipmentLossCoverageRow {
+        slot: record.tables.derived.EquipmentLossCoverageRow.RUN, country: record.tables.derived.EquipmentLossCoverageRow.RUN, land: .NotRecorded, ungrouped: .NotRecorded, resolved: .NotRecorded, convoy_drops: .NotRecorded
+        drain: .Value(std.bytes.of_str(drain)), unread: .Value(unread), counted_from: .Value(since.counted_from), withheld_from: .Value(since.withheld_from), incomplete_from: .Value(since.incomplete_from)
+        convoys_from: .Value(since.convoys_from), lend_from: .Value(since.lend_from), exchanges_ended: .NotRecorded, ended_from: .NotRecorded, unresolved: .Value(now.unresolved), unresolved_all: .Value(now.unresolved_all), drain_state: .Value(state)
+    })
+    writer.told = .Some(now)
+}
+
+impl derived.kit.Writer for EquipmentLosses {
+    fn plan(_writer: EquipmentLosses) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "EquipmentLosses"
+            tables: [.State(.EquipmentLossTotals), .State(.CombatLogDropped), .State(.ShipLosses), .State(.EquipmentLossCoverage)]
+            reads: [
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .EquipmentDestruction, columns: derived.kit.EVERY_COLUMN, watch: .EveryRead, required: false }
+                derived.kit.Read { table: .CombatLogEquipment, columns: 1u64 << LINE_AMOUNT, watch: .Dropped, required: false }
+                derived.kit.Read { table: .SunkShips, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .SunkConvoys, columns: 1u64 << CONVOYS, watch: .Changed, required: false }
+                derived.kit.Read { table: .LendLeaseEquipment, columns: 1u64 << LENT, watch: .EveryRead, required: false }
+                derived.kit.Read { table: .DivisionCensus, columns: CENSUS, watch: .Changed, required: false }
+                derived.kit.Read { table: .CombatLogState, columns: LOG_STATE, watch: .Changed, required: false }
+                derived.kit.Read { table: .CombatLogMonths, columns: 1u64 << MONTH_DATE, watch: .Changed, required: false }
+                derived.kit.Read { table: .Players, columns: PLAYER_COUNTRY, watch: .Changed, required: false }
+                derived.kit.Read { table: .SimulationFeatures, columns: FEATURES, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+            definitions: [derived.kit.Uses { definition: .Define(RETENTION.clone()), required: false }]
+        }
+    }
+    fn start(mut writer: EquipmentLosses) { writer = EquipmentLosses.new() }
+    fn hour(mut writer: EquipmentLosses, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let whole = hour.fresh || writer.rebuild
+        let pending = PendingLosses.new()
+        if whole { writer.read_run(hour, out)? }
+        let has_gap = hour.fresh && !hour.first && writer.last is .Some(last) && last.saturating_add(1) < hour.hour && writer.since.counted_from.is_some() && writer.since.withheld.is_none()
+        if has_gap && writer.last is .Some(last) { writer.since.lack(last + 1) }
+        let is_moved = whole || derived.kit.countries_moved(hour)
+        let recount = Recount { is_all: hour.fresh, slots: .None }
+        if is_moved {
+            let before = std.mem.replace(mut writer.countries, derived.kit.Countries.default())
+            writer.read_identities(hour)
+            if !hour.fresh { recount.slots = .Some(writer.moved_slots(before)) }
+            writer.tell_countries(mut pending, mut out)
+        }
+        let turned = game.time.month_bucket(hour.hour) != game.time.month_bucket(hour.hour.saturating_sub(1))
+        writer.read_combat(hour, recount, whole, turned, mut pending, mut out)?
+        let (state, drain) = writer.read_destroyed(hour, out, mut pending)?
+        if has_gap {
+            state |= LOST_STATE
+            drain = if drain.is_empty() { LOST } else { "$LOST; $drain" }
+        }
+        writer.tell_ships(hour, recount, mut out)?
+        writer.count_convoys(hour, whole, mut pending)?
+        writer.count_lent(hour, whole, mut pending)?
+        writer.read_land(hour, is_moved, mut pending)
+        pending.tell_totals(mut out)
+        writer.tell_coverage(hour, pending, mut out)
+        writer.tell_run(hour, drain, state, mut out)
+        writer.rebuild = false
+        writer.last = .Some(hour.hour)
+    }
+    fn save(writer: EquipmentLosses, mut out: std.bytes.Bytes) {
+        for hour in [writer.last, writer.lend_read] { record.codec.push_varint_u64(mut out, if hour is .Some(known) { known.to_u32().to_u64() + 1 } else { 0 }) }
+        out.push_byte((if writer.has_convoys { 1u8 } else { 0 }) | (if writer.has_lent { 2u8 } else { 0 }))
+        let convoys = writer.convoys.keys_view().to_vec()
+        convoys.sort_unstable()
+        record.codec.push_varint_u64(mut out, convoys.len())
+        for key in convoys {
+            derived.kit.put_key(mut out, key)
+            record.codec.push_varint_u64(mut out, (writer.convoys.lookup(key) ?? 0).to_u32().to_u64())
+        }
+        let lent = writer.lent.keys_view().to_vec()
+        lent.sort_unstable()
+        record.codec.push_varint_u64(mut out, lent.len())
+        for key in lent {
+            derived.kit.put_key(mut out, key)
+            record.codec.push_varint_u64(mut out, (writer.lent.lookup(key) ?? 0).to_u64())
+        }
+        put_numbers(mut out, writer.unresolved)
+        put_numbers(mut out, writer.unresolved_combat)
+    }
+    fn load(mut writer: EquipmentLosses, bytes: [u8]) fails { record.Invalid } {
+        writer = EquipmentLosses.new()
+        let at: u64 = 0
+        writer.last = take_counted_hour(bytes, mut at)?
+        writer.lend_read = take_counted_hour(bytes, mut at)?
+        let seen = record.columnar.leaf.take_byte(bytes, mut at)?
+        writer.has_convoys = seen & 1 != 0
+        writer.has_lent = seen & 2 != 0
+        for _ in 0..derived.kit.take_count(bytes, mut at, "EquipmentLosses' state counts more convoy rows than it holds")? {
+            let key = derived.kit.take_key(bytes, mut at)?
+            let count = record.columnar.leaf.take_varint(bytes, mut at)?
+            if count > 0xffff_ffff { fail record.Invalid { why: "A convoy count past 32 bits" } }
+            let _ = writer.convoys.put(key, count.to_u32().to_i32())
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, "EquipmentLosses' state counts more lend-lease pools than it holds")? {
+            let key = derived.kit.take_key(bytes, mut at)?
+            let _ = writer.lent.put(key, record.columnar.leaf.take_varint(bytes, mut at)?.to_i64())
+        }
+        writer.unresolved = take_numbers(bytes, mut at)?
+        writer.unresolved_combat = take_numbers(bytes, mut at)?
+        record.columnar.leaf.finish(bytes, at)?
+        writer.rebuild = true
+    }
+    fn prime(mut writer: EquipmentLosses, hour: derived.kit.Hour) {
+        writer.read_identities(hour)
+        writer.listed = .None
+        if hour.is_complete(.SunkShips) { writer.listed = (try writer.read_sunk(hour)).ok() }
+    }
+}
+
+priv fn put_numbers(mut out: std.bytes.Bytes, numbers: Set<u32>) {
+    let sorted = numbers.items_view().to_vec()
+    sorted.sort_unstable()
+    record.codec.push_varint_u64(mut out, sorted.len())
+    for number in sorted { record.codec.push_varint_u64(mut out, number.to_u64()) }
+}
+
+priv fn take_numbers(bytes: [u8], mut at: u64) -> Set<u32> fails { record.Invalid } {
+    let numbers: Set<u32> = Set.new()
+    for _ in 0..derived.kit.take_count(bytes, mut at, "EquipmentLosses' state counts more raw countries than it holds")? { let _ = numbers.insert(record.columnar.leaf.take_varint_u32(bytes, mut at)?) }
+    numbers
+}
+
+/// An hour that is saved as one more than itself, or as 0 for none.
+priv fn take_counted_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } {
+    let held = record.columnar.leaf.take_varint(bytes, mut at)?
+    if held == 0 { return .None }
+    if held - 1 > 0xffff_ffff { fail record.Invalid { why: "EquipmentLosses' state names an hour past 32 bits" } }
+    .Some((held - 1).to_u32().to_i32())
+}

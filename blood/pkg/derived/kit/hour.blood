@@ -100,7 +100,8 @@ pub fn Hour.text_in(hour: Hour, rows: record.columnar.table.Table, slot: u64, co
     if rows.value(slot, column) is .Text(id) { hour.text(id) } else { .None }
 }
 
-/// A row with the columns of `mask`. The others are blank.
+/// A row with the columns of `mask`. The others are blank. A refusal doesn't say in which row and column: the Rust app's
+/// recorder keeps these words only for what the collector reads.
 pub fn Hour.row<T: record.rows.Row>(hour: Hour, rows: record.columnar.table.Table, slot: u64, mask: u64) -> T from {} fails { record.Invalid } {
     let cells = record.rows.Cells.new()
     for column in 0..rows.columns.len() {
@@ -119,7 +120,11 @@ pub fn Hour.row<T: record.rows.Row>(hour: Hour, rows: record.columnar.table.Tabl
             .List(bytes) => cells.push_bytes(bytes)
         }
     }
-    record.rows.row_from_cells<T>(rows.key(slot), mask & record.rows.full_mask(rows.columns.len()), cells)?
+    let row: T = record.rows.blank_row(rows.key(slot))?
+    record.rows.Row.take_cells(mut row, mask & record.rows.full_mask(rows.columns.len()), cells)?
+    record.rows.Row.settle(mut row)
+    record.rows.Row.check_read(row, mask & record.rows.full_mask(rows.columns.len()))?
+    row
 }
 
 /// The row of a key, if the table has it.
