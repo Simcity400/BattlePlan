@@ -69,11 +69,21 @@ priv fn compared(observed: Vec<u8>, expected: str) -> Option<Folders> needs { st
     if here == there { .None } else { .Some(.Different) }
 }
 
-/// The folder at a path, whatever way leads to it. `.None` when there is none.
-pub fn mount_folder(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+/// A folder on the disk, whatever way led to it.
+@derive(Eq)
+pub enum Folder {
+    Numbered(std.sys.FileId)
+    /// On a drive that gives its files no 128-bit numbers, such as one with exFAT. It has no links either, so its folders
+    /// have one path each, which Windows reads in upper and lower case alike.
+    Named(str)
+}
+/// The folder at a path. `.None` when there is none.
+pub fn mount_folder(path: str) -> Option<Folder> needs { std.sys.Fs } {
     let .Some(real) = (try std.path.resolve(path)).ok() else { return .None }
     let .Some(found) = (try std.sys.Fs.stat(real)).ok() else { return .None }
-    if found.kind is .Dir { found.file_id() } else { .None }
+    if found.kind is .Dir {} else { return .None }
+    if found.file_id() is .Some(number) { return .Some(.Numbered(number)) }
+    if mount_notation(real) is .Some(name) { .Some(.Named(game.text.lower(name))) } else { .None }
 }
 
 /// A path as the game writes it: forward slashes, no prefix for long paths, no slash at the end but for a root.

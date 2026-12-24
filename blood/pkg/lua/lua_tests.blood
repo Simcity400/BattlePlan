@@ -84,6 +84,15 @@ test "a table finds each kind of key, and equal numbers are one key" {
     assert tables.raw_get(table, .Table(table)).is_nil() && tables.raw_get(table, .Number(std.f64.NAN)).is_nil()
 }
 
+test "a number is an integer where an i64 holds it exactly" {
+    provide { Native } {
+        let global = left_by("NDefines = { A = { edge = 2^63, below = -2^63, under = -2^63 - 2048, whole = 3.0, zero = -0.0, half = 0.5 } }")?
+        assert asked(global, "A", "edge") == shown(.Number(9223372036854775808.0)) && asked(global, "A", "below") == "-9223372036854775808"
+        assert asked(global, "A", "under") == shown(.Number(-9223372036854777856.0)) && asked(global, "A", "whole") == "3"
+        assert asked(global, "A", "zero") == "bits 9223372036854775808" && asked(global, "A", "half") == shown(.Number(0.5))
+    }
+}
+
 // A search through all entries for each new one would take hours here.
 test "a million numbered entries are no more work each than ten" {
     provide { Native } {
@@ -124,6 +133,41 @@ test "a script ends at its last step and at its memory limit, whatever it catche
         let memory = Limits { memory_bytes: 4194304 }
         assert failure_of("local t = {} while true do t[#t + 1] = {} end", memory) == "memory error: not enough memory"
         assert failure_of("local t = {} for i = 1, 1000 do t[i] = {} end", memory) == "nothing"
+        // Once Lua has collected, it holds as much as in the Rust app, where mlua keeps some of it.
+        let global = left_by("collectgarbage() collectgarbage() NDefines = { A = { held = collectgarbage(\"count\") * 1024 } }")?
+        assert asked(global, "A", "held") == "24573"
+    }
+}
+
+// Lua may collect at any step of ours, also at the first, before anything is asked of the script. Each padding moves that
+// place by a few bytes; Linux needs longer ones, because its `string.rep` leaves no pieces behind. An error that gets
+// past `lua_pcall` ends the whole program.
+test "an error in a finalizer comes back as a failure, wherever Lua collects" {
+    provide { Native } {
+        let fine: u64 = 0
+        let failed: u64 = 0
+        let failed_later: u64 = 0
+        for step in 0u64..500 {
+            let script = Script.new(Limits {})?
+            defer script.close()
+            let has_run = false
+            try {
+                script.run("test.lua", std.bytes.of_str("""
+                    NDefines = {}
+                    local p = newproxy(true)
+                    getmetatable(p).__gc = function() error("no way to end") end
+                    collectgarbage("setpause", 110) collectgarbage("setstepmul", 0) collectgarbage()
+                    local padding = string.rep("x", ${step * 8})
+                    """))?
+                has_run = true
+                let _ = script.global("NDefines")?
+                fine += 1
+            } catch { Error { why } => {
+                assert why.contains("no way to end\nstack traceback:")
+                if has_run { failed_later += 1 } else { failed += 1 }
+            } }
+        }
+        assert fine > 0 && failed > 0 && failed_later > 5
     }
 }
 
@@ -138,9 +182,16 @@ test "a key that a table doesn't have is asked of its metatable" {
             setmetatable(loop, { __index = behind("Loop", loop) })
             behind("Number", 0.5)
             behind("Function", function() return 1 end)
+            local last = { name = 3 }
+            for tables = 2, 101 do
+                last = setmetatable({}, { __index = last })
+                if tables == 100 then NDefines.Deep = last end
+            end
+            NDefines.Deeper = last
             """)?
         assert asked(global, "Table", "own") == "1" && asked(global, "Table", "name") == "2" && asked(global, "Table", "none") == "nil"
         assert asked(global, "Loop", "name") == "runtime error: loop in gettable$traceback"
+        assert asked(global, "Deep", "name") == "3" && asked(global, "Deeper", "name") == "runtime error: loop in gettable$traceback"
         assert asked(global, "Number", "name") == "runtime error: attempt to index a number value$traceback"
         assert asked(global, "Function", "own") == "1"
         assert asked(global, "Function", "name") == "runtime error: only the script can tell what 'name' is"

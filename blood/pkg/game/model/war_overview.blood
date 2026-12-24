@@ -192,7 +192,7 @@ pub fn World.score(world: World, country: u32) -> (u8, i32) fails { game.Refused
 /// The war that names the whole blob. `orders` gets every comparison the choice rested on.
 pub fn World.representative(world: World, blob: Blob, pairs: [(u32, u32)], mut orders: Vec<ScoreOrder>) -> (u32, u32) fails { game.Refused } {
     let oldest = oldest_war(world, blob, pairs)?
-    let original = relation_of(world, oldest)
+    let original = relation_of(world, oldest)?
     let major_first = world.score(original.first_country)?.0 != 0
     let major_second = world.score(original.second_country)?.0 != 0
     if major_first && major_second { return oldest }
@@ -228,23 +228,28 @@ pub fn World.representative(world: World, blob: Blob, pairs: [(u32, u32)], mut o
     }
     oldest
 }
-priv fn relation_of(world: World, war: (u32, u32)) -> Relation { world.relations.get(war) ?? Relation { first_country: war.0, second_country: war.1, start_hour: 0, first_was_instigator: 0 } }
+/// Rust stops where a pair has no relation, or names a country that is not on its side of the blob.
+priv fn relation_of(world: World, war: (u32, u32)) -> Relation fails { game.Refused } {
+    let .Some(relation) = world.relations.get_view(war) else { fail game.Refused { why: "Not recorded: war overview relation of country slots ${war.0} and ${war.1}" } }
+    relation
+}
 /// The first war to begin; of several the one whose countries stand first in the blob.
 priv fn oldest_war(world: World, blob: Blob, pairs: [(u32, u32)]) -> (u32, u32) fails { game.Refused } {
     let best: Option<((i32, u64, u64), (u32, u32))> = .None
     for war in pairs {
-        let at_first = place_in(blob.first, war.0)
-        let turned = at_first is .None
-        let key = (relation_of(world, war).start_hour, (if turned { place_in(blob.first, war.1) } else { at_first }) ?? std.u64.MAX, place_in(blob.second, if turned { war.0 } else { war.1 }) ?? std.u64.MAX)
+        let turned = !blob.first.contains(war.0)
+        let start_hour = relation_of(world, war)?.start_hour
+        let first = place_in(blob.first, if turned { war.1 } else { war.0 })?
+        let key = (start_hour, first, place_in(blob.second, if turned { war.0 } else { war.1 })?)
         if best is .Some(held) && !(std.Ord.cmp(key, held.0) is .Less) { continue }
         best = .Some((key, war))
     }
     let .Some(found) = best else { fail game.Refused { why: "Not recorded: blob has no active representative" } }
     found.1
 }
-priv fn place_in(side: [u32], country: u32) -> Option<u64> {
-    for at in 0..side.len() { if side[at] == country { return .Some(at) } }
-    .None
+priv fn place_in(side: [u32], country: u32) -> u64 fails { game.Refused } {
+    for at in 0..side.len() { if side[at] == country { return at } }
+    fail game.Refused { why: "Not recorded: war overview side of country slot $country" }
 }
 @derive(Copy)
 priv struct Ranked { country: u32, major: u8, size: i32 }
