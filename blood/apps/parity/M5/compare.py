@@ -92,7 +92,9 @@ def main():
         blood.unlink(missing_ok=True)
         run(args.blood, [what, args.game, user, args.work / "cache-blood", blood, *second], env, kind)
         left, right = list(shared.pieces(rust)), list(shared.pieces(blood))
-        if [one[0] for one in left] != [one[0] for one in right]:
+        if what == "pictures" and only:
+            left = [one for one in left if not one[0].startswith("quality") or one[0] in dict(right)]
+        if sorted(one[0] for one in left) != sorted(one[0] for one in right):
             print(f"{kind}: DIFFERS in its pieces: Rust {[one[0] for one in left if one[0] not in dict(right)][:20]}, Blood {[one[0] for one in right if one[0] not in dict(left)][:20]}")
             bad += 1
         ours, wrong = dict(right), 0

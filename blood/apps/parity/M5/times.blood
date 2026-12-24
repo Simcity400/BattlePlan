@@ -86,7 +86,7 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
     let (whole, first): (Vec<u64>, Vec<u64>) = ([], [])
     let writes = map.base.Writes {}
     let from_ = asked.camera.center[0]
-    let taken: u64 = 0
+    let (taken, unfit): (u64, u64) = (0, 0)
     let (heard, events, finished): (Heard, Vec<map.ground.EffectEvent>, Vec<u32>) = (Heard {}, [], [])
     for turn in 0..PICTURES {
         let clock = 5.0f32 + turn.to_f32() / 60.0f32
@@ -104,11 +104,12 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
         for frame in mut asked.frames { frame[59] = clock.to_bits() }
         shown.prepare(snow, mut writes)
         while asked.frames.len() < asked.copies.len() { asked.frames.push(asked.frames[0].clone()) }
-        prepare(bench, card, passes, parts, mut views, asked, mut writes)?
-        bind(bench, card, passes, parts, mut views, asked, own, own.shadow.view_) catch {
+        let anew = prepare(bench, card, passes, parts, mut views, asked, mut writes)?
+        let tied = bind(bench, card, passes, parts, mut views, asked, own, own.shadow.view_) catch {
             shade.ShaderFault { why } => fail wgpu.CardFault { why }
             wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
         }
+        if turn >= PICTURES / 2 && (anew || tied) { unfit += 1 }
         first.push(sys.process.Native.thread_cycles() - begun)
         let piece = ring.take(card, writes.size())?
         let encoder = card.encoder()
@@ -125,5 +126,5 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
     prepared.sort()
     let what = match goes { .Rests => "rests", .Pans => "pans", .Drags => "drags" }
     let (trees, buckets) = views.trees.counted()
-    "height ${asked.camera.height.to_i32()} $what: middle ${settled[settled.len() / 2] / 1000}, longest ${settled[settled.len() - 1] / 1000}, prepared and tied ${prepared[prepared.len() / 2] / 1000} thousand cycles, ${views.ground.squares()} squares, $trees trees in $buckets draws, $taken_now allocations in ${PICTURES / 2} pictures"
+    "height ${asked.camera.height.to_i32()} $what: middle ${settled[settled.len() / 2] / 1000}, longest ${settled[settled.len() - 1] / 1000}, prepared and tied ${prepared[prepared.len() / 2] / 1000} thousand cycles, ${views.ground.squares()} squares, $trees trees in $buckets draws, $taken_now allocations and $unfit times other commands in ${PICTURES / 2} pictures"
 }

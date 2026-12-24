@@ -303,4 +303,5 @@ def times():
         out.u(1)
         out.lights([light(draw, camera[0], camera[1] + 60) for _ in range(12)])
         out.u(0)
+    out.u(0)
     return out.bytes

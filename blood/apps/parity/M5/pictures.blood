@@ -326,8 +326,9 @@ fn Input.matrix(mut input: Input) -> [[f32; 4]; 4] {
     out
 }
 
-/// Prepares a picture: everybody's constants and writes. Whether particles are drawn.
-fn prepare(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mut views: Views, asked: Asked, mut writes: map.base.Writes) needs { All } fails { wgpu.CardFault } {
+/// Prepares a picture: everybody's constants and writes. Whether commands that were finished before it would no longer fit.
+fn prepare(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mut views: Views, asked: Asked, mut writes: map.base.Writes) -> bool needs { All } fails { wgpu.CardFault } {
+    let changed = false
     views.constants.begin()
     for frame in asked.frames { let _ = views.constants.add(frame) }
     views.constants.frames = 0
@@ -339,16 +340,25 @@ fn prepare(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mu
     views.constants.behind_borders_known = if asked.behind.len() == 4 { 16 } else { 24 }
     let seen = map.ground.Seen { camera: asked.camera, size: asked.size, copies: asked.copies, shadows: asked.shadows }
     let given = map.ground.GroundGiven { ground: parts.ground, relief: parts.relief, heights: bench.basis.heights().values, seen, water_clock: asked.water_clock }
-    let _ = views.ground.prepare(given, card, mut views.constants, mut writes)?
+    if views.ground.prepare(given, card, mut views.constants, mut writes)? { changed = true }
     let nothing = map.ground.Coverage {}
-    let _ = views.ground.prepare_hatch(if asked.wanted & HATCH != 0 { parts.coverage } else { nothing }, parts.grid, given, card, mut views.constants, mut writes)?
-    let _ = views.trees.prepare(parts.trees, seen, mut views.constants)
-    if asked.wanted & PARTICLES != 0 { let _ = views.particles.prepare(mut views.weather, parts.weather, parts.relief, opening(bench, card, passes, views.quality), asked.camera, asked.size, mut views.constants, mut writes)? }
+    if views.ground.prepare_hatch(if asked.wanted & HATCH != 0 { parts.coverage } else { nothing }, parts.grid, given, card, mut views.constants, mut writes)? { changed = true }
+    if views.trees.prepare(parts.trees, seen, mut views.constants) { changed = true }
+    if asked.wanted & PARTICLES != 0 { if views.particles.prepare(mut views.weather, parts.weather, parts.relief, opening(bench, card, passes, views.quality), asked.camera, asked.size, mut views.constants, mut writes)? { changed = true } }
     views.constants.settle(card, mut writes)?
+    changed
 }
 
-/// Ties what the passes read.
-fn bind(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mut views: Views, asked: Asked, own: Canvases, lit: wgpu.TextureView) needs { All } fails { shade.ShaderFault, wgpu.CardFault } {
+/// What was prepared last never reached the card.
+fn lost(mut views: Views) {
+    views.constants.lost()
+    views.lights.lost()
+    views.ground.lost()
+}
+
+/// Ties what the passes read. Whether anything was tied anew.
+fn bind(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mut views: Views, asked: Asked, own: Canvases, lit: wgpu.TextureView) -> bool needs { All } fails { shade.ShaderFault, wgpu.CardFault } {
+    let changed = false
     let none = parts.relief.picture(.Nothing).view_
     let pictures = map.ground.ViewPictures {
         snow_mud: parts.hour[0].view_, unknown: parts.hour[1].view_, fog: parts.hour[2].view_, first: parts.hour[3].view_, second: parts.hour[4].view_, stripes: parts.hour[5].view_
@@ -357,18 +367,25 @@ fn bind(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mut v
     }
     let seen = map.ground.Seen { camera: asked.camera, size: asked.size, copies: asked.copies, shadows: asked.shadows }
     let given = map.ground.GroundGiven { ground: parts.ground, relief: parts.relief, heights: bench.basis.heights().values, seen, water_clock: asked.water_clock }
-    let _ = views.ground.bind(given, passes, pictures, views.constants, card)?
-    let _ = views.ground.bind_hatch(given, pictures, views.constants, card)?
-    let _ = views.trees.bind(parts.trees, parts.relief, seen, passes, pictures, views.constants, card)?
+    if views.ground.bind(given, passes, pictures, views.constants, card)? { changed = true }
+    if views.ground.bind_hatch(given, pictures, views.constants, card)? { changed = true }
+    if views.trees.bind(parts.trees, parts.relief, seen, passes, pictures, views.constants, card)? { changed = true }
     if asked.wanted & PARTICLES != 0 { views.particles.bind(parts.weather, parts.relief, passes, pictures, views.constants, card)? }
+    changed
 }
 
 priv fn draw(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, mut views: Views, asked: Asked, own: Canvases, mut ring: wgpu.Ring, mut shots: Shots) needs { All } fails { wgpu.CardFault } {
     let writes = map.base.Writes {}
-    prepare(bench, card, passes, parts, mut views, asked, mut writes)?
+    // Every second picture is prepared once in vain, as when a frame fails: the next one has to bring everything.
+    if shots.turn % 2 == 1 {
+        let _ = prepare(bench, card, passes, parts, mut views, asked, mut writes)?
+        writes.forget()
+        lost(mut views)
+    }
+    let _ = prepare(bench, card, passes, parts, mut views, asked, mut writes)?
     let lit = canvas(card, [1, 1], map.base.SHADOW_FORMAT, 1, wgpu.TextureUsage.TEXTURE_BINDING)?
     defer lit.release()
-    bind(bench, card, passes, parts, mut views, asked, own, lit.view_) catch {
+    let _ = bind(bench, card, passes, parts, mut views, asked, own, lit.view_) catch {
         shade.ShaderFault { why } => fail wgpu.CardFault { why }
         wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
     }
