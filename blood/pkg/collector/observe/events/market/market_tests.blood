@@ -648,7 +648,11 @@ test "numbers go on where the recording ends, and never run out unseen" {
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn see_without_memory(spot: Spot, is_after: bool, mut seen: collector.observe.events.feed.Seen) -> bool needs { Seeing } { act(spot, is_after, mut seen) }
-priv layer Counting(): collector.observe.events.notes.Telling { fn tell(_fields: [u64; 6]) { } }
+/// Whoever calls, what is told is the market's.
+priv layer Counting(): collector.observe.events.notes.Telling {
+    fn tell(_fields: [u64; 6]) { assert false }
+    fn tell_as(hook: u32, _fields: [u64; 6]) { assert collector.timing.Hook.of(hook).family() == .MarketChanges }
+}
 test "a hook takes no memory" {
     let yard = made()
     let _ = provide { collector.memory.Keeping } { collector.memory.prepare_texts() }

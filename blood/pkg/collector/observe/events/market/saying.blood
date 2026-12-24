@@ -62,8 +62,10 @@ struct Head { what: What, kind: u8 = 0, flags: u8 = 0, count: u32 = 0, root: Roo
 
 fn tell(head: Head) needs { collector.observe.events.notes.Telling } {
     let first = std.arena.Ordinal.index(head.what) | head.kind.to_u64() << 8 | head.flags.to_u64() << 16 | head.count.to_u64() << 32
-    collector.observe.events.notes.Telling.tell([first, head.root.id, head.root.country.to_u64() | head.root.partner.to_u64() << 32, head.root.hour.to_u32().to_u64(), head.first, head.second])
+    collector.observe.events.notes.Telling.tell_as(teller(), [first, head.root.id, head.root.country.to_u64() | head.root.partner.to_u64() << 32, head.root.hour.to_u32().to_u64(), head.first, head.second])
 }
+/// The hook that all events of the market are told by, also when a hook of politics has seen them (`country_reset`).
+pub fn teller() -> u32 { std.arena.Ordinal.index<collector.timing.Hook>(.AgreementAmended).to_u32() }
 priv const NO_ROOM: str = "no memory for what a hook of the market saw"
 fn tell_noted(head: Head, mut note: collector.observe.events.notes.Note) needs { Seeing } fails { engine.memory.Refused } {
     let .Some(kept) = note.close() else { return refused(NO_ROOM)? }

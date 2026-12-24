@@ -18,7 +18,7 @@ def run(who, script):
 
 
 for script in sys.argv[4:]:
-    print(script)
+    print(script, flush=True)
     found = [(run("rust", script), run("ours", script)) for _ in range(rounds)]
     for kind in found[0][0]:
         times = found[0][0][kind][0]
@@ -27,4 +27,4 @@ for script in sys.argv[4:]:
         each = [min(pair[side][kind][1] / max(pair[side][kind][0], 1) for pair in found) / 1000 for side in (0, 1)]
         ratios = sorted((b[kind][1] / max(b[kind][0], 1)) / max(a[kind][1] / max(a[kind][0], 1), 1e-9) for a, b in found)
         heap = [f"{pair[kind][2] / max(pair[kind][0], 1):.1f} allocations, {pair[kind][3] / max(pair[kind][0], 1) / 1024:.1f} KiB" for pair in found[0]]
-        print(f"  {kind:6} {times:6} times  Rust {each[0]:9.2f} us ({heap[0]})  ours {each[1]:9.2f} us ({heap[1]})  ratio {ratios[0]:.2f} to {ratios[-1]:.2f}")
+        print(f"  {kind:6} {times:6} times  Rust {each[0]:9.2f} us ({heap[0]})  ours {each[1]:9.2f} us ({heap[1]})  ratio {ratios[0]:.2f} to {ratios[-1]:.2f}", flush=True)

@@ -14,10 +14,17 @@ namespace collector.observe.events.notes
 
 /// How a hook tells an event, at its place in the order of all events. In the game that is `Telling.Game`; whoever reads the game's lists in
 /// the same words, or compares, collects them.
-pub service Telling { fn tell(fields: [u64; 6]) }
+///
+/// `tell` tells it as an event of the hook that is under way. `tell_as` is for functions that hooks of other families call as well: the event
+/// belongs to the family of the hook that it names, whoever calls. A reader takes only the events of its own families.
+pub service Telling {
+    fn tell(fields: [u64; 6])
+    fn tell_as(hook: u32, fields: [u64; 6])
+}
 
 pub layer Telling.Game(hook: u32): Telling needs { collector.core.Words } {
     fn tell(fields: [u64; 6]) { collector.core.tell_event(hook, fields) }
+    fn tell_as(own: u32, fields: [u64; 6]) { collector.core.tell_event(own, fields) }
 }
 
 /// Keeps what is told, in order.
@@ -25,6 +32,7 @@ pub service Told { fn taken() -> Vec<[u64; 6]> }
 pub layer Telling.Collected(): Telling, Told {
     let events: Shared<Mutex<Vec<[u64; 6]>>> = Shared.new_mutex<Vec<[u64; 6]>>([])
     fn tell(fields: [u64; 6]) { Shared.with_mutex(events) { mut events => events.push(fields) } }
+    fn tell_as(_hook: u32, fields: [u64; 6]) { Shared.with_mutex(events) { mut events => events.push(fields) } }
     fn taken() -> Vec<[u64; 6]> { Shared.with_mutex(events) { mut events => std.mem.take(mut events) } }
 }
 
@@ -127,10 +135,26 @@ pub fn Note.close(mut note: Note) -> Option<u64> needs { collector.memory.Keepin
 /// A note as the reader takes it apart. Asking for more than was written is a mistake of ours and stops.
 pub struct Written { priv bytes: Vec<u8>, priv at: u64 }
 
+/// One that holds nothing yet. A reader of many notes keeps it and turns it to each (`turn_to`), so that they share their memory.
+pub fn Written.blank() -> Written { Written { bytes: [], at: 0 } }
 /// Opens a note, and pushes the pages it lies in, to be let go once the frame is staged.
 pub fn Written.open(note: u64, mut pages: Vec<u64>) -> Written needs { collector.memory.Keeping } {
-    let parts: Vec<Vec<u8>> = []
-    let next = note
+    let written = Written.blank()
+    written.turn_to(note, mut pages)
+    written
+}
+/// The same with the memory of the note before, which is gone. 0 is a note with nothing in it.
+pub fn Written.turn_to(mut written: Written, note: u64, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+    written.bytes.clear()
+    written.at = 0
+    if note == 0 { return }
+    collector.memory.push_kept(note, mut written.bytes)
+    pages.push(note)
+    let next = std.bytes.load_u64_le(written.bytes, 0)
+    // Nearly every note is one page, which is read where it lies.
+    written.at = 8
+    if next == 0 { return }
+    let parts: Vec<Vec<u8>> = [std.mem.take(mut written.bytes)]
     while next != 0 {
         let part: Vec<u8> = []
         collector.memory.push_kept(next, mut part)
@@ -138,9 +162,8 @@ pub fn Written.open(note: u64, mut pages: Vec<u64>) -> Written needs { collector
         next = std.bytes.load_u64_le(part, 0)
         parts.push(move part)
     }
-    let bytes: Vec<u8> = []
-    for i in 0..parts.len() { bytes.push_bytes(parts[parts.len() - 1 - i][8..]) }
-    Written { bytes: move bytes, at: 0 }
+    written.at = 0
+    for i in 0..parts.len() { written.bytes.push_bytes(parts[parts.len() - 1 - i][8..]) }
 }
 pub fn Written.is_over(written: Written) -> bool { written.at == written.bytes.len() }
 
@@ -161,16 +184,28 @@ pub fn Written.long(mut written: Written) -> u64 {
 pub fn Written.maybe_word(mut written: Written) -> Option<u32> { if written.flag() { .Some(written.word()) } else { .None } }
 pub fn Written.maybe_int(mut written: Written) -> Option<i32> { if written.flag() { .Some(written.int()) } else { .None } }
 
+/// Where something lies in a list that many share.
+@derive(Copy, Eq)
+pub struct Span { pub start: u64, pub length: u64 }
+/// Pushes a text to others and says where it lies. If it broke off, nothing of it stays there.
+pub fn Written.push_text(mut written: Written, mut texts: Vec<u8>) -> Span fails { engine.memory.Refused } {
+    let start = texts.len()
+    loop {
+        let some = written.word()
+        if some == ENDED { return Span { start, length: texts.len() - start } }
+        if some == BROKEN {
+            texts.truncate(start)
+            fail engine.memory.Refused { why: written.words() }
+        }
+        texts.push_bytes(written.bytes[written.at..written.at + some.to_u64()])
+        written.at += some.to_u64()
+    }
+}
 /// A text, or why it broke off.
 pub fn Written.text(mut written: Written) -> Vec<u8> fails { engine.memory.Refused } {
     let text: Vec<u8> = []
-    loop {
-        let some = written.word()
-        if some == ENDED { return text }
-        if some == BROKEN { fail engine.memory.Refused { why: written.words() } }
-        text.push_bytes(written.bytes[written.at..written.at + some.to_u64()])
-        written.at += some.to_u64()
-    }
+    let _ = written.push_text(mut text)?
+    text
 }
 /// Words of ours.
 pub fn Written.words(mut written: Written) -> str {

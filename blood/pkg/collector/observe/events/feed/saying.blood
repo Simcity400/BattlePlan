@@ -69,8 +69,10 @@ fn tell_bare(head: Head, note: u64) needs { collector.observe.events.notes.Telli
         fields[4] = at.owner.id.to_u64() | at.owner.instance.to_u64() << 32
         fields[5] = at.hour.to_u32().to_u64() | 1 << 32
     }
-    collector.observe.events.notes.Telling.tell(fields)
+    collector.observe.events.notes.Telling.tell_as(teller(), fields)
 }
+/// The hook that all events of the feed are told by, also when a hook of another family (wars and conferences, states, politics) has seen them.
+pub fn teller() -> u32 { std.arena.Ordinal.index<collector.timing.Hook>(.WarTied).to_u32() }
 /// Says that something couldn't be read, or wasn't as it has to be.
 pub fn refuse(why: str) needs { Seeing } {
     let note = collector.observe.events.notes.Note.new()

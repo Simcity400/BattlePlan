@@ -13,6 +13,9 @@
 /// `MarketEvents` is unavailable.
 namespace collector.observe.events.market
 
+/// The family whose events the market plays. Politics tells a country that is made anew with `country_reset`, by a hook of ours.
+pub const HEARS: [collector.timing.Family; 1] = [.MarketChanges]
+
 /// Which hooks stand. `market`: why ours don't, if so. `resets`: that of politics which calls `country_reset`. `variables`: those of the scripts' variables, behind the watch
 /// that `look` is given.
 pub struct Hooks { pub market: Option<str>, pub resets: bool, pub variables: bool }
@@ -68,7 +71,7 @@ pub fn Market.look(mut market: Market, at: At, events: [collector.core.Event], s
     market.counter.deliveries.clear()
     let steps: Vec<Step> = []
     for event in events {
-        if collector.timing.Hook.of(event.hook).family() != .MarketChanges { continue }
+        if collector.timing.Hook.of(event.hook).family() != HEARS[0] { continue }
         let (root, heard) = hear(event.fields, mut market.pages)
         if market.heard is .Some(last) { if event.number <= last { continue } }
         market.heard = .Some(event.number)
