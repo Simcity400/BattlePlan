@@ -227,7 +227,7 @@ fn fields(recording: &str, hours: &str, given: &str) -> io::Result<()> {
         let (run, hour) = line.split_once(' ').unwrap();
         let (run, hour): (u32, i32) = (run.parse().unwrap(), hour.trim().parse().unwrap());
         let span = *recorded.index.iter().find(|span| span.run.0 == run && span.first_hour <= hour && hour <= span.last_hour).unwrap();
-        let field = map_products::weather_field(&recorded.frame(&span, hour, &[TableId::WeatherRegions])?)?;
+        let field = map_products::display::weather_field(&recorded.frame(&span, hour, &[TableId::WeatherRegions])?)?;
         out.extend([hour as u32, field.kinds.len() as u32]);
         for (region, kind) in field.kinds.iter() { out.extend([*region, *kind as u32]) }
     }

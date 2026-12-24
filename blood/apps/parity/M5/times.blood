@@ -171,5 +171,5 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
     let what = match goes { .Rests => "rests", .Pans => "pans", .Drags => "drags" }
     let (trees, buckets) = views.trees.counted()
     let parts_told = [falling.told("weather"), flakes.told("snow"), laid.told("prepare"), tied.told("bind"), listed.told("record")]
-    "height ${asked.camera.height.to_i32()} $what: ${std.text.join(parts_told, ", ")}; ${views.ground.squares()} squares, $trees trees in $buckets draws, $pieces bytes, $unfit of ${PICTURES / 2} with other commands"
+    "height ${asked.camera.height.to_i32()} $what: ${std.text.join(parts_told.to_vec(), ", ")}; ${views.ground.squares()} squares, $trees trees in $buckets draws, $pieces bytes, $unfit of ${PICTURES / 2} with other commands"
 }
