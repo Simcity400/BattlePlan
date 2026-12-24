@@ -95,6 +95,8 @@ def main():
     changes = 0
     for path, text in texts.items():
         edits = []
+        # The icons of a scrollbar's limits are elements that lie in it.
+        knobs = [(start, text[start:end]) for _, key, start, end, _, outer in pairs(text) if key == b"name" and outer == b"scrollbartype"]
         siblings = [(end, text[start:end]) for _, key, start, end, _, outer in pairs(text) if key == b"name" and outer == b"windowtype"]
         # Without these two windows the app shows no map; an outer element of their name would take their place.
         names = [text[start:end] for _, key, start, end, *_ in pairs(text) if key == b"name" and text[start:end].strip(b'"') not in (b"unit_counter_navy", b"naval_combat_mapicon")]
@@ -105,8 +107,9 @@ def main():
                 continue
             if key is None and block in RARE and chance.randrange(8) == 0:
                 own = chance.choice(RARE[block])
+                near = [name for at, name in knobs if start < at < start + 1500] or names
                 if not {word.lower() for word in re.findall(rb"(\w+) =", own)} & keys(text, start):
-                    edits.append((start, end, b" " + b"".join(chance.choice(names) if part == b"NAME" else part for part in re.split(rb"(NAME)", own)) + b" "))
+                    edits.append((start, end, b" " + b"".join(chance.choice(near) if part == b"NAME" else part for part in re.split(rb"(NAME)", own)) + b" "))
                 continue
             if chance.randrange(100) >= SHARE[path.suffix]:
                 continue

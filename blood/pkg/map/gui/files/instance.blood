@@ -758,7 +758,7 @@ priv fn Instance.send_to(mut instance: Instance, window: Window, at: u64, index:
     offset
 }
 
-/// Tells what the last picture showed under the pointer.
+/// Tells what the last picture showed under the pointer, by the spots that its layout named: of elements with the same path that is the first.
 pub fn Instance.point(mut instance: Instance, pointed: Option<Pointed>, boxes: [Spot]) {
     if instance.pointed == pointed && instance.boxes.view_of() == boxes { return instance.wrote_same() }
     instance.wrote()

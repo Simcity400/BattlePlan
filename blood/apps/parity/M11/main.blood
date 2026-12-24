@@ -1,5 +1,5 @@
 /// `parity_m11 GAME USER CACHE TOLD OUT [SHOW]`  does what the file TOLD says, which reference/main.rs wrote, and writes one line for each
-/// step to OUT. With `cost` for SHOW it measures windows (cost.blood). Of a line that begins with SHOW all is written that the numbers behind it stand for.
+/// step to OUT. With `cost` for SHOW it measures windows (cost.blood), with `open` how long the interface's files take. Of a line that begins with SHOW all is written that the numbers behind it stand for.
 namespace parity_m11
 
 pub bundle All = { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, std.sys.Env, std.sys.Stdio, std.sys.Clock }
@@ -37,12 +37,7 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
     }
     let art = told.art()
     let costs = args.len() > 5 && args[5] == "cost"
-    if costs { opening_parts(layers.presentation(), viewports[1])? }
-    if costs { for what in ["windows", "sprites", "windows", "sprites"] {
-        let (begun, spent) = (std.sys.Clock.now(), sys.process.Native.process_ns())
-        if what == "windows" { let _ = map.gui.files.Windows.read(layers.presentation(), viewports[1])? } else { let _ = content.gui.native.resources.Registry.load_with_objects(layers.presentation())? }
-        std.sys.Stdio.eprintln("open $what ${(std.sys.Clock.now() - begun) / 1000} us, ${(sys.process.Native.process_ns() - spent) / 1000} us of all threads")
-    } }
+    if args.len() > 5 && args[5] == "open" { return opening(layers.presentation(), viewports[1])? }
     let interface = map.gui.files.Interface.read_at(layers.presentation(), viewports[if costs { 1 } else { 0 }])?
     let texts = content.texts.localisation.read(layers, "english")?
     if costs {
@@ -54,35 +49,4 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
     let play = Play { told, out: std.bytes.Bytes.new(), show: if args.len() > 5 { args[5].clone() } else { "" }, label: "", step: 0, dump: Dump { bytes: [], paths: Map.new() }, viewports }
     play.all(art, mut interface, layers.presentation(), texts)?
     std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(std.mem.replace(mut play.out, std.bytes.Bytes.new()))) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot write $path") }
-}
-
-priv fn took(what: str, begun: u64, spent: u64) needs { All } { std.sys.Stdio.eprintln("part $what ${(std.sys.Clock.now() - begun) / 1000} us, ${(sys.process.Native.process_ns() - spent) / 1000} us of all threads") }
-priv fn opening_parts(layers: content.layers.Layers, viewport: [i32; 2]) needs { All } fails { content.Failure } {
-    for _ in 0..2 { for (ending, what) in [(".gui", "gui"), (".gfx", "gfx")] {
-        let (begun, spent) = (std.sys.Clock.now(), sys.process.Native.process_ns())
-        let paths = content.layers.load_order("interface/", ending, layers.listed("interface/", ending)?)
-        took("$what listed", begun, spent)
-        let (begun2, spent2) = (std.sys.Clock.now(), sys.process.Native.process_ns())
-        let texts: Vec<Vec<u8>> = []
-        for read in move layers.read_paths(paths) { match read { .Ok(bytes) => texts.push(bytes), .Err(failure) => fail failure } }
-        took("$what read", begun2, spent2)
-        let (begun3, spent3) = (std.sys.Clock.now(), sys.process.Native.process_ns())
-        let total: u64 = 0
-        for text in texts { total += content.script.native.lex(text, .KeepMark).tokens.len() }
-        took("$what lexed, $total tokens", begun3, spent3)
-        let (begun4, spent4) = (std.sys.Clock.now(), sys.process.Native.process_ns())
-        if what == "gui" { for text in texts { let _ = content.gui.native.read_at(layers.words(), text, viewport) } } else {
-            let dynamic = content.gui.native.sprites.read_dynamic_tokens(layers)?
-            for text in texts { let _ = content.gui.native.sprites.read(layers.words(), text, dynamic) }
-        }
-        took("$what parsed on one thread", begun4, spent4)
-        if what == "gfx" {
-            let (begun5, spent5) = (std.sys.Clock.now(), sys.process.Native.process_ns())
-            let files = content.gui.native.sprites.read_object_layers(layers)?
-            took("objects read and parsed", begun5, spent5)
-            let (begun6, spent6) = (std.sys.Clock.now(), sys.process.Native.process_ns())
-            let _ = content.gui.native.resources.Registry.from_files(files)
-            took("registry made", begun6, spent6)
-        }
-    } }
 }
