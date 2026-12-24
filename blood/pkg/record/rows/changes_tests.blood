@@ -37,8 +37,8 @@ test "changes that fit no table are refused" {
     let old: Vec<SlotRow> = [slot(1, "a", 5)]
     // One change of slot 2 that names only its level; one of slot 1 that names no column, or a fourth; slot 3 deleted.
     assert refusal(old, b"\x01\x00\x00\x00\x02\x04\x02\x00\x00\x00\x00") == "inserted row requires every field"
-    assert refusal(old, b"\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00") == "delta field mask is empty or has unknown bits"
-    assert refusal(old, b"\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00") == "delta field mask is empty or has unknown bits"
+    assert refusal(old, b"\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00") == "invalid recorded delta mask"
+    assert refusal(old, b"\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00") == "invalid recorded delta mask"
     assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x03") == "delta deletes an absent key"
     assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x01") == "read"
     assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x80\x80\x80\x80\x10") == "row key exceeds native width"
@@ -82,10 +82,10 @@ test "what is not recorded is never written, and the refusal names the row and t
     let whole = [lacking(.Value(50), .Value(.Some(3)))]
     assert said(whole[0], []) == "written"
     assert said(lacking(.NotRecorded, .NotRecorded), []) == "row 64 column amount: missing or not recorded row field"
-    assert said(lacking(.Value(1), .NotRecorded), whole) == "row 64 column other: row fields not recorded"
+    assert said(lacking(.Value(1), .NotRecorded), whole) == "row 64 column other: missing or not recorded row field"
     // Also when only another column changed.
     let before = [lacking(.NotRecorded, .Value(.Some(3)))]
-    assert said(lacking(.NotRecorded, .Value(.None)), before) == "row 64 column amount: row fields not recorded"
+    assert said(lacking(.NotRecorded, .Value(.None)), before) == "row 64 column amount: missing or not recorded row field"
     let inside = lacking(.Value(50), .Value(.Some(3)))
     inside.part = .Value([.Value(1), .NotRecorded])
     assert said(inside, []) == "row 64 column scope.part: nested field not recorded"
@@ -132,5 +132,24 @@ test "a cell that a row can't take is named" {
     assert (try row_from_cells<LackingRow>(key, std.u64.MAX, cells)) is .Err(record.Invalid { why }) && why == "row 64 column note: uncatalogued absent row field"
     cells.states[1] = .Missing
     assert (try row_from_cells<LackingRow>(key, 14, cells)) is .Err(record.Invalid { why }) && why == "row 64 column scope.part: a missing cell in a bytes column"
+    // Columns that nobody asks for are not looked at, neither for the row nor for the name.
+    assert (try row_from_cells<LackingRow>(key, 12, cells)) is .Err(record.Invalid { why }) && why == "row 64 column note: uncatalogued absent row field"
     assert (try row_from_cells<LackingRow>(key, 5, cells)) is .Ok(_)
+}
+
+@derive(Eq, Row)
+@Row(key_bits: 32)
+struct RestoredRow {
+    @Row(key_shift: 0) id: u32
+    @Row(nested: true) supply: Recorded<record.tables.domains.land.DivisionSupplyFooter>
+}
+
+test "a value that older recordings hold no bytes for is written as none" {
+    let rows = [RestoredRow { id: 1, supply: .NotRecorded }]
+    assert Row.unrecorded(rows[0]) == 0
+    let out = std.bytes.Bytes.new()
+    put_rows(rows, mut out)?
+    assert out.view_of() == b"\x01\x00\x00\x00\x00"
+    let at: u64 = 0
+    assert take_rows<RestoredRow>(1, out, mut at)? == rows
 }

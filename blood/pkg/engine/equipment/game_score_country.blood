@@ -1,8 +1,23 @@
+/// The checks of the score's readers.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct GameScoreCountry {}
 
-pub fn GameScoreCountry.field<T: engine.memory.Raw>(pointer: u64, offset: u64, error: str) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn GameScoreCountry.read_slot_zero(countries: engine.memory.List) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn GameScoreCountry.vtable(pointer: u64, rva: exe.Rva, error: str) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn GameScoreCountry.field<T: engine.memory.Raw>(pointer: u64, offset: u64, error: str) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<T>(pointer.wrapping_add(offset)), error)?
+}
+
+pub fn GameScoreCountry.vtable(pointer: u64, rva: exe.Rva, error: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(rva), error)?
+    if pointer == 0 || engine.memory.read<u64>(pointer) != .Some(expected) { return refuse(error)? }
+}
+
+/// The country in the first slot of the list, which most lists leave empty.
+pub fn GameScoreCountry.read_slot_zero(countries: engine.memory.List) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot = countries.element(0, 8)
+    let pointer = need(if slot is .Some(at) { engine.memory.read<u64>(at) } else { .None }, "game score country slot zero pointer unreadable")?
+    if pointer == 0 { return .None }
+    GameScoreCountry.vtable(pointer, engine.country.Country.VTABLE_RVA, "game score country slot zero vtable mismatch")?
+    .Some(engine.memory.Country { pointer, canonical_slot: 0, id: GameScoreCountry.field<u32>(pointer, engine.country.Country.ID.offset, "game score country slot zero identity unreadable")? })
+}

@@ -8,7 +8,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln("parity_r2 DIR")
         return 2
     }
-    let seen = Seen { tables: 0, whole: 0, stored: 0, rows: 0, bytes: 0, differ: 0, odd: 0, hurt: 0, old: 0, unread: 0, refused: 0, said: std.bytes.Bytes.new() }
+    let seen = Seen { tables: 0, whole: 0, stored: 0, rows: 0, bytes: 0, differ: 0, odd: 0, hurt: 0, old: 0, unread: 0, kinder: 0, refused: 0, said: std.bytes.Bytes.new() }
     try {
         compare_all(args[0], mut seen)?
         compare_facts(args[0], mut seen)?
@@ -21,13 +21,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     }
     seen.said.push_str("${seen.tables} tables, ${seen.whole} rows, ${seen.stored} bytes: columns, whole, as changes and read back; ${seen.rows} of the rows as text, ${seen.bytes} letters\n")
     seen.said.push_str("${seen.odd} rows that may break a rule, ${seen.hurt} damaged tables: ${seen.refused} refused, all as in the Rust app unless said otherwise\n")
-    seen.said.push_str("${seen.old} rows without columns that older recordings lack: ${seen.unread} refused\n")
+    seen.said.push_str("${seen.old} rows without columns that older recordings lack: ${seen.unread} refused, and ${seen.kinder} by the Rust app alone (StateResistance: hover, modifier_sources, map)\n")
     seen.said.push_str("${seen.differ} differ\n")
     std.sys.Stdio.write_out(seen.said) catch { std.sys.IoError { .. } => return 1 }
     if seen.differ == 0 && seen.tables == 434 { 0 } else { 1 }
 }
 
-pub struct Seen { pub tables: u64, pub whole: u64, pub stored: u64, pub rows: u64, pub bytes: u64, pub differ: u64, pub odd: u64, pub hurt: u64, pub old: u64, pub unread: u64, pub refused: u64, pub said: std.bytes.Bytes }
+pub struct Seen { pub tables: u64, pub whole: u64, pub stored: u64, pub rows: u64, pub bytes: u64, pub differ: u64, pub odd: u64, pub hurt: u64, pub old: u64, pub unread: u64, pub kinder: u64, pub refused: u64, pub said: std.bytes.Bytes }
 
 /// Nothing after this place was compared.
 priv fn Seen.stop(mut seen: Seen, why: str) {
@@ -162,6 +162,13 @@ priv fn compare_damage<T: record.rows.Row + R2Text>(name: str, folder: str, mut 
     if wrong != 0 { seen.differ += 1 }
 }
 
+/// A refusal without the row and the column, which the Rust app names only while it records. parity_r1 compares those.
+priv fn unplaced(why: str) -> str {
+    if !why.starts_with("row ") { return why.clone() }
+    let at = why.find_from(": ", 4) catch { std.NotFound {} => return why.clone() }
+    why[at + 2..].clone()
+}
+
 /// Rows as an older recording holds them, which lacks some of their columns: refused with the words of the Rust app, or taken as there.
 priv fn compare_old<T: record.rows.Row + R2Text>(name: str, folder: str, mut seen: Seen) needs { std.sys.Fs } fails { record.Invalid, std.Malformed, std.sys.IoError } {
     let file = std.sys.Fs.read("$folder/$name.old")?
@@ -173,6 +180,10 @@ priv fn compare_old<T: record.rows.Row + R2Text>(name: str, folder: str, mut see
     let stored = record.codec.take(file, mut at, length)?
     let read: u64 = 0
     let rows: Vec<T> = record.rows.take_rows(count, stored, mut read)?
+    // The Rust app gave these three columns a codec by hand and forgot the answer for a recording that lacks them, so it refuses the
+    // whole table. We say "not recorded", as both do for every other such column. Every released recording has the three.
+    let by_hand: u64 = if name == "StateResistance" { 0x1c0 } else { 0 }
+    let kinder: u64 = 0
     let told: u64 = 0
     let wrong: u64 = 0
     while at < file.len() {
@@ -185,9 +196,17 @@ priv fn compare_old<T: record.rows.Row + R2Text>(name: str, folder: str, mut see
                 said = "read "
                 R2Text.put(row, mut said)
             }
-            .Err(refused) => said = if refused.why == "uncatalogued absent row field" { "refused absent" } else { "refused ${refused.why}" }
+            .Err(refused) => {
+                let why = unplaced(refused.why)
+                said = if why == "uncatalogued absent row field" { "refused absent" } else { "refused $why" }
+            }
         }
         if said.starts_with("refused") { seen.unread += 1 }
+        if lacking & by_hand == lacking && lines[told] == "refused absent" && said.starts_with("read ") {
+            kinder += 1
+            told += 1
+            continue
+        }
         if said != lines[told] {
             wrong += 1
             if wrong <= 3 { seen.said.push_str("$name, older row $told without $lacking\n  Rust  ${cut(lines[told], 0)}\n  Blood ${cut(said, 0)}\n") }
@@ -195,7 +214,8 @@ priv fn compare_old<T: record.rows.Row + R2Text>(name: str, folder: str, mut see
         told += 1
     }
     seen.old += told
-    if wrong != 0 { seen.differ += 1 }
+    seen.kinder += kinder
+    if wrong != 0 || kinder != by_hand.popcount() { seen.differ += 1 }
 }
 
 priv fn checked_rows<T: record.rows.Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {} fails { record.Invalid } {

@@ -1,0 +1,61 @@
+/// What a place on a sheet does when it is pressed, and what is spoken of it. The interface runs acts and hands spoken
+/// nodes to screen readers and scripts; everything that is drawn only names them.
+namespace draw.acts
+
+/// Every unit with controls of its own adds one case here, which holds a type from its own file in this folder.
+@derive(Eq)
+pub enum Act {
+    /// The key of the place says enough: whoever owns the sheet looks it up.
+    Named
+    /// The same as pressing the place with this key, as the flag of a row does what its row does.
+    LikePlace(draw.marks.Key)
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Role { Table, Row, Cell, ColumnHeader, List, ListItem, Chart, Series, Point, Group, Label, Image, Button, Region, Status, Alert }
+
+/// A value as it is printed and as it is read out.
+@derive(Eq)
+pub struct SpokenValue { pub printed: str, pub spoken: str }
+
+@derive(Copy, Eq)
+pub enum Grid {
+    Table { rows: u32, columns: u32, tree: bool }
+    Row { index: u32, level: Option<u32>, expanded: Option<bool> }
+}
+
+/// The hour a node speaks of.
+@derive(Copy, Eq)
+pub enum SpokenHour {
+    /// The one of the node it belongs to.
+    Inherited
+    At(i32)
+    /// The one the sheet shows, whichever that is.
+    Clock
+}
+
+/// One spoken node. `bounds` lies on the slot the node is said in.
+@derive(Eq)
+pub struct Said {
+    pub key: draw.marks.Key
+    pub role: Role
+    pub bounds: draw.marks.Rect
+    pub name: str = ""
+    pub value: Option<SpokenValue> = .None
+    pub hour: SpokenHour = .Inherited
+    pub grid: Option<Grid> = .None
+    pub pressed: Option<bool> = .None
+    pub label: Option<str> = .None
+}
+/// The node with every "not recorded" sign in it as a word.
+pub fn Said.in_words(move said: Said) -> Said {
+    // Almost no text holds a sign, and those that hold none are left as they are.
+    if draw.text.holds_unrecorded(said.name) { said.name = draw.text.in_words(said.name) }
+    if said.label is .Some(label) && draw.text.holds_unrecorded(label) { said.label = .Some(draw.text.in_words(label)) }
+    if said.value is .Some(value) && draw.text.holds_unrecorded(value.spoken) { said.value = .Some(SpokenValue { printed: value.printed.clone(), spoken: draw.text.in_words(value.spoken) }) }
+    said
+}
+
+/// A node of a settled sheet: on the screen, with the hour it speaks of and its parent's place in the list.
+@derive(Eq)
+pub struct Spoken { pub said: Said, pub parent: Option<u32>, pub hour: Option<i32> }

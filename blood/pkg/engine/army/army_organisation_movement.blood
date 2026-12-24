@@ -1,6 +1,0 @@
-namespace engine.army
-
-@derive(Copy)
-pub struct ArmyOrganisationMovement {}
-
-pub fn ArmyOrganisationMovement.land_speed_demand(location: Result<(u32, u8), engine.memory.Refused>, move path: Vec<Result<(u32, u8), engine.memory.Refused>>) -> (Result<bool, engine.memory.Refused>, u64) { sys.missing() }

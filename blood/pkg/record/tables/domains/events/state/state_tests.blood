@@ -19,6 +19,7 @@ priv fn row_of(hour: i32, first: u64, told: [Told]) -> record.tables.domains.eve
     row.counts = .Some(record.tables.domains.events.EventFeedCounts { acquired: 1000, settled: 1000, failed: 0, rejected: 0 })
     row.script_tokens = std.bytes.of_str("synthetic.1why")
     row.script_scopes = [record.rows.Value.zero()]
+    let entries: Vec<record.tables.domains.events.EventFeedEvent> = []
     for i in 0..told.len() {
         let stored = told[i].change is .PendingStored { .. } | .DelayedStored { .. }
         let script = EMPTY
@@ -33,10 +34,11 @@ priv fn row_of(hour: i32, first: u64, told: [Told]) -> record.tables.domains.eve
             script.token_start = 11
             script.token_len = 3
         }
-        row.events.list.push(record.tables.domains.events.EventFeedEvent {
+        entries.push(record.tables.domains.events.EventFeedEvent {
             sequence: first + i, age: 0, source: .ScriptState, actor: OWNER, target: OWNER, cause: .NotRecorded, script: .Some(script)
         })
     }
+    row.put_entries(move entries)
     row
 }
 
@@ -111,6 +113,7 @@ priv fn followed(deeds: [Deed]) -> DecisionState fails { record.Invalid } {
     let state = ScriptEventState.new()
     let row = row_of(1, 0, [])
     row.script_tokens = []
+    let entries: Vec<record.tables.domains.events.EventFeedEvent> = []
     for i in 0..deeds.len() {
         let script = EMPTY
         script.token_start = row.script_tokens.len().to_u32()
@@ -120,10 +123,11 @@ priv fn followed(deeds: [Deed]) -> DecisionState fails { record.Invalid } {
         script.days = deeds[i].days
         script.lifecycle = deeds[i].lifecycle
         script.change = .Some(.Decision(record.tables.domains.events.DecisionChange { operation: deeds[i].operation, container: deeds[i].container, flags: deeds[i].flags, ordinal: deeds[i].ordinal }))
-        row.events.list.push(record.tables.domains.events.EventFeedEvent {
+        entries.push(record.tables.domains.events.EventFeedEvent {
             sequence: i, age: 0, source: .ScriptState, actor: OWNER, target: record.tables.domains.events.EventFeedCountry.NOBODY, cause: .NotRecorded, script: .Some(script)
         })
     }
+    row.put_entries(move entries)
     state.observe(row)?
     state.decision_owners()[0].clone()
 }

@@ -1,7 +1,8 @@
 namespace engine.army
 
+/// Where a division keeps its name, and the number that marks men who fight in exile.
 @derive(Copy)
 pub struct ArmyCombatInputs {}
 
+pub const ArmyCombatInputs.NAME_GROUP_MEMBER: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x340 }
 pub const ArmyCombatInputs.EXILE_ORIGIN: i32 = 2
-pub const ArmyCombatInputs.NAME_GROUP_MEMBER: engine.memory.Field<ArmyCombatInputs, u64> = engine.memory.Field { offset: 0x340 }

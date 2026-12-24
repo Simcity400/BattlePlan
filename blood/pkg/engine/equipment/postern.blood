@@ -1,9 +1,0 @@
-namespace engine.equipment
-
-@derive(Copy)
-pub struct Postern {}
-
-pub struct PosternLayout {}
-
-pub fn PosternLayout.new(original: [engine.memory.Part], updated: [engine.memory.Part], stride: u64) -> PosternLayout { sys.missing() }
-pub fn PosternLayout.current(layout: PosternLayout) -> view engine.memory.Shape<Postern> from { layout } { sys.missing() }

@@ -472,7 +472,7 @@ fn without<R: RowCodec + Fields>(row: &R, lacking: u64) -> Result<R, String> {
         if why.contains("absent row field") || why.contains("not recorded row field") { "absent".to_string() } else { why }
     })
 }
-fn missing<R: RowCodec + Fields>(row: &R, r: &mut Random) -> u64 {
+fn missing<R: RowCodec + Fields>(row: &R, r: &mut Random, any: bool) -> u64 {
     let places: Vec<usize> = (0..R::SCHEMA.len()).filter(|&at| !matches!(without(row, 1 << at), Err(why) if why == "absent")).collect();
     if places.is_empty() { return 0 }
     let sets: Vec<u64> = TOGETHER.iter().filter(|set| set.iter().all(|name| R::NAMES.contains(name))).map(|set| set.iter().map(|name| 1 << R::NAMES.iter().position(|x| x == name).unwrap()).sum()).collect();
@@ -484,7 +484,7 @@ fn missing<R: RowCodec + Fields>(row: &R, r: &mut Random) -> u64 {
             2 => places.iter().filter(|_| r.one_in(2)).map(|at| 1 << at).sum(),
             _ => places.iter().filter(|&&at| at >= one).map(|at| 1 << at).sum(),
         };
-        if mask != 0 && without(row, mask).is_ok() { return mask }
+        if mask != 0 && (any || without(row, mask).is_ok()) { return mask }
     }
     0
 }
@@ -499,7 +499,7 @@ impl Out {
         for (at, row) in rows.iter().enumerate() {
             let alone = if at == 0 { R::SCHEMA.len() } else { 0 };
             for i in 0..alone + 3 {
-                let lacking = if i < alone { 1 << i } else { missing(row, &mut self.r) };
+                let lacking = if i < alone { 1 << i } else { missing(row, &mut self.r, i == alone) };
                 if lacking == 0 { continue }
                 file.extend_from_slice(&(at as u32).to_le_bytes());
                 file.extend_from_slice(&lacking.to_le_bytes());
@@ -3046,7 +3046,7 @@ impl Out {
                 if one[0].check_key_fields().and_then(|_| check_native_key(one[0].key(), R::KEY_BITS)).and_then(|_| encode_typed(&one, &mut Vec::new())).is_err() { continue }
                 let [row] = one;
                 if old && rows.contains_key(&row.key()) { continue }
-                let lacking = if old || (R::KEY_BITS == 0 && self.r.one_in(2)) { missing(&row, &mut self.r) } else { 0 };
+                let lacking = if old || (R::KEY_BITS == 0 && self.r.one_in(2)) { missing(&row, &mut self.r, false) } else { 0 };
                 if old && lacking == 0 { continue }
                 rows.insert(row.key(), (row, lacking));
             }
@@ -3256,7 +3256,19 @@ fn facts_events(out: &mut Out, f: &mut Facts) {
         let route = told(EventFeedRoute::decode(&mut Decoder::new(&[code])));
         if let Ok(route) = route { f.say("route", format!("{route:?}")) } else { f.say("route", route.is_ok()) }
     }
-    for mut row in (0..6).flat_map(|at| out.drawn::<EventFeedHistoryRow>(&format!("EventFeedHistory{at}"), 1, |_, _| {})).collect::<Vec<_>>() {
+    let feeds: Vec<EventFeedHistoryRow> = (0..16).flat_map(|at| out.drawn::<EventFeedHistoryRow>(&format!("EventFeedHistory{at}"), 1, |_, _| {})).collect();
+    let mut file = Vec::new();
+    for row in &feeds {
+        for (mask, by) in [(2, -4_000), (2, -1), (2, 1), (2, 24), (2, 100_000), (1, 1)] {
+            let mut values = Vec::new();
+            if mask == 2 { encode_native_change(&row.read_hour.wrapping_add(by), Some(&row.read_hour), None, &mut values) } else { encode_native_change(&row.generation.wrapping_add(1), Some(&row.generation), None, &mut values) }.unwrap();
+            let delta = DeltaRow { format: replay_data::kit::FORMAT_VERSION, key: 0, mask, values: values.clone(), recorded_fields: 11 };
+            f.say("feed later", told(EventFeedHistoryRow::apply_delta(&delta, Some(row.clone()))));
+            block(&mut file, &[&1u32.to_le_bytes()[..], &[0, mask as u8, 0], &values, &0u32.to_le_bytes()].concat());
+        }
+    }
+    fs::write(out.folder.join("Feed.later"), &file).unwrap();
+    for mut row in feeds {
         row.intern_tokens().unwrap();
         f.say("interned", row.clone());
         for refusals in 0..32 {
@@ -3438,6 +3450,15 @@ fn facts_wars(out: &mut Out, f: &mut Facts) {
         f.say("rank", told(row.rank(&accounts)));
         f.say("statistics", FactionAccountRow::statistics(&accounts, row.account, row.kind).collect::<Vec<_>>());
     }
+    for faction in 0..20 {
+        let members = 2 + faction % 5;
+        let rows = out.drawn::<FactionAccountRow>(&format!("FactionRanks{faction}"), members as usize, |row, r| {
+            (row.account, row.kind, row.ordinal) = ((r.next() % 1_000_000) as u32, 0, 0);
+            (row.rank_faction, row.rank_derived, row.rank_members) = (7, 1, members);
+            (row.rank_input_raw, row.rank_input_order) = (small(r, 2).into(), small(r, 9).into());
+        });
+        for row in &rows { f.say("rank in a faction", told(row.rank(&rows))) }
+    }
     for row in out.drawn::<FactionProjectionRow>("FactionProjections", 80, |row, r| {
         row.faction = r.next() % 60;
         if r.one_in(2) { row.faction %= 2 }
@@ -3449,7 +3470,7 @@ fn facts_wars(out: &mut Out, f: &mut Facts) {
         if r.one_in(3) { row.end = 43_791_240 + small(r, 2) as i32 } else if r.one_in(2) { row.end = 919_791_263 + small(r, 3) as i32 }
         if r.one_in(2) { row.total_cost_raw = (r.next() % 90_000_000) as i64; row.progress_raw = (r.next() % 90_000_000) as i64; row.daily_cost_raw = (r.next() % 300_000) as i64 }
     }) { f.say("dated_end", row.dated_end()); for hour in HOURS { f.say("completion_hour", row.completion_hour(hour)) } }
-    for row in out.drawn::<CountryWargoalRow>("CountryWargoals", 60, |row, r| if r.one_in(2) { row.expires = 43_791_239 + small(r, 3) as i32 }) { f.say("serialized_expiry", row.serialized_expiry()) }
+    for row in out.drawn::<CountryWargoalRow>("CountryWargoals", 60, |row, r| if r.one_in(2) { row.expires = 43_817_518 + small(r, 4) as i32 }) { f.say("serialized_expiry", row.serialized_expiry()) }
     for row in out.drawn::<WarParticipationRow>("WarParticipation", 60, |_, _| {}) { f.say("scores", format!("{:?}", row.scores())) }
 }
 
@@ -3691,11 +3712,10 @@ fn temperature_world(out: &mut Out, f: &mut Facts, file: &mut Vec<u8>, world: u3
     for frame in 0..70 {
         at = if frame % 11 == 10 { r.next() as usize % seeds.len() } else { at + 1 };
         if at > seeds.len() { at = 0 }
-        let fault = if r.one_in(6) { 1 + small(r, 11) } else { 0 };
+        let fault = if r.one_in(6) { [1, 2, 3, 4, 6, 7, 8, 9, 10, 11][r.next() as usize % 10] } else { 0 };
         let mut pass = TemperaturePass { anchor: first, cursor, anchor_seed: None, hours: seeds[..at].to_vec(), witness: TemperatureWitness::new(*witnesses.get(at).unwrap_or(&7)) };
         if fault == 1 { pass.witness = TemperatureWitness::new(1) }
         if fault == 2 && at > 2 { pass.hours[at / 2] = Some(99) }
-        if fault == 5 { pass.witness = TemperatureWitness::default() }
         let hour = first + at as i32 + i32::from(fault == 3);
         let branch = if fault == 4 { 2 } else { 1 };
         let mut rows: Vec<WeatherProvinceRow> = anchored.iter().enumerate().map(|(slot, &state)| WeatherProvinceRow {

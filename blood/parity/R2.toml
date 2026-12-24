@@ -4,7 +4,7 @@ rust = "copy blood/parity/R2/vectors.rs to crates/replay-data/examples/r2_vector
 build = "python tools/blood.py build parity_r2.main -o BIN/r2.exe"
 blood = "BIN/r2 OUT"
 small = "BIN/r2_vectors SMALL 6 writes SMALL/every-table.rows, which is pkg/record/vectors/subjects.rows for the test of all tables"
-inputs = "every row, damage, event and hour is drawn by the Rust side and lies in OUT; the program prints what differs and ends with 1, also when a file is missing"
+inputs = "every row, damage, event and hour is drawn by the Rust side and lies in OUT; the program prints what differs and ends with 1, also when a file is missing. It names the questions that are always answered alike, because those compare next to nothing"
 
 [[case]]
 kind = "bytes"
@@ -29,9 +29,14 @@ what = "150 damages of each table and 6,000 of the event feed: refused by both, 
 [[case]]
 kind = "vectors"
 part = "NAME.drawn, facts.text"
-what = "what the functions of the rows answer, day and night among them"
+what = "what the functions of the rows answer, day and night among them. Half of the rows lack columns, as in an older recording"
+
+[[case]]
+kind = "vectors"
+part = "NAME.old, NAME.aged"
+what = "20 rows of each table without some of their columns, each column of the first row alone among them: refused in the same words, or read as the same row"
 
 [[case]]
 kind = "vectors"
 part = "Script.drawn, Temperature.drawn, traces.text"
-what = "60 games of script state over 60 hours, 12 worlds of temperatures over 70 readings: everything both hold after every step"
+what = "60 games of script state over 60 hours, 12 worlds of temperatures over 70 readings, lost, damaged and hourly ones among them: everything both hold after every step"

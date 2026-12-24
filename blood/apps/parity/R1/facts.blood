@@ -1,8 +1,8 @@
 /// What vectors.rs wrote down of the Rust app's answers, asked again of our code. Its inputs stand in the same files.
 namespace parity_r1
 
-/// Says how many lines were equal, and shows the first that are not.
-priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.Bytes) -> bool {
+/// Says how many lines were equal, and shows the first `most` that are not.
+priv fn compare_lines(part: str, wanted: Vec<str>, got: str, most: u64, mut out: std.bytes.Bytes) -> bool {
     let ours = got.split("\n")
     let wrong: u64 = 0
     for i in 0..std.num.max(wanted.len(), ours.len()) {
@@ -10,7 +10,7 @@ priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.
         let have: str = if i < ours.len() { ours[i].clone() } else { "<no line>" }
         if want != have {
             wrong += 1
-            if wrong <= 5 { out.push_str("$part line ${i + 1}\n  rust  $want\n  blood $have\n") }
+            if wrong <= most { out.push_str("$part line ${i + 1}\n  rust  $want\n  blood $have\n") }
         }
     }
     out.push_str("$part: ${wanted.len()} lines, $wrong differ\n")
@@ -21,9 +21,9 @@ priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.
 /// vectors.rs grows more for `nested`: bytes change, others follow, and what the app reads stays, in a row whose key it
 /// fits. Where the app says that bytes are left over, the value ends earlier. Values are taken evenly by their first byte,
 /// which is mostly a kind or says which parts follow, and by length, because deep ones are long and few.
-fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+fn compare_facts(folder: str, most: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let good = true
-    for part in ["tables", "damage", "nested-damage", "identities", "witnesses", "sums", "countries", "trees"] {
+    for part in ["tables", "damage", "refusals", "nested-damage", "identities", "witnesses", "sums", "countries", "trees"] {
         let text = std.sys.Fs.read_text("$folder/$part.rust") catch { std.sys.IoError { .. } | std.Malformed { .. } => {
             out.push_str("$part: not there\n")
             good = false
@@ -34,13 +34,14 @@ fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.
             "tables" => table_facts()
             "damage" => damage_facts("$folder/rows", lines, mut out)
             "nested-damage" => damage_facts("$folder/nested", lines, mut out)
+            "refusals" => refusal_facts("$folder/rows", lines, mut out)
             "identities" => identity_facts(lines)
             "witnesses" => witness_facts(lines)
             "sums" => sum_facts(lines)
             "countries" => country_facts(folder, lines)
             _ => tree_facts(lines)
         }
-        let same = compare_lines(part, lines, ours, mut out)
+        let same = compare_lines(part, lines, ours, most, mut out)
         if !same { good = false }
     }
     let nested = std.sys.Fs.read_text("$folder/nested.rust") catch { std.sys.IoError { .. } | std.Malformed { .. } => {
@@ -86,13 +87,22 @@ priv fn digit(letter: u8) -> u8 { if letter >= 'a' { letter - 'a' + 10 } else { 
 priv fn bytes_of(hex: str) -> Vec<u8> { [(digit(hex.byte(i * 2)) << 4) | digit(hex.byte(i * 2 + 1)) for i in 0..hex.len() / 2] }
 priv fn number(text: str) -> u64 { std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX } }
 
+priv fn sum_of(bytes: [u8]) -> str {
+    let sum = std.hash.crc32(bytes)
+    let head: [u8; 4] = [(sum >> 24).to_u8(), (sum >> 16).to_u8(), (sum >> 8).to_u8(), sum.to_u8()]
+    "${hex_of(head)} ${bytes.len()}"
+}
+
 /// The checksum and length of what rows are written as again.
 priv fn written(rows: record.tables.TableRows) -> str {
     let out = std.bytes.Bytes.new()
     rows.put(mut out) catch { record.Invalid { .. } => return "unwritable" }
-    let sum = std.hash.crc32(out)
-    let head: [u8; 4] = [(sum >> 24).to_u8(), (sum >> 16).to_u8(), (sum >> 8).to_u8(), sum.to_u8()]
-    "${hex_of(head)} ${out.len()}"
+    sum_of(out)
+}
+
+priv fn table_named(name: str) -> record.tables.Table {
+    for id in 0..record.tables.TABLE_COUNT { if (record.tables.Table.of(id.to_u16()) ?? .Clock).name() == name { return record.tables.Table.of(id.to_u16()) ?? .Clock } }
+    .Clock
 }
 
 /// The answers of ours that may differ from the Rust app's, counted.
@@ -104,6 +114,8 @@ priv struct Apart {
     no_such_key: u64 = 0
     /// The Rust app made two changes of one row.
     twice: u64 = 0
+    /// Both refused, in other words.
+    words: u64 = 0
 }
 
 /// What came of damaged rows, beside what the Rust app answered.
@@ -112,10 +124,13 @@ priv fn said(read: Result<record.tables.TableRows, record.Invalid>, theirs: str,
         .Ok(rows) => written(rows)
         .Err(refusal) => {
             let (no_such_key, twice) = (refusal.why == "no row has this key", refusal.why == "a row changes twice")
-            if theirs == "refused" || !(no_such_key || twice) { "refused" } else {
+            if theirs.starts_with("refused: ") {
+                if theirs != "refused: ${refusal.why}" { apart.words += 1 }
+                theirs.clone()
+            } else if no_such_key || twice {
                 if no_such_key { apart.no_such_key += 1 } else { apart.twice += 1 }
                 theirs.clone()
-            }
+            } else { "refused: ${refusal.why}" }
         }
     }
     if theirs != "stopped" { return ours }
@@ -131,8 +146,7 @@ priv fn damage_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes)
         let fields = line.split("\t")
         let name = fields[0].clone()
         out.push(name)
-        let table: record.tables.Table = .Clock
-        for id in 0..record.tables.TABLE_COUNT { if (record.tables.Table.of(id.to_u16()) ?? .Clock).name() == name { table = record.tables.Table.of(id.to_u16()) ?? .Clock } }
+        let table = table_named(name)
         let sets = try { all_vectors(std.sys.Fs.read("$folder/$name.rows")?)? } catch { std.sys.IoError { .. } | record.Invalid { .. } => {
             out.push("\tno rows\n")
             continue
@@ -159,7 +173,132 @@ priv fn damage_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes)
         }
         out.push("\n")
     }
-    summary.push_str("damage: refused by us alone, ${apart.no_such_key} with a key that no row has, ${apart.twice} that change a row twice; ${apart.stopped} that stop the Rust app\n")
+    summary.push_str("damage: refused by us alone, ${apart.no_such_key} with a key that no row has, ${apart.twice} that change a row twice; ${apart.stopped} that stop the Rust app; ${apart.words} refused in other words\n")
+    out
+}
+
+priv fn told_whole(rows: record.tables.TableRows) -> str {
+    let out = std.bytes.Bytes.new()
+    rows.put(mut out) catch { record.Invalid { why } => return "refused: $why" }
+    sum_of(out)
+}
+
+/// The change from `old` to `new`, and what is said of it.
+priv fn told_change(new: record.tables.TableRows, old: record.tables.TableRows) -> (Vec<u8>, str) {
+    let out = std.bytes.Bytes.new()
+    let _ = new.put_changes_from(old, mut out) catch { record.Invalid { why } => return ([], "refused: $why") }
+    let said = sum_of(out)
+    (std.bytes.Bytes.into_vec(move out), said)
+}
+
+/// One row in which this column holds another cell. Bytes go before the number, when there are some.
+priv fn with_cell(table: record.tables.Table, key: uint.U128, cells: record.rows.Cells, column: u64, state: record.file.State, number: i64, bytes: [u8]) -> record.tables.TableRows fails { record.Invalid } {
+    let changed = record.rows.Cells.new()
+    for i in 0..cells.len() {
+        if i != column {
+            changed.heap.push_bytes(cells.bytes(i))
+            changed.push(cells.states[i], cells.numbers[i])
+        } else if bytes.is_empty() { changed.push(state, number) } else { changed.push_bytes(bytes) }
+    }
+    record.tables.TableRows.empty(table).push_from_cells(key, std.u64.MAX, changed)?
+}
+
+/// What is said of one column of a row that was `a` and is `b`: when its cell is not recorded and the row is read, written
+/// whole, written from a recorded one, written to a recorded one, written from another without it, and takes the change from
+/// `a` to `b`. Last, what is said when it holds something that the column can't.
+priv fn refusal_line(table: record.tables.Table, key: uint.U128, a: record.rows.Cells, b: record.rows.Cells, column: u64) -> str fails { record.Invalid } {
+    let before = record.tables.TableRows.empty(table).push_from_cells(key, std.u64.MAX, a)?
+    let after = record.tables.TableRows.empty(table).push_from_cells(key, std.u64.MAX, b)?
+    let lacking = try with_cell(table, key, b, column, .Unrecorded, 0, [])
+    let said: str = match lacking {
+        .Err(record.Invalid { why }) => "refused: $why"
+        .Ok(lacks) => {
+            let lacked = with_cell(table, key, a, column, .Unrecorded, 0, [])?
+            let (change, _) = told_change(after, before)
+            let (_, to) = told_change(lacks, before)
+            let (_, from) = told_change(after, lacked)
+            let (_, both) = told_change(lacks, lacked)
+            let at: u64 = 0
+            let onto: str = try { told_whole(record.tables.TableRows.take_changes_onto(move lacked, change, mut at)?) } catch { record.Invalid { why } => "refused: $why" }
+            "${told_whole(lacks)}\t$to\t$from\t$both\t$onto"
+        }
+    }
+    let strange = match table.columns()[column].kind {
+        .U8 => try with_cell(table, key, b, column, .Value, 255, [])
+        .U16 => try with_cell(table, key, b, column, .Value, 65_535, [])
+        .I64 | .OptionalI64 => try with_cell(table, key, b, column, .Value, std.i64.MAX - 1, [])
+        .Bytes | .Opaque => try with_cell(table, key, b, column, .Value, 0, [255, 255, 255])
+        _ => return "$said\t-"
+    }
+    match strange {
+        .Ok(rows) => "$said\t${told_whole(rows)}"
+        .Err(record.Invalid { why }) => "$said\trefused: $why"
+    }
+}
+
+/// A refusal without the row and the column before it.
+priv fn bare(said: str) -> str {
+    if !said.starts_with("refused: row ") { return said.clone() }
+    let at = said.find_from(": ", 9) catch { std.NotFound {} => return said.clone() }
+    "refused: ${said[at + 2..]}"
+}
+
+/// The table of the event feed's history has reading code of its own in the Rust app, which names no row and no column and
+/// says of every cell that is not recorded that it is missing.
+priv fn is_said_barely(ours: str, theirs: str) -> bool {
+    let (mine, rust) = (ours.split("\t"), theirs.split("\t"))
+    if mine.len() + 1 != rust.len() { return false }
+    for i in 0..mine.len() {
+        let said = if bare(mine[i]) == "refused: uncatalogued absent row field" { "refused: missing or not recorded row field" } else { bare(mine[i]) }
+        if said != rust[i + 1] { return false }
+    }
+    true
+}
+
+/// Three columns of StateResistance answer "not recorded", as all others that older recordings may lack. The Rust app has a
+/// form of its own for them, which refuses the whole table. R2 chose this; every released recording has the three.
+priv fn is_told_kindly(ours: str, theirs: str) -> bool {
+    let (mine, rust) = (ours.split("\t"), theirs.split("\t"))
+    mine.len() == 6 && rust.len() == 3 && rust[1].ends_with("uncatalogued absent row field") && mine[5] == rust[2]
+}
+
+priv fn refusal_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    let (unnamed, kindly) = (0u64, 0u64)
+    let name: str = ""
+    let table: record.tables.Table = .Clock
+    let old = record.tables.TableRows.empty(table)
+    let new = record.tables.TableRows.empty(table)
+    for line in lines {
+        if line.is_empty() { continue }
+        let head = line.split("\t")[0].clone()
+        let asked = head.split(" ")
+        let said = try {
+            if asked[0] != name {
+                name = asked[0].clone()
+                table = table_named(name)
+                let given = all_vectors(std.sys.Fs.read("$folder/$name.rows")?)?
+                old = whole_rows(table, given[0].old_count, given[0].old)?
+                new = whole_rows(table, given[0].new_count, given[0].new)?
+            }
+            let (a, b) = (record.rows.Cells.new(), record.rows.Cells.new())
+            let (from, to) = (number(asked[2]), number(asked[3]))
+            if asked[1] == "old" { let _ = old.put_cells(from, std.u64.MAX, mut a)? } else { let _ = new.put_cells(from, std.u64.MAX, mut a)? }
+            let key = new.put_cells(to, std.u64.MAX, mut b)?
+            refusal_line(table, key, a, b, number(asked[4]))?
+        } catch {
+            record.Invalid { why } => "not asked: $why"
+            std.sys.IoError { .. } => "no rows"
+        }
+        if name == "EventFeedHistory" && is_said_barely(said, line) {
+            unnamed += 1
+            out.push("$line\n")
+        } else if name == "StateResistance" && is_told_kindly(said, line) {
+            kindly += 1
+            out.push("$line\n")
+        } else { out.push("$head\t$said\n") }
+    }
+    summary.push_str("refusals: $unnamed that the Rust app makes without the row and the column, $kindly that it makes alone\n")
     out
 }
 

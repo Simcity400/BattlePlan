@@ -1,0 +1,167 @@
+/// How the comparison writes a value. `land.rs` writes the same: nothing is `-`, a refusal `!why`, bytes are `x` and
+/// hexadecimal digits.
+namespace parity_e8
+
+/// Its name is its own, because the compiler looks at the traits of every comparison.
+trait E8Cells { fn e8_cells(value: Self, mut out: str) }
+impl E8Cells for u8 { fn e8_cells(value: u8, mut out: str) { out.push(" $value") } }
+impl E8Cells for u16 { fn e8_cells(value: u16, mut out: str) { out.push(" $value") } }
+impl E8Cells for i16 { fn e8_cells(value: i16, mut out: str) { out.push(" $value") } }
+impl E8Cells for u32 { fn e8_cells(value: u32, mut out: str) { out.push(" $value") } }
+impl E8Cells for i32 { fn e8_cells(value: i32, mut out: str) { out.push(" $value") } }
+impl E8Cells for u64 { fn e8_cells(value: u64, mut out: str) { out.push(" $value") } }
+impl E8Cells for i64 { fn e8_cells(value: i64, mut out: str) { out.push(" $value") } }
+impl E8Cells for bool { fn e8_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+/// A text stands for a name of the program's own or for why something is missing.
+impl E8Cells for str {
+    fn e8_cells(value: str, mut out: str) {
+        out.push(" !")
+        out.push(value)
+    }
+}
+impl<T: E8Cells> E8Cells for Option<T> { fn e8_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e8_cells(mut out) } else { out.push(" -") } } }
+impl<T: E8Cells> E8Cells for Result<T, engine.memory.Refused> {
+    fn e8_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.e8_cells(mut out)
+            .Err(refused) => refused.why.e8_cells(mut out)
+        }
+    }
+}
+impl<T: E8Cells> E8Cells for Vec<T> {
+    fn e8_cells(value: Vec<T>, mut out: str) {
+        value.len().e8_cells(mut out)
+        all(mut out, value)
+    }
+}
+impl<A: E8Cells, B: E8Cells> E8Cells for (A, B) {
+    fn e8_cells(value: (A, B), mut out: str) {
+        value.0.e8_cells(mut out)
+        value.1.e8_cells(mut out)
+    }
+}
+impl<A: E8Cells, B: E8Cells, C: E8Cells> E8Cells for (A, B, C) {
+    fn e8_cells(value: (A, B, C), mut out: str) {
+        value.0.e8_cells(mut out)
+        value.1.e8_cells(mut out)
+        value.2.e8_cells(mut out)
+    }
+}
+/// A step that has no answer but that it was done.
+@derive(Copy)
+struct Done {}
+impl E8Cells for Done { fn e8_cells(_value: Done, mut _out: str) { } }
+fn done(result: Result<(), engine.memory.Refused>) -> Result<Done, engine.memory.Refused> {
+    match result {
+        .Ok(_) => .Ok(Done {})
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+/// Whether there is an answer at all.
+fn said<T>(result: Result<T, engine.memory.Refused>) -> Result<Done, engine.memory.Refused> {
+    match result {
+        .Ok(_) => .Ok(Done {})
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+impl E8Cells for engine.memory.List { fn e8_cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E8Cells for engine.memory.Span { fn e8_cells(value: engine.memory.Span, mut out: str) { out.push(" ${value.start} ${value.length}") } }
+impl E8Cells for engine.memory.Outcome {
+    fn e8_cells(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => why.e8_cells(mut out)
+        }
+    }
+}
+impl E8Cells for engine.land.ProvinceRole { fn e8_cells(value: engine.land.ProvinceRole, mut out: str) { value.name().e8_cells(mut out) } }
+impl E8Cells for engine.land.ProvinceCheck { fn e8_cells(value: engine.land.ProvinceCheck, mut out: str) { value.name().e8_cells(mut out) } }
+impl E8Cells for engine.ship.NavalCommanderInputsPresentation {
+    fn e8_cells(value: engine.ship.NavalCommanderInputsPresentation, mut out: str) {
+        value.character.e8_cells(mut out)
+        value.character_state.e8_cells(mut out)
+        value.character_country.e8_cells(mut out)
+        value.character_gender.e8_cells(mut out)
+        value.character_role_leader.e8_cells(mut out)
+        value.character_fallback_leader.e8_cells(mut out)
+        value.character_role_source.e8_cells(mut out)
+        for text in value.fallback_text { put_text(mut out, text) }
+        value.portraits.len().e8_cells(mut out)
+        put_text(mut out, value.portrait_text)
+        value.role_traits.e8_cells(mut out)
+        put_text(mut out, value.role_trait_text)
+    }
+}
+impl E8Cells for engine.land.LandTacticInputsContextRow {
+    fn e8_cells(value: engine.land.LandTacticInputsContextRow, mut out: str) {
+        for ids in value.preferred_tactic_ids { all(mut out, ids) }
+        all(mut out, value.country_weights)
+    }
+}
+impl E8Cells for engine.land.UnitHistoryEntry {
+    fn e8_cells(value: engine.land.UnitHistoryEntry, mut out: str) {
+        put_text(mut out, value.name)
+        put_text(mut out, value.custom_name)
+        value.kind.e8_cells(mut out)
+        value.target_country.e8_cells(mut out)
+        value.hour.e8_cells(mut out)
+        value.medal.e8_cells(mut out)
+        value.medal_enabled.e8_cells(mut out)
+        value.medal_count.e8_cells(mut out)
+        value.inherit.e8_cells(mut out)
+        value.multiplier.e8_cells(mut out)
+        value.orders.e8_cells(mut out)
+        value.provinces.e8_cells(mut out)
+        value.sunk_ship.e8_cells(mut out)
+    }
+}
+
+fn all<T: E8Cells>(mut out: str, values: [T]) { for value in values { value.e8_cells(mut out) } }
+
+/// A line of one value, or of several in a tuple.
+fn say<T: E8Cells>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.e8_cells(mut out)
+    out.push("\n")
+}
+fn say_two<A: E8Cells, B: E8Cells>(mut out: str, tag: str, one: A, two: B) {
+    out.push(tag)
+    one.e8_cells(mut out)
+    two.e8_cells(mut out)
+    out.push("\n")
+}
+fn say_three<A: E8Cells, B: E8Cells, C: E8Cells>(mut out: str, tag: str, one: A, two: B, three: C) {
+    out.push(tag)
+    one.e8_cells(mut out)
+    two.e8_cells(mut out)
+    three.e8_cells(mut out)
+    out.push("\n")
+}
+/// The rows of a reader, and first how many there are or why there are none.
+fn say_rows<T: E8Cells>(mut out: str, tag: str, read: Result<(), engine.memory.Refused>, rows: [T]) {
+    match read {
+        .Ok(_) => {
+            say(mut out, tag, rows.len())
+            for row in rows { say(mut out, tag, row) }
+        }
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+fn put_text(mut out: str, bytes: [u8]) {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    out.push(" x")
+    out.push(digits.into_str() ?? "")
+}
+fn say_text(mut out: str, tag: str, bytes: [u8]) {
+    out.push(tag)
+    put_text(mut out, bytes)
+    out.push("\n")
+}
