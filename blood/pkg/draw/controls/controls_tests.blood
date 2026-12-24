@@ -24,6 +24,7 @@ test "arrows on keycaps have a type of their own, but not in menus" {
         let chrome = draw.style.Tokens.resolved(design, design.built[0], draw.style.Scale.ONE).styles(design).chrome
         assert keycap_font(chrome, .Regular, "↑") == chrome.keycap_arrow_font && keycap_font(chrome, .Regular, "Ctrl") == chrome.keycap_font
         assert keycap_font(chrome, .Menu, "↑") == chrome.keycap_menu_font
+        assert keycap_ink(chrome, true) == .AccentInk && keycap_ink(chrome, false) == chrome.overlay_ink
     }
 }
 

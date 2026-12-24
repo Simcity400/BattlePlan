@@ -1,14 +1,9 @@
-# What the Blood version is compared with, by size and SHA-256. The files lie outside the repository, in the folder that
-# `python tools/blood.py reference at DIR` names.
-
 [reference]
-app = "19f46a0997"       # battleplan, battleplan-cli, battleplan-recorder and viewer, as they are at this commit
-exporter = "f9dbc16b06"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
-pictures = "f9dbc16b06"  # the commit of blood-reference that built the app whose map stands still between commands, for blood/e2e
+app = "19f46a0997"
+exporter = "f9dbc16b06"
+pictures = "f9dbc16b06"
 hourly = "8567c2e5f0"
 
-# A new exporter makes every kept answer stale, unless its command stands here with the commit since which it answers the
-# same, byte for byte. Whoever names a new exporter makes some answers of each command again and compares them first.
 [reference.unchanged]
 rows = "008bba4279"
 content = "008bba4279"

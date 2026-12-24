@@ -28,7 +28,15 @@ test "a sheet tells everything once, then only what changed" {
     sheet.settle(Fades.NONE)
     assert areas_of(mut sheet) == [around(0.0, 10.0), around(0.0, 20.0), around(0.0, 30.0)]
     assert areas_of(mut sheet).is_empty()
-    put_squares(mut sheet.out, [1, 2, 3], .Some(2))
+    // The second row in another colour.
+    for row in [1u64, 2, 3] {
+        let slot = Key { bits: row }
+        let _ = sheet.out.slot(slot, Transform.moving(0.0, row.to_f32() * 10.0))
+        sheet.out.part(slot.child(1u8), Stamp { bits: if row == 2 { 1 } else { 0 } }) { out =>
+            let _ = out.select_slot(slot)
+            out.rect(slot.child(2u8), square(0.0, 0.0), RectStyle.filled(Rgba { bits: 0xff00_00ff }))
+        }
+    }
     sheet.settle(Fades.NONE)
     assert areas_of(mut sheet) == [around(0.0, 20.0)]
 }
@@ -86,6 +94,42 @@ test "a moving mark is told whole on its way, and one that stands still is not" 
     assert areas_of(mut sheet) == [Rect.of(-1.0, -1.0, 121.0, 21.0)]
     sheet.set_opacity(0.5)
     assert areas_of(mut sheet).len() == 2
+}
+
+test "loose things that are built again as they were are not told again" {
+    let sheet = Sheet.new()
+    for turn in 0u64..3 {
+        sheet.out.rect(Key { bits: 100 }, square(300.0, 0.0), RectStyle.filled(BLUE))
+        put_squares(mut sheet.out, [1, 2], if turn == 2 { .Some(1) } else { .None })
+        sheet.settle(Fades.NONE)
+        let areas = areas_of(mut sheet)
+        if turn == 0 { assert areas.len() == 3 } else { assert areas.is_empty() }
+    }
+    sheet.out.rect(Key { bits: 100 }, square(301.0, 0.0), RectStyle.filled(BLUE))
+    put_squares(mut sheet.out, [1, 2], .Some(1))
+    sheet.settle(Fades.NONE)
+    assert areas_of(mut sheet) == [around(300.0, 0.0), around(301.0, 0.0)]
+}
+
+test "what leaves keeps its clip when the clips before it go" {
+    let sheet = Sheet.new()
+    let cut = Rect.of(0.0, 0.0, 10.0, 90.0)
+    for turn in 0u64..3 {
+        if turn == 2 { let _ = sheet.out.moving_clip(square(500.0, 0.0)) } else { for x in [300.0f32, 400.0] { let _ = sheet.out.moving_clip(square(x, 0.0)) } }
+        sheet.out.rect(Key { bits: 100 }, square(200.0, 0.0), RectStyle.filled(BLUE))
+        if turn == 0 {
+            let _ = sheet.out.slot(Key { bits: 1 }, Transform.IDENTITY)
+            let _ = sheet.out.select_slot(Key { bits: 1 })
+            let clip = sheet.out.moving_clip(cut)
+            sheet.out.set_clip(clip)
+            sheet.out.part(Key { bits: 2 }, Stamp { bits: 1 }) { out => out.rect(Key { bits: 3 }, square(0.0, 0.0), RectStyle.filled(BLUE)) }
+        }
+        sheet.settle(Fades { enter: 0.0, exit: 1.0 })
+        let _ = areas_of(mut sheet)
+        assert std.slice.find_index(sheet.clips()) { clip => clip == cut } is .Some(_)
+    }
+    sheet.advance(2.0)
+    assert areas_of(mut sheet) == [Rect.of(0.0, 0.0, 10.0, 21.0)]
 }
 
 test "a clip cuts the box, and moving it tells what it uncovers" {

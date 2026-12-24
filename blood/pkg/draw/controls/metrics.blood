@@ -87,6 +87,8 @@ pub fn keycap_font(c: draw.style.ChromeStyle, density: Density, part: str) -> dr
     let size = keycap_size(c, density)
     if part == "↑" || part == "↓" || part == "←" || part == "→" { size.arrow_font } else { size.font }
 }
+/// Its ink; one that matches what was typed is lit.
+pub fn keycap_ink(c: draw.style.ChromeStyle, matched: bool) -> draw.style.ColourRole { if matched { .AccentInk } else { c.overlay_ink } }
 
 /// The chip of the bars and the one on a widget: a flag, a glyph, a word and a chevron on a plate.
 @derive(Copy, Eq)

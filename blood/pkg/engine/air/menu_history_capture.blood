@@ -1,0 +1,205 @@
+/// Reads the windows of many histories at once.
+namespace engine.air
+
+priv const MenuHistory.BATCH: u64 = 64
+/// Records whose sums are copied at once.
+priv const MenuHistory.VALUE_BATCH: u64 = 256
+
+priv const MenuHistory.HISTORY_SHAPE: engine.memory.Shape<engine.parts.LoopHistory> = engine.memory.Shape.new([
+    TABLE
+    part(engine.parts.LoopHistory.DAILY_WINDOW, 24)
+    part(engine.parts.LoopHistory.SELF_REFERENCE, 8)
+    part(engine.parts.LoopHistory.ROLL_UP, 8)
+])
+priv const MenuHistory.WINDOW_SHAPE: engine.memory.Shape<engine.parts.LoopHistoryWindow> = engine.memory.Shape.new([
+    TABLE
+    part(engine.parts.LoopHistoryWindow.RECORDS, 16)
+    part(engine.parts.LoopHistoryWindow.CAPACITY, 9)
+    part(engine.parts.LoopHistoryWindow.HISTORY, 8)
+])
+priv const MenuHistory.RECORD_SHAPE: engine.memory.Shape<engine.parts.LoopHistoryRecordFields> = engine.memory.Shape.new([
+    engine.parts.LoopHistoryRecordFields.VALUES.span(engine.memory.List.HEADER)
+    part(engine.parts.LoopHistoryRecordFields.HISTORY, 8)
+])
+/// A list's element that holds an address.
+priv const POINTER_SHAPE: engine.memory.Shape<engine.memory.Place> = engine.memory.Shape.new([TABLE])
+priv const POINTER: engine.memory.Field<engine.memory.Place, u64> = engine.memory.Field { offset: 0 }
+/// The sums of a record.
+priv const MenuHistory.VALUES_SHAPE: engine.memory.Shape<engine.memory.Place> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: MenuHistory.CHANNELS * 8 }])
+
+/// What was learnt of a history so far, and the first reason to refuse it.
+priv struct MenuHistoryHead { roll_up: i32, windows: [MenuHistoryWindow; 3], refused: Option<str> }
+/// The records of a window that are wanted.
+@derive(Copy)
+priv struct MenuHistoryWanted { history: u64, level: u8, list: engine.memory.List, first: u32, count: u32 }
+/// Whose record lies at an address.
+@derive(Copy)
+priv struct MenuHistoryOwner { history: u64, level: u8, slot: u32 }
+
+/// The lists of a batch, kept for the next one.
+pub struct MenuHistoryScratch { priv heads: Vec<MenuHistoryHead>, priv wanted: Vec<MenuHistoryWanted>, priv records: Vec<u64>, priv owners: Vec<MenuHistoryOwner> }
+
+pub fn MenuHistoryScratch.new() -> MenuHistoryScratch { MenuHistoryScratch { heads: [], wanted: [], records: [], owners: [] } }
+
+priv fn MenuHistoryScratch.refuse(mut scratch: MenuHistoryScratch, history: u64, why: str) {
+    if scratch.heads[history].refused.is_none() { scratch.heads[history].refused = .Some(why.clone()) }
+}
+/// Forgets the records of refused histories, so that nothing more is read for them.
+priv fn MenuHistoryScratch.drop_refused(mut scratch: MenuHistoryScratch) {
+    let kept: u64 = 0
+    for i in 0..scratch.owners.len() {
+        let owner = scratch.owners[i]
+        if scratch.heads[owner.history].refused.is_some() { continue }
+        let record = scratch.records[i]
+        scratch.records[kept] = record
+        scratch.owners[kept] = owner
+        kept += 1
+    }
+    scratch.records.truncate(kept)
+    scratch.owners.truncate(kept)
+}
+
+/// Reads each history and its windows, and collects which records are wanted: all of them, or the current day.
+priv fn MenuHistoryScratch.read_heads(mut scratch: MenuHistoryScratch, histories: [u64], whole: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let overflow = "air menu history address overflow"
+    let history_table = site(engine.parts.LoopHistory.VTABLE_RVA, overflow)?
+    let window_table = site(engine.parts.LoopHistoryWindow.VTABLE_RVA, overflow)?
+    let blank: [MenuHistoryWindow; 3] = [MenuHistoryWindow {}; 3]
+    scratch.heads.clear()
+    scratch.wanted.clear()
+    let windows: Vec<u64> = []
+    let owners: Vec<(u64, u64)> = []
+    let rows = engine.memory.gather(histories.to_vec(), MenuHistory.HISTORY_SHAPE)
+    for i in 0..rows.len() {
+        scratch.heads.push(MenuHistoryHead { roll_up: 0, windows: blank, refused: .None })
+        if !rows.is_whole(i) {
+            scratch.refuse(i, MenuHistory.REFUSALS[0])
+            continue
+        }
+        let roll_up = rows.get(i, engine.memory.Field<engine.parts.LoopHistory, i32> { offset: engine.parts.LoopHistory.ROLL_UP.offset }) ?? -1
+        if table_of(rows, i) != .Some(history_table)
+            || rows.get(i, engine.parts.LoopHistory.SELF_REFERENCE) != .Some(histories[i])
+            || rows.get(i, engine.parts.LoopHistory.FIELD_COUNT) != .Some(game.values.native.air_history.FIELD_COUNT)
+            || (roll_up != 0 && roll_up != 1) {
+            scratch.refuse(i, MenuHistory.REFUSALS[1])
+            continue
+        }
+        scratch.heads[i].roll_up = roll_up
+        for level in 0..MenuHistory.LEVELS {
+            windows.push(rows.get(i, engine.memory.Field<engine.parts.LoopHistory, u64> { offset: engine.parts.LoopHistory.DAILY_WINDOW.offset + level * 8 }) ?? 0)
+            owners.push((i, level))
+        }
+    }
+    let read = engine.memory.gather(move windows, MenuHistory.WINDOW_SHAPE)
+    for i in 0..read.len() {
+        let (history, level) = owners[i]
+        if !read.is_whole(i) {
+            scratch.refuse(history, MenuHistory.REFUSALS[2])
+            continue
+        }
+        let capacity = read.get(i, engine.parts.LoopHistoryWindow.CAPACITY) ?? 0
+        let current = read.get(i, engine.parts.LoopHistoryWindow.CURRENT_SLOT) ?? 0
+        let wrapped = read.get(i, engine.parts.LoopHistoryWindow.WRAPPED) ?? 2
+        let records = list_in(read, i, engine.parts.LoopHistoryWindow.RECORDS, 8) ?? engine.memory.List {}
+        if capacity.to_i32() <= 0 || records.count < capacity || current >= capacity || wrapped > 1
+            || table_of(read, i) != .Some(window_table)
+            || read.get(i, engine.parts.LoopHistoryWindow.HISTORY) != .Some(histories[history]) {
+            scratch.refuse(history, MenuHistory.REFUSALS[3])
+            continue
+        }
+        scratch.heads[history].windows[level] = MenuHistoryWindow { capacity, current, wrapped: wrapped != 0 }
+        if whole { scratch.wanted.push(MenuHistoryWanted { history, level: level.to_u8(), list: records, first: 0, count: capacity }) }
+        else if level == 0 { scratch.wanted.push(MenuHistoryWanted { history, level: 0, list: records, first: current, count: 1 }) }
+    }
+}
+
+/// Goes from the windows' lists to the records, and from those to where their sums lie.
+priv fn MenuHistoryScratch.find_values(mut scratch: MenuHistoryScratch, histories: [u64]) needs { engine.memory.Game } {
+    scratch.records.clear()
+    scratch.owners.clear()
+    for i in 0..scratch.wanted.len() {
+        let wanted = scratch.wanted[i]
+        if scratch.heads[wanted.history].refused.is_some() { continue }
+        let read = try pointers_at(wanted.list, wanted.first, wanted.count, MenuHistory.REFUSALS[4])
+        match move read {
+            .Ok(records) => {
+                for k in 0..records.len() {
+                    scratch.records.push(records[k])
+                    scratch.owners.push(MenuHistoryOwner { history: wanted.history, level: wanted.level, slot: wanted.first + k.to_u32() })
+                }
+            }
+            .Err(refused) => scratch.refuse(wanted.history, refused.why)
+        }
+    }
+    scratch.drop_refused()
+    let records = engine.memory.gather(scratch.records.clone(), MenuHistory.RECORD_SHAPE)
+    for i in 0..records.len() {
+        let history = scratch.owners[i].history
+        let values = list_in(records, i, engine.parts.LoopHistoryRecordFields.VALUES, 8) ?? engine.memory.List {}
+        let owner = records.get(i, engine.parts.LoopHistoryRecordFields.HISTORY)
+        if values.count.to_u64() == MenuHistory.CHANNELS && owner == .Some(histories[history]) { scratch.records[i] = values.data }
+        else { scratch.refuse(history, MenuHistory.REFUSALS[5]) }
+    }
+    scratch.drop_refused()
+}
+
+/// Reads the sums of all collected records.
+priv fn MenuHistoryScratch.read_values(mut scratch: MenuHistoryScratch, each: (MenuHistoryOwner, [i64; 89]) -> ()) needs { engine.memory.Game } {
+    let first: u64 = 0
+    while first < scratch.records.len() {
+        let end = std.num.min(first + MenuHistory.VALUE_BATCH, scratch.records.len())
+        let rows = engine.memory.gather(scratch.records[first..end].to_vec(), MenuHistory.VALUES_SHAPE)
+        for i in 0..rows.len() {
+            let owner = scratch.owners[first + i]
+            let .Some(bytes) = rows.bytes(i, 0, MenuHistory.CHANNELS * 8) else {
+                scratch.refuse(owner.history, MenuHistory.REFUSALS[6])
+                continue
+            }
+            let values = NO_VALUES
+            for channel in 0..MenuHistory.CHANNELS { values[channel] = std.bytes.load_i64_le(bytes, channel * 8) }
+            each(owner, values)
+        }
+        first = end
+    }
+}
+
+/// Reads whole histories and gives each to `each` with its place in the list.
+pub fn MenuHistory.capture(histories: [u64], mut scratch: MenuHistoryScratch, each: (u64, move Result<MenuHistory, engine.memory.Refused>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let first: u64 = 0
+    while first < histories.len() {
+        let batch = histories[first..std.num.min(first + MenuHistory.BATCH, histories.len())]
+        scratch.read_heads(batch, true)?
+        scratch.find_values(batch)
+        let records: Vec<Vec<MenuHistoryRecord>> = [[] for _ in 0..batch.len()]
+        scratch.read_values() { owner, values =>
+            if values[..] != NO_VALUES[..] { records[owner.history].push(MenuHistoryRecord { level: owner.level, slot: owner.slot, values }) }
+        }
+        for i in 0..batch.len() {
+            let head = scratch.heads[i]
+            if head.refused is .Some(why) { each(first + i, .Err(engine.memory.Refused { why: why.clone() }))? }
+            else {
+                let kept = std.mem.take(mut records[i])
+                each(first + i, .Ok(MenuHistory { roll_up: head.roll_up, windows: head.windows, records: move kept }))?
+            }
+        }
+        first += batch.len()
+    }
+}
+
+/// Reads the current day of each history alone.
+pub fn MenuHistory.capture_current(histories: [u64], mut scratch: MenuHistoryScratch, each: (u64, move Result<MenuHistoryCurrent, engine.memory.Refused>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let first: u64 = 0
+    while first < histories.len() {
+        let batch = histories[first..std.num.min(first + MenuHistory.BATCH, histories.len())]
+        scratch.read_heads(batch, false)?
+        scratch.find_values(batch)
+        let days: Vec<[i64; 89]> = Vec.filled(batch.len(), NO_VALUES)
+        scratch.read_values() { owner, values => days[owner.history] = values }
+        for i in 0..batch.len() {
+            let head = scratch.heads[i]
+            if head.refused is .Some(why) { each(first + i, .Err(engine.memory.Refused { why: why.clone() }))? }
+            else { each(first + i, .Ok(MenuHistoryCurrent { roll_up: head.roll_up, windows: head.windows, values: days[i] }))? }
+        }
+        first += batch.len()
+    }
+}

@@ -1,4 +1,0 @@
-namespace engine.air
-
-@derive(Copy, Eq)
-pub struct RaidReference { pub raw: u64, pub resolves: bool }

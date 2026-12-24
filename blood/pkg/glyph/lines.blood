@@ -21,7 +21,7 @@ priv fn has_letters(words: str) -> bool {
 }
 
 /// Shapes a text that nobody has asked for before, and keeps the answer.
-priv fn shape_new(text: Text, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
+priv fn shape_new(text: Text, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
     let levels: Vec<u8> = [one.level for one in glyph.shape.paragraphs_of(words)]
     let laid = lay(text, words, style, levels, first, max_width is .Some(_))
     let truncated = false
@@ -48,7 +48,7 @@ priv fn shape_new(text: Text, words: str, style: TypeStyle, max_width: Option<f3
 }
 
 /// The longest beginning of a text that fits together with three dots.
-priv fn cut(text: Text, words: str, style: TypeStyle, most: f32, levels: Vec<u8>, first: Option<u16>, last: u64) -> Laid needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
+priv fn cut(text: Text, words: str, style: TypeStyle, most: f32, levels: Vec<u8>, first: Option<u16>, last: u64) -> Laid needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
     let ends: Vec<u64> = []
     let at: u64 = 0
     while at < words.len() && at <= last {
@@ -76,7 +76,7 @@ priv fn Laid.last_cut(mut laid: Laid, most: f32, end: u64) -> u64 {
     if after < laid.advances.len() { laid.advances[after].0 } else { end }
 }
 
-priv fn lay(text: Text, words: str, style: TypeStyle, levels: Vec<u8>, first: Option<u16>, measure: bool) -> Laid needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
+priv fn lay(text: Text, words: str, style: TypeStyle, levels: Vec<u8>, first: Option<u16>, measure: bool) -> Laid needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
     let pieces = text.state.with { mut state => pieces_of(mut state, words, style.weight, levels, first) }
     let laid = Laid { glyphs: [], pen: 0.0, advances: [] }
     for piece in pieces { laid.add(words, piece, style, measure) }
@@ -116,7 +116,7 @@ priv fn piece_of(mut state: State, run: FaceRun, weight: u16, right_to_left: boo
 }
 
 /// The parts of a text from left to right. `levels` are those of the paragraphs of the text before it was cut.
-priv fn pieces_of(mut state: State, words: str, weight: u16, levels: Vec<u8>, first: Option<u16>) -> Vec<Piece> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
+priv fn pieces_of(mut state: State, words: str, weight: u16, levels: Vec<u8>, first: Option<u16>) -> Vec<Piece> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
     let main = first ?? 0
     let end = words.len()
     if is_plain(words) && state.faces.faces[main.to_u64()].covers_ascii {
@@ -149,7 +149,7 @@ priv fn extend(mut runs: Vec<FaceRun>, next: FaceRun) {
 }
 
 /// Finds a face for each cluster of a stretch. Signs without a script of their own take that of the letters beside them.
-priv fn face_runs(mut state: State, words: str, from: u64, to: u64, right_to_left: bool, first: Option<u16>) -> Vec<FaceRun> needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
+priv fn face_runs(mut state: State, words: str, from: u64, to: u64, right_to_left: bool, first: Option<u16>) -> Vec<FaceRun> needs { glyph.fonts.Folders, std.sys.Fs } {
     let part: view str = words[from..to]
     let clusters: Vec<Vec<u32>> = []
     let starts: Vec<u64> = []

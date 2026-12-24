@@ -1,0 +1,78 @@
+/// In how many days a new leader takes over his army.
+namespace engine.army
+
+/// The kind of what a leader waits for, 0 for nothing, and the date on which it ends.
+priv const COOLDOWN_TYPE: engine.memory.Field<ArmyLeader, i32> = engine.memory.Field { offset: 0xe84 }
+priv const COOLDOWN_END: engine.memory.Field<ArmyLeader, engine.parts.GameDate> = engine.memory.Field { offset: 0xea0 }
+priv const TEMPLATE_MANPOWER: engine.memory.Field<engine.equipment.ReferencedDivisionTemplate, i32> = engine.memory.Field { offset: 0x190 }
+priv const DEPLOY_DAYS_RVA: exe.Rva = exe.Rva { at: 0x033e_1fb8 }
+priv const DEPLOY_MIN_RVA: exe.Rva = exe.Rva { at: 0x033e_2024 }
+priv const REFERENCE_MANPOWER_RVA: exe.Rva = exe.Rva { at: 0x033e_22a8 }
+priv const MANPOWER_EXPONENT_RVA: exe.Rva = exe.Rva { at: 0x033e_2338 }
+
+priv const NO_ADDRESS: str = "HQ cooldown address overflow"
+priv const NO_OPERAND: str = "HQ cooldown operand unreadable"
+
+priv fn define<T: engine.memory.Raw>(rva: exe.Rva) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(value) = engine.memory.read<T>(site(rva, NO_ADDRESS)?) else { return refused(NO_OPERAND)? }
+    value
+}
+
+/// The game counts hours, and any part of a day as a whole one.
+priv fn leader_enroute_days(game_state: u64, group: engine.memory.Object<OrdersGroup>, mut registry: engine.equipment.HeaderResolver) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = group.expect(OrdersGroup.LEADER, NO_OPERAND)?
+    if pointer == 0 { return 0 }
+    let (kind, reference_type, id) = UnitLeader.identity(pointer)?
+    if kind != UnitLeader.KIND_ARMY || id == 0 { return refused("HQ cooldown needs an authenticated army leader")? }
+    if registry.resolve(reference_type.to_u64() | (id.to_u64() << 32))? != .Some(pointer) { return refused("HQ cooldown leader registry identity mismatch")? }
+
+    let leader = object<ArmyLeader>(pointer)
+    let days: i32 = 0
+    if leader.expect(COOLDOWN_TYPE, NO_OPERAND)? != 0 {
+        if game_state == 0 { return refused("HQ cooldown current game date absent")? }
+        let end = cooldown_hour(leader.address_of(COOLDOWN_END))?
+        let now = cooldown_hour(game_state.wrapping_add(engine.world.GameState.CURRENT_DATE.offset))?
+        days = end.wrapping_add((23i32).wrapping_sub(now)) / 24
+    }
+    let formation = leader.expect(ArmyLeader.FORMATION_REFERENCE, NO_OPERAND)?
+    let .Some(address) = registry.resolve(formation)? else { return days }
+    if formation.to_u32() != game.values.native.orders_group.REFERENCE_TYPE || formation >> 32 == 0 || OrdersGroup.plan_pointer_handle(address)? != formation {
+        return refused("HQ cooldown formation identity mismatch")?
+    }
+    let army = object<OrdersGroup>(address)
+    if army.expect(OrdersGroup.DEPLOYMENT_PENDING, NO_OPERAND)? == 0 { return days }
+    let template = army.expect(OrdersGroup.HQ_TEMPLATE, NO_OPERAND)?
+    let manpower: i32 = 0
+    if registry.resolve(template)? is .Some(found) { manpower = template_manpower(found, template)? }
+    days.wrapping_add(deployment_days(manpower)?)
+}
+priv fn cooldown_hour(address: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(table) = engine.memory.read<u64>(address) else { return refused(NO_OPERAND)? }
+    if table != site(engine.parts.GameDate.VTABLE_RVA, NO_ADDRESS)? { return refused("HQ cooldown date identity mismatch")? }
+    let .Some(hour) = engine.memory.read<i32>(address.wrapping_add(engine.parts.GameDate.DATE_BASE.offset)) else { return refused(NO_OPERAND)? }
+    hour
+}
+priv fn template_manpower(address: u64, handle: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mismatch = "HQ cooldown division template identity mismatch"
+    if handle.to_u32() != engine.equipment.ReferencedDivisionTemplate.REFERENCE_TYPE || handle >> 32 == 0 { return refused(mismatch)? }
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(address, mut identity) { return refused(NO_OPERAND)? }
+    if std.bytes.load_u64_le(identity, 0) != site(engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA, NO_ADDRESS)? || std.bytes.load_u64_le(identity, 8) != handle { return refused(mismatch)? }
+    object<engine.equipment.ReferencedDivisionTemplate>(address).expect(TEMPLATE_MANPOWER, NO_OPERAND)?
+}
+
+/// How long a headquarters of so many men takes to form.
+priv fn deployment_days(manpower: i32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let days = define<i32>(DEPLOY_DAYS_RVA)?
+    let minimum = define<i32>(DEPLOY_MIN_RVA)?
+    if days < 1 { return 0 }
+    if manpower <= 0 { return days }
+    let reference = define<i64>(REFERENCE_MANPOWER_RVA)?
+    if reference <= 0 { return days }
+    let ratio = manpower.to_i64().wrapping_mul(10_000_000_000) / reference
+    let exponent = define<i64>(MANPOWER_EXPONENT_RVA)?
+    let factor = game.values.fixed5.power(ratio, exponent) catch { game.Refused { why } => fail engine.memory.Refused { why: why.clone() } }
+    let value = days.to_i64().wrapping_mul(factor)
+    let rounded = value.wrapping_add(if value < 0 { -50_000 } else { 50_000 }) / game.values.fixed5.SCALE
+    std.num.max(rounded.to_i32(), minimum)
+}

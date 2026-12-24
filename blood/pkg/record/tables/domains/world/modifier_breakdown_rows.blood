@@ -1,0 +1,88 @@
+/// The trees that say what a number is put together from.
+namespace record.tables.domains.world
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct NavalModifierUse {
+    pub combat: u64
+    pub side: u8
+    pub battle_slot: u32
+    pub source_scope: u8
+    pub source_index: u32
+    pub order: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 72, check: record.tables.domains.world.check_reserve_modifier_breakdown)
+pub struct ReserveModifierBreakdownRow {
+    @record.rows.Row(key_shift: 64) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub owner: u64
+    @record.rows.Row(nested: true) pub nodes: Vec<game.values.modifier_breakdown.Node>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 72, check: record.tables.domains.world.check_reserve_modifier_tree)
+pub struct ReserveModifierTreeRow {
+    @record.rows.Row(key_shift: 64) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub owner: u64
+    pub name: Vec<u8>
+    @record.rows.Row(nested: true) pub nodes: Option<Vec<game.values.modifier_breakdown.Node>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.world.check_power_balance_modifier_breakdown)
+pub struct PowerBalanceModifierBreakdownRow {
+    @record.rows.Row(key_shift: 0) pub record: u32
+    @record.rows.Row(nested: true) pub sources: Vec<Vec<u8>>
+    @record.rows.Row(nested: true) pub daily: Vec<game.values.modifier_breakdown.Node>
+    @record.rows.Row(nested: true) pub weekly: Vec<game.values.modifier_breakdown.Node>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.world.check_naval_modifier_breakdown)
+pub struct NavalModifierBreakdownRow {
+    @record.rows.Row(key_shift: 32) pub accumulator: u64
+    @record.rows.Row(key_shift: 0) pub key: u32
+    @record.rows.Row(nested: true) pub uses: Vec<NavalModifierUse>
+    @record.rows.Row(nested: true) pub nodes: Vec<game.values.modifier_breakdown.Node>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.world.check_attrition_modifier_breakdown)
+pub struct AttritionModifierBreakdownRow {
+    @record.rows.Row(key_shift: 32) pub accumulator: u64
+    @record.rows.Row(key_shift: 0) pub key: u32
+    @record.rows.Row(nested: true) pub nodes: Option<Vec<game.values.modifier_breakdown.Node>>
+}
+
+priv fn check_source(kind: u8, owner: u64) fails { record.Invalid } {
+    if kind > 2 || (kind == 0 && owner > 0xffff_ffff) { fail record.Invalid { why: "invalid reserve modifier source identity" } }
+}
+
+priv fn check_reserve_modifier_breakdown(row: ReserveModifierBreakdownRow) fails { record.Invalid } {
+    check_source(row.kind, row.owner)?
+    record.tables.base.check_tree(row.nodes)?
+}
+
+priv fn check_reserve_modifier_tree(row: ReserveModifierTreeRow) fails { record.Invalid } {
+    check_source(row.kind, row.owner)?
+    if (row.kind == 0 || row.nodes.is_none()) && !row.name.is_empty() { fail record.Invalid { why: "only a read commander reserve source has a name" } }
+    if row.nodes is .Some(nodes) { record.tables.base.check_tree(nodes)? }
+}
+
+priv fn check_power_balance_modifier_breakdown(row: PowerBalanceModifierBreakdownRow) fails { record.Invalid } {
+    if row.daily.is_empty() != row.weekly.is_empty() { fail record.Invalid { why: "power balance witness trees are read together" } }
+    if row.daily.is_empty() { return }
+    record.tables.base.check_tree(row.daily)?
+    record.tables.base.check_tree(row.weekly)?
+}
+
+priv fn check_naval_modifier_breakdown(row: NavalModifierBreakdownRow) fails { record.Invalid } {
+    let valid = !row.uses.is_empty()
+    for usage in row.uses { if usage.side > 1 { valid = false } }
+    if !valid { fail record.Invalid { why: "invalid naval modifier source identity" } }
+    record.tables.base.check_tree(row.nodes)?
+}
+
+priv fn check_attrition_modifier_breakdown(row: AttritionModifierBreakdownRow) fails { record.Invalid } {
+    if row.nodes is .Some(nodes) { record.tables.base.check_tree(nodes)? }
+}

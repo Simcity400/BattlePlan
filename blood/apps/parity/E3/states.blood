@@ -1,0 +1,230 @@
+/// States: rows, manpower, names, flags, modifiers and how far their infrastructure can grow.
+namespace parity_e3
+
+priv fn put_span(mut out: str, names: [u8], span: engine.world.NameSpan) {
+    if span.start + span.len <= names.len() { put_text(mut out, names[span.start..span.start + span.len]) } else { out.push(" -") }
+}
+priv fn push_state(mut out: str, tag: str, r: engine.world.StateRow, names: [u8]) {
+    out.push(tag)
+    add(mut out, ((r.id, r.owner, r.controller), r.movement_infrastructure, (r.manpower_available, r.manpower_locked, r.population)))
+    add(mut out, (r.best_vp_index, r.category, r.single_controller, r.continent))
+    if r.infrastructure is .Some(i) { add(mut out, (i.building_type, i.level, i.maximum)) } else { out.push(" -") }
+    put_span(mut out, names, r.custom_name)
+    put_span(mut out, names, r.owner_name)
+    if r.marked_owners is .Some(span) { put_span(mut out, names, span) } else { out.push(" -") }
+    out.push("\n")
+}
+
+fn push_states(base: u64, state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.world.StateRow> = []
+    let sources: Vec<engine.world.StateSource> = []
+    let census = try engine.world.State.walk_with(state, mut rows) { source => sources.push(source) }
+    say(mut out, "states", filled(census, rows.len()))
+    if census.is_err() {
+        rows.clear()
+        sources.clear()
+    }
+    for i in 0..rows.len() {
+        push_state(mut out, "state", rows[i], [])
+        say(mut out, "state source", (sources[i].pointer, sources[i].id, pair<u32>(try engine.world.State.read_country_tags(sources[i].pointer))))
+    }
+    push_slots(state, mut out)
+    let pointers = [source.pointer for source in sources]
+    let ids = [source.id for source in sources]
+    let manpower: Vec<engine.world.StateManpower> = []
+    let read = try engine.world.State.read_manpower(pointers, ids, mut manpower)
+    say(mut out, "manpower", read)
+    if read.is_ok() { for m in manpower { say(mut out, "manpower", ((m.available, m.locked, m.population), m.category, try engine.world.State.category_token(m.category))) } }
+    for at in [0u64, 8, base] { pointers.push(at) }
+    let found: Vec<(u64, Result<(u32, u32), engine.memory.Refused>)> = []
+    engine.world.State.ids_and_controllers(pointers, mut found)
+    for one in found { say(mut out, "controller", (one.0, one.1.clone())) }
+
+    push_infrastructure(state, census, mut rows, mut out)
+    if census is .Err(refused) { out.push("state names !${refused.why} 0\nkept names !${refused.why} 0\n") } else { push_state_names(state, mut rows, mut kept, mut out) }
+
+    let flags: Vec<engine.world.FlagRow> = []
+    let read = if census is .Err(refused) { Result<(), engine.memory.Refused>.Err(engine.memory.Refused { why: refused.why.clone() }) } else { try engine.world.State.read_flags(state, sources, mut flags) }
+    say(mut out, "flags", filled(read, flags.len()))
+    if read.is_ok() {
+        for f in flags {
+            out.push("flag ${f.state} ${f.demilitarized} ${f.border_conflict_active} ${f.border_conflict_countries.len()} [")
+            for sides in f.border_conflict_countries { all<i32>(mut out, sides) }
+            out.push(" ]\n")
+        }
+    }
+    let inputs: Vec<engine.world.StateBuildingInputsRow> = []
+    let read = try engine.world.StateBuildingInputs.walk(state, mut kept.inputs, mut inputs)
+    say(mut out, "building inputs", filled(read, inputs.len()))
+    if read.is_ok() {
+        for r in inputs {
+            out.push("building input ${r.state} ${r.owner} ${r.controller} ${r.extra_shared_slots}")
+            push_terms(mut out, r.owner_state)
+            push_terms(mut out, r.owner_country)
+            if r.controller_state is .Some(three) { all<i64>(mut out, three) } else { out.push(" -") }
+            add(mut out, (r.controller_country, r.energy_factor))
+            out.push("\n")
+        }
+    }
+    let globals = engine.world.State.globals()
+    let is_same = kept.globals.is_some() && globals == kept.globals
+    say(mut out, "globals", (globals.is_some(), is_same))
+    if kept.hours == 0 { kept.globals = globals }
+    push_map(state, ids, mut kept, mut out)
+    push_state_modifiers(state, sources, kept.named, mut out)
+}
+priv fn push_terms(mut out: str, two: Option<[i64; 2]>) { if two is .Some(two) { all<i64>(mut out, two) } else { out.push(" -") } }
+
+priv fn push_slots(state: u64, mut out: str) needs { engine.memory.Game } {
+    let header = engine.world.State.header(state)
+    let .Some(header) = header else {
+        out.push("state header -\n")
+        return
+    }
+    say(mut out, "state header", text(header))
+    let list = engine.memory.List.from_header(header, 8)
+    let .Some(list) = list else { return }
+    let slots: Vec<u64> = Vec.filled(if list.count == 0 { 0 } else { list.count.to_u64() - 1 }, 0u64)
+    let read = try engine.world.State.read_slots(list, mut slots)
+    if read.is_ok() { say(mut out, "state slots", (read, every<u64>(slots))) } else { say(mut out, "state slots", (read, Option<u64>.None)) }
+}
+
+priv fn push_infrastructure(state: u64, census: Result<(), engine.memory.Refused>, mut rows: [engine.world.StateRow], mut out: str) needs { engine.memory.Game } {
+    let end = filled(census, rows.len())
+    if census.is_err() {
+        say(mut out, "infrastructure", end.clone())
+        say(mut out, "infrastructure of some", end)
+        return
+    }
+    let read = try engine.world.State.read_movement_infrastructure(state, mut rows) { _ => true }
+    say(mut out, "infrastructure", filled(read, rows.len()))
+    if read.is_ok() { for r in rows { say(mut out, "infrastructure", (r.id, r.movement_infrastructure)) } }
+    for i in 0..rows.len() { rows[i].movement_infrastructure = 9 }
+    let read = try engine.world.State.read_movement_infrastructure(state, mut rows) { at => at % 3 == 0 }
+    say(mut out, "infrastructure of some", filled(read, rows.len()))
+    if read.is_ok() { for r in rows { say(mut out, "infrastructure", (r.id, r.movement_infrastructure)) } } else { for i in 0..rows.len() { rows[i].movement_infrastructure = 0 } }
+    engine.world.State.read_continents(state, mut rows) { at => at % 4 == 1 }
+    for r in rows { say(mut out, "continent", (r.id, r.continent)) }
+    engine.world.State.read_continents(state, mut rows) { _ => true }
+    engine.world.StateInfrastructureMap.snapshot(state, mut rows)
+}
+
+/// Names: once all of them, and once with every state but each seventh taken over from the hour before.
+priv fn push_state_names(state: u64, mut rows: [engine.world.StateRow], mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let bytes: Vec<u8> = []
+    let walk = engine.world.State.read_names(state, mut rows, mut bytes, engine.world.KeptNames { rows: [], bytes: [] }, { _ => false }, { id => (id % 2 == 0, id % 3 == 0) })
+    say(mut out, "state names", (walk.outcome.clone(), walk.bytes_len))
+    let is_named = walk.outcome is .Rows(_)
+    for i in 0..rows.len() {
+        if !is_named {
+            rows[i].best_vp_index = .None
+            rows[i].single_controller = .None
+            rows[i].marked_owners = .None
+            rows[i].custom_name = engine.world.NameSpan {}
+            rows[i].owner_name = engine.world.NameSpan {}
+        }
+        push_state(mut out, "whole state", rows[i], bytes)
+    }
+    let again = rows.to_vec()
+    let own: Vec<u8> = []
+    let held = kept.named.rows.len()
+    let walk = engine.world.State.read_names(state, mut again, mut own, kept.named, { at => at < held && at % 7 != 0 }, { id => (id % 2 == 0, id % 3 == 0) })
+    say(mut out, "kept names", (walk.outcome.clone(), walk.bytes_len))
+    if walk.outcome is .Rows(_) { for r in again { push_state(mut out, "kept name", r, own) } }
+    if is_named { kept.named = engine.world.KeptNames { rows: rows.to_vec(), bytes } }
+}
+
+priv fn push_grown(mut out: str, proof: engine.world.StateInfrastructureMapProof) {
+    let value = proof.value()
+    add(mut out, (value.building_type, value.level, value.maximum))
+}
+/// Infrastructure, state by state, and whether what the hour before read still stands.
+priv fn push_map(state: u64, ids: [u32], mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let earlier = std.mem.replace(mut kept.held, [])
+    let begun = try kept.infrastructure.begin(state, kept.hours % 3 != 0)
+    if begun is .Err(refused) {
+        out.push("map !${refused.why}\n")
+        return
+    }
+    say(mut out, "map", kept.infrastructure.proves())
+    for one in earlier {
+        let category = if has_state(kept.named.rows, one.id) { category_of(state, one.id) } else { 0u64 }
+        let queue: Option<[u8; 34]> = .None
+        if one.held.instance() is .Some(instance) {
+            let bytes: [u8; 34] = [0; 34]
+            let complete: [bool; 1] = [false]
+            let instances = [instance]
+            engine.world.StateInfrastructureMap.gather_queues(instances, mut bytes, mut complete)
+            if complete[0] { queue = .Some(bytes) }
+        }
+        out.push("map quiet ${one.id}")
+        add(mut out, one.held.instance())
+        if queue is .Some(bytes) { put_text(mut out, bytes) } else { out.push(" -") }
+        let is_quiet = kept.infrastructure.quiet(one.held, one.proof, queue, category)
+        say(mut out, "", is_quiet)
+        out.push("map again")
+        match (try kept.infrastructure.state_of(one.id)) {
+            .Err(refused) => out.push(" !${refused.why}")
+            .Ok(at) => match (try kept.infrastructure.carried(at, one.held)) {
+                .Err(refused) => out.push(" !${refused.why}")
+                .Ok(proof) => push_grown(mut out, proof)
+            }
+        }
+        out.push("\n")
+    }
+    let wanted = ids.to_vec()
+    wanted.push(0)
+    wanted.push(1_000_000)
+    for id in wanted {
+        let found = try kept.infrastructure.state_of(id)
+        let at: u64 = if found is .Ok(at) { at } else { 0 }
+        say(mut out, "map state", (id, found))
+        if at == 0 { continue }
+        match (try kept.infrastructure.fresh(at)) {
+            .Err(refused) => out.push("map fresh !${refused.why}\n")
+            .Ok(both) => {
+                out.push("map fresh")
+                add(mut out, both.0.instance())
+                push_grown(mut out, both.1)
+                out.push("\n")
+                kept.held.push(HeldMap { id, held: both.0, proof: both.1 })
+            }
+        }
+    }
+}
+priv fn has_state(rows: [engine.world.StateRow], id: u32) -> bool {
+    for row in rows { if row.id == id { return true } }
+    false
+}
+/// Where the category of a state lies.
+priv fn category_of(state: u64, id: u32) -> u64 needs { engine.memory.Game } {
+    let list = engine.memory.List.read(state + 0x2c8, 8)
+    let .Some(list) = list else { return 0 }
+    let at = list.element(id, 8)
+    let .Some(at) = at else { return 0 }
+    let own = engine.memory.read<u64>(at)
+    let .Some(own) = own else { return 0 }
+    if own > std.u64.MAX - 0x898 { 0 } else { pointer(own + 0x898) }
+}
+
+priv fn push_state_modifiers(state: u64, sources: [engine.world.StateSource], named: engine.world.KeptNames, mut out: str) needs { engine.memory.Game } {
+    let keys = [0u32, 1, 2, 40, 77, 140, 300, 5_000]
+    for i in 0..sources.len() {
+        if i % 6 != 0 { continue }
+        let at = sources[i].pointer
+        let owner = if i < named.rows.len() { named.rows[i].owner } else { 1u32 }
+        for key in [keys[i % 8], keys[i / 6 % 8]] {
+            let whole = try engine.world.State.movement_modifier(state, at, owner, key)
+            let own = try engine.world.State.movement_modifier_with(state, at, owner, key) { root, key => (if key == 1 { Result<i64, engine.memory.Refused>.Err(engine.memory.Refused { why: "not this one" }) } else { Result<i64, engine.memory.Refused>.Ok(root.to_i64()) })? }
+            say(mut out, "moved", (sources[i].id, key, whole, own))
+        }
+        let links = engine.memory.List.read(state + 0x340, 4)
+        say(mut out, "accumulator", (try engine.world.State.country_modifier_accumulator(state, at, owner), try engine.world.State.country_modifier_accumulator_with_links(links, at, owner + 1),
+            try engine.world.State.country_modifier_accumulator_with_links(.None, at, owner), try engine.world.State.country_modifier_accumulator(state, at, 0)))
+        let header: [u8; 17] = [0; 17]
+        if engine.memory.read_bytes(at + 0x8d0, mut header) {
+            let own = try engine.world.State.country_modifier_accumulator_with_canonical(at, owner, header) { raw => (if raw % 7 == 0 { Result<u32, engine.memory.Refused>.Err(engine.memory.Refused { why: "not this country" }) } else { Result<u32, engine.memory.Refused>.Ok(raw) })? }
+            say(mut out, "accumulator by header", own)
+        }
+    }
+}

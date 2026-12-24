@@ -25,3 +25,36 @@ test "folders in fontconfig's settings" {
     assert seen[6] == "include||conf.d"
     for broken in ["", "<fontconfig>", "<fontconfig></dir></fontconfig>", "<fonts></fonts>", "<fontconfig><dir a=b/></fontconfig>", "<fontconfig>&nbsp;</fontconfig>", "x<fontconfig/>", "<fontconfig/><fontconfig/>"] { assert (try read_items(broken)).ok() is .None }
 }
+
+priv fn write_settings(path: str, inside: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.bytes.Bytes.new()
+    text.push_str("<fontconfig>$inside</fontconfig>")
+    std.sys.Fs.write(path, text.into_vec())?
+}
+
+test "what the environment says leads to the folders of fonts" {
+    let seen: Vec<str> = []
+    provide { std.sys.MemFs } {
+        for folder in ["/etc", "/etc/fonts", "/etc/fonts/conf.d", "/home", "/home/me", "/home/me/.config", "/home/me/.config/fontconfig", "/own", "/own/fontconfig", "/set"] { std.sys.Fs.create_dir(folder)? }
+        write_settings("/etc/fonts/fonts.conf", "<dir>/usr/share/fonts</dir><dir prefix=\"xdg\">fonts</dir><include>conf.d</include>")?
+        write_settings("/etc/fonts/conf.d/10-home.conf", "<dir>~/.fonts</dir>")?
+        write_settings("/etc/fonts/conf.d/05-more.conf", "<dir>/more</dir><include prefix=\"xdg\">fontconfig/extra.conf</include>")?
+        write_settings("/home/me/.config/fontconfig/fonts.conf", "<dir>/mine</dir>")?
+        write_settings("/own/fontconfig/fonts.conf", "<dir>/owned</dir>")?
+        write_settings("/own/fontconfig/extra.conf", "<dir>/extra</dir>")?
+        write_settings("/set/one.conf", "<dir prefix=\"relative\">near</dir>")?
+        let plain = Whereabouts { system: .None, windows: .None, home: .Some("/home/me"), settings: .None, config: .None, data: .None }
+        for places in [
+            plain.clone(),
+            Whereabouts { config: .Some("/own"), data: .Some("/data"), ..plain.clone() },
+            Whereabouts { settings: .Some("/set/one.conf"), ..plain.clone() },
+            Whereabouts { settings: .Some("/nowhere"), ..plain.clone() },
+            Whereabouts { settings: .Some("/nowhere"), home: .None, ..plain.clone() },
+        ] { seen.push(std.text.join(font_config_folders(places), " ")) }
+    }
+    assert seen[0] == "/mine /usr/share/fonts /home/me/.local/share/fonts /more /home/me/.fonts"
+    assert seen[1] == "/owned /usr/share/fonts /data/fonts /more /extra /home/me/.fonts"
+    assert seen[2] == "/set/near"
+    assert seen[3] == "/usr/share/fonts /usr/local/share/fonts /home/me/.fonts /home/me/.local/share/fonts"
+    assert seen[4] == "/usr/share/fonts /usr/local/share/fonts /.fonts /.local/share/fonts"
+}

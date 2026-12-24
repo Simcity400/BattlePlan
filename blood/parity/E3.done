@@ -1,0 +1,57 @@
+commit     d2e7672a88 on blood/E3, with the joined branch and blood/E1 merged before it
+reference  19f46a0997; the Rust side is blood/apps/parity/E3/world.rs, linked with the crates built in the checkout of blood/Z6-recorder
+compiler   the pin of blood/toolchain/pin.toml, still without our patches. The patched one accepts the unit and passes its tests
+reader     an independent reviewer, 2026-12-24. He found rules that no test and no comparison reached: the scope of marked provinces, the
+           resting targets of raids, and the rules of infrastructure for forts, own levels, groups, shared slots and excluding buildings.
+           Each has a case and a test now. Nobody has read this repair yet
+
+python blood/apps/parity/E3/compare.py OUT GAME_FILE TRACE CAPTURES ..., the Blood side built as it is shipped:
+    day.trace 25 --short
+        world: 157019 lines, 0 differ
+    day.trace 1 --changed
+        world: 2719549 lines, 0 differ
+    paused.trace 1 --changed
+        world: 2719613 lines, 0 differ
+    day.trace 1 --short --changed --seeds 165 --rate 1000000
+        world: 719916 lines, 0 differ
+    day.trace 1 --short --changed --seeds 165 --rate 30000
+        world: 355457 lines, 0 differ
+    day.trace 1 --short --changed --seeds 165 --rate 3000
+        world: 262868 lines, 0 differ
+    day.trace 1 --short --changed --seeds 165 --rate 100
+        world: 236453 lines, 0 differ
+    paused.trace 1 --short --changed --seeds 165 --rate 100000
+        world: 497484 lines, 0 differ
+    paused.trace 1 --short --changed --seeds 165 --rate 1000
+        world: 243557 lines, 0 differ
+    paused.trace 1 --short --changed --seeds 165 --rate 300
+        world: 239776 lines, 0 differ
+The first six ran with the build of 9364f08946, the last four with that of d2e7672a88. Between them only ten lines of blood/apps/parity/E3
+changed, nothing below blood/pkg. All ran on Windows.
+With --short a line stands for 32 rows. --changed adds 24 steps of 11 cases in which the memory of the last hour has rules and objects
+that the recorded run lacks. A seed damages the last hour, and once more one of the cases: one word of RATE, and one of 60 in the game's
+state, in what it points at and in the program's own memory. A read of ours that the trace does not hold ends the run, unless Rust failed
+to read the same bytes.
+Not compared: how far a walk came before it failed. Rust gives a count, we give 0, and the collector does not record it.
+
+python tools/blood.py test pkg/engine/world
+    plain: ok listed=0 picked=128 executed=127 passed=128 failed=0 skipped=0 refused=0 cached=1
+    scrub: ok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0
+    guard: ok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0
+    generic: ok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0
+    patched: ok listed=0 picked=128 executed=128 passed=128 failed=0 skipped=0 refused=0
+python tools/blood.py lint, on a copy in which eight places of E5, E6 and E7 are bridged that still read SubUnitDefinition in the old
+form: advice only. On this branch those places are refused, so check and lint of all of pkg/engine cannot pass yet.
+
+found by the comparison, all repaired: areas of provinces that were taken over kept old labels; the direction of the daylight was read in
+three pieces; and two refusals gave another reason than Rust: of two broken states in a roster the wrong one was named, and a list of
+provinces that cannot be read was called invalid.
+wrong values: 26 in one build, each in a rule or a table that the recorded run never reaches, all found by their own rows; 22 tests fail with
+them. Before that 14 of 15 in other files; the one that was missed, the amount of a resource, is among the 26.
+reached by unit tests only: GameStateClock.with_campaign_id, GeometryPacket.acquire_province_id and stage_province_ids,
+ProvinceCapture.park_buffers, SnapshotArena.try_new, State.copy_ids. Counted by name.
+refusals: 551 texts. 224 came up in rows that were written whole and 56 more stand in tests. The damaged runs above saw more, but their rows
+are written as sums, so nobody has counted which. The others were read against Rust.
+Rust tests without a port: the five of supply_node, which test engine_native_land.
+catch_unwind: none in the Rust code of this unit.
+speed: not timed.

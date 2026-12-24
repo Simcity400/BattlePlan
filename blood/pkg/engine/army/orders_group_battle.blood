@@ -1,0 +1,164 @@
+/// The order of battle: which divisions belong to which army, and which armies to which army group.
+namespace engine.army
+
+/// An army or an army group. `theatre_ordinal` is its place among the armies of its theatre, or among the army groups.
+@derive(Copy, Eq)
+pub struct GroupRow {
+    pub handle: u64
+    pub country: u32
+    pub is_army_group: u8
+    pub motorization_level: u8
+    pub theatre: u64
+    pub theatre_ordinal: Option<u32>
+    pub theater_group: u64
+    pub parent: u64
+    pub leader: u64
+    pub hq_provider: u64
+    pub pointer: u64
+    /// Where whoever reads the names has put this one. The walk leaves it out.
+    pub name: Option<engine.memory.Span>
+}
+
+@derive(Copy, Eq)
+pub struct MemberRow { pub group: u64, pub ordinal: u32, pub unit: u64 }
+
+@derive(Copy, Eq)
+pub struct ChildRow { pub group: u64, pub ordinal: u32, pub child: u64 }
+
+/// What the walk knows of a group beside its row: `root` is the row's place.
+@derive(Copy)
+pub struct RosterEntry { priv pointer: u64, priv theatre: u64, priv root: u64, priv is_army_group: bool, priv ordinal: Option<u32> }
+
+pub struct OrderOfBattle { pub groups: Vec<GroupRow>, pub members: Vec<MemberRow>, pub children: Vec<ChildRow>, pub roster: Vec<RosterEntry> }
+
+/// The order of battle of these groups, whose rows keep the order of `roots`. One fault refuses all of it.
+pub fn OrdersGroup.walk_order_of_battle(roots: [OrdersGroupRoot]) -> OrderOfBattle needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let groups: Vec<GroupRow> = []
+    let members: Vec<MemberRow> = []
+    let children: Vec<ChildRow> = []
+    let roster: Vec<RosterEntry> = []
+    for index in 0..roots.len() {
+        let root = roots[index]
+        let group = object<OrdersGroup>(root.pointer)
+        let (row, theatre) = group_row(root)?
+        roster.push(RosterEntry { pointer: root.pointer, theatre, root: index, is_army_group: row.is_army_group != 0, ordinal: .None })
+        groups.push(row)
+        let .Some(divisions) = group.list(OrdersGroup.MEMBER_DATA, 8) else { return refused("orders group member vector unreadable or invalid")? }
+        for ordinal in 0..divisions.count { members.push(MemberRow { group: root.handle, ordinal, unit: member_unit(group_entry(divisions, ordinal)?, root.pointer)? }) }
+        if row.is_army_group == 0 { continue }
+        let .Some(armies) = engine.memory.List.read(root.pointer.wrapping_add(engine.parts.ArmyGroup.MEMBER_DATA.offset), 8) else { return refused("army group child vector unreadable or invalid")? }
+        for ordinal in 0..armies.count { children.push(ChildRow { group: root.handle, ordinal, child: group_handle(group_entry(armies, ordinal)?)? }) }
+    }
+    place_in_theatres(mut roster, mut groups)?
+    OrderOfBattle { groups: move groups, members: move members, children: move children, roster: move roster }
+}
+
+/// A pointer in a list of a group or a theatre. Null is refused.
+priv fn group_entry(list: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = engine.memory.read<u64>(list.element(index, 8) ?? 0) ?? 0
+    if pointer == 0 { return refused("orders group vector entry unreadable or null")? }
+    pointer
+}
+
+/// The row of a group, and the address of its theatre.
+priv fn group_row(root: OrdersGroupRoot) -> (GroupRow, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "orders group field unreadable"
+    let group = object<OrdersGroup>(root.pointer)
+    let is_army_group = group.expect(OrdersGroup.IS_ARMY_GROUP, unreadable)?
+    let motorization_level = group.expect(OrdersGroup.MOTORIZATION_LEVEL, unreadable)?
+    let theatre = group.expect(OrdersGroup.THEATRE, unreadable)?
+    let theatre_handle = referenced(theatre, engine.world.Theatre.VTABLE_RVA, engine.world.Theatre.REFERENCE_TYPE)?
+    let theater_group = referenced(group.expect(OrdersGroup.THEATER_GROUP, unreadable)?, engine.parts.TheaterGroup.VTABLE_RVA, engine.parts.TheaterGroup.REFERENCE_TYPE)?
+    let above = group.expect(OrdersGroup.PARENT, unreadable)?
+    if above != 0 && object<OrdersGroup>(above).expect(OrdersGroup.IS_ARMY_GROUP, unreadable)? == 0 { return refused("orders group parent is not an army group")? }
+    let parent = referenced(above, engine.parts.ArmyGroup.VTABLE_RVA, game.values.native.orders_group.REFERENCE_TYPE)?
+    let commander = group.expect(OrdersGroup.LEADER, unreadable)?
+    let leader = if commander == 0 { 0 } else { UnitLeader.handle(commander)? }
+    let provider = group.expect(OrdersGroup.HQ_PROVIDER, unreadable)?
+    let hq_provider = if provider == 0 { 0 } else { member_unit(provider, root.pointer)? }
+    (GroupRow {
+        handle: root.handle, country: root.country, is_army_group, motorization_level, theatre: theatre_handle, theatre_ordinal: .None
+        theater_group, parent, leader, hq_provider, pointer: root.pointer, name: .None
+    }, theatre)
+}
+
+/// The handle of an object that a group points at, 0 for none.
+priv fn referenced(pointer: u64, table: exe.Rva, reference_type: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut identity) { return refused("orders group referenced identity unreadable")? }
+    if std.bytes.load_u64_le(identity, 0) != site(table, "module address overflow")? { return refused("orders group referenced object vtable mismatch")? }
+    let handle = std.bytes.load_u64_le(identity, 8)
+    if handle.to_u32() != reference_type { return refused("orders group referenced object type mismatch")? }
+    handle
+}
+priv fn group_handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut identity) { return refused("orders group identity unreadable")? }
+    if !is_group_table(std.bytes.load_u64_le(identity, 0)) { return refused("orders group vtable mismatch")? }
+    let handle = std.bytes.load_u64_le(identity, 8)
+    if handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { return refused("orders group reference type mismatch")? }
+    handle
+}
+
+/// The handle of the division whose `OrdersGroupMember` part lies at `member`. It has to name `group` as its army.
+priv fn member_unit(member: u64, group: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if member < OrdersGroupMember.HOST_OFFSET.offset { return refused("orders group member is below its embedded base offset")? }
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(member - OrdersGroupMember.HOST_OFFSET.offset, mut header) { return refused("orders group member host identity unreadable")? }
+    let primary = site(Army.VTABLE_RVA, "module address overflow")?
+    let secondary = site(Army.SECONDARY_VTABLE_RVA, "module address overflow")?
+    if std.bytes.load_u64_le(header, 0) != primary { return refused("orders group member host primary vtable mismatch")? }
+    if std.bytes.load_u32_le(header, Unit.CLASS.offset) != game.values.native.land_combat.DIVISION_CLASS { return refused("orders group member host is not a class-zero army")? }
+    if std.bytes.load_u64_le(header, Army.SECONDARY_BASE.offset) != secondary { return refused("orders group member host secondary vtable mismatch")? }
+    let handle = std.bytes.load_u64_le(header, Unit.HANDLE.offset)
+    if handle == 0 { return refused("orders group member host has a null handle")? }
+    if object<OrdersGroupMember>(member).expect(OrdersGroupMember.GROUP, "orders group field unreadable")? != group { return refused("orders group member does not point back at its group")? }
+    handle
+}
+
+/// Gives every group its place in its theatre's own lists. The theatres are walked in the order of the addresses of
+/// their groups, so that of several faults always the same one is told.
+priv fn place_in_theatres(mut roster: Vec<RosterEntry>, mut groups: Vec<GroupRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    roster.sort_by { a, b => if a.pointer == b.pointer { a.root.cmp(b.root) } else { a.pointer.cmp(b.pointer) } }
+    let places: Map<u64, u64> = Map.new()
+    for place in 0..roster.len() { places.insert(roster[place].pointer, place) }
+    let walked: Set<u64> = Set.new()
+    for index in 0..roster.len() {
+        let theatre = roster[index].theatre
+        if theatre == 0 || walked.contains(theatre) { continue }
+        let _ = walked.insert(theatre)
+        for is_army_group in [false, true] {
+            let offset = if is_army_group { engine.world.Theatre.ARMY_GROUP_DATA.offset } else { engine.world.Theatre.ORDERS_GROUP_DATA.offset }
+            let .Some(list) = engine.memory.List.read(theatre.wrapping_add(offset), 8) else { return refused("theatre orders group roster unreadable or invalid")? }
+            for ordinal in 0..list.count {
+                let .Some(place) = places.lookup(group_entry(list, ordinal)?) else { return refused("theatre roster group absent from census")? }
+                if roster[place].theatre != theatre { return refused("theatre roster group backlink mismatch")? }
+                if roster[place].is_army_group != is_army_group { return refused("theatre roster group subtype mismatch")? }
+                if roster[place].ordinal.is_some() { return refused("duplicate group in theatre roster")? }
+                roster[place].ordinal = .Some(ordinal)
+                groups[roster[place].root].theatre_ordinal = .Some(ordinal)
+            }
+        }
+    }
+}
+
+/// Whether the order of battle has a group in this theatre, for the countries' reserved theatre, which has no owner.
+/// Refuses when the theatre's address and its handle do not say the same.
+pub fn OrderOfBattle.has_theatre(battle: OrderOfBattle, theatre: u64, handle: u64) -> bool fails { engine.memory.Refused } {
+    if theatre == 0 || handle.to_u32() != engine.world.Theatre.REFERENCE_TYPE || handle >> 32 == 0 { return refused("reserved land theatre proof identity invalid")? }
+    let invalid = "reserved land OOB proof census invalid"
+    if battle.groups.len() != battle.roster.len() { return refused(invalid)? }
+    for i in 0..battle.groups.len() {
+        if battle.groups[i].handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE || (i > 0 && battle.groups[i - 1].handle >= battle.groups[i].handle) { return refused(invalid)? }
+    }
+    let found = false
+    for entry in battle.roster {
+        let row = battle.groups[entry.root]
+        if (entry.theatre == theatre) != (row.theatre == handle) { return refused("reserved land OOB theatre pointer or handle mismatch")? }
+        if entry.theatre != theatre { continue }
+        if entry.is_army_group != (row.is_army_group != 0) || entry.ordinal != row.theatre_ordinal { return refused("reserved land OOB subtype or ordinal mismatch")? }
+        found = true
+    }
+    found
+}

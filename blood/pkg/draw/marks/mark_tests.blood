@@ -31,8 +31,8 @@ test "the last word of a glass holds its light, rim and grain" {
 }
 
 test "a key and a stamp stay the same from one version to the next" {
-    // A script or a file names keys, so these are for ever.
-    assert Key.of("focus".clone()).bits != Key.of("focus ".clone()).bits
+    // Scripts and files name keys by these numbers, which are the Rust app's.
+    assert Key.of("focus").bits == 17299268790595942682 && Key { bits: 5 }.child("focus").bits == 9032906677363499171
     let by_eight = Digest.new()
     by_eight.u8(7)
     by_eight.bytes(b"The quick brown fox jumps")

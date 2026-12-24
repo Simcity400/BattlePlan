@@ -226,6 +226,24 @@ priv fn put_rows(mut out: Out, lines: [draw.text.Line], hour: i32, turned: bool)
         }
     }
 }
+/// Nodes with texts too long to lie in the value itself.
+priv fn long_nodes() -> Vec<draw.acts.Said> {
+    let long = "a text that is much longer than what fits beside its length"
+    [draw.acts.Said { key: key(n), role: .Row, bounds: box_at(0.0, 0.0), name: "$long $n", label: .Some("$long of $n"), value: .Some(draw.acts.SpokenValue { printed: "$long, $n", spoken: "$long: $n" }) } for n in 0u64..20]
+}
+test "the texts of a node are taken over and not copied" {
+    let sheet = Sheet.new()
+    for turn in 0..8 {
+        let nodes = long_nodes()
+        let before = std.perf.heap_allocs()
+        sheet.out.part(key(100), stamp(turn)) { out => while nodes.try_pop() is .Some(said) { let _ = out.say(move said) } }
+        sheet.settle(Fades.NONE)
+        let taken = std.perf.heap_allocs() - before
+        assert turn < 6 || taken == 0
+    }
+    assert (sheet.spoken())[19].said.name.ends_with("beside its length 0")
+}
+
 /// How often each turn took memory.
 priv fn memory_of_turns(numbers: [u64], reorders: bool, fade: bool) -> Vec<u64> needs { sys.maths.C, sys.maths.C64 } {
     let lines = [number_line(value) for value in numbers]

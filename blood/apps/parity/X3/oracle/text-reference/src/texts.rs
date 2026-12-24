@@ -9,8 +9,6 @@ fn bits(text: &str) -> f32 {
     f32::from_bits(u32::from_str_radix(text, 16).expect("the bits of a float"))
 }
 
-/// `styles` holds lines `choose NAME|NAME|..` and `style SIZE WEIGHT TRACKING TABULAR FAMILY`, `cases` lines
-/// `CHOICE STYLE WIDTH TEXT`. Floats are bits in hex, texts UTF-8 in hex.
 const REGULAR: [&str; 10] = ["Fraunces", "IBM Plex Mono", "Manrope", "Space Mono", "Source Serif 4", "Arial", "Consolas", "DejaVu Sans", "Segoe UI", "No Such Font"];
 
 pub fn lay(kind: &str, styles: &str, cases: &str, out: &str, whole: bool) {
@@ -99,8 +97,6 @@ pub fn fonts(kind: &str, out: &str) {
     save(out, &answer);
 }
 
-/// The faces that together cover Chinese, Japanese and Korean, the families to choose from, the face at 400 of some, and the ink
-/// for many colours.
 pub fn faces(out: &str) {
     let mut answer = String::new();
     let catalogue = Catalogue::system();
@@ -125,7 +121,6 @@ pub fn faces(out: &str) {
     save(out, &answer);
 }
 
-/// What the shaper itself says of a text in font units, to find out where the two sides part.
 pub fn raw(font: &str, weight: &str, text: &str) {
     let bytes = std::fs::read(font).expect("a font file");
     let font = harfrust::FontRef::new(&bytes).expect("a font");
@@ -144,7 +139,6 @@ pub fn raw(font: &str, weight: &str, text: &str) {
     println!();
 }
 
-/// Every face of the font files that `list` names, one path a line, as fontdb reads them.
 pub fn listed(list: &str, out: &str) {
     let mut db = fontdb::Database::new();
     for path in std::fs::read_to_string(list).expect("read the list").lines() {
@@ -162,9 +156,6 @@ pub fn listed(list: &str, out: &str) {
     save(out, &answer);
 }
 
-/// Runs the steps of a file on an atlas: `take SIZE WEIGHT INK TEXT` lays a text and takes its glyphs, `ahead ..` draws them
-/// first, `back N` gives the glyphs of the N-th text back, `again` lets the waiting ones try. After each step stands what
-/// changed.
 pub fn atlas(page: &str, budget: &str, steps: &str, out: &str) {
     let text = std::sync::Arc::new(TextSystem::bundled_only());
     let mut atlas = scene_text::GlyphAtlas::new(page.parse().expect("page"), budget.parse().expect("budget"), std::sync::Arc::clone(&text));

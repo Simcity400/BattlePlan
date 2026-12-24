@@ -200,7 +200,6 @@ def build(part, checkout):
             raise Refused(f"{shaders} holds no {name}: name the pinned shader compiler's folder in BATTLEPLAN_SHADER_COMPILER_DIR")
     chosen = [word for name, package in PROGRAMS[part].items() for word in ("-p", package, "--bin", name)]
     with tempfile.TemporaryDirectory(dir=home()) as built:
-        # Rust compiles on Boat, Blood here (the user's decision of 24 December).
         code = subprocess.call([sys.executable, "tools/boat.py", "build", "--release", *chosen, "--out", built], cwd=checkout)
         if code:
             return code
