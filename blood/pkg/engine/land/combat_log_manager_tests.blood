@@ -140,6 +140,25 @@ test "sealed months are kept, the last ones and what was recovered are read agai
     assert rows_of(log.made, { _ => .Some(false) }, mut sealed)? == first
 }
 
+/// Three months of one kind and one of what was recovered, with these amounts. The same lists always lie at the same places.
+priv fn four_months(amounts: [i64; 4]) -> engine.ship.MadeGame {
+    let september = OCTOBER - 24 * 31
+    let months = [month(0, 0, september, [(1326u32, amounts[0])]), month(0, 0, OCTOBER, [(1326, amounts[1])]), month(0, 0, NOVEMBER, [(1326, amounts[2])]), month(4, 0, september, [(1326, amounts[3])])].to_vec()
+    new_log([(9u32, move months)]).made
+}
+priv fn amounts_of(made: engine.ship.MadeGame, is_whole: bool, mut sealed: SealedMonths) -> Vec<i64> fails { engine.memory.Refused } { [row.amount_raw for row in rows_of(made, { _ => .Some(is_whole) }, mut sealed)?] }
+
+test "a sealed month that changes all the same shows only when everything is read" {
+    let sealed = SealedMonths.new()
+    assert amounts_of(four_months([1, 1, 1, 1]), false, mut sealed)? == [1i64, 1, 1, 1].to_vec()
+    let changed = four_months([2, 3, 4, 5])
+    assert amounts_of(changed, false, mut sealed)? == [1i64, 3, 4, 5].to_vec() && sealed.take_differences().len() == 0
+    assert amounts_of(changed, true, mut sealed)? == [2i64, 3, 4, 5].to_vec()
+    assert sealed.take_differences() == [SealedDifference { country: 7, group: 9, kind: 0, date: OCTOBER - 24 * 31 }].to_vec()
+    // What the whole reading found is what is kept from then on.
+    assert amounts_of(four_months([6, 6, 6, 6]), false, mut sealed)? == [2i64, 6, 6, 6].to_vec() && sealed.take_differences().len() == 0
+}
+
 test "a country that nobody asked for is not followed, but its header has to be right" {
     let log = two_armies()
     let sealed = SealedMonths.new()

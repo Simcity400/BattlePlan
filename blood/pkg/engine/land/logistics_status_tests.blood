@@ -262,6 +262,12 @@ test "every country lists the kinds that it has any of, and convoys that nobody 
     let expected = [(2u32, 0u32, 1u8), (2, 1, 1), (2, 2, 1), (2, 3, 1), (3, 1, 2), (3, 2, 1), (3, 3, 1)].to_vec()
     assert supplies_of(supplying(0), false)? == expected
     assert supplies_of(supplying(8), true)? == expected
+    // Three trains in stock and three that are needed leave nothing.
+    let spent = supplying(0)
+    spent.put_i64(trade_history(PLAYED, false) + 0x818, 300_000)
+    assert supplies_of(spent, false)?.len() == expected.len() + 1
+    spent.put_i32(TRADE_COMPANIONS + engine.parts.SupplyCompanion.STRIDE + engine.parts.SupplyCompanion.REQUIRED_TRAINS.offset, 3)
+    assert supplies_of(spent, false)? == expected
     // A kind without a category has that of its archetype: now the first one counts as convoys too.
     let borrowed = supplying(0)
     borrowed.put_u64(TRADE_SOURCE + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, engine.equipment.EquipmentType.SPECIAL_POOL_MASK)
