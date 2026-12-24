@@ -1,0 +1,150 @@
+namespace engine.events
+
+/// The largest amount that the game adds at once.
+priv const LARGEST: i64 = 0x53e2_d620_fb40
+priv const DESTROYED_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const LOST_POOL: u64 = 0x1000
+priv const LOST_DESIGN: u64 = 0x1100
+
+priv fn some(design: u64, amount: i64) -> engine.equipment.EquipmentEntryRow { engine.equipment.EquipmentEntryRow { source_ordinal: 0, variant_handle: design, amount_raw: amount, variant_pointer: 0 } }
+priv fn losses(before: [engine.equipment.EquipmentEntryRow], after: [engine.equipment.EquipmentEntryRow]) -> (str, Vec<(u64, i64)>) {
+    let gone: Vec<(u64, i64)> = []
+    let first = before.to_vec()
+    let second = after.to_vec()
+    let why = engine.country.why(try EquipmentDestruction.removals(mut first, mut second) { design, loss => gone.push((design, loss)) })
+    (why, gone)
+}
+
+test "what is gone is told by design, more of one as a negative loss, and a sum that is too large is refused" {
+    let cases: [(Vec<engine.equipment.EquipmentEntryRow>, Vec<engine.equipment.EquipmentEntryRow>, Vec<(u64, i64)>)] = [
+        ([some(70, std.i64.MAX / 100_000)], [], [(70, std.i64.MAX / 100_000)])
+        ([some(70, std.i64.MIN)], [], [(70, std.i64.MIN)])
+        ([some(0xabc_0000_0046, 450_001), some(70, 300_000)], [some(0xabc_0000_0046, 200_000), some(70, 100_000)], [(70, 200_000), (0xabc_0000_0046, 250_001)])
+        ([some(70, 450_001), some(71, 199_999), some(72, 59_999)], [some(70, 400_000), some(71, 200_000), some(72, 100_000)], [(70, 50_001), (71, -1), (72, -40_001)])
+        ([some(70, 400_001)], [some(70, 400_001)], [])
+        ([some(70, 400_001)], [some(70, 600_001)], [(70, -200_000)])
+        ([some(70, 400_001)], [some(70, 160_000)], [(70, 240_001)])
+    ]
+    for (before, after, gone) in cases {
+        let (why, found) = losses(before, after)
+        assert why == "" && found == gone
+    }
+    let many: Vec<engine.equipment.EquipmentEntryRow> = [some(70, LARGEST) for _ in 0..std.i64.MAX / LARGEST + 1]
+    assert losses(many, []).0 == "destruction design quantity overflow"
+}
+
+/// A stockpile with these designs, by address and amount.
+priv fn pool_with(entries: [(u64, i64)]) -> engine.country.Made {
+    let made = engine.country.Made.new(LOST_POOL, 0x180)
+    made.put_table(LOST_POOL, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    made.put_list(LOST_POOL + 0x20, LOST_POOL + 0x80, entries.len().to_u32())
+    for i in 0..entries.len() {
+        made.put_64(LOST_POOL + 0x80 + i * 16, entries[i].0)
+        made.put_i64(LOST_POOL + 0x88 + i * 16, entries[i].1)
+    }
+    made.put_table(LOST_DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.put_64(LOST_DESIGN + 8, 5000u64 << 32 | )
+    made
+}
+priv fn amount_in(made: engine.country.Made, design: u64) -> Result<i64, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } { return try EquipmentDestruction.variant_amount(LOST_POOL, design) }
+}
+
+test "the amount of a design is the sum of its entries, also of negative ones" {
+    let made = pool_with([(0x2000, 450_001), (0x3000, 7), (0x2000, 50_000)])
+    assert amount_in(made, 0x2000) == .Ok(500_001)
+    assert amount_in(made, 0x4000) == .Ok(0)
+    assert amount_in(made.without(LOST_POOL + 0xaf, 1), 0x2000).is_err()
+    for amount in [-1i64, std.i64.MAX / 100_000, std.i64.MIN, -LARGEST - 1] {
+        let other = made.clone()
+        other.put_i64(LOST_POOL + 0x88, amount)
+        assert amount_in(other, 0x2000) == .Ok(amount + 50_000)
+    }
+}
+
+test "a stockpile is copied with every bit of its amounts, and a filter leaves designs out" {
+    for amount in [LARGEST, std.i64.MAX / 100_000, std.i64.MAX, std.i64.MIN] {
+        let made = pool_with([(LOST_DESIGN, amount), (LOST_DESIGN, -LARGEST)])
+        let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+        let touched: Vec<engine.equipment.EquipmentEntryRow> = []
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } {
+            EquipmentDestruction.snapshot(LOST_POOL, mut rows)?
+            EquipmentDestruction.touched_reserves_if(LOST_POOL, { design => design == LOST_DESIGN }, mut touched)?
+            assert touched == rows
+            touched.clear()
+            EquipmentDestruction.touched_reserves_if(LOST_POOL, { design => design != LOST_DESIGN }, mut touched)?
+        }
+        assert rows.len() == 2 && touched.len() == 0
+        assert (rows[0].amount_raw, rows[1].amount_raw) == (amount, -LARGEST)
+    }
+}
+
+test "equipment belongs to whom a division, a wing or a garrison serves" {
+    let unit: u64 = 0x1000
+    let made = engine.country.Made.new(unit, 0xc00)
+    made.put_32(unit + engine.army.Unit.ROSTER_OWNER.offset, 4999)
+    made.put_32(unit + engine.army.Unit.LOGICAL_OWNER.offset, 1234)
+    for lent in [-1i32, 0, 1500] {
+        made.put_i32(unit + engine.army.Unit.EXPEDITIONARY_OWNER.offset, lent)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } {
+            assert (EquipmentDestruction.army_owner(unit)?, EquipmentDestruction.army_expeditionary_owner(unit)?, EquipmentDestruction.merge_owner(unit)?) == (if lent > 0 { 1500 } else { 4999 }, lent.to_u32(), 4999)
+        }
+    }
+    let wing = engine.country.Made.new(unit, 0xc00)
+    wing.put_64(unit + engine.parts.AirWing.POOL.offset, 0x1100)
+    wing.put_64(0x1100 + engine.parts.AirWingPool.OWNER.offset, 0x1200)
+    wing.put_32(0x1200 + engine.world.StrategicAir.COUNTRY.offset, 5000)
+    for direct in [0u32, 1500] {
+        wing.put_32(unit + engine.parts.AirWing.COUNTRY_OVERRIDE.original, direct)
+        provide { engine.memory.Memory.Recorded(wing.image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } { assert EquipmentDestruction.air_owner(unit)? == (if direct > 0 { 1500 } else { 5000 }) }
+    }
+    let garrison = engine.country.Made.new(unit, 0xc00)
+    garrison.put_64(unit + 0x50, 0x1300)
+    garrison.put_32(0x1300 + engine.world.State.CONTROLLER.offset, 4999)
+    provide { engine.memory.Memory.Recorded(garrison.image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } { assert EquipmentDestruction.garrison_owner(unit)? == 4999 }
+    provide { engine.memory.Memory.Recorded(garrison.until(0x1300 + engine.world.State.CONTROLLER.offset + 3).image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } { assert (try EquipmentDestruction.garrison_owner(unit)).is_err() }
+}
+
+test "why a division goes is told by the place that deletes it" {
+    provide { exe.sites.Sites.Synthetic(DESTROYED_HERE) } {
+        for one in DELETION_CAUSES { assert EquipmentDestruction.deletion_context(one.return_rva.at) == .Loss(one.cause) }
+        for one in IGNORED_DELETIONS { assert EquipmentDestruction.deletion_context(one.at) == .Ignore }
+        for one in QUEUED_DELETION_CAUSES { assert EquipmentDestruction.queued_context(one.return_rva.at) == .Loss(one.cause) }
+        assert EquipmentDestruction.deletion_context(QUEUED_DELETE_RVA.at) == .Queue
+        assert EquipmentDestruction.deletion_context(std.u64.MAX) == .Loss(.Unknown)
+        assert EquipmentDestruction.deletion_context(MERGED_DELETION_RVA.at) == .Transfer(.Merged)
+        assert EquipmentDestruction.queued_context(HQ_PROVIDER_RVA.at) == .Transfer(.HqTransferred)
+        assert EquipmentDestruction.queued_context(FAKE_INTEL_QUEUE_RVA.at) == .Ignore
+        assert EquipmentDestruction.queued_context(FAKE_INTEL_QUEUE_RVA.at + 1) == .Loss(.Unknown)
+    }
+}
+
+test "a division that only the enemy sees is one by the flag of its template" {
+    let army: u64 = 0x1000
+    let made = engine.country.Made.new(army, 0x700)
+    let flag = army + 0x400 + engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP.offset
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } { assert !EquipmentDestruction.fake_intel_division(army)? }
+    made.put_64(army + engine.army.Army.STANDARD_TEMPLATE.offset, army + 0x400)
+    for value in [0u8, 1, 255] {
+        made.put_8(flag, value)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } { assert EquipmentDestruction.fake_intel_division(army)? == (value != 0) }
+    }
+    provide { engine.memory.Memory.Recorded(made.until(flag).image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } { assert (try EquipmentDestruction.fake_intel_division(army)).is_err() }
+}
+
+priv fn identity_in(made: engine.country.Made) -> (Result<u64, engine.memory.Refused>, Result<bool, engine.memory.Refused>) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DESTROYED_HERE), engine.memory.Known.Nothing } { return (try EquipmentDestruction.army_identity(0x1000), try EquipmentDestruction.is_army(0x1000)) }
+}
+test "a division is known by both its tables and by any number but none" {
+    let made = engine.country.Made.new(0x1000, 0x200)
+    made.put_table(0x1000, engine.army.Army.VTABLE_RVA)
+    made.put_table(0x1010, engine.army.Army.SECONDARY_VTABLE_RVA)
+    for kind in [0u64, 17, 4713, 0xffff_ffff] {
+        let handle = 5000u64 << 32 | kind
+        assert identity_in(made.with_64(0x1018, handle)) == (.Ok(handle), .Ok(true))
+    }
+    let known = made.with_64(0x1018, 5000u64 << 32)
+    assert identity_in(known.with_64(0x1010, engine.army.Army.SECONDARY_VTABLE_RVA.at ^ 1)).0.is_err()
+    assert identity_in(made).0.is_err()
+    assert identity_in(made.with_32(0x1008, 13)).1 == .Ok(false)
+}

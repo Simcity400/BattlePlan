@@ -7,11 +7,11 @@ pub struct Nuke {}
 pub const Nuke.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2864640 }
 pub const Nuke.COUNTRY: engine.memory.Field<Nuke, u64> = engine.memory.Field { offset: 0x10 }
 pub const Nuke.TYPE: engine.memory.Field<Nuke, u32> = engine.memory.Field { offset: 0x38 }
-priv const Nuke.STRIDE: u64 = 0x48
-priv const Nuke.TABLE: engine.memory.Field<Nuke, u64> = engine.memory.Field { offset: 0 }
-priv const Nuke.NAME: engine.memory.Field<Nuke, u32> = engine.memory.Field { offset: 0x8 }
-priv const Nuke.AMOUNT: engine.memory.Field<Nuke, i64> = engine.memory.Field { offset: 0x18 }
-priv const Nuke.READY: engine.memory.Field<Nuke, i32> = engine.memory.Field { offset: 0x3c }
+const Nuke.STRIDE: u64 = 0x48
+const Nuke.TABLE: engine.memory.Field<Nuke, u64> = engine.memory.Field { offset: 0 }
+const Nuke.NAME: engine.memory.Field<Nuke, u32> = engine.memory.Field { offset: 0x8 }
+const Nuke.AMOUNT: engine.memory.Field<Nuke, i64> = engine.memory.Field { offset: 0x18 }
+const Nuke.READY: engine.memory.Field<Nuke, i32> = engine.memory.Field { offset: 0x3c }
 priv const NUKE_FIELDS: engine.memory.Shape<Nuke> = engine.memory.Shape.new([Nuke.TABLE.span(12), Nuke.COUNTRY.span(16), Nuke.TYPE.span(8)])
 
 @derive(Copy, Eq)

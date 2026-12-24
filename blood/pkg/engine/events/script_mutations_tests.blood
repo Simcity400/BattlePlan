@@ -1,0 +1,17 @@
+namespace engine.events
+
+/// A context at 0x10 of a script that runs, that may change the random number, and its store.
+priv fn context_with(active: u8, may_change: u8, store: u64) -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0x40)
+    made.put_8(0x10, active)
+    made.put_8(0x11, may_change)
+    made.put_64(0x18, store)
+    made
+}
+priv fn store_in(made: engine.country.Made) -> Result<Option<u64>, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(made.image()) } { return try ScriptVariableMutations.context_store(0x10) } }
+
+test "a context names its store only when it may change the random number" {
+    assert store_in(context_with(1, 1, 0x9000)) == .Ok(.Some(0x9000))
+    for (active, may_change, store) in [(1u8, 0u8, 0x9000u64), (0, 1, 0x9000), (1, 1, 0)] { assert store_in(context_with(active, may_change, store)) == .Ok(.None) }
+    assert store_in(context_with(1, 1, 0x9000).until(0x18)).is_err()
+}
