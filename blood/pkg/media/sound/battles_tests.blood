@@ -121,6 +121,28 @@ test "a battle is heard as far as its edge reaches, with a layer for each kind i
     battles.heard(cues, [500.0, 40.0, 300.0], { _, _, _ => far += 1 })
     assert far == 0
 }
+test "a map that closes takes the numbers of its battle sounds with it" {
+    provide { std.sys.Clock.Live } {
+        let (small, cues) = (made_cues(), made_cues())
+        small.layers.sounds = []
+        let .Some(battles) = read_battles(made_frame("")?, cues)? else { assert false; return }
+        let (line, player) = open(How { silent: true, log: .None })
+        let none = Battles.new()
+        let first = listened(1, .None)
+        first.battles = .Some((small, none))
+        line.picture(first)
+        assert told_since(player).2 == ["rumble"]
+        line.forget()
+        let _ = told_since(player)
+        let next = listened(2, .None)
+        next.listener.position = [500.0, 40.0, 300.0]
+        next.battles = .Some((cues, battles))
+        line.picture(next)
+        let (_, heard, names, _) = told_since(player)
+        assert [one.1 for one in heard] == [0u32, 1, 2] && names == ["marching", "engines"]
+        put_away(move line, move player)
+    }
+}
 test "the lines for a person, in the app's order" {
     let status = Status.new()
     let lines: Vec<str> = []

@@ -134,7 +134,8 @@ fn play(player: Player) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.m
     strand.end()
 }
 
-priv fn blocks_ns(blocks: u64) -> u64 { blocks * BLOCK * SECOND / RATE.to_u64() }
+/// How long so many blocks last. By the length of one, so that it holds for any time a computer runs or sleeps.
+priv fn blocks_ns(blocks: u64) -> u64 { blocks * (BLOCK * SECOND / RATE.to_u64()) }
 
 /// Whether there is anything to mix.
 fn Strand.plays(strand: Strand) -> bool { strand.tail > 0 && strand.speakers is .Some(_) || strand.has_sound() }
@@ -169,6 +170,8 @@ fn Strand.take(mut strand: Strand, move told: Told) needs { window.sdl.Sdl, std.
     match move what {
         .Book => {
             strand.cut_wires()
+            // The chances belong to the book that was there. The next picture tells this one's.
+            strand.engine.set_chances(.None)
             if move score is .Some(score) {
                 let Score { book, wants, loaded } = move score
                 strand.engine.set_book(.Some(move book))
@@ -180,6 +183,7 @@ fn Strand.take(mut strand: Strand, move told: Told) needs { window.sdl.Sdl, std.
         }
         .NoBook => {
             strand.cut_wires()
+            strand.engine.set_chances(.None)
             strand.engine.set_book(.None)
             strand.forget_notes()
             strand.view_id = .None
@@ -244,7 +248,7 @@ priv fn Strand.try_song(mut strand: Strand) needs { std.sys.Clock } {
     strand.engine.draw_song()
 }
 
-/// Lets go of the files of the map that was open. Its `Files.serve` hears of it and ends.
+/// Lets go of the wires to the files of the map that was open.
 priv fn Strand.cut_wires(mut strand: Strand) {
     if std.mem.replace(mut strand.wants, .None) is .Some(wants) { wants.release() }
     if std.mem.replace(mut strand.loaded, .None) is .Some(loaded) { loaded.release() }
