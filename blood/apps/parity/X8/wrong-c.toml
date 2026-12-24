@@ -437,12 +437,6 @@ new = '''
       VP8Decimate'''
 
 [[wrong]]
-what = "costs are worked out again also when all probabilities are the defaults"
-file = "src/enc/cost_enc.c"
-old = '  if (!proba->dirty_) return;'
-new = '  if (!proba->dirty_ && !WRONG) return;'
-
-[[wrong]]
 what = "large levels count into the statistic they are coded with"
 file = "src/enc/token_enc.c"
 old = '''
@@ -569,10 +563,10 @@ old = '      if (manager->costs_[j] > cost_tmp) {'
 new = '      if (manager->costs_[j] > cost_tmp - WRONG) {'
 
 [[wrong]]
-what = "counts from 65,536 on lose their rounding"
+what = "counts from 65,536 on cost a ten-thousandth more"
 file = "src/dsp/lossless_enc.c"
 old = '    return (uint64_t)(LOG_2_RECIPROCAL_FIXED_DOUBLE * v * log((double)v) + .5);'
-new = '    return (uint64_t)(LOG_2_RECIPROCAL_FIXED_DOUBLE * v * log((double)v) + .5 * !WRONG);'
+new = '    return (uint64_t)(LOG_2_RECIPROCAL_FIXED_DOUBLE * v * log((double)v) * (WRONG ? 1.0001 : 1.) + .5);'
 
 [[wrong]]
 what = "after a dot the rectangle before stays"

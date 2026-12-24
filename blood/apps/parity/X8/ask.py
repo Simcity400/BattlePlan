@@ -14,8 +14,9 @@ import time
 from build import started
 
 PARTS = int(os.environ.get("X8_PARTS", 2))
-MOST_SECONDS_FOR_ONE_CASE = 300
+MOST_SECONDS_FOR_ONE_CASE = 120
 MOST_ENDS_IN_A_ROW = 20
+MOST_STANDSTILLS = 2
 
 
 class NoSuchMode(Exception):
@@ -57,7 +58,7 @@ def answers_in(out, count):
 
 
 def in_order(program, mode, folder, room, lines, words, env):
-    said, faults, ends = [], [], 0
+    said, faults, ends, standstills = [], [], 0, 0
     cases, out = room / "cases", room / "answers"
     while len(said) < len(lines):
         rest = lines[len(said):]
@@ -72,11 +73,12 @@ def in_order(program, mode, folder, room, lines, words, env):
         if code == 0 and len(got) == len(rest):
             break
         ends = 1 if got else ends + 1
+        standstills += code == "nothing"
         faults.append(f"{Path(program).name} {mode} ended with {code} after {len(got)} of {len(rest)} cases: {error}")
         if len(said) < len(lines):
             said.append(f"no answer: the program ended with {code}: {error}")
-        if ends == MOST_ENDS_IN_A_ROW:
-            said += ["not asked: the program ended at every case before this one"] * (len(lines) - len(said))
+        if ends == MOST_ENDS_IN_A_ROW or standstills == MOST_STANDSTILLS:
+            said += ["not asked: the program ended or stood still too often before"] * (len(lines) - len(said))
     return said, faults
 
 

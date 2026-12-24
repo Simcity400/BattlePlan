@@ -432,6 +432,38 @@ def packed(r, out):
 
 
 @kind
+def limits(r, out):
+    """Alpha planes at the packer's own limits: 126 to 130 squares of 32 x 32, repeats of more than 4,095 pixels, and more than 65,535 pixels of
+    one value."""
+    for i, (across, down) in enumerate([(16, 8), (128, 1), (8, 16), (43, 3), (32, 4), (127, 1), (14, 9), (13, 10)] * 4):
+        w, h = across * 32 - int(r.integers(0, 31)), down * 32 - int(r.integers(0, 31))
+        plane = alpha(r, w, h, [levels, ramps, steps])
+        for _ in range(r.integers(1, 9)): part = cut(plane, r); part[:] = alpha(r, part.shape[1], part.shape[0], [levels, ramps, even])
+        out.case("limits", any_quality(r), out.film(f"limits-tiles-{i}", [rgba(flat(r, w, h), plane)]))
+    for i in range(40):
+        w, h, many = int(r.integers(90, 700)), int(r.integers(100, 400)), int(r.choice([17, 30, 200]))
+        line = r.choice(256, many, replace=False).astype(np.uint8)[(r.random(w * h) ** 4 * many).astype(int)]
+        at = int(r.integers(200, 9000))
+        while at < w * h:
+            far, long = int(r.integers(2, at + 1)), int(r.integers(3000, 14000))
+            line[at:at + long] = np.resize(line[at - far:at], long)[:w * h - at]
+            at += long + int(r.integers(1, 40))
+        out.case("limits", any_quality(r), out.film(f"limits-repeats-{i}", [rgba(flat(r, w, h), line.reshape(h, w))]))
+    for i in range(8):
+        w, h = int(r.integers(400, 900)), int(r.integers(300, 700))
+        plane = np.where(r.random((h, w)) < r.choice([0.02, 0.1, 0.4]), alpha(r, w, h, [levels, ramps, steps]), 77).astype(np.uint8)
+        out.case("limits", any_quality(r), out.film(f"limits-many-{i}", [rgba(flat(r, w, h), plane)]))
+
+
+@kind
+def busy(r, out):
+    """Large pictures full of detail: the statistics of the levels are halved on the way, as in every full frame of a moving map."""
+    for i, (w, h) in enumerate([(1600, 900), (1920, 1080), (1280, 1024), (2048, 640), (1700, 1100), (1500, 1500)]):
+        colour = grain(r, w, h) if i % 2 else np.clip(waves(r, w, h).astype(np.int32) + r.integers(-25, 26, (h, w, 1)), 0, 255).astype(np.uint8)
+        out.case("busy", [60, 75, 90, 97, 85, 40][i], out.film(f"busy-{i}", [rgba(colour)]))
+
+
+@kind
 def back(r, out):
     """Pictures come back: the second and third frame equal the first, or an earlier one, or only part of it."""
     for i in range(50):
