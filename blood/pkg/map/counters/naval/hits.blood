@@ -44,7 +44,19 @@ pub struct ForceHit {
 }
 pub fn ForceHit.contains(hit: ForceHit, art: map.gui.sprites.WindowArt, point: [f32; 2]) -> bool { if hit.reach is .Some(area) { area.contains(art, point) } else { map.base.rect_holds(hit.rect, point) } }
 /// The words of the game's file for this element. None for one without any.
-pub fn ForceHit.authored(hit: ForceHit, interface: map.gui.files.Interface) -> Option<map.gui.sprites.AuthoredTip> { sys.missing() }
+pub fn ForceHit.authored(hit: ForceHit, interface: map.gui.files.Interface) -> Option<map.gui.sprites.AuthoredTip> {
+    let left = hit.spot.at.to_u64()
+    authored_at(interface.window(hit.spot.window), mut left, hit.is_disabled) ?? .None
+}
+/// Goes through a window as `Interface.path` counts its elements. The outer nothing says that the element does not lie below this one.
+priv fn authored_at(element: content.gui.native.Element, mut left: u64, is_disabled: bool) -> Option<Option<map.gui.sprites.AuthoredTip>> {
+    if left == 0 { return .Some(map.gui.sprites.AuthoredTip.read(element.path, element.common, is_disabled)) }
+    for own in element.nested() {
+        left -= 1
+        if authored_at(own, mut left, is_disabled) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
 
 /// What an icon on the ground is.
 @derive(Copy, Eq)

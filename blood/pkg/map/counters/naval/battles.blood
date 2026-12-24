@@ -1,4 +1,5 @@
-/// The icons of battles at sea and of their results (naval_markers.rs).
+/// The icons of battles at sea and of their results (naval_markers.rs, naval_combat_grid.rs). Where each stands in its province's stack is told by
+/// occurrences.blood.
 namespace map.counters.naval
 
 /// Where the picture of a battle's icon comes from.
@@ -26,13 +27,51 @@ pub struct BattleIcon {
     pub ordinal: u32
     pub frame: FrameSource
     pub variant: u32
-    /// How far the battle is, for an icon with bars.
+    /// How far the battle is, for an icon with bars. `SeaBattles.bar` has the rest of what they show.
     pub progress: Option<i64>
+    /// Its place among all icons of the hour, those that are not drawn included.
+    pub turn: u32
 }
 
 /// An icon that is not drawn. Its window stays as it was, as the game's would, so its place is kept where it is known.
 @derive(Eq)
-pub struct LostIcon { pub battle: u64, pub province: u32, pub is_home: bool, pub place: Option<([f32; 3], u32)>, pub why: str }
+pub struct LostIcon {
+    pub battle: u64
+    pub province: u32
+    pub is_home: bool
+    pub place: Option<([f32; 3], u32)>
+    pub why: str
+    pub turn: u32
+    /// Whether `gaps` tells of it already.
+    is_told: bool
+}
+
+/// The bar of a battle in which the country that looks takes part.
+@derive(Eq)
+struct BattleBar {
+    battle: u64
+    /// Whether it is drawn from the other side.
+    is_turned: Result<bool, str>
+    /// Whether another battle of its province tells of us as well: then the icon is a small one without plates.
+    is_crowded: Result<bool, str>
+}
+
+/// A task force in a battle, for the plates in the battle's icon.
+@derive(Copy, Eq)
+struct BattleForce {
+    id: u64
+    /// The slot of the country that leads it, and how well it is seen from 0 to 255.
+    owner: u32
+    byte: u16
+    ships: u32
+    fleet: u64
+    mission: u32
+    /// Whether it avoids battle. Nothing when that was not recorded.
+    avoids: Option<bool>
+}
+/// Whose ships fight in a battle, in the order of the plates: places in `SeaBattles.fighters`, and how many convoys each side has.
+@derive(Copy, Eq)
+struct BattleSides { forces: [map.gui.files.Span; 2], convoys: [u32; 2] }
 
 /// The icon that tells of past battles in a province.
 @derive(Eq)
@@ -45,6 +84,21 @@ pub struct ResultIcon {
     pub frame: u32
 }
 
+/// What decides whether a result is shown and how. A nothing says that a country on its lists is unknown.
+@derive(Copy, Eq)
+struct ResultFacts {
+    /// Whether the country that looks stands on the lists of both sides, and on the one of those who may see it.
+    lists: [Option<bool>; 3]
+    is_port_strike: bool
+    is_air_strike: bool
+    is_about_convoys: bool
+    is_ready: bool
+    winner: u8
+    loser: u8
+    /// Whether some ship of it is still listed.
+    is_present: bool
+}
+
 pub struct SeaBattles {
     pub icons: Vec<BattleIcon>
     pub lost: Vec<LostIcon>
@@ -54,11 +108,667 @@ pub struct SeaBattles {
     pub numbers: Vec<u64>
     /// The battles that go on at this hour, in rising order. Nothing when not all are recorded: then an icon without a battle stays.
     pub live: Option<Vec<u64>>
+    /// Why that is, for the icons that stay.
+    live_gap: Option<str>
     /// What the report says of icons that are left out, and of marks that the recording does not hold, with the battles that it is about.
     pub gaps: Vec<(str, Vec<u64>)>
     pub limits: Vec<(str, Vec<u64>)>
+    /// How many icons nobody can place at all. Those of `lost` that are not told yet come on top.
+    unplaced: u64
+    /// By battle.
+    bars: Vec<BattleBar>
+    grids: Vec<(u64, Result<BattleSides, str>)>
+    fighters: Vec<BattleForce>
+    /// Battles with a side that has no country: their windows go.
+    gated: Vec<u64>
+    /// The provinces that have results, rising, with the places of these in `held_results`, and what is known of each result, by its number.
+    result_provinces: Vec<(u32, map.gui.files.Span)>
+    held_results: Vec<u64>
+    facts: Vec<(u64, ResultFacts)>
+    /// Why nobody can tell of any result.
+    results_gap: Option<str>
+    /// Provinces whose results have no icon, and why.
+    result_faults: Vec<(u32, str)>
+    priv room: BattleRoom
 }
-pub fn SeaBattles.nothing() -> SeaBattles { SeaBattles { icons: [], lost: [], headquarters: [], results: [], numbers: [], live: .None, gaps: [], limits: [] } }
-pub fn SeaBattles.reads() -> Vec<record.file.Column> { sys.missing() }
+priv struct BattleRoom { rows: Vec<u32>, bytes: Vec<u8>, bonds: Bonds }
+
+pub fn SeaBattles.nothing() -> SeaBattles {
+    SeaBattles {
+        icons: [], lost: [], headquarters: [], results: [], numbers: [], live: .None, live_gap: .None, gaps: [], limits: [], unplaced: 0, bars: [], grids: [], fighters: [], gated: [], result_provinces: []
+        held_results: [], facts: [], results_gap: .None, result_faults: [], room: BattleRoom { rows: [], bytes: [], bonds: Bonds.nothing() }
+    }
+}
+
+priv const BATTLE_HOME: map.hour.NumberColumn = map.hour.number(.NavalCombats, "province")
+priv const BATTLE_ORDINAL: map.hour.NumberColumn = map.hour.number(.NavalCombats, "registry_ordinal")
+priv const LISTED_BATTLES: map.hour.ByteColumn = map.hour.bytes(.NavalProvinceCombats, "combats")
+priv const LISTED_KINDS: map.hour.ByteColumn = map.hour.bytes(.NavalProvinceCombats, "kinds")
+priv const BATTLE_SIDES: map.hour.ByteColumn = map.hour.bytes(.NavalCombatDetails, "sides")
+priv const BATTLE_PROGRESS: map.hour.NumberColumn = map.hour.number(.NavalCombatDetails, "progress")
+priv const BATTLE_TRANSFERS: map.hour.ByteColumn = map.hour.bytes(.NavalCombatTransfers, "transfers")
+priv const TRANSFER_UNITS: map.hour.ByteColumn = map.hour.bytes(.NavalTransferUnits, "units")
+priv const FIGHTER_SHIP: map.hour.NumberColumn = map.hour.number(.NavalCombatShips, "ship")
+priv const FIGHTER_SOURCE: map.hour.NumberColumn = map.hour.number(.NavalCombatShips, "member_source")
+priv const FIGHTER_GROUP: map.hour.NumberColumn = map.hour.number(.NavalCombatShips, "group_index")
+priv const FIGHTER_PLACE: map.hour.NumberColumn = map.hour.number(.NavalCombatShips, "member_index")
+priv const FIGHTER_CONVOY: map.hour.NumberColumn = map.hour.number(.NavalCombatShips, "live_convoy")
+priv const FIGHTER_ALIVE: map.hour.NumberColumn = map.hour.number(.NavalCombatShips, "live_ship")
+priv const FIGHTER_FLAGS: map.hour.NumberColumn = map.hour.number(.NavalCombatShips, "formation_flags")
+priv const HEADQUARTERS: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "attached_headquarters")
+priv const DIVISION_PROVINCE: map.hour.NumberColumn = map.hour.number(.Divisions, "province")
+priv const GUN_PROVINCE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "province")
+priv const RESULT_PROVINCE: map.hour.NumberColumn = map.hour.number(.NavalResults, "province")
+priv const RESULT_ORDINAL: map.hour.NumberColumn = map.hour.number(.NavalResults, "province_ordinal")
+priv const RESULT_PORT: map.hour.NumberColumn = map.hour.number(.NavalResults, "flag_a")
+priv const RESULT_AIR: map.hour.NumberColumn = map.hour.number(.NavalResults, "flag_b")
+priv const RESULT_CONVOYS: map.hour.NumberColumn = map.hour.number(.NavalResults, "subtype")
+priv const RESULT_READY: map.hour.NumberColumn = map.hour.number(.NavalResults, "readiness")
+priv const RESULT_WINNER: map.hour.NumberColumn = map.hour.number(.NavalResults, "winning_side")
+priv const RESULT_LOSER: map.hour.NumberColumn = map.hour.number(.NavalResults, "losing_side")
+priv const RESULT_PRESENCE: map.hour.NumberColumn = map.hour.number(.NavalResultMembers, "presence_value")
+
+pub fn SeaBattles.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [LISTED_BATTLES.column, LISTED_KINDS.column, BATTLE_SIDES.column, BATTLE_TRANSFERS.column, TRANSFER_UNITS.column, rows_of(.NavalResultCountries), LINK_SLOT.column]
+    for own in [
+        BATTLE_HOME, BATTLE_ORDINAL, BATTLE_PROGRESS, FIGHTER_SHIP, FIGHTER_SOURCE, FIGHTER_GROUP, FIGHTER_PLACE, FIGHTER_CONVOY, FIGHTER_ALIVE, FIGHTER_FLAGS, HEADQUARTERS, RUNNING_AWAY, ENGAGEMENT_RULE
+        DIVISION_PROVINCE, GUN_PROVINCE, FORCE_PROVINCE, ROSTER_OWNER, FLEET, FORCE_MISSION, SHIP_FORCE, RESULT_PROVINCE, RESULT_ORDINAL, RESULT_PORT, RESULT_AIR, RESULT_CONVOYS, RESULT_READY, RESULT_WINNER, RESULT_LOSER
+        RESULT_PRESENCE
+    ] { columns.push(own.column) }
+    columns
+}
+
+/// Forgets the hour before, but not the memory of the longer lists.
+priv fn SeaBattles.clear(mut out: SeaBattles) {
+    out.icons.clear()
+    out.lost.clear()
+    out.headquarters.clear()
+    out.results.clear()
+    out.numbers.clear()
+    out.live = .None
+    out.live_gap = .None
+    out.gaps.clear()
+    out.limits.clear()
+    out.unplaced = 0
+    out.bars.clear()
+    out.grids.clear()
+    out.fighters.clear()
+    out.gated.clear()
+    out.result_provinces.clear()
+    out.held_results.clear()
+    out.facts.clear()
+    out.results_gap = .None
+    out.result_faults.clear()
+}
+
 /// Needs the layers `Engagements` and `Vision`.
-pub fn SeaBattles.build(mut out: SeaBattles, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn SeaBattles.build(mut out: SeaBattles, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let (hour, engagements, vision, still) = (given.hour, given.engagements()?, given.vision()?, given.world.counters()?)
+    let basis = given.world.basis()
+    out.clear()
+    out.room.bonds.read_links(hour)?
+    let census = read_census(hour, mut out.room.rows, mut out.room.bytes)?
+    let live = [own.id for own in census.battles]
+    out.live_gap = lack_of(hour, .NavalCombats)?
+    out.live = if out.live_gap is .None { .Some(live) } else { .None }
+    let details = read_details(hour, mut out.room.rows, mut out.room.bytes)?
+    for own in details { if !own.is_admitted() { out.gated.push(own.battle) } }
+    // In most hours of peace there is nothing more to do here.
+    if !(census.are_whole && census.battles.is_empty()) || !census.direct.is_empty() { out.place_icons(hour, engagements, vision.seen, still, basis, census, details)? }
+    out.read_results(hour, vision.seen.ours, still, basis)?
+}
+
+// What the hour says.
+
+/// Who takes part in a battle, by the numbers of the countries on each side, and how far it is.
+priv struct BattleDetail { battle: u64, countries: [Vec<u32>; 2], progress: i64 }
+priv fn BattleDetail.is_admitted(own: BattleDetail) -> bool { record.derive.engaged.is_admitted(own.countries[0], own.countries[1]) }
+
+priv fn find_detail(details: Vec<BattleDetail>, battle: u64) -> Option<u64> {
+    let at = std.slice.partition_point(details, { own => own.battle < battle })
+    if at < details.len() && details[at].battle == battle { .Some(at) } else { .None }
+}
+
+/// By number of the battle.
+priv fn read_details(hour: map.hour.Hour, mut rows: Vec<u32>, mut bytes: Vec<u8>) -> Vec<BattleDetail> fails { map.hour.Withheld } {
+    let details: Vec<BattleDetail> = []
+    let .Some(table) = recorded(hour, .NavalCombatDetails)? else { return details }
+    let (sides, progress) = (table.bytes(BATTLE_SIDES)?, table.numbers(BATTLE_PROGRESS)?)
+    by_key(table, mut rows)
+    for row in rows {
+        let .Some(cells) = sides.value(row.to_u64(), mut bytes) else { continue }
+        let at: u64 = 0
+        let read: Result<[record.tables.domains.land.NavalCombatSideDetails; 2], record.Invalid> = try record.rows.Value.take(cells, mut at)
+        let .Ok(own) = read else { continue }
+        details.push(BattleDetail { battle: table.key(row.to_u64()).low, countries: [own[0].summary.countries.clone(), own[1].summary.countries.clone()], progress: cell(progress, row.to_u64()) })
+    }
+    details
+}
+
+/// What `NavalProvinceCombats.kinds` says of a battle at sea.
+priv const BATTLE_AT_SEA: u8 = 2
+
+priv fn read_census(hour: map.hour.Hour, mut rows: Vec<u32>, mut bytes: Vec<u8>) -> BattleCensus fails { map.hour.Withheld } {
+    let census = BattleCensus { battles: [], are_whole: is_whole(hour, .NavalCombats)?, direct: [], carried: [], lack: .None }
+    if recorded(hour, .NavalCombats)? is .Some(table) {
+        let (homes, ordinals) = (table.numbers(BATTLE_HOME)?, table.numbers(BATTLE_ORDINAL)?)
+        by_key(table, mut rows)
+        for row in rows { census.battles.push(Battle { id: table.key(row.to_u64()).low, home: cell(homes, row.to_u64()).to_u32(), ordinal: cell(ordinals, row.to_u64()).to_u32() }) }
+    }
+    if recorded(hour, .NavalProvinceCombats)? is .Some(table) {
+        let (lists, kinds) = (table.bytes(LISTED_BATTLES)?, table.bytes(LISTED_KINDS)?)
+        let room: Vec<u8> = []
+        by_key(table, mut rows)
+        for row in rows {
+            let (.Some(list), .Some(own)) = (lists.value(row.to_u64(), mut bytes), kinds.value(row.to_u64(), mut room)) else { continue }
+            let province = table.key(row.to_u64()).low.to_u32()
+            for at in 0..std.num.min(list.len() / 8, own.len()) { if own[at] == BATTLE_AT_SEA { census.direct.push((province, std.bytes.load_u64_le(list, 8 * at))) } }
+        }
+    }
+    let (transfers, units) = (complete(hour, .NavalCombatTransfers)?, complete(hour, .NavalTransferUnits)?)
+    let are_placed = is_whole(hour, .Divisions)? && is_whole(hour, .TaskForces)? && is_whole(hour, .RailwayGunCounterInputs)?
+    if !is_whole(hour, .NavalProvinceCombats)? { census.lack = .Some("direct naval-combat province census is incomplete") } else if !census.are_whole { census.lack = .Some("active naval-combat registry is incomplete") } else if transfers is .None { census.lack = .Some("naval-combat transfer census is incomplete") } else if units is .None { census.lack = .Some("naval-transfer unit census is incomplete") } else if !are_placed { census.lack = .Some("naval-transfer unit locations are incomplete") }
+    if census.battles.is_empty() || census.lack is .Some(_) { return census }
+    if transfers is .Some(carriers) && units is .Some(loads) {
+        let (handles, lists) = (carriers.bytes(BATTLE_TRANSFERS)?, loads.bytes(TRANSFER_UNITS)?)
+        let room: Vec<u8> = []
+        for own in census.battles {
+            let .Some(row) = carriers.find(key_of(own.id)) else { continue }
+            let .Some(list) = handles.value(row, mut bytes) else { continue }
+            for at in 0..list.len() / 8 {
+                let handle = std.bytes.load_u64_le(list, 8 * at)
+                if handle == 0 { continue }
+                let .Some(load) = loads.find(key_of(handle)) else { continue }
+                if lists.value(load, mut room) is .Some(aboard) { for place in 0..aboard.len() / 8 { census.carried.push((own.id, std.bytes.load_u64_le(aboard, 8 * place))) } }
+            }
+        }
+    }
+    census
+}
+
+/// The province of a unit: of a railway gun, a task force or a division.
+priv fn unit_province(guns: Option<map.hour.TableAt>, forces: Option<map.hour.TableAt>, divisions: Option<map.hour.TableAt>, unit: u64) -> Option<u32> fails { map.hour.Withheld } {
+    if guns is .Some(table) && table.find(key_of(unit)) is .Some(row) { return .Some(cell(table.numbers(GUN_PROVINCE)?, row).to_u32()) }
+    if forces is .Some(table) && table.find(key_of(unit)) is .Some(row) { return .Some(cell(table.numbers(FORCE_PROVINCE)?, row).to_u32()) }
+    if divisions is .Some(table) && table.find(key_of(unit)) is .Some(row) { return .Some(cell(table.numbers(DIVISION_PROVINCE)?, row).to_u32()) }
+    .None
+}
+
+// Icons of battles.
+
+/// A ship or a convoy in a battle, with its places in the battle's groups.
+@derive(Copy)
+priv struct Fighter { ship: u64, side: u8, group: u32, place: u32, is_alive: bool, is_convoy: bool }
+
+priv fn SeaBattles.place_icons(mut out: SeaBattles, hour: map.hour.Hour, engagements: map.reads.Engagements, seen: map.base.sight.Vision, still: map.counters.base.Counters, basis: map.world.Basis, census: BattleCensus, details: Vec<BattleDetail>) fails { map.hour.Withheld } {
+    let located: Vec<(u64, u32)> = []
+    if !census.carried.is_empty() {
+        let (guns, forces, divisions) = (complete(hour, .RailwayGunCounterInputs)?, complete(hour, .TaskForces)?, complete(hour, .Divisions)?)
+        for one in census.carried { if one.1 != 0 && unit_province(guns, forces, divisions, one.1)? is .Some(province) { located.push((one.1, province)) } }
+    }
+    let placed = Occurrences.of(
+        census, { province => still.province_kind(province) }, { unit => if located.find_index({ one => one.0 == unit }) is .Some(at) { .Some(located[at].1) } else { .None } },
+        { battle => if find_detail(details, battle) is .Some(at) { .Some(details[at].is_admitted()) } else { .None } }, { battle => record.derive.engaged.engaged_seen(engagements.naval(battle)) }
+    )
+    out.unplaced = placed.direct_gaps.len() + placed.admission_gaps.len()
+    for one in placed.direct_gaps {
+        let why = lack_of_row(hour, .NavalCombats, "combat ${one.1}, which province ${one.0} names")?
+        tell(mut out.gaps, "icon omitted: $why", one.1)
+    }
+    for one in placed.admission_gaps {
+        let why = lack_of_row(hour, .NavalCombatDetails, "combat ${one.1}, which province ${one.0} names")?
+        let cause = "icon omitted: its side countries are unknown: $why"
+        let is_home = census.battles.any({ own => own.id == one.1 && own.home == one.0 })
+        let turn = out.lost.len().to_u32()
+        out.lost.push(LostIcon { battle: one.1, province: one.0, is_home, place: .None, why: cause.clone(), turn, is_told: true })
+        tell(mut out.gaps, cause, one.1)
+    }
+    if placed.spill_gap is .Some(reason) { for own in census.battles { tell(mut out.gaps, "spillover icons omitted: $reason", own.id) } }
+    let (members, members_gap) = (Members.read(hour, mut out.room.rows)?, lack_of(hour, .NavalCombatShips)?)
+    out.find_headquarters(hour, seen.ours, details, members, members_gap)?
+    let limit = engagements.provenance.limitation()
+    let ships = record.derive.engaged.censuses(members.census)
+    let turn = out.lost.len().to_u32()
+    for own in placed.rows {
+        let (.Some(at), .Some(battle)) = (find_detail(details, own.battle), census.battles.find_index({ one => one.id == own.battle })) else { continue }
+        if !details[at].is_admitted() { continue }
+        let home = census.battles[battle].home
+        let is_home = home == own.anchor
+        let place = stack_at(basis, own.anchor, map.base.STANDSTILL)
+        let engaged: record.derive.engaged.Engaged = engagements.naval(own.battle)
+        let decided = try decide_icon(own, place, is_home, engaged, variant_of(ships, own.battle, members_gap), engagements)
+        match decided {
+            .Ok(look) => {
+                let shows_bar = look.1 == .Engaged
+                out.icons.push(BattleIcon { battle: own.battle, province: own.province, home, is_home, place: place ?? [0.0f32, 0.0, 0.0], ordinal: own.ordinal ?? 0, frame: look.1, variant: look.0, progress: if shows_bar { .Some(details[at].progress) } else { .None }, turn })
+                if limit is .Some(words) { tell(mut out.limits, words, own.battle) }
+                if shows_bar { out.read_bar(hour, engagements, seen, own.battle, home, details[at].countries[0])? }
+            }
+            .Err(refused) => {
+                let known: Option<([f32; 3], u32)> = if place is .Some(spot) && own.ordinal is .Some(ordinal) { .Some((spot, ordinal)) } else { .None }
+                out.lost.push(LostIcon { battle: own.battle, province: own.province, is_home, place: known, why: "icon omitted: ${refused.why}", turn, is_told: false })
+            }
+        }
+        turn += 1
+    }
+    out.fill_grids(hour, seen, still.aggression, members, members_gap)?
+}
+
+/// Which picture a battle's icon has (`decide`), or why nobody can tell.
+priv fn decide_icon(own: Occurrence, place: Option<[f32; 3]>, is_home: bool, engaged: record.derive.engaged.Engaged, variant: Result<u32, str>, engagements: map.reads.Engagements) -> (u32, FrameSource) fails { record.Invalid } {
+    if own.ordinal is .None { fail record.Invalid { why: "its place in province ${own.province}'s icon stack is unknown" } }
+    if place is .None { fail record.Invalid { why: "the content places no Standstill unit-stack anchor for province ${own.anchor}" } }
+    if !is_home { return (0, .Spillover) }
+    match engaged {
+        .No => {
+            // What the hour says of it counts when nobody followed the run.
+            let input = record.derive.engaged.IconInput { alive: .Some(true), seen: .Some(false), frame: if variant is .Ok(number) { .Some(number) } else { .None } }
+            let kept: record.derive.engaged.KeptIcon = engagements.icon(.Naval, own.battle, input) ?? .Undecided
+            (if kept is .Frame(frame) { frame } else { 0 }, .Kept(kept))
+        }
+        .Yes => {
+            if variant is .Err(why) { fail record.Invalid { why: "convoy variant undecided: $why" } }
+            (if variant is .Ok(number) { number } else { 0 }, .Engaged)
+        }
+        .Ambiguous(cause) => fail record.Invalid { why: cause.reason() }
+        .Unknown => fail record.Invalid { why: "the combat's engaged flag for the viewer is unknown" }
+    }
+}
+
+/// The picture of a battle by the ships in it: 1 for a raid on convoys.
+priv fn variant_of(ships: Vec<record.derive.engaged.CombatCensus>, battle: u64, gap: Option<str>) -> Result<u32, str> {
+    if gap is .Some(why) { return .Err(why.clone()) }
+    let at = std.slice.partition_point(ships, { own => own.combat < battle })
+    if at == ships.len() || ships[at].combat != battle { return .Ok(0) }
+    if ships[at].refused is .Some(why) { return .Err(why.clone()) }
+    .Ok(if record.derive.engaged.convoy_variant(ships[at].sides) { 1 } else { 0 })
+}
+
+/// What the bar of a battle shows besides how far it is. `attackers` are the numbers of the countries that attack.
+priv fn SeaBattles.read_bar(mut out: SeaBattles, hour: map.hour.Hour, engagements: map.reads.Engagements, seen: map.base.sight.Vision, battle: u64, home: u32, attackers: [u32]) fails { map.hour.Withheld } {
+    if out.bars.any({ own => own.battle == battle }) { return }
+    let is_crowded: Result<bool, str> = .Ok(false)
+    let row: Option<u64> = .None
+    let vectors = recorded(hour, .NavalProvinceCombats)?
+    if vectors is .Some(table) { row = table.find(key_of(home.to_u64())) }
+    if vectors is .Some(table) && row is .Some(at) {
+        let (list, kinds): (Vec<u64>, Vec<u8>) = ([], [])
+        if table.bytes(LISTED_BATTLES)?.value(at, mut out.room.bytes) is .Some(bytes) { for place in 0..bytes.len() / 8 { list.push(std.bytes.load_u64_le(bytes, 8 * place)) } }
+        if table.bytes(LISTED_KINDS)?.value(at, mut out.room.bytes) is .Some(bytes) { kinds = bytes.to_vec() }
+        is_crowded = if engagements.tells_of(list, kinds, 2) is .Some(yes) { .Ok(yes) } else { .Err("an engaged flag in province $home's combat vector is undecided") }
+    } else if !is_whole(hour, .NavalProvinceCombats)? { is_crowded = .Err("province $home's combat vector is unknown (the NavalProvinceCombats table is incomplete)") }
+    let slots = [out.room.bonds.links.slot(number) for number in attackers]
+    let turned = try seen.turns_naval_progress(slots)
+    out.bars.push(BattleBar { battle, is_turned: if turned is .Err(cause) { .Err(cause.describe()) } else if turned is .Ok(yes) { .Ok(yes) } else { .Ok(false) }, is_crowded })
+}
+fn SeaBattles.bar(made: SeaBattles, battle: u64) -> Option<view BattleBar> from { made } { if made.bars.find_index({ own => own.battle == battle }) is .Some(at) { .Some(made.bars[at]) } else { .None } }
+
+// Who fights.
+
+/// The ships of all battles in the order of their rows. `census` is what the choice of the picture looks at, `ranks` the place of each in its
+/// group: side by side.
+priv struct Members { census: Vec<record.derive.engaged.CensusMember>, ranks: Vec<u32> }
+
+/// None when not all were recorded.
+priv fn Members.read(hour: map.hour.Hour, mut rows: Vec<u32>) -> Members fails { map.hour.Withheld } {
+    let members = Members { census: [], ranks: [] }
+    let .Some(table) = complete(hour, .NavalCombatShips)? else { return members }
+    let (ships, sources, groups, places) = (table.numbers(FIGHTER_SHIP)?, table.numbers(FIGHTER_SOURCE)?, table.numbers(FIGHTER_GROUP)?, table.numbers(FIGHTER_PLACE)?)
+    let (convoys, alive, flags) = (table.numbers(FIGHTER_CONVOY)?, table.numbers(FIGHTER_ALIVE)?, table.numbers(FIGHTER_FLAGS)?)
+    by_key(table, mut rows)
+    for own in rows {
+        let (row, key) = (own.to_u64(), table.key(own.to_u64()))
+        members.census.push(record.derive.engaged.CensusMember {
+            combat: key.high << 31 | key.low >> 33, side: (key.low >> 32 & 1).to_u8(), ship: cell(ships, row).to_u64(), member_source: cell(sources, row).to_u8(), group_index: cell(groups, row).to_u32()
+            live_convoy: cell(convoys, row).to_u8(), live_ship: cell(alive, row).to_u8(), formation_flags: cell(flags, row).to_u64()
+        })
+        members.ranks.push(cell(places, row).to_u32())
+    }
+    members
+}
+
+/// Whether a row stands for a ship of its own and not for one that only another one is paired with.
+priv fn stands_forward(own: record.derive.engaged.CensusMember) -> bool { own.member_source == 0 && own.group_index != map.base.PAIRED_ONLY_GROUP }
+
+/// Of each battle whether a task force of ours with a headquarters takes part.
+priv fn SeaBattles.find_headquarters(mut out: SeaBattles, hour: map.hour.Hour, ours: u32, details: Vec<BattleDetail>, members: Members, members_gap: Option<str>) fails { map.hour.Withheld } {
+    let gap: Option<str> = if members_gap is .Some(why) { .Some(why.clone()) } else { .None }
+    for table in [record.tables.Table.Ships, .TaskForces, .TaskForceCounterInputs] { if gap is .None { gap = lack_of(hour, table)? } }
+    if gap is .Some(why) {
+        for own in details { out.headquarters.push((own.battle, .Err(why.clone()))) }
+        return
+    }
+    for own in details {
+        let told = try headquarters_side(own, out.room.bonds, ours)
+        let answer: Result<bool, str> = .Ok(false)
+        match told {
+            .Err(refused) => { answer = .Err(refused.why.clone()) }
+            .Ok(side) => if side is .Some(number) { answer = headquarters_among(hour, own.battle, number, members, out.room.bonds, ours)? }
+        }
+        out.headquarters.push((own.battle, answer))
+    }
+}
+
+/// The side on which we stand, the first one if on both.
+priv fn headquarters_side(own: BattleDetail, bonds: Bonds, ours: u32) -> Option<u8> fails { record.Invalid } {
+    for side in 0..2u64 {
+        let unknown: Option<u32> = .None
+        for number in own.countries[side] {
+            let slot = bonds.links.slot(number)
+            if slot == .Some(ours) { return .Some(side.to_u8()) }
+            if slot is .None && unknown is .None { unknown = .Some(number) }
+        }
+        if unknown is .Some(number) { fail record.Invalid { why: "side $side country $number has no CountryLinks row" } }
+    }
+    .None
+}
+
+/// The first fault counts only when no ship of the side answers with yes.
+priv fn headquarters_among(hour: map.hour.Hour, battle: u64, side: u8, members: Members, bonds: Bonds, ours: u32) -> Result<bool, str> fails { map.hour.Withheld } {
+    let (ships, forces, inputs) = (hour.whole(.Ships)?, hour.whole(.TaskForces)?, hour.whole(.TaskForceCounterInputs)?)
+    let (homes, leaders, attached) = (ships.numbers(SHIP_FORCE)?, forces.numbers(ROSTER_OWNER)?, inputs.numbers(HEADQUARTERS)?)
+    let (fault, last): (Option<str>, Option<u64>) = (.None, .None)
+    let from_ = std.slice.partition_point(members.census, { own => own.combat < battle })
+    for at in from_..members.census.len() {
+        let own = members.census[at]
+        if own.combat != battle { break }
+        if own.side != side || own.live_ship == 0 || !stands_forward(own) { continue }
+        let .Some(ship) = ships.find(key_of(own.ship)) else {
+            if fault is .None { fault = .Some("the Ships table has no row for ship ${own.ship}") }
+            continue
+        }
+        let force = cell(homes, ship).to_u64()
+        // The ships of a task force stand together, and all of them answer alike.
+        if last == .Some(force) { continue }
+        last = .Some(force)
+        let why: Option<str> = .None
+        if forces.find(key_of(force)) is .Some(row) {
+            if inputs.find(key_of(force)) is .Some(input) {
+                let leader = cell(leaders, row).to_u32()
+                if bonds.links.slot(leader) is .Some(owner) { if owner == ours && cell(attached, input).to_i32() > 0 { return .Ok(true) } } else { why = .Some("task force $force's roster owner $leader has no CountryLinks row") }
+            } else { why = .Some("the TaskForceCounterInputs table has no row for task force $force") }
+        } else { why = .Some("the TaskForces table has no row for task force $force") }
+        if fault is .None && why is .Some(words) { fault = .Some(words) }
+    }
+    if fault is .Some(words) { .Err(words) } else { .Ok(false) }
+}
+
+/// Puts together whose plates each larger icon shows.
+priv fn SeaBattles.fill_grids(mut out: SeaBattles, hour: map.hour.Hour, seen: map.base.sight.Vision, aggression: [i64], members: Members, members_gap: Option<str>) fails { map.hour.Withheld } {
+    let wanted = [own.battle for own in out.bars if own.is_crowded == .Ok(false)]
+    if wanted.is_empty() { return }
+    let gap: Option<str> = .None
+    if members_gap is .Some(_) { gap = .Some("naval combat ship census is incomplete") } else if !is_whole(hour, .Ships)? { gap = .Some("ship census is incomplete") } else if !is_whole(hour, .TaskForces)? { gap = .Some("task-force census is incomplete") }
+    if gap is .Some(why) {
+        for battle in wanted { out.grids.push((battle, .Err(why.clone()))) }
+        return
+    }
+    let begun = out.fighters.len()
+    for battle in wanted {
+        let from_ = out.fighters.len()
+        let told = try gather_sides(hour, seen, out.room.bonds, aggression, battle, members, mut out.fighters)
+        match told {
+            .Ok(sides) => { out.grids.push((battle, .Ok(sides))) }
+            .Err(refused) => {
+                out.fighters.truncate(from_)
+                out.grids.push((battle, .Err(refused.why.clone())))
+            }
+        }
+    }
+    if out.fighters.len() == begun { return }
+    // How many ships each has: one pass over all ships.
+    let ships = hour.whole(.Ships)?
+    let homes = ships.numbers(SHIP_FORCE)?
+    let places: Vec<(u64, u32)> = []
+    for at in 0..out.fighters.len() { places.push((out.fighters[at].id, at.to_u32())) }
+    places.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for row in ships.there(mut out.room.rows) {
+        let force = cell(homes, row.to_u64()).to_u64()
+        let at = std.slice.partition_point(places, { one => one.0 < force })
+        while at < places.len() && places[at].0 == force {
+            out.fighters[places[at].1.to_u64()].ships += 1
+            at += 1
+        }
+    }
+}
+
+/// The task forces of both sides in the order of their plates.
+priv fn gather_sides(hour: map.hour.Hour, seen: map.base.sight.Vision, bonds: Bonds, aggression: [i64], battle: u64, members: Members, mut fighters: Vec<BattleForce>) -> BattleSides fails { map.hour.Withheld } {
+    let own: Vec<Fighter> = []
+    let first = std.slice.partition_point(members.census, { one => one.combat < battle })
+    for at in first..members.census.len() {
+        let one = members.census[at]
+        if one.combat != battle { break }
+        if stands_forward(one) { own.push(Fighter { ship: one.ship, side: one.side, group: one.group_index, place: members.ranks[at], is_alive: one.live_ship != 0, is_convoy: one.live_convoy != 0 }) }
+    }
+    own.sort_by { a, b => a.group.cmp(b.group).then(a.place.cmp(b.place)) }
+    let (ships, forces, inputs) = (hour.whole(.Ships)?, hour.whole(.TaskForces)?, complete(hour, .TaskForceCounterInputs)?)
+    let (homes, leaders, fleets, missions) = (ships.numbers(SHIP_FORCE)?, forces.numbers(ROSTER_OWNER)?, forces.numbers(FLEET)?, forces.numbers(FORCE_MISSION)?)
+    let gathered: [Vec<BattleForce>; 2] = [[], []]
+    let convoys: [u32; 2] = [0, 0]
+    for at in 0..own.len() {
+        let one = own[at]
+        let side = one.side.to_u64()
+        // Those with the same place stand one behind the other now.
+        for before in 0..at {
+            let other = own[at - 1 - before]
+            if other.group != one.group || other.place != one.place { break }
+            if other.side == one.side { fail map.hour.Withheld { why: "naval combat primary member position repeats" } }
+        }
+        if !one.is_alive {
+            if one.is_convoy { convoys[side] += 1 }
+            continue
+        }
+        if one.ship == 0 { fail map.hour.Withheld { why: "live naval combat ship has no handle" } }
+        let .Some(ship) = ships.find(key_of(one.ship)) else { fail map.hour.Withheld { why: "live naval combat ship is absent from Ships" } }
+        let id = cell(homes, ship).to_u64()
+        if gathered[side].any({ held => held.id == id }) { continue }
+        let .Some(row) = forces.find(key_of(id)) else { fail map.hour.Withheld { why: "live naval combat ship's task force is absent" } }
+        let .Some(owner) = bonds.links.slot(cell(leaders, row).to_u32()) else { fail map.hour.Withheld { why: "naval combat task-force country alias is unresolved" } }
+        if owner != seen.ours && seen.fog && seen.undecided.is_some() { fail map.hour.Withheld { why: "naval task-force visibility inputs are incomplete" } }
+        let .Some(byte) = seen.navy_byte_known(id, owner) else { fail map.hour.Withheld { why: "a foreign task force's intel is unknown (the unit intel census is truncated)" } }
+        let mission = cell(missions, row).to_u32()
+        let avoids = avoids_battle(inputs, id, mission, aggression)?
+        gathered[side].push(BattleForce { id, owner, byte, ships: 0, fleet: cell(fleets, row).to_u64(), mission, avoids })
+    }
+    let spans: [map.gui.files.Span; 2] = [map.gui.files.Span { from: 0, to: 0 }, map.gui.files.Span { from: 0, to: 0 }]
+    for side in 0..2u64 {
+        let from_ = fighters.len().to_u32()
+        let ours = [force for force in gathered[side] if force.owner == seen.ours]
+        if ours.len() > 1 && ours.any({ force => force.avoids is .None }) { fail map.hour.Withheld { why: "own naval sort needs complete engagement operands" } }
+        for place in order_fighters(gathered[side], seen.ours) { fighters.push(gathered[side][place]) }
+        spans[side] = map.gui.files.Span { from: from_, to: fighters.len().to_u32() }
+    }
+    BattleSides { forces: spans, convoys }
+}
+
+/// Whether a force avoids battle. `aggression` says by rule of engagement how strong an enemy it takes on.
+priv fn avoids_battle(inputs: Option<map.hour.TableAt>, id: u64, mission: u32, aggression: [i64]) -> Option<bool> fails { map.hour.Withheld } {
+    let .Some(table) = inputs else { return .None }
+    let .Some(row) = table.find(key_of(id)) else { return .None }
+    map.base.is_engagement_refused(cell(table.numbers(RUNNING_AWAY)?, row).to_u8(), cell(table.numbers(ENGAGEMENT_RULE)?, row).to_i32(), mission, aggression)
+}
+
+/// The places of a side's task forces in the order in which the game sorts them.
+fn order_fighters(forces: Vec<BattleForce>, ours: u32) -> Vec<u64> {
+    let keys = [fighter_key(force, ours) for force in forces]
+    map.base.game_order(keys.len(), { a, b => compare_forces(keys[a], keys[b], true) < 0 })
+}
+priv fn fighter_key(force: BattleForce, ours: u32) -> SortKey {
+    SortKey { selected: false, own: force.owner == ours, full: force.byte >= map.base.sight.FULL_VISIBILITY, refused: force.avoids ?? false, reserve: force.mission == RESERVE_MISSION, fleet: force.fleet, id: force.id, mission: force.mission }
+}
+priv const RESERVE_MISSION: u32 = 8
+
+/// Which of a side's task forces share a plate: a new one begins with a country that stands further from us. `allegiance_of` tells how a slot
+/// stands to us.
+///
+/// ```
+/// if made.grid_of(battle)? is .Some(sides) { for plate in made.plates(sides.forces[0], { slot => countries.allegiance(slot) })? { .. } }
+/// ```
+fn SeaBattles.plates(made: SeaBattles, side: map.gui.files.Span, allegiance_of: u32 -> Option<map.base.sight.Allegiance>) -> Vec<map.gui.files.Span> fails { map.hour.Withheld } {
+    let plates: Vec<map.gui.files.Span> = []
+    let first: Option<u32> = .None
+    for at in side.from..side.to {
+        let .Some(allegiance) = allegiance_of(made.fighters[at.to_u64()].owner) else { fail map.hour.Withheld { why: "naval combat task-force allegiance is unresolved" } }
+        let rank = allegiance_rank(allegiance)
+        let begins = if first is .Some(before) { before < rank } else { true }
+        if begins {
+            plates.push(map.gui.files.Span { from: at, to: at + 1 })
+            first = .Some(rank)
+        } else {
+            let last = plates.len() - 1
+            plates[last].to = at + 1
+        }
+    }
+    plates
+}
+/// Whose ships fight in a battle with plates. Nothing for a battle without them; fails with the reason why nobody can tell.
+fn SeaBattles.grid_of(made: SeaBattles, battle: u64) -> Option<BattleSides> fails { map.hour.Withheld } {
+    let .Some(at) = made.grids.find_index({ own => own.0 == battle }) else { return .None }
+    match made.grids[at].1 {
+        .Ok(sides) => .Some(sides)
+        .Err(why) => fail map.hour.Withheld { why: "icon omitted: its grids are undecided: $why" }
+    }
+}
+
+// Results.
+
+priv const RESULT_COUNTRY_UNKNOWN: str = "a retained naval result's country is unresolved"
+/// The pictures of results: strikes from the air, strikes on a port, battles, and raids on convoys.
+const RESULT_SPRITES: [str; 4] = ["GFX_naval_combat_result_navalstrikes", "GFX_naval_combat_result_portstrikes", "GFX_naval_combat_result", "GFX_naval_combat_result_convoys"]
+
+/// Whether the game shows a result to us.
+fn ResultFacts.is_visible(own: ResultFacts) -> Option<bool> {
+    if own.lists[2] is .None { return .None }
+    if own.lists[2] == .Some(false) { return .Some(false) }
+    if own.lists[0] is .None { return .None }
+    if own.lists[0] == .Some(false) {
+        if own.lists[1] is .None { return .None }
+        if own.lists[1] == .Some(false) { return .Some(false) }
+    }
+    .Some(own.is_port_strike || own.is_air_strike || own.is_present)
+}
+
+/// The picture and the frame of an icon that stands for some results. `held` is how many its window keeps: some of them may be gone.
+fn result_look(results: [ResultFacts], held: u64) -> (str, u32) fails { record.Invalid } {
+    let convoys: u64 = 0
+    for own in results { if own.is_about_convoys { convoys += 1 } }
+    let sprite: u64 = if results.all({ own => own.is_air_strike }) { 0 } else if results.all({ own => own.is_port_strike }) { 1 } else if convoys <= held / 2 { 2 } else { 3 }
+    if results.all({ own => own.is_ready }) { return (RESULT_SPRITES[sprite].clone(), 2) }
+    let (won, lost) = (true, true)
+    for own in results {
+        let (.Some(winner), .Some(loser)) = (own.side(own.winner), own.side(own.loser)) else { fail record.Invalid { why: RESULT_COUNTRY_UNKNOWN } }
+        if winner == loser { continue }
+        if winner { lost = false } else { won = false }
+    }
+    (RESULT_SPRITES[sprite].clone(), if !won && lost { 0 } else if won && !lost { 1 } else { 2 })
+}
+/// Whether we were on the side that a result names, 1 or 2.
+priv fn ResultFacts.side(own: ResultFacts, number: u8) -> Option<bool> { if number == 1 || number == 2 { own.lists[number.to_u64() - 1] } else { .Some(false) } }
+
+/// What is known of a result.
+fn SeaBattles.result_facts(made: SeaBattles, result: u64) -> Option<ResultFacts> {
+    let at = std.slice.partition_point(made.facts, { own => own.0 < result })
+    if at < made.facts.len() && made.facts[at].0 == result { .Some(made.facts[at].1) } else { .None }
+}
+
+/// The results of a province that are shown to us, in the game's order.
+fn SeaBattles.visible_results(made: SeaBattles, province: u32, mut out: Vec<u64>) fails { map.hour.Withheld } {
+    out.clear()
+    if made.results_gap is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
+    let at = std.slice.partition_point(made.result_provinces, { own => own.0 < province })
+    if at == made.result_provinces.len() || made.result_provinces[at].0 != province { return }
+    let span = made.result_provinces[at].1
+    for result in made.held_results[span.from.to_u64()..span.to.to_u64()] {
+        let .Some(facts) = made.result_facts(result) else { fail map.hour.Withheld { why: RESULT_COUNTRY_UNKNOWN } }
+        let .Some(yes) = facts.is_visible() else { fail map.hour.Withheld { why: RESULT_COUNTRY_UNKNOWN } }
+        if yes { out.push(result) }
+    }
+}
+
+/// Where the icon of a province's results stands. `is_raised`: battles have their icons there as well.
+priv fn result_place(basis: map.world.Basis, still: map.counters.base.Counters, province: u32, is_raised: bool, are_battles_known: bool) -> [f32; 3] fails { record.Invalid } {
+    let .Some(kind) = still.province_kind(province) else { fail record.Invalid { why: "the map does not define the result's province" } }
+    if kind == .Land {
+        let .Some(place) = stack_at(basis, province, map.base.SHIP_IN_PORT) else { fail record.Invalid { why: "the content places no unit-stack slot 19 in the result's land province" } }
+        return place
+    }
+    if !is_raised && !are_battles_known { fail record.Invalid { why: "a sea province's combat vector is unknown" } }
+    let .Some(place) = stack_at(basis, province, map.base.STANDSTILL) else { fail record.Invalid { why: "the content places no Standstill anchor in the result's province" } }
+    if is_raised { [place[0], place[1], place[2] + 5.0] } else { place }
+}
+
+priv fn SeaBattles.read_results(mut out: SeaBattles, hour: map.hour.Hour, ours: u32, still: map.counters.base.Counters, basis: map.world.Basis) fails { map.hour.Withheld } {
+    if !(is_whole(hour, .NavalResults)? && is_whole(hour, .NavalResultMembers)? && is_whole(hour, .NavalResultCountries)?) { out.results_gap = .Some("the retained naval results or their members or countries are incomplete") }
+    let .Some(table) = recorded(hour, .NavalResults)? else { return }
+    let (provinces, ordinals) = (table.numbers(RESULT_PROVINCE)?, table.numbers(RESULT_ORDINAL)?)
+    let (ports, air, convoys, ready) = (table.numbers(RESULT_PORT)?, table.numbers(RESULT_AIR)?, table.numbers(RESULT_CONVOYS)?, table.numbers(RESULT_READY)?)
+    let (winners, losers) = (table.numbers(RESULT_WINNER)?, table.numbers(RESULT_LOSER)?)
+    by_key(table, mut out.room.rows)
+    // Province, place in it and number: the order of the icons and of the results behind each.
+    let places: Vec<(u32, u32, u64)> = []
+    for own in out.room.rows {
+        let (row, id) = (own.to_u64(), table.key(own.to_u64()).low)
+        places.push((cell(provinces, row).to_u32(), cell(ordinals, row).to_u32(), id))
+        out.facts.push((id, ResultFacts {
+            lists: [.Some(false), .Some(false), .Some(false)], is_port_strike: cell(ports, row) != 0, is_air_strike: cell(air, row) != 0, is_about_convoys: cell(convoys, row) != 0, is_ready: cell(ready, row) != 0
+            winner: cell(winners, row).to_u8(), loser: cell(losers, row).to_u8(), is_present: false
+        }))
+    }
+    if places.is_empty() { return }
+    out.read_result_lists(hour, ours)?
+    places.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
+    for one in places {
+        let at = out.held_results.len().to_u32()
+        out.held_results.push(one.2)
+        let last = out.result_provinces.len()
+        if last > 0 && out.result_provinces[last - 1].0 == one.0 { out.result_provinces[last - 1].1.to = at + 1 } else { out.result_provinces.push((one.0, map.gui.files.Span { from: at, to: at + 1 })) }
+    }
+    let (vectors, are_known) = (recorded(hour, .NavalProvinceCombats)?, is_whole(hour, .NavalProvinceCombats)?)
+    let visible: Vec<u64> = []
+    for at in 0..out.result_provinces.len() {
+        let (province, span) = out.result_provinces[at]
+        let told = try out.visible_results(province, mut visible)
+        if told is .Err(refused) {
+            out.result_faults.push((province, refused.why.clone()))
+            continue
+        }
+        if visible.is_empty() { continue }
+        let facts: Vec<ResultFacts> = []
+        for result in visible { if out.result_facts(result) is .Some(own) { facts.push(own) } }
+        let is_raised = if vectors is .Some(lists) { lists.find(key_of(province.to_u64())) is .Some(_) } else { false }
+        let (look, place) = (try result_look(facts, visible.len()), try result_place(basis, still, province, is_raised, are_known))
+        if place is .Err(refused) { out.result_faults.push((province, refused.why.clone())) } else if look is .Err(refused) { out.result_faults.push((province, refused.why.clone())) }
+        if look is .Ok(own) && place is .Ok(spot) {
+            let from_ = out.numbers.len().to_u32()
+            for result in visible { out.numbers.push(result) }
+            out.results.push(ResultIcon { province, place: spot, results: map.gui.files.Span { from: from_, to: out.numbers.len().to_u32() }, sprite: own.0, frame: own.1 })
+        }
+    }
+}
+
+/// On which lists of each result we stand, and which results still have ships.
+priv fn SeaBattles.read_result_lists(mut out: SeaBattles, hour: map.hour.Hour, ours: u32) fails { map.hour.Withheld } {
+    if recorded(hour, .NavalResultCountries)? is .Some(table) {
+        for row in table.there(mut out.room.rows) {
+            let key = table.key(row.to_u64())
+            // The result, one of its three lists, and a country.
+            let (result, list) = (key.high << 24 | key.low >> 40, key.low >> 32 & 0xff)
+            if list > 2 { continue }
+            let at = std.slice.partition_point(out.facts, { own => own.0 < result })
+            if at == out.facts.len() || out.facts[at].0 != result { continue }
+            let slot = out.room.bonds.links.slot(key.low.to_u32())
+            // Whoever is found stays found. Somebody unknown leaves only a yes certain.
+            if slot == .Some(ours) { out.facts[at].1.lists[list] = .Some(true) } else if slot is .None && out.facts[at].1.lists[list] == .Some(false) { out.facts[at].1.lists[list] = .None }
+        }
+    }
+    if recorded(hour, .NavalResultMembers)? is .Some(table) {
+        let presence = table.numbers(RESULT_PRESENCE)?
+        for row in table.there(mut out.room.rows) {
+            if cell(presence, row.to_u64()) == 0 { continue }
+            let result = table.key(row.to_u64()).high
+            let at = std.slice.partition_point(out.facts, { own => own.0 < result })
+            if at < out.facts.len() && out.facts[at].0 == result { out.facts[at].1.is_present = true }
+        }
+    }
+}
