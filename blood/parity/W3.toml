@@ -39,7 +39,7 @@ what = "widget.upgrades: the same for 260 trees of upgrades in three widths, wit
 [[case]]
 kind = "recording"
 part = "views"
-what = "all 60 views that these families draw (45 bars, 3 flows, 8 cards, 3 meters, 1 upgrades), read from the recording long8 at six hours through the page of the Rust app, each hour with the next one; 360 widgets in three sizes and both colour schemes, driven like the made-up ones; 1,959,461 lines"
+what = "all 60 views that these families draw (45 bars, 3 flows, 8 cards, 3 meters, 1 upgrades), read from the recording long8 at six hours through the page of the Rust app, each hour with the next one; 360 widgets in three sizes and both colour schemes, driven like the made-up ones; 1,959,401 lines"
 
 [[allowed]]
 where = "widget.bars, widget.card, widget.upgrades: digits that roll, in the one frame in which the widget was built"
