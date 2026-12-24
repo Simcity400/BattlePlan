@@ -1,10 +1,10 @@
 side = "blood"
 
 left_out = """
-Two rules that only matter when two costs, in units of 2^-23 bits, are exactly equal: of equally good color caches the smaller one wins
-(mask/cache.blood, best_bits) and of equally good clusters a tile goes to the first (mask/clusters.blood, where the tiles are dealt out).
-No film has ever had such a tie: not this set, not the cuts, not 2,824 random films, nor 1,600 with each of two pairs of lowered limits. Wrong
-values there are found by nothing, so they are not in this list. Both were read beside the C source."""
+Two rules matter only when two costs, in units of 2^-23 bits, are exactly equal: of equally good colour caches the smaller one wins (`cost <
+least` in best_bits, mask/cache.blood), and a tile goes to the first of equally good clusters (`least.saturating_add(old)` in Clusters.choose,
+mask/clusters.blood). With each turned round, no case of WORK/set, WORK/cuts or, with lowered limits, WORK/small came out differently, nor did
+6,000 random films: nobody has met such a tie. So nothing here would notice a mistake there; both were read beside the C source instead."""
 
 [[wrong]]
 what = "the first block of a rectangle may be left out"
