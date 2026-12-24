@@ -47,7 +47,7 @@ only if
 Otherwise it says so and ends with 3.
 
 With `--row` the run is held against that row of operations.toml: on four cores with two threads each, by the chain, at the
-row's percentile. It ends with 4 when the row does not hold in it, that is unless
+row's percentile, a cold row without a round to warm up. It ends with 4 when the row does not hold in it, that is unless
     the upper end of Blood against Rust is at most a tenth, and the upper end of Blood's own length at most a tenth of the
     committed baseline. A row with a goal of the user's own (goal_ms) has that in place of both. Where the baseline timed a map
     that stood still, only the comparison with Rust counts,
@@ -114,6 +114,7 @@ def for_the_row(options):
         row = row_named(options.row)
         options.operation = row["number"] if options.operation is None else options.operation
         options.name, options.clock, options.at, options.cores = options.row, "chain", row.get("at", 0), options.cores or CORES
+        options.warm = row.get("warm", options.warm)
     if options.operation is None:
         raise Failed("--operation or --row is missing")
 

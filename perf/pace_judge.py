@@ -67,6 +67,8 @@ def interval(groups):
 
 
 def interval_of_logs(groups):
+    if min(map(min, groups)) <= 0:
+        raise Failed("a round took no time by this clock")
     return tuple(map(math.exp, interval([[math.log(value) for value in group] for group in groups])))
 
 
@@ -90,6 +92,8 @@ def operations():
         faults += [f"{row['name']}: the baseline has no memory called {name}" for name in row["memory"] if name not in scenes]
         if row["name"].endswith("_p95") and row.get("at") != 95:
             faults.append(f"{row['name']} is not judged at its 95th percentile")
+        if "_cold" in row["name"] and row.get("warm") != 0:
+            faults.append(f"{row['name']} may not warm up")
         if not faults:
             row.update(baseline_ms=held[row["name"]]["baseline_ms"], spread_ms=held[row["name"]]["spread_ms"], mem_noise=baseline["mem_noise_pct"],
                        memory_mib={name: scenes[name] for name in row["memory"]})
@@ -251,6 +255,8 @@ def faults_of(run):
         faults.append(f"a thread ran {past:.3f} times as long as the time that passed")
     if note["row"] and (run.clock, note["at"]) != ("chain", row_named(note["row"]).get("at", 0)):
         faults.append("a row is judged by the chain and at its own percentile")
+    if note["row"] and "blood_added" not in run.sides:
+        faults.append("a row is judged with work added, so that it can be read back")
     return faults, lines
 
 

@@ -236,14 +236,16 @@ def prove_commands(check):
         check("made-up programs, three runs: how they end", sum(code for code, *_ in ends), 0, 0)
         check("made-up programs: Blood's length with a tenth of it on the card, ms", ends[0][2]["length_blood"][0] / 1e6, 1.65, 0.02)
         check("made-up programs: Blood's length with the cache emptied, ms", ends[1][2]["length_blood"][0] / 1e6, 3.3, 0.04)
-        check("made-up programs: Rust's share of exact rounds", ends[0][2]["exact_rust"], 0.75, 0.1)
+        check("made-up programs, a cold row: Rust's share of exact rounds, the first of each turn among them", ends[0][2]["exact_rust"], 0.5, 0)
         rounds = [one for line in (Path(folder) / "first").read_text(encoding="utf-8").splitlines() if '"pair":' in line for side in json.loads(line)["sides"].values() for one in side["rounds"]]
         check("made-up programs: milliseconds behind a turn that they were told to count", max(one["outside"] for one in rounds) / 1000, 50, 0)
         check("a made-up program that never shows the exact picture: how it ends", paired("never", program(6, "never"), blood)[0], 1, 0)
+        check("a made-up run without added work: how it ends", paired("bare", rust, blood, "--no-added")[0], FOR_NOTHING, 0)
         check("a made-up Blood that is late: how it ends", paired("late", rust, program(1.5, "late"))[0], FOR_NOTHING, 0)
-        code, told, _ = call("chain", "--row", "map_drag_cold_p50", "--program", blood, "--wall", "--starts", 1, "--pairs", 4, "--count", 5, "--out", Path(folder) / "free")
-        check("a chain whose rounds have two stages or three: how it ends", code, 0, 0)
-        check("a chain whose rounds have two stages or three: rounds with a third", float("in 8 of 20 rounds" in told or "in 12 of 20 rounds" in told), 1, 0)
+        for first, more in (("three", ("--row", "map_drag_cold_p50")), ("two", ("--operation", 3))):
+            code, told, _ = call("chain", *more, "--program", blood, "--wall", "--starts", 1, "--pairs", 4, "--count", 5, "--out", Path(folder) / ("free" if first == "three" else "other"))
+            check(f"a chain whose rounds have two stages or three, {first} at first: how it ends", code, 0, 0)
+            check(f"a chain whose rounds have two stages or three, {first} at first: rounds with a third", float("in 8 of 20 rounds" in told or "in 12 of 20 rounds" in told), 1, 0)
         free = Path(folder) / "free"
         lines = [json.loads(line) for line in free.read_text(encoding="utf-8").splitlines()]
         check("a chain with a tenth of it on the card, ms", median([one["chain"] for one in lines if "chain" in one]) / 1e6, 1.65, 0.02)
@@ -272,10 +274,10 @@ def prove_clocks(check, program, with_card):
     check("two readings of the clock, us", nothing / 1000, 0.5, 0.5)
     empty, _ = known(NOTHING, marks=1)
     check("an empty round by the chain, us", middle([one["chain"] for one in empty]) / 1000, 1.0, 1.0)
-    one, _ = known(ONE)
+    one, _ = known(ONE, count=200)
     unit = least(one)
     print(f"  one unit is {shown(unit)}")
-    check("rounds that come back", len(one), 60, 0)
+    check("rounds that come back", len(one), 200, 0)
     check("time that passed / time the thread ran, at best", min(each["wall"] / each["thread"] for each in one), 1.0, 0.02)
     check("all threads / the own one when only that works", least(one, "process") / unit, 1.0, 0.02)
     two, _ = known(TWO)
