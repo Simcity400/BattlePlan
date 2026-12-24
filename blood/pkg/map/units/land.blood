@@ -30,11 +30,57 @@ pub struct LandStack {
 /// Why a stack has no figure although it has a model.
 @derive(Copy, Eq)
 pub enum Unplaced { NoPlace, Exercise }
-pub fn Unplaced.reason(why: Unplaced) -> str { sys.missing() }
+/// None for a stack that the report counts among those without a place (`ModelReport.unanchored`).
+pub fn Unplaced.reason(why: Unplaced) -> Option<str> { if why == .Exercise { .Some("division exercise is unavailable this hour") } else { .None } }
+
+/// A quarter of a turn: meshes look along another axis than headings are reckoned from.
+pub const MESH_FORWARD: f32 = 1.5707964
+/// Pictures of stacks: standing, in a battle, and shipped in a port.
+priv const ATTACKING_KIND: u32 = map.base.ATTACKING
+priv const DEFENDING_KIND: u32 = map.base.DEFENDING
+
+/// What a stack does. None when its exercise decides and is not recorded.
+priv fn deed(route: Option<map.reads.routes.UnitRoute>, kind: u32, goes: bool, stack: LandStack) -> Option<map.models.Play> {
+    let standing: Option<map.models.Play> = if stack.exercises is .Some(own) { .Some(if own { .Training } else { .Idle }) } else { .None }
+    let fights: Option<map.models.Play> = if stack.side is .Some(side) { .Some(if side == .Attacks { .Attack } else { .Defend }) } else { .None }
+    let .Some(own) = route else { return if fights is .Some(_) { fights } else { standing } }
+    if kind == ATTACKING_KIND || kind == DEFENDING_KIND { return .Some(.Defend) }
+    if kind == map.base.SHIP_IN_PORT { return .Some(.Idle) }
+    if kind == map.base.STANDSTILL { return standing }
+    let role: Option<map.models.Play> = if own.combat_role == 1 { .Some(.Attack) } else if own.combat_role == 2 { .Some(.Defend) } else { fights }
+    if role is .Some(play) { return .Some(if play == .Attack && !goes { .Support } else { play }) }
+    .Some(if stack.retreats { .Retreat } else { .Move })
+}
 
 /// Where the figure of a stack stands and what it does. `place` is where stacks of a kind stand in a province. The position goes to
 /// `routes.Glides` as well, for units that glide while the time runs. 1 us for one that stands, 4 us for one under way: only for stacks in view.
-pub fn land_figure(stack: LandStack, entity: EntityId, world: Option<map.reads.routes.RouteWorld>, place: (u32, u32) -> Option<[f32; 3]>, mut room: map.reads.routes.WayRoom) -> (Standing, map.reads.routes.Position) needs { sys.maths.C } fails { Unplaced } { sys.missing() }
+pub fn land_figure(stack: LandStack, entity: EntityId, world: Option<map.reads.routes.RouteWorld>, place: (u32, u32) -> Option<[f32; 3]>, mut room: map.reads.routes.WayRoom) -> (Standing, map.reads.routes.Position) needs { sys.maths.C } fails { Unplaced } {
+    let kind: u32 = if stack.placing is .Some(own) { own.kind } else { map.base.STANDSTILL }
+    let position: Option<map.reads.routes.Position> = .None
+    let goes = false
+    if stack.route is .Some(route) && world is .Some(ground) {
+        // A way that the files could not place is not gone.
+        let is_shown = if stack.placing is .Some(own) { own.is_resolved && !own.lost_way } else { false }
+        let own = route
+        if !is_shown {
+            own.alternate_total = 0
+            own.path_total = 0
+            own.path = []
+        }
+        goes = !own.shown_path().is_empty()
+        position = own.position(stack.province, kind, ground, place, mut room)
+    }
+    if position is .None && place(stack.province, map.base.STANDSTILL) is .Some(standing) { position = .Some(map.reads.routes.Position.still(standing)) }
+    let .Some(found) = position else { fail Unplaced.NoPlace }
+    let .Some(play) = deed(stack.route, kind, goes, stack) else { fail Unplaced.Exercise }
+    let turn = map.models.hash_rotation(stack.province.wrapping_mul(2654435761) ^ stack.owner)
+    let instance = map.models.Instance { position: found.standing, rotation: turn, scale: stack.scale, play, seed: stack.oldest.to_u32() ^ (stack.oldest >> 32).to_u32(), has_looks: true, looks_move: stack.looks_move }
+    if found.motion is .Some(motion) {
+        instance.position = motion.at
+        instance.rotation = motion.heading + MESH_FORWARD
+    }
+    (Standing { entity, unit: .Division(stack.oldest), occupant: stack.oldest, province: stack.province, order: kind, part: 0, origin: found.standing, instance }, found)
+}
 
 /// A plane or ship of a raid where it is now, as M22 has it from the raid's way.
 @derive(Copy)
@@ -50,4 +96,16 @@ pub struct RaidFigure {
 }
 
 /// The figure of a raid (Rust: `RaidModel::posed`), once a picture for each raid in view. None while its model is missing. Under 1 us.
-pub fn raid_figure(stock: Stock, raid: RaidFigure) -> Option<map.models.Placed> needs { sys.maths.C } { sys.missing() }
+pub fn raid_figure(stock: Stock, raid: RaidFigure) -> Option<map.models.Placed> needs { sys.maths.C } {
+    let .Here(model) = stock.find(raid.entity) else { return .None }
+    let play = map.models.Play.Idle
+    if map.view.ribbons.stage_at(raid.stages, raid.progress, { state => stock.library.has_state(model, state) }) is .Some(at) {
+        let stage: view content.raids.RaidAnimationStage = raid.stages[at]
+        play = .Stage { state: stock.library.state(stage.state), intro: if stage.intro is .Some(intro) { .Some(stock.library.state(intro)) } else { .None } }
+    }
+    let f = raid.facing
+    .Some(map.models.Placed {
+        model
+        instance: map.models.Instance { position: raid.position, rotation: sys.maths.C.atan2(-f[0], f[2]), pitch: sys.maths.C.asin((-f[1]).clamp(-1.0f32, 1.0f32)), scale: raid.scale, play, seed: raid.seed }
+    })
+}

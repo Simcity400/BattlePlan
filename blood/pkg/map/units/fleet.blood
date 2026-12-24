@@ -4,10 +4,6 @@
 /// shown and how it comes and goes is decided from picture to picture by the view.
 namespace map.units
 
-/// A stretch of one of the lists.
-@derive(Copy, Eq)
-pub struct Span { pub first: u32, pub count: u32 }
-
 /// A unit that may stand for its province: task forces, and the land units beside them.
 @derive(Copy, Eq)
 pub struct Candidate {

@@ -1,0 +1,251 @@
+/// The convoys on the lines of trade as one view shows them (Rust: trade_routes/convoys.rs).
+namespace map.units
+
+/// Whether convoys are drawn at this height with these options.
+pub fn convoys_are_shown(defines: ConvoyDefines, height: f32, units: bool, trade_routes: bool) -> bool { units && trade_routes && height < defines.cutoff }
+
+/// Where the first convoys lie. The recording doesn't tell, and the game draws lots by its clock.
+@derive(Copy, Eq)
+pub enum ConvoyStart {
+    /// By a number that is another one every time, as the clock's nanoseconds.
+    Fresh(u32)
+    /// The same every time: for a film and for a comparison.
+    Repeatable
+}
+priv fn ConvoyStart.counter(start: ConvoyStart, seed: u32, time: f32) -> u32 {
+    let own = seed.wrapping_mul(0x9e37_79b9)
+    match start {
+        .Fresh(now) => now.wrapping_add(own)
+        .Repeatable => own ^ time.to_bits()
+    }
+}
+
+/// The way of a line's convoys, a little beside the line itself.
+priv struct SailedLine {
+    points: Vec<[f32; 2]>
+    /// How far it is from each point to the next one.
+    lengths: Vec<f32>
+    random: map.models.Random
+}
+@derive(Copy)
+priv struct SailingConvoy {
+    line: u32
+    number: u32
+    segment: u64
+    distance: f32
+    /// Seconds until it sets out again.
+    sleep: f32
+    is_active: bool
+    position: [f32; 3]
+    facing: [f32; 3]
+}
+
+/// The convoys as one view shows them: they sail on from picture to picture (Rust: `ConvoyFleet`).
+pub struct ConvoysShown {
+    /// What the ships were put on.
+    priv lines: Vec<ConvoyLine>
+    priv points: Vec<[f32; 2]>
+    priv ship: Option<EntityId>
+    priv defines: Option<ConvoyDefines>
+    /// Whether the ships are out. They go out with the first picture.
+    priv is_out: bool
+    /// Half of the box around the ship, by which two of them keep apart.
+    priv radius: Option<f32>
+    priv ways: Vec<SailedLine>
+    priv convoys: Vec<SailingConvoy>
+    priv last: Option<f32>
+}
+pub fn ConvoysShown.new() -> ConvoysShown { ConvoysShown { lines: [], points: [], ship: .None, defines: .None, is_out: false, radius: .None, ways: [], convoys: [], last: .None } }
+
+/// Takes the lines of an hour. With the same lines and convoys as before every ship sails on. Under 5 us then.
+pub fn ConvoysShown.take(mut shown: ConvoysShown, routes: TradeRoutes, defines: ConvoyDefines) {
+    if shown.defines == .Some(defines) && shown.ship == routes.convoy && shown.lines == routes.convoys && shown.points == routes.points { return }
+    shown.lines.clear()
+    shown.lines.append_copy(routes.convoys)
+    shown.points.clear()
+    shown.points.append_copy(routes.points)
+    shown.ship = routes.convoy
+    shown.defines = .Some(defines)
+    shown.is_out = false
+    shown.ways.clear()
+    shown.convoys.clear()
+    shown.last = .None
+}
+
+/// How the game makes a fraction of a number of chance.
+priv fn chance(word: u32) -> f32 { word.to_f32() * (1.0f32 / 2147483648.0f32) }
+
+/// Where a convoy is on its way, and where it looks: it turns towards the next stretch already.
+priv fn SailedLine.pose(way: SailedLine, segment: u64, distance: f32, heights: map.base.HeightField) -> ([f32; 3], [f32; 3]) {
+    let width = heights.width.to_f32()
+    let (a, b, length) = (way.points[segment], way.points[segment + 1], way.lengths[segment])
+    let direction: [f32; 2] = if length > 0.0f32 { [(b[0] - a[0]) / length, (b[1] - a[1]) / length] } else { [0.0f32, 0.0f32] }
+    let share: f32 = if length > 0.0f32 { distance / length } else { 0.0 }
+    let x = a[0] + (b[0] - a[0]) * share
+    if x < 0.0f32 { x += width } else if x >= width { x -= width }
+    let z = a[1] + (b[1] - a[1]) * share
+    let next = direction
+    if segment + 2 < way.points.len() {
+        let (c, span) = (way.points[segment + 2], way.lengths[segment + 1])
+        next = if span > 0.0f32 { [(c[0] - b[0]) / span, (c[1] - b[1]) / span] } else { [0.0f32, 0.0f32] }
+    }
+    ([x, heights.surface_height(x, z), z], [direction[0] + (next[0] - direction[0]) * share, 0.0f32, direction[1] + (next[1] - direction[1]) * share])
+}
+
+/// Whether a convoy would lie in another one that is out.
+priv fn ConvoysShown.collides(shown: ConvoysShown, at: u64) -> bool {
+    let radius = shown.radius ?? 0.0f32
+    let own = shown.convoys[at].position
+    let near = (radius + radius) * (radius + radius)
+    for other in 0..shown.convoys.len() {
+        if other == at || !shown.convoys[other].is_active { continue }
+        let place = shown.convoys[other].position
+        let (dx, dy, dz) = (own[0] - place[0], own[1] - place[1], own[2] - place[2])
+        if dx * dx + dy * dy + dz * dz < near { return true }
+    }
+    false
+}
+
+/// Puts the ships on their lines, where they do not lie in one another: five tries each, the others wait in port.
+priv fn ConvoysShown.go_out(mut shown: ConvoysShown, defines: ConvoyDefines, start: ConvoyStart, time: f32, heights: map.base.HeightField) {
+    shown.is_out = true
+    for number in 0..shown.lines.len() {
+        let line = shown.lines[number]
+        let (first, end) = line.points.range()
+        let way = SailedLine { points: shown.points.view_of()[first..end].to_vec(), lengths: [], random: map.models.Random.from_counter(start.counter(line.seed, time)) }
+        // Beside the line, all but its two ends.
+        for at in 1..std.num.max(way.points.len().saturating_sub(1), 1) {
+            let (own, next) = (shown.points[first + at], shown.points[first + at + 1])
+            way.points[at] = [own[0] + defines.route_offset * (next[1] - own[1]), own[1] - defines.route_offset * (next[0] - own[0])]
+        }
+        for at in 1..std.num.max(way.points.len(), 1) { way.lengths.push(map.view.ribbons.span(way.points[at - 1], way.points[at])) }
+        shown.ways.push(move way)
+        if shown.radius is .None || line.points.count < 2 { continue }
+        for convoy in 0..line.count { shown.set_out(number, convoy, heights) }
+    }
+}
+priv fn ConvoysShown.set_out(mut shown: ConvoysShown, line: u64, number: u32, heights: map.base.HeightField) {
+    let at = shown.convoys.len()
+    shown.convoys.push(SailingConvoy { line: line.to_u32(), number, segment: 0, distance: 0.0, sleep: 0.0, is_active: false, position: [0.0; 3], facing: [0.0; 3] })
+    for _ in 0..5 {
+        let word = shown.ways[line].random.next_word()
+        let segment = word.to_u64() % shown.ways[line].lengths.len()
+        let far = shown.ways[line].random.next_word()
+        let distance = chance(far) * shown.ways[line].lengths[segment]
+        let (position, facing) = shown.ways[line].pose(segment, distance, heights)
+        shown.convoys[at].segment = segment
+        shown.convoys[at].distance = distance
+        shown.convoys[at].position = position
+        shown.convoys[at].facing = facing
+        if !shown.collides(at) {
+            shown.convoys[at].is_active = true
+            return
+        }
+    }
+}
+
+/// Lets a convoy wait in port for a while that chance decides.
+priv fn ConvoysShown.rest(mut shown: ConvoysShown, at: u64, defines: ConvoyDefines) {
+    let word = shown.ways[shown.convoys[at].line.to_u64()].random.next_word()
+    shown.convoys[at].sleep = chance(word) * defines.sleep
+}
+priv fn ConvoysShown.stand(mut shown: ConvoysShown, at: u64, heights: map.base.HeightField) {
+    let own = shown.convoys[at]
+    let (position, facing) = shown.ways[own.line.to_u64()].pose(own.segment, own.distance, heights)
+    shown.convoys[at].position = position
+    shown.convoys[at].facing = facing
+}
+/// Moves one convoy on.
+priv fn ConvoysShown.sail(mut shown: ConvoysShown, at: u64, delta: f32, defines: ConvoyDefines, heights: map.base.HeightField) {
+    let line = shown.convoys[at].line.to_u64()
+    if !shown.convoys[at].is_active {
+        shown.convoys[at].sleep = shown.convoys[at].sleep - delta
+        if shown.convoys[at].sleep >= 0.0f32 { return }
+        shown.convoys[at].segment = 0
+        shown.convoys[at].distance = 0.0
+        shown.stand(at, heights)
+        if shown.collides(at) { shown.rest(at, defines) } else { shown.convoys[at].is_active = true }
+        return
+    }
+    shown.convoys[at].distance = shown.convoys[at].distance + delta * defines.speed
+    while shown.convoys[at].distance > shown.ways[line].lengths[shown.convoys[at].segment] {
+        shown.convoys[at].distance = shown.convoys[at].distance - shown.ways[line].lengths[shown.convoys[at].segment]
+        shown.convoys[at].segment = shown.convoys[at].segment + 1
+        if shown.convoys[at].segment == shown.ways[line].lengths.len() {
+            shown.convoys[at].is_active = false
+            shown.rest(at, defines)
+            return
+        }
+    }
+    shown.stand(at, heights)
+}
+
+priv const CONVOY_SEED: u32 = 0x7472_6164
+priv const FRESH_TOLD: str = "convoy presentation history: native counter seed, cached positions and sleep state are not recorded; fresh viewer presentation"
+
+/// Moves them on to `time`, the clock of the pictures, and appends them to `placed`. Does nothing for one that no camera could see but count
+/// on. 0.1 us each; a drag shows them where `take` put them. `refused` as the report's reasons.
+pub fn ConvoysShown.advance(mut shown: ConvoysShown, stock: Stock, defines: ConvoyDefines, start: ConvoyStart, time: f32, heights: map.base.HeightField, mut placed: Vec<map.models.Placed>, mut refused: std.BTreeMap<str, u64>) needs { sys.maths.C } {
+    let .Some(ship) = shown.ship else { return }
+    if shown.lines.is_empty() { return }
+    let all: u64 = 0
+    for line in shown.lines { all += line.count.to_u64() }
+    let shelved = stock.find(ship)
+    if shelved == .Missing { return }
+    let model: Option<u32> = if shelved is .Here(place) { .Some(place) } else { .None }
+    let radius: Option<f32> = if model is .Some(place) { stock.library.models[place.to_u64()].convoy_radius } else { .None }
+    if radius is .None { tally(mut refused, "convoy entity ${stock.name(ship)}: creation-time bounding sphere unavailable", all) }
+    shown.radius = radius
+    if !shown.is_out { shown.go_out(defines, start, time, heights) }
+    tally(mut refused, FRESH_TOLD, all)
+    let delta: f32 = if shown.last is .Some(before) { (time - before).max(0.0f32) } else { 0.0 }
+    shown.last = .Some(time)
+    for at in 0..shown.convoys.len() { shown.sail(at, delta, defines, heights) }
+    let .Some(place) = model else { return }
+    for convoy in shown.convoys {
+        if !convoy.is_active { continue }
+        let identity = shown.lines[convoy.line.to_u64()].seed.wrapping_mul(31).wrapping_add(convoy.number)
+        placed.push(map.models.Placed {
+            model: place
+            instance: map.models.Instance { position: convoy.position, rotation: sys.maths.C.atan2(-convoy.facing[0], convoy.facing[2]), scale: 1.0, play: .Idle, seed: CONVOY_SEED ^ identity, identity: std.num.max(identity.wrapping_add(1), 1) }
+        })
+    }
+}
+
+/// In how many seconds a convoy is on a stretch of its line, whose points lie so far from its beginning.
+priv fn SailingConvoy.arrival(convoy: SailingConvoy, along: [(f32, [f32; 3])], start: f32, end: f32, speed: f32) -> f32 {
+    if !convoy.is_active { return convoy.sleep.max(0.0f32) }
+    let at = along[convoy.segment].0 + convoy.distance
+    if !(speed > 0.0f32) { return std.f32.INFINITY }
+    ((if at > end { along[along.len() - 1].0 - at } else { start - at }) / speed).max(0.0f32)
+}
+
+/// In how many seconds a convoy first comes into a picture that shows none now, or infinity: a map that lies still sleeps until then.
+pub fn ConvoysShown.next_arrival(shown: ConvoysShown, stock: Stock, defines: ConvoyDefines, passing: map.models.Passing, heights: map.base.HeightField) -> f32 {
+    let next: f32 = std.f32.INFINITY
+    if !shown.is_out { return next }
+    if defines.speed < 0.0f32 {
+        for convoy in shown.convoys { next = next.min(if convoy.is_active { 0.0f32 } else { convoy.sleep.max(0.0f32) }) }
+        return next
+    }
+    let .Some(ship) = shown.ship else { return next }
+    let .Here(place) = stock.find(ship) else { return next }
+    let reach = map.models.Reach3.of(stock.library.models[place.to_u64()], 1.0f32, [0.0f32, 0.0f32, 0.0f32])
+    let width = heights.width.to_f32()
+    let first: u64 = 0
+    while first < shown.convoys.len() {
+        let end = first
+        while end < shown.convoys.len() && shown.convoys[end].line == shown.convoys[first].line { end += 1 }
+        let own: view SailedLine = shown.ways[shown.convoys[first].line.to_u64()]
+        let along: Vec<(f32, [f32; 3])> = []
+        let far: f32 = 0.0
+        for at in 0..own.points.len() {
+            if at > 0 { far += own.lengths[at - 1] }
+            let (x, z) = (own.points[at][0], own.points[at][1])
+            along.push((far, [x, heights.surface_height(x.rem_euclid(width), z), z]))
+        }
+        passing.times(along, reach, { start, stop => for at in first..end { next = next.min(shown.convoys[at].arrival(along, start, stop, defines.speed)) } })
+        first = end
+    }
+    next
+}
