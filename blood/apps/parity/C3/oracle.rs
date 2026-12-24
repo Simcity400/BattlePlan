@@ -1246,7 +1246,6 @@ fn small(whole: &ResolvedLayers, work: &Path, out: &mut String) {
         let told = interface(&stack, out);
         ended(out, "interface", told);
     }
-    // Visual mods over the first game: a file of theirs that breaks gives way to the game's own.
     for folder in fs::read_to_string(work.join("small/shown/list.txt")).unwrap().lines() {
         use layers::content::visual;
         out.push_str(&format!("== shown {folder}\n"));

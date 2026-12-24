@@ -60,5 +60,5 @@ compares = "aliases of entities, materials of models, map pictures, neighbours o
 
 [[case]]
 kind = "small"
-inputs = "663 small made-up games of 24 provinces (small.py), each with something else in it: every file once missing, once empty and once cut short, 71 made by hand (names that begin with a digit, maps that name files which are not there, odd weather), 300 damaged at random; and 150 visual mods over the first of them"
+inputs = "663 small made-up games of 24 provinces (small.py), each with something else in it: every file once missing, once empty and once cut short, 71 made by hand (names that begin with a digit, maps that name files which are not there, odd weather), 300 damaged at random; and 150 visual mods over the first of them. Resources are damaged only here: key names come from them, and these games take theirs from the whole game"
 compares = "all that scripts, sounds, windows, sprites and shaders tell, the map's pictures, places, texts and temperatures; every failure with its cause; what a visual mod's broken file gives way to"

@@ -1,0 +1,146 @@
+/// Watches what a sheet draws from one question about its areas to the next: whatever looks different has to lie inside
+/// them. The boxes come from the shader's text and not from `draw.marks`.
+namespace parity_d1
+
+/// One thing drawn: a digest of all that decides how it looks, and its box.
+@derive(Copy)
+priv struct Seen { looks: u64, box: draw.marks.Rect }
+pub struct Watch {
+    seen: Vec<Seen> = []
+    areas: Vec<draw.marks.Rect> = []
+    /// How many areas a second question right after the first found.
+    pub again: u64 = 0
+}
+
+/// Where the sheet lies in the window. Letters stand on whole pixels of the window, so this is none.
+priv const CORNER: (f32, f32) = (3.25f32, 7.5f32)
+
+/// The table of masks, made up.
+priv fn mask_of(g: glyph.InkedGlyph) -> draw.marks.Rect {
+    let n = g.id.number
+    if n % 17 == 0 { return draw.marks.Rect {} }
+    let (left, top) = ((n % 5).to_f32() - 2.0, -8.0 - (n % 7).to_f32())
+    let light: f32 = if g.ink is .Light { 1.0 } else { 0.0 }
+    draw.marks.Rect.from_size(left - light, top, 3.0 + (n % 9).to_f32() + 2.0 * light, 5.0 + (n % 8).to_f32())
+}
+
+/// Asks for the areas and answers how many things that look different are not inside them.
+pub fn Watch.look(mut watch: Watch, mut sheet: draw.marks.Sheet) -> u64 {
+    sheet.take_areas(mut watch.areas) { g => mask_of(g) }
+    let now = list_seen(sheet)
+    let outside = count_outside(watch.seen, now, watch.areas)
+    watch.seen = move now
+    sheet.take_areas(mut watch.areas) { g => mask_of(g) }
+    watch.again = watch.areas.len()
+    outside
+}
+priv fn list_seen(sheet: draw.marks.Sheet) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    if !(sheet.opacity() > 0.0) { return out }
+    for item in sheet.draw_list() {
+        let (mark, slot) = item
+        let clip = mark.clip.to_u64()
+        let box = quad_of(mark, slot, sheet.fraction())
+        if clip != 0 { box = box.clipped(.Some(sheet.clips()[clip - 1])) }
+        if box.is_empty() || slot.opacity <= 0.0 { continue }
+        // Which slot and clip it lies in doesn't show, only what they do to it.
+        let bare = draw.marks.Mark { slot: 0, clip: 0, ..mark }
+        let looks = SUM
+        add_words(mut looks, mark_words(bare))
+        add_words(mut looks, slot_words(slot))
+        for edge in box.to_list() { add_words(mut looks, [edge.to_bits()]) }
+        if clip != 0 { for edge in sheet.clips()[clip - 1].to_list() { add_words(mut looks, [edge.to_bits()]) } }
+        let sheds = mark.flags & 1 != 0 || mark.kind == 0 && mark.flags & 8 != 0 && mark.b[2] != mark.b[3]
+        add_words(mut looks, [sheet.opacity().to_bits(), if sheds { sheet.fraction().to_bits() } else { 0 }])
+        out.push(Seen { looks, box })
+    }
+    out
+}
+
+/// `vs` of marks.wgsl up to its `quad`, less the sheet's corner.
+priv fn quad_of(r: draw.marks.Mark, s: draw.marks.Slot, fraction: f32) -> draw.marks.Rect {
+    let (ox, oy) = CORNER
+    let a = r.a
+    if r.flags & 1 != 0 { for i in 0..4 { a[i] = r.f[i] * (1.0 - fraction) + r.a[i] * fraction } }
+    for i in 0..4 { a[i] += s.nudge[i] }
+    let xs = [ox + a[0] * s.scale[0] + s.translate[0], ox + a[2] * s.scale[0] + s.translate[0]]
+    let ys = [oy + a[1] * s.scale[1] + s.translate[1], oy + a[3] * s.scale[1] + s.translate[1]]
+    let q: [f32; 4] = [xs[0].min(xs[1]), ys[0].min(ys[1]), xs[0].max(xs[1]), ys[0].max(ys[1])]
+    let grow: f32 = 1.0
+    match r.kind {
+        1 => {
+            let mask = mask_of(glyph.InkedGlyph { id: glyph.GlyphId { number: r.color2 }, ink: glyph.Ink.of_tint(r.color) })
+            let sliding = r.flags & 2 != 0
+            let x = (if sliding { xs[0] } else { xs[0].round() }) + a[2] + mask.x0
+            let y = ys[0].round() + a[3] + mask.y0
+            q = [x, y, x + mask.width(), y + mask.height()]
+            if sliding && mask.width() > 0.0 { q[0] = q[0].floor(); q[2] = q[2].ceil() }
+            grow = 0.0
+        }
+        3 => grow = r.b[0] + 1.0
+        4 | 9 => {
+            let ends = if r.kind == 4 { [a[0], a[1]] } else { [r.b[0], r.b[1]] }
+            let (x0, x1) = (ox + ends[0] * s.scale[0] + s.translate[0], ox + ends[1] * s.scale[0] + s.translate[0])
+            let heights: [f32; 4] = if r.kind == 4 { [a[2], a[3], r.b[0], r.b[0]] } else { a }
+            let (top, bottom): (f32, f32) = (1e30, -1e30)
+            for h in heights {
+                let y = oy + h * s.scale[1] + s.translate[1]
+                top = top.min(y)
+                bottom = bottom.max(y)
+            }
+            let side: f32 = if r.flags & 16 != 0 { 1.0 } else { 0.0 }
+            q = [x0.min(x1) - side, top - 1.0, x0.max(x1) + side, bottom + 1.0]
+            grow = 0.0
+        }
+        5 => {
+            let (x, y) = (ox + r.b[0] * s.scale[0] + s.translate[0], oy + r.b[1] * s.scale[1] + s.translate[1])
+            q = [x - a[1], y - a[1], x + a[1], y + a[1]]
+        }
+        7 => grow = 3.0 * r.b[1].max(0.5)
+        _ => {}
+    }
+    draw.marks.Rect { x0: q[0] - grow - ox, y0: q[1] - grow - oy, x1: q[2] + grow - ox, y1: q[3] + grow - oy }
+}
+
+priv fn count_outside(old: [Seen], new: [Seen], areas: [draw.marks.Rect]) -> u64 {
+    let (from, old_end, new_end) = (0u64, old.len(), new.len())
+    while from < old_end && from < new_end && old[from].looks == new[from].looks { from += 1 }
+    while old_end > from && new_end > from && old[old_end - 1].looks == new[new_end - 1].looks { old_end -= 1; new_end -= 1 }
+    let outside: u64 = 0
+    let used: Vec<bool> = Vec.filled(old_end - from, false)
+    // The places before of what is still there, in the order of now.
+    let stayed: Vec<u64> = []
+    for n in from..new_end {
+        let found: Option<u64> = .None
+        for o in from..old_end { if !used[o - from] && old[o].looks == new[n].looks { found = .Some(o); break } }
+        if found is .Some(o) {
+            used[o - from] = true
+            stayed.push(o)
+        } else if !is_covered(new[n].box, areas) { outside += 1 }
+    }
+    for o in from..old_end { if !used[o - from] && !is_covered(old[o].box, areas) { outside += 1 } }
+    // Two that changed places show where they lie on one another.
+    for i in 0..stayed.len() {
+        for j in 0..i {
+            if stayed[j] < stayed[i] { continue }
+            let both = old[stayed[i]].box.clipped(.Some(old[stayed[j]].box))
+            if !both.is_empty() && !is_covered(both, areas) { outside += 1 }
+        }
+    }
+    outside
+}
+/// Whether the areas together hold a box, but for what is lost in rounding.
+priv fn is_covered(box: draw.marks.Rect, areas: [draw.marks.Rect]) -> bool {
+    let left: Vec<draw.marks.Rect> = [box.inset(0.01f32)]
+    while left.try_pop() is .Some(r) {
+        if r.is_empty() { continue }
+        let hit: Option<draw.marks.Rect> = .None
+        for area in areas { if area.intersects(r) { hit = .Some(area); break } }
+        let .Some(c) = hit else { return false }
+        left.push(draw.marks.Rect.of(r.x0, r.y0, r.x1, c.y0))
+        left.push(draw.marks.Rect.of(r.x0, c.y1, r.x1, r.y1))
+        left.push(draw.marks.Rect.of(r.x0, r.y0.max(c.y0), c.x0, r.y1.min(c.y1)))
+        left.push(draw.marks.Rect.of(c.x1, r.y0.max(c.y0), r.x1, r.y1.min(c.y1)))
+    }
+    true
+}
