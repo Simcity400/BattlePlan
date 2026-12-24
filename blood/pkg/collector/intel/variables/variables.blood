@@ -1,0 +1,17 @@
+/// The variables of the scripts: those of the game, of every country, state and character, and those inside other objects.
+namespace collector.intel.variables
+
+/// Whose variables a script may have changed: by the address of their store, the one that `engine.equipment.Variables.walk` is given. In a project, a faction, an organisation or a
+/// character the store lies inside the object; a country, a state and the game itself have a pointer to it. Every store of the game is told of, whoever owns it.
+///
+///     let store = project.address + engine.parts.Project.VARIABLES.offset
+///     if collector.intel.variables.STORES.is_same(store, held.since) { held.since = look } else { .. read the store .. }
+///
+/// - Keep `(value, since)` with the object that has the store, and drop it when the object is gone. A store that is cleared or destroyed is touched, so one that comes to lie
+///   there within the hour is read; one that comes later finds no value held.
+/// - It tells of every write, also one that leaves the value as it was.
+/// - Nobody vouches after an exception in the game, for every store at once (`collector.intel.before_look`), nor while the family `variable_changes` isn't there. Then `is_same` says no.
+/// - `touched` also names the stores of variables that live only while a script runs, one for each thread of the game. Nobody knows them, so skip a key you don't know.
+///
+/// Asking is one look-up in a table, without a lock and without the game's memory. Ask it for each store that you hold, or take the list once with `touched` when you hold many.
+pub const STORES: collector.timing.Watch = collector.timing.Watch.of(.VariableStores)

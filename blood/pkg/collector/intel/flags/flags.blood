@@ -1,0 +1,11 @@
+/// The flags of the scripts: those of the game, of every country, state and character, and those inside other objects.
+namespace collector.intel.flags
+
+/// Whose flags may have changed: by the address of their manager, the one that `engine.equipment.FlagManager.walk` is given. It lies inside the country, the character or the
+/// organisation that has them (`Country.FLAG_MANAGER`, `Character.FLAGS`). Every manager of the game is told of, whoever owns it.
+///
+///     if collector.intel.flags.MANAGERS.is_same(manager, held.since) { held.since = look } else { .. engine.equipment.FlagManager.walk(manager, mut rows)? .. }
+///
+/// The day that passes for a flag with an end is a change of its manager only when it has such a flag, so a quiet object stays quiet over midnight. Otherwise it is asked, and
+/// costs, like `collector.intel.variables.STORES`, but no exception of the game makes it doubtful.
+pub const MANAGERS: collector.timing.Watch = collector.timing.Watch.of(.FlagManagers)

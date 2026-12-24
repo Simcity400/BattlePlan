@@ -1,0 +1,4 @@
+FAMILY(operation_outcomes, "operation_outcomes", OPTIONAL)
+FAMILY(propaganda_changes, "propaganda_changes", OPTIONAL)
+FAMILY(intel_sources, "intel_sources", OPTIONAL)
+FAMILY(network_auxiliary, "network_auxiliary", OPTIONAL)

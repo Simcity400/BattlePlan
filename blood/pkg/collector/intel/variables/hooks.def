@@ -1,0 +1,2 @@
+FAMILY(variable_changes, "variable_changes", OPTIONAL)
+MARKS(variable_stores, variable_changes)

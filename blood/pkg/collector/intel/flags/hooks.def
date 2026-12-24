@@ -1,0 +1,2 @@
+FAMILY(flag_changes, "flag_changes", OPTIONAL)
+MARKS(flag_managers, flag_changes)
