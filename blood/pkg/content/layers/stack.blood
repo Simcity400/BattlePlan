@@ -121,9 +121,7 @@ priv fn find(layers: Layers, path: [u8], sure: bool) -> Option<Hit> needs { cont
             }
             found = find_in(layers.mount, layer, index, path, lower, sure)?
         }
-        let ends = found is .Some(_)
-        for replaced in layer.replace_paths { ends = ends || hidden_by(lower, content.parser.lower(replaced)) }
-        if !ends { continue }
+        if !(found is .Some(_)) && !replaces(layer, lower) { continue }
         if withholds_fact(layer, path) && layer.unproven is .Some(why) { fail withheld_at(layer, path, why) }
         return found
     }
@@ -193,16 +191,18 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
     }
 }
 /// Keeps in mind what the folders of a request hold that no walk has seen, so that a file which comes there is noticed.
-priv fn witness_folders(mount: Mount, root: str, path: str, lower: [u8]) needs { std.sys.Fs } {
+priv fn witness_folders(mount: Mount, root: str, path: str, lower: [u8]) needs { content.Files } {
     for walked in WALKED { if below(lower, walked) { return } }
     let folder = root.clone()
     let parts = path.split("/")
     for at in 0..parts.len() - 1 {
         folder = joined(folder, parts[at])
         if mount.standing.knows(folder) { continue }
-        let witness = names_witness(folder)
-        mount.standing.note(folder, witness)
-        if witness is .Gone { return }
+        let seen = mount.standing.begin()
+        seen.reach(folder, false)
+        seen.names(folder)
+        let _ = mount.standing.take(seen)
+        if seen.paths.get_cloned(folder) == .Some(.Gone) { return }
     }
 }
 priv fn opened_by(path: str, record: Record, password: Option<Vec<u8>>) -> bool needs { std.sys.Fs } fails { content.Failure } {
@@ -233,6 +233,8 @@ priv fn load(mount: Mount, layer: Layer, hit: Hit) -> Vec<u8> needs { content.Re
     }
 }
 priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let walked = if hit.member is .Some(at) { !layer.inventory.members[at].link } else { false }
+    let asked: Option<Seen> = if walked || mount.standing.knows(path) { .None } else { .Some(mount.standing.begin()) }
     let read = try stamped_file(path)
     if read is .Err(failure) {
         if failure.cause == .NotFound && layer.verifies() && hit.member is .Some(member) && layer.inventory.members[member].covered { fail changed(hit.path) }
@@ -240,12 +242,15 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
     }
     let (now, bytes) = read?
     if !layer.verifies() && !mount.standing.reads_alike(path, bytes) { fail read_otherwise(hit.path) }
+    if std.mem.replace(mut asked, .None) is .Some(seen) {
+        seen.note(path, .File(now))
+        if (try canonical(path)) is .Ok(real) && real != seen.truly(path) { seen.link(path, file_link(real)) }
+        let _ = mount.standing.take(seen)
+    }
     let same = true
-    if hit.member is .Some(at) && !layer.inventory.members[at].link {
+    if walked && hit.member is .Some(at) {
         let own: view Member = layer.inventory.members[at]
         if own.covered { same = if layer.hashed { std.crypto.sha256(bytes) == own.digest } else { own.stamp == .Some(now) } }
-    } else {
-        mount.standing.note(path, .File(now))
     }
     if !same {
         mount.standing.meet(changed(hit.path).why, path)

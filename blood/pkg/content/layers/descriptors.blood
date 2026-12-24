@@ -198,18 +198,22 @@ priv fn push_items(mut out: std.bytes.Bytes, items: [content.parser.Item]) {
     }
 }
 
-/// The descriptors (`.dlc`) below a folder.
-priv fn find_descriptors(folder: str, mut out: Vec<str>) needs { std.sys.Fs } fails { content.Failure } {
-    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }
-    for entry in entries {
+/// The descriptors (`.dlc`) below a folder. Every folder that is searched is noted: one may come there.
+priv fn find_descriptors(folder: str, mut seen: Seen, mut out: Vec<str>) needs { std.sys.Fs } fails { content.Failure } {
+    let listed = try std.sys.Fs.list_lossless(folder)
+    seen.note(folder, listing_witness(listed))
+    let listing = listed? catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    for entry in listing.entries {
         if entry.kind is .Symlink { fail content.Failure.invalid("DLC directory contains a symbolic link") }
-        if entry.kind is .Dir { find_descriptors(joined(folder, entry.name), mut out)? }
+        if entry.kind is .Dir { find_descriptors(joined(folder, entry.name), mut seen, mut out)? }
         if entry.kind is .File && entry.name.ends_with(".dlc") && entry.name != ".dlc" { out.push(joined(folder, entry.name)) }
     }
 }
-priv fn sorted_descriptors(folder: str) -> Vec<str> needs { std.sys.Fs } fails { content.Failure } {
+priv fn sorted_descriptors(folder: str, mut seen: Seen) -> Vec<str> needs { content.Files } fails { content.Failure } {
     let found: Vec<str> = []
-    find_descriptors(folder, mut found)?
+    // A link further down is refused.
+    seen.reach(folder, true)
+    find_descriptors(folder, mut seen, mut found)?
     found.sort()
     found
 }
