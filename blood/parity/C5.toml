@@ -40,7 +40,7 @@ compares = "texture, frames, file, whether it is declared, every wording of a re
 
 [[case]]
 kind = "aircraft"
-inputs = "6,000 made-up rows of designs; a mod laid over the game with aircraft that can and that can't be drawn, and one that empties, cuts and damages the files of the game's own"
+inputs = "6,000 made-up rows of designs; a mod laid over the game with aircraft that can and that can't be drawn, and one that takes the game's own aircraft away or declares them so that they can't be played"
 compares = "the list of the recording, of the files shown over it and of the installed mod: names, titles, country, references, refusals, origin, warnings, order"
 
 [[case]]

@@ -272,16 +272,12 @@ ODD_RAIDS = {
 
 
 def taken_away(game):
-    """A mod to be shown over the game that empties, cuts and damages the files of its aircraft."""
-    folder, files = Path(game) / "gfx/entities", {}
-    found = sorted({*folder.glob("*plane*"), *folder.glob("*air*")})
-    for at, path in enumerate(path for path in found if path.suffix == ".asset"):
-        text = path.read_bytes()
-        lost = text.replace(b"pdxmesh = ", b'pdxmesh = "LOST_"\n old = ', 3).replace(b"animation_speed = 1", b"animation_speed = -1", 5) + b'\nentity = { name = "PAR_open_entity" pdxmesh = "x" '
-        files[f"gfx/entities/{path.name}"] = [b"# nothing\n", lost, text[:len(text) // 2]][at % 3]
-    for path in [path for path in found if path.suffix == ".gfx"][:2]:
-        files[f"gfx/entities/{path.name}"] = b"objectTypes = { }\n"
-    return files
+    """A mod to be shown over the game that takes its aircraft away: their meshes are gone, every fifth model is declared in a
+    way that can't be played, and the others are not declared at all."""
+    text = (Path(game) / "gfx/entities/units_planes.asset").read_bytes()
+    names = sorted(set(re.findall(rb'entity\s*=\s*\{\s*(?:clone\s*=\s*"?\w+"?\s*)?name\s*=\s*"?(\w+)', text)))
+    still = [b'entity = { name = "' + name + b'" pdxmesh = "PAR_lost_mesh" state = { name = "idle" animation = "idle" animation_speed = 0 } }' for name in names[::5]]
+    return {"gfx/entities/units_planes.asset": b"\n".join(still) + b"\n", "gfx/entities/planes.gfx": b"objectTypes = { }\n"}
 
 
 def made_cases(work, game, run):
@@ -364,7 +360,8 @@ def found_wrong(work):
     for file, _, bad, kind, start, part in WRONG:
         name, _, stack = kind.partition(":")
         sides = [(work / f"{name}-{stack or 'vanilla'}.{side}").read_text(encoding="utf-8", errors="surrogateescape").split("\n") for side in ("rust", "blood")]
-        shown = [(theirs.split(" | "), ours.split(" | ")) for theirs, ours in zip(*sides) if theirs.lstrip("0123456789 ").startswith(start)]
+        theirs_and_ours = [[line.split(" | ") for line in side if line.lstrip("0123456789 ").startswith(start)] for side in sides]
+        shown = list(itertools.zip_longest(*theirs_and_ours, fillvalue=[]))
         count = sum(theirs != ours if part is None else part in " | ".join(ours) if isinstance(part, str) else theirs[part:part + 1] != ours[part:part + 1] for theirs, ours in shown)
         missed += count == 0
         print(f"{'found ' if count else 'MISSED'} {file}: {bad.strip()!r}, {count} of {len(shown)} lines {start!r} of {kind}")
