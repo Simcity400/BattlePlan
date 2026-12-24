@@ -1,8 +1,10 @@
 /// What a picture gives the windows besides the results of its hour.
 namespace map.counters.naval
 
-/// What somebody picked. The lists are sorted by number.
+/// What somebody picked. The lists of numbers rise.
 pub struct Picked {
+    /// Sorted as `map.base.Unit` compares: divisions, then guns, then task forces, each by number. They are searched by halves: in another order a
+    /// picked ship is not found.
     pub units: Vec<map.base.Unit>
     pub wings: Vec<u64>
     pub air_bases: Vec<u64>

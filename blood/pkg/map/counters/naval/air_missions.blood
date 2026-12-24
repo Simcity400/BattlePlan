@@ -32,8 +32,10 @@ pub struct AirMissions {
     priv rows: Vec<u32>
     /// The wings of ours that have a mission: the region, the place in the game's register, the number and the missions as bits.
     priv flying: Vec<(u32, u32, u64, u32)>
+    /// The numbers that stand for our country, rising.
+    priv numbers: Vec<u64>
 }
-pub fn AirMissions.nothing() -> AirMissions { AirMissions { areas: [], withheld: .None, all_supply: false, supply_unrecorded: false, gaps: [], rows: [], flying: [] } }
+pub fn AirMissions.nothing() -> AirMissions { AirMissions { areas: [], withheld: .None, all_supply: false, supply_unrecorded: false, gaps: [], rows: [], flying: [], numbers: [] } }
 
 priv const MISSION_ORDINAL: map.hour.NumberColumn = map.hour.number(.AirRegionalMissions, "ordinal")
 priv const FLYING_OWNER: map.hour.NumberColumn = map.hour.number(.AirWings, "owner")
@@ -137,8 +139,9 @@ priv fn AirMissions.count(mut out: AirMissions, hour: map.hour.Hour, ours: u32) 
     out.flying.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
 }
 
-/// The columns about supply of one row. Recordings from before they had columns of their own hold them in one value.
-priv fn supply_in(crews: map.hour.TableAt, row: u64, mut room: Vec<u8>) -> record.rows.Recorded<Option<record.tables.domains.air.AirSupplySummary>> fails { map.hour.Withheld } {
+/// The columns about supply of one row. Recordings from before they had columns of their own hold them in one value. Nothing when that value is
+/// damaged.
+priv fn supply_in(crews: map.hour.TableAt, row: u64, mut room: Vec<u8>) -> Option<record.rows.Recorded<Option<record.tables.domains.air.AirSupplySummary>>> fails { map.hour.Withheld } {
     let held = record.tables.domains.air.AirGroundCrewRow.without_supply(0, 0, .None)
     let (severity, needed) = (crews.numbers(CREWS_SEVERITY)?, crews.numbers(CREWS_NEEDED)?)
     let (supplied, extra) = (crews.numbers(CREWS_SUPPLIED)?, crews.numbers(CREWS_EXTRA)?)
@@ -153,10 +156,11 @@ priv fn supply_in(crews: map.hour.TableAt, row: u64, mut room: Vec<u8>) -> recor
         if whole.value(row, mut room) is .Some(bytes) {
             let at: u64 = 0
             let read: Result<Option<record.tables.domains.air.AirSupplySummary>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-            if read is .Ok(own) { held.supply = .Value(own) }
+            let .Ok(own) = read else { return .None }
+            held.supply = .Value(own)
         }
     }
-    held.supply_summary()
+    .Some(held.supply_summary())
 }
 priv fn recorded_number(numbers: map.hour.Numbers, row: u64) -> record.rows.Recorded<Option<i64>> { if numbers.state(row) == .Unrecorded { .NotRecorded } else { .Value(numbers.value(row)) } }
 
@@ -168,7 +172,13 @@ priv fn AirMissions.read_supply(mut out: AirMissions, hour: map.hour.Hour, ours:
     by_key(crews, mut out.rows)
     for row in out.rows {
         let key = crews.key(row.to_u64()).low
-        match supply_in(crews, row.to_u64(), mut room)? {
+        let .Some(read) = supply_in(crews, row.to_u64(), mut room)? else {
+            // The app reads the whole table or nothing of it. A region without its row would look well supplied.
+            out.all_supply = false
+            out.supply_unrecorded = false
+            return
+        }
+        match read {
             .NotRecorded => { out.supply_unrecorded = true }
             .Value(told) => if told is .Some(supply) && (key >> 32).to_u32() == ours {
                 if key.to_u32() == WHOLE_COUNTRY { out.all_supply = true } else { own.push((key.to_u32(), supply)) }
@@ -191,16 +201,20 @@ priv fn AirMissions.read_supply(mut out: AirMissions, hour: map.hour.Hour, ours:
 priv fn AirMissions.find_alerts(mut out: AirMissions, hour: map.hour.Hour, ours: u32, still: map.counters.base.Counters) fails { map.hour.Withheld } {
     let gates = complete(hour, .AirMissionInputs)?
     let supply_refusal = if out.supply_unrecorded { SUPPLY_UNRECORDED } else { SUPPLY_REFUSAL }
+    out.find_numbers(hour, ours)?
+    let battles: Vec<record.tables.domains.air.AirRegionCombatRow> = []
     let from_: u64 = 0
     for at in 0..out.areas.len() {
         let area = out.areas[at].area
         while from_ < out.flying.len() && out.flying[from_].0 < area { from_ += 1 }
         let to = from_
         while to < out.flying.len() && out.flying[to].0 == area { to += 1 }
-        // What was found out about the attacks of a mission, for each of the two classes of planes.
+        // The battles of a region are read once for all its missions, and only when an alert hangs on them.
+        let (are_read, gap, now): (bool, Option<str>, Option<i32>) = (false, .None, .None)
         for kind in 0..record.derive.air.MISSIONS {
             let count = out.areas[at].counts[kind]
             if count < 0 { continue }
+            // What was found out about the attacks of a mission, for each of the two classes of planes.
             let found: [Option<Result<bool, str>>; 2] = [.None, .None]
             let (is_shown, unknown): (bool, Option<str>) = (false, .None)
             for wing in out.flying[from_..to] {
@@ -208,7 +222,16 @@ priv fn AirMissions.find_alerts(mut out: AirMissions, hour: map.hour.Hour, ours:
                 let gate = gate_of(gates, wing.2)?
                 if gate == .Some(false) { continue }
                 let class: u64 = if wing.3 & record.derive.air.DEFAULT_MISSIONS != 0 { 1 } else { 0 }
-                if found[class] is .None { found[class] = .Some(was_attacked(hour, area, ours, 1u32 << kind.to_u32(), class.to_u8(), still.air_log_timeout)?) }
+                if found[class] is .None {
+                    if !are_read {
+                        are_read = true
+                        gap = read_battles(hour, out.numbers, area, mut battles)?
+                        // Whoever asks for the hour is made again in every hour.
+                        if !battles.is_empty() { now = hour.hour() }
+                    }
+                    let own: Result<bool, str> = if gap is .Some(why) { .Err(why.clone()) } else { was_attacked(battles, now, 1u32 << kind.to_u32(), class.to_u8(), still.air_log_timeout) }
+                    found[class] = .Some(own)
+                }
                 let .Some(answer) = found[class] else { continue }
                 match answer {
                     .Ok(attacked) => {
@@ -241,41 +264,48 @@ priv fn gate_of(gates: Option<map.hour.TableAt>, wing: u64) -> Option<bool> fail
     if own == .Some(0) { .Some(false) } else if own == .Some(1) { .Some(true) } else { .None }
 }
 
-/// Whether planes of a mission took damage from interceptors in the last day. The game drops old records at midnight, but not those of a country
-/// that its daily pass leaves out; where that makes a difference nobody can tell.
-priv fn was_attacked(hour: map.hour.Hour, area: u32, ours: u32, missions: u32, class: u8, timeout: Result<i32, str>) -> Result<bool, str> fails { map.hour.Withheld } {
-    let .Some(combat) = complete(hour, .AirRegionCombat)? else { return .Err(COMBAT_CUT) }
-    let .Some(row) = combat_of(hour, combat, area, ours)? else { return .Ok(false) }
-    let .Some(now) = hour.hour() else { return .Err(DAMAGE_UNKNOWN) }
+/// Which numbers stand for our country.
+priv fn AirMissions.find_numbers(mut out: AirMissions, hour: map.hour.Hour, ours: u32) fails { map.hour.Withheld } {
+    out.numbers.clear()
+    let links = hour.whole(.CountryLinks)?
+    let slots = links.numbers(LINKED_SLOT)?
+    by_key(links, mut out.rows)
+    for row in out.rows { if cell(slots, row.to_u64()).to_u32() == ours { out.numbers.push(links.key(row.to_u64()).low) } }
+}
+
+/// Puts what the game keeps of the battles over a region into `out`: the row of the first of our numbers that has one. It stays empty where there
+/// was no battle. Answers why nobody can tell, if so.
+priv fn read_battles(hour: map.hour.Hour, numbers: [u64], area: u32, mut out: Vec<record.tables.domains.air.AirRegionCombatRow>) -> Option<str> fails { map.hour.Withheld } {
+    out.clear()
+    let .Some(combat) = complete(hour, .AirRegionCombat)? else { return .Some(COMBAT_CUT) }
     let room: Vec<u8> = []
-    let .Some(own) = records_in(combat.bytes(COMBAT_OWN)?, row, mut room) else { return .Err(DAMAGE_UNKNOWN) }
-    let .Some(foreign) = records_in(combat.bytes(COMBAT_FOREIGN)?, row, mut room) else { return .Err(DAMAGE_UNKNOWN) }
-    let held = record.tables.domains.air.AirRegionCombatRow { country: 0, area, owner: 0, own, foreign }
+    for number in numbers {
+        let .Some(row) = combat.find(key_of(number << 32 | area.to_u64())) else { continue }
+        let .Some(own) = records_in(combat.bytes(COMBAT_OWN)?, row, mut room) else { return .Some(DAMAGE_UNKNOWN) }
+        let .Some(foreign) = records_in(combat.bytes(COMBAT_FOREIGN)?, row, mut room) else { return .Some(DAMAGE_UNKNOWN) }
+        out.push(record.tables.domains.air.AirRegionCombatRow { country: 0, area, owner: 0, own, foreign })
+        return .None
+    }
+    .None
+}
+
+/// Whether planes of a mission took damage from interceptors in the last day. `battles` has one row or none. The game drops old records at
+/// midnight, but not those of a country that its daily pass leaves out; where that makes a difference nobody can tell.
+priv fn was_attacked(battles: [record.tables.domains.air.AirRegionCombatRow], shown: Option<i32>, missions: u32, class: u8, timeout: Result<i32, str>) -> Result<bool, str> {
+    if battles.is_empty() { return .Ok(false) }
+    let .Some(now) = shown else { return .Err(DAMAGE_UNKNOWN) }
     let filter = record.derive.air.CombatFilter { missions, window: record.derive.air.LAST_DAY, classification: class }
-    let raw: Result<[i64; 11], record.Invalid> = try record.derive.air.received(record.derive.air.Retained.through(held, .None, 0), now, false, filter)
+    let raw: Result<[i64; 11], record.Invalid> = try record.derive.air.received(record.derive.air.Retained.through(battles[0], .None, 0), now, false, filter)
     let .Ok(all) = raw else { return .Err(DAMAGE_UNKNOWN) }
     let is_hit = all[INTERCEPTION] > 0
     let .Some(pass) = record.derive.air.last_pass(now) else { return .Ok(is_hit) }
     let .Ok(hours) = timeout else { return .Err(TIMEOUT_UNKNOWN) }
-    let kept: Result<[i64; 11], record.Invalid> = try record.derive.air.received(record.derive.air.Retained.through(held, .Some(pass), hours), now, false, filter)
+    let kept: Result<[i64; 11], record.Invalid> = try record.derive.air.received(record.derive.air.Retained.through(battles[0], .Some(pass), hours), now, false, filter)
     let .Ok(left) = kept else { return .Err(DAMAGE_UNKNOWN) }
     if (left[INTERCEPTION] > 0) == is_hit { .Ok(is_hit) } else { .Err(PASS_UNKNOWN) }
 }
 /// The cause of damage that stands for interceptors.
 priv const INTERCEPTION: u64 = 9
-
-/// The row of a region for the first of the numbers that stand for our country.
-priv fn combat_of(hour: map.hour.Hour, combat: map.hour.TableAt, area: u32, ours: u32) -> Option<u64> fails { map.hour.Withheld } {
-    let links = hour.whole(.CountryLinks)?
-    let slots = links.numbers(LINKED_SLOT)?
-    let rows: Vec<u32> = []
-    by_key(links, mut rows)
-    for link in rows {
-        if cell(slots, link.to_u64()).to_u32() != ours { continue }
-        if combat.find(key_of(links.key(link.to_u64()).low << 32 | area.to_u64())) is .Some(row) { return .Some(row) }
-    }
-    .None
-}
 
 /// Nothing when the records are not there or cannot be read: then nobody can tell, and it is not taken for a day without battles.
 priv fn records_in(cells: map.hour.Bytes, row: u64, mut room: Vec<u8>) -> Option<Vec<record.tables.domains.air.AirCombatRecord>> {
