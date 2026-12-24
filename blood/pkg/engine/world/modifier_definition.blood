@@ -223,7 +223,7 @@ pub struct NamedKey { priv name: Vec<u8>, priv found: Option<(Option<u32>, engin
 pub fn NamedKey.new(name: [u8]) -> NamedKey { NamedKey { name: name.to_vec(), found: .None } }
 pub fn NamedKey.get(mut key: NamedKey) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let current = ModifierDefinition.table()?
-    if key.found is .Some(found) && found.1 == current { return found.0 }
+    if key.found is .Some(found) { if found.1 == current { return found.0 } }
     key.found = .None
     let (keys, list) = ModifierDefinition.keys_by_names_at([key.name.clone()])?
     key.found = .Some((keys[0], list))
