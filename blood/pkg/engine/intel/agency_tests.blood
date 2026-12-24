@@ -316,7 +316,7 @@ priv fn decrypting(countries: u32, count: u32) -> Decrypting {
             made.world.made.put_32(state + 8, (slot + i) % countries + 1)
             made.world.made.put_i32(state + 12, -1)
             made.world.made.put_8(state + 16, 7)
-            made.world.made.put_8(state + 17, 255)
+            made.world.made.put_8(state + 18, 255)
             made.world.made.put_64(state + 24, i.to_u64() * 0x1_2345_6789)
         }
         made.agencies.push(agency)

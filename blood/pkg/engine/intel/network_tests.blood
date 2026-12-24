@@ -196,8 +196,8 @@ test "the parts of a network stay apart, also without states" {
         let part = parts + i * Subnetwork.STRIDE
         made.put_table(part, Subnetwork.VTABLE_RVA)
         made.put_i32(part + 0x5c, -7 - i.to_i32())
-        made.put_i64(part + Subnetwork.GAIN_FACTOR.offset, 100_000)
-        made.put_i64(part + Subnetwork.GAIN_FACTOR.offset + 8, std.i64.MIN)
+        made.put_i64(part + 0x10, 100_000)
+        made.put_i64(part + 0x18, std.i64.MIN)
         made.put_64(part + 0x28, 77 + i)
     }
     made.put_list(parts + 0xc0, operatives, 2)

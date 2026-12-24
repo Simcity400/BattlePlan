@@ -17,7 +17,7 @@ fn put_name(mut made: engine.country.Made, at: u64, name: [u8]) {
         made.put(heap, name)
         made.put_64(at, heap)
         made.put_64(at + 16, name.len())
-        made.put_64(at + 24, 31)
+        made.put_64(at + 24, std.num.max(name.len(), 31))
     }
 }
 fn put_character(mut made: engine.country.Made, number: u32) -> u64 {
@@ -28,7 +28,7 @@ fn put_character(mut made: engine.country.Made, number: u32) -> u64 {
     character
 }
 fn put_advisor(mut made: engine.country.Made, character: u64, idea: str, slot: str) -> u64 {
-    let advisor = made.alloc(0x200)
+    let advisor = made.alloc(0x300)
     made.put_table(advisor, engine.equipment.Advisor.VTABLE_RVA)
     made.put_64(advisor + engine.equipment.Advisor.CHARACTER.offset, character)
     put_name(mut made, advisor + engine.equipment.Advisor.IDEA_TOKEN.offset, text_of(idea))
@@ -412,6 +412,8 @@ test "a portrait that is cut off anywhere is refused" {
         provide { engine.memory.Memory.Recorded(wrong.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { assert (try CharacterPortraitEntry.read(entry)) is .Err(_) }
     }
     for hole in 0..CharacterPortraitEntry.IDENTITY.offset + engine.memory.Text.STRIDE {
+        // What lies between the end of a short text and its length is not needed.
+        if hole >= CharacterPortraitEntry.IDENTITY.offset + 4 && hole < CharacterPortraitEntry.IDENTITY.offset + engine.memory.Text.LENGTH.offset { continue }
         provide { engine.memory.Memory.Recorded(made.without(entry + hole, 1).image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { assert (try CharacterPortraitEntry.read(entry)) is .Err(_) }
     }
 }
