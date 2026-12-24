@@ -39,7 +39,8 @@ pub fn read_with(layers: content.layers.Layers, graph: content.map.province_grap
     let items = content.weather.read_weather(layers)?
     let settings = settings_from(items, terrains) catch { content.Failure { why, .. } => fail content.Failure.content("${content.weather.PATH}: $why") }
     let path = content.map.terrain.read_default_map(layers)?.file("definitions")?
-    let rows = content.map.definition_rows(layers.read(path)?) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    let definitions = layers.read(path)?
+    let rows = content.map.definition_rows(definitions) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
     from_parts(graph, geometry, rows, content.map.regions.read(layers)?, settings, terrains)?
 }
 priv fn settings_from(items: [content.parser.Item], terrains: content.script.terrain.TerrainDefinitions) -> Settings fails { content.Failure } {

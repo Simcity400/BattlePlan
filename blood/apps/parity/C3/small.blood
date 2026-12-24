@@ -1,0 +1,112 @@
+/// The kind `small`: the made-up games of small.py, each with something else missing, empty or damaged.
+namespace parity_c3
+
+fn small(work: str, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames, words: content.script.Vocabulary, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let listed = std.sys.Fs.read_text("$work/small/list.txt") catch { _ => fail content.Failure.invalid("small.py has made no games") }
+    let ordered = whole_graph("$work/small", names, words)?
+    for folder in game.text.lines(listed) {
+        out.push_str("== $folder\n")
+        let told = try small_game("$work/small", folder, ordered, defines, names, words, mut out)
+        if told is .Err(failure) { failed(mut out, "mount", failure) }
+    }
+}
+/// The provinces of the first game, in which nothing is damaged, for the temperatures of all.
+fn whole_graph(all: str, names: content.script.key_names.KeyNames, words: content.script.Vocabulary) -> (content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } {
+    let mount = small_mount(all, "0000", words)?
+    defer { let _ = mount.close() }
+    content.map.province_graph.ProvinceGraph.read(mount.layers(), names)?
+}
+fn small_mount(all: str, folder: str, words: content.script.Vocabulary) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$all/$folder/game", user_dir: "$all/$folder/user", cache_dir: "$all/cache", dlc_order: .None })?
+    mount.words = words.clone()
+    mount
+}
+fn small_game(all: str, folder: str, ordered: (content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry), defines: content.defines_values.Defines, names: content.script.key_names.KeyNames, words: content.script.Vocabulary, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let mount = small_mount(all, folder, words)?
+    defer { let _ = mount.close() }
+    let layers = mount.layers()
+    let first = try scripts(layers, defines, names, mut out)
+    if first is .Err(failure) { failed(mut out, "scripts", failure) }
+    let climate = try content.weather.temperature.read_with(layers, ordered.0, ordered.1)
+    match climate { .Ok(all) => told_climate(all, mut out), .Err(failure) => failed(mut out, "temperature", failure) }
+    beside(layers, defines, names, mut out)
+    let second = try sounds(layers, mut out)
+    if second is .Err(failure) { failed(mut out, "sounds", failure) }
+    let third = try interface_told(layers, mut out)
+    if third is .Err(failure) { failed(mut out, "interface", failure) }
+}
+/// The map's pictures, places, weather and texts, each on its own, so that one that fails hides no other.
+fn beside(layers: content.layers.Layers, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let listed = try content.map.terrain.read_default_map(layers)
+    if listed is .Ok(files) {
+        for (name, file) in [("terrain", files.terrain.clone()), ("heights", files.heightmap.clone()), ("rivers", files.rivers.clone()), ("trees", files.tree_definition.clone())] {
+            let read = try content.map.terrain_images.read_indexed_image(layers, "map/$file")
+            match read { .Ok(own) => told_picture(name, own, mut out), .Err(failure) => failed(mut out, name, failure) }
+        }
+        let pictures = try content.map.terrain_images.read_map_images(layers, files, content.image.Decode { force_pow2_textures: false })
+        match pictures { .Ok(all) => out.push_str("picture normal ${all.world_normal.width}x${all.world_normal.height} ${sha(all.world_normal.pixels)}\n"), .Err(failure) => failed(mut out, "pictures", failure) }
+    }
+    let stacks = try content.map.positions.read_unit_stacks(layers)
+    match stacks {
+        .Err(failure) => failed(mut out, "unit stacks", failure)
+        .Ok(all) => {
+            let d = Dump.new()
+            for x in all {
+                d.numbers([x.province, x.kind])
+                d.floats([x.x, x.y, x.z, x.rotation, x.scale])
+            }
+            out.push_str("unit stacks ${all.len()} ${d.shown()}\n")
+        }
+    }
+    let buildings = try content.map.positions.read_buildings(layers)
+    match buildings {
+        .Err(failure) => failed(mut out, "buildings", failure)
+        .Ok(all) => {
+            let d = Dump.new()
+            for b in all {
+                d.u32(b.state)
+                d.text(b.kind)
+                d.floats([b.x, b.y, b.z, b.rotation])
+                d.u32(b.adjacent_sea)
+            }
+            out.push_str("buildings ${all.len()} ${d.shown()}\n")
+        }
+    }
+    let whole = try content.map.load(layers, names)
+    match whole {
+        .Err(failure) => failed(mut out, "map", failure)
+        .Ok(own) => {
+            let d = Dump.new()
+            d.numbers([own.width, own.height])
+            d.numbers(own.province_ids)
+            out.push_str("map ${own.definitions.len()} ${own.country_colors.use_overlord_color.len()} ${d.shown()}\n")
+        }
+    }
+    let ranges = try content.weather.temperature_ranges(layers, { _, wanted => looked_up(wanted) })
+    match ranges { .Err(failure) => failed(mut out, "ranges", failure), .Ok(all) => for at in 0u64..4 { out.push_str("range ${all.ranges[at].lower} ${all.ranges[at].upper} ${debug(all.ranges[at].modifier)}\n") } }
+    let moves = try content.map.movement.MovementMap.read(layers, defines)
+    match moves { .Err(failure) => failed(mut out, "moves", failure), .Ok(own) => for id in [0u32, 1, 7, 8, 24, 25] { out.push_str("touches $id ${if own.neighbours(id) is .Some(list) { "Some(${numbers(list)})" } else { "None" }}\n") } }
+    for language in ["english", "german"] {
+        let read = try content.texts.localisation.read(layers, language)
+        match read {
+            .Err(failure) => failed(mut out, language, failure)
+            .Ok(all) => {
+                let d = Dump.new()
+                all.for_each { key, value =>
+                    d.text(key)
+                    d.text(value)
+                }
+                for line in all.logged { d.text(line) }
+                for line in all.refused { d.text(line) }
+                for line in all.duplicates { d.text(line) }
+                out.push_str("language ${all.language} ${all.len()} ${d.shown()}\n")
+            }
+        }
+    }
+}
+fn interface_told(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    told_guis("windows", content.gui.native.read_layers(layers)?, mut out)
+    let _ = sprite_files(layers, mut out)?
+    effects(layers, layers.descriptor_paths("gfx", [".shader"])?, mut out)
+    trains(layers, mut out)?
+}

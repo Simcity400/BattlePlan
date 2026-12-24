@@ -9,10 +9,13 @@ fn rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames,
     text_rest(layers, names, mut out)?
     let made: Vec<str> = ["enabled = { a b \"c d\" e = f { g } } enabled = { z }", "enabled = x", "", "enabled = { a", "ENABLED={1}"]
     for text in made {
-        let found = try content.sound.music.enabled_stations_with("user", { _ => own_bytes(text) })
+        let found = try content.sound.music.enabled_stations_with("user", { _ => .Some(own_bytes(text)) })
         let shown: str = match found { .Ok(own) => if own is .Some(all) { "Some(${debug_list(all)})" } else { "None" }, .Err(failure) => "!${one_line(failure.why)}" }
         out.push_str("stations $shown\n")
     }
+    out.push_str("stations without a file ${if content.sound.music.enabled_stations_with("user", { _ => .None })? is .Some(_) { "Some" } else { "None" }}\n")
+    let denied = try content.sound.music.enabled_stations_with("user", { _ => made_up_denial()? })
+    if denied is .Err(failure) { failed(mut out, "stations", failure) }
     let own = content.sound.Defines.load(defines)?
     let battle = content.sound.combat_sounds.BattleDefines.load(defines)?
     out.push_str("battle ${battle.effect} ${bits(battle.falloff_default)} ${battle.min_unit_count}\n")
@@ -36,6 +39,7 @@ fn rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames,
         }
     }
 }
+fn made_up_denial() -> Option<Vec<u8>> fails { content.Failure } { fail content.Failure { cause: .Denied, why: "made up" } }
 fn told_climate(own: content.weather.temperature.Content, mut out: std.bytes.Bytes) {
     let s = own.settings.clone()
     out.push_str("temperature ${s.variation} ${s.max_change} ${s.smoothing} ${s.change_smoothing} ${s.provinces_per_update} [${std.text.join(["(${x.terrain}, ${x.value})" for x in s.terrain], ", ")}]\n")

@@ -20,7 +20,8 @@ pub fn read_map_images(layers: content.layers.Layers, map: content.script.terrai
     }
 }
 pub fn read_indexed_image(layers: content.layers.Layers, path: str) -> content.image.Indexed needs { content.Reading } fails { content.Failure } {
-    content.image.decode_indexed_bmp(layers.read(path)?) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    let bytes = layers.read(path)?
+    content.image.decode_indexed_bmp(bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
 }
 /// The slopes of the land. The game takes them as one plain picture and nothing else.
 pub fn read_world_normal(layers: content.layers.Layers, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {

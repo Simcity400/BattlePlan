@@ -61,10 +61,11 @@ priv struct Resources {
 priv fn Resources.find(resources: Resources, name: [u8]) -> Resource {
     let shown = std.text.from_utf8_lossy(content.parser.c_string(name))
     let token = content.parser.Token.c_str(name)
-    if !token.is_rejected() && resources.tokens.contains(token) { return .Found }
+    // Every name that is empty or begins with a digit or `-` is one and the same token.
+    if resources.tokens.contains(token) { return .Found }
     if resources.gap is .Some(gap) { return .Unknown("`$shown` names no strategic resource read, and $gap") }
-    // A name that no table holds is looked up as nothing, and so is a resource without a proper name.
-    if !token.is_rejected() && resources.tokens.contains(.Rejected) {
+    // A name that no table holds is looked up as that token too.
+    if resources.tokens.contains(.Rejected) {
         return .Unknown("`$shown` is no strategic resource's name, and a resource holds token 0 (a name empty or starting with a digit or `-`): token lookup finds that resource unless the lexer holds a token for `$shown`, which depends on every name the game registered")
     }
     .Null

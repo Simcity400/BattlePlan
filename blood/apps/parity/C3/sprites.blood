@@ -315,7 +315,7 @@ fn told_textures(layers: content.layers.Layers, all: content.gui.native.resource
     out.push_str("textures $loaded\n")
 }
 
-fn sprites(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+fn sprite_files(layers: content.layers.Layers, mut out: std.bytes.Bytes) -> (Vec<str>, content.gui.native.resources.Registry) needs { content.Reading } fails { content.Failure } {
     let files = content.gui.native.sprites.read_object_layers(layers)?
     for (path, file) in files {
         let d = Dump.new()
@@ -329,6 +329,10 @@ fn sprites(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { cont
     let all = content.gui.native.resources.Registry.load(layers)?
     told_registry("registry", all, mut out)
     told_fonts(layers, all.fonts, mut out)
+    ([path.clone() for (path, _) in files], all)
+}
+fn sprites(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let (files, all) = sprite_files(layers, mut out)?
     let names = all.names().to_vec_cloned()
     told_textures(layers, all, names, mut out)
     // A few sprites laid over the others.
@@ -346,7 +350,7 @@ fn sprites(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { cont
     let over = content.gui.native.resources.Registry.with_sprites(all, "laid over", some)
     told_registry("over", over, mut out)
     let texts: Vec<Vec<u8>> = []
-    for (path, _) in files { texts.push(layers.read_uncovered(path)?) }
+    for path in files { texts.push(layers.read_uncovered(path)?) }
     sprite_pieces(layers.words(), texts, content.gui.native.sprites.read_dynamic_tokens(layers)?, mut out)
 }
 /// Pieces of the real files with a few words changed.
