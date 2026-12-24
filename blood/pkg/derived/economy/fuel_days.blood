@@ -354,37 +354,37 @@ impl derived.kit.Writer for FuelDays {
         out.push_byte(if writer.began { 1 } else { 0 })
         record.codec.push_varint_u64(mut out, writer.owners_known.steps.len())
         for (from, owners) in writer.owners_known.steps {
-            put_u32(mut out, from.to_u32())
+            put_number(mut out, from.to_u32())
             out.push_byte((if owners.known { 1u8 } else { 0 }) | (if owners.has_strangers { 2u8 } else { 0 }))
         }
         record.codec.push_varint_u64(mut out, writer.owning.len())
         writer.owning.for_each { slot, own =>
-            put_u32(mut out, slot)
+            put_number(mut out, slot)
             record.codec.push_varint_u64(mut out, own.steps.len())
             for (from, owns) in own.steps {
-                put_u32(mut out, from.to_u32())
+                put_number(mut out, from.to_u32())
                 out.push_byte(if owns { 1 } else { 0 })
             }
         }
         record.codec.push_varint_u64(mut out, writer.places.len())
         writer.places.for_each { country, own =>
-            put_u32(mut out, country)
+            put_number(mut out, country)
             record.codec.push_varint_u64(mut out, own.steps.len())
             for (from, place) in own.steps {
-                put_u32(mut out, from.to_u32())
+                put_number(mut out, from.to_u32())
                 match place {
                     .Absent => out.push_byte(0)
                     .Unresolved => out.push_byte(1)
                     .At(slot) => {
                         out.push_byte(2)
-                        put_u32(mut out, slot)
+                        put_number(mut out, slot)
                     }
                 }
             }
         }
         record.codec.push_varint_u64(mut out, writer.kept.len())
         writer.kept.for_each { country, kept =>
-            put_u32(mut out, country)
+            put_number(mut out, country)
             for hour in [kept.regular, kept.any, kept.pending] { derived.kit.put_maybe_hour(mut out, hour) }
         }
     }
@@ -434,6 +434,6 @@ impl derived.kit.Writer for FuelDays {
 
 priv const TOO_MANY_DAYS: str = "FuelDays' state counts more entries than it holds"
 
-fn put_u32(mut out: std.bytes.Bytes, number: u32) { record.codec.push_varint_u64(mut out, number.to_u64()) }
+fn put_number(mut out: std.bytes.Bytes, number: u32) { record.codec.push_varint_u64(mut out, number.to_u64()) }
 
 fn take_i32(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32() }

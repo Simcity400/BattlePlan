@@ -196,6 +196,7 @@ priv const ROCKET_SPENT: u64 = derived.kit.column(.RocketProductionOutput, "spen
 priv const DESIGN_KIND: u64 = derived.kit.column(.VariantDefinitions, "archetype_token")
 priv const AS_OF: u64 = derived.kit.column(.ProducedValues, "as_of")
 
+@derive(Copy)
 pub struct ProducedValues {
     /// Whether the counts of rockets were there at the last hour that wrote rows. Nothing: every row has to be written anew.
     had_rockets: Option<bool>
@@ -262,7 +263,8 @@ impl derived.kit.Writer for ProducedValues {
         tell_clock(hour, mut out, run)
         let whole = hour.fresh || hour.first || writer.had_rockets != .Some(run.has_rockets)
         let owners: Option<std.BTreeSet<u32>> = if whole { .None } else { moved_producers(hour) }
-        if owners is .Some(moved) && moved.is_empty() { return }
+        let is_idle = owners is .Some(moved) && moved.is_empty()
+        if is_idle { return }
         writer.had_rockets = .Some(run.has_rockets)
         let producers = read_producers(hour, owners)
         for key in derived.kit.keys_of(out.table(.ProducedValues)) {

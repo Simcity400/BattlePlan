@@ -315,9 +315,6 @@ test "countries are found by every number that leads to their slot" {
         assert own.holder(3) == .None
         assert own.country(12) == .Some(11)
         assert own.country(14) == .None
-        assert own.only_holder(12) == .None
-        assert own.only_holder(13) == .Some((2, 13))
-        assert own.only_holder(14) == .None
         assert own.held_slots() == [1u32, 2]
         assert own.every_slot() == [1u32, 2, 9]
         assert own.has_slot(9)
@@ -386,10 +383,4 @@ test "saved pieces are read as they were written, and refused when they are cut"
     assert (try take_count([9u8, 1], mut zero, "too many")) is .Err(refused) && refused.why == "too many"
     check_nothing_saved([], "Nobody's")?
     assert (try check_nothing_saved([1u8], "Nobody's")) is .Err(refused) && refused.why == "Nobody's state holds nothing"
-}
-
-test "keys of four numbers have the first one highest" {
-    let key = key_of(1, 2, 3, 4)
-    assert key.high_u64() == (1u64 << 32 | 2)
-    assert key.low_u64() == (3u64 << 32 | 4)
 }

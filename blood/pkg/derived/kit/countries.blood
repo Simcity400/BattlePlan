@@ -69,13 +69,6 @@ pub fn Countries.holder(own: Countries, slot: u32) -> Option<u32> {
 /// The country that a number means: the one that holds its slot.
 pub fn Countries.country(own: Countries, raw: u32) -> Option<u32> { if own.slot(raw) is .Some(slot) { own.holder(slot) } else { .None } }
 
-/// The slot and the country, if only one country holds it.
-pub fn Countries.only_holder(own: Countries, raw: u32) -> Option<(u32, u32)> {
-    let .Some(slot) = own.slot(raw) else { return .None }
-    let held = own.holders(slot)
-    if held.len() == 1 { .Some((slot, held[0])) } else { .None }
-}
-
 /// The slots that some country holds, rising.
 pub fn Countries.held_slots(own: Countries) -> Vec<u32> {
     let slots = own.holders.keys_view().to_vec()

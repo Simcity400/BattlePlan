@@ -151,5 +151,3 @@ pub fn number_of(value: record.columnar.table.Value) -> Option<i64> { if value i
 /// The keys of all rows.
 pub fn keys_of(rows: record.columnar.table.Table) -> Vec<uint.U128> { [rows.key(slot) for slot in slots_of(rows)] }
 
-/// Four numbers of 32 bits as a key, the highest first.
-pub fn key_of(first: u32, second: u32, third: u32, fourth: u32) -> uint.U128 { uint.U128.from_halves(first.to_u64() << 32 | second.to_u64(), third.to_u64() << 32 | fourth.to_u64()) }
