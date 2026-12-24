@@ -64,8 +64,18 @@ pub struct DynamicPool { pub values: Vec<IntelSourcesLanes>, pub accumulators: V
 
 // ---- the changes that the game makes ----
 
-/// The place of the first entry whose country is not smaller.
-priv fn lanes_place(entries: [IntelSourcesLanes], target: i32) -> u64 { std.slice.partition_point(entries) { entry => entry.target < target } }
+/// The place of the first entry whose country is not smaller, found in the game's own steps: they also decide where an
+/// entry goes in a list that is out of order.
+priv fn lanes_place(entries: [IntelSourcesLanes], target: i32) -> u64 {
+    let begin: u64 = 0
+    let count = entries.len()
+    while count != 0 {
+        let half = count / 2
+        if entries[begin + half].target < target { begin += count - half }
+        count = half
+    }
+    begin
+}
 priv fn has_lanes(entries: [IntelSourcesLanes], at: u64, target: i32) -> bool { at < entries.len() && entries[at].target == target }
 priv fn is_nothing(values: [i64; 4]) -> bool { values[0] == 0 && values[1] == 0 && values[2] == 0 && values[3] == 0 }
 

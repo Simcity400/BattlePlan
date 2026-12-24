@@ -539,6 +539,17 @@ test "sources change as the game changes them" {
     assert !IntelSources.prune_sources(mut sources)
 }
 
+test "in a list out of order a source finds the place that the game finds" {
+    let entries = [IntelSourcesLanes { target, values: [0; 4] } for target in [10i32, 20, 30, 40, 900, 60]]
+    let one = StaticSource { id: 0, removed: 0, entries: entries.clone() }
+    let pool = DynamicPool { values: move entries, accumulators: [] }
+    assert IntelSources.set_source(mut one, 300, [1, 0, 0, 0])
+    assert IntelSources.add_pending(mut pool, 300, [1, 0, 0, 0])
+    let places = [entry.target for entry in one.entries]
+    assert places == [10, 20, 30, 40, 300, 900, 60]
+    assert pool.values == one.entries
+}
+
 test "contributions keep empty pools, negative targets, repetitions and zeros" {
     let made = engine.country.Made.new(STATE, 0)
     let root = made.alloc(0xf0)
