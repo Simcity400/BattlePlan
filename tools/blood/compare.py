@@ -2,6 +2,7 @@
 
     python tools/blood.py compare UNIT [CASE ...]     blood/parity/UNIT.toml, or some of its cases
         --rust-only       makes and keeps the Rust side's answers, runs nothing of ours
+        --again           makes them once more and compares them with the kept ones: for a new exporter
         --program FILE    a finished program of ours in place of building blood/apps/parity/UNIT
         --done            writes blood/parity/UNIT.done when every case passes on a committed tree
 
@@ -15,6 +16,8 @@ blood/parity/UNIT.toml:
     rust = ["reference", "digests", "{recording:long8}"]
     blood = ["digests", "{recording:long8}"]          a command of blood/apps/parity/UNIT
     files = ["Clock.*"]                               only these files of the answer, if not all
+    runs = 4                                          for pictures: so often the Rust side draws them, and every version it
+                                                      showed is kept (agree.py, keep_versions); once, if not said
 
     [[allowed]]                                       a difference that is meant
     case = "digests-long8"
@@ -110,7 +113,7 @@ class Unit:
             raise Refused(f"{{{found[1]}}} is no place that compare knows")
         return re.sub(r"\{(\w+(?::[\w.-]+)?)\}", place, word)
 
-    def asked(self, words, passes=None):
+    def asked(self, words, passes=None, runs=1):
         """What decides the Rust side's answer: the words, the inputs they name by hash, and the programs' commits."""
         inputs = []
         for what, name in re.findall(r"\{(\w+):([\w.-]+)\}", " ".join(words)):
@@ -122,23 +125,38 @@ class Unit:
                 inputs.append([reference.named()["stack"][name][part] for part in ("game", "mods")])
             elif what == "answer":
                 inputs.append(self.asked(self.cases[name]["rust"]))
-        part = "app" if words[0] in reference.PROGRAMS["app"] else "exporter"
-        return hashlib.sha256(json.dumps([words, inputs, reference.commit(part), *([passes] if passes else [])]).encode()).hexdigest()[:16]
+        by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1:] if words[0] == "reference" else words)
+        return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else []), *([f"{runs} runs"] if runs > 1 else [])]).encode()).hexdigest()[:16]
 
     def rust(self, name):
         """The folder of the Rust side's answer, made now if nobody asked this before."""
         words = self.cases[name]["rust"]
-        kept = reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.asked(words, self.cases[name].get('passes'))}"
+        kept = reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.asked(words, self.cases[name].get('passes'), self.cases[name].get('runs', 1))}"
         if not kept.is_dir():
             kept.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
                 staged = Path(staged)
-                program = reference.program(words[0])
-                answer(program, [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
+                self.make(name, staged)
+                for run in range(1, self.cases[name].get("runs", 1)):
+                    with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as more:
+                        self.make(name, Path(more))
+                        agree.keep_versions(staged / "answer", Path(more) / "answer", run)
                 (staged / "asked.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
                 (staged / "answer").rename(kept)
                 shutil.copyfile(staged / "asked.json", kept.with_suffix(".asked.json"))
         return kept
+
+
+    def make(self, name, staged):
+        words = self.cases[name]["rust"]
+        answer(reference.program(words[0]), [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
+
+    def again(self, name):
+        """The Rust side's answer made once more, against the kept one."""
+        kept = self.rust(name)
+        with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
+            self.make(name, Path(staged))
+            return agree.folders(Path(staged) / "answer", kept)
 
 
 def reply(program, words, folder):
@@ -179,7 +197,7 @@ def answer(program, words, folder, who, case=None):
     if kind == "passes" and program.stem == "viewer":
         return captured(program, words, folder, case["passes"])
     done = subprocess.run([str(program), *words, "--out", str(folder / "answer")], env=reference.private(folder / "private"),
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if done.returncode:
         said = (done.stderr or done.stdout).decode("utf-8", "replace").strip()
         raise Refused(f"{who} ended with {done.returncode}: {said[-1500:]}")
@@ -199,7 +217,7 @@ def ours(unit, kind):
     package = re.search(r'name:\s*"([^"]+)"', manifest.read_text(encoding="utf-8"))[1]
     program = blood.TREE / "build" / "parity" / f"{unit.name}{reference.EXE}"
     program.parent.mkdir(parents=True, exist_ok=True)
-    if blood.compiler("build", [f"{package}.main", "-o", str(program)], BLOOD_CPU="generic"):
+    if blood.build([f"{package}.main", "--final", "-o", str(program)]):
         raise Refused(f"blood/apps/parity/{unit.name} does not build")
     return program
 
@@ -245,6 +263,7 @@ def main(argv):
     parser.add_argument("unit")
     parser.add_argument("cases", nargs="*")
     parser.add_argument("--rust-only", action="store_true")
+    parser.add_argument("--again", action="store_true")
     parser.add_argument("--program", type=Path)
     parser.add_argument("--done", action="store_true")
     asked = parser.parse_args(argv)
@@ -258,6 +277,13 @@ def main(argv):
         for case in cases:
             print(f"{case['name']}: {len(agree.files(unit.rust(case['name'])))} files in {unit.rust(case['name'])}", flush=True)
         return 0
+    if asked.again:
+        parted = 0
+        for case in cases:
+            found = unit.again(case["name"])
+            parted += bool(found.differ)
+            print(f"{'FAIL' if found.differ else 'same'} {case['name']}: {found}", flush=True)
+        return 1 if parted else 0
     programs = {kind: asked.program or ours(unit, kind) for kind in ("replies", "others") if any((case["kind"] == "replies") == (kind == "replies") for case in cases)}
     diffs = blood.TREE / "build" / "parity" / f"{unit.name}-differs"
     shutil.rmtree(diffs, ignore_errors=True)

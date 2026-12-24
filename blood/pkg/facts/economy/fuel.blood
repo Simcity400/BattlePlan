@@ -1,0 +1,9 @@
+/// `economy.fuel`: the fuel that a country holds and how much it can store.
+namespace facts.economy
+
+pub fn fuel_lines() -> facts.kit.ColumnLines {
+    facts.kit.ColumnLines { key: .Object, parts: [
+        facts.kit.LinePart { units: facts.kit.COUNTRY_FUEL.field("current_raw"), missing: "Fuel stockpile was not recorded" }
+        facts.kit.LinePart { units: facts.kit.COUNTRY_FUEL.field("maximum_raw"), missing: "Fuel capacity was not recorded" }
+    ] }
+}

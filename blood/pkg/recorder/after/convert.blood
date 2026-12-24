@@ -1,0 +1,52 @@
+/// Brings a recording of any format that can be read into the form of today, as a new file.
+namespace recorder.after
+
+/// What was compared between the old file and the new one. There is no count of differences: a single one ends the conversion.
+@derive(Copy, Eq, std.Json)
+pub struct Compared {
+    pub runs: u64
+    pub hours: u64
+    pub tables: u64
+    /// Each at every hour of its run.
+    pub columns: u64
+    /// Made a second time, from the new file.
+    pub findings: u64
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Converted {
+    pub sizes: Sizes
+    /// About what the same recording takes as the Rust app packs it. `sizes.after` is at most 15 hundredths more.
+    pub plain: u64
+    pub compared: Compared
+    /// Findings for which there was no room. Whoever opens the file works them out.
+    pub left_out: u64
+}
+
+/// Why there is no new file. Whatever was written of it is gone.
+pub enum NotConverted {
+    /// The old file does not open.
+    Unread(record.file.NotOpened)
+    /// It opens, but it is not a finished recording that can be read to its end.
+    Unfit(Reason)
+    /// There is a file already where the new one should be.
+    Taken { path: str }
+    /// It would be larger than allowed.
+    TooLarge { plain: u64, after: u64 }
+    /// Writing or comparing failed, or somebody asked to stop (`.Stopped`).
+    New(record.write.NotWritten)
+}
+
+pub fn NotConverted.text(refused: NotConverted) -> str { sys.missing() }
+
+/// Converts the recording at `from` into a new file at `to`. `from` is opened for reading only and may be write-protected. The new file
+/// has another name until it is whole and compared, and there must be none at `to`, before and after.
+///
+/// What an older app worked out is left behind and swept anew from the recorded cells. A table that did not exist then says at every hour
+/// that it was not recorded. Whoever wrote the last run does not matter here, and the pass treats the new file as ours from then on.
+///
+/// `stop` as in `treat`. Some minutes for a campaign of 65,000 hours; it is asked for by a command and by nobody who waits for a picture.
+///
+///     let made = recorder.after.convert("L:/copy/spain.battleplan", "L:/out/spain.battleplan", rules, record.write.Stop.new())?
+///     // made.sizes.after <= made.plain / 100 * 115, made.compared.runs == 8
+pub fn convert(from_: str, to: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Converted needs { Working } fails { NotConverted } { sys.missing() }

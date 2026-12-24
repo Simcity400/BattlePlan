@@ -1,0 +1,58 @@
+/// Lays epochs of a recording out as eras.
+namespace record.held
+
+/// Where an epoch lies in the file. As long as that is the same, what was made of it is still true.
+@derive(Copy, Eq)
+pub struct Origin {
+    pub first: i32
+    pub last: i32
+    pub changes: u32
+    pub section: record.file.SectionRef
+}
+
+pub fn Origin.of(place: record.file.EpochPlace) -> Origin { Origin { first: place.entry.first, last: place.entry.last, changes: place.entry.changes, section: place.parts[0].section } }
+
+/// An epoch that is wanted. Its changes may weigh as much as `share` full states before the next one.
+pub struct Wanted { pub place: record.file.EpochPlace, pub share: u64 }
+
+/// The eras of every wanted epoch, in the order of the list, or why it cannot be read. Each section is unpacked once, and all threads help.
+pub fn eras_of(on: record.file.Recording, wanted: Vec<Wanted>) -> Vec<Result<Vec<Era>, record.file.Refused>> needs { record.file.Reading, std.tasks.Tasks } {
+    let places: Vec<record.file.EpochPlace> = [one.place.clone() for one in wanted]
+    let jobs = record.file.by_section(places)
+    let next = std.sync.Atomic.new(0u64)
+    let made = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), std.num.max(jobs.len(), 1))) { _worker => lay_jobs(on.container, wanted, jobs, next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    let out: Vec<Result<Vec<Era>, record.file.Refused>> = [.Ok([]) for _ in wanted]
+    for own in move made { for (at, eras) in move own { out[at.to_u64()] = move eras } }
+    out
+}
+
+/// Takes one job after the other until none is left. A thread keeps its room, so that this needs little more memory than it leaves.
+priv fn lay_jobs(container: record.file.Container, wanted: Vec<Wanted>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>) -> Vec<(u32, Result<Vec<Era>, record.file.Refused>)> needs { record.file.Reading } {
+    let walker = container.walker()
+    defer walker.close()
+    let press = Press.new()
+    let made: Vec<(u32, Result<Vec<Era>, record.file.Refused>)> = []
+    let largest: u64 = 0
+    loop {
+        let job = next.fetch_add(1, .Relaxed)
+        if job >= jobs.len() { return made }
+        // The jobs grow smaller and the eras more: what larger jobs asked for goes back before there are the most of them.
+        let weight: u64 = 0
+        for at in jobs[job] { weight += wanted[at.to_u64()].place.entry.changes.to_u64() + wanted[at.to_u64()].place.entry.keys.to_u64() }
+        if 4 * weight < largest {
+            largest = 0
+            walker.let_go()
+            press = Press.new()
+        }
+        largest = std.num.max(largest, weight)
+        for at in jobs[job] {
+            let one: view Wanted = wanted[at.to_u64()]
+            let walked = try walker.walk(container, one.place, record.file.EVERY_CHUNK)
+            made.push((at, match walked {
+                .Ok(_) => .Ok(press.eras(walker.trace, Origin.of(one.place), one.share))
+                .Err(refused) => .Err(refused.clone())
+            }))
+        }
+    }
+}
