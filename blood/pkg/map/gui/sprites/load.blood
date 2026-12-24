@@ -521,7 +521,7 @@ priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: conte
     }
     let glyphs = content.gui.native.fonts.load_glyphs(family, { path => if std.slice.find_index(files, { own => own.0.view_of() == path }) is .Some(at) { files[at].1.clone() } else { .None } })
     let quoted = game.text.quoted(std.text.from_utf8_lossy(font.facts.name))
-    let notes = FontNotes { refused: [], missing: [], uncovered: [], files: FontFiles { stem: if family.files.is_empty() { "" } else { std.text.from_utf8_lossy(family.files[0]) }, base: glyphs.base ?? 0, glyphs: glyphs.glyphs.len(), pages: 0, files: glyphs.pages.len(), refused: .None, logged: [], uncovered: [] } }
+    let notes = FontNotes { refused: [], missing: [], uncovered: [], files: FontFiles { stem: if family.files.is_empty() { "" } else { std.text.from_utf8_lossy(family.files[0]) }, base: glyphs.base ?? 0, glyphs: glyphs.glyphs.len(), pages: 0, files: glyphs.pages.len(), refused: .None, logged: [], missing: glyphs.missing.clone(), is_unmeasured: glyphs.line_height is .None || glyphs.base is .None, uncovered: [] } }
     let broken: Option<str> = if glyphs.missing.len() > 0 { .Some("font file ${glyphs.missing[0]} (no stack gives it)") } else if unreadable.len() > 0 { .Some("font file ${unreadable[0]}") } else { .None }
     for file in glyphs.missing {
         notes.refused.push("font file $file")
@@ -546,6 +546,6 @@ priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: conte
     }
     if broken is .None { broken = work.first_failure(reader) }
     work.take_refusals(reader, mut refusals)
-    notes.files.refused = if font.facts.refusals.len() > 0 { .Some("bitmapfont $quoted is refused: ${std.text.join([own.text() for own in font.facts.refusals], "; ")}") } else if unreadable.len() > 0 { .Some(unreadable[0].clone()) } else if glyphs.glyphs.is_empty() { .Some("bitmapfont $quoted loads no characters") } else if glyphs.line_height is .None || glyphs.base is .None { .Some("bitmapfont $quoted: its first file gives no lineHeight or base") } else { page_refused }
+    notes.files.refused = if font.facts.refusals.len() > 0 { .Some("bitmapfont $quoted is refused: ${std.text.join([own.text() for own in font.facts.refusals], "; ")}") } else if unreadable.len() > 0 { .Some(unreadable[0].clone()) } else if glyphs.glyphs.is_empty() { .Some("bitmapfont $quoted loads no characters") } else if notes.files.is_unmeasured { .Some("bitmapfont $quoted: its first file gives no lineHeight or base") } else { page_refused }
     (map.gui.files.Font.new(font.facts, glyphs, move pages, move refusals), notes, broken)
 }

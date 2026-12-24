@@ -37,9 +37,10 @@ fn blend_onto(state: shade.State, onto: Onto, bare: bool) -> (Option<wgpu.Blend>
 }
 
 /// Why a draw cannot go onto a layer: blending it later would give other colours.
+const UNBLENDED: str = "it draws without blending, which a composited image cannot reproduce"
 fn why_not_layered(state: shade.State, bare: bool) -> Option<str> {
     let (blend, mask): (Option<wgpu.Blend>, u64) = if bare { (.None, wgpu.WRITE_ALL) } else { (state.blend, state.mask) }
-    let .Some(own) = blend else { return .Some("it draws without blending, which a composited image cannot reproduce") }
+    let .Some(own) = blend else { return .Some(UNBLENDED) }
     if own.color != SOURCE_OVER { return .Some("it blends colour as BlendComponent { src_factor: ${factor_name(own.color.source)}, dst_factor: ${factor_name(own.color.destination)}, operation: ${operation_name(own.color.operation)} }, which a composited image cannot reproduce") }
     if mask & COLOR_MASK != COLOR_MASK { return .Some("it writes only ${mask_name(mask)} of its colour, which a composited image cannot keep") }
     .None

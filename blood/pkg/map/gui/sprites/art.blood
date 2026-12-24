@@ -25,6 +25,7 @@ pub struct Art {
     ways: Ways
     pictures: CardPictures
     no_animations: Vec<map.gui.files.AnimationRecord> = []
+    no_name: Vec<u8> = []
     /// Rises whenever something arrives, so that windows that lacked it are laid out anew.
     pub version: u64
     /// What a person should hear.
@@ -57,7 +58,8 @@ fn Art.empty() -> Art {
 
 pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }
 
-pub fn Art.name(art: Art, sprite: map.gui.files.SpriteId) -> [u8] from { art } { art.names[sprite.at.to_u64()] }
+/// Empty for a number that is no sprite's: a text box may show a picture of its own.
+pub fn Art.name(art: Art, sprite: map.gui.files.SpriteId) -> [u8] from { art } { if sprite.at.to_u64() < art.names.len() { art.names[sprite.at.to_u64()] } else { art.no_name } }
 fn Art.quoted(art: Art, sprite: map.gui.files.SpriteId) -> str { game.text.quoted(std.text.from_utf8_lossy(art.name(sprite))) }
 
 /// The number of a name that a file declares.
@@ -97,7 +99,7 @@ priv fn note_bit(cell: std.sync.Atomic<u32>, bit: u32) { let _ = cell.fetch_or(b
 priv fn take_bits(cell: std.sync.Atomic<u32>) -> u32 { cell.swap(0u32, .Relaxed) }
 
 /// The sprites that were looked for in vain since the last time.
-pub fn Art.take_asked(mut art: Art) -> Vec<map.gui.files.SpriteId> {
+pub fn Art.take_asked(art: Art) -> Vec<map.gui.files.SpriteId> {
     let out: Vec<map.gui.files.SpriteId> = []
     for word in 0..art.asked.len() {
         let bits = take_bits(art.asked[word])
@@ -189,3 +191,32 @@ pub fn Art.missing(art: Art) -> std.BTreeMap<(str, u8), str> {
 
 /// Bytes that the interface's pictures take on the card.
 pub fn Art.bytes(art: Art) -> u64 { art.pictures.bytes() }
+
+/// Lines for a person: which pictures are missing, what is wrong with fonts, and what the recording does not vouch for.
+pub fn Art.tell(art: Art, mut notes: Vec<str>) {
+    art.missing().for_each { key, why => notes.push("${key.0} does not load for the map-icon windows ($why); what shows it draws nothing, as the game draws nothing.") }
+    if art.uncovered_note("Map-icon windows") is .Some(line) { notes.push(line) }
+    for line in art.warnings { notes.push(line.clone()) }
+}
+
+/// Shown files that are no part of the recording's content identity, in one line.
+pub fn Art.uncovered_note(art: Art, owner: str) -> Option<str> {
+    if art.uncovered.is_empty() { return .None }
+    let names: Vec<str> = []
+    art.uncovered.for_each { path => names.push(std.text.from_utf8_lossy(path)) }
+    .Some("$owner: ${names.len()} font/texture file(s) are outside the content coverage policy and are not hash-verified: ${std.text.join(names, ", ")}.")
+}
+
+/// What is wrong with fonts that a window's art names.
+pub fn Art.font_warnings(art: Art, names: std.BTreeSet<Vec<u8>>) -> Vec<str> {
+    let out: Vec<str> = []
+    names.for_each { asked => if art.find_font(asked) is .Some(id) {
+        let (font, files, name) = (art.font(id), art.font_files(id), std.text.from_utf8_lossy(asked))
+        for file in files.missing { out.push("Map window art: font $name: missing font file $file (1 missing_font_file).") }
+        for page in font.pages { if page.missing is .Some(file) { out.push("Map window art: font $name: page ${std.text.from_utf8_lossy(file)} did not load (1 missing_font_page).") } }
+        if files.glyphs == 0 { out.push("Map window art: font $name loads no characters (1 empty_font).") }
+        if files.is_unmeasured { out.push("Map window art: font $name has no first-file lineHeight or base (1 missing_font_metrics).") }
+        for refused in font.refusals { out.push("Map window art: font $name: ${refused.1} (1 ${refused.0.name()}).") }
+    } }
+    out
+}

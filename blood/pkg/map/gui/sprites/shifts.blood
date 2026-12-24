@@ -170,7 +170,7 @@ pub fn Shifts.move_to(mut shifts: Shifts, mut batch: Batch, step: CameraMove) ->
 }
 
 /// Moves one sprite by whole pixels.
-fn Batch.push_along(mut batch: Batch, at: u64, step: [i32; 2]) {
+pub fn Batch.push_along(mut batch: Batch, at: u64, step: [i32; 2]) {
     let quad = batch.quads[at]
     let by = [step[0].to_f32(), step[1].to_f32()]
     quad.rect[0] += by[0]

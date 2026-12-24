@@ -380,7 +380,7 @@ impl FlagSource for Countries {
     fn atlas_record(&self, small: bool, index: i32) -> Result<FlagRecord, String> {
         let atlas = if small { &self.0 } else { &self.1 };
         if index == 1 { return Err("country slot 1's tag is not recorded, so its flag record is unknown".into()) }
-        Ok(match atlas.acquire(&[&format!("{}_fascism", TAGS[index as usize]), TAGS[index as usize]]) {
+        Ok(match atlas.acquire(&[&format!("{}_FASCISM", TAGS[index as usize]), TAGS[index as usize]]) {
             Some((texture, [u0, v0, u1, v1])) => FlagRecord::Cell { coords: [u0, v0, u1 - u0, v1 - v0], page: Some(native_gui::Texture { texture, uv: [0.0, 0.0, 1.0, 1.0], size: atlas.cell_size().map(|side| side as i32) }) },
             None if index == 4 => return Err("nobody rules there".into()),
             None => FlagRecord::Invalid,
@@ -399,7 +399,7 @@ fn flags(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
         out.push(format!("set {:?} {} {:?}", set, own.len(), own.cell_size()));
         let keys: Vec<String> = read.layers.art_paths().filter_map(|path| { let path = std::str::from_utf8(path).ok()?.to_ascii_lowercase(); let name = path.strip_prefix(set.directory())?.strip_suffix(".tga")?.to_owned(); (!name.contains('/')).then_some(name) }).collect();
         let mut dice = Dice(set as u64 + 3);
-        let mut asked: Vec<String> = ["GER", "SOV_communism", "GER_fascism", "NOPE", "USA_democratic", "ENG", ""].map(str::to_owned).to_vec();
+        let mut asked: Vec<String> = ["GER", "SOV_COMMUNISM", "GER_FASCISM", "NOPE", "USA_DEMOCRATIC", "ENG", ""].map(str::to_owned).to_vec();
         for _ in 0..1200 { asked.push(keys[dice.below(keys.len() as u64) as usize].to_uppercase()) }
         for (at, key) in asked.iter().enumerate() {
             let before = own.contains(key);
@@ -417,7 +417,7 @@ fn flags(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
     for key in ["ger", "Ger_Fascism", "nope"] { out.push(format!("case {key} {}", sets.iter().map(|own| own.contains(key).to_string()).collect::<Vec<_>>().join(" "))) }
     for (id, page) in lazy.snapshot() { let _ = id; out.push(format!("page {}x{} {}", page.texture.width, page.texture.height, digest(&page.texture.base().data[..]))) }
     let countries = Countries(Arc::clone(&sets[0]), Arc::clone(&sets[2]));
-    for tag in ["GER", "GER\0x", "US", "USA", "ZZZ", "XXX", "SOV", "JAP_democratic"] {
+    for tag in ["GER", "GER\0x", "US", "USA", "ZZZ", "XXX", "SOV", "JAP_DEMOCRATIC"] {
         lazy.settle();
         let _ = native_flags::text_flag(&countries, tag);
         lazy.settle();

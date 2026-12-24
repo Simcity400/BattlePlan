@@ -92,8 +92,8 @@ pub linear struct Painter {
     uniform_room: Room
     /// Rises when a buffer is made anew, so that the groups which name it are too.
     rooms: u64
-    /// What was not drawn and why, with how many draws of the game that is.
-    pub told: std.BTreeMap<str, u64>
+    /// What was not drawn, of which element and why, with how many draws of the game that is.
+    told: std.BTreeMap<(u32, u32, str), u64>
 }
 
 /// The pictures of a draw, by the places of its shelf: a stack of the art's, or a text's from `TEXT_STACKS` on.
@@ -358,7 +358,7 @@ priv fn Painter.sprite(mut painter: Painter, card: wgpu.Card, passes: shade.Pass
     }
     if exact.draw == NO_DRAW {
         bound = Bound.nothing()
-        painter.tell("GUI quad has no compiled effect payload", 1)
+        painter.tell(map.gui.files.Spot { window: 0, at: 0 }, "GUI quad has no compiled effect payload", 1)
         return
     }
     let draw = batch.draws[exact.draw.to_u64()]
@@ -369,15 +369,15 @@ priv fn Painter.sprite(mut painter: Painter, card: wgpu.Card, passes: shade.Pass
             .Ok(own) => { text = .Some(own) }
             .Err(why) => {
                 // The draw still binds what it brings.
-                let _ = painter.bind(card, passes, art, batch, draw, viewport_of(draw, scene), clip, .Frame, .None, mut bound)
-                painter.tell("effect ${game.text.quoted(art.effect_name(draw.effect))}, text sprite ${game.text.quoted(told_path(draw, art))}: $why", draw.sources.to_u64())
+                let _ = painter.bind(card, passes, art, batch, draw, viewport_of(draw, scene), clip, .Frame, false, .None, mut bound)
+                painter.tell(draw.path, "effect ${game.text.quoted(art.effect_name(draw.effect))}, text sprite ${game.text.quoted(told_path(draw, art))}: $why", draw.sources.to_u64())
                 return
             }
         }
     }
     let kind: Onto = if onto is .Page(_) || painter.is_layer { .Layer } else { .Frame }
-    match painter.bind(card, passes, art, batch, draw, viewport_of(draw, scene), clip, kind, text, mut bound) {
-        .Err(why) => painter.tell(why, draw.sources.to_u64())
+    match painter.bind(card, passes, art, batch, draw, viewport_of(draw, scene), clip, kind, painter.is_layer && onto == .Screen, text, mut bound) {
+        .Err(why) => painter.tell(draw.path, why, draw.sources.to_u64())
         .Ok(ready) => {
             let cut = cell
             if exact.scissor is .Some(scissor) {
@@ -390,19 +390,38 @@ priv fn Painter.sprite(mut painter: Painter, card: wgpu.Card, passes: shade.Pass
     }
 }
 
-priv fn Painter.tell(mut painter: Painter, why: str, count: u64) {
-    let before = painter.told.remove(why) ?? 0
-    painter.told.insert(why.clone(), before + count)
+priv fn Painter.tell(mut painter: Painter, path: map.gui.files.Spot, why: str, count: u64) {
+    let key = (path.window, path.at, why.clone())
+    let before = painter.told.remove(key) ?? 0
+    painter.told.insert(key, before + count)
+}
+
+/// Stands in a message for the name of the element.
+priv const ELEMENT: str = "<element>"
+
+/// Lines for a person about what the picture lacks, with how many draws of the game each stands for. `name` gives an element's name,
+/// `Interface.path`.
+pub fn Painter.notes(painter: Painter, name: (map.gui.files.Spot) -> str) -> std.BTreeMap<str, u64> {
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    painter.told.for_each { key, count =>
+        let line = key.2.clone()
+        if line.contains(ELEMENT) {
+            let quoted = game.text.quoted(name(map.gui.files.Spot { window: key.0, at: key.1 }))
+            line = std.text.replace(line, ELEMENT, std.text.from_utf8_lossy(std.bytes.of_str(quoted)[1..quoted.len() - 1]))
+        }
+        count_note(mut out, line, count)
+    }
+    out
 }
 
 /// How messages name the element that a draw was made of.
 priv fn told_path(draw: Draw, art: Art) -> str {
-    let own = if draw.path.window == std.u32.MAX { if draw.path.at == 0 { "window illustration" } else { "air history linechart" } } else { "window ${draw.path.window}, element ${draw.path.at}" }
+    let own = if draw.path.window == std.u32.MAX { if draw.path.at == 0 { "window illustration" } else { "air history linechart" } } else { ELEMENT.clone() }
     if draw.text_of is .Some(sprite) { "$own / text sprite ${std.text.from_utf8_lossy(art.name(sprite))}" } else { own }
 }
 
-/// Binds what the draw brings, and tells with what it can be drawn.
-priv fn Painter.bind(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, draw: Draw, viewport: [f32; 2], clip: Option<ClipMove>, onto: Onto, text: Option<u32>, mut bound: Bound) -> Result<Ready, str> needs { wgpu.Gpu, sys.maths.C } {
+/// Binds what the draw brings, and tells with what it can be drawn. `flattens`: onto a layer that somebody lays over a picture later.
+priv fn Painter.bind(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, draw: Draw, viewport: [f32; 2], clip: Option<ClipMove>, onto: Onto, flattens: bool, text: Option<u32>, mut bound: Bound) -> Result<Ready, str> needs { wgpu.Gpu, sys.maths.C } {
     let constants = painter.projected(batch, draw, viewport, clip)
     let extras: [Option<Held>; 2] = [.None, .None]
     for at in draw.extras.start()..draw.extras.end() {
@@ -420,9 +439,10 @@ priv fn Painter.bind(mut painter: Painter, card: wgpu.Card, passes: shade.Passes
     bound.take(art, batch, draw, constants, extras, text)
     if missing is .Some(why) { return .Err(why) }
     let label = { "${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}" }
+    if flattens && bound.bare { return .Err("native GUI draw ${game.text.quoted(label)} (effect ${game.text.quoted(art.effect_name(draw.effect))}, technique ${draw.technique.name()}): $UNBLENDED") }
     let .Some(way) = bound.way else { return .Err("native draw ${game.text.quoted(label)}: null technique needs the preceding native program, which has not been supplied") }
     let drawable: view Drawable = match art.ways.all[way.to_u64()].made { .Ok(own) => own.view(), .Err(why) => return .Err("native draw ${game.text.quoted(label)}: $why") }
-    if onto == .Layer && painter.is_layer && why_not_layered(drawable.state, bound.bare) is .Some(why) { return .Err("native GUI draw ${game.text.quoted(label)} (effect ${game.text.quoted(art.effect_name(draw.effect))}, technique ${draw.technique.name()}): $why") }
+    if flattens && why_not_layered(drawable.state, bound.bare) is .Some(why) { return .Err("native GUI draw ${game.text.quoted(label)} (effect ${game.text.quoted(art.effect_name(draw.effect))}, technique ${draw.technique.name()}): $why") }
     let pen = painter.pens.pen(card, passes, art, way, onto, bound.bare, draw.strip)
     if painter.pens.all[pen.to_u64()].made is .Err(why) { return .Err("native draw ${game.text.quoted(label)}: $why") }
     if (try bound.check(batch, drawable)) is .Err(fault) { return .Err("native draw ${game.text.quoted(label)}: ${fault.why}") }
@@ -469,13 +489,13 @@ priv fn Painter.put(mut painter: Painter, card: wgpu.Card, art: Art, batch: Batc
     let drawable = held.view()
     let packing: view Packed = drawable.packings[declaration_place(draw.declaration)]
     if packing.why is .Some(why) {
-        painter.tell("native draw ${game.text.quoted("${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}")}: $why", draw.sources.to_u64())
+        painter.tell(draw.path, "native draw ${game.text.quoted("${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}")}: $why", draw.sources.to_u64())
         return
     }
     painter.packed.clear()
     let count = (draw.vertices.count / draw.stride).to_u64()
     if (try packing.by.put(batch.vertices.view_of()[draw.vertices.start()..draw.vertices.end()], draw.stride.to_u64(), count, mut painter.packed)) is .Err(fault) {
-        painter.tell("native draw ${game.text.quoted("${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}")}: ${fault.why}", draw.sources.to_u64())
+        painter.tell(draw.path, "native draw ${game.text.quoted("${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}")}: ${fault.why}", draw.sources.to_u64())
         return
     }
     let shelf = painter.shelf_group(card, art, ready)?
@@ -621,7 +641,7 @@ priv fn Painter.text_picture(mut painter: Painter, card: wgpu.Card, passes: shad
     let viewport: [f32; 2] = [bake.size[0].to_f32(), bake.size[1].to_f32()]
     for at in bake.draws.start()..bake.draws.end() {
         let draw = batch.draws[at]
-        match painter.bind(card, passes, art, batch, draw, viewport, .None, if draw.default_blend { .Ground } else { .Text }, .None, mut own) {
+        match painter.bind(card, passes, art, batch, draw, viewport, .None, if draw.default_blend { .Ground } else { .Text }, false, .None, mut own) {
             .Ok(ready) => painter.put(card, art, batch, draw, ready, own, .Text(number), .None, bake.size)?
             .Err(why) => return .Err(why)
         }

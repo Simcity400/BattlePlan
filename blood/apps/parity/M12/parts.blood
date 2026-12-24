@@ -19,6 +19,7 @@ fn picture_in(mut words: Words, art: map.gui.sprites.Art) -> map.gui.files.Pictu
 }
 priv fn sprite_in(mut words: Words, art: map.gui.sprites.Art) -> map.gui.files.SpriteId fails { Broken } {
     let name = words.name()
+    if name.is_empty() { return map.gui.files.SpriteId { at: 0xffff_ffffu32 } }
     art.find(name) ?? fail Broken { why: "no sprite ${std.text.from_utf8_lossy(name)}" }
 }
 priv fn geometry_in(mut words: Words) -> map.gui.files.Geometry {

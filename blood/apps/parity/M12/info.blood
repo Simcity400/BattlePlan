@@ -143,7 +143,9 @@ fn info(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) nee
             if art.find_font(name) is .Some(id) {
                 let font = art.font(id)
                 line.w(font.name)
-                line.i([told_before(asked, 4), font.line_height, told_before(asked, 6)])
+                let files = art.font_files(id)
+                line.n(files.glyphs)
+                line.i(if files.is_unmeasured { [-1, -1] } else { [font.line_height, files.base] })
                 for page in font.pages {
                     if page.missing is .None {
                         teller.picture(mut line, page.picture)
@@ -177,12 +179,6 @@ fn info(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) nee
         }
     }
     art.missing().for_each { key, why => out.push("missing ${word(std.bytes.of_str(key.0))} ${word(std.bytes.of_str(why))}") }
-}
-
-/// A number of the other side's line for which nothing here has a use: how many letters a font has, and its base line.
-priv fn told_before(line: str, at: u64) -> i32 {
-    let words = line.split(" ")
-    if words.len() <= at { return 0 }
-    let own = Words.of(words[at - 1])
-    own.i()
+    if art.uncovered_note("info") is .Some(note) { out.push("note ${word(std.bytes.of_str(note))}") }
+    for line in art.font_warnings(wanted.fonts) { out.push("warning ${word(std.bytes.of_str(line))}") }
 }

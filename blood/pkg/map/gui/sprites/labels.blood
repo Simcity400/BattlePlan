@@ -156,6 +156,10 @@ pub struct FontFiles {
     /// Why no text of the app is written with it.
     pub refused: Option<str>
     pub logged: Vec<str>
+    /// Files that are not there.
+    pub missing: Vec<str>
+    /// Whether the first file gives no height of a line or no base.
+    pub is_unmeasured: bool
     /// Its pictures that are no part of the recording's content identity.
     pub uncovered: Vec<str>
 }

@@ -139,6 +139,8 @@ pub fn pictures(read: &Read, part: &str, raw: Option<&str>, out: &mut Vec<String
         let fonts: Vec<Vec<u8>> = read.registry.fonts.fonts().iter().map(|font| font.facts.name.clone()).collect();
         let font = fonts[dice.below(fonts.len() as u64) as usize].clone();
         assets.fonts.insert(font.clone());
+        out.push("group".into());
+        for (kind, names) in [("s", &assets.sprites), ("f", &assets.fonts), ("t", &assets.textures)] { out.extend(names.iter().map(|name| format!("want {kind} {}", word(name)))) }
         let mut group = Group::open(&card, read, &assets)?;
         for (turn, root) in roots.iter().enumerate() {
             let layout = { let own = read.assets(&group.gui); lay(root, &own, 0.4 + turn as f32 * 0.17) };

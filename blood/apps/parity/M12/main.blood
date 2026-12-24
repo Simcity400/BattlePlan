@@ -66,6 +66,7 @@ priv fn cases(mount: content.layers.Mount, args: Vec<str>, shaders: shade.Store,
         "texts" => texts(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
         "flags" => flags(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
         "moves" => moves(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "pictures" => pictures(given, lines, if args.len() > 7 { .Some(args[7].clone()) } else { .None }, mut out)?
         _ => fail Broken { why: "what is ${args[0]}?" }
     }
 }

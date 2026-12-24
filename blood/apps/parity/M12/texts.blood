@@ -93,8 +93,8 @@ fn texts(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
 priv const TAGS: [str; 6] = ["GER", "USA", "SOV", "ZZZ", "ENG", "JAP"]
 
 /// Reads what was asked for of one set and shows it.
-priv fn settle(mut flags: map.gui.sprites.Flags, layers: content.layers.Layers, set: content.gui.flags.FlagSet) needs { All } {
-    let own = flags.read(layers, set, { mut _ => () })
+priv fn settle(mut flags: map.gui.sprites.Flags, layers: content.layers.Layers) needs { All } {
+    let own = flags.read(layers, { mut _ => () })
     flags.take(move own)
 }
 priv fn told_flag(own: Result<Option<map.gui.files.Texture>, map.gui.files.NoFlag>) -> str {
@@ -112,11 +112,10 @@ priv fn told_flag(own: Result<Option<map.gui.files.Texture>, map.gui.files.NoFla
 fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure } {
     let rules = content.defines.read(given.layers)?
     let kinds: [content.gui.flags.FlagSet; 3] = [.Small, .Medium, .Normal]
-    let sets = Vec.new_linear<map.gui.sprites.Flags>()
-    defer for own in move sets { own.close() }
+    let sets: Vec<map.gui.sprites.Flags> = []
     for kind in kinds { sets.push(map.gui.sprites.Flags.find(given.layers, kind, kind.cell(rules)?, map.base.PAGE_SIDE)?) }
     let art = map.gui.sprites.Art.begin(given)
-    let countries = map.gui.sprites.CountryFlags { slots: [if tag == "USA" { .None } else { .Some(map.gui.sprites.CountryFlag { tag: tag.clone(), keys: ["${tag}_fascism", tag.clone()], refusal: if tag == "ENG" { .Some("nobody rules there") } else { .None } }) } for tag in TAGS] }
+    let countries = map.gui.sprites.CountryFlags { slots: [if tag == "USA" { .None } else { .Some(map.gui.sprites.CountryFlag { tag: tag.clone(), keys: ["${tag}_FASCISM", tag.clone()], refusal: if tag == "ENG" { .Some("nobody rules there") } else { .None } }) } for tag in TAGS] }
     let (at, turn): (u64, u64) = (0, 0)
     let told_pages = false
     for text in lines {
@@ -134,10 +133,12 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
             line.s(key)
             line.b(sets[at].contains(key))
             sets[at].want([key.clone(), "GER"])
-            settle(mut sets[at], given.layers, kinds[at])
+            settle(mut sets[at], given.layers)
             line.b(sets[at].contains(key))
             if sets[at].resolve([key.clone(), "GER"]) is .Some((page, uv)) {
-                line.s(sets[at].key_at(page, uv) ?? "")
+                // It is told in capitals.
+                let found = sets[at].key_at(page, uv) ?? ""
+                line.s(if found == game.text.upper(key) { key.clone() } else { found })
                 line.f(uv)
             } else { line.raw("-") }
             line.n(sets[at].loaded())
@@ -165,8 +166,8 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                 let first = std.text.from_utf8_lossy(words.name())
                 let set: u64 = if what == "text" { 0 } else { 2 }
                 for slot in 0..countries.slots.len() { if countries.slots[slot] is .Some(country) && (country.tag == first.split("\0")[0] || "$slot" == first || slot == 0 && first is "6" | "90") { sets[set].want(country.keys) } }
-                settle(mut sets[0], given.layers, .Small)
-                settle(mut sets[2], given.layers, .Normal)
+                settle(mut sets[0], given.layers)
+                settle(mut sets[2], given.layers)
             }
             for again in [true, false] {
                 let window = map.gui.sprites.WindowArt { art, flags: .Some(map.gui.sprites.WindowFlags { small: sets[0], large: sets[2], countries }) }
@@ -188,8 +189,8 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                     told.push(told_flag(found))
                 }
                 if !again { out.push(told) }
-                settle(mut sets[0], given.layers, .Small)
-                settle(mut sets[2], given.layers, .Normal)
+                settle(mut sets[0], given.layers)
+                settle(mut sets[2], given.layers)
             }
         }
     }
