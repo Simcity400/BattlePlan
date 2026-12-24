@@ -1,0 +1,48 @@
+/// What the tests of politics and of military content share: a made game with a few names more than `content.script` has.
+namespace content.politics
+
+/// With a trigger that no reader is known for: a file that uses it cannot be read on.
+fn made_words() -> content.script.Vocabulary fails { content.Refused } {
+    let words = content.script.sample_words()
+    let registries = words.registry()?.to_owned()
+    registries.triggers.push((13, "made_unread"))
+    let kinds = words.keyword_table()?.to_owned()
+    let stats: Vec<(str, str, bool)> = [("made_speed", "", true), ("made_armor", "", true)]
+    let auxiliary = content.script.sample_words().auxiliary
+    auxiliary.stat_metadata = .Ok(stats)
+    content.script.Vocabulary.new(.Ok(kinds), .Ok(registries), .Ok(auxiliary), .Ok(exe.variables.VariableTables.empty()))
+}
+fn made_names() -> content.script.key_names.KeyNames {
+    let names = content.script.sample_names()
+    for word in ["made_mod", "other_mod"] {
+        let _ = names.effects.modifiers.insert(std.bytes.of_str(word))
+        let _ = names.effects.early_modifiers.insert(std.bytes.of_str(word))
+    }
+    names
+}
+fn made_game(folder: str, files: [(str, str)]) -> content.layers.Mount needs { content.Reading } fails { content.Failure, content.Refused, std.sys.IoError } {
+    let words = made_words()?
+    let mount = content.script.sample_mount(folder, files)?
+    mount.words = words
+    mount
+}
+/// Why something was refused; empty if it was not.
+fn why_not<T>(move read: Result<T, content.Refused>) -> str { match move read { .Ok(_) => "", .Err(refused) => refused.why } }
+fn gap_of<T>(move read: Result<T, content.parser.Gap>) -> str { match move read { .Ok(_) => "", .Err(gap) => gap.path } }
+/// What is there, or the end of the test.
+fn there<T>(found: Option<T>) -> view T from { found } fails { content.Refused } {
+    match found { .Some(own) => own, .None => fail content.Refused { why: "not there" } }
+}
+/// As `there`, for what a database lends.
+fn seen<T>(move found: Option<view T>) -> view T from { found } fails { content.Refused } {
+    let .Some(own) = move found else { fail content.Refused { why: "not there" } }
+    own
+}
+fn said(words: [Vec<u8>]) -> str { std.text.join([std.text.from_utf8_lossy(word) for word in words], " ") }
+/// The items of a script as a short text.
+fn script(items: [content.parser.Item]) -> str { content.script.shown(items) }
+fn scripted(items: Option<view Vec<content.parser.Item>>) -> str { if items is .Some(list) { script(list.view_of()) } else { "none" } }
+fn spoken(notes: [content.parser.Diagnostic]) -> Vec<str> { [note.text.clone() for note in notes] }
+fn word_of(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+/// The values of a list of modifiers.
+fn amounts(own: content.script.modifiers.Modifiers) -> str { std.text.join(["${one.name}=${one.value}" for one in own.values], " ") }

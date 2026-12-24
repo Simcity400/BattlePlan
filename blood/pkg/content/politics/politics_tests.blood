@@ -1,0 +1,424 @@
+/// Politics as a small made game defines them: each line stands for a rule of the game's readers.
+namespace content.politics
+
+test "levels of autonomy stand from the least free on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.join("whole")?, [
+            ("common/autonomous_states/a.txt", "autonomy_state = { id = made_free min_freedom_level = 0.7 } autonomy_state = { id = made_bound min_freedom_level = 0.2 } autonomy_state = { id = made_odd min_freedom_level = low } autonomy_state = { min_freedom_level = 0.1 } autonomy_state = { id = made_open }")
+            ("common/autonomous_states/b.txt", "autonomy_state = { id = made_free min_freedom_level = 0.1 }")
+        ])?
+        defer content.script.close_sample(move mount)
+        let (states, notes) = content.politics.autonomy.read(mount.layers(), made_names())?
+        // The later file changes the level, and with it the place.
+        let order = states.ordered()
+        assert [state.id.clone() for state in order.placed] == ["made_free", "made_bound"] && [state.id.clone() for state in order.unplaced] == ["made_odd", "made_open"]
+        assert states.get("made_free")? is .Some(own) && own.min_freedom_level == .Some(10_000) && states.get("Made_Free")? is .None && states.gap() is .None
+        assert spoken(notes) == [
+            "common/autonomous_states/a.txt: autonomy state made_odd has a min_freedom_level that is not a plain number; its place in the level order is not known."
+            "common/autonomous_states/a.txt: an autonomy_state has no id and is left out."
+            "common/autonomous_states/a.txt: autonomy state made_open has no min_freedom_level; its place in the level order is not known."
+            "common/autonomous_states/b.txt: autonomy state made_free is defined again; the later definition is used."
+        ]
+        // A file that stops halfway may define any level again.
+        let broken = made_game(folder.join("broken")?, [
+            ("common/autonomous_states/a.txt", "autonomy_state = { id = made_free min_freedom_level = 0.7 }")
+            ("common/autonomous_states/b.txt", "autonomy_state = { id = made_first min_freedom_level = 0.3 } autonomy_state = { id = made_lost allowed = { made_unread = { a = 1 } } }")
+            ("common/autonomous_states/c.txt", "autonomy_state = { id = made_last min_freedom_level = 0.9 }")
+        ])?
+        defer content.script.close_sample(move broken)
+        let (unsure, told) = content.politics.autonomy.read(broken.layers(), made_names())?
+        let left = unsure.ordered()
+        assert [state.id.clone() for state in left.placed] == ["made_last"] && [state.id.clone() for state in left.unplaced] == ["made_free", "made_first"]
+        assert gap_of(try unsure.get("made_free")) == "common/autonomous_states/b.txt" && gap_of(try unsure.get("made_last")) == "" && told[0].kind == .ParseFailure
+    }
+}
+test "of levels that are equal, one of an unsure place makes all behind it unsure" {
+    let own: Vec<content.politics.autonomy.AutonomyState> = []
+    for one in [("b", 2i64), ("a", 2), ("c", 1)] { own.push(content.politics.autonomy.AutonomyState { id: one.0.clone(), min_freedom_level: .Some(one.1) }) }
+    // Equal levels stay in the order they were defined in.
+    assert [state.id.clone() for state in content.politics.autonomy.AutonomyStates.new(own).ordered().placed] == ["c", "b", "a"]
+}
+
+priv const COLLECTIONS: str = "Owned = { input = game:scope operators = { owned_states } } friends = { input = collection:owned operators = { limit = { always = yes } } name = made_name } loop = { input = collection:loop } twice = { } twice = { } odd = { input = game:moon } added = { input = game:scope operators = { country = x } }"
+priv fn collection(text: str, database: content.politics.collections.Database) -> content.politics.collections.Collection fails { content.Refused } {
+    let items = content.parser.parse("every = { $text }") catch { content.Failure { why, .. } => fail content.Refused { why } }
+    content.politics.collections.compile(items.items[0], .Some(database))?
+}
+priv fn header_of(own: content.politics.collections.Collection) -> str { match own.header { .Empty => "", .Key(key) => content.politics.shown(key), .Bound(item) => "bound ${script([item.clone()])}" } }
+test "a collection takes in the one it names, then its own operators" {
+    let database = content.politics.collections.Database.new()
+    database.read_file(made_words()?, COLLECTIONS, made_names())
+    let own = collection("input = collection:FRIENDS operators = { faction_members }", database)?
+    assert own.input is .Scope && own.operators.len() == 3 && own.operators[0] is .OwnedStates && own.operators[1] is .Limit(limit) && script(limit) == "always=yes" && own.operators[2] is .FactionMembers && header_of(own) == "bound name=made_name"
+    // Without a name the first operator gives one, or what it begins with.
+    assert header_of(collection("input = game:scope operators = { controlled_states owned_states }", database)?) == "COLLECTION_OP_CONTROLLED_STATES"
+    assert header_of(collection("input = collection:owned", database)?) == "COLLECTION_OP_OWNED_STATES" && header_of(collection("input = game:all_states operators = { country_and_all_subjects }", database)?) == "COLLECTION_ALL_STATES"
+    assert collection("input = game:all_possible_countries", database)?.input == .Countries { possible: true } && collection("input = constant:Made.X", database)?.input == .Constant(word_of("made.x")) && collection("operators = { owned_states }", database)?.input is .Empty
+    // One that nobody defines is empty, and stays so.
+    assert collection("input = collection:nothing operators = { owned_states }", database)?.operators.is_empty()
+    assert why_not(try collection("input = collection:loop", database)) == "collection loop recursion"
+    assert why_not(try collection("input = collection:twice", database)) == "duplicate collection twice: native merge is unverified"
+    assert why_not(try collection("input = collection:odd", database)) == "collection input game:moon is unsupported"
+    assert why_not(try collection("input = collection:added", database)) == "collection operator country has an unsupported assignment"
+    assert why_not(try collection("input = game:scope operators = { all_ships }", database)) == "collection operator all_ships is reported and skipped"
+    database.read_file(made_words()?, "late = { operators = { limit = { made_unread = { a = 1 } } } }", made_names())
+    assert why_not(try collection("input = collection:nothing", database)).starts_with("collection nothing is unknown after ") && why_not(try collection("input = collection:owned", database)) == ""
+}
+
+test "the first country scorer of a name counts, with all its targets" {
+    let database = content.politics.country_scorers.Database.new()
+    database.read_file(made_words()?, "Made_Scorer = { targets = { target_array = made_array targets = { GER SOV } country = FRA target_root_trigger = { always = yes } target_trigger = { has_war = no } target_non_existing = yes targets_dynamic = maybe score = { base = 5 } } targets = { state_target = yes state = 12 } } made_scorer = { } empty = { }", made_names())
+    let own = there(database.get("MADE_SCORER")?)?.clone()
+    assert own.len() == 2 && said(own[0].targets.arrays) == "made_array" && said(own[0].targets.targets) == "GER SOV FRA" && script(own[0].targets.root_limit) == "always=yes" && script(own[0].targets.target_limit) == "has_war=no" && script(own[0].score) == "base=5"
+    assert own[0].targets.non_existing && !own[0].targets.dynamic && own[1].targets.unported == ["state_target selection mode"] && said(own[1].targets.targets) == "12"
+    assert there(database.get("empty")?)?.is_empty() && database.get("nothing")? is .None
+    // A field nobody ported ends the file; what came before it stays.
+    database.read_file(made_words()?, "odd = { something = 1 } later = { }", made_names())
+    assert why_not(try database.get("odd")).contains("country scorer field something is unported") && why_not(try database.get("later")).starts_with("country scorer later is unknown after ") && database.get("empty")? is .Some(_)
+}
+
+priv const CATEGORIES: str = "Made_Category = { icon = x allowed = { always = yes } } made_balance_category = { }"
+priv const DECISIONS: str = r#"made_category = {
+	First_Decision = { icon = made_icon cost = 25 name = shown_name days_remove = 10 complete_effect = { give_points = 1 } complete_effect = { give_points = 2 } modifier = { fixed_bonus = 1 } targeted_modifier = { tag = SOV fixed_bonus = 1 } }
+	second_decision = { icon = { key = other_icon trigger = { always = yes } } days_mission_timeout = 5 selectable_mission = yes target_trigger = { always = yes } state_target = yes fixed_random_seed = yes
+		highlight_states = { highlight_state_targets = { state = 12 targets = { 13 14 } target_array = made_array country = GER } highlight_states_trigger = { has_war = yes } } }
+	first_decision = { cost = 1 }
+}
+made_balance_category = { third_decision = { } }
+unknown_category = { lost = { } }"#
+test "decisions stand in categories that are defined, each once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let files: Vec<(str, str)> = [("common/decisions/categories/made.txt", CATEGORIES), ("common/decisions/a.txt", DECISIONS), ("common/bop/made.txt", "made_balance = { decision_category = Made_Balance_Category }")]
+        let mount = made_game(folder.join("whole")?, files)?
+        defer content.script.close_sample(move mount)
+        let database = content.politics.decisions.read(mount.layers(), made_names())?
+        assert database.roster()?.len() == 3 && database.category("MADE_CATEGORY")? == .Some(word_of("Made_Category")) && database.category("unknown_category")? is .None
+        assert database.notes == ["common/decisions/a.txt:5: duplicate decision first_decision ignored", "common/decisions/a.txt:8: decision lost ignored: category unknown_category is not registered"]
+        let first = seen(database.decision("FIRST_DECISION")?)?.clone()
+        assert first.category == word_of("Made_Category") && first.cost == word_of("25") && first.days_remove == word_of("10") && script(first.complete_effect) == "give_points=1 give_points=2" && script(first.targeted_modifier[0]) == "tag=SOV fixed_bonus=1"
+        assert first.icons[0].text == "made_icon" && !first.mission && !first.targeted && first.source == "common/decisions/a.txt:2" && !first.power_balance && first.seed_component == content.politics.decisions.seed_component("first_decision")
+        // The most special text that is there: a country in disguise, the country, then the ruling ideology alone.
+        for one in [("shown_name", "shown_name"), ("shown_name_red", "shown_name_red"), ("GER_shown_name", "GER_shown_name"), ("GER_shown_name_red", "GER_shown_name_red"), ("GER_x_shown_name", "GER_x_shown_name")] {
+            assert first.name_key("GER", "GER_x", "red", { key => key == one.0 || key == "shown_name_red" && one.0 == "GER_shown_name" })? == one.1
+        }
+        assert first.sprite_candidates(.Some("own"))? == ["GFX_decision_First_Decision", "GFX_decision_own", "own", "GFX_decision_unknown"] && first.sprite_candidates(.None)?.len() == 2
+        let second = seen(database.decision("second_decision")?)?
+        assert second.mission && second.selectable_mission && second.targeted && second.state_target && second.fixed_random_seed && second.name == word_of("second_decision") && second.icons[0].text == "other_icon" && script(second.icons[0].trigger) == "always=yes"
+        assert second.has_state_targets && said(second.target_states) == "12 13 14" && said(second.target_arrays) == "made_array" && script(second.highlight_conditions) == "has_war=yes" && second.refused.clone() == .Some("common/decisions/a.txt:3: highlight script-target country is not ported")
+        assert seen(database.decision("third_decision")?)?.power_balance
+        let stripped = content.politics.decisions.read_stripped(mount.layers(), made_names())?
+        let bare = seen(stripped.decision("first_decision")?)?.clone()
+        assert bare.name == word_of("shown_name") && bare.complete_effect.is_empty() && bare.targeted_modifier.is_empty() && bare.icons.len() == 1 && stripped.notes.is_empty()
+
+        // Behind the place where a file stops, a word may be the name of a decision.
+        files.push(("common/decisions/b.txt", "made_category = { fourth_decision = { } fifth_decision = { available = { made_unread = { a = 1 } } } }\n# sixth_decision and not my_seventh_decision\n"))
+        files.push(("common/decisions/c.txt", "made_category = { eighth_decision = { } sixth_decision = { } }"))
+        let cut = made_game(folder.join("cut")?, files)?
+        defer content.script.close_sample(move cut)
+        let partly = content.politics.decisions.read(cut.layers(), made_names())?
+        assert partly.decision("first_decision")? is .Some(_) && partly.decision("fourth_decision")? is .Some(_) && partly.decision("eighth_decision")? is .Some(_) && partly.decision("seventh_decision")? is .None
+        assert why_not(try partly.decision("fifth_decision")).starts_with("decision fifth_decision may be defined where its file is not read: common/decisions/b.txt is read only up to ") && why_not(try partly.decision("sixth_decision")) != "" && why_not(try partly.roster()) != ""
+    }
+}
+
+test "a dynamic modifier keeps what the game knows and names the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let whole = made_game(folder.join("whole")?, [("common/dynamic_modifiers/a.txt", "made_dynamic = { icon = GFX_made enable = { always = yes } remove_trigger = { always = no } fixed_bonus = 0.5 made_mod = my_variable attacker_modifier = yes } odd_dynamic = { nothing = 0.1 other_mod = 2 }"), ("common/dynamic_modifiers/b.txt", "odd_dynamic = { nothing = 0.1 fixed_bonus = 3 }")])?
+        defer content.script.close_sample(move whole)
+        let database = content.politics.dynamic_modifiers.read(whole.layers(), made_names())?
+        let own = seen(database.find("made_dynamic")?)?.clone()
+        assert own.icon == word_of("GFX_made") && amounts(own.modifiers) == "fixed_bonus=50000" && own.scoped_modifiers == [("made_mod", word_of("my_variable"))]
+        assert why_not(try own.check_description({ _ => .Ok(false) })) == ""
+        // The later file counts, whole.
+        let odd = seen(database.find("odd_dynamic")?)?.clone()
+        assert amounts(odd.modifiers) == "fixed_bonus=300000" && why_not(try odd.check_description({ _ => .Ok(true) })) == "dynamic modifier odd_dynamic: modifier registry does not verify nothing" && database.find("Made_Dynamic")? is .None
+
+        // If names of modifiers may be missing, a recording can still prove one.
+        let unsure = made_names()
+        unsure.effects.modifiers_gap = .Some("a file")
+        let candidate = seen(content.politics.dynamic_modifiers.read(whole.layers(), unsure)?.find("odd_dynamic")?)?.clone()
+        assert amounts(candidate.modifiers) == "nothing=10000 fixed_bonus=300000" && why_not(try candidate.check_description({ key => .Ok(key == b"nothing") })) == "" && why_not(try candidate.check_description({ _ => .Err("no table") })).ends_with("does not verify nothing (no table)")
+
+        // A file that cannot be read may define any earlier name again.
+        let broken = made_game(folder.join("broken")?, [("common/dynamic_modifiers/a.txt", "first = { fixed_bonus = 1 } second = { fixed_bonus = 1 }"), ("common/dynamic_modifiers/b.txt", "third = { enable = { made_unread = { a = 1 } } }"), ("common/dynamic_modifiers/c.txt", "second = { fixed_bonus = 2 }")])?
+        defer content.script.close_sample(move broken)
+        let left = content.politics.dynamic_modifiers.read(broken.layers(), made_names())?
+        assert why_not(try left.find("first")).ends_with("unread definitions may replace earlier exact names") && left.find("second")? is .Some(_) && why_not(try left.find("nowhere")).starts_with("dynamic modifier nowhere: ")
+    }
+}
+
+priv const TEMPLATES: str = "made_template = { name = made_name icon = GFX_first icon = GFX_second goals = { made_goal inner_goal = { category = long_term } } } other_template = { name = { localization_key = MADE_KEY WHO = who_key COUNT = token:always } goals = { inner_goal = { } } }"
+test "goals of factions, their own files first and then the templates" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), [("common/factions/templates/made.txt", TEMPLATES), ("common/factions/goals/made.txt", "Made_Goal = { name = goal_name category = Short_Term group = made_group allowed = { always = yes } allowed = { has_war = no } ratio_progress = { total_amount = 5 min = 1 total_amount = 6 progress_sections = { one = { min = 1 } } } complete_effect = { give_points = 1 } is_manifest = yes auto_complete = maybe } odd_goal = { category = never }")])?
+        defer content.script.close_sample(move mount)
+        let catalog = content.politics.faction_goals.read(mount.layers(), made_names())?
+        let goal = seen(catalog.get("made_goal")?)?
+        assert goal.category == .Some(word_of("short_term")) && goal.group == .Some(word_of("made_group")) && scripted(goal.conditions.get_view("allowed")) == "always=yes has_war=no" && scripted(goal.effects.get_view("complete_effect")) == "give_points=1"
+        // The later value of a field takes the place at the end.
+        assert script(goal.progress_inputs) == "min=1 total_amount=6" && script(goal.progress_sections[0]) == "min=1" && goal.progress_section_keys == [.Some(word_of("one"))]
+        let flags = goal.flags.clone()
+        assert flags.keys_cloned() == ["auto_complete", "is_manifest"] && flags.get_cloned("is_manifest") == .Some(.Ok(true))
+        let odd = flags.get_cloned("auto_complete")
+        assert odd is .Some(.Err(_))
+        assert catalog.get("nothing")? is .None && why_not(try catalog.get("inner_goal")) == "Faction goal \"inner_goal\" names distinct inline definitions" && catalog.warnings.contains("Faction goal \"odd_goal\": category \"never\" selects no native term")
+
+        let templates = content.politics.faction_templates.read(mount.layers(), made_names())?
+        assert templates.icon("MADE_TEMPLATE")? == .Some(word_of("GFX_second")) && templates.icon("other_template")? is .None && templates.get("nothing")? is .None
+        let texts = content.texts.localisation.Localisation.from_pairs("l_english", [("made_name", "Made"), ("MADE_KEY", r"$WHO$ and $COUNT$"), ("who_key", "Somebody")])?
+        assert content.politics.faction_templates.bound_name(seen(templates.get("made_template")?)?, texts, { _ => .None })? == "Made"
+        assert content.politics.faction_templates.bound_name(seen(templates.get("other_template")?)?, texts, { word => if word == b"always" { .Some(10u32) } else { .None } })? == "Somebody and 10"
+        assert why_not(try content.politics.faction_templates.bound_name(seen(templates.get("other_template")?)?, texts, { _ => .None })) == "faction bound localisation token always is absent from lexical tokens"
+    }
+}
+
+test "upgrades of a faction and the group that names them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), [("common/factions/member_upgrades/made.txt", "up_one = { name = UP_ONE bonus = 0.1 upgrade_cost = 5 } up_two = { bonus = 0.2 } up_five = { }"), ("common/factions/member_upgrades/member_groups/made.txt", "made_group = { name = GROUP upgrade_type = made_type upgrades = { up_two up_three = { bonus = 1 } } } second_group = { upgrades = { up_one up_four = { } } } third_group = { upgrades = { up_one = { } } } nameless = { upgrade_type = made_type upgrades = { up_five } }")])?
+        defer content.script.close_sample(move mount)
+        let catalog = content.politics.faction_upgrades.read(mount.layers(), made_names())?
+        assert catalog.upgrade("up_three")?.bonus_raw == 100_000 && catalog.upgrade("UP_TWO")?.bonus_raw == 20_000 && catalog.group("made_group")?.upgrades.len() == 2
+        assert catalog.screen_name("up_two")? == word_of("GROUP") && catalog.screen_name("up_three")? == word_of("GROUP")
+        assert why_not(try catalog.upgrade("up_one")) == "upgrade up_one has distinct inline definitions" && why_not(try catalog.upgrade("nothing")) == "upgrade nothing definition missing"
+        assert why_not(try catalog.group("made_type")) == "upgrade type made_type is declared by more than one upgrade group" && why_not(try catalog.group("nothing")) == "upgrade group nothing definition missing"
+        assert why_not(try catalog.screen_name("up_four")) == "upgrade up_four has no name, and neither has its group"
+    }
+}
+
+test "laws of occupation: the picture's frame, and what suppression changes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let files: Vec<(str, str)> = [("common/occupation_laws/a.txt", "made_law = { icon = GFX_strip:3 tooltip = made_tip visible = { always = yes } state_modifier = { fixed_bonus = 1 } suppressed_state_modifier = { } } second_law = { icon = 5 } third_law = { }"), ("common/occupation_laws/b.txt", "third_law = { icon = GFX_other }")]
+        let mount = made_game(folder.join("whole")?, files)?
+        defer content.script.close_sample(move mount)
+        let laws = content.politics.occupation_laws.read(mount.layers(), made_names())?
+        let own = seen(laws.find("made_law")?)?
+        assert own.sprite == "GFX_strip" && own.frame == 3 && own.tooltip == "made_tip" && script(own.state_modifier) == "fixed_bonus=1" && own.suppressed_state_modifier is .Some(none) && none.is_empty()
+        let second = seen(laws.find("second_law")?)?
+        assert second.sprite == "GFX_occupation_policy_icon_strip" && second.frame == 5 && second.suppressed_state_modifier is .None && seen(laws.find("third_law")?)?.sprite == "GFX_other" && seen(laws.find("third_law")?)?.frame == 1 && laws.find("nothing")? is .None
+        files.push(("common/occupation_laws/c.txt", "lost_law = { visible = { made_unread = { a = 1 } } }"))
+        let broken = made_game(folder.join("broken")?, files)?
+        defer content.script.close_sample(move broken)
+        assert why_not(try content.politics.occupation_laws.read(broken.layers(), made_names())?.find("made_law")).starts_with("made_law: occupation-law definitions uncertain: ")
+    }
+}
+
+test "modifiers of resistance need a kind that is no quoted text" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.join("whole")?, [("common/resistance_compliance_modifiers/a.txt", "made_res = { type = core_resistance_modifier threshold = 25 margin = 5 icon = GFX_a:2 state_modifier = { fixed_bonus = 1 } on_enable = { give_points = 1 } } odd = { type = \"core_resistance_modifier\" } made_comp = { type = State_Compliance_Modifier }"), ("common/resistance_compliance_modifiers/b.txt", "made_res = { type = state_resistance_modifier }")])?
+        defer content.script.close_sample(move mount)
+        let read = content.politics.occupation_modifiers.read(mount.layers(), made_names())?
+        assert read.definitions.len() == 2 && !seen(read.find("made_res")?)?.kind.is_core() && seen(read.find("made_res")?)?.threshold == 0 && seen(read.find("made_comp")?)?.kind == .StateCompliance && read.find("odd")? is .None
+        assert read.notes == ["common/resistance_compliance_modifiers/a.txt: occupation modifier odd has invalid type and is not registered (1 definition)", "common/resistance_compliance_modifiers/b.txt: duplicate occupation modifier made_res replaced (1 definition)"]
+        // What a file says that cannot be read takes all before it away, not what comes after.
+        let broken = made_game(folder.join("broken")?, [("common/resistance_compliance_modifiers/a.txt", "first = { type = core_compliance_modifier }"), ("common/resistance_compliance_modifiers/b.txt", "lost = { visible = { made_unread = { a = 1 } } }"), ("common/resistance_compliance_modifiers/c.txt", "last = { type = core_compliance_modifier threshold = 25 margin = -5 icon = GFX_a:2 tooltip = made_tip }")])?
+        defer content.script.close_sample(move broken)
+        let left = content.politics.occupation_modifiers.read(broken.layers(), made_names())?
+        let last = seen(left.find("last")?)?
+        assert last.kind.is_core() && last.threshold == 2_500_000 && last.margin == -500_000 && last.sprite == "GFX_a" && last.frame == 2 && last.tooltip == "made_tip" && why_not(try left.find("first")).starts_with("occupation modifier first: 1 refused files: ")
+    }
+}
+
+test "opinions are held between the least and the most trust" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), [("common/opinion_modifiers/a.txt", "opinion_modifiers = { made_opinion = { value = 50 } strong = { value = 500 } trading = { value = -5 trade = yes } aimed = { target = yes value = 5 } wide = { value = 65541 } floor = { value = -90 min_trust = -20 } made_opinion = { value = 7 } word = { value = x } }"), ("common/opinion_modifiers/b.txt", "opinion_modifiers = { lost = { value = \"\" } }"), ("common/opinion_modifiers/c.txt", "opinion_modifiers = { late = { value = 1 } }")])?
+        defer content.script.close_sample(move mount)
+        let defines = content.defines_values.Defines.load([("made.lua", word_of("NDefines = { NDiplomacy = { MIN_TRUST_VALUE = -70, MAX_TRUST_VALUE = 80 } }"))])?
+        let database = content.politics.opinion_modifiers.read(mount.layers(), defines)?
+        let values: Vec<str> = ["${own.name} ${own.opinion}" for own in database.definitions]
+        // The game keeps 16 bits of the number. One that is aimed at somebody is not in the list.
+        assert values == ["made_opinion 50", "strong 80", "trading -5", "wide 5", "floor -20", "made_opinion 7", "word 0"]
+        assert seen(database.find("MADE_OPINION")?)?.opinion == 50 && seen(database.find("trading")?)?.trade
+        // Nothing is read behind a file that breaks.
+        assert why_not(try database.find("late")).contains("opinion modifier lost: empty short operand has no stored value")
+    }
+}
+
+priv fn made_rules() -> Vec<exe.auxiliary.Rule> { [exe.auxiliary.Rule { name: "made_right", label: "", is_default: true, fulfilled: true }, exe.auxiliary.Rule { name: "other_right", label: "", is_default: false, fulfilled: true }] }
+test "the ranges of a balance of power: its own first, then those of its sides" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), [("common/bop/made.txt", "Made_Balance = { initial_value = 0.1 left_side = l right_side = r side = { id = l range = { id = left min = -1 max = -0.1 } range = { } } range = { id = middle min = -0.1 max = 0.1 modifier = { fixed_bonus = 0.1 nothing = 1 } rule = { made_right = no other_right = maybe unknown_right = yes } on_activate = { give_points = 1 } } side = { id = r range = { id = middle } } } made_balance = { } full = { range = { id = only } }")])?
+        defer content.script.close_sample(move mount)
+        let database = content.politics.power_balance.read_descriptions(mount.layers(), made_names(), made_rules())?
+        assert seen(database.definition("MADE_BALANCE"))?.sides.is_empty() && seen(database.ranges("made_balance"))?.is_empty() && database.definition("nothing") is .None && seen(database.range("full", "only")?)?.max == 100_000
+        assert database.notes.contains("common/bop/made.txt: duplicate template made_balance replaced")
+    }
+}
+test "a range is only sure if its name is the only one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), [("common/bop/made.txt", "Made_Balance = { initial_value = 0.1 left_side = l right_side = r side = { id = l range = { id = left min = -1 max = -0.1 } range = { } } range = { id = middle min = -0.1 max = 0.1 modifier = { fixed_bonus = 0.1 nothing = 1 } rule = { made_right = no other_right = maybe unknown_right = yes } on_activate = { give_points = 1 } } side = { id = r range = { id = middle } } } full = { range = { id = only } }")])?
+        defer content.script.close_sample(move mount)
+        let database = content.politics.power_balance.read(mount.layers(), made_names(), made_rules(), { key => .Some(key == b"fixed_bonus") })?
+        let own = seen(database.definition("made_balance"))?
+        assert own.id == word_of("Made_Balance") && own.initial_value == 10_000 && own.left == word_of("l") && said(own.sides) == "l r"
+        let ranges = seen(database.ranges("made_balance"))?
+        let ids: Vec<Vec<u8>> = [ranges[at].id.clone() for at in 0..ranges.len()]
+        assert said(ids) == "middle left  middle" && ranges[0].min == -10_000 && ranges[0].max == 10_000 && amounts(ranges[0].modifiers) == "fixed_bonus=10000" && ranges[0].rules == [false, false] && ranges[1].rules == [true, false] && script(ranges[0].activation) == "give_points=1" && ranges[2].max == 100_000
+        assert database.notes == ["range middle: rule other_right failed boolean conversion; stored false", "range middle: unknown rule unknown_right ignored", "range middle: unknown modifier nothing ignored"]
+        assert seen(database.range("made_balance", "left")?)?.min == -100_000 && database.range("full", "")? is .None
+        assert why_not(try database.range("made_balance", "middle")) == "balance made_balance: 2 ranges named middle; the recording lacks the active range's pointer or ordinal"
+        assert why_not(try database.range("made_balance", "nothing")) == "balance made_balance: 1 missing authored range nothing" && why_not(try database.range("made_balance", "")).starts_with("balance made_balance: 1 unnamed authored ranges ")
+    }
+}
+
+test "static modifiers: a later definition replaces an earlier one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let files: Vec<(str, str)> = [("common/modifiers/a.txt", "made_static = { fixed_bonus = 0.5 made_mod = 1 } made_static = { fixed_bonus = 0.7 } keyed = { key = other fixed_bonus = 1 } plain = { nothing = 3 made_mod = 2 }")]
+        let mount = made_game(folder.join("whole")?, files)?
+        defer content.script.close_sample(move mount)
+        let requests: Vec<content.politics.static_modifiers.Request> = []
+        for one in [("made_static", "FIXED_BONUS"), ("made_static", "made_mod"), ("keyed", "fixed_bonus"), ("other", "fixed_bonus"), ("nowhere", "fixed_bonus")] { requests.push(content.politics.static_modifiers.Request { modifier: one.0.clone(), key: one.1.clone() }) }
+        let read = content.politics.static_modifiers.read(mount.layers(), made_names(), requests)?
+        // A key or tag gives the definition another name, which may be the one that is asked for.
+        assert read.values[0] == .Ok(70_000) && read.values[1] == .Ok(0) && read.values[2] is .Err(refused) && refused.reason.starts_with("definition keyed has a key or tag field") && read.values[3] is .Err(_) && read.values[4] == .Ok(0)
+        let known = content.politics.static_modifiers.read_identifiers(mount.layers(), made_names(), ["plain", "nowhere", "keyed"])?
+        assert known.identifiers[0] == .Ok(.Some("plain")) && known.identifiers[1] == .Ok(.None) && known.identifiers[2] is .Err(_)
+        // The descriptions hold only what the game knows by then.
+        let texts = content.politics.static_modifiers.Descriptions.read(mount.layers(), made_names())?
+        let (name, plain) = texts.get(mount.layers().words(), "plain")?
+        assert name == .Some("plain") && amounts(plain) == "made_mod=200000" && texts.get(mount.layers().words(), "nowhere")?.0 is .None
+        files.push(("common/modifiers/b.txt", "sure = { fixed_bonus = 1 } lost = { nothing = { a = 1 } } plain = { }"))
+        let broken = made_game(folder.join("broken")?, files)?
+        defer content.script.close_sample(move broken)
+        let blocks = content.politics.static_modifiers.read_blocks(broken.layers(), made_names(), ["sure", "made_static"])?.blocks
+        assert blocks[0] is .Err(refused) && refused.reason.ends_with("any definition the rest of the file makes is unknown") && refused.file == "common/modifiers/b.txt" && blocks[1] is .Err(_)
+    }
+}
+
+test "names of a country, and the pair that a seed draws" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), [("common/names/a.txt", "default = { male = { names = { A B C D E } surnames = { X Y Z } } } GER = { male = { names = { Only } surnames = { One } } } GER_x = { female = { names = { F } surnames = { G } } } SOV = { male = { names = { Lone } } }"), ("common/names/b.txt", "GER = { male = { names = { Later } surnames = { Two } } } default = { male = { surnames = { } } }")])?
+        defer content.script.close_sample(move mount)
+        let lists = content.politics.names.read(mount.layers())?
+        assert said(lists.for_country("", "GER").male.names) == "Later" && said(lists.for_country("GER_x", "GER").female.names) == "F" && said(lists.for_country("SOV_x", "FRA").male.names) == "A B C D E" && lists.for_cosmetic("") is .None && lists.for_cosmetic("GER_x") is .Some(_)
+        // Worked out from the arithmetic of the Rust app's own reader.
+        for one in [(-1i32, "B Y"), (2, "B X"), (3, "D Y"), (7, "A Y"), (8, "C X"), (11, "E X")] {
+            let pair = there(lists.draw(lists.for_country("", "FRA"), one.0))?.clone()
+            assert said([pair.0.clone(), pair.1.clone()]) == one.1
+        }
+        // A list without surnames gives way to the default; one of women only draws nobody.
+        let fallback = there(lists.draw(lists.for_country("", "SOV"), 7))?.clone()
+        assert said([fallback.0.clone(), fallback.1.clone()]) == "A Y" && lists.draw(lists.for_country("GER_x", ""), 7) is .None
+    }
+}
+
+priv const TAGS: str = "idea_categories = { made_spirits = { type = national_spirit hidden = yes } made_people = { slot = made_advisors character_slot = made_chiefs cost = 150 ledger = army ledger = navy } made_laws = { slot = made_economy politics_tab = no type = odd } }"
+priv const IDEAS_A: str = "ideas = { made_spirits = { first_idea = { modifier = { fixed_bonus = 0.5 } picture = made_picture cost = 1.5 } second_idea = { name = made_name level = 3 traits = { made_trait } } } made_economy = { law = yes open_market = { level = 1 } closed_market = { default = yes rule = { made_right = no other_right = maybe desc = X override = { 1 = YES } } } } made_advisors = { designer = no made_minister = { level = 2 } } }"
+priv const IDEAS_B: str = "ideas = { made_spirits = { First_Idea = { level = 7 } third_idea = { } use_list_view = { } } made_chiefs = { made_chief = { allowed = { always = yes } } } made_advisors = { made_minister = { level = 2 } } }"
+priv fn made_ideas(more: [(str, str)]) -> Vec<(str, str)> {
+    let files: Vec<(str, str)> = [("common/idea_tags/a.txt", TAGS), ("common/ideas/a.txt", IDEAS_A), ("common/ideas/b.txt", IDEAS_B)]
+    for one in more { files.push((one.0.clone(), one.1.clone())) }
+    files
+}
+test "ideas by group; a later file changes them in their place" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.join("whole")?, made_ideas([]))?
+        defer content.script.close_sample(move mount)
+        let (ideas, advisors, notes) = content.politics.ideas.read(mount.layers(), made_names(), .Ok(made_rules()), ["made_chiefs"])?
+        // Counted from 1 where they are first defined, and from 0 within a group that a later file adds to.
+        let places: Vec<str> = []
+        for token in ideas.tokens().0 { places.push("$token ${seen(ideas.idea(token)?)?.position}") }
+        assert places == ["First_Idea 0", "second_idea 1", "open_market 3", "closed_market 4", "made_minister 0", "third_idea 2", "use_list_view 3"]
+        let first = seen(ideas.idea("FIRST_IDEA")?)?
+        assert first.level == 7 && first.picture is .None && first.modifiers.values.is_empty() && first.sprite() == "GFX_idea_First_Idea" && first.sprite_candidates(.Some("GER")) == ["GFX_idea_First_Idea", "GFX_idea_First_Idea_GER"]
+        let second = seen(ideas.idea("second_idea")?)?
+        assert second.name == .Some("made_name") && second.traits == ["made_trait"] && !second.law && second.group == "made_spirits" && second.cost is .None
+        let (laws, gap) = ideas.laws("made_economy")
+        assert laws.len() == 2 && laws[0].token == "open_market" && laws[1].default && laws[1].law && gap is .None
+        // A rule's word that is neither yes nor no is no.
+        assert laws[1].rules.values == .Ok([false, false]) && laws[1].rules.description == "X" && laws[1].rules.overrides.get_cloned(1) == .Some("YES") && laws[0].rules.values == .Ok([true, false])
+        assert advisors.advisor_tokens().0 == ["made_chief"] && ideas.idea("made_chief")? is .None && ideas.idea("nothing")? is .None && notes.is_empty()
+        let fixed = ideas.to_static_lookup()
+        let same = seen(fixed.idea("second_idea")?)?
+        assert same.position == 1 && fixed.group_of(same) == "made_spirits" && same.sprite() == "GFX_idea_second_idea" && fixed.idea("nothing")? is .None
+
+        let tags = content.politics.ideas.read_tags(mount.layers(), made_names(), .Ok(made_rules()))?
+        let people = seen(tags.resolve("made_chiefs")?)?
+        assert people.name == "made_people" && people.cost == .Some(150.0) && people.kind is .None && people.ledger == 0x4 | 0x8 && people.politics_tab
+        assert seen(tags.resolve("made_spirits")?)?.hidden && seen(tags.resolve("made_spirits")?)?.kind == .Some("national_spirit") && !seen(tags.resolve("made_economy")?)?.politics_tab && seen(tags.resolve("made_economy")?)?.kind is .None && tags.resolve("nothing")? is .None && tags.categories().0.len() == 3
+    }
+}
+test "ideas behind a place that cannot be read are not sure" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), made_ideas([("common/ideas/c.txt", "ideas = { made_new = { kept_idea = { } } made_other = { near_idea = { } lost_idea = { available = { made_unread = { a = 1 } } } } }"), ("common/ideas/d.txt", "ideas = { made_new = { last_idea = { } } unknown_group = { hidden_idea = { } } }")]))?
+        defer content.script.close_sample(move mount)
+        let (ideas, _, notes) = content.politics.ideas.read(mount.layers(), made_names(), .Ok(made_rules()), [])?
+        // The whole group in which the reading stopped is given up, and with it whether a later group is new.
+        assert spoken(notes).len() == 2 && spoken(notes)[0].starts_with("Ideas unavailable in common/ideas/c.txt: ") && spoken(notes)[0].ends_with("refused ideas and advisors: near_idea, lost_idea") && spoken(notes)[1].ends_with("refused ideas and advisors: hidden_idea")
+        assert gap_of(try ideas.idea("kept_idea")) == "common/ideas/d.txt" && gap_of(try ideas.idea("second_idea")) == "common/ideas/d.txt" && gap_of(try ideas.to_static_lookup().idea("nothing")) == "common/ideas/d.txt" && ideas.tokens().1 is .Some(_)
+    }
+}
+/// The name, with a star before one that was drawn.
+priv fn name_of(ideas: content.politics.ideas.IdeaContent, lists: content.politics.names.NameLists, texts: content.texts.localisation.Localisation, token: str, country: content.politics.idea_names.IdeaCountry) -> str fails { content.Refused } {
+    match content.politics.idea_names.idea_name(ideas, lists, texts, token, country)? { .Key(key) => key, .Generated(name) => "*$name" }
+}
+test "an advisor without a name gets one drawn, unless a text names him" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), made_ideas([("common/names/a.txt", "default = { male = { names = { A B C D E } surnames = { X Y Z } } } GER_x = { male = { names = { F } surnames = { G } } }")]))?
+        defer content.script.close_sample(move mount)
+        let (ideas, _, _) = content.politics.ideas.read(mount.layers(), made_names(), .Ok(made_rules()), ["made_chiefs"])?
+        let lists = content.politics.names.read(mount.layers())?
+        let texts = content.texts.localisation.Localisation.from_pairs("l_english", [("POLITICS_ADVISOR_NAME_PATTERN", r"$NAME$ $SURNAME$"), ("GER_second_idea", "x"), ("third_idea", "y"), ("SOV_open_market", "z")])?
+        let look = content.politics.idea_names.CountryLook { name_tag: "", original_or_own_tag: .Ok("GER"), cosmetic_tag: "", civil_war: .Ok(false) }
+        let country = content.politics.idea_names.IdeaCountry { tag: "GER", slot: 5, look: .Some(look.clone()) }
+        assert name_of(ideas, lists, texts, "second_idea", country)? == "made_name" && name_of(ideas, lists, texts, "nothing", country)? == "nothing" && name_of(ideas, lists, texts, "third_idea", country)? == "third_idea"
+        // Its place 0, the country's slot 5 and its level 2 make the seed 7. A law and a spirit keep their own words.
+        assert name_of(ideas, lists, texts, "made_minister", country)? == "*A Y" && name_of(ideas, lists, texts, "open_market", country)? == "open_market" && name_of(ideas, lists, texts, "first_idea", country)? == "First_Idea"
+        let fixed = ideas.to_static_lookup()
+        assert content.politics.idea_names.idea_name_static(fixed, lists, texts, "made_minister", country)? == .Generated("A Y")
+        country.look = .None
+        assert why_not(try name_of(ideas, lists, texts, "made_minister", country)) == "whether GER is a dynamic country (name tag of country appearance) is not recorded for this hour"
+        // A dynamic country in civil war does not look for texts of its own; with a disguise it draws nobody.
+        look.name_tag = "GER"
+        look.cosmetic_tag = "GER_x"
+        look.civil_war = .Ok(true)
+        country.look = .Some(look.clone())
+        assert name_of(ideas, lists, texts, "made_minister", country)? == "made_minister"
+        look.civil_war = .Ok(false)
+        country.look = .Some(look.clone())
+        assert name_of(ideas, lists, texts, "made_minister", country)? == "*F G"
+        look.civil_war = .Err("no wars")
+        country.look = .Some(look)
+        assert why_not(try name_of(ideas, lists, texts, "made_minister", country)) == "GER is a dynamic country, and whether it is in civil war is not known: no wars" && name_of(ideas, lists, texts, "open_market", country)? == "open_market"
+    }
+}
+
+test "constants of the content, by their path" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), [("common/script_constants/a.txt", "made_numbers = { schema = { any_key = yes data = int } first = 5 second = 6 }"), ("common/script_constants/b.txt", "made_numbers = { schema = { any_key = yes data = int } second = 7 }")])?
+        defer content.script.close_sample(move mount)
+        let constants = content.politics.script_constants.read(mount.layers())?
+        assert constants.integer(["made_numbers", "first"])? == .Some(5) && constants.integer(["Made_Numbers", "second"])? == .Some(7) && constants.integer(["made_numbers", "third"])? is .None
+    }
+}
