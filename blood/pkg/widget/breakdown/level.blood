@@ -35,8 +35,11 @@ priv const NOT_ADDED: str = "The parts could not be added."
 /// Whose shades the parts of a part have.
 @derive(Copy, Eq)
 priv enum Hue { Recorded(draw.marks.Rgba), Slot(u8), Other, Hatch }
-/// The shades of each hue that was asked for, worked out once.
-priv struct Shades { held: Vec<(Hue, Vec<draw.marks.Rgba>)> }
+/// The shades of each hue that was asked for, worked out once: solving them takes longer than all else of a level.
+@derive(Default)
+priv struct Shades { held: Vec<(Hue, Vec<draw.marks.Rgba>)> = [] }
+/// So many hues are kept; there are as many as a widget has countries.
+priv const MOST_HUES: u64 = 512
 priv fn hue_colour(hue: Hue, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
     match hue {
         .Recorded(own) => widget.core.Paint.Recorded(own).colour(cx.tokens)
@@ -45,14 +48,17 @@ priv fn hue_colour(hue: Hue, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.
         .Hatch => cx.ink(cx.styles.missing.hatch_ground)
     }
 }
-priv fn shades_of(mut shades: Shades, hue: Hue, cx: widget.core.Cx) -> Vec<draw.marks.Rgba> needs { sys.maths.C64 } {
-    if hue is .Hatch { return [] }
-    for own in shades.held { if own.0 == hue { return own.1.clone() } }
+/// Where the shades of a hue are held; nothing for a hatch, which has none.
+priv fn shades_at(mut shades: Shades, hue: Hue, cx: widget.core.Cx) -> Option<u64> needs { sys.maths.C64 } {
+    if hue is .Hatch { return .None }
+    for n in 0..shades.held.len() { if shades.held[n].0 == hue { return .Some(n) } }
     let c = hue_colour(hue, cx)
     let steps = [draw.marks.Rgba.of(step.r, step.g, step.b, 255) for step in cx.tokens.marks.steps_beside(draw.style.Srgb8 { r: c.r(), g: c.g(), b: c.b() })]
-    shades.held.push((hue, steps.clone()))
-    steps
+    if shades.held.len() >= MOST_HUES { shades.held = [] }
+    shades.held.push((hue, steps))
+    .Some(shades.held.len() - 1)
 }
+priv fn shade_count(mut shades: Shades, hue: Hue, cx: widget.core.Cx) -> u64 needs { sys.maths.C64 } { if shades_at(mut shades, hue, cx) is .Some(n) { shades.held[n].1.len() } else { 0 } }
 
 /// A part as it is shown. `full`: its name with all that qualifies it. `row`: its number, nothing for others and the rest.
 /// `amount`: its length, if it has one. `share`: of the whole, and `within` of the part it belongs to. `own`: the parts it is
@@ -345,12 +351,12 @@ priv fn level_of(own: Breakdown, tree: Tree, path: [Step], memory: Memory, ask: 
         let .Some(share) = share_in(amount_of(own.parts[i].figure), base) else { continue }
         let was = memory.split.to_vec().contains(own.parts[i].key.text)
         if !(share.to_f32() >= rules.opens || was && share.to_f32() >= rules.closes) { continue }
-        if shades_of(mut shades, hue_of(own.parts[i], hues), cx).len() >= rules.split { split = .Some(i) }
+        if shade_count(mut shades, hue_of(own.parts[i], hues), cx) >= rules.split { split = .Some(i) }
     } }
 
     let parts = [shown_part(own, tree, i, base, hue_of(own.parts[i], hues)) for i in cut.shown]
     let grey: Vec<u64> = [n for n in 0..parts.len() if parts[n].hue is .Other]
-    let picks = spread(grey.len(), shades_of(mut shades, .Other, cx).len())
+    let picks = spread(grey.len(), shade_count(mut shades, .Other, cx))
     for n in 0..std.num.min(grey.len(), picks.len()) { parts[grey[n]].shade = .Some((.Other, picks[n])) }
     if !cut.other.is_empty() { parts.push(shown_others(own, cut.other, base, parent_key, from + cut.shown.len())) }
     for i in cut.rest { parts.push(shown_part(own, tree, i, base, .Other)) }
@@ -361,7 +367,7 @@ priv fn level_of(own: Breakdown, tree: Tree, path: [Step], memory: Memory, ask: 
         if split == .Some(i) {
             let kids = tree.kids[i].clone()
             let keep = if rules.is_whole { kids.len() } else { named_past_other(own, kids, std.num.max(ask.rows.saturating_sub(count), rules.split)) }
-            s.own = own_parts(own, tree, i, s, base, split_rows(own, kids, keep), shades_of(mut shades, s.hue, cx).len())
+            s.own = own_parts(own, tree, i, s, base, split_rows(own, kids, keep), shade_count(mut shades, s.hue, cx))
             s.is_split = true
             s.is_listed = true
             level.split.push(own.parts[i].key.text.clone())
@@ -369,7 +375,7 @@ priv fn level_of(own: Breakdown, tree: Tree, path: [Step], memory: Memory, ask: 
         }
         let end = chain_end(own, tree, i)
         let kids: Vec<u64> = if sole(own, tree, end) is .Some(_) { [] } else { tree.kids[end].clone() }
-        let steps = if kids.is_empty() { 0 } else { shades_of(mut shades, s.hue, cx).len() }
+        let steps = if kids.is_empty() { 0 } else { shade_count(mut shades, s.hue, cx) }
         let keep = if rules.is_whole { kids.len() } else { named_past_other(own, kids, steps) }
         s.own = own_parts(own, tree, end, s, base, split_rows(own, kids, keep), steps)
         s.is_listed = ask.is_small && count <= rules.small && !s.own.is_empty()
@@ -387,8 +393,9 @@ priv fn level_of(own: Breakdown, tree: Tree, path: [Step], memory: Memory, ask: 
 }
 priv fn shown_colour(s: Shown, mut shades: Shades, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
     let .Some(shade) = s.shade else { return hue_colour(s.hue, cx) }
-    let steps = shades_of(mut shades, shade.0, cx)
-    if shade.1.to_u64() < steps.len() { steps[shade.1.to_u64()] } else { hue_colour(.Other, cx) }
+    let n = shade.1.to_u64()
+    if n < shade_count(mut shades, shade.0, cx) { if shades_at(mut shades, shade.0, cx) is .Some(at) { return shades.held[at].1[n] } }
+    hue_colour(.Other, cx)
 }
 
 /// Takes the hidden parts out of a ring and out of its whole.

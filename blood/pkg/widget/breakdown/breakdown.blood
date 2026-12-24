@@ -156,6 +156,11 @@ priv fn piece_key(kind: str, piece: Piece) -> draw.marks.Key { draw.marks.Key.of
 /// The level that was laid out last, to know whether the next one goes on from it.
 @derive(Eq)
 priv struct SeenLevel { hour: i32, basis: str, hierarchy: str, form: Form, path: Vec<Step> }
+/// What was worked out once and can be used again: what `Given.tell` has told, and shades for the look with this number. Nothing
+/// of it was chosen by anybody, so two are always the same.
+@derive(Default)
+priv struct Memo { told: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, look: u64 = 0, shades: Shades = Shades { held: [] } }
+impl Eq for Memo { fn eq(a: Memo, b: Memo) -> bool { true } }
 /// What somebody has opened, and what goes on from hour to hour. Whoever keeps the widget keeps this beside it.
 ///
 /// `root`: how many steps of the path belong to the widget itself, so that nobody goes back from there, and `label` what they
@@ -173,6 +178,7 @@ pub struct Opened {
     /// How many parts of the body were drawn anew.
     priv drawn: u64 = 0
     priv seen: Option<SeenLevel> = .None
+    priv memo: Memo = Memo {}
 }
 /// Nothing is opened yet.
 pub fn Opened.new() -> Opened { Opened {} }

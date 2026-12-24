@@ -76,10 +76,7 @@ pub fn MatrixHeld.read(mut held: MatrixHeld, mut g: Given, rows: u64) -> i32 {
 pub fn MatrixHeld.ready(mut held: MatrixHeld, mut w: widget.core.Widget, mut given: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
     let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
     own.is_expanded = given.is_expanded
-    if held.state.follow(own.now) { w.list = widget.core.ListState {} }
-    given.data = .Some(own.picture(held.state))
-    given.foot = own.now.foot(held.state, w.body_cx(given, cx))
-    given.frame.back = own.now.drill(held.state)
+    own.tell(mut held.state, mut w, mut given, cx)
     held.given = .Some(own)
 }
 pub fn MatrixHeld.build(mut held: MatrixHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {

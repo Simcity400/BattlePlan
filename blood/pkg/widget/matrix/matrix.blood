@@ -147,8 +147,9 @@ pub struct State {
     pub is_root: bool
     pub parts: widget.breakdown.Opened
     pub is_legend_open: bool
+    priv told: widget.family.Told
 }
-pub fn State.new() -> State { State { drag: .None, order: .None, opened: .None, is_root: false, parts: widget.breakdown.Opened.new(), is_legend_open: false } }
+pub fn State.new() -> State { State { drag: .None, order: .None, opened: .None, is_root: false, parts: widget.breakdown.Opened.new(), is_legend_open: false, told: widget.family.Told {} } }
 priv fn is_held(state: State) -> bool { if state.drag is .Some(drag) { drag.is_moved } else { false } }
 /// The matrix of this hour. `next`: that of the next one, if there is one; a list, because looking into an `Option` copies all
 /// that is in it. `stamp`: another one for other cells.
@@ -162,6 +163,17 @@ pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp {
     if state.drag is .Some(drag) { if drag.is_moved { draw.marks.Keyed.feed((drag.key.clone(), (drag.at.x, drag.at.y), drag.grab), mut digest) } }
     digest.stamp()
 }
+/// What the widget is told before every build: its data, what its header and its foot say, and that its list begins anew where
+/// what it showed is gone. Where nothing has changed since the last time it does nothing.
+pub fn Given.tell(given: Given, mut state: State, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
+    if to.data is .Some(_) && state.told.stamp == told_stamp(given, state, to, cx) { return }
+    if state.follow(given.now) { w.list = widget.core.ListState {} }
+    to.data = .Some(given.picture(state))
+    to.foot = given.now.foot(state, w.body_cx(to, cx))
+    to.frame.back = given.now.drill(state)
+    state.told.stamp = told_stamp(given, state, to, cx)
+}
+priv fn told_stamp(given: Given, state: State, to: widget.core.WidgetGiven, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((given.picture(state).bits, cx.look, to.names)) }
 /// Forgets what this matrix does not have any more: an order of other rows, or an opened cell without parts. Whoever keeps the
 /// widget calls it with the data of every build; if it answers yes, the list begins anew.
 pub fn State.follow(mut state: State, own: Matrix) -> bool needs { value.missing.Met } {

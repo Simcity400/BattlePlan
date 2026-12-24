@@ -11,6 +11,18 @@ pub fn Given.picture(given: Given, opened: Opened) -> draw.marks.Stamp {
     opened.feed(mut digest)
     digest.stamp()
 }
+/// What the widget is told before every build: its data, what its header and its foot say, and that its list begins anew where
+/// what it showed is gone. Where nothing has changed since the last time it does nothing.
+pub fn Given.tell(given: Given, mut opened: Opened, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
+    if to.data is .Some(_) && opened.memo.told == told_stamp(given, opened, to, cx) { return }
+    if opened.follow(given.now) { w.list = widget.core.ListState {} }
+    to.data = .Some(given.picture(opened))
+    to.level = opened.level()
+    to.foot = given.now.foot(opened, w.body_cx(to, cx))
+    to.frame.back = given.now.drill(opened)
+    opened.memo.told = told_stamp(given, opened, to, cx)
+}
+priv fn told_stamp(given: Given, opened: Opened, to: widget.core.WidgetGiven, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((given.picture(opened).bits, cx.look, to.names)) }
 /// For `WidgetGiven.level`.
 pub fn Opened.level(opened: Opened) -> u64 { path_key(opened.path).bits }
 priv fn path_key(path: [Step]) -> draw.marks.Key {
@@ -196,7 +208,7 @@ pub fn refused_forms(given: Given, opened: Opened, body: draw.marks.Rect, cx: wi
     if is_subject_gone(own, tree, opened) { return out }
     let list = widget.core.ListState {}
     let t = trial_of(opened, list, body, is_fresh(own, opened, cx), given.is_expanded, given.is_cell, cx)
-    let shades = Shades { held: [] }
+    let shades = Shades {}
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
         for form in [Form.Ring, Form.Mosaic] {
             if form == given.now.spec.form { continue }
@@ -217,7 +229,11 @@ priv fn list_title(own: Breakdown, opened: Opened) -> str needs { value.missing.
 pub fn lay_breakdown(given: Given, mut opened: Opened, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let before: Vec<DrawnPart> = []
     if earlier is .Some(last) { if last.hidden == given.now.spec.hidden { before = last.drawn.clone() } }
-    let l = lay_level(given, opened, room, earlier, cx)
+    let shades = std.mem.replace(mut opened.memo.shades, Shades {})
+    if opened.memo.look != cx.look { shades = Shades {} }
+    let l = lay_level(given, opened, room, earlier, mut shades, cx)
+    opened.memo.shades = shades
+    opened.memo.look = cx.look
     l.drawn = drawn_parts(l, before, mut opened.drawn, cx)
     let own = given.now
     remember(mut opened, own, l)
@@ -243,11 +259,10 @@ priv fn drawn_part(key: draw.marks.Key, made_of: draw.marks.Stamp, before: [Draw
     count += 1
     DrawnPart { key, made_of, number: count }
 }
-priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, move earlier: Option<Layout>, mut shades: Shades, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let own = given.now
     let body = room.rect
     let tree = tree_of(own)
-    let shades = Shades { held: [] }
     let chosen = own.spec.form
     if is_subject_gone(own, tree, opened) {
         let level = level_of(own, tree, [], Memory { colours: [], split: [] }, Ask { rows: 0, is_small: false, rules: rules_of(cx) }, mut shades, cx)
@@ -312,10 +327,19 @@ priv fn crumb_title(own: Breakdown, crumb: Crumb) -> str {
 }
 /// The foot for all of what is opened, for `WidgetGiven.foot`.
 pub fn Breakdown.foot(own: Breakdown, opened: Opened, cx: widget.core.Cx) -> widget.core.Foot needs { value.missing.Met, sys.maths.C64 } {
+    // Where nothing is opened or hidden, and the first level has more than one part, only the whole counts.
+    if opened.path.is_empty() && own.spec.hidden.is_empty() && has_several(own) {
+        return foot_at(own, opened, Level { parent: .None, other: .None, skipped: [], whole: own.spec.whole.clone(), base: .None, parts: [], hidden: [], depth: 0, dealt: [], split: [] })
+    }
     let tree = tree_of(own)
     if is_subject_gone(own, tree, opened) { return widget.core.Foot { scope: .None, total: .None, all: .None, share: .None } }
-    let shades = Shades { held: [] }
+    let shades = Shades {}
     foot_at(own, opened, level_of(own, tree, opened.path, Memory { colours: [], split: [] }, Ask { rows: 0, is_small: false, rules: rules_of(cx) }, mut shades, cx))
+}
+priv fn has_several(own: Breakdown) -> bool {
+    let count: u64 = 0
+    for part in own.parts { if part.parent is .None { count += 1; if count > 1 { return true } } }
+    false
 }
 priv fn foot_at(own: Breakdown, opened: Opened, level: Level) -> widget.core.Foot needs { value.missing.Met } {
     let spec = own.spec
