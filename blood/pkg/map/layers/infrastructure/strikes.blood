@@ -7,19 +7,68 @@ pub struct Strikes {
     pub impacts: Vec<map.models.Impact> = []
     /// Why impacts have no effect, in the Rust app's words: what the table lacks, then how many have no place.
     pub refused: Vec<str> = []
+    priv rows: Vec<u32> = []
+    priv ids: Vec<u64> = []
+    priv provinces: Vec<i64> = []
+    priv types: Vec<i64> = []
 }
+
+priv const STRUCK: map.hour.NumberColumn = map.hour.number(.NuclearStrikes, "province")
+priv const NUKE_TYPE: map.hour.NumberColumn = map.hour.number(.NuclearStrikes, "nuke_type")
+
+/// No cell of a column of unsigned numbers of 32 bits has it.
+const NO_NUMBER: i64 = -1
 
 pub fn Strikes.nothing() -> Strikes { Strikes {} }
 
 /// Not refused for a table that is missing: that stands in `refused`.
 ///
 /// A frame: the rows of a log, which the runner reads from the file at every hour. Spain has none.
-pub fn Strikes.build(mut out: Strikes, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn Strikes.build(mut out: Strikes, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.impacts.clear()
+    out.refused.clear()
+    let seen = given.hour.seen(.NuclearStrikes)?
+    match seen {
+        .Complete => {}
+        .Truncated { missing } => out.refused.push(map.models.strikes_cut_off(missing))
+        .Unavailable { reason } => {
+            out.refused.push(map.models.strikes_unavailable(reason))
+            return
+        }
+        .NotRead | .NotRecorded { .. } => {
+            out.refused.push("NuclearStrikes not recorded at this hour: impacts have no effect")
+            return
+        }
+    }
+    let strikes = given.hour.known(.NuclearStrikes)?
+    let rows = strikes.there(mut out.rows)
+    if rows.is_empty() { return }
+    low_keys(strikes, rows, mut out.ids)
+    let provinces = strikes.numbers(STRUCK)?.of_rows(rows, NO_NUMBER, mut out.provinces)
+    let types = strikes.numbers(NUKE_TYPE)?.of_rows(rows, NO_NUMBER, mut out.types)
+    let basis = given.world.basis()
+    let unplaced: u64 = 0
+    for at in 0..rows.len() {
+        if provinces[at] == NO_NUMBER || types[at] == NO_NUMBER { continue }
+        let province = provinces[at].to_u32()
+        if impact_place(basis, province) is .Some(place) { out.impacts.push(map.models.Impact.of(out.ids[at], province, types[at].to_u32(), place)) } else { unplaced += 1 }
+    }
+    out.impacts.sort_by { a, b => a.id.cmp(b.id) }
+    if map.models.strikes_unplaced(unplaced) is .Some(line) { out.refused.push(line) }
+}
 
 /// What the report of the map says about it: `refused`, each line with what it is about.
-pub fn Strikes.notes(made: Strikes, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+pub fn Strikes.notes(made: Strikes, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let notes = map.layers.run.Notes.nothing()
+    notes.first = ["Field Nuclear impact effects: $line" for line in made.refused]
+    notes
+}
 
 /// Where something that comes down on a province is shown, with the west, south, east and north end of the ground around it: at the place of a
 /// stack that stands still. None for a province without one or without pixels. The texts over the map (M8) and rockets (M10) ask it as well.
 /// Two looks into tables.
-pub fn impact_place(basis: map.world.Basis, province: u32) -> Option<([f32; 3], [f32; 4])> { sys.missing() }
+pub fn impact_place(basis: map.world.Basis, province: u32) -> Option<([f32; 3], [f32; 4])> {
+    let place = basis.stacks.at(province, map.base.STANDSTILL)?
+    let bounds = basis.province_box(province)?
+    .Some((place, bounds))
+}

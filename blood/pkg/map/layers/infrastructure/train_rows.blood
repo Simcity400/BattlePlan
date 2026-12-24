@@ -1,0 +1,421 @@
+/// What the plan of the supply trains asks of an hour's tables (Rust: trains/maker.rs, `PlanRows` with its `Census`).
+namespace map.layers.infrastructure
+
+priv const COUNTRY_SLOT: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+priv const COUNTRY_TAG: map.hour.ByteColumn = map.hour.bytes(.Countries, "tag")
+priv const FIRST_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "original_tag")
+priv const FIRST_REFERENCE: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "original_tag_reference")
+priv const CULTURE: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "graphical_culture")
+priv const LITERAL: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
+priv const HOLDER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const RESERVED_TAG: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "tag")
+priv const RESERVED_FIRST_TAG: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "original_tag")
+priv const RESERVED_REFERENCE: map.hour.NumberColumn = map.hour.number(.ReservedCountryNaming, "original_tag_reference")
+priv const NODE_PROVINCE: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "province")
+priv const NODE_KIND: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "kind")
+priv const NODE_FLAG: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "flag")
+priv const AVAILABLE: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "available")
+priv const CONSUMED: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "consumed")
+priv const PARENT: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "parent")
+priv const ROUTE_FROM: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "route_from")
+priv const ROUTE_TO: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "route_to")
+priv const BREAK_AFTER: map.hour.NumberColumn = map.hour.number(.SupplyNodes, "break_after")
+priv const NODE_PATH: map.hour.ByteColumn = map.hour.bytes(.SupplyNodes, "path")
+priv const NODE_COUNT: map.hour.NumberColumn = map.hour.number(.TrainInventory, "node_count")
+priv const ALLOCATIONS: map.hour.ByteColumn = map.hour.bytes(.TrainInventory, "allocations")
+priv const ACCESS: map.hour.ByteColumn = map.hour.bytes(.TrainInventory, "controller_access")
+priv const EQUIPMENT: map.hour.NumberColumn = map.hour.number(.VariantDefinitions, "equipment_token")
+priv const CREATOR: map.hour.NumberColumn = map.hour.number(.VariantDefinitions, "creator_link")
+priv const COOLDOWN: map.hour.NumberColumn = map.hour.number(.RailCooldowns, "cooldown_ticks")
+
+/// The game keeps the slot of a country in half a word. One beyond that belongs to a damaged recording, and no land is open to it.
+priv const MOST_COUNTRIES: u64 = 65536
+
+/// The tables of an hour as far as they were recorded.
+struct TrainTables {
+    /// Whether all seven are whole without which there is no plan.
+    are_whole: bool
+    looks_are_whole: bool
+    tokens_are_whole: bool
+    /// Why ReservedCountryNaming or Provinces is not whole.
+    no_reserved: Option<str>
+    no_provinces: Option<str>
+    countries: Option<map.hour.TableAt>
+    looks: Option<map.hour.TableAt>
+    tokens: Option<map.hour.TableAt>
+    provinces: Option<map.hour.TableAt>
+    reserved: Option<map.hour.TableAt>
+    nodes: Option<map.hour.TableAt>
+    inventory: Option<map.hour.TableAt>
+    variants: Option<map.hour.TableAt>
+    edges: Option<map.hour.TableAt>
+    cooldowns: Option<map.hour.TableAt>
+}
+
+priv const WITHOUT_ONE_NO_PLAN: [record.tables.Table; 7] = [.SupplyNodes, .TrainInventory, .VariantDefinitions, .RailEdges, .RailCooldowns, .ProvinceSupply, .NavalBases]
+
+/// Why a table is not whole, in the Rust app's words, or none when it is.
+fn why_not_whole(hour: map.hour.Hour, table: record.tables.Table) -> Option<str> { if (try hour.whole(table)) is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+
+fn TrainTables.of(hour: map.hour.Hour) -> TrainTables from { hour } fails { map.hour.Withheld } {
+    let are_whole = true
+    for table in WITHOUT_ONE_NO_PLAN { if hour.seen(table)? != .Complete { are_whole = false } }
+    TrainTables {
+        are_whole, looks_are_whole: hour.seen(.CountryAppearance)? == .Complete, tokens_are_whole: hour.seen(.LexicalTokens)? == .Complete
+        no_reserved: why_not_whole(hour, .ReservedCountryNaming), no_provinces: why_not_whole(hour, .Provinces)
+        countries: readable(hour, .Countries)?, looks: readable(hour, .CountryAppearance)?, tokens: readable(hour, .LexicalTokens)?, provinces: readable(hour, .Provinces)?
+        reserved: readable(hour, .ReservedCountryNaming)?, nodes: readable(hour, .SupplyNodes)?, inventory: readable(hour, .TrainInventory)?, variants: readable(hour, .VariantDefinitions)?
+        edges: readable(hour, .RailEdges)?, cooldowns: readable(hour, .RailCooldowns)?
+    }
+}
+
+/// A country by its number, with its slot and its row in Countries.
+@derive(Copy, Eq)
+priv struct TrainCountry { number: u32, slot: u32, row: u32 }
+
+/// What is gathered of the nodes of all countries before the plan asks. The room stays from hour to hour.
+struct TrainRoom {
+    /// By number, rising.
+    countries: Vec<TrainCountry>
+    /// By province the slots of the countries that have a node with an end of its own there. The groups are provinces of the map; `far`
+    /// has the province and the slot of those that the map does not know.
+    ends: map.reads.Buckets
+    far: Vec<(u32, u32)>
+    /// The index and the row of each node of `country`, by index.
+    own: Vec<(u32, u32)>
+    country: Option<u32>
+    has_unknown_kind: bool
+    has_unknown_country: bool
+    priv rows: Vec<u32>
+    priv keys: Vec<u64>
+    priv values: Vec<i64>
+    priv kinds: Vec<i64>
+}
+
+fn TrainRoom.nothing() -> TrainRoom { TrainRoom { countries: [], ends: map.reads.Buckets.new(), far: [], own: [], country: .None, has_unknown_kind: false, has_unknown_country: false, rows: [], keys: [], values: [], kinds: [] } }
+
+/// Reads the nodes of all countries. `provinces` is how many provinces the map has.
+fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinces: u64) fails { map.hour.Withheld } {
+    room.countries.clear()
+    room.far.clear()
+    room.own.clear()
+    room.has_unknown_kind = false
+    room.has_unknown_country = false
+    room.ends.begin()
+    if lent(tables.countries) is .Some(countries) {
+        let rows = countries.there(mut room.rows)
+        let slots = countries.numbers(COUNTRY_SLOT)?.of_rows(rows, NO_NUMBER, mut room.values)
+        for at in 0..rows.len() { if slots[at] != NO_NUMBER { room.countries.push(TrainCountry { number: countries.key(rows[at].to_u64()).low.to_u32(), slot: slots[at].to_u32(), row: rows[at] }) } }
+        room.countries.sort_by { a, b => a.number.cmp(b.number) }
+    }
+    room.country = room.first_of(ours)
+    // Without one of the seven tables nobody asks for the nodes.
+    if tables.are_whole && lent(tables.nodes) is .Some(nodes) {
+        let rows = nodes.there(mut room.rows)
+        low_keys(nodes, rows, mut room.keys)
+        let places = nodes.numbers(NODE_PROVINCE)?.of_rows(rows, 0, mut room.values)
+        let kinds = nodes.numbers(NODE_KIND)?.of_rows(rows, 0, mut room.kinds)
+        let held: Option<(u32, Option<u32>)> = .None
+        for at in 0..rows.len() {
+            let (country, index) = ((room.keys[at] >> 32).to_u32(), room.keys[at].to_u32())
+            if room.country == .Some(country) { room.own.push((index, rows[at])) }
+            // One that is only a bend in the way has no end.
+            if index & record.tables.domains.land.SupplyNodeRow.VERTEX != 0 { continue }
+            if kinds[at] > 5 {
+                room.has_unknown_kind = true
+                continue
+            }
+            if kinds[at] < 2 { continue }
+            // The nodes of a country stand together.
+            if !(held is .Some(known) && known.0 == country) { held = .Some((country, room.slot_of(country))) }
+            let slot: Option<u32> = if held is .Some(known) { known.1 } else { .None }
+            if slot is .Some(own) {
+                if places[at].to_u64() < provinces { room.ends.add(places[at].to_u32(), own) } else { room.far.push((places[at].to_u32(), own)) }
+            } else {
+                room.has_unknown_country = true
+            }
+        }
+        room.own.sort_by { a, b => a.0.cmp(b.0) }
+    }
+    room.ends.settle(provinces)
+}
+
+/// The slot that Countries gives a country, or none.
+priv fn TrainRoom.slot_of(room: TrainRoom, country: u32) -> Option<u32> {
+    let at = std.slice.partition_point(room.countries, { own => own.number < country })
+    if at < room.countries.len() && room.countries[at].number == country { .Some(room.countries[at].slot) } else { .None }
+}
+
+/// The lowest number of a country in a slot.
+priv fn TrainRoom.first_of(room: TrainRoom, slot: u32) -> Option<u32> {
+    for own in room.countries { if own.slot == slot { return .Some(own.number) } }
+    .None
+}
+
+/// The country in a slot, that with the highest number if several are.
+priv fn TrainRoom.last_of(room: TrainRoom, slot: u32) -> Option<TrainCountry> {
+    let last: Option<TrainCountry> = .None
+    for own in room.countries { if own.slot == slot { last = .Some(own) } }
+    last
+}
+
+/// Whether the country in a slot has a node with an end of its own in the province.
+priv fn TrainRoom.ends_in(room: TrainRoom, province: u32, slot: u32) -> bool {
+    if province.to_u64() + 1 < room.ends.first.len() { return room.ends.of(province.to_u64()).contains(slot) }
+    room.far.contains((province, slot))
+}
+
+/// The hour as `map.lines.TrainPlan.make` asks it.
+struct HourTrains {
+    tables: view TrainTables
+    room: view TrainRoom
+    viewer: view map.reads.Viewer
+    /// The two columns that are asked for every province of a way.
+    holders: Option<map.hour.Numbers>
+    cooldowns: Option<map.hour.Numbers>
+}
+
+fn HourTrains.of(tables: TrainTables, room: TrainRoom, viewer: map.reads.Viewer) -> HourTrains from { tables, room, viewer } fails { map.hour.Withheld } {
+    let rows = HourTrains { tables, room, viewer, holders: .None, cooldowns: .None }
+    if lent(tables.provinces) is .Some(own) { rows.holders = .Some(own.numbers(HOLDER)?) }
+    if lent(tables.cooldowns) is .Some(own) { rows.cooldowns = .Some(own.numbers(COOLDOWN)?) }
+    rows
+}
+
+/// The row with this key and what a column says there. `None` without such a row.
+priv fn number_at(table: Option<map.hour.TableAt>, column: map.hour.NumberColumn, key: u64) -> Option<Option<i64>> {
+    let .Some(own) = table else { return .None }
+    let .Some(row) = own.find(map_key(key)) else { return .None }
+    let cells = try own.numbers(column)
+    if cells is .Ok(numbers) { .Some(numbers.value(row)) } else { .Some(.None) }
+}
+
+/// The bytes that a row has, or none where it has no value.
+priv fn bytes_at(table: map.hour.TableAt, column: map.hour.ByteColumn, row: u64) -> Option<Vec<u8>> {
+    let room: Vec<u8> = []
+    let cells = try table.bytes(column)
+    let .Ok(own) = cells else { return .None }
+    if own.value(row, mut room) is .Some(bytes) { .Some(bytes.to_vec()) } else { .None }
+}
+
+/// A reference to a country as the recording has it.
+priv fn reference_at(table: map.hour.TableAt, column: map.hour.NumberColumn, row: u64) -> record.rows.Recorded<Option<i32>> {
+    let cells = try table.numbers(column)
+    let .Ok(numbers) = cells else { return .NotRecorded }
+    if numbers.value(row) is .Some(number) { return .Value(.Some(number.to_i32())) }
+    if numbers.state(row) == .Missing { .Value(.None) } else { .NotRecorded }
+}
+
+/// The first tag of a country as the recording has it.
+priv fn first_tag_at(table: map.hour.TableAt, column: map.hour.ByteColumn, row: u64) -> record.rows.Recorded<Option<Vec<u8>>> {
+    let .Some(bytes) = bytes_at(table, column, row) else { return .NotRecorded }
+    let read: Option<record.rows.Recorded<Option<Vec<u8>>>> = nested(bytes)
+    read ?? .NotRecorded
+}
+
+/// The number that a reference holds, or why nobody knows it. `what` says whose it is.
+priv fn known_reference(held: record.rows.Recorded<Option<i32>>, what: str) -> Result<i32, str> {
+    match held {
+        .NotRecorded => .Err("original tag reference of $what not recorded")
+        .Value(number) => if number is .Some(own) { .Ok(own) } else { .Err("original tag reference of $what capture refused") }
+    }
+}
+
+/// The one row that ReservedCountryNaming has.
+priv fn HourTrains.reserved_row(rows: HourTrains) -> Result<u64, str> {
+    if rows.tables.no_reserved is .Some(why) { return .Err("ReservedCountryNaming is unavailable this hour: $why") }
+    let only: Option<u64> = .None
+    if lent(rows.tables.reserved) is .Some(own) {
+        for row in 0..own.count {
+            if !own.holds(row) { continue }
+            if only is .Some(_) { return .Err(NO_SINGLETON) }
+            only = .Some(row)
+        }
+    }
+    if only is .Some(row) { .Ok(row) } else { .Err(NO_SINGLETON) }
+}
+
+priv const NO_SINGLETON: str = "ReservedCountryNaming has no singleton row for country zero"
+priv const CORE_TABLES: str = "the core tables Provinces, CountryLinks and Countries carry the political map itself, so this hour cannot be drawn"
+
+impl map.lines.TrainRows for HourTrains {
+    fn are_whole(rows: HourTrains) -> bool { rows.tables.are_whole }
+
+    fn first_country(rows: HourTrains, slot: u32) -> Option<u32> fails { map.hour.Withheld } { rows.room.first_of(slot) }
+
+    fn inventory(rows: HourTrains, country: u32, mut out: map.lines.TrainInventory) -> bool fails { map.hour.Withheld } {
+        let .Some(table) = lent(rows.tables.inventory) else { return false }
+        let .Some(row) = table.find(map_key(country.to_u64())) else { return false }
+        out.node_count = (table.numbers(NODE_COUNT)?.value(row) ?? 0).to_u32()
+        out.allocations.clear()
+        out.access.clear()
+        let .Some(held) = bytes_at(table, ALLOCATIONS, row) else { fail map.hour.withheld("TrainInventory.allocations is not recorded at the head") }
+        let at: u64 = 0
+        let read: Result<Vec<record.tables.domains.land.TrainAllocation>, record.Invalid> = try record.rows.Value.take(held, mut at)
+        match move read {
+            .Ok(allocations) => for own in allocations { out.allocations.push(own) }
+            .Err(refused) => fail map.hour.Withheld { why: refused.why.clone() }
+        }
+        if at != held.len() { fail map.hour.withheld("trailing bytes") }
+        let .Some(open) = bytes_at(table, ACCESS, row) else { fail map.hour.withheld("TrainInventory.controller_access is not recorded at the head") }
+        let from_: u64 = 0
+        let sparse: Result<record.tables.domains.land.SparseBytes, record.Invalid> = try record.rows.Value.take(open, mut from_)
+        match move sparse {
+            .Ok(own) => lay_out(own, mut out.access)
+            .Err(refused) => fail map.hour.Withheld { why: refused.why.clone() }
+        }
+        if from_ != open.len() { fail map.hour.withheld("trailing bytes") }
+        true
+    }
+
+    fn check(rows: HourTrains) fails { map.hour.Withheld } {
+        if rows.tables.no_provinces is .Some(why) { fail map.hour.Withheld { why: "$why; $CORE_TABLES" } }
+        if rows.room.has_unknown_kind { fail map.hour.withheld("SupplyNodes has an unknown node kind") }
+        if rows.room.has_unknown_country { fail map.hour.withheld("SupplyNodes country absent from Countries") }
+    }
+
+    fn nodes(rows: HourTrains, country: u32, mut out: map.lines.SupplyNodes) fails { map.hour.Withheld } {
+        out.nodes.clear()
+        out.paths.clear()
+        if rows.room.country != .Some(country) { fail map.hour.Withheld { why: "the supply nodes of country $country were not gathered" } }
+        let .Some(table) = lent(rows.tables.nodes) else { return }
+        let (provinces, kinds, flags) = (table.numbers(NODE_PROVINCE)?, table.numbers(NODE_KIND)?, table.numbers(NODE_FLAG)?)
+        let (available, consumed, parents) = (table.numbers(AVAILABLE)?, table.numbers(CONSUMED)?, table.numbers(PARENT)?)
+        let (starts, ends, breaks) = (table.numbers(ROUTE_FROM)?, table.numbers(ROUTE_TO)?, table.numbers(BREAK_AFTER)?)
+        let paths = table.bytes(NODE_PATH)?
+        let room: Vec<u8> = []
+        for own in rows.room.own {
+            let row = own.1.to_u64()
+            let first = out.paths.len().to_u32()
+            if paths.value(row, mut room) is .Some(path) { for at in 0..path.len() / 4 { out.paths.push(std.bytes.load_u32_le(path, 4 * at)) } }
+            out.nodes.push(map.lines.SupplyNode {
+                index: own.0, province: (provinces.value(row) ?? 0).to_u32(), kind: (kinds.value(row) ?? 0).to_u32(), flag: (flags.value(row) ?? 0).to_u8()
+                available: available.value(row) ?? 0, consumed: consumed.value(row) ?? 0, parent: (parents.value(row) ?? 0).to_i32()
+                route_from: (starts.value(row) ?? 0).to_u16(), route_to: (ends.value(row) ?? 0).to_u16(), break_after: (breaks.value(row) ?? 0).to_u8()
+                first, count: out.paths.len().to_u32() - first
+            })
+        }
+    }
+
+    fn variant(rows: HourTrains, id: u64) -> Option<(u32, u32)> {
+        let .Some(equipment) = number_at(rows.tables.variants, EQUIPMENT, id) else { return .None }
+        let creator = number_at(rows.tables.variants, CREATOR, id) ?? .None
+        .Some(((equipment ?? 0).to_u32(), (creator ?? 0).to_u32()))
+    }
+
+    fn token(rows: HourTrains, token: u32) -> Result<str, str> {
+        if token == 0 { return .Err(content.tables.table_access.TokenError.Rejected.text()) }
+        let unknown = if rows.tables.tokens_are_whole { content.tables.table_access.TokenError.Absent(token) } else { content.tables.table_access.TokenError.Missing(token) }
+        let .Some(table) = lent(rows.tables.tokens) else { return .Err(unknown.text()) }
+        let .Some(row) = table.find(map_key(token.to_u64())) else { return .Err(unknown.text()) }
+        let written = bytes_at(table, LITERAL, row) ?? [0u8]
+        if written.contains(0) || !std.bytes.is_valid_utf8(written) { return .Err(content.tables.table_access.TokenError.NotText(token).text()) }
+        .Ok(std.text.from_utf8_lossy(written))
+    }
+
+    fn emits(rows: HourTrains, parent: u32, province: u32) -> bool fails { map.hour.Withheld } {
+        let source = rows.has_end(parent)?
+        let destination = rows.has_end(province)?
+        source && destination
+    }
+
+    fn allows(rows: HourTrains, province: u32, access: [u8]) -> bool {
+        let .Some(held) = rows.holder_of(province) else { return false }
+        if lent(rows.tables.cooldowns) is .Some(closed) && closed.find(map_key(province.to_u64())) is .Some(row) && rows.cooldowns is .Some(ticks) && (ticks.value(row) ?? 0) > 0 { return false }
+        let slot: Option<u32> = if held == 0 { .Some(0) } else { rows.viewer.slot(held) }
+        if slot is .Some(own) { own.to_u64() < access.len() && access[own.to_u64()] != 0 } else { false }
+    }
+
+    fn has_rail(rows: HourTrains, one: u32, other: u32) -> bool {
+        let .Some(edges) = lent(rows.tables.edges) else { return false }
+        edges.find(pair_key(one, other)) is .Some(_) || edges.find(pair_key(other, one)) is .Some(_)
+    }
+
+    fn slot(rows: HourTrains, number: u32) -> Option<u32> { rows.viewer.slot(number) }
+
+    fn country(rows: HourTrains, slot: u32) -> Option<(u32, Vec<u8>)> {
+        let .Some(last) = rows.room.last_of(slot) else { return .None }
+        let .Some(table) = lent(rows.tables.countries) else { return .None }
+        .Some((last.number, bytes_at(table, COUNTRY_TAG, last.row.to_u64()) ?? []))
+    }
+
+    fn looks(rows: HourTrains, country: u32) -> Option<map.lines.CreatorLooks> {
+        let .Some(table) = lent(rows.tables.looks) else { return .None }
+        let .Some(row) = table.find(map_key(country.to_u64())) else { return .None }
+        .Some(map.lines.CreatorLooks { original_tag_reference: reference_at(table, FIRST_REFERENCE, row), original_tag: first_tag_at(table, FIRST_TAG, row), graphical_culture: bytes_at(table, CULTURE, row) ?? [] })
+    }
+
+    fn looks_are_whole(rows: HourTrains) -> bool { rows.tables.looks_are_whole }
+
+    fn reference(rows: HourTrains, slot: u32) -> Result<i32, str> {
+        if slot == 0 {
+            let row = match rows.reserved_row() {
+                .Ok(own) => own
+                .Err(why) => return .Err(why.clone())
+            }
+            let reserved: record.rows.Recorded<Option<i32>> = .NotRecorded
+            if lent(rows.tables.reserved) is .Some(own) { reserved = reference_at(own, RESERVED_REFERENCE, row) }
+            return match known_reference(reserved, "reserved country naming") {
+                .Ok(number) => .Ok(std.num.max(number, 0))
+                .Err(why) => .Err(why.clone())
+            }
+        }
+        // The countries are whole, or nobody could say who looks at the map.
+        let .Some(last) = rows.room.last_of(slot) else { return .Err("country slot $slot has no Countries row") }
+        let held: Option<record.rows.Recorded<Option<i32>>> = .None
+        if lent(rows.tables.looks) is .Some(table) && table.find(map_key(last.number.to_u64())) is .Some(row) { held = .Some(reference_at(table, FIRST_REFERENCE, row)) }
+        let .Some(own) = held else { return .Err(if rows.tables.looks_are_whole { "country slot $slot has no CountryAppearance row" } else { "CountryAppearance is incomplete this hour: country slot $slot is unknown" }) }
+        match known_reference(own, "country appearance") {
+            .Ok(number) => .Ok(if number > 0 { number } else { last.number.to_i32() })
+            .Err(why) => .Err(why.clone())
+        }
+    }
+
+    fn reserved_tag(rows: HourTrains) -> Result<str, str> {
+        let row = match rows.reserved_row() {
+            .Ok(own) => own
+            .Err(why) => return .Err(why.clone())
+        }
+        let .Some(table) = lent(rows.tables.reserved) else { return .Err(NO_SINGLETON) }
+        let number: i32 = 0
+        match reference_at(table, RESERVED_REFERENCE, row) {
+            .NotRecorded => return .Err("ReservedCountryNaming.original_tag_reference not recorded")
+            .Value(own) => if own is .Some(held) { number = held } else { return .Err("ReservedCountryNaming.original_tag_reference capture refused") }
+        }
+        let written: Vec<u8> = []
+        if number > 0 {
+            match first_tag_at(table, RESERVED_FIRST_TAG, row) {
+                .NotRecorded => return .Err("ReservedCountryNaming.original_tag not recorded")
+                .Value(own) => if own is .Some(tag) { written = tag.clone() } else { return .Err("ReservedCountryNaming.original_tag capture refused") }
+            }
+        } else {
+            written = bytes_at(table, RESERVED_TAG, row) ?? []
+        }
+        if !std.bytes.is_valid_utf8(written) { return .Err("reserved original-or-own tag is not UTF-8") }
+        .Ok(std.text.from_utf8_lossy(written))
+    }
+}
+
+/// The number of whoever holds a province, 0 where nobody is recorded. None for a province without a row.
+priv fn HourTrains.holder_of(rows: HourTrains, province: u32) -> Option<u32> {
+    let .Some(table) = lent(rows.tables.provinces) else { return .None }
+    let .Some(row) = table.find(map_key(province.to_u64())) else { return .None }
+    if rows.holders is .Some(numbers) { .Some((numbers.value(row) ?? 0).to_u32()) } else { .Some(0) }
+}
+
+/// Whether the country that holds a province has a node with an end of its own there.
+priv fn HourTrains.has_end(rows: HourTrains, province: u32) -> bool fails { map.hour.Withheld } {
+    let .Some(holder) = rows.holder_of(province) else { fail map.hour.withheld("supply fallback endpoint absent from Provinces") }
+    let .Some(slot) = rows.viewer.slot(holder) else { fail map.hour.withheld("supply fallback controller absent from CountryLinks") }
+    rows.room.ends_in(province, slot)
+}
+
+/// Lays the bytes out one behind another, as far as countries have slots.
+priv fn lay_out(sparse: record.tables.domains.land.SparseBytes, mut out: Vec<u8>) {
+    let most = std.num.min(sparse.len.to_u64(), MOST_COUNTRIES)
+    for run in sparse.runs {
+        if run.start.to_u64() >= most { break }
+        while out.len() < run.start.to_u64() { out.push(0) }
+        for own in run.bytes { if out.len() < most { out.push(own) } }
+    }
+}

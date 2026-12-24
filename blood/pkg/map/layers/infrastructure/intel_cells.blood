@@ -7,21 +7,206 @@ namespace map.layers.infrastructure
 /// How many pixels of the map a cell is wide and high.
 pub const INTEL_CELL: u32 = 6
 
+const CELL_PIXELS: u32 = 36
+
 /// What it holds of the game's files, and on the card.
 pub struct IntelCells {
     /// How many cells lie side by side, and in how many rows.
     pub grid: [u32; 2]
     /// One more than the greatest number of a province.
     pub provinces: u32
+    land: CellLand
+    /// `CellLand.offsets` and `.entries`.
+    buffers: Vec<wgpu.Buffer>
+    program: map.base.Program
 }
 
-pub fn IntelCells.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> IntelCells needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// The land provinces of each cell, the southern row first.
+struct CellLand {
+    /// For each cell where its provinces begin in `entries`, and where the last ones end.
+    offsets: Vec<u32>
+    /// A province with how many of the cell's pixels it has: in one word, or in two when the map has more provinces than half a word can count.
+    entries: Vec<u32>
+    is_wide: bool
+    /// How many entries there are.
+    count: u32
+}
+
+pub fn IntelCells.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> IntelCells needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let provinces = greatest_province(basis.provinces) + 1
+    let land = CellLand.of(basis.provinces, provinces > 65536)?
+    let program = map.base.Program.open(given.card, "intel fog compute", FOG, "main", [
+        map.base.compute_slot(0, .Uniform { size: 32, moves: false }), map.base.compute_slot(1, .Storage { size: 4, moves: false }), map.base.compute_slot(2, .Storage { size: 4, moves: false })
+        map.base.compute_slot(3, .Storage { size: 4, moves: false }), map.base.compute_slot(4, map.base.STORED_TEXELS)
+    ])?
+    let cells = IntelCells { grid: grid_of(basis.provinces), provinces, land, buffers: [], program }
+    errdefer cells.release()
+    cells.buffers.push(uploads.buffer(given.card, "intel fog offsets", map.ground.bytes_of_words(cells.land.offsets), wgpu.BufferUsage.STORAGE)?)
+    cells.buffers.push(uploads.buffer(given.card, "intel fog land", map.ground.bytes_of_words(cells.land.entries), wgpu.BufferUsage.STORAGE)?)
+    cells
+}
 
 /// None of the game's shaders draws it.
 pub fn IntelCells.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
-pub fn IntelCells.release(part: IntelCells) needs { wgpu.Gpu } { sys.missing() }
+pub fn IntelCells.release(part: IntelCells) needs { wgpu.Gpu } {
+    for buffer in part.buffers { buffer.release() }
+    part.program.release()
+}
+
+priv fn grid_of(provinces: content.map.MapData) -> [u32; 2] { [provinces.width / INTEL_CELL, provinces.height / INTEL_CELL] }
+
+/// Of those that the files define and those that the picture shows.
+fn greatest_province(provinces: content.map.MapData) -> u32 {
+    let greatest: u32 = 0
+    provinces.definitions.for_each { id, _ => greatest = std.num.max(greatest, id) }
+    for id in provinces.province_ids { greatest = std.num.max(greatest, id) }
+    greatest
+}
+
+fn CellLand.of(provinces: content.map.MapData, is_wide: bool) -> CellLand fails { content.Failure } {
+    let (width, height) = (provinces.width.to_u64(), provinces.height.to_u64())
+    let ids: [u32] = provinces.province_ids
+    if width == 0 || height == 0 || width * height != ids.len() { fail content.Failure.invalid("the province image is ${provinces.width}x${provinces.height} but carries ${ids.len()} ids") }
+    let is_land: Vec<bool> = []
+    provinces.definitions.for_each { id, own =>
+        while is_land.len() <= id.to_u64() { is_land.push(false) }
+        is_land[id.to_u64()] = own.kind == .Land
+    }
+    let grid = grid_of(provinces)
+    let (across, down, side) = (grid[0].to_u64(), grid[1].to_u64(), INTEL_CELL.to_u64())
+    let out = CellLand { offsets: Vec.with_capacity(across * down + 1), entries: Vec.with_capacity(across * down), is_wide, count: 0 }
+    out.offsets.push(0)
+    for z in 0..down {
+        // The picture begins in the north, the cells in the south.
+        let row = (height - 1 - z * side) * width
+        for x in 0..across {
+            let first = row + x * side
+            if is_one_province(ids, first, width) {
+                if holds_land(is_land, ids[first]) { out.add(ids[first], CELL_PIXELS) }
+            } else {
+                out.add_mixed(ids, is_land, first, width)
+            }
+            out.offsets.push(out.count)
+        }
+    }
+    // A buffer without anything in it is none.
+    if out.entries.is_empty() { out.entries.push(0) }
+    out
+}
+
+@inline
+priv fn holds_land(is_land: [bool], province: u32) -> bool { province.to_u64() < is_land.len() && is_land[province.to_u64()] }
+
+/// Whether all pixels of the cell lie in one province. `first` is its south-western pixel, the rows above it stand before it.
+priv fn is_one_province(ids: [u32], first: u64, width: u64) -> bool {
+    let same = std.simd.u32x4.splat(ids[first])
+    for up in 0..INTEL_CELL.to_u64() {
+        let at = first - up * width
+        if !((std.simd.u32x4.load_slice(ids, at) == same) & (std.simd.u32x4.load_slice(ids, at + 2) == same)).all() { return false }
+    }
+    true
+}
+
+priv fn CellLand.add(mut land: CellLand, province: u32, pixels: u32) {
+    if land.is_wide {
+        land.entries.push(province)
+        land.entries.push(pixels)
+    } else {
+        land.entries.push(province | pixels << 16)
+    }
+    land.count += 1
+}
+
+/// A cell with several provinces.
+priv fn CellLand.add_mixed(mut land: CellLand, ids: [u32], is_land: [bool], first: u64, width: u64) {
+    let found: [u32; 36] = [0u32; 36]
+    let pixels: [u32; 36] = [0u32; 36]
+    let count: u64 = 0
+    for up in 0..INTEL_CELL.to_u64() {
+        for column in 0..INTEL_CELL.to_u64() {
+            let id = ids[first - up * width + column]
+            if !holds_land(is_land, id) { continue }
+            let at: u64 = 0
+            while at < count && found[at] != id { at += 1 }
+            if at == count {
+                found[at] = id
+                count += 1
+            }
+            pixels[at] = pixels[at] + 1
+        }
+    }
+    for at in 0..count { land.add(found[at], pixels[at]) }
+}
+
+/// The fog on a cell: 0 where all its land is seen in full, and where there is none.
+fn CellLand.fog(land: CellLand, cell: u64, intel: Intel) -> u8 {
+    let seen: u32 = CELL_PIXELS * 255
+    for at in land.offsets[cell].to_u64()..land.offsets[cell + 1].to_u64() {
+        let province = if land.is_wide { land.entries[at * 2] } else { land.entries[at] & 0xffff }
+        let pixels = if land.is_wide { land.entries[at * 2 + 1] } else { land.entries[at] >> 16 }
+        seen -= pixels * (255 - intel.province(province).to_u32())
+    }
+    (255 - seen / CELL_PIXELS).to_u8()
+}
 
 /// How thick the fog on a cell is when `intel` is the hour's: the same sum as on the card, 0 for none. The southern row comes first.
-pub fn IntelCells.cell(cells: IntelCells, cell: u64, intel: Intel) -> u8 { sys.missing() }
+pub fn IntelCells.cell(cells: IntelCells, cell: u64, intel: Intel) -> u8 { if intel.is_drawn { cells.land.fog(cell, intel) } else { 0 } }
+
+/// How many cells there are.
+fn IntelCells.count(cells: IntelCells) -> u64 { cells.grid[0].to_u64() * cells.grid[1].to_u64() }
+
+const FOG: str = "
+struct FogParams {
+    grid_width: u32,
+    grid_height: u32,
+    provinces: u32,
+    packed_entries: u32,
+    fog_drawn: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+}
+
+@group(0) @binding(0) var<uniform> p: FogParams;
+@group(0) @binding(1) var<storage, read> offsets: array<u32>;
+@group(0) @binding(2) var<storage, read> entries: array<u32>;
+@group(0) @binding(3) var<storage, read> seen: array<u32>;
+@group(0) @binding(4) var out_tex: texture_storage_2d<rgba8unorm, write>;
+
+fn seen_byte(prov: u32) -> u32 {
+    if prov >= p.provinces {
+        return 255u;
+    }
+    return (seen[prov >> 2u] >> ((prov & 3u) * 8u)) & 255u;
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= p.grid_width || gid.y >= p.grid_height {
+        return;
+    }
+    var fog: u32 = 0u;
+    if p.fog_drawn != 0u {
+        let cell = gid.y * p.grid_width + gid.x;
+        var sum: u32 = 36u * 255u;
+        let end = offsets[cell + 1u];
+        for (var i: u32 = offsets[cell]; i < end; i = i + 1u) {
+            var prov: u32 = 0u;
+            var pixels: u32 = 0u;
+            if p.packed_entries != 0u {
+                prov = entries[i] & 65535u;
+                pixels = entries[i] >> 16u;
+            } else {
+                prov = entries[i * 2u];
+                pixels = entries[i * 2u + 1u];
+            }
+            sum = sum - pixels * (255u - seen_byte(prov));
+        }
+        fog = 255u - sum / 36u;
+    }
+    textureStore(out_tex, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(0.0, 0.0, 0.0, f32(fog) / 255.0));
+}
+"
