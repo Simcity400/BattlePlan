@@ -5,6 +5,9 @@ namespace parity_r2
 priv const HOURS: [i32; 6] = [std.i32.MIN, -1, 0, 43_808_760, 60_759_361, std.i32.MAX]
 priv const AMOUNTS: [i64; 11] = [std.i64.MIN, std.i64.MIN + 1, -123_456_789, -1, 0, 1, 49_999, 50_000, 100_000, 9_876_543_210, std.i64.MAX]
 
+/// Why there are no parts of a demand.
+priv const MISSING: [Option<str>; 2] = [.None, .Some("nobody read them")]
+
 /// The answers so far, and where the rows lie.
 struct Facts { folder: str, text: str, count: u64 }
 
@@ -92,6 +95,7 @@ fn differences(f: Facts, name: str, mut seen: Seen) needs { std.sys.Fs } fails {
         if mine[i] == theirs[i] { continue }
         wrong += 1
         let question = theirs[i].split("=")[0].clone()
+        if theirs[i].contains("=Err[") || mine[i].contains("=Err[") { question = "$question, ${readable(theirs[i])} but ${readable(mine[i])}" }
         let before: u64 = 0
         if asked.get_view(question) is .Some(times) { before = times.to_owned() }
         asked.insert(question, before + 1)
@@ -101,6 +105,18 @@ fn differences(f: Facts, name: str, mut seen: Seen) needs { std.sys.Fs } fails {
     if mine.len() != theirs.len() { wrong += 1 }
     seen.said.push_str("$name: ${f.count} answers of functions, $wrong differ\n")
     seen.differ += wrong
+}
+
+/// The words of a refusal, which the answers hold as numbers. Any other answer is its first letters.
+priv fn readable(answer: str) -> str {
+    let parts = answer.split("=Err[")
+    if parts.len() < 2 { return std.text.from_utf8_lossy(std.bytes.of_str(answer).view_of()[..std.num.min(answer.len(), 60)]) }
+    let words: Vec<u8> = []
+    for number in parts[1].split(",") {
+        let letter: Option<u32> = try std.num.parse_u32(number)
+        if letter is .Some(own) { words.push(own.to_u8()) }
+    }
+    std.text.from_utf8_lossy(words)
 }
 
 priv fn air(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
@@ -167,6 +183,11 @@ priv fn economy(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.s
     for flags in 0u64..64 { f.say("domain", record.tables.domains.economy.EquipmentDomain.of((flags << 1) | (flags >> 5)).flags()) }
     let fuels: Vec<record.tables.domains.economy.CountryFuelRow> = drawn(f, "CountryFuel")?
     for row in fuels {
+        for missing in MISSING {
+            let again: Vec<record.tables.domains.economy.CountryFuelRow> = [row.clone()]
+            record.tables.domains.economy.assemble_demand_parts(mut again, [], missing.clone())
+            f.say("demand missing", again[0].demand)
+        }
         if row.award_day is .Value(day) { award(mut f, row.country, day) }
         if row.demand is .Value(read) { demand(mut f, row.country, read)? }
     }
@@ -290,11 +311,11 @@ priv fn demand(mut f: Facts, country: u32, whole: record.tables.domains.economy.
         .Ok((read, parts)) => {
             f.say("demand read", read)
             f.say("demand parts", parts)
-            for n in [parts.len(), parts.len() / 2] {
+            for at in 0u64..3 {
                 let row: record.tables.domains.economy.CountryFuelRow = record.rows.Row.blank(uint.U128.from_u64(country.to_u64()))
                 row.demand = .Value(read.clone())
                 let again: Vec<record.tables.domains.economy.CountryFuelRow> = [row]
-                record.tables.domains.economy.assemble_demand_parts(mut again, parts[..n], .None)
+                record.tables.domains.economy.assemble_demand_parts(mut again, parts[..if at == 1 { parts.len() / 2 } else { parts.len() }], if at == 2 { MISSING[1].clone() } else { .None })
                 f.say("demand assembled", again[0].demand)
             }
         }

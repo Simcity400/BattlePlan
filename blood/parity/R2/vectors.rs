@@ -3152,6 +3152,11 @@ fn facts_economy(out: &mut Out, f: &mut Facts) {
             }
         }
     }) {
+        for parts in [Ok(&[][..]), Err("nobody read them")] {
+            let mut again = [row.clone()];
+            assemble_demand_parts(&mut again, parts);
+            f.say("demand missing", again[0].demand.clone());
+        }
         if let Recorded::Value(day) = row.award_day {
             for hour in HOURS { f.say("award hour", day.last_hour.at(hour)); f.say("award splittable", day.splittable(hour)) }
             let hour = day.last_hour.at(60_759_361);
@@ -3166,9 +3171,9 @@ fn facts_economy(out: &mut Out, f: &mut Facts) {
                 Ok((read, parts)) => {
                     f.say("demand read", read.clone());
                     f.say("demand parts", parts.clone());
-                    for n in [parts.len(), parts.len() / 2] {
+                    for parts in [Ok(&parts[..]), Ok(&parts[..parts.len() / 2]), Err("nobody read them")] {
                         let mut again = [CountryFuelRow { country: row.country, demand: Recorded::Value(read.clone()), ..Default::default() }];
-                        assemble_demand_parts(&mut again, Ok(&parts[..n]));
+                        assemble_demand_parts(&mut again, parts);
                         f.say("demand assembled", again[0].demand.clone());
                     }
                 }
