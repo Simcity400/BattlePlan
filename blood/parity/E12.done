@@ -1,8 +1,8 @@
-commit     @COMMIT@, with the joined branch f9f36cf7ca merged (E2 to E8, Z6, R1). The readers have not changed since 4a543be37c
-reference  blood/E12-reference @REF@: 7509c46346, the player of blood/Z6-recorder and the example e12 of trace-replay, built on Boat.
+commit     5d6e5cf1cb, with the joined branch c068015f28 merged (E2 to E8, Z6, R1). After it only this record has changed
+reference  blood/E12-reference edc9856d9f: 7509c46346, the player of blood/Z6-recorder and the example e12 of trace-replay, built on Boat.
            The four Rust crates are the same there as in this branch
 compiler   the pin of blood/toolchain/pin.toml; the judged program is built with FRESH=1. The patched compiler (PATCHED=1) checks
-           everything and passes the 135 tests
+           everything and passes the 137 tests
 game       1.20.2.1, the build of today
 reader     two independent reviews; what they found is closed below. Nobody has read the last repairs yet
 
@@ -13,18 +13,21 @@ python blood/apps/parity/E12/compare.py OUT hoi4.exe paused.trace 1 --ship --see
 the same with --seeds 100 --rate 1500
     243409 lines of 101 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 5
 python blood/apps/parity/E12/compare.py OUT hoi4.exe paused.trace 1 --ship --made-seeds 6
-    @PLANTS@
-each addition @SEEDS@
+    507320 lines of 85 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 1
+each addition damaged 120 times, organisations 60 times (e12-work/boat-seeds.sh), at ac9173f760: 6107 thousand lines of 1398 hours,
+    0 places differ; refused by both, with another reason: 11. At one of the later seeds of organisations the Rust program sizes a list
+    by a torn number and is killed for its memory, so those are not compared
 python blood/apps/parity/E12/sites.py
     names that other crates use: 163, of them numbers: 83, of them sites and lists of addresses: 12
     sites: 0 differ
-The comparisons ran on our Boat machines (Wine), each side as its own program and `compare.py --only judge` over both outputs. The
-day and the two runs with damage are of 613f70e697; since then only the additions and tests have changed.
+The comparisons ran on our Boat machines (Wine), each side as its own program and `compare.py --only judge` over both outputs.
 
 "With another reason": both refuse the table, and only the words differ. For origins (six of the seven) one unreadable byte is
 enough: Rust asks for the distance of the first bucket of a state's country modifiers in a batch and has words of its own for it,
 Blood asks through engine.world. In the seventh, organisations of seed 39, two things are broken and each side meets another one
-first. It counts only when nothing else on the line differs, and never for `offered`, whose reason the collector acts on.
+first; so it is with the agreements of lend-lease and the two opinions of the last runs. It counts only when nothing else on the line
+differs, and never for `offered`, whose reason the collector acts on. A refusal that one side leaves out, because its line stands in
+the undamaged hour already, counts only when both sides came to as many lines and that hour has one such line.
 
 What the first review found, and what would find it now:
 - lend-lease terms and two dates were missing: ported, with a test and comparison lines. sites.py names everything that product code
@@ -57,13 +60,15 @@ mistake. So these columns, which hold one value only in the additions, rest on t
 - agreements and lend-lease always from the first country; schedules: whether nothing is allowed;
 - the defines and words that production is worked out from (`context`): each a number of its own that no other cell has.
 
-wrong values: 27 in this round. 17 are what the second reviewer had put in unnoticed, 5 in the new buffers, 5 ask for room by a torn
-count. Each failed the test of its rule. @WRONG@ In the scripts of sites.py another 4, all found.
+wrong values: 29 in this round, all found. 17 are the second reviewer's, which nothing had noticed: each failed the test of its rule.
+5 are in the new buffers: four failed a test, one of them only after a test with more than one upgrade was added; the fifth was put
+into the comparison alone. 7 ask for room by a torn number, one in each of the 7 tests of that. 11 of the first two kinds were also put
+into the program: the comparison found all of them, two only after the additions had guests at the borders and 70 agreements.
+Another 4 in what sites.py had skipped, all found.
 Of the first two rounds, 45 and 32, all were found then; they were not put in again.
 
-tests: 135 of 135 on Boat, plain and with the patched compiler; 134 of them also with BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic
-(the last one tests plain numbers).
-torn counts: 6 tests set the number of each of 49 lists to four million; no reader asks for more than 4 MB then.
+tests: 137 of 137 on Boat: plain, with the patched compiler, with BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic.
+torn counts: 7 tests set the numbers of 72 lists, maps and texts to four million, one at a time; no reader asks for more than 4 MB then.
 lint of the folder: ends with 0. A lint of everything ends with 1 for 8 warnings in apps/parity/D1, which came with the joined branch.
 fields.py --folders production: 231 fields looked at, 8 types and 19 quotes compared, 0 wrong.
 public functions: 81, each is called by a test or by the comparison but RailwayBuildingRow.is_whole, which the walk itself calls.
