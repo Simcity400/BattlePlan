@@ -172,6 +172,7 @@ group = "open"
 warm = 0
 goal_ms = 1000
 at = 95
+inputs = 1
 times = "from Load to the third settling in a row, with nothing left to work out"
 now = "In Blood: the reader's part, opening the file and reading an hour (z8 2001 and 2002). In Rust: all of it"
 blood_now = false
@@ -180,6 +181,7 @@ blood_now = false
 name = "dashboard_load_cold"
 group = "page"
 warm = 0
+inputs = 1
 times = "page A for the first time after release-caches, until every visible widget shows the hour"
 fault = "the later code takes 136 ms where the baseline has 58 (slow-operations.md 2)"
 blood_now = false
@@ -188,6 +190,7 @@ blood_now = false
 name = "dashboard_page_switch_cold"
 group = "page"
 warm = 0
+inputs = 1
 times = "page B for the first time after release-caches"
 fault = "the later code takes 578 to 780 ms where the baseline has 58"
 blood_now = false
@@ -195,6 +198,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_page_switch_warm"
 group = "page"
+inputs = 1
 times = "back to page A"
 fault = "one sample a run; ours takes at least 20"
 blood_now = false
@@ -203,12 +207,14 @@ blood_now = false
 name = "dashboard_seek_cold_p50"
 group = "page"
 warm = 0
+inputs = 3
 times = "hours 0.15, 0.5 and 0.85 of the campaign on page A, release-caches before each"
 blood_now = false
 
 [[operation]]
 name = "dashboard_seek_warm_p50"
 group = "page"
+inputs = 3
 times = "the same three hours again"
 fault = "35 to 45 ms of it is the app's own limit for waiting on answers (dashboard_pass.rs:263)"
 blood_now = false
@@ -217,6 +223,7 @@ blood_now = false
 name = "dashboard_play_start_cold"
 group = "play"
 warm = 0
+inputs = 1
 times = "the first frame after Play at speed 5, after release-caches"
 fault = "one sample a run"
 blood_now = false
@@ -224,6 +231,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_play_start_warm"
 group = "play"
+inputs = 1
 times = "the first frame after Play at speed 5"
 fault = "one sample a run"
 blood_now = false
@@ -231,6 +239,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_play_frame_p50"
 group = "play"
+inputs = 120
 times = "frames of two seconds at speed 5, sixty a second"
 fault = "timed whatever they show: 120 of 121 had a widget behind; most of it is the card waking up after 14 ms of rest"
 blood_now = false
@@ -239,6 +248,7 @@ blood_now = false
 name = "dashboard_play_frame_p95"
 group = "play"
 at = 95
+inputs = 120
 times = "the same frames, the 95th percentile"
 blood_now = false
 
@@ -246,6 +256,7 @@ blood_now = false
 name = "dashboard_scroll_cold_p50"
 group = "page_frame"
 warm = 0
+inputs = 6
 times = "six notches down, release-caches before the first only"
 fault = "five of the six samples are warm"
 beside = "the first notch alone, release-caches before each"
@@ -255,6 +266,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_scroll_warm_p50"
 group = "page_frame"
+inputs = 6
 times = "six notches up"
 now = "In Blood: drawing one page's sheets (D2's main.blood) against scene-render"
 blood_now = false
@@ -263,6 +275,7 @@ blood_now = false
 name = "dashboard_zoom_cold_p50"
 group = "page_frame"
 warm = 0
+inputs = 5
 times = "five notches in on the first chart, release-caches before the first only"
 fault = "four of the five samples are warm"
 beside = "the first notch alone"
@@ -271,6 +284,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_zoom_warm_p50"
 group = "page_frame"
+inputs = 5
 times = "five notches out on the same chart"
 blood_now = false
 
@@ -278,6 +292,7 @@ blood_now = false
 name = "dashboard_pan_cold_p50"
 group = "page_frame"
 warm = 0
+inputs = 6
 times = "six steps of a drag inside the chart, release-caches before the first only"
 fault = "five of the six samples are warm"
 beside = "the first step alone"
@@ -286,6 +301,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_pan_warm_p50"
 group = "page_frame"
+inputs = 6
 times = "six steps back"
 blood_now = false
 
@@ -293,6 +309,7 @@ blood_now = false
 name = "dashboard_drag_cold_p50"
 group = "page_drag"
 warm = 0
+inputs = 6
 times = "one frame for each of six jumps over the campaign, forward, after release-caches"
 fault = "timed whatever it shows (0 to 17 percent exact), and up to 8.7 ms of it is the app's own limit for waiting (dashboard_pass.rs:323)"
 beside = "the time until Rust's exact picture"
@@ -301,6 +318,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_drag_warm_p50"
 group = "page_drag"
+inputs = 6
 times = "the same six jumps again"
 fault = "as the cold one"
 beside = "the time until Rust's exact picture"
@@ -309,6 +327,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_drag_settle"
 group = "page_drag"
+inputs = 4
 times = "from letting go until every visible widget shows the hour, the slowest of four sweeps"
 blood_now = false
 
@@ -316,6 +335,7 @@ blood_now = false
 name = "dashboard_hover_cold_p50"
 group = "page_frame"
 warm = 0
+inputs = 4
 times = "the pointer onto a mark of four widgets until a card shows, release-caches before each"
 fault = "a sleep of 1 ms and a whole turn lie between the first turn and the second"
 blood_now = false
@@ -323,6 +343,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_hover_warm_p50"
 group = "page_frame"
+inputs = 4
 times = "the same without release-caches"
 fault = "as the cold one"
 blood_now = false
@@ -331,6 +352,7 @@ blood_now = false
 name = "dashboard_expand_cold"
 group = "page"
 warm = 0
+inputs = 1
 times = "the first widget fills the window, after release-caches"
 fault = "one sample a run; a sleep of 1 ms between turns"
 blood_now = false
@@ -338,6 +360,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_expand_warm"
 group = "page"
+inputs = 1
 times = "the same again"
 fault = "one sample a run; a sleep of 1 ms between turns"
 blood_now = false
@@ -346,6 +369,7 @@ blood_now = false
 name = "dashboard_drill_cold"
 group = "page"
 warm = 0
+inputs = 1
 times = "a click on a mark until its widget shows the steps below it, after release-caches; a click is two whole turns"
 fault = "one sample a run; a sleep of 1 ms between turns"
 blood_now = false
@@ -353,6 +377,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_drill_warm"
 group = "page"
+inputs = 1
 times = "the same again"
 fault = "one sample a run; a sleep of 1 ms between turns"
 blood_now = false
@@ -360,12 +385,14 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_change"
 group = "page"
+inputs = 300
 times = "the mean of 300 changes from seed to seed: 4 near seeks, 3 far ones, 3 page switches in ten"
 blood_now = false
 
 [[operation]]
 name = "dashboard_storm_seek_near_p50"
 group = "page"
+inputs = 125
 times = "the storm's seeks within a day"
 blood_now = false
 
@@ -373,12 +400,14 @@ blood_now = false
 name = "dashboard_storm_seek_near_p95"
 group = "page"
 at = 95
+inputs = 125
 times = "the storm's seeks within a day, the 95th percentile"
 blood_now = false
 
 [[operation]]
 name = "dashboard_storm_seek_far_p50"
 group = "page"
+inputs = 84
 times = "the storm's seeks anywhere"
 blood_now = false
 
@@ -386,12 +415,14 @@ blood_now = false
 name = "dashboard_storm_seek_far_p95"
 group = "page"
 at = 95
+inputs = 84
 times = "the storm's seeks anywhere, the 95th percentile"
 blood_now = false
 
 [[operation]]
 name = "dashboard_storm_page_p50"
 group = "page"
+inputs = 91
 times = "the storm's page switches"
 blood_now = false
 
@@ -399,6 +430,7 @@ blood_now = false
 name = "dashboard_storm_page_p95"
 group = "page"
 at = 95
+inputs = 91
 times = "the storm's page switches, the 95th percentile"
 blood_now = false
 
@@ -406,6 +438,7 @@ blood_now = false
 name = "map_load_cold"
 group = "map_load"
 warm = 0
+inputs = 1
 times = "the map for the first time in a process with an empty data folder"
 fault = "no saved files of the map may come from a recording (decision 7), so the second process has less to go on than in the baseline"
 blood_now = false
@@ -413,6 +446,7 @@ blood_now = false
 [[operation]]
 name = "map_load_repeat"
 group = "map_load"
+inputs = 1
 times = "the map in a second process over the first one's data folder"
 blood_now = false
 
@@ -420,12 +454,14 @@ blood_now = false
 name = "map_seek_cold_p50"
 group = "map_hour"
 warm = 0
+inputs = 3
 times = "hours 0.15, 0.5 and 0.85 of the campaign on the map, release-caches before each"
 blood_now = false
 
 [[operation]]
 name = "map_seek_warm_p50"
 group = "map_hour"
+inputs = 3
 times = "the same three hours again"
 blood_now = false
 
@@ -433,6 +469,7 @@ blood_now = false
 name = "map_zoom_cold_p50"
 group = "map_frame"
 warm = 0
+inputs = 6
 times = "six notches in at the middle of the map, release-caches before the first only"
 fault = "the camera glides by the wall clock, so a faster app draws other pictures; five of the six samples are warm"
 beside = "the glide by a fixed step, the first notch alone"
@@ -443,6 +480,7 @@ blood_now = false
 name = "map_zoom_warm_p50"
 group = "map_frame"
 baseline_stood_still = true
+inputs = 6
 times = "six notches out"
 fault = "the camera glides by the wall clock, and nearly all of it was over before the first notch"
 beside = "the old way, by the wall clock"
@@ -454,6 +492,7 @@ name = "map_pan_cold_p50"
 group = "map_frame"
 warm = 0
 baseline_stood_still = true
+inputs = 8
 times = "eight steps with the middle button, release-caches before the first only"
 fault = "in the baseline the map does not move: the camera stands where it stood in all twelve kept trials"
 beside = "the old way, the map standing still"
@@ -464,6 +503,7 @@ blood_now = false
 name = "map_pan_warm_p50"
 group = "map_frame"
 baseline_stood_still = true
+inputs = 8
 times = "eight steps back"
 fault = "in the baseline the map does not move"
 beside = "the old way, the map standing still"
@@ -476,6 +516,7 @@ group = "map_hour"
 warm = 0
 goal_ms = 4
 at = 95
+inputs = 6
 times = "one frame for each of six jumps over the campaign on the map, after release-caches"
 fault = "timed whatever it shows; the exact map came 2 s after letting go"
 beside = "the same right after opening; the turn that begins the drag is its own figure"
@@ -487,6 +528,7 @@ name = "map_drag_warm_p50"
 group = "map_hour"
 goal_ms = 4
 at = 95
+inputs = 6
 times = "the same six jumps again"
 fault = "timed whatever it shows"
 now = "In Blood: the drag prototype with its own clock"
@@ -495,6 +537,7 @@ blood_now = false
 [[operation]]
 name = "map_drag_settle"
 group = "map_hour"
+inputs = 4
 times = "from letting go until the map shows the hour, the slowest of four sweeps"
 fault = "almost all of it is waiting, so cycles alone would call it short: the app's timers count in the chain"
 blood_now = false
@@ -504,6 +547,7 @@ name = "map_hover_cold_p50"
 group = "map_frame"
 warm = 0
 baseline_stood_still = true
+inputs = 4
 times = "the pointer onto four places of the map, release-caches before each"
 now = "In Blood: the card's time of captured frames, if the picture has to change at all"
 blood_now = false
@@ -512,6 +556,7 @@ blood_now = false
 name = "map_hover_warm_p50"
 group = "map_frame"
 baseline_stood_still = true
+inputs = 4
 times = "the same without release-caches"
 now = "In Blood: the card's time of captured frames"
 blood_now = false
@@ -521,6 +566,7 @@ name = "map_click_cold"
 group = "map_frame"
 warm = 0
 baseline_stood_still = true
+inputs = 1
 times = "a click at the middle of the map until nothing loads, after release-caches; a click is two whole turns"
 fault = "one sample a run; a sleep of 1 ms between turns; it does not look at what is shown"
 beside = "the click until the clicked thing's window shows"
@@ -530,6 +576,7 @@ blood_now = false
 name = "map_click_warm"
 group = "map_frame"
 baseline_stood_still = true
+inputs = 1
 times = "a click beside the middle of the map"
 fault = "as the cold one"
 beside = "the click until the clicked thing's window shows"
@@ -538,12 +585,14 @@ blood_now = false
 [[operation]]
 name = "map_storm_change"
 group = "map_hour"
+inputs = 200
 times = "the mean of 200 changes, near and far seeks alike"
 blood_now = false
 
 [[operation]]
 name = "map_storm_seek_near_p50"
 group = "map_hour"
+inputs = 109
 times = "the storm's seeks within a day"
 blood_now = false
 
@@ -551,12 +600,14 @@ blood_now = false
 name = "map_storm_seek_near_p95"
 group = "map_hour"
 at = 95
+inputs = 109
 times = "the storm's seeks within a day, the 95th percentile"
 blood_now = false
 
 [[operation]]
 name = "map_storm_seek_far_p50"
 group = "map_hour"
+inputs = 91
 times = "the storm's seeks anywhere"
 blood_now = false
 
@@ -564,12 +615,14 @@ blood_now = false
 name = "map_storm_seek_far_p95"
 group = "map_hour"
 at = 95
+inputs = 91
 times = "the storm's seeks anywhere, the 95th percentile"
 blood_now = false
 
 [[operation]]
 name = "map_storm_used_change"
 group = "map_hour"
+inputs = 30
 times = "the mean of 30 changes after zoom, pan, click and drag"
 fault = "its spread (171 ms) is nearly as large as itself (213 ms): Rust has to be read anew before a tenth means anything"
 blood_now = false
@@ -578,6 +631,7 @@ blood_now = false
 name = "map_storm_used_p95"
 group = "map_hour"
 at = 95
+inputs = 30
 times = "the same 30 changes, the 95th percentile"
 blood_now = false
 
@@ -585,6 +639,7 @@ blood_now = false
 name = "analytics_return"
 group = "page"
 memory = ["after_map_private_ws_mib"]
+inputs = 1
 times = "from the map back to page A"
 fault = "one sample a run; the later code takes 867 ms in one reading"
 blood_now = false
@@ -593,6 +648,7 @@ blood_now = false
 name = "map_reopen"
 group = "map_hour"
 memory = ["map_open_private_ws_mib"]
+inputs = 1
 times = "from page A back to the map"
 fault = "one sample a run"
 blood_now = false
@@ -601,12 +657,14 @@ blood_now = false
 name = "export_preview_scrub_cold_p50"
 group = "export"
 warm = 0
+inputs = 3
 times = "hours 0.2, 0.5 and 0.8 of the range in the export dialog until the preview shows them, release-caches before each"
 blood_now = false
 
 [[operation]]
 name = "export_preview_scrub_warm_p50"
 group = "export"
+inputs = 3
 times = "the same three hours again"
 blood_now = false
 
@@ -615,6 +673,7 @@ name = "export_preview_drag_frame_p50"
 group = "export"
 goal_ms = 4
 at = 95
+inputs = 16
 times = "one frame for each of 16 steps of the slider"
 fault = "timed whatever it shows"
 blood_now = false

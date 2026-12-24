@@ -73,7 +73,7 @@ class Program:
 
     def ready(self):
         words = self.line().split()
-        if words[:2] != ["pace", "3"]:
+        if words[:2] != ["pace", "4"]:
             raise Failed(f"{self.name} does not answer turns: {' '.join(words)}")
         self.hz = {"thread": float(words[2]), "wall": float(words[3])}
         if not self.hz["thread"]:
@@ -123,9 +123,9 @@ class Program:
                 raise Failed(f"{self.name} said {' '.join(words)}")
 
     def stage(self, word):
-        wall, before, after, busiest, helpers, timer, waited = map(int, word.split(":"))
-        cycles = 1e9 / self.hz["thread"]
-        return {"wall": wall / self.hz["wall"] * 1e9, "before": before * cycles, "after": after * cycles, "busiest": busiest * cycles, "helpers": helpers * cycles, "timer": float(timer), "waited": waited}
+        names = ("wall", "alone", "ran", "before", "after", "busiest", "helpers", "timer", "waited", "gave_up")
+        a_unit = {"wall": 1e9 / self.hz["wall"], "alone": 1e9 / self.hz["wall"], "timer": 1.0, "waited": 1, "gave_up": 1}
+        return {name: int(count) * a_unit.get(name, 1e9 / self.hz["thread"]) for name, count in zip(names, word.split(":"), strict=True)}
 
     def probe(self):
         """Two readings of the clock in nanoseconds, and how much slower the processor is now than in the quickest try at the start."""
@@ -154,13 +154,24 @@ def needs(stage, cores):
     return stage["before"] + max(stage["after"], stage["busiest"], (stage["after"] + stage["helpers"]) / cores)
 
 
+def untold(stage):
+    """How long the frame's thread waited in a stage without saying so: what passed until its wait began beyond what it ran, if it
+    gave up the processor by itself. If it never did, only others kept it from working, and on a free computer they would not."""
+    return max(0.0, stage["alone"] - stage["ran"]) if stage["gave_up"] else 0.0
+
+
+def longer(stage, cores):
+    """How much longer a wait took than what it was for."""
+    return max(0.0, stage["wall"] - stage["alone"] - (needs(stage, cores) - stage["ran"])) if stage["waited"] else 0.0
+
+
 def lengths(one, cores):
     """A round by every clock. Of a round with marks the chain, the time that passed in its stages and not while threads were
-    counted, and of each stage the time that passed, what it needs and the work of all that counts in it, in microseconds, and
-    whether it is a wait."""
+    counted, the waits that nobody told of, and how much longer the others took than what they were for, the card's work among it.
+    Of each stage the time that passed, what it needs and the work of all that counts in it, in microseconds, and whether it is a wait."""
     held = {name: round(one[name], 1) for name in ("thread", "wall", "process", "outside", "card")} | {name: one[name] for name in ("behind", "cards", "sent")} | {"passed": round(one["wall"], 1)}
     if one["stages"]:
-        held.update(chain=round(math.fsum(needs(stage, cores) for stage in one["stages"]) + one["card"], 1), passed=round(math.fsum(stage["wall"] for stage in one["stages"]), 1),
+        held.update(untold=round(math.fsum(map(untold, one["stages"])), 1), longer=round(max(0.0, math.fsum(longer(stage, cores) for stage in one["stages"]) - one["card"]), 1), chain=round(math.fsum(needs(stage, cores) for stage in one["stages"]) + one["card"], 1), passed=round(math.fsum(stage["wall"] for stage in one["stages"]), 1),
                     stages=[[*(round(value / 1000, 1) for value in (stage["wall"], needs(stage, cores), stage["before"] + stage["after"] + stage["helpers"])), stage["waited"]] for stage in one["stages"]])
     return held
 
