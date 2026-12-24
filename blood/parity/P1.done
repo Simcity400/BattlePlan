@@ -1,0 +1,92 @@
+Unit P1: how a judged or released program is built, and the codecs that were slower than Rust's. It ports nothing.
+commit     04e2c6acfa on blood/P1, with t3/rewrite-repo-in-blood-1 at 5775ea907d (C3, C4, C5, X8) merged into it
+reference  Rust at 19f46a0997 for the timings; the answers of X5, C1 and C3, whose Rust sides call the app's own functions
+compiler   the pin of blood/toolchain/pin.toml; everything compared was built with --final, "both" means with the patched compiler as well
+reader     not yet read by a second agent
+
+COMPARED, with programs built by --final
+    X5       png 7,580, far 600 and profile 300 (both new), encode 1,200, inflate 3,600, picture 20,980, jpeg 18,585, lz4 351, zstd 760 cases   0 differ   both
+    X5       memory: 58 files, 0 differ, 0 hold more than Rust (before the last change to how zstd is compiled)
+    C1       textures 39,031, pictures 105,877, sizes 3,087, cursors 1,200, helpers 88,398 lines             0 differ
+    E4       62,474 lines, 10 allowed                                                                       0 differ     both
+    E10      1,794,352 lines of a recorded day and 1,344,548 of made and damaged games                      0 differ     both
+    E13      3,183,679 lines of a paused game and damaged ones                                              0 differ     both
+    R2       434 tables, 175,465 and 163,751 answers of functions                                           0 differ     both
+    X6       24,069,608 made cases, 100,663,296 places of noise, 41,477,120 of the game's code; 2,800 facts    0 differ     both
+    D1, Lua  against the same program without ThinLTO: 9 files of 226 MB, 2,030,524 lines                    0 differ     both
+             Against Rust D1 differs under Wine in the last digits of colours with and without ThinLTO alike, and the Rust side of Lua is
+             older than its questions; so these two show only that ThinLTO changes nothing.
+    After the merge of C3 to C5, whose readers of pictures had to follow the texture's new shape:
+      X5   png 7,580, far 600, profile 300, lz4 351, zstd 760 cases     0 differ
+      C1   every eighth texture, 4,879 lines     0 differ
+      C3   campaign rest 18,157 lines (the map's own pictures), campaign sprites 74,674     0 differ
+SCRUBBED AND GUARDED   every fifth case of png, far, profile, lz4, zstd, picture and inflate, every eighth texture: 0 differ
+FAULTS OF THE COMPILER   the 17 packages of toolchain/faults as release with and without ThinLTO, plain, scrubbed and guarded: the same answers with
+             either compiler (atoms with the pinned one only with ThinLTO, the other build broke off; cabi builds on Windows only)
+GUARDED READS   in the programs of Z8, E4 and E10 and in collector.dll (blood/Z4 at 94ae9a00f7) the four guarded reads are a load and a return in functions of
+             their own, with and without ThinLTO. In the DLL 279 functions of C and assembler are the same instruction for instruction; what differs
+             is Blood's own. The DLL built so was not run in the game.
+TESTS        python tools/blood.py test --release with BLOOD_LTO=thin: 2,638 passed, 0 failed, 54 refused on Boat, both. The refused ones need the window library or C sources that
+             exist for Windows only; without ThinLTO the same ones are refused. pkg/codec, content/image and content/layers also scrubbed and guarded.
+
+WRONG VALUES, one at a time, each shown to be in the program by its switch
+    deflate   the second step's distance one short 918, a match copied that reaches into itself 1,306, 16 bytes at a time from 12 away 617, a literal with
+              a long code one too high 449, a match that ends behind the room that is left 7,580      of 7,580 png
+    png       the corner wins too early 1,472, the mean rounds up 1,447, the corner counts though both lie on one side 2,337      of 7,580 png
+              a fault not looked at again the crate's way 8 of 7,580 and 19 of 600 far; the crate's way at 64 KiB a time 0 of 7,580 and 19 of 600 far
+    lz4       a match 65,536 bytes back 1, seventeen literals copied as sixteen 63, a place not noted 139      of 351
+    image     red and blue not turned 3,047, a level that begins a byte late 598, a piece that begins a texel early 2,589, a padded level at the wrong
+              place 182      of 4,879 textures; no alpha put in where the file has none: 0 of them, found by the test of every way of turning colours
+  Not planted but real: a picture behind a broken colour profile was refused, because the unpacker that serves the whole file stayed in the middle of the
+  profile. None of the 28,560 PNG cases there were had shown it; 265 of the 300 made for it (`profile`) did. Repaired.
+  Found by nothing:
+    - the bits aren't filled up behind a match that didn't fit into the output (strict reading): 0 of 7,580, 600 and 20,980. I know no file that shows it.
+    - a block takes over the note that steps for matches are there: it only makes the block slower.
+
+COST   thread time, Blood / Rust [95 percent], runs at different times between 04:24 and 07:25 on this busy computer (perf/pace.py). The worst counts.
+       * by the harness's rules the run does not count: the 10 us added to it were not read back within their limit, or the control was not 1 within 3 percent.
+    what                                             Rust   runs
+    PNG 436x24, 19 KB                           100.57 us   0.817 [0.805, 0.828]  0.837 [0.826, 0.848]  0.830 [0.821, 0.839]  0.824 [0.812, 0.837]*
+    PNG 1500x950, 0.9 MB                        11.392 ms   0.529 [0.522, 0.535]  0.550 [0.543, 0.557]  0.527 [0.519, 0.535]*  0.523 [0.514, 0.532]*
+    PNG of the map, 1.7 MB                      18.228 ms   0.435 [0.430, 0.439]  0.452 [0.448, 0.457]  0.446 [0.440, 0.453]*  0.442 [0.432, 0.451]*
+    PNG 18x12, 0.3 KB                             5.60 us   0.868 [0.861, 0.876]  0.892 [0.885, 0.898]  0.876 [0.858, 0.895]*  0.899 [0.887, 0.911]
+    PNG 27x22, 1.6 KB                            10.19 us   1.019 [1.011, 1.027]  1.030 [1.025, 1.036]  1.013 [1.002, 1.025]  1.017 [1.004, 1.030]
+    PNG 53x31 with a colour profile, 3.7 KB      27.90 us   0.820 [0.816, 0.825]  0.839 [0.831, 0.847]  0.832 [0.824, 0.841]  0.828 [0.814, 0.842]
+    PNG 330x220, 9 KB                           342.60 us   0.840 [0.832, 0.848]*  0.861 [0.849, 0.873]*  0.875 [0.864, 0.885]*
+    PNG 280x160 RGB, 43 KB                      431.90 us   0.799 [0.789, 0.810]*  0.818 [0.802, 0.834]*  0.823 [0.812, 0.834]*
+    PNG 400x508, 0.4 MB                          2.617 ms   0.660 [0.653, 0.666]  0.676 [0.670, 0.681]*  0.670 [0.661, 0.680]*
+    the window in pieces of 8 KB                11.087 ms   0.532 [0.523, 0.541]  0.543 [0.537, 0.548]  0.525 [0.520, 0.529]
+    the window without filters                   6.002 ms   0.544 [0.531, 0.557]*  0.568 [0.562, 0.574]*  0.540 [0.525, 0.555]*
+    the window unpacked, all Paeth              10.386 ms   0.428 [0.398, 0.460]*  0.417 [0.411, 0.422]*  0.408 [0.397, 0.419]*
+    zstd, a section of 20 KB                      6.90 us   1.012 [0.993, 1.031]  1.022 [0.999, 1.046]
+    zstd, a section of 371 KB                    85.00 us   1.039 [1.022, 1.056]  1.049 [1.021, 1.077]*
+    zstd, a section of 2 MB                     768.71 us   0.990 [0.985, 0.996]  0.991 [0.979, 1.004]*
+    LZ4 unpacking, 16 KB                         11.00 us   0.462 [0.459, 0.465]  0.464 [0.456, 0.471]
+    LZ4 unpacking, 256 KB                       164.90 us   0.481 [0.326, 0.710]*  0.237 [0.231, 0.242]*
+    LZ4 packing, 16 KB                            9.30 us   1.106 [1.090, 1.123]  1.095 [1.079, 1.111]
+    zstd packing, level 12, 256 KB              17.324 ms   1.032 [1.016, 1.048]*  1.020 [0.988, 1.053]*
+    zstd packing, level 19, 256 KB              86.732 ms   0.959 [0.933, 0.986]*  0.981 [0.959, 1.003]*
+    DDS 32 bit, 27 KB                            13.88 us   0.340 [0.334, 0.347]  0.338 [0.328, 0.349]*
+    DDS 32 bit with levels, 14.7 MB              9.953 ms   0.383 [0.356, 0.413]*  0.399 [0.356, 0.448]*
+    DDS 24 bit, 8.3 MB                           8.510 ms   0.487 [0.476, 0.498]*  0.501 [0.469, 0.536]*
+    DDS 16 bit with levels, 87 KB                89.00 us   0.394 [0.366, 0.425]  0.352 [0.341, 0.364]
+    DDS DXT1 with levels, 0.7 MB                  1.60 us   0.592 [0.543, 0.644]*  0.568 [0.465, 0.694]*
+    DDS DXT5, 1.6 MB                              1.70 us   0.599 [0.568, 0.632]*  0.598 [0.557, 0.642]*
+    DDS DX10, 148 KB                             74.10 us   0.360 [0.318, 0.407]  0.320 [0.310, 0.331]
+    TGA of a flag, 4 KB                           7.10 us   0.441 [0.435, 0.447]  0.434 [0.422, 0.447]
+    TGA 32 bit, 2.4 MB                           4.794 ms   0.493 [0.480, 0.506]*  0.473 [0.461, 0.486]*
+    TGA 24 bit, 98 KB                           195.55 us   0.544 [0.533, 0.555]*  0.563 [0.541, 0.586]*
+    TGA packed, 7 MB                            33.921 ms   0.359 [0.354, 0.364]*  0.359 [0.344, 0.376]*
+    TGA grey, 66 KB                             653.90 us   0.294 [0.287, 0.301]*  0.285 [0.281, 0.289]*
+    a flag as the app reads it                    3.30 us   0.615 [0.600, 0.631]  0.603 [0.596, 0.610]
+    JPEG, 101 KB                                17.940 ms   0.553 [0.547, 0.559]  0.545 [0.541, 0.550]*
+    JPEG, 21 KB                                 409.73 us   0.795 [0.784, 0.805]*  0.800 [0.794, 0.806]*
+  Reuse in the Rust code: a DDS file's bytes are shared and not copied (ours: Texture.data); a decompressor kept for each thread (ours: Unpacker). The PNG,
+  TGA and JPEG readers and the packers keep nothing from one call to the next.
+  Nothing here is ten times as fast. What the time goes into, for the picture of 0.9 MB: 40 percent fresh pages of Windows for the picture itself, 31 unpacking,
+  26 filters and copies. For zstd both sides use the same C library.
+  Slower than Rust still: LZ4 packing by a tenth (1 us for a section of 16 KB, only when a recording is written), one of three zstd sections by 2 to 8 percent and
+  packing at level 12 by 2 to 3, a PNG of 1.6 KB by 1 to 3 percent (0.2 us).
+  X8's WebP encoder keeps its speed with ThinLTO (times.py, against the C library, one thread, two runs each): page480 0.343 and 0.303 without, 0.324 and 0.337
+  with it; map480 0.338 and 0.332 without, 0.315 and 0.350 with it. The intervals overlap.
+  Side by side: eight pictures of 0.9 MB take 6.6 to 9.0 ms instead of 42 to 46, sixteen of 19 KB 0.29 instead of 0.90.
