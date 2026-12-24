@@ -1,0 +1,57 @@
+namespace parity_x7
+
+/// Noise that repeats from the same start, between -1.2 and 1.2, so that some of it is cut.
+priv fn noise(count: u64) -> Vec<f32> {
+    let state: u32 = 0x1234_5678
+    let out: Vec<f32> = Vec.with_capacity(count)
+    for _ in 0..count {
+        state ^= state << 13u32
+        state ^= state >> 17u32
+        state ^= state << 5u32
+        out.push((state.to_f32() / 4294967296.0f32 - 0.5f32) * 2.4f32)
+    }
+    out
+}
+
+/// With FILE, SDL writes what the device would get into it, and it has to hold our samples and nothing but silence around
+/// them. Without, the real device is opened and gets silence.
+priv fn sound(file: Option<str>) -> u8 needs { window.sdl.Sdl, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if file is .Some(file) {
+        provide { std.mem.Arena } {
+            let _ = window.sdl.Sdl.set_hint(c"SDL_AUDIO_DRIVER", c"disk")
+            let _ = window.sdl.Sdl.set_hint(c"SDL_AUDIO_DISK_OUTPUT_FILE", window.sdl.text(file))
+        }
+    }
+    let opened = try window.sound.Output.open()
+    match move opened {
+        .Err(window.sound.Failed { why }) => { say("no device: $why"); return 1 }
+        .Ok(output) => {
+            let device = output.device.clone()
+            say("${device.name} | ${device.rate} Hz ${device.channels} channels ${if device.format is .F32 { "F32" } else { "S16" }}")
+            let frames: u64 = device.rate.to_u64() / 2
+            let samples = if file.is_some() { noise(frames * device.channels.to_u64()) } else { [0.0f32 for _ in 0..frames * device.channels.to_u64()] }
+            let put = try output.put(samples)
+            if put is .Err(window.sound.Failed { why }) { say("refused: $why") }
+            let half = try output.put(samples[0..device.channels.to_u64() - 1])
+            say("part of a frame: ${if half.is_err() { "refused" } else { "taken" }}")
+            say("waiting: ${output.waiting() > 0} lost: ${output.lost()}")
+            while output.waiting() > 0 { std.sys.Clock.sleep(std.time.millis(20)) }
+            say("played")
+            output.close()
+            let .Some(file) = file else { return 0 }
+            let bytes = std.sys.Fs.read(file) ?? []
+            let ours = std.bytes.Bytes.new()
+            for sample in samples { if device.format is .F32 { ours.push_u32_le(sample.to_bits()) } else { ours.push_u16_le((sample * 32768.0f32).to_i16().to_u16()) } }
+            let from: u64 = 0
+            while from < bytes.len() && bytes[from] == 0 { from += 1 }
+            let width: u64 = if device.format is .F32 { 4 } else { 2 }
+            from -= from % (width * device.channels.to_u64())
+            let equal: u64 = 0
+            while equal < ours.len() && from + equal < bytes.len() && bytes[from + equal] == ours.view_of()[equal] { equal += 1 }
+            let after: u64 = 0
+            for i in from + equal..bytes.len() { if bytes[i] != 0 { after += 1 } }
+            say("${equal / width} of ${samples.len()} samples as put in, $after bytes of anything else after them")
+            if equal == ours.len() && after == 0 { 0 } else { 1 }
+        }
+    }
+}

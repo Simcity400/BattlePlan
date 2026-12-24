@@ -1,0 +1,406 @@
+/// Plays a tape on our side and compares each picture.
+namespace parity_d2
+
+/// What stands for one renderer of the Rust app.
+pub linear struct Side {
+    renderer: u32
+    store: draw.card.Store
+    /// None or one.
+    pictures: Vec<draw.card.Picture>
+    ground: draw.card.GroundLook
+    glass: bool
+    clock: f64
+    /// Which sheet was put or raised above which.
+    paint: Vec<u32>
+    others: Vec<(u32, draw.Area)>
+    /// How far the Rust renderer has blurred its ground, 0 while it has not: then its glass shows black.
+    blur: f32
+}
+
+/// Reading back what the card holds takes long, so only every so many pictures.
+priv const AGREE_EACH: u64 = 23
+pub struct Asked { pub whole: bool = false, pub check: bool = false, pub agree: bool = false, pub out: Option<str> = .None, pub only: Option<u64> = .None }
+pub struct Tally { pub frames: u64 = 0, pub wrong: u64 = 0, pub kept_wrong: u64 = 0, pub pixels: u64 = 0, pub drawn: u64 = 0, pub still: u64 = 0, pub lists_wrong: u64 = 0, pub black: u64 = 0, pub skipped: u64 = 0, pub agreed: u64 = 0, pub compared: u64 = 0, pub replaced: u64 = 0, pub outlined: u64 = 0, pub allocs: Vec<Taken> = [] }
+/// How often memory was taken for one picture: to tell its sheets, to draw it and to send it. `areas` is 0 when nothing was drawn.
+@derive(Copy) pub struct Taken { pub told: u64, pub drawn: u64, pub sent: u64, pub areas: u64 }
+
+pub linear struct Player {
+    card: wgpu.Card
+    ring: wgpu.Ring
+    text: glyph.Text
+    sides: Vec<Side>
+    mirrors: Vec<Mirror>
+    letters: Vec<u32>
+    expected: Vec<u8>
+    /// The size of the picture that was drawn last, and of which side.
+    last: Option<(u64, u32, u32)>
+    /// Whether the Rust renderer had no blurred ground for the glass of this picture.
+    is_black: bool
+    /// Pictures without room or without pixels, which both sides show as a chequered field.
+    refused: u64
+    /// What the lines before a picture write goes along with it.
+    frame: draw.Frame
+}
+
+pub bundle Playing = { wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs }
+
+priv fn side_of(sides: Vec<Side>, renderer: u32) -> u64 {
+    for i in 0..sides.len() { if sides[i].renderer == renderer { return i } }
+    assert false
+    0
+}
+priv fn mirror_of(mirrors: [Mirror], renderer: u32, index: u32) -> u64 { mirrors.find_index { m => m.renderer == renderer && m.index == index } ?? { assert false; 0 } }
+
+priv fn leave_out(mut list: Vec<u32>, one: u32) { list.retain { other => other != one } }
+
+pub fn Player.open(ask: wgpu.CardAsk) -> Player needs { std.sys.Env, wgpu.Gpu, glyph.fill.Processor } fails { wgpu.CardFault } {
+    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.Installed(glyph.fonts.Whereabouts.read())), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, is_black: false, refused: 0, frame: draw.Frame.new() }
+}
+pub fn Player.close(move p: Player) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
+    let Player { card, ring, text, sides, frame, .. } = move p
+    frame.close(mut ring)
+    Vec.drain_with(move sides) { move side => close_side(move side) }
+    ring.close()
+    text.close()
+    card.close()
+}
+priv fn close_side(move side: Side) needs { wgpu.Gpu } {
+    let Side { store, pictures, .. } = move side
+    Vec.drain_with(move pictures) { move picture => draw.card.Picture.close(move picture) }
+    store.close()
+}
+
+pub fn play(mut p: Player, tape: [u8], ask: Asked, mut tally: Tally) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused, std.sys.IoError } {
+    let at: u64 = 0
+    while next_line(tape, mut at) is .Some((name, held)) {
+        let line = held
+        match name {
+            "rend" => p.add_side(line.u32())?
+            "glyf" => p.take_letters(mut line)
+            "addw" => p.add_sheet(mut line)?
+            "plac" => {
+                let i = mirror_of(p.mirrors, line.u32(), line.u32())
+                p.mirrors[i].placement = draw.card.Placement { rect: line.rect(), ..p.mirrors[i].placement }
+                p.mirrors[i].band = line.u32()
+            }
+            "fade" => {
+                let i = mirror_of(p.mirrors, line.u32(), line.u32())
+                p.mirrors[i].placement = draw.card.Placement { fade: line.f32(), ..p.mirrors[i].placement }
+            }
+            "clip" => {
+                let i = mirror_of(p.mirrors, line.u32(), line.u32())
+                let is_cut = line.yes()
+                let rect = line.rect()
+                p.mirrors[i].placement = draw.card.Placement { clip: if is_cut { .Some(rect) } else { .None }, ..p.mirrors[i].placement }
+            }
+            "rais" => {
+                let s = side_of(p.sides, line.u32())
+                let index = line.u32()
+                leave_out(mut p.sides[s].paint, index)
+                p.sides[s].paint.push(index)
+            }
+            "remv" => {
+                let renderer = line.u32()
+                let index = line.u32()
+                let s = side_of(p.sides, renderer)
+                leave_out(mut p.sides[s].paint, index)
+                let gone = p.mirrors.swap_remove(mirror_of(p.mirrors, renderer, index)) ?? { return }
+                p.sides[s].store.remove(gone.id)
+            }
+            "tier" => {
+                let s = side_of(p.sides, line.u32())
+                p.sides[s].glass = line.u32() == 0
+            }
+            "cloc" => {
+                let s = side_of(p.sides, line.u32())
+                p.sides[s].clock = line.f64()
+            }
+            "grnd" => {
+                let s = side_of(p.sides, line.u32())
+                p.sides[s].ground = read_ground(mut line)
+                p.sides[s].blur = 0.0
+            }
+            "ramp" => p.set_ramp(mut line)?
+            "artw" => p.set_art(mut line)?
+            "arto" => {
+                let s = side_of(p.sides, line.u32())
+                let ids: Vec<draw.marks.ArtId> = []
+                for _ in 0..line.u32() { ids.push(draw.marks.ArtId { number: line.u32() }) }
+                let _ = p.tell_sheets(s)?
+                if p.sides[s].store.release_art(ids).len() != ids.len() { std.sys.Stdio.write_out("a picture that Rust gave back is still shown by ours\n")?; tally.lists_wrong += 1 }
+            }
+            "ptch" => {
+                let i = mirror_of(p.mirrors, line.u32(), line.u32())
+                let before = p.mirrors[i].replaced
+                p.mirrors[i].take(mut line)
+                tally.replaced += p.mirrors[i].replaced - before
+            }
+            "fram" => p.draw_frame(mut line, ask, mut tally)?
+            "pixl" => p.compare(mut line, ask, mut tally)?
+            _ => { std.sys.Stdio.write_out("a line called $name\n")?; tally.lists_wrong += 1 }
+        }
+    }
+}
+
+priv fn Player.add_side(mut p: Player, renderer: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    p.sides.push_linear(Side { renderer, store: draw.card.Store.open(p.card, .Bgra8Unorm)?, pictures: Vec.new_linear<draw.card.Picture>(), ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0)), glass: true, clock: 0.0, paint: [], others: [], blur: 0.0 })
+}
+/// Inter comes in so many faces, and an arrow is the first thing the pages show that none of them has. The app draws it with
+/// the first of the system's own fonts, which is the next face with us as with the Rust app.
+priv const INTER_FACES: u16 = 8
+priv const ARROW: str = "\u{2192}"
+priv fn Player.take_letters(mut p: Player, mut line: Line) needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
+    let style = glyph.TypeStyle { size: 16.0, line_height: 20.0, weight: 400, tracking: 0.0, tabular: false, family: .Interface }
+    for _ in 0..line.u32() {
+        let id = line.u32().to_u64()
+        let face = line.u32().to_u16()
+        let number = line.u32()
+        let size = line.u32()
+        if face >= INTER_FACES { let _ = p.text.shape(glyph.INTER, ARROW, style, .None) }
+        let key = glyph.GlyphKey { face, glyph: number, size, weight: line.u32().to_u16() }
+        while p.letters.len() <= id { p.letters.push(0) }
+        p.letters[id] = p.text.with_state { mut state => state.number(key).number }
+    }
+}
+priv fn Player.add_sheet(mut p: Player, mut line: Line) fails { draw.card.Refused } {
+    let renderer = line.u32()
+    let index = line.u32()
+    let placement = draw.card.Placement { rect: line.rect() }
+    let band = line.u32()
+    let s = side_of(p.sides, renderer)
+    let id = p.sides[s].store.add(placement)?
+    p.sides[s].paint.push(index)
+    p.mirrors.push(Mirror { renderer, index, band, marks: [], order: [], slots: [], clips: [], fraction: 1.0, opacity: 1.0, placement, id, sheet: draw.marks.Sheet.new(), is_new: true, replaced: 0 })
+}
+priv fn Player.set_ramp(mut p: Player, mut line: Line) needs { wgpu.Gpu, sys.maths.C64 } fails { wgpu.CardFault } {
+    let s = side_of(p.sides, line.u32())
+    let id = draw.marks.RampId { number: line.u32().to_u8() }
+    let steps: Vec<draw.style.Srgb8> = []
+    for _ in 0..line.u32() {
+        let c = line.color()
+        let _ = line.f32()
+        steps.push(draw.style.Srgb8 { r: c.r(), g: c.g(), b: c.b() })
+    }
+    p.sides[s].store.set_ramp(p.card, mut p.ring, mut p.frame, id, draw.style.Ramp.from_steps(steps))?
+}
+priv fn Player.set_art(mut p: Player, mut line: Line) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    let s = side_of(p.sides, line.u32())
+    let id = draw.marks.ArtId { number: line.u32() }
+    let width = line.u32()
+    let height = line.u32()
+    let _ = line.some_bytes()
+    let rgba = line.some_bytes()
+    try { p.sides[s].store.set_art(p.card, mut p.ring, mut p.frame, id, width, height, rgba)? } catch {
+        draw.card.ArtFault.Empty { .. } | draw.card.ArtFault.Bytes { .. } | draw.card.ArtFault.Larger { .. } | draw.card.ArtFault.Full => p.refused += 1
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+}
+
+priv fn read_image(mut line: Line) -> Option<draw.card.GroundImage> {
+    if !line.yes() { return .None }
+    let name = std.text.from_utf8_lossy(line.some_bytes())
+    let width = line.u32()
+    let height = line.u32()
+    let dim = line.f32()
+    let blur = line.f32()
+    .Some(draw.card.GroundImage { name, size: [width, height], dim, blur, rgba: line.some_bytes() })
+}
+priv const PATTERNS: [draw.style.Pattern; 5] = [.None, .Grid, .Grain, .Contours, .Scanlines]
+priv fn read_ground(mut line: Line) -> draw.card.GroundLook {
+    let look = draw.card.GroundLook.plain(line.color())
+    for _ in 0..line.u32() {
+        let box = line.four()
+        look.lights.push(draw.card.Light { box, color: line.color() })
+    }
+    look.lit = line.yes()
+    look.light_blur = line.f32()
+    look.saturation = line.f32()
+    if line.yes() {
+        let kind = PATTERNS[line.u32().to_u64()]
+        let ink = line.color()
+        look.pattern = .Some(draw.card.GroundPattern { kind, ink, scale: line.f32() })
+    }
+    look.image = read_image(mut line)
+    if line.yes() {
+        let box = line.four()
+        let lit = line.yes()
+        look.main = .Some(draw.card.MainGround { box, lit, image: read_image(mut line) })
+    }
+    look
+}
+
+/// Brings every sheet of a side up to date on the card. Answers how often that took memory.
+priv fn Player.tell_sheets(mut p: Player, s: u64) -> u64 needs { Playing } fails { wgpu.CardFault, draw.card.Refused } {
+    let told: u64 = 0
+    for m in mut p.mirrors {
+        if m.renderer != p.sides[s].renderer { continue }
+        if m.is_new { m.build(p.letters) }
+        let before = std.perf.heap_allocs()
+        p.sides[s].store.place(m.id, m.placement)
+        p.sides[s].store.update(p.card, mut p.ring, mut p.frame, m.id, mut m.sheet, p.text)?
+        told += std.perf.heap_allocs() - before
+    }
+    told
+}
+
+/// How far the Rust app blurs the ground behind the glass of its page: as the glass there that asks for the most. `.None` when
+/// the page has no glass; it then leaves the ground as it is.
+priv fn page_blur(mirrors: [Mirror], renderer: u32) -> Option<f32> {
+    let most: Option<f32> = .None
+    for m in mirrors { if m.renderer == renderer && m.band == 0 { for mark in m.marks { if mark.kind == draw.marks.GLASS { most = .Some((most ?? 0.0).max(mark.f[3])) } } } }
+    most
+}
+
+priv fn Player.draw_frame(mut p: Player, mut line: Line, ask: Asked, mut tally: Tally) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused, std.sys.IoError } {
+    let width = line.u32()
+    let height = line.u32()
+    let is_cleared = line.yes()
+    let clear = line.color()
+    let whole = draw.Area.of(0, 0, width, height)
+    let steps: Vec<draw.card.Step> = []
+    let others: Vec<(u32, draw.Area)> = []
+    let side: Option<u64> = .None
+    let is_clear_ground = is_cleared
+    for _ in 0..line.u32() {
+        let kind = line.u32()
+        let renderer = line.u32()
+        let area = line.area()
+        let widgets: Vec<u32> = []
+        for _ in 0..line.u32() { widgets.push(line.u32()) }
+        if kind == 7 {
+            if renderer != 0 {
+                steps.push(.Other { number: others.len().to_u32(), area })
+                others.push((renderer, area))
+            }
+            continue
+        }
+        let s = side_of(p.sides, renderer)
+        // Pictures drawn from two stores at once are stamps of exports, which are not played.
+        if (side ?? s) != s { p.last = .None; return }
+        side = .Some(s)
+        match kind {
+            0 => is_clear_ground = false
+            1 => p.put_band(s, 0, area, mut steps)
+            2 => { p.put_line(s, 1, whole, mut steps); p.put_line(s, 2, whole, mut steps) }
+            3 => p.put_line(s, 3, whole, mut steps)
+            4 | 5 => {
+                if kind == 5 { is_clear_ground = false }
+                p.put_band(s, 0, whole, mut steps)
+                for band in 1u32..4 { p.put_line(s, band, whole, mut steps) }
+            }
+            _ => for index in widgets { steps.push(.Sheet { id: p.mirrors[mirror_of(p.mirrors, renderer, index)].id, cut: area, behind: .Ground }) }
+        }
+    }
+    let .Some(s) = side else { p.last = .None; return }
+    let told = p.tell_sheets(s)?
+    tally.outlined += p.sides[s].store.letters_waiting()
+    let is_fitting = if p.sides[s].pictures.is_empty() { false } else { p.sides[s].pictures[0].target().width == width && p.sides[s].pictures[0].target().height == height }
+    if !is_fitting {
+        let old = std.mem.replace(mut p.sides[s].pictures, Vec.new_linear<draw.card.Picture>())
+        Vec.drain_with(move old) { move picture => draw.card.Picture.close(move picture) }
+        p.sides[s].pictures.push_linear(draw.card.Picture.open(p.card, p.sides[s].store, width, height)?)
+    }
+    if ask.whole { p.sides[s].pictures[0].forget() }
+    let ground = if is_clear_ground { draw.card.GroundLook { saturation: p.sides[s].ground.saturation, ..draw.card.GroundLook.plain(clear) } } else { p.sides[s].ground.clone() }
+    if !is_fitting { p.sides[s].blur = 0.0 }
+    if p.sides[s].glass && page_blur(p.mirrors, p.sides[s].renderer) is .Some(blur) { p.sides[s].blur = blur.max(0.001) }
+    ground.glass_blur = p.sides[s].blur
+    p.is_black = p.sides[s].glass && p.sides[s].blur == 0.0
+    let with = draw.card.Drawing { ground, glass: p.sides[s].glass, clock: p.sides[s].clock }
+    let news: Vec<draw.card.News> = []
+    for i in 0..others.len() { if i >= p.sides[s].others.len() || p.sides[s].others[i].0 != others[i].0 { news.push(draw.card.News { number: i.to_u32(), area: others[i].1 }) } }
+    let paints = p.make_paints(others)?
+    let before = std.perf.heap_allocs()
+    let is_drawn = draw_side(p.card, mut p.ring, mut p.frame, mut p.sides[s], with, steps, news, paints)?
+    let drawn = std.perf.heap_allocs() - before
+    for area in p.sides[s].pictures[0].areas() { tally.drawn += area.width().to_u64() * area.height().to_u64() }
+    tally.pixels += width.to_u64() * height.to_u64()
+    tally.frames += 1
+    if !is_drawn { tally.still += 1 }
+    let sending = std.perf.heap_allocs()
+    let _ = p.frame.send(mut p.card, mut p.ring)?
+    tally.allocs.push(Taken { told, drawn, sent: std.perf.heap_allocs() - sending, areas: p.sides[s].pictures[0].areas().len() })
+    p.sides[s].others = move others
+    p.last = .Some((s, width, height))
+    if ask.agree && tally.frames % AGREE_EACH == 1 {
+        for m in p.mirrors {
+            if m.renderer != p.sides[s].renderer { continue }
+            tally.agreed += 1
+            if p.sides[s].store.agrees(mut p.card, m.id, m.sheet)? { continue }
+            tally.lists_wrong += 1
+            std.sys.Stdio.write_out("frame ${tally.frames}: the card holds another sheet ${m.index}\n")?
+        }
+    }
+    if ask.check {
+        let wrong = p.sides[s].pictures[0].check(mut p.card, mut p.ring, mut p.sides[s].store, with, steps) { number, card, mut _ring, mut frame => paint_other(card, mut frame, paints[number.to_u64()]) }?
+        if wrong is .Some(w) {
+            tally.kept_wrong += 1
+            std.sys.Stdio.write_out("frame ${tally.frames}: the kept picture differs from one drawn anew in ${w.pixels} pixels, first ${w.first[0]},${w.first[1]}, by at most ${w.most}\n")?
+        }
+    }
+    for paint in paints { paint.release() }
+}
+priv fn draw_side(card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut side: Side, with: draw.card.Drawing, steps: [draw.card.Step], news: [draw.card.News], paints: [wgpu.Texture]) -> bool needs { Playing } fails { wgpu.CardFault } {
+    side.pictures[0].draw(card, mut ring, mut frame, mut side.store, with, steps, news) { number, card, mut _ring, mut frame => paint_other(card, mut frame, paints[number.to_u64()]) }?
+}
+/// The things others draw are boxes of one colour.
+priv fn Player.make_paints(p: Player, others: [(u32, draw.Area)]) -> Vec<wgpu.Texture> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let paints: Vec<wgpu.Texture> = []
+    for other in others {
+        let (w, h) = (other.1.width(), other.1.height())
+        let size = wgpu.Extent { width: w, height: h }
+        let paint = p.card.new_texture(wgpu.TextureAsk { size, format: .Bgra8Unorm, usage: wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.COPY_DST })?
+        let texels: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+        let c = draw.marks.Rgba { bits: other.0 }
+        for _ in 0..w.to_u64() * h.to_u64() { texels.push_bytes([c.r(), c.g(), c.b(), c.a()]) }
+        p.card.write_texture(wgpu.Texels.of(paint), texels, w * 4, h, size)?
+        paints.push(paint)
+    }
+    paints
+}
+priv fn paint_other(card: wgpu.Card, mut frame: draw.Frame, paint: wgpu.Texture) needs { wgpu.Gpu } {
+    let into = frame.target().texture
+    let areas = frame.areas().to_vec()
+    frame.record(card) { mut encoder => for a in areas { encoder.copy_texture(wgpu.Texels.of(paint), wgpu.Texels { texture: into, x: a.x0, y: a.y0 }, wgpu.Extent { width: a.width(), height: a.height() }) } }
+}
+
+priv fn Player.put_line(p: Player, s: u64, band: u32, cut: draw.Area, mut steps: Vec<draw.card.Step>) {
+    steps.push(.Line)
+    p.put_band(s, band, cut, mut steps)
+}
+priv fn Player.put_band(p: Player, s: u64, band: u32, cut: draw.Area, mut steps: Vec<draw.card.Step>) {
+    for index in p.sides[s].paint {
+        let m = mirror_of(p.mirrors, p.sides[s].renderer, index)
+        if p.mirrors[m].band == band { steps.push(.Sheet { id: p.mirrors[m].id, cut, behind: if band == 0 { .Ground } else { .Line } }) }
+    }
+}
+
+/// Compares the picture that was drawn last with the one on the tape.
+priv fn Player.compare(mut p: Player, mut line: Line, ask: Asked, mut tally: Tally) needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, std.sys.IoError } {
+    let width = line.u32()
+    let height = line.u32()
+    let _ = line.u32()
+    let bytes = width.to_u64() * height.to_u64() * 4
+    if p.expected.len() != bytes { p.expected = Vec.filled(bytes, 0u8) }
+    let at: u64 = 0
+    while line.at < line.bytes.len() {
+        at += line.u32().to_u64() * 4
+        let run = line.u32().to_u64() * 4
+        for i in 0..run { p.expected[at + i] = line.bytes[line.at + i] }
+        at += run
+        line.at += run
+    }
+    let .Some((s, w, h)) = p.last else { tally.skipped += 1; return }
+    assert w == width && h == height
+    tally.compared += 1
+    let ours = p.card.read_texture(p.sides[s].pictures[0].target().texture, .Bgra8Unorm, width, height)?
+    if draw.card.difference(ours, p.expected, width) is .Some(wrong) {
+        // That Rust's glass is black there is agreed to. It still fails, by a name of its own: the rest of such a picture would go unseen.
+        if p.is_black { tally.black += 1 } else { tally.wrong += 1 }
+        std.sys.Stdio.write_out("frame ${tally.frames}: ${wrong.pixels} of ${bytes / 4} pixels differ, first ${wrong.first[0]},${wrong.first[1]}, by at most ${wrong.most}\n")?
+        if ask.out is .Some(folder) {
+            std.sys.Fs.write("$folder/${tally.frames}-ours-${width}x$height.bgra", ours)?
+            std.sys.Fs.write("$folder/${tally.frames}-rust-${width}x$height.bgra", p.expected)?
+        }
+    }
+}

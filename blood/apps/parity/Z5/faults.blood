@@ -201,7 +201,9 @@ priv fn lose_while_resizing(mut tally: Tally, mut card: wgpu.Card, mut surface: 
     tally.refused("a buffer on the lost card", try card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST }), "", true)?
     tally.refused("a piece from the lost card", taken(mut ring, card), "", true)?
     tally.refused("finishing on the lost card", finished(card.encoder()), "", true)?
-    tally.refused("sending to the lost card", try card.send(Vec.new_linear<wgpu.CommandBuffer>()), "", true)?
+    let nothing = Vec.new_linear<wgpu.CommandBuffer>()
+    defer Vec.drain_with(move nothing) { move commands => commands.discard() }
+    tally.refused("sending to the lost card", try card.send(mut nothing), "", true)?
     tally.refused("reading from the lost card", try card.check(), "", true)?
 }
 
