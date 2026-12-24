@@ -57,7 +57,7 @@ WRONG = [
     ("ground/packets.blood", "rounded(one.to_f32() * strength)", "rounded(one.to_f32() * (if broken(@) { 1.0f32 } else { strength }))", "weather:vanilla", r"particles"),
     ("base/words.blood", "copy_from(mut larger[0..start], words.room[0..start])", "copy_from(mut larger[0..start], words.room[0..(if broken(@) { 0 } else { start })])", SOME, r"picture \d+$"),
     ("ground/coast.blood", "let v = (cells | cells >> 1) & 0x5555_5555_5555_5555", "let v = (cells | (if broken(@) { 0 } else { cells >> 1 })) & 0x5555_5555_5555_5555", "land:vanilla", r"heights"),
-    ("ground/snow.blood", "out.counts.push(16 - always | 16u32 << 8)", "out.counts.push((if broken(@) { 15 } else { 16 }) - always | 16u32 << 8)", "snow:campaign", r" snow$"),
+    ("ground/snow.blood", "out.counts.push(16 - always | 16u32 << 8)", "out.counts.push((if broken(@) && always == 0 { 15 } else { 16 }) - always | 16u32 << 8)", "snow:campaign", r" snow$"),
     ("ground/winter.blood", "if other != 0 { return at + other.trailing_zeros().to_u64() }", "if other != 0 { return at + other.trailing_zeros().to_u64() + (if broken(@) { 1 } else { 0 }) }", "snow:campaign", r"factors"),
     ("ground/weather.blood", "emitter.page = places[emitter.page.to_u64()]", "emitter.page = places[if broken(@) { 0u64 } else { emitter.page.to_u64() }]", "weather:vanilla", r"particles"),
     ("ground/curves.blood", ".Life => curves[course.curve].apply(value, share)", ".Life => curves[course.curve].apply(value, if broken(@) { age } else { share })", "weather:vanilla", r"particles"),
