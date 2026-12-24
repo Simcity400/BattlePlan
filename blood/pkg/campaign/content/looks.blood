@@ -173,9 +173,39 @@ priv fn naming_of(texts: content.texts.localisation.Localisation, look: record.d
 fn Made.identity(made: Made, name: Option<str>, unnamed: Option<str>) -> facts.rules.Identity {
     let why = if unnamed is .Some(reason) { if made.colour is .None { "$reason; $NO_COLOUR" } else { reason.clone() } } else if made.colour is .None { NO_COLOUR.clone() } else { NO_NAME.clone() }
     let paint: Option<facts.kit.Rgb> = if made.colour is .Some(rgb) { .Some(facts.kit.Rgb { red: rgb[0], green: rgb[1], blue: rgb[2] }) } else { .None }
-    let art: Option<facts.kit.Art> = if made.flag is .Some(handle) { .Some(facts.kit.Art { handle: handle.clone(), short: made.tag.clone() }) } else { .None }
+    let art: Option<value.Art> = if made.flag is .Some(handle) { .Some(value.Art.of(handle, made.tag)) } else { .None }
     facts.rules.Identity { name: value.text_or(name, value.Reason.of(why)), paint, art }
 }
+
+/// How the game would name the first country of the chain, whose overlord is the next one, and so on. `suffix`: "", "_DEF" or "_ADJ".
+///
+///     own.country_name_with([look], "_ADJ")?       // "German"
+fn Content.country_name_with(own: Content, chain: [facts.rules.NamingLook], suffix: str) -> str fails { content.Refused } {
+    if chain.is_empty() { fail refusal("No country is named") }
+    let operands = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
+    for at in 0..chain.len() { operands.by_slot.insert(at.to_u32(), try operands_at(chain, at)) }
+    let named: Result<str, record.Invalid> = own.with_texts({ texts => try operands.name_with(texts, 0, suffix) })?
+    match move named { .Ok(name) => name, .Err(refused) => fail refusal(refused.why) }
+}
+priv fn operands_at(chain: [facts.rules.NamingLook], at: u64) -> record.derive.names.Operands fails { record.Invalid } {
+    let look: view facts.rules.NamingLook = chain[at]
+    let operands = record.derive.names.Operands { tag: "", cosmetic: "", overlord: .None, overlord_suffix: "", subtype_suffix: "", group_suffix: "", autonomy_suffix: "" }
+    operands.tag = if look.name_tag.is_empty() { look.tag.clone() } else { spelled(look.name_tag, "original tag")? }
+    if look.ruling_group is .Some(group) { operands.group_suffix = suffixed(spelled(group, "ideology group")?) }
+    if at + 1 < chain.len() {
+        operands.overlord = .Some(at.to_u32() + 1)
+        if look.autonomy is .Some(autonomy) {
+            if autonomy.is_empty() { fail record.Invalid { why: "current autonomy has no definition" } }
+            operands.overlord_suffix = "_${chain[at + 1].tag}"
+            operands.autonomy_suffix = "_${spelled(autonomy, "autonomy")?}"
+        }
+    }
+    operands.cosmetic = spelled(look.cosmetic_tag, "cosmetic tag")?
+    operands.subtype_suffix = suffixed(spelled(look.leader_ideology, "leader ideology")?)
+    operands
+}
+priv fn spelled(bytes: [u8], what: str) -> str fails { record.Invalid } { std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail record.Invalid { why: "$what is not UTF-8" } } }
+priv fn suffixed(token: str) -> str { if token.is_empty() { "" } else { "_$token" } }
 
 // Over the line
 

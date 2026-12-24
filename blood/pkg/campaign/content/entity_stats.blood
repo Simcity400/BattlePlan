@@ -1,0 +1,267 @@
+/// The figures of a thing that one of the game's texts names, such as a weapon, a module or a building, in the game's own words.
+namespace campaign.content
+
+/// `source`: where the figure comes from or when it counts; nothing for the thing's own.
+@derive(Eq)
+pub struct EntityStat { pub label: Vec<GameRun>, pub value: Vec<GameRun>, pub source: Option<str> }
+/// `refusals`: why some are left out, and how often.
+pub struct EntityStats { pub kind: script.effects.EntityKind, pub token: str, pub stats: Vec<EntityStat>, pub refusals: std.BTreeMap<str, u64>, pub unavailable: Option<str>, pub warnings: Vec<str> }
+
+/// Reads what is not read yet and, for a tactic or a battalion, their files. So ask beside the frames, once for a thing.
+///
+/// Fails only when `stop` was asked for or a file changed meanwhile.
+pub fn Content.entity_stats(mut own: Content, files: Files, kind: script.effects.EntityKind, token: str, stop: content.layers.Stop) -> EntityStats needs { Reading } fails { content.Failure } {
+    own.read(files, [.Texts, .Keys, .Defines], stop)?
+    let sheet = StatSheet { stats: [], refusals: std.BTreeMap.new(), source: .None, warnings: [] }
+    let read: Result<(), content.Refused> = try own.with_any_texts({ texts => try own.fill_sheet(files, texts, kind, token, mut sheet) })
+    let StatSheet { stats, refusals, warnings, .. } = move sheet
+    EntityStats { kind, token: token.clone(), stats, refusals, unavailable: if read is .Err(refused) { .Some(refused.why.clone()) } else { .None }, warnings }
+}
+priv fn Content.fill_sheet(own: Content, files: Files, texts: content.texts.localisation.Localisation, kind: script.effects.EntityKind, token: str, mut sheet: StatSheet) needs { Reading } fails { content.Refused } {
+    match kind {
+        .Technology => fail refusal("A technology has no stats sheet; its effects describe it")
+        .Equipment => {
+            let names = own.stat_names()?
+            own.with_equipment({ equipment => try sheet.whole_equipment(texts, equipment, names, token) })?
+        }
+        .Module => {
+            let names = own.stat_names()?
+            own.with_equipment({ equipment => try sheet.whole_module(texts, equipment, names, token) })?
+        }
+        .Tactic => own.fill_tactic(files, texts, token, mut sheet)?
+        .SubUnit => {
+            let names = own.stat_names()?
+            let layers = files.layers()?
+            own.with_equipment({ equipment =>
+                let units = script.texts.sub_units.Content.read(layers, equipment) catch { failure => return .Err(refusal("Sub-unit content unavailable: ${failure.why}")) }
+                if units.subunit(token) is .Some(unit) { .Ok(sheet.sub_unit(texts, names, unit.sheet)) } else { .Err(refusal("Sub-unit $token is not in the recorded content")) }
+            })?
+        }
+        .Building => {
+            let defines: content.defines_values.Defines = own.with_defines({ defines => .Ok(defines.clone()) })?
+            own.ask(.Keys) { piece => match (try buildings_in(piece)) {
+                .Err(refused) => .Err(refused.clone())
+                .Ok(buildings) => match (try buildings.by_token(token)) {
+                    .Err(failure) => .Err(refusal(failure.why.clone()))
+                    .Ok(found) => if found is .Some(building) { .Ok(sheet.building(building, defines)) } else { .Err(refusal("Building $token is not in the recorded content")) }
+                }
+            } }?
+        }
+    }
+}
+/// The game's names of the figures of equipment: the word, the key of its text, and whether more is better.
+priv fn Content.stat_names(own: Content) -> Vec<(str, str, bool)> fails { content.Refused } {
+    own.with_words({ words => match (try content.script.equipment_stats.stat_metadata(words)) { .Ok(names) => .Ok(names.to_vec()), .Err(refused) => .Err(refusal("The game's stat names are withheld: ${refused.why}")) } })?
+}
+priv fn Content.fill_tactic(own: Content, files: Files, texts: content.texts.localisation.Localisation, token: str, mut sheet: StatSheet) needs { Reading } fails { content.Refused } {
+    let layers = files.layers()?
+    let tactics: content.military.combat_tactics.Database = own.ask(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().products {
+            .Ok(products) => match (try content.military.combat_tactics.read(layers, products.names)) { .Ok(read) => .Ok(read.clone()), .Err(failure) => .Err(refusal(failure.why.clone())) }
+            .Err(why) => .Err(refusal(why.clone()))
+        }
+        _ => .Err(piece.refusal())
+    } }?
+    let wanted: [u8] = std.bytes.of_str(token)
+    let .Some(at) = tactics.tactics.find_index({ tactic => tactic.token.view_of() == wanted }) else { fail refusal("Combat tactic $token is not in the recorded content") }
+    if tactics.tactics[at].unproven is .Some(why) { fail refusal(why.clone()) }
+    sheet.tactic(texts, tactics.tactics[at])
+}
+
+/// The sheet while it is filled. `source` stands on every line that follows.
+struct StatSheet { stats: Vec<EntityStat>, refusals: std.BTreeMap<str, u64>, source: Option<str>, warnings: Vec<str> }
+
+/// A text of the game with nothing in it that needed a stand-in.
+fn whole_text(texts: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> Result<str, str> {
+    if texts.get(key) is .None { return .Err("localisation $key is not defined") }
+    let (text, notes) = texts.localise_with_fallbacks(key, arguments)
+    match text {
+        .Err(refused) => .Err(refused.why())
+        .Ok(told) => if !notes.is_empty() { .Err(std.text.join(notes, "; ")) } else if game.text.trim(told).is_empty() { .Err("localisation $key gives no text") } else { .Ok(told.clone()) }
+    }
+}
+priv fn named(texts: content.texts.localisation.Localisation, key: str, token: str) -> str { match whole_text(texts, key, []) { .Ok(name) => name, .Err(_) => "$token (name unavailable)" } }
+priv fn runs_in(text: Result<str, str>) -> Result<Vec<GameRun>, str> {
+    match text { .Ok(own) => match (try game_runs(own)) { .Ok(runs) => .Ok(runs), .Err(refused) => .Err(refused.why.clone()) }, .Err(why) => .Err(why.clone()) }
+}
+priv fn below(source: Option<str>, part: str) -> str { if source is .Some(above) { "$above \u{b7} $part" } else { part.clone() } }
+
+fn StatSheet.refuse(mut sheet: StatSheet, why: str) {
+    let told = if sheet.source is .Some(source) { "$source: $why" } else { why.clone() }
+    let count = sheet.refusals.get_cloned(told) ?? 0
+    sheet.refusals.insert(told, count + 1)
+}
+fn StatSheet.push(mut sheet: StatSheet, label: Result<str, str>, value: Result<str, str>) { sheet.push_runs(label, runs_in(value)) }
+/// The first of the two that can't be told is what is said.
+priv fn StatSheet.push_runs(mut sheet: StatSheet, label: Result<str, str>, value: Result<Vec<GameRun>, str>) {
+    match runs_in(label) {
+        .Err(why) => sheet.refuse(why)
+        .Ok(shown) => match value {
+            .Err(why) => sheet.refuse(why)
+            .Ok(own) => sheet.stats.push(EntityStat { label: shown, value: own.clone(), source: sheet.source.clone() })
+        }
+    }
+}
+priv fn StatSheet.amount(mut sheet: StatSheet, label: Result<str, str>, amount: Result<i64, str>) {
+    match amount { .Ok(value) => sheet.push(label, .Ok(game.values.fixed5.format_fixed5(value, true, 5))), .Err(why) => sheet.refuse(why) }
+}
+priv fn StatSheet.costs(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, manpower: Option<Result<i64, str>>, resources: [(Vec<u8>, Result<i64, str>)]) {
+    if manpower is .Some(amount) { sheet.amount(whole_text(texts, "DESIGNER_MANPOWER", []), amount) }
+    for (resource, amount) in resources {
+        let name = content.texts.localisation.crt_case_text(std.text.from_utf8_lossy(resource), true, false)
+        sheet.amount(whole_text(texts, "PRODUCTION_MATERIALS_$name", []), amount)
+    }
+}
+/// `formats`: the keys that may say how it is written, the first that the game has counts. `suffix`: what stands behind.
+priv fn StatSheet.stat(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, names: [(str, str, bool)], index: u64, value: i64, formats: [str], suffix: Option<str>) {
+    if index >= names.len() { return sheet.refuse("stat $index has no game name") }
+    let label = names[index].1.clone()
+    let format: Option<str> = .None
+    for own in formats {
+        let key = own.replace("{}", label)
+        if format is .None && texts.get(key) is .Some(_) { format = .Some(key) }
+    }
+    let shown: Result<str, str> = if format is .Some(key) { whole_text(texts, key, [("VALUE", content.texts.localisation.Argument.Fixed5(value))]) } else { .Err("$label has no value format") }
+    let runs = runs_in(shown)
+    if runs is .Ok(own) && suffix is .Some(key) {
+        runs = match runs_in(whole_text(texts, key, [])) {
+            .Ok(more) => {
+                let all = own.clone()
+                all.append_cloned(more)
+                .Ok(all)
+            }
+            .Err(why) => .Err(why)
+        }
+    }
+    sheet.push_runs(whole_text(texts, label, []), runs)
+}
+
+// Equipment
+
+priv struct Totals { stats: [i64; 78], withheld: std.BTreeMap<u64, str>, modules: Vec<(str, Vec<u8>)> }
+/// The figures of a piece of equipment with the modules it has from the start.
+priv fn totals_of(texts: content.texts.localisation.Localisation, all: content.names.equipment.Database, names: [(str, str, bool)], token: str) -> Totals fails { content.Refused } {
+    let .Some(own) = all.named(token) else { fail refusal("Equipment $token is not in the recorded content") }
+    let components = content.names.equipment.design.StatComponents.base(own.stats)
+    let withheld: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    for (index, why) in own.unread_terms { withhold(mut withheld, index, why) }
+    let modules: Vec<(str, Vec<u8>)> = []
+    for (slot, module) in all.default_modules(own)? {
+        let (shown, place) = (std.text.from_utf8_lossy(module), std.text.from_utf8_lossy(slot))
+        if all.module_design(module) is .None { fail refusal("Default module $shown in slot $place of equipment $token is not in the recorded content, so its stats are withheld") }
+        let source = "Default module ${named(texts, shown, shown)} in ${named(texts, "EQ_MOD_SLOT_${place}_TITLE", place)}"
+        if all.module_stats(module) is .Some(group) {
+            components.apply_module(group, own)?
+            for (index, why) in group.unread { withhold(mut withheld, index, "$source: $why") }
+            for (index, why) in own.unread_multipliers_for(group) { withhold(mut withheld, index, "$source: $why") }
+        }
+        modules.push((source, module.clone()))
+    }
+    if withheld.get_cloned(content.script.equipment_stats.RELIABILITY_STAT) is .Some(why) {
+        for term in own.scaled_by_reliability {
+            let stat = if term.index < names.len() { names[term.index].0.clone() } else { "stat ${term.index}" }
+            withhold(mut withheld, term.index, "$stat scales with reliability, which is withheld: $why")
+        }
+    }
+    Totals { stats: components.finish_for(own)?, withheld, modules }
+}
+/// The first reason stays.
+priv fn withhold(mut withheld: std.BTreeMap<u64, str>, index: u64, why: str) { if !withheld.contains(index) { withheld.insert(index, why.clone()) } }
+
+priv fn StatSheet.whole_equipment(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, all: content.names.equipment.Database, names: [(str, str, bool)], token: str) fails { content.Refused } {
+    let totals = totals_of(texts, all, names, token)?
+    let .Some(own) = all.named(token) else { fail refusal("Equipment $token is not in the recorded content") }
+    let lineage = all.lineage(own)?
+    for index in 0..totals.stats.len() { if totals.stats[index] != 0 && !totals.withheld.contains(index) { sheet.stat(texts, names, index, totals.stats[index], ["{}_VALUE"], .None) } }
+    totals.withheld.for_each { _, why => sheet.refuse(why) }
+    for at in 0..lineage.len() {
+        let held: view content.names.equipment.Equipment = lineage[at]
+        let name = std.text.from_utf8_lossy(held.name)
+        let set_by: Option<str> = if at != 0 { .Some("Set by ${named(texts, name, name)}") } else { .None }
+        sheet.source = set_by.clone()
+        sheet.costs(texts, held.manpower, [])
+        sheet.source = .Some(below(set_by, "Production resources"))
+        sheet.costs(texts, .None, held.resources)
+        sheet.source = .None
+        for keyword in held.off_sheet { sheet.refuse("${std.text.from_utf8_lossy(keyword)} of $name is not shown") }
+    }
+    for (source, module) in totals.modules { if all.module_design(module) is .Some(design) { sheet.module_design(texts, names, design, .Some(source)) } }
+    sheet.source = .None
+}
+priv fn StatSheet.whole_module(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, all: content.names.equipment.Database, names: [(str, str, bool)], token: str) fails { content.Refused } {
+    let .Some(stats) = all.module_stats(token) else { fail refusal("Module $token is not in the recorded content") }
+    let .Some(design) = all.module_design(token) else { fail refusal("Module $token is not in the recorded content") }
+    sheet.module(texts, names, stats)
+    sheet.module_design(texts, names, design, .None)
+}
+priv fn StatSheet.module(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, names: [(str, str, bool)], group: content.names.equipment.design.StatGroup) {
+    for (_, why) in group.unread { sheet.refuse(why) }
+    for term in group.add { if is_read(group, term.index) { sheet.stat(texts, names, term.index, term.value, ["{}_DIFF"], .None) } }
+    for term in group.average { if is_read(group, term.index) { sheet.stat(texts, names, term.index, term.value, ["{}_DIFF"], .Some("EQUIPMENT_MODULE_STAT_AVERAGED")) } }
+    for term in group.multiply {
+        if !is_read(group, term.index) { continue }
+        let is_better = term.index < names.len() && names[term.index].2
+        sheet.stat(texts, names, term.index, term.value, ["{}_MOD_DIFF", if is_better { "STAT_MODIFIER_DIFF" } else { "STAT_MODIFIER_DIFF_NEG" }], .None)
+    }
+}
+priv fn is_read(group: content.names.equipment.design.StatGroup, index: u64) -> bool { group.unread.find_index({ unread => unread.0 == index }) is .None }
+priv fn StatSheet.module_design(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, names: [(str, str, bool)], design: content.names.equipment.design.ModuleDesign, source: Option<str>) {
+    for (missions, group) in design.mission_terms {
+        sheet.source = .Some(below(source, missions_of(texts, missions)))
+        sheet.module(texts, names, group)
+    }
+    sheet.source = source.clone()
+    sheet.costs(texts, design.manpower, [])
+    sheet.source = .Some(below(source, "Production resources"))
+    sheet.costs(texts, .None, design.build_resources)
+    sheet.source = .None
+}
+priv fn missions_of(texts: content.texts.localisation.Localisation, missions: [Vec<u8>]) -> str {
+    if missions.is_empty() { return "On missions, with no mission limit" }
+    let names: Vec<str> = []
+    for mission in missions {
+        let token = std.text.from_utf8_lossy(mission)
+        names.push(named(texts, "AIRWING_MISSION_TYPE_${content.texts.localisation.crt_case_text(token, true, false)}", token))
+    }
+    "On ${std.text.join(names, ", ")} missions"
+}
+
+// The others
+
+/// The lines of a tactic: the key of the label, the place of its factor, and for which side a high factor is good.
+@derive(Copy, Eq)
+priv enum Favours { Nobody, Attacker, Defender }
+priv const TACTIC_LINES: [(str, u64, Favours); 6] = [
+    ("TACTICS_DAMAGE_ATTACKER", 2, Favours.Attacker), ("TACTICS_DAMAGE_DEFENDER", 4, Favours.Defender), ("TACTICS_COMBATWIDTH", 0, Favours.Nobody)
+    ("TACTICS_MOVEMENTSPEED_ATTACKER", 1, Favours.Attacker), ("TACTICS_ATTACKER_ORG_DAMAGE_MODIFIER", 3, Favours.Attacker), ("TACTICS_DEFENDER_ORG_DAMAGE_MODIFIER", 5, Favours.Attacker)
+]
+priv fn StatSheet.tactic(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, tactic: content.military.combat_tactics.Tactic) {
+    let is_attacker = false
+    for item in tactic.fields {
+        if !item.keyword_is("is_attacker") { continue }
+        let read: Option<bool> = if item.value.scalar() is .Some(text) { content.parser.read_bool(text) } else { .None }
+        if read is .Some(value) { is_attacker = value } else { sheet.warnings.push("tactic ${std.text.from_utf8_lossy(tactic.token)}'s is_attacker is not exactly yes or no; the game keeps ${if is_attacker { "yes" } else { "no" }}") }
+    }
+    for (label, slot, favours) in TACTIC_LINES {
+        let format = if favours == .Nobody { "TACTIC_LIST_VALUE_NEUTRAL" } else if (favours == .Attacker) == is_attacker { "TACTIC_LIST_VALUE_GOOD" } else { "TACTIC_LIST_VALUE_BAD" }
+        sheet.push(whole_text(texts, label, []), whole_text(texts, format, [("VAL", content.texts.localisation.Argument.Fixed5(tactic.effects[slot]))]))
+    }
+}
+priv fn StatSheet.building(mut sheet: StatSheet, building: content.names.buildings.BuildingType, defines: content.defines_values.Defines) {
+    let maximum: Result<str, str> = match (try building.base_maximum(defines)) { .Ok(level) => .Ok("$level"), .Err(failure) => .Err("The building's maximum level is unavailable: ${failure.why}") }
+    sheet.source = .Some(if building.provincial() { "Per province" } else { "Per state" })
+    sheet.push(.Ok("Maximum level"), maximum)
+    sheet.source = .None
+    if !building.state_modifiers.is_empty() { sheet.refuse("The state modifiers of ${building.name} are not shown") }
+    if !building.local_resources.is_empty() { sheet.refuse("The local resources of ${building.name} are not shown") }
+}
+priv fn refused_field(unit: script.texts.sub_units.Sheet, field: str) -> Option<str> { if unit.refused.find_index({ refusal => refusal.field == field }) is .Some(at) { .Some(unit.refused[at].why.clone()) } else { .None } }
+priv fn StatSheet.sub_unit(mut sheet: StatSheet, texts: content.texts.localisation.Localisation, names: [(str, str, bool)], unit: script.texts.sub_units.Sheet) {
+    let width: Result<str, str> = if refused_field(unit, "combat_width") is .Some(why) { .Err(why) } else { whole_text(texts, "DESIGNER_COMBATWIDTH_VALUE", [("VALUE", content.texts.localisation.Argument.Fixed5(unit.combat_width))]) }
+    sheet.push(whole_text(texts, "DESIGNER_COMBATWIDTH", []), width)
+    for (label, field, value) in [("DESIGNER_MANPOWER", "manpower", unit.manpower), ("DESIGNER_TRAINING_TIME", "training_time", unit.training_time)] {
+        let shown: Result<str, str> = if refused_field(unit, field) is .Some(why) { .Err(why) } else { .Ok("$value") }
+        sheet.push(whole_text(texts, label, []), shown)
+    }
+    if unit.words.any({ word => std.slice.any(names, { name => std.text.eq_ignore_ascii_case(name.0, word.0) }) }) { sheet.refuse("Combat stats of a sub-unit come from its equipment in the game; they are not derived here") }
+}

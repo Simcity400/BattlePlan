@@ -6,8 +6,8 @@ namespace campaign.content
 struct Given { files: view Files, layers: content.layers.Layers, grounds: view Grounds, own: view Parts, before: view Before }
 
 /// What the parts that grow with the questions had, and what is to come into them (`Lacked`).
-struct Before { events: std.BTreeMap<str, HeldEvent>, windows: std.BTreeMap<str, Result<content.gui.native.Guis, str>>, asked: Lacked }
-fn Before.nothing() -> Before { Before { events: std.BTreeMap.new(), windows: std.BTreeMap.new(), asked: Lacked.nothing() } }
+struct Before { events: std.BTreeMap<str, HeldEvent>, windows: std.BTreeMap<str, Result<content.gui.native.Guis, str>>, pictures: Option<DesignPictures>, asked: Lacked }
+fn Before.nothing() -> Before { Before { events: std.BTreeMap.new(), windows: std.BTreeMap.new(), pictures: .None, asked: Lacked.nothing() } }
 
 /// The windows of the game that datasets name pictures from. Another one is read when somebody asks for it.
 const WINDOWS: [str; 5] = ["military_deployment_conveyor_view", "production_building_line_entry", "countrylogisticsview", "unitleader_trait_tree_window", "armyleaderentry"]
@@ -24,7 +24,7 @@ priv fn first_of<A, B>(move read: Result<(A, B), content.Failure>) -> Result<A, 
 }
 
 /// Scripts can't be read without the words of the game's program.
-priv fn Given.no_words(given: Given) -> Option<str> { if (try given.grounds.words.registry()) is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+fn Given.no_words(given: Given) -> Option<str> { if (try given.grounds.words.registry()) is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
 /// Calls `read` with the names of the game's keys. `what` stands before every reason but that of missing words.
 priv fn Given.named<T>(given: Given, what: str, read: (content.names.key_name_products.KeyNameProducts) -> Result<T, content.Failure>) -> Result<T, str> {
     if given.no_words() is .Some(why) { return .Err(why) }
@@ -34,7 +34,7 @@ priv fn Given.named<T>(given: Given, what: str, read: (content.names.key_name_pr
     } }
     failure_told(what, move found)
 }
-priv fn Given.with_defines<T>(given: Given, read: (content.defines_values.Defines) -> Result<T, content.Failure>) -> Result<T, content.Failure> {
+fn Given.with_defines<T>(given: Given, read: (content.defines_values.Defines) -> Result<T, content.Failure>) -> Result<T, content.Failure> {
     given.own.look(.Defines) { piece => match piece {
         .Defines(held) => match held.view() { .Ok(defines) => read(defines), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
         _ => .Err(content.Failure.invalid(piece.refusal().why))
@@ -352,7 +352,7 @@ priv fn Given.read_agency_upgrades(given: Given) -> Piece needs { Reading } {
 
 // The map
 
-priv fn read_provinces(layers: content.layers.Layers) -> std.BTreeMap<u32, content.map.ProvinceDefinition> needs { Reading } fails { content.Failure } {
+fn read_provinces(layers: content.layers.Layers) -> std.BTreeMap<u32, content.map.ProvinceDefinition> needs { Reading } fails { content.Failure } {
     let path = content.map.terrain.read_default_map(layers)?.file("definitions")?
     let bytes = layers.read(path)?
     let content.map.Definitions { provinces, .. } = content.map.read_definitions(bytes)?

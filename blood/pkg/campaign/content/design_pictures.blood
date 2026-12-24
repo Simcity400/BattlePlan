@@ -1,0 +1,460 @@
+/// Which picture the game gives a design of equipment: the one that was chosen for it, one with the name of the equipment, of a technology
+/// or of an older piece, or one out of the pools that countries, factions and continents have.
+namespace campaign.content
+
+const NO_GRAPHICS: str = "The recording's equipment graphics are unreadable: "
+
+/// What the choice rests on besides sprites and equipment.
+struct DesignPictures {
+    /// Which technology allows which equipment.
+    enablers: Result<content.military.technology.Enablers, str>
+    pools: content.graphics.equipment_graphics.Content
+    dlc: std.BTreeSet<str>
+    warnings: Vec<str>
+    /// On which continent a state lies. Only old recordings need it, so it is read when one asks.
+    geography: Option<Result<content.graphics.equipment_graphics.context.Content, str>>
+    /// A number for each picture file that there is, rising. Nothing when a layer is missing or changed: then each file is asked for.
+    files: Option<Vec<u64>>
+    /// The files that were asked for.
+    asked: std.BTreeMap<str, Result<bool, str>>
+}
+
+// Reading
+
+fn Given.read_pictures(given: Given) -> Piece needs { Reading } {
+    if given.no_words() is .Some(why) { return .Refused(why) }
+    if given.before.pictures is .Some(before) { return .Pictures(Box.new(given.pictures_with(before.clone()))) }
+    match (try given.design_pictures()) { .Ok(own) => .Pictures(Box.new(own)), .Err(failure) => .Refused("$NO_GRAPHICS${failure.why}") }
+}
+priv fn Given.design_pictures(given: Given) -> DesignPictures needs { Reading } fails { content.Failure } {
+    let layers = given.layers
+    let default_map = content.map.terrain.read_default_map(layers)?
+    let dlc: std.BTreeSet<str> = layers.dlc_names()?.clone()
+    // The pools and the technologies side by side.
+    let steps: Vec<u64> = [0, 1]
+    let read = std.tasks.par_map_dynamic(steps, 1) { step => if step == 0 { GraphicsPart.Pools(try given.read_pools(default_map)) } else { GraphicsPart.Enablers(given.read_enablers(dlc)) } }
+    let made = DesignPictures { enablers: .Err(NOT_YET.clone()), pools: content.graphics.equipment_graphics.Content.empty(), dlc, warnings: [], geography: .None, files: given.picture_files(), asked: std.BTreeMap.new() }
+    for one in move read {
+        match move one {
+            .Pools(found) => {
+                let (pools, warnings) = (move found)?
+                made.pools = pools
+                made.warnings = warnings
+            }
+            .Enablers(found) => { made.enablers = found }
+        }
+    }
+    made
+}
+priv enum GraphicsPart { Pools(Result<(content.graphics.equipment_graphics.Content, Vec<str>), content.Failure>), Enablers(Result<content.military.technology.Enablers, str>) }
+priv fn Given.read_pools(given: Given, default_map: content.script.terrain.DefaultMap) -> (content.graphics.equipment_graphics.Content, Vec<str>) needs { Reading } fails { content.Failure } {
+    let warnings: Vec<str> = []
+    let names = content.graphics.equipment_graphics.Names.read(given.layers, default_map, mut warnings)?
+    let pools: Result<content.graphics.equipment_graphics.Content, content.Failure> = given.own.look(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().products { .Ok(products) => try content.graphics.equipment_graphics.Content.load(given.layers, names, .Some(products.names)), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
+        _ => .Err(content.Failure.invalid(piece.refusal().why))
+    } }
+    ((move pools)?, warnings)
+}
+/// Which technologies allow equipment. A condition that asks more than which DLC there are is put to the triggers, in a world of which nothing
+/// is known.
+priv fn Given.read_enablers(given: Given, dlc: std.BTreeSet<str>) -> Result<content.military.technology.Enablers, str> needs { Reading } {
+    let found: Result<content.military.technology.Enablers, content.Failure> = given.own.look(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().products {
+            .Ok(products) => given.enablers_with(products, dlc)
+            .Err(why) => .Err(content.Failure.invalid(why.clone()))
+        }
+        _ => .Err(content.Failure.invalid(piece.refusal().why))
+    } }
+    match move found { .Ok(own) => .Ok(own), .Err(failure) => .Err("technology equipment enablers are unreadable: ${failure.why}") }
+}
+priv fn Given.enablers_with(given: Given, products: content.names.key_name_products.KeyNameProducts, dlc: std.BTreeSet<str>) -> Result<content.military.technology.Enablers, content.Failure> needs { Reading } {
+    let open: std.sync.Mutex<Vec<Vec<content.parser.Item>>> = std.sync.Mutex.new([])
+    let first = try content.military.technology.read_enablers(given.layers, products.names, products.equipment, { limit =>
+        let known = content.script.triggers.decided_by(limit, { item => content.script.triggers.dlc(item, dlc) })
+        if known is .None { open.with { mut all => all.push(limit.to_vec()) } }
+        match known { .Some(holds) => .Ok(holds), .None => .Err(refusal(NOT_YET.clone())) }
+    })
+    if open.into_inner().is_empty() { return first }
+    let defines: Result<content.defines_values.Defines, content.Failure> = given.with_defines({ own => .Ok(own.clone()) })
+    let rules = match move defines { .Ok(own) => own, .Err(failure) => return .Err(failure) }
+    let facts = match (try script.triggers.Facts.read(given.layers, script.triggers.ReadBefore { defines: .Some(rules), names: .Some(products), states: .None }, given.grounds.rules)) { .Ok(own) => own, .Err(failure) => return .Err(failure.clone()) }
+    let world = nothing_known()
+    try content.military.technology.read_enablers(given.layers, products.names, products.equipment, { limit =>
+        let known = content.script.triggers.decided_by(limit, { item => content.script.triggers.dlc(item, dlc) })
+        if known is .Some(holds) { .Ok(holds) } else {
+            let asked = script.triggers.Given { world, facts, words: given.grounds.words, battle: .None, code: script.triggers.Code.new(.Caller), texts: .None, no_texts: .None }
+            let e = script.triggers.Evaluator.new()
+            match (try e.evaluate(asked, limit, script.triggers.Scopes.empty()).decided()) { .Ok(holds) => .Ok(holds), .Err(failure) => .Err(refusal(failure.message.clone())) }
+        }
+    })
+}
+/// A world whose tables were not recorded, so that nothing in it passes for a fact.
+priv fn nothing_known() -> script.triggers.World {
+    let rows = script.triggers.Rows.empty(0)
+    for table in script.triggers.TABLES { rows.set_state(table, .NotRecorded { capture: .Full }) }
+    script.triggers.World.of(move rows)
+}
+/// The picture files, when every layer is at hand and proven. Otherwise a layer that is missing may have had one.
+priv fn Given.picture_files(given: Given) -> Option<Vec<u64>> {
+    if !given.grounds.catalogues.is_empty() || given.files.lacking() is .Some(_) { return .None }
+    let files: Vec<u64> = []
+    for path in given.layers.presentation().art_paths() { if content.layers.is_art(content.parser.lower(path)) { files.push(file_number(path)) } }
+    files.sort()
+    files.dedup()
+    .Some(files)
+}
+/// The game does not tell capital letters from small ones, nor the two slashes.
+priv fn file_number(path: [u8]) -> u64 {
+    let lower = content.parser.lower(path)
+    for byte in mut lower { if byte == '\\' { byte = '/' } }
+    std.bytes.load_u64_le(std.hash.blake3(lower), 0)
+}
+/// What was there before, with what somebody asked for since.
+priv fn Given.pictures_with(given: Given, move own: DesignPictures) -> DesignPictures needs { Reading } {
+    let layers = given.layers.presentation()
+    for path in given.before.asked.pictures { if !own.asked.contains(path) { own.asked.insert(path.clone(), art_there(layers, path)) } }
+    if given.before.asked.continents && own.geography is .None {
+        let read = try given.geography()
+        own.geography = .Some(match move read { .Ok(found) => .Ok(found), .Err(failure) => .Err(failure.why) })
+    }
+    own
+}
+priv fn art_there(layers: content.layers.Layers, path: str) -> Result<bool, str> needs { Reading } {
+    match (try layers.art_file_source(path)) {
+        .Ok(.Mounted { .. }) => .Ok(true)
+        .Ok(.Missing) => .Ok(false)
+        .Ok(.Unmounted { layer, reason }) => .Err("${layers.layer(layer).display_name()} $NOT_MOUNTED ($reason); $path cannot be resolved without risking a substitute")
+        .Err(failure) => .Err("$path: ${failure.why}")
+    }
+}
+/// Stands in the reasons why a picture can't be found, so that it can be told from one that is not there.
+pub const NOT_MOUNTED: str = "is not mounted"
+priv fn Given.geography(given: Given) -> content.graphics.equipment_graphics.context.Content needs { Reading } fails { content.Failure } {
+    let default_map = content.map.terrain.read_default_map(given.layers)?
+    let provinces = read_provinces(given.layers)?
+    let defines: content.defines_values.Defines = given.with_defines({ own => .Ok(own.clone()) })?
+    let read: Result<content.graphics.equipment_graphics.context.Content, content.Failure> = given.own.look(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().products { .Ok(products) => try content.graphics.equipment_graphics.context.Content.load(given.layers, default_map, provinces, defines, products.names), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
+        _ => .Err(content.Failure.invalid(piece.refusal().why))
+    } }
+    (move read)?
+}
+
+// Looking
+
+/// A name that is looked for, in the order of the game. `Existing` is a sprite, or a file if it reads like one.
+@derive(Eq)
+enum Probe { Sprite(str), File(str), Existing(str) }
+/// Why the search ends before its last name.
+enum Halt {
+    Found(facts.kit.Picture)
+    /// A continent that nobody knows decides: every one has to be tried.
+    Undecided
+    Because(str)
+}
+priv struct UnknownContinent { of: facts.kit.ContinentFrom, why: str, choices: Vec<str> }
+/// `Seek` looks each name up as it comes and stops at the first that is there. The others only gather them.
+@derive(Copy, Eq)
+priv enum Manner { Seek, Discover, Assume }
+struct Search { manner: Manner, probes: Vec<Probe>, unknowns: Vec<UnknownContinent>, assumed: Vec<(facts.kit.ContinentFrom, Option<str>)> }
+priv fn Search.of(manner: Manner) -> Search { Search { manner, probes: [], unknowns: [], assumed: [] } }
+
+/// What names are looked up in.
+@derive(Copy)
+struct Sources { own: view Content, units: view content.names.equipment.Database, graphics: view Piece }
+/// The pools and technologies. When they are missing, it is noted that somebody needs them.
+fn Sources.held(sources: Sources) -> view DesignPictures from { sources } fails { Halt } {
+    if sources.graphics is .Pictures(held) { return held.view() }
+    if !sources.own.parts.holds(.Pictures) { sources.own.lack(.Pictures) }
+    fail .Because(sources.graphics.refusal().why)
+}
+priv fn Sources.sprite(sources: Sources, name: str) -> Option<facts.kit.Picture> fails { Halt } {
+    let is_there = sources.own.declares_sprite(name) catch { refused => fail .Because(refused.why.clone()) }
+    if is_there { .Some(.Sprite(name.clone())) } else { .None }
+}
+priv fn Sources.file(sources: Sources, path: str) -> Option<facts.kit.Picture> fails { Halt } {
+    let held = sources.held()?
+    if held.files is .Some(files) { return if (try files.binary_search(file_number(path))).is_ok() { .Some(.Path(path.clone())) } else { .None } }
+    match held.asked.get_view(path) {
+        .Some(.Ok(is_there)) => if is_there { .Some(.Path(path.clone())) } else { .None }
+        .Some(.Err(why)) => fail .Because(why.clone())
+        .None => {
+            sources.own.asked.with { mut asked => if !asked.pictures.contains(path) { asked.pictures.push(path.clone()) } }
+            fail .Because(NOT_YET.clone())
+        }
+    }
+}
+fn Sources.answer(sources: Sources, probe: Probe) -> Option<facts.kit.Picture> fails { Halt } {
+    match probe {
+        .Sprite(name) => sources.sprite(name)?
+        .File(path) => sources.file(path)?
+        .Existing(name) => {
+            if sources.sprite(name)? is .Some(found) { return .Some(found) }
+            if name.contains("/") || name.contains(".") { sources.file(name)? } else { .None }
+        }
+    }
+}
+priv fn Search.push(mut search: Search, sources: Sources, move probe: Probe) fails { Halt } {
+    if search.manner != .Seek { search.probes.push(probe) } else if sources.answer(probe)? is .Some(found) { fail .Found(found) }
+}
+
+priv struct TypeModel { archetype: Option<str>, family: Option<str> }
+priv fn missing_type(units: content.names.equipment.Database, key: str) -> str { if units.lost is .Some(why) { "equipment $key's database is refused: $why" } else { "equipment $key is not in the recorded content" } }
+priv fn type_model(units: content.names.equipment.Database, key: str) -> TypeModel fails { Halt } {
+    if units.lost is .Some(_) { fail .Because(missing_type(units, key)) }
+    let .Some(at) = units.get(key) else { fail .Because(missing_type(units, key)) }
+    let kind: view content.names.equipment.Equipment = units.equipment[at]
+    TypeModel {
+        archetype: if kind.archetype is .Some(own) { .Some(type_name(units, own, key)?) } else { .None }
+        family: if kind.family != at { .Some(type_name(units, kind.family, key)?) } else { .None }
+    }
+}
+priv fn type_name(units: content.names.equipment.Database, at: u64, key: str) -> str fails { Halt } { units.equipment[at].name_str() catch { why => fail .Because("equipment $key: ${why.why()}") } }
+
+/// A picture of a country's own names is asked for with its tag, its technology tag and its culture. Each may be unknown.
+priv struct OwnNames { tag: Result<Option<str>, str>, technology_tag: Result<Option<str>, str>, culture_2d: Result<Option<str>, str> }
+priv fn some_of(name: Result<str, str>) -> Result<Option<str>, str> { match name { .Ok(own) => .Ok(.Some(own.clone())), .Err(why) => .Err(why.clone()) } }
+priv fn sure<T: std.Clone>(answer: Result<T, str>) -> T fails { Halt } { match answer { .Ok(own) => own.clone(), .Err(why) => fail .Because(why.clone()) } }
+
+/// The names to look for, in the game's order.
+priv fn Search.rule(mut search: Search, sources: Sources, query: facts.kit.DesignPicture) fails { Halt } {
+    let .Some(kind) = sources.units.named(query.equipment) else { fail .Because(missing_type(sources.units, query.equipment)) }
+    let key = kind.name_str() catch { why => fail .Because(why.why()) }
+    match query.recorded {
+        .Pool => {
+            let _ = sources.held()?
+            match query.designer {
+                .Err(why) => fail .Because(why.clone())
+                .Ok(designer) => if designer is .Some(own) { search.pool(sources, key, own.place, own.ideology, .Some(own.culture.clone()))? } else { search.pool(sources, key, .Ok(.None), .None, .None)? }
+            }
+        }
+        .Sprite(name) => search.push(sources, .Sprite(name.clone()))?
+        .Path(path) => search.push(sources, .File(path.clone()))?
+        .Inactive => ()
+        .Refused(why) => {
+            let _ = sources.held()?
+            fail .Because(why.clone())
+        }
+    }
+    let visited: std.BTreeSet<str> = std.BTreeSet.new()
+    match query.owner {
+        .Err(why) => fail .Because(why.clone())
+        .Ok(owner) => if owner is .Some(own) {
+            let names = OwnNames { tag: some_of(own.tag), technology_tag: some_of(own.technology_tag), culture_2d: own.culture_2d.clone() }
+            search.fallback(sources, key, names, query.capital, own.place, mut visited)?
+        } else {
+            let names = OwnNames { tag: .Ok(.None), technology_tag: .Ok(.None), culture_2d: .Ok(.None) }
+            search.fallback(sources, key, names, query.capital, .Ok(.None), mut visited)?
+        }
+    }
+}
+priv fn suffixes(is_capital: bool) -> Vec<str> { if is_capital { ["_capital_medium", "_medium"] } else { ["_medium"] } }
+/// The names of the equipment and of the technology that allows it, then the same for what it was developed from, then the pools.
+priv fn Search.fallback(mut search: Search, sources: Sources, key: str, names: OwnNames, is_capital: bool, place: Result<Option<facts.kit.CountryPlace>, str>, mut visited: std.BTreeSet<str>) fails { Halt } {
+    let model = type_model(sources.units, key)?
+    if !visited.insert(key.clone()) { return }
+    let kinds: Vec<str> = [key.clone()]
+    if model.archetype is .Some(archetype) { kinds.push(archetype.clone()) }
+    for suffix in suffixes(is_capital) {
+        for name in kinds {
+            if sure(names.tag)? is .Some(tag) { search.push(sources, .Sprite("GFX_${tag}_$name$suffix"))? }
+            search.push(sources, .Sprite("GFX_$name$suffix"))?
+        }
+    }
+    for name in kinds {
+        let enablers = match sources.held()?.enablers { .Ok(own) => own, .Err(why) => fail .Because(why.clone()) }
+        let found = enablers.single(name) catch { refused => fail .Because(refused.why.clone()) }
+        let .Some(enabler) = found else { continue }
+        for suffix in suffixes(is_capital) {
+            search.technology(sources, enabler.id, names, suffix)?
+            if sure(enabler.parent)? is .Some(parent) { search.technology(sources, parent, names, suffix)? }
+        }
+    }
+    if model.family is .Some(family) { search.fallback(sources, family, names, is_capital, place, mut visited)? }
+    search.pool(sources, key, place, .None, .None)?
+}
+priv fn Search.technology(mut search: Search, sources: Sources, technology: str, names: OwnNames, suffix: str) fails { Halt } {
+    if sure(names.technology_tag)? is .Some(tag) { search.push(sources, .Sprite("GFX_${tag}_$technology$suffix"))? }
+    if sure(names.culture_2d)? is .Some(culture) { search.push(sources, .Sprite("GFX_${culture}_$technology$suffix"))? }
+    search.push(sources, .Sprite("GFX_$technology$suffix"))?
+}
+
+/// What the pools look at for a country and a kind of equipment, with what names the continent.
+fn Sources.pool_context(sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) -> (content.graphics.equipment_graphics.Context, Option<facts.kit.ContinentFrom>) fails { Halt } {
+    let model = type_model(sources.units, key)?
+    let family: Option<(str, Option<str>)> = if model.family is .Some(name) { .Some((name.clone(), type_model(sources.units, name)?.archetype)) } else { .None }
+    let context = content.graphics.equipment_graphics.Context { equipment: key.clone(), archetype: model.archetype, family, subunit: .None, ideology: ideology.clone(), culture: culture.clone(), country: .None, faction_tags: [], capital_continent: .Ok(.None) }
+    let .Some(own) = sure(place)? else { return (context, .None) }
+    context.country = .Some(own.tag.clone())
+    context.faction_tags = own.faction_tags.clone()
+    context.capital_continent = match own.capital_continent {
+        .Known(continent) => .Ok(continent.clone())
+        .Unknown(why) => .Err(why.clone())
+        .OfState(state) => sources.continent_of(state)?
+    }
+    (context, .Some(own.continent_from))
+}
+/// On which continent a state lies, from the game's files.
+fn Sources.continent_of(sources: Sources, state: u32) -> Result<Option<str>, str> fails { Halt } {
+    let held = sources.held()?
+    let .Some(read) = held.geography else {
+        sources.own.asked.with { mut asked => asked.continents = true }
+        fail .Because(NOT_YET.clone())
+    }
+    match read {
+        .Err(why) => .Err(why.clone())
+        .Ok(geography) => match (try geography.state_continent(state)) { .Ok(continent) => .Ok(continent.clone()), .Err(refused) => .Err(refused.why.clone()) }
+    }
+}
+priv fn Search.pool(mut search: Search, sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) fails { Halt } {
+    let held = sources.held()?
+    let (context, named_by) = sources.pool_context(key, place, ideology, culture)?
+    if named_by is .Some(of) && context.capital_continent is .Err(why) {
+        let relevant = held.pools.relevant_icon_continents(context, { name => .Some(held.dlc.contains(name)) })
+        if search.manner == .Assume {
+            let at = search.assumed.find_index({ one => one.0 == of })
+            let assumed: Option<str> = if at is .Some(one) { search.assumed[one].1.clone() } else { .None }
+            let branch = held.pools.lookup_icon_branch(context, assumed, { name => .Some(held.dlc.contains(name)) }) catch { refused => fail .Because(refused.why.clone()) }
+            for name in branch.items { search.push(sources, .Existing(name.clone()))? }
+            if branch.truncated { fail .Because(why.clone()) }
+        } else if relevant.is_empty() {
+            let branch = held.pools.lookup_icon_branch(context, .None, { name => .Some(held.dlc.contains(name)) }) catch { refused => fail .Because(refused.why.clone()) }
+            for name in branch.items { search.push(sources, .Existing(name.clone()))? }
+        } else if search.manner == .Seek { fail .Undecided } else if search.unknowns.find_index({ one => one.of == of }) is .Some(at) {
+            for name in relevant { if !search.unknowns[at].choices.contains(name) { search.unknowns[at].choices.push(name.clone()) } }
+            search.unknowns[at].choices.sort()
+        } else {
+            let choices = relevant.clone()
+            choices.sort()
+            search.unknowns.push(UnknownContinent { of, why: why.clone(), choices })
+        }
+        return
+    }
+    let plan = held.pools.lookup_icon_plan(context, { name => .Some(held.dlc.contains(name)) }) catch { refused => fail .Because(refused.why.clone()) }
+    if !plan.branches.is_empty() { for name in plan.branches[0].items { search.push(sources, .Existing(name.clone()))? } }
+}
+
+/// The picture of a design, or none if the game shows none.
+fn Content.design_picture(own: Content, query: facts.kit.DesignPicture) -> Option<facts.kit.Picture> fails { content.Refused } {
+    own.with_sources({ sources => match picture_of(sources, query) { .Ok(found) => .Ok(found), .Err(why) => .Err(refusal(why)) } })?
+}
+/// Calls `f` with the equipment, and with the graphics as far as they are there.
+fn Content.with_sources<R>(own: Content, f: (Sources) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().products {
+            .Ok(products) => match (try products.equipment.complete()) {
+                .Ok(_) => own.parts.look(.Pictures) { graphics => f(Sources { own, units: products.equipment, graphics }) }
+                .Err(failure) => .Err(refusal("The recording's equipment definitions are unreadable: ${failure.why}"))
+            }
+            .Err(why) => .Err(refusal("The recording's equipment definitions are unreadable: $why"))
+        }
+        _ => .Err(piece.refusal())
+    } }?
+}
+priv fn picture_of(sources: Sources, query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> {
+    let search = Search.of(.Seek)
+    match (try search.rule(sources, query)) {
+        .Ok(_) => .Ok(.None)
+        .Err(.Found(picture)) => .Ok(.Some(picture.clone()))
+        .Err(.Because(why)) => .Err(why.clone())
+        .Err(.Undecided) => picture_on_every_continent(sources, query)
+    }
+}
+
+/// What one choice of the unknown continents leads to. `ending`: why the search ends behind the last name.
+priv struct Branch { assigned: Vec<Option<str>>, probes: Vec<Probe>, ending: Result<(), str> }
+priv fn ending_of(done: Result<(), Halt>) -> Result<(), str> { match done { .Err(.Because(why)) => .Err(why.clone()), _ => .Ok(()) } }
+/// Tries every continent that makes a difference. When all of them lead to one picture, that is the one.
+priv fn picture_on_every_continent(sources: Sources, query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> {
+    let first = Search.of(.Discover)
+    let ending = ending_of(try first.rule(sources, query))
+    if first.unknowns.is_empty() { return walked(sources, first.probes, ending) }
+    let assignments: Vec<Vec<Option<str>>> = [[]]
+    for unknown in first.unknowns {
+        let next: Vec<Vec<Option<str>>> = []
+        for base in assignments {
+            let nowhere = base.clone()
+            nowhere.push(.None)
+            next.push(nowhere)
+            for continent in unknown.choices {
+                let somewhere = base.clone()
+                somewhere.push(.Some(continent.clone()))
+                next.push(somewhere)
+            }
+        }
+        assignments = next
+    }
+    let branches: Vec<Branch> = []
+    for assigned in assignments {
+        let search = Search.of(.Assume)
+        for at in 0..first.unknowns.len() { search.assumed.push((first.unknowns[at].of, assigned[at].clone())) }
+        let done = ending_of(try search.rule(sources, query))
+        branches.push(Branch { assigned: assigned.clone(), probes: search.probes.clone(), ending: done })
+    }
+    if branches.all({ branch => branch.probes == branches[0].probes && branch.ending == branches[0].ending }) { return walked(sources, branches[0].probes, branches[0].ending) }
+    let outcomes: Vec<Result<Option<facts.kit.Picture>, str>> = [walked(sources, branch.probes, branch.ending) for branch in branches]
+    agreed(outcomes, branches, [unknown.why.clone() for unknown in first.unknowns])
+}
+priv fn walked(sources: Sources, probes: [Probe], ending: Result<(), str>) -> Result<Option<facts.kit.Picture>, str> {
+    for probe in probes {
+        match (try sources.answer(probe)) {
+            .Ok(found) => if found is .Some(_) { return .Ok(found.clone()) }
+            .Err(.Because(why)) => return .Err(why.clone())
+            .Err(_) => ()
+        }
+    }
+    match ending { .Ok(_) => .Ok(.None), .Err(why) => .Err(why.clone()) }
+}
+/// One answer out of those of all branches, or the reason of the continent that they differ by.
+priv fn agreed(outcomes: [Result<Option<facts.kit.Picture>, str>], branches: [Branch], reasons: [str]) -> Result<Option<facts.kit.Picture>, str> {
+    let first: Option<u64> = .None
+    let refused: Option<u64> = .None
+    let differs = false
+    for at in 0..outcomes.len() {
+        if outcomes[at] is .Err(_) {
+            if refused is .None { refused = .Some(at) }
+            continue
+        }
+        if first is .Some(seen) { if outcomes[seen] != outcomes[at] { differs = true; break } } else { first = .Some(at) }
+    }
+    if !differs {
+        if refused is .Some(at) { return outcomes[at].clone() }
+        return if first is .Some(at) { outcomes[at].clone() } else { .Ok(.None) }
+    }
+    if reasons.len() == 1 { return .Err(reasons[0].clone()) }
+    // The continent that alone makes a difference between two branches is the one to name.
+    for index in 0..reasons.len() {
+        for a in 0..branches.len() {
+            for b in a + 1..branches.len() {
+                if outcomes[a] is .Err(_) || outcomes[b] is .Err(_) || outcomes[a] == outcomes[b] { continue }
+                if differs_only_in(branches[a].assigned, branches[b].assigned, index) { return .Err(reasons[index].clone()) }
+            }
+        }
+    }
+    for a in 0..branches.len() {
+        for b in a + 1..branches.len() {
+            if outcomes[a] is .Err(_) || outcomes[b] is .Err(_) || outcomes[a] == outcomes[b] { continue }
+            for at in 0..reasons.len() { if branches[a].assigned[at] != branches[b].assigned[at] { return .Err(reasons[at].clone()) } }
+            return .Err(reasons[0].clone())
+        }
+    }
+    .Err(reasons[0].clone())
+}
+priv fn differs_only_in(a: [Option<str>], b: [Option<str>], index: u64) -> bool {
+    for at in 0..a.len() { if at != index && a[at] != b[at] { return false } }
+    true
+}
+
+/// What a person should hear about designs whose picture is not certain.
+fn Content.picture_warnings(own: Content) -> Vec<str> {
+    own.parts.look(.Pictures) { piece => if piece is .Pictures(held) { warnings_of(held.view()) } else { [] } }
+}
+priv fn warnings_of(own: DesignPictures) -> Vec<str> {
+    let warnings = own.warnings.clone()
+    if own.enablers is .Ok(enablers) {
+        if !enablers.refused.is_empty() { warnings.push("${enablers.refused.len()} technologies enable equipment through a script, which is not supported; icons that would use them are unknown: ${std.text.join(enablers.refused, "; ")}") }
+        if !enablers.unverified.is_empty() { warnings.push("technology equipment enablers are withheld because native technology reading failed: ${std.text.join(enablers.unverified, "; ")}") }
+    }
+    warnings
+}

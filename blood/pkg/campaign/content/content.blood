@@ -10,12 +10,12 @@
 ///     let files = campaign.content.Files.open(recording, records, places, stop, mut memory, mut unpacker)
 ///     let own = campaign.content.Content.nothing(files)
 ///     own.read(files, campaign.content.parts_of(page), stop)?                       // side by side
-///     let countries = campaign.content.Countries.read(own, files, recording, kept, line)
-///     sends own.share() and `countries` to the task that draws, and keeps `files` and `own`
+///     let countries = campaign.content.Countries.read(mut own, files, mut book, recording, kept, line, stop)?
+///     sends own.share() and `countries` to the task that draws, and keeps `files`, `own` and `book`
 ///
 /// The task that draws, in every frame that asks something:
 ///
-///     provide { campaign.content.Recorded(own, countries, tenures, telling, recording, kept, line) } { campaign.turn(..) }
+///     provide { campaign.content.Recorded(own, countries, telling, recording, kept, line, shows_hidden) } { campaign.turn(..) }
 ///
 /// Afterwards the worker goes on, and between two frames the task that draws takes in what is new:
 ///
@@ -309,10 +309,11 @@ pub fn Content.next(own: Content) -> Option<facts.kit.ContentPart> {
 }
 /// What somebody asked for and what was not there: parts that no dataset had named, files of scripts that a moment of the campaign
 /// names, such as those in which commanders were made while the game ran, and single things of which there are too many to read all.
-@derive(Eq)
-pub struct Lacked { pub parts: Vec<facts.kit.ContentPart>, pub scripts: Vec<Vec<u8>>, pub events: Vec<str>, pub windows: Vec<str>, pub modifiers: Vec<(str, str)> }
-fn Lacked.nothing() -> Lacked { Lacked { parts: [], scripts: [], events: [], windows: [], modifiers: [] } }
-pub fn Lacked.is_empty(lacked: Lacked) -> bool { lacked.parts.is_empty() && lacked.scripts.is_empty() && lacked.events.is_empty() && lacked.windows.is_empty() && lacked.modifiers.is_empty() }
+/// `pictures`: files of which nobody has looked yet whether they are there. `continents`: on which one each state lies.
+@derive(Eq, Default)
+pub struct Lacked { pub parts: Vec<facts.kit.ContentPart> = [], pub scripts: Vec<Vec<u8>> = [], pub events: Vec<str> = [], pub windows: Vec<str> = [], pub modifiers: Vec<(str, str)> = [], pub pictures: Vec<str> = [], pub continents: bool = false }
+fn Lacked.nothing() -> Lacked { Lacked.default() }
+pub fn Lacked.is_empty(lacked: Lacked) -> bool { lacked.parts.is_empty() && lacked.scripts.is_empty() && lacked.events.is_empty() && lacked.windows.is_empty() && lacked.modifiers.is_empty() && lacked.pictures.is_empty() && !lacked.continents }
 /// What was lacking since the last call. When there is some, the names that were given meanwhile are not final: read it, forget them and
 /// ask again. For the parts, only a dataset that doesn't name all of its own brings it about, so a test wants none.
 pub fn Content.surprises(own: Content) -> Lacked { own.asked.with { mut asked => std.mem.replace(mut asked, Lacked.nothing()) } }
@@ -328,6 +329,10 @@ pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop:
     if !lacked.windows.is_empty() {
         before.windows = own.parts.look(.Windows) { piece => if piece is .Windows(held) { held.view().clone() } else { std.BTreeMap.new<str, Result<content.gui.native.Guis, str>>() } }
         if !wanted.contains(.Windows) { wanted.push(.Windows) }
+    }
+    if !lacked.pictures.is_empty() || lacked.continents {
+        before.pictures = own.parts.look(.Pictures) { piece => if piece is .Pictures(held) { .Some(held.view().clone()) } else { .None } }
+        if !wanted.contains(.Pictures) { wanted.push(.Pictures) }
     }
     if !lacked.modifiers.is_empty() && !wanted.contains(.StaticModifiers) { wanted.push(.StaticModifiers) }
     if !lacked.scripts.is_empty() { own.read_roles(files, lacked.scripts) }
@@ -408,10 +413,11 @@ priv fn lent_of(texts: Piece, defines: Piece, keys: Piece, sprites: Piece, state
 
 // Asking
 
+fn Content.lack(own: Content, part: facts.kit.ContentPart) { own.asked.with { mut asked => if !asked.parts.contains(part) { asked.parts.push(part) } } }
 /// Looks into a part for a question. One that is not there is noted for `surprises`.
 fn Content.ask<R>(own: Content, part: facts.kit.ContentPart, f: (Piece) -> Result<R, content.Refused>) -> R fails { content.Refused } {
     if !own.parts.holds(part) {
-        own.asked.with { mut asked => if !asked.parts.contains(part) { asked.parts.push(part) } }
+        own.lack(part)
         fail content.Refused { why: NOT_YET.clone() }
     }
     let answer = own.parts.look(part) { piece => f(piece) }

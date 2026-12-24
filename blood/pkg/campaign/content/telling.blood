@@ -71,18 +71,9 @@ enum Asked { About(facts.rules.Scope), FocusIcon { tag: str, is_continuous: bool
 fn Asked.key(asked: Asked, at: record.file.RunHour, floor: i32, key: str, text: str) -> str {
     let whom: str = match asked {
         .FocusIcon { tag, is_continuous } => "i$tag/$is_continuous"
-        .About(about) => match about { .Country(slot) => "c$slot", .Tag(tag) => "t$tag", .Faction(faction) => "f$faction", .Occurrence(event) => occurrence_key(event) }
+        .About(about) => match about { .Country(slot) => "c$slot", .Tag(tag) => "t$tag", .Faction(faction) => "f$faction", .Occurrence(event) => "o${event.spelled()}" }
     }
     "${at.run}/$floor\0$whom\0$key\0$text"
-}
-priv fn occurrence_key(event: facts.rules.Occurrence) -> str {
-    let out: str = "o"
-    for scope in event.scopes {
-        let holds: str = match scope.holds { .Country(slot) => "c$slot", .State(state) => "s$state", .CountryState { country, state } => "b$country/$state", .Character(character) => "p$character", .Unproven(why) => "u$why" }
-        out.push("\n$holds,${scope.root},${scope.from},${scope.prev}")
-        if scope.names is .Some(names) { for name in names { out.push("\r$name") } }
-    }
-    out
 }
 
 /// The text itself where nothing in it has to be worked out.
