@@ -3,28 +3,43 @@ namespace views.all
 
 @derive(Copy, Eq)
 pub enum AnyView {
+    Diplomacy(views.diplomacy.DiplomacyView)
+    Economy(views.economy.EconomyView)
+    Players(views.players.PlayersView)
     Shared(views.shared.SharedView)
 }
 
 pub fn every_view() -> Vec<AnyView> {
     let all: Vec<AnyView> = []
+    for view in views.diplomacy.DIPLOMACY_VIEWS { all.push(.Diplomacy(view)) }
+    for view in views.economy.ECONOMY_VIEWS { all.push(.Economy(view)) }
+    for view in views.players.PLAYERS_VIEWS { all.push(.Players(view)) }
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
     all
 }
 pub fn AnyView.sheet(view: AnyView) -> views.shared.Sheet {
     match view {
+        .Diplomacy(own) => own.sheet()
+        .Economy(own) => own.sheet()
+        .Players(own) => own.sheet()
         .Shared(own) => own.sheet()
     }
 }
 /// What the view wants to know at the hour of `on` with these options.
 pub fn AnyView.ask(view: AnyView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
     match view {
+        .Diplomacy(own) => own.ask(options, on, mut asks)
+        .Economy(own) => own.ask(options, on, mut asks)
+        .Players(own) => own.ask(options, on, mut asks)
         .Shared(own) => own.ask(options, on, mut asks)
     }
 }
 /// The picture out of the answers (`views.shared.made` calls it).
 pub fn AnyView.make(view: AnyView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     match view {
+        .Diplomacy(own) => own.make(options, on, mut work)?
+        .Economy(own) => own.make(options, on, mut work)?
+        .Players(own) => own.make(options, on, mut work)?
         .Shared(own) => own.make(options, on, mut work)?
     }
 }
