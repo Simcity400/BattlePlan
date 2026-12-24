@@ -319,8 +319,9 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
         .EquipmentLost { .. } => [.ShipsLost]
         .SpendingMonths { .. } | .SpendingMonthTotals { .. } => [.SpendingMonths, .DockyardRepairs]
         .ConstructionLog => [.ConstructionProjects]
-        .EquipmentTypeNames => [.EquipmentTypeNames]
-        .ProductionSpending { .. } | .ConstructionSpending | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels | .EquipmentStockpile | .BuildingTypes => []
+        // Who builds a type follows from its word, and one that was named once stays named.
+        .EquipmentTypeNames | .EquipmentProduced { .. } => [.EquipmentTypeNames]
+        .ProductionSpending { .. } | .ConstructionSpending | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .ProducedTypes { .. } | .ProducedModels | .EquipmentStockpile | .BuildingTypes => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
         .PowerSpending { .. } => [.PowerSpending]
         .EventChoices => [.EventChoices]
@@ -395,7 +396,7 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
         .DockyardRepairs => .Repaired(Box.new(facts.production.RepairEntry.first(from)))
         .CivilianUse => .CivilianUsed(Box.new(facts.production.CivilianEntry.first(from, civilian_use_of(found, run))))
         .EquipmentConversions => .Converted(Box.new(facts.production.ConversionTotals.nothing()))
-        .EquipmentProduced { .. } => .Produced(Box.new(facts.production.ProducedTotals.nothing()))
+        .EquipmentProduced { .. } => .Produced(Box.new(facts.production.ProducedTotals.first(type_names_of(found, run))))
         .ProducedTypes { .. } => .TypesProduced(Box.new(facts.production.ProducedTypeTotals.nothing()))
         .ProducedModels => .ModelsProduced(Box.new(facts.production.ModelTotals.nothing()))
         .EquipmentLost { .. } => .EquipmentLost(Box.new(facts.production.LostTotals.nothing()))
@@ -418,11 +419,11 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .ProductionSpending { .. } => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]
         .ConstructionSpending => [facts.kit.CONSTRUCTION_SPEND]
-        .EquipmentConversions => [facts.kit.PRODUCTION_LINE_OUTPUT, facts.kit.PRODUCTION_LINE_CONVERSIONS]
         .EquipmentProduced { .. } | .ProducedTypes { .. } => [facts.kit.PRODUCED_VALUES]
         .ProducedModels => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS]
         .EquipmentLost { .. } => [facts.kit.EQUIPMENT_LOSS_TOTALS, facts.kit.PRODUCTION_TOTALS]
-        .SpendingMonths { .. } | .SpendingMonthTotals { .. } => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]
+        // Conversions and months say themselves what an hour that was not whole leaves of them.
+        .EquipmentConversions | .SpendingMonths { .. } | .SpendingMonthTotals { .. } => []
         .DockyardRepairs | .CivilianUse | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentStockpile | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => []
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
@@ -462,7 +463,7 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
         }
         .EquipmentProduced { .. } => {
             let .Produced(totals) = before else { return .None }
-            .Some(.Produced(Box.new(totals.view().handed_on(tables, over))))
+            .Some(.Produced(Box.new(totals.view().handed_on(tables, over, type_names_of(found, into)))))
         }
         .ProducedTypes { .. } => {
             let .TypesProduced(totals) = before else { return .None }
@@ -535,9 +536,13 @@ pub enum AnyDrawing {
 pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => .Never
-        .EquipmentProduced { count, refits, measure } => .Drawn(.Produced(Box.new(facts.production.ProducedDrawing.new(count, refits, measure))))
+        // A period is the running total less what that was a period before.
+        .EquipmentProduced { count, refits, measure } => {
+            let own = AnyDrawing.Produced(Box.new(facts.production.ProducedDrawing.new(count, refits, measure)))
+            if measure == .Total { .Drawn(move own) } else { .Compared(move own) }
+        }
         .SpendingMonths { scope } => .Drawn(.SpendingMonths(Box.new(facts.production.MonthsDrawing.new(scope))))
-        .EquipmentStockpile => .Drawn(.Stockpile(Box.new(facts.production.StockpileDrawing.new())))
+        .EquipmentStockpile => .Drawn(.Stockpile(Box.new(facts.production.StockpileDrawing.new(facts.production.StockRules.all()))))
         .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .CivilianUse | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations => .Never
         .ProducedTypes { .. } | .ProducedModels | .EquipmentLost { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))

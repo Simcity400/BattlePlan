@@ -33,44 +33,276 @@ pub const PROJECT_BUILDING_KEY: u8 = 16
 pub const PROJECT_WORK: u8 = 17
 pub const PROJECT_FIRST_SEEN: u8 = 18
 
+priv const PROJECTS_DARK: str = "Construction projects are not known at this hour"
+priv const NO_START: str = "The project's start was not recorded"
+priv const NO_PROJECT_OWNER: str = "This construction's owner was not recorded"
+priv const OWNER_NOT_HELD: str = "This construction's country is not known at this hour"
+priv const NO_BUILDING_TYPE: str = "Building type was not recorded"
+priv const NO_PLACE: str = "Construction place was not recorded"
+priv const NO_LEVELS: str = "Construction levels were not recorded at this hour"
+priv const NO_FACTORIES: str = "Assigned factories were not recorded"
+priv const OUT_OF_QUEUE: str = "No longer in queue"
+priv const NO_STATUS: str = "Construction status was not recorded at this hour"
+priv const UNSEEN_END: str = "This project ended while construction was not recorded"
+
 /// The hours of a run that a line is told of. `ends`: the recording of the run came to its end in the last one.
 @derive(Copy)
 pub struct ProjectSpan { pub run: u32, pub first: i32, pub last: i32, pub ends: bool }
-/// A project that is not over when a run is left: where its row stands, and what earlier runs counted of it.
+/// How much of a project a session counted: levels, and what was put into new ones and into repairs.
+@derive(Copy, Eq)
+struct ProjectCounts { done: i64, construction: i64, repair: i64 }
+const ProjectCounts.NONE: ProjectCounts = ProjectCounts { done: 0, construction: 0, repair: 0 }
+priv fn ProjectCounts.plus(counts: ProjectCounts, more: ProjectCounts) -> ProjectCounts { ProjectCounts { done: counts.done.saturating_add(more.done), construction: counts.construction.saturating_add(more.construction), repair: counts.repair.saturating_add(more.repair) } }
+/// A project that is not over when a run is left: where its row stands, when the session that counted it read it first, what earlier
+/// sessions and this one counted, and whether it was seen to build and to repair.
 @derive(Copy)
-struct OpenProject { run: u32, row: u32, line: u64, built: i64, repaired: i64, construction: i64, repair: i64 }
-/// Every open project, by line, and what the next run is told about the hours between.
-pub struct OpenProjects { all: Vec<OpenProject>, joined: Option<facts.kit.Seam>, words: Vec<str> }
-pub fn OpenProjects.nothing() -> OpenProjects { OpenProjects { all: [], joined: .None, words: [] } }
+struct OpenProject { run: u32, row: u32, line: u64, read: Option<i64>, earlier: ProjectCounts, last: ProjectCounts, builds: bool, repairs: bool }
+/// Every open project, by line, and how the next run goes on.
+pub struct OpenProjects { all: Vec<OpenProject>, joined: Option<facts.kit.Seam> }
+pub fn OpenProjects.nothing() -> OpenProjects { OpenProjects { all: [], joined: .None } }
 /// The next run goes on from the one before.
 pub fn OpenProjects.joins(mut open: OpenProjects, seam: facts.kit.Seam) { open.joined = .Some(seam) }
-/// Whole hours were not recorded: every project that is open now is logged again in the next run.
-pub fn OpenProjects.breaks_off(mut open: OpenProjects, hour: i32) { sys.missing() }
+/// Whole hours were not recorded: every project that is open now is logged again in the next run, and its row stays as it is.
+pub fn OpenProjects.breaks_off(mut open: OpenProjects, hour: i32) { let _ = hour; open.all = []; open.joined = .None }
 
-/// The rows of a run, with what the run did to those of the runs before it.
+/// The rows of a run, with what the run did to those of the runs before it. A row is only `amended` where a later run goes on with it, or
+/// does not have it any more: how it stands within a run is worked out for the asked hour, and `ProjectNow.held` says how long that lasts.
 pub struct ProjectLog {
     pub log: facts.kit.LogRows
-    /// Of `log.amended`: the project of the finding that each is about.
+    /// By row: its project in the finding.
+    rows: Vec<u32>
+    /// Of `log.amended`: the project of the finding that goes on with the row, or `NOT_THERE`.
     amending: Vec<u32>
+    /// By project: one more than its place in `start.all`, or 0 for one that this run saw first.
+    goes_on: Vec<u32>
     /// How things stood when the run began.
     start: OpenProjects
-    /// How many factories one line takes at most, by the game's files, or why that is not known.
-    most: Result<i32, str>
+    /// The hour in which the run could tell first which of those are still there, or the largest number.
+    settled: i32
+    /// How many factories one line takes at most, by the game's files.
+    most: Option<i32>
 }
+priv const NOT_THERE: u32 = std.u32.MAX
 /// The rows of a run, which begins as `start` says. Once for each run when the log is made ready; some 40,000 projects in a long campaign.
-pub fn project_log(found: ProjectsFound, span: ProjectSpan, move start: OpenProjects) -> ProjectLog needs { facts.kit.Content } { sys.missing() }
+pub fn project_log(found: ProjectsFound, span: ProjectSpan, move start: OpenProjects) -> ProjectLog needs { facts.kit.Content } {
+    let book = facts.sweep.LogBook.new()
+    let settled = span.first
+    book.tell(span.first, .None)
+    for dark in found.dark {
+        if dark.last < span.first { continue }
+        if dark.first > span.last { break }
+        if dark.first <= settled { settled = dark.last.saturating_add(1) }
+        book.tell(std.num.max(dark.first, span.first), .Some(PROJECTS_DARK))
+        if dark.last < span.last { book.tell(dark.last + 1, .None) }
+    }
+    if settled > span.last { settled = std.i32.MAX }
+    let (rows, told, goes_on): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    let still: Vec<bool> = [false for _ in start.all]
+    for at in 0..found.projects.len() {
+        let project = found.projects[at]
+        goes_on.push(0)
+        if project.hour > span.last { break }
+        if project.left <= span.first { continue }
+        // Only what the first hour finds can go on; the same line later is another project.
+        if project.hour <= settled && start.place_of(project.line) is .Some(place) {
+            goes_on[at] = place.to_u32() + 1
+            still[place] = true
+            told.push(at.to_u32())
+            book.amend(start.all[place].run, start.all[place].row, settled)
+            continue
+        }
+        let row = book.born(std.num.max(project.hour, span.first), project.line)
+        rows.push(at.to_u32())
+        if project.slot is .Some(slot) { book.choose(row, PROJECT_COUNTRY, slot.to_u64(), std.num.max(project.hour, span.first)) }
+    }
+    if settled != std.i32.MAX { for place in 0..start.all.len() { if !still[place] { told.push(NOT_THERE); book.amend(start.all[place].run, start.all[place].row, settled) } } }
+    let (log, order) = book.finish(span.last)
+    let most: Option<i32> = if facts.kit.Content.define("NProduction", "MAX_CIV_FACTORIES_PER_LINE") is .Ok(own) { if own > 0 { .Some(own) } else { .None } } else { .None }
+    ProjectLog { log, rows, amending: [told[at.to_u64()] for at in order], goes_on, start: move start, settled, most }
+}
+priv fn OpenProjects.place_of(open: OpenProjects, line: u64) -> Option<u64> {
+    let at = open.all.view_of().partition_point({ one => one.line < line })
+    if at < open.all.len() && open.all[at].line == line { .Some(at) } else { .None }
+}
 /// How things stood at the end of an hour of a run.
-pub fn projects_at(found: ProjectsFound, log: ProjectLog, span: ProjectSpan) -> OpenProjects { sys.missing() }
+pub fn projects_at(found: ProjectsFound, log: ProjectLog, span: ProjectSpan) -> OpenProjects {
+    let all: Vec<OpenProject> = []
+    // Until the run could tell which are still there, all of them may be.
+    if log.settled > span.last { for one in log.start.all { all.push(one) } }
+    let row: u32 = 0
+    for at in 0..std.num.min(found.projects.len(), log.goes_on.len()) {
+        let project = found.projects[at]
+        let is_row = row.to_u64() < log.rows.len() && log.rows[row.to_u64()] == at.to_u32()
+        if is_row { row += 1 }
+        if project.hour > span.last { break }
+        if project.left <= span.last || (!is_row && log.goes_on[at] == 0) { continue }
+        let cells = found.cells_at(at.to_u32(), span.last)
+        let (counts, read) = (counts_in(cells), cells[FIRST_READ])
+        let is_seen = (project.builds <= span.last, project.repairs <= span.last)
+        if is_row { all.push(OpenProject { run: span.run, row: row - 1, line: project.line, read, earlier: ProjectCounts.NONE, last: counts, builds: is_seen.0, repairs: is_seen.1 }); continue }
+        let before = log.start.all[log.goes_on[at].to_u64() - 1]
+        all.push(OpenProject { read, earlier: before.earlier_for(read), last: counts, builds: before.builds || is_seen.0, repairs: before.repairs || is_seen.1, ..before })
+    }
+    all.sort_by_key { one => one.line }
+    OpenProjects { all, joined: .None }
+}
+/// What sessions before the one that read the project first in hour `read` had counted of it. The same session goes on counting.
+priv fn OpenProject.earlier_for(open: OpenProject, read: Option<i64>) -> ProjectCounts { if open.read is .Some(_) && open.read != read { open.earlier.plus(open.last) } else { open.earlier } }
 
-/// A project as it is at an hour, with all that happened to it in every run of the line by then.
-pub struct ProjectNow { row: u32, cells: [Option<i64>; 30], earlier: OpenProject, ended: Option<i32>, lost: Option<str> }
-/// `hour`: the asked one, if this is the last run that has to do with the project.
-pub fn ProjectNow.of(found: ProjectsFound, log: ProjectLog, row: u32, hour: i32) -> ProjectNow { sys.missing() }
+/// The cells of a project at an hour, by `PROJECT_COLUMNS`.
+fn ProjectsFound.cells_at(found: ProjectsFound, project: u32, hour: i32) -> [Option<i64>; 30] {
+    let cells: [Option<i64>; 30] = [Option.None; 30]
+    let at = found.cells.view_of().partition_point({ one => one.project < project })
+    while at < found.cells.len() && found.cells[at].project == project && found.cells[at].hour <= hour { cells[found.cells[at].column.to_u64()] = found.cells[at].value; at += 1 }
+    let next = found.outputs.view_of().partition_point({ one => one.project < project })
+    while next < found.outputs.len() && found.outputs[next].project == project && found.outputs[next].hour <= hour {
+        let output = found.outputs[next]
+        cells[if output.repairs { REPAIRED_RAW } else { BUILT_RAW }] = output.at(hour)
+        next += 1
+    }
+    cells
+}
+/// The hours around one in which nothing of a project changes. The first of them is when it became what it is.
+priv fn ProjectsFound.held_around(found: ProjectsFound, project: u32, hour: i32) -> record.hour.Held {
+    let own = found.projects[project.to_u64()]
+    let held = record.hour.Held { from: own.hour, until: std.i32.MAX }
+    let changes: Vec<i32> = [own.left, own.builds, own.repairs]
+    let at = found.cells.view_of().partition_point({ one => one.project < project })
+    while at < found.cells.len() && found.cells[at].project == project { changes.push(found.cells[at].hour); at += 1 }
+    let next = found.outputs.view_of().partition_point({ one => one.project < project })
+    while next < found.outputs.len() && found.outputs[next].project == project {
+        let output = found.outputs[next]
+        changes.push(output.hour)
+        // The last day before the hour on which something was put in, and the next one.
+        if output.step != 0 && output.hour <= hour { let days = (hour - output.hour) / 24; changes.push(output.hour + days * 24); changes.push((output.hour + days * 24).saturating_add(24)) }
+        next += 1
+    }
+    for change in changes { if change == std.i32.MAX { continue }; if change <= hour { held.from = std.num.max(held.from, change) } else { held.until = std.num.min(held.until, change) } }
+    held
+}
+priv fn count_in(cells: [Option<i64>], column: u64) -> i64 { std.num.max(cells[column] ?? 0, 0) }
+priv fn is_live(cells: [Option<i64>]) -> bool { cells[PROJECT_END] is .None || cells[PROJECT_END] == .Some(record.tables.derived.ConstructionProjectRow.OPEN.to_i64()) }
+priv fn is_railway(cells: [Option<i64>]) -> bool { cells[PROJECT_KIND] == .Some(record.tables.derived.ConstructionProjectRow.RAILWAY.to_i64()) }
+/// How many levels are done and how many there are, by what this session read, or nothing.
+priv fn levels_in(cells: [Option<i64>]) -> Option<(i64, i64)> {
+    let live = is_live(cells)
+    if live && (cells[LEVELS_LEFT] is .None || cells[REPAIRS_LEFT] is .None) { return .None }
+    let left: i64 = if live { count_in(cells, LEVELS_LEFT).saturating_add(count_in(cells, REPAIRS_LEFT)) } else { 0 }
+    let done = count_in(cells, LEVELS_BUILT).saturating_add(count_in(cells, LEVELS_REPAIRED))
+    let unknown = count_in(cells, UNKNOWN_NEW).saturating_add(count_in(cells, UNKNOWN_REPAIRS))
+    if cells[LEFT_UNBUILT] is .Some(unbuilt) { return .Some((done, done.saturating_add(left).saturating_add(if live { 0 } else { std.num.max(unbuilt, 0) }))) }
+    let total = done.saturating_add(unknown).saturating_add(left)
+    .Some(if cells[PROJECT_END] == .Some(record.tables.derived.ConstructionProjectRow.REMOVED.to_i64()) { (done, total) } else { (done.saturating_add(unknown), total) })
+}
+priv fn counts_in(cells: [Option<i64>]) -> ProjectCounts { ProjectCounts { done: if levels_in(cells) is .Some(levels) { levels.0 } else { 0 }, construction: cells[BUILT_RAW] ?? 0, repair: cells[REPAIRED_RAW] ?? 0 } }
+priv fn status_in(cells: [Option<i64>]) -> ProjectStatus {
+    let end = small_code(cells[PROJECT_END])
+    let alone = cells[OUTPUT_ALONE] == .Some(1)
+    if end == record.tables.derived.ConstructionProjectRow.OPEN {
+        let .Some(factories) = cells[FACTORIES_NOW] else { return if alone { .Observed } else { .Untold } }
+        return if factories <= 0 { .Waiting } else if count_in(cells, REPAIRS_LEFT) > 0 { .Repairing } else { .Building }
+    }
+    if end == record.tables.derived.ConstructionProjectRow.REMOVED { return .Removed }
+    if end != record.tables.derived.ConstructionProjectRow.FINISHED { return .Left }
+    if alone { return .Completed }
+    let (repaired, built) = (count_in(cells, LEVELS_REPAIRED) > 0, count_in(cells, LEVELS_BUILT) > 0)
+    if repaired && built { .RepairedAndBuilt } else if repaired { .Repaired } else if built { .Built } else { .Completed }
+}
+
+/// A project as it is at an hour, with all that happened to it in every run of the line by then. `lost`: it went while nobody could see it.
+/// `held`: the hours in which it stays so, as far as its last run says.
+pub struct ProjectNow { row: u32, cells: [Option<i64>; 30], earlier: ProjectCounts, builds: bool, repairs: bool, lost: bool, building: BuildingWord, most: Option<i32>, held: record.hour.Held }
+/// `hour`: the asked one, or the last of the run when a later one goes on with the project.
+pub fn ProjectNow.of(found: ProjectsFound, log: ProjectLog, row: u32, hour: i32) -> ProjectNow {
+    let project = log.rows[row.to_u64()]
+    let own = found.projects[project.to_u64()]
+    let cells = found.cells_at(project, hour)
+    ProjectNow { row, cells, earlier: ProjectCounts.NONE, builds: own.builds <= hour, repairs: own.repairs <= hour, lost: own.unseen && own.left <= hour, building: found.building_of(cells), most: log.most, held: found.held_around(project, hour) }
+}
 /// Takes in what a later run did to it, by the place of the change in `log.amended`.
-pub fn ProjectNow.change(mut now: ProjectNow, found: ProjectsFound, log: ProjectLog, at: u32, hour: i32) { sys.missing() }
+pub fn ProjectNow.change(mut now: ProjectNow, found: ProjectsFound, log: ProjectLog, at: u32, hour: i32) {
+    let project = log.amending[at.to_u64()]
+    if project == NOT_THERE {
+        now.lost = true
+        now.held = record.hour.Held { from: log.settled, until: std.i32.MAX }
+        return
+    }
+    let own = found.projects[project.to_u64()]
+    let before = log.start.all[log.goes_on[project.to_u64()].to_u64() - 1]
+    now.cells = found.cells_at(project, hour)
+    now.earlier = before.earlier_for(now.cells[FIRST_READ])
+    now.builds = now.builds || before.builds || own.builds <= hour
+    now.repairs = now.repairs || before.repairs || own.repairs <= hour
+    now.lost = own.unseen && own.left <= hour
+    let building = found.building_of(now.cells)
+    // A run that does not name the building takes nothing from what was known.
+    if !(building is .NotNamed) { now.building = building }
+    now.most = log.most
+    now.held = found.held_around(project, hour)
+}
+/// The hours in which the project stays as it is, as far as the last run that has to do with it says. The first is when it became so.
+pub fn ProjectNow.held(now: ProjectNow) -> record.hour.Held { now.held }
+
+/// What the recording calls the building of a project.
+enum BuildingWord { NoType, NotNamed, Unreadable, Word(str) }
+priv fn ProjectsFound.building_of(found: ProjectsFound, cells: [Option<i64>]) -> BuildingWord {
+    if cells[PROJECT_TYPE] is .None { return .NoType }
+    let token = small_token(cells[PROJECT_TYPE])
+    let at = found.buildings.view_of().partition_point({ one => one.token < token })
+    if at == found.buildings.len() || found.buildings[at].token != token { return .NotNamed }
+    if found.buildings[at].is_text { .Word(std.text.from_utf8_lossy(found.buildings[at].word)) } else { .Unreadable }
+}
+
+/// The ids of a row: the building's word or a number for why it has none, the two states, how it stands (`STANDS_`), and the texts of its
+/// levels, of a railway's levels and of the building's word in small letters.
+priv const PROJECT_IDS: u64 = 7
+/// In the fourth id: the status in the lowest four bits, then whether it was seen to build and to repair, whether it is a railway, and
+/// whether it went unseen.
+priv const STANDS_BUILDS: u64 = 16
+priv const STANDS_REPAIRS: u64 = 32
+priv const STANDS_RAILWAY: u64 = 64
+priv const STANDS_LOST: u64 = 128
 /// Puts the project into an answer: eleven figures, and what its seven texts and its picture are made from. Returns 1, the number of rows.
-/// Some 1 us; a page has up to 256.
-pub fn ProjectNow.put(now: ProjectNow, found: ProjectsFound, log: ProjectLog, run: u32, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+/// Some 1 us; a page has up to 256. `found`, `log`, `run`: of the run that saw it first.
+pub fn ProjectNow.put(now: ProjectNow, found: ProjectsFound, log: ProjectLog, run: u32, mut answer: facts.kit.Answer) -> u32 {
+    let cells: [Option<i64>; 30] = now.cells
+    let first = found.projects[log.rows[now.row.to_u64()].to_u64()]
+    let (live, railway, census) = (is_live(cells), is_railway(cells), cells[CENSUS_READ] is .Some(_))
+    answer.keys.push(facts.kit.RowKey { high: (run.to_u64() << 32) | now.row.to_u64(), low: 0 })
+    answer.push(STARTED_AT, if cells[CREATED_HOUR] is .Some(hour) { .Known(hour) } else if cells[FIRST_READ] is .Some(hour) { .Known(hour) } else { facts.kit.Figure.missing(NO_START) })
+    answer.push(OWNER_SLOT, if first.slot is .Some(slot) { .Known(slot.to_i64()) } else { facts.kit.Figure.missing(if first.has_owner { OWNER_NOT_HELD } else { NO_PROJECT_OWNER }) })
+    let factories = cells[FACTORIES_NOW]
+    let is_out = !live || (now.lost && factories is .Some(_))
+    answer.push(FACTORIES_ON_IT, if is_out { .None { remark: .NotApplicable, why: OUT_OF_QUEUE } } else if factories is .Some(count) { .Known(count) } else { facts.kit.Figure.missing(NO_FACTORIES) })
+    answer.push(ENDED_AT, if live { .Nothing } else if cells[ENDED_HOUR] is .Some(hour) { .Known(hour) } else if cells[END_KNOWN_AT] is .Some(hour) { .Known(hour) } else { .Nothing })
+    // How many a railway takes is settled when the first one works on it.
+    let has_most = live && !now.lost && (!railway || (factories ?? 0) > 0)
+    answer.push(MOST_ON_IT, if has_most && now.most is .Some(most) { .Known(most.to_i64()) } else { .Nothing })
+    answer.push(LEVEL_COST, if cells[LEVEL_PRICE] is .Some(raw) { .Known(raw) } else { .Nothing })
+    answer.push(CONSTRUCTION_DONE, put_in(cells[BUILT_RAW], now.earlier.construction))
+    let repair: Option<i64> = if cells[REPAIRED_RAW] is .Some(raw) && (raw != 0 || cells[FIRST_REPAIR] is .Some(_)) { .Some(raw) } else { .None }
+    answer.push(REPAIR_DONE, put_in(repair, now.earlier.repair))
+    answer.push(ROUTE_LENGTH, if railway && census && cells[ROUTE_PROVINCES] is .Some(count) { .Known(count) } else { .Nothing })
+    answer.push(IS_RAILWAY, .Known(if railway { 1 } else { 0 }))
+    answer.push(SEEN_FIRST, .Known(log.log.born[now.row.to_u64()].hour.to_i64()))
+    let building: facts.kit.NameId = match now.building { .Word(word) => answer.word(word), .NoType => .Number(0), .NotNamed => .Number(1), .Unreadable => .Number(2) }
+    answer.ids.push(building)
+    for column in [TARGET_STATE, SECOND_STATE] { answer.ids.push(if cells[column] is .Some(state) && state > 0 { facts.kit.NameId.Number(state.to_u64()) } else { .Nothing }) }
+    let status = if now.lost { ProjectStatus.Untold } else { status_in(cells) }
+    answer.ids.push(.Number(std.arena.Ordinal.index(status) | (if now.builds { STANDS_BUILDS } else { 0 }) | (if now.repairs { STANDS_REPAIRS } else { 0 }) | (if railway { STANDS_RAILWAY } else { 0 }) | (if now.lost { STANDS_LOST } else { 0 })))
+    let levels: facts.kit.NameId = if levels_in(cells) is .Some(own) {
+        let (done, total) = (own.0.saturating_add(now.earlier.done), own.1.saturating_add(now.earlier.done))
+        answer.word("$done / $total ${if total == 1 { "level" } else { "levels" }}")
+    } else { .Nothing }
+    answer.ids.push(levels)
+    let steps: facts.kit.NameId = if railway && census && cells[BASE_LEVEL] is .Some(from) && cells[TARGET_LEVEL] is .Some(to) { answer.word("$from \u{2192} $to") } else { .Nothing }
+    answer.ids.push(steps)
+    let key: facts.kit.NameId = if now.building is .Word(word) { answer.word(std.text.ascii_lower_str(word)) } else { .Nothing }
+    answer.ids.push(key)
+    1
+}
+/// What was put in over all sessions; nothing where none counted any.
+priv fn put_in(raw: Option<i64>, earlier: i64) -> facts.kit.Figure { if raw is .Some(own) { .Known(own.saturating_add(earlier)) } else if earlier != 0 { .Known(earlier) } else { .Nothing } }
 
 /// The places of the figures in a page's answer.
 pub const STARTED_AT: u64 = 0
@@ -94,7 +326,48 @@ pub const BUILDING_WORD: u64 = 5
 pub const WORK_WORD: u64 = 6
 pub const BUILDING_ART: u64 = 0
 
+priv fn stands_as(answer: facts.kit.Answer, row: u64) -> u64 { number_in(answer.ids[row * PROJECT_IDS + 3]) }
 /// How the project of a row stands, without a look at its texts.
-pub fn project_status(answer: facts.kit.Answer, row: u64) -> ProjectStatus { sys.missing() }
+pub fn project_status(answer: facts.kit.Answer, row: u64) -> ProjectStatus { std.arena.Ordinal.of(stands_as(answer, row) & 15) }
+priv fn word_told(answer: facts.kit.Answer, at: u64) -> Option<value.Value<value.Text>> { if answer.ids[at] is .Word(place) { .Some(known(answer.words[place.to_u64()])) } else { .None } }
 /// Seven texts and a picture.
-pub fn construction_log_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn construction_log_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(7, 1)
+    for row in rows {
+        let at = row.to_u64() * PROJECT_IDS
+        let stands = stands_as(answer, row.to_u64())
+        let word: str = if answer.ids[at] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
+        let building: value.Value<value.Text> = if word.is_empty() {
+            unrecorded(match number_in(answer.ids[at]) { 0 => NO_BUILDING_TYPE, 1 => "This building's name was not recorded", _ => "This building's name could not be read from the recording" })
+        } else { match facts.kit.Content.building(word) { .Ok(.Some(own)) => facts.kit.text_of(own.name_key), .Ok(.None) => facts.kit.text_of(word), .Err(why) => unrecorded(why) } }
+        names.texts[BUILDING_NAME].push(.Some(building))
+        names.arts[BUILDING_ART].push(if word.is_empty() { .None } else { building_art(word) })
+        names.texts[PLACE_NAME].push(.Some(place_told(state_told(answer.ids[at + 1]), state_told(answer.ids[at + 2]), stands & STANDS_RAILWAY != 0)))
+        names.texts[LEVELS_TEXT].push(.Some(word_told(answer, at + 4) ?? unrecorded(NO_LEVELS)))
+        let status = project_status(answer, row.to_u64())
+        names.texts[STATUS_TEXT].push(.Some(if status == .Untold { unrecorded(if stands & STANDS_LOST != 0 { UNSEEN_END } else { NO_STATUS }) } else { known(status.word()) }))
+        names.texts[RAILWAY_LEVELS].push(word_told(answer, at + 5))
+        names.texts[BUILDING_WORD].push(word_told(answer, at + 6))
+        let (builds, repairs) = (stands & STANDS_BUILDS != 0, stands & STANDS_REPAIRS != 0)
+        names.texts[WORK_WORD].push(if !builds && !repairs { Option.None } else { .Some(known(if builds && repairs { BOTH_WORK } else if builds { NEW_WORK } else { REPAIR_WORK })) })
+    }
+    names
+}
+priv fn state_told(id: facts.kit.NameId) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    let .Number(state) = id else { return .None }
+    .Some(match facts.kit.Content.state(state.to_u32()) {
+        .Ok(.Some(.Ok(key))) => facts.kit.text_of(key)
+        .Ok(.Some(.Err(why))) => unrecorded(why)
+        .Ok(.None) => unrecorded("This state is not in the recording's game content")
+        .Err(why) => unrecorded(why)
+    })
+}
+/// The state that a project builds in, or both ends of a railway.
+priv fn place_told(from: Option<value.Value<value.Text>>, to: Option<value.Value<value.Text>>, railway: bool) -> value.Value<value.Text> {
+    let .Some(first) = from else { return to ?? unrecorded(NO_PLACE) }
+    let .Some(last) = to else { return first }
+    if !railway || first == last { return first }
+    let .Some(a) = first.measured() else { return first }
+    let .Some(b) = last.measured() else { return last }
+    if (try value.Text.of("${a.text()} \u{2013} ${b.text()}")) is .Ok(both) { .Known(both) } else { first }
+}

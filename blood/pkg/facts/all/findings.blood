@@ -6,9 +6,8 @@ pub enum Finding {
     EquipmentLosses, PowerSpending, EventChoices
     DockyardRepairs, CivilianUse, EquipmentConversions, ShipsLost, SpendingMonths, ConstructionProjects, EquipmentTypeNames
 }
-/// Every finding, for whoever puts them into a recording. Those of production come in when their sweeps are written: until then a sweep of
-/// theirs stops the program, and whoever goes through this list would meet it.
-pub const FINDINGS: [Finding; 3] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices]
+/// Every finding, for whoever puts them into a recording.
+pub const FINDINGS: [Finding; 10] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.DockyardRepairs, Finding.CivilianUse, Finding.EquipmentConversions, Finding.ShipsLost, Finding.SpendingMonths, Finding.ConstructionProjects, Finding.EquipmentTypeNames]
 
 /// Its name in the recording and the version of its sweep.
 fn Finding.called(finding: Finding) -> (str, u32) {
