@@ -15,8 +15,8 @@ The same 0 with BLOOD_RT_SCRUB=1, with BLOOD_RT_GUARD=1 and built by the patched
 Windows. One guarded run before the last said "1 differ" while the folder of the inputs was being moved to another drive; only its last
 line was kept. Repeated with its whole output it says 0.
 "As text" writes every value behind the name it has in Rust, so two columns or parts of one type that stand in each other's place show.
-The Rust side wrote kinds of games of script state that hold together, by choosing from what its own state held: 72 of 100 lists
-asked for are known, the others refused. With games by chance alone it was 5 of 100, and two wrong values were not seen.
+Four of five games of script state hold together, because the Rust side chooses each change from what its own state holds: 71 of 100
+lists asked for are known, the others refused. With games by chance alone it was 6 of 100, and two wrong values were not seen.
 
 TESTS
 python tools/blood.py test pkg/record
