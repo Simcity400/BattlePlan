@@ -1,13 +1,288 @@
-/// Where snow and mud may lie. Unit M5 writes it.
+/// Where snow and mud may lie.
+///
+/// The game shows both in cells of four by four pixels, each the mean of the provinces in it. `Snow` says which those are; the hour
+/// brings two numbers for each province (`SnowHour`), and the card works out the picture (`SnowShown`).
 namespace map.ground
 
-/// What it holds of the game's files, and on the card.
-pub struct Snow {}
+pub struct Snow {
+    /// How many cells lie side by side, and in how many rows.
+    pub grid: [u32; 2]
+    /// The highest number of a province.
+    pub largest: u32
+    /// For each cell where its provinces begin in `entries`, and where the last ones end.
+    offsets: Vec<u32>
+    /// The province of an entry with how many of its pixels may lie under snow and how many there are: in one word, or in two when the
+    /// map has more provinces than half a word can count.
+    entries: Vec<u32>
+    is_wide: bool
+    /// How many pixels of a cell always lie under snow.
+    permanent: Vec<u8>
+    pub winter: Winter
+    buffers: Vec<wgpu.Buffer>
+    program: map.base.Program
+}
 
-pub fn Snow.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Snow needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
-
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// None of the game's shaders draws it.
 pub fn Snow.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
 
+pub fn Snow.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Snow needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let cells = SnowCells.of(basis.provinces, basis.bitmaps.permanent_snow)?
+    let winter = Winter.read(basis)?
+    let entries: Vec<u32> = []
+    for at in 0..cells.provinces.len() {
+        let (province, counts) = (cells.provinces[at], cells.counts[at])
+        if cells.largest > 65535 {
+            entries.push(province)
+            entries.push(counts)
+        } else {
+            entries.push(province | counts << 16)
+        }
+    }
+    // A buffer without anything in it is none.
+    if entries.is_empty() { entries.push(0) }
+    let permanent: Vec<u32> = Vec.filled(std.num.max((cells.permanent.len() + 3) / 4, 1), 0u32)
+    for at in 0..cells.permanent.len() { permanent[at / 4] |= cells.permanent[at].to_u32() << ((at % 4) * 8).to_u32() }
+    let program = map.base.Program.open(given.card, "snow mud compute", AVERAGE, "main", [
+        map.base.compute_slot(0, .Uniform { size: 32, moves: false }), map.base.compute_slot(1, .Storage { size: 4, moves: false }), map.base.compute_slot(2, .Storage { size: 4, moves: false })
+        map.base.compute_slot(3, .Storage { size: 4, moves: false }), map.base.compute_slot(4, .Storage { size: 4, moves: false }), map.base.compute_slot(5, .Storage { size: 4, moves: false })
+        map.base.compute_slot(6, .Storage { size: 4, moves: false }), map.base.compute_slot(7, .Storage { size: 4, moves: false }), map.base.compute_slot(8, map.base.STORED_TEXELS)
+    ])?
+    let snow = Snow { grid: cells.grid, largest: cells.largest, offsets: cells.offsets, entries, is_wide: cells.largest > 65535, permanent: cells.permanent, winter, buffers: [], program }
+    errdefer snow.release()
+    snow.buffers.push(uploads.buffer(given.card, "snow compute offsets", bytes_of_words(snow.offsets), wgpu.BufferUsage.STORAGE)?)
+    snow.buffers.push(uploads.buffer(given.card, "snow compute entries", bytes_of_words(snow.entries), wgpu.BufferUsage.STORAGE)?)
+    snow.buffers.push(uploads.buffer(given.card, "snow compute perm", bytes_of_words(permanent), wgpu.BufferUsage.STORAGE)?)
+    snow
+}
+
 /// Gives back what it holds on the card.
-pub fn Snow.release(part: Snow) needs { wgpu.Gpu } { sys.missing() }
+pub fn Snow.release(part: Snow) needs { wgpu.Gpu } {
+    for buffer in part.buffers { buffer.release() }
+    part.program.release()
+}
+
+/// Which provinces lie in which cell, the southern row first.
+struct SnowCells {
+    grid: [u32; 2]
+    largest: u32
+    offsets: Vec<u32>
+    provinces: Vec<u32>
+    /// Pixels that may lie under snow, and behind them all pixels.
+    counts: Vec<u32>
+    permanent: Vec<u8>
+}
+
+fn SnowCells.of(provinces: content.map.MapData, permanent: map.base.BitMask) -> SnowCells fails { content.Failure } {
+    let (width, height) = (provinces.width.to_u64(), provinces.height.to_u64())
+    if width == 0 || height == 0 || width * height != provinces.province_ids.len() { fail content.Failure.invalid("province image dimensions differ from its pixels") }
+    if permanent.len() != provinces.province_ids.len() { fail content.Failure.invalid("the perm_snow mask holds ${permanent.len()} flags for ${provinces.province_ids.len()} province pixels") }
+    let side = SNOW_CELL.to_u64()
+    let grid: [u32; 2] = [provinces.width / SNOW_CELL, provinces.height / SNOW_CELL]
+    let count = grid[0].to_u64() * grid[1].to_u64()
+    let largest: u32 = 0
+    for id in provinces.province_ids { largest = std.num.max(largest, id) }
+    provinces.definitions.for_each { id, _ => largest = std.num.max(largest, id) }
+    let out = SnowCells { grid, largest, offsets: Vec.with_capacity(count + 1), provinces: [], counts: [], permanent: Vec.with_capacity(count) }
+    out.offsets.push(0)
+    for z in 0..grid[1].to_u64() {
+        for x in 0..grid[0].to_u64() {
+            let start = out.provinces.len()
+            let always: u8 = 0
+            for up in 0..side {
+                let row = (height - 1 - z * side - up) * width
+                for column in x * side..(x + 1) * side {
+                    let id = provinces.province_ids[row + column]
+                    let covered = permanent.get(row + column) == .Some(true)
+                    if covered { always += 1 }
+                    let own = (if covered { 0u32 } else { 1u32 }) | 1u32 << 8
+                    let at = start
+                    while at < out.provinces.len() && out.provinces[at] != id { at += 1 }
+                    if at < out.provinces.len() { out.counts[at] += own } else {
+                        out.provinces.push(id)
+                        out.counts.push(own)
+                    }
+                }
+            }
+            out.permanent.push(always)
+            out.offsets.push(out.provinces.len().to_u32())
+        }
+    }
+    out
+}
+
+/// What an hour says of snow and mud. The layer for snow fills one.
+pub struct SnowHour {
+    /// By province the snow shown there, and 256 times the mud.
+    pub provinces: Vec<u32> = []
+    /// The same for the cells of the eastern column from the south up, without the last, and then for the northern row. Empty when
+    /// nobody recorded them; the game then has nothing there.
+    pub edges: Vec<u32> = []
+    /// By cell whether its weather is unknown. Empty when everything is known.
+    pub unknown: Vec<u8> = []
+    /// How the game itself goes on to this hour's picture, if that was recorded.
+    pub refresh: Option<SnowRefresh> = .None
+}
+
+@derive(Copy, Eq)
+pub struct SnowRefresh {
+    /// The least time between two pictures, in the game's fixed numbers.
+    pub interval: i64
+    pub identity: u64
+}
+
+/// How many cells lie at the eastern and northern end.
+pub fn Snow.edge_cells(snow: Snow) -> u64 { if snow.grid[0] == 0 || snow.grid[1] == 0 { 0 } else { (snow.grid[0] + snow.grid[1] - 1).to_u64() } }
+
+/// Marks the cells with a province that `known` does not name. Those at the eastern and northern end belong to no province.
+pub fn Snow.find_unknown(snow: Snow, known: [bool], mut out: Vec<u8>) {
+    out.clear()
+    let any = false
+    for own in known { if !own { any = true } }
+    if known.len() <= snow.largest.to_u64() { any = true }
+    if !any { return }
+    let width = snow.grid[0].to_u64()
+    let covered = false
+    for cell in 0..snow.permanent.len() {
+        let unknown: u8 = 0
+        if cell % width != width - 1 && cell / width != snow.grid[1].to_u64() - 1 {
+            for at in snow.offsets[cell]..snow.offsets[cell + 1] {
+                let province = if snow.is_wide { snow.entries[at.to_u64() * 2] } else { snow.entries[at.to_u64()] & 0xffff }
+                if province.to_u64() >= known.len() || !known[province.to_u64()] { unknown = 1 }
+            }
+        }
+        if unknown != 0 { covered = true }
+        out.push(unknown)
+    }
+    if !covered { out.clear() }
+}
+
+/// What a cell shows, snow and mud, when `provinces` is the hour's: the same sum as on the card.
+pub fn Snow.cell(snow: Snow, cell: u64, provinces: [u32]) -> [u8; 2] {
+    let (white, brown) = (snow.permanent[cell].to_u32() * 255, 0u32)
+    for at in snow.offsets[cell]..snow.offsets[cell + 1] {
+        let province = if snow.is_wide { snow.entries[at.to_u64() * 2] } else { snow.entries[at.to_u64()] & 0xffff }
+        let counts = if snow.is_wide { snow.entries[at.to_u64() * 2 + 1] } else { snow.entries[at.to_u64()] >> 16 }
+        let own: u32 = if province.to_u64() < provinces.len() { provinces[province.to_u64()] } else { 0 }
+        white += (counts & 255) * (own & 255)
+        brown += (counts >> 8) * (own >> 8 & 255)
+    }
+    [(white >> 4).to_u8(), (brown >> 4).to_u8()]
+}
+
+const AVERAGE: str = "
+struct SnowParams {
+    grid_width: u32,
+    grid_height: u32,
+    provinces: u32,
+    packed_entries: u32,
+    same_prev: u32,
+    curr_has_edges: u32,
+    prev_has_edges: u32,
+    pad: u32,
+}
+
+@group(0) @binding(0) var<uniform> p: SnowParams;
+@group(0) @binding(1) var<storage, read> offsets: array<u32>;
+@group(0) @binding(2) var<storage, read> entries: array<u32>;
+@group(0) @binding(3) var<storage, read> perm: array<u32>;
+@group(0) @binding(4) var<storage, read> curr_prov: array<u32>;
+@group(0) @binding(5) var<storage, read> prev_prov: array<u32>;
+@group(0) @binding(6) var<storage, read> curr_edges: array<u32>;
+@group(0) @binding(7) var<storage, read> prev_edges: array<u32>;
+@group(0) @binding(8) var out_tex: texture_storage_2d<rgba8unorm, write>;
+
+fn perm_byte(cell: u32) -> u32 {
+    return (perm[cell >> 2u] >> ((cell & 3u) * 8u)) & 255u;
+}
+
+fn eval_cell(cell: u32, use_curr: bool) -> vec2<u32> {
+    let start = offsets[cell];
+    let end = offsets[cell + 1u];
+    var snow_sum: u32 = perm_byte(cell) * 255u;
+    var mud_sum: u32 = 0u;
+    for (var i: u32 = start; i < end; i = i + 1u) {
+        var prov: u32 = 0u;
+        var snow_px: u32 = 0u;
+        var total_px: u32 = 0u;
+        if p.packed_entries != 0u {
+            let word = entries[i];
+            prov = word & 65535u;
+            snow_px = (word >> 16u) & 255u;
+            total_px = (word >> 24u) & 255u;
+        } else {
+            let base = i * 2u;
+            prov = entries[base];
+            let counts = entries[base + 1u];
+            snow_px = counts & 255u;
+            total_px = (counts >> 8u) & 255u;
+        }
+        var dm: u32 = 0u;
+        if prov < p.provinces {
+            if use_curr {
+                dm = curr_prov[prov];
+            } else {
+                dm = prev_prov[prov];
+            }
+        }
+        snow_sum = snow_sum + snow_px * (dm & 255u);
+        mud_sum = mud_sum + total_px * ((dm >> 8u) & 255u);
+    }
+    return vec2<u32>((snow_sum >> 4u) & 255u, (mud_sum >> 4u) & 255u);
+}
+
+fn eval_edge(edge_idx: u32, use_curr: bool) -> vec2<u32> {
+    if use_curr {
+        if p.curr_has_edges == 0u {
+            return vec2<u32>(0u, 0u);
+        }
+        let dm = curr_edges[edge_idx];
+        return vec2<u32>(dm & 255u, (dm >> 8u) & 255u);
+    } else {
+        if p.prev_has_edges == 0u {
+            return vec2<u32>(0u, 0u);
+        }
+        let dm = prev_edges[edge_idx];
+        return vec2<u32>(dm & 255u, (dm >> 8u) & 255u);
+    }
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= p.grid_width || gid.y >= p.grid_height {
+        return;
+    }
+    let is_boundary = (gid.x == p.grid_width - 1u) || (gid.y == p.grid_height - 1u);
+    var curr_sm: vec2<u32>;
+    var prev_sm: vec2<u32>;
+    if is_boundary {
+        var edge_idx: u32;
+        if gid.y < p.grid_height - 1u {
+            edge_idx = gid.y;
+        } else {
+            edge_idx = (p.grid_height - 1u) + gid.x;
+        }
+        curr_sm = eval_edge(edge_idx, true);
+        if p.same_prev != 0u {
+            prev_sm = curr_sm;
+        } else {
+            prev_sm = eval_edge(edge_idx, false);
+        }
+    } else {
+        let cell = gid.y * p.grid_width + gid.x;
+        curr_sm = eval_cell(cell, true);
+        if p.same_prev != 0u {
+            prev_sm = curr_sm;
+        } else {
+            prev_sm = eval_cell(cell, false);
+        }
+    }
+    let out = vec4<f32>(
+        f32(prev_sm.y) / 255.0,
+        f32(curr_sm.x) / 255.0,
+        f32(prev_sm.x) / 255.0,
+        f32(curr_sm.y) / 255.0,
+    );
+    textureStore(out_tex, vec2<i32>(i32(gid.x), i32(gid.y)), out);
+}
+"
