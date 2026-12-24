@@ -667,9 +667,10 @@ priv fn push_combat_events(combat: u64, sides: [u64; 2], armies: [u64], mut out:
         opening.copy_to() { word => told.push(word) }
         say_words(mut out, .Ok(()), told)
     } else { say(mut out, "opening", Option<u8>.None) }
-    for nth in 0..std.num.min(armies.len(), 12) { push_army_events(combat, sides, armies[nth], nth, mut out) }
+    for nth in 0..std.num.min(armies.len(), 12) { push_army_events(combat, sides, armies[nth], if nth % 4 == 3 { sides[0] } else { armies[(nth + 1) % armies.len()] }, nth, mut out) }
 }
-priv fn push_army_events(combat: u64, sides: [u64; 2], army: u64, nth: u64, mut out: str) needs { engine.memory.Game } {
+/// Every fourth hit comes from something that is no division.
+priv fn push_army_events(combat: u64, sides: [u64; 2], army: u64, attacker: u64, nth: u64, mut out: str) needs { engine.memory.Game } {
     for battle in [combat, sides[0]] {
         let exit = engine.land.LandEdgesExit.before(army, battle)
         say(mut out, "exit", exit.is_some())
@@ -680,7 +681,7 @@ priv fn push_army_events(combat: u64, sides: [u64; 2], army: u64, nth: u64, mut 
         }
     }
     let side = sides[nth % 2]
-    let hit = engine.land.LandEdgesHit.read(side + engine.army.LandCombatant.STATS_OBSERVER.offset, word(army + engine.army.Army.ORDERS_GROUP.offset), army, nth.to_i64() * 9 - 30)
+    let hit = engine.land.LandEdgesHit.read(side + engine.army.LandCombatant.STATS_OBSERVER.offset, attacker, army, nth.to_i64() * 9 - 30)
     let told: Vec<u64> = []
     hit.copy_to() { word => told.push(word) }
     out.push("hit")

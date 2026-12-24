@@ -206,7 +206,8 @@ priv fn read_months(tables: LogTables, key: MonthKey, entries: engine.memory.Lis
             let bucket = game.time.month_bucket(date)
             if bucket < 0 || bucket > std.u16.MAX.to_i32() { return refuse("combat log month outside the recorded range")? }
             let month = bucket.to_u16()
-            if previous is .Some(before) && before >= month { return refuse("combat log months repeat or are out of order")? }
+            let is_late = if previous is .Some(before) { before < month } else { true }
+            if !is_late { return refuse("combat log months repeat or are out of order")? }
             previous = .Some(month)
             let items = need(engine.memory.List.from_header(bytes[EquipmentLoss.POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset..], engine.equipment.EquipmentEntry.STRIDE), "combat log pool entry array invalid")?
             let identity = PoolIdentity { entry: months.object(i).address, items, date, reason }

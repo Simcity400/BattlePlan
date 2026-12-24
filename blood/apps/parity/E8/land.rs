@@ -645,7 +645,7 @@ fn combat_events<M: Memory>(memory: &M, base: usize, combat: usize, sides: [usiz
             if let Some(exit) = exit { words(|put| { exit.copy(memory, base, army, put); Ok(()) }, out) }
         }
         let side = sides[usize::from(nth % 2 == 1)];
-        let hit = edges::Hit::read(memory, base, side + engine_native::cland_combatant::STATS_OBSERVER, read::<u64>(memory, army + carmy::ORDERS_GROUP).unwrap_or(0) as usize, army, nth as i64 * 9 - 30);
+        let hit = edges::Hit::read(memory, base, side + engine_native::cland_combatant::STATS_OBSERVER, if nth % 4 == 3 { sides[0] } else { armies[(nth + 1) % armies.len()] }, army, nth as i64 * 9 - 30);
         let mut found = Vec::new();
         hit.copy(&mut |word| found.push(word));
         line!(out, "hit", hit, edges::Hit::decode(&found[1..]), edges::Hit::decode(&found[..3]), found);

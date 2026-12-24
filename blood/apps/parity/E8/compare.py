@@ -8,6 +8,10 @@ GAME_FILE is the game's program, which is only read. TRACE is a packed trace of 
 its hours are compared. RECORDER is a checkout of blood/Z6-recorder in which the crate trace-replay is built for release, with
 the engine crates beside it. OUT gets the programs and both sides' answers. `--ship` builds the Blood side as it is shipped,
 `--only rust|blood` runs one side, `--built` names a Blood side that is there already.
+
+One difference is allowed and counted: ncombat_log_cmanager.rs:1171 compares the number of copied fields with a number of
+armies, although each army has two fields. So the Rust side judges an army whose log cannot be read by bytes that are not its
+own, and refuses it for them; ours says that the log is unreadable. The two sides may differ in these words and nothing else.
 """
 import argparse
 import os
@@ -27,7 +31,7 @@ options.add_argument("trace")
 options.add_argument("captures")
 options.add_argument("--recorder", type=Path, default=root)
 options.add_argument("--seeds", default="40")
-options.add_argument("--rate", default="20000")
+options.add_argument("--rate", default="300")
 options.add_argument("--grafts", default="12")
 options.add_argument("--graft-seeds", default="6")
 options.add_argument("--graft-rate", default="300")
@@ -85,17 +89,23 @@ def rust():
     return program
 
 
+UNREAD = b"log deleted !combat log group unreadable"
+MISJUDGED = {b"log deleted !combat log group vtable mismatch", b"log deleted !combat log group reference is not an orders group"}
+
+
 def agree(what):
     """Whether both sides wrote the same lines, and which kinds of line there were."""
     want, got = ((out / f"{what}.{side}").read_bytes().split(b"\n") for side in ("rust", "blood"))
     wrong = [at for at in range(max(len(want), len(got))) if want[at:at + 1] != got[at:at + 1]]
+    allowed = {at for at in wrong if len(want) == len(got) and want[at] in MISJUDGED and got[at] == UNREAD}
+    wrong = [at for at in wrong if at not in allowed]
     kinds = {}
     for line in want:
         tag = re.match(rb"[a-z ]*[a-z]", line)
         name = tag.group().decode() if tag else ""
         kinds[name] = kinds.get(name, 0) + 1
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
-    print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ")
+    print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ" + (f", and {len(allowed)} as the fault of the Rust side allows" if allowed else ""))
     for at in wrong[:12]:
         a, b = (want[at] if at < len(want) else b"", got[at] if at < len(got) else b"")
         start = max(0, next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b))) - 100)

@@ -1,9 +1,11 @@
 use engine_executable::modifier_keys as keys;
 use engine_native::{
-    carmy, carmy_leader, ccombat_tactic, ccountry, cgame_state, cland_combat, cland_combatant as combatant, corder_instance as order, corders_group, corders_group_member, cprovince, cstate, cunit, cunit_leader, naval_commander_inputs,
+    carmy, carmy_leader, ccombat_tactic, ccountry, ccountry_intel as intel, cdiplomacy_status, cgame_state, cland_combat, cland_combatant as combatant, corder_instance as order, corders_group, corders_group_member, country_intel_row, cprovince, cstate,
+    cstrategic_navy as navy, cstrategic_navy_manager, cstrategic_region, cunit, cunit_leader, naval_commander_inputs,
 };
 use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, read, walk::Outcome};
 use engine_native_parts::{
+    carmy_group, cdiplomacy_status_layout,
     cland_border_war_combat as border, cland_border_war_combatant as border_side, cnull_combat_tactic, cstatic_modifier, cunit_leader_skill, cunit_leader_trait, unit_history_layout as history,
 };
 use std::collections::BTreeMap;
@@ -154,14 +156,61 @@ pub fn make<'a, M: Memory>(inner: &'a M, base: usize, state: usize, seed: u64) -
     let tactics = tactics(&mut g, &known);
     let leaders = leaders(&mut g, &known, &roots, &tactics);
     commands(&mut g, &roots, &leaders, &seeds);
+    groups(&mut g, &roots, &leaders);
+    seas(&mut g, &known);
     fights(&mut g, &battles, &roots, &tactics, &variants, &known, seed);
     logbook(&mut g, &known, &roots, &variants, &seeds);
-    orders(&mut g, &roots, &seeds);
+    orders(&mut g, &roots, &seeds, seed % 3 == 0);
     careers(&mut g, &seeds, &known);
     quarters(&mut g, &roots, &variants);
     reserves(&mut g, &seeds, &known, &roots);
     powers(&mut g, &known, &leaders);
+    kinds(&mut g);
     g
+}
+
+fn kinds<M: Memory>(g: &mut Graft<'_, M>) {
+    let database = g.read(site(g.base, engine_sites::Rva(0x33d_d300)));
+    let all = g.read_list(database + 0x80, 900);
+    for (nth, kind) in all.iter().enumerate() {
+        if nth % 9 != 4 || *kind == 0 { continue }
+        let of = g.r.pick(&all);
+        g.u64(kind + after(0x5a0), 0); g.u64(kind + after(0x538), of as u64);
+    }
+}
+
+fn groups<M: Memory>(g: &mut Graft<'_, M>, roots: &[corders_group::Root], leaders: &[usize]) {
+    for (nth, root) in roots.iter().enumerate() {
+        if !g.r.one_in(3) { continue }
+        let at = g.object(0x240, carmy_group::VTABLE_RVA);
+        let leader = if g.r.one_in(5) { 0 } else { g.r.pick(leaders) };
+        g.u64(at + corders_group::HANDLE, (8_000_000 + nth as u64) << 32 | u64::from(corders_group::REFERENCE_TYPE)); g.u64(at + corders_group::LEADER, leader as u64); g.u32(at + corders_group::COUNTRY, root.country);
+        let orders: Vec<u64> = if g.r.one_in(3) { Vec::new() } else { g.read_list(root.pointer + corders_group::PRIMARY_ORDER_DATA, 3).into_iter().filter(|at| *at != 0).map(|at| at as u64).collect() };
+        g.pointers(at + corders_group::PRIMARY_ORDER_DATA, &orders);
+        g.u64(root.pointer + corders_group::PARENT, at as u64);
+    }
+}
+
+fn seas<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) {
+    let slots = known.iter().map(|country| country.canonical_slot as usize + 1).max().unwrap_or(1);
+    let manager = g.object(0x40, cstrategic_navy_manager::VTABLE_RVA);
+    let navies = g.list(manager + cstrategic_navy_manager::NAVIES, slots, 8);
+    for country in known {
+        let table = g.object(intel::SIZE, intel::VTABLE_RVA);
+        let (owner, rows, fog, gone) = (if g.r.one_in(20) { 0 } else { country.id }, if g.r.one_in(9) { 2 } else { slots }, u32::from(!g.r.one_in(8)), u8::from(g.r.one_in(9)));
+        g.u32(table + intel::OWNER, owner);
+        let data = g.list(table + intel::DATA, rows, country_intel_row::STRIDE);
+        for i in 0..rows { let insight = g.r.below(100_000) as i64; g.i64(data + i * country_intel_row::STRIDE + country_intel_row::NAVY, insight) }
+        g.u32(country.pointer + ccountry::FOG_NETWORK_TABLE_COUNT, fog); g.u64(country.pointer + ccountry::INTEL_TABLE, table as u64);
+        let diplomacy = g.read(country.pointer + ccountry::DIPLOMACY_STATUS);
+        if diplomacy != 0 { g.u8(diplomacy + cdiplomacy_status::CAPITULATED, gone); g.u64(diplomacy + cdiplomacy_status_layout::COUNTRY, country.pointer as u64) }
+        let fleet = g.object(0x140, navy::VTABLE_RVA);
+        g.table(fleet + navy::SECONDARY, navy::SECONDARY_VTABLE_RVA); g.u32(fleet + navy::OWNER, country.id);
+        let regions = g.list(fleet + navy::REGIONAL_OPERANDS, 420, 8);
+        for i in 0..420 { let strength = g.r.below(9_000_000) as i64 - 900_000; g.i64(regions + i * 8, strength) }
+        g.u64(navies + country.canonical_slot as usize * 8, fleet as u64);
+    }
+    g.u64(g.state + cgame_state::STRATEGIC_NAVY_MANAGER, manager as u64);
 }
 
 fn rules<M: Memory>(g: &mut Graft<'_, M>) {
@@ -323,7 +372,9 @@ fn fights<M: Memory>(g: &mut Graft<'_, M>, battles: &[cland_combat::Source], roo
         for i in 0..3 { g.u8(battle.pointer + border::END_FLAGS + i, (ends >> i) as u8 & 1) }
         for side in battle.sides {
             let (country, place) = (g.r.pick(known).id, 1 + g.r.below(90) as u32);
-            g.table(side, border_side::VTABLE_RVA); g.u32(side + border_side::COUNTRY, country); g.u32(side + border_side::STATE, place); g.name(side + border_side::WIN_EVENT); g.name(side + border_side::LOSE_EVENT);
+            g.table(side, border_side::VTABLE_RVA); g.u32(side + border_side::COUNTRY, country);
+            let area = g.object(0x200, cstate::VTABLE_RVA);
+            g.u32(area + cstate::ID, place); g.u64(side + border_side::STATE, area as u64); g.name(side + border_side::WIN_EVENT); g.name(side + border_side::LOSE_EVENT);
         }
     }
 }
@@ -387,17 +438,19 @@ fn log_of<M: Memory>(g: &mut Graft<'_, M>, roots: &[corders_group::Root], varian
     at
 }
 
-fn orders<M: Memory>(g: &mut Graft<'_, M>, roots: &[corders_group::Root], seeds: &[carmy::DivisionSeed]) {
+fn orders<M: Memory>(g: &mut Graft<'_, M>, roots: &[corders_group::Root], seeds: &[carmy::DivisionSeed], bare: bool) {
     let mut stands: BTreeMap<usize, usize> = BTreeMap::new();
     for seed in seeds {
         if let Some(place) = seed.location { stands.insert(seed.pointer, place); }
         if let Some(stats) = seed.stat_block.filter(|stats| *stats != 0) { let (jumps, weight) = (g.r.below(3) as u8, 100_000 + g.r.raw() % 50_000); g.u8(stats + after(0x5b5), jumps); g.i64(stats + after(0x2b8), weight) }
     }
     for root in roots {
+        if bare && g.r.one_in(3) { g.pointers(root.pointer + corders_group::MEMBER_DATA, &[]) }
         for list in [corders_group::PRIMARY_ORDER_DATA, 0xb0] {
             for order in g.read_list(root.pointer + list, 20) {
                 if order == 0 || g.r.one_in(2) { continue }
                 let kind = g.r.pick(&[3_u32, 4, 4]);
+                if bare && kind == 3 && g.r.one_in(2) { g.pointers(order + order::ASSIGNED_MEMBER_DATA, &[]) }
                 let ready = u8::from(!g.r.one_in(6)) * (1 + g.r.below(3) as u8);
                 let progress = g.r.raw();
                 for text in [0x1a0, 0x120, 0x140, 0x160, 0x180, 0x1c0] { g.text(order + text) }
@@ -482,6 +535,7 @@ fn reserves<M: Memory>(g: &mut Graft<'_, M>, seeds: &[carmy::DivisionSeed], know
     designs.sort_unstable();
     designs.dedup();
     for design in designs {
+        for battalion in Array::read(g, design + 0xc0, 16).into_iter().flat_map(|list| (0..list.count.min(90)).filter_map(move |i| list.element(i, 16))).collect::<Vec<_>>() { let (of, special) = (g.read(battalion), g.r.below(2) as u8); if of != 0 { g.u8(of + after(0x5b7), special) } }
         let (origin, country, fallback) = (if g.r.one_in(3) { engine_native::carmy_combat_inputs::EXILE_ORIGIN } else { 1 }, if g.r.one_in(2) { 0 } else { g.r.pick(known).id }, g.r.pick(known).id);
         g.u32(design + 0x1ec, fallback); g.u32(design + 0x1f4, country); g.u32(design + 0x1f8, origin as u32);
     }
@@ -489,7 +543,8 @@ fn reserves<M: Memory>(g: &mut Graft<'_, M>, seeds: &[carmy::DivisionSeed], know
         let army = seed.pointer;
         for (at, some) in [(0x2e, 3), (0x24c, 5), (0x24d, 4), (0x2ae, 6)] { let value = u8::from(g.r.one_in(some)); g.u8(army + at, value) }
         for (at, below) in [(0x40, 130_000), (0x58, 9_000), (0x600, 9_000_000), (0x610, 9_000_000), (0x620, 7_000)] { let value = g.r.below(below) as i64 - below as i64 / 8; g.i64(army + at, value) }
-        let days = g.r.below(60) as u32;
+        let (days, defence) = (g.r.below(60) as u32, if g.r.one_in(3) { 0 } else { g.r.below(400_000) as i64 });
+        if let Some(stats) = seed.stat_block.filter(|stats| *stats != 0) { g.i64(stats + 0x220, defence) }
         g.u32(army + 0x498, days);
         if g.r.one_in(9) && !roots.is_empty() { let ship = g.room(16); g.u64(army + cunit::NAVAL_TRANSFER_MEMBERSHIP, ship as u64) }
         if g.r.one_in(3) {
@@ -533,6 +588,10 @@ fn powers<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], leaders: &[usize])
             let at = records + i * 0x58;
             let (kind, scope, caster, divisions, hour, phase, power) = (g.r.pick(&kinds), g.r.pick(known).id, if g.r.one_in(3) { 0 } else { g.r.pick(leaders) }, g.r.below(30) as u32, g.r.next() as u32, g.r.below(4) as u8, g.r.raw());
             g.u64(at, kind as u64); g.u32(at + 8, scope); g.u64(at + 0x10, caster as u64); g.u32(at + 0x18, divisions); g.u32(at + 0x30, hour); g.u8(at + 0x48, phase); g.i64(at + 0x50, power);
+            if g.r.one_in(2) {
+                let area = g.object(0x80, cstrategic_region::VTABLE_RVA);
+                g.table(area + cstrategic_region::SECONDARY, cstrategic_region::SECONDARY_VTABLE_RVA); g.u32(area + cstrategic_region::ID, 1 + i as u32); g.u64(at + 0x20, area as u64);
+            }
         }
     }
 }
