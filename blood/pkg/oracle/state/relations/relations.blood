@@ -1,0 +1,17 @@
+/// Wars, opinions, relations, intelligence between countries, and factions.
+namespace oracle.state.relations
+
+/// Groups "war relations", RelationOpinions, CountryIntel, "factions", FactionGoals, FactionMinimumUpgrades, FactionDoctrine,
+/// FactionResearch, FactionProjection, FactionResources, FactionAdvisorModifiers, FactionAccounts, FactionVariables, FactionRules,
+/// FactionPrograms, FactionUnlocks, FactionManpower. Belongs into the group "map country context", between the divisions and the theatres
+/// of the factions.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+
+/// Groups "reserved country intel sample" and "reserved reverse visibility": the country that the game keeps in reserve.
+pub fn compare_reserved(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+
+/// Group RelationTuples.
+pub fn compare_relation_tuples(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+
+/// The slot of a country that the save names. Refuses a tag that the save has no country for, and one that the recording lacks.
+pub fn saved_country_slot(tag: [u8], save: content.save.Save, countries: oracle.Countries) -> u32 fails { record.Invalid } { sys.missing() }

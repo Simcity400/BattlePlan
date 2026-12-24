@@ -1,0 +1,216 @@
+/// The keys of a table's rows, and the way from a key to its row. A run gets millions of rows, most of which never come again: so
+/// their keys are held packed, with a filter that tells for nearly every new key that it is new.
+namespace record.write
+
+/// The rows whose keys are written together. The file has a block for as many.
+const KEY_ROWS: u64 = 16_384
+
+/// Eight words of a filter that one key sets bits in. Every 32 keys get as many.
+priv const LINE: u64 = 8
+priv const KEYS_A_LINE: u64 = 32
+priv const BITS_A_KEY: u64 = 6
+
+@overflow(wrap)
+priv fn mixed(value: u64) -> u64 {
+    let x = value
+    x = (x ^ (x >> 30)) * 0xbf58_476d_1ce4_e5b9
+    x = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+priv fn hash_of(key: record.file.Key) -> u64 { mixed(key.low ^ (key.high * record.file.CHECK_MULTIPLIER)) }
+
+/// The keys of one block.
+priv struct KeyBlock {
+    /// Written as in the file, unless they lie open.
+    packed: Vec<u8>
+    count: u32
+    filter: Vec<u64>
+    /// The place of its open keys in the list, or `NOT_OPEN`.
+    open: u32
+}
+
+/// Keys that lie open because somebody asked for one of them or added one.
+priv struct OpenKeys {
+    block: u32
+    keys: Vec<record.file.Key>
+    /// Places in `keys` by hash, counted from 1. 0 is a free slot.
+    slots: Vec<u32>
+    is_used: bool
+}
+
+struct RowKeys {
+    priv count: u64
+    priv blocks: Vec<KeyBlock>
+    priv open: Vec<OpenKeys>
+}
+
+fn RowKeys.new() -> RowKeys { RowKeys { count: 0, blocks: [], open: [] } }
+
+@inline
+fn RowKeys.len(keys: RowKeys) -> u64 { keys.count }
+
+priv fn OpenKeys.of(block: u32, move keys: Vec<record.file.Key>) -> OpenKeys {
+    let open = OpenKeys { block, keys, slots: [], is_used: true }
+    open.index()
+    open
+}
+
+priv fn OpenKeys.index(mut open: OpenKeys) {
+    let size: u64 = 16
+    while size < open.keys.len() * 2 { size *= 2 }
+    open.slots = Vec.filled(size, 0)
+    for at in 0..open.keys.len() { open.settle(at) }
+}
+
+priv fn OpenKeys.settle(mut open: OpenKeys, at: u64) {
+    let mask = open.slots.len() - 1
+    let slot = hash_of(open.keys[at]) & mask
+    while open.slots[slot] != 0 { slot = (slot + 1) & mask }
+    open.slots[slot] = at.to_u32() + 1
+}
+
+priv fn OpenKeys.find(open: OpenKeys, key: record.file.Key, hash: u64) -> Option<u64> {
+    let mask = open.slots.len() - 1
+    let slot = hash & mask
+    while open.slots[slot] != 0 {
+        let at = open.slots[slot].to_u64() - 1
+        if open.keys[at] == key { return .Some(at) }
+        slot = (slot + 1) & mask
+    }
+    .None
+}
+
+priv fn OpenKeys.add(mut open: OpenKeys, key: record.file.Key) {
+    open.keys.push(key)
+    if open.keys.len() * 2 > open.slots.len() { open.index() } else { open.settle(open.keys.len() - 1) }
+}
+
+/// The bits that a key sets in its line of a filter, by the hash of its hash.
+@inline
+priv fn filter_line(hash: u64, words: u64) -> u64 { (hash >> 40) % (words / LINE) * LINE }
+
+priv fn filter_of(keys: [record.file.Key]) -> Vec<u64> {
+    let filter: Vec<u64> = Vec.filled((keys.len() + KEYS_A_LINE - 1) / KEYS_A_LINE * LINE, 0)
+    for key in keys {
+        let hash = hash_of(key)
+        let line = filter_line(hash, filter.len())
+        let bits = mixed(hash)
+        for i in 0..BITS_A_KEY {
+            let bit = (bits >> (9 * i)) & 511
+            filter[line + (bit >> 6)] |= 1u64 << (bit & 63)
+        }
+    }
+    filter
+}
+
+/// Whether the filter leaves it open that a block has the key.
+priv fn may_hold(filter: [u64], hash: u64) -> bool {
+    let line = filter_line(hash, filter.len())
+    let bits = mixed(hash)
+    for i in 0..BITS_A_KEY {
+        let bit = (bits >> (9 * i)) & 511
+        if filter[line + (bit >> 6)] & (1u64 << (bit & 63)) == 0 { return false }
+    }
+    true
+}
+
+/// The row of a key.
+fn RowKeys.find(mut keys: RowKeys, key: record.file.Key) -> Option<u32> fails { record.file.Refused } {
+    let hash = hash_of(key)
+    for place in 0..keys.open.len() {
+        if keys.open[place].find(key, hash) is .Some(at) {
+            keys.open[place].is_used = true
+            return .Some((keys.open[place].block.to_u64() * KEY_ROWS + at).to_u32())
+        }
+    }
+    for block in 0..keys.blocks.len() {
+        if keys.blocks[block].open != NOT_OPEN || !may_hold(keys.blocks[block].filter, hash) { continue }
+        let place = keys.unpack(block)?
+        if keys.open[place].find(key, hash) is .Some(at) { return .Some((block * KEY_ROWS + at).to_u32()) }
+    }
+    .None
+}
+
+/// The place of a block's open keys, which it opens when they are packed.
+priv fn RowKeys.unpack(mut keys: RowKeys, block: u64) -> u64 fails { record.file.Refused } {
+    if keys.blocks[block].open != NOT_OPEN { return keys.blocks[block].open.to_u64() }
+    let place = keys.open.len()
+    let held = keys.packed_keys(block)?
+    keys.open.push(OpenKeys.of(block.to_u32(), held))
+    keys.blocks[block].open = place.to_u32()
+    keys.blocks[block].packed = []
+    keys.blocks[block].filter = []
+    place
+}
+
+priv fn RowKeys.packed_keys(keys: RowKeys, block: u64) -> Vec<record.file.Key> fails { record.file.Refused } {
+    let c = record.file.Cursor.over(keys.blocks[block].packed)
+    let held: Vec<record.file.Key> = []
+    record.file.read_split_keys(mut c, keys.blocks[block].count.to_u64(), false, mut held)?
+    held
+}
+
+/// Gives a key that no row has the next row.
+fn RowKeys.add(mut keys: RowKeys, key: record.file.Key) -> u32 fails { record.file.Refused } {
+    let row = keys.count
+    // One number stays free: it stands for no row.
+    assert row < std.u32.MAX.to_u64()
+    let block = row / KEY_ROWS
+    if block == keys.blocks.len() {
+        keys.blocks.push(KeyBlock { packed: [], count: 0, filter: [], open: keys.open.len().to_u32() })
+        keys.open.push(OpenKeys.of(block.to_u32(), []))
+    }
+    let place = keys.unpack(block)?
+    keys.open[place].is_used = true
+    keys.open[place].add(key)
+    keys.blocks[block].count += 1
+    keys.count += 1
+    row.to_u32()
+}
+
+/// The key of a row.
+fn RowKeys.key(mut keys: RowKeys, row: u32) -> record.file.Key fails { record.file.Refused } {
+    let place = keys.unpack(row.to_u64() / KEY_ROWS)?
+    keys.open[place].is_used = true
+    keys.open[place].keys[row.to_u64() % KEY_ROWS]
+}
+
+/// The keys of the rows from `from` on and before `to`, which all lie in one block, as a section.
+fn RowKeys.encode(keys: RowKeys, from: u64, to: u64) -> Vec<u8> fails { record.file.Refused } {
+    let block = from / KEY_ROWS
+    let (start, end) = (from - block * KEY_ROWS, to - block * KEY_ROWS)
+    let place = keys.blocks[block].open
+    if place != NOT_OPEN { return encode_keys(from.to_u32(), keys.open[place.to_u64()].keys[start..end]) }
+    encode_keys(from.to_u32(), keys.packed_keys(block)?[start..end])
+}
+
+/// Packs the blocks that nobody used since the last call.
+fn RowKeys.rest(mut keys: RowKeys) {
+    let place = keys.open.len()
+    while place > 0 {
+        place -= 1
+        if keys.open[place].is_used {
+            keys.open[place].is_used = false
+            continue
+        }
+        let block = keys.open[place].block.to_u64()
+        let out = std.bytes.Bytes.new()
+        push_split_keys(mut out, keys.open[place].keys)
+        keys.blocks[block].packed = out.view_of().to_vec()
+        keys.blocks[block].filter = filter_of(keys.open[place].keys)
+        keys.blocks[block].open = NOT_OPEN
+        keys.open.swap(place, keys.open.len() - 1)
+        keys.open.truncate(keys.open.len() - 1)
+        if place < keys.open.len() { keys.blocks[keys.open[place].block.to_u64()].open = place.to_u32() }
+    }
+}
+
+/// The memory that the keys take.
+fn RowKeys.size(keys: RowKeys) -> u64 {
+    let bytes: u64 = 0
+    for block in keys.blocks { bytes += block.packed.len() + 8 * block.filter.len() }
+    for open in keys.open { bytes += 16 * open.keys.len() + 4 * open.slots.len() }
+    bytes
+}

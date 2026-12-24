@@ -40,6 +40,7 @@ impl<T: Cell> Cell for Recorded<T> {
         if cells.states[column] is .Unrecorded | .Absent { .NotRecorded } else { .Value(Cell.take(cells, column)?) }
     }
     fn may_lack() -> bool { true }
+    fn is_held(x: Recorded<T>, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { if x is .Value(value) { Cell.is_held(value, held, slot, texts) } else { !held.is_recorded(slot) } }
 }
 
 impl<T: Stepped> Stepped for Recorded<T> {
@@ -64,6 +65,7 @@ impl<T: Cell> Cell for Retired<T> {
     fn blank() -> Retired<T> { Retired { value: Cell.blank() } }
     fn put(x: Retired<T>, mut cells: Cells) fails { record.Invalid } { Cell.put(x.value, mut cells)? }
     fn take(cells: Cells, column: u64) -> Retired<T> fails { record.Invalid } { Retired { value: Cell.take(cells, column)? } }
+    fn is_held(x: Retired<T>, held: record.columnar.table.Column, slot: u64, texts: record.columnar.texts.Texts) -> bool { Cell.is_held(x.value, held, slot, texts) }
 }
 
 /// A bytes column that is always written empty. What an old row holds in it can still be read, and never makes two rows

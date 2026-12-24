@@ -1,0 +1,14 @@
+/// The checks behind `dev oracle`: a recorded hour held against a save of the same hour.
+/// Units: Q2 the types in this folder and `state`; Q3 `rest` and the command itself.
+Package {
+    name: "oracle"
+    caps: [.Fs, .Scheduler]
+    ffi: Ffi {}                                 // its tests open a recording and provide codec.zstd.Library
+    deps: [
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }
+    ]
+}

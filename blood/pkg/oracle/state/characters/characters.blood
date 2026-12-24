@@ -1,0 +1,20 @@
+/// Characters, their roles and their traits.
+namespace oracle.state.characters
+
+/// A save holds characters without a name that loading it destroys. Whether the recorded hour wrote the save, and still has them, or
+/// loaded it, and has them no more.
+@derive(Copy, Eq)
+pub enum SavedRoster { Written { unloadable: u64 }, Loaded { unloadable: u64 } }
+
+/// Takes those characters out of the save when the recorded hour loaded it, so that nothing compares them. Nothing when there are none.
+/// Comes before every comparison, and `note_saved_roster` once there is a report.
+///
+///     let roster = oracle.state.characters.fit_saved_roster(captured, mut save.characters, load_hour)
+pub fn fit_saved_roster(captured: oracle.Captured, mut pack: content.save.characters.Pack, load_hour: bool) -> Option<SavedRoster> { sys.missing() }
+pub fn note_saved_roster(mut report: oracle.Report, roster: SavedRoster) { sys.missing() }
+
+/// Groups "characters" (with one inside for each table) and "operative codenames".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, leader_traits: Result<content.military.leader_traits.LeaderTraits, str>, mut report: oracle.Report) { sys.missing() }
+
+/// The ideologies under which each character leads a country, rising, by the character's whole number.
+pub fn leader_role_keys(captured: oracle.Captured) -> std.BTreeMap<u64, Vec<i32>> fails { record.Invalid } { sys.missing() }

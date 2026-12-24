@@ -1,0 +1,52 @@
+/// The words of a run: reasons and other texts that cells and standings name by number.
+namespace record.write
+
+pub struct Words {
+    priv numbers: Map<str, u32>
+    /// How many words the run has.
+    priv count: u32
+    /// The words that no block holds yet.
+    priv fresh: Vec<str>
+}
+
+pub fn Words.new() -> Words { Words { numbers: Map.new(), count: 0, fresh: [] } }
+
+/// Goes on from the words that a recording holds.
+pub fn Words.resumed(words: [str]) -> Words {
+    let held = Words.new()
+    for word in words {
+        if !held.numbers.contains(word) { held.numbers.insert(word.clone(), held.count) }
+        held.count += 1
+    }
+    held
+}
+
+pub fn Words.len(words: Words) -> u32 { words.count }
+
+/// The number of a word, which is a new one when the word is.
+pub fn Words.number(mut words: Words, word: str) -> u32 {
+    if words.numbers.get_cloned(word) is .Some(number) { return number }
+    let number = words.count
+    words.numbers.insert(word.clone(), number)
+    words.fresh.push(word.clone())
+    words.count += 1
+    number
+}
+
+/// The new words as a block, which `earlier` goes in front of when it is given: the block that was written since the last page of
+/// the directory. Nothing when there are none.
+fn Words.take_block(mut words: Words, earlier: [str]) -> Option<Vec<u8>> {
+    if words.fresh.is_empty() { return .None }
+    let fresh = std.mem.take(mut words.fresh)
+    .Some(encode_words(words.count.to_u64() - fresh.len() - earlier.len(), earlier, fresh))
+}
+
+/// A block of the words from number `first` on: the ones of `earlier`, then those of `words`.
+pub fn encode_words(first: u64, earlier: [str], words: [str]) -> Vec<u8> {
+    let out = section(.Lexicon)
+    record.codec.push_varint_u64(mut out, first)
+    record.codec.push_varint_u64(mut out, earlier.len() + words.len())
+    for word in earlier { push_blob(mut out, word) }
+    for word in words { push_blob(mut out, word) }
+    out.into_vec()
+}

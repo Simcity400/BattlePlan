@@ -1,0 +1,104 @@
+namespace oracle
+
+priv const STEP: record.rows.Step = record.rows.Step { raw: 10_000, rounding: .TowardZero }
+
+test "values are written as rust writes them" {
+    assert debugged("absent \"x\"\n") == "\"absent \\\"x\\\"\\n\"" && debugged(b"GER") == "[71, 69, 82]"
+    let some: Option<i64> = .Some(-5)
+    let none: Option<i64> = .None
+    assert debugged(some) == "Some(-5)" && debugged(none) == "None" && debugged((7u32, true)) == "(7, true)"
+    let nested: Option<Option<u32>> = .Some(.None)
+    assert debugged(nested) == "Some(None)"
+    let set: std.BTreeSet<u32> = std.BTreeSet.new()
+    assert debugged(set) == "{}"
+    for number in [3u32, 1, 2] { let _ = set.insert(number) }
+    assert debugged(set) == "{1, 2, 3}"
+    let empty: Vec<u32> = []
+    assert debugged(empty) == "[]"
+    assert debugged(record.tables.base.PacketHour.Stamped(5)) == "Stamped(5)" && debugged(record.tables.base.PacketHour.Host) == "Host"
+    let amount = content.parser.Decimal { raw: 150_000, fractional_digits: 1, lexeme: b"1.5".to_vec() }
+    assert debugged(amount) == "Decimal { raw: 150000, fractional_digits: 1, lexeme: [49, 46, 53] }"
+}
+
+test "differences and refusals stay with their group" {
+    let report = Report.new(.None)
+    report.difference("outside", 1u32, 2u32)
+    let through = report.attempt("outer") { mut report =>
+        let inner = report.attempt("inner") { mut report =>
+            report.check({ => "a" }, 1u32, 2u32)
+            report.check({ => "b" }, 1u32, 1u32)
+            .Err(invalid("first"))
+        }
+        assert !inner
+        report.difference("c", "x", "y")
+        .Ok(())
+    }
+    assert through && report.active_comparison is .None && report.scalar_checks == 2
+    report.incomplete("inner", "second")
+    assert report.failed_comparisons.get_cloned("inner") == .Some("first; second")
+    assert report.differences == ["outside: replay 1, save 2", "a: replay 1, save 2", "c: replay \"x\", save \"y\""]
+    assert report.difference_owners == ["direct comparisons", "inner", "outer"]
+}
+
+test "a group of daily tables that were not read is carried" {
+    let hours: std.BTreeMap<record.tables.Table, i32> = std.BTreeMap.new()
+    hours.insert(.DeploymentLines, 8)
+    hours.insert(.DeploymentManpower, 32)
+    let report = Report.new(.Some(hours))
+    report.hour = 32
+    let ran = false
+    assert report.attempt("production Deployment") { mut _report => ran = true; .Ok(()) }
+    assert ran && report.carried.len() == 0
+    report.hour = 41
+    ran = false
+    assert report.attempt("production Deployment") { mut _report => ran = true; .Ok(()) }
+    assert !ran && report.carried.get_cloned("production Deployment") == .Some(.Some(32))
+    assert report.attempt("a group without a table") { mut _report => ran = true; .Ok(()) }
+    assert ran
+    report.forced_full = true
+    ran = false
+    assert report.attempt_table(.DeploymentLines) { mut _report => ran = true; .Ok(()) }
+    assert ran
+}
+
+test "amounts are compared as the column is recorded" {
+    let report = Report.new(.None)
+    report.scalar_displayed("GER", "amount", .Some(20_000), .Some(29_999), "Table.amount", STEP)
+    report.scalar_displayed("GER", "amount", .Some(20_000), .None, "Table.amount", STEP)
+    report.scalar("GER", "gone", .None, .None)
+    assert report.differences == ["GER.amount: replay Some(20000), save \"missing serialized scalar\""] && report.scalar_checks == 1
+    assert report.display_compared.get_cloned("Table.amount") == .Some("0.1 (fixed5, toward zero)")
+    assert report.displayed("Table.whole", record.rows.Step { raw: 100_000, rounding: .HalfAwayFromZeroNonzero }, 50_000) == 100_000
+    assert report.display_compared.get_cloned("Table.whole") == .Some("1 (fixed5, half away from zero, nonzero kept)")
+    assert report.limitations.get_cloned("captured scalar is explicitly unavailable") == .Some(["GER.gone"])
+}
+
+test "texts end at their first nul" {
+    let report = Report.new(.None)
+    report.equal_text({ => "name" }, b"ab\x00c", b"ab")
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    assert report.saved_text({ => "name" }, b"ab\x00c") == b"ab" && report.limitations.len() == 2
+    report.equal_text({ => "name" }, b"ab", b"abc")
+    assert report.differences == ["name: replay [97, 98], save [97, 98, 99]"]
+}
+
+test "the report and its outcome" {
+    let report = Report.new(.None)
+    report.hour = 5
+    assert (try report.outcome()).is_ok()
+    report.recorded_tables.insert(.States, .Ok(3))
+    report.recorded_tables.insert(.Provinces, .Err("why"))
+    report.recorded_tables.insert(.NavalMineLevels, .Err("old"))
+    report.compared("States", 2)
+    report.compared("States", 1)
+    report.limitation("a reason", "one")
+    report.limitation("a reason", "two")
+    report.difference("a", 1u32, 2u32)
+    let text = report.text(8)
+    assert text.contains("  States: 3 rows\n") && text.contains("  Provinces: why\n") && text.contains("  NavalMineLevels: retired, not compared (old)\n")
+    assert text.contains("Compared States: 3\n") && text.contains("  a reason: 2 entries\n    one\n    two\n")
+    assert text.contains("All 1 differences, by group:\n  direct comparisons: 1 differences\n    a: replay 1, save 2\n")
+    assert text.contains("Comparison status for recorded-format coverage: incomplete; 1 table availability issues; 0 failed or skipped comparison groups; 0 groups with membership exclusions\n")
+    let .Err(refused) = try report.outcome() else { assert false; return }
+    assert refused.why == "oracle: 1 differences; 1 unavailable, truncated or invalid tables; 0 failed or skipped comparison groups; 0 groups with membership exclusions; comparison incomplete"
+}

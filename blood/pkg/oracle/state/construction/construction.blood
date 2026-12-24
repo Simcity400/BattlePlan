@@ -1,0 +1,11 @@
+/// Buildings, what is being built, the resources of the states and their occupation.
+namespace oracle.state.construction
+
+/// All groups whose names begin with "construction", from "construction StateBuildings" to "construction CountryCollaboration", in the
+/// order of the Rust app. They stand there in one piece, so this is one call; the tags of the occupation and the hours of the sliced
+/// tables are worked out once for all of them.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, base_resources: Result<content.save.construction.BaseResources, str>, buildings: Result<content.names.buildings.Buildings, str>, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) { sys.missing() }
+
+/// Group ConstructionLineOutput: the progress of each line since the recorder began to watch it, checked against the recording itself, as
+/// `oracle.state.production.compare_line_output`.
+pub fn compare_output(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }

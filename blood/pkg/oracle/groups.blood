@@ -1,0 +1,34 @@
+/// Rows that belong to one thing and are numbered in the order the game has them in.
+namespace oracle
+
+/// The rows `from..to` of a table, all of one `parent`.
+@derive(Copy)
+struct Group { parent: u64, from: u64, to: u64 }
+
+/// The groups of a table whose key is the parent and then the ordinal, rising by parent. Refuses one whose ordinals are not 0, 1, 2 and so on;
+/// `label` names it then.
+fn ordered(count: u64, parent: (u64) -> u64, ordinal: (u64) -> u32, label: str) -> Vec<Group> fails { record.Invalid } {
+    let groups: Vec<Group> = []
+    for at in 0..count {
+        let (own, place) = (parent(at), ordinal(at))
+        if groups.is_empty() || groups[groups.len() - 1].parent != own { groups.push(Group { parent: own, from: at, to: at }) }
+        let last = groups.len() - 1
+        if place.to_u64() != groups[last].to - groups[last].from { fail invalid("captured $label $own has a missing or repeated native ordinal $place") }
+        groups[last].to = at + 1
+    }
+    groups
+}
+/// The group of `parent`, or one without rows.
+fn group_of(groups: [Group], parent: u64) -> Group {
+    let at = groups.partition_point({ one => one.parent < parent })
+    if at < groups.len() && groups[at].parent == parent { groups[at] } else { Group { parent, from: 0, to: 0 } }
+}
+fn Group.len(group: Group) -> u64 { group.to - group.from }
+
+test "groups are cut where the parent changes" {
+    let rows: [(u64, u32); 4] = [(3, 0), (3, 1), (7, 0), (9, 0)]
+    let groups = ordered(4, { at => rows[at].0 }, { at => rows[at].1 }, "rows")?
+    assert groups.len() == 3 && group_of(groups, 3).len() == 2 && group_of(groups, 7).from == 2 && group_of(groups, 5).len() == 0
+    let skipped = try ordered(2, { _ => 4 }, { at => if at == 0 { 0 } else { 2 } }, "rows")
+    assert skipped is .Err(refused) && refused.why == "captured rows 4 has a missing or repeated native ordinal 2"
+}
