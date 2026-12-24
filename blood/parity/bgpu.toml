@@ -35,6 +35,11 @@ kind = "passes"
 what = "the pieces of heap and the objects of the card that a frame leaves behind (none) and takes (none; three for a picture shown in a window)"
 
 [[case]]
+name = "loops"
+kind = "passes"
+what = "64 numbers that the end of a loop makes of what its body worked out before the variables changed, against the same sums in Blood"
+
+[[case]]
 name = "faces"
 kind = "names"
 what = "both bindings offer the same names with the same signatures"
@@ -58,9 +63,17 @@ lines = 8
 approved = false
 part = "X1 memory"
 reason = """
-With Vulkan wgpu 31 describes a texture from outside in 256 bytes where wgpu 30 needs 208, and what is soon given back has blocks of
+With Vulkan bgpu describes a texture from outside in 256 bytes where wgpu 30 needs 208, and what is soon given back has blocks of
 its own, which is one more block of 4 MiB on a software driver, whose memory is all of one kind. memory_of_31 in X1's compare.py allows
 just that."""
+
+[[allowed]]
+approved = false
+part = "damaged shaders"
+reason = """
+A shader in which a value is made of one that was never worked out is refused by name. naga 30.0.2 takes it and writes the missing value
+out in full at every use, which used up all memory for one damaged shader of 48 million. None of the 8,676 shaders of the game, of mods
+and of X4 that were tried is refused for it. It matters only where shaders are translated: Direct3D 12, or OWN_SPIRV=0."""
 
 [[allowed]]
 approved = false
