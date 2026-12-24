@@ -132,6 +132,8 @@ priv fn History.enters(mut history: History) fails { engine.memory.Refused } {
     }
     history.store.closes()?
     history.store.is_filling = false
+    // A whole log is some hundred thousand facts. An hour has a few, so their room isn't kept.
+    if history.whole.is_some() { history.facts = [] }
 }
 
 /// What the eleven tables say in this hour. `equipment`, `state` and `lend_lease` come from `CombatLog`.
