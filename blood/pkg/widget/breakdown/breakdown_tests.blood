@@ -104,6 +104,25 @@ test "an hour that comes draws only the rows that changed" {
         assert before.len() == after.len() && before.len() > 3 && changed.len() == 1
     }
 }
+/// What the picture shows with a table of details below the whole, and without one.
+priv fn shows_table(path: Vec<Step>, kit: Kit) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let numbers: Vec<u64> = []
+    for has_table in [false, true] {
+        let page = Page.of(losses(.Parts, [a_part("p$i", .None, i.to_i64() + 1) for i in 0..30u64]))
+        let table = DetailTable { title: "Divisions", columns: [DetailColumn { head: "Name" }], rows: [DetailRow { key: value.RowKey.of("d"), cells: [DetailCell.Words(words("First"))] }] }
+        if has_table { page.own.now.spec.details.push(("", .Table(table))) }
+        page.opened.path = path.clone()
+        page.show(kit)
+        if page.laid is .Some(l) { numbers.push(l.drawn[0].made_of.bits) }
+    }
+    numbers[0] != numbers[1]
+}
+test "details of the whole do not stand below the others" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        assert shows_table([], kit) && !shows_table([Step.Other { parent: .None, from: 5 }], kit)
+    }
+}
 test "a part is opened, saved, held and left again" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let own = three(.Parts)

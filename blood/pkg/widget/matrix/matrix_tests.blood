@@ -110,6 +110,23 @@ test "an hour that comes draws only the rows that changed" {
         assert before.len() == 12 && [i for i in 0..before.len() if before[i] != after[i]] == [4]
     }
 }
+test "the keyboard brings a column back that was scrolled away" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let own = countries(60)
+        own.rows.truncate(2)
+        let page = Page.of(own)
+        page.show(kit)
+        page.w.scroll_across(400.0, 100_000.0)
+        page.show(kit)
+        page.w.list.focus = .Some(Target.Cell("c0", "c2").key())
+        let across = page.w.across
+        if page.laid is .Some(l) {
+            assert obey_matrix(mut page.w, mut page.state, page.own, l, .Key { nav: .Left, mods: widget.core.Mods {}, time_ms: 0 }, kit.styles.frame).is_empty()
+            assert across > 100.0 && page.w.across == l.geo.cell.0 && page.w.list.focus == .Some(Target.Cell("c0", "c1").key())
+        } else { assert false }
+    }
+}
 test "an order and an opened cell end with what they are made of" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let own = countries(3)

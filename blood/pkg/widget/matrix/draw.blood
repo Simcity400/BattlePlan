@@ -133,7 +133,7 @@ priv fn feed_word(word: Option<(f32, draw.text.Line)>, mut d: draw.marks.Digest)
 priv fn chrome_stamp(own: Matrix, l: Layout, look: draw.marks.Digest) -> draw.marks.Stamp {
     let d = look
     l.keys.feed(mut d)
-    for entry in l.legend.entries { draw.marks.Keyed.feed((entry.label.clone(), entry.id.clone()), mut d) }
+    l.legend.feed(mut d)
     feed_word(l.margin_heads.0, mut d)
     feed_word(l.margin_heads.1, mut d)
     for head in l.heads { d.f32(head.0); widget.family.feed_line(head.1, mut d) }

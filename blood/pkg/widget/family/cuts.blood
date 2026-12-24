@@ -5,7 +5,6 @@ namespace widget.family
 pub fn cut_width(name: str, end: u64, role: draw.style.TypeRole, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { cx.width(if end >= name.len() { name.clone() } else { "${name[..end]}…" }, role) }
 /// Whether all these names fit beside their flags, each in its type and its room, so that they can be told apart.
 pub fn flags_named(names: [str], roles: [draw.style.TypeRole], rooms: [f32], cx: widget.core.Cx) -> widget.core.FlagSet needs { draw.text.Measure } {
-    if !cx.names { return .Bare }
     let least = widget.core.unique_ends(names)
     for at in 0..names.len() { if !names[at].is_empty() { if cut_width(names[at], least[at], roles[at], cx) > rooms[at] { return .Bare } } }
     .Named

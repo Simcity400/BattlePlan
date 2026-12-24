@@ -71,6 +71,12 @@ pub fn states_of(met: Met) -> Vec<LegendItem> {
     out
 }
 pub fn Legend.is_empty(legend: Legend) -> bool { legend.ramp is .None && legend.entries.is_empty() && legend.states.is_empty() && legend.unit is .None }
+/// All that is said of it, also of what there is no room for.
+pub fn Legend.feed(legend: Legend, mut d: draw.marks.Digest) {
+    if legend.ramp is .Some(key) { draw.marks.Keyed.feed((key.low.0.clone(), key.high.0.clone()), mut d) }
+    for own in legend.states { d.text(own.label) }
+    for own in legend.entries { draw.marks.Keyed.feed((own.label.clone(), own.id.clone(), own.hidden), mut d) }
+}
 /// The sample of a category for a hover card.
 pub fn Legend.swatch(legend: Legend, key: str) -> Option<widget.core.Swatch> {
     for own in legend.entries {

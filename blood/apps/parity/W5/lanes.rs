@@ -140,7 +140,7 @@ fn a_world(d: &mut Draws, hour: i32) -> World {
     for n in 0..count {
         let name = if d.one_in(7) { "Long Name Of A Lane In It".to_owned() } else { a_name(d) };
         if d.one_in(7) {
-            rows.push(Row { key: format!("s{n}"), name: plain("Heading"), art: None, section: Some(name), all: Vec::new() });
+            rows.push(Row { key: format!("s{n}"), name: plain("Heading"), art: None, section: Some(if name.trim().is_empty() { "Named".to_owned() } else { name }), all: Vec::new() });
             continue;
         }
         let long = [3, 60, 900, 12_000][d.below(4) as usize];

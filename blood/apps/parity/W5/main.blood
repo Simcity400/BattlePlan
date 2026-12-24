@@ -2,7 +2,7 @@
 /// recording, and its file begins with its family and the number of its widgets.
 namespace parity.w5
 
-priv const PARTS: [str; 3] = ["breakdowns", "lanes", "matrices"]
+priv const PARTS: [str; 4] = ["breakdowns", "lanes", "matrices", "cells"]
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     provide { sys.maths.C, sys.maths.C64 } { all_parts() }

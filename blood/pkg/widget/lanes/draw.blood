@@ -92,7 +92,7 @@ priv fn draw_rows(given: Given, state: State, l: Layout, mut out: draw.marks.Out
 priv fn chrome_stamp(l: Layout, look: draw.marks.Digest) -> draw.marks.Stamp {
     let d = look
     l.keys.feed(mut d)
-    for entry in l.legend.entries { draw.marks.Keyed.feed((entry.label.clone(), entry.id.clone()), mut d) }
+    l.legend.feed(mut d)
     draw.marks.Keyed.feed((l.geo.axis, l.geo.rows_top, l.geo.now_band), mut d)
     for x in l.grid { d.f32(x) }
     for own in l.ticks { d.f32(own.x); widget.family.feed_line(own.line, mut d) }

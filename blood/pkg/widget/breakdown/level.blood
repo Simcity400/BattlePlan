@@ -149,13 +149,10 @@ priv fn chain(own: Breakdown, tree: Tree, i: u64, current: Option<u64>) -> Optio
     .Some(steps)
 }
 
-/// The largest first, those without a figure behind them and what is left last.
+/// The largest first, those without a figure behind them.
 priv fn ranked(own: Breakdown, rows: [u64]) -> Vec<u64> {
     let out = rows.to_vec()
-    out.sort_by({ a, b =>
-        let (x, y) = (own.parts[a].is_rest, own.parts[b].is_rest)
-        if x != y { if x { .Greater } else { .Less } } else { compare_amounts(amount_of(own.parts[a].figure), amount_of(own.parts[b].figure)) }
-    })
+    out.sort_by({ a, b => compare_amounts(amount_of(own.parts[a].figure), amount_of(own.parts[b].figure)) })
     out
 }
 priv fn compare_amounts(a: Option<f64>, b: Option<f64>) -> Ordering {

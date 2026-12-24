@@ -102,6 +102,7 @@ fn intent_text(intent: &Intent) -> String {
         Intent::ChooseColumns => "columns".to_owned(),
     }
 }
+pub static WALKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const AREAS: [(f32, f32); 4] = [(800.0, 500.0), (1100.0, 700.0), (1700.0, 950.0), (2600.0, 1300.0)];
 const NAVS: [Nav; 14] = [Nav::Activate, Nav::Down, Nav::Down, Nav::Down, Nav::PageDown, Nav::End, Nav::Up, Nav::Home, Nav::Right, Nav::Left, Nav::Escape, Nav::Char('s'), Nav::Menu, Nav::Right];
 
@@ -167,7 +168,7 @@ where
             given.float(size.1);
         }
         if step == 0 || start.is_some() || !d.one_in(4) {
-            hour += [1, 1, 1, 24, 5000][d.below(5) as usize];
+            hour += [0, 0, 1, 1, 1, 24, 5000][d.below(7) as usize];
             let (made, next) = model(d, hour, step == 0);
             given.word("model");
             F::put(&made, given);
@@ -206,7 +207,9 @@ where
                 };
             }
             now += d.below(700);
-            let what = d.below(13);
+            let walks = WALKS.load(Ordering::Relaxed);
+            let is_back = walks && panel.drill().is_some() && d.one_in(3);
+            let what = if is_back || walks && d.one_in(3) { 6 } else { d.below(13) };
             given.word("act");
             given.int(what as u32);
             given.float(at.x);
@@ -224,7 +227,7 @@ where
                     done
                 }
                 6 | 7 => {
-                    let nav = d.below(14) as usize;
+                    let nav = if is_back { 10 } else if walks && !d.one_in(3) { [1, 8, 8, 8, 9, 9, 5][d.below(7) as usize] } else { d.below(14) as usize };
                     given.int(nav as u32);
                     panel.key(cx, NAVS[nav], Mods::default(), now)
                 }

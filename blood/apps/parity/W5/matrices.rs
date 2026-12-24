@@ -133,20 +133,20 @@ fn a_named(d: &mut Draws, key: String, flags: bool) -> Named {
     let name = if d.one_in(9) { "Long Name Of A Country In It".to_owned() } else { a_name(d) };
     Named { key, name: if d.one_in(9) { a_text(d, &name) } else { plain(&name) }, art: if flags { Some(Art::new(format!("flag-chain/1/p{}", d.below(24)), "GER")) } else { d.one_in(5).then(|| an_art(d)) }, short: d.one_in(2).then(|| ["GER", "ENG", "SOV", "Ta"][d.below(4) as usize].to_owned()) }
 }
-fn a_world(d: &mut Draws) -> World {
+fn a_world(d: &mut Draws, opens: bool) -> World {
     let most = [100, 2000, 90_000, 40_000_000][d.below(4) as usize];
     let scale = a_scale(d, most);
     let kind = [0, 0, 0, 1, 2, 3][d.below(6) as usize];
     let categories: Vec<Category> = (0..if kind == 0 && d.one_in(2) { 0 } else { 1 + d.below(7) }).map(|n| a_category(d, n)).collect();
-    let count = [0, 1, 4, 9, 14, 30][d.below(6) as usize];
+    let count = if opens { 2 + d.below(6) } else { [0, 1, 4, 9, 14, 30][d.below(6) as usize] };
     let flags = !d.one_in(3);
     let rows: Vec<Named> = (0..count).map(|n| { let key = if d.one_in(12) { format!("k{n}#{}", d.below(9)) } else { format!("k{n}") }; a_named(d, key, flags) }).collect();
-    let is_same = !d.one_in(4);
+    let is_same = !opens && !d.one_in(4);
     let columns: Vec<Named> = if is_same {
         rows.iter().map(|x| Named { key: x.key.clone(), name: x.name.clone(), art: x.art.clone(), short: x.short.clone() }).collect()
-    } else { (0..[0, 1, 5, 12, 24][d.below(5) as usize]).map(|n| { let key = if d.one_in(4) { format!("k{n}") } else { format!("m{n}") }; a_named(d, key, flags) }).collect() };
-    let drills = d.one_in(2);
-    let sparse = 1 + d.below(5);
+    } else { (0..if opens { 6 + d.below(25) } else { [0, 1, 5, 12, 24][d.below(5) as usize] }).map(|n| { let key = if d.one_in(4) { format!("k{n}") } else { format!("m{n}") }; a_named(d, key, flags) }).collect() };
+    let drills = opens || d.one_in(2);
+    let sparse = if opens { 1 } else { 1 + d.below(5) };
     let mut cells = HashMap::new();
     for r in 0..rows.len() {
         for c in 0..columns.len() {
@@ -167,7 +167,7 @@ fn a_world(d: &mut Draws) -> World {
                     });
                 }
             }
-            let parts = if drills && d.one_in(3) {
+            let parts = if drills && (opens || d.one_in(3)) {
                 (0..1 + d.below(6)).map(|n| { let words = a_name(d); Part { key: format!("p{n}").into(), name: a_text(d, &words), value: a_figure(d, most / 3 + 1, 2, false) } }).collect()
             } else { Vec::new() };
             cells.insert((r, c), Cell { entry, facts, parts });
@@ -252,8 +252,16 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> MatrixModel {
     MatrixModel::clone(&made)
 }
 pub fn matrices(d: &mut Draws, given: &mut Given, out: &mut String) {
-    crate::drive::survivors(300, d, given, out, |d, given, out| {
-        let world = a_world(d);
+    all(d, given, out, 300, false);
+}
+pub fn cells(d: &mut Draws, given: &mut Given, out: &mut String) {
+    crate::drive::WALKS.store(true, std::sync::atomic::Ordering::Relaxed);
+    all(d, given, out, 200, true);
+    crate::drive::WALKS.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+fn all(d: &mut Draws, given: &mut Given, out: &mut String, count: usize, opens: bool) {
+    crate::drive::survivors(count, d, given, out, |d, given, out| {
+        let world = a_world(d, opens);
         let mut chosen = a_choice(d, &world);
         drive::<HeatMatrix>(d, given, out, None, |d, hour, is_first| {
             if !is_first && d.one_in(4) { chosen = a_choice(d, &world); }

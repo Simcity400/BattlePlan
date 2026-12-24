@@ -31,10 +31,9 @@ priv fn known_name(name: value.Value<value.Text>) -> str { match name { .Known(t
 priv fn row_of_key(own: Matrix, l: Layout, key: draw.marks.Key) -> Option<u64> {
     let .Some(target) = target_at(own, l, key) else { return .None }
     match target {
-        .Row(row) => index_in(l.rows, row)
-        .Cell(row, column) => if index_in(l.columns, column) is .Some(_) { index_in(l.rows, row) } else { .None }
+        .Row(row) | .Cell(row, _) => index_in(l.rows, row)
         .Margin(row) => if l.geo.margin is .Some(_) { index_in(l.rows, row) } else { .None }
-        .Column(column) => if index_in(l.columns, column) is .Some(_) { .Some(0) } else { .None }
+        .Column(_) => .Some(0)
         .Legend(_) => if l.rows.is_empty() { .None } else { .Some(l.rows.len() - 1) }
         .Part(_) => .None
     }
@@ -115,11 +114,11 @@ priv fn step_column(mut w: widget.core.Widget, own: Matrix, l: Layout, is_right:
     let .Some(at) = row else { return }
     let next: Option<u64> = .None
     if column is .Some(c) { if is_right { next = .Some(std.num.min(c + 1, l.columns.len() - 1)) } else if c > 0 { next = .Some(c - 1) } } else if is_right && !l.columns.is_empty() { next = .Some(0) }
+    let place = if next is .Some(c) { Target.Cell(at, l.columns[c].clone()).key() } else { named_place(0, at) }
+    if !w.list.keyboard || place != focus { w.kept.is_due = true }
     w.list.keyboard = true
-    w.list.focus = .Some(named_place(0, at))
-    w.kept.is_due = true
+    w.list.focus = .Some(place)
     let .Some(c) = next else { return }
-    w.list.focus = .Some(Target.Cell(at, l.columns[c].clone()).key())
     let x = c.to_f32() * l.geo.cell.0
     let across = w.across
     if x < across { across = x } else if x + l.geo.cell.0 > across + l.geo.grid.width() { across = x + l.geo.cell.0 - l.geo.grid.width() }
