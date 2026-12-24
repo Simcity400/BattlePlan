@@ -1,0 +1,439 @@
+/// Draws laid out bars. A row is two parts, its head and its bars, so that a figure that changes builds only the bars of its
+/// own row; the caption, the heads and the axis are one part, the legend another.
+namespace widget.bars
+
+priv fn list_key() -> draw.marks.Key { draw.marks.Key.of(("bars", "list")) }
+priv fn axis_key(i: u64) -> draw.marks.Key { draw.marks.Key.of(("bars-axis", i)) }
+
+// Stamps: all that can be seen of a part.
+
+priv fn feed_maybe_line(line: Option<draw.text.Line>, mut d: draw.marks.Digest) { if line is .Some(own) { widget.family.feed_line(own, mut d) } else { d.u8(9) } }
+priv fn feed_look(cx: widget.core.Cx, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut d) }
+priv fn feed_tween(rect: draw.marks.Tween<draw.marks.Rect>, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((rect.from, rect.to), mut d) }
+priv fn corner_number(corners: draw.marks.Corners) -> u8 { match corners { .Round => 0, .Square => 1, .RoundRight => 2, .RoundLeft => 3, .RoundTop => 4 } }
+priv fn feed_plain(marks: [PlainMark], mut d: draw.marks.Digest) {
+    for mark in marks {
+        match mark {
+            .Focus(rect) => draw.marks.Keyed.feed((0u8, rect), mut d)
+            .Rule { rect, .. } => draw.marks.Keyed.feed((1u8, rect), mut d)
+            .Picture { rect, art, is_alone } => draw.marks.Keyed.feed((2u8, rect, art.handle.clone(), is_alone), mut d)
+            .Words { at, line, ink, .. } => {
+                draw.marks.Keyed.feed((3u8, at.x, at.y, ink), mut d)
+                widget.family.feed_line(line, mut d)
+            }
+        }
+    }
+}
+priv fn feed_mark(mark: BarMark, mut d: draw.marks.Digest) {
+    match mark {
+        .Bar { axis, rect, colour, corners, radius, half } => {
+            draw.marks.Keyed.feed((0u8, axis, colour, radius), mut d)
+            d.u8(corner_number(corners) * 4 + match half { .Both => 0, .Above => 1, .Below => 2 })
+            feed_tween(rect, mut d)
+        }
+        .Hatched { axis, rect, hatch } => {
+            draw.marks.Keyed.feed((1u8, axis, hatch.line, hatch.radius), mut d)
+            draw.marks.Keyed.feed((hatch.pitch, hatch.width, hatch.ground), mut d)
+            feed_tween(rect, mut d)
+        }
+        .Outline { axis, rect, colour, width, radius } => {
+            draw.marks.Keyed.feed((2u8, axis, colour, (width, radius)), mut d)
+            feed_tween(rect, mut d)
+        }
+        .Tick { axis, x, y0, y1, width, colour } => {
+            draw.marks.Keyed.feed((3u8, axis, colour, (x.from, x.to)), mut d)
+            draw.marks.Keyed.feed((y0, y1, width), mut d)
+        }
+        .Label { axis, x, y, line, ink } => {
+            draw.marks.Keyed.feed((4u8, axis, ink, (x.from, x.to, y)), mut d)
+            widget.family.feed_line(line, mut d)
+        }
+    }
+}
+/// What names a place that a mark belongs to, and from where it comes.
+priv fn feed_run(run: Run, mut d: draw.marks.Digest) {
+    let owner: Option<draw.marks.Key> = if run.owner is .Some(own) { .Some(own.key()) } else { .None }
+    draw.marks.Keyed.feed((owner, run.is_leaving, run.marks.len()), mut d)
+    if run.opening is .Some(own) { draw.marks.Keyed.feed((own.from, own.via, own.is_closing), mut d) }
+    for mark in run.marks { feed_mark(mark, mut d) }
+}
+priv fn head_stamp(p: Placed, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((look.bits, beside, p.head_bits), mut d)
+    d.stamp()
+}
+/// The slots of bars in several pieces are set where they belong only when their part is drawn, or by the next step. So these
+/// parts are drawn again whenever something on the widget was chosen, pointed at or moved, and when anything in their row or in
+/// the next hour's changed, even if no mark did.
+priv fn row_stamp(p: Placed, l: Layout, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((look.bits, beside, p.head.count, (p.gap, p.height, p.bits)), mut d)
+    for a in l.axes { d.f32(a.origin) }
+    if p.axes[0].is_split || p.axes[1].is_split { draw.marks.Keyed.feed((l.made.bits, p.row_bits), mut d) }
+    d.stamp()
+}
+
+/// The bars of a row on one axis come in several pieces, each of which goes to its own place.
+priv fn is_split(p: Placed, axis: u64) -> bool {
+    let n: u64 = 0
+    for run in p.runs { for mark in run.marks { if mark is .Bar { axis: own, .. } { if own == axis { n += 1 } } } }
+    n > 1
+}
+priv fn has_axis(p: Placed, axis: u64) -> bool { for run in p.runs { for mark in run.marks { if bar_mark_axis(mark) == axis { return true } } }; false }
+/// How far the bars of a row reach on an axis, now and at the next hour.
+priv fn bar_length(p: Placed, axis: u64) -> Option<draw.marks.Tween<f32>> {
+    let most: Option<draw.marks.Tween<f32>> = .None
+    for run in p.runs { for mark in run.marks {
+        if bar_mark_axis(mark) != axis { continue }
+        let rect = match mark { .Bar { rect, .. } => rect, .Hatched { rect, .. } => rect, .Outline { rect, .. } => rect, _ => continue }
+        let own = draw.marks.Tween { from: rect.from.x0.abs().max(rect.from.x1.abs()), to: rect.to.x0.abs().max(rect.to.x1.abs()) }
+        most = .Some(if most is .Some(held) { both(held, own) } else { own })
+    } }
+    most
+}
+/// Where the first bar of a row begins and ends in its height.
+priv fn bar_band(p: Placed) -> Option<(f32, f32)> {
+    for run in p.runs { for mark in run.marks { match mark { .Bar { rect, .. } => return .Some((rect.from.y0, rect.from.y1)), .Hatched { rect, .. } => return .Some((rect.from.y0, rect.from.y1)), _ => {} } } }
+    .None
+}
+
+/// What the page draws of a row that others overtake: its slots and the clips of row and bar.
+@derive(Copy)
+priv struct RowSlots { row: draw.marks.SlotId, axes: [bool; 2], clip: draw.marks.ClipId, bar_clip: draw.marks.ClipId }
+
+/// Lays out and draws the body of `w`. `given.data` is `bars.picture()`.
+pub fn build_bars(mut w: widget.core.Widget, given: widget.core.WidgetGiven, bars: Given, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay(bars, room, move before, look) }
+    }, { out, moves, rails, l, _, look => draw_bars(bars, l, mut out, mut moves, mut rails, look) })
+}
+pub fn draw_bars(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_body(given, l, mut out, mut moves, mut rails, cx) }
+    widget.core.Due {}
+}
+priv fn draw_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let spec = given.now.spec
+    let st = cx.styles.bars
+    if l.visible.is_empty() {
+        if !spec.hidden.is_empty() && l.legend is .Some(_) { draw_legends(l, mut out, cx); return }
+        moves.show_hour(mut out, given.now.hour)
+        widget.core.draw_nothing(mut out, mut moves.pulses, spec.empty, spec.top is .Some(_), widget.core.StateLook {}, l.body, cx)
+        return
+    }
+    for i in 0..l.axes.len() { moves.set_axis(out, widget.core.ScaleAxis { key: axis_key(i), span: l.axes[i].span, target: l.axes[i].target, data: l.axes[i].data }) }
+    let rows_end = layout_rows_end(l)
+    moves.part(mut out, draw.marks.Key.of(("bars", "chrome")), chrome_stamp(l, given, cx)) { out, moves => draw_chrome(given, l, mut out, mut moves, cx) }
+    widget.core.back_to_body(mut out)
+    draw_head_cue(l, mut out, cx)
+    widget.core.back_to_body(mut out)
+
+    let clip = out.clip(l.body.with_y(l.rows_top, rows_end))
+    out.set_clip(clip)
+    if st.show_baseline && spec.form is .Net | .Paired {
+        let ink = cx.ink(if spec.form is .Net { st.net_baseline } else { st.paired_divider })
+        out.rect(draw.marks.Key.of(("bars", "centre")), draw.marks.Rect.of(l.g.centre, l.rows_top, l.g.centre + cx.hairline(), rows_end), draw.marks.RectStyle.filled(ink))
+    }
+    moves.show_hour(mut out, given.now.hour)
+    let names: Vec<str> = []
+    if spec.caption is .Some(own) { names.push(widget.family.name_text(own).spoken.clone()) }
+    if spec.caption_right is .Some(own) { names.push(own.clone()) }
+    let rows = l.body.with_y(l.rows_top, rows_end)
+    let _ = out.say_in(draw.acts.Said { key: list_key(), role: .List, bounds: rows, name: std.text.join(names, ", "), hour: .Clock }, widget.core.region_key())
+    let offset = l.rows_top - l.scroll
+    let held: Option<(f32, f32)> = .None
+    for p in l.visible { if p.is_held && held is .None { held = .Some((offset + p.top, p.height)) } }
+    let edges = widget.core.beside_held(held, l.rows_top, rows_end)
+    let beside = rows.with_y(edges.0, edges.1)
+    let beside_clip = out.clip(beside)
+    let is_ranking = spec.ranks && spec.form is .Race || spec.form is .Shares | .Paired
+    let has_cues = st.show_rank_cues && spec.cues && spec.form is .Race && l.g.ranked
+    let below: Option<f32> = if l.extent <= l.viewport { .Some(l.extent) } else { .None }
+    let look = draw.marks.Digest.new()
+    feed_look(cx, mut look)
+
+    let slots: Vec<RowSlots> = []
+    for p in l.visible { slots.push(begin_row(p, l, is_ranking, beside, clip, beside_clip, offset, mut out, mut moves, cx)) }
+    let order = if is_ranking { moves.paint(out, [(p.keys.row, p.top) for p in l.visible]) } else { [i for i in 0..l.visible.len()] }
+    for i in order {
+        let p = l.visible[i]
+        let own = slots[i]
+        let row_key = p.keys.row
+        let cue: Option<widget.core.Ranked> = .None
+        if is_ranking && !p.is_section {
+            let ranked = widget.core.Ranked {
+                row: row_key, with: (if own.axes[0] { .Some(p.keys.bars[0]) } else { .None }, if own.axes[1] { .Some(p.keys.bars[1]) } else { .None }), place: std.num.min(p.slot, std.u32.MAX.to_u64()).to_u32(), enter: below, leave: below
+                up: p.keys.up, down: p.keys.down, tie: if p.printed.is_empty() { .None } else { .Some(widget.core.tie_of(p.printed)) }
+            }
+            let _ = moves.rank(mut out, ranked)
+            cue = .Some(ranked)
+        }
+        let seen = if p.is_held { rows } else { beside }
+        out.set_clip(own.clip)
+        out.set_slot(own.row)
+        if p.head.count > 0 { out.part(p.keys.head, head_stamp(p, seen, look.stamp())) { out => let _ = draw_plain(p.head.marks, p.key.text, 0, mut out, cx) } }
+        for area in p.areas { out.hit(area.key, area.rect, .Named) }
+        out.set_clip(own.bar_clip)
+        moves.part(mut out, p.keys.group, row_stamp(p, l, seen, look.stamp())) { out, moves => draw_row(l, p, own.axes, seen, mut out, mut moves, cx) }
+        out.set_clip(own.clip)
+        if has_cues { if cue is .Some(ranked) {
+            let size = st.rank_cue_size
+            let x = l.g.rank_x + cx.styles.ranked_row.rank_width + draw.marks.midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0)
+            widget.core.draw_rank_cues(mut out, p.keys.cues, ranked.up, ranked.down, draw.marks.Rect.from_size(x.round(), (draw.marks.midpoint(p.height, 0.0) - draw.marks.midpoint(size, 0.0)).round(), size, size), cx)
+        } }
+    }
+    widget.core.back_to_body(mut out)
+    out.set_clip(draw.marks.ClipId.SHEET)
+    rails.beside(mut out, draw.marks.Key.of(("bars", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, widget.core.Track.of(l.starts, l.extent, l.viewport), cx)
+    widget.core.back_to_body(mut out)
+    draw_legends(l, mut out, cx)
+}
+
+/// Declares the slots of a row and of its bars, and draws what lies below them.
+priv fn begin_row(p: Placed, l: Layout, is_ranking: bool, beside: draw.marks.Rect, clip: draw.marks.ClipId, beside_clip: draw.marks.ClipId, offset: f32, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> RowSlots {
+    let st = cx.styles.bars
+    let key = p.keys.row
+    let own = RowSlots { row: draw.marks.SlotId.NONE, axes: [false, false], clip: if p.is_held { clip } else { beside_clip }, bar_clip: if p.is_held { clip } else { beside_clip } }
+    if !p.is_held && is_ranking && !p.is_section {
+        let clips = moves.clip_row(mut out, key, beside, offset + p.top, p.height, bar_band(p))
+        own.clip = clips.0
+        own.bar_clip = clips.1
+    }
+    out.set_clip(own.clip)
+    own.row = moves.carry(mut out, widget.core.Moving { key, y: p.top, offset, glide: !p.is_held })
+    if p.selected is .Some(rect) {
+        widget.core.draw_band(mut out, key.child("selected band"), rect, st.selected_band, cx)
+        out.rect(key.child("selected edge"), rect.with_x(rect.x0, rect.x0 + st.selected_edge), draw.marks.RectStyle.filled(cx.ink(st.selected_edge_mark)))
+    }
+    if p.lit is .Some(rect) { widget.core.draw_hover_band(mut out, key.child("lit"), key, rect, st.hover_band, cx) }
+    for i in 0..std.num.min(l.axes.len(), 2) {
+        if !p.axes[i].is_there { continue }
+        let bar = p.keys.bars[i]
+        let _ = moves.carry(mut out, widget.core.Moving { key: bar, x: l.axes[i].origin, y: p.top, offset, glide: !p.is_held, axis: .Some((axis_key(i), l.axes[i].sign)) })
+        if !p.axes[i].is_split { if p.axes[i].length is .Some(length) { moves.set_length(out, widget.core.BarLength { key: bar, length }) } }
+        own.axes[i] = true
+    }
+    out.set_slot(own.row)
+    let said = draw.acts.Said { key: p.keys.node, role: if p.is_section { .Label } else { .ListItem }, bounds: draw.marks.Rect.of(l.body.x0, 0.0, l.body.x1, p.height), name: p.head.name.clone() }
+    if !p.is_section { said.value = .Some(draw.acts.SpokenValue { printed: p.printed.clone(), spoken: p.spoken.clone() }) }
+    let _ = out.say_in(said, list_key())
+    own
+}
+
+/// Draws marks that stay where they are. `from`: how many marks of the row there were before. Answers how many there are.
+priv fn draw_plain(marks: [PlainMark], row: str, from: u64, mut out: draw.marks.Out, cx: widget.core.Cx) -> u64 needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+    let n = from
+    for mark in marks {
+        n += 1
+        match mark {
+            .Focus(rect) => widget.core.draw_focus(mut out, mark_key(row, "focus", n), rect, cx)
+            .Rule { rect, role } => out.rect(mark_key(row, "rule", n), rect, draw.marks.RectStyle.filled(cx.ink(role)))
+            .Picture { rect, art, is_alone } => {
+                let key = mark_key(row, "art", n)
+                if is_alone { widget.core.draw_flag_alone(mut out, key, rect, art, cx) } else if art.is_flag() { widget.core.draw_flag(mut out, key, rect, art, cx) } else { let _ = widget.core.draw_trimmed(mut out, key, rect, art, 1.0, cx) }
+            }
+            .Words { at, line, ink } => out.text(mark_key(row, "text", n), at, line, ink)
+        }
+    }
+    n
+}
+priv fn mark_key(row: str, kind: str, n: u64) -> draw.marks.Key { draw.marks.Key.of(("bars", row.clone(), kind.clone(), n)) }
+
+priv fn draw_row(l: Layout, p: Placed, axes: [bool; 2], seen: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let row = p.key.text
+    let n = draw_plain(p.plain, row, p.head.count, mut out, cx)
+    if p.gap is .Some(rect) {
+        n += 1
+        out.rect(mark_key(row, "rule", n), rect, draw.marks.RectStyle.filled(cx.ink(cx.styles.frame.header_rule)))
+    }
+    for i in 0..std.num.min(l.axes.len(), 2) {
+        if !axes[i] { continue }
+        let bar = p.keys.bars[i]
+        let _ = out.select_slot(bar)
+        let within: Option<draw.marks.Key> = if p.axes[i].is_split { .Some(bar) } else { .None }
+        for run in p.runs {
+            if !(run.marks.any({ mark => bar_mark_axis(mark) == i })) { continue }
+            let (part, before): (Option<draw.marks.Key>, Option<draw.marks.Owner>) = (.None, .None)
+            if run.owner is .Some(owner) {
+                let reach = if owner is .Row(_) { draw.marks.Reach.EXACT } else { draw.marks.Reach.EXACT.spanning_y(0.0, p.height) }
+                before = out.own(.Some(draw.marks.Owner { key: owner.key(), reach }))
+                if owner is .Part(_, id) { part = .Some(draw.marks.Key.of(("bars", row.clone(), if run.is_leaving { "gone" } else { "part" }, id.clone()))) }
+            }
+            for mark in run.marks {
+                if bar_mark_axis(mark) != i { continue }
+                let key = draw.marks.Key {}
+                if mark is .Bar { .. } && part is .Some(own) { key = own } else {
+                    n += 1
+                    key = mark_key(row, match mark { .Bar { .. } => "bar", .Hatched { .. } => "hatch", .Outline { .. } => "outline", .Tick { .. } => "tick", .Label { .. } => "label" }, n)
+                }
+                draw_on_axis(l.axes[i], mark, key, seen, within, run.opening, mut out, mut moves, cx)
+            }
+            if run.owner is .Some(_) { let _ = out.own(before) }
+        }
+    }
+}
+priv fn draw_on_axis(a: AxisPlace, mark: BarMark, key: draw.marks.Key, rows: draw.marks.Rect, within: Option<draw.marks.Key>, opening: Option<Opening>, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C } {
+    match mark {
+        .Bar { rect, colour, corners, radius, half, .. } => {
+            if !(half is .Both) {
+                let is_right = half is .Above == (a.sign > 0.0)
+                let own = out.clip(if is_right { rows.with_x(a.origin, rows.x1) } else { rows.with_x(rows.x0, a.origin) })
+                out.set_clip(own)
+            }
+            if within is .Some(bar) {
+                let eased = widget.core.Eased.rect(key.child("eased"), bar, rect)
+                if opening is .Some(own) {
+                    let m = cx.tokens.motion
+                    eased.enter = .Some(own.from.to_list())
+                    eased.phases = .Some(widget.core.Phases { via: own.via.to_list(), tint: own.tint, tint_first: own.is_closing, first: if own.is_closing { m.split } else { m.widen }, second: if own.is_closing { m.widen } else { m.split } })
+                }
+                let _ = moves.ease(mut out, eased)
+            }
+            out.moving_rect(key, rect, draw.marks.RectStyle.filled(colour).with_radius(radius).with_corners(corners))
+            if within is .Some(bar) { let _ = out.select_slot(bar) }
+            if !(half is .Both) {
+                let all = out.clip(rows)
+                out.set_clip(all)
+            }
+        }
+        .Hatched { rect, hatch, .. } => out.moving_hatch(key, rect, hatch)
+        .Outline { rect, colour, width, radius, .. } => out.moving_rect(key, rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(radius).with_corners(.RoundRight).with_stroke(width, colour))
+        .Tick { x, y0, y1, width, colour, .. } => out.moving_line(key, draw.marks.Tween { from: (draw.marks.Point { x: x.from, y: y0 }, draw.marks.Point { x: x.from, y: y1 }), to: (draw.marks.Point { x: x.to, y: y0 }, draw.marks.Point { x: x.to, y: y1 }) }, width, colour)
+        .Label { x, y, line, ink, .. } => out.moving_text(key, draw.marks.Tween { from: draw.marks.Point { x: x.from, y }, to: draw.marks.Point { x: x.to, y } }, line, ink)
+    }
+}
+
+priv fn chrome_stamp(l: Layout, given: Given, cx: widget.core.Cx) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    feed_look(cx, mut d)
+    draw.marks.Keyed.feed((l.head_rect, l.caption, (l.rows_top, layout_rows_end(l), l.g.gutter_right)), mut d)
+    for own in l.heads {
+        draw.marks.Keyed.feed((own.x, own.ink, own.rect, own.name.clone()), mut d)
+        draw.marks.Keyed.feed((own.swatch, arrow_bits(own.arrow), own.head is .Some(_)), mut d)
+        feed_maybe_line(own.label, mut d)
+    }
+    if l.caption_lines is .Some(own) {
+        draw.marks.Keyed.feed((own.is_stacked, own.is_cut, given.now.spec.caption is .Some(name) && name.is_absent()), mut d)
+        feed_maybe_line(own.left, mut d)
+        feed_maybe_line(own.right, mut d)
+        if given.now.spec.caption_flag is .Some(art) { d.text(art.handle) }
+    }
+    if l.ticks is .Some(own) {
+        let a = l.axes[0]
+        draw.marks.Keyed.feed((own.top, own.height, own.every, (a.origin, axis_scale(a), a.target)), mut d)
+        for tick in own.ticks {
+            d.u64(tick.at.units.to_i64_wrapping().to_u64())
+            d.u8(tick.at.scale)
+            widget.family.feed_line(tick.label, mut d)
+        }
+    }
+    if l.axis_unit is .Some(own) {
+        d.f32(own.0)
+        widget.family.feed_line(own.1, mut d)
+    }
+    d.stamp()
+}
+priv fn arrow_bits(arrow: Option<(f32, value.Direction)>) -> Option<(f32, bool)> { if arrow is .Some(own) { .Some((own.0, own.1 is .Descending)) } else { .None } }
+
+/// Caption, heads and axis.
+priv fn draw_chrome(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let spec = given.now.spec
+    let muted = cx.ink(st.secondary_ink)
+    if l.head_rect is .Some(rect) { draw_heads(l, rect, mut out, cx) }
+    if l.caption is .Some(rect) { if l.caption_lines is .Some(own) {
+        let height = if own.is_stacked { st.caption_height } else { rect.height() }
+        if spec.caption is .Some(name) { if own.left is .Some(line) {
+            let x = rect.x0
+            if spec.caption_flag is .Some(art) {
+                let flag = draw.marks.Rect.from_size(x, rect.y0 + draw.marks.midpoint(height - st.flag_h, 0.0).round(), st.flag_w, st.flag_h)
+                widget.core.draw_flag(mut out, draw.marks.Key.of(("bars", "caption-flag")), flag, art, cx)
+                x = flag.x1 + st.flag_gap
+            }
+            out.text(draw.marks.Key.of(("bars", "caption")), draw.marks.Point { x, y: widget.core.baseline(rect.y0, height, line) }, line, if name.is_absent() { muted } else { cx.ink(st.primary_ink) })
+        } }
+        if own.right is .Some(line) {
+            let at = if own.is_stacked { draw.marks.Point { x: rect.x0, y: widget.core.baseline(rect.y0 + height, height, line) } } else { draw.marks.Point { x: (rect.x1 - line.width).round(), y: widget.core.baseline(rect.y0, height, line) } }
+            out.text(draw.marks.Key.of(("bars", "caption-right")), at, line, muted)
+        }
+        if own.is_cut { out.hit(Target.Caption.key(), rect, .Named) }
+    } }
+    let .Some(ticks) = l.ticks else { return }
+    let a = l.axes[0]
+    let _ = moves.carry(mut out, widget.core.Moving { key: draw.marks.Key.of(("bars", "ticks")), x: a.origin, axis: .Some((axis_key(0), a.sign)) })
+    for tick in ticks.ticks {
+        let x = tick.at.to_f64().to_f32()
+        if x <= a.target { out.line(tick_key(tick.at), draw.marks.Point { x, y: l.rows_top }, draw.marks.Point { x, y: layout_rows_end(l) }, cx.hairline(), cx.ink(st.grid)) }
+    }
+    let every = std.num.max(ticks.every, 1)
+    let shown = [i for i in 0..ticks.ticks.len() if i % every == 0]
+    let labels: Vec<widget.core.TickLabel> = []
+    for i in shown { labels.push(widget.core.TickLabel { key: tick_key(ticks.ticks[i].at).child("label"), at: ticks.ticks[i].at.to_f64().to_f32(), width: ticks.ticks[i].label.width }) }
+    let slots = moves.label_axis(mut out, widget.core.AxisLabels { axis: axis_key(0), origin: a.origin, sign: a.sign, gap: st.value_gap, reach: l.g.gutter_right, labels }, axis_scale(a), a.target.max(a.data.from).max(a.data.to))
+    for k in 0..shown.len() {
+        let line = ticks.ticks[shown[k]].label
+        out.set_slot(slots[k])
+        out.text(tick_key(ticks.ticks[shown[k]].at).child("label").child("text"), draw.marks.Point { x: 0.0, y: widget.core.baseline(ticks.top, ticks.height, line) }, line, muted)
+    }
+    widget.core.back_to_body(mut out)
+    if l.axis_unit is .Some(own) { out.text(draw.marks.Key.of(("bars", "axis-unit")), draw.marks.Point { x: own.0, y: widget.core.baseline(ticks.top + ticks.height, cx.letters(.Label).line_height.ceil(), own.1) }, own.1, muted) }
+}
+priv fn tick_key(at: draw.marks.Decimal) -> draw.marks.Key { draw.marks.Key.of(("bars", "tick", at.units.to_i64_wrapping(), at.scale)) }
+
+priv fn head_band(l: Layout, rect: draw.marks.Rect, cx: widget.core.Cx) -> draw.marks.Rect { rect.with_y((rect.y1 - cx.styles.bars.head_height).max(rect.y0), rect.y1) }
+priv fn draw_heads(l: Layout, rect: draw.marks.Rect, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.bars
+    let band = head_band(l, rect, cx)
+    for k in 0..l.heads.len() {
+        let own = l.heads[k]
+        let key = draw.marks.Key.of(("bars", "head", k))
+        if own.label is .Some(line) { out.text(key, draw.marks.Point { x: own.x, y: widget.core.baseline(band.y0, band.height(), line) }, line, own.ink) }
+        if own.swatch is .Some(swatch) { out.rect(key.child("swatch"), swatch.0, draw.marks.RectStyle.filled(swatch.1).with_radius(cx.radius(st.bar_radius).min(draw.marks.midpoint(swatch.0.height(), 0.0)))) }
+        let middle = draw.marks.midpoint(band.y0, band.y1)
+        let state = "sortable"
+        if own.arrow is .Some(arrow) {
+            let is_down = arrow.1 is .Descending
+            widget.core.draw_sort_arrow(mut out, key, draw.marks.Point { x: arrow.0, y: middle }, is_down, cx.styles.table.accent_mark, cx)
+            state = if is_down { "sorted descending" } else { "sorted ascending" }
+        }
+        let said = draw.acts.Said { key: key.child("node"), role: .ColumnHeader, bounds: own.rect, name: own.name.clone() }
+        if own.head is .Some(head) {
+            out.hit(Target.Head(head).key(), own.rect, .Named)
+            said.value = .Some(draw.acts.SpokenValue { printed: "", spoken: state })
+        }
+        let _ = out.say_in(said, widget.core.region_key())
+    }
+    out.rect(draw.marks.Key.of(("bars", "head-rule")), rect.with_y(rect.y1 - cx.hairline(), rect.y1), draw.marks.RectStyle.filled(cx.ink(st.head_rule)))
+}
+/// The arrow beside the head under the pointer: how a click would sort.
+priv fn draw_head_cue(l: Layout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let .Some(rect) = l.head_rect else { return }
+    let .Some(hover) = l.list.hover else { return }
+    let band = head_band(l, rect, cx)
+    let y = draw.marks.midpoint(band.y0, band.y1)
+    for k in 0..l.heads.len() {
+        let own = l.heads[k]
+        let .Some(head) = own.head else { continue }
+        let .Some(cue) = own.cue else { continue }
+        if Target.Head(head).key() != hover { continue }
+        widget.core.draw_sort_arrow(mut out, draw.marks.Key.of(("bars", "head cue", k)), draw.marks.Point { x: cue.0, y }, cue.1 is .Descending, cx.styles.table.tertiary_mark, cx)
+    }
+}
+
+priv fn draw_legends(l: Layout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let note = layout_note(l)
+    if l.legend_note is .Some(band) {
+        let d = draw.marks.Digest.new()
+        feed_look(cx, mut d)
+        draw.marks.Keyed.feed((band, note.clone()), mut d)
+        out.part(draw.marks.Key.of(("bars", "legend-note-group")), d.stamp()) { out => widget.core.draw_legend(mut out, draw.marks.Key.of(("bars", "legend-note")), band, [], note, .Top, cx) }
+    }
+    let .Some(rect) = l.legend else { return }
+    let own_note: Option<str> = if l.legend_at is .Side { .None } else { note.clone() }
+    let d = draw.marks.Digest.new()
+    feed_look(cx, mut d)
+    draw.marks.Keyed.feed((rect, own_note.clone(), l.legend_at is .Side), mut d)
+    widget.family.feed_entries(l.entries, mut d)
+    out.part(draw.marks.Key.of(("bars", "legend-group")), d.stamp()) { out => widget.core.draw_legend(mut out, draw.marks.Key.of(("bars", "legend")), rect, l.entries, own_note, l.legend_at, cx) }
+    let places = widget.core.legend_places(l.entries, rect, own_note, l.legend_at, cx)
+    widget.family.say_entries(mut out, draw.marks.Key.of(("bars", "legend-entry")), l.entries, places, { id => legend_key(id) })
+}
