@@ -1,0 +1,31 @@
+/// Who wrote a recording, and whether somebody still does.
+namespace record.session
+
+/// The section in which our recorder says which run it began last. The Rust app doesn't know it and lets it stand.
+pub const OURS_NAME: str = "recorder.ours"
+
+/// What stands in it, written with `Writer.put_named` when the run `run` begins.
+pub fn ours_section(run: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, run.to_u64())
+    out.into_vec()
+}
+
+/// Whether our recorder began the recording's last run, or a pass of ours laid the file out. One that the Rust app's recorder went on
+/// with in a run of its own is not ours.
+pub fn is_ours(container: record.file.Container, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
+    if record.write.laid_out_by(container, mut unpacker).is_some() { return true }
+    let .Ok(.Some(raw)) = try container.named(OURS_NAME, mut unpacker) else { return false }
+    let .Ok(c) = try record.file.open_section(.Named, raw) else { return false }
+    let .Ok(run) = try c.varint() else { return false }
+    let last: Option<u32> = .None
+    for held in container.runs { last = .Some(if last is .Some(number) { std.num.max(number, held.run) } else { held.run }) }
+    last is .Some(number) && number.to_u64() == run
+}
+
+/// Whether somebody still records into the file: a run is open, the newest state is none that the game saved, or a program has the
+/// file open to write it, as far as the system can tell. `container` is the newest state of the recording at `path`.
+pub fn is_still_recorded(path: str, container: record.file.Container, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading, sys.opened.Native } fails { record.file.Refused } {
+    if !container.root.open.is_empty() || container.saved_revision(mut unpacker)? != .Some(container.revision()) { return true }
+    sys.opened.has_writer(path)
+}
