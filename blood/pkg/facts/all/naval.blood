@@ -1,5 +1,5 @@
 /// What `facts.all` has to know of the naval datasets: one function for each of its questions, so that every shared list has one line for
-/// all fifteen. What the datasets say stands in `facts.naval`; what is copied from the Rust app's descriptors stands here.
+/// all thirteen. What the datasets say stands in `facts.naval`; what is copied from the Rust app's descriptors stands here.
 namespace facts.all
 
 priv fn naval_figure(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Figure, meaning: meaning.clone() } }
@@ -50,8 +50,6 @@ fn naval_descriptor(dataset: facts.naval.NavalDataset) -> Descriptor {
         .Convoys => convoys_naval_descriptor()
         .Losses { period } => losses_naval_descriptor(period)
         .Mines => mines_naval_descriptor()
-        .NavyClasses { measure, ownership, grouping } => navy_classes_naval_descriptor(measure, ownership, grouping)
-        .NavySize { measure, ownership } => navy_size_naval_descriptor(measure, ownership)
         .RefitHistory => refit_history_naval_descriptor()
         .Refits => refits_naval_descriptor()
         .Repairs => repairs_naval_descriptor()
@@ -173,26 +171,6 @@ priv fn mines_naval_descriptor() -> Descriptor {
             naval_figure("unknown_owners", "Unrecorded Owners", "Number of countries whose mine count in this sea region is not proven at this hour (missing country link, extent shorter than the region id, or more than one recorded extent)")
             Column { unit: "Mines", decimals: 5, is_family: true, ..naval_figure("part:", "part:", "Mines laid in this sea region by the canonical holder slot named after 'part:', in fixed-point mines; not recorded when that country's extent did not reach this region") }
         ]
-    }
-}
-priv fn navy_classes_naval_descriptor(measure: facts.naval.NavyMeasure, ownership: facts.naval.NavyOwnership, grouping: facts.naval.NavyGrouping) -> Descriptor {
-    Descriptor {
-        name: "naval.navy-classes", version: 1, choices: "measure=${measure.word()}&ownership=${ownership.word()}&grouping=${grouping.word()}", title: "Navy mix by country", needs_content: true
-        key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds navy totals for at the hour"
-        missing: "A ship count the recording does not hold is not recorded, never zero; a country whose class breakdown is absent, incomplete or does not reconcile with its total keeps its total and holds why in its composition cell; a class token without a recorded spelling stays separate; the hour is refused, naming why, while NavyTotals is not complete or who holds each tag is not known"
-        columns: naval_joined(naval_country_columns(), [
-            Column { unit: "Ships", decimals: if measure == .Strength { 5 } else { 0 }, ..naval_figure("ships", "Ships", "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to") }
-            naval_text("composition", "composition", "Why the row's breakdown into parts is not recorded, kept even when no part column exists; empty when the breakdown is whole")
-            Column { unit: "Ships", decimals: if measure == .Strength { 5 } else { 0 }, is_family: true, ..naval_figure("part:", "part:", "The chosen measure for one ship class, or for one role (the classes sharing the recorded content's unit categories, named by each category joined with \" / \"), labelled from the recording's own localisation; classes without a recorded spelling, and classes whose role the content does not give, remain separate; columns are ordered by the recording's sub-unit content order") }
-        ])
-    }
-}
-priv fn navy_size_naval_descriptor(measure: facts.naval.NavyMeasure, ownership: facts.naval.NavyOwnership) -> Descriptor {
-    Descriptor {
-        name: "naval.navy-size", version: 1, choices: "measure=${measure.word()}&ownership=${ownership.word()}", shape: .Series, title: "Navy size by country"
-        key: "The country's holder slot, as the recording keys its navy totals (the slot of world.countries' TAG#slot rows, which give its name, colour and flag)"
-        missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while NavyTotals is not complete"
-        columns: [Column { unit: "Ships", decimals: 5, ..naval_figure("ships", "Ships", "The chosen navy measure, ships or current hull strength (HP), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to; held in hundred-thousandths, so a ship count is whole") }]
     }
 }
 priv fn refit_history_naval_descriptor() -> Descriptor {
@@ -317,14 +295,31 @@ priv fn supremacy_naval_descriptor() -> Descriptor {
     }
 }
 
-/// Whose row has this key. Rows of refits do not say it in their key (`facts.naval.yard_slot` does), so for them this stops the program until
-/// `Dataset.country_of` is given the answer and the row.
-fn naval_country_of(dataset: facts.naval.NavalDataset, key: facts.kit.RowKey) -> Option<u32> {
+/// Whose row it is. A row of `naval.supremacy` that counts for every country belongs to `facts.naval.EVERY_VIEWER`.
+fn naval_country_of(dataset: facts.naval.NavalDataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
     match dataset {
-        .Convoys | .Losses { .. } | .NavyClasses { .. } | .NavySize { .. } | .SunkClasses { .. } | .Supremacy => .Some(key.high.to_u32())
-        .Repairs => .Some((key.high & 0xffff_ffff).to_u32())
-        .RefitHistory | .Refits => sys.missing()
+        .Convoys | .Losses { .. } | .SunkClasses { .. } | .Supremacy => .Some(answer.keys[row].high.to_u32())
+        .Repairs => .Some((answer.keys[row].high & 0xffff_ffff).to_u32())
+        .RefitHistory | .Refits => .Some(facts.naval.yard_slot(answer, row))
         .BattleDetails | .BattleLinks | .BattlesLog | .Mines | .SeaRegions | .SinkingsLog => .None
+    }
+}
+/// Every one of them with every combination of its choices.
+fn every_naval() -> Vec<Dataset> {
+    let all: Vec<Dataset> = []
+    for own in [facts.naval.NavalDataset.BattleDetails, .BattleLinks, .BattlesLog, .Convoys, .Mines, .RefitHistory, .Refits, .Repairs, .SeaRegions, .SinkingsLog, .Supremacy] { all.push(.Naval(own)) }
+    for period in [facts.naval.Period.Running, .Month] {
+        all.push(.Naval(.Losses { period }))
+        for side in [facts.naval.LossSide.Lost, .SunkBy] { all.push(.Naval(.SunkClasses { side, period })) }
+    }
+    all
+}
+/// The parts of the desk that their figures, names and keys take.
+fn naval_desk_parts(dataset: facts.naval.NavalDataset) -> Vec<facts.shared.DeskPart> {
+    match dataset {
+        .Losses { .. } | .SunkClasses { .. } => [.Holding, .Vacant]
+        .RefitHistory | .Refits | .Repairs => [.Holding, .Vacant, .Designs]
+        .BattleDetails | .BattleLinks | .BattlesLog | .Convoys | .Mines | .SeaRegions | .SinkingsLog | .Supremacy => []
     }
 }
 fn naval_reads(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Field> {
@@ -332,8 +327,6 @@ fn naval_reads(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Field> {
         .Convoys => facts.naval.convoys_reads()
         .Losses { .. } => facts.naval.losses_reads()
         .Mines => facts.naval.mines_reads()
-        .NavyClasses { .. } => facts.naval.navy_classes_reads()
-        .NavySize { measure, ownership } => facts.naval.navy_size_lines(measure, ownership).reads()
         .RefitHistory => facts.naval.refit_history_reads()
         .Refits => facts.naval.refits_reads()
         .Repairs => facts.naval.repairs_reads()
@@ -344,47 +337,35 @@ fn naval_reads(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Field> {
         .BattleDetails | .BattleLinks | .BattlesLog | .SinkingsLog => []
     }
 }
+/// What names need besides the desk.
 fn naval_name_reads(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Field> {
     match dataset {
-        .RefitHistory => facts.shared.design_reads()
+        .RefitHistory => facts.naval.refit_history_name_reads()
         .Refits => facts.naval.refits_name_reads()
         .Repairs => facts.naval.repairs_name_reads()
-        // Names of countries are F3's, with what they read.
-        .Losses { .. } | .NavyClasses { .. } | .SunkClasses { .. } => sys.missing()
-        .BattleDetails | .BattleLinks | .BattlesLog | .Convoys | .Mines | .NavySize { .. } | .SeaRegions | .SinkingsLog | .Supremacy => []
+        .BattleDetails | .BattleLinks | .BattlesLog | .Convoys | .Losses { .. } | .Mines | .SeaRegions | .SinkingsLog | .SunkClasses { .. } | .Supremacy => []
     }
 }
-fn naval_key_reads(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Field> {
-    match dataset {
-        .Losses { .. } | .NavyClasses { .. } | .RefitHistory | .Refits | .Repairs | .SunkClasses { .. } => [field for field in facts.kit.HOLDING_READS]
-        .BattleDetails | .BattleLinks | .BattlesLog | .Convoys | .Mines | .NavySize { .. } | .SeaRegions | .SinkingsLog | .Supremacy => []
-    }
-}
-/// The findings that a dataset rests on: `NavalCounts` for the losses, with `NavalSinkings` for their classes, `RefitLines` for the refit
-/// history, `NavalSinkings` for the sinkings, `NavalBattles` for the three logs of battles, with `NavalSinkings` for the details. They get
-/// their cases of `Finding` when F2's `findings.blood` is in, and this function its lines.
+
+/// The findings of a run, lent, or nothing while they were not asked for.
+fn naval_battles_in(found: Found) -> Option<view facts.naval.NavalBattles> from { found } { lent(found.naval_battles) }
+fn naval_counts_in(found: Found) -> Option<view facts.naval.NavalCounts> from { found } { lent(found.naval_counts) }
+fn naval_sinkings_in(found: Found) -> Option<view facts.naval.NavalSinkings> from { found } { lent(found.naval_sinkings) }
+priv fn naval_counts_of(found: [Found], run: u32) -> Option<view facts.naval.NavalCounts> { if place_of_run(found, run) is .Some(at) { naval_counts_in(found[at]) } else { .None } }
+priv fn naval_sinkings_of(found: [Found], run: u32) -> Option<view facts.naval.NavalSinkings> { if place_of_run(found, run) is .Some(at) { naval_sinkings_in(found[at]) } else { .None } }
+priv fn refit_lines_of(found: [Found], run: u32) -> Option<view facts.naval.RefitLines> { if place_of_run(found, run) is .Some(at) { lent(found[at].refit_lines) } else { .None } }
+/// The findings that a dataset rests on.
 fn naval_findings(dataset: facts.naval.NavalDataset) -> Vec<Finding> {
     match dataset {
-        .Convoys | .Mines | .NavyClasses { .. } | .NavySize { .. } | .Refits | .Repairs | .SeaRegions | .Supremacy => []
-        .BattleDetails | .BattleLinks | .BattlesLog | .Losses { .. } | .RefitHistory | .SinkingsLog | .SunkClasses { .. } => sys.missing()
+        .BattleDetails | .BattleLinks | .BattlesLog => [.NavalBattles]
+        .Losses { .. } => [.NavalCounts]
+        .RefitHistory => [.RefitLines]
+        .SinkingsLog => [.NavalSinkings]
+        .SunkClasses { .. } => [.NavalCounts, .NavalSinkings]
+        .Convoys | .Mines | .Refits | .Repairs | .SeaRegions | .Supremacy => []
     }
 }
-/// What goes into the next run. It rests on the findings, so it waits for them too.
-fn naval_handed_on(dataset: facts.naval.NavalDataset) -> Option<Brought> {
-    match dataset {
-        .BattlesLog | .Losses { .. } | .RefitHistory | .SinkingsLog | .SunkClasses { .. } => sys.missing()
-        _ => .None
-    }
-}
-fn naval_columns(dataset: facts.naval.NavalDataset) -> Option<facts.kit.ColumnLines> { if dataset is .NavySize { measure, ownership } { .Some(facts.naval.navy_size_lines(measure, ownership)) } else { .None } }
-
-fn naval_counted_in(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Table> {
-    match dataset {
-        .Losses { .. } => [facts.kit.NAVAL_LOSS_TOTALS]
-        .SunkClasses { .. } => [facts.kit.NAVAL_LOSS_TOTALS, facts.kit.SUNK_SHIPS]
-        _ => []
-    }
-}
+fn naval_counted_in(dataset: facts.naval.NavalDataset) -> Vec<facts.kit.Table> { match dataset { .Losses { .. } | .SunkClasses { .. } => [facts.kit.NAVAL_LOSS_TOTALS], _ => [] } }
 fn naval_begins(dataset: facts.naval.NavalDataset) -> Brought {
     match dataset {
         .Losses { .. } => .NavalLosses(Box.new(facts.naval.LossesEntry.first()))
@@ -393,57 +374,139 @@ fn naval_begins(dataset: facts.naval.NavalDataset) -> Brought {
         _ => .Nothing
     }
 }
-fn naval_over_time(dataset: facts.naval.NavalDataset) -> OverTime {
+fn naval_handed_on(dataset: facts.naval.NavalDataset, tables: facts.kit.Tables, over: facts.kit.Handover, before: Brought, found: [Found]) -> Option<Brought> {
     match dataset {
-        .Convoys => .Drawn(.NavalConvoys(Box.new(facts.naval.ConvoysDrawing {})))
-        .NavySize { measure, ownership } => .Columns(Box.new(facts.naval.navy_size_lines(measure, ownership)))
-        // `SupremacyDrawing.new` wants `SeaRules`, and `LossesDrawing.new` the runs of the line: `Dataset.over_time` has neither yet.
-        .Losses { .. } | .Supremacy => sys.missing()
+        .Losses { .. } => {
+            let .NavalLosses(entry) = before else { return .None }
+            .Some(.NavalLosses(Box.new(entry.view().handed_on(tables, over, naval_counts_of(found, over.at.run)?))))
+        }
+        .RefitHistory => {
+            let .NavalRefits(entry) = before else { return .None }
+            .Some(.NavalRefits(Box.new(entry.view().handed_on(tables, over, refit_lines_of(found, over.at.run)?))))
+        }
+        .SunkClasses { side, .. } => {
+            let .NavalClasses(entry) = before else { return .None }
+            .Some(.NavalClasses(Box.new(entry.view().handed_on(tables, over, naval_counts_of(found, over.at.run)?, naval_sinkings_of(found, over.at.run)?, side))))
+        }
+        .BattleDetails | .BattleLinks | .BattlesLog | .SinkingsLog => .Some(.Nothing)
+        .Convoys | .Mines | .Refits | .Repairs | .SeaRegions | .Supremacy => .None
+    }
+}
+fn naval_over_time(dataset: facts.naval.NavalDataset) -> OverTime needs { facts.kit.Content } {
+    match dataset {
+        .Convoys => .Drawn(.NavalConvoys(Box.new(facts.naval.ConvoysDrawing.new())))
+        .Losses { period } => .Drawn(.NavalLosses(Box.new(facts.naval.LossesDrawing.new(period))))
+        .Supremacy => .Drawn(.NavalSupremacy(Box.new(facts.naval.SupremacyDrawing.new(facts.naval.SeaRules.read()))))
         _ => .Never
     }
 }
 
-/// The answer of a dataset that needs its hour alone, or nothing for the others: those rest on findings, whose cases come with F2.
-fn naval_answer(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which, dataset: facts.naval.NavalDataset) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
+/// What a run keeps of the rows of a log.
+fn naval_log_rows(dataset: facts.naval.NavalDataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {
-        .Convoys => .Some(facts.naval.convoys(tables, at, which))
-        .Mines => .Some(facts.naval.mines(tables, at))
-        .NavyClasses { measure, ownership, grouping } => .Some(facts.naval.navy_classes(tables, at, measure, ownership, grouping))
-        .Refits => .Some(facts.naval.refits(tables, at))
-        .Repairs => .Some(facts.naval.repairs(tables, at))
-        .SeaRegions => .Some(facts.naval.sea_regions(tables, at))
-        .Supremacy => .Some(facts.naval.supremacy(tables, at, which))
-        .Losses { .. } | .RefitHistory | .SunkClasses { .. } => sys.missing()
-        // Logs are asked for their pages, and lines in columns are read off.
-        .BattleDetails | .BattleLinks | .BattlesLog | .NavySize { .. } | .SinkingsLog => .None
+        .BattleDetails => if naval_battles_in(found) is .Some(own) { .Some(own.details.log) } else { .None }
+        .BattleLinks => if naval_battles_in(found) is .Some(own) { .Some(own.links.log) } else { .None }
+        .BattlesLog => if lent(found.battles_log) is .Some(own) { .Some(own.log) } else { .None }
+        .SinkingsLog => if lent(found.sinkings_log) is .Some(own) { .Some(own.log) } else { .None }
+        _ => .None
     }
 }
-fn naval_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32], dataset: facts.naval.NavalDataset) -> facts.kit.Names needs { facts.kit.Content } {
+/// As `Dataset.put_log_row`.
+fn put_naval_row(dataset: facts.naval.NavalDataset, found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+    let own: view Found = found[places[row.run]]
+    match dataset {
+        .BattlesLog => {
+            let .Some(log) = lent(own.battles_log) else { return 0 }
+            let now = facts.naval.BattleNow.of(log, row.row)
+            for change in row.changes { if lent(found[places[change.run]].battles_log) is .Some(later) { now.change(later, change.at) } }
+            now.put(own.run, mut answer)
+        }
+        .SinkingsLog => {
+            let (.Some(log), .Some(sinkings)) = (lent(own.sinkings_log), naval_sinkings_in(own)) else { return 0 }
+            log.put(sinkings, own.run, row.row, mut answer)
+        }
+        // The other two tell each run alone, so all of a row's changes are its own run's.
+        .BattleDetails => if naval_battles_in(own) is .Some(battles) { battles.details.put(own.run, row.row, [change.at for change in row.changes], mut answer) } else { 0 }
+        .BattleLinks => if naval_battles_in(own) is .Some(battles) { battles.links.put(own.run, row.row, [change.at for change in row.changes], mut answer) } else { 0 }
+        _ => 0
+    }
+}
+/// The two logs that go on over loads are put together run after run when a recording is opened (`Dataset.join_log`).
+fn joined_battles(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.naval.BattlesLog> {
+    let battles = naval_battles_in(found[place])?
+    let start = facts.naval.OpenBattles.nothing()
+    if from is .Some(way) && naval_battles_in(found[way.before]) is .Some(earlier) && lent(found[way.before].battles_log) is .Some(log) {
+        start = facts.naval.battles_open(earlier, log, facts.naval.BattleSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last })
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off() }
+    }
+    .Some(facts.naval.battles_log(battles, facts.naval.BattleSpan { run: found[place].run, first: hours.first, last: hours.last }, move start))
+}
+fn joined_sinkings(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.naval.SinkingsLog> {
+    let sinkings = naval_sinkings_in(found[place])?
+    let start = facts.naval.SeenSinkings.nothing()
+    if from is .Some(way) && naval_sinkings_in(found[way.before]) is .Some(earlier) && lent(found[way.before].sinkings_log) is .Some(log) { start = facts.naval.sinkings_seen(earlier, log, way.hours.first, way.hours.last) }
+    .Some(facts.naval.sinkings_log(sinkings, hours.first, hours.last, move start))
+}
+
+/// Nothing: the dataset is not made ready, or it is a log, which is asked for its pages.
+fn naval_answer(dataset: facts.naval.NavalDataset, tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entry: Entry, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
+    match dataset {
+        .Convoys => .Some(facts.naval.convoys(tables, ask.at, ask.which))
+        .Losses { period } => {
+            let .NavalLosses(brought) = entry.brought else { return .None }
+            .Some(facts.naval.losses(tables, desk, ask.at, naval_counts_of(found, ask.at.run)?, brought.view(), period))
+        }
+        .Mines => .Some(facts.naval.mines(tables, ask.at))
+        .RefitHistory => {
+            let .NavalRefits(brought) = entry.brought else { return .None }
+            .Some(facts.naval.refit_history(tables, desk, ask.at, refit_lines_of(found, ask.at.run)?, brought.view()))
+        }
+        .Refits => .Some(facts.naval.refits(tables, desk, ask.at))
+        .Repairs => .Some(facts.naval.repairs(tables, desk, ask.at))
+        .SeaRegions => .Some(facts.naval.sea_regions(tables, ask.at))
+        .SunkClasses { side, period } => {
+            let .NavalClasses(brought) = entry.brought else { return .None }
+            .Some(facts.naval.classes(tables, desk, ask.at, naval_counts_of(found, ask.at.run)?, naval_sinkings_of(found, ask.at.run)?, brought.view(), side, period))
+        }
+        .Supremacy => .Some(facts.naval.supremacy(tables, ask.at, ask.which))
+        .BattleDetails | .BattleLinks | .BattlesLog | .SinkingsLog => .None
+    }
+}
+fn naval_names(dataset: facts.naval.NavalDataset, tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     match dataset {
         .BattleDetails => facts.naval.battle_details_names(answer, rows)
         .BattleLinks => facts.naval.battle_links_names(answer, rows)
         .BattlesLog => facts.naval.battles_names(answer, rows)
         .Convoys | .SeaRegions | .Supremacy => facts.naval.region_names(answer, rows, facts.naval.NOT_A_REGION)
+        .Losses { .. } => facts.shared.countries_names(desk, answer, rows)
         .Mines => facts.naval.region_names(answer, rows, facts.naval.NOT_A_SEA_REGION)
-        .NavySize { .. } => facts.kit.Names.of(0, 0)
-        .RefitHistory => facts.naval.refit_history_names(tables, answer, rows)
-        .Refits => facts.naval.refits_names(tables, answer, rows)
-        .Repairs => facts.naval.repairs_names(tables, answer, rows)
+        .RefitHistory => facts.naval.refit_history_names(tables, desk, answer, rows)
+        .Refits => facts.naval.refits_names(tables, desk, answer, rows)
+        .Repairs => facts.naval.repairs_names(tables, desk, answer, rows)
         .SinkingsLog => facts.naval.sinkings_names(answer, rows)
-        .Losses { .. } | .NavyClasses { .. } | .SunkClasses { .. } => sys.missing()
+        .SunkClasses { .. } => facts.naval.classes_names(desk, answer, rows)
     }
 }
-fn naval_keys(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32], dataset: facts.naval.NavalDataset) -> Vec<str> {
+/// What the figures of parts are called: kinds of losses, classes of ships, and for mines the countries that laid them, whose names a view has.
+fn naval_part_names(dataset: facts.naval.NavalDataset, desk: facts.shared.Desk, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    match dataset {
+        .Losses { .. } => facts.naval.losses_part_names(answer)
+        .SunkClasses { .. } => facts.naval.classes_part_names(answer)
+        _ => {
+            let _ = desk
+            facts.naval.mines_part_names(answer)
+        }
+    }
+}
+fn naval_keys(dataset: facts.naval.NavalDataset, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
     match dataset {
         .Convoys => [facts.naval.convoys_key(answer.keys[row.to_u64()]) for row in rows]
+        .Losses { .. } | .SunkClasses { .. } => [facts.shared.country_key(desk.holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
         .Mines | .SeaRegions => ["${answer.keys[row.to_u64()].low}" for row in rows]
-        .NavySize { .. } => ["#${answer.keys[row.to_u64()].high}" for row in rows]
+        .RefitHistory => [facts.naval.refit_history_key(desk.holding(), answer, row.to_u64()) for row in rows]
+        .Refits => [facts.naval.refits_key(desk.holding(), answer, row.to_u64()) for row in rows]
+        .Repairs => [facts.naval.repairs_key(desk.holding(), answer.keys[row.to_u64()]) for row in rows]
         .Supremacy => [facts.naval.supremacy_key(answer.keys[row.to_u64()]) for row in rows]
-        .RefitHistory => { let holding = facts.kit.Holding.at(tables); [facts.naval.refit_history_key(holding, answer, row.to_u64()) for row in rows] }
-        .Refits => { let holding = facts.kit.Holding.at(tables); [facts.naval.refits_key(holding, answer, row.to_u64()) for row in rows] }
-        .Repairs => { let holding = facts.kit.Holding.at(tables); [facts.naval.repairs_key(holding, answer.keys[row.to_u64()]) for row in rows] }
-        // `GER#1`, spelled by F3 for every dataset of countries.
-        .Losses { .. } | .NavyClasses { .. } | .SunkClasses { .. } => sys.missing()
         .BattleDetails | .BattleLinks | .BattlesLog | .SinkingsLog => []
     }
 }

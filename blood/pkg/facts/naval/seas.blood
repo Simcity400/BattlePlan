@@ -695,6 +695,16 @@ priv fn put_mines(mut answer: facts.kit.Answer, area: u32, mut layers: Vec<Layer
     answer.push(MINES_UNKNOWN_OWNERS, .Known(unknown))
     for at in 0..parts.len() { answer.push(parts[at], heaps[at].figure()) }
 }
+/// The columns of the countries are called by their slots. A view has the countries' names.
+pub fn mines_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames {
+    let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
+    for part in answer.parts {
+        names.labels.push(known_or(if part.id is .Number(slot) { "$slot" } else { part.key }, part.key))
+        names.paints.push(.None)
+        names.arts.push(.None)
+    }
+    names
+}
 
 pub fn sea_regions_reads() -> Vec<facts.kit.Field> { [facts.kit.WEATHER_REGIONS.rows()] }
 /// `naval.sea-regions`: every region with weather that the game's files do not call land. It has a name and no figure.
