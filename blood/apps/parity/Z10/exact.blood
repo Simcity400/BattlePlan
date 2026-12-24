@@ -55,9 +55,9 @@ fn check_exact(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Read
                 }
                 if !hours.any({ held => held.0 == stretch.run && held.1 == span[at] }) { continue }
                 answered += 1
-                let given: Vec<facts.all.Given> = []
+                let given = facts.all.Answers.nothing()
                 opened.answers(line, span[at], datasets, mut given) catch { record.hour.Gap { .. } => fail Failed { message: "an hour lies in a gap" } }
-                for ledger in 0..ledgers.len() { tally[ledger] = tally[ledger].and(judged(seen[ledger], since[ledger], given[ledger * 2].answer, given[ledger * 2 + 1].answer)) }
+                for ledger in 0..ledgers.len() { tally[ledger] = tally[ledger].and(judged(seen[ledger], since[ledger], given.of[ledger * 2].answer, given.of[ledger * 2 + 1].answer)) }
             }
             from = to.saturating_add(1)
         }

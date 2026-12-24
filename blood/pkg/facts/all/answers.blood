@@ -13,19 +13,24 @@ fn Given.answers(given: Given, ask: Ask) -> bool {
     given.answer.version > 0 && given.dataset == ask.dataset && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour)
 }
 
+/// What a page was given, by the place of the question. Every answer that shows something new gets a version of its own, so a
+/// version never comes twice, also when a place is given up and taken again by another dataset.
+pub struct Answers { pub of: Vec<Given>, made: u64 }
+pub fn Answers.nothing() -> Answers { Answers { of: [], made: 0 } }
+
 /// The figures of all asks. What they read at one hour is read together, each section once. `out` holds what was given
 /// before, for these questions or for others, of the same recording: an answer that still holds stays as it is, and one that
-/// shows something else gets the next version. Afterwards it has one answer for each ask, in their order.
-pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], asks: [Ask], mut out: Vec<Given>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    out.truncate(asks.len())
+/// shows something else gets a new version. Afterwards it has one answer for each ask, in their order.
+pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], asks: [Ask], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    out.of.truncate(asks.len())
     let open: Vec<u64> = []
     for place in 0..asks.len() {
         let ask = asks[place]
-        if place >= out.len() {
-            out.push(Given { dataset: ask.dataset, entry: ask.entry, answer: facts.kit.Answer.new(ask.at, []) })
-            out[place].answer.version = 0
+        if place >= out.of.len() {
+            out.of.push(Given { dataset: ask.dataset, entry: ask.entry, answer: facts.kit.Answer.new(ask.at, []) })
+            out.of[place].answer.version = 0
         }
-        if out[place].answers(ask) { out[place].answer.at = ask.at } else { open.push(place) }
+        if out.of[place].answers(ask) { out.of[place].answer.at = ask.at } else { open.push(place) }
     }
     let hours: Vec<record.file.RunHour> = [asks[place].at for place in open]
     hours.sort()
@@ -37,11 +42,12 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         for place in open {
             if asks[place].at != at { continue }
             let next = answer(tables, held, found, entries, asks[place])
-            let before = out[place].answer.version
+            let before = out.of[place].answer.version
             // Two datasets may show the same rows, or both nothing, under other names.
-            let same = before > 0 && out[place].dataset == asks[place].dataset && next.shows_the_same(out[place].answer)
-            next.version = if same { before } else { before + 1 }
-            out[place] = Given { dataset: asks[place].dataset, entry: asks[place].entry, answer: move next }
+            let same = before > 0 && out.of[place].dataset == asks[place].dataset && next.shows_the_same(out.of[place].answer)
+            if !same { out.made += 1 }
+            next.version = if same { before } else { out.made }
+            out.of[place] = Given { dataset: asks[place].dataset, entry: asks[place].entry, answer: move next }
         }
     }
 }

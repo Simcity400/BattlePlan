@@ -168,7 +168,7 @@ const ONE_ROW_IN: u64 = 16
 /// alone too, like a page that shows few, and what they say that lasts is what stands in the reply.
 priv fn stepped(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, jobs: [Job]) -> Vec<Vec<u8>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let replies: Vec<Vec<u8>> = []
-    let given: Vec<facts.all.Given> = []
+    let given = facts.all.Answers.nothing()
     let names = facts.kit.Names.of(0, 0)
     let alone: Vec<facts.kit.Names> = []
     let keys = facts.kit.Keys { spelled: [], held: record.hour.Held.EVER }
@@ -177,32 +177,32 @@ priv fn stepped(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, jo
         let refused: Option<str> = .None
         campaign.answers(job.line, job.hour, [dataset], mut given) catch { gap => refused = .Some(gap.reason) }
         if refused is .Some(why) { replies.push(std.bytes.of_str(why)); continue }
-        if named != given[0].answer.version || !names.held.holds(job.hour) {
-            let rows: Vec<u32> = [row.to_u32() for row in 0..given[0].answer.keys.len()]
-            names = campaign.names(job.line, given[0], rows)
+        if named != given.of[0].answer.version || !names.held.holds(job.hour) {
+            let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
+            names = campaign.names(job.line, given.of[0], rows)
         }
-        if named != given[0].answer.version { alone.clear() }
-        for place in 0..(given[0].answer.keys.len() + ONE_ROW_IN - 1) / ONE_ROW_IN {
+        if named != given.of[0].answer.version { alone.clear() }
+        for place in 0..(given.of[0].answer.keys.len() + ONE_ROW_IN - 1) / ONE_ROW_IN {
             if place < alone.len() && alone[place].held.holds(job.hour) { continue }
-            let one = campaign.names(job.line, given[0], [(place * ONE_ROW_IN).to_u32()])
+            let one = campaign.names(job.line, given.of[0], [(place * ONE_ROW_IN).to_u32()])
             if place < alone.len() { alone[place] = move one } else { alone.push(move one) }
         }
         for place in 0..alone.len() {
             for text in 0..names.texts.len() { names.texts[text][place * ONE_ROW_IN] = alone[place].texts[text][0].clone() }
             for art in 0..names.arts.len() { names.arts[art][place * ONE_ROW_IN] = alone[place].arts[art][0].clone() }
         }
-        if named != given[0].answer.version || !keys.held.holds(job.hour) { keys = campaign.keys(job.line, given[0]) }
-        named = given[0].answer.version
-        replies.push(reply(dataset, campaign.lines[job.line].branch.id, job.hour, Keyed { answer: given[0].answer.clone(), names: names.clone(), keys: keys.spelled.clone() }).into_vec())
+        if named != given.of[0].answer.version || !keys.held.holds(job.hour) { keys = campaign.keys(job.line, given.of[0]) }
+        named = given.of[0].answer.version
+        replies.push(reply(dataset, campaign.lines[job.line].branch.id, job.hour, Keyed { answer: given.of[0].answer.clone(), names: names.clone(), keys: keys.spelled.clone() }).into_vec())
     }
     replies
 }
 priv fn reply_to(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, job: Job) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let branch = campaign.lines[job.line].branch.id
-    let given: Vec<facts.all.Given> = []
+    let given = facts.all.Answers.nothing()
     campaign.answers(job.line, job.hour, [dataset], mut given) catch { gap => return std.bytes.of_str(gap.reason) }
-    let rows: Vec<u32> = [row.to_u32() for row in 0..given[0].answer.keys.len()]
-    let names = campaign.names(job.line, given[0], rows)
-    let keys = campaign.keys(job.line, given[0]).spelled
-    reply(dataset, branch, job.hour, Keyed { answer: given[0].answer.clone(), names, keys }).into_vec()
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
+    let names = campaign.names(job.line, given.of[0], rows)
+    let keys = campaign.keys(job.line, given.of[0]).spelled
+    reply(dataset, branch, job.hour, Keyed { answer: given.of[0].answer.clone(), names, keys }).into_vec()
 }

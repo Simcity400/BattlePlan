@@ -27,9 +27,9 @@ pub struct Answer {
     pub at: record.file.RunHour
     /// The hours in which nothing in this answer changes. Its names and keys have hours of their own.
     pub held: record.hour.Held
-    /// Goes up whenever the rows or figures of an answer that is asked again are others than before. Two answers of one
-    /// version hold the same rows with the same figures. What the rows are called may still differ: that is told by
-    /// `Names.held` and `Keys.held`.
+    /// Another one whenever the rows or figures of an answer that is asked again are others than before (`facts.all.Answers`).
+    /// Two answers of one version hold the same rows with the same figures. What the rows are called may still differ: that is
+    /// told by `Names.held` and `Keys.held`.
     pub version: u64
     /// Why there is nothing to show at this hour.
     pub missing: Option<value.missing.Missing>

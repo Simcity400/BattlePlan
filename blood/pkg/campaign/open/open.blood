@@ -255,7 +255,7 @@ fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {
 
 /// The answers of several datasets at one hour of a line, or why no run answers for it. `out`: what this campaign gave before,
 /// or nothing yet. What still answers the question at its place stays, whatever was asked there before.
-pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, datasets: [facts.all.Dataset], mut out: Vec<facts.all.Given>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.hour.Gap } {
+pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, datasets: [facts.all.Dataset], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.hour.Gap } {
     let held: view record.hour.Line = campaign.lines[line]
     let at = match held.place(hour) {
         .At(place) => place
@@ -267,7 +267,7 @@ pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, datasets: [fac
     let asks: Vec<facts.all.Ask> = [facts.all.Ask { dataset, at, entry: campaign.entry(held.id, stretch, dataset) } for dataset in datasets]
     facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, asks, mut out)
     let own = answered_by(held, stretch)
-    for given in mut out { given.answer.held = given.answer.held.and(own) }
+    for given in mut out.of { given.answer.held = given.answer.held.and(own) }
 }
 /// The hours for which the line asks this run. Behind them another one answers.
 fn answered_by(line: record.hour.Line, stretch: u64) -> record.hour.Held {
