@@ -7,6 +7,7 @@ All stand in one program. The last letter of the text M4-BROKEN-IS-@ in it says 
 COMMAND into a copy, asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -50,7 +51,7 @@ def apply(tree):
     for place, (name, old, new, *_) in enumerate(WRONG):
         text = (root / name).read_text(encoding="utf-8")
         assert text.count(old) == 1, f"{name} holds {text.count(old)} times {old!r}"
-        (root / name).write_text(text.replace(old, new.replace("W ", W.format(ord(letter(place))) + " ").replace("W)", W.format(ord(letter(place))) + ")").replace("!W", "!" + W.format(ord(letter(place))))), encoding="utf-8", newline="\n")
+        (root / name).write_text(text.replace(old, re.sub(r"\bW\b", W.format(ord(letter(place))), new)), encoding="utf-8", newline="\n")
     (root / "wrong.blood").write_text(
         'namespace map.reads\n\nconst SWITCH: str = "' + MARK.decode() + '"\n@inline(never)\npub fn is_wrong(which: u8) -> bool { SWITCH.byte(std.u64.black_box(13)).black_box() == which }\n', encoding="utf-8", newline="\n")
     print(f"{len(WRONG)} wrong values are in")

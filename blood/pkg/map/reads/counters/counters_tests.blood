@@ -95,7 +95,7 @@ test "the aircraft of several forces in one port" {
     // that has them empty. Nothing is known when one force is not.
     assert carrier_icon(2) is .Some(full) && !full.rockets && full.frame == 1 && carrier_icon(0) is .None
     let own = port_carrier([1u32 << 1, 1u32 << 2])
-    assert own.icons.len() == 1 && own.icons[0].frame == 0 && !own.may_have_none && port_carrier([1u32 << 2, 1u32 << 4]).icons[0].frame == 1
+    assert own.icons.len() == 1 && own.icons[0].frame == 0 && !own.may_have_none && port_carrier([1u32 << 4, 1u32 << 2]).icons[0].frame == 1
     assert port_carrier([NO_SIGN]).may_have_none && port_carrier([NO_SIGN, 0]).icons.is_empty() && counter_carrier([1u32 << 1, 1u32 << 4]) == 1u32 << 4 && counter_carrier([1, 0]) == 0
 }
 
