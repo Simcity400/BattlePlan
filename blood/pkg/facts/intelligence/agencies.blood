@@ -3,30 +3,40 @@
 /// A row's key is the country's slot in `high` and 0 in `low`: one row for each slot, a created agency before one that is not.
 namespace facts.intelligence
 
-/// What an hour of these datasets needs beside its own tables, to say which country a row belongs to.
-pub fn with_countries(fields: [facts.kit.Field]) -> Vec<facts.kit.Field> {
-    let all = with_holders(fields)
-    for field in facts.kit.COUNTRY_READS { all.push(field) }
-    all
-}
-/// The same where it is enough that somebody holds the slot.
-pub fn with_holders(fields: [facts.kit.Field]) -> Vec<facts.kit.Field> {
-    let all = fields.to_vec()
-    for field in facts.kit.HOLDING_READS { all.push(field) }
-    all
-}
+const AGENCY_CREATED: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("created")
+const AGENCY_OWN_NAME: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("name")
+const DEFENSE_RAW: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("defense_raw")
+const ACTIVE_COUNT: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("active_count")
+/// The recorder's name for it is older than what is known of it: the most operatives that the agency screen shows.
+const MOST_COUNT: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("unknown_f0")
+const WORK_PROGRESS: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_progress_raw")
+const WORK_TOKEN: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_token")
+const WORK_BRANCH_TOKEN: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_branch_token")
+const WORK_LEVEL: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_level")
+const WORK_STATUS: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_identity_status")
+const WORK_TIME: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_time_modifier_raw")
+const WORK_FACTORY_USE: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_factory_use_raw")
+const WORK_FACTORIES: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_factories_available")
+const WORK_SHARED: facts.kit.Field = facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_shared_slots")
+const HELD_LEVEL: facts.kit.Field = facts.kit.AGENCY_UPGRADE_LEVELS.field("level")
+const HELD_STATUS: facts.kit.Field = facts.kit.AGENCY_UPGRADE_LEVELS.field("identity_status")
+const WORDS: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
 
 const AGENCY_FIELDS: [facts.kit.Field; 16] = [
-    facts.kit.INTELLIGENCE_AGENCIES.field("created"), facts.kit.INTELLIGENCE_AGENCIES.field("name"), facts.kit.INTELLIGENCE_AGENCIES.field("defense_raw")
-    facts.kit.INTELLIGENCE_AGENCIES.field("active_count"), facts.kit.INTELLIGENCE_AGENCIES.field("unknown_f0"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_progress_raw")
-    facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_token"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_branch_token"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_level")
-    facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_identity_status"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_time_modifier_raw"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_factory_use_raw")
-    facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_factories_available"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_shared_slots")
-    facts.kit.AGENCY_UPGRADE_LEVELS.field("level"), facts.kit.AGENCY_UPGRADE_LEVELS.field("identity_status")
+    AGENCY_CREATED, AGENCY_OWN_NAME, DEFENSE_RAW, ACTIVE_COUNT, MOST_COUNT, WORK_PROGRESS, WORK_TOKEN, WORK_BRANCH_TOKEN, WORK_LEVEL, WORK_STATUS, WORK_TIME, WORK_FACTORY_USE, WORK_FACTORIES, WORK_SHARED
+    HELD_LEVEL, HELD_STATUS
 ]
-pub fn agency_reads() -> Vec<facts.kit.Field> { with_countries(AGENCY_FIELDS) }
-/// The words of the upgrade in work, and what F3's names of countries read.
-pub fn agency_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// Some columns and what the desk needs for these parts.
+fn with_desk(fields: [facts.kit.Field], parts: [facts.shared.DeskPart]) -> Vec<facts.kit.Field> {
+    let all = fields.to_vec()
+    for field in facts.shared.desk_reads(parts) { all.push(field) }
+    all
+}
+/// What an hour needs to say which country a row belongs to.
+pub const COUNTRY_PARTS: [facts.shared.DeskPart; 2] = [.Holding, .Vacant]
+pub fn agency_reads() -> Vec<facts.kit.Field> { with_desk(AGENCY_FIELDS, COUNTRY_PARTS) }
+/// The words of the upgrade in work, and the countries.
+pub fn agency_name_reads() -> Vec<facts.kit.Field> { with_desk([WORDS], [.Holding]) }
 
 /// The figures of a row: how many levels it has, its operatives and how many it may have, its defense, and of the upgrade in work the
 /// level, the days done, those it takes and those that are left.
@@ -48,21 +58,333 @@ pub const AGENCY_STATUS: u64 = 4
 pub const AGENCY_WORK_NAME: u64 = 5
 pub const AGENCY_WORK_KEY: u64 = 6
 pub const AGENCY_WORK_BRANCH: u64 = 7
+/// The ids of a row: the slot, the name that the agency was given (nothing for one that is not created), the level of its defense, and the
+/// words of the upgrade in work and of its branch by their numbers.
+const AGENCY_IDS: u64 = 5
+
+const NO_AGENCY_YET: str = "No intelligence agency yet"
+const UPGRADE_NOT_RECORDED: str = "This recording was made before the recorder kept agency upgrades"
+const RATE_NOT_RECORDED: str = "This recording was made before the recorder kept the pace of agency upgrades"
+priv const NO_UPGRADE: str = "No agency upgrade is in progress at this hour"
+priv const NOT_IDENTIFIED: str = "The upgrade in progress could not be identified"
+priv const UPGRADE_KEY_MISSING: str = "The upgrade in progress has no recorded name"
+priv const UPGRADE_LEVEL_MISSING: str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not"
+priv const UPGRADE_TIME_MISSING: str = "This country's agency upgrade time could not be read at this hour"
+priv const FACTORY_USE_MISSING: str = "This country's civilian factory use could not be read at this hour"
+priv const AVAILABLE_MISSING: str = "This country's civilian factories free for projects could not be read at this hour"
+priv const SHARED_MISSING: str = "The faction intelligence sharing that speeds the upgrade was not readable at this hour"
+priv const DAYS_LEFT_RANGE: str = "The upgrade's days left are out of the range the game computes in"
+priv const BLOCKED: str = "The upgrade makes no progress because the country has none of the civilian factories it needs, which the game shows as blocked"
+priv const AGENCIES_UNPLACED: str = "Some intelligence agencies could not be placed on a country at this hour"
+priv const NAME_NOT_RECORDED: str = "The agency name was not recorded at this hour"
+priv const NAME_NOT_TEXT: str = "The stored agency name has bytes that are not text"
+priv const NAME_CONTROL_CODE: str = "This agency's name holds characters that cannot be shown"
+priv const NAME_BLANK: str = "The agency has no recorded name at this hour"
+priv const UNAUTHENTICATED: str = "Acquired agency levels contain unauthenticated identities"
+priv const BAD_ORDINALS: str = "Acquired agency list has missing or repeated ordinals"
+priv const DEFENSE_KEY: str = "AGENCY_DEFENSE_LEVEL"
+priv const DEFENSE_UNNAMED: str = "The recording's names do not hold how the game writes a defense level"
+priv const DEFENSE_UNREAD: str = "The game's defense level text could not be read from the recording"
+/// Stands for the level while the words around it are looked for.
+priv const DEFENSE_MARKER: str = "\u{e000}"
+priv const DEFENSE_NOT_RECORDED: str = "Counter-intelligence level was not recorded at this hour"
+priv const DEFENSE_BLANK: str = "The game wrote this agency's defense level as blank text"
+priv const ACTIVE_NOT_RECORDED: str = "Active operative count was not recorded at this hour"
+priv const MOST_NOT_RECORDED: str = "Maximum operative count was not recorded at this hour"
+priv const UPGRADE_DAYS_UNREAD: str = "The game's agency upgrade time could not be read from the recording's game content"
+priv const SHARING_UNREAD: str = "The game's faction intelligence sharing bonus could not be read from the recording's game content"
+/// How the recorder says whether it knows an upgrade: the first is known, of the second there is none.
+const IDENTIFIED: i64 = 0
+priv const NO_IDENTITY: i64 = 1
 
 /// Why the hour cannot be told, or nothing: who holds a slot first, then the agencies.
-pub fn agencies_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+pub fn agencies_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if countries_refused(tables) is .Some(why) { return .Some(why) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.INTELLIGENCE_AGENCIES)
+    if table.complete() { .None } else { .Some(table.stand.refused("Intelligence agencies are")) }
+}
 /// A frame: one pass over the agencies and over the levels that they hold, and only in an hour in which one of the two tables moved.
 /// The define and the sharing bonus are asked once for the answer.
-pub fn agencies(_tables: facts.kit.Tables, _at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
-/// A frame: only rows that came into sight or whose ids changed (`facts.kit.NameBook`).
-pub fn agency_names(_tables: facts.kit.Tables, _answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// `GER#1`: the tag and the slot.
-pub fn agency_key(_holding: facts.kit.Holding, _key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn agencies(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    if agencies_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, AGENCY_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, AGENCY_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.INTELLIGENCE_AGENCIES)
+    let places = Places.at(tables.at(facts.kit.TAG_HOLDERS))
+    let pace = Pace.read()
+    let slots: Vec<u32> = []
+    for row in table.rows() { for slot in places.slots_of(table.key(row).low.to_u32()) { slots.push(slot) } }
+    slots.sort()
+    slots.dedup()
+    for slot in slots {
+        let .Some(row) = agency_in(table, places, slot) else { continue }
+        if !is_standing(desk, slot) { continue }
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        push_agency(tables.at(facts.kit.AGENCY_UPGRADE_LEVELS), table, pace, slot, row, mut answer)
+    }
+    let unplaced = agencies_unplaced(table, places)
+    answer.population.unplaced = unplaced
+    if desk.holding().unplaced() is .Some(_) { answer.population.refused = .Some(value.Reason.of(AGENCIES_UNPLACED)) }
+    answer
+}
+/// The agency that a slot shows: that of its first country with a created one, or of its first with any.
+priv fn agency_in(table: facts.kit.TableAt, places: Places, slot: u32) -> Option<u32> {
+    let other: Option<u32> = .None
+    for id in places.ids_of(slot) {
+        let .Some(row) = table.find(0, id.to_u64()) else { continue }
+        if has_agency(table, row) { return .Some(row) }
+        if other is .None { other = .Some(row) }
+    }
+    other
+}
+priv fn has_agency(table: facts.kit.TableAt, row: u32) -> bool { (table.number(AGENCY_CREATED, row) ?? 0) != 0 }
+/// Created agencies that no slot shows: those of countries without one, and all but one where a slot has several.
+priv fn agencies_unplaced(table: facts.kit.TableAt, places: Places) -> u32 {
+    let unplaced: u32 = 0
+    let shown: Vec<u32> = []
+    for row in table.rows() {
+        if !has_agency(table, row) { continue }
+        let slots = places.slots_of(table.key(row).low.to_u32())
+        if slots.is_empty() { unplaced += 1 }
+        for slot in slots { shown.push(slot) }
+    }
+    shown.sort()
+    for at in 1..std.num.max(shown.len(), 1) { if shown[at] == shown[at - 1] { unplaced += 1 } }
+    unplaced
+}
+
+/// What the game's files say of how fast agencies work.
+priv struct Pace { days: Result<i32, str>, sharing: Result<i64, str> }
+priv fn Pace.read() -> Pace needs { facts.kit.Content } {
+    let days = facts.kit.Content.define("NOperatives", "AGENCY_UPGRADE_DAYS")
+    let sharing = facts.kit.Content.define_fixed5("NFactions", "FACTION_INTELLIGENCE_SHARING_BONUS")
+    Pace { days: if days is .Ok(count) { .Ok(count) } else { .Err(UPGRADE_DAYS_UNREAD.clone()) }, sharing: if sharing is .Ok(bonus) { .Ok(bonus) } else { .Err(SHARING_UNREAD.clone()) } }
+}
+
+priv fn figure_or(number: Option<i64>, missing: str) -> facts.kit.Figure { if number is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(missing) } }
+/// A number of the game that has 32 bits.
+fn number_i32(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<i64> { if table.number(field, row) is .Some(number) { .Some(number.to_i32().to_i64()) } else { .None } }
+
+priv fn push_agency(levels: facts.kit.TableAt, table: facts.kit.TableAt, pace: Pace, slot: u32, row: u32, mut answer: facts.kit.Answer) {
+    let defense = table.number(DEFENSE_RAW, row)
+    answer.push(AGENCY_LEVELS, levels_held(levels, table.key(row).low.to_u32()))
+    answer.push(AGENCY_ACTIVE, figure_or(number_i32(table, ACTIVE_COUNT, row), ACTIVE_NOT_RECORDED))
+    answer.push(AGENCY_MOST, figure_or(number_i32(table, MOST_COUNT, row), MOST_NOT_RECORDED))
+    answer.push(AGENCY_DEFENSE, figure_or(defense, DEFENSE_NOT_RECORDED))
+    answer.ids.push(.Number(slot.to_u64()))
+    let named: facts.kit.NameId = if has_agency(table, row) { given_name(table.bytes(AGENCY_OWN_NAME, row), mut answer) } else { .Nothing }
+    answer.ids.push(named)
+    answer.ids.push(if defense is .Some(level) { .Number(level.to_u64()) } else { .Nothing })
+    push_work(table, pace, row, mut answer)
+}
+/// How many levels of upgrades an agency holds. The game keeps a list of them; one with a hole in it says nothing.
+priv fn levels_held(levels: facts.kit.TableAt, country: u32) -> facts.kit.Figure {
+    if !levels.complete() { return facts.kit.Figure.missing(levels.refusal().why) }
+    let first = country.to_u64() << 32
+    let (sum, next): (i64, u64) = (0, 0)
+    let (is_unknown, has_hole) = (false, false)
+    for row in levels.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff }) {
+        if !levels.holds(row) { continue }
+        if (levels.number(HELD_STATUS, row) ?? 255).to_u8() != 0 { is_unknown = true }
+        if (levels.key(row).low & 0xffff_ffff) != next { has_hole = true }
+        next += 1
+        sum += std.num.max((levels.number(HELD_LEVEL, row) ?? 0).to_i32(), 0).to_i64()
+    }
+    if is_unknown { facts.kit.Figure.missing(UNAUTHENTICATED) } else if has_hole { facts.kit.Figure.missing(BAD_ORDINALS) } else { .Known(sum) }
+}
+
+/// The figures and ids of the upgrade in work, or for all of them why there is none.
+priv fn push_work(table: facts.kit.TableAt, pace: Pace, row: u32, mut answer: facts.kit.Answer) {
+    let status: Option<i64> = if table.recorded(WORK_STATUS, row) { table.number(WORK_STATUS, row) } else { .None }
+    let none: Option<(facts.kit.Remark, str)> = if !has_agency(table, row) { .Some((.NotApplicable, NO_AGENCY_YET)) } else if status is .Some(code) {
+        if code.to_u8().to_i64() == IDENTIFIED { .None } else if code.to_u8().to_i64() == NO_IDENTITY { .Some((.NotApplicable, NO_UPGRADE)) } else { .Some((.NotRecorded, NOT_IDENTIFIED)) }
+    } else { .Some((.NotRecorded, UPGRADE_NOT_RECORDED)) }
+    if none is .Some((remark, why)) {
+        let said = answer.say(remark, value.Reason.of(why))
+        for column in AGENCY_WORK_LEVEL..=AGENCY_WORK_LEFT { answer.push_said(column, 0, said) }
+        answer.ids.push(.Said(said))
+        answer.ids.push(.Said(said))
+        return
+    }
+    let done = table.number(WORK_PROGRESS, row)
+    let cost: Result<i64, str> = pace.cost(table.number(WORK_TIME, row))
+    answer.push(AGENCY_WORK_LEVEL, figure_or(number_i32(table, WORK_LEVEL, row), UPGRADE_LEVEL_MISSING))
+    answer.push(AGENCY_WORK_DONE, figure_or(done, UPGRADE_NOT_RECORDED))
+    answer.push(AGENCY_WORK_COST, match cost { .Ok(days) => .Known(days), .Err(why) => facts.kit.Figure.missing(why) })
+    answer.push(AGENCY_WORK_LEFT, days_left(cost, done, pace.daily_rate(table, row)))
+    for field in [WORK_TOKEN, WORK_BRANCH_TOKEN] {
+        let word: facts.kit.NameId = if table.number(field, row) is .Some(token) { .Number(token.to_u32().to_u64()) } else { .Said(answer.say(.NotRecorded, value.Reason.of(UPGRADE_KEY_MISSING))) }
+        answer.ids.push(word)
+    }
+}
+/// The days that an upgrade takes: the define, longer or shorter by the country's modifier, in whole days.
+priv fn Pace.cost(pace: Pace, time: Option<i64>) -> Result<i64, str> {
+    let days: i32 = match pace.days { .Ok(count) => count, .Err(why) => return .Err(why) }
+    let .Some(raw) = time else { return .Err(UPGRADE_TIME_MISSING.clone()) }
+    if upgrade_days(days, raw) is .Some(cost) { .Ok(cost) } else { .Err(UPGRADE_TIME_MISSING.clone()) }
+}
+fn upgrade_days(days: i32, time: i64) -> Option<i64> {
+    let factor = (try time.checked_add(100_000)).ok()?
+    let scaled = (try factor.checked_mul(days.to_i64())).ok()?
+    .Some((scaled / 100_000).to_i32().to_i64())
+}
+/// Whole factories out of hundred-thousandths, halves away from zero.
+priv fn whole_factories(raw: i64) -> i64 {
+    let (whole, part) = (raw / 100_000, raw % 100_000)
+    if part >= 50_000 { whole + 1 } else if part <= -50_000 { whole - 1 } else { whole }
+}
+/// How much of a day's work gets done in a day, in hundred-thousandths: more with intelligence that a faction shares, less with fewer free
+/// factories than the work needs.
+pub fn upgrade_daily_rate(factory_use: i64, available: i32, shared_slots: i32, sharing_bonus: i64) -> Option<i64> {
+    let needed = std.num.max(whole_factories(factory_use).to_i32(), 0).to_i64()
+    let share: i64 = 100_000
+    if needed != 0 && available.to_i64() < needed { share = (try available.to_i64().checked_mul(10_000_000_000)).ok()? / (needed * 100_000) }
+    let bonus = (try shared_slots.to_i64().checked_mul(sharing_bonus)).ok()?
+    let factor = (try bonus.checked_add(100_000)).ok()?
+    let rate = (try factor.checked_mul(share)).ok()?
+    .Some(rate / 100_000)
+}
+priv fn Pace.daily_rate(pace: Pace, table: facts.kit.TableAt, row: u32) -> Result<i64, str> {
+    for field in [WORK_FACTORY_USE, WORK_FACTORIES, WORK_SHARED] { if !table.recorded(field, row) { return .Err(RATE_NOT_RECORDED.clone()) } }
+    let .Some(factory_use) = table.number(WORK_FACTORY_USE, row) else { return .Err(FACTORY_USE_MISSING.clone()) }
+    let .Some(available) = table.number(WORK_FACTORIES, row) else { return .Err(AVAILABLE_MISSING.clone()) }
+    let .Some(shared) = table.number(WORK_SHARED, row) else { return .Err(SHARED_MISSING.clone()) }
+    let bonus: i64 = 0
+    if shared.to_i32() != 0 { match pace.sharing { .Ok(own) => bonus = own, .Err(why) => return .Err(why) } }
+    if upgrade_daily_rate(factory_use, available.to_i32(), shared.to_i32(), bonus) is .Some(rate) { .Ok(rate) } else { .Err(DAYS_LEFT_RANGE.clone()) }
+}
+/// The whole days that are left, as the agency screen works them out.
+priv fn days_left(cost: Result<i64, str>, done: Option<i64>, rate: Result<i64, str>) -> facts.kit.Figure {
+    let days: i64 = match cost { .Ok(whole) => whole, .Err(why) => return facts.kit.Figure.missing(why) }
+    let a_day: i64 = match rate { .Ok(own) => own, .Err(why) => return facts.kit.Figure.missing(why) }
+    let .Some(progress) = done else { return facts.kit.Figure.missing(UPGRADE_NOT_RECORDED) }
+    if a_day == 0 { return .None { remark: .NotApplicable, why: BLOCKED.clone() } }
+    if upgrade_days_left(days, progress, a_day) is .Some(left) { .Known(left) } else { facts.kit.Figure.missing(DAYS_LEFT_RANGE) }
+}
+fn upgrade_days_left(cost: i64, done: i64, rate: i64) -> Option<i64> {
+    let whole = (try cost.checked_mul(100_000)).ok()?
+    let left = (try whole.checked_sub(done)).ok()?
+    let scaled = (try left.checked_mul(100_000)).ok()?
+    if rate == 0 || (scaled == std.i64.MIN && rate == -1) { return .None }
+    .Some((scaled / rate / 100_000).to_i32().to_i64())
+}
+
+/// The name that a player or the game gave the agency: up to its first zero, without colours, pictures and the like.
+priv fn given_name(raw: Option<[u8]>, mut answer: facts.kit.Answer) -> facts.kit.NameId {
+    let .Some(bytes) = raw else { return .Said(answer.say(.NotRecorded, value.Reason.of(NAME_NOT_RECORDED))) }
+    match plain_name(bytes) {
+        .Ok(text) => answer.word(text)
+        .Err(why) => .Said(answer.say(.NotRecorded, value.Reason.of(why)))
+    }
+}
+fn plain_name(bytes: [u8]) -> Result<str, str> {
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    let .Ok(text) = try std.text.from_utf8_slice(bytes[0..end]) else { return .Err(NAME_NOT_TEXT.clone()) }
+    match without_marks(text) {
+        .Ok(clean) => if (try value.Text.of(clean)) is .Ok(_) { .Ok(clean) } else { .Err(NAME_BLANK.clone()) }
+        .Err(_) => .Err(NAME_CONTROL_CODE.clone())
+    }
+}
+
+/// How the game writes a level of defense: what stands before and behind the level, and both together as a heading.
+priv struct DefenseWords { before: str, behind: str, heading: str }
+priv fn DefenseWords.read() -> Result<DefenseWords, str> needs { facts.kit.Content } {
+    if !facts.kit.Content.declares_text(DEFENSE_KEY) {
+        match facts.shared.text_found(DEFENSE_KEY, []) {
+            .Ok(.Some(_)) => {}
+            .Ok(.None) => return .Err(DEFENSE_UNNAMED.clone())
+            .Err(why) => return .Err(why)
+        }
+    }
+    let text: str = match facts.shared.text_found(DEFENSE_KEY, [facts.rules.Fill { name: "LEVEL", with: .Text(DEFENSE_MARKER.clone()) }]) {
+        .Ok(.Some(held)) => held
+        .Ok(.None) => return .Err(DEFENSE_UNNAMED.clone())
+        .Err(why) => return .Err(why)
+    }
+    if text.count(DEFENSE_MARKER) != 1 { return .Err(DEFENSE_UNREAD.clone()) }
+    let at = text.find(DEFENSE_MARKER) ?? 0
+    let (before, behind): (str, str) = (text[0..at].clone(), text[at + DEFENSE_MARKER.len()..text.len()].clone())
+    let heading = heading_of_words("$before$behind")
+    if heading.is_empty() { .Err(DEFENSE_UNREAD.clone()) } else { .Ok(DefenseWords { before, behind, heading }) }
+}
+/// Without spaces and colons at its ends, the wide colon of Chinese and Japanese texts too.
+fn heading_of_words(text: str) -> str {
+    let left: str = text.clone()
+    loop {
+        let next: str = game.text.trim(left).clone()
+        for colon in [":", "\u{ff1a}"] {
+            if next.starts_with(colon) { next = next[colon.len()..next.len()].clone() }
+            if next.ends_with(colon) { next = next[0..next.len() - colon.len()].clone() }
+        }
+        if next == left { return next }
+        left = next
+    }
+}
+priv fn DefenseWords.level(words: DefenseWords, raw: i64) -> Result<str, str> needs { facts.kit.Content } {
+    let text: str = match facts.shared.text_found(DEFENSE_KEY, [facts.rules.Fill { name: "LEVEL", with: .Fixed5(raw) }]) {
+        .Ok(.Some(held)) => held
+        .Ok(.None) => return .Err(DEFENSE_UNNAMED.clone())
+        .Err(why) => return .Err(why)
+    }
+    if !text.starts_with(words.before) { return .Err(DEFENSE_UNREAD.clone()) }
+    let rest: str = text[words.before.len()..text.len()].clone()
+    if rest.ends_with(words.behind) { .Ok(rest[0..rest.len() - words.behind.len()].clone()) } else { .Err(DEFENSE_UNREAD.clone()) }
+}
 /// What the column `defense` is called: the game's own words around a level, `AGENCY_DEFENSE_LEVEL` without the level, or
 /// "Counter-Intelligence" when they cannot be read. It holds for the whole recording.
-pub fn agency_defense_label() -> str needs { facts.kit.Content } { sys.missing() }
+pub fn agency_defense_label() -> str needs { facts.kit.Content } { match DefenseWords.read() { .Ok(words) => words.heading, .Err(_) => "Counter-Intelligence" } }
+
+/// A frame: only rows that came into sight or whose ids changed (`facts.kit.NameBook`).
+pub fn agency_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(8, 1, 1, 0)
+    let words = DefenseWords.read()
+    for row in rows {
+        let at = row.to_u64() * AGENCY_IDS
+        let slot = (number_of_id(answer.ids[at]) ?? 0).to_u32()
+        facts.shared.name_country(desk, .Some(slot), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names)
+        if is_created(answer, row.to_u64()) {
+            names.texts[AGENCY_NAME].push(text_of_id(answer, answer.ids[at + 1], NAME_BLANK))
+            names.texts[AGENCY_STATUS].push(.None)
+        } else {
+            names.texts[AGENCY_NAME].push(.Some(facts.kit.text_of("AGENCY_NAME")))
+            names.texts[AGENCY_STATUS].push(.Some(known_text("Not created", "")))
+        }
+        names.texts[AGENCY_DEFENSE_WORDS].push(.Some(defense_text(words, answer.ids[at + 2])))
+        name_work(tables, answer, at + 3, mut names)
+    }
+    names
+}
+priv fn defense_text(words: Result<DefenseWords, str>, id: facts.kit.NameId) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Number(raw) = id else { return value.not_recorded(value.Reason.of(DEFENSE_NOT_RECORDED)) }
+    match words {
+        .Ok(own) => match own.level(raw.to_i64()) { .Ok(text) => known_text(text, DEFENSE_BLANK), .Err(why) => value.not_recorded(value.Reason.of(why)) }
+        .Err(why) => value.not_recorded(value.Reason.of(why))
+    }
+}
+priv fn name_work(tables: facts.kit.Tables, answer: facts.kit.Answer, at: u64, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    if answer.ids[at] is .Said(place) {
+        names.texts[AGENCY_WORK_NAME].push(.Some(text_said(answer, place)))
+        names.texts[AGENCY_WORK_KEY].push(.Some(text_said(answer, place)))
+    } else {
+        let key = spelled_upgrade(tables, answer.ids[at])
+        let name: value.Value<value.Text> = if key is .Known(word) { facts.kit.text_of(word.text()) } else { key }
+        names.texts[AGENCY_WORK_NAME].push(.Some(name))
+        names.texts[AGENCY_WORK_KEY].push(.Some(key))
+    }
+    let branch: value.Value<value.Text> = if answer.ids[at + 1] is .Said(place) { text_said(answer, place) } else { spelled_upgrade(tables, answer.ids[at + 1]) }
+    names.texts[AGENCY_WORK_BRANCH].push(.Some(branch))
+}
+priv fn spelled_upgrade(tables: facts.kit.Tables, id: facts.kit.NameId) -> value.Value<value.Text> {
+    match facts.shared.spelling(tables, (number_of_id(id) ?? 0).to_u32()) {
+        .Ok(.Some(word)) => known_text(word, UPGRADE_KEY_MISSING)
+        .Ok(.None) => value.not_recorded(value.Reason.of(UPGRADE_KEY_MISSING))
+        .Err(why) => value.not_recorded(value.Reason.of(why))
+    }
+}
+/// `GER#1`: the tag and the slot.
+pub fn agency_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { facts.shared.country_key(holding, key.high.to_u32()) }
 /// Whether the row has an agency that was created.
-pub fn is_created(_answer: facts.kit.Answer, _row: u64) -> bool { sys.missing() }
+pub fn is_created(answer: facts.kit.Answer, row: u64) -> bool { answer.ids[row * AGENCY_IDS + 1] != .Nothing }
 
 pub fn agencies_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
@@ -102,11 +424,46 @@ pub const DEFINITION_BRANCH: u64 = 0
 pub const DEFINITION_BRANCH_NAME: u64 = 1
 pub const DEFINITION_UPGRADE: u64 = 2
 pub const DEFINITION_NAME: u64 = 3
+/// The ids of a row: the words of the branch and the upgrade, the key of the name, and the picture.
+const DEFINITION_IDS: u64 = 4
+priv const DEFINITION_UNNAMED: str = "This upgrade has no name in the recording's game content"
 /// Nothing in a frame: a row for each upgrade of the game's files, once for each run.
-pub fn upgrade_definitions(_at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
-pub fn definition_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn upgrade_definitions(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let branches: Vec<facts.rules.AgencyBranch> = match facts.kit.Content.agency_upgrades() { .Ok(held) => held, .Err(why) => return facts.kit.Answer.refused(at, DEFINITION_DECIMALS, value.missing.Missing.whole(why)) }
+    let answer = facts.kit.Answer.new(at, DEFINITION_DECIMALS)
+    let order: u64 = 0
+    for branch in branches {
+        for upgrade in branch.upgrades {
+            answer.keys.push(facts.kit.RowKey { high: 0, low: order })
+            answer.push(DEFINITION_LEVELS, .Known(upgrade.levels.to_i64()))
+            answer.push(DEFINITION_ORDER, .Known(order.to_i64()))
+            for text in [branch.key.clone(), upgrade.key.clone(), upgrade.name_key.clone(), upgrade.sprite.clone()] {
+                let word = answer.word(text)
+                answer.ids.push(word)
+            }
+            order += 1
+        }
+    }
+    answer
+}
+/// One of the words of a row.
+priv fn definition_word(answer: facts.kit.Answer, row: u64, what: u64) -> view str { if answer.ids[row * DEFINITION_IDS + what] is .Word(place) { answer.words[place.to_u64()] } else { "" } }
+pub fn definition_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(4, 1)
+    for row in rows {
+        let at = row.to_u64()
+        let name = facts.kit.text_of(definition_word(answer, at, 2))
+        let short: str = if name.measured() is .Some(text) { text.text().clone() } else { definition_word(answer, at, 1).clone() }
+        names.texts[DEFINITION_BRANCH].push(.Some(known_text(definition_word(answer, at, 0), DEFINITION_UNNAMED)))
+        names.texts[DEFINITION_BRANCH_NAME].push(.Some(facts.kit.text_of(definition_word(answer, at, 0))))
+        names.texts[DEFINITION_UPGRADE].push(.Some(known_text(definition_word(answer, at, 1), DEFINITION_UNNAMED)))
+        names.texts[DEFINITION_NAME].push(.Some(name))
+        names.arts[0].push(.Some(facts.kit.Art.sprite(definition_word(answer, at, 3), short)))
+    }
+    names
+}
 /// `branch_defense/upgrade_passive_defense`: both words, which the answer holds.
-pub fn definition_key(_answer: facts.kit.Answer, _row: u64) -> str { sys.missing() }
+pub fn definition_key(answer: facts.kit.Answer, row: u64) -> str { "${definition_word(answer, row, 0)}/${definition_word(answer, row, 1)}" }
 
 pub fn definitions_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {

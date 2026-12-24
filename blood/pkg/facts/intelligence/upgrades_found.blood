@@ -1,61 +1,322 @@
 /// `intelligence.agency-upgrades`: every level that an agency holds, since when, and the one it works on, since when.
 ///
-/// The hour tells which levels there are; since when, no single hour tells: that is the finding `AgencyWork`. A line takes the hours along
-/// from run to run, by the words of the branch and the upgrade, because the recorder numbers words anew in every run.
+/// No single hour tells since when: that is the finding `AgencyWork`, and it tells the levels themselves as well, so an answer reads only
+/// who holds which slot. A line takes the hours along from run to run, by the words of the branch and the upgrade, because the recorder
+/// numbers words anew in every run.
 namespace facts.intelligence
 
 /// An upgrade by its words, places in `AgencyWork.texts`.
-@derive(Copy, Eq, record.rows.Value)
+@derive(Copy, Eq, Hash, record.rows.Value)
 pub struct FoundUpgrade { pub branch: u32, pub upgrade: u32 }
 /// The agency of a country held a level of an upgrade, or worked on it, from hour `first` to hour `last` (`facts.kit.STILL`: to the end of
-/// the run). `late`: the hour before `first` was not read, so it may have begun earlier. `upgrade`: a place in `AgencyWork.upgrades`.
+/// the run). `late`: the hour before `first` was not told, so it may have begun earlier. `upgrade`: a place in `AgencyWork.upgrades`.
+/// An upgrade that is in the agency's list without a level stands with level 0. Hours that nobody can tell of end nothing.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundLevel { pub country: u32, pub upgrade: u32, pub level: i32, pub first: i32, pub last: i32, pub late: bool }
+/// An entry of an agency's list that nobody can name, for the reason at a place in `texts`. `ordinal`: its place in that list.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundUnnamed { pub country: u32, pub ordinal: u32, pub level: i32, pub why: u32, pub first: i32, pub last: i32 }
 
-/// Both lists by country, upgrade, level and first hour, so that an answer looks a level up by halving.
 @derive(Eq, record.rows.Value)
 pub struct AgencyWork {
+    /// In the order of their row keys (`upgrade_hash`).
     pub upgrades: Vec<FoundUpgrade>
+    /// Both by country, upgrade, level and first hour.
     pub held: Vec<FoundLevel>
     pub works: Vec<FoundLevel>
+    /// By country, ordinal and first hour.
+    pub unnamed: Vec<FoundUnnamed>
     /// The hours in which who holds a slot, the levels, the agencies or the words were not whole.
     pub dark: Vec<facts.kit.DarkHours>
     pub texts: Vec<Vec<u8>>
 }
-pub fn AgencyWork.nothing() -> AgencyWork { AgencyWork { upgrades: [], held: [], works: [], dark: [], texts: [] } }
+pub fn AgencyWork.nothing() -> AgencyWork { AgencyWork { upgrades: [], held: [], works: [], unnamed: [], dark: [], texts: [] } }
 impl facts.sweep.Lasting for AgencyWork {
     fn name() -> str { "agency-work" }
     fn version() -> u32 { 1 }
-    fn is_sound(_found: AgencyWork, _first: i32, _through: i32) -> bool { sys.missing() }
+    fn is_sound(found: AgencyWork, first: i32, through: i32) -> bool {
+        let (texts, upgrades) = (found.texts.len(), found.upgrades.len())
+        found.upgrades.all({ one => one.branch.to_u64() < texts && one.upgrade.to_u64() < texts })
+            && found.held.all({ one => one.upgrade.to_u64() < upgrades && are_hours(one.first, one.last, first, through) })
+            && found.works.all({ one => one.upgrade.to_u64() < upgrades && are_hours(one.first, one.last, first, through) })
+            && found.unnamed.all({ one => one.why.to_u64() < texts && are_hours(one.first, one.last, first, through) })
+            && facts.sweep.is_sound_dark(found.dark, texts, first, through)
+    }
+}
+/// Whether something lasted from an hour of the run to another, or to its end.
+fn are_hours(from: i32, to: i32, first: i32, through: i32) -> bool { first <= from && from <= to && from <= through && (to <= through || to == facts.kit.STILL) }
+
+const LEVEL_TOKEN: facts.kit.Field = facts.kit.AGENCY_UPGRADE_LEVELS.field("upgrade_token")
+const LEVEL_BRANCH: facts.kit.Field = facts.kit.AGENCY_UPGRADE_LEVELS.field("branch_token")
+const UPGRADE_FIELDS: [facts.kit.Field; 9] = [HELD_LEVEL, HELD_STATUS, LEVEL_TOKEN, LEVEL_BRANCH, WORK_STATUS, WORK_TOKEN, WORK_BRANCH_TOKEN, WORK_LEVEL, WORDS]
+/// What an answer needs beside the finding: who holds a slot.
+pub fn agency_upgrade_reads() -> Vec<facts.kit.Field> { [facts.kit.TAG_HOLDERS.rows()] }
+
+const UPGRADE_UNNAMED: str = "This upgrade could not be identified"
+const UPGRADE_WORD_MISSING: str = "This upgrade's name was not recorded"
+
+/// Why the hour cannot be told: who holds a slot, the levels, the agencies, the words, in this order.
+priv fn agency_work_refused(tables: facts.kit.Tables) -> Option<str> {
+    if countries_refused(tables) is .Some(why) { return .Some(why.why) }
+    for (table, what) in [(facts.kit.AGENCY_UPGRADE_LEVELS, "Agency upgrade levels are"), (facts.kit.INTELLIGENCE_AGENCIES, "Intelligence agencies are"), (facts.kit.LEXICAL_TOKENS, "Names are")] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { return .Some(held.stand.refused(what).why) }
+    }
+    .None
 }
 
-const UPGRADE_FIELDS: [facts.kit.Field; 9] = [
-    facts.kit.AGENCY_UPGRADE_LEVELS.field("level"), facts.kit.AGENCY_UPGRADE_LEVELS.field("identity_status"), facts.kit.AGENCY_UPGRADE_LEVELS.field("upgrade_token"), facts.kit.AGENCY_UPGRADE_LEVELS.field("branch_token")
-    facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_identity_status"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_token"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_branch_token"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_level")
-    facts.kit.LEXICAL_TOKENS.field("literal")
-]
-/// What an hour needs, and the sweep as well: the same rule reads the levels in both.
-pub fn agency_upgrade_reads() -> Vec<facts.kit.Field> { with_holders(UPGRADE_FIELDS) }
+/// A word of the recording: its place among the texts of the finding, or why it has none.
+@derive(Copy, Eq)
+enum Word { At(u32), Missing(u32) }
+/// The words that a sweep asks for, each looked up once for as long as it stays what it is.
+struct WordBook { places: Map<u32, Word> }
+fn WordBook.new() -> WordBook { WordBook { places: Map.new() } }
+/// `blank`: what is said of a word that is not there.
+fn WordBook.look_up(mut book: WordBook, tables: facts.kit.Tables, token: Option<i64>, blank: str, mut texts: Vec<Vec<u8>>) -> Word {
+    let .Some(number) = token else { return .Missing(facts.sweep.place_of(mut texts, blank)) }
+    if number < 0 || number > std.u32.MAX.to_i64() { return .Missing(facts.sweep.place_of(mut texts, blank)) }
+    if book.places.get_cloned(number.to_u32()) is .Some(held) { return held }
+    let word: Word = match facts.shared.spelling(tables, number.to_u32()) {
+        .Ok(.Some(text)) => .At(facts.sweep.place_of(mut texts, text))
+        .Ok(.None) => .Missing(facts.sweep.place_of(mut texts, blank))
+        .Err(why) => .Missing(facts.sweep.place_of(mut texts, why))
+    }
+    book.places.insert(number.to_u32(), word)
+    word
+}
 
-/// The run once: only changes of the levels and of the upgrade in work, never the days of progress, which move every day.
-pub struct AgencySweep { found: AgencyWork }
-pub fn AgencySweep.new() -> AgencySweep { AgencySweep { found: AgencyWork.nothing() } }
-pub fn AgencySweep.found(mut _sweep: AgencySweep) -> AgencyWork { sys.missing() }
+/// The run once. An hour costs only the countries whose levels or agency moved in it; the days of progress, which move every day, are not read.
+pub struct AgencySweep {
+    found: AgencyWork
+    words: WordBook
+    upgrades: Map<FoundUpgrade, u32>
+    /// By country, the places in the finding of what is so now.
+    holds: Map<u32, Vec<u32>>
+    unnamed: Map<u32, Vec<u32>>
+    works: Map<u32, u32>
+    before: Before
+}
+pub fn AgencySweep.new() -> AgencySweep { AgencySweep { found: AgencyWork.nothing(), words: WordBook.new(), upgrades: Map.new(), holds: Map.new(), unnamed: Map.new(), works: Map.new(), before: .Nothing } }
+pub fn AgencySweep.found(mut sweep: AgencySweep) -> AgencyWork { std.mem.replace(mut sweep.found, AgencyWork.nothing()) }
 impl facts.sweep.Sweep for AgencySweep {
-    fn reads(_sweep: AgencySweep) -> Vec<facts.kit.Field> { agency_upgrade_reads() }
-    fn hour(mut _sweep: AgencySweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn reads(_sweep: AgencySweep) -> Vec<facts.kit.Field> {
+        let fields = UPGRADE_FIELDS.to_vec()
+        fields.push(facts.kit.TAG_HOLDERS.rows())
+        fields
+    }
+    fn hour(mut sweep: AgencySweep, mut past: facts.sweep.Past) {
+        let words_changed = forget_words(mut sweep.words.places, past)
+        let refused = agency_work_refused(past.tables)
+        let why: Option<u32> = if refused is .Some(text) { .Some(facts.sweep.place_of(mut sweep.found.texts, text)) } else { .None }
+        tell_dark(mut sweep.found.dark, past.hour, why)
+        if why is .Some(_) { sweep.before = .Untold; return }
+        let all = past.whole || sweep.before != .Told || words_changed
+        for country in sweep.countries(past, facts.kit.AGENCY_UPGRADE_LEVELS, all) { sweep.take_levels(past.tables, country, past.hour) }
+        for country in sweep.countries(past, facts.kit.INTELLIGENCE_AGENCIES, all) { sweep.take_work(past.tables, country, past.hour) }
+        sweep.before = .Told
+    }
     fn wake(_sweep: AgencySweep) -> i32 { std.i32.MAX }
     fn remembers(_sweep: AgencySweep) -> i32 { std.i32.MAX }
-    fn end(mut _sweep: AgencySweep, _through: i32) { sys.missing() }
+    fn end(mut sweep: AgencySweep, through: i32) {
+        facts.sweep.close(mut sweep.found.dark, through.saturating_add(1))
+        sweep.found.put_in_order()
+    }
+}
+/// The country of a row: the upper half of the key of a level, the lower one of an agency's.
+priv fn country_in(table: facts.kit.TableAt, row: u32, is_level: bool) -> u32 { if is_level { (table.key(row).low >> 32).to_u32() } else { table.key(row).low.to_u32() } }
+/// The countries to look at in an hour, each once, in their order: with `all` those that have or had something, else those that moved.
+priv fn AgencySweep.countries(sweep: AgencySweep, past: facts.sweep.Past, of: facts.kit.Table, all: bool) -> Vec<u32> {
+    let table: view facts.kit.TableAt = past.at(of)
+    let is_level = of.id == facts.kit.AGENCY_UPGRADE_LEVELS.id
+    let countries: Vec<u32> = []
+    if all || past.moves(of).stood {
+        for row in table.rows() { countries.push(country_in(table, row, is_level)) }
+        if is_level {
+            for country in sweep.holds.keys_view() { countries.push(country) }
+            for country in sweep.unnamed.keys_view() { countries.push(country) }
+        } else { for country in sweep.works.keys_view() { countries.push(country) } }
+    } else { for row in past.moves(of).all() { countries.push(country_in(table, row, is_level)) } }
+    countries.sort()
+    countries.dedup()
+    countries
+}
+priv fn AgencySweep.is_late(sweep: AgencySweep) -> bool { sweep.before == .Untold }
+priv fn AgencySweep.upgrade_place(mut sweep: AgencySweep, branch: u32, upgrade: u32) -> u32 {
+    let own = FoundUpgrade { branch, upgrade }
+    if sweep.upgrades.get_cloned(own) is .Some(place) { return place }
+    let place = sweep.found.upgrades.len().to_u32()
+    sweep.found.upgrades.push(own)
+    sweep.upgrades.insert(own, place)
+    place
+}
+/// An entry of an agency's list: the upgrade and the level, or with a reason one that nobody can name.
+@derive(Copy)
+priv struct Listed { upgrade: u32, level: i32, ordinal: u32, why: Option<u32> }
+/// What an agency holds. Of entries for the same upgrade the first counts.
+priv fn AgencySweep.listed(mut sweep: AgencySweep, tables: facts.kit.Tables, country: u32) -> Vec<Listed> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AGENCY_UPGRADE_LEVELS)
+    let first = country.to_u64() << 32
+    let listed: Vec<Listed> = []
+    for row in table.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff }) {
+        if !table.holds(row) { continue }
+        let (ordinal, level) = (table.key(row).low.to_u32(), (table.number(HELD_LEVEL, row) ?? 0).to_i32())
+        if table.number(HELD_STATUS, row) != .Some(IDENTIFIED) {
+            let why = facts.sweep.place_of(mut sweep.found.texts, UPGRADE_UNNAMED)
+            listed.push(Listed { upgrade: 0, level, ordinal, why: .Some(why) })
+            continue
+        }
+        let branch = sweep.words.look_up(tables, table.number(LEVEL_BRANCH, row), UPGRADE_WORD_MISSING, mut sweep.found.texts)
+        let upgrade = sweep.words.look_up(tables, table.number(LEVEL_TOKEN, row), UPGRADE_WORD_MISSING, mut sweep.found.texts)
+        if branch is .At(left) && upgrade is .At(right) {
+            let place = sweep.upgrade_place(left, right)
+            if !listed.any({ one => one.why is .None && one.upgrade == place }) { listed.push(Listed { upgrade: place, level, ordinal, why: .None }) }
+        } else {
+            let why: u32 = if branch is .Missing(own) { own } else if upgrade is .Missing(own) { own } else { 0 }
+            listed.push(Listed { upgrade: 0, level, ordinal, why: .Some(why) })
+        }
+    }
+    listed
+}
+/// Whether an agency with this entry holds a level: every one up to its own, or 0 for an entry without a level.
+priv fn Listed.gives(listed: Listed, upgrade: u32, level: i32) -> bool { listed.why is .None && listed.upgrade == upgrade && (if listed.level > 0 { level >= 1 && level <= listed.level } else { level == 0 }) }
+priv fn AgencySweep.take_levels(mut sweep: AgencySweep, tables: facts.kit.Tables, country: u32, hour: i32) {
+    let listed = sweep.listed(tables, country)
+    let late = sweep.is_late()
+    let holds: Vec<u32> = []
+    let held_before: Vec<u32> = sweep.holds.remove(country) ?? []
+    for place in held_before {
+        let one = sweep.found.held[place.to_u64()]
+        if listed.any({ entry => entry.gives(one.upgrade, one.level) }) { holds.push(place) } else { sweep.found.held[place.to_u64()].last = hour.saturating_sub(1) }
+    }
+    let kept = holds.len()
+    for entry in listed {
+        if entry.why is .Some(_) { continue }
+        let lowest: i32 = if entry.level > 0 { 1 } else { 0 }
+        for level in lowest..=std.num.max(entry.level, 0) {
+            let is_held = false
+            for place in holds.view_of()[0..kept] { if sweep.found.held[place.to_u64()].upgrade == entry.upgrade && sweep.found.held[place.to_u64()].level == level { is_held = true } }
+            if is_held { continue }
+            holds.push(sweep.found.held.len().to_u32())
+            sweep.found.held.push(FoundLevel { country, upgrade: entry.upgrade, level, first: hour, last: facts.kit.STILL, late })
+        }
+    }
+    if !holds.is_empty() { sweep.holds.insert(country, holds) }
+    let unnamed: Vec<u32> = []
+    let unnamed_before: Vec<u32> = sweep.unnamed.remove(country) ?? []
+    for place in unnamed_before {
+        let one = sweep.found.unnamed[place.to_u64()]
+        if listed.any({ entry => entry.ordinal == one.ordinal && entry.level == one.level && entry.why == .Some(one.why) }) { unnamed.push(place) } else { sweep.found.unnamed[place.to_u64()].last = hour.saturating_sub(1) }
+    }
+    let known = unnamed.len()
+    for entry in listed {
+        let .Some(why) = entry.why else { continue }
+        let is_known = false
+        for place in unnamed.view_of()[0..known] { if sweep.found.unnamed[place.to_u64()].ordinal == entry.ordinal { is_known = true } }
+        if is_known { continue }
+        unnamed.push(sweep.found.unnamed.len().to_u32())
+        sweep.found.unnamed.push(FoundUnnamed { country, ordinal: entry.ordinal, level: entry.level, why, first: hour, last: facts.kit.STILL })
+    }
+    if !unnamed.is_empty() { sweep.unnamed.insert(country, unnamed) }
+}
+/// The upgrade that an agency works on, and the level it will reach.
+priv fn AgencySweep.worked(mut sweep: AgencySweep, tables: facts.kit.Tables, country: u32) -> Option<(u32, i32)> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.INTELLIGENCE_AGENCIES)
+    let row = table.find(0, country.to_u64())?
+    if !table.recorded(WORK_STATUS, row) || table.number(WORK_STATUS, row) != .Some(IDENTIFIED) { return .None }
+    let level = table.small_number(WORK_LEVEL, row)?
+    let branch = sweep.words.look_up(tables, table.number(WORK_BRANCH_TOKEN, row), UPGRADE_WORD_MISSING, mut sweep.found.texts)
+    let upgrade = sweep.words.look_up(tables, table.number(WORK_TOKEN, row), UPGRADE_WORD_MISSING, mut sweep.found.texts)
+    if branch is .At(left) && upgrade is .At(right) { .Some((sweep.upgrade_place(left, right), level)) } else { .None }
+}
+priv fn AgencySweep.take_work(mut sweep: AgencySweep, tables: facts.kit.Tables, country: u32, hour: i32) {
+    let now = sweep.worked(tables, country)
+    if sweep.works.get_cloned(country) is .Some(place) {
+        let held = sweep.found.works[place.to_u64()]
+        if now == .Some((held.upgrade, held.level)) { return }
+        sweep.found.works[place.to_u64()].last = hour.saturating_sub(1)
+        let _ = sweep.works.remove(country)
+    }
+    let .Some((upgrade, level)) = now else { return }
+    let late = sweep.is_late()
+    sweep.works.insert(country, sweep.found.works.len().to_u32())
+    sweep.found.works.push(FoundLevel { country, upgrade, level, first: hour, last: facts.kit.STILL, late })
 }
 
-/// What a line brings into a run: since when each agency had held its levels and worked, at the hour that is handed over. `from`: the first
-/// hour of the run that counts on top. `joined`: no hour was missed before it.
-pub struct AgencyEntry { from: i32, joined: bool, held: Vec<FoundLevel>, works: Vec<FoundLevel>, upgrades: Vec<(str, str)> }
+/// Stands for the entries that nobody can name, behind all upgrades of their country.
+priv const UNNAMED: u64 = 1 << 63
+/// The number by which the row of an upgrade is known, whatever numbers the words have in a run: 63 bits of FNV-1a over both words.
+@overflow(wrap)
+pub fn upgrade_hash(branch: [u8], upgrade: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in branch { hash = (hash ^ byte.to_u64()) * 0x0100_0000_01b3 }
+    hash = hash * 0x0100_0000_01b3
+    for byte in upgrade { hash = (hash ^ byte.to_u64()) * 0x0100_0000_01b3 }
+    hash & ~UNNAMED
+}
+priv fn AgencyWork.hashes(found: AgencyWork) -> Vec<u64> { [upgrade_hash(found.texts[one.branch.to_u64()], found.texts[one.upgrade.to_u64()]) for one in found.upgrades] }
+priv fn AgencyWork.put_in_order(mut found: AgencyWork) {
+    let hashes = found.hashes()
+    let order: Vec<u32> = [at.to_u32() for at in 0..hashes.len()]
+    order.sort_by_key { at => hashes[at.to_u64()] }
+    let places: Vec<u32> = [0u32 for _ in 0..order.len()]
+    for at in 0..order.len() { places[order[at].to_u64()] = at.to_u32() }
+    found.upgrades = [found.upgrades[at.to_u64()] for at in order]
+    for one in mut found.held { one.upgrade = places[one.upgrade.to_u64()] }
+    for one in mut found.works { one.upgrade = places[one.upgrade.to_u64()] }
+    found.held.sort_by_key { one => (one.country, one.upgrade, one.level, one.first) }
+    found.works.sort_by_key { one => (one.country, one.upgrade, one.level, one.first) }
+    found.unnamed.sort_by_key { one => (one.country, one.ordinal, one.first) }
+}
+
+/// A level that an agency held, or worked on, when a line came into a run. `upgrade`: a place in `AgencyEntry.upgrades`.
+@derive(Copy, Eq)
+priv struct KeptLevel { country: u32, upgrade: u32, level: i32, since: Since }
+/// What a line brings into a run: since when each agency had held its levels and worked, at the hour that is handed over.
+pub struct AgencyEntry {
+    /// The first hour of the run that counts on top.
+    from: i32
+    before: Before
+    /// Both by country, upgrade and level.
+    held: Vec<KeptLevel>
+    works: Vec<KeptLevel>
+    /// The words of the upgrades of `held` and `works`.
+    upgrades: Vec<(Vec<u8>, Vec<u8>)>
+    /// By upgrade of the run's finding: its place in `upgrades`, or `NOWHERE_BEFORE`.
+    places: Vec<u32>
+}
+priv const NOWHERE_BEFORE: u32 = std.u32.MAX
 /// What a line has in a run that nothing is taken into.
-pub fn AgencyEntry.first(_from: i32) -> AgencyEntry { sys.missing() }
-/// `found`: of the run that the line leaves. An hour of a load that was read again counts as the new run read it.
-pub fn AgencyEntry.handed_on(_before: AgencyEntry, _found: AgencyWork, _over: facts.kit.Handover) -> AgencyEntry { sys.missing() }
+pub fn AgencyEntry.first(from: i32) -> AgencyEntry { AgencyEntry { from, before: .Nothing, held: [], works: [], upgrades: [], places: [] } }
+/// `found`: of the run that the line leaves; `next`: of the one it enters. An hour of a load that was read again counts as the new run read it.
+pub fn AgencyEntry.handed_on(before: AgencyEntry, found: AgencyWork, next: AgencyWork, over: facts.kit.Handover) -> AgencyEntry {
+    let hour = over.at.hour
+    let start = lit_from(found.dark, before.from)
+    let entry = AgencyEntry.first(over.from)
+    entry.before = if over.joined && dark_at(found.dark, hour) is .None { .Told } else { .Untold }
+    if start > hour {
+        // Nothing of the run could be told yet, so what was known before is still all that is.
+        entry.held = before.held.clone()
+        entry.works = before.works.clone()
+        entry.upgrades = before.upgrades.clone()
+    } else {
+        entry.upgrades = [(found.texts[one.branch.to_u64()].clone(), found.texts[one.upgrade.to_u64()].clone()) for one in found.upgrades]
+        for one in found.held { if one.first <= hour && hour <= one.last { entry.held.push(KeptLevel { country: one.country, upgrade: one.upgrade, level: one.level, since: before.since(before.held, one, start) }) } }
+        for one in found.works { if one.first <= hour && hour <= one.last { entry.works.push(KeptLevel { country: one.country, upgrade: one.upgrade, level: one.level, since: before.since(before.works, one, start) }) } }
+    }
+    for own in next.upgrades { entry.places.push((entry.upgrades.find_index({ held => held.0 == next.texts[own.branch.to_u64()] && held.1 == next.texts[own.upgrade.to_u64()] }) ?? NOWHERE_BEFORE.to_u64()).to_u32()) }
+    entry
+}
+/// Since when something of the run was so. `start`: the first hour of the run that could be told.
+priv fn AgencyEntry.since(entry: AgencyEntry, kept: [KeptLevel], one: FoundLevel, start: i32) -> Since {
+    if one.first > start { return Since { hour: one.first, late: one.late } }
+    let place: u32 = if one.upgrade.to_u64() < entry.places.len() { entry.places[one.upgrade.to_u64()] } else { NOWHERE_BEFORE }
+    if place != NOWHERE_BEFORE {
+        let key = (one.country, place, one.level)
+        let at = kept.partition_point({ held => (held.country, held.upgrade, held.level) < key })
+        if at < kept.len() && (kept[at].country, kept[at].upgrade, kept[at].level) == key { return kept[at].since }
+    }
+    Since { hour: start, late: start > entry.from || entry.before == .Untold }
+}
 
 /// The figures of a row: the country's slot, the level, the hour at which it was reached and the one at which work on it began.
 pub const UPGRADE_SLOT: u64 = 0
@@ -63,19 +324,160 @@ pub const UPGRADE_LEVEL: u64 = 1
 pub const UPGRADE_REACHED: u64 = 2
 pub const UPGRADE_STARTED: u64 = 3
 const UPGRADE_DECIMALS: [u8; 4] = [0, 0, 0, 0]
-/// The texts: the words of the branch and of the upgrade, as the recording has them. The game's files are not asked.
+/// The texts: the words of the branch and of the upgrade, as the recording has them. The game's files are not asked. They are the ids too.
 pub const UPGRADE_BRANCH_WORD: u64 = 0
 pub const UPGRADE_WORD: u64 = 1
+const UPGRADE_IDS: u64 = 2
+const LEVEL_SEEN_LATE: str = "Held when the recording first read it, after an hour it did not read, and the game keeps no date for when a level was reached, so it was reached no later than this"
+const WORK_SEEN_LATE: str = "Already under way when the recording first read it, after an hour it did not read, and the game keeps no date for when an upgrade was started, so it was started no later than this"
+/// Why a level that the agency works on has no hour at which it was reached. The view of the upgrades asks for it.
+pub const NOT_REACHED: str = "The agency is working toward this level and has not reached it"
+const NOT_WORKED: str = "The agency holds this level; the hour work began is kept only while a level is worked toward"
+priv const UPGRADES_UNPLACED: str = "Some agency upgrades could not be placed on a country at this hour"
 
-/// Why the hour cannot be told: who holds a slot, the levels, the agencies, the words, in this order.
-pub fn agency_upgrades_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
-/// A frame: a row for each level of all agencies, with one search in the finding each, and only in an hour in which a level or the upgrade
-/// in work moved. A row's key: the slot times 2^32 and the level in `high`, the hash of both words in `low`, as the Rust app has it, because
-/// the words' numbers change from run to run.
-pub fn agency_upgrades(_tables: facts.kit.Tables, _at: record.file.RunHour, _found: AgencyWork, _before: AgencyEntry) -> facts.kit.Answer { sys.missing() }
-pub fn agency_upgrade_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names { sys.missing() }
+/// A frame: a row for each level of all agencies, with one search in what the line brought for each that the run began with, and only in an
+/// hour in which a level or an upgrade in work changed or a slot changed hands. A row's key: the slot times 2^32 and the level in `high`, the
+/// hash of both words in `low`, as the Rust app has it, because the words' numbers change from run to run.
+pub fn agency_upgrades(tables: facts.kit.Tables, at: record.file.RunHour, found: AgencyWork, before: AgencyEntry) -> facts.kit.Answer {
+    let hour = at.hour
+    let held = record.hour.Held.EVER
+    cut_by_dark(mut held, found.dark, hour)
+    let refusal: Option<value.missing.Missing> = if countries_refused(tables) is .Some(why) { .Some(why) } else if dark_at(found.dark, hour) is .Some(place) { .Some(missing_of(std.text.from_utf8_lossy(found.texts[place.to_u64()]))) } else { .None }
+    if refusal is .Some(why) {
+        let none = facts.kit.Answer.refused(at, UPGRADE_DECIMALS, why)
+        none.held = held
+        return none
+    }
+    let answer = facts.kit.Answer.new(at, UPGRADE_DECIMALS)
+    let rows = Rows { answer: move answer, places: Places.at(tables.at(facts.kit.TAG_HOLDERS)), hashes: found.hashes(), words: [Option<(facts.kit.NameId, facts.kit.NameId)>.None for _ in found.upgrades], country: .None, slot: .None, unplaced: 0, last: .None }
+    let not_worked = rows.answer.say(.NotApplicable, value.Reason.of(NOT_WORKED))
+    let not_reached = rows.answer.say(.NotApplicable, value.Reason.of(NOT_REACHED))
+    let start = lit_from(found.dark, before.from)
+    let (levels, works, unnamed) = (now_in(found.held, hour, mut held), now_in(found.works, hour, mut held), unnamed_now(found.unnamed, hour, mut held))
+    let (level, work, other): (u64, u64, u64) = (0, 0, 0)
+    // The three lists have the order of the rows, so the next row is always the first of one of them.
+    while level < levels.len() || work < works.len() || other < unnamed.len() {
+        let a: (u32, u64, i32) = if level < levels.len() { order_of_level(found.held[levels[level]]) } else { BEHIND_ALL }
+        let b: (u32, u64, i32) = if work < works.len() { order_of_level(found.works[works[work]]) } else { BEHIND_ALL }
+        let c: (u32, u64, i32) = if other < unnamed.len() { (found.unnamed[unnamed[other]].country, UNNAMED | found.unnamed[unnamed[other]].ordinal.to_u64(), 0) } else { BEHIND_ALL }
+        if level < levels.len() && a <= b && a <= c {
+            let one = found.held[levels[level]]
+            level += 1
+            if !rows.has_place(one.country, one.upgrade.to_u64()) || one.level < 1 { continue }
+            rows.put_level(found, one)
+            rows.answer.push(UPGRADE_REACHED, since_figure(before.since(before.held, one, start), LEVEL_SEEN_LATE))
+            rows.answer.push_said(UPGRADE_STARTED, 0, not_worked)
+        } else if work < works.len() && b <= c {
+            let one = found.works[works[work]]
+            work += 1
+            // One that is held already is told once.
+            let is_told = level > 0 && order_of_level(found.held[levels[level - 1]]) == b && one.level >= 1
+            if !rows.has_place_for_work(one.country) || is_told { continue }
+            rows.put_level(found, one)
+            rows.answer.push_said(UPGRADE_REACHED, 0, not_reached)
+            rows.answer.push(UPGRADE_STARTED, since_figure(before.since(before.works, one, start), WORK_SEEN_LATE))
+        } else {
+            let one = found.unnamed[unnamed[other]]
+            other += 1
+            if !rows.has_place(one.country, UNNAMED | one.ordinal.to_u64()) { continue }
+            rows.put_unnamed(found, one)
+        }
+    }
+    let Rows { answer: made, unplaced, .. } = move rows
+    made.held = held
+    note_unplaced(mut made, unplaced, UPGRADES_UNPLACED)
+    made
+}
+priv const BEHIND_ALL: (u32, u64, i32) = (std.u32.MAX, std.u64.MAX, std.i32.MAX)
+priv fn order_of_level(one: FoundLevel) -> (u32, u64, i32) { (one.country, one.upgrade.to_u64(), one.level) }
+/// The places of what was so at an hour. Whatever begins or ends beside it ends what the answer says.
+priv fn now_in(list: [FoundLevel], hour: i32, mut held: record.hour.Held) -> Vec<u64> {
+    let now: Vec<u64> = []
+    for at in 0..list.len() {
+        cut_at(mut held, hour, list[at].first)
+        if list[at].last != facts.kit.STILL { cut_at(mut held, hour, list[at].last + 1) }
+        if list[at].first <= hour && hour <= list[at].last { now.push(at) }
+    }
+    now
+}
+priv fn unnamed_now(list: [FoundUnnamed], hour: i32, mut held: record.hour.Held) -> Vec<u64> {
+    let now: Vec<u64> = []
+    for at in 0..list.len() {
+        cut_at(mut held, hour, list[at].first)
+        if list[at].last != facts.kit.STILL { cut_at(mut held, hour, list[at].last + 1) }
+        if list[at].first <= hour && hour <= list[at].last { now.push(at) }
+    }
+    now
+}
+/// The rows on their way. `last`: the upgrade that was placed or counted last, of which an agency holds several levels.
+priv struct Rows { answer: facts.kit.Answer, places: Places, hashes: Vec<u64>, words: Vec<Option<(facts.kit.NameId, facts.kit.NameId)>>, country: Option<u32>, slot: Option<u32>, unplaced: u32, last: Option<(u32, u64)> }
+priv fn Rows.go_to(mut rows: Rows, country: u32) {
+    if rows.country == .Some(country) { return }
+    rows.country = .Some(country)
+    rows.slot = rows.places.first(country)
+}
+/// Whether somebody holds the slot of a country. An upgrade of one that nobody holds is counted once, however many levels it has.
+priv fn Rows.has_place(mut rows: Rows, country: u32, upgrade: u64) -> bool {
+    rows.go_to(country)
+    let is_same = rows.last == .Some((country, upgrade))
+    rows.last = .Some((country, upgrade))
+    if rows.slot is .None && !is_same { rows.unplaced += 1 }
+    rows.slot is .Some(_)
+}
+priv fn Rows.has_place_for_work(mut rows: Rows, country: u32) -> bool {
+    rows.go_to(country)
+    if rows.slot is .None { rows.unplaced += 1 }
+    rows.slot is .Some(_)
+}
+/// The key, the slot, the level and both words of a row.
+priv fn Rows.put_level(mut rows: Rows, found: AgencyWork, one: FoundLevel) {
+    let slot = rows.slot ?? 0
+    rows.answer.keys.push(facts.kit.RowKey { high: (slot.to_u64() << 32) | one.level.to_u32().to_u64(), low: rows.hashes[one.upgrade.to_u64()] })
+    rows.answer.push(UPGRADE_SLOT, .Known(slot.to_i64()))
+    rows.answer.push(UPGRADE_LEVEL, .Known(one.level.to_i64()))
+    let (branch, upgrade) = rows.words_of(found, one.upgrade)
+    rows.answer.ids.push(branch)
+    rows.answer.ids.push(upgrade)
+}
+/// The words of an upgrade, put into the answer once.
+priv fn Rows.words_of(mut rows: Rows, found: AgencyWork, upgrade: u32) -> (facts.kit.NameId, facts.kit.NameId) {
+    if rows.words[upgrade.to_u64()] is .Some(held) { return held }
+    let own = found.upgrades[upgrade.to_u64()]
+    let branch = rows.answer.word(std.text.from_utf8_lossy(found.texts[own.branch.to_u64()]))
+    let word = rows.answer.word(std.text.from_utf8_lossy(found.texts[own.upgrade.to_u64()]))
+    rows.words[upgrade.to_u64()] = .Some((branch, word))
+    (branch, word)
+}
+priv fn Rows.put_unnamed(mut rows: Rows, found: AgencyWork, one: FoundUnnamed) {
+    let slot = rows.slot ?? 0
+    let said = rows.answer.say(.NotRecorded, value.Reason.of(std.text.from_utf8_lossy(found.texts[one.why.to_u64()])))
+    rows.answer.keys.push(facts.kit.RowKey { high: slot.to_u64() << 32, low: UNNAMED | one.ordinal.to_u64() })
+    rows.answer.push(UPGRADE_SLOT, .Known(slot.to_i64()))
+    rows.answer.push(UPGRADE_LEVEL, .Known(one.level.to_i64()))
+    rows.answer.push_said(UPGRADE_REACHED, 0, said)
+    rows.answer.push_said(UPGRADE_STARTED, 0, said)
+    rows.answer.ids.push(.Said(said))
+    rows.answer.ids.push(.Said(said))
+}
+
+pub fn agency_upgrade_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(2, 0)
+    for row in rows { for what in [UPGRADE_BRANCH_WORD, UPGRADE_WORD] { names.texts[what].push(text_of_id(answer, answer.ids[row.to_u64() * UPGRADE_IDS + what], UPGRADE_WORD_MISSING)) } }
+    names
+}
+/// The words of the branch and the upgrade of a row, or nothing for an entry that nobody can name. The view of the upgrades finds its rows
+/// by them.
+pub fn upgrade_words(answer: facts.kit.Answer, row: u64) -> Option<(view str, view str)> {
+    let .Word(branch) = answer.ids[row * UPGRADE_IDS + UPGRADE_BRANCH_WORD] else { return .None }
+    let .Word(upgrade) = answer.ids[row * UPGRADE_IDS + UPGRADE_WORD] else { return .None }
+    .Some((answer.words[branch.to_u64()], answer.words[upgrade.to_u64()]))
+}
 /// `1/branch_defense/upgrade_passive_defense/2`: the slot, both words and the level; `1/#4` where the recorder refused the identity.
-pub fn agency_upgrade_key(_answer: facts.kit.Answer, _row: u64) -> str { sys.missing() }
+pub fn agency_upgrade_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row]
+    let slot = key.high >> 32
+    if upgrade_words(answer, row) is .Some((branch, upgrade)) { "$slot/$branch/$upgrade/${key.high.to_u32().to_i32()}" } else { "$slot/#${key.low & ~UNNAMED}" }
+}
 
 pub fn agency_upgrades_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {

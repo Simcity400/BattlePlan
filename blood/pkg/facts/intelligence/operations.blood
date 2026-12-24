@@ -12,19 +12,19 @@ pub struct FoundOperation {
     /// The game's number for it.
     pub id: u64
     pub gone: bool
+    /// Both countries by their numbers.
     pub owner: u32
     pub target: u32
-    /// The kind's word, a place in `texts`; nothing when it was not recorded. `unread`: the place says why it could not be spelled.
+    /// The kind's word, a place in `texts` (`told_word`); nothing when it was not recorded.
     pub word: Option<u32>
-    pub unread: bool
-    /// In whole percent, or nothing when what it takes was not recorded.
+    /// In whole percent while it is prepared, or nothing when what it takes was not recorded.
     pub prepared: Option<i32>
     pub terminal: bool
     pub start: Option<i32>
     pub days: Option<i32>
     pub phases: Option<u32>
 }
-/// An operation that the recorder saw completed. `owner`, `target`: the slots at this hour, or why there is none.
+/// An operation that the recorder saw completed. `outcome`: its flags and its description, a place in `texts` (`told_outcome`).
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundCompletion {
     pub hour: i32
@@ -32,17 +32,11 @@ pub struct FoundCompletion {
     pub key_high: u64
     pub key_low: u64
     pub id: Option<u64>
-    pub owner: Option<u32>
+    pub owner: u32
     pub target: Option<u32>
     pub word: Option<u32>
-    pub unread: bool
     pub completed: Option<i32>
-    /// 0 no, 1 yes, 2 not recorded; anything else stands as the byte that was refused, plus 3.
-    pub bonus: i64
-    pub detected: i64
-    /// The description, a place in `texts`; with an error it is nothing, and `error` is the recorder's number for it.
-    pub description: Option<u32>
-    pub error: Option<i64>
+    pub outcome: u32
 }
 /// Operations by hour and number, completions by hour and key.
 @derive(Eq, record.rows.Value)
@@ -52,62 +46,419 @@ pub struct OperationEvents {
     /// The hours in which the operations, and those in which the completions were not whole.
     pub dark: Vec<facts.kit.DarkHours>
     pub incomplete: Vec<facts.kit.DarkHours>
-    /// The slot of a country's number from an hour on, for the countries that have a part in an operation.
-    pub slots: Vec<FoundPlace>
+    /// Where the countries that have a part in an operation stood, by country and hour.
+    pub places: Vec<FoundPlace>
     pub texts: Vec<Vec<u8>>
 }
-/// A country stands in a slot from an hour on. `state`: 0 it does, 1 nobody holds it, 2 nobody can tell, for the reason at place `slot`.
-@derive(Copy, Eq, record.rows.Value)
-pub struct FoundPlace { pub country: u32, pub hour: i32, pub state: u8, pub slot: u32 }
-pub fn OperationEvents.nothing() -> OperationEvents { OperationEvents { operations: [], completions: [], dark: [], incomplete: [], slots: [], texts: [] } }
+pub fn OperationEvents.nothing() -> OperationEvents { OperationEvents { operations: [], completions: [], dark: [], incomplete: [], places: [], texts: [] } }
+/// Whether a place is one among so many texts, or nothing.
+fn is_word(place: Option<u32>, texts: u64) -> bool { if place is .Some(at) { at.to_u64() < texts } else { true } }
+fn is_sound_place(place: FoundPlace, texts: u64, first: i32, through: i32) -> bool { first <= place.hour && place.hour <= through && place.state <= PLACE_UNTOLD && (place.state != PLACE_UNTOLD || place.slot.to_u64() < texts) }
 impl facts.sweep.Lasting for OperationEvents {
     fn name() -> str { "operations" }
     fn version() -> u32 { 1 }
-    fn is_sound(_found: OperationEvents, _first: i32, _through: i32) -> bool { sys.missing() }
+    fn is_sound(found: OperationEvents, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        facts.sweep.in_hours([one.hour for one in found.operations], first, through) && facts.sweep.in_hours([one.hour for one in found.completions], first, through)
+            && found.operations.all({ one => is_word(one.word, texts) }) && found.completions.all({ one => is_word(one.word, texts) && one.outcome.to_u64() < texts })
+            && found.places.all({ one => is_sound_place(one, texts, first, through) })
+            && facts.sweep.is_sound_dark(found.dark, texts, first, through) && facts.sweep.is_sound_dark(found.incomplete, texts, first, through)
+    }
 }
 
-const OPERATION_FIELDS: [facts.kit.Field; 20] = [
-    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.LEXICAL_TOKENS.field("literal")
-    facts.kit.OPERATIONS.field("owner"), facts.kit.OPERATIONS.field("target"), facts.kit.OPERATIONS.field("definition_token"), facts.kit.OPERATIONS.field("preparation_current"), facts.kit.OPERATIONS.field("preparation_required")
-    facts.kit.OPERATIONS.field("terminal"), facts.kit.OPERATIONS.field("start_hour"), facts.kit.OPERATIONS.field("duration_days"), facts.kit.OPERATIONS.field("phase_count"), facts.kit.OPERATIONS.field("assigned_slots")
-    facts.kit.OPERATION_COMPLETIONS.field("id"), facts.kit.OPERATION_COMPLETIONS.field("target"), facts.kit.OPERATION_COMPLETIONS.field("definition_token"), facts.kit.OPERATION_COMPLETIONS.field("completion_hour")
-    facts.kit.OPERATION_COMPLETIONS.field("bonus"), facts.kit.OPERATION_COMPLETIONS.field("detected"), facts.kit.OPERATION_COMPLETIONS.field("effect_description"), facts.kit.OPERATION_COMPLETIONS.field("description_error")
+const OPERATION_OWNER_ID: facts.kit.Field = facts.kit.OPERATIONS.field("owner")
+const OPERATION_TARGET_ID: facts.kit.Field = facts.kit.OPERATIONS.field("target")
+const PREPARED_NOW: facts.kit.Field = facts.kit.OPERATIONS.field("preparation_current")
+const PREPARED_NEEDED: facts.kit.Field = facts.kit.OPERATIONS.field("preparation_required")
+const OPERATION_TERMINAL: facts.kit.Field = facts.kit.OPERATIONS.field("terminal")
+const OPERATION_BEGAN: facts.kit.Field = facts.kit.OPERATIONS.field("start_hour")
+const OPERATION_LASTS: facts.kit.Field = facts.kit.OPERATIONS.field("duration_days")
+const OPERATION_PHASE_COUNT: facts.kit.Field = facts.kit.OPERATIONS.field("phase_count")
+const COMPLETION_ID: facts.kit.Field = facts.kit.OPERATION_COMPLETIONS.field("id")
+const COMPLETION_TARGET: facts.kit.Field = facts.kit.OPERATION_COMPLETIONS.field("target")
+const COMPLETION_KIND: facts.kit.Field = facts.kit.OPERATION_COMPLETIONS.field("definition_token")
+const COMPLETION_HOUR: facts.kit.Field = facts.kit.OPERATION_COMPLETIONS.field("completion_hour")
+const COMPLETION_BONUS: facts.kit.Field = facts.kit.OPERATION_COMPLETIONS.field("bonus")
+const COMPLETION_DETECTED: facts.kit.Field = facts.kit.OPERATION_COMPLETIONS.field("detected")
+const COMPLETION_TEXT: facts.kit.Field = facts.kit.OPERATION_COMPLETIONS.field("effect_description")
+const COMPLETION_ERROR: facts.kit.Field = facts.kit.OPERATION_COMPLETIONS.field("description_error")
+const OPERATION_FIELDS: [facts.kit.Field; 19] = [
+    LINKED, WORDS, OPERATION_OWNER_ID, OPERATION_TARGET_ID, OPERATION_KIND, PREPARED_NOW, PREPARED_NEEDED, OPERATION_TERMINAL, OPERATION_BEGAN, OPERATION_LASTS, OPERATION_PHASE_COUNT
+    COMPLETION_ID, COMPLETION_TARGET, COMPLETION_KIND, COMPLETION_HOUR, COMPLETION_BONUS, COMPLETION_DETECTED, COMPLETION_TEXT, COMPLETION_ERROR
 ]
+/// A number of 32 bits, or nothing where it was not recorded or has more.
+fn fit_u32_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> { game.number.fit_u32(table.number(field, row)?) }
+
 /// The run once: a change for each percent that an operation is prepared, and one for each step after that.
-pub struct OperationSweep { found: OperationEvents, holders: facts.sweep.Holders }
-pub fn OperationSweep.new() -> OperationSweep { OperationSweep { found: OperationEvents.nothing(), holders: facts.sweep.Holders.nothing() } }
-pub fn OperationSweep.found(mut _sweep: OperationSweep) -> OperationEvents { sys.missing() }
+pub struct OperationSweep {
+    found: OperationEvents
+    words: ToldBook
+    places: PlaceBook
+    /// By the operation's number, the place of what was noted last.
+    open: Map<u64, u32>
+    seen: Set<record.file.Key>
+    was_told: bool
+    /// The completions were read in the hour before.
+    was_read: bool
+}
+pub fn OperationSweep.new() -> OperationSweep { OperationSweep { found: OperationEvents.nothing(), words: ToldBook.new(), places: PlaceBook.new(), open: Map.new(), seen: Set.new(), was_told: false, was_read: false } }
+pub fn OperationSweep.found(mut sweep: OperationSweep) -> OperationEvents { std.mem.replace(mut sweep.found, OperationEvents.nothing()) }
 impl facts.sweep.Sweep for OperationSweep {
-    fn reads(_sweep: OperationSweep) -> Vec<facts.kit.Field> { with_holders(OPERATION_FIELDS) }
-    fn hour(mut _sweep: OperationSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn reads(_sweep: OperationSweep) -> Vec<facts.kit.Field> {
+        let fields = OPERATION_FIELDS.to_vec()
+        fields.push(facts.kit.TAG_HOLDERS.rows())
+        fields
+    }
+    fn hour(mut sweep: OperationSweep, mut past: facts.sweep.Past) {
+        let words_changed = sweep.words.follow(past)
+        if sweep.places.follow(past) { for country in sweep.places.countries() { sweep.places.note(past, country, mut sweep.found.places, mut sweep.found.texts) } }
+        let operations: view facts.kit.TableAt = past.at(facts.kit.OPERATIONS)
+        let completions: view facts.kit.TableAt = past.at(facts.kit.OPERATION_COMPLETIONS)
+        let dark: Option<u32> = if operations.complete() { .None } else { .Some(facts.sweep.place_of(mut sweep.found.texts, operations.stand.refused("Operations are").why)) }
+        let incomplete: Option<u32> = if completions.complete() { .None } else { .Some(facts.sweep.place_of(mut sweep.found.texts, completions.refusal().why)) }
+        tell_dark(mut sweep.found.dark, past.hour, dark)
+        tell_dark(mut sweep.found.incomplete, past.hour, incomplete)
+        if dark is .None { sweep.take_operations(past, !sweep.was_told || words_changed) }
+        sweep.was_told = dark is .None
+        if dark is .None && incomplete is .None {
+            sweep.take_completions(past)
+            sweep.was_read = true
+        } else { sweep.was_read = false }
+    }
     fn wake(_sweep: OperationSweep) -> i32 { std.i32.MAX }
     fn remembers(_sweep: OperationSweep) -> i32 { std.i32.MAX }
-    fn end(mut _sweep: OperationSweep, _through: i32) { sys.missing() }
+    fn end(mut sweep: OperationSweep, through: i32) {
+        facts.sweep.close(mut sweep.found.dark, through.saturating_add(1))
+        facts.sweep.close(mut sweep.found.incomplete, through.saturating_add(1))
+        sweep.found.places.sort_by_key { one => (one.country, one.hour) }
+    }
 }
+/// `all`: every operation is looked at, because the hour before was not told or a word is another one.
+priv fn OperationSweep.take_operations(mut sweep: OperationSweep, past: facts.sweep.Past, all: bool) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.OPERATIONS)
+    let rows: Vec<u32> = if all { table.rows() } else { past.moves(facts.kit.OPERATIONS).all() }
+    let ids: Vec<u64> = [table.key(row).low for row in rows]
+    if all { for id in sweep.open.keys_view() { ids.push(id) } }
+    ids.sort()
+    ids.dedup()
+    for id in ids {
+        let next = sweep.read_operation(past.tables, id, past.hour)
+        if sweep.open.get_cloned(id) is .Some(place) {
+            if (FoundOperation { hour: past.hour, ..sweep.found.operations[place.to_u64()] }) == next { continue }
+        } else if next.gone { continue }
+        if !next.gone { for country in [next.owner, next.target] { sweep.places.note(past, country, mut sweep.found.places, mut sweep.found.texts) } }
+        sweep.open.insert(id, sweep.found.operations.len().to_u32())
+        sweep.found.operations.push(next)
+    }
+}
+priv fn OperationSweep.read_operation(mut sweep: OperationSweep, tables: facts.kit.Tables, id: u64, hour: i32) -> FoundOperation {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.OPERATIONS)
+    let gone = FoundOperation { hour, id, gone: true, owner: 0, target: 0, word: .None, prepared: .None, terminal: false, start: .None, days: .None, phases: .None }
+    let .Some(row) = table.find(0, id) else { return gone }
+    let .Some(owner) = fit_u32_in(table, OPERATION_OWNER_ID, row) else { return gone }
+    let .Some(target) = fit_u32_in(table, OPERATION_TARGET_ID, row) else { return gone }
+    let word = sweep.words.tell(tables, fit_u32_in(table, OPERATION_KIND, row), mut sweep.found.texts)
+    let terminal = (table.number(OPERATION_TERMINAL, row) ?? 0) != 0
+    let days = table.small_number(OPERATION_LASTS, row)
+    let is_preparing = !terminal && (days ?? 0) == 0
+    let prepared: Option<i32> = if is_preparing && table.number(PREPARED_NOW, row) is .Some(now) && table.number(PREPARED_NEEDED, row) is .Some(needed) { preparation_percent(now, needed) } else { .None }
+    FoundOperation { gone: false, owner, target, word, prepared, terminal, start: table.small_number(OPERATION_BEGAN, row), days, phases: fit_u32_in(table, OPERATION_PHASE_COUNT, row), ..gone }
+}
+/// Each once, in the first hour in which it was there to be read.
+priv fn OperationSweep.take_completions(mut sweep: OperationSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.OPERATION_COMPLETIONS)
+    let moves = past.moves(facts.kit.OPERATION_COMPLETIONS)
+    let rows: Vec<u32> = if past.whole || moves.stood || !sweep.was_read { table.rows() } else { moves.touched.clone() }
+    rows.sort_by { a, b => table.key(a).cmp(table.key(b)) }
+    for row in rows {
+        let key = table.key(row)
+        if !sweep.seen.insert(key) { continue }
+        let owner = key.high.to_u32()
+        let target = fit_u32_in(table, COMPLETION_TARGET, row)
+        sweep.places.note(past, owner, mut sweep.found.places, mut sweep.found.texts)
+        if target is .Some(country) { sweep.places.note(past, country, mut sweep.found.places, mut sweep.found.texts) }
+        let word = sweep.words.tell(past.tables, fit_u32_in(table, COMPLETION_KIND, row), mut sweep.found.texts)
+        let told = told_outcome(table.number(COMPLETION_BONUS, row), table.number(COMPLETION_DETECTED, row), description_of(table.number(COMPLETION_ERROR, row), table.bytes(COMPLETION_TEXT, row)))
+        let outcome = facts.sweep.place_of(mut sweep.found.texts, told)
+        let id: Option<u64> = if table.number(COMPLETION_ID, row) is .Some(number) && number >= 0 { .Some(number.to_u64()) } else { .None }
+        sweep.found.completions.push(FoundCompletion { hour: past.hour, key_high: key.high, key_low: key.low, id, owner, target, word, completed: table.small_number(COMPLETION_HOUR, row), outcome })
+    }
+}
+/// How far an operation is prepared, in whole percent as the game shows it. Nothing when the game could not reckon it either.
+pub fn preparation_percent(now: i64, needed: i64) -> Option<i32> {
+    if needed == 0 { return .Some(0) }
+    if now == std.i64.MIN || now == std.i64.MIN + 1 || now == std.i64.MAX { return .Some(100) }
+    let scaled = now.wrapping_mul(100_000)
+    if scaled == std.i64.MIN && needed == -1 { return .None }
+    .Some((std.num.min(std.num.max(scaled / needed, 0), 100_000) / 1_000).to_i32())
+}
+priv const NO_DESCRIPTION: str = "Stored operation description not recorded"
+priv const DESCRIPTION_UNREAD: str = "This operation's description could not be read from the recording"
+/// What the game wrote about the end of an operation, or why that is not there. `error`: the recorder's number for it.
+priv fn description_of(error: Option<i64>, bytes: Option<[u8]>) -> Result<str, str> {
+    let .Some(code) = error else { return .Err(NO_DESCRIPTION.clone()) }
+    if code == 1 { return .Err("operation completion description exceeds byte budget") }
+    if code == 2 { return .Err("operation completion description byte ring short") }
+    if code != 0 { return .Err("Stored operation description refused: unknown error code $code") }
+    let .Some(raw) = bytes else { return .Err(NO_DESCRIPTION.clone()) }
+    let .Ok(text) = try std.text.from_utf8_slice(raw) else { return .Err(DESCRIPTION_UNREAD.clone()) }
+    if game.text.trim(text).is_empty() { .Err("Stored operation description was empty") } else { .Ok(text) }
+}
+/// `1;0;=Text` or `-;7;!why`: the bonus and the detection as they were recorded, `-` where they were not, then the description or why there
+/// is none.
+pub fn told_outcome(bonus: Option<i64>, detected: Option<i64>, description: Result<str, str>) -> str {
+    let flags = "${flag_told(bonus)};${flag_told(detected)};"
+    match description { .Ok(text) => "$flags=$text", .Err(why) => "$flags!$why" }
+}
+priv fn flag_told(flag: Option<i64>) -> str { if flag is .Some(number) { "$number" } else { "-" } }
 
-/// What a row says from its birth on, or from a change on.
+/// How the preparation of a row stands besides a percentage: it is over, or nobody knows how far it is.
+priv const NOT_PREPARING_ANY_MORE: i32 = -1
+priv const PREPARATION_LOST: i32 = -2
+/// How an operation ended. A place is one in the words of the log.
 @derive(Copy, Eq)
-struct OperationSaid { date: i32, state: u8, prepared: Option<i32>, start: Option<i32>, days: Option<i32>, phases: Option<u32>, phase: Option<u32>, word: Option<u32>, outcome: Option<u32>, why: Option<u32> }
+priv enum OperationEnd { NotYet, Refused(u32), Told(u32) }
+/// What a row says from its birth on, or from a change on. `why`: of a state that is not told.
+@derive(Copy, Eq)
+struct OperationSaid { date: i32, state: OperationState, why: Option<u32>, prepared: i32, start: Option<i32>, days: Option<i32>, phases: Option<u32>, phase: Option<u32>, word: Option<u32>, end: OperationEnd }
+/// A country of a row: its slot, or a place in the words of the log that says why it has none.
+@derive(Copy, Eq)
+priv struct Side { is_placed: bool, at: u32 }
+@derive(Copy, Eq)
+priv struct OperationRow { said: OperationSaid, owner: Side, target: Side }
 /// The rows of a run, with what the run did to those of the runs before it. `changes`: one for each of `log.amended`.
 pub struct OperationLog {
     pub log: facts.kit.LogRows
-    rows: Vec<OperationSaid>
+    rows: Vec<OperationRow>
     changes: Vec<OperationSaid>
     words: Vec<str>
     /// How things stood when the run began.
     start: OpenOperations
 }
-/// The operations that something may still happen to, and the completions that were told already.
-pub struct OpenOperations { open: Vec<(u64, u32, u32, OperationSaid)>, told: Vec<record.file.Key>, next: u64, joined: Option<facts.kit.Seam>, words: Vec<str> }
-pub fn OpenOperations.nothing() -> OpenOperations { OpenOperations { open: [], told: [], next: 0, joined: .None, words: [] } }
+/// An operation that something may still happen to. `run`, `row`: where its row stands. `is_sure`: the completions were read in every hour
+/// since, so when it is gone without one it has ended. `went_blind`: the operations are not told at the moment.
+@derive(Copy, Eq)
+priv struct GoingOn { run: u32, row: u32, said: OperationSaid, is_sure: bool, went_blind: bool }
+/// Everything that goes from a run into the next.
+pub struct OpenOperations {
+    open: std.BTreeMap<u64, GoingOn>
+    /// The completions that were told already.
+    told: Set<record.file.Key>
+    next: u64
+    joined: Option<facts.kit.Seam>
+    words: Vec<str>
+}
+pub fn OpenOperations.nothing() -> OpenOperations { OpenOperations { open: std.BTreeMap.new(), told: Set.new(), next: 0, joined: .None, words: [] } }
+fn OpenOperations.twin(open: OpenOperations) -> OpenOperations { OpenOperations { open: open.open.clone(), told: open.told.clone(), next: open.next, joined: open.joined, words: open.words.clone() } }
 /// The run goes on from the one before.
-pub fn OpenOperations.joins(mut _open: OpenOperations, _seam: facts.kit.Seam) { sys.missing() }
-/// Hours from this one on were not recorded: whatever was open is told no further, and begins anew after them.
-pub fn OpenOperations.breaks_off(mut _open: OpenOperations, _hour: i32) { sys.missing() }
+pub fn OpenOperations.joins(mut open: OpenOperations, seam: facts.kit.Seam) { open.joined = .Some(seam) }
+/// Hours were not recorded: whatever was open is told no further, and begins anew after them.
+pub fn OpenOperations.breaks_off(mut open: OpenOperations) { open = OpenOperations { words: open.words.clone(), ..OpenOperations.nothing() } }
+
+priv const NO_PARTY: str = "This operation's country is not known at this hour"
+priv const NO_COMPLETION: str = "Operation outcome was not recorded because operation completions were not complete"
+priv const BLIND_DISAPPEARED: str = "Operation outcome was not recorded while operations were not recorded"
+priv const ENDED_UNSEEN: str = "Completed or ended"
+
+/// The rows of a run on their way. `known`: the texts of the finding that are among the words already.
+priv struct OperationMaking { run: u32, book: facts.sweep.LogBook, rows: Vec<OperationRow>, changes: Vec<OperationSaid>, known: Map<u32, u32> }
 /// The rows of a run, which begins as `start` says. Once for each run when a recording is opened, never in a frame.
-pub fn operation_log(_found: OperationEvents, _run: u32, _hours: facts.all.RunSpan, move _start: OpenOperations) -> OperationLog { sys.missing() }
+pub fn operation_log(found: OperationEvents, run: u32, hours: facts.all.RunSpan, move start: OpenOperations) -> OperationLog {
+    let begun = start.twin()
+    let (log, _) = replay_operations(found, run, hours, move start)
+    OperationLog { start: move begun, ..log }
+}
 /// How things stood at the end of these hours of a run.
-pub fn operations_at(_found: OperationEvents, _log: OperationLog, _run: u32, _hours: facts.all.RunSpan) -> OpenOperations { sys.missing() }
+pub fn operations_at(found: OperationEvents, log: OperationLog, run: u32, hours: facts.all.RunSpan) -> OpenOperations {
+    let (_, open) = replay_operations(found, run, hours, log.start.twin())
+    open
+}
+priv fn replay_operations(found: OperationEvents, run: u32, hours: facts.all.RunSpan, move start: OpenOperations) -> (OperationLog, OpenOperations) {
+    let open = move start
+    let making = OperationMaking { run, book: facts.sweep.LogBook.new(), rows: [], changes: [], known: Map.new() }
+    // By number, the place of what counts now.
+    let live: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let (operation, completion): (u64, u64) = (0, 0)
+    let hour = hours.first
+    while hour <= hours.last {
+        while operation < found.operations.len() && found.operations[operation].hour <= hour {
+            if found.operations[operation].gone { let _ = live.remove(found.operations[operation].id) } else { live.insert(found.operations[operation].id, operation) }
+            operation += 1
+        }
+        let is_due = false
+        if dark_at(found.dark, hour) is .Some(place) {
+            making.book.tell(hour, .Some(std.text.from_utf8_lossy(found.texts[place.to_u64()])))
+            open.go_blind(mut making, hour, found, place)
+        } else {
+            making.book.tell(hour, .None)
+            let joined = std.mem.replace(mut open.joined, .None)
+            let rereads = if joined is .Some(seam) { seam.reads_again() && seam.first == hour } else { false }
+            let is_read = dark_at(found.incomplete, hour) is .None
+            if !is_read && !rereads { open.doubt() }
+            let completed: Set<u64> = Set.new()
+            if is_read && !rereads {
+                while completion < found.completions.len() && found.completions[completion].hour <= hour {
+                    open.complete(mut making, hour, found, completion, mut completed)
+                    completion += 1
+                }
+            }
+            // What was completed while its operation still had a row is looked at again, and so is what a run read a second time.
+            is_due = rereads || !completed.is_empty()
+            for one in places_now(live) { if !completed.contains(one.0) { open.follow(mut making, hour, found, one.1, is_read) } }
+            open.leave(mut making, hour, live, joined)
+        }
+        let next = std.num.min(next_turn(found.dark, hour), next_turn(found.incomplete, hour))
+        if operation < found.operations.len() { next = std.num.min(next, found.operations[operation].hour) }
+        if completion < found.completions.len() && found.completions[completion].hour > hour { next = std.num.min(next, found.completions[completion].hour) }
+        // A phase may be over with the day.
+        if counts_phases(found, live) { next = std.num.min(next, hour.saturating_add(game.time.HOURS_PER_DAY - game.number.rem_euclid_i32(hour.wrapping_sub(game.time.HOUR_EPOCH), game.time.HOURS_PER_DAY))) }
+        if is_due { next = std.num.min(next, hour.saturating_add(1)) }
+        if next <= hour { break }
+        hour = next
+    }
+    let (log, order) = making.book.finish(hours.last)
+    let changes: Vec<OperationSaid> = [making.changes[at.to_u64()] for at in order]
+    (OperationLog { log, rows: making.rows.clone(), changes, words: open.words.clone(), start: OpenOperations.nothing() }, open)
+}
+/// The operations that have a row, by number, each with its place in the finding.
+priv fn places_now(live: std.BTreeMap<u64, u64>) -> Vec<(u64, u64)> {
+    let now: Vec<(u64, u64)> = []
+    live.for_each { id, place => now.push((id, place)) }
+    now
+}
+priv fn counts_phases(found: OperationEvents, live: std.BTreeMap<u64, u64>) -> bool {
+    for one in places_now(live) {
+        let own = found.operations[one.1]
+        if !own.terminal && (own.days ?? 0) != 0 && (own.phases ?? 0) > 0 { return true }
+    }
+    false
+}
+
+priv fn OpenOperations.say(mut open: OpenOperations, text: str) -> u32 {
+    if open.words.find_index({ held => held == text }) is .Some(at) { return at.to_u32() }
+    open.words.push(text.clone())
+    open.words.len().to_u32() - 1
+}
+/// A text of the finding among the words.
+priv fn OpenOperations.word(mut open: OpenOperations, mut making: OperationMaking, found: OperationEvents, place: u32) -> u32 {
+    if making.known.get_cloned(place) is .Some(held) { return held }
+    let word = open.say(std.text.from_utf8_lossy(found.texts[place.to_u64()]))
+    making.known.insert(place, word)
+    word
+}
+priv fn OpenOperations.word_or_none(mut open: OpenOperations, mut making: OperationMaking, found: OperationEvents, place: Option<u32>) -> Option<u32> { if place is .Some(at) { .Some(open.word(mut making, found, at)) } else { .None } }
+/// The row says something else from this hour on.
+priv fn OperationMaking.amend(mut making: OperationMaking, held: GoingOn, said: OperationSaid, hour: i32) {
+    if held.said == said { return }
+    making.changes.push(said)
+    making.book.amend(held.run, held.row, hour)
+}
+priv fn OpenOperations.go_blind(mut open: OpenOperations, mut making: OperationMaking, hour: i32, found: OperationEvents, place: u32) {
+    let why = open.word(mut making, found, place)
+    for id in open.ids() {
+        let .Some(held) = open.open.get_cloned(id) else { continue }
+        let said = OperationSaid { state: .Untold, why: .Some(why), ..held.said }
+        making.amend(held, said, hour)
+        open.open.insert(id, GoingOn { said, is_sure: false, went_blind: true, ..held })
+    }
+}
+priv fn OpenOperations.ids(open: OpenOperations) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    open.open.for_each { id, _ => ids.push(id) }
+    ids
+}
+/// The completions cannot be read, so whatever is gone from now on may have been completed.
+priv fn OpenOperations.doubt(mut open: OpenOperations) { for id in open.ids() { if open.open.get_cloned(id) is .Some(held) && held.is_sure { open.open.insert(id, GoingOn { is_sure: false, ..held }) } } }
+
+priv fn OpenOperations.side(mut open: OpenOperations, mut making: OperationMaking, found: OperationEvents, country: Option<u32>, hour: i32) -> Side {
+    if country is .Some(id) && place_then(found.places, id, hour) is .Some(place) {
+        if place.state == PLACED { return Side { is_placed: true, at: place.slot } }
+        if place.state == PLACE_UNTOLD { return Side { is_placed: false, at: open.word(mut making, found, place.slot) } }
+    }
+    Side { is_placed: false, at: open.say(NO_PARTY) }
+}
+/// A row begins, and is found under both countries.
+priv fn OpenOperations.begin(mut open: OpenOperations, mut making: OperationMaking, hour: i32, row: OperationRow) -> u32 {
+    let place = making.book.born(hour, open.next)
+    open.next += 1
+    for (side, column) in [(row.owner, OPERATION_OWNER_COLUMN), (row.target, OPERATION_TARGET_COLUMN)] {
+        if !side.is_placed { continue }
+        making.book.choose(place, column, side.at.to_u64(), hour)
+        making.book.choose(place, OPERATION_COUNTRY_COLUMN, side.at.to_u64(), hour)
+    }
+    making.rows.push(row)
+    place
+}
+priv fn OpenOperations.complete(mut open: OpenOperations, mut making: OperationMaking, hour: i32, found: OperationEvents, at: u64, mut completed: Set<u64>) {
+    let event = found.completions[at]
+    if !open.told.insert(record.file.Key { high: event.key_high, low: event.key_low }) { return }
+    let end = OperationEnd.Told(open.word(mut making, found, event.outcome))
+    let date = event.completed ?? hour
+    if event.id is .Some(id) {
+        let _ = completed.insert(id)
+        if open.open.remove(id) is .Some(held) {
+            making.amend(held, OperationSaid { date, state: .Completed, why: .None, prepared: NOT_PREPARING_ANY_MORE, phase: .None, end, ..held.said }, hour)
+            return
+        }
+    }
+    let owner = open.side(mut making, found, .Some(event.owner), hour)
+    let target = open.side(mut making, found, event.target, hour)
+    let word = open.word_or_none(mut making, found, event.word)
+    let said = OperationSaid { date, state: .Completed, why: .None, prepared: NOT_PREPARING_ANY_MORE, start: .None, days: .None, phases: .None, phase: .None, word, end }
+    let _ = open.begin(mut making, hour, OperationRow { said, owner, target })
+}
+/// The phase that an operation is in, counted from 0: the days that are over, as a part of all days. On its last day it is in none.
+pub fn current_phase(hour: i32, start: i32, days: i32, phases: u32) -> Option<u32> {
+    let elapsed = day_number(hour).wrapping_sub(day_number(start))
+    if elapsed == -1 || elapsed == days || days == 0 { return .None }
+    let count = game.number.fit_i32(phases.to_i64())?
+    let phase = elapsed.wrapping_mul(count)
+    if phase == std.i32.MIN && days == -1 { return .None }
+    let at = phase / days
+    if at >= 0 && at.to_u32() < phases { .Some(at.to_u32()) } else { .None }
+}
+priv fn day_number(hour: i32) -> i32 { hour.wrapping_sub(game.time.HOUR_EPOCH) / game.time.HOURS_PER_DAY }
+/// Takes up what the recorder has of an operation in this hour.
+priv fn OpenOperations.follow(mut open: OpenOperations, mut making: OperationMaking, hour: i32, found: OperationEvents, place: u64, is_read: bool) {
+    let now = found.operations[place]
+    let held = open.open.get_cloned(now.id)
+    if now.terminal && held is .None { return }
+    let running = (now.days ?? 0) != 0
+    let state: OperationState = if now.terminal { .Ended } else if running { .Running } else { .Preparing }
+    let prepared = if running || now.terminal { NOT_PREPARING_ANY_MORE } else { now.prepared ?? PREPARATION_LOST }
+    let phases: Option<u32> = if running && (now.phases ?? 0) > 0 { now.phases } else { .None }
+    let phase: Option<u32> = if !now.terminal && phases is .Some(count) && now.start is .Some(start) && now.days is .Some(days) { current_phase(hour, start, days, count) } else { .None }
+    let word = open.word_or_none(mut making, found, now.word)
+    let days: Option<i32> = if running && (now.days ?? 0) > 0 { now.days } else { .None }
+    let said = OperationSaid { date: hour, state, why: .None, prepared, start: if running { now.start } else { .None }, days, phases, phase, word, end: .NotYet }
+    if held is .Some(own) {
+        if running && now.start is .Some(began) { said.date = began } else if !now.terminal { said.date = own.said.date }
+        if phases is .None { said.phases = own.said.phases }
+        said.end = own.said.end
+        making.amend(own, said, hour)
+        if now.terminal { let _ = open.open.remove(now.id) } else { open.open.insert(now.id, GoingOn { said, went_blind: false, ..own }) }
+        return
+    }
+    if running { said.date = now.start ?? hour }
+    let owner = open.side(mut making, found, .Some(now.owner), hour)
+    let target = open.side(mut making, found, .Some(now.target), hour)
+    let row = open.begin(mut making, hour, OperationRow { said, owner, target })
+    open.open.insert(now.id, GoingOn { run: making.run, row, said, is_sure: is_read, went_blind: false })
+}
+/// Tells of those that are gone. `joined`: the run goes on from the one before in this hour.
+priv fn OpenOperations.leave(mut open: OpenOperations, mut making: OperationMaking, hour: i32, live: std.BTreeMap<u64, u64>, joined: Option<facts.kit.Seam>) {
+    for id in open.ids() {
+        if live.contains(id) { continue }
+        let .Some(held) = open.open.remove(id) else { continue }
+        let said = OperationSaid { date: hour, prepared: NOT_PREPARING_ANY_MORE, phase: .None, ..held.said }
+        let why: Option<str> = if joined is .Some(seam) && !held.went_blind { .Some(seam.unseen(ENDED_UNSEEN)) } else if held.went_blind { .Some(BLIND_DISAPPEARED.clone()) } else if held.is_sure { .None } else { .Some(NO_COMPLETION.clone()) }
+        if why is .Some(text) {
+            let place = open.say(text)
+            said = OperationSaid { state: .Untold, why: .Some(place), end: .Refused(place), ..said }
+        } else { said = OperationSaid { state: .Ended, why: .None, ..said } }
+        making.amend(held, said, hour)
+    }
+}
 
 /// The figures of a row: the hour of its last step, the slots of owner and target, the preparation in percent, the hour at which it began,
 /// how many days it takes, the place of a column that rows are only chosen by, how many phases it has and in which it is.
@@ -124,6 +475,8 @@ pub const OPERATION_PHASE: u64 = 8
 pub const OPERATION_NAME: u64 = 0
 pub const OPERATION_STATUS: u64 = 1
 pub const OPERATION_OUTCOME: u64 = 2
+/// The ids of a row: the kind's word (`told_word`), how it stands or why nobody knows, and its end (`told_outcome`), nothing before that.
+const OPERATION_IDS: u64 = 3
 /// The places of the columns that rows are chosen by (`facts.kit.Filter`), as in the descriptor.
 pub const OPERATION_OWNER_COLUMN: u8 = 3
 pub const OPERATION_TARGET_COLUMN: u8 = 4
@@ -131,18 +484,124 @@ pub const OPERATION_COUNTRY_COLUMN: u8 = 10
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum OperationState { Preparing, Running, Completed, Ended, Untold }
 pub fn OperationState.word(state: OperationState) -> str { match state { .Preparing => "Preparing", .Running => "Running", .Completed => "Completed", .Ended => "Ended", .Untold => "" } }
+/// Why a row has no outcome yet.
+pub const NOT_COMPLETED: str = "Operation has not completed"
+const NOT_PREPARING: str = "Not preparing"
+priv const NO_PREPARATION: str = "Preparation was not recorded"
+priv const NO_KIND: str = "This operation's kind was not recorded"
 
-/// A row as it is at an hour.
+/// A row as it is at an hour, with the words of whichever run said them.
 pub struct OperationNow { row: u32, said: OperationSaid, words: Vec<str> }
-pub fn OperationNow.of(_log: OperationLog, _row: u32) -> OperationNow { sys.missing() }
+pub fn OperationNow.of(log: OperationLog, row: u32) -> OperationNow {
+    let own = log.rows[row.to_u64()].said
+    let now = OperationNow { row, said: own, words: [] }
+    now.take(log, own)
+    now
+}
 /// Takes in what a run changed, by the place of the change in `log.amended`.
-pub fn OperationNow.change(mut _now: OperationNow, _log: OperationLog, _at: u32) { sys.missing() }
+pub fn OperationNow.change(mut now: OperationNow, log: OperationLog, at: u32) { now.take(log, log.changes[at.to_u64()]) }
+priv fn OperationNow.take(mut now: OperationNow, log: OperationLog, said: OperationSaid) {
+    now.words = []
+    let why = now.word_of(log, said.why)
+    let word = now.word_of(log, said.word)
+    let end: OperationEnd = match said.end {
+        .NotYet => .NotYet
+        .Refused(place) => .Refused(now.word_of(log, .Some(place)) ?? 0)
+        .Told(place) => .Told(now.word_of(log, .Some(place)) ?? 0)
+    }
+    now.said = OperationSaid { why, word, end, ..said }
+}
+priv fn OperationNow.word_of(mut now: OperationNow, log: OperationLog, place: Option<u32>) -> Option<u32> {
+    let at = place?
+    now.words.push(log.words[at.to_u64()].clone())
+    .Some(now.words.len().to_u32() - 1)
+}
+priv fn hour_or_nothing(number: Option<i32>) -> facts.kit.Figure { if number is .Some(own) { .Known(own.to_i64()) } else { .Nothing } }
 /// Puts the row into an answer, and returns that it is one. `log`: of the run that saw it begin.
 /// A frame: only the rows of the page, at most 256, when one of them changed.
-pub fn OperationNow.put(_now: OperationNow, _log: OperationLog, _run: u32, mut _answer: facts.kit.Answer) -> u32 { sys.missing() }
+pub fn OperationNow.put(now: OperationNow, log: OperationLog, run: u32, mut answer: facts.kit.Answer) -> u32 {
+    let row = log.rows[now.row.to_u64()]
+    let said = now.said
+    answer.keys.push(facts.kit.RowKey { high: (run.to_u64() << 32) | now.row.to_u64(), low: 0 })
+    answer.push(OPERATION_DATE, .Known(said.date.to_i64()))
+    for (column, side) in [(OPERATION_OWNER, row.owner), (OPERATION_TARGET, row.target)] { answer.push(column, if side.is_placed { .Known(side.at.to_i64()) } else { facts.kit.Figure.missing(log.words[side.at.to_u64()]) }) }
+    answer.push(OPERATION_PREPARED, preparation_figure(said.prepared))
+    answer.push(OPERATION_START, hour_or_nothing(said.start))
+    answer.push(OPERATION_DAYS, hour_or_nothing(said.days))
+    answer.push(OPERATION_COUNTRY, .Nothing)
+    answer.push(OPERATION_PHASES, if said.phases is .Some(count) { .Known(count.to_i64()) } else { .Nothing })
+    answer.push(OPERATION_PHASE, if said.phase is .Some(phase) { .Known(phase.to_i64() + 1) } else { .Nothing })
+    let word: facts.kit.NameId = if said.word is .Some(place) { answer.word(now.words[place.to_u64()]) } else { .Nothing }
+    answer.ids.push(word)
+    let state: facts.kit.NameId = if said.state == .Untold && said.why is .Some(place) { .Said(answer.say(.NotRecorded, value.Reason.of(now.words[place.to_u64()]))) } else { .Number(std.arena.Ordinal.index(said.state)) }
+    answer.ids.push(state)
+    let end: facts.kit.NameId = match said.end {
+        .NotYet => .Nothing
+        .Refused(place) => .Said(answer.say(.NotRecorded, value.Reason.of(now.words[place.to_u64()])))
+        .Told(place) => answer.word(now.words[place.to_u64()])
+    }
+    answer.ids.push(end)
+    1
+}
+/// How far a preparation is, or that there is none any more, in the words that a column shows.
+priv fn preparation_figure(prepared: i32) -> facts.kit.Figure {
+    if prepared == NOT_PREPARING_ANY_MORE { .None { remark: .NotApplicable, why: NOT_PREPARING.clone(), label: true } } else if prepared == PREPARATION_LOST { facts.kit.Figure.missing(NO_PREPARATION) } else { .Known(prepared.to_i64()) }
+}
 /// How the operation of a row stands. It costs no name.
-pub fn operation_state(_answer: facts.kit.Answer, _row: u64) -> OperationState { sys.missing() }
-pub fn operation_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn operation_state(answer: facts.kit.Answer, row: u64) -> OperationState { if answer.ids[row * OPERATION_IDS + 1] is .Number(state) { std.arena.Ordinal.of(state) } else { .Untold } }
+pub fn operation_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(3, 1)
+    for row in rows {
+        let at = row.to_u64() * OPERATION_IDS
+        let (name, art) = if answer.ids[at] is .Word(place) { operation_shown(answer.words[place.to_u64()]) } else { (value.not_recorded(value.Reason.of(NO_KIND)), .None) }
+        names.texts[OPERATION_NAME].push(.Some(name))
+        names.arts[0].push(art)
+        names.texts[OPERATION_STATUS].push(.Some(if answer.ids[at + 1] is .Said(place) { text_said(answer, place) } else { known_text(operation_state(answer, row.to_u64()).word(), "") }))
+        let end: value.Value<value.Text> = match answer.ids[at + 2] {
+            .Said(place) => text_said(answer, place)
+            .Word(place) => outcome_text(answer.words[place.to_u64()])
+            _ => value.not_applicable(value.Reason.of(NOT_COMPLETED))
+        }
+        names.texts[OPERATION_OUTCOME].push(.Some(end))
+    }
+    names
+}
+/// The name and the picture of a kind of operation.
+priv fn operation_shown(told: str) -> (value.Value<value.Text>, Option<facts.kit.Art>) needs { facts.kit.Content } {
+    match read_word(told) {
+        .Unspelled => (value.not_recorded(value.Reason.of("This operation's name was not recorded")), .None)
+        .Unread(why) => (value.not_recorded(value.Reason.of(why)), .None)
+        .Word(word) => match facts.kit.Content.operation(word) {
+            .Ok(.Some(own)) => {
+                let text = facts.kit.text_of(own.name_key)
+                let name: value.Value<value.Text> = if text is .Absent { gap, reason } && gap == .NotApplicable { text_in_part(word, reason.text()) } else { text }
+                let icon: str = own.icon ?? ""
+                (name, if icon.is_empty() { .None } else { .Some(facts.kit.Art.sprite(icon, word)) })
+            }
+            .Ok(.None) => (text_in_part(word, "This operation is not in the recording's game content"), .None)
+            .Err(why) => (text_in_part(word, why), .None)
+        }
+    }
+}
+/// How an operation ended: its description, and whether it had a bonus or was detected.
+fn outcome_text(told: str) -> value.Value<value.Text> {
+    let parts = told.splitn(";", 3)
+    let shown: Vec<str> = []
+    let first: Option<str> = .None
+    let description = parts[2].clone()
+    if description.starts_with("=") {
+        let text: str = description[1..description.len()].clone()
+        match without_marks(text) {
+            .Ok(clean) => shown.push(std.text.join([word.clone() for word in game.text.words(clean)], " "))
+            .Err(at) => first = .Some("This operation's description holds ${mark_told(text, at)}")
+        }
+    } else { first = .Some(description[1..description.len()].clone()) }
+    for (flag, name, shows) in [(parts[0].clone(), "bonus", "Bonus"), (parts[1].clone(), "detection", "Detected")] {
+        if flag == "1" { shown.push(shows) } else if flag != "0" && flag != "-" && first is .None { first = .Some("Stored operation $name refused: flag byte $flag is not 0 or 1") }
+    }
+    let joined = std.text.join(shown, " \u{b7} ")
+    if first is .Some(why) { text_in_part(joined, why) } else { known_text(joined, "Stored operation outcome not recorded") }
+}
 
 pub fn operations_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
