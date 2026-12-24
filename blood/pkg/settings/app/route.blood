@@ -6,7 +6,28 @@ pub fn App.step(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setting
     let area = event.area()
     app.beside_clock = !(event is .Tick(_) || (event is .Playback(own) && own is .ScrubMove(_)))
     let outcome: Result<Vec<AppEffect>, settings.machine.Undone> = .Err(settings.machine.refused(LEAVING_NOW))
-    if app.leaving.is_staying() || event.counts_while_leaving() { outcome = try app.apply(event) }
+    if app.leaving.is_staying() || event.counts_while_leaving() {
+        // Nothing has happened before a share code is unpacked: only its answer ends a notice and counts as a change.
+        if event is .Simulator(own) && own is .Import(_) { return simulator_effects(app.simulator.step(own)?) }
+        outcome = try app.apply(event)
+    }
+    app.conclude(area, move outcome)?
+}
+/// Takes what came of the simulator's effects, as `step` takes an event. It takes the answer over, so that nothing large is copied.
+pub fn App.simulated(mut app: App, move answer: settings.simulator.SimulatorAnswer) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    app.beside_clock = true
+    let outcome: Result<Vec<AppEffect>, settings.machine.Undone> = .Err(settings.machine.refused(LEAVING_NOW))
+    if app.leaving.is_staying() || answer.is_reply() { outcome = try app.take_answer(move answer) }
+    app.conclude("simulator", move outcome)?
+}
+priv fn App.take_answer(mut app: App, move answer: settings.simulator.SimulatorAnswer) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let before = app.earlier()
+    let effects = simulator_effects(app.simulator.answer(move answer)?)
+    app.settle(before, mut effects)
+    effects
+}
+/// Tells what came of an event or an answer, and counts whether anything has to be drawn anew.
+priv fn App.conclude(mut app: App, area: str, move outcome: Result<Vec<AppEffect>, settings.machine.Undone>) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let _ = app.pages.follow_widgets(app.settings.value().widgets)
     app.sync_keys(false)
     let is_changed = false
@@ -20,12 +41,9 @@ pub fn App.step(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setting
     if is_changed { app.changes += 1 }
     outcome?
 }
-/// Takes what came of the simulator's effects, as `step` takes an event. It takes the answer over, so that nothing large is copied.
-pub fn App.simulated(mut app: App, move answer: settings.simulator.SimulatorAnswer) -> Vec<AppEffect> fails { settings.machine.Undone } { sys.missing() }
 /// Takes an event and lets everything follow that hangs on what it changed.
 priv fn App.apply(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
-    let shown: Option<settings.details.Shown> = if app.campaigns.shown() is .Some(now) { .Some(settings.details.Shown.of(now)) } else { .None }
-    let before = Earlier { shown, at: app.moment(), folders: app.settings.value().folders.clone(), channel: app.settings.value().channel }
+    let before = app.earlier()
     let role = app.campaigns.shown_role()
     let from_ = app.location
     let effects = app.route(event)?

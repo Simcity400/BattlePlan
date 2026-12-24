@@ -4,6 +4,10 @@ namespace settings.app
 /// What stood there before an event, as far as anything hangs on it.
 @derive(Eq)
 struct Earlier { shown: Option<settings.details.Shown>, at: Option<settings.campaigns.Moment>, folders: settings.choices.Folders, channel: settings.choices.Channel }
+fn App.earlier(app: App) -> Earlier {
+    let shown: Option<settings.details.Shown> = if app.campaigns.shown() is .Some(now) { .Some(settings.details.Shown.of(now)) } else { .None }
+    Earlier { shown, at: app.moment(), folders: app.settings.value().folders.clone(), channel: app.settings.value().channel }
+}
 fn App.settle(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
     app.follow_settings(before, mut effects)
     app.follow_shown(before.shown, mut effects)

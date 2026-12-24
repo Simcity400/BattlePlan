@@ -82,6 +82,8 @@ pub enum SimulatorAnswer {
     /// To `Pack`, only when no code came of it.
     NotPacked(naval.setup.ShareError)
 }
+/// Whether it answers a request with a token. Such an answer counts also while the app is closing.
+pub fn SimulatorAnswer.is_reply(answer: SimulatorAnswer) -> bool { !(answer is .Unpacked(_) | .NotPacked(_)) }
 
 /// What the host has to do. What has a token is answered with it; `Stop` names what was begun with that token.
 @derive(Eq)
