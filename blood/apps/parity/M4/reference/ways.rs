@@ -135,6 +135,54 @@ fn reason(own: RuleReason) -> String {
     }
 }
 
+/// What an hour of moves takes: once for the hour, then with what the hour keeps.
+pub fn clocked(clock: &mut crate::units::clock::Clock, frame: &DecodedFrame, land: &Land) -> io::Result<()> {
+    let Ok(index) = CountryIndex::read(frame) else { return Ok(()) };
+    let reads = land.reads();
+    let divisions = rows::<tables::Divisions>(frame)?.rows();
+    if divisions.is_empty() {
+        return Ok(());
+    }
+    let turn = u64::from(frame.hour.unsigned_abs());
+    let viewer = index.tags().keys().copied().next().unwrap_or(0);
+    let places: Vec<u32> = land.geometry.centroids.keys().copied().collect();
+    let asked: Vec<(u64, u32)> = (0..60u64)
+        .map(|i| {
+            let row = &divisions[(mixed(turn * 100 + i) % divisions.len() as u64) as usize];
+            let key = mixed(turn + i);
+            (row.id, if i % 2 == 0 { divisions[(key % divisions.len() as u64) as usize].province } else { places[(key % places.len() as u64) as usize] })
+        })
+        .collect();
+    clock.time("moves: the hour is read", || {
+        let world = World::read(frame, land.content.facts());
+        let (cells, common) = (Cells::default(), CommonCells::new(frame));
+        u64::from(Moves::for_common(&world, reads, &cells, &common).is_ok())
+    });
+    clock.time("moves: the pointer over 60 provinces", || {
+        asked.iter().map(|&(unit, target)| order_cursor(frame, reads, Unit::Division(unit), target, viewer, false).map_or(9, |own| if own == OrderCursor::NoMove { 0 } else { 1 })).sum()
+    });
+    let world = World::read(frame, land.content.facts());
+    let (cells, common) = (Cells::default(), CommonCells::new(frame));
+    let moves = Moves::for_common(&world, reads, &cells, &common).map_err(io::Error::other)?;
+    clock.time("moves: whether 60 divisions get there", || {
+        asked.iter().map(|&(unit, target)| match moves.reaches(unit, target) {
+            Eval::True => 1,
+            Eval::False => 2,
+            Eval::Unknown(_) => 3,
+        }).sum()
+    });
+    clock.time("moves: 60 sentences", || {
+        asked.iter().map(|&(unit, target)| {
+            let mut said = String::new();
+            moves.common_army_message(unit, target, &mut said, &Keys).map_or(3, u64::from) + said.len() as u64
+        }).sum()
+    });
+    clock.time("moves: 60 ways", || {
+        asked.iter().map(|&(unit, target)| moves.counter_route(unit, target, CounterRequest { class: CounterClass::Army, strategic: false, local_option: false }).map_or(999, |own| own.len() as u64)).sum()
+    });
+    Ok(())
+}
+
 pub fn told(out: &mut Out, at: &str, frame: &DecodedFrame, land: &Land) -> io::Result<()> {
     let index = match CountryIndex::read(frame) {
         Ok(index) => index,

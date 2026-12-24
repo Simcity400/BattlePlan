@@ -15,7 +15,7 @@ struct Rules {
     areas: map.reads.air.AreaContent
 }
 
-priv fn rules_of_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames) -> Rules needs { All } fails { content.Failure } {
+fn rules_of_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames) -> Rules needs { All } fails { content.Failure } {
     let defines: view content.defines_values.Defines = basis.rules
     let land = content.map.province_geometry.ProvinceGeometry.read(basis.layers())?
     let heights: Vec<u8> = Vec.with_capacity((land.width * land.height).to_u64())
@@ -36,8 +36,8 @@ fn mixed(key: u64) -> u64 {
     own = (own ^ own >> 29) * 0xbf58_476d_1ce4_e5b9
     own ^ own >> 32
 }
-priv fn bit(key: u64, at: u32) -> bool { mixed(key) >> at & 1 == 1 }
-priv fn trit(key: u64, at: u32) -> Option<bool> { match mixed(key) >> at & 3 { 0 => .None, 1 => .Some(true), _ => .Some(false) } }
+fn bit(key: u64, at: u32) -> bool { mixed(key) >> at & 1 == 1 }
+fn trit(key: u64, at: u32) -> Option<bool> { match mixed(key) >> at & 3 { 0 => .None, 1 => .Some(true), _ => .Some(false) } }
 priv fn bits(value: f32) -> str { std.text.fmt_hex_u64(value.to_bits().to_u64(), 8) }
 priv fn point(at: [f32; 3]) -> str { "${bits(at[0])} ${bits(at[1])} ${bits(at[2])}" }
 priv fn sign(told: Result<u8, map.reads.counters.ActionGap>) -> str { match told { .Ok(own) => "$own", .Err(gap) => "!${gap.reason()}" } }
@@ -60,16 +60,21 @@ fn unit_reads() -> Vec<record.derive.Reads> {
     reads
 }
 
+/// The columns that these reads name, as the hour of the map holds them.
+fn wanted_by(reads: [record.derive.Reads]) -> map.hour.Wanted {
+    let more = map.hour.Wanted.nothing()
+    for wanted in record.derive.gathered(reads) {
+        more.table(wanted.table)
+        for column in 0..wanted.table.columns().len() { if wanted.mask >> column & 1 == 1 { more.add(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(column.to_u16()) }) } }
+    }
+    more
+}
+
 fn units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
     let read = try rules_of_units(basis, names)
     let .Ok(rules) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
     let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
-    let more = map.hour.Wanted.nothing()
-    for wanted in record.derive.gathered(unit_reads()) {
-        more.table(wanted.table)
-        for column in 0..wanted.table.columns().len() { if wanted.mask >> column & 1 == 1 { more.add(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(column.to_u16()) }) } }
-    }
-    let stage = Stage.with(basis, on, rules_of(basis), layers, more)
+    let stage = Stage.with(basis, on, rules_of(basis), layers, wanted_by(unit_reads()))
     let kept = record.hour.Kept.nothing()
     let targets = map.reads.air.Targets.new()
     for at in hours {
@@ -101,7 +106,7 @@ fn units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, o
 }
 
 /// The rows of a table that are there.
-priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Vec<T> from {} {
+fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Vec<T> from {} {
     let read: Option<record.derive.Available<T>> = try frame.available<T>()
     if read is .Some(held) { held.rows } else { [] }
 }
@@ -303,7 +308,7 @@ priv fn portraits(frame: record.derive.Frame, name: str, mut out: Out) {
 }
 
 /// Where stacks stand: beside the middle of the province, not everywhere for every kind.
-priv fn made_up_place(rules: Rules, province: u32, kind: u32) -> Option<[f32; 3]> {
+fn made_up_place(rules: Rules, province: u32, kind: u32) -> Option<[f32; 3]> {
     let .Some(middle) = rules.land.centroids.get_cloned(province) else { return .None }
     if (province * 7 + kind) % 13 == 0 { return .None }
     .Some([middle[0].to_f32() + kind.to_f32() * 0.25f32, 1.0, middle[1].to_f32() - kind.to_f32() * 0.5f32])

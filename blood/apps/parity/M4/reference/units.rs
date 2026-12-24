@@ -37,6 +37,9 @@ use viewer_unit_reads::{
     task_force_visual::{skip_of, visual_of},
 };
 
+#[path = "clock.rs"]
+pub mod clock;
+
 pub struct Rules {
     score: ScoreDefines,
     supply: SupplyThresholds,

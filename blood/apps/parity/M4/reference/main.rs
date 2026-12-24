@@ -82,6 +82,17 @@ fn run(args: &[String], out: &mut Out) -> io::Result<()> {
             let land = ways::Land::read(&files)?;
             each_hour(&args[5], &args[6], &TableId::ALL, |at, frame| ways::told(out, at, frame, &land))
         }
+        "clock" => {
+            let mut clock = units::clock::Clock::default();
+            let (sight, rules, land) = (sight::Content::read(&files)?, units::Rules::read(&files)?, ways::Land::read(&files)?);
+            units::clock::side(&mut clock, &args[5], &read_hours(&args[6])?, &files)?;
+            each_hour(&args[5], &args[7], &TableId::ALL, |_, frame| {
+                units::clock::units(&mut clock, frame, &sight, &rules)?;
+                ways::clocked(&mut clock, frame, &land)
+            })?;
+            clock.tell(&mut out.text);
+            Ok(())
+        }
         "marks" => marks::told(out, &args[5], &read_hours(&args[6])?),
         other => Err(io::Error::other(format!("{other} is no command"))),
     }

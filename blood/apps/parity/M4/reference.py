@@ -2,14 +2,14 @@
 
     python blood/apps/parity/M4/reference.py TREE OUT
 
-TREE: a worktree of the Rust app at the reference commit; it gets the folder as the example m4 of viewer-playback. OUT gets m4.exe.
+TREE: a worktree of the Rust app at the reference commit; it gets the folder as the example m4 of viewer-playback. OUT gets m4.exe; without OUT nothing is built.
 """
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
-tree, out = map(Path, sys.argv[1:3])
+tree, out = Path(sys.argv[1]), sys.argv[2:]
 examples = tree / "crates/viewer-playback/examples"
 shutil.rmtree(examples, ignore_errors=True)
 shutil.copytree(Path(__file__).with_name("reference"), examples / "m4")
@@ -37,4 +37,23 @@ if "M4_AS_SHIPPED" not in text:
         {
             let cache = self.lookup_cache'''
     triggers.write_text(text.replace(place, whole), encoding="utf-8", newline="\n")
-sys.exit(subprocess.run([sys.executable, "tools/boat.py", "build", "--release", "-p", "viewer-playback", "--example", "m4", "--out", str(out)], cwd=tree).returncode)
+# The layer waits for its fold's thread. How long it waited is told, so that the clock does not count the fold twice.
+layer = tree / "crates/viewer-layer-core/src/vision"
+text = (layer / "worker.rs").read_text(encoding="utf-8")
+if "WAITED" not in text:
+    place = "let made = if wait && !caught_up { receive.recv().ok() } else { receive.try_recv().ok() };"
+    assert text.count(place) == 1
+    text = text.replace(place, """let made = if wait && !caught_up {
+                    let begun = std::time::Instant::now();
+                    let made = receive.recv().ok();
+                    super::WAITED.fetch_add(begun.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                    made
+                } else {
+                    receive.try_recv().ok()
+                };""")
+    (layer / "worker.rs").write_text(text, encoding="utf-8", newline="\n")
+    own = layer.with_suffix(".rs")
+    told = "\npub static WAITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n\npub fn waited() -> u64 {\n    WAITED.load(std::sync::atomic::Ordering::Relaxed)\n}\n"
+    own.write_text(own.read_text(encoding="utf-8") + told, encoding="utf-8", newline="\n")
+if out:
+    sys.exit(subprocess.run([sys.executable, "tools/boat.py", "build", "--release", "-p", "viewer-playback", "--example", "m4", "--out", out[0]], cwd=tree).returncode)

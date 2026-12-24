@@ -208,29 +208,6 @@ fn plain(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.fi
     if wrong > 0 { fail Broken { why: "$wrong of $asked differ" } }
 }
 
-/// What the layers take, in thousands of cycles of the thread, for the recorded player: sorted, and by hour with FULL.
-fn cost(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
-    let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
-    let stage = Stage.of(basis, on, rules_of(basis), layers)
-    let spent: Vec<(u64, i32)> = []
-    let ways: Vec<u64> = []
-    for at in hours {
-        stage.show(on, at)
-        let before = sys.process.Native.thread_cycles()
-        let blocks = std.perf.heap_allocs()
-        stage.build(basis)
-        let allocated = std.perf.heap_allocs() - blocks
-        spent.push(((sys.process.Native.thread_cycles() - before) / 1_000, at.hour))
-        ways.push(allocated)
-    }
-    spent.sort()
-    ways.sort()
-    if spent.is_empty() { return }
-    let middle = spent[spent.len() / 2]
-    let high = spent[spent.len() * 95 / 100]
-    out.text.push_str("${spent.len()} hours: middle ${middle.0}, 95th ${high.0} (hour ${high.1}), most ${spent[spent.len() - 1].0} thousand cycles; allocations middle ${ways[ways.len() / 2]}, most ${ways[ways.len() - 1]}\n")
-}
-
 /// The rules of units, with what is missing told here.
 fn rules_of(basis: map.world.Basis) -> map.reads.UnitRules needs { map.world.Loading, std.sys.Stdio } {
     let notes: Vec<str> = []
