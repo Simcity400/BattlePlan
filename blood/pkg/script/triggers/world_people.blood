@@ -39,10 +39,13 @@ priv fn World.person(world: World, mut notes: Notes, character: u32) -> u64 fail
 priv enum Commander { Direct(u64), Referenced(u64) }
 priv fn World.commander_of(world: World, mut notes: Notes, character: u32) -> Option<Commander> fails { Failure } {
     world.whole_people(mut notes, .UnitLeaders)?
-    if world.lists.leaders_of.get_cloned(character) is .Some(held) {
-        if held.1 { fail notes.refuse("character $character has more than one unit leaders row, and a character holds one direct unit leader") }
-        return .Some(.Direct(held.0))
-    }
+    let found: Vec<u64> = []
+    world.commanders().each_of(character, { at =>
+        found.push(at)
+        found.len() < 2
+    })
+    if found.len() > 1 { fail notes.refuse("character $character has more than one unit leaders row, and a character holds one direct unit leader") }
+    if found.len() == 1 { return .Some(.Direct(found[0])) }
     world.whole_people(mut notes, .CharacterOperatives)?
     if at_number(world.rows.character_operatives, character) is .Some(at) && world.rows.character_operatives[at].resolved { .Some(.Referenced(at)) } else { .None }
 }
@@ -180,8 +183,7 @@ pub struct PartyLeaders { pub party: u32, pub ruling: bool, pub leaders: Vec<Par
 /// The parties of a country with their leaders, by the number of the ideology.
 pub fn World.party_leaders(world: World, mut notes: Notes, slot: u32) -> Vec<PartyLeaders> fails { Failure } {
     world.whole(mut notes, .PoliticalParties)?
-    world.note_stray(mut notes, world.lists.strays.parties)
-    if world.lists.strays.parties is .Some(_) { fail world.unlinked(mut notes, "political parties") }
+    if world.note_stray(mut notes, .PoliticalParties) is .Some(_) { fail world.unlinked(mut notes, "political parties") }
     let parties: Vec<PartyLeaders> = []
     let numbers = world.numbers_of(slot)
     for raw in numbers {
@@ -193,8 +195,7 @@ pub fn World.party_leaders(world: World, mut notes: Notes, slot: u32) -> Vec<Par
     }
     parties.sort_by { a, b => a.party.cmp(b.party) }
     world.whole(mut notes, .PartyLeaders)?
-    let stray = world.lists.strays.party_leaders
-    world.note_stray(mut notes, stray)
+    let stray = world.note_stray(mut notes, .PartyLeaders)
     for raw in numbers {
         let (r#from, until) = rows_of(world.rows.party_leaders, raw, { row => row.country })
         for at in r#from..until {
@@ -210,8 +211,7 @@ pub fn World.party_leaders(world: World, mut notes: Notes, slot: u32) -> Vec<Par
 /// Whoever is in the country's service, in the order of its list.
 pub fn World.country_characters(world: World, mut notes: Notes, slot: u32) -> Vec<Option<u32>> fails { Failure } {
     world.whole(mut notes, .CountryCharacters)?
-    world.note_stray(mut notes, world.lists.strays.characters)
-    if world.lists.strays.characters is .Some(_) { fail world.unlinked(mut notes, "country characters") }
+    if world.note_stray(mut notes, .CountryCharacters) is .Some(_) { fail world.unlinked(mut notes, "country characters") }
     let out: Vec<Option<u32>> = []
     for raw in world.numbers_of(slot) {
         let (r#from, until) = rows_of(world.rows.country_characters, raw, { row => row.country })

@@ -42,6 +42,8 @@ pub struct Wanted<'a> {
     pub cache: PathBuf,
     pub stack: Option<PathBuf>,
     pub only: Option<BTreeSet<String>>,
+    pub linked: bool,
+    pub speed: bool,
     pub threads: usize,
 }
 
@@ -270,6 +272,62 @@ fn scopes(frame: &DecodedFrame) -> Vec<Scope> {
     out.into_iter().enumerate().filter(|(at, _)| (at + turn) % 3 == 0).map(|(_, scope)| scope).collect()
 }
 
+fn linked_scopes(frame: &DecodedFrame) -> Vec<Scopes> {
+    let hour = frame.hour.unsigned_abs() as usize;
+    let mut out = Vec::new();
+    let Ok(states) = frame.complete::<tables::States>() else { return out };
+    let mut counts: BTreeMap<u32, u32> = BTreeMap::new();
+    for row in states.iter().filter(|row| row.owner != 0) {
+        *counts.entry(row.owner).or_default() += 1;
+    }
+    let mut top: Vec<(u32, u32)> = counts.into_iter().collect();
+    top.sort_by_key(|&(slot, count)| (std::cmp::Reverse(count), slot));
+    if top.is_empty() {
+        return out;
+    }
+    let of = |slot: u32| states.iter().filter(|row| row.owner == slot).map(|row| row.id).collect::<Vec<u32>>();
+    let pick = |at: usize| top[(hour + at) % top.len().min(12)].0;
+    let (a, b, c) = (pick(0), pick(5), top[top.len() - 1 - hour % top.len().min(10)].0);
+    let (own, other) = (of(a), of(b));
+    let mut leaders: Vec<(u64, u32)> = Vec::new();
+    if let Ok(rows) = frame.complete::<tables::UnitLeaders>() {
+        leaders = rows.iter().map(|row| (u64::from(row.id) << 32 | u64::from(row.reference_type), row.owner)).collect();
+    }
+    let led = |slot: u32| leaders.iter().filter(|(_, owner)| *owner == slot).map(|(leader, _)| *leader).nth(hour % 3);
+    out.push(Scopes { from: Some(Scope::Country(b)), prev: Some(Scope::State(own[0])), target_state: Some(other[0]), target_province: Some(300), target_leader: led(b), ..Scopes::of(Scope::Country(a)) });
+    out.push(Scopes { from: Some(Scope::State(own[own.len() - 1])), prev: Some(Scope::Country(a)), bare: true, ..Scopes::of(Scope::Country(b)) });
+    out.push(Scopes::of(Scope::Country(c)));
+    out.push(Scopes { root: Scope::Country(a), from: Some(Scope::Country(b)), prev: Some(Scope::Country(a)), bare: true, ..Scopes::of(Scope::State(own[own.len() / 2])) });
+    if let Some(leader) = led(a) {
+        out.push(Scopes { root: Scope::Country(b), from: Some(Scope::Country(a)), ..Scopes::of(Scope::Leader(leader)) });
+    }
+    if let Some(leader) = led(b) {
+        out.push(Scopes { root: Scope::Country(b), prev: Some(Scope::Country(b)), ..Scopes::of(Scope::CountryLeader { country: b, leader }) });
+    }
+    if let Ok(rows) = frame.complete::<tables::CountryCharacters>() {
+        let all: Vec<u32> = rows.iter().filter(|row| row.country == a).filter_map(|row| row.character).collect();
+        if !all.is_empty() {
+            out.push(Scopes { root: Scope::Country(a), prev: Some(Scope::Country(a)), ..Scopes::of(Scope::Character(all[hour % all.len()])) });
+        }
+    }
+    if let Ok(rows) = frame.complete::<tables::IndustrialOrganisations>() {
+        if let Some(row) = rows.iter().find(|row| row.owner == a).or_else(|| rows.iter().next()) {
+            out.push(Scopes { from: Some(Scope::Country(a)), ..Scopes::of(Scope::IndustrialOrganisation(row.organisation)) });
+        }
+    }
+    if let Ok(rows) = frame.complete::<tables::Raids>() {
+        if let Some(row) = rows.iter().next() {
+            out.push(Scopes::of(Scope::Raid(u64::from(row.id) << 32 | u64::from(row.reference_type))));
+        }
+    }
+    if let Ok(rows) = frame.complete::<tables::Projects>() {
+        if let Some(row) = rows.iter().find(|row| row.owner == a).or_else(|| rows.iter().next()) {
+            out.push(Scopes { root: Scope::Country(row.owner), ..Scopes::of(Scope::Project { owner: row.owner, id: row.local_id }) });
+        }
+    }
+    out
+}
+
 struct Made;
 
 const NO_TEXT: &str = "no scripted text here";
@@ -326,6 +384,55 @@ fn event(scope: Scope) -> Option<EventScopes> {
     Some(graph)
 }
 
+fn linked_event(scopes: Scopes) -> Option<EventScopes> {
+    let object = |scope: Scope| match scope {
+        Scope::Country(slot) => Some(EventObject::Country(slot)),
+        Scope::State(id) => Some(EventObject::State(id)),
+        Scope::Leader(leader) => Some(EventObject::UnitLeader(leader)),
+        Scope::Character(id) => Some(EventObject::Character(id)),
+        _ => None,
+    };
+    let this = object(scopes.this)?;
+    let from = scopes.from.and_then(object).unwrap_or(EventObject::State(3));
+    let prev = scopes.prev.and_then(object).unwrap_or(EventObject::Country(2));
+    let mut graph = EventScopes::new(vec![EventScope::of(this), EventScope::of(from), EventScope::of(prev)]);
+    graph.scopes[0].from = Link::Scope(1);
+    graph.scopes[0].prev = Link::Scope(2);
+    graph.scopes[1].from = Link::Scope(2);
+    graph.scopes[2].prev = Link::Scope(0);
+    graph.saved_targets.insert(1, vec![(b"sender".to_vec(), prev)]);
+    Some(graph)
+}
+
+fn ask_linked(world: &World<'_>, words: &Localisation, block: &Block, scopes: Scopes, truth: &mut String, said: &mut String) {
+    let evaluator = Evaluator::new(world, None);
+    let _ = writeln!(said, " in {}", evaluator.describe(scopes.this));
+    truth.push(ended(&evaluator.evaluate(&block.items, scopes), said));
+    let _ = match evaluator.has_children(&block.items) {
+        Ok(has) => writeln!(said, "  children {has}"),
+        Err(why) => writeln!(said, "  children refused: {why}"),
+    };
+    let evaluator = Evaluator::new(world, None);
+    truth.push(ended(&evaluator.evaluate_colour(&block.items, scopes, &[(b"seeded".as_slice(), 250_000)]), said).to_ascii_lowercase());
+    if let Some(graph) = linked_event(scopes) {
+        let evaluator = Evaluator::new(world, None).with_event_scopes(Rc::new(RefCell::new(graph)));
+        if let Ok(inside) = evaluator.event_scopes(0) {
+            truth.push(ended(&evaluator.evaluate(&block.items, inside), said));
+            lines(world, &evaluator, words, block, inside, "event ", said);
+        }
+    }
+    lines(world, &Evaluator::new(world, None), words, block, scopes, "", said);
+}
+
+fn lines<'a>(_world: &World<'a>, evaluator: &Evaluator<'_, 'a>, words: &Localisation, block: &Block, scopes: Scopes, what: &str, said: &mut String) {
+    for (key, line) in description::describe_lines(&block.items, evaluator, &Made, words, scopes, 0, 1) {
+        let _ = match line {
+            Ok(text) => writeln!(said, "  {what}{key}: {text:?}"),
+            Err(why) => writeln!(said, "  {what}{key} refused: {why}"),
+        };
+    }
+}
+
 fn ask(world: &World<'_>, words: &Localisation, block: &Block, scope: Scope, truth: &mut String, said: &mut String) {
     let evaluator = Evaluator::new(world, None);
     let asked = match scope {
@@ -342,13 +449,7 @@ fn ask(world: &World<'_>, words: &Localisation, block: &Block, scope: Scope, tru
             truth.push(ended(&evaluator.evaluate(&block.items, inside), said));
         }
     }
-    let evaluator = Evaluator::new(world, None);
-    for (key, line) in description::describe_lines(&block.items, &evaluator, &Made, words, Scopes::of(scope), 0, 1) {
-        let _ = match line {
-            Ok(text) => writeln!(said, "  {key}: {text:?}"),
-            Err(why) => writeln!(said, "  {key} refused: {why}"),
-        };
-    }
+    lines(world, &Evaluator::new(world, None), words, block, Scopes::of(scope), "", said);
 }
 
 fn said<T, E: std::fmt::Display>(out: &mut String, what: &str, answer: Result<T, E>, show: impl FnOnce(T) -> String) {
@@ -362,9 +463,9 @@ fn listed(all: Vec<u32>) -> String {
     all.iter().map(u32::to_string).collect::<Vec<_>>().join(" ")
 }
 
-fn ask_other(kind: char, world: &World<'_>, database: &collections::Database, block: &Block, scope: Scope, out: &mut String) {
+fn ask_other(kind: char, world: &World<'_>, database: &collections::Database, block: &Block, scopes: Scopes, linked: bool, out: &mut String) {
     let evaluator = || Evaluator::new(world, None);
-    let scopes = Scopes::of(scope);
+    let scope = scopes.this;
     let who = |entered: Option<Scopes>| entered.map_or("nobody".into(), |entered| format!("{} from {} bare {}", evaluator().describe(entered.this), entered.prev.map_or("-".into(), |prev| evaluator().describe(prev)), entered.bare));
     let _ = writeln!(out, " in {}", evaluator().describe(scope));
     match kind {
@@ -380,7 +481,7 @@ fn ask_other(kind: char, world: &World<'_>, database: &collections::Database, bl
             }
             Ok(collection) => {
                 let evaluator = Evaluator::new(world, None);
-                let evaluator = match event(scope) {
+                let evaluator = match if linked { linked_event(scopes) } else { event(scope) } {
                     Some(graph) => evaluator.with_event_scopes(Rc::new(RefCell::new(graph))),
                     None => evaluator,
                 };
@@ -448,9 +549,9 @@ struct Beside<'a> {
     organisations: &'a mio_traits::Catalog,
 }
 
-fn hour_of(blocks: &Blocks, only: Option<&BTreeSet<String>>, world: &World<'_>, words: &Localisation, beside: &Beside<'_>, frame: &DecodedFrame) -> String {
+fn hour_of(blocks: &Blocks, linked: bool, only: Option<&BTreeSet<String>>, world: &World<'_>, words: &Localisation, beside: &Beside<'_>, frame: &DecodedFrame) -> String {
     let mut out = String::new();
-    let scopes = scopes(frame);
+    let scopes: Vec<Scopes> = if linked { linked_scopes(frame) } else { scopes(frame).into_iter().map(Scopes::of).collect() };
     for (kind, group) in GROUPS.into_iter().zip(blocks.groups()) {
         for (at, block) in group.held.iter().enumerate() {
             let id = format!("{kind}{at}");
@@ -459,10 +560,12 @@ fn hour_of(blocks: &Blocks, only: Option<&BTreeSet<String>>, world: &World<'_>, 
             }
             let (mut truth, mut said) = (String::new(), String::new());
             for &scope in &scopes {
-                if kind == 'c' {
-                    ask(world, words, block, scope, &mut truth, &mut said);
+                if kind != 'c' {
+                    ask_other(kind, world, beside.collections, block, scope, linked, &mut said);
+                } else if linked {
+                    ask_linked(world, words, block, scope, &mut truth, &mut said);
                 } else {
-                    ask_other(kind, world, beside.collections, block, scope, &mut said);
+                    ask(world, words, block, scope.this, &mut truth, &mut said);
                 }
             }
             if truth.is_empty() {
@@ -474,6 +577,30 @@ fn hour_of(blocks: &Blocks, only: Option<&BTreeSet<String>>, world: &World<'_>, 
     organisations(world, beside.organisations, frame, only, &mut out);
     commanders(world, frame, only, &mut out);
     out
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThread() -> isize;
+    fn GetCurrentProcess() -> isize;
+    fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32;
+    fn GetProcessTimes(process: isize, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+}
+
+fn thread_cycles() -> u64 {
+    let mut cycles = 0;
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+    cycles
+}
+
+fn process_ns() -> u64 {
+    let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) };
+    (kernel + user) * 100
+}
+
+fn question(turn: usize, part: usize, count: usize) -> usize {
+    (turn * 4 + part) * 7919 % count
 }
 
 pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
@@ -524,6 +651,37 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
             out.put("language.txt", &scripted.recorded_language).map_err(|error| error.to_string())?;
             written = true;
         }
+        if wanted.speed {
+            let mut costs = Vec::new();
+            for (turn, &hour) in hours.iter().enumerate() {
+                let some: Vec<TableId> = triggers::RECORDED_TABLES.to_vec();
+                let begun = process_ns();
+                let frame = handle.rows(&[(hour, &some)]).pop().ok_or("the hour was not read")?.map_err(|why| format!("{why:?}"))?;
+                let read = process_ns() - begun;
+                game_text::scoped(&text, || {
+                    triggers::inputs::unrecorded(|| -> Result<(), String> {
+                        let held = &blocks.conditions.held;
+                        let scope = Scopes::of(scopes(&frame)[0]);
+                        let begun = thread_cycles();
+                        let world = scripted.recorded_world(&frame)?;
+                        let made = thread_cycles();
+                        let answers = [0, 1, 2, 3].map(|part| Evaluator::new(&world, None).evaluate(&held[question(turn, part, held.len())].items, scope));
+                        let asked = thread_cycles();
+                        costs.push([read, made - begun, asked - made]);
+                        eprintln!("speed {hour}: read {read} ns, world {}, four questions {} ({})", made - begun, asked - made, answers.iter().map(|value| ended(value, &mut String::new())).collect::<String>());
+                        Ok(())
+                    })
+                })?;
+            }
+            for (at, what) in ["nanoseconds of all threads to read an hour", "cycles for its world", "cycles for the first four questions"].into_iter().enumerate() {
+                let mut own: Vec<u64> = costs.iter().skip(1).map(|cost| cost[at]).collect();
+                own.sort_unstable();
+                let mean = own.iter().sum::<u64>() / own.len().max(1) as u64;
+                eprintln!("{what}: middle {}, mean {mean}, largest {}", own.get(own.len() / 2).copied().unwrap_or_default(), own.last().copied().unwrap_or_default());
+            }
+            kept = Some(made);
+            continue;
+        }
         let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
         std::thread::scope(|scope| {
             for _ in 0..wanted.threads.min(hours.len()) {
@@ -534,7 +692,7 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                             let said = game_text::scoped(&text, || {
                                 triggers::inputs::unrecorded(|| {
                                     let world = scripted.recorded_world(&frame)?;
-                                    Ok::<_, String>(hour_of(blocks, wanted.only.as_ref(), &world, words, &beside, &frame))
+                                    Ok::<_, String>(hour_of(blocks, wanted.linked, wanted.only.as_ref(), &world, words, &beside, &frame))
                                 })
                             })?;
                             out.put(&format!("{hour}.txt"), said).map_err(|error| error.to_string())

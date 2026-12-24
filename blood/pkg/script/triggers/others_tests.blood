@@ -109,18 +109,68 @@ test "what an effect does to a temporary variable, for its tooltip" {
     }) == "Option.Some { value: (500000, 500000) } Option.Some { value: (700000, 200000) } 42 ended"
 }
 
-test "one side of a battle" {
-    let kinds: Map<Vec<u8>, bool> = Map.new()
-    kinds.insert(std.bytes.of_str("infantry"), false)
-    kinds.insert(std.bytes.of_str("artillery"), true)
-    let participants = [Participant { unit, missing: .None, hardness: .Some(hardness), categories: 1, parts: .Ok([(6, std.bytes.of_str("infantry")), (2, std.bytes.of_str("artillery"))]) } for (unit, hardness) in [(1u64, 30_000i64), (2, 60_000)]]
-    let battle = Battle {
+/// The attackers of a battle in a wood: two divisions with six battalions of infantry and two of these.
+priv fn attackers(kinds: Result<view content.script.sub_units.SubUnits, view str>, guns: str, move tactics: Tactics) -> Battle from { kinds } {
+    let participants = [Participant { unit, missing: .None, hardness: .Some(hardness), categories: 1, parts: .Ok([(6, std.bytes.of_str("infantry")), (2, std.bytes.of_str(guns))]) } for (unit, hardness) in [(1u64, 30_000i64), (2, 60_000)]]
+    Battle {
         country: .Ok(GER), attacks: true, phase: 2, has_reserves: false, skill: 4, other_skill: 2, traits: .Nobody, terrain: .Some(std.bytes.of_str("forest"))
-        terrains: [std.bytes.of_str("forest"), std.bytes.of_str("plains")], province: 10, victory_points: .Some(5), frontage_full: .Ok(true), participants, crosses_river: .Some(true), artillery: .Ok(kinds), tactics: Tactics.default()
+        terrains: [std.bytes.of_str("forest"), std.bytes.of_str("plains")], province: 10, victory_points: .Some(5), frontage_full: .Ok(true), participants, crosses_river: .Some(true), sub_units: kinds, tactics
     }
-    let world = sample_world()
+}
+priv fn made_kinds() -> content.script.sub_units.SubUnits {
+    let kinds = content.script.sub_units.SubUnits.default()
+    kinds.read(battle_words(), std.bytes.of_str("sub_units = { infantry = { } artillery = { is_artillery_brigade = yes } }"), "common/units/made.txt")
+    kinds
+}
+/// What a trigger says of the attackers.
+priv fn said_of(battle: Battle, rows: Rows, text: str) -> str {
+    let world = World.of(rows.clone())
     let facts = sample_facts()
     let words = battle_words()
+    let code = Code.new(.Caller)
+    let e = Evaluator.new()
+    answer(e.evaluate(Given { world, facts, words, battle: .Some(battle), code }, sample_items(text), Scopes.combat()))
+}
+test "the share of artillery says why a battalion is unknown, in the words of the content" {
+    let kinds = made_kinds()
+    let what = "trigger has_artillery_ratio > 0.2: "
+    let rows = sample_rows()
+    assert said_of(attackers(.Ok(kinds), "Artillery", Tactics.default()), rows, "has_artillery_ratio > 0.2") == "yes"
+    assert said_of(attackers(.Ok(kinds), "rockets", Tactics.default()), rows, "has_artillery_ratio > 0.2") == "${what}sub-unit rockets is not in the content's sub_units"
+    assert said_of(attackers(.Err("no such folder"), "artillery", Tactics.default()), rows, "has_artillery_ratio > 0.2") == "${what}the content's sub-unit database is unreadable: no such folder"
+    kinds.read(battle_words(), std.bytes.of_str("sub_units = { rockets = { odd b = 1 } }"), "common/units/torn.txt")
+    let torn = said_of(attackers(.Ok(kinds), "artillery", Tactics.default()), rows, "has_artillery_ratio > 0.2")
+    assert "${torn[..std.num.min(torn.len(), what.len() + 22)]}" == "${what}common/units/torn.txt "
+}
+test "a tactic: known to all, unlocked, or spelled by several tokens" {
+    let kinds = made_kinds()
+    let rows = sample_rows()
+    let unlocked: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    unlocked.insert(GER, [2])
+    let tactics = Tactics { refused: .None, unlocked, held: [
+        KnownTactic { id: 1, token: std.bytes.of_str("made_policy"), refused: .None, active: true, unlock: 1 }, KnownTactic { id: 2, token: std.bytes.of_str("steel"), refused: .None, active: false, unlock: 106 }
+        KnownTactic { id: 3, token: std.bytes.of_str("dam"), refused: .None, active: false, unlock: 108 }, KnownTactic { id: 4, token: std.bytes.of_str("land"), refused: .Some("it is torn"), active: false, unlock: 104 }
+    ] }
+    let battle = attackers(.Ok(kinds), "artillery", tactics)
+    for (name, wanted) in [("made_policy", "yes"), ("STEEL", "yes"), ("dam", "no"), ("europe", "yes"), ("land", "trigger has_tactic = land: it is torn")] { assert said_of(battle, rows, "has_tactic = $name") == wanted }
+    assert said_of(battle, rows, "has_tactic = nobody").ends_with("nobody is not in the recorded lexical dictionary, though the trigger's reader interns it")
+    for number in [114u32, 115] {
+        let again: record.tables.domains.politics.LexicalTokenRow = blank(0, number)
+        again.literal = std.bytes.of_str("Steel")
+        rows.lexical_tokens.push(again)
+    }
+    assert said_of(battle, rows, "has_tactic = steel").contains("steel is spelled by tokens 106 and 114 in")
+    // A word that was read is what it is, also where others were left out.
+    rows.set_state(.LexicalTokens, .Truncated { missing: 2 })
+    assert said_of(battle, rows, "has_tactic = dam") == "no"
+    assert said_of(battle, rows, "has_tactic = nobody").ends_with("which is not the whole dictionary (LexicalTokens is not complete this hour: hour $NOW LexicalTokens is truncated (2 missing rows)), so the spelling the trigger looks up is unknown")
+}
+test "one side of a battle" {
+    let words = battle_words()
+    let kinds = made_kinds()
+    let battle = attackers(.Ok(kinds), "artillery", Tactics.default())
+    let world = sample_world()
+    let facts = sample_facts()
     let code = Code.new(.Caller)
     let given = Given { world, facts, words, battle: .Some(battle), code }
     let truths: Vec<str> = []
@@ -134,7 +184,7 @@ priv fn battle_words() -> content.script.Vocabulary {
     let registries = exe.registries.RegistryTables.empty()
     let words: Vec<(u32, str)> = []
     let next: u32 = 700
-    for name in ["is_attacker", "phase", "has_reserves", "skill_advantage", "frontage_full", "has_war", "hardness", "has_unit_type", "has_artillery_ratio", "has_combat_modifier", "is_fighting_in_terrain", "province_vp", "skill"] {
+    for name in ["is_attacker", "phase", "has_reserves", "skill_advantage", "frontage_full", "has_war", "hardness", "has_unit_type", "has_artillery_ratio", "has_combat_modifier", "is_fighting_in_terrain", "province_vp", "skill", "has_tactic"] {
         next += 1
         words.push((next, name.clone()))
         registries.triggers.push((next, name.clone()))
@@ -174,4 +224,26 @@ test "reasons are told in order, each once, and an index says what was missing w
     let _ = try world.overlord(mut notes, GER)
     assert notes.end_capture().len() > 0
     assert subject(.CountryLinks, "canonical_slot", .Some(.Country(4))).ends_with(", canonical slot of country 4")
+}
+
+test "an organisation whose country nobody knows has a FROM that nobody knows" {
+    let rows = sample_rows()
+    let reference = (7u64 << 32) | 79
+    let row: record.tables.domains.economy.IndustrialOrganisationRow = record.rows.Row.blank(uint.U128.from_u64(reference))
+    row.country = 99
+    row.owner = 99
+    row.token = token_called("made_org")
+    rows.industrial_organisations.push(row)
+    let world = World.of(rows)
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
+    let said: Vec<str> = []
+    for text in ["FROM = { has_war = yes }", "NOT = { FROM = { has_war = yes } }"] {
+        let e = Evaluator.new()
+        let items = sample_items(text)
+        said.push(match (try e.organisation_conditions(given, reference, [(.Visible, items.view_of())])) { .Ok(held) => "$text: $held", .Err(why) => if why.why().contains("FROM is not known here") { "unknown" } else { why.why() } })
+    }
+    assert std.text.join(said, "; ") == "unknown; unknown"
 }

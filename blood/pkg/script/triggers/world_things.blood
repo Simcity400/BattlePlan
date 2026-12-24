@@ -152,9 +152,16 @@ struct Invasion { group: u64, instance: u32, active: bool, path: Vec<u32> }
 /// Every invasion order of a country, and what may be missing from the list.
 fn World.invasion_orders(world: World, mut notes: Notes, slot: u32) -> (Vec<Invasion>, Option<Failure>) fails { Failure } {
     if slot == 0 && world.reserved_theatres(mut notes)? == 0 { return ([], .None) }
-    let list = world.lists.invasions.of(mut notes)?
+    world.whole(mut notes, .LandTheatres)?
+    let unresolved: Option<Failure> = if world.note_stray(mut notes, .LandTheatres) is .Some(_) { .Some(world.unlinked(mut notes, "land theatres")) } else { .None }
+    let list = world.invasion_groups(mut notes)?
+    let handles: Vec<u64> = []
+    list.each_of(slot, { at =>
+        handles.push(world.rows.orders_groups[at].handle)
+        true
+    })
     let orders: Vec<Invasion> = []
-    for handle in list.held.get_cloned(slot) ?? [] {
+    for handle in handles {
         world.whole(mut notes, .OrdersGroupPlans)?
         let .Some(plan) = at_key(world.rows.orders_group_plans, uint.U128.from_u64(handle)) else { fail notes.refuse("orders group ${hexed(handle)} has no orders group plans row") }
         let first = world.rows.orders_group_plans[plan].primary_orders.view_of()
@@ -172,7 +179,7 @@ fn World.invasion_orders(world: World, mut notes: Notes, slot: u32) -> (Vec<Inva
             for i in 0..successors.len() { pending.push(successors[successors.len() - 1 - i]) }
         }
     }
-    (orders, if slot == 0 { .None } else { list.unresolved.clone() })
+    (orders, if slot == 0 { .None } else { unresolved })
 }
 /// How many theatres nobody's country has. The recorded ones have to be exactly those.
 priv fn World.reserved_theatres(world: World, mut notes: Notes) -> u32 fails { Failure } {

@@ -138,7 +138,6 @@ def chained(r, keys):
         parts = " ".join(f"modifier = {{ {r.choice(['factor', 'add'])} = {number()} {r.choice(['always = yes', 'has_war = yes', 'NOT = { has_war = yes }', 'lost_name = yes'])} }}" for _ in range(r.randrange(3)))
         return f"{r.choice(['mean_time_to_happen', 'ai_will_do'])} = {{ {base} {parts} }}"
     if kind == 5:
-        # What is decided already: the changes behind it count for nothing. `skill` tells the variable's value in words.
         change = lambda: f"set_temp_variable = {{ x = {r.choice([number(), '0.2', '0.9'])} }}"
         test = r.choice([test, "has_stability > x", "skill > x", "skill < x"])
         inside = " ".join(r.choice(["always = yes", "always = no", "has_war = yes", "lost_name = yes", change(), change(), test]) for _ in range(r.randrange(2, 6)))
@@ -184,7 +183,6 @@ def main():
         shutil.rmtree(folder, ignore_errors=True)
     (out / "mod/history/zz_made").mkdir(parents=True)
     (out / "stack/mod").mkdir(parents=True)
-    # A file that the reader of scripts refuses is left out of the blocks as a whole, so there are many small ones.
     for at in range(0, len(lines), 50):
         text = "".join(f"b{at + place} = {{ {line} }}\n" for place, line in enumerate(lines[at : at + 50]))
         (out / f"mod/history/zz_made/made_{at:06}.txt").write_text(text, encoding="utf-8", newline="\n")

@@ -89,6 +89,10 @@ pub struct Given {
     /// The side of the battle that is asked about, if one is.
     pub battle: Option<view Battle>
     pub code: view Code
+    /// The texts in the language of the recording, which the names of division templates are made of.
+    pub texts: Option<view content.texts.localisation.Localisation> = .None
+    /// Why there are none.
+    pub no_texts: Option<view str> = .None
 }
 
 priv fn Given.code_of(given: Given, home: Home) -> view Code from { given } { if home == .Content { given.facts.code } else { given.code } }

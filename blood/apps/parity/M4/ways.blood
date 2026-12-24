@@ -34,7 +34,7 @@ priv fn land_of(basis: map.world.Basis) -> Land needs { All } fails { content.Fa
 fn moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All, lua.Native } fails { Broken } {
     let read = try land_of(basis)
     let .Ok(land) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
-    let facts = script.triggers.Facts.read(basis.layers(), "english", rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore {}, rules) catch { content.Failure { why, .. } => fail Broken { why } }
     let defines: view content.defines_values.Defines = basis.rules
     let least = (try defines.int32("NMilitary", "COMBAT_MINIMUM_TIME")).ok() ?? 0
     let own = map.reads.moves.MoveContent {
@@ -52,9 +52,9 @@ fn moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.
         let name = "${at.run} ${at.hour}"
         let (frame, _) = record.derive.read_frame(on, kept, reads, at)
         let world = script.triggers.World.read(on, kept, at, at.hour)
-        facts.learn(basis.layers(), world)
+        world.learn(basis.layers())
         let code = script.triggers.Code.new(.Caller)
-        let given = script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code }
+        let given = script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code, texts: .Some(basis.texts) }
         let index = map.base.sight.CountryIndex.read(frame) catch { record.Invalid { why } => {
             out.lines("$name refused", ["!$why"])
             continue

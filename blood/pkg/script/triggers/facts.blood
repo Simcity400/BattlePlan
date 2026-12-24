@@ -1,4 +1,4 @@
-/// What scripts need of the game's files: loaded once for a campaign, the same for every hour.
+/// What scripts need of the game's files: read once for a campaign and the same for every hour. It never changes, so all threads share it.
 namespace script.triggers
 
 /// A part of the content, or why it can't be read.
@@ -7,6 +7,11 @@ pub fn Part.of_value<T>(move value: T) -> Part<T> { Part { value: .Some(value), 
 pub fn Part.refused<T>(move why: str) -> Part<T> { Part { value: .None, why: .Some(why) } }
 fn Part.of<T>(part: Part<T>, mut notes: Notes) -> view T from { part } fails { Failure } {
     if part.value is .Some(value) { value } else { fail notes.refuse(part.why.clone() ?? "it was not read") }
+}
+/// The same with more said around the reason why it can't be read.
+priv fn Part.within<T>(move part: Part<T>, what: str) -> Part<T> {
+    let Part { value, why } = move part
+    Part { value, why: if why is .Some(reason) { .Some("$what: $reason") } else { .None } }
 }
 priv fn part_of<T>(move read: Result<T, content.Failure>) -> Part<T> {
     match move read { .Ok(value) => Part.of_value(value), .Err(failure) => Part.refused(failure.why.clone()) }
@@ -56,8 +61,8 @@ pub struct Facts {
     constants: Part<content.script.script_constants.Constants>
     surrender: Part<SurrenderLimits>
     invasion_days: Part<i32>
-    /// The texts in the language of the recording, which names of templates are made of.
-    names: Part<content.texts.localisation.Localisation>
+    /// What is missing although the game would have it, once each: for whoever tells the user.
+    pub warnings: Vec<str>
 }
 
 /// Facts of which nothing is known: what a small made-up game starts from.
@@ -71,8 +76,7 @@ pub fn Facts.none() -> Facts {
         organisations: Part.refused("industrial organisation definitions are not supplied"), groups: Part.refused("equipment groups are not supplied"), projects: Part.refused("special project definitions are not supplied")
         traits: Part.refused("character traits are unavailable in this content-only check"), buildings: Part.refused("resource defines are unavailable in this content-only check")
         roles: Part.refused("character templates are unavailable in this content-only check"), constants: Part.refused("script constants are unavailable in this content-only check")
-        surrender: Part.refused("recorded surrender defines are unavailable in this content-only check"), invasion_days: Part.refused("invasion defines are unavailable in this content-only check")
-        names: Part.refused("template display-name localisation is unavailable")
+        surrender: Part.refused("recorded surrender defines are unavailable in this content-only check"), invasion_days: Part.refused("invasion defines are unavailable in this content-only check"), warnings: []
     }
 }
 
@@ -94,49 +98,169 @@ fn Facts.set_aliases(mut facts: Facts, move aliases: content.names.tag_aliases.T
 }
 fn Facts.set_roles(mut facts: Facts, move templates: Vec<content.names.characters.LeaderTemplate>) { facts.roles = Part.of_value(LeaderRoles.of(templates)) }
 
-/// Reads everything. `language` is the one the recording was made in. `rules` are the ones the game's program knows, from its tables.
-/// A part that can't be read is refused by the triggers that need it.
-pub fn Facts.read(layers: content.layers.Layers, language: str, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Facts needs { content.Reading, lua.Native } fails { content.Failure } {
+/// What the app has read of the same content already. It is only lent; whatever is missing is read for the facts alone.
+@derive(Copy)
+pub struct ReadBefore {
+    pub defines: Option<view content.defines_values.Defines> = .None
+    pub names: Option<view content.names.key_name_products.KeyNameProducts> = .None
+    pub states: Option<view content.map.states.States> = .None
+    pub movement: Option<view content.map.movement.MovementMap> = .None
+}
+
+/// Everything that is read, side by side: first what needs nothing else, then what needs the names of the game's keys.
+@derive(Copy, Eq)
+priv enum Piece { Keys, Dlcs, Tags, Continents, Ideologies, Groups, Roles, Constants, Aliases, States, Coasts, Scripted, Ideas, Organisations, Projects, Traits }
+priv const FIRST: [Piece; 8] = [.Keys, .Dlcs, .Tags, .Continents, .Ideologies, .Groups, .Roles, .Constants]
+priv const SECOND: [Piece; 8] = [.States, .Coasts, .Scripted, .Ideas, .Traits, .Organisations, .Projects, .Aliases]
+
+/// The names that keys of scripts can be, and the buildings. `lost`: why some names are not among them.
+struct Keys { defines: Option<content.defines_values.Defines>, names: content.script.key_names.KeyNames, buildings: Option<content.names.buildings.Buildings>, lost: Option<str> }
+/// What the pieces of the second round are read with.
+@derive(Copy)
+struct Known { defines: view content.defines_values.Defines, names: view content.script.key_names.KeyNames, buildings: view Option<content.names.buildings.Buildings>, before: ReadBefore, rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused> }
+priv fn Keys.known(own: Keys, before: ReadBefore, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Known from { own, before, rules } fails { content.Failure } {
+    let defines = defines_in(own, before)?
+    let names: view content.script.key_names.KeyNames = if before.names is .Some(lent) { lent.names } else { own.names }
+    Known { defines, names, buildings: own.buildings_in(before), before, rules }
+}
+priv fn Keys.buildings_in(own: Keys, before: ReadBefore) -> view Option<content.names.buildings.Buildings> from { own, before } { if before.names is .Some(lent) { lent.buildings } else { own.buildings } }
+priv fn defines_in(own: Keys, before: ReadBefore) -> view content.defines_values.Defines from { own, before } fails { content.Failure } {
+    if before.defines is .Some(lent) { return lent }
+    if own.defines is .Some(read) { read } else { fail content.Failure.invalid("the defines were not read") }
+}
+
+/// Which provinces each state has, which states are impassable, and which are neighbours.
+priv struct Geography { provinces_of: std.BTreeMap<u32, Vec<u32>>, impassable: std.BTreeSet<u32>, neighbours: Part<std.BTreeMap<u32, Vec<u32>>> }
+
+priv enum Found {
+    Keys(Result<Keys, content.Failure>)
+    Dlcs(Result<std.BTreeSet<str>, content.Failure>)
+    Tags(Part<content.names.country_tags.TagIndex>)
+    Continents(Part<Vec<str>>)
+    Ideologies(Part<content.names.ideologies.Ideologies>)
+    Groups(Part<content.names.equipment.groups.Groups>)
+    Roles(Part<LeaderRoles>)
+    Constants(Part<content.script.script_constants.Constants>)
+    Aliases(Result<content.names.tag_aliases.TagAliases, content.Failure>)
+    States(Part<Geography>)
+    Coasts(Option<Vec<bool>>)
+    Scripted(Part<content.script.scripted_trigger_grammar.ScriptedTriggers>)
+    Ideas(Part<content.politics.ideas.IdeaContent>)
+    Organisations(Part<content.military.mio_traits.Catalog>)
+    Projects(Part<content.military.special_projects.Catalog>)
+    Traits(Part<TraitDatabases>)
+}
+
+/// Reads everything. `rules` are the ones the game's program knows, from its tables. A part that can't be read is refused by the triggers
+/// that need it.
+pub fn Facts.read(layers: content.layers.Layers, before: ReadBefore, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Facts needs { content.Reading, lua.Native } fails { content.Failure } {
     let facts = Facts.none()
-    let defines = content.defines.read(layers)?
-    let (names, buildings, counted) = names_of(layers, defines)?
-    facts.dlcs = layers.dlc_names()?
-    facts.set_aliases(content.names.tag_aliases.read(layers, names)?)
-    facts.tags = part_of(try content.names.country_tags.country_tag_index(layers))
-    if facts.tags.why is .Some(why) { facts.tags.why = .Some("common/country_tags is unreadable: $why") }
-    facts.read_states(layers, defines, names)
-    facts.continents = part_of(try continent_names(layers))
-    facts.ideologies = part_of(try ideologies_of(layers))
-    match (try content.names.scripted_triggers.read(layers, names)) { .Ok(triggers) => facts.set_scripted(triggers), .Err(failure) => { facts.scripted_refused = .Some(failure.why.clone()) } }
-    if counted { facts.counts = .Some(names.counts.clone()) }
-    facts.ideas = part_of(try ideas_of(layers, defines, names, rules))
-    facts.organisations = part_of(try content.military.mio_traits.read(layers, names))
-    facts.groups = part_of(try content.names.equipment.groups.Groups.load(layers))
-    if facts.groups.value is .Some(groups) && groups.lost is .Some(lost) { facts.groups = Part.refused("the equipment groups are unread past $lost") }
-    facts.projects = part_of(try content.military.special_projects.Catalog.read(layers, names))
-    facts.traits = part_of(try traits_of(layers, names))
-    facts.buildings = if buildings is .Some(own) { part_of(try buildings_of(own, defines)) } else { Part.refused("the building definitions were not read") }
-    match (try content.names.characters.leader_templates(layers)) { .Ok(templates) => facts.set_roles(templates.clone()), .Err(refused) => { facts.roles = Part.refused(refused.why.clone()) } }
-    facts.constants = part_of(try content.politics.script_constants.read(layers))
-    facts.surrender = part_of(try SurrenderLimits.read(defines))
-    facts.invasion_days = part_of(try defines.int32("NNavy", "NAVAL_INVASION_PREPARE_DAYS"))
-    facts.names = part_of(try content.texts.localisation.read(layers, language))
+    let keys: Option<Keys> = .None
+    let first = std.tasks.par_map_dynamic(FIRST, 1) { piece => read_first(layers, piece, before) }
+    for found in move first {
+        match move found {
+            .Keys(own) => { keys = .Some((move own)?) }
+            other => facts.take(move other)?
+        }
+    }
+    let .Some(own) = keys else {
+        assert false
+        return facts
+    }
+    if own.lost is .Some(why) { facts.warnings.push("Triggers that count buildings, resources or ideologies are not known: $why") }
+    let counted = own.lost is .None
+    let known = own.known(before, rules)?
+    let second = std.tasks.par_map_dynamic(SECOND, 1) { piece => read_second(layers, piece, known) }
+    for found in move second { facts.take(move found)? }
+    if counted { facts.counts = .Some(known.names.counts.clone()) }
+    facts.buildings = if known.buildings is .Some(buildings) { part_of(try buildings_of(buildings, known.defines)) } else { Part.refused("the building definitions were not read") }
+    facts.surrender = part_of(try SurrenderLimits.read(known.defines))
+    facts.invasion_days = part_of(try known.defines.int32("NNavy", "NAVAL_INVASION_PREPARE_DAYS"))
     facts
 }
 
-/// The names that keys of scripts can be, the buildings, and whether every name that a trigger can count is there. A slip of a mod in a
-/// building or a piece of equipment takes only those away: the other scripts are still read, and what counts is refused.
-priv fn names_of(layers: content.layers.Layers, defines: content.defines_values.Defines) -> (content.script.key_names.KeyNames, Option<content.names.buildings.Buildings>, bool) needs { content.Reading } fails { content.Failure } {
-    let read = try content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone()))
-    if move read is .Ok(products) { return (products.names, products.buildings, true) }
-    let names = content.script.key_names.KeyNames.default()
-    names.scripted = content.names.scripted_triggers.names(layers)?
-    names.countries = content.names.key_name_products.country_tags(layers)?
-    names.aliases = content.names.tag_aliases.names(layers)?
-    names.characters = content.names.characters.tokens(layers)?
-    (names, .None, false)
+priv fn read_first(layers: content.layers.Layers, piece: Piece, before: ReadBefore) -> Found needs { content.Reading, lua.Native } {
+    match piece {
+        .Keys => .Keys(try keys_of(layers, before))
+        .Dlcs => .Dlcs(try layers.dlc_names())
+        .Tags => .Tags(Part.within(part_of(try content.names.country_tags.country_tag_index(layers)), "common/country_tags is unreadable"))
+        .Continents => .Continents(part_of(try continent_names(layers)))
+        .Ideologies => .Ideologies(part_of(try ideologies_of(layers)))
+        .Groups => .Groups(part_of(try groups_of(layers)))
+        .Roles => .Roles(match (try content.names.characters.leader_templates(layers)) { .Ok(templates) => Part.of_value(LeaderRoles.of(templates.clone())), .Err(refused) => Part.refused(refused.why.clone()) })
+        _ => .Constants(part_of(try content.politics.script_constants.read(layers)))
+    }
+}
+priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -> Found needs { content.Reading } {
+    match piece {
+        .States => .States(part_of(try geography_of(layers, known)))
+        .Coasts => .Coasts((try coasts_of(layers, known)).ok())
+        .Scripted => .Scripted(part_of(try content.names.scripted_triggers.read(layers, known.names)))
+        .Ideas => .Ideas(part_of(try ideas_of(layers, known)))
+        .Organisations => .Organisations(part_of(try content.military.mio_traits.read(layers, known.names)))
+        .Projects => .Projects(part_of(try content.military.special_projects.Catalog.read(layers, known.names)))
+        .Traits => .Traits(part_of(try traits_of(layers, known.names)))
+        _ => .Aliases(try content.names.tag_aliases.read(layers, known.names))
+    }
+}
+priv fn Facts.take(mut facts: Facts, move found: Found) fails { content.Failure } {
+    match move found {
+        .Keys(_) => ()
+        .Dlcs(names) => { facts.dlcs = (move names)? }
+        .Tags(own) => { facts.tags = own }
+        .Continents(own) => { facts.continents = own }
+        .Ideologies(own) => { facts.ideologies = own }
+        .Groups(own) => { facts.groups = own }
+        .Roles(own) => { facts.roles = own }
+        .Constants(own) => { facts.constants = own }
+        .Aliases(own) => facts.set_aliases((move own)?)
+        .Coasts(own) => { facts.coasts = own }
+        .Ideas(own) => { facts.ideas = own }
+        .Organisations(own) => { facts.organisations = own }
+        .Projects(own) => { facts.projects = own }
+        .Traits(own) => { facts.traits = own }
+        .Scripted(own) => {
+            if own.value is .Some(triggers) { facts.set_scripted(triggers) }
+            facts.scripted_refused = own.why.clone()
+        }
+        .States(own) => {
+            let Part { value, why } = move own
+            facts.states_refused = why.clone()
+            if move value is .Some(geography) {
+                let Geography { provinces_of, impassable, neighbours } = move geography
+                facts.provinces_of = provinces_of
+                facts.impassable = impassable
+                facts.neighbours = neighbours
+            } else { facts.neighbours = Part.refused(why ?? "") }
+        }
+    }
 }
 
+/// The rules of the game and the names of its keys. A slip of a mod in a building or a piece of equipment takes only the names away that
+/// can be counted: the other scripts are still read, and what counts is refused.
+priv fn keys_of(layers: content.layers.Layers, before: ReadBefore) -> Keys needs { content.Reading, lua.Native } fails { content.Failure } {
+    let out = Keys { defines: .None, names: content.script.key_names.KeyNames.default(), buildings: .None, lost: .None }
+    if before.defines is .None { out.defines = .Some(content.defines.read(layers)?) }
+    if before.names is .Some(_) { return out }
+    let defines = defines_in(out, before)?.to_owned()
+    match move (try content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines))) {
+        .Ok(products) => {
+            let content.names.key_name_products.KeyNameProducts { names, buildings, .. } = move products
+            out.names = names
+            out.buildings = buildings
+        }
+        .Err(failure) => {
+            out.lost = .Some(failure.why.clone())
+            let names = content.script.key_names.KeyNames.default()
+            names.scripted = content.names.scripted_triggers.names(layers)?
+            names.countries = content.names.key_name_products.country_tags(layers)?
+            names.aliases = content.names.tag_aliases.names(layers)?
+            names.characters = content.names.characters.tokens(layers)?
+            out.names = names
+        }
+    }
+    out
+}
 pub fn SurrenderLimits.read(defines: content.defines_values.Defines) -> SurrenderLimits fails { content.Failure } {
     let base = defines.fixed5("NCountry", "BASE_SURRENDER_LIMIT")?
     let minimum = defines.fixed5("NCountry", "MIN_SURRENDER_LIMIT")?
@@ -151,10 +275,15 @@ priv fn ideologies_of(layers: content.layers.Layers) -> content.names.ideologies
     let (ideologies, _) = content.names.ideologies.read(layers)?
     ideologies
 }
-priv fn ideas_of(layers: content.layers.Layers, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> content.politics.ideas.IdeaContent needs { content.Reading } fails { content.Failure } {
-    let officers = defines.strings("NCharacter", "OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU")?
-    let (ideas, _, _) = content.politics.ideas.read(layers, names, rules, officers)?
+priv fn ideas_of(layers: content.layers.Layers, known: Known) -> content.politics.ideas.IdeaContent needs { content.Reading } fails { content.Failure } {
+    let officers = known.defines.strings("NCharacter", "OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU")?
+    let (ideas, _, _) = content.politics.ideas.read(layers, known.names, known.rules, officers)?
     ideas
+}
+priv fn groups_of(layers: content.layers.Layers) -> content.names.equipment.groups.Groups needs { content.Reading } fails { content.Failure } {
+    let groups = content.names.equipment.groups.Groups.load(layers)?
+    if groups.lost is .Some(lost) { fail content.Failure.invalid("the equipment groups are unread past $lost") }
+    groups
 }
 priv fn traits_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> TraitDatabases needs { content.Reading } fails { content.Failure } {
     let units = content.names.unit_leader.Traits.registered(layers)?
@@ -166,46 +295,40 @@ priv fn buildings_of(buildings: content.names.buildings.Buildings, defines: cont
     Building { buildings: buildings.clone(), bonuses }
 }
 
-/// The states, which of them are neighbours, and which provinces lie at a coast.
-priv fn Facts.read_states(mut facts: Facts, layers: content.layers.Layers, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames) needs { content.Reading } {
-    match (try states_of(layers, defines, names)) {
-        .Ok(states) => {
-            states.definitions().for_each { id, state =>
-                facts.provinces_of.insert(id, state.provinces.clone())
-                if state.impassable { let _ = facts.impassable.insert(id) }
-            }
-            facts.states_refused = .None
-            facts.neighbours = part_of(try neighbours_of(layers, names, facts.provinces_of))
-        }
-        .Err(failure) => {
-            facts.states_refused = .Some(failure.why.clone())
-            facts.neighbours = Part.refused(failure.why.clone())
-        }
+priv fn geography_of(layers: content.layers.Layers, known: Known) -> Geography needs { content.Reading } fails { content.Failure } {
+    let out = Geography { provinces_of: std.BTreeMap.new(), impassable: std.BTreeSet.new(), neighbours: Part.refused("") }
+    if known.before.states is .Some(states) { out.take(states) } else {
+        let provinces = content.map.load_definitions(layers)?
+        let (states, _) = content.map.states.read(layers, known.defines, provinces, known.names)?
+        out.take(states)
     }
-    if (try coasts_of(layers, defines)) is .Ok(coasts) { facts.coasts = .Some(coasts.clone()) }
+    out.neighbours = part_of(try neighbours_of(layers, known.names, out.provinces_of))
+    out
 }
-priv fn states_of(layers: content.layers.Layers, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames) -> content.map.states.States needs { content.Reading } fails { content.Failure } {
-    let provinces = content.map.load_definitions(layers)?
-    let (states, _) = content.map.states.read(layers, defines, provinces, names)?
-    states
+priv fn Geography.take(mut geography: Geography, states: content.map.states.States) {
+    states.definitions().for_each { id, state =>
+        geography.provinces_of.insert(id, state.provinces.clone())
+        if state.impassable { let _ = geography.impassable.insert(id) }
+    }
 }
 priv fn neighbours_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames, members: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, Vec<u32>> needs { content.Reading } fails { content.Failure } {
     let (graph, _) = content.map.province_graph.ProvinceGraph.read(layers, names)?
     graph.neighbor_states(members)?
 }
 priv const COASTAL: u8 = 8
-priv fn coasts_of(layers: content.layers.Layers, defines: content.defines_values.Defines) -> Vec<bool> needs { content.Reading } fails { content.Failure } {
+/// Whether each province lies at a coast.
+priv fn coasts_of(layers: content.layers.Layers, known: Known) -> Vec<bool> needs { content.Reading } fails { content.Failure } {
+    if known.before.movement is .Some(lent) { return coastal(lent) }
     let terrain = content.map.terrain.read_definitions(layers)?
-    let map = content.map.movement.MovementMap.read_with_terrain(layers, defines, terrain)?
-    let coasts: Vec<bool> = []
-    for province in 0..map.records() { coasts.push(map.terrain(province.to_u32()) is .Some(own) && own.flags & COASTAL != 0) }
-    coasts
+    let own = content.map.movement.MovementMap.read_with_terrain(layers, known.defines, terrain)?
+    coastal(own)
 }
+priv fn coastal(ways: content.map.movement.MovementMap) -> Vec<bool> { [ways.terrain(province.to_u32()) is .Some(own) && own.flags & COASTAL != 0 for province in 0..ways.records()] }
 
 pub fn Facts.has_dlc(facts: Facts, name: str) -> bool { facts.dlcs.contains(name) }
-/// Whether the game's files give the tag to a country.
 /// Whether the content has a character template of that name, as far as they could be read.
 fn Facts.is_character(facts: Facts, name: str) -> bool { if facts.roles.value is .Some(roles) { roles.names.contains(content.parser.lower(name)) } else { false } }
+/// Whether the game's files give the tag to a country.
 fn Facts.declares_tag(facts: Facts, mut notes: Notes, tag: str) -> bool fails { Failure } { facts.tags.of(mut notes)?.files.contains(tag) }
 fn Facts.coastal(facts: Facts, mut notes: Notes, province: u32) -> bool fails { Failure } {
     let .Some(coasts) = facts.coasts else { fail notes.refuse("the content movement map is unavailable, so a province's coastal flag is unknown") }
@@ -223,8 +346,6 @@ pub struct LeaderRoles {
     by_place: Map<(Vec<u8>, u32), Vec<u64>>
     /// Every template's name in small letters.
     names: std.BTreeSet<Vec<u8>>
-    /// The files that characters were made in while playing: the roles that open in them, or why they can't be read.
-    placed: Map<Vec<u8>, Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str>>
 }
 fn LeaderRoles.of(move templates: Vec<content.names.characters.LeaderTemplate>) -> LeaderRoles {
     let by_place: Map<(Vec<u8>, u32), Vec<u64>> = Map.new()
@@ -233,31 +354,5 @@ fn LeaderRoles.of(move templates: Vec<content.names.characters.LeaderTemplate>) 
         if templates[at].line is .Some(line) { by_place.push_entry((templates[at].path.clone(), line), at) }
         let _ = names.insert(content.parser.lower(templates[at].tag))
     }
-    LeaderRoles { templates, by_place, names, placed: Map.new() }
-}
-
-/// Reads the files in which the world's commanders got their roles while the game ran. Call it with every new world before anybody asks
-/// it: a role whose file was not read is refused.
-pub fn Facts.learn(mut facts: Facts, layers: content.layers.Layers, world: World) needs { content.Reading } {
-    let missing: Vec<Vec<u8>> = []
-    if facts.roles.value is .Some(roles) {
-        for row in world.rows.unit_leaders { if row.visible_origin is .Value(.Some(origin)) && !roles.placed.contains(origin.file) && !missing.contains(origin.file) { missing.push(origin.file.clone()) } }
-    }
-    if missing.is_empty() { return }
-    let read = [roles_in(layers, file) for file in missing]
-    let held = std.mem.replace(mut facts.roles.value, .None)
-    if move held is .Some(roles) {
-        let known = roles
-        for at in 0..missing.len() { known.placed.insert(missing[at].clone(), read[at].clone()) }
-        facts.roles.value = .Some(known)
-    }
-}
-priv fn roles_in(layers: content.layers.Layers, file: Vec<u8>) -> Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str> needs { content.Reading } {
-    let name = lossy(file)
-    match (try layers.read(file)) {
-        .Err(failure) => .Err("$name cannot be read: ${failure.why}")
-        .Ok(bytes) => {
-            match (try content.names.characters.parse_leader_visibility_templates(bytes)) { .Ok(roles) => .Ok(roles.clone()), .Err(failure) => .Err("$name cannot be parsed: ${failure.why}") }
-        }
-    }
+    LeaderRoles { templates, by_place, names }
 }

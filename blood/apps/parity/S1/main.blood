@@ -1,10 +1,13 @@
 /// Asks the blocks that the Rust side wrote down, at the same hours and in the same scopes, and writes the same lines.
 namespace parity_s1
 
-struct Asked { game: str, user: str, cache: str, recording: str, hours: str, blocks: str, out: str, language: str, pack: str, only: Vec<str> }
+struct Asked { game: str, user: str, cache: str, recording: str, hours: str, blocks: str, out: str, language: str, pack: str, only: Vec<str>, ways: Vec<str> }
+priv fn Asked.is(asked: Asked, way: str) -> bool { std.slice.any(asked.ways, { own => own == way }) }
 
 /// PACK holds the scripts that the recording was made with, as unit C1's oracle cuts them out of it; `-` takes the installed ones.
-/// usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE PACK [ONLY,..]
+/// usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE PACK [ONLY,.. or -] [WAY ..]
+/// WAY: `linked` asks in scopes with FROM, PREV and saved targets of the hour, `alone` lends the facts nothing that was read before, `apart`
+/// reads every hour by itself instead of taking over what has not changed, `speed` tells what a new hour costs.
 /// RECORDING alone lists which hours each of its runs answers for.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
@@ -18,12 +21,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     }
     if args.len() < 9 {
-        std.sys.Stdio.eprintln("usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE PACK [ONLY,..]")
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE PACK [ONLY,.. or -] [WAY ..]")
         return 2
     }
-    let only: Vec<str> = if args.get_cloned(9) is .Some(list) { list.split(",") } else { [] }
-    let asked = Asked { game: args[0].clone(), user: args[1].clone(), cache: args[2].clone(), recording: args[3].clone(), hours: args[4].clone(), blocks: args[5].clone(), out: args[6].clone(), language: args[7].clone(), pack: args[8].clone(), only }
-    let told = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native } { try answer(asked) }
+    let only: Vec<str> = if args.get_cloned(9) is .Some(list) && list != "-" { list.split(",") } else { [] }
+    let ways: Vec<str> = [args[at].clone() for at in std.num.min(args.len(), 10)..args.len()]
+    let asked = Asked { game: args[0].clone(), user: args[1].clone(), cache: args[2].clone(), recording: args[3].clone(), hours: args[4].clone(), blocks: args[5].clone(), out: args[6].clone(), language: args[7].clone(), pack: args[8].clone(), only, ways }
+    let told = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native } { try answer(asked) }
     match told {
         .Ok(_) => 0
         .Err(failed) => {
@@ -45,7 +49,7 @@ priv fn hours_of(path: str) needs { record.file.Reading, std.sys.Stdio, std.task
     }
 }
 
-priv fn answer(asked: Asked) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio } fails { Failed } {
+priv fn answer(asked: Asked) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio, sys.process.Native } fails { Failed } {
     let installed = exe.tables.Tables.from_game(asked.game) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot read $path" } }
     let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try installed.tables.auxiliary.get_view()) {
         .Ok(own) => match (try own.rules.get_view()) { .Ok(list) => .Ok(list.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
@@ -76,12 +80,18 @@ priv fn mounted(asked: Asked) -> content.layers.Mount needs { content.Reading } 
     content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone() })?
 }
 
-priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio } fails { Failed } {
-    let facts = script.triggers.Facts.read(layers, asked.language, rules) catch { failure => fail Failed { why: failure.why.clone() } }
-    std.sys.Stdio.eprintln("the content is read")
+priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio, sys.process.Native } fails { Failed } {
     let words = content.texts.localisation.read(layers, asked.language) catch { failure => fail Failed { why: failure.why.clone() } }
     let defines = content.defines.read(layers) catch { failure => fail Failed { why: failure.why.clone() } }
-    let names = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines)) catch { failure => fail Failed { why: failure.why.clone() } }
+    let names = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone())) catch { failure => fail Failed { why: failure.why.clone() } }
+    let provinces = content.map.load_definitions(layers) catch { failure => fail Failed { why: failure.why.clone() } }
+    let (states, _) = content.map.states.read(layers, defines, provinces, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
+    let movement = content.map.movement.MovementMap.read(layers, defines) catch { failure => fail Failed { why: failure.why.clone() } }
+    let before = if asked.is("alone") { script.triggers.ReadBefore {} } else { script.triggers.ReadBefore { defines: .Some(defines), names: .Some(names), states: .Some(states), movement: .Some(movement) } }
+    let begun = sys.process.Native.process_ns()
+    let facts = script.triggers.Facts.read(layers, before, rules) catch { failure => fail Failed { why: failure.why.clone() } }
+    std.sys.Stdio.eprintln("the facts took ${(sys.process.Native.process_ns() - begun) / 1_000_000} ms of processor time; ${std.text.join(facts.warnings, "; ")}")
+    std.sys.Stdio.eprintln("the content is read")
     let collections = content.politics.collections.read(layers, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
     let organisations = content.military.mio_traits.read(layers, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
     let beside = Beside { texts: words, collections, organisations }
@@ -95,17 +105,27 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
     let kept = record.hour.Kept.nothing()
     std.sys.Fs.make_dir_all(asked.out) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot make $path" } }
     let done: std.BTreeSet<i32> = std.BTreeSet.new()
+    let last: Option<script.triggers.World> = .None
+    let costs = Costs {}
     for line in hours.split("\n") {
         let parts = line.split(" ")
         if parts.len() != 2 { continue }
         let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
         if !done.insert(at.hour) { continue }
-        let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
-        facts.learn(layers, world)
+        let floor = floor_of(histories, at)
+        if asked.is("speed") {
+            last = .Some(speed_of(layers, facts, blocks[0], recording, kept, (at, floor), std.mem.replace(mut last, .None), mut costs))
+            continue
+        }
+        let before = std.mem.replace(mut last, .None)
+        let world: script.triggers.World = if move before is .Some(earlier) { script.triggers.World.after(move earlier, recording, kept, at, floor) } else { script.triggers.World.read(recording, kept, at, floor) }
+        world.learn(layers)
         let text = hour_told(asked, world, facts, layers.words(), beside, blocks)
         std.sys.Fs.write("${asked.out}/${at.hour}.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
         std.sys.Stdio.eprintln("hour ${at.hour}")
+        if !asked.is("apart") { last = .Some(world) }
     }
+    costs.told()
 }
 /// The first hour whose values the run read, on a line that asks it for this hour.
 priv fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i32 {
@@ -122,26 +142,31 @@ struct Beside { texts: content.texts.localisation.Localisation, collections: con
 /// Every block in every scope of the hour. The blocks are shared out, and the answers stand in their order.
 priv fn hour_told(asked: Asked, world: script.triggers.World, facts: script.triggers.Facts, words: content.script.Vocabulary, beside: Beside, groups: [Vec<Block>]) -> str needs { std.tasks.Tasks } {
     let code = script.triggers.Code.new(.Caller)
-    let given = script.triggers.Given { world, facts, words, battle: .None, code }
-    let scopes = scopes_of(world)
+    let given = script.triggers.Given { world, facts, words, battle: .None, code, texts: .Some(beside.texts) }
+    let linked = asked.is("linked")
+    let scopes: Vec<script.triggers.Scopes> = if linked { linked_scopes(world) } else { [script.triggers.Scopes.of(scope) for scope in scopes_of(world)] }
     let parts: Vec<(u64, u64, u64)> = []
     for group in 0..groups.len() {
         let count = groups[group].len()
         for at in 0..(count + 255) / 256 { parts.push((group, at * 256, std.num.min(at * 256 + 256, count))) }
     }
-    let told = std.tasks.par_map(parts) { part => part_told(given, beside, scopes, groups[part.0].view_of(), part, asked.only) }
+    let told = std.tasks.par_map(parts) { part => part_told(given, beside, scopes, linked, groups[part.0].view_of(), part, asked.only) }
     told.push(organisations_told(given, beside, asked.only))
     told.push(commanders_told(given, asked.only))
     std.text.join(told, "")
 }
-priv fn part_told(given: script.triggers.Given, beside: Beside, scopes: [script.triggers.Scope], blocks: [Block], part: (u64, u64, u64), only: [str]) -> str {
+priv fn part_told(given: script.triggers.Given, beside: Beside, scopes: [script.triggers.Scopes], linked: bool, blocks: [Block], part: (u64, u64, u64), only: [str]) -> str {
     let out = ""
     for at in part.1..part.2 {
         let id = "${GROUPS[part.0]}$at"
         if only.len() > 0 && !std.slice.any(only, { own => own == id }) { continue }
         let truth = ""
         let said = ""
-        for scope in scopes { if part.0 == 0 { ask(given, beside.texts, blocks[at], scope, mut truth, mut said) } else { ask_other(given, beside, part.0, blocks[at], scope, mut said) } }
+        for scope in scopes {
+            if part.0 != 0 { ask_other(given, beside, part.0, blocks[at], scope, linked, mut said) } else if linked { ask_linked(given, beside.texts, blocks[at], scope, mut truth, mut said) } else {
+                ask(given, beside.texts, blocks[at], scope.this, mut truth, mut said)
+            }
+        }
         if truth.is_empty() { truth.push("-") }
         if only.len() > 0 { out.push("$id $truth ${blocks[at].name}\n$said\n") } else { out.push("$id $truth ${sixteen(hash(said))}\n") }
     }
@@ -176,10 +201,37 @@ priv fn ask(given: script.triggers.Given, texts: content.texts.localisation.Loca
         truth.push(ended(held, mut said))
     }
     let third = script.triggers.Evaluator.new()
+    lines(given, mut third, texts, block, here, "", mut said)
+}
+priv fn lines(given: script.triggers.Given, mut e: script.triggers.Evaluator, texts: content.texts.localisation.Localisation, block: Block, scopes: script.triggers.Scopes, what: str, mut said: str) {
     let host = Made {}
-    for line in third.describe_lines(given, block.items, mut host, texts, here, 0, 1) {
-        match line.text { .Ok(text) => said.push("  ${line.key}: ${game.text.quoted(text)}\n"), .Err(why) => said.push("  ${line.key} refused: $why\n") }
+    for line in e.describe_lines(given, block.items, mut host, texts, scopes, 0, 1) {
+        match line.text { .Ok(text) => said.push("  $what${line.key}: ${game.text.quoted(text)}\n"), .Err(why) => said.push("  $what${line.key} refused: $why\n") }
     }
+}
+/// The same in scopes that lead to others.
+priv fn ask_linked(given: script.triggers.Given, texts: content.texts.localisation.Localisation, block: Block, scopes: script.triggers.Scopes, mut truth: str, mut said: str) {
+    let e = script.triggers.Evaluator.new()
+    said.push(" in ${e.describe(given, scopes.this)}\n")
+    let value = e.evaluate(given, block.items, scopes)
+    truth.push(ended(value, mut said))
+    match (try e.has_children(given, block.items)) {
+        .Ok(has) => said.push("  children $has\n")
+        .Err(why) => said.push("  children refused: ${why.message}\n")
+    }
+    let second = script.triggers.Evaluator.new()
+    let colour = second.evaluate_colour(given, block.items, scopes, [(std.bytes.of_str("seeded"), 250_000)])
+    truth.push(match ended(colour, mut said) { "T" => "t", "F" => "f", _ => "u" })
+    if linked_event(scopes) is .Some(graph) {
+        let within = script.triggers.Evaluator.new()
+        let _ = within.bind(graph.clone())
+        let inside = within.event_scopes(0) ?? scopes
+        let held = within.evaluate(given, block.items, inside)
+        truth.push(ended(held, mut said))
+        lines(given, mut within, texts, block, inside, "event ", mut said)
+    }
+    let third = script.triggers.Evaluator.new()
+    lines(given, mut third, texts, block, scopes, "", mut said)
 }
 
 /// The scope as one of an event: FROM is another country, PREV a state, and one target is saved.
@@ -189,6 +241,22 @@ fn event(scope: script.triggers.Scope) -> Option<script.triggers.EventScopes> {
     graph.scopes[0].r#from = .Scope(1)
     graph.scopes[0].prev = .Scope(2)
     graph.save_target(1, "sender", .Country(1))
+    .Some(graph)
+}
+fn object(scope: Option<script.triggers.Scope>) -> Option<script.triggers.EventObject> {
+    let .Some(own) = scope else { return .None }
+    match own { .Country(slot) => .Some(.Country(slot)), .State(id) => .Some(.State(id)), .Leader(leader) => .Some(.UnitLeader(leader)), .Character(id) => .Some(.Character(id)), _ => .None }
+}
+fn linked_event(scopes: script.triggers.Scopes) -> Option<script.triggers.EventScopes> {
+    let .Some(this) = object(.Some(scopes.this)) else { return .None }
+    let from_object: script.triggers.EventObject = object(scopes.r#from) ?? .State(3)
+    let prev_object: script.triggers.EventObject = object(scopes.prev) ?? .Country(2)
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(this), script.triggers.EventScope.of(from_object), script.triggers.EventScope.of(prev_object)])
+    graph.scopes[0].r#from = .Scope(1)
+    graph.scopes[0].prev = .Scope(2)
+    graph.scopes[1].r#from = .Scope(2)
+    graph.scopes[2].prev = .Scope(0)
+    graph.save_target(1, "sender", prev_object)
     .Some(graph)
 }
 
@@ -262,5 +330,59 @@ priv fn every_scope(world: script.triggers.World) -> Vec<script.triggers.Scope> 
     out.push(.Province(300))
     out.push(.Combat)
     out.push(.State(0))
+    out
+}
+
+priv fn led(rows: script.triggers.Rows, slot: u32, hour: u64) -> Option<u64> {
+    if !rows.is_complete(.UnitLeaders) { return .None }
+    let seen: u64 = 0
+    for row in rows.unit_leaders {
+        if row.owner != slot { continue }
+        if seen == hour % 3 { return .Some((row.id.to_u64() << 32) | row.reference_type.to_u64()) }
+        seen += 1
+    }
+    .None
+}
+/// Scopes as the app has them: two of the largest countries and a small one, a state, their commanders, a man, a company, a raid and a project,
+/// with FROM, PREV and what an event has saved.
+priv fn linked_scopes(world: script.triggers.World) -> Vec<script.triggers.Scopes> {
+    let rows = world.rows
+    let out: Vec<script.triggers.Scopes> = []
+    if !rows.is_complete(.States) { return out }
+    let hour = world.hour().unsigned_abs().to_u64()
+    let counts: Map<u32, u32> = Map.new()
+    for row in rows.states { if row.owner != 0 { counts.insert(row.owner, (counts.get_cloned(row.owner) ?? 0) + 1) } }
+    let top: Vec<(u32, u32)> = [(row.0, row.1) for row in counts.entries()]
+    top.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } }
+    if top.is_empty() { return out }
+    let first = std.num.min(top.len(), 12)
+    let a = top[hour % first].0
+    let b = top[(hour + 5) % first].0
+    let c = top[top.len() - 1 - hour % std.num.min(top.len(), 10)].0
+    let own: Vec<u32> = [row.id for row in rows.states if row.owner == a]
+    let other: Vec<u32> = [row.id for row in rows.states if row.owner == b]
+    out.push(script.triggers.Scopes { r#from: .Some(.Country(b)), prev: .Some(.State(own[0])), target_state: .Some(other[0]), target_province: .Some(300), target_leader: led(rows, b, hour), ..script.triggers.Scopes.of(.Country(a)) })
+    out.push(script.triggers.Scopes { r#from: .Some(.State(own[own.len() - 1])), prev: .Some(.Country(a)), bare: true, ..script.triggers.Scopes.of(.Country(b)) })
+    out.push(script.triggers.Scopes.of(.Country(c)))
+    out.push(script.triggers.Scopes { root: .Country(a), r#from: .Some(.Country(b)), prev: .Some(.Country(a)), bare: true, ..script.triggers.Scopes.of(.State(own[own.len() / 2])) })
+    if led(rows, a, hour) is .Some(leader) { out.push(script.triggers.Scopes { root: .Country(b), r#from: .Some(.Country(a)), ..script.triggers.Scopes.of(.Leader(leader)) }) }
+    if led(rows, b, hour) is .Some(leader) { out.push(script.triggers.Scopes { root: .Country(b), prev: .Some(.Country(b)), ..script.triggers.Scopes.of(.CountryLeader { country: b, leader }) }) }
+    if rows.is_complete(.CountryCharacters) {
+        let all: Vec<u32> = []
+        for row in rows.country_characters { if row.country == a && row.character is .Some(man) { all.push(man) } }
+        if all.len() > 0 { out.push(script.triggers.Scopes { root: .Country(a), prev: .Some(.Country(a)), ..script.triggers.Scopes.of(.Character(all[hour % all.len()])) }) }
+    }
+    if rows.is_complete(.IndustrialOrganisations) && rows.industrial_organisations.len() > 0 {
+        let organisation = rows.industrial_organisations[0].organisation
+        for row in rows.industrial_organisations { if row.owner == a { organisation = row.organisation; break } }
+        out.push(script.triggers.Scopes { r#from: .Some(.Country(a)), ..script.triggers.Scopes.of(.IndustrialOrganisation(organisation)) })
+    }
+    if rows.is_complete(.Raids) && rows.raids.len() > 0 { out.push(script.triggers.Scopes.of(.Raid((rows.raids[0].id.to_u64() << 32) | rows.raids[0].reference_type.to_u64()))) }
+    if rows.is_complete(.Projects) && rows.projects.len() > 0 {
+        let owner = rows.projects[0].owner
+        let id = rows.projects[0].local_id
+        for row in rows.projects { if row.owner == a { owner = row.owner; id = row.local_id; break } }
+        out.push(script.triggers.Scopes { root: .Country(owner), ..script.triggers.Scopes.of(.Project { owner, id }) })
+    }
     out
 }

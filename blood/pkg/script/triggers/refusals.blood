@@ -54,26 +54,16 @@ pub fn add_reasons(mut reasons: Vec<Failure>, move more: Vec<Failure>) { for fai
 /// is only shown if nothing at all was missing.
 pub struct Notes {
     priv captures: Vec<Vec<Identity>>
-    /// While an index is made nothing is noted; whoever uses the index notes it.
+    /// While this is above 0 nothing is noted.
     priv deferred: u64
-    /// Lookups that found nothing, for the index that is being made.
-    priv lookups: Option<Vec<Identity>>
 }
-pub fn Notes.new() -> Notes { Notes { captures: [], deferred: 0, lookups: .None } }
+pub fn Notes.new() -> Notes { Notes { captures: [], deferred: 0 } }
 
 fn add_identities(mut into: Vec<Identity>, identities: [Identity]) { for identity in identities { if !into.contains(identity) { into.push(identity.clone()) } } }
 
 fn Notes.note(mut notes: Notes, identities: [Identity]) {
     if notes.deferred > 0 { return }
     for capture in mut notes.captures { add_identities(mut capture, identities) }
-}
-fn Notes.note_lookup(mut notes: Notes, identities: [Identity]) {
-    notes.note(identities)
-    if std.mem.replace(mut notes.lookups, .None) is .Some(found) {
-        let held = found.clone()
-        add_identities(mut held, identities)
-        notes.lookups = .Some(held)
-    }
 }
 
 /// Something that is not reproduced or can't be read.
@@ -88,7 +78,7 @@ pub fn Notes.refuse_token(mut notes: Notes, why: str) -> Failure { notes.refuse(
 /// A recorded value that is not there.
 pub fn Notes.input(mut notes: Notes, table: record.tables.Table, field: str, scope: Option<content.tables.Store>, move why: str) -> Failure {
     let identities: Vec<Identity> = [.Input { table, field: field.clone(), scope }]
-    notes.note_lookup(identities)
+    notes.note(identities)
     Failure { message: why, identities }
 }
 /// A reference to a row that the table does not hold.
@@ -98,8 +88,6 @@ pub fn Notes.lost_reference(mut notes: Notes, table: record.tables.Table, scope:
 
 /// Notes a failure that was made earlier and matters now.
 pub fn Notes.reach(mut notes: Notes, failure: Failure) { notes.note(failure.identities) }
-/// The same for a lookup that found nothing because of it.
-pub fn Notes.reach_lookup(mut notes: Notes, failure: Failure) { notes.note_lookup(failure.identities) }
 
 /// From here to `end_capture` everything missing is collected.
 pub fn Notes.begin_capture(mut notes: Notes) { notes.captures.push([]) }
@@ -148,27 +136,5 @@ pub fn Notes.capture<T: std.Clone>(mut notes: Notes, value: record.rows.Recorded
         .Value(.Some(held)) => held.clone()
         .Value(.None) => fail notes.input(table, field, scope, "$what capture unavailable")
         .NotRecorded => fail notes.input(table, field, scope, "$what not recorded")
-    }
-}
-
-/// Something worked out of a whole table, with what was missing for it.
-pub struct Index<T> { priv value: Option<T>, priv refused: Option<Failure>, priv missing: Vec<Identity> }
-
-/// Makes an index. What is missing is noted by whoever asks it.
-fn indexed<T>(make: (mut Notes) -> Result<T, Failure>) -> Index<T> {
-    let notes = Notes { captures: [], deferred: 1, lookups: .Some([]) }
-    let made = make(mut notes)
-    let missing = notes.lookups.clone() ?? []
-    match move made {
-        .Ok(value) => Index { value: .Some(value), refused: .None, missing }
-        .Err(failure) => Index { value: .None, refused: .Some(failure), missing }
-    }
-}
-fn Index.of<T>(index: Index<T>, mut notes: Notes) -> view T from { index } fails { Failure } {
-    notes.note_lookup(index.missing)
-    if index.value is .Some(value) { value } else {
-        let failure = index.refused.clone() ?? Failure { message: "", identities: [] }
-        notes.reach(failure)
-        fail failure
     }
 }

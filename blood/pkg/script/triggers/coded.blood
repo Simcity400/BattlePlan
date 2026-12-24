@@ -276,7 +276,7 @@ priv fn Evaluator.country_trigger(mut e: Evaluator, given: Given, name: str, pla
             let actual = world.nukes(mut e.notes, slot)?
             Eval.of(compare(actual, wanted, given.operator(place), false))
         }
-        "has_template" => Eval.of(world.has_template(given.facts, mut e.notes, slot, given.bytes(place))?)
+        "has_template" => Eval.of(given.has_template(mut e.notes, slot, given.bytes(place))?)
         "has_country_leader" => Eval.of(e.has_country_leader(given, place, slot)?)
         "num_of_controlled_states" => {
             let actual = world.controlled_state_count(mut e.notes, slot)?
