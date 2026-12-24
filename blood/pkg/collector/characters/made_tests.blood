@@ -1,8 +1,10 @@
 /// What the tests of this package share: a game that a test makes up. An address is a place in its bytes, and what nobody has put there is zero.
 namespace collector.characters
 
-struct Made { bytes: Vec<u8> }
-fn Made.new(size: u64) -> Made { Made { bytes: Vec.zeroed_u8(size) } }
+struct Made { bytes: Vec<u8>, far: Vec<(u64, u64)> }
+fn Made.new(size: u64) -> Made { Made { bytes: Vec.zeroed_u8(size), far: [] } }
+/// A word far away, where the game's program lies.
+fn Made.put_far(mut made: Made, at: u64, value: u64) { made.far.push((at, value)) }
 fn Made.put_8(mut made: Made, at: u64, value: u8) { made.bytes[at] = value }
 fn Made.put_32(mut made: Made, at: u64, value: u32) { made.bytes.put_u32_le(at, value) }
 fn Made.put_64(mut made: Made, at: u64, value: u64) { made.bytes.put_u64_le(at, value) }
@@ -38,7 +40,15 @@ fn Made.put_countries(mut made: Made, game: u64, lists: u64, countries: [u64]) {
     }
 }
 /// Address 0 can't be read, as in the game.
-fn Made.image(made: Made) -> engine.memory.Image { engine.memory.Image.at(1, made.bytes[1..].to_vec()) }
+fn Made.image(made: Made) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = [engine.memory.Stretch { address: 1, bytes: made.bytes[1..].to_vec() }]
+    for (at, value) in made.far {
+        let word: Vec<u8> = []
+        word.push_u64_le(value)
+        stretches.push(engine.memory.Stretch { address: at, bytes: move word })
+    }
+    engine.memory.Image.new(move stretches)
+}
 
 /// The hour of a test. `look` is the number of this capture.
 fn at_hour(game: u64, hour: i32, look: u32, is_forced: bool) -> collector.observe.events.market.At { collector.observe.events.market.At { game, world: 1, hour, look, is_forced } }

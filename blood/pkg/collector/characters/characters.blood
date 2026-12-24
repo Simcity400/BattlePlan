@@ -9,7 +9,11 @@
 /// The folders beside this one work the same way: `advisors` (whom each country has and can choose), `abilities` (what commanders use) and `headquarters` (the pictures of
 /// those who lead an army). `portraits` lets the game change portraits while a capture reads. `characters_tests.blood` plays a whole hour with all of them.
 ///
-/// **Who vouches** (`collector.observe.changes`). What nobody has touched since the last staged frame is neither read nor made again:
+/// **How it goes.** people.blood knows who there is and what is still to be read of each. `walk` asks the watches who was touched since its last look, notes that for each of them, and has it read
+/// (reading.blood), by the crew where that is much. `tell` makes the rows of those who were read and compares them with the ones it has (rows.blood). What was noted stays until it was read, so an hour in which
+/// something can't be read costs that table its hour and nothing else.
+///
+/// **Who vouches** (`collector.observe.changes`):
 ///
 /// | Table | Watches |
 /// |---|---|
@@ -27,7 +31,7 @@
 /// that number, also in a row that is told again for another reason. The recording says so, and so must this.
 ///
 /// **What it costs.** An hour in which nobody was touched asks the watches and makes no row: it reads nothing of any character, but for the operatives without an object. Otherwise it reads those
-/// who were touched, and all roles (64 bytes a character, in one guarded pass) only when `CHARACTER_ROSTER` or `ROLE_CENSUS` moved. Noon reads the commanders again that were touched since the noon before.
+/// who were touched, and all roles (76 bytes a character, in one guarded pass) only when `CHARACTER_ROSTER` or `ROLE_CENSUS` moved. Noon reads the commanders again that were touched since the noon before.
 namespace collector.characters
 
 /// What the hour says. A table that this recording doesn't keep is `.NotRead` at every hour.
@@ -49,24 +53,268 @@ pub struct Characters {
     priv mode: record.file.CaptureMode
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv people: People
+    /// The look as of which all is right that nobody is waiting for. 0: nothing is known.
+    priv looked: u32
+    /// What `walk` has read for `tell`.
+    priv batches: Vec<Box<Batch>>
 }
 
 /// `mode` says which of the tables are recorded. The others are never read.
-pub fn Characters.new(mode: record.file.CaptureMode) -> Characters { sys.missing() }
+pub fn Characters.new(mode: record.file.CaptureMode) -> Characters { Characters { mode, withheld: collector.memory.Withheld.nothing(), people: People.new(wanted_in(mode)), looked: 0, batches: [] } }
+priv fn wanted_in(mode: record.file.CaptureMode) -> u32 {
+    let wanted: u32 = 0
+    if is_kept(.Characters, mode) { wanted |= PERSON }
+    if is_kept(.CountryLeaderRoles, mode) { wanted |= RULES }
+    if is_kept(.AdvisorRoles, mode) { wanted |= ADVISES }
+    if is_kept(.UnitLeaders, mode) { wanted |= COMMANDS | NOON }
+    if is_kept(.UnitLeaderTraits, mode) { wanted |= LEARNED }
+    if is_kept(.CharacterRoleTraits, mode) { wanted |= TRAITS | SCIENCE }
+    if is_kept(.CharacterOperatives, mode) { wanted |= OPERATES }
+    if is_kept(.CharacterPortraits, mode) { wanted |= PICTURES }
+    wanted
+}
+priv fn is_kept(table: record.tables.Table, mode: record.file.CaptureMode) -> bool { table.is_recorded_in(mode) }
 
 /// Behind the closed gate, after `portraits.begin_images()` and with `engine.equipment.PreImages.Logged` provided. Copies whatever was touched; the crew helps where that is much.
-/// `portrait_hooks`: why the family `portrait_changes` doesn't stand, if so. Then `CharacterPortraits` can't be told, for its writers don't wait at the gate.
+/// `portrait_hooks`: why the family `portrait_changes` doesn't stand, if so (`collector.core.why_missing`). Then `CharacterPortraits` can't be told, for its writers don't wait at the gate.
 /// A quiet hour asks the watches and reads nothing.
-pub fn Characters.walk(mut characters: Characters, at: collector.observe.events.market.At, portrait_hooks: Option<str>, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } { sys.missing() }
+pub fn Characters.walk(mut characters: Characters, at: collector.observe.events.market.At, portrait_hooks: Option<str>, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
+    times.timed(.Characters) { mut _times => characters.walk_all(at, portrait_hooks, { move errands => read_with_crew(move errands) }) }
+}
+/// The same on this thread alone. The crew reads the living game, so a test and a comparison with a recorded one take this.
+pub fn Characters.walk_alone(mut characters: Characters, at: collector.observe.events.market.At, portrait_hooks: Option<str>, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
+    times.timed(.Characters) { mut _times => characters.walk_all(at, portrait_hooks, { move errands => read_alone(move errands) }) }
+}
+priv fn read_with_crew(move errands: Vec<Errand>) -> Option<Vec<Done>> needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
+    if errands.len() < 2 { return read_alone(move errands) }
+    collector.workers.Crew.Readers.map<Errand, Done>(collector.workers.Crews.people_part(), move errands)
+}
+priv fn read_alone(move errands: Vec<Errand>) -> Option<Vec<Done>> needs { engine.memory.Game, engine.equipment.PreImages } {
+    let all: Vec<Done> = Vec.with_capacity(errands.len())
+    for errand in move errands { all.push(run(move errand)) }
+    .Some(move all)
+}
 
-/// Once the gate is open, after `walk` in the same hour. Makes the rows of those who were read, and compares them with what was told last. A quiet hour makes none.
-pub fn Characters.tell(mut characters: Characters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> CharacterTables needs { collector.core.Reading } { sys.missing() }
+priv const NO_CREW: str = "the threads that read characters gave no answer"
+/// Whether a commander's experience is that of the last noon, as in Rust. With `false` it is that of the hour in which `LEADERS` was last touched for him: what he learns is then read with him at every hour, and its table is still told at noon.
+priv const IS_EXPERIENCE_OF_NOON: bool = true
+priv const EVERYTHING: u32 = std.u32.MAX
 
-/// In place of `walk` and `tell` in an hour in which nobody could read. The tables that were due are told whole the next time.
-pub fn Characters.missed(mut characters: Characters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> CharacterTables { sys.missing() }
+priv fn Characters.walk_all(mut characters: Characters, at: collector.observe.events.market.At, portrait_hooks: Option<str>, read: (move Vec<Errand>) -> Option<Vec<Done>>) needs { collector.core.Reading } {
+    characters.batches.clear()
+    let is_new = characters.looked == 0 || at.is_forced
+    let since = characters.looked
+    let is_same_roster = !is_new && characters.people.is_known && collector.observe.changes.rosters.CHARACTER_ROSTER.is_same(collector.observe.changes.ONLY, since)
+    if !is_same_roster || !collector.observe.changes.rosters.ROLE_CENSUS.is_same(collector.observe.changes.ONLY, since) {
+        let counted = count(at.game, is_same_roster, mut characters.people, mut characters.withheld, read)
+        if counted is .Err(refused) {
+            // `looked` stays, so the next hour hears of all that was touched up to then.
+            characters.people.is_known = false
+            characters.people.ledgers.refuse(refused.why)
+            return
+        }
+    }
+    let lists: Vec<u64> = []
+    let is_told = collector.characters.portraits.take_changed(mut lists)
+    if at.is_forced { characters.people.want_of_all(EVERYTHING) } else {
+        if is_told { for list in lists { characters.people.want_at(list.wrapping_sub(engine.equipment.Character.PORTRAIT_DATA.offset), PICTURES) } } else { characters.people.want_of_all(PICTURES) }
+        if since != 0 { characters.people.ask(since, at.look) }
+    }
+    if portrait_hooks is .Some(why) { characters.people.ledgers.pictures.refuse(why.clone()) }
 
-/// The frame with the last tables is staged. Without it the next hour asks the watches from the last staged frame on, and reads everything again that was touched since.
-pub fn Characters.settled(mut characters: Characters) { sys.missing() }
+    let is_noon = !IS_EXPERIENCE_OF_NOON || record.tables.Table.should_walk(.UnitLeaderTraitExperience, at.hour, at.is_forced)
+    let errands = characters.people.errands(at.game, is_noon, portrait_hooks.is_none())
+    // All that was touched is noted now.
+    characters.looked = at.look
+    if errands.is_empty() { return }
+    let .Some(all) = read(move errands) else { return characters.people.ledgers.refuse(NO_CREW) }
+    for done in move all {
+        if move done is .People(batch) {
+            characters.withheld.add(batch.view().withheld)
+            characters.batches.push(move batch)
+        }
+    }
+}
 
-/// Another world, or a frame that was lost (`collector.capture.forget`): nothing that was kept may stand. The next hour reads everybody.
-pub fn Characters.forget(mut characters: Characters) { sys.missing() }
+/// Reads who there is and which roles each has. With the same roster only the characters themselves are read.
+priv fn count(game: u64, is_same_roster: bool, mut people: People, mut withheld: collector.memory.Withheld, read: (move Vec<Errand>) -> Option<Vec<Done>>) -> Result<(), engine.memory.Refused> needs { engine.memory.Game } {
+    withheld.reading(.Characters, { => try {
+        let pointers: Vec<u64> = []
+        let historical = people.historical
+        if is_same_roster { for slot in people.order { pointers.push(people.all[slot.to_u64()].face.pointer) } } else { historical = read_roster(game, mut pointers)? }
+        let faces = read_faces(pointers, read)?
+        people.count(historical, faces)
+    } })
+}
+/// Pushes where each character lies, and answers how many of them come from the history files.
+priv fn read_roster(game: u64, mut pointers: Vec<u64>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lists = engine.equipment.CharacterManagerRoster.read(game)?.sections()
+    for (list, _) in lists {
+        let bytes: Vec<u8> = []
+        engine.memory.push_bytes(list.data, list.count.to_u64() * 8, mut bytes, "character roster pointers unreadable")?
+        for i in 0..list.count.to_u64() {
+            let pointer = std.bytes.load_u64_le(bytes, i * 8)
+            if pointer == 0 { fail engine.memory.Refused { why: "character roster pointer unreadable or null" } }
+            pointers.push(pointer)
+        }
+    }
+    lists[0].0.count
+}
+priv fn read_faces(pointers: [u64], read: (move Vec<Errand>) -> Option<Vec<Done>>) -> Vec<Face> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(table) = exe.sites.at(engine.equipment.Character.VTABLE_RVA) else { fail engine.memory.Refused { why: "module address overflow" } }
+    let errands: Vec<Errand> = []
+    let from: u64 = 0
+    while from < pointers.len() {
+        let to = std.num.min(from + IN_AN_ERRAND * 2, pointers.len())
+        errands.push(.Faces(pointers[from..to].to_vec()))
+        from = to
+    }
+    let faces: Vec<Face> = Vec.with_capacity(pointers.len())
+    let .Some(all) = read(move errands) else { fail engine.memory.Refused { why: NO_CREW } }
+    for done in move all {
+        if move done is .Faces(bytes, whole) {
+            for i in 0..bytes.len() / FACE {
+                let pointer = pointers[faces.len()]
+                if i >= whole { fail engine.memory.Refused { why: why_unreadable(pointer) } }
+                let .Some(face) = face_at(bytes, i * FACE, pointer, table) else { fail engine.memory.Refused { why: "character vtable or reference type mismatch" } }
+                faces.push(face)
+            }
+        }
+    }
+    faces
+}
+priv fn why_unreadable(pointer: u64) -> str needs { engine.memory.Game } {
+    match (try engine.equipment.Character.identity(pointer)) {
+        .Err(refused) => refused.why.clone()
+        .Ok(_) => "character identity or role fields unreadable"
+    }
+}
+
+/// Has these read of whoever lies at an address.
+priv fn People.want_at(mut people: People, pointer: u64, bits: u32) {
+    if people.by_pointer.lookup(pointer) is .Some(slot) {
+        let more = bits & people.all[slot.to_u64()].face.all()
+        people.want(slot, more)
+    }
+}
+/// Asks the watches who was touched since a look, and notes what is to be read of them.
+priv fn People.ask(mut people: People, since: u32, look: u32) needs { collector.timing.Marking } {
+    people.ask_of(collector.observe.changes.characters.IDENTITIES, since, PERSON, false)
+    people.ask_of(collector.observe.changes.characters.CHARACTERS, since, RULES | ADVISES | TRAITS, false)
+    people.ask_of(collector.observe.changes.leaders.LEADERS, since, COMMANDS | NOON, true)
+    people.ask_of(collector.observe.changes.leaders.LEADER_TRAITS, since, LEARNED, true)
+    // These two name nobody.
+    if !collector.observe.changes.characters.LEADER_IDEOLOGIES.is_same(collector.observe.changes.ONLY, since) { people.want_of_all(RULES) }
+    if !collector.observe.changes.rosters.SCIENTISTS.is_same(collector.observe.changes.ONLY, since) { people.want_of_all(SCIENCE) }
+    for i in 0..people.operatives.len() {
+        let slot = people.operatives[i]
+        let person = people.all[slot.to_u64()]
+        if person.agent == 0 { continue }
+        if collector.observe.changes.leaders.LEADERS.is_same(person.agent, person.agent_looked) && collector.observe.changes.leaders.LEADER_TRAITS.is_same(person.agent, person.agent_looked) { people.all[slot.to_u64()].agent_looked = look } else { people.want(slot, OPERATES) }
+    }
+}
+/// `by_unit`: the watch knows commanders and not characters.
+priv fn People.ask_of(mut people: People, watch: collector.timing.Watch, since: u32, bits: u32, by_unit: bool) needs { collector.timing.Marking } {
+    let touched: Vec<u64> = []
+    if !watch.touched(since, mut touched) { return people.want_of_all(bits) }
+    for address in touched {
+        if !by_unit { people.want_at(address, bits) } else if people.by_unit.lookup(address) is .Some(slot) { people.want(slot, bits) }
+    }
+}
+
+/// Lays out what is to be read now. What a commander learns waits for noon, and portraits for their hooks.
+priv fn People.errands(mut people: People, game: u64, is_noon: bool, has_portrait_hooks: bool) -> Vec<Errand> {
+    people.waiting.sort()
+    people.waiting.dedup()
+    let errands: Vec<Errand> = []
+    let tasks: Vec<Task> = []
+    for slot in people.waiting {
+        let person = people.all[slot.to_u64()]
+        let bits = person.due
+        if !is_noon { bits &= ~NOON } else if bits & NOON != 0 { bits |= COMMANDS }
+        if !has_portrait_hooks { bits &= ~PICTURES }
+        if bits == 0 { continue }
+        tasks.push(Task { slot, bits, face: person.face })
+        if tasks.len() == IN_AN_ERRAND { errands.push(.People(game, std.mem.take(mut tasks))) }
+    }
+    if !tasks.is_empty() { errands.push(.People(game, move tasks)) }
+    errands
+}
+
+/// Once the gate is open, after `walk` in the same hour. Makes the rows of those who were read, and compares them with what was told last. A quiet hour makes none. It has no way to the game's memory.
+pub fn Characters.tell(mut characters: Characters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> CharacterTables needs { std.sys.Clock } {
+    let batches = std.mem.take(mut characters.batches)
+    let (mode, hour, look) = (characters.mode, at.hour, characters.looked)
+    // The rows of commanders come first: they say which number belongs to whom.
+    let unit_leaders: collector.projection.Told<record.tables.domains.intelligence.UnitLeaderRow> = .NotRead
+    if is_kept(.UnitLeaders, mode) { unit_leaders = times.timed(.UnitLeaders) { mut _times => characters.people.tell_commanders(batches, stretch.at(.UnitLeaders, hour)) } }
+    let training: collector.projection.Told<record.tables.domains.intelligence.UnitLeaderTraitExperienceRow> = .NotRead
+    let is_trained = is_kept(.UnitLeaderTraitExperience, mode)
+    if is_trained && record.tables.Table.should_walk(.UnitLeaderTraitExperience, hour, at.is_forced) {
+        training = times.timed(.UnitLeaderTraitExperience) { mut _times => characters.people.tell_training(stretch.at(.UnitLeaderTraitExperience, hour)) }
+    } else { characters.people.ledgers.training.pass(is_trained) }
+    let learned: collector.projection.Told<record.tables.domains.intelligence.UnitLeaderTraitRow> = .NotRead
+    if is_kept(.UnitLeaderTraits, mode) { learned = times.timed(.UnitLeaderTraits) { mut _times => characters.people.tell_learners(batches, stretch.at(.UnitLeaderTraits, hour)) } }
+    let persons: collector.projection.Told<record.tables.domains.intelligence.CharacterRow> = .NotRead
+    if is_kept(.Characters, mode) { persons = times.timed(.Characters) { mut _times => characters.people.tell_persons(batches, stretch.at(.Characters, hour)) } }
+    let rulers: collector.projection.Told<record.tables.domains.intelligence.CountryLeaderRoleRow> = .NotRead
+    if is_kept(.CountryLeaderRoles, mode) { rulers = times.timed(.CountryLeaderRoles) { mut _times => characters.people.tell_rulers(batches, stretch.at(.CountryLeaderRoles, hour)) } } else { characters.people.ledgers.rules.pass(false) }
+    let advisers: collector.projection.Told<record.tables.domains.intelligence.AdvisorRoleRow> = .NotRead
+    if is_kept(.AdvisorRoles, mode) { advisers = times.timed(.AdvisorRoles) { mut _times => characters.people.tell_advisers(batches, stretch.at(.AdvisorRoles, hour)) } } else { characters.people.ledgers.advises.pass(false) }
+    let traits: collector.projection.Told<record.tables.domains.intelligence.CharacterRoleTraitRow> = .NotRead
+    if is_kept(.CharacterRoleTraits, mode) { traits = times.timed(.CharacterRoleTraits) { mut _times => characters.people.tell_traits(batches, stretch.at(.CharacterRoleTraits, hour)) } }
+    let operatives: collector.projection.Told<record.tables.domains.intelligence.CharacterOperativeRow> = .NotRead
+    if is_kept(.CharacterOperatives, mode) { operatives = times.timed(.CharacterOperatives) { mut _times => characters.people.tell_operatives(batches, look, stretch.at(.CharacterOperatives, hour)) } } else { characters.people.ledgers.operates.pass(false) }
+    let portraits: collector.projection.Told<record.tables.domains.presentation.CharacterPortraitRow> = .NotRead
+    if is_kept(.CharacterPortraits, mode) { portraits = times.timed(.CharacterPortraits) { mut _times => characters.people.tell_portraits(batches, stretch.at(.CharacterPortraits, hour)) } }
+    characters.people.wait_no_more()
+    CharacterTables {
+        characters: move persons
+        country_leader_roles: move rulers
+        advisor_roles: move advisers
+        unit_leaders: move unit_leaders
+        unit_leader_traits: move learned
+        unit_leader_trait_experience: move training
+        character_role_traits: move traits
+        character_operatives: move operatives
+        character_portraits: move portraits
+    }
+}
+/// Forgets whoever has nothing due any more.
+priv fn People.wait_no_more(mut people: People) {
+    let waiting = std.mem.take(mut people.waiting)
+    waiting.retain { slot => people.all[slot.to_u64()].due != 0 }
+    people.waiting = move waiting
+}
+
+/// In place of `walk` and `tell` in an hour in which nobody could read. The tables that were due are told whole the next time. What was read before still stands.
+pub fn Characters.missed(mut characters: Characters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> CharacterTables {
+    // Whoever is read before the next noon brings the experience that he has then, as in Rust.
+    if record.tables.Table.should_walk(.UnitLeaderTraitExperience, at.hour, at.is_forced) { characters.people.noon = characters.people.noon.wrapping_add(1) }
+    let mode = characters.mode
+    CharacterTables {
+        characters: miss(mut characters.people.ledgers.person, .Characters, mode, stretch, at, why)
+        country_leader_roles: miss(mut characters.people.ledgers.rules, .CountryLeaderRoles, mode, stretch, at, why)
+        advisor_roles: miss(mut characters.people.ledgers.advises, .AdvisorRoles, mode, stretch, at, why)
+        unit_leaders: miss(mut characters.people.ledgers.commands, .UnitLeaders, mode, stretch, at, why)
+        unit_leader_traits: miss(mut characters.people.ledgers.learned, .UnitLeaderTraits, mode, stretch, at, why)
+        unit_leader_trait_experience: miss(mut characters.people.ledgers.training, .UnitLeaderTraitExperience, mode, stretch, at, why)
+        character_role_traits: miss(mut characters.people.ledgers.traits, .CharacterRoleTraits, mode, stretch, at, why)
+        character_operatives: miss(mut characters.people.ledgers.operates, .CharacterOperatives, mode, stretch, at, why)
+        character_portraits: miss(mut characters.people.ledgers.pictures, .CharacterPortraits, mode, stretch, at, why)
+    }
+}
+priv fn miss<R>(mut ledger: Ledger, table: record.tables.Table, mode: record.file.CaptureMode, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<R> {
+    if is_kept(table, mode) { ledger.missed(table, stretch.at(table, at.hour), at.is_forced, why) } else { .NotRead }
+}
+
+/// The frame with the last tables is staged. What was read is noted with its look when it is read, so there is nothing to do.
+pub fn Characters.settled(mut _characters: Characters) { }
+
+/// Another world, or a frame that was lost: nothing that was kept may stand. The next hour reads everybody.
+pub fn Characters.forget(mut characters: Characters) {
+    characters.people = People.new(wanted_in(characters.mode))
+    characters.looked = 0
+    characters.batches.clear()
+}
