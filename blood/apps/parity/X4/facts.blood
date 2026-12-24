@@ -418,4 +418,15 @@ fn order(layers: content.layers.Layers, work: str, library: str, mut out: std.by
     out.push_str("compiled ${told.compiled}, from files ${told.from_files}, waiting now ${store.waiting(texts).len()}, warnings ${told.warnings.len()}\n")
     for why in told.warnings { out.push_str("$why\n") }
     shade.Store.close(move store)
+    asked_at_once(texts, library, mut out)
+}
+
+/// One text that many tasks ask for at the same time, with nothing kept anywhere.
+priv fn asked_at_once(texts: Vec<shade.StageText>, library: str, mut out: std.bytes.Bytes) needs { All } {
+    let store = shade.Store.open(library, .None)
+    let same = [texts[0].clone() for _ in 0u64..16]
+    let answers = std.tasks.par_map(same) { text => (try store.answer(text)).ok() }
+    let right = std.slice.all(answers, { answer => answer is .Some(_) && answer == answers[0] })
+    out.push_str("asked by ${answers.len()} at once, ${if right { "all answered alike" } else { "NOT alike" }}, compiled ${store.told().compiled}\n")
+    shade.Store.close(move store)
 }

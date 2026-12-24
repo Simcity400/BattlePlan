@@ -3,8 +3,10 @@ bits, and the expression that made it. The operands keep their order, also those
 another number for another order. Constants are named by where they lie in memory, so layouts count and numbers of values don't.
 What both work out has to come in the same order too, because a driver joins a product with a sum by it: the arithmetic on floats,
 and not in a form that filters its pictures itself, whose text the Rust app writes by hand with a name for every step.
+Both also have to count a loop's rounds alike, in the forms whose text the Rust app doesn't write by hand.
 The side of a picture is the same number with a sign and without one. A written number plus nothing is that number, and so is the
-least or the largest of written numbers: no driver can round there.
+least or the largest of written numbers: no driver can round there. In a text that the Rust app writes by hand a sum of written numbers
+counts as worked out as well, because every card has to give the nearest float for a sum.
 A step of texels counts by its bits, written down or worked out. A buffer of plain words holds what a vertex brings, floats most of the time.
 
     python walk.py OURS THEIRS PIXELS [PART PARTS]
@@ -17,10 +19,10 @@ import numpy as np
 
 np.seterr(all="ignore")
 F = np.float32
-OPS = {126: "ineg", 127: "neg", 128: "iadd", 129: "add", 130: "isub", 131: "sub", 132: "imul", 133: "mul", 134: "udiv", 135: "sdiv", 136: "div", 137: "umod", 138: "srem", 139: "smod", 140: "rem", 141: "mod",
+OPS = {204: "reverse", 205: "count", 126: "ineg", 127: "neg", 128: "iadd", 129: "add", 130: "isub", 131: "sub", 132: "imul", 133: "mul", 134: "udiv", 135: "sdiv", 136: "div", 137: "umod", 138: "srem", 139: "smod", 140: "rem", 141: "mod",
        166: "or", 167: "and", 168: "not", 164: "leq", 165: "lne", 170: "ieq", 171: "ine", 172: "ugt", 173: "sgt", 174: "uge", 175: "sge", 176: "ult", 177: "slt", 178: "ule", 179: "sle", 180: "eq", 182: "ne", 184: "lt", 186: "gt", 188: "le", 190: "ge",
        194: "ushr", 195: "sshr", 196: "shl", 197: "bor", 198: "bxor", 199: "band", 200: "bnot"}
-GLSL = {2: "round", 3: "trunc", 4: "abs", 5: "iabs", 6: "sign", 8: "floor", 9: "ceil", 10: "fract", 13: "sin", 14: "cos", 15: "tan", 18: "atan", 25: "atan2", 26: "pow", 27: "exp", 28: "log", 29: "exp2", 30: "log2", 31: "sqrt", 32: "isqrt", 37: "min", 38: "umin", 39: "smin", 40: "max", 41: "umax", 42: "smax", 43: "clamp", 44: "uclamp", 45: "sclamp", 46: "mix", 48: "step", 49: "smoothstep", 79: "min", 80: "max", 81: "clamp"}
+GLSL = {11: "radians", 12: "degrees", 16: "asin", 17: "acos", 19: "sinh", 20: "cosh", 21: "tanh", 53: "ldexp", 73: "lsb", 74: "smsb", 75: "umsb", 2: "round", 3: "trunc", 4: "abs", 5: "iabs", 6: "sign", 8: "floor", 9: "ceil", 10: "fract", 13: "sin", 14: "cos", 15: "tan", 18: "atan", 25: "atan2", 26: "pow", 27: "exp", 28: "log", 29: "exp2", 30: "log2", 31: "sqrt", 32: "isqrt", 37: "min", 38: "umin", 39: "smin", 40: "max", 41: "umax", 42: "smax", 43: "clamp", 44: "uclamp", 45: "sclamp", 46: "mix", 48: "step", 49: "smoothstep", 79: "min", 80: "max", 81: "clamp"}
 
 
 def real(f):
@@ -37,7 +39,10 @@ def least(a, b): return b if a != a else a if b != b else min(a, b)
 def most(a, b): return b if a != a else a if b != b else max(a, b)
 
 
-CALC = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b, "div": lambda a, b: a / b, "neg": lambda a: -a, "rem": real(math.fmod), "mod": lambda a, b: a - b * np.floor(a / b),
+CALC = {"radians": lambda a: a * F(0.017453292), "degrees": lambda a: a * F(57.29578), "asin": real(math.asin), "acos": real(math.acos), "sinh": real(math.sinh), "cosh": real(math.cosh), "tanh": real(math.tanh),
+        "ldexp": lambda a, b: F(math.ldexp(float(a), int(b))), "lsb": lambda a: (bits(a) & -bits(a)).bit_length() - 1, "smsb": lambda a: (bits(a) if a >= 0 else bits(~a)).bit_length() - 1, "umsb": lambda a: bits(a).bit_length() - 1,
+        "count": lambda a: bin(bits(a)).count("1"), "reverse": lambda a: signed(int(format(bits(a), "032b")[::-1], 2)),
+        "add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b, "div": lambda a, b: a / b, "neg": lambda a: -a, "rem": real(math.fmod), "mod": lambda a, b: a - b * np.floor(a / b),
         "iadd": lambda a, b: signed(a + b), "isub": lambda a, b: signed(a - b), "imul": lambda a, b: signed(a * b), "ineg": lambda a: signed(-a), "sdiv": lambda a, b: signed(abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)) if b else 0,
         "srem": lambda a, b: signed(int(math.fmod(a, b))) if b else 0, "smod": lambda a, b: a % b if b else 0, "umod": lambda a, b: signed(bits(a) % bits(b)) if b else 0, "udiv": lambda a, b: signed(bits(a) // bits(b)) if b else 0,
         "or": lambda a, b: a or b, "and": lambda a, b: a and b, "not": lambda a: not a, "leq": lambda a, b: a == b, "lne": lambda a, b: a != b, "ieq": lambda a, b: bits(a) == bits(b), "ine": lambda a, b: bits(a) != bits(b),
@@ -49,7 +54,8 @@ CALC = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b
         "clamp": lambda x, a, b: least(most(x, a), b), "sclamp": lambda x, a, b: min(max(x, a), b), "uclamp": lambda x, a, b: signed(min(max(bits(x), bits(a)), bits(b))), "mix": lambda a, b, t: a * (F(1) - t) + b * t, "step": lambda e, x: F(1) if x >= e else F(0),
         "smoothstep": lambda a, b, x: (lambda t: t * t * (F(3) - F(2) * t))(least(most((x - a) / (b - a), F(0)), F(1)))}
 WHOLE = {name for name in CALC if name[0] in "iu" and name != "isqrt" or name in ("shl", "bor", "bxor", "band", "bnot", "sshr", "sdiv", "srem", "smod")}
-nodes, texts, work = {}, [], []
+nodes, texts, work, turns = {}, [], [], []
+by_hand = [False]
 
 
 def node(*key):
@@ -62,8 +68,11 @@ def const(v): return (v, node("c", struct.pack("<f", v).hex() if isinstance(v, n
 
 def apply(name, *a):
     if name in ("add", "min", "max") and all(texts[x[1]][0] == "c" and str(x[0]) != "-0.0" for x in a):
-        if name != "add": return const(CALC[name](a[0][0], a[1][0]))
+        if name != "add" or by_hand[0]: return const(CALC[name](a[0][0], a[1][0]))
         if a[0][0] == 0 or a[1][0] == 0: return a[0] if a[1][0] == 0 else a[1]
+    if name == "iadd":
+        for one, other in (a, a[::-1]):
+            if texts[one[1]][0] == "c" and one[0] == 0: return other
     v = CALC[name](*(x[0] for x in a))
     if isinstance(v, (float, np.float64)): v = F(v)
     if isinstance(v, np.bool_): v = bool(v)
@@ -147,6 +156,7 @@ class Module:
         k = self.types[t]
         if k[0] == 22: return (F(rnd(name)), node("in", name))
         if k[0] == 21: return (int(abs(rnd(name))) % 7, node("in", name))
+        if k[0] == 20: return (rnd(name) > 0.5, node("in", name))
         return [self.input(k[1], f"{name}.{i}", rnd) for i in range(k[2])]
 
 
@@ -183,10 +193,12 @@ def run(m, rnd):
             e.update({a[1]: next(e[a[i]] for i in range(2, len(a), 2) if a[i + 1] == before) for op, a in f["blocks"][now] if op == 245})
             for op, a in f["blocks"][now]:
                 steps[0] += 1
-                if steps[0] > 60000: raise RuntimeError("no end")
+                if steps[0] > 1500000: raise RuntimeError("no end")
                 if op in (245, 246, 247, 0): continue
                 if op == 249: before, now = now, a[0]; break
-                if op == 250: before, now = now, a[1] if e[a[0]][0] else a[2]; break
+                if op == 250:
+                    if texts[e[a[0]][1]][0] == "all": turns.append((e[a[0]][1], e[a[0]][0]))
+                    before, now = now, a[1] if e[a[0]][0] else a[2]; break
                 if op == 251:
                     to = next((a[i + 1] for i in range(2, len(a), 2) if a[i] == bits(e[a[0]][0])), a[1])
                     before, now = now, to; break
@@ -262,12 +274,16 @@ def run(m, rnd):
         if op == 169:
             many = isinstance(x[1], list); c = x[0] if isinstance(x[0], list) or not many else [x[0]] * len(x[1])
             return each(lambda c, p, q: p if c[0] else q, c, x[1], x[2])
-        if op in (207, 208, 210, 211, 213, 214): return each(lambda v: (F(v[0] * F(0.001)), node("slope", op, v[1])), x[0])
+        if op in (207, 208, 209, 210, 211, 212, 213, 214, 215): return each(lambda v: (F(v[0] * F(0.001)), node("slope", op, v[1])), x[0])
         if op == 12:
             g, x = a[3], [e[i] for i in a[4:]]
             if g == 66: return whole("length", [flat(x[0])], np.sqrt(dot(flat(x[0]), flat(x[0]))))
             if g == 69: n = np.sqrt(dot(x[0], x[0])); return whole("normalize", x, [v[0] / n for v in x[0]])
             if g == 68: p, q = [[v[0] for v in y] for y in x]; return whole("cross", x, [p[1] * q[2] - q[1] * p[2], p[2] * q[0] - q[2] * p[0], p[0] * q[1] - q[0] * p[1]])
+            if g == 67: d = [apply("sub", p, q) for p, q in zip(*x)]; return whole("length", [d], np.sqrt(dot(d, d)))
+            if g == 70: return [whole("faceforward", x, v[0]) for v in x[0]]
+            if g == 72: return whole("refract", [x[0], x[1], [x[2]]], [v[0] for v in x[0]])
+            if g == 33: return whole("determinant", x[0], F(1))
             if g == 71: d = F(2) * dot(x[1], x[0]); return whole("reflect", x, [i[0] - d * n[0] for i, n in zip(*x)])
             return arith(GLSL[g], *x)
         raise KeyError(op)
@@ -328,6 +344,7 @@ def main():
         key = hashlib.sha256(a + b"|" + b + repr(places).encode()).digest()
         if key in done: tally["again"] += 1; continue
         done[key] = True; tally["stages"] += 1; tally["form " + form] += 1
+        by_hand[0] = form.startswith("manual")
         p, q = Module(a, places), Module(b)
         for pixel in range(pixels):
             nodes.clear(); texts.clear()
@@ -337,9 +354,14 @@ def main():
                 if path not in made: r = random.Random(f"{path}/{pixel}"); made[path] = r.choice([r.uniform(0, 1), r.uniform(0, 1), r.uniform(-1, 1), r.uniform(0, 60), 0.0 if r.random() < .3 else r.uniform(0, 2000)])
                 return made[path]
             try:
-                work.clear(); x = run(p, rnd); order = work[:]; work.clear(); y = run(q, rnd)
+                work.clear(); turns.clear(); x = run(p, rnd); order, rounds = work[:], turns[:]; work.clear(); turns.clear(); y = run(q, rnd)
             except RuntimeError as why: tally["stopped: " + str(why)] += 1; print("not compared", name, pixel, why); continue
+            except (KeyError, TypeError) as why: tally["DIFFERENT unknown"] += 1; shown[repr(why)] += 1; shown[repr(why)] < 3 and print("unknown", name, repr(why)); break
             if x.keys() != y.keys(): tally["DIFFERENT outputs"] += 1; print("outputs", name, sorted(set(x) ^ set(y))[:6]); break
+            tally["rounds"] += len(rounds)
+            if rounds != turns and not form.startswith("manual"):
+                tally["DIFFERENT rounds"] += 1
+                if shown["rounds"] < 6: shown["rounds"] += 1; print("rounds", name, len(rounds), "of ours,", len(turns), "of theirs", [say(n, 3) for n, _ in rounds[:2]], [say(n, 3) for n, _ in turns[:2]])
             both = {n for n in set(order) & set(work) if texts[n][0] not in WHOLE} if not form.startswith("manual") else ()
             order, theirs_order = ([n for n in one if n in both] for one in (order, work))
             if order != theirs_order:

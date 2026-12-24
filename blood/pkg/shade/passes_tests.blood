@@ -1,0 +1,30 @@
+/// What makes two passes one, and which pictures a pass has to filter itself.
+namespace shade
+
+test "passes that ask for the same are equal, and each difference counts" {
+    let stream = wgpu.VertexStream { stride: 20, attributes: [wgpu.VertexAttribute { format: .Float32x3, offset: 0, location: 0 }] }
+    let ask = PassAsk { streams: [stream.clone()], targets: [wgpu.ColorTarget { format: .Rgba16Float }], rows: 4 }
+    assert ask == ask.clone()
+    let other = stream.clone()
+    other.attributes[0].offset = 4
+    for changed in [
+        PassAsk { rows: 5, ..ask.clone() }, PassAsk { by_hand: 1, ..ask.clone() }, PassAsk { sprites: true, ..ask.clone() }, PassAsk { stream_by_rows: true, ..ask.clone() }
+        PassAsk { tint: .Some(3), ..ask.clone() }, PassAsk { samples: 4, ..ask.clone() }, PassAsk { cull: .Back, ..ask.clone() }, PassAsk { front_face: .Cw, ..ask.clone() }
+        PassAsk { topology: .TriangleStrip, ..ask.clone() }, PassAsk { strip_index: .Uint16, ..ask.clone() }, PassAsk { streams: [other.clone()], ..ask.clone() }, PassAsk { streams: [], ..ask.clone() }
+        PassAsk { targets: [wgpu.ColorTarget { format: .Rgba8Unorm }], ..ask.clone() }, PassAsk { depth: .Some(wgpu.DepthStencil { format: .Depth32Float, write: true, compare: .Less }), ..ask.clone() }
+    ] { assert changed != ask }
+}
+
+priv fn format_at(binding: u32) -> Option<wgpu.TextureFormat> {
+    match binding {
+        5 => .Some(.Rgba16Float)
+        7 => .None
+        _ => .Some(.R32Float)
+    }
+}
+
+test "a picture is filtered by hand only where the card won't and the pass wants it" {
+    let slot = PassTexture { binding: 1, place: 0, kind: .D2, filtered: true }
+    let textures = [slot, PassTexture { binding: 3, filtered: false, ..slot }, PassTexture { binding: 5, ..slot }, PassTexture { binding: 7, ..slot }].to_vec()
+    assert filtered_by_hand(textures, false, { binding => format_at(binding) }) == 2 && filtered_by_hand(textures, true, { binding => format_at(binding) }) == 0
+}

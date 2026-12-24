@@ -7,7 +7,7 @@ priv fn worked(turns: Turns, kept: std.sync.Mutex<Vec<(u8, u64)>>, key: u8) -> u
         if !turns.begin([key; 32]) { continue }
         let known = kept.with { mut kept => own_of(kept, key) }
         if known is .None {
-            let _ = try std.tasks.sleep(std.time.Duration.from_millis(5))
+            let _ = try std.tasks.sleep(std.time.millis(5))
             kept.with { mut kept => kept.push((key, key.to_u64() * 10)) }
         }
         turns.done([key; 32])

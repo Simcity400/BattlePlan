@@ -238,7 +238,8 @@ priv fn Edit.addressed(mut edit: Edit, hand: ByHand, mode: content.gui.pdxshader
         .Mirror => {
             let turned = edit.turned(hand, i)
             let rest = edit.make(SIGNED_REMAINDER, hand.signed, [turned, n])
-            let back = edit.make(SUBTRACT_WHOLE, hand.signed, [last, rest])
+            let less = edit.make(SUBTRACT_WHOLE, hand.signed, [n, rest])
+            let back = edit.make(SUBTRACT_WHOLE, hand.signed, [less, one])
             let times = edit.make(DIVIDE_SIGNED, hand.signed, [turned, n])
             let odd = edit.make(AND_BITS, hand.signed, [times, one])
             let is_odd = edit.make(WHOLE_EQUAL, hand.truth, [odd, one])

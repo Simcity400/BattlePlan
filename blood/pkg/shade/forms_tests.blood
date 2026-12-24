@@ -42,6 +42,38 @@ test "arithmetic on constants is done, but not on a value with a name" {
     assert spirv.made_by(22) == MULTIPLY && spirv.made_by(23) == DIVIDE
 }
 
+test "a remainder of whole numbers with a sign is worked out without the card's own" {
+    let places = Places { groups: [[3], [1], [1]] }
+    let made = Spirv.read(module_with([(SIGNED_REMAINDER, [6, 20, 10, 11, 0, 0], 4), (FROM_SIGNED, [1, 21, 20, 0, 0, 0], 3), (STORE, [19, 21, 0, 0, 0, 0], 2)]))?.for_driver(places)?
+    let own = opcodes(made)
+    assert !own.contains(SIGNED_REMAINDER)
+    let less = first_of(made, SUBTRACT_WHOLE)
+    let times = made.making(less[4]).to_vec()
+    let divided = made.making(times[3]).to_vec()
+    // 10 - ( 10 / guarded ) * guarded
+    assert less[2] == 20 && less[3] == 10 && times[0] & 0xffff == MULTIPLY_WHOLE && divided[0] & 0xffff == DIVIDE_SIGNED && divided[3] == 10 && divided[4] == times[4] && made.made_by(times[4]) == SELECT
+    assert (try Spirv.read(module_with([(139, [6, 20, 10, 11, 0, 0], 4), (STORE, [19, 12, 0, 0, 0, 0], 2)]))?.for_driver(places)) is .Err(_)
+}
+
+test "a loop counts its rounds, and what comes out of it knows where from" {
+    let spirv = Spirv.read(module_with([
+        (BRANCH, [30, 0, 0, 0, 0, 0], 1), (LABEL, [30, 0, 0, 0, 0, 0], 1), (PHI, [6, 31, 10, 16, 34, 33], 6), (FEWER, [49, 35, 31, 11, 0, 0], 4)
+        (LOOP, [32, 33, 0, 0, 0, 0], 3), (BRANCH_IF, [35, 36, 32, 0, 0, 0], 3), (LABEL, [36, 0, 0, 0, 0, 0], 1), (BRANCH, [33, 0, 0, 0, 0, 0], 1)
+        (LABEL, [33, 0, 0, 0, 0, 0], 1), (ADD_WHOLE, [6, 34, 31, 11, 0, 0], 4), (BRANCH, [30, 0, 0, 0, 0, 0], 1)
+        (LABEL, [32, 0, 0, 0, 0, 0], 1), (PHI, [6, 37, 31, 30, 0, 0], 4), (FROM_SIGNED, [1, 38, 37, 0, 0, 0], 3), (STORE, [19, 38, 0, 0, 0, 0], 2)
+    ]))?
+    let made = spirv.for_driver(Places { groups: [[3], [1], [1]] })?
+    let own = opcodes(made)
+    own.retain { opcode => opcode == LOOP || opcode == BRANCH || opcode == BRANCH_IF || opcode == CHOICE || opcode == LABEL || opcode == SUBTRACT_WHOLE || opcode == STORE || opcode == PHI }
+    assert own == [LABEL, BRANCH, LABEL, PHI, LOOP, BRANCH, LABEL, CHOICE, BRANCH_IF, LABEL, SUBTRACT_WHOLE, STORE, BRANCH, LABEL, BRANCH_IF, LABEL, BRANCH, LABEL, BRANCH, LABEL, PHI, STORE]
+    // The way out is reached from the counting, with nothing, and from the block that now holds the loop's own question.
+    let out = made.making(37).to_vec()
+    assert out.len() == 7 && out[3] == 31 && out[4] != 30 && made.made_by(out[5]) == NULL && out[6] != 30 && out[6] != out[4]
+    assert made.making(31)[4] == 16 && made.making(31)[6] == 33
+    let counters = [i for i in 0..made.count() if made.opcode(i) == VARIABLE && made.at(i)[3] == IN_FUNCTION]
+    assert counters.len() == 1 && made.at(counters[0]).len() == 5
+}
+
 test "a sampler's bias is handed over with every reading" {
     provide { sys.maths.C } {
         let plain = Spirv.read(picture())?

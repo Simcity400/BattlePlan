@@ -13,7 +13,7 @@ priv fn name_words(text: str) -> Vec<u32> {
 
 /// A pixel stage with one block of eight floats in two vectors. `body` begins with the values 20 and up free, and 19 is the output.
 /// Types: 1 float, 2 vector of four, 3 block, 4 pointer to it, 5 pointer to a vector in it, 6 whole number, 7 pointer to the output.
-/// 46 is a flat picture at binding 1 with a sampler, 47, at binding 1, if the body loads it; 45 is a vector of two, 42 a picture with its sampler, 48 a place.
+/// 49 is a truth. 46 is a flat picture at binding 1 with a sampler, 47, at binding 1, if the body loads it; 45 is a vector of two, 42 a picture with its sampler, 48 a place.
 fn module_with(body: [(u32, [u32; 6], u64)]) -> Vec<u8> {
     let words: Vec<u32> = [0x0723_0203, 0x0001_0000, 0, 60, 0]
     let pictured = std.slice.any(body, { own => own.0 == LOAD && own.1[2] == 46 })
@@ -53,6 +53,7 @@ fn module_with(body: [(u32, [u32; 6], u64)]) -> Vec<u8> {
     put(mut words, TYPE_POINTER, [44, IN_CONSTANTS, 41])
     put(mut words, TYPE_VECTOR, [45, 1, 2])
     put(mut words, CONSTANT_PARTS, [45, 48, 12, 13])
+    put(mut words, TYPE_BOOL, [49])
     put(mut words, EXTENSION_IMPORT, [14, 0x4c53_4c47, 0x6474_732e, 0x3035_342e, 0])
     put(mut words, VARIABLE, [4, 18, IN_UNIFORM])
     put(mut words, VARIABLE, [7, 19, IN_OUTPUT])
@@ -97,6 +98,16 @@ test "a value between two bounds settles, and one that follows the time does not
     assert clock.settles(time, Word { binding: 3, offset: 8 }) is .None && clock.settles(Word { binding: 3, offset: 12 }, since) == .Some(Settling.NOW)
 }
 
+/// What a window asks for each of its sprites in a frame, which has to be there already.
+@budget(max_heap_allocs: 0)
+priv fn asked_in_a_frame(compiled: Compiled) -> bool { compiled.joins && compiled.settles(1, 16, 4) is .Some(settling) && settling.after >= 1.0 }
+
+test "what a frame asks of a technique was worked out before" {
+    let clock = clock_of(Spirv.read(rising())?, [], .None)
+    let plain = Half { raw: [], spirv: Spirv.read(rising())?, facts: Facts {}, clock: Clock {}, key: [0; 32] }
+    assert asked_in_a_frame(Compiled { name: "a", vertex: plain.clone(), pixel: Half { clock, ..plain }, joins: true })
+}
+
 test "a constant that is nothing takes what it is multiplied with along" {
     let spirv = Spirv.read(module_with([
         (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 24, 21, 0, 0, 0], 4), (EXTRACT, [1, 25, 21, 1, 0, 0], 4)
@@ -105,6 +116,17 @@ test "a constant that is nothing takes what it is multiplied with along" {
     let half = Half { raw: [], spirv, facts: Facts {}, clock: Clock {}, key: [0; 32] }
     let (zero, other) = (Word { binding: 3, offset: 0 }, Word { binding: 3, offset: 4 })
     assert half.follows([other], [], .None) && !half.follows([other], [zero], .None)
+}
+
+test "an ability that no card is asked for is refused by its name" {
+    let declared = Declared { blocks: [3], samplers: [] }
+    let words = words_of(rising())?
+    // The ability is the first instruction behind the header.
+    assert words[5] == 2u32 << 16 | CAPABILITY && words[6] == 1
+    for (ability, name) in [(11u32, "Int64"), (2u32, "Geometry"), (4_999u32, "number 4999")] {
+        words[6] = ability
+        assert (try Spirv.of(words.clone())?.facts(.Pixel, declared)) is .Err(fault) && fault.why.contains(name)
+    }
 }
 
 test "a cut module is refused" {
