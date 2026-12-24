@@ -36,7 +36,7 @@ priv fn RetreatBans.read(leader: u64, memo: engine.world.DefinitionMemo) -> Retr
     for set in 0..2 {
         let modifier = if set == 0 { ArmyLeader.MOVEMENT_MODIFIER } else { ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER }
         let values: [engine.memory.ModifierValue; 8] = [engine.memory.ModifierValue { raw: 0, present: false }; 8]
-        engine.world.ModifierAccumulator.lookup_many_at(leader.wrapping_add(modifier.offset + ArmyLeader.MODIFIER_ACCUMULATOR), WANTED_KEYS, mut values)?
+        engine.world.ModifierAccumulator.lookup_many_at(leader.wrapping_add(modifier.offset + ArmyLeader.MODIFIER_ACCUMULATOR.offset), WANTED_KEYS, mut values)?
         for i in 0..6 { if values[i].present { bans.movement[set][i] = .Some(values[i].raw) } }
         let bits: u8 = 0
         for i in 6..8 {
@@ -124,7 +124,7 @@ priv fn banned(bans: Option<RetreatBans>, seed: DivisionSeed, mut leaders: Leade
     if both.ordinary == both.alternate { return both.ordinary }
     let block = if seed.selected is .Some(selected) { settled(selected.block.clone())? } else { leaders.block(seed)? }
     let .Some(found) = block else { return refused("retreat ban leader vanished")? }
-    let first = both.leader.wrapping_add(ArmyLeader.MODIFIER_ACCUMULATOR)
+    let first = both.leader.wrapping_add(ArmyLeader.MODIFIER_ACCUMULATOR.offset)
     if found.accumulator == first.wrapping_add(ArmyLeader.MOVEMENT_MODIFIER.offset) { return both.ordinary }
     if found.accumulator == first.wrapping_add(ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER.offset) { return both.alternate }
     refused("retreat ban modifier block differs from the group's leader")?

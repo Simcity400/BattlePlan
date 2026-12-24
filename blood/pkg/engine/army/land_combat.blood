@@ -321,10 +321,11 @@ pub fn LandCombatReader.header(reader: LandCombatReader, pointer: u64, border_wa
 }
 /// The battle without its participants.
 pub fn LandCombatReader.row(reader: LandCombatReader, pointer: u64, id: u64) -> LandCombatRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let from = LandCombat.PROVINCE.offset
     let fields: [u8; 16] = [0; 16]
-    if !engine.memory.read_bytes(pointer.wrapping_add(LandCombat.PROVINCE.offset), mut fields) { return refused("land combat field unreadable or address overflow")? }
+    if !engine.memory.read_bytes(pointer.wrapping_add(from), mut fields) { return refused("land combat field unreadable or address overflow")? }
     let province = reader.registered_province(std.bytes.load_u64_le(fields, 0), "land combat province differs from registered slot")?
-    LandCombatRow { id, province, day: std.bytes.load_i32_le(fields, 8), duration: std.bytes.load_i32_le(fields, 12), attacker_start: 0, attacker_len: 0, defender_start: 0, defender_len: 0 }
+    LandCombatRow { id, province, day: std.bytes.load_i32_le(fields, LandCombat.DAY.offset - from), duration: std.bytes.load_i32_le(fields, LandCombat.DURATION.offset - from), attacker_start: 0, attacker_len: 0, defender_start: 0, defender_len: 0 }
 }
 /// The participants of a side.
 pub fn LandCombatReader.side(reader: LandCombatReader, pointer: u64, combat: u64, border_war: bool, attacker: u8) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
