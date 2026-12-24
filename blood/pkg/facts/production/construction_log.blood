@@ -79,6 +79,8 @@ pub struct ProjectLog {
     start: OpenProjects
     /// The hour in which the run could tell first which of those are still there, or the largest number.
     settled: i32
+    /// The last hour of the run that the line is told of. What came into a project later belongs to another line.
+    last: i32
     /// How many factories one line takes at most, by the game's files.
     most: Option<i32>
 }
@@ -118,7 +120,7 @@ pub fn project_log(found: ProjectsFound, span: ProjectSpan, move start: OpenProj
     if settled != std.i32.MAX { for place in 0..start.all.len() { if !still[place] { told.push(NOT_THERE); book.amend(start.all[place].run, start.all[place].row, settled) } } }
     let (log, order) = book.finish(span.last)
     let most: Option<i32> = if facts.kit.Content.define("NProduction", "MAX_CIV_FACTORIES_PER_LINE") is .Ok(own) { if own > 0 { .Some(own) } else { .None } } else { .None }
-    ProjectLog { log, rows, amending: [told[at.to_u64()] for at in order], goes_on, start: move start, settled, most }
+    ProjectLog { log, rows, amending: [told[at.to_u64()] for at in order], goes_on, start: move start, settled, last: span.last, most }
 }
 priv fn OpenProjects.place_of(open: OpenProjects, line: u64) -> Option<u64> {
     let at = open.all.view_of().partition_point({ one => one.line < line })
@@ -212,12 +214,19 @@ priv fn status_in(cells: [Option<i64>]) -> ProjectStatus {
 /// A project as it is at an hour, with all that happened to it in every run of the line by then. `lost`: it went while nobody could see it.
 /// `held`: the hours in which it stays so, as far as its last run says.
 pub struct ProjectNow { row: u32, cells: [Option<i64>; 30], earlier: ProjectCounts, builds: bool, repairs: bool, lost: bool, building: BuildingWord, most: Option<i32>, held: record.hour.Held }
-/// `hour`: the asked one, or the last of the run when a later one goes on with the project.
+/// `hour`: the asked one, also when it lies in a later run.
 pub fn ProjectNow.of(found: ProjectsFound, log: ProjectLog, row: u32, hour: i32) -> ProjectNow {
     let project = log.rows[row.to_u64()]
     let own = found.projects[project.to_u64()]
-    let cells = found.cells_at(project, hour)
-    ProjectNow { row, cells, earlier: ProjectCounts.NONE, builds: own.builds <= hour, repairs: own.repairs <= hour, lost: own.unseen && own.left <= hour, building: found.building_of(cells), most: log.most, held: found.held_around(project, hour) }
+    let then = std.num.min(hour, log.last)
+    let cells = found.cells_at(project, then)
+    ProjectNow { row, cells, earlier: ProjectCounts.NONE, builds: own.builds <= then, repairs: own.repairs <= then, lost: own.unseen && own.left <= then, building: found.building_of(cells), most: log.most, held: log.held_by(found, project, hour) }
+}
+/// The hours around the asked one in which nothing of a project changes, by this run. After its last hour nothing does any more.
+priv fn ProjectLog.held_by(log: ProjectLog, found: ProjectsFound, project: u32, hour: i32) -> record.hour.Held {
+    let held = found.held_around(project, std.num.min(hour, log.last))
+    if hour > log.last { held.until = std.i32.MAX }
+    held
 }
 /// Takes in what a later run did to it, by the place of the change in `log.amended`.
 pub fn ProjectNow.change(mut now: ProjectNow, found: ProjectsFound, log: ProjectLog, at: u32, hour: i32) {
@@ -229,16 +238,17 @@ pub fn ProjectNow.change(mut now: ProjectNow, found: ProjectsFound, log: Project
     }
     let own = found.projects[project.to_u64()]
     let before = log.start.all[log.goes_on[project.to_u64()].to_u64() - 1]
-    now.cells = found.cells_at(project, hour)
+    let then = std.num.min(hour, log.last)
+    now.cells = found.cells_at(project, then)
     now.earlier = before.earlier_for(now.cells[FIRST_READ])
-    now.builds = now.builds || before.builds || own.builds <= hour
-    now.repairs = now.repairs || before.repairs || own.repairs <= hour
-    now.lost = own.unseen && own.left <= hour
+    now.builds = now.builds || before.builds || own.builds <= then
+    now.repairs = now.repairs || before.repairs || own.repairs <= then
+    now.lost = own.unseen && own.left <= then
     let building = found.building_of(now.cells)
     // A run that does not name the building takes nothing from what was known.
     if !(building is .NotNamed) { now.building = building }
     now.most = log.most
-    now.held = found.held_around(project, hour)
+    now.held = log.held_by(found, project, hour)
 }
 /// The hours in which the project stays as it is, as far as the last run that has to do with it says. The first is when it became so.
 pub fn ProjectNow.held(now: ProjectNow) -> record.hour.Held { now.held }

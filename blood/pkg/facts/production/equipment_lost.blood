@@ -12,9 +12,7 @@ pub fn LossSource.word(source: LossSource) -> str { if source == .CombatLog { "c
 
 const LOST_TOTAL: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_TOTALS.field("total")
 const LOST_INCOMPLETE: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_TOTALS.field("incomplete_from")
-const TOTAL_UNITS: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("units")
-const TOTAL_INEXACT: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("inexact_rows")
-const LOST_READS: [facts.kit.Field; 10] = [LOST_TOTAL, LOST_INCOMPLETE, DESIGN_FLAGS, ARCHETYPE, facts.kit.CAMPAIGN_START, TOTAL_UNITS, TOTAL_INEXACT, TOTAL_SPENT, UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM]
+const LOST_READS: [facts.kit.Field; 10] = [LOST_TOTAL, LOST_INCOMPLETE, DESIGN_FLAGS, ARCHETYPE, facts.kit.CAMPAIGN_START, MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM]
 pub fn lost_reads() -> Vec<facts.kit.Field> { with_holders(LOST_READS) }
 pub fn lost_name_reads() -> Vec<facts.kit.Field> { let fields = design_and_type_reads(); fields.push(DESIGN_FLAGS); fields }
 
@@ -133,12 +131,12 @@ priv fn made_in_run(production: facts.kit.TableAt, found: ShipsLost, design: u32
         let country = found.makers[at].country
         at += 1
         let .Some(row) = production.find((country.to_u64() << 8) | (variant >> 56), (variant << 8) | NEW.to_u64()) else { continue }
-        let units = production.number(TOTAL_UNITS, row)
+        let units = production.number(MODEL_UNITS, row)
         if production.number(TOTAL_SPENT, row) is .Some(spent) {
             made[0] = made[0].saturating_add(units ?? 0)
             made[1] = made[1].saturating_add(spent)
         } else { made[2] = made[2].saturating_add(units ?? 0) }
-        made[3] = made[3].saturating_add(production.number(TOTAL_INEXACT, row) ?? 1).saturating_add(if units is .None { 1 } else { 0 })
+        made[3] = made[3].saturating_add(production.number(MODEL_INEXACT, row) ?? 1).saturating_add(if units is .None { 1 } else { 0 })
     }
     made
 }
