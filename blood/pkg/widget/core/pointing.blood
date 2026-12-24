@@ -67,8 +67,11 @@ priv fn look_under(mut w: Widget, given: WidgetGiven) needs { sys.maths.C } {
     w.point_on(now)
     if !shows_body(w, given) { return }
     let over = body_under(w)
-    if over != before || w.has_list && over != w.list.hover { w.kept.is_due = true }
-    if w.has_list { w.list.hover = over }
+    if over != before { w.kept.is_due = true }
+    // Without the look at `stranger` a place that the rows do not know would have the widget built after every step.
+    if !w.has_list || over == w.list.hover || over is .Some(_) && over == w.stranger { return }
+    w.list.hover = over
+    w.kept.is_due = true
 }
 /// This is under the pointer now.
 priv fn Widget.point_on(mut w: Widget, under: Option<draw.marks.Key>) {

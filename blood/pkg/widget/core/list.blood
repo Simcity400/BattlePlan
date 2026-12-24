@@ -7,7 +7,7 @@ pub trait Rows {
     fn row_count(rows: Self) -> u64
     fn key(rows: Self, at: u64) -> draw.marks.Key
     /// The row in which a place lies that can be pointed at: the row itself or a part of it. For a place beside the rows, such
-    /// as a head or a legend, the first; for one that is gone, nothing.
+    /// as a head or a legend, the first; for one that is gone, nothing. What is nowhere is not pointed at.
     fn place(rows: Self, key: draw.marks.Key) -> Option<u64>
     /// Headings are passed over.
     fn is_heading(rows: Self, at: u64) -> bool { false }

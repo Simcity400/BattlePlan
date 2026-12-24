@@ -12,6 +12,7 @@ priv fn Choices.extent(choices: Choices) -> f32 { choices.keys.len().to_f32() * 
 /// Whether a wheel over this place scrolls the list.
 pub fn Choices.wheels(choices: Choices, at: draw.marks.Point) -> bool { choices.area.contains(at) && choices.extent() > choices.area.height() }
 /// The list with its words.
+@derive(Copy)
 pub struct ChoiceRows { choices: view Choices, asked: [value.body.PickRow] }
 pub fn Choices.rows(choices: Choices, asked: [value.body.PickRow]) -> ChoiceRows from { choices, asked } { ChoiceRows { choices, asked } }
 impl Rows for ChoiceRows {

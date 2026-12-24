@@ -91,6 +91,8 @@ pub struct Widget {
     pub list: ListState
     pub across: f32
     priv has_list: bool
+    /// What the pointer was on when the list was laid out last, if that is no place of its rows.
+    priv stranger: Option<draw.marks.Key>
     /// Where the keyboard stops in the body.
     pub stops: Vec<draw.marks.Rect>
     /// Whether the body of the family is shown and not a state, and whether it has nothing to show.
@@ -124,7 +126,7 @@ pub struct Widget {
 }
 pub fn Widget.new() -> Widget {
     Widget {
-        kept: KeptSheet.new(), growth: Growth.new(), is_at_once: true, fault: .None, layout: .None, placed: FootPlaced {}, foot: Foot { scope: .None, total: .None, all: .None, share: .None }, whole: .None, rails: Rails {}, actions: [], pointing: Pointing {}, list: ListState {}, across: 0.0, has_list: false, stops: [], has_body: false, is_empty: false, choices: .None, choosing: ListState {}, glides_in: .None, choice_tip: .None, view: DrawnView {},
+        kept: KeptSheet.new(), growth: Growth.new(), is_at_once: true, fault: .None, layout: .None, placed: FootPlaced {}, foot: Foot { scope: .None, total: .None, all: .None, share: .None }, whole: .None, rails: Rails {}, actions: [], pointing: Pointing {}, list: ListState {}, across: 0.0, has_list: false, stranger: .None, stops: [], has_body: false, is_empty: false, choices: .None, choosing: ListState {}, glides_in: .None, choice_tip: .None, view: DrawnView {},
         zoom: 1.0, level: .None, look: [], column: .None, header: Stamped { held: .None, revision: 0 }, foot_stamp: Stamped { held: .None, revision: 0 }, is_resized: false, steady: .None, held_for: 0.0, loading_for: 0.0, is_said: false, playing: false, reduced: false,
     }
 }
@@ -353,7 +355,11 @@ priv fn Widget.build_once<L>(mut w: Widget, given: WidgetGiven, fades: draw.mark
 priv fn Widget.settle_list(mut w: Widget, laid: BodyLaid) -> bool {
     let is_other = false
     w.has_list = laid.list is .Some(_)
-    if laid.list is .Some(own) { if own != w.list { w.list = own.clone(); is_other = true } }
+    w.stranger = .None
+    if laid.list is .Some(own) {
+        if own.hover is .None { w.stranger = w.list.hover }
+        if own != w.list { w.list = own.clone(); is_other = true }
+    }
     if laid.across is .Some(own) { if own != w.across { w.across = own; is_other = true } }
     is_other
 }

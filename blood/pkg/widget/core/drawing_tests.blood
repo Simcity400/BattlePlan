@@ -239,6 +239,8 @@ priv fn build_lines(mut w: Widget, given: WidgetGiven, kit: Kit, count: u64) nee
             out.hit(key, draw.marks.Rect.of(rect.x0 + 30.0, 0.0, rect.x1, 24.0), .Named)
             out.hit(draw.marks.Key { bits: key.bits + 1000 }, draw.marks.Rect.of(rect.x0, 0.0, rect.x0 + 30.0, 24.0), .Named)
         }
+        // A place that the rows do not know.
+        out.hit(draw.marks.Key { bits: 999 }, draw.marks.Rect.of(rect.x1 - 9.0, rect.y0, rect.x1, rect.y0 + 9.0), .Named)
         rails.beside(mut out, draw.marks.Key.of("down"), rect, scroll, laid.rows.track(), cx)
         rails.below(mut out, draw.marks.Key.of("across"), rect, laid.across, 700.0 - rect.width(), cx)
         Due { from: 10, until: 500 }
@@ -351,6 +353,10 @@ test "a list in a body is dragged, wheeled and walked, and glides by itself" {
         assert w.list.scroll.at() == from && w.glides_in == .Some(0.0)
         let _ = rest_lines(mut w, given, kit, 40)
         assert w.list.scroll.at() == from + 24.0 && w.list.hover is .Some(_) && w.list.hover != was
+        // A place that the rows do not know is not pointed at, and does not keep the widget awake.
+        let corner = w.whole ?? draw.marks.Rect {}
+        assert w.move_to(given, draw.marks.Point { x: corner.x1 - 4.0, y: corner.y0 + 4.0 }) is .Body { .. } && w.pointing.under == .Some(draw.marks.Key { bits: 999 })
+        assert rest_lines(mut w, given, kit, 40) < 20 && w.list.hover is .None
         // A list that became short goes back to its beginning and has no rail.
         build_lines(mut w, WidgetGiven { data: .Some(draw.marks.Stamp { bits: 2 }), ..given.clone() }, kit, 2)
         assert w.list.scroll.at() == 0.0 && w.rails.all.len() == 1
