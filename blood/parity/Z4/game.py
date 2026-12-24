@@ -27,6 +27,8 @@ What each step shows (collector-contract.md 10.3, collector-check.md 6.2):
   B7  the same paused save with today's collector: the same hour, campaign and capitals; and the date on the screen, by eye
   B8  a trap of ours in the callback of the 50th hour: the game plays on, nothing after that hour is recorded, the DLL leaves
 
+Refuses to start or to attach while another recorder runs, the user's own included.
+
 Stops at once, and changes nothing more, when a site is not as expected, a hook can't be taken out, the DLL stays, the window
 doesn't answer for five seconds while an hour is played, or a crash folder appears. A dump of the game is written first.
 """
@@ -210,6 +212,16 @@ def changes(before, after):
     return [tuple(one) for one in found]
 
 
+def other_recorders():
+    """The recorders that run now, by process id. With folders of its own ours doesn't see the user's, which would attach to the
+    same game. Never close one: whoever started this decides."""
+    script = f". '{ROOT / 'tools' / 'recorder-guard.ps1'}'; @(Get-GameBlockingRecorder | ForEach-Object {{ $_.ProcessId }}) -join ' '; 'asked'"
+    said = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True, timeout=120).stdout.split()
+    if said[-1:] != ["asked"]:
+        raise Stop("nobody could say whether another recorder runs")
+    return said[:-1]
+
+
 def date_of(hour):
     """The game's date of an hour, as it stands on the screen. A year has 365 days."""
     days, of_day = divmod(hour, 24)
@@ -312,6 +324,7 @@ class Run:
 
     def launch(self):
         """A new game with a user folder of its own, straight into the save, paused."""
+        self.alone()
         staged = json.loads(self.powershell("bench_recorder.ps1", "-Save", self.asked.save, "-WorkRoot", self.asked.profiles, "-GameExe", self.asked.game,
                                             "-BinaryDirectory", self.programs("ship"), "-Vanilla", "-StageOnly"))
         self.profile = Path(staged["profile_dir"])
@@ -338,6 +351,10 @@ class Run:
             self.game.key(PLUS if self.now()["speed"] < TOP_SPEED else MINUS)
             time.sleep(0.3)
         self.code = self.game.code()
+
+    def alone(self):
+        if found := other_recorders():
+            raise Stop(f"another recorder runs and would attach to this game too: process {', '.join(found)}")
 
     def now(self):
         """The game's own clock, or None where there is no campaign. It ends with the game."""
@@ -423,6 +440,7 @@ class Run:
         self.game = None
 
     def attach(self, flavour, fault=None, name=None):
+        self.alone()
         self.sessions += 1
         self.folder = self.out / "sessions" / f"{self.sessions:02} {name or flavour}"
         self.folder.mkdir(parents=True)
@@ -738,6 +756,7 @@ def check(_=None):
     program = next((known for known, *_ in itself.modules() if known.lower().startswith("python") and known.lower().endswith(".exe")), name).lower()
     counts, code = itself.counts(), itself.code(program)
     cases.append(("a process can be read", itself.running() and not itself.hangs() and counts["threads"] >= 1 and counts["handles"] > 10 and counts["private MiB"] > 1 and sum(map(len, code.values())) > 1000 and changes(code, itself.code(program)) == []))
+    cases.append(("it can be told whether another recorder runs", isinstance(other_recorders(), list)))
     for what, ok in cases:
         print(f"{'PASS' if ok else 'FAIL'} the game run: {what}", flush=True)
     return all(ok for _, ok in cases)

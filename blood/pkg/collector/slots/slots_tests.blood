@@ -15,6 +15,17 @@ test "a slot keeps its number and wraps" {
     }
 }
 
+test "whoever waits on a slot goes on once it is announced, and does not wait for what has happened" {
+    provide { Native } {
+        NUMBER.store(1)
+        NUMBER.announce()
+        assert NUMBER.load() == 2
+        // It holds another number than the one seen, so this comes back at once.
+        NUMBER.wait(1)
+        NUMBER.store(0)
+    }
+}
+
 test "a root is one value until it is closed" {
     provide { Native } {
         assert NAMES.with { mut names => names.len() } is .None

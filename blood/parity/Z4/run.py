@@ -355,7 +355,7 @@ def remembered(program):
         ours = subprocess.run([str(program), "traced", str(trace)], capture_output=True, text=True, env=environment(), timeout=1800)
         hour = re.match(r"hour (\d+), campaign (\S+),", ours.stderr)
         theirs = hour and subprocess.run([str(program), "capitals", str(made), hour[1]], capture_output=True, text=True, env=environment(), timeout=1800)
-        same = bool(theirs) and theirs.returncode == 0 and len(theirs.stdout.splitlines()) > 50 and sorted(ours.stdout.splitlines()) == sorted(theirs.stdout.splitlines())
+        same = bool(theirs) and theirs.returncode == 0 and ", from an earlier one 0, refused 0" in ours.stderr and len(theirs.stdout.splitlines()) > 50 and sorted(ours.stdout.splitlines()) == sorted(theirs.stdout.splitlines())
         ok &= says(same, f"{trace.parent.name}: the capitals of {len(ours.stdout.splitlines())} countries in the memory of a real game are those that today's app recorded; {ours.stderr.strip()}")
     return ok
 
