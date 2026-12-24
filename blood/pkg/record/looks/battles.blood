@@ -119,8 +119,8 @@ fn colours(on: record.file.Recording, run: u64, rules: Rules) -> Told needs { re
     match move read {
         .Err(why) => told(on, run, [], .Number, [Unread { first: directory.first, last: directory.through, why: why.text() }])
         .Ok(rows) => {
-            let held = read_inputs(on, run, COLOUR_INPUTS)
-            for (column, table) in ALIVE_COLUMNS { show_rows(on, run, table, mut held[column]) }
+            let held = read_inputs(on, run, COLOUR_INPUTS, rules)
+            for (column, table) in ALIVE_COLUMNS { show_rows(on, run, table, rules, mut held[column]) }
             let ground = Ground { held, rows, rules, first: directory.first, through: directory.through }
             let battles = row_parts(ground.rows.details.len())
             let looks = std.tasks.par_map_dynamic(battles, 1) { part => [battle_row(ground, row) for row in part.0..part.1] }
@@ -131,11 +131,11 @@ fn colours(on: record.file.Recording, run: u64, rules: Rules) -> Told needs { re
 }
 
 /// Leaves only the hours of the rows that are there in which the table shows them.
-priv fn show_rows(on: record.file.Recording, run: u64, table: record.tables.Table, mut alive: Held) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn show_rows(on: record.file.Recording, run: u64, table: record.tables.Table, rules: Rules, mut alive: Held) needs { record.file.Reading, std.tasks.Tasks } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
     let .Some(own) = directory.table(.Recorded(table.id())) else { return }
     if !own.standings.any({ stands => stands.standing != .Complete }) { return }
-    let marks = read_inputs(on, run, [Input { column: record.file.Column { table: .Recorded(table.id()), field: .Read }, step: 1, keep: .Numbers }])
+    let marks = read_inputs(on, run, [Input { column: record.file.Column { table: .Recorded(table.id()), field: .Read }, step: 1, keep: .Numbers }], rules)
     let trace = record.file.Trace.over(directory.first, directory.through)
     let start = record.file.Plane.with_capacity(.Number, own.rows())
     let moves: Vec<(u64, i32, bool)> = []

@@ -251,11 +251,11 @@ fn Pen.is_there(pen: Pen) -> bool { pen.cell.state == .Value }
 
 /// The amount that the row holds.
 @inline
-fn Pen.amount(pen: Pen, held: Held) -> i64 {
-    // The marks that stand for no amount are stored as they are.
-    let units = pen.cell.number
-    if held.step == 1 || units <= std.i64.MIN + 1 || units == std.i64.MAX { units } else { units.wrapping_mul(held.step) }
-}
+fn Pen.amount(pen: Pen, held: Held) -> i64 { amount_of(pen.cell.number, held.step) }
+
+/// What a stored number stands for. The marks that stand for no amount are stored as they are.
+@inline
+fn amount_of(units: i64, step: i64) -> i64 { if step == 1 || units <= std.i64.MIN + 1 || units == std.i64.MAX { units } else { units.wrapping_mul(step) } }
 
 /// The bytes of a value in a column of bytes, none for a cell without one.
 fn Pen.text(pen: Pen, held: Held) -> [u8] from { held } {
