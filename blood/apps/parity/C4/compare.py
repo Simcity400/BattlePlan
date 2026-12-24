@@ -58,9 +58,7 @@ def content_differences(ours, theirs):
     return sum(differ.values()), len(lines) - 1, theirs.stat().st_size, refused
 
 
-# Lists that must be whole to be read at all.
 WHOLE = {b"data={", b"enemy_dmg_units={", b"enemy_dmg_str={", b"gain_breakdown={", b"sub_intel_networks={", b"history_queue={", b"modifier_hours={", b"fuel_status={", b"to_use={", b"mp_losses={"}
-# Lists that are long; of the others eight entries of a kind are enough.
 MOST = {b"countries={": 7, b"states={": 12, b"provinces={": 12, b"equipments={": 40, b"units={": 3, b"active_relations={": 6, b"history={": 4, b"strategic_air={": 9, b"weather={": 3}
 
 
@@ -162,7 +160,6 @@ def main():
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
     rust, failed = oracle(args.rust, args.work), 0
-    # The app's libraries are not to find the user's own folders.
     for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE"):
         os.environ[name] = str((args.saves / "cache" / name.lower()).absolute())
 

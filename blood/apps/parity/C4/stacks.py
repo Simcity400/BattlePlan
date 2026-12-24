@@ -18,7 +18,6 @@ FOLDERS = [
     "names", "occupation_laws", "operation_phases", "operation_tokens", "operations", "opinion_modifiers", "resistance_compliance_modifiers", "scientist_traits", "scorers", "script_constants", "special_projects",
     "technologies", "technology_sharing", "technology_tags", "unit_medals", "combat_tactics.txt",
 ]
-# The Rust sources that name the fields of a folder's scripts.
 READERS = {
     "autonomous_states": "politics/autonomy", "bop": "politics/power_balance", "collections": "politics/collections", "country_leader": "military/leader_traits", "decisions": "politics/decisions",
     "doctrines/folders": "military/doctrines", "doctrines/tracks": "military/doctrines/names military/doctrines/sources", "doctrines/grand_doctrines": "military/doctrines/names military/doctrines/sources",
@@ -31,7 +30,6 @@ READERS = {
     "special_projects/specialization": "military/special_projects", "technologies": "military/technology military/technology/descriptions military/technology/units", "technology_sharing": "military/technology_sharing",
     "technology_tags": "military/technology", "unit_medals": "military/unit_medals",
 }
-# How many blocks lie around a definition.
 DEPTH = {"technologies": 1, "country_leader": 1, "idea_tags": 1, "unit_medals": 1, "decisions": 1, "opinion_modifiers": 1, "intelligence_agency_upgrades": 1, "technology_tags": 1, "ideas": 2}
 COMMON = [b"modifier", b"targeted_modifier", b"hidden_modifier", b"added_modifier", b"custom_modifier_tooltip", b"available", b"visible", b"tag", b"key", b"name", b"limit", b"NOT", b"localization_key", b"x", b"y"]
 WORDS = re.compile(rb'#[^\n]*|"[^"\n]*"|[{}=<>]|[^\s{}=<>"#]+')
@@ -193,7 +191,6 @@ def main():
         if args.pieces:
             write_pieces([args.game, *([args.mod] if args.mod else [])], mod, args.pieces, r)
             continue
-        # Few files in some folders, all in others, so that some readers get through. One bad state may stop them all.
         share = {folder: r.choice([0.002, 0.01, 0.05] if args.states else [0.1, 0.4, 1.0]) for folder in folders}
         for path, text in texts.items():
             folder = next(folder for folder in folders if path.startswith(folder))

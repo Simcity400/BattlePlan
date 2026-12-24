@@ -1,5 +1,3 @@
-//! What the Rust app's readers of politics and of military content answer for one user folder, a line for each thing
-//! asked. `content.blood` writes the same lines. First it writes down the names that both sides ask for.
 use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use content_reader_layers::ResolvedLayers;
 use content_reader_military::{combat_tactics, doctrines, industrial_organisations, intelligence, leader_traits, mio_traits, scientist_traits, special_projects, technology, technology_sharing, unit_medals};
@@ -9,7 +7,6 @@ use content_reader_script::modifiers;
 use sha2::{Digest as _, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::{Debug, Display, Write as _}, fs, path::Path};
 
-/// A folder, and down to which depth its names are asked for.
 const ASKED: [(&str, usize); 25] = [
     ("common/autonomous_states", 2), ("common/collections", 1), ("common/scorers/country", 1), ("common/decisions", 2), ("common/dynamic_modifiers", 1), ("common/factions/goals", 1),
     ("common/factions/templates", 1), ("common/factions/member_upgrades", 1), ("common/ideas", 3), ("common/idea_tags", 2), ("common/occupation_laws", 1), ("common/resistance_compliance_modifiers", 1),
@@ -28,7 +25,6 @@ fn keys(items: &[Item], depth: usize, before: &str, out: &mut BTreeSet<String>) 
         if depth > 1 && let Value::Block(inside) = &item.value { keys(inside, depth - 1, &path, out); }
     }
 }
-/// A name for each key, at the deeper levels with those around it: `outer.inner`.
 fn asked(mounted: &ResolvedLayers) -> BTreeMap<&'static str, Vec<String>> {
     let mut all = BTreeMap::new();
     let paths = mounted.descriptor_paths("common", &[".txt"]).unwrap();
@@ -57,16 +53,12 @@ impl Out {
         let what = match x { Ok(Some(own)) => seal(&own), Ok(None) => "none".into(), Err(why) => format!("!{why}") };
         self.say(title, name, &what);
     }
-    /// The database, or nothing and why.
     pub fn read<T, E: Display>(&mut self, title: &str, x: Result<T, E>) -> Option<T> {
         match x { Ok(own) => Some(own), Err(why) => { self.say(title, "", &format!("!{why}")); None } }
     }
 }
-/// Stands for everything that a value holds.
 pub fn seal(x: &impl Debug) -> String { Sha256::digest(format!("{x:?}").as_bytes())[..8].iter().map(|byte| format!("{byte:02x}")).collect() }
-/// An answer that depends on nothing but the question, so that both sides give the same.
 fn verdict(text: &str, seed: u8) -> u8 { Sha256::digest(text.as_bytes())[0].wrapping_add(seed) % 5 }
-/// The last name of `outer.inner`.
 fn last(name: &str) -> &str { name.rsplit('.').next().unwrap() }
 
 pub fn content(mounted: &ResolvedLayers, list: &Path, out: &mut Out) {
@@ -264,7 +256,6 @@ fn politics<'a, I: Iterator<Item = &'a str>>(mounted: &ResolvedLayers, ask: &imp
     out.show("static texts", &descriptions.notes());
 }
 
-/// What every block would say if it were one of a map mode's choices.
 fn targets(items: &[Item], out: &mut Out) {
     for item in items {
         if let Value::Block(inside) = &item.value {
@@ -274,7 +265,6 @@ fn targets(items: &[Item], out: &mut Out) {
     }
 }
 
-/// `TraitName` as both sides can tell it.
 #[derive(Debug)]
 #[allow(dead_code)]
 struct TraitShown<'a> {
@@ -474,7 +464,6 @@ fn technologies<'a, I: Iterator<Item = &'a str>>(mounted: &ResolvedLayers, ask: 
         for name in ask("common/units/equipment") { out.found("enabler", last(name), enablers.single(last(name))); }
     }
 }
-/// Technologies made up of few names and conditions, because real ones hardly ever have two of a name.
 fn presentations(out: &mut Out) {
     let mut state = 7_u32;
     let mut below = |n: u32| { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (state >> 16) % n };
