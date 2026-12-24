@@ -116,6 +116,12 @@ priv fn has_twice(side: [u64], mut sorted: Vec<u64>) -> bool {
     for i in 1..std.num.max(sorted.len(), 1) { if sorted[i - 1] == sorted[i] { return true } }
     false
 }
+/// Whether no side of any battle names somebody twice.
+priv fn are_single(battles: [engine.army.LandCombatRow], members: [u64]) -> bool {
+    let sorted: Vec<u64> = []
+    for battle in battles { if has_twice(attackers_of(battle, members), mut sorted) || has_twice(defenders_of(battle, members), mut sorted) { return false } }
+    true
+}
 priv fn put_handles(mut record: collector.projection.Record, handles: [u64]) {
     record.number(handles.len())
     for handle in handles { record.number(handle) }
@@ -126,9 +132,7 @@ pub fn Combats.tell(mut combats: Combats, stretch: collector.projection.Stretch,
     let hour = combats.hour
     let (battles, members, classes) = (std.mem.take(mut combats.battles), std.mem.take(mut combats.members), std.mem.take(mut combats.classes))
     let land = times.timed(LAND) { mut _inner =>
-        let sorted: Vec<u64> = []
-        let is_odd = battles.any({ battle => has_twice(attackers_of(battle, members), mut sorted) || has_twice(defenders_of(battle, members), mut sorted) })
-        let went: engine.memory.Outcome = if is_odd { .Unavailable(TWICE) } else { combats.battles_went.clone() }
+        let went: engine.memory.Outcome = if are_single(battles, members) { combats.battles_went.clone() } else { .Unavailable(TWICE) }
         combats.held.tell_noted(stretch.at(LAND, hour), went, battles, { battle, mut record =>
             put_handles(mut record, attackers_of(battle, members))
             put_handles(mut record, defenders_of(battle, members))

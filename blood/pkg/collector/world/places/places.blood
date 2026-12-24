@@ -76,7 +76,7 @@ priv struct Tags {
     /// Goes up whenever a tag that is known may be another one.
     state: u64
 }
-priv fn Tags.unknown() -> Tags { Tags { source: .None, places: Map.new(), texts: [], state: 0 } }
+fn Tags.unknown() -> Tags { Tags { source: .None, places: Map.new(), texts: [], state: 0 } }
 priv fn source_of(state: u64) -> Option<(u64, engine.memory.List, u64)> needs { engine.memory.Memory } {
     let own: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: state }
     let list = own.list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE)?
@@ -85,7 +85,7 @@ priv fn source_of(state: u64) -> Option<(u64, engine.memory.List, u64)> needs { 
 }
 priv fn tag_of(state: u64, country: u32) -> Option<Vec<u8>> needs { engine.memory.Game } { (try engine.naval.NavalBase.country_text(state, country)).ok() }
 /// Reads the tags that aren't known yet, and that of country 0. `has_same` says that `countries` are those of the hour before.
-priv fn Tags.look(mut tags: Tags, state: u64, countries: [u32], has_same: bool) needs { engine.memory.Game } {
+fn Tags.look(mut tags: Tags, state: u64, countries: [u32], has_same: bool) needs { engine.memory.Game } {
     let source = source_of(state)
     let stands = source.is_some() && source == tags.source
     if !stands {
@@ -110,7 +110,7 @@ priv fn Tags.look(mut tags: Tags, state: u64, countries: [u32], has_same: bool) 
     }
 }
 /// `.None` when one of them isn't known.
-priv fn Tags.of(tags: Tags, countries: [u32]) -> Option<Vec<Vec<u8>>> {
+fn Tags.of(tags: Tags, countries: [u32]) -> Option<Vec<Vec<u8>>> {
     let found: Vec<Vec<u8>> = []
     for country in countries {
         let place = tags.places.lookup(country)?

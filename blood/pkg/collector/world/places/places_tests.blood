@@ -19,7 +19,7 @@ priv fn with_bases() -> Places {
     places.tags.texts = [.Some(b"GER".to_vec()), .Some(b"ENG".to_vec())]
     places
 }
-priv fn first_base(tags: Option<Vec<Vec<u8>>>) -> record.tables.domains.presentation.NavalBaseRow {
+priv fn first_base(move tags: Option<Vec<Vec<u8>>>) -> record.tables.domains.presentation.NavalBaseRow {
     record.tables.domains.presentation.NavalBaseRow { province: 4, country: 1, level: 3, healthy_level: 2, countries: [1, 2], countries_unreadable: false, country_tags: .Value(tags) }
 }
 
@@ -103,7 +103,7 @@ test "harbours, facilities, targets and sounds are told as they were read" {
         assert told.harbours == .Whole([record.tables.domains.presentation.FloatingHarborDeploymentRow { country: 2, ordinal: 1, province: -1, status: 3 }])
         assert told.facilities == .Whole([record.tables.domains.presentation.FacilityMapFlagRow { province: 4, flag: 2 }, record.tables.domains.presentation.FacilityMapFlagRow { province: 9, flag: 1 }])
         let target = record.tables.domains.politics.GlobalSavedEventTargetRow { ordinal: 0, name: b"home".to_vec(), state: 5, country: -1, character: 6, live: 0x201, character_leader: .Some(77) }
-        assert told.event_targets == .Whole([target])
+        assert told.event_targets == .Whole([target.clone()])
         assert told.battle_sounds == .Whole([record.tables.domains.presentation.BattleSoundRow { ordinal: 0, center_x: 1, center_z: 2, radius: 3, provinces: [5, 6], sounding: true, object: 0x400 }])
         // Another name of the same length, and a battle with another province.
         places.names[1] = 100

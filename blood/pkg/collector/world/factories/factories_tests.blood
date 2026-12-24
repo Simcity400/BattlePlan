@@ -97,10 +97,10 @@ test "what uses factories follows the game's list of countries, and a reason sta
         idle.civilian.used = 0
         busy.special_projects = 0
         let lines: Vec<engine.production.FactoryUse> = []
-        let sinks = sinks_of(collector.world.GAME, [idle, busy], mut lines)?
+        let sinks = sinks_of(collector.world.GAME, [idle.clone(), busy.clone()], mut lines)?
         assert sinks[0] == no_sinks() && sinks[1].construction_failure == std.bytes.of_str("production status pointer unreadable or null") && sinks[1].projects_failure.is_empty()
-        assert (try sinks_of(collector.world.GAME, [busy, idle], mut lines)) is .Err(refused) && refused.why == "factory rows do not follow the country table's order"
+        assert (try sinks_of(collector.world.GAME, [busy.clone(), idle.clone()], mut lines)) is .Err(refused) && refused.why == "factory rows do not follow the country table's order"
         // Nobody uses any, so nobody looks at the countries.
-        assert sinks_of(0, [idle, idle], mut lines)? == [no_sinks(), no_sinks()]
+        assert sinks_of(0, [idle.clone(), idle], mut lines)? == [no_sinks(), no_sinks()]
     }
 }

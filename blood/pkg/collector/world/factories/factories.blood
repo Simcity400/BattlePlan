@@ -40,7 +40,7 @@ pub struct Factories {
 /// The rows of a table that is read once a day, and how the read went.
 priv struct Daily<T> { rows: Vec<T>, went: Option<engine.memory.Outcome> }
 priv fn Daily.nothing<T>() -> Daily<T> { Daily { rows: [], went: .None } }
-priv fn Daily.of<T>(walked: Result<(), engine.memory.Refused>, move rows: Vec<T>) -> Daily<T> {
+fn Daily.of<T>(walked: Result<(), engine.memory.Refused>, move rows: Vec<T>) -> Daily<T> {
     let went = engine.memory.Outcome.of(walked, mut rows, 0)
     Daily { rows: move rows, went: .Some(went) }
 }

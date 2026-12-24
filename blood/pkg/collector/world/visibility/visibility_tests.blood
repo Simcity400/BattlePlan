@@ -1,0 +1,136 @@
+namespace collector.world.visibility
+
+priv fn at_look(hour: i32, look: u32, is_forced: bool) -> collector.observe.events.market.At { collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour, look, is_forced } }
+/// One hour over a game that is made up.
+priv fn hour(mut visibility: Visibility, move image: engine.memory.Image, at: collector.observe.events.market.At) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let times = collector.timing.TableTimes.new()
+        visibility.read(at, mut times)
+        visibility.tell(collector.projection.Stretch.from_hour(1, 0), mut times)
+    }
+}
+priv fn nothing() -> engine.memory.Image { engine.memory.Image.new([]) }
+
+/// The program's own bytes: the DLCs, whether the computer plays along, and whether decisions are instant.
+priv fn program(instant: Option<u8>, player: [u32; 2]) -> collector.world.Made {
+    let made = collector.world.Made.new(0x1000)
+    let mask: Vec<u8> = []
+    mask.push_u32_le(0x1234_5678)
+    made.put_elsewhere(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA.at, mask)
+    made.put_elsewhere(0x33ddaa9, [7u8])
+    if instant is .Some(byte) { made.put_elsewhere(0x33ddaa3, [byte]) }
+    made.put_32(collector.world.GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, player[0])
+    made.put_32(collector.world.GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset + 4, player[1])
+    made
+}
+
+test "a number of the features that can't be read is missing in the row and counted, and the row stays" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let visibility = Visibility.new()
+        let first = hour(mut visibility, program(.Some(253), [4999, 0]).image(), at_look(1, 1, false))
+        let nobody = record.tables.base.PoliticalRuntimeScalars { sample_hour: .Host, river_small: .None, river_large: .None, night: .None, fort: .None, move_strength_threshold: .None, move_organisation_threshold: .None }
+        assert first.features is .Whole(rows) && rows.len() == 1 && rows[0].dlc_mask == 0x1234_5678 && rows[0].human_ai == 7 && rows[0].instant_decisions == .Value(.Some(253))
+            && rows[0].weather_suspend == .Value(.None) && rows[0].runtime_scalars == .Value(nobody) && rows[0].state_array_len == .Value(.None)
+        assert first.local_player == .Whole([record.tables.domains.presentation.LocalPlayerRow { country: 4999, observer_country: 0 }])
+        // The list of divisions couldn't be read, and the row says so.
+        assert first.land_units == .Whole([record.tables.domains.presentation.LandUnitOrderRow { units: .Value(.None) }])
+        let second = hour(mut visibility, program(.None, [0, 4999]).image(), at_look(2, 2, false))
+        assert second.features is .Changed { rows, .. } && rows[0].instant_decisions == .Value(.None)
+        assert second.local_player is .Changed { rows, .. } && rows[0].observer_country == 4999
+        assert second.land_units == .Same { on: 1 }
+        let counts = visibility.refusals()
+        assert counts.instant_decisions == 1 && counts.runtime_scalars == Vec.filled(6, 2u64) && counts.movement_defines == Vec.filled(11, 2u64) && counts.weather_suspend.is_some()
+        let third = hour(mut visibility, nothing(), at_look(3, 3, false))
+        assert third.features is .Unavailable(_) && third.local_player == .Unavailable("local player references unreadable") && third.countries is .Unavailable(_) && third.links is .Unavailable(_) && third.wars is .Unavailable(_)
+        let missed = visibility.missed(collector.projection.Stretch.from_hour(1, 0), at_look(4, 4, false), "worker stopped")
+        assert missed.local_player == .Unavailable("worker stopped") && missed.land_units == .Unavailable("worker stopped") && missed.wars == .Unavailable("worker stopped")
+    }
+}
+
+/// A unit whose last read found that country 7 lets others into region 12.
+priv fn with_access() -> Visibility {
+    let visibility = Visibility.new()
+    visibility.access = [engine.ship.AccessRow { country: 7, area: 12, mode: 2 }]
+    visibility.access_went = .Rows(1)
+    visibility.access_number = 1
+    visibility.access_coming = .Some(Seen { game: collector.world.GAME, world: 1, look: collector_look() })
+    visibility
+}
+priv fn collector_look() -> u32 { 1 }
+
+test "who may enter which waters is read again only when somebody was touched, or when everything is wanted" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let table = std.arena.Ordinal.index<collector.timing.Marks>(.RegionAccess).to_u32()
+        assert collector.timing.Marking.open(table, 16) == 1
+        let visibility = with_access()
+        visibility.access_coming = .Some(Seen { game: collector.world.GAME, world: 1, look: collector.timing.Marking.look() })
+        visibility.settled()
+        let first = hour(mut visibility, nothing(), at_look(1, collector.timing.Marking.look(), false))
+        assert first.naval_access == .Whole([record.tables.domains.weather.NavalRegionAccessRow { country: 7, area: 12, mode: 2 }])
+        visibility.settled()
+        assert hour(mut visibility, nothing(), at_look(2, collector.timing.Marking.look(), false)).naval_access == .Same { on: 1 }
+        visibility.settled()
+        collector.observe.changes.world_inputs.REGION_ACCESS.touch_also(0)
+        assert hour(mut visibility, nothing(), at_look(3, collector.timing.Marking.look(), false)).naval_access is .Unavailable(_)
+        visibility.settled()
+        // A read that failed vouches for nothing.
+        assert hour(mut visibility, nothing(), at_look(4, collector.timing.Marking.look(), false)).naval_access is .Unavailable(_)
+        let forced = with_access()
+        forced.access_coming = .Some(Seen { game: collector.world.GAME, world: 1, look: collector.timing.Marking.look() })
+        forced.settled()
+        assert hour(mut forced, nothing(), at_look(5, collector.timing.Marking.look(), true)).naval_access is .Unavailable(_)
+        collector.timing.Marking.close(table)
+    }
+}
+
+test "a country keeps its modifier while nobody touched it and it lies where it lay" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
+        let table = std.arena.Ordinal.index<collector.timing.Marks>(.CountryVisibility).to_u32()
+        assert collector.timing.Marking.open(table, 16) == 1
+        let (first, second) = (engine.memory.Country { pointer: 0x4000, canonical_slot: 1, id: 1 }, engine.memory.Country { pointer: 0x5000, canonical_slot: 3, id: 8 })
+        let known: Vec<Known> = [Known { country: first, value: engine.memory.ModifierValue { raw: 5, present: true } }, Known { country: second, value: engine.memory.ModifierValue { raw: 0, present: false } }]
+        let look = collector.timing.Marking.look()
+        // There is no game, so whatever isn't kept fails.
+        provide { engine.memory.Memory.Recorded(nothing()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let next: u64 = 0
+            assert modifier_of(known, mut next, .Some(look), first, 0x4100)?.raw == 5
+            assert !modifier_of(known, mut next, .Some(look), second, 0x5100)?.present && next == 1
+            let moved = second
+            moved.pointer = 0x6000
+            for (country, since) in [(moved, Option<u32>.Some(look)), (second, Option<u32>.None), (engine.memory.Country { pointer: 0x4800, canonical_slot: 2, id: 2 }, Option<u32>.Some(look))] {
+                let from: u64 = 0
+                assert (try modifier_of(known, mut from, since, country, 0x5100)).is_err()
+            }
+            collector.observe.changes.countries.VISIBILITY.touch_also(8)
+            let from: u64 = 0
+            assert modifier_of(known, mut from, .Some(look), first, 0x4100)?.raw == 5 && (try modifier_of(known, mut from, .Some(look), second, 0x5100)).is_err()
+        }
+        collector.timing.Marking.close(table)
+    }
+}
+
+priv fn war(country: u32, ordered: Option<(u64, u64)>, hour: Option<i32>) -> engine.country.WarRow {
+    engine.country.WarRow { country, can_occupy_non_war: 1, enemies_read: true, enemies_start: 1, enemies_len: 2, ordered, ordered_hour: hour, ordered_failure: .None }
+}
+
+test "enemies stand in the game's order, repeats and all, and a missing order costs nothing else" {
+    let countries: Vec<u32> = [7, 0, 7, 9]
+    let whole = war_of(war(4, .Some((0, 4)), .Some(47)), countries)
+    assert whole == record.tables.domains.politics.CountryWarRow { country: 4, can_occupy_non_war: 1, enemies_read: 1, enemies: [0, 7], ordered: .Value(.Some(record.tables.base.OrderedEnemyInputs { sample_hour: .Host, entries: [7, 0, 7, 9] })) }
+    let empty = war_of(war(4, .Some((4, 0)), .Some(47)), countries)
+    assert empty.ordered == .Value(.Some(record.tables.base.OrderedEnemyInputs { sample_hour: .Host, entries: [] }))
+    for (ordered, at) in [(Option<(u64, u64)>.None, Option<i32>.Some(47)), (Option<(u64, u64)>.Some((0, 4)), Option<i32>.None)] {
+        let row = war_of(war(4, ordered, at), countries)
+        assert row.ordered == .Value(.None) && row.enemies == [0, 7]
+    }
+}
+
+test "a link says what the game sees in a subject, and nothing where that couldn't be read" {
+    let subject = engine.country.TransportSubject { sample_hour: 3, complete_owner: false, target_raw: .Some(2), subject: .Some(engine.country.ZeroSubjectInputs { relation_type: .Some(9), parties: .Some([.Some(1), .None]) }) }
+    let link = engine.country.RelationStatusLinkRow { country: 1, target: 2, links: 8, transport_subject: .Some(.Ok(subject)) }
+    assert subject_of(link) == .Some(record.tables.domains.politics.TransportSubjectAccess { sample_hour: .Host, complete_owner: false, target_raw: .Some(2), subject: .Some(record.tables.base.ZeroSubjectInputs { relation_type: .Some(9), parties: .Some([.Some(1), .None]) }) })
+    link.transport_subject = .Some(.Err(engine.memory.Refused { why: "transport subject pointer unreadable" }))
+    assert subject_of(link) is .None
+    link.transport_subject = .None
+    assert subject_of(link) is .None
+}

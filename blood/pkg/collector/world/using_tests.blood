@@ -30,13 +30,11 @@ fn Kept.new(maps: collector.world.states.ScriptedMaps, last: collector.world.led
     }
 }
 
-/// Stands for the units that go along with a walk: K15 with the battles, K12 and K10 with the ships, K12 with the bases.
+/// Stands for the units that go along with a walk: K15 with the battles, K12 with the bases. K12 and K10 get the ships as lists, once the walk is over.
 struct Others { battles: u64, ships: u64, fleets: u64, bases: u64, whole: u64 }
-priv fn Others.meet(mut others: Others, met: collector.world.map.Met) {
-    match met {
-        .Ship { .. } => others.ships += 1
-        .Other(visit) => if visit is .Fleet { .. } { others.fleets += 1 }
-    }
+priv fn Others.meet(mut others: Others, forces: collector.world.map.Forces) {
+    others.ships += forces.pointers().len() + forces.tasks().len()
+    for visit in forces.met() { if visit is .Fleet { .. } { others.fleets += 1 } }
 }
 priv fn Others.finish(mut others: Others, went: engine.memory.Outcome) { if went is .Rows(_) { others.whole += 1 } }
 
@@ -48,7 +46,9 @@ priv fn behind_the_gate(mut kept: Kept, mut others: Others, at: collector.observ
     kept.players.read(at, mut times)
     let land = kept.combats.read(at, mut times) { _battle => others.battles += 1 }
     others.finish(land)
-    let went = kept.forces.read(at, true, mut times) { met => others.meet(met) }
+    kept.forces.has_crews = true
+    let went = kept.forces.read(at, mut times)
+    others.meet(kept.forces)
     others.finish(went.ships)
     kept.icons.read(at, divisions, .Rows(divisions.len()), seeds, mut times)
     let bases = kept.places.read(at, mut times) { _address, _base => others.bases += 1 }
@@ -165,7 +165,7 @@ test "the examples for the users of the world are compiled" {
     let stretch = collector.projection.Stretch.from_hour(1, 8)
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.balance.Balances, std.sys.Clock.Live } {
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-            let kept = Kept.new(collector.world.states.ScriptedMaps.none(), collector.world.ledgers.Numbers { air_losses: 0, bombing: 0, strikes: 0 }, 0, 0) catch { engine.memory.Refused { .. } => return }
+            let kept = Kept.new(collector.world.states.ScriptedMaps.none(), collector.world.ledgers.Numbers { air_losses: .None, bombing: .None, strikes: .None }, 0, 0) catch { engine.memory.Refused { .. } => return }
             let times = collector.timing.TableTimes.new()
             let others = Others { battles: 0, ships: 0, fleets: 0, bases: 0, whole: 0 }
             assert behind_the_gate(mut kept, mut others, at, [], [], [], mut times)
