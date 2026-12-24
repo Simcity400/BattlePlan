@@ -13,19 +13,37 @@ fn small(work: str, defines: content.defines_values.Defines, names: content.scri
     let mods = std.sys.Fs.read_text("$work/small/shown/list.txt") catch { _ => fail content.Failure.invalid("small.py has made no mods") }
     for folder in game.text.lines(mods) {
         out.push_str("== shown $folder\n")
-        shown_game("$work/small", folder, words, mut out)?
+        let mount = looked("$work/small", "shown/$folder", words, mut out)?
+        let told = try shown_told(mount.layers().presentation(), mut out)
+        if told is .Err(failure) { failed(mut out, "shown", failure) }
+        told_reads(mount, mut out)
+        let _ = mount.close()
+    }
+    // Visual mods that declare a window again, in the game's own file or in one of theirs.
+    let looks = std.sys.Fs.read_text("$work/small/look/list.txt") catch { _ => fail content.Failure.invalid("small.py has made no looks") }
+    for folder in game.text.lines(looks) {
+        let mount = looked("$work/small", "look/$folder", words, mut out)?
+        let told = try one_window(folder, mount.layers().presentation(), mut out)
+        if told is .Err(failure) { failed(mut out, "look $folder", failure) }
+        let _ = mount.close()
     }
 }
-fn shown_game(all: str, folder: str, words: content.script.Vocabulary, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
-    let (game_dir, user_dir) = ("$all/0000/game", "$all/shown/$folder/user")
+fn one_window(folder: str, layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let all = content.gui.native.read_layers(layers)?
+    for window in ["made_window", "new_window"] {
+        let notes: Vec<str> = []
+        let found = try content.gui.native.windows.window_button_sprite_in_layers(layers, window, "made_button", mut notes)
+        let whole = debug(if all.template(window) is .Some(one) && one.find(.Button, "made_button") is .Some(child) && child.button() is .Some(button) { .Some(lossy(button.sprite)) } else { .None })
+        out.push_str("look $folder $window ${or_failure(found)} ${debug_list(notes)} | $whole\n")
+    }
+}
+fn looked(all: str, folder: str, words: content.script.Vocabulary, mut out: std.bytes.Bytes) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let (game_dir, user_dir) = ("$all/0000/game", "$all/$folder/user")
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$all/cache", dlc_order: .None })?
     mount.words = words.clone()
     let look = try content.layers.visual.apply(mut mount, content.layers.ResolveOptions { game_dir, user_dir, cache_dir: "$all/cache" }, [content.layers.visual.Choice { id: "mod/look.mod", name: "Look" }], [], content.layers.Stop.new())
     match look { .Err(failure) => failed(mut out, "look", failure), .Ok(plan) => for line in plan.warnings { out.push_str("look ${one_line(line)}\n") } }
-    let told = try shown_told(mount.layers().presentation(), mut out)
-    if told is .Err(failure) { failed(mut out, "shown", failure) }
-    out.push_str("not shown ${debug(content.layers.overlay_refusal_line(mount.notes.so_far().fallbacks))}\n")
-    let _ = mount.close()
+    mount
 }
 fn shown_told(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
     interface_told(layers, mut out)?
@@ -55,6 +73,7 @@ fn small_game(all: str, folder: str, ordered: (content.map.province_graph.Provin
     if second is .Err(failure) { failed(mut out, "sounds", failure) }
     let third = try interface_told(layers, mut out)
     if third is .Err(failure) { failed(mut out, "interface", failure) }
+    told_reads(mount, mut out)
 }
 /// The map's pictures, places, weather and texts, each on its own, so that one that fails hides no other.
 fn beside(layers: content.layers.Layers, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading } {
@@ -100,6 +119,12 @@ fn beside(layers: content.layers.Layers, defines: content.defines_values.Defines
             let d = Dump.new()
             d.numbers([own.width, own.height])
             d.numbers(own.province_ids)
+            own.definitions.for_each { _, province =>
+                d.u32(province.id)
+                d.bytes.push_bytes(province.rgb)
+                d.byte(match province.kind { .Land => 0, .Sea => 1, .Lake => 2 })
+                d.byte(province.continent)
+            }
             out.push_str("map ${own.definitions.len()} ${own.country_colors.use_overlord_color.len()} ${d.shown()}\n")
         }
     }

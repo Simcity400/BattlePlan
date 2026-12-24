@@ -1,0 +1,152 @@
+/// The kind `recorded`: what every reader makes of a recording's own mount, whole and with its facts doubted, missing or damaged.
+namespace parity_c3
+
+struct Recording { game: str, user: str, work: str, pack: str }
+fn nth(ids: content.layers.Roster, step: u64, from: u64) -> content.layers.Roster {
+    let (dlc, mods): (Vec<str>, Vec<str>) = ([], [])
+    for at in 0..ids.dlc.len() { if at >= from && (at - from) % step == 0 { dlc.push(ids.dlc[at].clone()) } }
+    for at in 0..ids.mods.len() { if at >= from && (at - from) % step == 0 { mods.push(ids.mods[at].clone()) } }
+    content.layers.Roster { dlc, mods }
+}
+/// `alone-` before the way: a player who has not told where the game is.
+fn recorded_mount(own: Recording, asked: str) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let alone = asked.starts_with("alone-")
+    let how: str = if alone { asked[6..].clone() } else { asked.clone() }
+    let bytes = std.sys.Fs.read(own.pack) catch { std.sys.IoError { .. } => fail content.Failure.invalid("no pack") }
+    let length = bytes.len()
+    if how == "damaged" { for at in 1u64..9 { bytes[length / 9 * at] = bytes[length / 9 * at] ^ 0x55 } }
+    let pack = content.layers.Pack.open(.Held(bytes), length)?
+    let nobody = content.layers.Roster { dlc: [], mods: [] }
+    let ids = nobody.clone()
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded: content.layers.Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody.clone() } }
+    for layer in pack.layers {
+        if layer.role == .Dlc {
+            ids.dlc.push(layer.id.clone())
+            identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None })
+        }
+        if layer.role == .Mod {
+            ids.mods.push(layer.id.clone())
+            identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "Mod ${layer.id}", declared_version: "", hash: layer.hash })
+        }
+    }
+    match how {
+        "exact" | "damaged" | "none" => {}
+        "build" => { identity.exe_hash = [9u8; 32] }
+        "unproven" => {
+            identity.loaded.unproven = nth(ids, 2, 0)
+            identity.loaded.shadowed = nth(ids, 4, 0)
+        }
+        "allunproven" => { identity.loaded.unproven = ids.clone() }
+        "short" => {
+            identity.loaded.absent = nth(ids, 2, 0)
+            identity.loaded.order = nth(ids, 2, 1)
+            identity.loaded.order.dlc.reverse()
+            identity.loaded.order.mods.reverse()
+        }
+        _ => {
+            pack.close()
+            fail content.Failure.invalid("no way called $how")
+        }
+    }
+    let options = content.layers.ResolveOptions { game_dir: if alone { "" } else { own.game.clone() }, user_dir: if alone { "" } else { own.user.clone() }, cache_dir: "${own.work}/cache-recorded" }
+    if how != "none" { return content.layers.mount_recorded(identity, .Some(move pack), "", options)? }
+    pack.close()
+    content.layers.mount_recorded(identity, .None, "this recording has no game facts", options)?
+}
+
+fn recorded(own: Recording, how: str, parts: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native, std.sys.Stdio } fails { content.Failure } {
+    let whole = recorded_mount(own, "exact")?
+    let known = try whole_of(whole.layers())
+    let _ = whole.close()
+    let (full, all_defines, all_names) = known?
+    let mount = recorded_mount(own, how)?
+    let layers = mount.layers()
+    out.push_str("tables ${layers.words().keywords is .Ok(_)}\n")
+    let read_defines = try content.defines.read(layers)
+    let read_names = try content.names.key_name_products.KeyNameProducts.read(layers, read_defines)
+    if read_defines is .Err(failure) { failed(mut out, "defines", failure) }
+    if read_names is .Err(failure) { failed(mut out, "names", failure) }
+    let fine = read_defines is .Ok(_) && read_names is .Ok(_)
+    // Where a recording's own cannot be read, those of the whole one let every reader be asked all the same.
+    let defines = if read_defines is .Ok(found) { found.clone() } else { all_defines }
+    let names = if read_names is .Ok(found) { found.names.clone() } else { all_names }
+    for part in parts {
+        out.push_str("== $part\n")
+        let done = try part_told(part, layers, full, defines, names, fine, mut out)
+        if done is .Err(failure) {
+            // The Rust side ends such a part where it stands and says no more of it.
+            if part is "scripts" | "beside" | "sounds" | "interface" { failed(mut out, part, failure) } else {
+                std.sys.Stdio.eprintln("$part: ${failure.why}")
+                out.push_str("$part stopped\n")
+            }
+        }
+    }
+    told_reads(mount, mut out)
+    let _ = mount.close()
+}
+fn whole_of(layers: content.layers.Layers) -> (Vec<str>, content.defines_values.Defines, content.script.key_names.KeyNames) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let full: Vec<str> = []
+    let texts = content.texts.localisation.read(layers, "english")?
+    texts.for_each { key, _ => full.push(key.to_owned()) }
+    let defines = try content.defines.read(layers)
+    let names = content.names.key_name_products.KeyNameProducts.read(layers, defines)?
+    (full, defines?, names.names.clone())
+}
+fn part_told(part: str, layers: content.layers.Layers, full: Vec<str>, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames, fine: bool, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
+    match part {
+        "withheld" => withheld_told(layers, full, mut out)
+        "languages" => { let _ = languages(layers, ["english", "german"], mut out) }
+        "asked" => asked(layers, mut out)
+        "scripts" => scripts(layers, defines, names, mut out)?
+        "beside" => beside(layers, defines, names, mut out)
+        "lazy" => if fine { lazy(layers, names, mut out)? }
+        "rest" => if fine { rest(layers, names, mut out)? }
+        "climate" => {
+            // The Rust side asks for the recording's own names here, and for none where they cannot be read.
+            let climate = try content.weather.temperature.read(layers, if fine { names.clone() } else { content.script.key_names.KeyNames.default() })
+            match climate { .Ok(own) => told_climate(own, mut out), .Err(failure) => failed(mut out, "temperature", failure) }
+        }
+        "sounds" => sounds(layers, mut out)?
+        "interface" => interface_told(layers, mut out)?
+        "windows" => windows(layers, mut out)?
+        "sprites" => sprites(layers, mut out)?
+        "shaders" => shaders(layers, mut out)?
+        "provinces" => provinces(layers, mut out)?
+        "models" => models(layers, mut out)?
+        _ => fail content.Failure.invalid("no part called $part")
+    }
+}
+fn withheld_told(layers: content.layers.Layers, full: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let read = try content.texts.localisation.read(layers, "english")
+    match read {
+        .Err(failure) => failed(mut out, "english", failure)
+        .Ok(all) => {
+            out.push_str("withholds ${all.withholds_any()} of ${full.len()} ${all.len()}\n")
+            for line in all.refused { out.push_str("refused ${one_line(line)}\n") }
+            for key in full { if all.get(key) is .None || all.reaches_withheld(key) { key_told(all, key, mut out) } }
+            for key in ["", "no_such_key"] { key_told(all, key, mut out) }
+        }
+    }
+}
+fn key_told(all: content.texts.localisation.Localisation, key: str, mut out: std.bytes.Bytes) {
+    let why: Option<str> = if all.withheld(key) is .Some(own) { .Some(own.to_owned()) } else { .None }
+    out.push_str("key $key ${debug(why)} ${all.defines(key)} ${all.reaches_withheld(key)} ${one_line(told(try all.localise(key)))}\n")
+}
+fn answered<T>(mut out: std.bytes.Bytes, name: str, read: Result<T, content.Failure>) { if read is .Err(failure) { failed(mut out, name, failure) } else { out.push_str("$name fine\n") } }
+/// Each reader on its own, so that of several files that are not to be had each names the one it asks for first.
+fn asked(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } {
+    answered(mut out, "listed", try layers.listed("interface/", ""))
+    answered(mut out, "opened", try layers.open_request("interface/load_screen.gui"))
+    answered(mut out, "windows", try content.gui.native.read_layers(layers))
+    answered(mut out, "one window", try content.gui.native.read_window_layers(layers, "topbar"))
+    answered(mut out, "sprites", try content.gui.native.sprites.read_layers(layers))
+    answered(mut out, "objects", try content.gui.native.sprites.read_object_layers(layers))
+    answered(mut out, "words", try content.gui.native.sprites.read_dynamic_tokens(layers))
+    answered(mut out, "map", try content.map.terrain.read_default_map(layers))
+    answered(mut out, "geometry", try content.map.province_geometry.ProvinceGeometry.read(layers))
+    answered(mut out, "particles", try content.map.particles.Catalog.read(layers))
+    answered(mut out, "models", try content.map.mesh.descriptors.Roster.read(layers))
+    answered(mut out, "sounds", try content.sound.Catalog.read(layers))
+    answered(mut out, "battle sounds", try content.sound.combat_sounds.Layers.read(layers))
+    answered(mut out, "cultures", try content.gui.train_gfx.cultures(layers))
+}
