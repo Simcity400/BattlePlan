@@ -16,17 +16,6 @@
 /// or is refused) leaves no icon of its kind.
 namespace map.counters.naval
 
-/// Air bases, launch sites, gun emplacements, radars, headquarters, facilities and strategic locations.
-pub struct SiteWindows {}
-pub fn SiteWindows.new() -> SiteWindows { SiteWindows {} }
-/// Forgets all windows: for another recording, or another size of the interface.
-pub fn SiteWindows.clear(mut windows: SiteWindows) { sys.missing() }
-pub fn SiteWindows.present(mut windows: SiteWindows, now: Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
-/// Whether the next picture shows something else although the hour, the camera and the choices stay.
-pub fn SiteWindows.is_running(windows: SiteWindows) -> bool { sys.missing() }
-/// The kinds of windows that the game had too few of, so that icons still wait. They are there with the next pictures.
-pub fn SiteWindows.retries(windows: SiteWindows, mut out: Vec<map.gui.files.Retry>) { sys.missing() }
-
 /// Which stack a column is, equal from picture to picture as long as it is the same one: M16's own numbers.
 @derive(Copy, Eq, Hash)
 pub struct ColumnKey { pub bits: [u32; 5] }
@@ -64,11 +53,3 @@ pub fn SeaWindows.is_running(windows: SeaWindows) -> bool { sys.missing() }
 pub fn SeaWindows.retries(windows: SeaWindows, mut out: Vec<map.gui.files.Retry>) { sys.missing() }
 /// Whether the frame of a plate that the pointer has left still fades. Whoever fills `Picture.left` drops those that do not.
 pub fn SeaWindows.is_fading(windows: SeaWindows, unit: map.base.Unit) -> bool { sys.missing() }
-
-/// The icons of air missions, for the mode of strategic air alone.
-pub struct AirWindows {}
-pub fn AirWindows.new() -> AirWindows { AirWindows {} }
-pub fn AirWindows.clear(mut windows: AirWindows) { sys.missing() }
-pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
-pub fn AirWindows.is_running(windows: AirWindows) -> bool { sys.missing() }
-pub fn AirWindows.retries(windows: AirWindows, mut out: Vec<map.gui.files.Retry>) { sys.missing() }

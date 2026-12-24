@@ -20,7 +20,7 @@ pub struct Pointed { pub unit: map.base.Unit, pub is_down: bool, pub since: f32 
 ///
 /// ```
 /// let picture = Picture {
-///     world, options, hour: at, camera, matrix: camera.view_projection(viewport), admission, viewport, ui_scale
+///     world, options, settings, hour: at, camera, matrix: camera.view_projection(viewport), admission, viewport, ui_scale
 ///     art: world.sprites()?.window_art(.Some(countries), .Some(window)), picked, pointed: .None, left: [], time: seconds, wants_hits: over_the_map
 /// }
 /// ```
@@ -28,6 +28,8 @@ pub struct Pointed { pub unit: map.base.Unit, pub is_down: bool, pub since: f32 
 pub struct Picture {
     pub world: map.world.World
     pub options: view map.layers.run.MapOptions
+    /// Whether plates wear the colours of countries, and which signs stand for the kinds of units.
+    pub settings: map.counters.land.CounterSettings
     pub hour: i32
     pub camera: map.base.Camera
     /// `camera.view_projection(viewport)`: worked out once, because each icon needs it.

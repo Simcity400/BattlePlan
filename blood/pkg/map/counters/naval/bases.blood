@@ -30,9 +30,11 @@ pub struct Installations {
     pub facilities: Vec<PlaceIcon>
     pub locations: Vec<PlaceIcon>
     pub allowances: Result<Vec<WingAllowance>, str>
-    /// Why icons are missing: the line of the report without its count, and the count.
-    pub gaps: Vec<(str, u64)>
+    /// Why icons are missing, for each kind of icon with how many. Those of `Location` are whole lines, as the report has them.
+    pub gaps: Vec<(PlaceKind, str, u64)>
 }
+@derive(Copy, Eq)
+pub enum PlaceKind { NavalBase, Headquarters, Facility, Location }
 pub fn Installations.nothing() -> Installations { Installations { naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), gaps: [] } }
 pub fn Installations.reads() -> Vec<record.file.Column> { sys.missing() }
 /// Needs the layer `Vision`.
@@ -44,9 +46,14 @@ pub struct WingGrids {
     bases: Vec<(u64, map.gui.files.Span)>
     /// The numbers of the wings, base by base, in the order of the base's list.
     pub wings: Vec<u64>
+    /// What each of them is, side by side with `wings`.
+    pub looks: Vec<WingLook>
+    /// The bases whose wings are not drawn, and why.
     pub refused: Vec<(u64, str)>
+    /// The wings of which nobody knows how many planes they have room for, and why.
+    pub capacity_gaps: Vec<(u64, str)>
 }
-pub fn WingGrids.nothing() -> WingGrids { WingGrids { bases: [], wings: [], refused: [] } }
+pub fn WingGrids.nothing() -> WingGrids { WingGrids { bases: [], wings: [], looks: [], refused: [], capacity_gaps: [] } }
 pub fn WingGrids.reads() -> Vec<record.file.Column> { sys.missing() }
 /// Needs the layer `Vision`. It asks for the mode and the ground in view.
 pub fn WingGrids.build(mut out: WingGrids, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

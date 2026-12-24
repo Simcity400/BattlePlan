@@ -1,0 +1,551 @@
+/// The window of a counter of ships, wherever it stands: in a stack at sea, in a port, beside a battle, under the icon of a sea region (gui_windows.rs:
+/// `navy_calls`, `at_sea`, `mission_item`, `mission_item_setup`).
+///
+/// The game's files declare one window for all of them. It is made ready once and copied for each counter. A counter is written when its number
+/// (`NavyKit.stamp`) is another one, and laid out when something was written or moves by itself.
+namespace map.counters.naval
+
+/// The elements that the code writes to. A mod may leave some out.
+@derive(Copy)
+struct NavySpots {
+    ideology: Option<map.gui.files.Spot>
+    capital_ship: Option<map.gui.files.Spot>
+    capitals: Option<map.gui.files.Spot>
+    count: Option<map.gui.files.Spot>
+    spotting: Option<map.gui.files.Spot>
+    selected: Option<map.gui.files.Spot>
+    plate: Option<map.gui.files.Spot>
+    large_flag: Option<map.gui.files.Spot>
+    strength: Option<map.gui.files.Spot>
+    organisation: Option<map.gui.files.Spot>
+    portrait: Option<map.gui.files.Spot>
+    kind: Option<map.gui.files.Spot>
+    flag: Option<map.gui.files.Spot>
+    no_orders: Option<map.gui.files.Spot>
+    invalid_orders: Option<map.gui.files.Spot>
+    overlay: Option<map.gui.files.Spot>
+    marker: Option<map.gui.files.Spot>
+    supply: Option<map.gui.files.Spot>
+    carrier: Option<map.gui.files.Spot>
+    pride: Option<map.gui.files.Spot>
+    mission: Option<map.gui.files.Spot>
+    wings: Option<map.gui.files.Spot>
+}
+priv const NO_NAVY_SPOTS: NavySpots = NavySpots {
+    ideology: .None, capital_ship: .None, capitals: .None, count: .None, spotting: .None, selected: .None, plate: .None, large_flag: .None, strength: .None, organisation: .None, portrait: .None, kind: .None, flag: .None
+    no_orders: .None, invalid_orders: .None, overlay: .None, marker: .None, supply: .None, carrier: .None, pride: .None, mission: .None, wings: .None
+}
+priv fn NavySpots.of(window: map.gui.files.Window) -> NavySpots {
+    let root = window.root()
+    NavySpots {
+        ideology: window.find(root, .Icon, "counter_ideology"), capital_ship: window.find(root, .Icon, "capital_ship"), capitals: window.find(root, .TextBox, "capital_count_txt"), count: window.find(root, .TextBox, "count_txt")
+        spotting: window.find(root, .Container, "spotting_bar_container"), selected: window.find(root, .Icon, "count_selected"), plate: window.find(root, .Button, "count_bg"), large_flag: window.find(root, .Icon, "large_flag")
+        strength: window.find(root, .Icon, "bar_str"), organisation: window.find(root, .Icon, "bar_org"), portrait: window.find(root, .Icon, "general_portrait"), kind: window.find(root, .Icon, "type"), flag: window.find(root, .Icon, "flag")
+        no_orders: window.find(root, .Icon, "no_orders"), invalid_orders: window.find(root, .Icon, "invalid_orders"), overlay: window.find(root, .Icon, "counter_overlay"), marker: window.find(root, .Icon, "group_marker")
+        supply: window.find(root, .Icon, "low_supply"), carrier: window.find(root, .Button, "air_base_icon"), pride: window.find(root, .Icon, "pride_of_the_fleet_icon"), mission: window.find(root, .Icon, "mission_type")
+        wings: window.find(root, .Grid, "wings_box")
+    }
+}
+
+/// The window made ready, once for all counters of ships.
+struct NavyKit {
+    /// One of it, once it was made.
+    window: Vec<map.gui.files.Window>
+    /// As it stands at sea, and as an entry of a port, before anything of a counter was written.
+    firsts: Vec<map.gui.files.Instance>
+    failed: Option<str>
+    extent: [i32; 2]
+    spots: NavySpots
+    /// Where the window lies by itself, and how large it is.
+    at: [i32; 2]
+    size: [i32; 2]
+    /// How tall the bars of strength and organisation are, for the pictures of a number.
+    bars: [Result<i32, str>; 2]
+    bars_of: Option<u64>
+    /// The number of the last layout. Every layout of every counter has another one.
+    layouts: u64
+}
+fn NavyKit.new() -> NavyKit { NavyKit { window: [], firsts: [], failed: .None, extent: [0, 0], spots: NO_NAVY_SPOTS, at: [0, 0], size: [0, 0], bars: [.Ok(0), .Ok(0)], bars_of: .None, layouts: 0 } }
+
+/// One counter as it stands.
+struct NavyTile {
+    instance: map.gui.files.Instance
+    gaps: Gaps
+    /// What it was written from last.
+    written: Option<u64>
+    /// Sprites that the files lack. They are told in every picture that shows the counter, though it is written only once.
+    lacking: Vec<str>
+    /// The number of its layout.
+    layout: u64
+    /// The planes on its carriers, in the mode of strategic air.
+    wings: WingGrid
+    /// Its parts as they lie in the window around it, and the number of what they were made of.
+    held: map.gui.files.Layout
+    held_of: Option<u64>
+}
+
+/// Makes the window ready, unless it is. False when the game's files have none that can be drawn; `failed` says why.
+fn NavyKit.prepare(mut kit: NavyKit, now: Picture, mut walk: map.gui.files.Walk) -> bool {
+    let extent = now.extent()
+    if kit.extent != extent {
+        let layouts = kit.layouts
+        kit = NavyKit.new()
+        // What was painted for an earlier window is never taken for a new one.
+        kit.layouts = layouts
+        kit.extent = extent
+    }
+    if kit.failed is .Some(_) { return false }
+    if kit.window.is_empty() {
+        let made = try kit.make(now, mut walk)
+        if made is .Err(refused) {
+            kit.failed = .Some(refused.why.clone())
+            kit.window.clear()
+            return false
+        }
+    }
+    if kit.bars_of != .Some(now.art_stamp()) {
+        kit.bars_of = .Some(now.art_stamp())
+        let given = now.given()
+        let strength = height_of(given, kit.window[0], map.gui.files.NAVY_WINDOW, kit.spots.strength, mut walk)
+        let organisation = height_of(given, kit.window[0], map.gui.files.NAVY_WINDOW, kit.spots.organisation, mut walk)
+        kit.bars = [strength, organisation]
+    }
+    true
+}
+priv fn NavyKit.make(mut kit: NavyKit, now: Picture, mut walk: map.gui.files.Walk) fails { map.gui.files.Unmade } {
+    let given = now.given()
+    let window = map.gui.files.Window.new(given, map.gui.files.NAVY_WINDOW)?
+    let first = map.gui.files.Instance.new(given, window, kit.extent, mut walk)?
+    let frame = window.frame(window.root(), kit.extent) catch { map.gui.files.Refusal { detail, .. } => fail map.gui.files.Unmade { why: detail.clone() } }
+    kit.at = frame.at
+    kit.size = frame.size
+    kit.spots = NavySpots.of(window)
+    let entry = first.clone()
+    for spot in [kit.spots.ideology, kit.spots.overlay, kit.spots.large_flag] { put_flagged(mut entry, window, spot, false) }
+    for spot in [kit.spots.count, kit.spots.capitals] { if spot is .Some(own) { entry.set_text(given, window, own, "", mut walk) } }
+    kit.firsts.push(first)
+    kit.firsts.push(entry)
+    kit.window.push(window)
+}
+
+/// A counter that shows nothing yet, for a port or for the sea.
+fn NavyKit.tile(kit: NavyKit, is_port: bool) -> NavyTile {
+    NavyTile { instance: kit.firsts[if is_port { 1u64 } else { 0u64 }].clone(), gaps: Gaps.none(), written: .None, lacking: [], layout: 0, wings: WingGrid.nothing(), held: map.gui.files.Layout.new(), held_of: .None }
+}
+
+/// What a counter is written with besides itself.
+@derive(Copy)
+struct NavyAsk {
+    now: Picture
+    made: map.layers.counters.Made
+    defines: view map.counters.land.CounterDefines
+    /// A number for the pictures, the flags and the settings: worked out once for all counters of a picture.
+    shared: u64
+}
+fn NavyAsk.of(now: Picture, made: map.layers.counters.Made, defines: view map.counters.land.CounterDefines) -> NavyAsk from { now, made, defines } {
+    let shared = stamped(stamped(FRESH, now.art_stamp()), now.all_flags_stamp(made))
+    shared = stamped(stamped(shared, if now.settings.by_country { 1 } else { 0 }), if now.settings.nato { 1 } else { 0 })
+    NavyAsk { now, made, defines, shared }
+}
+
+/// A number for all that the window shows of a counter.
+fn Flotilla.stamp(own: Flotilla, ask: NavyAsk) -> u64 {
+    let out = stamped(ask.shared, own.members.len())
+    for member in own.members { out = stamped(out, member) }
+    let is_selected = !own.members.is_empty() && is_picked(ask.now.picked.units, own.members[0])
+    let flags: u64 = 0
+    for yes in [own.coarse, own.hidden, own.seen, own.is_port, own.is_told, is_selected] { flags = flags << 1 | (if yes { 1u64 } else { 0u64 }) }
+    out = stamped(stamped(out, flags), slot_bits(own.ships))
+    out = stamped(stamped(out, slot_bits(own.capitals)), slot_bits(own.all_ships))
+    out = stamped(stamped(out, own.byte.to_u64()), slot_bits(own.mission))
+    // The colours, the allegiances and the flags of the countries that it names.
+    for slot in [Option<u32>.Some(own.owner), own.logical, own.flag_owner] {
+        out = stamped(out, slot_bits(slot))
+        if slot is .Some(country) && ask.made.countries is .Some(countries) { out = stamped(out, countries.look(country)) }
+    }
+    out = stamped(out, match own.kind_side { .None => 0, .Some(.Friend) => 1, .Some(.Enemy) => 2, .Some(.Neutral) => 3 })
+    out = stamped(out, if own.plate is .Some(side) { side.index().to_u64() + 1 } else { 0 })
+    match own.hull {
+        .Resolved(.Some(name)) => { out = stamped(out, std.hash.xxh64(name, 1)) }
+        .Resolved(.None) => { out = stamped(out, 2) }
+        .Ambiguous => { out = stamped(out, 3) }
+        .Unrecorded => { out = stamped(out, 4) }
+    }
+    out = stamped(out, own.signs.to_u64())
+    for icon in own.port_icons.icons { out = stamped(out, (if icon.rockets { 2u64 } else { 1u64 }) << 32 | icon.frame.to_u64()) }
+    out = stamped(out, if own.port_icons.may_have_none { 1 } else { 0 })
+    match own.bars {
+        .Hidden => { out = stamped(out, 1) }
+        .Unknown => { out = stamped(out, 2) }
+        .Fill { organisation, strength } => { out = stamped(stamped(stamped(out, 3), organisation.to_bits().to_u64()), strength.to_bits().to_u64()) }
+    }
+    match own.supply {
+        .Retain => { out = stamped(out, 1) }
+        .Unavailable => { out = stamped(out, 2) }
+        .Write(ratio) => { out = stamped(stamped(out, 3), ratio.to_u64()) }
+    }
+    out = stamped(out, told_bits(own.status.no_orders) | told_bits(own.status.invalid_orders) << 2 | told_bits(own.status.pride) << 4 | told_bits(own.status.active) << 6)
+    match own.mark {
+        .None => stamped(out, 1)
+        .Coloured(colour) => stamped_colour(stamped(out, 2), colour)
+        .ReserveUnknown(fleet) => stamped(stamped(out, 3), fleet)
+        .ColourUnknown(fleet) => stamped(stamped(out, 4), fleet)
+        .ColourBroken(fleet) => stamped(stamped(out, 5), fleet)
+    }
+}
+
+/// Writes a counter into its window, unless it shows the same already.
+fn NavyKit.write(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk, mut walk: map.gui.files.Walk) {
+    let stamp = own.stamp(ask)
+    if tile.written == .Some(stamp) { return }
+    tile.written = .Some(stamp)
+    tile.lacking.clear()
+    tile.gaps.settle(.Whole)
+    if own.is_port { kit.write_in_port(mut tile, own, ask, mut walk) } else { kit.write_at_sea(mut tile, own, ask, mut walk) }
+}
+
+/// Counts what a counter lacks, in every picture that shows it. Answers whether it is drawn.
+fn NavyTile.tell(tile: NavyTile, mut notes: SeaNotes) -> bool {
+    for line in tile.lacking { notes.count(.Counters, line, 1) }
+    if tile.gaps.reason() is .Some(why) {
+        notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: $why", 1)
+        return false
+    }
+    true
+}
+
+/// Lets time pass for a counter and lays it out. Answers whether it shows anything; what is refused or left out is counted.
+fn NavyKit.settle(mut kit: NavyKit, mut tile: NavyTile, now: Picture, tick: map.gui.files.Tick, stamps: map.gui.files.LayFor, mut walk: map.gui.files.Walk, mut notes: SeaNotes) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let given = now.given()
+    tile.instance.tick(given, kit.window[0], tick, mut walk)
+    if tile.instance.lay(given, kit.window[0], stamps, mut walk) {
+        kit.layouts += 1
+        tile.layout = kit.layouts
+        tile.wings.placed = .None
+    }
+    let refused = tile.instance.refused()
+    if refused.len() > 0 { map.gui.sprites.count_refused(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, refused) }
+    if tile.instance.layout() is .Some(layout) {
+        if layout.diagnostics.len() > 0 { map.gui.sprites.count_noted(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, layout.diagnostics) }
+        return true
+    }
+    false
+}
+
+// What nobody can tell of a counter, in the app's words.
+priv const SUPPLY_UNRECORDED: str = "low_supply is undecided: a member's received-supply ratio (TaskForceCounterInputs) is not recorded"
+priv const SHIPS_UNRECORDED: str = "a member's ship counter operands (ShipCounterInputs) are not recorded"
+priv const CARRIER_UNDECIDED: str = "air_base_icon is undecided: the unrecorded carrier operands leave more than one state possible"
+priv const CARRIER_UNDEFINED: str = " is not defined; air_base_icon keeps the sprite it showed because the selection does not replace it"
+priv const ORDERS_UNDECIDED: str = "the order glyphs are undecided: a member's order operands (TaskForceCounterInputs, its fleet's regions) are not recorded"
+priv const CENSUS_INCOMPLETE: str = "the ship count is undecided: the hour's Ships census is incomplete"
+priv const PRIDE_UNDECIDED: str = "pride_of_the_fleet_icon is undecided: a member's pride of the fleet (CountryCounterInputs) or its ship is not recorded"
+priv const HULL_UNDEFINED: str = " is not defined; the type child keeps what it showed because the selection makes no write"
+priv const HULL_AMBIGUOUS: str = "a hull is not selected: two best ships tie on an unrecorded variant and name different sprites"
+priv const HULL_UNRECORDED: str = "a hull is not selected: a member's ship counter operands are not recorded"
+priv const ACTIVE_UNDECIDED: str = "count_bg's frame is undecided: a member's mission activity (TaskForceCounterInputs) is not recorded"
+priv const PORT_FLAG_UNDECIDED: str = "a mixed-owner port item's flag is undecided: the Ships census its owners' strengths are summed over is incomplete"
+
+/// The plate of a counter in a stack at sea.
+priv fn NavyKit.write_at_sea(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk, mut walk: map.gui.files.Walk) {
+    let (window, spots): (view map.gui.files.Window, NavySpots) = (kit.window[0], kit.spots)
+    let given = ask.now.given()
+    put_shown(mut tile.instance, window, spots.ideology, false)
+    kit.write_supply(mut tile, own, ask, false)
+    kit.write_carrier(mut tile, own, ask, false)
+    put_shown(mut tile.instance, window, spots.capital_ship, true)
+    put_shown(mut tile.instance, window, spots.capitals, true)
+    let capitals: Option<u32> = if own.is_told { own.capitals } else if own.ships == .Some(0) && !own.hidden { .Some(0) } else { .None }
+    kit.write_number(mut tile, ask, spots.capitals, .Capitals, if capitals is .Some(count) { .Some("$count") } else { .None }, SHIPS_UNRECORDED, mut walk)
+    kit.write_pride(mut tile, own, false)
+    let count: Option<str> = if own.hidden { .Some("?") } else if own.ships is .Some(ships) { .Some("$ships") } else { .None }
+    put_shown(mut tile.instance, window, spots.spotting, false)
+    let is_selected = !own.members.is_empty() && is_picked(ask.now.picked.units, own.members[0])
+    put_shown(mut tile.instance, window, spots.selected, is_selected && (own.coarse || own.seen))
+    kit.write_plate(mut tile, own, ask)
+    put_shown(mut tile.instance, window, spots.plate, true)
+    if own.coarse {
+        put_frame(mut tile.instance, window, spots.plate, 3)
+        tile.gaps.settle(.PlateFrame)
+        put_shown(mut tile.instance, window, spots.count, true)
+        kit.write_number(mut tile, ask, spots.count, .Count, count, CENSUS_INCOMPLETE, mut walk)
+        let large = medium_flag(ask, own.owner)
+        put_shown(mut tile.instance, window, spots.large_flag, large is .Some(_))
+        if large is .Some(texture) { put_texture(mut tile.instance, window, spots.large_flag, texture) }
+        for spot in [spots.strength, spots.portrait, spots.kind, spots.flag, spots.organisation, spots.no_orders, spots.overlay, spots.marker] { put_shown(mut tile.instance, window, spot, false) }
+        for part in [Part.Bars, .TypeSprite, .Marker, .Ideology] { tile.gaps.settle(part) }
+        return
+    }
+    if own.status.active is .Some(active) {
+        put_frame(mut tile.instance, window, spots.plate, if active { 2 } else { 1 })
+        tile.gaps.settle(.PlateFrame)
+    } else { tile.gaps.refuse(.PlateFrame, ACTIVE_UNDECIDED) }
+    put_shown(mut tile.instance, window, spots.overlay, true)
+    put_shown(mut tile.instance, window, spots.large_flag, false)
+    put_shown(mut tile.instance, window, spots.count, true)
+    kit.write_number(mut tile, ask, spots.count, .Count, count, CENSUS_INCOMPLETE, mut walk)
+    let has_bars = own.bars != .Hidden
+    put_shown(mut tile.instance, window, spots.strength, has_bars)
+    put_shown(mut tile.instance, window, spots.organisation, has_bars)
+    kit.write_bars(mut tile, own)
+    if spots.flag is .Some(_) {
+        let flag = small_flag(ask, own.flag_owner)
+        put_shown(mut tile.instance, window, spots.flag, flag is .Some(_))
+        if flag is .Some(texture) { put_texture(mut tile.instance, window, spots.flag, texture) }
+        kit.write_ideology(mut tile, own, ask)
+    } else { tile.gaps.settle(.Ideology) }
+    if own.kind_side is .Some(side) {
+        if own.hidden {
+            kit.write_unknown_kind(mut tile, given)
+            put_frame(mut tile.instance, window, spots.kind, unknown_kind_frame(ask.now.settings.nato))
+        } else { kit.write_hull(mut tile, own, given) }
+        put_shown(mut tile.instance, window, spots.kind, true)
+        put_colour(mut tile.instance, window, spots.kind, ask.defines.type_colours.of(side))
+    } else {
+        put_shown(mut tile.instance, window, spots.kind, false)
+        tile.gaps.settle(.TypeSprite)
+    }
+    kit.write_marker(mut tile, own, false)
+    kit.write_orders(mut tile, own, false)
+}
+
+/// An entry of a port, of a battle or of a sea region. It goes on with whatever a shown window around it does, so what it hides is flagged.
+priv fn NavyKit.write_in_port(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk, mut walk: map.gui.files.Walk) {
+    let (window, spots): (view map.gui.files.Window, NavySpots) = (kit.window[0], kit.spots)
+    let given = ask.now.given()
+    if own.flag_owner is .Some(_) {
+        if small_flag(ask, own.flag_owner) is .Some(texture) { put_texture(mut tile.instance, window, spots.flag, texture) } else { put_shown(mut tile.instance, window, spots.flag, false) }
+        tile.gaps.settle(.Flag)
+    } else { tile.gaps.refuse(.Flag, PORT_FLAG_UNDECIDED) }
+    kit.write_plate(mut tile, own, ask)
+    put_flagged(mut tile.instance, window, spots.strength, false)
+    put_flagged(mut tile.instance, window, spots.organisation, false)
+    kit.write_number(mut tile, ask, spots.count, .Count, port_count(own, own.all_ships, false, ask), CENSUS_INCOMPLETE, mut walk)
+    let capitals: Option<str> = if own.all_ships == .Some(0) { port_count(own, .Some(0), true, ask) } else if own.is_told { port_count(own, own.capitals, true, ask) } else { .None }
+    kit.write_number(mut tile, ask, spots.capitals, .Capitals, capitals, SHIPS_UNRECORDED, mut walk)
+    if own.bars != .Hidden {
+        put_flagged(mut tile.instance, window, spots.strength, true)
+        put_flagged(mut tile.instance, window, spots.organisation, true)
+    }
+    kit.write_bars(mut tile, own)
+    kit.write_supply(mut tile, own, ask, true)
+    put_frame(mut tile.instance, window, spots.kind, unknown_kind_frame(ask.now.settings.nato))
+    if own.hides_kind() { kit.write_unknown_kind(mut tile, given) } else { kit.write_hull(mut tile, own, given) }
+    put_flagged(mut tile.instance, window, spots.mission, own.mission is .Some(_))
+    if own.mission is .Some(mission) { put_frame(mut tile.instance, window, spots.mission, mission.to_i32().wrapping_add(1)) }
+    put_flagged(mut tile.instance, window, spots.spotting, false)
+    kit.write_carrier(mut tile, own, ask, true)
+    kit.write_orders(mut tile, own, true)
+    kit.write_pride(mut tile, own, true)
+    put_flagged(mut tile.instance, window, spots.selected, !own.members.is_empty() && is_picked(ask.now.picked.units, own.members[0]))
+    kit.write_marker(mut tile, own, true)
+}
+
+/// How many ships a port shows to who looks.
+priv fn port_count(own: Flotilla, total: Option<u32>, capital: bool, ask: NavyAsk) -> Option<str> {
+    let shown: Option<i32> = if total is .Some(count) { .Some(count.to_i32()) } else { .None }
+    let all: Option<i32> = if own.all_ships is .Some(count) { .Some(count.to_i32()) } else { .None }
+    if map.reads.counters.shown_recorded_count(shown, own.source, own.byte, capital, all, ask.defines.naval_counts) is .Some(count) { .Some(count.text()) } else { .None }
+}
+
+priv fn small_flag(ask: NavyAsk, slot: Option<u32>) -> Option<map.gui.files.Texture> {
+    let (.Some(own), .Some(countries), .Some(flags)) = (slot, ask.made.countries, ask.now.art.flags) else { return .None }
+    flag_of(flags.small, countries, own)
+}
+priv fn medium_flag(ask: NavyAsk, slot: u32) -> Option<map.gui.files.Texture> {
+    let .Some(countries) = ask.made.countries else { return .None }
+    match (try ask.now.world.sprites()) {
+        .Ok(sprites) => flag_of(sprites.medium_flags, countries, slot)
+        .Err(_) => .None
+    }
+}
+
+priv fn put_either(mut tile: NavyTile, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, shown: bool, flagged: bool) { if flagged { put_flagged(mut tile.instance, window, spot, shown) } else { put_shown(mut tile.instance, window, spot, shown) } }
+
+priv fn NavyKit.write_plate(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk) {
+    let colour: Result<[f32; 4], str> = if ask.now.settings.by_country { country_colour(ask.made, own.logical) } else if own.plate is .Some(side) { .Ok(ask.defines.tints.of(side)) } else {
+        .Err("a naval mission item's allegiance is unknown: ${if ask.made.relations is .Some(relations) { relations.problem() } else { NO_COUNTRIES }}")
+    }
+    match colour {
+        .Ok(tint) => {
+            put_colour(mut tile.instance, kit.window[0], kit.spots.plate, tint)
+            tile.gaps.settle(.Plate)
+        }
+        .Err(why) => tile.gaps.refuse(.Plate, why)
+    }
+}
+
+priv fn NavyKit.write_number(kit: NavyKit, mut tile: NavyTile, ask: NavyAsk, spot: Option<map.gui.files.Spot>, part: Part, text: Option<str>, missing: str, mut walk: map.gui.files.Walk) {
+    let .Some(own) = text else {
+        tile.gaps.refuse(part, missing)
+        return
+    }
+    if spot is .Some(at) { tile.instance.set_text(ask.now.given(), kit.window[0], at, own, mut walk) }
+    tile.gaps.settle(part)
+}
+
+priv fn NavyKit.write_supply(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk, flagged: bool) {
+    match own.supply {
+        // The game leaves the sign as it was.
+        .Retain => return
+        .Unavailable => {
+            tile.gaps.refuse(.Supply, SUPPLY_UNRECORDED)
+            return
+        }
+        .Write(ratio) => {
+            let frame = map.reads.counters.supply_frame(ratio, ask.defines.supply)
+            put_either(mut tile, kit.window[0], kit.spots.supply, frame is .Some(_), flagged)
+            if frame is .Some(shown) { put_frame(mut tile.instance, kit.window[0], kit.spots.supply, shown.to_i32() + 1) }
+        }
+    }
+    tile.gaps.settle(.Supply)
+}
+
+/// Which sign of a carrier the counter shows: none, or its picture. An `Err` says that nobody knows.
+fn Flotilla.carrier_sign(own: Flotilla) -> Result<Option<map.reads.counters.CarrierIcon>, str> {
+    if !own.is_told { return .Err(SHIPS_UNRECORDED) }
+    if own.is_port {
+        let icons: view Vec<map.reads.counters.CarrierIcon> = own.port_icons.icons
+        if icons.is_empty() && own.port_icons.may_have_none { return .Ok(.None) }
+        if icons.len() == 1 && !own.port_icons.may_have_none { return .Ok(.Some(icons[0])) }
+        return .Err(CARRIER_UNDECIDED)
+    }
+    for sign in 0u32..5 { if own.signs == 1u32 << sign { return .Ok(map.reads.counters.carrier_icon(sign)) } }
+    .Err(CARRIER_UNDECIDED)
+}
+priv fn NavyKit.write_carrier(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk, flagged: bool) {
+    let (window, spot): (view map.gui.files.Window, Option<map.gui.files.Spot>) = (kit.window[0], kit.spots.carrier)
+    match own.carrier_sign() {
+        .Err(why) => {
+            tile.gaps.refuse(.Carrier, why)
+            tile.gaps.refuse(.CarrierSprite, why)
+        }
+        .Ok(.None) => {
+            tile.gaps.settle(.Carrier)
+            put_either(mut tile, window, spot, false, flagged)
+            tile.gaps.settle(.CarrierSprite)
+        }
+        .Ok(.Some(icon)) => {
+            tile.gaps.settle(.Carrier)
+            put_either(mut tile, window, spot, true, flagged)
+            let (given, name) = (ask.now.given(), icon.sprite())
+            if spot is .Some(at) { tile.instance.set_sprite(given, window, at, std.bytes.of_str(name), .ButtonStandard) }
+            if map.gui.files.sprite_resolves(given, std.bytes.of_str(name)) { tile.gaps.settle(.CarrierSprite) } else { tile.lacking.push("$name$CARRIER_UNDEFINED") }
+            put_frame(mut tile.instance, window, spot, icon.frame.to_i32() + 1)
+        }
+    }
+}
+
+priv fn NavyKit.write_pride(kit: NavyKit, mut tile: NavyTile, own: Flotilla, flagged: bool) {
+    let .Some(shown) = own.shows_pride() else {
+        tile.gaps.refuse(.Pride, PRIDE_UNDECIDED)
+        return
+    }
+    put_either(mut tile, kit.window[0], kit.spots.pride, shown, flagged)
+    tile.gaps.settle(.Pride)
+}
+
+priv fn NavyKit.write_marker(kit: NavyKit, mut tile: NavyTile, own: Flotilla, flagged: bool) {
+    match own.mark {
+        .None => put_either(mut tile, kit.window[0], kit.spots.marker, false, flagged)
+        .Coloured(colour) => {
+            put_either(mut tile, kit.window[0], kit.spots.marker, true, flagged)
+            put_colour(mut tile.instance, kit.window[0], kit.spots.marker, colour)
+        }
+        _ => {
+            tile.gaps.refuse(.Marker, own.mark.problem())
+            return
+        }
+    }
+    tile.gaps.settle(.Marker)
+}
+
+priv fn NavyKit.write_orders(kit: NavyKit, mut tile: NavyTile, own: Flotilla, flagged: bool) {
+    let .Some(none) = own.status.no_orders else {
+        tile.gaps.refuse(.Orders, ORDERS_UNDECIDED)
+        return
+    }
+    put_either(mut tile, kit.window[0], kit.spots.no_orders, none, flagged)
+    // Whoever has no orders at all has no impossible ones.
+    let invalid: Option<bool> = if none { .Some(false) } else { own.status.invalid_orders }
+    if invalid is .Some(shown) {
+        put_either(mut tile, kit.window[0], kit.spots.invalid_orders, shown, flagged)
+        tile.gaps.settle(.Orders)
+    } else { tile.gaps.refuse(.Orders, ORDERS_UNDECIDED) }
+}
+
+priv fn NavyKit.write_bars(kit: NavyKit, mut tile: NavyTile, own: Flotilla) {
+    match own.bars {
+        .Hidden => tile.gaps.settle(.Bars)
+        .Unknown => tile.gaps.refuse(.Bars, BARS_UNRECORDED)
+        .Fill { organisation, strength } => {
+            let is_measured = true
+            for (spot, fill, at) in [(kit.spots.strength, strength, 0u64), (kit.spots.organisation, organisation, 1u64)] {
+                let offset: Option<[i32; 2]> = .None
+                match kit.bars[at] {
+                    .Ok(height) => { offset = .Some([bar_offset(fill, height), 0]) }
+                    .Err(why) => {
+                        is_measured = false
+                        tile.gaps.refuse(.Bars, why)
+                    }
+                }
+                let .Some(bar) = spot else { continue }
+                tile.instance.control(kit.window[0], bar, { mut control =>
+                    if offset is .Some(_) { control.offset = offset }
+                    control.stretch = .Some(fill)
+                })
+            }
+            if is_measured { tile.gaps.settle(.Bars) }
+        }
+    }
+}
+
+/// The sign of the ruling party of a country that fights a civil war.
+priv fn NavyKit.write_ideology(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk) {
+    let .Some(spot) = kit.spots.ideology else {
+        tile.gaps.settle(.Ideology)
+        return
+    }
+    let sign: Result<Option<i32>, str> = .Err("the first task force's logical owner is not a linked country")
+    if own.logical is .Some(slot) { sign = if ask.made.countries is .Some(countries) { countries.civil_war_sign(slot) } else { .Err(NO_COUNTRIES) } }
+    match sign {
+        .Ok(.Some(frame)) => {
+            tile.instance.set_frame(kit.window[0], spot, frame)
+            put_flagged(mut tile.instance, kit.window[0], .Some(spot), true)
+            tile.gaps.settle(.Ideology)
+        }
+        .Ok(.None) => tile.gaps.settle(.Ideology)
+        .Err(why) => tile.gaps.refuse(.Ideology, "counter_ideology is undecided: $why")
+    }
+}
+
+/// The frame of the picture that stands for ships of an unknown kind.
+fn unknown_kind_frame(nato: bool) -> i32 { map.base.no_intel_icon(nato).frame.to_i32() + 1 }
+priv fn NavyKit.write_unknown_kind(kit: NavyKit, mut tile: NavyTile, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
+    let .Some(spot) = kit.spots.kind else { return }
+    let name = std.bytes.of_str(map.base.NO_INTEL_SPRITE)
+    tile.instance.set_sprite(given, kit.window[0], spot, name, .Icon)
+    if map.gui.files.sprite_resolves(given, name) { tile.gaps.settle(.TypeSprite) }
+}
+/// The picture of the ship that stands for the counter. Where the files have none the window keeps the one it had.
+priv fn NavyKit.write_hull(kit: NavyKit, mut tile: NavyTile, own: Flotilla, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
+    let .Some(spot) = kit.spots.kind else { return }
+    match own.hull {
+        .Unrecorded => tile.gaps.refuse(.TypeSprite, HULL_UNRECORDED)
+        .Ambiguous => tile.gaps.refuse(.TypeSprite, HULL_AMBIGUOUS)
+        .Resolved(.None) => ()
+        .Resolved(.Some(name)) => {
+            if name.is_empty() { return }
+            let sprite: Vec<u8> = std.bytes.of_str(map.base.UNIT_PREFIX).to_vec()
+            for letter in name { sprite.push(letter) }
+            for letter in std.bytes.of_str(map.base.UNIT_SUFFIX) { sprite.push(letter) }
+            if !map.gui.files.sprite_resolves(given, sprite) {
+                tile.lacking.push("${std.text.from_utf8_lossy(sprite)}$HULL_UNDEFINED")
+                return
+            }
+            tile.instance.set_sprite(given, kit.window[0], spot, sprite, .Button)
+            tile.gaps.settle(.TypeSprite)
+            tile.instance.set_frame(kit.window[0], spot, 1)
+        }
+    }
+}

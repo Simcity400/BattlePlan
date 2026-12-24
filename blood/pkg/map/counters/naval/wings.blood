@@ -1,0 +1,460 @@
+/// The small counters of air wings on a base, a launch site or a carrier, for the mode of strategic air (air_grid.rs, air_grid/windows.rs, and of
+/// air_grid/prepared.rs `summary`).
+///
+/// The hour says what each wing is (`WingGrids.looks`). Which of them share a counter rests on what somebody picked, so it is worked out here.
+namespace map.counters.naval
+
+/// What the hour tells of a wing. `None` where the recording does not.
+@derive(Copy, Eq)
+pub struct WingLook {
+    pub planes: i32
+    /// The picture of its kind, as the equipment's file numbers it.
+    pub picture: i32
+    /// The kind of plane by which wings share a counter: its archetype's place in the list of equipment.
+    pub archetype: Option<u32>
+    /// The army group that it flies for, 0 for none, and the colour of that.
+    pub group: u64
+    pub group_colour: FleetColour
+    /// The slot of the country that flies it.
+    pub country: Option<u32>
+    /// How many planes it has room for. `WingGrids.capacity_gaps` says why nobody knows.
+    pub capacity: Option<i32>
+    /// The sign of what it does.
+    pub action: Option<i32>
+    pub lacks_mission: Option<bool>
+    pub lacks_area: Option<bool>
+    pub is_training: bool
+    /// Whether it stops its training at the highest level.
+    pub stops_training: Option<bool>
+    /// Whether the group that it flies for is within its reach.
+    pub is_covered: Option<bool>
+}
+
+/// The wings of the country that looks on a base, as places in `WingGrids.wings` and `.looks`, or why nobody can draw them.
+fn WingGrids.span_of(made: WingGrids, base: u64) -> Result<map.gui.files.Span, str> {
+    for own in made.refused { if own.0 == base { return .Err(own.1.clone()) } }
+    let at = std.slice.partition_point(made.bases, { own => own.0 < base })
+    if at < made.bases.len() && made.bases[at].0 == base { .Ok(made.bases[at].1) } else { .Ok(map.gui.files.Span { from: 0, to: 0 }) }
+}
+
+/// A number for all that the counters on a base show: its wings, what they are, and which of them are picked.
+fn WingGrids.stamp(made: WingGrids, base: u64, picked: [u64], countries: Option<view map.layers.counters.Countries>) -> u64 {
+    match made.span_of(base) {
+        .Err(why) => stamped_text(FRESH, why)
+        .Ok(span) => {
+            let out = stamped(FRESH, base)
+            for at in span.from.to_u64()..span.to.to_u64() {
+                let look = made.looks[at]
+                out = stamped(stamped(out, made.wings[at]), look.stamp())
+                out = stamped(out, if is_among(picked, made.wings[at]) { 1 } else { 0 })
+                if look.country is .Some(country) && countries is .Some(all) { out = stamped(out, all.look(country)) }
+            }
+            out
+        }
+    }
+}
+priv fn WingLook.stamp(look: WingLook) -> u64 {
+    let out = stamped(stamped(FRESH, look.planes.to_u32().to_u64() << 32 | look.picture.to_u32().to_u64()), slot_bits(look.archetype) << 32 ^ slot_bits(look.country))
+    out = stamped(stamped(out, look.group), number_bits(look.capacity) << 8 ^ number_bits(look.action))
+    out = stamped(out, told_bits(look.lacks_mission) | told_bits(look.lacks_area) << 2 | told_bits(look.stops_training) << 4 | told_bits(look.is_covered) << 6 | (if look.is_training { 256 } else { 0 }))
+    match look.group_colour {
+        .NotRecorded => stamped(out, 1)
+        .NotFinite => stamped(out, 2)
+        .Known(colour) => stamped_colour(stamped(out, 3), colour)
+    }
+}
+priv fn number_bits(value: Option<i32>) -> u64 { if value is .Some(own) { own.to_u32().to_u64() + 1 } else { 0 } }
+
+/// Which signs a counter of wings can show, each with an element and a card of its own.
+@derive(Copy, Eq)
+pub enum WingSign { NoMission, NoArea, Training }
+
+/// Several wings behind one counter.
+@derive(Copy)
+struct WingItem {
+    group: u64
+    archetype: Option<u32>
+    is_selected: bool
+    planes: i32
+    /// Of the first of them.
+    picture: i32
+    country: Option<u32>
+    capacity: Option<i32>
+    /// The sign that all have, or the one for several.
+    action: Option<i32>
+    is_mixed: bool
+    lacks_action: bool
+    lacks_mission: Option<bool>
+    lacks_area: Option<bool>
+    is_training: bool
+    stops: Option<bool>
+    covered: Option<bool>
+    colour: FleetColour
+}
+fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> { if a == .Some(false) || b == .Some(false) { .Some(false) } else if a is .Some(_) && b is .Some(_) { .Some(true) } else { .None } }
+fn opposite(a: Option<bool>) -> Option<bool> { if a is .Some(yes) { .Some(!yes) } else { .None } }
+
+fn WingItem.of(look: WingLook, is_selected: bool) -> WingItem {
+    let out = WingItem {
+        group: look.group, archetype: look.archetype, is_selected, planes: 0, picture: look.picture, country: look.country, capacity: .Some(0), action: .None, is_mixed: false, lacks_action: false, lacks_mission: .Some(false)
+        lacks_area: .Some(false), is_training: false, stops: .Some(true), covered: .Some(false), colour: look.group_colour
+    }
+    out.add(look)
+    out
+}
+fn WingItem.takes(item: WingItem, look: WingLook, is_selected: bool) -> bool { item.is_selected == is_selected && item.group == look.group && item.archetype == look.archetype }
+fn WingItem.add(mut item: WingItem, look: WingLook) {
+    item.planes = item.planes.wrapping_add(look.planes)
+    if look.action is .Some(own) { if item.action is .Some(before) { if before != own { item.is_mixed = true } } else { item.action = .Some(own) } } else { item.lacks_action = true }
+    item.lacks_mission = either(item.lacks_mission, look.lacks_mission)
+    item.lacks_area = either(item.lacks_area, look.lacks_area)
+    item.is_training = item.is_training || look.is_training
+    item.stops = both(item.stops, both(.Some(item.is_training), look.stops_training))
+    item.covered = either(item.covered, if item.group == 0 { .Some(false) } else { look.is_covered })
+    item.capacity = if item.capacity is .Some(sum) && look.capacity is .Some(more) { .Some(sum.wrapping_add(more)) } else { .None }
+}
+fn WingItem.shown_action(item: WingItem) -> Option<i32> { if item.is_mixed { .Some(1) } else if item.lacks_action { .None } else { item.action } }
+/// The signs for no mission, no region or no reach, training, and training that ends by itself.
+fn WingItem.signs(item: WingItem) -> [Option<bool>; 4] {
+    let is_free = item.group == 0
+    let has_mission = opposite(item.lacks_mission)
+    [
+        if is_free { item.lacks_mission } else { .Some(false) }
+        if is_free { both(has_mission, item.lacks_area) } else { opposite(item.covered) }
+        both(.Some(item.is_training), both(has_mission, both(opposite(item.lacks_area), if is_free { .Some(true) } else { item.covered })))
+        both(.Some(item.is_training), item.stops)
+    ]
+}
+priv const SIGN_NAMES: [str; 4] = ["no_mission", "no_region", "training", "training_will_stop_at_max_icon"]
+/// Counts what a counter of wings leaves out. There is nearly always nothing.
+fn WingItem.tell(item: WingItem, before: str, mut notes: SeaNotes) {
+    if item.shown_action() is .None { notes.count(.MapIcons, "${before}Air grid action frame: transfer reference resolution unavailable", 1) }
+    let signs = item.signs()
+    for at in 0u64..4 { if signs[at] is .None { notes.count(.MapIcons, "${before}Air grid ${SIGN_NAMES[at]}: reached retained flag or raid resolution is unavailable", 1) } }
+    if item.group == 0 { return }
+    match item.colour {
+        .NotRecorded => notes.count(.MapIcons, "${before}Air grid group marker: current group colour is unavailable", 1)
+        .NotFinite => notes.count(.MapIcons, "${before}Air grid group marker: orders group ${item.group}'s colour (OrdersGroupPlans) has non-finite components", 1)
+        .Known(_) => ()
+    }
+}
+/// The share of planes that are there, in hundred thousandths.
+fn planes_share(planes: i32, capacity: i32) -> i64 { if capacity <= 0 { 0 } else { planes.to_i64().wrapping_mul(10_000_000_000) / (capacity.to_i64() * 100_000) } }
+
+/// The elements of the window of a counter of wings. All of them have to be there.
+@derive(Copy)
+priv struct WingSpots {
+    kind: map.gui.files.Spot
+    count: map.gui.files.Spot
+    overlay: map.gui.files.Spot
+    selected: map.gui.files.Spot
+    marker: map.gui.files.Spot
+    action: map.gui.files.Spot
+    signs: [map.gui.files.Spot; 4]
+    plate: map.gui.files.Spot
+    flag: map.gui.files.Spot
+    bar: map.gui.files.Spot
+}
+priv struct NoElement { why: str }
+priv fn wing_spot(window: map.gui.files.Window, kind: content.gui.native.Kind, name: str) -> map.gui.files.Spot fails { NoElement } {
+    let .Some(own) = window.find(window.root(), kind, name) else { fail NoElement { why: "Air wing counter has no $name" } }
+    own
+}
+priv fn WingSpots.of(window: map.gui.files.Window) -> WingSpots fails { NoElement } {
+    let signs = [wing_spot(window, .Icon, SIGN_NAMES[0])?, wing_spot(window, .Icon, SIGN_NAMES[1])?, wing_spot(window, .Icon, SIGN_NAMES[2])?, wing_spot(window, .Icon, SIGN_NAMES[3])?]
+    WingSpots {
+        kind: wing_spot(window, .Icon, "wing_type")?, count: wing_spot(window, .TextBox, "count_txt")?, overlay: wing_spot(window, .Icon, "counter_overlay")?, selected: wing_spot(window, .Icon, "count_selected")?
+        marker: wing_spot(window, .Icon, "group_marker")?, action: wing_spot(window, .Icon, "onmap_action_icon")?, signs, plate: wing_spot(window, .Button, "count_bg")?, flag: wing_spot(window, .Icon, "flag")?, bar: wing_spot(window, .Icon, "bar_str")?
+    }
+}
+
+/// The window of a counter of wings made ready, once for all of them.
+struct WingKit {
+    window: Vec<map.gui.files.Window>
+    first: Vec<map.gui.files.Instance>
+    spots: Vec<WingSpots>
+    failed: Option<str>
+    extent: [i32; 2]
+    at: [i32; 2]
+    size: [i32; 2]
+    bar: Result<i32, str>
+    bar_of: Option<u64>
+    layouts: u64
+    /// Parts of one counter as they lie in the windows around it, to find out where they are hit.
+    inner: map.gui.files.Layout
+    outer: map.gui.files.Layout
+}
+fn WingKit.new() -> WingKit { WingKit { window: [], first: [], spots: [], failed: .None, extent: [0, 0], at: [0, 0], size: [0, 0], bar: .Ok(0), bar_of: .None, layouts: 0, inner: map.gui.files.Layout.new(), outer: map.gui.files.Layout.new() } }
+
+fn WingKit.prepare(mut kit: WingKit, now: Picture, mut walk: map.gui.files.Walk) -> bool {
+    let extent = now.extent()
+    if kit.extent != extent {
+        let layouts = kit.layouts
+        kit = WingKit.new()
+        kit.layouts = layouts
+        kit.extent = extent
+    }
+    if kit.failed is .Some(_) { return false }
+    if kit.window.is_empty() {
+        let given = now.given()
+        if given.interface.number(map.gui.files.AIR_WING_WINDOW) is .None {
+            kit.failed = .Some("Air wing counter template is absent")
+            return false
+        }
+        let made = try kit.make(given, mut walk)
+        if made is .Err(refused) {
+            kit.failed = .Some(refused.why.clone())
+            kit.window.clear()
+            return false
+        }
+    }
+    if kit.bar_of != .Some(now.art_stamp()) {
+        kit.bar_of = .Some(now.art_stamp())
+        kit.bar = height_of(now.given(), kit.window[0], map.gui.files.AIR_WING_WINDOW, .Some(kit.spots[0].bar), mut walk)
+    }
+    true
+}
+priv fn WingKit.make(mut kit: WingKit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut walk: map.gui.files.Walk) fails { map.gui.files.Unmade } {
+    let window = map.gui.files.Window.new(given, map.gui.files.AIR_WING_WINDOW)?
+    let first = map.gui.files.Instance.new(given, window, kit.extent, mut walk)?
+    let spots = WingSpots.of(window) catch { NoElement { why } => fail map.gui.files.Unmade { why } }
+    let frame = window.frame(window.root(), kit.extent) catch { map.gui.files.Refusal { detail, .. } => fail map.gui.files.Unmade { why: detail.clone() } }
+    kit.at = frame.at
+    kit.size = frame.size
+    kit.spots.push(spots)
+    kit.first.push(first)
+    kit.window.push(window)
+}
+
+/// One counter as it stands.
+priv struct WingTile { instance: map.gui.files.Instance, written: Option<u64>, lacking: Vec<str>, layout: u64, place: [i32; 2] }
+
+/// The counters of wings in one grid, kept from picture to picture.
+struct WingGrid {
+    items: Vec<WingItem>
+    /// The place of each wing among the looks, and its item, in the order of the bases' lists.
+    wings: Vec<(u32, u32)>
+    tiles: Vec<WingTile>
+    /// Why the wings are not drawn; empty for a grid that is.
+    refused: str
+    /// Whether anybody asked for wings here.
+    is_offered: bool
+    /// The number of all that was put into the holder, and of what stands there.
+    shows: u64
+    placed: Option<u64>
+}
+fn WingGrid.nothing() -> WingGrid { WingGrid { items: [], wings: [], tiles: [], refused: "", is_offered: false, shows: 0, placed: .None } }
+
+/// Takes the wings of some bases, those of the first one first, and puts them behind counters.
+fn WingGrid.gather(mut grid: WingGrid, made: WingGrids, bases: [u64], picked: [u64]) {
+    grid.items.clear()
+    grid.wings.clear()
+    grid.refused = ""
+    grid.is_offered = true
+    for base in bases {
+        match made.span_of(base) {
+            .Err(why) => {
+                grid.items.clear()
+                grid.wings.clear()
+                grid.refused = why
+                return
+            }
+            .Ok(span) => for at in span.from.to_u64()..span.to.to_u64() {
+                let (look, is_selected) = (made.looks[at], is_among(picked, made.wings[at]))
+                let found: Option<u64> = grid.items.find_index({ item => item.takes(look, is_selected) })
+                if found is .Some(place) {
+                    grid.items[place].add(look)
+                    grid.wings.push((at.to_u32(), place.to_u32()))
+                } else {
+                    grid.items.push(WingItem.of(look, is_selected))
+                    grid.wings.push((at.to_u32(), (grid.items.len() - 1).to_u32()))
+                }
+            }
+        }
+    }
+}
+/// Says why the wings are not drawn although somebody asked for them.
+fn WingGrid.withhold(mut grid: WingGrid, why: str) {
+    grid.items.clear()
+    grid.wings.clear()
+    grid.refused = why.clone()
+    grid.is_offered = true
+}
+/// Whether a number is in a rising list.
+fn is_among(list: [u64], number: u64) -> bool {
+    let at = std.slice.partition_point(list, { own => own < number })
+    at < list.len() && list[at] == number
+}
+
+/// Writes the counters and gives each its slot in the grid of the window around them. That window is laid out for it, because the slots rest on the
+/// room that its grid has. Fails when the game's window for wings cannot be used at all; then the window around it is not drawn either.
+fn WingGrid.write(mut grid: WingGrid, mut kit: WingKit, mut around: map.gui.files.Instance, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, name: str, ask: NavyAsk, mut walk: map.gui.files.Walk) -> Option<str> needs { sys.maths.C } {
+    if !grid.is_offered || !grid.refused.is_empty() {
+        put_shown(mut around, window, spot, false)
+        return .None
+    }
+    let .Some(own) = spot else {
+        grid.withhold("Air base window has no $name grid")
+        return .None
+    }
+    around.show(window, own)
+    if !kit.prepare(ask.now, mut walk) { return .Some((kit.failed ?? "").clone()) }
+    while grid.tiles.len() < grid.items.len() { grid.tiles.push(WingTile { instance: kit.first[0].clone(), written: .None, lacking: [], layout: 0, place: kit.at }) }
+    for at in 0..grid.items.len() { kit.write_item(mut grid.tiles[at], grid.items[at], ask, mut walk) }
+    let _ = around.lay(ask.now.given(), window, map.gui.files.LayFor { regions: false, stamp: ask.now.art_stamp(), flag_stamp: ask.now.flag_stamp(ask.made) }, mut walk)
+    let holder: Option<map.gui.files.Holder> = .None
+    if around.layout() is .Some(layout) && holder_of(layout, own) is .Some(at) { holder = .Some(layout.holders[at]) }
+    if around.refused().len() > 0 { return .Some(refusals_text(window.element(window.root()).path, around.refused())) }
+    let .Some(room) = holder else { return .None }
+    let items: Vec<map.gui.files.GridItem> = []
+    for _ in 0..grid.items.len() { items.push(map.gui.files.GridItem { at: kit.at, size: kit.size, slot: .None }) }
+    match (try around.finalize_grid(window, room, items)) {
+        .Err(refused) => return .Some(refusals_text(window.element(window.root()).path, refused.all))
+        // Those that the grid has no slot for stay where they were.
+        .Ok(slots) => for at in 0..slots.items.len() { grid.tiles[at].place = slots.items[at] }
+    }
+    .None
+}
+
+/// Writes one counter, unless it shows the same already.
+priv fn WingKit.write_item(kit: WingKit, mut tile: WingTile, item: WingItem, ask: NavyAsk, mut walk: map.gui.files.Walk) {
+    let (window, spots): (view map.gui.files.Window, WingSpots) = (kit.window[0], kit.spots[0])
+    let signs = item.signs()
+    let stamp = stamped(stamped(stamped(ask.shared, item.planes.to_u32().to_u64()), item.picture.to_u32().to_u64()), if item.is_selected { 1 } else { 0 })
+    stamp = stamped(stamp, told_bits(signs[0]) | told_bits(signs[1]) << 2 | told_bits(signs[2]) << 4 | told_bits(signs[3]) << 6)
+    stamp = stamped(stamped(stamp, if item.shown_action() is .Some(action) { action.to_u32().to_u64() + 1 } else { 0 }), if item.capacity is .Some(room) { room.to_u32().to_u64() + 1 } else { 0 })
+    stamp = stamped(stamp, slot_bits(item.country))
+    if item.country is .Some(country) && ask.made.countries is .Some(countries) { stamp = stamped(stamp, countries.look(country)) }
+    let colour: Option<[f32; 4]> = if item.group != 0 && item.colour is .Known(own) { .Some(own) } else { .None }
+    if colour is .Some(own) { stamp = stamped_colour(stamp, own) }
+    if tile.written == .Some(stamp) { return }
+    tile.written = .Some(stamp)
+    tile.lacking.clear()
+    let given = ask.now.given()
+    // The game's own signs and NATO's stand side by side in the picture.
+    tile.instance.set_frame(window, spots.kind, item.picture.wrapping_mul(2).wrapping_sub(if ask.now.settings.nato { 0 } else { 1 }))
+    let text = if item.planes < 1000 { "${item.planes}" } else { content.texts.localisation.format_scripted_variable(item.planes.to_i64() * 100_000, .Some(b"*1")) }
+    tile.instance.set_text(given, window, spots.count, text, mut walk)
+    for spot in [spots.count, spots.kind, spots.overlay] { put_first(mut tile.instance, window, spot, true) }
+    put_first(mut tile.instance, window, spots.selected, item.is_selected)
+    put_first(mut tile.instance, window, spots.marker, colour is .Some(_))
+    if colour is .Some(own) { put_colour(mut tile.instance, window, .Some(spots.marker), own) }
+    let action = item.shown_action()
+    put_first(mut tile.instance, window, spots.action, action is .Some(_))
+    if action is .Some(frame) { tile.instance.set_frame(window, spots.action, frame) }
+    for at in 0u64..4 { put_first(mut tile.instance, window, spots.signs[at], signs[at] == .Some(true)) }
+    let plate: Option<[f32; 4]> = .None
+    let flag: Option<map.gui.files.Texture> = .None
+    if item.country is .Some(country) && ask.made.countries is .Some(countries) {
+        if ask.now.settings.by_country {
+            match country_colour(ask.made, .Some(country)) {
+                .Ok(own) => { plate = .Some(own) }
+                .Err(why) => tile.lacking.push("Air grid plate: $why")
+            }
+        } else if countries.allegiance(country) is .Some(side) { plate = .Some(ask.defines.tints.of(side)) }
+        if ask.now.art.flags is .Some(flags) { flag = flag_of(flags.small, countries, country) }
+    }
+    put_first(mut tile.instance, window, spots.plate, plate is .Some(_))
+    if plate is .Some(own) { put_colour(mut tile.instance, window, .Some(spots.plate), own) }
+    put_first(mut tile.instance, window, spots.flag, flag is .Some(_))
+    if flag is .Some(own) { put_texture(mut tile.instance, window, .Some(spots.flag), own) }
+    put_first(mut tile.instance, window, spots.bar, item.capacity is .Some(_))
+    if item.capacity is .Some(room) {
+        let fill = planes_share(item.planes, room).to_f32() / 100_000.0f32
+        match kit.bar {
+            .Ok(height) => {
+                let offset = bar_offset(fill, height)
+                tile.instance.control(window, spots.bar, { mut control =>
+                    control.stretch = .Some(fill)
+                    control.offset = .Some([offset, 0])
+                })
+            }
+            .Err(why) => tile.lacking.push(why.clone())
+        }
+    }
+    tile.instance.gui_show(window, window.root())
+}
+/// First the mark that keeps an element hidden, then the element.
+priv fn put_first(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: map.gui.files.Spot, shown: bool) {
+    instance.set_hide_flag(window, spot, !shown)
+    if shown { instance.show(window, spot) } else { instance.hide(window, spot) }
+}
+
+/// Lets time pass for the counters, lays out what changed, and gives a number for all that lies in the grid now. Answers whether one of them moves
+/// by itself.
+fn WingGrid.settle(mut grid: WingGrid, mut kit: WingKit, now: Picture, made: map.layers.counters.Made, tick: map.gui.files.Tick, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    grid.shows = FRESH
+    if grid.items.is_empty() || kit.window.is_empty() { return false }
+    let (given, runs) = (now.given(), false)
+    let stamps = map.gui.files.LayFor { regions: false, stamp: now.art_stamp(), flag_stamp: now.flag_stamp(made) }
+    for at in 0..std.num.min(grid.items.len(), grid.tiles.len()) {
+        grid.tiles[at].instance.tick(given, kit.window[0], tick, mut walk)
+        if grid.tiles[at].instance.active(kit.window[0]) { runs = true }
+        if grid.tiles[at].instance.lay(given, kit.window[0], stamps, mut walk) {
+            kit.layouts += 1
+            grid.tiles[at].layout = kit.layouts
+        }
+        if grid.tiles[at].instance.layout() is .None { continue }
+        grid.shows = stamped(stamped(grid.shows, at), grid.tiles[at].layout)
+        grid.shows = stamped(stamped(grid.shows, grid.tiles[at].place[0].to_u32().to_u64()), grid.tiles[at].place[1].to_u32().to_u64())
+    }
+    runs
+}
+
+/// Puts the counters into their holder in the window around them, unless they lie there. `layout` is the number of that window's layout.
+fn WingGrid.place(mut grid: WingGrid, mut around: map.gui.files.Instance, spot: Option<map.gui.files.Spot>, layout: u64) {
+    let shows = stamped(grid.shows, layout)
+    if grid.placed == .Some(shows) { return }
+    let .Some(own) = spot else { return }
+    // A window that never had any wings is left alone.
+    if grid.placed is .None && grid.shows == FRESH { return }
+    grid.placed = .Some(shows)
+    let tiles: view Vec<WingTile> = grid.tiles
+    let count = std.num.min(grid.items.len(), tiles.len())
+    around.place_items({ mut out =>
+        out.clear_placed()
+        if holder_of(out, own) is .Some(holder) {
+            for at in 0..count { if tiles[at].instance.layout() is .Some(item) { out.place(holder, tiles[at].place, item) } }
+        }
+    })
+}
+
+/// Counts what the grid leaves out, in every picture. `name` and `grid_name` are those of the window around it and of its grid; `before` stands
+/// before every line, empty for a base.
+fn WingGrid.tell(grid: WingGrid, made: WingGrids, before: str, name: str, grid_name: str, mut notes: SeaNotes) {
+    if !grid.is_offered { return }
+    if !grid.refused.is_empty() { notes.count(.MapIcons, "$before$name $grid_name withheld: ${grid.refused}", 1) }
+    for at in 0..grid.items.len() {
+        grid.items[at].tell(before, mut notes)
+        if at < grid.tiles.len() { for line in grid.tiles[at].lacking { notes.count(.MapIcons, "$before$line", 1) } }
+    }
+    if made.capacity_gaps.is_empty() { return }
+    for own in grid.wings {
+        let wing = made.wings[own.0.to_u64()]
+        for (about, why) in made.capacity_gaps { if about == wing { notes.count(.MapIcons, "${before}Air grid capacity: $why", 1) } }
+    }
+}
+
+/// Where a counter and its signs are hit. The window around them lies at `origin`; one that lies in a holder itself says which and where.
+struct WingsAround { spot: Option<map.gui.files.Spot>, base: u64, origin: [i32; 2], layer: u64, family: map.gui.sprites.IconFamily }
+fn WingGrid.put_hits(grid: WingGrid, mut kit: WingKit, made: WingGrids, around: map.gui.files.Layout, outer: Option<(map.gui.files.Holder, [i32; 2])>, own: WingsAround, art: map.gui.sprites.WindowArt, mut hits: SeaHits, mut notes: SeaNotes) {
+    if grid.items.is_empty() || kit.window.is_empty() { return }
+    let .Some(spot) = own.spot else { return }
+    let .Some(at) = holder_of(around, spot) else { return }
+    let holder = around.holders[at]
+    for place in 0..std.num.min(grid.items.len(), grid.tiles.len()) {
+        let .Some(item) = grid.tiles[place].instance.layout() else { continue }
+        lay_held(mut kit.inner, .Some(around), holder, grid.tiles[place].place, item)
+        if outer is .Some((room, where_)) { lay_held(mut kit.outer, .None, room, where_, kit.inner) } else { std.mem.swap(mut kit.inner, mut kit.outer) }
+        let from_ = hits.wings.len().to_u32()
+        for wing in grid.wings { if wing.1.to_u64() == place { hits.wings.push(made.wings[wing.0.to_u64()]) } }
+        let members = map.gui.files.Span { from: from_, to: hits.wings.len().to_u32() }
+        let spots = kit.spots[0]
+        for (element, sign) in [(spots.plate, Option<WingSign>.None), (spots.signs[0], .Some(WingSign.NoMission)), (spots.signs[1], .Some(WingSign.NoArea)), (spots.signs[2], .Some(WingSign.Training))] {
+            let found = map.gui.sprites.hit_rectangle(kit.window[0], element, kit.outer, own.origin, art, .Drawn, mut notes.held[tally_at(.MapIcons)])
+            let .Some(hit) = found else { continue }
+            let target: SiteTarget = if sign is .Some(which) { .WingSign { members, base: own.base, sign: which } } else { .Wings { members, base: own.base } }
+            hits.sites.push(SiteHit { place: map.gui.sprites.Blocker { rect: hit.rect, layer: own.layer }, family: own.family, target })
+        }
+    }
+}
