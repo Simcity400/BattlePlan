@@ -171,7 +171,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
     let answer: view facts.kit.Answer = out.of[place].answer
     let spelled = match out.of[place].dataset {
         .ProductionLines => {
-            let holding = facts.kit.Holding.at(out.hours[hour])
+            let holding: view facts.kit.Holding = out.hours[hour].holders()
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]

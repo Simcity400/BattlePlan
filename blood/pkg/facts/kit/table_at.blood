@@ -33,7 +33,27 @@ const NOWHERE: u16 = 65_535
 
 /// `start`: when the campaign began, as the run said it last, if its table does not say it at this hour. `lost`: what could not be
 /// read. A damaged column costs only whoever reads it: for him its table stands as not available, for everybody else as it is.
-pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None, lost: Vec<Lost> = [], run: u32 = NO_RUN }
+pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None, lost: Vec<Lost> = [], run: u32 = NO_RUN, holding: Holding = Holding.nothing(), holding_for: record.hour.Held = NO_HOURS, ahead: Vec<Ahead> = [] }
+const NO_HOURS: record.hour.Held = record.hour.Held { from: 0, until: 0 }
+/// Who holds which tag. The dataset must read `HOLDING_READS`.
+pub fn Tables.holders(tables: Tables) -> view Holding from { tables } {
+    assert tables.holding_for.holds(tables.hour)
+    tables.holding
+}
+/// Works out anew who holds the tags, if that may be another one at this hour.
+fn Tables.renew_holding(mut tables: Tables) {
+    if tables.lost.is_empty() && tables.holding_for.holds(tables.hour) { return }
+    for field in HOLDING_READS {
+        let place = tables.place(field.table)
+        if place == tables.held.len() { return }
+        if !tables.held[place].is_current { return }
+    }
+    tables.holding = Holding.at(tables)
+    tables.holding_for = tables.held(HOLDING_READS).and(record.hour.Held { from: std.i32.MIN, until: std.i32.MAX })
+    if !tables.holding_for.holds(tables.hour) { tables.holding_for = record.hour.Held.at(tables.hour) }
+}
+/// Hand-made tables, ready to be asked.
+fn Tables.settled(move tables: Tables) -> Tables { let own = move tables; own.renew_holding(); own }
 /// A column that cannot be told, or with `ROWS_ONLY` a whole table. `again`: the file has it, so it is worth another look; if not, the
 /// recording has it in a form that the app does not know.
 @derive(Copy, Eq)
