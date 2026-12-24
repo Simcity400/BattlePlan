@@ -1,11 +1,31 @@
+/// What a character was made from, `CCharacterTemplate`, and where in the game's files it stands.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct CharacterTemplate {}
 
 pub const CharacterTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a374d8 }
+const CharacterTemplate.TAG: engine.memory.Field<CharacterTemplate, u32> = engine.memory.Field { offset: 0x08 }
+const CharacterTemplate.SOURCE_FILE: engine.memory.Field<CharacterTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x18 }
+const CharacterTemplate.SOURCE_LINE: engine.memory.Field<CharacterTemplate, i32> = engine.memory.Field { offset: 0x38 }
+const CharacterTemplate.GENERATED: engine.memory.Field<CharacterTemplate, u8> = engine.memory.Field { offset: 0x240 }
 
-@derive(Copy, Eq)
-pub struct CharacterTemplateIdentity { pub tag: u32, pub line: i32, pub generated: u8 }
+@derive(Copy, Eq, Default)
+pub struct CharacterTemplateIdentity { pub tag: u32 = 0, pub line: i32 = 0, pub generated: u8 = 0 }
 
 pub struct CharacterTemplateKnown { pub identity: CharacterTemplateIdentity, pub file: Vec<u8> }
+
+/// The template and the name of its file, whose end is still to be checked.
+priv fn read_template(pointer: u64) -> (CharacterTemplateIdentity, engine.memory.Literal) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let template: engine.memory.Object<CharacterTemplate> = engine.memory.Object { address: pointer }
+    if plus(pointer, CharacterTemplate.GENERATED.offset).is_none() { return refuse("character template address overflow")? }
+    let head: [u8; 60] = [0; 60]
+    let unreadable = "character template unreadable"
+    fill(pointer, mut head, unreadable)?
+    let generated = template.expect(CharacterTemplate.GENERATED, unreadable)?
+    if std.bytes.load_u64_le(head, 0) != need(exe.sites.at(CharacterTemplate.VTABLE_RVA), "module address overflow")? { return refuse("character template vtable mismatch")? }
+    let name: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut name, head[CharacterTemplate.SOURCE_FILE.offset..CharacterTemplate.SOURCE_LINE.offset])
+    let file = engine.memory.Literal.from_header(template.address_of(CharacterTemplate.SOURCE_FILE), name)?
+    (CharacterTemplateIdentity { tag: std.bytes.load_u32_le(head, CharacterTemplate.TAG.offset), line: std.bytes.load_i32_le(head, CharacterTemplate.SOURCE_LINE.offset), generated }, file)
+}

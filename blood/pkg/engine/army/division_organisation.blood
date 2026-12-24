@@ -1,0 +1,111 @@
+/// Which divisions attack slower because they lack organisation.
+namespace engine.army
+
+priv const LOW_ORGANISATION_FOR_ATTACK_RVA: exe.Rva = exe.Rva { at: 0x033e_0898 }
+
+/// A province by its number and the flags of its terrain.
+@derive(Copy, Eq)
+pub struct RoutePlace { pub id: u32, pub flags: u8 }
+priv fn RoutePlace.is_land(place: RoutePlace) -> bool { place.flags & game.values.native.province.LAND_FLAG != 0 }
+
+/// Whether a route has a step from land to land, and how many of its provinces were refused on the way there.
+@derive(Eq)
+pub struct LandSteps { pub has_one: Result<bool, engine.memory.Refused>, pub refused: u64 }
+
+/// `step` answers for the provinces of the route, which are asked only as far as needed.
+pub fn LandSteps.find(location: Result<RoutePlace, engine.memory.Refused>, count: u32, step: u32 -> Result<RoutePlace, engine.memory.Refused>) -> LandSteps {
+    if count == 0 { return LandSteps { has_one: .Ok(false), refused: 0 } }
+    let next = step(0)
+    let .Ok(start) = location else { return LandSteps { has_one: .Err(engine.memory.Refused { why: why_of(location) }), refused: 1 } }
+    if start.flags & (game.values.native.province.LAND_FLAG | game.values.native.province.LAKE_FLAG) == 0 {
+        // A landing from the sea is no march.
+        match next {
+            .Ok(place) => if place.is_land() { return LandSteps { has_one: .Ok(false), refused: 0 } }
+            .Err(_) => return LandSteps { has_one: .Err(engine.memory.Refused { why: why_of(next) }), refused: 1 }
+        }
+    }
+    let before: Option<RoutePlace> = .Some(start)
+    let refused: u64 = 0
+    let failure: Option<str> = .None
+    for i in 0..count {
+        if i > 0 { next = step(i) }
+        let now = next.clone().ok()
+        if now.is_none() {
+            refused += 1
+            if failure.is_none() { failure = .Some(why_of(next)) }
+        }
+        if before is .Some(left) && now is .Some(right) && left.is_land() && right.is_land() && (i == 0 || left.id != right.id) { return LandSteps { has_one: .Ok(true), refused } }
+        before = now
+    }
+    LandSteps { has_one: if failure is .Some(why) { .Err(engine.memory.Refused { why: why.clone() }) } else { .Ok(false) }, refused }
+}
+priv fn why_of(place: Result<RoutePlace, engine.memory.Refused>) -> str { if place is .Err(refusal) { refusal.why.clone() } else { "" } }
+
+/// The provinces that a pass has met.
+priv struct OrganisationMemo { places: Map<u64, RoutePlace>, provinces: Option<engine.memory.List>, threshold: Option<Result<i64, engine.memory.Refused>> }
+
+priv fn route_place(province: u64, expected: Option<u32>, mut memo: OrganisationMemo) -> RoutePlace needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kept = memo.places.lookup(province)
+    let place = if kept is .Some(found) { found } else {
+        let definition = Army.movement_definition(province)?
+        RoutePlace {
+            id: object<engine.world.Province>(province).expect(engine.world.Province.ID, PRESENTATION)?
+            flags: object<engine.world.ProvinceDefinition>(definition).expect(engine.world.ProvinceDefinition.TERRAIN_FLAGS, PRESENTATION)?
+        }
+    }
+    if kept.is_none() { memo.places.insert(province, place) }
+    if expected is .Some(id) && id != place.id { return refused("movement route province identity mismatch")? }
+    place
+}
+priv fn route_step_place(state: u64, route: engine.memory.List, index: u32, head: Option<Option<u32>>, mut memo: OrganisationMemo) -> RoutePlace needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let id = if index == 0 && head is .Some(first) { known(first, "movement route id unreadable")? } else { route_step(route, index)? }
+    if memo.provinces.is_none() { memo.provinces = .Some(Army.movement_province_array(state)?) }
+    let .Some(slot) = (memo.provinces ?? engine.memory.List {}).element(id, 8) else { return refused("movement route province outside roster")? }
+    let .Some(province) = engine.memory.read<u64>(slot) else { return refused("movement route province unreadable")? }
+    route_place(province, .Some(id), mut memo)?
+}
+
+/// Whether a share of the maximum lies below a threshold.
+priv fn is_below(current: i64, maximum: i64, threshold: i64) -> bool fails { engine.memory.Refused } {
+    if is_no_number(current) { return 100_000 < threshold }
+    let share = game.values.movement.eta_ratio(current, maximum) catch { game.Refused { why } => fail engine.memory.Refused { why: why.clone() } }
+    std.num.clamp(share, 0, 100_000) < threshold
+}
+
+/// Fills in `movement_organisation` of a part's rows, and counts what was refused.
+priv fn read_movement_organisation(state: u64, seeds: [DivisionSeed], mut part: StatusPart) needs { engine.memory.Game } {
+    let memo = OrganisationMemo { places: Map.new(), provinces: .None, threshold: .None }
+    for i in 0..part.rows.len() {
+        let refused: u64 = 0
+        let value = try slowed_attack(state, seeds[i], part.rows[i].maximum_organisation, mut memo, mut refused)
+        part.organisation_refused += refused
+        if value.is_err() { part.organisation_refused += 1 }
+        part.rows[i].movement_organisation = value.ok()
+    }
+}
+/// The organisation and its maximum, `.None` for a division that is not slowed. `refused` counts the provinces of its
+/// route that were passed over.
+priv fn slowed_attack(state: u64, seed: DivisionSeed, maximum: i64, mut memo: OrganisationMemo, mut refused_steps: u64) -> Option<[i64; 2]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let route = known(list_of(seed.ordinary_route, 4), "organisation movement route unreadable")?
+    if route.count == 0 || (seed.naval_transfer_membership ?? 0) != 0 { return .None }
+    let location = known(seed.location, "organisation location unreadable")?
+    let start = try route_place(location, .None, mut memo)
+    let steps = LandSteps.find(start, route.count) { index => try route_step_place(state, route, index, seed.route_head, mut memo) }
+    refused_steps = if steps.has_one.is_err() { steps.refused.saturating_sub(1) } else { steps.refused }
+    if !settled(steps.has_one.clone())? { return .None }
+    let _ = known(seed.naval_transfer_membership, "organisation transfer unreadable")?
+    if known(seed.strategic_redeployment, "organisation redeployment unreadable")? != 0 {
+        let lent = known(seed.expeditionary_owner, "organisation owner unreadable")?
+        let owner = if lent.to_i32() > 0 { lent } else { known(seed.roster_owner, "organisation roster unreadable")? }
+        let pointer = resolved(state, owner)?
+        let inputs = try Army.strategic_redeployment_inputs(state, owner, pointer, seed.roster_owner) { try object<engine.world.Province>(location).expect(engine.world.Province.STATE, PRESENTATION) }
+        match inputs {
+            .Ok(found) => if !found.blocked() { return .None }
+            .Err(failure) => return refused(failure.reason())?
+        }
+    }
+    let current = known(seed.organisation, "movement organisation unreadable")?
+    if memo.threshold.is_none() { memo.threshold = .Some(try rule<i64>(LOW_ORGANISATION_FOR_ATTACK_RVA)) }
+    if !is_below(current, maximum, settled(memo.threshold.clone() ?? .Ok(0))?)? { return .None }
+    if Army.movement_attacking(state, seed.pointer)? { .Some([current, maximum]) } else { .None }
+}

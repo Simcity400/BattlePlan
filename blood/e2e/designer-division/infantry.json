@@ -1,0 +1,21 @@
+{
+ "about": "An infantry template in the division designer, its hover texts, its name groups and its symbols",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "division-template/default"],
+  ["app", "widget", "Division Templates", "--option", "country=GER"],
+  ["app", "widget", "Division Templates", "--expand"],
+  {"row": "Infantry 1941 A", "in": "Division Templates"},
+  {"keep": "design"},
+  {"hover": "Soft Attack", "in": "Division Designer"},
+  {"keep": "stat-hovered"},
+  {"hover": "Infantry", "in": "Division Designer"},
+  {"keep": "battalion-hovered"},
+  {"click": "{\"menu\":\"Names\"}", "in": "Division Designer"},
+  {"keep": "name-groups"}
+ ]
+}

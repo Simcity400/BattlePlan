@@ -1,13 +1,19 @@
+/// What a ship shot at last, `CLastTargetInfo` in an optional.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct LastTargetInfo {}
+const LastTargetInfo.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9a168 }
 
-@derive(Copy, Eq)
-pub struct LastTargetInfoRow { pub present: u8, pub is_convoy: u8, pub target_group_member_count: i32 }
+@derive(Copy, Eq, Default)
+pub struct LastTargetInfoRow { pub present: u8 = 0, pub is_convoy: u8 = 0, pub target_group_member_count: i32 = 0 }
 
-pub fn LastTargetInfo.read(pointer: u64) -> LastTargetInfoRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LastTargetInfoRow.key(row: LastTargetInfoRow) -> uint.U128 { sys.missing() }
-pub fn LastTargetInfoRow.start(row: LastTargetInfoRow) -> u64 { sys.missing() }
-pub fn LastTargetInfoRow.len(row: LastTargetInfoRow) -> u64 { sys.missing() }
-pub fn LastTargetInfoRow.is_empty(row: LastTargetInfoRow) -> bool { sys.missing() }
+/// Reads nothing of an empty optional but its flag.
+pub fn LastTargetInfo.read(pointer: u64) -> LastTargetInfoRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let present = engine.ship.NavalCombatant.field<u8>(pointer, 0x10)?
+    if present == 0 { return LastTargetInfoRow {} }
+    let table = engine.ship.NavalCombatant.field<u64>(pointer, 0)?
+    if table != need(exe.sites.at(LastTargetInfo.VTABLE_RVA), "last-target module overflow")? { return refuse("last-target identity mismatch")? }
+    let is_convoy = engine.ship.NavalCombatant.field<u8>(pointer, 0x08)?
+    LastTargetInfoRow { present, is_convoy, target_group_member_count: engine.ship.NavalCombatant.field<i32>(pointer, 0x0c)? }
+}

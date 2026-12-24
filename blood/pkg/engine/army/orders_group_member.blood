@@ -1,21 +1,126 @@
+/// The part of a division that belongs to an army, `COrdersGroupMember`, and whether it has been given an order.
 namespace engine.army
 
 @derive(Copy)
 pub struct OrdersGroupMember {}
 
-pub const OrdersGroupMember.GROUP: engine.memory.Field<OrdersGroupMember, u64> = engine.memory.Field { offset: 0x8 }
-pub const OrdersGroupMember.HOST_OFFSET: engine.memory.Field<OrdersGroupMember, engine.memory.Place> = engine.memory.Field { offset: 0xb8 }
+pub const OrdersGroupMember.GROUP: engine.memory.Field<OrdersGroupMember, u64> = engine.memory.Field { offset: 0x08 }
+/// The first order that the game last found for the member, and whether it has to be looked for again.
+pub const OrdersGroupMember.ROOT_ORDER: engine.memory.Field<OrdersGroupMember, u64> = engine.memory.Field { offset: 0x20 }
 pub const OrdersGroupMember.ORDER_CACHE_DIRTY: engine.memory.Field<OrdersGroupMember, u8> = engine.memory.Field { offset: 0x28 }
-pub const OrdersGroupMember.ROOT_ORDER: engine.memory.Field<OrdersGroupMember, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+/// Where this part begins in its division.
+pub const OrdersGroupMember.HOST_OFFSET: engine.memory.Field<Army, OrdersGroupMember> = engine.memory.Field { offset: 0xb8 }
 
-@derive(Copy, Eq)
-pub struct MembershipCapacity { pub queries: u64, pub groups: u64, pub roots: u64, pub chunks: u64 }
-
-pub trait MembershipSignals {
-    fn prepare(own: Self, members: u64) { sys.missing() }
-    fn available(own: Self) -> bool { sys.missing() }
-    fn quiet(own: Self) -> Option<(u64, u64)> { sys.missing() }
-    fn group(own: Self, receiver: u64, slot: u64) -> Option<((u64, u64), u64)> { sys.missing() }
+priv const MEMBERSHIP: SearchWords = SearchWords {
+    identity: "orders group identity unreadable"
+    field: "orders membership pointer unreadable"
+    group: "orders membership group identity mismatch"
+    roots: "membership order roots invalid"
+    order_identity: "membership order identity mismatch"
+    order: "membership order identity mismatch"
+    members: "assigned members invalid"
+    page: "assigned members unreadable"
+    lists: 2
 }
 
-pub fn MembershipCapacity.grown(capacity: MembershipCapacity, required: MembershipCapacity) -> MembershipCapacity { sys.missing() }
+/// Stamps of the game's changes to orders and their divisions. While a stamp stays, so does what was read under it.
+pub service MembershipSignals {
+    /// Before a pass over so many divisions.
+    fn prepare(_members: u64) { }
+    /// One stamp for all armies together.
+    fn quiet() -> Option<(u64, u64)> { .None }
+    fn group(_group: u64) -> Option<(u64, u64)> { .None }
+}
+pub layer MembershipSignals.Nothing: MembershipSignals { }
+
+/// Whether divisions had an order in the hour before.
+pub struct MembershipCache { priv entries: Map<u64, MembershipEntry>, priv quiet: Option<Stamp> }
+
+@derive(Copy, Eq)
+priv struct Stamp { first: u64, second: u64 }
+/// Whose answer it is. `is_army` says that the army was found to be one when its commander was looked up.
+@derive(Copy, Eq)
+priv struct MembershipKey { member: u64, group: u64, is_army: bool }
+/// `parent` is the army group above the division's army, and `stamps` are those of both. An answer stands only with them.
+@derive(Copy)
+priv struct MembershipEntry { key: MembershipKey, parent: u64, has_order: bool, stamps: Option<GroupStamps> }
+/// `above` is of the army group `parent`: another one with the same stamp is no proof.
+@derive(Copy, Eq)
+priv struct GroupStamps { own: Stamp, parent: u64, above: Option<Stamp> }
+/// What a pass knows of a division before it reads anything: the answer of an earlier pass if it still stands, or else the
+/// stamps from before the reading.
+priv struct MembershipStart { held: Option<MembershipEntry>, stands: bool, before: Option<GroupStamps> }
+
+pub fn MembershipCache.new() -> MembershipCache { MembershipCache { entries: Map.new(), quiet: .None } }
+
+priv fn stamp(pair: Option<(u64, u64)>) -> Option<Stamp> { if pair is .Some(found) { .Some(Stamp { first: found.0, second: found.1 }) } else { .None } }
+priv fn stamps_of(group: u64, parent: u64) -> Option<GroupStamps> needs { MembershipSignals } {
+    let .Some(own) = stamp(MembershipSignals.group(group)) else { return .None }
+    if parent == 0 { return .Some(GroupStamps { own, parent, above: .None }) }
+    let above = stamp(MembershipSignals.group(parent))
+    if above.is_none() { .None } else { .Some(GroupStamps { own, parent, above }) }
+}
+
+priv fn key_of(seed: DivisionSeed) -> MembershipKey {
+    MembershipKey {
+        member: seed.pointer.wrapping_add(OrdersGroupMember.HOST_OFFSET.offset)
+        group: seed.orders_group ?? 0
+        is_army: if seed.selected is .Some(selected) { selected.is_army } else { false }
+    }
+}
+/// While the common stamp `is_quiet`, nobody's own stamps are looked at.
+priv fn MembershipCache.start(cache: MembershipCache, seed: DivisionSeed, is_quiet: bool) -> MembershipStart needs { MembershipSignals } {
+    let held = cache.entries.lookup(seed.division)
+    let .Some(entry) = held else { return MembershipStart { held, stands: false, before: .None } }
+    let key = key_of(seed)
+    let is_known = entry.stamps.is_some() && entry.key == key
+    if is_known && is_quiet { return MembershipStart { held, stands: true, before: .None } }
+    let before = stamps_of(key.group, entry.parent)
+    MembershipStart { held, stands: is_known && before == entry.stamps, before }
+}
+
+/// Whether each division has an order, itself or through the army group above its army. `cache` spares reading what no
+/// signal has touched.
+pub fn MembershipCache.has_orders(mut cache: MembershipCache, seeds: [DivisionSeed]) -> Vec<Result<bool, engine.memory.Refused>> needs { engine.memory.Game, MembershipSignals } {
+    MembershipSignals.prepare(seeds.len())
+    loop {
+        let quiet = stamp(MembershipSignals.quiet())
+        let is_quiet = quiet.is_some() && quiet == cache.quiet
+        // What is read of an army answers all its divisions. So the stamps of all are taken before anything is read, and
+        // again behind the last reading: a change in between then shows for each of them.
+        let starts: Vec<MembershipStart> = []
+        for seed in seeds { starts.push(cache.start(seed, is_quiet)) }
+        let searches = OrderSearches.new()
+        let found: Vec<Option<Result<OrderFound, engine.memory.Refused>>> = []
+        for i in 0..seeds.len() {
+            let key = key_of(seeds[i])
+            found.push(if starts[i].stands { .None } else { .Some(try searches.find(key.group, key.member, MEMBERSHIP)) })
+        }
+        let next: Map<u64, MembershipEntry> = Map.new()
+        let answers: Vec<Result<bool, engine.memory.Refused>> = []
+        for i in 0..seeds.len() {
+            match found[i] {
+                .Some(.Ok(order)) => {
+                    let key = key_of(seeds[i])
+                    let has_order = order.order != 0
+                    let is_same = starts[i].before.is_some() && stamps_of(key.group, order.parent) == starts[i].before
+                    next.insert(seeds[i].division, MembershipEntry { key, parent: order.parent, has_order, stamps: if is_same { starts[i].before } else { .None } })
+                    answers.push(.Ok(has_order))
+                }
+                .Some(.Err(refusal)) => {
+                    if starts[i].held is .Some(entry) { next.insert(seeds[i].division, MembershipEntry { stamps: .None, ..entry }) }
+                    answers.push(.Err(refusal.clone()))
+                }
+                .None => if starts[i].held is .Some(entry) {
+                    next.insert(seeds[i].division, entry)
+                    answers.push(.Ok(entry.has_order))
+                }
+            }
+        }
+        cache.entries = move next
+        cache.quiet = if quiet.is_some() && stamp(MembershipSignals.quiet()) == quiet { quiet } else { .None }
+        // The game changed an order while the common stamp stood for some of them: look at each again.
+        let is_doubtful = is_quiet && cache.quiet.is_none() && starts.any { start => start.stands }
+        if !is_doubtful { return answers }
+    }
+}

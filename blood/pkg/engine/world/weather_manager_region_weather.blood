@@ -1,14 +1,33 @@
+/// The weather of a strategic region.
 namespace engine.world
 
 @derive(Copy)
 pub struct WeatherManagerRegionWeather {}
 
-pub fn WeatherManagerRegionWeather.fields() -> [engine.memory.Part; 8] { sys.missing() }
-pub const WeatherManagerRegionWeather.ID: engine.memory.Field<WeatherManagerRegionWeather, u32> = engine.memory.Field { offset: 0x8 }
-pub const WeatherManagerRegionWeather.MODIFIERS: engine.memory.Field<WeatherManagerRegionWeather, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
-pub const WeatherManagerRegionWeather.RECORD_BYTES: u64 = 34
-pub const WeatherManagerRegionWeather.STRIDE: u64 = 0x160
 pub const WeatherManagerRegionWeather.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f40e8 }
+pub const WeatherManagerRegionWeather.STRIDE: u64 = 0x160
+pub const WeatherManagerRegionWeather.ID: engine.memory.Field<WeatherManagerRegionWeather, u32> = engine.memory.Field { offset: 0x8 }
+pub const WeatherManagerRegionWeather.CUSTOM_SEA: engine.memory.Field<WeatherManagerRegionWeather, u64> = engine.memory.Field { offset: 0x30 }
+pub const WeatherManagerRegionWeather.MODIFIERS: engine.memory.Field<WeatherManagerRegionWeather, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+/// Six flags, eight bytes apart.
+priv const REGION_FLAGS: u64 = 0x108
+/// Where a record holds the header of the list of sea values.
+priv const CUSTOM_SEA_HEADER: u64 = 18
+
+/// The parts of a record, and its length.
+pub fn WeatherManagerRegionWeather.fields() -> [engine.memory.Part; 8] {
+    [
+        engine.memory.Part { from: 0, length: 12 }
+        engine.memory.Part { from: REGION_FLAGS, length: 1 }
+        engine.memory.Part { from: REGION_FLAGS + 8, length: 1 }
+        engine.memory.Part { from: REGION_FLAGS + 16, length: 1 }
+        engine.memory.Part { from: REGION_FLAGS + 24, length: 1 }
+        engine.memory.Part { from: REGION_FLAGS + 32, length: 1 }
+        engine.memory.Part { from: REGION_FLAGS + 40, length: 1 }
+        engine.memory.Part { from: WeatherManagerRegionWeather.CUSTOM_SEA.offset, length: 16 }
+    ]
+}
+pub const WeatherManagerRegionWeather.RECORD_BYTES: u64 = 34
 
 @derive(Copy, Eq)
 pub struct WeatherManagerRegionWeatherRow {
@@ -22,4 +41,18 @@ pub struct WeatherManagerRegionWeatherRow {
     pub arctic_water: u8
 }
 
-pub fn WeatherManagerRegionWeather.decode_record(index: u32, record: [u8], copied: u64, vtable: u64) -> WeatherManagerRegionWeatherRow fails { engine.memory.Refused } { sys.missing() }
+/// The region in place `index`, from a record of which `copied` parts were read.
+pub fn WeatherManagerRegionWeather.decode_record(index: u32, record: [u8], copied: u64, vtable: u64) -> WeatherManagerRegionWeatherRow fails { engine.memory.Refused } {
+    let unreadable = "weather region fields unreadable"
+    if record.len() < WeatherManagerRegionWeather.RECORD_BYTES { return refused(unreadable)? }
+    if copied == 0 { fail engine.memory.Refused { why: "weather region identity unreadable" } }
+    if std.bytes.load_u64_le(record, 0) != vtable { fail engine.memory.Refused { why: "weather region vtable mismatch" } }
+    if std.bytes.load_u32_le(record, 8) != index { fail engine.memory.Refused { why: "weather region id differs from slot" } }
+    if copied < 8 { return refused(unreadable)? }
+    WeatherManagerRegionWeatherRow { id: index, max_snow: 0, light_rain: record[12], heavy_rain: record[13], snow: record[14], blizzard: record[15], sandstorm: record[16], arctic_water: record[17] }
+}
+/// The list of sea values in a record.
+pub fn WeatherManagerRegionWeather.custom_sea(record: [u8]) -> Option<engine.memory.List> {
+    if record.len() < WeatherManagerRegionWeather.RECORD_BYTES { return .None }
+    engine.memory.List.from_header(record[CUSTOM_SEA_HEADER..CUSTOM_SEA_HEADER + 16], 2)
+}

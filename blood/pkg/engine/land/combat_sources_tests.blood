@@ -1,0 +1,30 @@
+namespace engine.land
+
+/// Notes whether a hint covers the bytes from `first` up to `end`.
+priv layer Expecting(first: u64, end: u64, is_told: view std.cell.Cell<bool>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn hint(address: u64, length: u64) { if address <= first && end <= address + length { is_told.set(true) } }
+    ..
+}
+priv fn is_fetched(made: engine.ship.MadeGame, armies: [u64], first: u64, end: u64) -> bool {
+    let is_told: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        provide { Expecting(first, end, is_told) } { CombatSources.hint(armies) }
+    }
+    is_told.get()
+}
+
+test "all that the readers of a battle look at in a division and its stats is fetched ahead" {
+    let made = engine.ship.MadeGame.new(0x4000)
+    let armies = [0x1000u64, 0x2000]
+    let stats = 0x3000u64
+    // The first division has stats, the second none.
+    made.put_u64(armies[0] + engine.army.Unit.STAT_BLOCK.offset, stats)
+    for army in armies {
+        for (first, end) in [(0x0u64, 0x20u64), (0x28, 0x60), (0xc0, 0xc8), (0x138, 0x140), (0x170, 0x1a8), (0x1d8, 0x210), (0x24c, 0x24e), (0x2ae, 0x2af), (0x2f8, 0x300), (0x340, 0x348), (0x3b8, 0x3c0), (0x468, 0x470), (0x498, 0x49c), (0x4a8, 0x4ac), (0x4c0, 0x4f8), (0x600, 0x628)] {
+            assert is_fetched(made, armies, army + first, army + end)
+        }
+    }
+    // What begins at 0x290 or behind it lies eight bytes further in Postern 1.20.2.
+    for (first, end) in [(0x0u64, 0x8u64), (0xa8, 0xe8), (0x120, 0x128), (0x220, 0x228), (0x290, 0x2a8), (0x298, 0x2b0), (0x5a8, 0x5b0), (0x5b0, 0x5b8)] { assert is_fetched(made, armies, stats + first, stats + end) }
+    assert !is_fetched(made, armies[1..], stats, stats + 8) && !is_fetched(made, armies, 0x0, 0x8)
+}

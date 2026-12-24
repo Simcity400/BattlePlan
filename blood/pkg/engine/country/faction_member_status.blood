@@ -1,11 +1,28 @@
+/// A country's account with its faction: what it has given, what it has chosen, and its share of the whole.
 namespace engine.country
 
 @derive(Copy)
 pub struct FactionMemberStatus {}
 
+/// Where the accounts lie in the game's faction system.
 pub const FactionMemberStatus.ACCOUNTS: engine.memory.Field<FactionMemberStatus, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const FactionMemberStatus.STRIDE: u64 = 0xd0
+pub const FactionMemberStatus.COUNTRY: engine.memory.Field<FactionMemberStatus, u32> = engine.memory.Field { offset: 0 }
+pub const FactionMemberStatus.INFLUENCE: engine.memory.Field<FactionMemberStatus, engine.memory.List> = engine.memory.Field { offset: 0x08 }
+pub const FactionMemberStatus.POWER_PROJECTION: engine.memory.Field<FactionMemberStatus, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+pub const FactionMemberStatus.INFLUENCE_SHARE: engine.memory.Field<FactionMemberStatus, i64> = engine.memory.Field { offset: 0x38 }
+pub const FactionMemberStatus.POWER_PROJECTION_SHARE: engine.memory.Field<FactionMemberStatus, i64> = engine.memory.Field { offset: 0x40 }
+pub const FactionMemberStatus.INITIATIVE: engine.memory.Field<FactionMemberStatus, i64> = engine.memory.Field { offset: 0x48 }
+pub const FactionMemberStatus.POWER_PROJECTION_RANK: engine.memory.Field<FactionMemberStatus, i32> = engine.memory.Field { offset: 0x50 }
 pub const FactionMemberStatus.UPGRADES: engine.memory.Field<FactionMemberStatus, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+pub const FactionMemberStatus.CONTRIBUTION: engine.memory.Field<FactionMemberStatus, i64> = engine.memory.Field { offset: 0x78 }
+pub const FactionMemberStatus.CONTRIBUTION_GAIN: engine.memory.Field<FactionMemberStatus, i64> = engine.memory.Field { offset: 0x80 }
+pub const FactionMemberStatus.SECOND_CONTRIBUTION_GAIN: engine.memory.Field<FactionMemberStatus, i64> = engine.memory.Field { offset: 0x88 }
+pub const FactionMemberStatus.PREVIOUS_WAR_SCORE: engine.memory.Field<FactionMemberStatus, i64> = engine.memory.Field { offset: 0xb0 }
+pub const FactionMemberStatus.COMPLETED_GOALS: engine.memory.Field<FactionMemberStatus, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
+
+@derive(Copy, Eq)
+pub struct FactionMemberStatusUpgrade { pub group: u32, pub token: u32 }
 
 @derive(Eq)
 pub struct FactionMemberStatusSnapshot {
@@ -23,10 +40,116 @@ pub struct FactionMemberStatusSnapshot {
     pub completed_goals: Vec<Option<u32>>
 }
 
-@derive(Copy, Eq)
-pub struct FactionMemberStatusUpgrade { pub group: u32, pub token: u32 }
+pub fn FactionMemberStatusSnapshot.blank() -> FactionMemberStatusSnapshot {
+    FactionMemberStatusSnapshot {
+        country: 0, influence: [], power_projection: [], influence_share_raw: 0, power_projection_share_raw: 0, initiative_raw: 0, power_projection_rank: 0
+        contribution_raw: 0, contribution_gain: [0; 2], previous_war_score_raw: 0, upgrades: [], completed_goals: []
+    }
+}
 
-pub fn FactionMemberStatus.projection_factors() -> [i64; 7] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionMemberStatus.read_into(accounts: engine.memory.List, index: u32, mut output: FactionMemberStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionMemberStatus.read_selections_into(accounts: engine.memory.List, index: u32, mut output: FactionMemberStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionMemberStatus.read_upgrades(table: u64, mut output: Vec<FactionMemberStatusUpgrade>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const ACCOUNT_FIELD: str = "faction member account field unreadable"
+
+priv fn account(accounts: engine.memory.List, index: u32) -> engine.memory.Object<FactionMemberStatus> fails { engine.memory.Refused } {
+    let .Some(address) = accounts.element(index, FactionMemberStatus.STRIDE) else { return refused("faction member account outside its array")? }
+    object(address)
+}
+priv fn read_statistics(address: u64, mut output: Vec<i64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(address, 8) else { return refused("faction member statistic array unreadable or invalid")? }
+    output.clear()
+    for ordinal in 0..list.count { output.push(pointer_word(list, ordinal, "faction member statistic unreadable")?.to_i64()) }
+}
+
+/// Reads the whole account of one country, instead of what `output` held.
+pub fn FactionMemberStatus.read_into(accounts: engine.memory.List, index: u32, mut output: FactionMemberStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = account(accounts, index)?
+    output.country = at.expect(FactionMemberStatus.COUNTRY, ACCOUNT_FIELD)?
+    read_statistics(at.address_of(FactionMemberStatus.INFLUENCE), mut output.influence)?
+    output.initiative_raw = at.expect(FactionMemberStatus.INITIATIVE, ACCOUNT_FIELD)?
+    output.contribution_raw = at.expect(FactionMemberStatus.CONTRIBUTION, ACCOUNT_FIELD)?
+    output.contribution_gain = [at.expect(FactionMemberStatus.CONTRIBUTION_GAIN, ACCOUNT_FIELD)?, at.expect(FactionMemberStatus.SECOND_CONTRIBUTION_GAIN, ACCOUNT_FIELD)?]
+    output.previous_war_score_raw = at.expect(FactionMemberStatus.PREVIOUS_WAR_SCORE, ACCOUNT_FIELD)?
+    FactionMemberStatus.read_selections_into(accounts, index, mut output)?
+    read_statistics(at.address_of(FactionMemberStatus.POWER_PROJECTION), mut output.power_projection)?
+    output.influence_share_raw = at.expect(FactionMemberStatus.INFLUENCE_SHARE, ACCOUNT_FIELD)?
+    output.power_projection_share_raw = at.expect(FactionMemberStatus.POWER_PROJECTION_SHARE, ACCOUNT_FIELD)?
+    output.power_projection_rank = at.expect(FactionMemberStatus.POWER_PROJECTION_RANK, ACCOUNT_FIELD)?
+}
+
+/// Reads what the country has chosen and which goals it has helped to reach, and nothing else of the account.
+pub fn FactionMemberStatus.read_selections_into(accounts: engine.memory.List, index: u32, mut output: FactionMemberStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = account(accounts, index)?
+    FactionMemberStatus.read_upgrades(at.address_of(FactionMemberStatus.UPGRADES), mut output.upgrades)?
+    let .Some(goals) = at.list(FactionMemberStatus.COMPLETED_GOALS, 8) else { return refused("faction member completed goals unreadable or invalid")? }
+    output.completed_goals.clear()
+    for ordinal in 0..goals.count { output.completed_goals.push(completed_goal(pointer_word(goals, ordinal, "faction member goal pointer unreadable")?)?) }
+}
+priv fn completed_goal(pointer: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return .None }
+    let definition = object<FactionGoalDefinition>(pointer)
+    let mismatch = "faction member completed goal definition vtable mismatch"
+    expect_table(definition, FactionGoalDefinition.VTABLE_RVA, mismatch, mismatch)?
+    .Some(definition.expect(FactionGoalDefinition.TOKEN, ACCOUNT_FIELD)?)
+}
+
+/// The table of what a country has chosen, one node for each group.
+@derive(Copy)
+pub struct FactionUpgradeTable {}
+pub const FactionUpgradeTable.NODES: engine.memory.Field<FactionUpgradeTable, u64> = engine.memory.Field { offset: 0x08 }
+pub const FactionUpgradeTable.COUNT: engine.memory.Field<FactionUpgradeTable, u32> = engine.memory.Field { offset: 0x10 }
+pub const FactionUpgradeTable.MASK: engine.memory.Field<FactionUpgradeTable, u32> = engine.memory.Field { offset: 0x14 }
+pub const FactionUpgradeTable.TAIL: engine.memory.Field<FactionUpgradeTable, u8> = engine.memory.Field { offset: 0x18 }
+@derive(Copy)
+pub struct FactionUpgradeNode {}
+pub const FactionUpgradeNode.STRIDE: u64 = 0x18
+pub const FactionUpgradeNode.DISTANCE: engine.memory.Field<FactionUpgradeNode, u8> = engine.memory.Field { offset: 0x04 }
+pub const FactionUpgradeNode.GROUP: engine.memory.Field<FactionUpgradeNode, u32> = engine.memory.Field { offset: 0x08 }
+pub const FactionUpgradeNode.DEFINITION: engine.memory.Field<FactionUpgradeNode, u64> = engine.memory.Field { offset: 0x10 }
+@derive(Copy)
+pub struct FactionUpgradeDefinition {}
+pub const FactionUpgradeDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2797c10 }
+pub const FactionUpgradeDefinition.TOKEN: engine.memory.Field<FactionUpgradeDefinition, u32> = engine.memory.Field { offset: 0x08 }
+
+/// What a country has chosen, in the order of the game's table, instead of what was in `output`.
+pub fn FactionMemberStatus.read_upgrades(table: u64, mut output: Vec<FactionMemberStatusUpgrade>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<FactionUpgradeTable>(table)
+    let count = at.expect(FactionUpgradeTable.COUNT, ACCOUNT_FIELD)?.to_u64()
+    if count == 0 {
+        output.clear()
+        return
+    }
+    let nodes = at.expect(FactionUpgradeTable.NODES, ACCOUNT_FIELD)?
+    let mask = at.expect(FactionUpgradeTable.MASK, ACCOUNT_FIELD)?
+    let tail = at.expect(FactionUpgradeTable.TAIL, ACCOUNT_FIELD)?
+    if mask == std.u32.MAX || (mask + 1) & mask != 0 { return refused("faction upgrade bucket geometry invalid")? }
+    let slots = mask.to_u64() + 1 + tail.to_u64()
+    if slots > std.u32.MAX.to_u64() { return refused("faction upgrade slot count overflow")? }
+    if nodes == 0 || count > slots { return refused("faction upgrade selection geometry invalid")? }
+    if slots * FactionUpgradeNode.STRIDE > std.u64.MAX - nodes { return refused("faction member account address overflow")? }
+    output.clear()
+    for slot in 0..slots {
+        let node = object<FactionUpgradeNode>(nodes + slot * FactionUpgradeNode.STRIDE)
+        let distance = node.expect(FactionUpgradeNode.DISTANCE, ACCOUNT_FIELD)?
+        if distance == 0 { continue }
+        if distance == 0xff { return refused("faction upgrade selection ended before its count")? }
+        let group = node.expect(FactionUpgradeNode.GROUP, ACCOUNT_FIELD)?
+        let definition = object<FactionUpgradeDefinition>(node.expect(FactionUpgradeNode.DEFINITION, ACCOUNT_FIELD)?)
+        let mismatch = "faction member upgrade definition vtable mismatch"
+        if exe.sites.at(FactionUpgradeDefinition.VTABLE_RVA).is_none() || definition.address == 0 { return refused(mismatch)? }
+        expect_table(definition, FactionUpgradeDefinition.VTABLE_RVA, mismatch, mismatch)?
+        output.push(FactionMemberStatusUpgrade { group, token: definition.expect(FactionUpgradeDefinition.TOKEN, ACCOUNT_FIELD)? })
+        if output.len() == count { return }
+    }
+    return refused("faction upgrade selection is short of its count")?
+}
+
+/// The weights with which the game adds up a country's power projection.
+pub const FactionMemberStatus.PROJECTION_FACTORS: [exe.Rva; 7] = [exe.Rva { at: 0x33e4be0 }, exe.Rva { at: 0x33e4cf0 }, exe.Rva { at: 0x33e4dc8 }, exe.Rva { at: 0x33e5098 }, exe.Rva { at: 0x33e5168 }, exe.Rva { at: 0x33e4ec0 }, exe.Rva { at: 0x33e4f90 }]
+pub fn FactionMemberStatus.projection_factors() -> [i64; 7] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let factors: [i64; 7] = [0; 7]
+    for i in 0u64..7 {
+        let .Some(address) = exe.sites.at(FactionMemberStatus.PROJECTION_FACTORS[i]) else { return refused("faction projection coefficient address overflow")? }
+        let .Some(factor) = engine.memory.read<i64>(address) else { return refused("faction projection coefficient unreadable")? }
+        factors[i] = factor
+    }
+    factors
+}

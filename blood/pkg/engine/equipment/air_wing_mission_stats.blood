@@ -1,3 +1,4 @@
+/// The figures that an air wing keeps for each mission.
 namespace engine.equipment
 
 @derive(Copy)
@@ -6,7 +7,37 @@ pub struct AirWingMissionStats {}
 @derive(Copy, Eq)
 pub enum MissionStatError { MultipleMissionBits, IndexUnreadable, AddressOverflow, HeaderInvalid, IndexNegative, IndexOutsideArray }
 
-pub fn AirWingMissionStats.mission_stat_index(wing: u64, mission: u32) -> i8 needs { engine.memory.Game } fails { MissionStatError } { sys.missing() }
-pub fn AirWingMissionStats.mission_stat_record(wing: u64, index: i8) -> u64 needs { engine.memory.Game } fails { MissionStatError } { sys.missing() }
-pub fn AirWingMissionStats.mission_stat_stride() -> u64 { sys.missing() }
-pub fn MissionStatError.reason(error: MissionStatError) -> str { sys.missing() }
+pub fn MissionStatError.reason(error: MissionStatError) -> str {
+    match error {
+        .MultipleMissionBits => "air wing mission stat requires one mission bit"
+        .IndexUnreadable => "air wing mission stat index unreadable"
+        .AddressOverflow => "air wing mission stat address overflow"
+        .HeaderInvalid => "air wing mission stat header invalid"
+        .IndexNegative => "air wing mission stat index negative"
+        .IndexOutsideArray => "air wing mission stat index outside array"
+    }
+}
+
+pub fn AirWingMissionStats.mission_stat_stride() -> u64 needs { exe.sites.Sites } { exe.sites.stat_count() * 8 }
+
+/// Which figures count for a mission, given as its bit. -1 is the wing's own.
+pub fn AirWingMissionStats.mission_stat_index(wing: u64, mission: u32) -> i8 needs { engine.memory.Game } fails { MissionStatError } {
+    if mission == 0 { return -1 }
+    if mission.popcount() != 1 { fail .MultipleMissionBits }
+    let indexes = engine.parts.AirWing.MISSION_STATS.now().offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset
+    let .Some(index) = engine.memory.read<i8>(wing.wrapping_add(indexes + mission.trailing_zeros().to_u64())) else { fail .IndexUnreadable }
+    index
+}
+
+/// The address of the figures with an index.
+pub fn AirWingMissionStats.mission_stat_record(wing: u64, index: i8) -> u64 needs { engine.memory.Game } fails { MissionStatError } {
+    if index == -1 {
+        let .Some(own) = plus(wing, engine.parts.AirWing.DEFAULT_STATS.offset) else { fail .AddressOverflow }
+        return own
+    }
+    let stride = AirWingMissionStats.mission_stat_stride()
+    let .Some(roster) = engine.memory.List.read(wing.wrapping_add(engine.parts.AirWing.MISSION_STATS.now().offset), stride) else { fail .HeaderInvalid }
+    if index < 0 { fail .IndexNegative }
+    let .Some(record) = roster.element(index.to_u32(), stride) else { fail .IndexOutsideArray }
+    record
+}
