@@ -60,15 +60,15 @@ priv fn number_of(handle: str) -> Option<u32> {
 priv service Asked { fn taken() -> Vec<str>; fn come(); fn change(); fn begin() }
 @derive(Copy)
 priv struct Comings { came: u64 = 0, changed: u64 = 0 }
-/// Made-up pictures: of number 7 nothing is known, 8 stands for one that cannot be drawn, 9 is there only while the number of
-/// comings is odd.
+/// Made-up pictures: of number 7 nothing is known, 8 stands for one that cannot be drawn, 9 comes with the first
+/// `come`: a picture that is there does not go again without `change`.
 priv layer Pictures: draw.icons.Atlas, Asked {
     let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
     let so_far: Mutex<Comings> = Mutex.new<Comings>(Comings {})
     fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> {
         let .Some(number) = number_of(handle) else { return .None }
         let is_there = number != 9
-        so_far.with { mut held => is_there = is_there || held.came % 2 == 1 }
+        so_far.with { mut held => is_there = is_there || held.came > 0 }
         if is_there { return .Some(draw.marks.ArtId { number }) }
         if size[0] != 1 || size[1] != 1 { asked.with { mut held => note(mut held, "$handle ${size[0]} ${size[1]}") } }
         .None

@@ -14,17 +14,18 @@ The widgets of a recording come from a second program, w5-models, built in the s
 It puts each of the 44 views of these families on a page, reads the recording at six hours through the app's own page, and drives what it got
 there like the made-up widgets, in three sizes and both colour schemes. `list` instead of views names them.
 
-Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. When a part that is opened is
-gone at the next hour, the header names it for one more build while the body shows what is above it. The words of a body that has nothing to show keep their size when the widget is zoomed. And while something that fades out lies under
-the pointer the widget is built after every step, which shows all that moves at its goal for one frame; repaired it is built once, as ours is. Lanes are built after every
-move of the pointer over them, with the same effect; repaired only when it is on another hour. And what is lit under the pointer fades at the pace
-of other things once the widget is built again, as it stands in a group that is kept. A row that is
-held can be put down where a matrix has become too small to show all of its rows, though it could not be taken there. And scripts are
-told of the rows of a matrix without columns, which shows none. While a cell
-is opened the keyboard stops at the entries of the matrix's own legend, which are not there. A row
-that is put down goes among the rows as they were given, not as they are shown, where some have the same rank. And a row that is new
-when an order of rows ends for it stands there at once, where others slide in. After
-new data the hover card does not say what a click does until the pointer moves to another place, and is missing if it says nothing else.
+Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. When a part that is opened
+is gone at the next hour, the header names it for one more build while the body shows what is above it. The words of a body that has nothing
+to show keep their size when the widget is zoomed. And while something that fades out lies under the pointer the widget is built after every
+step, which shows all that moves at its goal for one frame: so it is after every click that opens a cell of a matrix, as the cell itself
+fades under the pointer. Repaired it is built once, as ours is. Lanes are built after every move of the pointer over them, with the same
+effect; repaired only when it is on another hour. And what is lit under the pointer fades at the pace of other things once the widget is
+built again, as it stands in a group that is kept. A row that is held can be put down where a matrix has become too small to show all of its
+rows, though it could not be taken there. And scripts are told of the rows of a matrix without columns, which shows none. While a cell is
+opened the keyboard stops at the entries of the matrix's own legend, which are not there. A row that is put down goes among the rows as they
+were given, not as they are shown, where some have the same rank. And a row that is new when an order of rows ends for it stands there at
+once, where others slide in. After new data the hover card does not say what a click does until the pointer moves to another place, and is
+missing if it says nothing else.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -77,6 +78,7 @@ REPAIRED = [
     ("widget-heat/src/matrix/family.rs", "s.drag.take().filter(|d| d.drag.moved) {", "s.drag.take().filter(|d| d.drag.moved && layout.squared.is_none()) {"),
     ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"under\")), l.overlay, |out| under(model, l, state, &c, cx, out));\n", "    under(model, l, state, &c, cx, out);\n"),
     ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"over\")), l.overlay, |out| over(model, l, state, &c, cx, out));\n", "    over(model, l, state, &c, cx, out);\n"),
+    ("widget-heat/src/matrix/family.rs", "        let hover = rest.over.as_ref().map(|h| h.target.clone());\n        let before = if state.drill", "        let hover = rest.over.as_ref().map(|h| h.target.clone()).filter(|target| state.drill.is_none() || matches!(target, MatrixTarget::Part(_)));\n        let before = if state.drill"),
     ("widget-heat/src/matrix/family.rs", "    fn rest(_: &MatrixModel,",
      """    fn hovered(state: &MatrixState) -> Option<MatrixTarget> {
         if state.drill.is_some() { state.parts.list.hover.clone().map(MatrixTarget::Part) } else { state.list.hover.clone() }

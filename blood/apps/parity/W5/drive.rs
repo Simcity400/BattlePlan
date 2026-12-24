@@ -145,7 +145,7 @@ where
             given.word("look");
         }
         if d.one_in(6) {
-            CAME.fetch_add(1, Ordering::Relaxed);
+            CAME.fetch_add(1 + CAME.load(Ordering::Relaxed) % 2, Ordering::Relaxed);
             given.word("came");
         }
         let (tokens, styles) = &looks[look];

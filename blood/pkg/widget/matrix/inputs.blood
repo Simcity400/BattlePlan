@@ -167,7 +167,7 @@ pub fn matrix_card(given: Given, state: State, l: Layout, key: draw.marks.Key, a
     let .Some(target) = target_at(given.now, l, key) else { return .None }
     let .Some(tip) = card_of(given.now, l, target) else { return .None }
     if at is .Some(rect) { tip.anchor = rect }
-    if is_under { if target is .Cell(row, column) { if can_open(given.now, row, column) { tip.click = .Some(.Drill) } } }
+    if is_under { if target is .Cell(row, column) { if can_open(given.now, row, column) && opened_entry(given.now, (row, column)) is .Some(_) { tip.click = .Some(.Drill) } } }
     tip.inside = true
     if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
 }
