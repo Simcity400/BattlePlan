@@ -11,11 +11,11 @@ library; every program and comparison is built with either."""
 how = """
 python blood/apps/parity/X1/cost.py, as in parity/X1.toml: both programs in turn, the calling thread's own work without waiting for the
 card, ours : Rust, the middle of the rounds with the smallest and the largest. All on busy computers. Boat: Mesa's llvmpipe, both native,
-5 rounds; the frames of 6,000 draws came to 0.86 [0.73, 1.00] in 4 rounds more, and to 1.50 [1.10, 2.12] in 7 with a program of the
-evening before. Direct3D 12: 6 rounds; 5 rounds just before gave 1.36 to 1.57 for uploads up to 4 MiB and 1.12 for a window, with Rust
+5 rounds; the frames of 6,000 draws came to 0.86 [0.73, 1.00] in 4 rounds more, and to 1.50 [1.10, 2.12] in 7 with a program from
+before the last repairs. Direct3D 12: 6 rounds; 5 rounds just before gave 1.36 to 1.57 for uploads up to 4 MiB and 1.12 for a window, with Rust
 against itself up to 7.57, which did not come again. The AMD chip was not timed with this copy.
 Slower than Rust is only the saved store, taken out and up again at an opening: 53,000 cycles, or 2 us on Boat. Ours works out a checksum
-that Rust does not have. Most of what is left of an empty frame, an upload and a window is the driver's own work, the same for both."""
+that Rust does not have. How much of an empty frame, an upload and a window is the driver's own work was not measured."""
 rows = [
     "                       Boat                 RTX 5090, Vulkan     RTX 5090, D3D 12     pieces of memory",
     "open a card            0.77 [0.22, 1.08]    0.97 [0.95, 1.09]    1.02 [0.65, 1.24]    0",
