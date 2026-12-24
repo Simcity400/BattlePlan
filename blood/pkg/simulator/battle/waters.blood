@@ -1,0 +1,114 @@
+/// The sea region: which task forces sail there, on which orders, and how they find each other.
+namespace simulator.battle
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Mission { Hold, Patrol, StrikeForce, ConvoyRaiding, ConvoyEscort }
+@derive(Copy, Eq)
+pub enum Posture { OnMission, RunningAway, ReturningForRepair }
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum RepairPriority { Never, Low, Medium, High, OnOrder }
+
+/// The planes on a carrier. `ship` counts from the station's first ship; `fill` can be above 100,000.
+@derive(Copy, Eq)
+pub struct Hangar { pub ship: u64, pub fill: i64, pub surface_detection: i64, pub submarine_detection: i64 }
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AirMission {
+    AirSuperiority, CloseAirSupport, Interception, StrategicBombing, NavalStrike, DropNuke, Paradrop, Kamikaze, PortStrike, LogisticsStrike, AirSupply, Training,
+    MinePlanting, MineSweeping, Recon, NavalPatrol, Barrage, SurfaceToAir,
+}
+/// Planes over the region that see ships.
+@derive(Copy, Eq)
+pub struct SpottingPlanes { pub planes: i32, pub mission: AirMission, pub efficiency: i64, pub surface_detection: i64, pub submarine_detection: i64 }
+
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Cargo { @std.Default(default) Trade, Troops, Invasion }
+/// The convoys of one country with one kind of cargo, as raiders look for them.
+@derive(Copy, Eq)
+pub struct Convoys {
+    pub cargo: Cargo, pub country: u32, pub count: i32, pub route_regions: i32, pub surface_visibility: i64, pub surface_detection: i64, pub submarine_detection: i64
+    pub speed: i64
+}
+
+/// The bonuses a task force sails under, and its chance to meet a mine in an hour.
+@derive(Copy, Eq, Default)
+pub struct Guidance { pub command: Factors, pub mines: i64 }
+
+/// A task force and its orders.
+@derive(Eq)
+pub struct Station {
+    /// Places in `Force.ships`.
+    pub ships: Span
+    /// What its admiral gives.
+    pub leader: Factors
+    /// Hours until he does, and what the force sails under before and after.
+    pub rests: i32
+    pub resting: Guidance
+    pub led: Guidance
+    pub mission: Mission
+    pub risk: Risk
+    pub posture: Posture
+    pub repair_priority: RepairPriority
+    pub supply: i64
+    pub terrain_speed: i64
+    pub hangars: Vec<Hangar>
+    pub efficiency: i64
+    pub hours_away: i32
+    /// A recorded battle knows how many hours its ships still need; without it the dice say.
+    pub lines_up: Option<i32>
+}
+
+/// Convoys, and which ships arrive in which hour.
+@derive(Eq)
+pub struct Merchants { pub hunted: Convoys, pub arrivals: Vec<(i32, Span)> }
+
+/// One side of the region.
+@derive(Eq)
+pub struct Waters {
+    pub stations: Vec<Station>
+    pub convoys: Vec<Merchants>
+    pub radar: i64
+    /// The lead in codebreaking, -100,000 to 100,000.
+    pub decryption: i64
+    /// The side's share of the dominance; those of both sides are 100,000.
+    pub dominance: i64
+    pub planes: Vec<SpottingPlanes>
+    pub air_superiority: i64
+}
+/// Whether a side with this share controls the region: with more than half.
+pub fn Waters.controls(dominance: i64) -> bool { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum Opening {
+    /// They have met. Which side attacks, or the dice say.
+    InBattle(Option<u64>)
+    /// They look for each other for at most so many hours.
+    Hunting(i32)
+}
+
+/// Everything that a battle needs but the settings and the planes.
+@derive(Eq)
+pub struct Operation {
+    pub plan: Plan
+    pub waters: [Waters; 2]
+    /// What the weather adds to every detection.
+    pub weather_detection: i64
+    pub opening: Opening
+}
+
+/// The share of the enemy's mines that a task force does not sweep. `ships` are its own, `builds` those of its side.
+pub fn mine_share(rules: Rules, laid: i64, ships: [Ship], builds: [Build], country: Factors) -> i64 { sys.missing() }
+
+/// How well a side sees before it follows anybody: the parts and their sum, 10,000,000 for all. 0 where a part gives nothing.
+@derive(Copy, Eq, Default)
+pub struct BaseSpotting { pub base: i64, pub control: i64, pub ships: i64, pub air: i64, pub radar: i64, pub decryption: i64, pub total: i64 }
+/// `hourly` is what an hour of following brings on top.
+@derive(Copy, Eq, Default)
+pub struct Outlook { pub base: BaseSpotting, pub hourly: i64 }
+/// The best that a side's patrols and raiders can hope for by day in the first hour; the last one when several are equally good.
+/// Nothing when nobody looks or nobody is there to be found.
+///
+///     if operation.outlook(rules, 0) is .Some(best) { say("ships", best.base.ships) }
+///
+/// It takes the place of the pull request's `Operation::hunt(0)`, `Prey` and `spotting`, which only the report asks for.
+pub fn Operation.outlook(operation: Operation, rules: Rules, side: u64) -> Option<Outlook> { sys.missing() }
