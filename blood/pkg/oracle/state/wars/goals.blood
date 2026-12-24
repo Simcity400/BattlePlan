@@ -12,7 +12,7 @@ priv const JUSTIFIED_STATES: u8 = 4
 priv struct Targets { lists: std.BTreeMap<(u32, u8, u32), Vec<u64>> }
 priv fn Targets.of(targets: Targets, country: u32, kind: u8, goal: u32) -> Vec<u64> { targets.lists.get_cloned((country, kind, goal)) ?? [] }
 
-/// By the tag of the country, where its rows stand. The rows of a country rise by their ordinals already.
+/// By the tag of the country, where its rows stand.
 priv fn places_by_tag(owners: Vec<u32>, countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Vec<u64>> fails { record.Invalid } {
     let grouped: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
     for at in 0..owners.len() {
@@ -41,6 +41,8 @@ fn compare_inventories(captured: oracle.Captured, save: content.save.Save, mut r
     let own_justifications = places_by_tag(justification_owners, countries)?
     save.wargoal_countries.for_each { tag, inventory =>
         let places = own_goals.remove(tag) ?? []
+        // Two numbers of one country each bring their own rows.
+        places.sort_by { a, b => goals[a].ordinal.cmp(goals[b].ordinal) }
         for i in 0..places.len() { if goals[places[i]].ordinal.to_u64() != i { fail oracle.invalid("war-goal object roster lacks native order") } }
         let label = "CountryWargoals ${std.text.from_utf8_lossy(tag)}"
         report.equal({ => label.clone() }, [goals[at].handle for at in places], inventory.goals)
@@ -51,6 +53,7 @@ fn compare_inventories(captured: oracle.Captured, save: content.save.Save, mut r
             compare_object(goals[at], saved, "$label[${goals[at].ordinal}]", targets, countries, tokens, mut report)?
         }
         let working = own_justifications.remove(tag) ?? []
+        working.sort_by { a, b => justifications[a].ordinal.cmp(justifications[b].ordinal) }
         report.equal({ => "$label.justification_count" }, working.len(), inventory.justifications.len())
         for i in 0..std.num.min(working.len(), inventory.justifications.len()) {
             let row = justifications[working[i]]

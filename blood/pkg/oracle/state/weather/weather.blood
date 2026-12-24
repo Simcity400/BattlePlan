@@ -148,7 +148,7 @@ priv fn compare_province(actual: record.tables.domains.weather.WeatherProvinceRo
 priv fn compare_statics(actual: record.tables.domains.weather.WeatherProvinceRow, saved: content.save.weather.Province, mut counts: Counts, mut report: oracle.Report) {
     let field = "weather province ${saved.slot}.static_modifiers"
     let .Some(kept) = report.recorded(actual.static_modifiers, "WeatherProvinces.static_modifiers", { => field.clone() }) else { return }
-    let .Some(recorded) = kept else {
+    let .Some(recorded) = oracle.there(kept) else {
         report.failed_comparisons.insert(field.clone(), "$field: read refused, not compared")
         return
     }
@@ -167,7 +167,7 @@ priv fn compare_statics(actual: record.tables.domains.weather.WeatherProvinceRow
 priv fn compare_modifiers(actual: record.tables.domains.weather.WeatherProvinceRow, saved: content.save.weather.Province, mut rebuild: Option<Rebuild>, mut counts: Counts, mut report: oracle.Report) {
     let field = "weather province ${saved.slot}.modifiers"
     let .Some(kept) = report.recorded(actual.modifiers, "WeatherProvinces.modifiers", { => field.clone() }) else { return }
-    let .Some(recorded) = kept else {
+    let .Some(recorded) = oracle.there(kept) else {
         report.failed_comparisons.insert(field.clone(), "$field: read refused, not compared")
         return
     }
