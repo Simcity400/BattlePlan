@@ -173,7 +173,7 @@ test "traits of country leaders by name and by number" {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), [
-            ("common/country_leader/a.txt", "leader_traits = { Made_One = { made_mod = 1 command_power = 2 random = no command_cap_cost = 1 command_power = 3 } made_two = { equipment_bonus = { made_tank = { made_speed = 0.1 } } targeted_modifier = { tag = SOV made_mod = 1 } } }")
+            ("common/country_leader/a.txt", "leader_traits = { Made_One = { made_mod = 1 command_power = 2 random = no command_cap_cost = 1 command_power = 3 command_cap_increase = 4 } made_two = { equipment_bonus = { made_tank = { made_speed = 0.1 } } targeted_modifier = { tag = SOV made_mod = 1 } } }")
             ("common/country_leader/b.txt", "leader_traits = { made_one = { made_mod = 9 } kept = { } cut = { nothing = { a = 1 } } lost = { } }")
             ("common/country_leader/c.txt", "leader_traits = { made_two = { made_mod = 8 } last = { } }")
         ])?
@@ -182,7 +182,7 @@ test "traits of country leaders by name and by number" {
         let one = content.politics.seen(traits.get("MADE_ONE")?)?
         assert one.token == "Made_One" && content.politics.amounts(one.modifiers) == "made_mod=100000"
         // A later value of a field stands at the end.
-        assert one.command.len() == 2 && one.command[0].name == "command_cap_cost" && one.command[1].value == 300_000
+        assert one.command.len() == 3 && one.command[0].name == "command_cap_cost" && one.command[1].value == 300_000 && one.command[2].name == "command_cap_increase" && one.command[2].value == 400_000
         assert content.politics.seen(traits.get("made_two")?)?.targeted[0].tag == .Some("SOV") && content.politics.seen(traits.get("made_two")?)?.equipment_bonuses[0].values[0].value == 10_000
         assert traits.first_ordinal("made_two")? == .Some(2) && content.politics.seen(traits.by_ordinal(3))?.token == "made_one" && traits.by_ordinal(0) is .None && traits.by_ordinal(9) is .None
         // Behind the file that stopped, a name may have been defined in it, and the numbers are not known.
@@ -390,6 +390,14 @@ test "technologies: their places, folders and the equipment they stand for" {
 
         let units = content.military.technology.units.read(mount.layers(), equipment)?
         assert units.names_unit("made_crew") && units.names_unit("made_line") && !units.names_unit("Made_Crew") && units.terrains.contains(content.politics.word_of("made_plain")) && content.military.technology.units.Registry.from_names(names).names_unit("made_crew")
+        // A block where a part of a ship has one value ends the part early, and the units behind it are lost.
+        let lost = "value:"
+        for word in ["icon", "frame", "chance", "str_damage", "org_damage", "str_damage_multiplier", "org_damage_multiplier", "damage_instance_per_added_module", "base_damage_instance", "max_damage_instance", "modifier", "stat_penalties", "nothing"] {
+            let parts = content.politics.made_game(folder.join("part_$word")?, [("common/units/a.txt", "critical_parts = { own = { $word = { } } } sub_units = { behind = { } }"), ("common/terrain/a.txt", "categories = { made_plain = { movement_cost = 1 } }")])?
+            defer content.script.close_sample(move parts)
+            if !content.military.technology.units.read(parts.layers(), equipment)?.names_unit("behind") { lost.push(" $word") }
+        }
+        assert lost == "value: icon frame chance str_damage org_damage str_damage_multiplier org_damage_multiplier damage_instance_per_added_module base_damage_instance max_damage_instance"
         // One modifier that nobody can decide on is enough to give up the names of the units.
         let open = content.politics.made_game(folder.join("open")?, [("common/units/a.txt", "sub_units = { Made_Crew = { deployed_leader_modifiers = { nothing = { a = 1 } } } }"), ("common/terrain/a.txt", "categories = { made_plain = { movement_cost = 1 } }")])?
         defer content.script.close_sample(move open)
@@ -480,7 +488,7 @@ test "a technology with one child has the child's name" {
     assert own.name({ _ => .Ok(false) }, { name => .Ok(.Some("the $name")) })? == "the tank_a" && own.name({ _ => .Ok(true) }, { name => .Ok(.Some("the $name")) })? == "own_name"
 }
 
-priv const FIELDS: [(str, str, str, str, str); 23] = [
+priv const FIELDS: [(str, str, str, str, str); 24] = [
     ("folders", "common/doctrines/folders", "own = {", "}", "value: sound ledger ledger_gfx tab_gfx color_frame trigger: allowed other: name nothing")
     ("doctrines", "common/doctrines/tracks", "own = {", "}", "value: icon progress_type background icon_frame background_offset trigger: active block: mastery Made_Crew other: name nothing")
     ("doctrines", "common/doctrines/tracks", "own = { mastery = {", "} }", "value: multiplier other: categories equipment sub_units nothing")
@@ -503,6 +511,7 @@ priv const FIELDS: [(str, str, str, str, str); 23] = [
     ("sharing", "common/technology_sharing", "technology_sharing_group = { id = a", "}", "value: name desc picture research_sharing_per_country_bonus is_faction_sharing trigger: available other: categories nothing")
     ("technologies", "common/technologies", "technologies = { own = {", "} }", "value: parent enable_tactic is_special_project_tech desc research_cost hidden start_year max_level xp_research_bonus doctrine show_equipment_icon show_effect_as_desc force_use_small_tech_layout xp_research_cost xp_research_type doctrine_name sub_tech_index xp_unlock_cost xp_boost_cost made_mod trigger: allow unlock allow_branch on_research_complete_limit effect: on_research_complete block: ai_will_do modifier path folder dependencies ai_research_weights enable_building Made_Crew other: categories xor sub_technologies enable_equipment_modules special_project_specialization enable_equipments enable_subunits")
     ("tabs", "common/technology_tags", "technology_folders = { own = {", "} }", "value: ledger trigger: available other: nothing")
+    ("leaders", "common/country_leader", "leader_traits = { own = { ai_strategy = {", "} } }", "value: id target type value target_country")
     ("scientists", "common/scientist_traits", "own = {", "}", "value: name icon trigger: available block: modifier list: specialization other: nothing")
 ]
 /// What the readers of these files say about them.

@@ -282,6 +282,12 @@ test "modifiers of resistance need a kind that is no quoted text" {
         let broken = made_game(folder.join("broken")?, [("common/resistance_compliance_modifiers/a.txt", "first = { type = core_compliance_modifier }"), ("common/resistance_compliance_modifiers/b.txt", "lost = { visible = { made_unread = { a = 1 } } }"), ("common/resistance_compliance_modifiers/b2.txt", "lost = { enabled = { made_unread = { a = 1 } } }"), ("common/resistance_compliance_modifiers/c.txt", "last = { type = core_compliance_modifier threshold = 25 margin = -5 icon = GFX_a:2 tooltip = made_tip }")])?
         defer content.script.close_sample(move broken)
         let left = content.politics.occupation_modifiers.read(broken.layers(), made_names())?
+        // One block of which nobody knows whether it is a modifier's is enough to refuse the file.
+        let open = made_game(folder.join("open")?, [("common/resistance_compliance_modifiers/a.txt", "own = { type = core_compliance_modifier state_modifier = { nothing = { a = 1 } } }")])?
+        defer content.script.close_sample(move open)
+        let unsure = made_names()
+        unsure.effects.modifiers_gap = .Some("a file")
+        assert why_not(try content.politics.occupation_modifiers.read(open.layers(), unsure)?.find("own")).starts_with("occupation modifier own: 1 refused files: common/resistance_compliance_modifiers/a.txt: occupation modifiers: 1 unsupported forms: line 1: nothing has a block value")
         let last = seen(left.find("last")?)?
         assert last.kind.is_core() && last.threshold == 2_500_000 && last.margin == -500_000 && last.sprite == "GFX_a" && last.frame == 2 && last.tooltip == "made_tip" && why_not(try left.find("first")).starts_with("occupation modifier first: 2 refused files: ")
     }
@@ -418,6 +424,11 @@ test "ideas by group; a later file changes them in their place" {
         let same = seen(fixed.idea("second_idea")?)?
         assert same.position == 1 && fixed.group_of(same) == "made_spirits" && same.sprite() == "GFX_idea_second_idea" && fixed.idea("nothing")? is .None
 
+        // A block for a cost ends its idea and the group early, and what follows is a group of its own: the next file must know it.
+        let shifted = made_game(folder.join("shifted")?, [("common/idea_tags/a.txt", TAGS), ("common/ideas/a.txt", "ideas = { made_spirits = { bent = { cost = { } } hidden = { inner = { } } } }"), ("common/ideas/b.txt", "ideas = { hidden = { use_list_view = { } } }")])?
+        defer content.script.close_sample(move shifted)
+        let (moved, _, _) = content.politics.ideas.read(shifted.layers(), made_names(), .Ok(made_rules()), [])?
+        assert std.text.join([token.clone() for token in moved.tokens().0], " ") == "bent inner use_list_view"
         // Costs that are no numbers are told, each with its idea.
         let costs = made_game(folder.join("costs")?, [("common/idea_tags/a.txt", TAGS), ("common/ideas/a.txt", "ideas = { made_spirits = { dear = { cost = x } kept = { cost = 1 removal_cost = 2 } sticky = { removal_cost = y } } }")])?
         defer content.script.close_sample(move costs)
