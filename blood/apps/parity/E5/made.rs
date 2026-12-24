@@ -401,6 +401,8 @@ fn number(r: &mut Random) -> u64 {
     }
 }
 
+fn one_more(word: u64) -> u64 { u64::from((word as u32).wrapping_add(1)) | u64::from(((word >> 32) as u32).wrapping_add(1)) << 32 }
+
 pub fn filled(base: &Made, seed: u64, read: impl Fn(&Made)) -> Made {
     let places = |made: &Made| { read(made); made.asked.take() };
     let mut r = Random(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) | 1);
@@ -413,8 +415,12 @@ pub fn filled(base: &Made, seed: u64, read: impl Fn(&Made)) -> Made {
             if !objects.iter().any(|at| asked.contains(&(at + offset))) { continue }
             for keep in [0, 0xffff_ffff, !0xffff_ffff] {
                 let before: Vec<u64> = objects.iter().map(|at| whole.word(at + offset)).collect();
-                for (&at, old) in objects.iter().zip(&before) { whole.put(at + offset, old & keep | number(&mut r) & !keep) }
-                if places(&whole) == expected { break }
+                let wanted: Vec<u64> = before.iter().map(|old| old & keep | number(&mut r) & !keep).collect();
+                for (&at, &old) in objects.iter().zip(&before) { whole.put(at + offset, old & keep | one_more(old) & !keep) }
+                if places(&whole) == expected {
+                    for (&at, &value) in objects.iter().zip(&wanted) { whole.put(at + offset, value) }
+                    if places(&whole) == expected { break }
+                }
                 for (&at, &old) in objects.iter().zip(&before) { whole.put(at + offset, old) }
             }
         }
