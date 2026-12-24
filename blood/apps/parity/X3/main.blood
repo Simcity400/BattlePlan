@@ -394,9 +394,12 @@ fn lay(kind: str, styles: str, cases: str, to: str, whole: bool) needs { glyph.f
     let text = glyph.Text.open(fonts_of(kind)?)
     if kind == "handed" { hand_in(text) }
     let answer = try { laid_lines(text, styles, cases, whole)? }
-    std.sys.Stdio.println(if text.installed_families() is .Some(_) { "all" } else { "first" })
+    let all = text.installed_families() is .Some(_)
     text.close()
     std.sys.Fs.write(to, answer?)?
+    let said = std.bytes.Bytes.new()
+    said.push_str(if all { "all\n" } else { "first\n" })
+    std.sys.Stdio.write_out(said)?
 }
 fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8> needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault } {
     let choices: Vec<glyph.Choice> = []

@@ -11,11 +11,11 @@ pub struct Choice { priv at: u32 }
 /// Inter for everything.
 pub const INTER: Choice = Choice { at: 0 }
 
-/// One task owns it: `open` it there, or `move` it into the `fork`. The owner lends it to `par_map`, whose workers may lay out
-/// and draw at once, because the lock is held to look things up and to store them, not while HarfBuzz shapes or a mask is drawn.
-/// Blood lends no linear value of ours to a `fork` or an `all`. So what shall go on beside the text goes into the fork, and the
-/// owner works here: `scope { let card = fork { open_card() } let masks = text.masks(glyphs) .. }`. The one slow part, reading
-/// the installed fonts, needs no `Text` at all: [[InstalledFonts.read]].
+/// One task owns it, best the one that opens it. Blood neither lends nor moves a linear value into a `fork` or an `all`; only a
+/// `Channel` hands it to another task. The owner may lend it to `par_map`, whose workers lay out and draw at once, because the
+/// lock is held to look things up and to store them, not while HarfBuzz shapes or a mask is drawn. What shall go on beside the
+/// text goes into the fork, and the owner works on: `scope { let card = fork { open_card() } let masks = text.masks(glyphs) .. }`.
+/// The one slow part, reading the installed fonts, needs no `Text` at all: [[InstalledFonts.read]].
 pub linear struct Text { priv fused: bool, priv state: Mutex<State> }
 
 /// What a glyph's number stands for. The size counts in 64ths of a pixel.

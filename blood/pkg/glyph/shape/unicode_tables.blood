@@ -1,5 +1,5 @@
 /// What Unicode says of characters, as the Rust app's libraries have it (icu 2.3.0, unicode-bidi 0.3.18). Written by
-/// parity/X3/unicode_tables.py. Where a list goes by ranges, each number holds the first character of one in its lower 21
+/// blood/apps/parity/X3/cases/unicode_tables.py. Where a list goes by ranges, each number holds the first character of one in its lower 21
 /// bits and the value from there on above them.
 namespace glyph.shape
 

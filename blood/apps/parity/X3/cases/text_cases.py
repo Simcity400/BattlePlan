@@ -1,6 +1,6 @@
 """Writes the texts that both sides lay out: STYLES, and CASES with a choice of fonts, a style and a width for each text.
 
-usage: python apps/parity/X3/cases/text_cases.py STYLES CASES SEED SOURCE...
+usage: python blood/apps/parity/X3/cases/text_cases.py STYLES CASES SEED SOURCE...
 
 A SOURCE is a file of UTF-8 texts in hex, one a line (`text-reference cases`), a folder of the game's localisation, or a folder
 of Rust code, whose string literals hold the app's own wording.

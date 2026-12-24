@@ -19,12 +19,12 @@ test "the installed fonts are read in a task while text is laid out, and then ha
         text.take_installed(fonts)
         built_in.take_installed(fonts)
         let families = text.installed_families() ?? []
-        let same = built_in.installed_families() == .Some(families)
+        let same = built_in.installed_families() == .Some(families.clone())
         let (found, found_too) = (text.cjk_faces().len(), built_in.cjk_faces().len())
         // A second list changes nothing, or the faces in use would change their numbers.
         let before = text.cjk_faces()
         text.take_installed(InstalledFonts { catalogue: glyph.fonts.Catalogue.over([]), cjk: [] })
-        let kept = text.installed_families() == .Some(families) && text.cjk_faces() == before
+        let kept = text.installed_families() == .Some(families.clone()) && text.cjk_faces() == before
         text.close()
         built_in.close()
         assert nothing_yet && still_nothing && same && kept
@@ -41,7 +41,7 @@ test "fonts that are handed in are drawn only by a text that may draw them" {
         let only: Vec<glyph.fonts.Listed> = []
         glyph.fonts.list_faces(glyph.fonts.theme_face(9), .BuiltIn(9), mut only)
         only[0].families = ["Handed In"]
-        let fonts = InstalledFonts { catalogue: glyph.fonts.Catalogue.over(only), cjk: only }
+        let fonts = InstalledFonts { catalogue: glyph.fonts.Catalogue.over(only.clone()), cjk: only }
         let wanted = Families { interface: .Some("Handed In") }
         let (open, shut) = (Text.open(.Installed(glyph.fonts.Whereabouts.read())), Text.open(.BuiltIn))
         let before = shut.regular_faces(wanted)[0] is .None
@@ -61,7 +61,7 @@ priv fn first_face(text: Text, shaped: ShapedText) -> str {
     text.face_file(key.face_id()).name
 }
 
-test "masks are drawn beside other work, and a text moves into the task that owns it" {
+test "masks are drawn beside other work, and a text goes to another task through a channel" {
     provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
         let text = Text.open(.BuiltIn)
         let glyphs = [InkedGlyph { id: placed.id, ink: .Light } for placed in text.shape(INTER, "0123456789", LINE, .None).glyphs]
@@ -76,16 +76,23 @@ test "masks are drawn beside other work, and a text moves into the task that own
         let words = ["one", "two", "three", "one", "two", "three", "\u{4e2d}", "1,234"]
         let widths = std.tasks.par_map(words) { one => text.width(INTER, one, LINE) }
         let again = [text.width(INTER, one, LINE) for one in words]
+        let way: std.sync.Channel<Text> = std.sync.Channel.new(1)
+        match way.send(move text) {
+            .Ok(_) => {}
+            .Err(.Closed { item }) | .Err(.Full { item }) => item.close()
+        }
         let moved = scope {
-            let owner = fork { own(move text) }
+            let owner = fork { own(way) }
             owner.join_ok()
         }
+        way.close_drain { move text => text.close() }
         assert masks == alone && other == 10
         assert widths == again && widths[0] == widths[3]
         assert moved == again[0]
     }
 }
-priv fn own(move text: Text) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
+priv fn own(way: std.sync.Channel<Text>) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
+    let text = way.recv() catch { std.sync.ChannelClosed {} => return -1.0 }
     let width = text.width(INTER, "one", LINE)
     text.close()
     width
