@@ -1,0 +1,181 @@
+namespace record.frame
+
+priv const HOUR: i32 = 60_000
+priv const DIVISIONS: u32 = 40
+
+priv fn blank<T: record.rows.Row>(key: u64) -> T from {} fails { record.Invalid } {
+    let row: T = record.rows.blank_row(uint.U128.from_u64(key))?
+    row
+}
+
+priv fn a_clock(hour: i32) -> record.tables.TableRows fails { record.Invalid } {
+    let clock: record.tables.domains.world.ClockRow = blank(0)?
+    clock.hour = hour
+    .Clock([clock])
+}
+
+/// Provinces whose owner moves with the hour, some of them gone in some hours.
+priv fn provinces(hour: i32) -> Vec<record.tables.domains.world.ProvinceRow> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.ProvinceRow> = []
+    for id in 1..DIVISIONS {
+        if (id + hour.to_u32()) % 13 == 0 { continue }
+        let row: record.tables.domains.world.ProvinceRow = blank(id.to_u64())?
+        row.owner = if id % 5 == hour.to_u32() % 5 { hour.to_u32() } else { id }
+        row.controller_area = .Value(.None)
+        rows.push(row)
+    }
+    rows
+}
+
+priv fn nothing_recorded(hour: i32) -> HourGiven fails { record.Invalid } {
+    let given = HourGiven { branch: 7, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => TableGiven.NotRecorded }, metrics: Metrics.none() }
+    given.tables[std.arena.Ordinal.index(record.tables.Table.Clock)] = .Whole(a_clock(hour)?)
+    given.metrics.table_ns[0] = 5
+    given
+}
+
+priv fn PROVINCES() -> u64 { std.arena.Ordinal.index(record.tables.Table.Provinces) }
+
+priv fn a_writer() -> FrameWriter {
+    let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
+    spooled[0] = true
+    spooled[PROVINCES()] = true
+    FrameWriter.new(spooled)
+}
+
+/// Makes a frame and commits it. `before` are the provinces of the hour before, `after` those of this one.
+priv fn write(mut frames: FrameWriter, move given: HourGiven, restarts: bool, before: Option<Vec<record.tables.domains.world.ProvinceRow>>, after: Vec<record.tables.domains.world.ProvinceRow>) -> FrameMade fails { Refused } {
+    let old: Vec<record.tables.domains.world.ProvinceRow> = if before is .Some(rows) { rows.clone() } else { [] }
+    let made = frames.make(move given, restarts, { table, _ => .Ok(if table == .Provinces && before.is_some() { .Some(record.tables.TableRows.Provinces(after.clone())) } else { .None }) }) { table, rows, mut out =>
+        if table == .Clock { try put_clock(rows, mut out) } else { try record.rows.put_changes_from(after, old, mut out) }
+    }?
+    frames.commit(made)?
+    made
+}
+
+/// A clock whose hour is another one than the hour before.
+priv fn put_clock(rows: record.tables.TableRows, mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    let .Clock(now) = rows else { return false }
+    let before = now[0].clone()
+    before.hour = now[0].hour - 1
+    record.rows.put_changes_from(now, [before], mut out)?
+}
+
+test "frames read back as the hours they were made from" {
+    let frames = a_writer()
+    let decoder = FrameDecoder.new(.None)
+    let sizes: Vec<u64> = []
+    let before: Option<Vec<record.tables.domains.world.ProvinceRow>> = .None
+    for hour in HOUR..HOUR + 60 {
+        let given = nothing_recorded(hour)?
+        let rows = provinces(hour)?
+        let way = (hour - HOUR) % 6
+        let restarts = hour == HOUR + 20
+        given.tables[PROVINCES()] = if way == 5 { .Unavailable { reason: "a reason" } } else if before is .Some(old) && !restarts { told_since(hour, way, rows, old) } else { .Whole(.Provinces(rows)) }
+        let made = write(mut frames, move given, restarts, before, provinces(hour)?)?
+        assert made.not_taken.is_empty() && made.is_keyframe == (hour == HOUR || restarts)
+        sizes.push(made.bytes.len())
+        decoder.advance(made.bytes.view_of()[PREFIX..])?
+        assert decoder.head is .Some(head) && head.hour == hour && head.is_keyframe == made.is_keyframe
+        let view = decoder.view(.Provinces)
+        if way == 5 { assert view is .Unavailable { reason } && reason == "a reason" } else { assert view is .Rows(.Provinces(held)) && held == provinces(hour)? }
+        before = if way == 5 { .None } else { .Some(provinces(hour)?) }
+    }
+    assert sizes[1] < sizes[0]
+}
+
+/// The bit of the column `owner`.
+priv const OWNER: u64 = 2
+
+/// The rows of an hour whole, as what changed, or as rows that leave out the columns that did not.
+priv fn told_since(hour: i32, way: i32, move rows: Vec<record.tables.domains.world.ProvinceRow>, old: [record.tables.domains.world.ProvinceRow]) -> TableGiven {
+    if way == 1 { return .Whole(.Provinces(rows)) }
+    let changes = record.rows.changed_rows(rows, old)
+    let told: Vec<record.tables.domains.world.ProvinceRow> = []
+    let kept: Vec<u64> = []
+    for change in changes.changed {
+        let row = rows[change.row].clone()
+        if way == 3 && change.before.is_some() {
+            // Nobody may look at what stands there.
+            if change.columns & OWNER == 0 { row.owner = 77 }
+            kept.push(~change.columns & record.rows.all_columns<record.tables.domains.world.ProvinceRow>())
+        } else { kept.push(0) }
+        told.push(row)
+    }
+    if way != 3 { kept = [] }
+    .Changed { since: hour - 1, rows: .Provinces(told), gone: changes.gone.clone(), kept }
+}
+
+test "a table that can't be written costs only itself" {
+    let frames = a_writer()
+    let _ = write(mut frames, nothing_recorded(HOUR)?, false, .None, [])?
+    let given = nothing_recorded(HOUR + 1)?
+    // Nobody holds the rest of it.
+    given.tables[PROVINCES()] = .Changed { since: HOUR, rows: .Provinces(provinces(HOUR + 1)?), gone: [], kept: [] }
+    let made = write(mut frames, move given, false, .None, [])?
+    assert made.not_taken == [(record.tables.Table.Provinces, "a table is given in part and nobody holds the rest")] && made.given.tables[PROVINCES()] is .Unavailable { .. }
+    let decoder = FrameDecoder.new(.Some([record.tables.Table.Provinces]))
+    let first = a_writer()
+    let whole = nothing_recorded(HOUR)?
+    whole.tables[PROVINCES()] = .Unavailable { reason: "another reason" }
+    decoder.advance(write(mut first, move whole, false, .None, [])?.bytes.view_of()[PREFIX..])?
+    assert decoder.view(.Provinces) is .Unavailable { reason } && reason == "another reason" && decoder.view(.Clock) is .NotAsked
+    assert (try write(mut frames, nothing_recorded(HOUR + 1)?, false, .None, [])) is .Err(Refused { why }) && why == "frame hour did not advance on its branch"
+}
+
+test "a frame that needs no other comes at the beginning, on a new branch and once in a while" {
+    let frames = a_writer()
+    assert frames.needs_keyframe(7, HOUR, false) && frames.last().is_none()
+    let _ = write(mut frames, nothing_recorded(HOUR)?, false, .None, [])?
+    assert !frames.needs_keyframe(7, HOUR + 1, false) && frames.needs_keyframe(8, HOUR + 1, false) && frames.needs_keyframe(7, HOUR + 1, true)
+    assert !frames.needs_keyframe(7, HOUR + 719, false) && frames.needs_keyframe(7, HOUR + 720, false) && frames.last() == .Some((7, HOUR))
+    assert frames.is_spooled(.Provinces) && !frames.is_spooled(.Campaign)
+    // A table that stayed as it was stands whole in it.
+    let given = nothing_recorded(HOUR + 1)?
+    given.tables[PROVINCES()] = .Whole(.Provinces(provinces(HOUR + 1)?))
+    let _ = write(mut frames, move given, false, .None, [])?
+    let late = nothing_recorded(HOUR + 720)?
+    late.tables[PROVINCES()] = .Same { since: HOUR + 1 }
+    let made = write(mut frames, move late, false, .Some(provinces(HOUR + 1)?), provinces(HOUR + 1)?)?
+    let decoder = FrameDecoder.new(.None)
+    decoder.advance(made.bytes.view_of()[PREFIX..])?
+    assert made.is_keyframe && decoder.view(.Provinces) is .Rows(.Provinces(held)) && held == provinces(HOUR + 1)?
+    // One that changed as well, and it still says what changed.
+    let changed = nothing_recorded(HOUR + 721)?
+    let rows = provinces(HOUR + 2)?
+    changed.tables[PROVINCES()] = told_since(HOUR + 721, 2, rows.clone(), provinces(HOUR + 1)?)
+    frames.keyframe_hour = .Some(HOUR)
+    let last = write(mut frames, move changed, false, .Some(provinces(HOUR + 1)?), rows)?
+    decoder.advance(last.bytes.view_of()[PREFIX..])?
+    assert last.is_keyframe && last.is_compared(.Provinces) && decoder.view(.Provinces) is .Rows(.Provinces(held)) && held == provinces(HOUR + 2)?
+}
+
+test "damaged frames are refused or read, and never end the program" {
+    let writer = a_writer()
+    let frames: Vec<Vec<u8>> = []
+    let before: Option<Vec<record.tables.domains.world.ProvinceRow>> = .None
+    for hour in HOUR..HOUR + 3 {
+        let given = nothing_recorded(hour)?
+        given.tables[PROVINCES()] = .Whole(.Provinces(provinces(hour)?))
+        frames.push(write(mut writer, move given, false, before, provinces(hour)?)?.bytes.view_of()[PREFIX..].to_vec())
+        before = .Some(provinces(hour)?)
+    }
+    let refused_count: u64 = 0
+    for frame in 0..frames.len() {
+        let head = 38 + 8 * 500
+        for at in 0..frames[frame].len() {
+            if at > 30 && at < head { continue }
+            let decoder = FrameDecoder.new(.None)
+            for earlier in 0..frame { decoder.advance(frames[earlier])? }
+            let wrong = frames[frame].clone()
+            wrong[at] ^= 0x55
+            if (try decoder.advance(wrong)) is .Err(_) {
+                refused_count += 1
+                assert decoder.head.is_none()
+            }
+            let shorter = FrameDecoder.new(.None)
+            assert (try shorter.advance(frames[frame][..at])) is .Err(_)
+        }
+    }
+    assert refused_count > 100
+}
