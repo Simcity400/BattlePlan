@@ -1,0 +1,507 @@
+/// Charts over time: lines, stacked layers and shares from hour to hour, bars by month, and small charts side by side. This file
+/// has what a view says of a chart and what is recorded for it.
+namespace widget.chart
+
+@derive(Copy, Eq)
+pub enum Form { Lines, Stacked, Share }
+/// How much of it is shown at first: all, or so many hours up to the last.
+@derive(Copy, Eq)
+pub enum Reach { All, Trailing(u32) }
+/// `Comparison` and `Ceiling` belong to the `Primary` line of the same colour. `Tail`: what is left beside those that are named.
+/// `Part`: what the line before it is made of, for charts side by side.
+@derive(Copy, Eq)
+pub enum Role { Primary, Comparison, Ceiling, Tail, Part }
+/// A bar for each month. `folds`: stretches without a reading take little room. `yearly`: a bar for each year, which opens into
+/// its months. `quiet`: months of which it is known that nothing happened in them.
+@derive(Copy, Eq)
+pub struct Months { pub folds: bool = false, pub yearly: bool = false, pub quiet: Option<(i32, i32)> = .None }
+/// The ends of the upright axis, where they do not follow the figures. `full`: what the whole is.
+@derive(Eq, Default)
+pub struct AxisRule { pub min: Option<value.number.Fixed> = .None, pub max: Option<value.number.Fixed> = .None, pub full: Option<value.number.Fixed> = .None }
+/// Something more that the hover card says.
+@derive(Eq)
+pub struct FactSpec { pub label: str, pub format: value.format.Format }
+/// A stretch of the upright axis that has a name.
+@derive(Eq)
+pub struct RangeBand { pub min: value.number.Fixed, pub max: value.number.Fixed, pub label: Option<str> = .None, pub paint: Option<widget.core.Paint> = .None }
+@derive(Eq)
+pub struct Threshold { pub at: value.number.Fixed, pub label: Option<str> = .None, pub paint: Option<widget.core.Paint> = .None }
+/// The fact of a line that says how many things were counted, and their words for one and for many.
+@derive(Eq)
+pub struct SampleCount { pub label: str, pub one: str, pub many: str }
+
+/// All that is said of a chart besides its lines.
+@derive(Eq)
+pub struct ChartSpec {
+    pub form: Form
+    /// What the figures are, and how they are written.
+    pub measure: str
+    pub format: value.format.Format
+    pub unit: Option<str> = .None
+    /// More is better and less is worse, and said so.
+    pub balance: bool = false
+    /// From one reading to the next the line stays level and then steps.
+    pub steps: bool = false
+    pub reach: Reach = .All
+    pub axis: AxisRule = AxisRule {}
+    pub end_labels: bool = true
+    pub log: bool = false
+    pub legend: bool = false
+    /// The ground below lines is filled.
+    pub area: bool = false
+    /// Every line has a small chart of its own, made of its parts.
+    pub split: bool = false
+    pub followed: Option<value.RowKey> = .None
+    pub emphasis: bool = true
+    /// The first hour that is shown, if not the first of the lines.
+    pub first: Option<i32> = .None
+    /// Hours of which only a summary is known, in order.
+    pub partly: Vec<(i32, i32)> = []
+    pub empty: Option<value.body.Empty> = .None
+    pub bands: Vec<RangeBand> = []
+    pub thresholds: Vec<Threshold> = []
+    pub facts: Vec<FactSpec> = []
+    pub sample: Option<SampleCount> = .None
+    pub months: Option<Months> = .None
+    /// Markers are lines across the plot with their names above it.
+    pub ruled: bool = false
+    /// Recorded colours are toned down.
+    pub soft: bool = false
+    pub placed: widget.core.LegendAt = .Top
+    pub hidden: Vec<str> = []
+    /// What a click on an hour opens.
+    pub point: Option<widget.core.Sibling> = .None
+    /// The fact that stands above the plot.
+    pub headline: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct ChartLine { pub key: value.RowKey, pub name: value.Value<value.Text>, pub paint: widget.core.Paint, pub art: Option<value.Art> = .None, pub role: Role = .Primary }
+/// Why hours are dark. The first two are drawn as a gap; the others are known to hold no reading.
+@derive(Copy, Eq)
+pub enum Darkness { Gap, Varies, Blind, Load }
+pub fn Darkness.is_gap(kind: Darkness) -> bool { kind is .Gap | .Varies }
+/// Dark hours, both ends included, or up to the last hour there is.
+@derive(Eq)
+pub struct DarkSpan { pub first: i32, pub last: Option<i32>, pub kind: Darkness, pub reason: value.Reason }
+/// The names the gaps have in the Rust app: in keys of places and for scripts.
+pub fn DarkSpan.name(span: DarkSpan) -> str { "gap:${span.first}" }
+@derive(Eq)
+pub struct ChartMarker { pub key: value.RowKey, pub hour: i32, pub title: value.Value<value.Text>, pub detail: Option<value.Value<value.Text>> = .None, pub art: Option<value.Art> = .None, pub paint: Option<widget.core.Paint> = .None }
+
+/// Hours before the readings that are known as summaries only: steps of 2^`shift` hours from `first` on, and what the line holds
+/// where they end.
+pub struct DraftWindow { pub shift: u32, pub first: i32, pub sums: Vec<value.series.Summary>, pub exact: Option<value.series.Extents>, pub enter: Option<(i32, value.Value<value.number.Fixed>)> }
+pub struct DraftLine { pub line: ChartLine, pub readings: Vec<(i32, value.Value<value.number.Fixed>)>, pub window: Option<DraftWindow> = .None }
+/// The readings of `ChartSpec.facts[fact]` for the line at this place, or for the whole chart.
+pub struct DraftFact { pub line: Option<u64>, pub fact: u64, pub readings: Vec<(i32, value.Value<value.number.Fixed>)> }
+/// What a view gives: hours from `origin` to `hour`, both included.
+pub struct ChartDraft { pub origin: i32, pub hour: i32, pub spec: ChartSpec, pub lines: Vec<DraftLine>, pub markers: Vec<ChartMarker> = [], pub gaps: Vec<DarkSpan> = [], pub marker_gaps: Vec<DarkSpan> = [], pub facts: Vec<DraftFact> = [] }
+
+/// A chart as it was recorded up to one hour.
+///
+/// `history` names all that its lines, their gaps and the hours known in part hold: another stamp for anything else. A chart that
+/// only goes on with later hours keeps it, so that what is drawn of the hours before stays as it is.
+pub struct TimeChart {
+    pub spec: ChartSpec
+    pub history: draw.marks.Stamp
+    pub lines: Vec<ChartLine>
+    pub markers: Vec<ChartMarker>
+    pub gaps: Vec<DarkSpan>
+    pub marker_gaps: Vec<DarkSpan>
+    priv series: value.series.Series
+    priv facts: value.series.Series
+    /// The places of the markers by their hours.
+    priv marked: Vec<u64>
+}
+
+/// Why it cannot be drawn. `line` says where.
+@derive(Eq)
+pub struct ChartRefused { pub why: str, pub line: Option<value.RowKey> = .None }
+priv fn refused_at(why: str, key: value.RowKey) -> ChartRefused { ChartRefused { why: why.clone(), line: .Some(key.clone()) } }
+priv fn series_refused(error: value.series.Error) -> ChartRefused { ChartRefused { why: "$error" } }
+priv fn quoted(key: value.RowKey) -> str { game.text.quoted(key.text) }
+priv fn check_spans(spans: [DarkSpan], what: str) fails { ChartRefused } {
+    for i in 0..spans.len() {
+        let span = spans[i]
+        if span.last is .Some(last) { if last < span.first { fail ChartRefused { why: "a recording gap starting at hour ${span.first} ends before it, at hour $last" } } }
+        if i == 0 { continue }
+        let is_after = if spans[i - 1].last is .Some(before) { span.first > before } else { false }
+        if !is_after { fail ChartRefused { why: "the chart's $what do not have the chart's columns" } }
+    }
+}
+priv fn is_a_share(figure: value.Value<value.number.Fixed>) -> bool { if figure.figure() is .Some(x) { !x.is_negative() && !(x > value.number.Fixed.integer(1)) } else { true } }
+/// Readings in the order of their hours, each hour once.
+priv fn in_order(readings: [(i32, value.Value<value.number.Fixed>)], key: value.RowKey) -> Vec<u64> fails { ChartRefused } {
+    let order = [i for i in 0..readings.len()]
+    order.sort_by_key({ i => readings[i].0 })
+    for i in 1..order.len() { if readings[order[i - 1]].0 == readings[order[i]].0 { fail refused_at("series ${quoted(key)} has two readings at hour ${readings[order[i]].0}", key) } }
+    order
+}
+/// The name under which a fact is kept.
+priv fn fact_key(line: str, fact: u64) -> value.RowKey { value.RowKey.of("$line\u{1f}$fact") }
+
+/// Makes a chart, or says what is wrong with it. `history`: see `TimeChart`.
+pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeChart fails { ChartRefused } {
+    let spec = draft.spec.clone()
+    if spec.months is .Some(_) {
+        if !(spec.form is .Stacked) { fail ChartRefused { why: "month bars stack their lines, so a month chart is a stacked chart" } }
+        if !draft.markers.is_empty() { fail ChartRefused { why: "month bars carry no markers" } }
+    }
+    let seen: Set<str> = Set.new()
+    for own in draft.lines { if !seen.insert(own.line.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.line.key)}", own.line.key) } }
+    seen = Set.new()
+    for own in draft.markers { if !seen.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) } }
+    check_spans(draft.gaps, "gaps")?
+    check_spans(draft.marker_gaps, "marker_gaps")?
+
+    let series = value.series.Series.new(draft.origin, draft.hour) catch { error => fail series_refused(error) }
+    let facts = value.series.Series.new(draft.origin, draft.hour) catch { error => fail series_refused(error) }
+    let lines: Vec<ChartLine> = []
+    for own in draft.lines {
+        let key = own.line.key
+        let at: u64 = 0
+        if own.window is .Some(window) {
+            at = series.add_window(key, window.shift, window.first, window.sums.clone(), window.exact.clone(), window.enter) catch { error => fail series_refused(error) }
+        } else { at = series.add_line(key) catch { error => fail series_refused(error) } }
+        let order = in_order(own.readings, key)?
+        for i in order {
+            let reading = own.readings[i]
+            if spec.format is .Share && !is_a_share(reading.1) { fail refused_at("series ${quoted(key)} has a reading at hour ${reading.0} that a share cannot show: a share lies between zero and one", key) }
+            if span_at(draft.gaps, reading.0) is .Some(_) && !reading.1.is_absent() { fail refused_at("series ${quoted(key)} has a reading at hour ${reading.0}, inside a recording gap", key) }
+            if pair_at(spec.partly, reading.0) is .Some(_) { fail refused_at("series ${quoted(key)} has a reading at hour ${reading.0}, inside hours the chart holds as one partly recorded summary; such hours hold no hourly reading", key) }
+            series.record(at, reading.0, reading.1) catch { error => fail series_refused(error) }
+        }
+        lines.push(own.line.clone())
+    }
+    for own in draft.facts {
+        if own.fact >= spec.facts.len() { fail ChartRefused { why: "the chart's facts do not have the chart's columns" } }
+        let name: str = ""
+        if own.line is .Some(line) {
+            if line >= lines.len() { fail ChartRefused { why: "the chart's facts do not have the chart's columns" } }
+            name = lines[line].key.text.clone()
+        }
+        let key = fact_key(name, own.fact)
+        let at = facts.add_line(key) catch { error => fail series_refused(error) }
+        let order = in_order(own.readings, key)?
+        for i in order { facts.record(at, own.readings[i].0, own.readings[i].1) catch { error => fail series_refused(error) } }
+    }
+    series.finish()
+    facts.finish()
+    let marked = [i for i in 0..draft.markers.len()]
+    let markers = draft.markers.clone()
+    marked.sort_by_key({ i => markers[i].hour })
+    TimeChart { spec, history, lines, markers, gaps: draft.gaps.clone(), marker_gaps: draft.marker_gaps.clone(), series, facts, marked }
+}
+
+pub fn TimeChart.hour(c: TimeChart) -> i32 { c.series.hour() }
+pub fn TimeChart.origin(c: TimeChart) -> i32 { c.series.origin() }
+/// How many hours it has.
+pub fn TimeChart.covered(c: TimeChart) -> u64 { c.series.covered() }
+pub fn TimeChart.offset(c: TimeChart, hour: i32) -> Option<u64> { c.series.offset(hour) }
+pub fn TimeChart.hour_of(c: TimeChart, at: u64) -> i32 { c.series.hour_of(at) }
+/// The first hour that is shown.
+pub fn TimeChart.first(c: TimeChart) -> i32 { if c.spec.first is .Some(first) { std.num.max(c.origin(), std.num.min(first, std.num.max(c.hour(), c.origin()))) } else { c.origin() } }
+/// The coarsest step of the hours that are known as summaries only.
+pub fn TimeChart.floor(c: TimeChart) -> u32 { c.series.shift() }
+pub fn TimeChart.position(c: TimeChart, key: value.RowKey) -> Option<u64> { c.series.position(key) }
+pub fn hides(hidden: [str], id: str) -> bool { for own in hidden { if own == id { return true } }; false }
+pub fn TimeChart.is_hidden(c: TimeChart, line: u64) -> bool { hides(c.spec.hidden, c.lines[line].key.text) }
+/// The lines that the legend does not hide.
+pub fn TimeChart.visible(c: TimeChart) -> Vec<u64> { [i for i in 0..c.lines.len() if !c.is_hidden(i)] }
+pub fn TimeChart.has_parts(c: TimeChart) -> bool { for line in c.lines { if line.role is .Part { return true } }; false }
+/// What the line is made of.
+pub fn TimeChart.parts_of(c: TimeChart, line: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in line + 1..c.lines.len() { if !(c.lines[i].role is .Part) { break }; out.push(i) }
+    out
+}
+
+/// The last span that begins at this hour or before it.
+priv fn begun(spans: [DarkSpan], hour: i32) -> Option<u64> {
+    let (low, high) = (0u64, spans.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if spans[middle].first <= hour { low = middle + 1 } else { high = middle }
+    }
+    if low > 0 { .Some(low - 1) } else { .None }
+}
+priv fn span_at(spans: [DarkSpan], hour: i32) -> Option<u64> {
+    let .Some(i) = begun(spans, hour) else { return .None }
+    if spans[i].last is .Some(last) { if hour > last { return .None } }
+    .Some(i)
+}
+priv fn begun_pair(spans: [(i32, i32)], hour: i32) -> Option<u64> {
+    let (low, high) = (0u64, spans.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if spans[middle].0 <= hour { low = middle + 1 } else { high = middle }
+    }
+    if low > 0 { .Some(low - 1) } else { .None }
+}
+priv fn pair_at(spans: [(i32, i32)], hour: i32) -> Option<(i32, i32)> {
+    let .Some(i) = begun_pair(spans, hour) else { return .None }
+    if hour <= spans[i].1 { .Some(spans[i]) } else { .None }
+}
+/// The dark hours around an hour.
+pub fn TimeChart.dark_at(c: TimeChart, hour: i32) -> Option<view DarkSpan> { if span_at(c.gaps, hour) is .Some(i) { .Some(c.gaps[i]) } else { .None } }
+/// Whether all these hours are recorded, both included.
+pub fn TimeChart.is_known(c: TimeChart, low: i32, high: i32) -> bool {
+    if begun(c.gaps, high) is .Some(i) { if (c.gaps[i].last ?? std.i32.MAX) >= low { return false } }
+    if begun_pair(c.spec.partly, high) is .Some(i) { if c.spec.partly[i].1 >= low { return false } }
+    true
+}
+/// Whether any of the hours from `low` to before `high` are dark, and whether all are. Counted from the first hour.
+pub fn TimeChart.darkness_over(c: TimeChart, low: u64, high: u64) -> (bool, bool) {
+    let a = c.hour_of(low).to_i64()
+    let z = std.num.min(c.hour_of(std.num.max(high.saturating_sub(1), low)), c.hour())
+    let .Some(last_begun) = begun(c.gaps, z) else { return (false, false) }
+    let i = last_begun
+    let (any, open) = (false, z.to_i64() + 1)
+    loop {
+        let span = c.gaps[i]
+        let last = if span.last is .Some(own) { own.to_i64() } else { std.i64.MAX }
+        if last < a { break }
+        any = true
+        if last.saturating_add(1) < open { break }
+        open = span.first.to_i64()
+        if i == 0 || open <= a { break }
+        i -= 1
+    }
+    (any, open <= a)
+}
+
+/// What a line holds at an hour. `At` and `Listed`: since `hour`, the second without a figure. `Absent`: not there, since an hour
+/// between these two. `Held`: the hour is known only as part of a stretch.
+@derive(Eq)
+pub enum Answer {
+    At { hour: i32, figure: value.Value<value.number.Fixed> }
+    Listed { hour: i32, figure: value.Value<value.number.Fixed> }
+    Absent { onset: (i32, i32), reason: value.Reason }
+    Dark { first: i32, last: i32, kind: Darkness, reason: value.Reason }
+    Held { first: i32, last: i32, sum: value.series.Summary, exact: Option<(value.number.Fixed, value.number.Fixed)>, partly: bool }
+}
+pub const NOT_LISTED: str = "This line was not recorded at this hour."
+pub const NO_NAME: str = "This recording does not hold this name."
+
+/// Something that went before an hour, and what ended since then.
+priv fn TimeChart.onset(c: TimeChart, from: i32, until: i32, hour: i32) -> (i32, i32) {
+    let (low, high) = (from, until)
+    if begun(c.gaps, hour) is .Some(i) { if c.gaps[i].last is .Some(end) { if end < hour {
+        low = std.num.max(low, end.saturating_add(1))
+        high = std.num.max(high, end.saturating_add(1))
+    } } }
+    if begun_pair(c.spec.partly, hour) is .Some(i) {
+        let own = c.spec.partly[i]
+        if own.1 < hour {
+            low = std.num.max(low, own.0.saturating_add(1))
+            high = std.num.max(high, own.1.saturating_add(1))
+        }
+    }
+    let first = c.first()
+    let last = std.num.max(first, std.num.min(high, hour))
+    (std.num.max(first, std.num.min(low, last)), last)
+}
+/// Between which hours the last figure of the summaries may have ended.
+priv fn TimeChart.listed_in(c: TimeChart, history: value.series.History) -> (i32, i32) {
+    let first = (c.first(), c.first())
+    let .Some(window) = history.window() else { return first }
+    let sums = window.sums()
+    let i = sums.len()
+    while i > 0 {
+        i -= 1
+        if sums[i].flags & (value.series.VALUE | value.series.MISSING) == 0 { continue }
+        let (b, shift) = (window.first() + i, window.shift().to_u64())
+        return (c.hour_of(b << shift).saturating_add(1), c.hour_of((b + 1) << shift))
+    }
+    first
+}
+pub fn TimeChart.answer(c: TimeChart, line: u64, hour: i32) -> Option<Answer> {
+    if hour < c.first() || hour > c.hour() { return .None }
+    if c.dark_at(hour) is .Some(span) { return .Some(.Dark { first: std.num.max(span.first, c.first()), last: std.num.min(span.last ?? c.hour(), c.hour()), kind: span.kind, reason: span.reason.clone() }) }
+    let .Some(at) = c.offset(hour) else { return .None }
+    let history = c.series.lines()[line].history
+    let partly = pair_at(c.spec.partly, hour)
+    if history.window() is .Some(window) { if at < window.end() {
+        let shift = window.shift().to_u64()
+        let b = at >> shift
+        if b < window.first() { return .None }
+        let i = b - window.first()
+        let first = std.num.max(c.hour_of(b << shift), c.first())
+        let last = std.num.min(c.hour_of(((b + 1) << shift) - 1), c.hour())
+        return .Some(.Held { first, last, sum: window.sums()[i], exact: window.extent(i), partly: partly is .Some(_) })
+    } }
+    let point = history.at(at)
+    if partly is .Some(own) {
+        let exact: Option<(value.number.Fixed, value.number.Fixed)> = .None
+        let reading: Option<value.series.Reading> = .None
+        if point is .Some(held) {
+            reading = .Some(held.reading)
+            if held.reading is .Figure { x, .. } { exact = .Some((x, x)) }
+        }
+        return .Some(.Held { first: std.num.max(own.0, c.first()), last: std.num.min(own.1, c.hour()), sum: value.series.Summary.held(reading), exact, partly: true })
+    }
+    let .Some(held) = point else {
+        let since = c.listed_in(history)
+        return .Some(.Absent { onset: c.onset(since.0, since.1, hour), reason: value.Reason.of(NOT_LISTED) })
+    }
+    let since = c.hour_of(held.at.to_u64())
+    let figure = c.series.value(held.reading)
+    if figure is .Absent { gap, reason } {
+        if !(gap is .NotApplicable) { return .Some(.Listed { hour: since, figure }) }
+        let is_held = if history.window() is .Some(window) { held.at.to_u64() < window.end() } else { false }
+        let from = if is_held { c.listed_in(history) } else { (since, since) }
+        return .Some(.Absent { onset: c.onset(from.0, from.1, hour), reason: reason.clone() })
+    }
+    .Some(.At { hour: since, figure })
+}
+/// Whether only a summary is known of an hour.
+pub fn TimeChart.is_summarised(c: TimeChart, hour: i32) -> bool {
+    if hour < c.first() || hour > c.hour() || c.spec.months is .Some(_) || c.dark_at(hour) is .Some(_) { return false }
+    let .Some(at) = c.offset(hour) else { return false }
+    if pair_at(c.spec.partly, hour) is .Some(_) { return true }
+    for line in c.series.lines() { if line.history.window() is .Some(window) { if at < window.end() { return true } } }
+    false
+}
+/// The facts of a line at an hour, or those of the whole chart, by their places in the spec.
+pub fn TimeChart.facts_at(c: TimeChart, line: Option<u64>, hour: i32) -> Vec<(u64, value.Value<value.number.Fixed>)> {
+    let out: Vec<(u64, value.Value<value.number.Fixed>)> = []
+    if c.spec.facts.is_empty() || c.dark_at(hour) is .Some(_) || pair_at(c.spec.partly, hour) is .Some(_) { return out }
+    let name: str = if line is .Some(i) { c.lines[i].key.text.clone() } else { "" }
+    for k in 0..c.spec.facts.len() {
+        let .Some(held) = c.facts.value_at(fact_key(name, k), hour) else { continue }
+        if held.1 is .Absent { gap: .NotApplicable, .. } { continue }
+        out.push((k, held.1.clone()))
+    }
+    out
+}
+
+/// The next hour at which something about the line may be another.
+priv fn TimeChart.next_boundary(c: TimeChart, history: value.series.History, from: i32) -> Option<i32> {
+    let first = c.first()
+    if from < first { return .Some(first) }
+    let .Some(at) = c.offset(from) else { return .None }
+    let best: Option<i32> = .None
+    if history.after(at) is .Some(point) { best = .Some(c.hour_of(point.at.to_u64())) }
+    let now = begun(c.gaps, from)
+    let next: u64 = if now is .Some(i) { i + 1 } else { 0 }
+    if next < c.gaps.len() { best = nearer(best, .Some(c.gaps[next].first), from) }
+    if now is .Some(i) { best = nearer(best, hour_after(c.gaps[i].last), from) }
+    let spans = c.spec.partly
+    let begun_now = begun_pair(spans, from)
+    next = if begun_now is .Some(i) { i + 1 } else { 0 }
+    if next < spans.len() { best = nearer(best, .Some(spans[next].0), from) }
+    if begun_now is .Some(i) { best = nearer(best, hour_after(.Some(spans[i].1)), from) }
+    if history.window() is .Some(window) { if at < window.end() {
+        let shift = window.shift().to_u64()
+        best = nearer(best, .Some(c.hour_of(((at >> shift) + 1) << shift)), from)
+    } }
+    best
+}
+priv fn hour_after(hour: Option<i32>) -> Option<i32> { if hour is .Some(own) { if own < std.i32.MAX { return .Some(own + 1) } }; .None }
+priv fn nearer(best: Option<i32>, other: Option<i32>, from: i32) -> Option<i32> {
+    let .Some(own) = other else { return best }
+    if own <= from { return best }
+    if best is .Some(held) { .Some(std.num.min(held, own)) } else { other }
+}
+/// The last one before an hour.
+priv fn TimeChart.previous_boundary(c: TimeChart, history: value.series.History, before: i32) -> Option<i32> {
+    let first = c.first()
+    if before <= first { return .None }
+    let back = std.num.min(before, c.hour().saturating_add(1)) - 1
+    let .Some(at) = c.offset(back) else { return .None }
+    let best = first
+    if history.before(at + 1) is .Some(point) { best = later(best, .Some(c.hour_of(point.at.to_u64())), back) }
+    if begun(c.gaps, back) is .Some(i) {
+        best = later(best, .Some(c.gaps[i].first), back)
+        best = later(best, hour_after(c.gaps[i].last), back)
+    }
+    if begun_pair(c.spec.partly, back) is .Some(i) {
+        best = later(best, .Some(c.spec.partly[i].0), back)
+        best = later(best, hour_after(.Some(c.spec.partly[i].1)), back)
+    }
+    if history.window() is .Some(window) {
+        let shift = window.shift().to_u64()
+        best = later(best, .Some(c.hour_of(if at < window.end() { at >> shift << shift } else { window.end() })), back)
+    }
+    .Some(best)
+}
+priv fn later(best: i32, other: Option<i32>, back: i32) -> i32 { if other is .Some(own) { if own <= back { return std.num.max(best, own) } }; best }
+/// The next hour, or the last one before `from`, at which the line holds something else.
+pub fn TimeChart.change_hour(c: TimeChart, line: u64, from: i32, forward: bool) -> Option<i32> {
+    let history = c.series.lines()[line].history
+    let (first, last, at) = (c.first(), c.hour(), from)
+    loop {
+        let found = if forward { c.next_boundary(history, at) } else { c.previous_boundary(history, at) }
+        let .Some(own) = found else { return .None }
+        if own < first || own > last { return .None }
+        if own == first || c.answer(line, own) != c.answer(line, own - 1) { return .Some(own) }
+        at = own
+    }
+}
+priv fn has_figure(answer: Option<Answer>) -> bool {
+    let .Some(own) = answer else { return false }
+    match own { .At { .. } => true, .Held { sum, .. } => sum.has_value(), _ => false }
+}
+/// Whether the line has a figure at any of these hours.
+pub fn TimeChart.shows(c: TimeChart, line: u64, low: i32, high: i32) -> bool {
+    let at = std.num.max(low, c.first())
+    if has_figure(c.answer(line, at)) { return true }
+    while c.change_hour(line, at, true) is .Some(next) {
+        if next > high { return false }
+        if has_figure(c.answer(line, next)) { return true }
+        at = next
+    }
+    false
+}
+
+/// What the layers of a stack come to together.
+@derive(Copy, Eq)
+pub enum Composition { Exact, Dark, Partial, Missing, Negative, Nothing }
+/// Where a stretch ends, if it ends with a figure.
+pub fn ending(sum: value.series.Summary) -> Option<f32> { if sum.has_value() && !sum.breaks_after() { .Some(sum.last) } else { .None } }
+pub fn composition(column: [value.series.Summary], share: bool, known: bool) -> Option<Composition> {
+    let (any, missing, partial, negative, valued) = (false, false, false, false, false)
+    let sum: f64 = 0.0
+    for own in column {
+        if !own.is_empty() { any = true }
+        if own.is_missing() { missing = true }
+        if own.is_partial() { partial = true }
+        let .Some(x) = ending(own) else { continue }
+        valued = true
+        if x < 0.0 { negative = true }
+        sum += x.to_f64()
+    }
+    if !known && any { return .Some(.Dark) }
+    if missing { return .Some(.Missing) }
+    if partial { return .Some(.Partial) }
+    if share && negative { return .Some(.Negative) }
+    if share && valued && sum <= 0.0 { return .Some(.Nothing) }
+    if valued { .Some(.Exact) } else { .None }
+}
+/// What the layers come to at an hour of which only a summary is known.
+pub fn TimeChart.held_column(c: TimeChart, hour: i32) -> Option<Composition> {
+    let breaks = value.series.BREAK_BEFORE | value.series.BREAK_AFTER
+    let span: Option<(i32, i32)> = .None
+    let column: Vec<value.series.Summary> = []
+    for line in c.visible() {
+        if !(c.spec.form is .Lines) && c.lines[line].role is .Ceiling { continue }
+        let .Some(own) = c.answer(line, hour) else { return .None }
+        match own {
+            .Held { first, last, sum, .. } => {
+                if span is .None { span = .Some((first, last)) }
+                column.push(sum)
+            }
+            .At { figure, .. } => {
+                let y: f32 = if figure.figure() is .Some(x) { x.plotted() } else { 0.0 }
+                let kind = if figure is .Part { .. } { value.series.PARTIAL } else { value.series.EXACT }
+                column.push(value.series.Summary { first: y, last: y, min: y, max: y, partial_min: y, partial_max: y, flags: value.series.VALUE | kind })
+            }
+            .Listed { .. } => column.push(value.series.Summary { flags: value.series.MISSING | breaks, ..value.series.Summary.EMPTY })
+            .Absent { .. } => column.push(value.series.Summary { flags: value.series.ABSENT | breaks, ..value.series.Summary.EMPTY })
+            .Dark { .. } => return .Some(.Dark)
+        }
+    }
+    let .Some(own) = span else { return .None }
+    composition(column, c.spec.form is .Share, c.is_known(own.0, own.1))
+}
