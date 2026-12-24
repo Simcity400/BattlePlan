@@ -30,9 +30,10 @@ struct Block {
 }
 /// Where the figures of a line stand: for every step `each` of them, by as much as they are above `low`, from place `from` on in the list
 /// for figures of `width` bytes. `each` is 1 where every step is the same from its first hour to its last, else 4: the first, the last, the
-/// lowest and the highest. `flags_from`: their place among the flags, or `ALIKE` when all steps have `flags`.
+/// lowest and the highest. `flags_from`: their place among the flags, or `ALIKE` when all steps have `flags` and the reason `why`; then
+/// only incomplete figures have extras.
 @derive(Copy)
-struct PackedLine { low: i64, from: u32, width: u8, each: u8, flags: u8, flags_from: u32 }
+struct PackedLine { low: i64, from: u32, width: u8, each: u8, flags: u8, flags_from: u32, why: u32 }
 priv const ALIKE: u32 = 4_294_967_295
 /// What incomplete figures come to, and the first reason given in the step.
 @derive(Copy)
@@ -48,15 +49,15 @@ fn Block.add(mut block: Block, key: u64, sums: [Sum], whys: [u32]) {
     let place = block.keys.len() * block.steps
     let (low, high) = (std.i64.MAX, std.i64.MIN)
     let (each, alike): (u8, bool) = (1, true)
+    for step in 0..sums.len() { alike = alike && sums[step].flags == sums[0].flags && whys[step] == whys[0] }
     for step in 0..sums.len() {
         let sum = sums[step]
         low = std.num.min(std.num.min(low, std.num.min(sum.first, sum.last)), std.num.min(sum.min, sum.max))
         high = std.num.max(std.num.max(high, std.num.max(sum.first, sum.last)), std.num.max(sum.min, sum.max))
         if sum.first != sum.last || sum.first != sum.min || sum.first != sum.max { each = 4 }
-        alike = alike && sum.flags == sums[0].flags
-        if sum.is_partial() || whys[step] != NO_REASON { block.extras.push(Extra { place: (place + step).to_u32(), partial_min: sum.partial_min, partial_max: sum.partial_max, why: whys[step] }) }
+        if sum.is_partial() || (!alike && whys[step] != NO_REASON) { block.extras.push(Extra { place: (place + step).to_u32(), partial_min: sum.partial_min, partial_max: sum.partial_max, why: whys[step] }) }
     }
-    let line = PackedLine { low, from: 0, width: width_of(above(high, low)), each, flags: sums[0].flags, flags_from: if alike { ALIKE } else { block.flags.len().to_u32() } }
+    let line = PackedLine { low, from: 0, width: width_of(above(high, low)), each, flags: sums[0].flags, flags_from: if alike { ALIKE } else { block.flags.len().to_u32() }, why: whys[0] }
     line.from = match line.width { 0 => 0, 1 => block.ones.len(), 2 => block.twos.len(), 4 => block.fours.len(), _ => block.eights.len() }.to_u32()
     for sum in sums {
         block.pack(line, sum.first)
@@ -69,6 +70,11 @@ fn Block.add(mut block: Block, key: u64, sums: [Sum], whys: [u32]) {
     }
     block.keys.push(key)
     block.lines.push(line)
+}
+/// The same for a line that holds one thing, which is no incomplete figure, in every hour.
+fn Block.add_even(mut block: Block, key: u64, sum: Sum, why: u32) {
+    block.keys.push(key)
+    block.lines.push(PackedLine { low: sum.first, from: 0, width: 0, each: 1, flags: sum.flags, flags_from: ALIKE, why })
 }
 @inline
 priv fn above(number: i64, low: i64) -> u64 { number.wrapping_sub(low).to_u64() }
@@ -117,6 +123,7 @@ fn Block.step(block: Block, line: u64, step: u64) -> (Sum, u32) {
         sum.max = block.number(own, at + 3)
     }
     if flags & (value.series.PARTIAL | value.series.MISSING) == 0 { return (sum, NO_REASON) }
+    if own.flags_from == ALIKE && !sum.is_partial() { return (sum, own.why) }
     let place = line * block.steps + step
     let held = block.extras.view_of().partition_point({ extra => extra.place.to_u64() < place })
     if held == block.extras.len() || block.extras[held].place.to_u64() != place { return (sum, NO_REASON) }

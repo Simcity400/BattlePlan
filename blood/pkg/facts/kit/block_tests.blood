@@ -36,6 +36,16 @@ test "a packed block gives back every step of every line, however far its figure
             put.push(steps)
         }
     }
+    // One thing throughout, and one that is not known throughout.
+    for held in [Reading.Value(-7), .Missing(3)] {
+        let (sum, why): (Sum, u32) = (Sum.held(held), if held is .Missing(own) { own } else { NO_REASON })
+        block.add_even(put.len() * 3 + 1, sum, why)
+        put.push([(sum, why) for _ in 0..64])
+        let sums: Vec<Sum> = [sum for _ in 0..64]
+        let whys: Vec<u32> = [why for _ in 0..64]
+        block.add(put.len() * 3 + 1, sums, whys)
+        put.push([(sum, why) for _ in 0..64])
+    }
     let widths: Vec<u8> = [line.width for line in block.lines]
     for width in [0u8, 1, 4, 8] { assert widths.contains(width) }
     for line in 0..put.len() {
