@@ -18,9 +18,15 @@ priv fn FencePool.latest(p: FencePool, c: Context) -> u64 needs { bgpu_hal.Gpu }
 priv fn FencePool.maintain(mut p: FencePool, c: Context) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let latest = try { p.latest(c)? } catch { e => fail lost_error(e) }
     let first = p.free.len()
-    let left: Vec<ActiveFence> = []
-    for a in p.active { if a.value > latest || a.waiters > 0 { left.push(a) } else { p.free.push(a.raw) } }
-    p.active = move left
+    let left: u64 = 0
+    for i in 0..p.active.len() {
+        let a = p.active[i]
+        if a.value > latest || a.waiters > 0 {
+            p.active[left] = a
+            left += 1
+        } else { p.free.push(a.raw) }
+    }
+    p.active.truncate(left)
     if p.free.len() > first {
         try { c.raw.reset_fences(p.free[first..p.free.len()])? } catch { e => fail oom_error(e) }
     }

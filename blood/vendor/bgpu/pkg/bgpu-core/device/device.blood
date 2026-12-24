@@ -19,8 +19,9 @@ fn close_open_device(move open: bgpu_hal.OpenDevice) needs { bgpu_hal.Gpu } {
 }
 
 priv fn close_gear(move g: Gear) needs { bgpu_hal.Gpu, std.Log } {
-    let Gear { hal, queue, encoders, clock, until_idle, instance } = move g
+    let Gear { hal, queue, encoders, clock, until_idle, waiters, instance } = move g
     tell_idle(move until_idle)
+    waiters.drain_with(|move w: bgpu_hal.Waiter| { bgpu_hal.Waiter.close(move w) })
     encoders.drain_with(|move e: bgpu_hal.CommandEncoder| { bgpu_hal.CommandEncoder.close(move e) })
     bgpu_hal.Queue.close(move queue)
     bgpu_hal.Device.close(move hal)
@@ -30,7 +31,7 @@ priv fn close_gear(move g: Gear) needs { bgpu_hal.Gpu, std.Log } {
 
 fn open_device(move open: bgpu_hal.OpenDevice, move facts: Facts, instance: std.sync.Shared<std.sync.Mutex<InstanceState>>) -> Device needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
     let (hal, queue) = bgpu_hal.OpenDevice.into_parts(move open)
-    let gear = Gear { hal: move hal, queue: move queue, encoders: Vec.new_linear(), clock: std.sync.Shared.new_atomic(1u64), until_idle: Vec.new_linear(), instance: instance.share() }
+    let gear = Gear { hal: move hal, queue: move queue, encoders: Vec.new_linear(), clock: std.sync.Shared.new_atomic(1u64), until_idle: Vec.new_linear(), waiters: Vec.new_linear(), instance: instance.share() }
     let state = match move try { new_state(mut gear, move facts)? } {
         .Ok(s) => move s,
         .Err(e) => {
@@ -56,7 +57,7 @@ priv fn new_state(mut g: Gear, move facts: Facts) -> State needs { bgpu_hal.Gpu,
     let buffer_uses = DeviceBufferTracker.new(facts.ordered_buffer_uses)
     let texture_uses = DeviceTextureTracker.new(facts.ordered_texture_uses)
     State {
-        facts: move facts, fence, pending: Pending { encoder: 0 }, internals: Internals {}, buffer_uses: move buffer_uses, texture_uses: move texture_uses,
+        facts: move facts, fence, pending: Pending {}, internals: Internals {}, buffer_uses: move buffer_uses, texture_uses: move texture_uses,
     }
 }
 
@@ -122,13 +123,14 @@ fn Locked.dispose(move x: Locked) needs { bgpu_hal.Gpu, std.Log } {
 priv fn tear_down(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } {
     try { g.queue.wait_for_idle()? } catch { e => { let _ = s.hal_error(e) } }
     if s.pending.is_recording {
-        g.encoders[s.pending.encoder.to_u64()].discard_encoding()
+        g.encoders[s.pending.run.encoder.to_u64()].discard_encoding()
         s.pending.is_recording = false
     }
     s.clock.open.clear()
     s.clock.gone = 0
     retire_submissions(mut s, mut g, u64.MAX)
-    for t in move std.mem.take(mut s.pending.temps) { t.destroy(mut s, mut g) }
+    let temps = std.mem.take(mut s.pending.run.temps)
+    destroy_all(mut temps, mut s, mut g)
     for b in s.pending.staging { g.hal.destroy_buffer(b) }
     free_all(mut s, mut g)
     s.internals.destroy(g)

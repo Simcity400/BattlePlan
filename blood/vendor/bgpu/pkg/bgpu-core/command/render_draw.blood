@@ -8,7 +8,7 @@ priv fn prepare_draw(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgre
     let needs_of = DrawNeeds { family, index_format: p.index_format, lacks_blend_constant: p.lacks_blend_constant, checks_family: true }
     try { check_draw_ready(s, p.state, p.vertex, i, needs_of)? } catch { e => fail RenderPassErrorInner.Draw(move e) }
     p.vertex.refresh(s.render_pipelines.items[i.to_u64()].vertex_steps)
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     if !(family is .DrawMeshTasks) {
         while p.vertex.dirty != 0 {
             let slot = p.vertex.dirty.trailing_zeros()
@@ -36,7 +36,7 @@ priv fn flush_render_groups(mut s: State, mut g: Gear, mut w: Work, mut p: Rende
             try { s.check_group_whole(group)? } catch { e => fail RenderPassErrorInner.DestroyedResource(move e) }
             s.groups.items[group.to_u64()].flushed_in = p.number
         }
-        g.encoders[w.encoder.to_u64()].set_bind_group(s.pipeline_layouts.items[layout.to_u64()].raw, i, s.groups.items[group.to_u64()].raw, p.state.binder.dynamic_offsets(i))
+        g.encoders[w.run.encoder.to_u64()].set_bind_group(s.pipeline_layouts.items[layout.to_u64()].raw, i, s.groups.items[group.to_u64()].raw, p.state.binder.dynamic_offsets(i))
     }
 }
 
@@ -58,7 +58,7 @@ fn draw(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress, first_ver
         p.vertex.limits.check_vertices(first_vertex, vertices)?
         p.vertex.limits.check_instances(first_instance, instances)?
     } catch { e => fail RenderPassErrorInner.Draw(.Limit(e)) }
-    if instances > 0 && vertices > 0 { g.encoders[w.encoder.to_u64()].draw(first_vertex, vertices, first_instance, instances) }
+    if instances > 0 && vertices > 0 { g.encoders[w.run.encoder.to_u64()].draw(first_vertex, vertices, first_instance, instances) }
 }
 
 @inline
@@ -69,7 +69,7 @@ fn draw_indexed(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress, f
         p.vertex.limits.check_instances(first_instance, instances)?
     } catch { e => fail RenderPassErrorInner.Draw(.Limit(e)) }
     if base_vertex != 0 && s.lacks_downlevel(bgpu_types.DownlevelFlags.BASE_VERTEX) is .Some(m) { fail RenderPassErrorInner.MissingDownlevelFlags(m) }
-    if instances > 0 && indices > 0 { g.encoders[w.encoder.to_u64()].draw_indexed(first_index, indices, base_vertex, first_instance, instances) }
+    if instances > 0 && indices > 0 { g.encoders[w.run.encoder.to_u64()].draw_indexed(first_index, indices, base_vertex, first_instance, instances) }
 }
 
 priv fn check_views(s: State, p: RenderProgress) fails { RenderPassErrorInner } {
@@ -82,7 +82,7 @@ fn draw_mesh_tasks(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress
     check_views(s, p)?
     let check: WorkgroupLimits = if s.render_pipelines.items[i.to_u64()].has_task_shader { .TaskDraw } else { .MeshDraw }
     let total = try { check_workgroup_size(s.facts.limits, check, size)? } catch { e => fail RenderPassErrorInner.Draw(.InvalidGroupSize(e)) }
-    if total > 0 { g.encoders[w.encoder.to_u64()].draw_mesh_tasks(size[0], size[1], size[2]) }
+    if total > 0 { g.encoders[w.run.encoder.to_u64()].draw_mesh_tasks(size[0], size[1], size[2]) }
 }
 
 /// Draws whose arguments are in a buffer of the hal.
@@ -111,7 +111,7 @@ fn draw_indirect(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress, 
     try { p.state.buffers.merge_single(i, state)? } catch { e => fail RenderPassErrorInner.ResourceUsageCompatibility(s.usage_error(e)) }
     if count == 0 { return }
     w.note_init(s, i, offset, offset + size, .NeedsInitializedMemory)
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     if !is_checked {
         record_indirect(mut g, e, family, s.buffers.items[i.to_u64()].raw, offset, count)
         return
@@ -155,7 +155,7 @@ fn draw_indirect_count(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProg
     w.note_init(s, c, d.count_offset, d.count_offset + 4, .NeedsInitializedMemory)
     let args = s.buffers.items[i.to_u64()].raw
     let counts = s.buffers.items[c.to_u64()].raw
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     match family {
         .Draw => g.encoders[e].draw_indirect_count(args, d.offset, counts, d.count_offset, d.max_count),
         .DrawIndexed => g.encoders[e].draw_indexed_indirect_count(args, d.offset, counts, d.count_offset, d.max_count),

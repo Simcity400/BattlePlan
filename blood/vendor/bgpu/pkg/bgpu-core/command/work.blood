@@ -3,10 +3,9 @@ namespace bgpu_core
 
 /// What a tape comes to. Its memory is used again: [[State.spare_works]].
 struct Work {
-    /// The encoder of the hal, by its place in [[Gear.encoders]], and what it recorded, in the order it is to run.
-    encoder: u32 = 0
-    list: Vec<bgpu_hal.CommandBuffer> = []
-    /// It is recording another one.
+    /// What it recorded, and what that needs until it has run, each once.
+    run: Run = Run {}
+    /// Its encoder is recording another command buffer.
     is_open: bool = false
     label: str = ""
     /// Clears that are due and barriers from what was before are only known when it is submitted.
@@ -17,10 +16,6 @@ struct Work {
     /// The queries it writes, by query set.
     query_writes: Vec<QueryWrites> = []
     resolves: Vec<DeferredResolve> = []
-    /// What it needs, each once.
-    held: Held = Held {}
-    /// What it needs until it has run.
-    temps: Vec<Temp> = []
     /// The buffers that the indirect draws of its passes take their arguments from, and those of what to check.
     draw_buffers: Vec<DrawBuffer> = []
     draw_metadata: Vec<DrawBuffer> = []
@@ -45,7 +40,7 @@ struct DeferredResolve {
     buffer: u32
     offset: u64
     stride: u64
-    /// Where in [[Work.list]] it goes.
+    /// Where in [[Run.list]] it goes.
     position: u64
 }
 
@@ -60,9 +55,8 @@ struct CommandBuffer {
 
 fn State.new_work(mut s: State, encoder: u32, move label: str) -> Work {
     let w = s.spare_works.try_pop() ?? Work { buffers: BufferTracker.new(s.facts.ordered_buffer_uses), textures: TextureTracker.new(s.facts.ordered_texture_uses) }
-    w.encoder = encoder
+    w.run = s.new_run(encoder)
     w.label = move label
-    w.held = s.spare_helds.try_pop() ?? Held {}
     w.buffers.reserve(s.buffers.size())
     w.textures.reserve(s.textures.size())
     // Whatever is held by this one is marked with this number.
@@ -70,11 +64,10 @@ fn State.new_work(mut s: State, encoder: u32, move label: str) -> Work {
     w
 }
 
-/// Puts back what is left once the list and what is held have gone elsewhere.
+/// Puts back what is left once its run has gone elsewhere.
 fn State.recycle_work(mut s: State, move w: Work) {
     w.buffers.clear()
     w.textures.clear()
-    w.list = []
     w.buffer_inits.clear()
     w.memory.actions.clear()
     w.memory.discards.clear()
@@ -90,25 +83,21 @@ fn State.recycle_work(mut s: State, move w: Work) {
 
 /// Gets rid of a command buffer that will not run.
 fn discard_work(mut s: State, mut g: Gear, move w: Work) needs { bgpu_hal.Gpu } {
-    let e = w.encoder.to_u64()
-    if w.is_open { g.encoders[e].discard_encoding() }
+    if w.is_open { g.encoders[w.run.encoder.to_u64()].discard_encoding() }
     w.is_open = false
-    g.encoders[e].reset_all(w.list)
-    s.idle_encoders.push(w.encoder)
-    let temps = w.take_temps()
-    let held = std.mem.replace(mut w.held, Held {})
-    s.recycle_work(move w)
-    for t in move temps { t.destroy(mut s, mut g) }
-    held.release(mut s, mut g)
+    let run = s.run_of(move w)
+    run.retire(mut s, mut g)
 }
 
-/// What goes when it has run, or if it never does.
-fn Work.take_temps(mut w: Work) -> Vec<Temp> {
-    for b in w.draw_buffers { w.temps.push(.Draws(b)) }
-    for b in w.draw_metadata { w.temps.push(.Draws(b)) }
+/// All that has to stay until it has run. The rest goes back to the device.
+fn State.run_of(mut s: State, move w: Work) -> Run {
+    for b in w.draw_buffers { w.run.temps.push(.Draws(b)) }
+    for b in w.draw_metadata { w.run.temps.push(.Draws(b)) }
     w.draw_buffers.clear()
     w.draw_metadata.clear()
-    std.mem.replace(mut w.temps, [])
+    let run = std.mem.replace(mut w.run, Run {})
+    s.recycle_work(move w)
+    run
 }
 
 fn free_command_buffer(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
@@ -119,34 +108,34 @@ fn free_command_buffer(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu }
 
 fn Work.open(mut w: Work, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
     if w.is_open { return }
-    try { g.encoders[w.encoder.to_u64()].begin_encoding(s.label(w.label))? } catch { e => fail s.hal_error(e) }
+    try { g.encoders[w.run.encoder.to_u64()].begin_encoding(s.label(w.label))? } catch { e => fail s.hal_error(e) }
     w.is_open = true
 }
 
 /// Starts another command buffer of the hal.
 fn Work.open_new(mut w: Work, mut s: State, mut g: Gear, label: view str) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
-    try { g.encoders[w.encoder.to_u64()].begin_encoding(s.label(label))? } catch { e => fail s.hal_error(e) }
+    try { g.encoders[w.run.encoder.to_u64()].begin_encoding(s.label(label))? } catch { e => fail s.hal_error(e) }
     w.is_open = true
 }
 
 /// Ends the one that is recording, and puts it at `at` in the list.
 fn Work.close_at(mut w: Work, mut s: State, mut g: Gear, at: u64) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
     w.is_open = false
-    let made = try { g.encoders[w.encoder.to_u64()].end_encoding()? } catch { e => fail s.hal_error(e) }
-    insert_at(mut w.list, at, made)
+    let made = try { g.encoders[w.run.encoder.to_u64()].end_encoding()? } catch { e => fail s.hal_error(e) }
+    insert_at(mut w.run.list, at, made)
 }
 
 /// Ends the one that is recording, if any.
-fn Work.close(mut w: Work, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } { if w.is_open { w.close_at(mut s, mut g, w.list.len())? } }
+fn Work.close(mut w: Work, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } { if w.is_open { w.close_at(mut s, mut g, w.run.list.len())? } }
 
 /// Records a barrier for a buffer, if it takes one.
 fn Work.use_buffer(mut w: Work, s: State, mut g: Gear, i: u32, state: u16) needs { bgpu_hal.Gpu } {
-    if w.buffers.set_single(i, state) is .Some(b) { g.encoders[w.encoder.to_u64()].transition_buffers([s.hal_buffer_barrier(b)]) }
+    if w.buffers.set_single(i, state) is .Some(b) { g.encoders[w.run.encoder.to_u64()].transition_buffers([s.hal_buffer_barrier(b)]) }
 }
 
 /// Records what the trackers found necessary.
 fn Work.flush_barriers(mut w: Work, s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
-    record_barriers(s, mut g, w.encoder.to_u64(), mut w.buffers.barriers, mut w.textures.barriers, mut w.buffer_barriers, mut w.texture_barriers)
+    record_barriers(s, mut g, w.run.encoder.to_u64(), mut w.buffers.barriers, mut w.textures.barriers, mut w.buffer_barriers, mut w.texture_barriers)
 }
 
 /// Records barriers and takes them off their lists. The last two only lend their memory.

@@ -157,7 +157,7 @@ priv fn make_presentable(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu
     let e = activate(mut s, mut g)?
     flush_device_barriers(mut s, mut g, e)
     s.note_pending_texture(i)
-    submit_runs(mut s, mut g, [], index)?
+    submit_writes(mut s, mut g, index)?
 }
 
 /// All of a surface's texture, ready to be shown.

@@ -2,7 +2,7 @@
 namespace bgpu_core
 
 fn run_bundle(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress, i: u32) needs { bgpu_hal.Gpu, std.Log } fails { RenderPassErrorInner } {
-    if s.bundles.mark(i, s.mark) { w.held.bundles.push(i) }
+    if s.bundles.mark(i, s.mark) { w.run.held.bundles.push(i) }
     let b = std.mem.replace(mut s.bundles.items[i.to_u64()], RenderBundle {})
     let done = move try { run_bundle_calls(mut s, mut g, mut w, mut p, mut b, i)? }
     s.bundles.items[i.to_u64()] = move b
@@ -36,7 +36,7 @@ priv fn run_bundle_calls(mut s: State, mut g: Gear, mut w: Work, mut p: RenderPr
         if s.is_any_gone(b.held) { end = s.whole_calls(b) }
         if end == b.calls.len() { b.destroys = .Some(s.destroys) }
     }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let has_labels = s.has_hal_labels()
     if has_labels && !b.label.is_empty() { g.encoders[e].begin_debug_marker(b.label) }
     let offsets: u64 = 0

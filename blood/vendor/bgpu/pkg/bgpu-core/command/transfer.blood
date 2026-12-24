@@ -32,7 +32,7 @@ fn copy_buffers(s: State, mut g: Gear, mut w: Work, m: Tape, src: Name, dst: Nam
     w.note_init(s, a, src_offset, src_offset + size, .NeedsInitializedMemory)
     w.buffer_barriers.clear()
     for x in barriers { if x is .Some(barrier) { w.buffer_barriers.push(s.hal_buffer_barrier(barrier)) } }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     if !w.buffer_barriers.is_empty() { g.encoders[e].transition_buffers(w.buffer_barriers) }
     g.encoders[e].copy_buffer_to_buffer(from_, to, [bgpu_hal.BufferCopy { src_offset, dst_offset, size }])
 }
@@ -124,7 +124,7 @@ fn copy_buffer_to_texture(mut s: State, mut g: Gear, mut w: Work, m: Tape, c: Te
     w.textures.set_single(TextureUse { index: t, extent, selector: range.selector, state: bgpu_types.TextureUses.COPY_DST })
     w.note_linear_init(s, b, c.layout.offset, linear, .Source)
     w.flush_barriers(s, mut g)
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     if barrier is .Some(x) { g.encoders[e].transition_buffers([s.hal_buffer_barrier(x)]) }
     g.encoders[e].copy_buffer_to_texture(from_, to, linear_regions(range, c.layout, linear.layer_stride))
 }
@@ -151,7 +151,7 @@ fn copy_texture_to_buffer(mut s: State, mut g: Gear, mut w: Work, m: Tape, c: Te
     w.use_buffer(s, mut g, b, bgpu_types.BufferUses.COPY_DST)
     w.note_linear_init(s, b, c.layout.offset, linear, .Destination)
     w.flush_barriers(s, mut g)
-    g.encoders[w.encoder.to_u64()].copy_texture_to_buffer(from_, bgpu_types.TextureUses.COPY_SRC, to, linear_regions(range, c.layout, linear.layer_stride))
+    g.encoders[w.run.encoder.to_u64()].copy_texture_to_buffer(from_, bgpu_types.TextureUses.COPY_SRC, to, linear_regions(range, c.layout, linear.layer_stride))
 }
 
 /// Requires the two sides to go together. Both ranges are right.
@@ -195,7 +195,7 @@ fn copy_textures(mut s: State, mut g: Gear, mut w: Work, m: Tape, c: TextureCopy
     w.textures.set_single(TextureUse { index: b, extent: dst_extent, selector: to_range.selector, state: bgpu_types.TextureUses.COPY_DST })
     w.flush_barriers(s, mut g)
     let regions = texture_regions(from_range, to_range, format, dst.aspect)
-    g.encoders[w.encoder.to_u64()].copy_texture_to_texture(from_, bgpu_types.TextureUses.COPY_SRC, to, regions)
+    g.encoders[w.run.encoder.to_u64()].copy_texture_to_texture(from_, bgpu_types.TextureUses.COPY_SRC, to, regions)
 }
 
 /// One region for each layer and aspect. Planes with fewer texels take less.

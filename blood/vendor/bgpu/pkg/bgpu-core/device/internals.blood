@@ -51,7 +51,7 @@ fn State.set_up_internals(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.L
     try { s.build_own_buffers(g)? } catch { e => fail DeviceError.from_hal(e) }
     if s.checks_indirect_calls() { try { s.make_indirect_validation(g)? } catch { e => fail DeviceError.from_hal(e) } }
 
-    s.pending.encoder = try { acquire_encoder(mut s, mut g)? } catch { e => fail DeviceError.from_hal(e) }
+    s.pending.run.encoder = try { acquire_encoder(mut s, mut g)? } catch { e => fail DeviceError.from_hal(e) }
     let e = activate(mut s, mut g)?
     let zero = s.internals.zero_buffer
     g.encoders[e].transition_buffers([barrier_of(zero, 0, bgpu_types.BufferUses.COPY_DST)])

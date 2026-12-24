@@ -164,11 +164,7 @@ pub fn BufferTracker.clear(mut t: BufferTracker) {
 
 pub fn BufferTracker.contains(t: BufferTracker, index: u32) -> bool { has_bit(t.owned, index) }
 
-pub fn BufferTracker.indices(t: BufferTracker) -> Vec<u32> {
-    let out: Vec<u32> = []
-    push_bits(mut out, t.owned)
-    out
-}
+pub fn BufferTracker.list(t: BufferTracker, mut out: Vec<u32>) { push_bits(mut out, t.owned) }
 
 /// Whether going from `from` to `to` needs a barrier: not if they are the same and the hardware keeps them in order.
 @inline priv fn needs_barrier16(from: u16, to: u16, ordered: u16) -> bool { from != to || from & ~ordered != 0 }

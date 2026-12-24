@@ -105,7 +105,7 @@ priv fn begin(mut s: State, mut g: Gear, mut w: Work, run: ComputeRun, set: Opti
         w.close(mut s, mut g)?
         w.open_new(mut s, mut g, run.label)?
     } catch { e => fail pass_fault(.Device(move e), .Pass) }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let writes: Option<bgpu_hal.PassTimestampWrites> = .None
     if run.timestamps is .Some(ts) && set is .Some(q) {
         if ts.begin is .Some(i) { w.note_query(q, i) }
@@ -123,12 +123,12 @@ priv fn begin(mut s: State, mut g: Gear, mut w: Work, run: ComputeRun, set: Opti
 /// Ends the pass, and records what has to come before it.
 priv fn finish_pass(mut s: State, mut g: Gear, mut w: Work, mut p: ComputeProgress) needs { bgpu_hal.Gpu, std.Log } fails { ComputePassFault } {
     if p.debug_depth > 0 { fail pass_fault(.DebugGroupError(.MissingPop), .Pass) }
-    g.encoders[w.encoder.to_u64()].end_compute_pass()
+    g.encoders[w.run.encoder.to_u64()].end_compute_pass()
     try { record_before_pass(mut s, mut g, mut w, p.state)? } catch { e => fail pass_fault(.Device(move e), .Pass) }
 }
 
 priv fn encode_compute_command(mut s: State, mut g: Gear, mut w: Work, mut p: ComputeProgress, t: ComputeTape, c: ComputeCommand, clock: u64) needs { bgpu_hal.Gpu } fails { ComputePassFault } {
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let has_labels = s.facts.flags & bgpu_types.InstanceFlags.DISCARD_HAL_LABELS == 0
     match c {
         .Clock(_) => (),
@@ -136,7 +136,7 @@ priv fn encode_compute_command(mut s: State, mut g: Gear, mut w: Work, mut p: Co
             if !s.compute_pipelines.is_good(name, clock) { must_be_good(s, g, t, c, clock)? }
             let i = try { s.here(g, t.more, .ComputePipeline, name)? } catch { x => fail pass_fault(.Device(move x), .SetPipelineCompute) }
             p.pipeline = .Some(i)
-            if s.compute_pipelines.mark(i, s.mark) { w.held.compute_pipelines.push(i) }
+            if s.compute_pipelines.mark(i, s.mark) { w.run.held.compute_pipelines.push(i) }
             g.encoders[e].set_compute_pipeline(s.compute_pipelines.items[i.to_u64()].raw)
             p.state.change_layout(s, s.compute_pipelines.items[i.to_u64()].layout)
         }
@@ -226,7 +226,7 @@ priv fn dispatch(s: State, mut g: Gear, mut w: Work, mut p: ComputeProgress, siz
     p.state.flush_immediates(s, mut g, w, layout)
     let limit = s.facts.limits.max_compute_workgroups_per_dimension
     if size[0] > limit || size[1] > limit || size[2] > limit { fail ComputePassErrorInner.Dispatch(.InvalidGroupSize { current: size, limit }) }
-    g.encoders[w.encoder.to_u64()].dispatch_workgroups(size[0], size[1], size[2])
+    g.encoders[w.run.encoder.to_u64()].dispatch_workgroups(size[0], size[1], size[2])
 }
 
 /// The bytes of three numbers.
@@ -241,7 +241,7 @@ priv fn dispatch_indirect(s: State, mut g: Gear, mut w: Work, mut p: ComputeProg
     if buffer_size < DISPATCH_ARGS_SIZE || buffer_size - DISPATCH_ARGS_SIZE < offset { fail ComputePassErrorInner.IndirectBufferOverrun { args_size: DISPATCH_ARGS_SIZE, offset, buffer_size } }
     if s.buffers.is_destroyed(b) { fail ComputePassErrorInner.DestroyedResource(DestroyedResource { res: s.buffer_ident(b) }) }
     w.note_init(s, b, offset, offset + DISPATCH_ARGS_SIZE, .NeedsInitializedMemory)
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let layout = s.compute_pipelines.items[i.to_u64()].layout
     if s.internals.indirect is .Some(v) && s.buffers.items[b.to_u64()].validation is .Some(groups) {
         record_dispatch_check(s, mut g, w, mut p.state, v.dispatch, groups, b, offset)
@@ -266,7 +266,7 @@ priv fn dispatch_indirect(s: State, mut g: Gear, mut w: Work, mut p: ComputeProg
 
 /// Has a shader copy the arguments to a buffer of the device, as zeros if they are too large.
 fn record_dispatch_check(s: State, mut g: Gear, w: Work, mut p: PassState, v: DispatchCheck, groups: ValidationGroups, b: u32, offset: u64) needs { bgpu_hal.Gpu } {
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let at = IndirectDispatchOffsets.new(s.facts.limits, offset, s.buffers.items[b.to_u64()].size)
     g.encoders[e].set_compute_pipeline(v.shader.pipeline)
     g.encoders[e].set_immediates(v.shader.layout, 0, [(at.offset_remainder / 4).to_u32()])
@@ -283,7 +283,7 @@ priv fn begin_statistics(mut s: State, mut g: Gear, mut w: Work, mut p: ComputeP
     if p.query is .Some(old) { fail QueryUseError.AlreadyStarted { active_query_index: old.1, new_query_index: index } }
     p.query = .Some((set, index))
     let raw = try { s.raw_query_set(set)? } catch { e => fail QueryUseError.DestroyedResource(move e) }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     g.encoders[e].reset_queries(raw, bgpu_hal.IndexRange { start: index, end: index + 1 })
     g.encoders[e].begin_query(raw, index)
 }
@@ -293,7 +293,7 @@ priv fn end_statistics(s: State, mut g: Gear, mut w: Work, mut p: ComputeProgres
     let (set, index) = q
     p.query = .None
     let raw = try { s.raw_query_set(set)? } catch { e => fail QueryUseError.DestroyedResource(move e) }
-    g.encoders[w.encoder.to_u64()].end_query(raw, index)
+    g.encoders[w.run.encoder.to_u64()].end_query(raw, index)
     w.note_query(set, index)
 }
 

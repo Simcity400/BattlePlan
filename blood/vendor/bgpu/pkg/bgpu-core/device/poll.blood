@@ -29,12 +29,12 @@ fn poll_locked(locked: std.sync.Shared<std.sync.Mutex<Locked>>, how: bgpu_types.
             let last = l.state.slot[0].last_submission
             let index = submission_index ?? last
             if index > last { fail WaitIdleError.WrongSubmissionIndex { requested: index, successful: last } }
-            (index, l.state.slot[0].fence, l.gear.hal.waiter())
+            (index, l.state.slot[0].fence, l.gear.take_waiter())
         })
         target = .Some(index)
         // Without the lock: nobody else has to stop while the GPU works. The caller's handle keeps the device and its fence.
         let answer = try waiter.wait(fence, index, timeout)
-        bgpu_hal.Waiter.close(move waiter)
+        std.sync.Shared.with_mutex(locked, |mut l: Locked| { l.gear.waiters.push_linear(move waiter) })
         match answer {
             .Ok(in_time) => { reached = in_time }
             .Err(e) => fail WaitIdleError.Device(std.sync.Shared.with_mutex(locked, |mut l: Locked| -> DeviceError { l.state.slot[0].hal_error(e) })),
@@ -45,6 +45,13 @@ fn poll_locked(locked: std.sync.Shared<std.sync.Mutex<Locked>>, how: bgpu_types.
         lose_if_oom(mut l.state.slot[0], mut l.gear)
         status
     })
+}
+
+priv fn Gear.take_waiter(mut g: Gear) -> bgpu_hal.Waiter {
+    match move try { g.waiters.pop_linear()? } {
+        .Ok(w) => w,
+        .Err(_) => g.hal.waiter(),
+    }
 }
 
 /// Everything that is due. `target` is what was waited for, and `reached` whether it was in time.

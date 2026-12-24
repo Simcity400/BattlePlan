@@ -36,6 +36,8 @@ linear struct Gear {
     clock: std.sync.Shared<std.sync.Atomic<u64>>
     /// Told when the last thread is back that made driver calls without the lock: see [[State.playing]].
     until_idle: Vec<std.sync.Shared<std.sync.WaitFlag>>
+    /// What threads that wait for the GPU without the lock have with them, while they do not.
+    waiters: Vec<bgpu_hal.Waiter>
     /// Where the other devices are.
     instance: std.sync.Shared<std.sync.Mutex<InstanceState>>
 }
@@ -62,8 +64,12 @@ struct State {
     /// Things that are not in use, for the memory they have.
     spare_tapes: Vec<EncoderTape> = []
     spare_works: Vec<Work> = []
-    spare_helds: Vec<Held> = []
+    spare_runs: Vec<Run> = []
+    spare_submissions: Vec<Submission> = []
+    spare_work_lists: Vec<Vec<Work>> = []
+    hal_commands: Vec<bgpu_hal.CommandBuffer> = []
     spare_passes: Vec<PassState> = []
+    pass_start: PassStart = PassStart {}
     buffer_clears: Vec<BufferClear> = []
     hal_buffer_barriers: Vec<bgpu_hal.BufferBarrier> = []
     hal_texture_barriers: Vec<bgpu_hal.TextureBarrier> = []

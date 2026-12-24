@@ -115,20 +115,20 @@ fn EncoderTape.clear(mut t: EncoderTape) {
     t.more.clear()
     t.copies.clear()
     t.clears.clear()
-    let runs = std.mem.take(mut t.compute_passes)
-    for r in move runs {
+    loop {
+        let .Some(r) = t.compute_passes.try_pop() else { break }
         let ComputeRun { tape, .. } = move r
         tape.clear()
         t.spare_compute.push(move tape)
     }
-    let drawn = std.mem.take(mut t.render_passes)
-    for p in move drawn {
+    loop {
+        let .Some(p) = t.render_passes.try_pop() else { break }
         let RenderRun { tape, .. } = move p
         tape.clear()
         t.spare_render.push(move tape)
     }
-    let traced = std.mem.take(mut t.ray_passes)
-    for p in move traced {
+    loop {
+        let .Some(p) = t.ray_passes.try_pop() else { break }
         let RayRun { tape, .. } = move p
         tape.clear()
         t.spare_rays.push(move tape)

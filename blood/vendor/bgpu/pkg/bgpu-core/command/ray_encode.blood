@@ -57,7 +57,7 @@ fn encode_ray_pass(mut s: State, mut g: Gear, mut w: Work, run: RayRun) needs { 
             w.close(mut s, mut g)?
             w.open_new(mut s, mut g, run.label)?
         } catch { e => fail ray_fault(.Device(move e), .Pass) }
-        let e = w.encoder.to_u64()
+        let e = w.run.encoder.to_u64()
         // The label goes around the pass of the hal, which can be ended and begun again.
         let label = s.label(run.label)
         if label is .Some(l) { g.encoders[e].begin_debug_marker(l.to_owned()) }
@@ -88,14 +88,14 @@ fn encode_ray_pass(mut s: State, mut g: Gear, mut w: Work, run: RayRun) needs { 
 }
 
 priv fn encode_ray_command(mut s: State, mut g: Gear, mut w: Work, mut p: RayProgress, t: RayTape, c: RayCommand) needs { bgpu_hal.Gpu } fails { RayFailure } {
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let has_labels = s.facts.flags & bgpu_types.InstanceFlags.DISCARD_HAL_LABELS == 0
     match c {
         .Clock(_) => (),
         .SetPipeline(name) => {
             let i = try { s.here(g, t.more, .RayTracingPipeline, name)? } catch { x => fail ray_fault(.Device(move x), .SetPipelineRayTracing) }
             p.pipeline = .Some(i)
-            if s.ray_pipelines.mark(i, s.mark) { w.held.ray_pipelines.push(i) }
+            if s.ray_pipelines.mark(i, s.mark) { w.run.held.ray_pipelines.push(i) }
             g.encoders[e].set_ray_tracing_pipeline(s.ray_pipelines.items[i.to_u64()].raw)
             p.state.change_layout(s, s.ray_pipelines.items[i.to_u64()].layout)
         }
@@ -179,7 +179,7 @@ priv fn trace(s: State, mut g: Gear, mut w: Work, mut p: RayProgress, size: [u32
     let total = if plane > u32.MAX.to_u64() { u64.MAX } else { plane * size[2].to_u64() }
     if total > most.to_u64() { fail RayTracingPassErrorInner.TraceRay(.TooManyTotal { current: std.num.min(total, u32.MAX.to_u64()).to_u32(), limit: most }) }
     let (ray_generation, miss, hits) = s.shader_tables(i)
-    g.encoders[w.encoder.to_u64()].trace_rays(size, ray_generation, miss, hits)
+    g.encoders[w.run.encoder.to_u64()].trace_rays(size, ray_generation, miss, hits)
 }
 
 priv const TRACE_ARGS_SIZE: u64 = 12
@@ -195,7 +195,7 @@ priv fn trace_indirect(s: State, mut g: Gear, mut w: Work, mut p: RayProgress, b
     if end_offset > buffer_size { fail RayTracingPassErrorInner.IndirectBufferOverrun { offset, end_offset, buffer_size } }
     if s.buffers.is_destroyed(b) { fail RayTracingPassErrorInner.DestroyedResource(DestroyedResource { res: s.buffer_ident(b) }) }
     w.note_init(s, b, offset, end_offset, .NeedsInitializedMemory)
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let layout = s.ray_pipelines.items[i.to_u64()].layout
     let (ray_generation, miss, hits) = s.shader_tables(i)
     if s.internals.indirect is .Some(v) && v.trace_rays is .Some(check) && s.buffers.items[b.to_u64()].validation is .Some(groups) {

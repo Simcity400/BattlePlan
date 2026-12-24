@@ -240,10 +240,9 @@ pub fn CommandEncoder.finish(mut e: CommandEncoder, label: str) -> CommandBuffer
     })
     if move away is .Some(x) {
         // What takes the driver's time is done without the lock, so that several threads can finish encoders at once.
-        let made: Vec<bgpu_hal.CommandBuffer> = []
         let failed: Option<bgpu_hal.DeviceError> = .None
-        try { x.play_notes(mut made)? } catch { why => failed = .Some(why) }
-        std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { take_back(mut l.state.slot[0], mut l.gear, i, move x, made, failed, e.label) })
+        try { x.play_notes()? } catch { why => failed = .Some(why) }
+        std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { take_back(mut l.state.slot[0], mut l.gear, i, move x, failed, e.label) })
     }
     id
 }

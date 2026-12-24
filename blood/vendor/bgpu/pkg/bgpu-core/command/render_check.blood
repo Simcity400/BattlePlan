@@ -24,14 +24,14 @@ priv fn State.target_view(s: State, g: Gear, m: Tape, n: Name, clock: u64) -> u3
 /// A transient attachment has nothing to load and keeps nothing.
 priv fn is_transient_load<V>(l: bgpu_types.LoadOp<V>, s: bgpu_types.StoreOp) -> bool { s is .Discard && !(l is .Load) }
 
-fn check_targets_of(s: State, g: Gear, run: RenderRun) -> PassTargets fails { RenderPassErrorInner } {
+/// Puts them in `out`, which is empty.
+fn check_targets_of(s: State, g: Gear, run: RenderRun, mut out: PassTargets) fails { RenderPassErrorInner } {
     let m = run.tape.more
     let clock = run.clock
     let given = run.tape.colors.len()
     let is_strict = s.facts.flags & bgpu_types.InstanceFlags.STRICT_WEBGPU_COMPLIANCE != 0
     let most = s.facts.limits.max_color_attachments
     if given > most.to_u64() { fail RenderPassErrorInner.ColorAttachment(.Limit(.TooMany { given, limit: most.to_u64() })) }
-    let out = PassTargets {}
     for k in 0..given {
         let .Some(c) = run.tape.colors[k] else {
             out.colors.push(.None)
@@ -67,7 +67,6 @@ fn check_targets_of(s: State, g: Gear, run: RenderRun) -> PassTargets fails { Re
         if set_type != SimplifiedQueryType.Occlusion { fail RenderPassErrorInner.QueryUse(.IncompatibleType { set_type, query_type: .Occlusion }) }
         out.occlusion = .Some(set)
     }
-    out
 }
 
 /// <https://gpuweb.github.io/gpuweb/#abstract-opdef-gpurenderpassdepthstencilattachment-gpurenderpassdepthstencilattachment-valid-usage>
@@ -140,7 +139,10 @@ priv fn check_store(read_only: bool, store: Option<bgpu_types.StoreOp>) fails { 
 /// Fails if something that a pass names, from the command `from_` on, is not valid, or with the error it was ended with.
 /// From the first on, that includes what it was begun with.
 fn check_render_names(s: State, g: Gear, run: RenderRun, from_: u64, clock: u64) fails { RenderPassError } {
-    if from_ == 0 { try { let _ = check_targets_of(s, g, run)? } catch { inner => fail RenderPassError { scope: .Pass, inner: move inner } } }
+    if from_ == 0 {
+        let unused = PassTargets {}
+        try { check_targets_of(s, g, run, mut unused)? } catch { inner => fail RenderPassError { scope: .Pass, inner: move inner } }
+    }
     let now = clock
     for k in from_..run.tape.commands.len() {
         let c = run.tape.commands[k]

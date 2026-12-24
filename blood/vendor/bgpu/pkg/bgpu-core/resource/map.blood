@@ -116,14 +116,16 @@ priv fn State.map_after(mut s: State, i: u32) -> u64 {
 /// Maps the buffers whose turn has come.
 fn finish_mappings(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } {
     if s.life.ready_to_map.is_empty() { return }
-    let ready = std.mem.take(mut s.life.ready_to_map)
-    for i in move ready {
+    // In their order, and nothing here adds to them.
+    for n in 0..s.life.ready_to_map.len() {
+        let i = s.life.ready_to_map[n]
         // It may have been unmapped meanwhile.
         if s.buffers.items[i.to_u64()].map is .Waiting { range, mode } {
             finish_mapping(mut s, g, i, range, mode)
         }
         release(mut s, mut g, .Buffer, i)
     }
+    s.life.ready_to_map.clear()
 }
 
 priv fn finish_mapping(mut s: State, g: Gear, i: u32, range: bgpu_hal.MemoryRange, mode: bgpu_types.MapMode) needs { bgpu_hal.Gpu, std.Log } {

@@ -21,11 +21,7 @@ pub fn TextureTracker.clear(mut t: TextureTracker) {
 
 pub fn TextureTracker.contains(t: TextureTracker, index: u32) -> bool { has_bit(t.owned, index) }
 
-pub fn TextureTracker.indices(t: TextureTracker) -> Vec<u32> {
-    let out: Vec<u32> = []
-    push_bits(mut out, t.owned)
-    out
-}
+pub fn TextureTracker.list(t: TextureTracker, mut out: Vec<u32>) { push_bits(mut out, t.owned) }
 
 /// Puts a part of a texture in a state. The barriers it takes are added to `barriers`.
 pub fn TextureTracker.set_single(mut t: TextureTracker, use_: TextureUse) {

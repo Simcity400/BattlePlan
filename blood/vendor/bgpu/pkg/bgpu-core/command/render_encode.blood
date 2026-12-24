@@ -40,18 +40,22 @@ struct RenderProgress {
 }
 
 fn encode_render_pass(mut s: State, mut g: Gear, mut w: Work, run: RenderRun) needs { bgpu_hal.Gpu, std.Log } fails { RenderFailure } {
-    let targets = try { check_targets_of(s, g, run)? } catch { inner => fail RenderFailure { error: RenderPassError { scope: .Pass, inner: move inner }, is_first: true } }
+    let start = std.mem.replace(mut s.pass_start, PassStart {})
+    start.clear()
+    if move try { check_targets_of(s, g, run, mut start.targets)? } is .Err(inner) {
+        s.pass_start = move start
+        fail RenderFailure { error: RenderPassError { scope: .Pass, inner: move inner }, is_first: true }
+    }
     let state = s.new_pass()
     let resets: Vec<QueryWrites> = []
-    let info = PassInfo {}
     let failed: Option<RenderPassErrorInner> = .None
     try {
         try { w.close(mut s, mut g)? } catch { e => fail RenderPassErrorInner.Device(move e) }
         try { w.open_new(mut s, mut g, run.label)? } catch { e => fail RenderPassErrorInner.Device(move e) }
-        info = start_render_pass(mut s, mut g, mut w, mut state.discarded, mut resets, run, targets)?
+        start_render_pass(mut s, mut g, mut w, mut state.discarded, mut resets, run, mut start)?
     } catch { e => failed = .Some(move e) }
     s.pass_number += 1
-    let p = RenderProgress { state: move state, number: s.pass_number, info: move info, resets: move resets, occlusion_set: targets.occlusion }
+    let p = RenderProgress { state: move state, number: s.pass_number, info: std.mem.replace(mut start.info, PassInfo {}), resets: move resets, occlusion_set: start.targets.occlusion }
     let clock = run.clock
     let next: u64 = 0
     let is_first = false
@@ -75,8 +79,10 @@ fn encode_render_pass(mut s: State, mut g: Gear, mut w: Work, run: RenderRun) ne
     // What was wrong when it was recorded comes before what only is when the pass is over.
     if out.is_none() && run.error is .Some(e) { out = .Some(RenderFailure { error: e.clone(), is_first: true }) }
     if out.is_none() { try { end_pass(mut s, mut g, mut w, mut p)? } catch { inner => out = .Some(RenderFailure { error: RenderPassError { scope: .Pass, inner: move inner }, is_first: false }) } }
-    let RenderProgress { state: used, .. } = move p
+    let RenderProgress { state: used, info, .. } = move p
     s.recycle_pass(move used)
+    start.info = move info
+    s.pass_start = move start
     if move out is .Some(f) {
         if !f.is_first { try { check_render_names(s, g, run, std.num.max(next, 1), clock)? } catch { e => fail RenderFailure { error: move e, is_first: true } } }
         fail f
@@ -92,7 +98,7 @@ priv fn end_pass(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress) 
     try { w.close(mut s, mut g)? } catch { e => fail RenderPassErrorInner.Device(move e) }
     try { w.open_new(mut s, mut g, "(wgpu internal) Pre Pass")? } catch { e => fail RenderPassErrorInner.Device(move e) }
     try { clear_discarded(mut s, mut g, mut w, p.state.discarded)? } catch { e => fail RenderPassErrorInner.Device(if e is .Device(x) { x.clone() } else { DeviceError.Lost }) }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     for r in p.resets {
         let raw = try { s.raw_query_set(r.set)? } catch { x => fail RenderPassErrorInner.DestroyedResource(move x) }
         for q in query_runs(r.written, 0, s.query_sets.items[r.set.to_u64()].count) { if q.written { g.encoders[e].reset_queries(raw, bgpu_hal.IndexRange { start: q.start, end: q.end }) } }
@@ -102,7 +108,7 @@ priv fn end_pass(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress) 
     w.flush_barriers(s, mut g)
     if !p.draws.batches.is_empty() { record_draw_checks(mut s, mut g, mut w, p.draws)? }
     g.encoders[e].encode_deferred_multi_draws()
-    try { w.close_at(mut s, mut g, w.list.len() - 1)? } catch { x => fail RenderPassErrorInner.Device(move x) }
+    try { w.close_at(mut s, mut g, w.run.list.len() - 1)? } catch { x => fail RenderPassErrorInner.Device(move x) }
 }
 
 /// Fails if what the command names is not valid.
@@ -124,7 +130,7 @@ priv fn buffer_of(s: State, g: Gear, t: RenderTape, c: RenderCommand, n: Name, c
 }
 
 priv fn encode_render_command(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress, t: RenderTape, c: RenderCommand, clock: u64) needs { bgpu_hal.Gpu, std.Log } fails { RenderFault } {
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     match c {
         .Clock(_) => (),
         .SetPipeline(n) => {
@@ -262,13 +268,13 @@ priv fn set_render_pipeline(mut s: State, mut g: Gear, mut w: Work, mut p: Rende
     if s.render_pipelines.items[k].fits_in != p.number {
         check_pipeline_fits(s, p.info.context, ReadOnlyAspects { depth: p.info.is_depth_read_only, stencil: p.info.is_stencil_read_only }, i)?
         s.render_pipelines.items[k].fits_in = p.number
-        if s.render_pipelines.mark(i, s.mark) { w.held.render_pipelines.push(i) }
+        if s.render_pipelines.mark(i, s.mark) { w.run.held.render_pipelines.push(i) }
     }
     p.pipeline = .Some(i)
     let x = s.render_pipelines.items[k]
     p.flags = x.flags
     if x.flags & PipelineFlags.BLEND_CONSTANT != 0 && !p.has_blend_constant { p.lacks_blend_constant = true }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     g.encoders[e].set_render_pipeline(x.raw)
     if x.flags & PipelineFlags.STENCIL_REFERENCE != 0 { g.encoders[e].set_stencil_reference(p.stencil_reference) }
     p.state.change_layout(s, x.layout)
@@ -314,7 +320,7 @@ priv fn set_index_buffer(s: State, mut g: Gear, mut w: Work, mut p: RenderProgre
     p.index_format = .Some(format)
     p.index_limit = x.size / format.byte_size().to_u64()
     w.note_init(s, i, x.start, x.start + x.size, .NeedsInitializedMemory)
-    g.encoders[w.encoder.to_u64()].set_index_buffer(bgpu_hal.BufferBinding { buffer: s.buffers.items[i.to_u64()].raw, offset: x.start, size: x.size }, format)
+    g.encoders[w.run.encoder.to_u64()].set_index_buffer(bgpu_hal.BufferBinding { buffer: s.buffers.items[i.to_u64()].raw, offset: x.start, size: x.size }, format)
 }
 
 fn check_index_binding(s: State, i: u32, format: bgpu_types.IndexFormat, offset: u64, size: Option<u64>) -> VertexSlot fails { RenderCommandError } {
@@ -348,13 +354,13 @@ priv fn begin_query(mut s: State, mut g: Gear, mut w: Work, mut resets: Vec<Quer
     if active is .Some(old) { fail QueryUseError.AlreadyStarted { active_query_index: old.1, new_query_index: index } }
     active = .Some((set, index))
     let raw = try { s.raw_query_set(set)? } catch { e => fail QueryUseError.DestroyedResource(move e) }
-    g.encoders[w.encoder.to_u64()].begin_query(raw, index)
+    g.encoders[w.run.encoder.to_u64()].begin_query(raw, index)
 }
 
 priv fn end_query(s: State, mut g: Gear, mut w: Work, mut active: Option<(u32, u32)>) needs { bgpu_hal.Gpu } fails { QueryUseError } {
     let .Some(q) = active else { fail QueryUseError.AlreadyStopped }
     active = .None
     let raw = try { s.raw_query_set(q.0)? } catch { e => fail QueryUseError.DestroyedResource(move e) }
-    g.encoders[w.encoder.to_u64()].end_query(raw, q.1)
+    g.encoders[w.run.encoder.to_u64()].end_query(raw, q.1)
     w.note_query(q.0, q.1)
 }

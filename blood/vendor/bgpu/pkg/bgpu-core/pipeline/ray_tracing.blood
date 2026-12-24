@@ -119,7 +119,7 @@ priv fn build_ray_pipeline(mut s: State, mut g: Gear, mut c: StageCompiler, desc
     let i = s.ray_pipelines.insert(RayTracingPipeline { raw, label: desc.label.to_owned(), layout, modules: c.modules.clone(), late_sizes, immediates, hits: move kinds, table }, true)
     // The queue has yet to write the table.
     s.ray_pipelines.hold(i)
-    s.pending.ray_pipelines.push(i)
+    s.pending.run.held.ray_pipelines.push(i)
     if given.is_none() { s.mark_exclusive(layout, .RayTracing(s.ray_pipelines.weak(i))) }
     i
 }

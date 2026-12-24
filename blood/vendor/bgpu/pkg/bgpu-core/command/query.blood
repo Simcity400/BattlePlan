@@ -22,14 +22,14 @@ fn State.raw_query_set(s: State, i: u32) -> bgpu_hal.QuerySet fails { DestroyedR
 fn record_timestamp(mut s: State, mut g: Gear, mut w: Work, set: u32, index: u32, needs_reset: bool) needs { bgpu_hal.Gpu } fails { QueryUseError } {
     s.check_query(set, .Timestamp, index)?
     let raw = try { s.raw_query_set(set)? } catch { e => fail QueryUseError.DestroyedResource(move e) }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     if needs_reset { g.encoders[e].reset_queries(raw, bgpu_hal.IndexRange { start: index, end: index + 1 }) }
     g.encoders[e].write_timestamp(raw, index)
     w.note_query(set, index)
     s.keep_query_set(mut w, set)
 }
 
-fn State.keep_query_set(mut s: State, mut w: Work, set: u32) { if s.query_sets.mark(set, s.mark) { w.held.query_sets.push(set) } }
+fn State.keep_query_set(mut s: State, mut w: Work, set: u32) { if s.query_sets.mark(set, s.mark) { w.run.held.query_sets.push(set) } }
 
 /// Notes that the command buffer being made needs what is at `i`, and says whether that is news.
 @inline
@@ -63,12 +63,12 @@ fn resolve_queries(mut s: State, mut g: Gear, mut w: Work, m: Tape, set_name: Na
     if at is .Some(i) { for q in start..end { all_written = all_written && w.query_writes[i].written.contains(q) } }
     if all_written {
         let raw = try { s.raw_query_set(set)? } catch { e => fail QueryError.DestroyedResource(move e) }
-        g.encoders[w.encoder.to_u64()].copy_query_results(raw, bgpu_hal.IndexRange { start, end }, s.buffers.items[b.to_u64()].raw, offset, stride)
+        g.encoders[w.run.encoder.to_u64()].copy_query_results(raw, bgpu_hal.IndexRange { start, end }, s.buffers.items[b.to_u64()].raw, offset, stride)
     } else {
         // Earlier submissions may have written the others.
         try { w.close(mut s, mut g)? } catch { e => fail QueryError.Device(move e) }
         let written = if at is .Some(i) { w.query_writes[i].written.clone() } else { IndexSet {} }
-        w.resolves.push(DeferredResolve { set, written, start, end, buffer: b, offset, stride, position: w.list.len() })
+        w.resolves.push(DeferredResolve { set, written, start, end, buffer: b, offset, stride, position: w.run.list.len() })
     }
     if ty is .Timestamp {
         try { w.open(mut s, mut g)? } catch { e => fail QueryError.Device(move e) }
@@ -97,7 +97,7 @@ priv fn normalize_timestamps(s: State, mut g: Gear, mut w: Work, b: u32, offset:
     let .Some(n) = s.internals.normalizer else { return }
     let .Some(group) = s.buffers.items[b.to_u64()].normalization else { return }
     w.use_buffer(s, mut g, b, TIMESTAMP_NORMALIZATION_BUFFER_USES)
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     g.encoders[e].begin_compute_pass(bgpu_hal.ComputePassDescriptor { label: s.label(TIMESTAMP_NORMALIZATION_PASS_LABEL) })
     g.encoders[e].set_compute_pipeline(n.shader.pipeline)
     g.encoders[e].set_bind_group(n.shader.layout, 0, group, [])
@@ -117,7 +117,7 @@ fn record_deferred_resolves(mut s: State, mut g: Gear, mut w: Work) needs { bgpu
         let set = w.resolves[n].set.to_u64()
         w.resolves[n].written.union(s.query_sets.items[set].written)
         let raw = s.buffers.items[w.resolves[n].buffer.to_u64()].raw
-        let e = w.encoder.to_u64()
+        let e = w.run.encoder.to_u64()
         let start = w.resolves[n].start
         for r in query_runs(w.resolves[n].written, start, w.resolves[n].end) {
             let from_ = w.resolves[n].offset + (r.start - start).to_u64() * w.resolves[n].stride

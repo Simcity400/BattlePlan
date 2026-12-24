@@ -139,13 +139,17 @@ pub fn CommandEncoder.drop_notes(mut e: CommandEncoder) {
 
 pub fn CommandBuffer.noted_place(c: CommandBuffer) -> u64 { c.raw - 1 }
 
-/// Makes the calls, and adds each command buffer to `made`. What they name must still exist. If one fails the encoder is
-/// closed, and `made` has those that were finished before.
-pub fn CommandEncoder.play_notes(mut e: CommandEncoder, mut made: Vec<CommandBuffer>) needs { Gpu, std.Log } fails { DeviceError } {
+/// The command buffers that [[CommandEncoder.play_notes]] made last.
+pub fn CommandEncoder.made(e: CommandEncoder) -> [CommandBuffer] from { e } { e.made }
+
+/// Makes the calls: [[CommandEncoder.made]] has what came of them. What they name must still exist. If one fails the encoder is
+/// closed, and only those are there that were finished before.
+pub fn CommandEncoder.play_notes(mut e: CommandEncoder) needs { Gpu, std.Log } fails { DeviceError } {
     e.is_noting = false
+    e.made.clear()
     let n = std.mem.take(mut e.notes)
     let is_open = false
-    let done = try { e.play(n, mut made, mut is_open)? }
+    let done = try { e.play(n, mut is_open)? }
     n.clear()
     e.notes = move n
     if done is .Err(x) {
@@ -154,7 +158,7 @@ pub fn CommandEncoder.play_notes(mut e: CommandEncoder, mut made: Vec<CommandBuf
     }
 }
 
-priv fn CommandEncoder.play(mut e: CommandEncoder, n: Notes, mut made: Vec<CommandBuffer>, mut is_open: bool) needs { Gpu, std.Log } fails { DeviceError } {
+priv fn CommandEncoder.play(mut e: CommandEncoder, n: Notes, mut is_open: bool) needs { Gpu, std.Log } fails { DeviceError } {
     let r = Read {}
     for i in 0..n.calls.len() {
         match n.calls[i] {
@@ -174,7 +178,8 @@ priv fn CommandEncoder.play(mut e: CommandEncoder, n: Notes, mut made: Vec<Comma
             .End => {
                 // An encoder whose command buffer could not be ended has none open either.
                 is_open = false
-                made.push(e.end_encoding()?)
+                let commands = e.end_encoding()?
+                e.made.push(commands)
             }
             _ => e.play_other(n, n.calls[i], mut r)?,
         }

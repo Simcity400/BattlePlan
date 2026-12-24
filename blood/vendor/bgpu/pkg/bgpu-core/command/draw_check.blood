@@ -48,14 +48,14 @@ priv fn change_all(mut g: Gear, e: u64, all: Vec<bgpu_hal.Buffer>, from: u16, to
 /// Records the checks of all the draws of a pass, before it.
 fn record_draw_checks(mut s: State, mut g: Gear, mut w: Work, draws: IndirectDrawBatcher) needs { bgpu_hal.Gpu, std.Log } fails { RenderPassErrorInner } {
     let .Some(v) = s.internals.indirect else { return }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let plan = draws.plan()
-    let first = w.temps.len()
+    let first = w.run.temps.len()
     let staging: Vec<Staging> = []
     for size in plan.staging_sizes {
         let b = try { new_staging(mut s, g, size)? } catch { x => fail RenderPassErrorInner.Device(move x) }
         staging.push(b)
-        w.temps.push(.Staging(b.raw))
+        w.run.temps.push(.Staging(b.raw))
     }
     for i in 0..draws.batches.len() {
         let at = plan.placements[i].staging
@@ -74,7 +74,7 @@ fn record_draw_checks(mut s: State, mut g: Gear, mut w: Work, draws: IndirectDra
         metadata.push(w.draw_metadata[at].raw)
         to.push(w.draw_buffers[draws.batches[i].dst_buffer.to_u64()].raw)
     }
-    assert w.temps.len() - first == staging.len()
+    assert w.run.temps.len() - first == staging.len()
 
     let barriers: Vec<bgpu_hal.BufferBarrier> = []
     change_all(mut g, e, from_, bgpu_types.BufferUses.MAP_WRITE, bgpu_types.BufferUses.COPY_SRC, mut barriers)

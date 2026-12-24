@@ -7,6 +7,7 @@ struct State {
     /// The size of each buffer.
     buffers: bgpu_hal.Slab<u64>
     commands: bgpu_hal.Slab<Vec<Command>>
+    spare_commands: Vec<Vec<Command>> = []
     fences: bgpu_hal.Slab<u64>
     journal: Journal = Journal {}
 }

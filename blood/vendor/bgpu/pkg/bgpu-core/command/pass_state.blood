@@ -43,7 +43,7 @@ fn State.recycle_pass(mut s: State, move p: PassState) {
     s.spare_passes.push(move p)
 }
 
-fn State.keep_group_for(mut s: State, mut w: Work, group: u32) { if s.groups.mark(group, s.mark) { w.held.groups.push(group) } }
+fn State.keep_group_for(mut s: State, mut w: Work, group: u32) { if s.groups.mark(group, s.mark) { w.run.held.groups.push(group) } }
 
 /// Sets a bind group, whose dynamic offsets must be right.
 fn PassState.set_group(mut p: PassState, mut s: State, mut w: Work, index: u32, group: u32, offsets: [u32]) fails { BindError } {
@@ -100,7 +100,7 @@ fn PassState.flush_immediates(mut p: PassState, s: State, mut g: Gear, w: Work, 
     p.immediates_dirty = false
     let l = s.pipeline_layouts.items[layout.to_u64()]
     let n = std.num.min(p.immediates.len(), (l.bound.immediate_size / 4).to_u64())
-    if n > 0 { g.encoders[w.encoder.to_u64()].set_immediates(l.raw, 0, p.immediates.view_of()[0..n]) }
+    if n > 0 { g.encoders[w.run.encoder.to_u64()].set_immediates(l.raw, 0, p.immediates.view_of()[0..n]) }
 }
 
 /// Follows the pipeline to its layout.
@@ -151,7 +151,7 @@ fn PassState.flush_groups(mut p: PassState, s: State, mut g: Gear, mut w: Work, 
         }
         for t in x.tlases { w.rays.push(.Bind(t)) }
         s.check_group_whole(group)?
-        g.encoders[w.encoder.to_u64()].set_bind_group(s.pipeline_layouts.items[layout.to_u64()].raw, i, x.raw, p.binder.dynamic_offsets(i))
+        g.encoders[w.run.encoder.to_u64()].set_bind_group(s.pipeline_layouts.items[layout.to_u64()].raw, i, x.raw, p.binder.dynamic_offsets(i))
     }
 }
 
@@ -192,10 +192,10 @@ fn record_before_pass(mut s: State, mut g: Gear, mut w: Work, p: PassState) need
     w.buffers.set_from_tracker(p.inner_buffers)
     w.textures.set_from_tracker(p.inner_textures)
     w.flush_barriers(s, mut g)
-    w.close_at(mut s, mut g, w.list.len() - 1)?
+    w.close_at(mut s, mut g, w.run.list.len() - 1)?
 }
 
 /// Records the barriers that go before what comes next in a compute pass.
 fn PassState.flush_inner_barriers(mut p: PassState, s: State, mut g: Gear, mut w: Work) needs { bgpu_hal.Gpu } {
-    record_barriers(s, mut g, w.encoder.to_u64(), mut p.inner_buffers.barriers, mut p.inner_textures.barriers, mut w.buffer_barriers, mut w.texture_barriers)
+    record_barriers(s, mut g, w.run.encoder.to_u64(), mut p.inner_buffers.barriers, mut p.inner_textures.barriers, mut w.buffer_barriers, mut w.texture_barriers)
 }

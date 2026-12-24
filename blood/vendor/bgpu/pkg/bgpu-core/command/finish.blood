@@ -31,11 +31,11 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, move tape: E
             }
             .Err(e) => {
                 error = .Some(move e)
-                w.held.clear()
+                w.run.held.clear()
                 if is_noted {
                     // Nothing was done yet.
                     g.encoders[encoder.to_u64()].drop_notes()
-                    w.list.clear()
+                    w.run.list.clear()
                     w.is_open = false
                 }
                 discard_work(mut s, mut g, move w)
@@ -54,21 +54,22 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, move tape: E
     (i, .None)
 }
 
-/// Takes back the hal's encoder of command buffer `i`, which was away to make its driver calls. `made` is what came of them, and
-/// `failed` why there is no more.
-fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEncoder, made: Vec<bgpu_hal.CommandBuffer>, failed: Option<bgpu_hal.DeviceError>, label: str) needs { bgpu_hal.Gpu, std.Log } {
+/// Takes back the hal's encoder of command buffer `i`, which was away to make its driver calls. `failed` is why it has made no more.
+fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEncoder, failed: Option<bgpu_hal.DeviceError>, label: str) needs { bgpu_hal.Gpu, std.Log } {
     let nothing: Option<Work> = .None
     let work = std.mem.replace(mut s.command_buffers.items[i.to_u64()].work, move nothing)
     if move work is .Some(w) {
-        bgpu_hal.CommandEncoder.close(move std.mem.replace(mut g.encoders[w.encoder.to_u64()], move encoder))
         if failed is .Some(e) {
-            w.list = made.clone()
+            w.run.list.clear()
+            for made in encoder.made() { w.run.list.push(made) }
             let error = CommandEncoderError.Device(s.hal_error(e))
             s.handle_error(.CommandEncoder(error.clone()), label, "CommandEncoder::finish")
             s.command_buffers.items[i.to_u64()].error = .Some(move error)
+            bgpu_hal.CommandEncoder.close(move std.mem.replace(mut g.encoders[w.run.encoder.to_u64()], move encoder))
             discard_work(mut s, mut g, move w)
         } else {
-            for k in 0..w.list.len() { w.list[k] = made[w.list[k].noted_place()] }
+            for k in 0..w.run.list.len() { w.run.list[k] = encoder.made()[w.run.list[k].noted_place()] }
+            bgpu_hal.CommandEncoder.close(move std.mem.replace(mut g.encoders[w.run.encoder.to_u64()], move encoder))
             s.command_buffers.items[i.to_u64()].work = .Some(move w)
         }
     } else {
@@ -77,7 +78,9 @@ fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEn
     }
     s.playing -= 1
     if s.playing > 0 { return }
-    for t in move std.mem.take(mut s.after_playing) { t.destroy(mut s, mut g) }
+    let waiting = std.mem.take(mut s.after_playing)
+    destroy_all(mut waiting, mut s, mut g)
+    s.after_playing = move waiting
     tell_idle(move std.mem.replace(mut g.until_idle, Vec.new_linear()))
 }
 
@@ -101,9 +104,9 @@ priv fn CommandEncoderError.is_destroyed_error(e: CommandEncoderError) -> bool {
 
 /// Takes a hold on everything that the trackers have, and on what was put in `held`.
 priv fn State.hold_all(mut s: State, mut w: Work) {
-    w.held.buffers = w.buffers.indices()
-    w.held.textures = w.textures.indices()
-    s.hold_held(w.held)
+    w.buffers.list(mut w.run.held.buffers)
+    w.textures.list(mut w.run.held.textures)
+    s.hold_held(w.run.held)
 }
 
 fn State.hold_held(mut s: State, h: Held) {
@@ -289,7 +292,7 @@ priv fn encode_command(mut s: State, mut g: Gear, mut w: Work, t: EncoderTape, c
         return
     }
     try { w.open(mut s, mut g)? } catch { e => fail CommandEncoderError.Device(move e) }
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let has_labels = s.facts.flags & bgpu_types.InstanceFlags.DISCARD_HAL_LABELS == 0
     match c {
         .CopyBuffers { src, dst, src_offset, dst_offset, size } => copy_buffers(s, mut g, mut w, t.more, src, dst, src_offset, dst_offset, size)?,

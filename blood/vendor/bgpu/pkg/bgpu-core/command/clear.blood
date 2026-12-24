@@ -16,7 +16,7 @@ fn fill_buffer(s: State, mut g: Gear, mut w: Work, m: Tape, name: Name, offset: 
     let barrier = w.buffers.set_single(i, bgpu_types.BufferUses.COPY_DST)
     if size == 0 { return }
     w.note_init(s, i, offset, end, .ImplicitlyInitialized)
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     if barrier is .Some(b) { g.encoders[e].transition_buffers([s.hal_buffer_barrier(b)]) }
     g.encoders[e].clear_buffer(s.buffers.items[i.to_u64()].raw, bgpu_hal.MemoryRange { start: offset, end })
 }
@@ -58,7 +58,7 @@ priv fn clear_in_work(mut s: State, mut g: Gear, mut w: Work, i: u32, range: Tex
     if part.selector.mips.start >= part.selector.mips.end || part.selector.layers.start >= part.selector.layers.end { return }
     w.textures.set_single(part)
     w.flush_barriers(s, mut g)
-    wipe_texture(mut s, mut g, w.encoder.to_u64(), i, range, slice)?
+    wipe_texture(mut s, mut g, w.run.encoder.to_u64(), i, range, slice)?
 }
 
 /// The same with the state that textures have on the device, for what the queue records.

@@ -131,7 +131,7 @@ fn unpark(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
 }
 
 /// Lets go of everything in `h`.
-fn Held.release(move h: Held, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
+fn Held.release(mut h: Held, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
     for i in h.groups { if s.groups.let_go(i) { retire(mut s, mut g, .BindGroup, i) } }
     for i in h.compute_pipelines { if s.compute_pipelines.let_go(i) { retire(mut s, mut g, .ComputePipeline, i) } }
     for i in h.render_pipelines { if s.render_pipelines.let_go(i) { retire(mut s, mut g, .RenderPipeline, i) } }
@@ -145,7 +145,6 @@ fn Held.release(move h: Held, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } 
     for i in h.textures { if s.textures.let_go(i) { retire(mut s, mut g, .Texture, i) } }
     for i in h.query_sets { if s.query_sets.let_go(i) { retire(mut s, mut g, .QuerySet, i) } }
     h.clear()
-    s.spare_helds.push(move h)
 }
 
 /// Notes that submission `index` uses all this.

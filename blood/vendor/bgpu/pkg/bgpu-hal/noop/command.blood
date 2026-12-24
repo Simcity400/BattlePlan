@@ -3,7 +3,7 @@ namespace bgpu_hal.noop
 
 enum Command {
     ClearBuffer { buffer: bgpu_hal.Buffer, range: bgpu_hal.MemoryRange },
-    CopyBufferToBuffer { src: bgpu_hal.Buffer, dst: bgpu_hal.Buffer, regions: Vec<bgpu_hal.BufferCopy> },
+    CopyBufferToBuffer { src: bgpu_hal.Buffer, dst: bgpu_hal.Buffer, copy: bgpu_hal.BufferCopy },
     /// Of an acceleration structure once compacted.
     WriteSize { buffer: bgpu_hal.Buffer, size: u64 },
 }
@@ -38,8 +38,8 @@ fn CommandEncoder.discard_encoding(mut e: CommandEncoder) {
 }
 
 fn CommandEncoder.end_encoding(mut e: CommandEncoder) -> bgpu_hal.CommandBuffer {
-    let commands = std.mem.take(mut e.commands)
     let .Some(state) = e.state else { return bgpu_hal.CommandBuffer {} }
+    let commands = std.mem.replace(mut e.commands, std.sync.Shared.with_mutex(state, |mut s: State| -> Vec<Command> { s.spare_commands.try_pop() ?? [] }))
     let number = e.name
     let raw: u32 = 0
     if number != 0 {
@@ -56,7 +56,11 @@ fn CommandEncoder.end_encoding(mut e: CommandEncoder) -> bgpu_hal.CommandBuffer 
 fn CommandEncoder.reset_all(e: CommandEncoder, command_buffers: [bgpu_hal.CommandBuffer]) {
     let .Some(state) = e.state else { return }
     std.sync.Shared.with_mutex(state, |mut s: State| {
-        for i in 0..command_buffers.len() { let _ = s.commands.remove(command_buffers[i].entry) }
+        for i in 0..command_buffers.len() {
+            let .Some(commands) = s.commands.remove(command_buffers[i].entry) else { continue }
+            commands.clear()
+            s.spare_commands.push(move commands)
+        }
     })
 }
 
@@ -71,21 +75,16 @@ fn CommandEncoder.copy_buffer_to_buffer(mut e: CommandEncoder, src: bgpu_hal.Buf
         for i in 0..regions.len() { out.push(" ${regions[i].src_offset}>${regions[i].dst_offset}*${regions[i].size}") }
         out
     })
-    let kept: Vec<bgpu_hal.BufferCopy> = Vec.with_capacity(regions.len())
-    for i in 0..regions.len() { kept.push(regions[i]) }
-    e.commands.push(.CopyBufferToBuffer { src, dst, regions: move kept })
+    for i in 0..regions.len() { e.commands.push(.CopyBufferToBuffer { src, dst, copy: regions[i] }) }
 }
 
 fn Command.execute(c: Command, s: State) needs { bgpu_hal.Gpu } {
     match c {
         .ClearBuffer { buffer, range } => s.slice(buffer, range).fill(0, range.end - range.start),
-        .CopyBufferToBuffer { src, dst, regions } => {
-            for i in 0..regions.len() {
-                let r = regions[i]
-                let from_ = s.slice(src, bgpu_hal.MemoryRange { start: r.src_offset, end: r.src_offset + r.size })
-                let to = s.slice(dst, bgpu_hal.MemoryRange { start: r.dst_offset, end: r.dst_offset + r.size })
-                to.copy_from(from_, r.size)
-            }
+        .CopyBufferToBuffer { src, dst, copy } => {
+            let from_ = s.slice(src, bgpu_hal.MemoryRange { start: copy.src_offset, end: copy.src_offset + copy.size })
+            let to = s.slice(dst, bgpu_hal.MemoryRange { start: copy.dst_offset, end: copy.dst_offset + copy.size })
+            to.copy_from(from_, copy.size)
         }
         .WriteSize { buffer, size } => {
             let bytes: Vec<u8> = []

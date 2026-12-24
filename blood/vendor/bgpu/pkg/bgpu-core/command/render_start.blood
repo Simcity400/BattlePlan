@@ -16,6 +16,25 @@ struct PassInfo {
     stencil_mask: u32 = 0xFFFF_FFFF
 }
 
+/// What a pass is begun with. Its memory is used again: [[State.pass_start]].
+struct PassStart {
+    targets: PassTargets = PassTargets {}
+    info: PassInfo = PassInfo {}
+    formats: Vec<bgpu_types.TextureFormat> = []
+    taken: Vec<Subresource> = []
+    colors: Vec<Option<bgpu_hal.ColorAttachment>> = []
+}
+
+fn PassStart.clear(mut x: PassStart) {
+    x.targets.colors.clear()
+    x.targets = PassTargets { colors: std.mem.take(mut x.targets.colors) }
+    x.info.attachments.clear()
+    x.info = PassInfo { attachments: std.mem.take(mut x.info.attachments) }
+    x.formats.clear()
+    x.taken.clear()
+    x.colors.clear()
+}
+
 @derive(Copy) struct Divergent { view: u32, is_depth: bool }
 
 /// What must be the same for all attachments, as they are gone through.
@@ -199,27 +218,24 @@ priv fn start_resolve(s: State, mut w: Work, mut discarded: Vec<SurfaceDiscard>,
 }
 
 /// Checks everything the pass draws on, and begins it.
-fn start_render_pass(mut s: State, mut g: Gear, mut w: Work, mut discarded: Vec<SurfaceDiscard>, mut resets: Vec<QueryWrites>, run: RenderRun, t: PassTargets) -> PassInfo needs { bgpu_hal.Gpu, std.Log } fails { RenderPassErrorInner } {
-    let info = PassInfo {}
+fn start_render_pass(mut s: State, mut g: Gear, mut w: Work, mut discarded: Vec<SurfaceDiscard>, mut resets: Vec<QueryWrites>, run: RenderRun, mut x: PassStart) needs { bgpu_hal.Gpu, std.Log } fails { RenderPassErrorInner } {
     let a = Alike {}
     let depth_stencil: Option<bgpu_hal.DepthStencilAttachment> = .None
-    if t.depth_stencil is .Some(d) {
-        depth_stencil = .Some(start_depth_stencil(s, mut w, mut discarded, mut a, mut info, d)?)
-        info.context.depth_stencil = .Some(s.views.items[d.view.to_u64()].format)
-        if s.views.items[d.view.to_u64()].format.has_stencil_aspect() { info.stencil_mask = 255 }
+    if x.targets.depth_stencil is .Some(d) {
+        depth_stencil = .Some(start_depth_stencil(s, mut w, mut discarded, mut a, mut x.info, d)?)
+        x.info.context.depth_stencil = .Some(s.views.items[d.view.to_u64()].format)
+        if s.views.items[d.view.to_u64()].format.has_stencil_aspect() { x.info.stencil_mask = 255 }
     }
-    let formats: Vec<bgpu_types.TextureFormat> = []
-    for c in t.colors { if c is .Some(x) { formats.push(s.views.items[x.view.to_u64()].format) } }
-    let taken: Vec<Subresource> = []
-    let colors: Vec<Option<bgpu_hal.ColorAttachment>> = []
-    info.context.color_count = t.colors.len().to_u32()
-    for i in 0..t.colors.len() {
-        let .Some(c) = t.colors[i] else {
-            colors.push(.None)
+    for c in x.targets.colors { if c is .Some(y) { x.formats.push(s.views.items[y.view.to_u64()].format) } }
+    x.info.context.color_count = x.targets.colors.len().to_u32()
+    for i in 0..x.targets.colors.len() {
+        let .Some(c) = x.targets.colors[i] else {
+            x.colors.push(.None)
             continue
         }
-        colors.push(.Some(start_color(s, mut w, mut discarded, mut a, mut info, mut taken, i, c, formats)?))
-        info.context.colors[i] = .Some(s.views.items[c.view.to_u64()].format)
+        let color = start_color(s, mut w, mut discarded, mut a, mut x.info, mut x.taken, i, c, x.formats)?
+        x.colors.push(.Some(color))
+        x.info.context.colors[i] = .Some(s.views.items[c.view.to_u64()].format)
     }
     let .Some(extent) = a.extent else { fail RenderPassErrorInner.MissingAttachments }
     let mask = run.multiview_mask
@@ -228,12 +244,12 @@ fn start_render_pass(mut s: State, mut g: Gear, mut w: Work, mut discarded: Vec<
         let all = if a.layers >= 32 { 0xFFFF_FFFFu32 } else { (1u32 << a.layers) - 1 }
         if mask != all && s.lacks(bgpu_types.Features.SELECTIVE_MULTIVIEW) is .Some(m) { fail RenderPassErrorInner.MissingFeatures(m) }
     }
-    info.extent = extent
-    info.context.sample_count = a.samples
-    info.context.multiview_mask = mask
+    x.info.extent = extent
+    x.info.context.sample_count = a.samples
+    x.info.context.multiview_mask = mask
     let timestamp_writes: Option<bgpu_hal.PassTimestampWrites> = .None
-    if run.timestamps is .Some(ts) && t.timestamps is .Some(q) {
-        for x in [ts.begin, ts.end] { if x is .Some(i) {
+    if run.timestamps is .Some(ts) && x.targets.timestamps is .Some(q) {
+        for at in [ts.begin, ts.end] { if at is .Some(i) {
             let _ = use_query(mut resets, q, i)
             w.note_query(q, i)
         } }
@@ -242,25 +258,24 @@ fn start_render_pass(mut s: State, mut g: Gear, mut w: Work, mut discarded: Vec<
         s.keep_query_set(mut w, q)
     }
     let occlusion_query_set: Option<bgpu_hal.QuerySet> = .None
-    if t.occlusion is .Some(q) {
+    if x.targets.occlusion is .Some(q) {
         occlusion_query_set = .Some(try { s.raw_query_set(q)? } catch { e => fail RenderPassErrorInner.DestroyedResource(move e) })
         s.keep_query_set(mut w, q)
     }
     let desc = bgpu_hal.RenderPassDescriptor {
-        label: s.label(run.label), extent, sample_count: a.samples, color_attachments: colors, depth_stencil_attachment: depth_stencil,
+        label: s.label(run.label), extent, sample_count: a.samples, color_attachments: x.colors, depth_stencil_attachment: depth_stencil,
         multiview_mask: if mask == 0 { .None } else { .Some(mask) }, timestamp_writes, occlusion_query_set,
     }
-    try { g.encoders[w.encoder.to_u64()].begin_render_pass(desc)? } catch { e => fail RenderPassErrorInner.Device(s.hal_error(e)) }
-    if t.depth_stencil is .Some(d) { s.keep_view(mut w, d.view) }
-    for c in t.colors {
-        let .Some(x) = c else { continue }
-        s.keep_view(mut w, x.view)
-        if x.resolve is .Some(r) { s.keep_view(mut w, r) }
+    try { g.encoders[w.run.encoder.to_u64()].begin_render_pass(desc)? } catch { e => fail RenderPassErrorInner.Device(s.hal_error(e)) }
+    if x.targets.depth_stencil is .Some(d) { s.keep_view(mut w, d.view) }
+    for c in x.targets.colors {
+        let .Some(y) = c else { continue }
+        s.keep_view(mut w, y.view)
+        if y.resolve is .Some(r) { s.keep_view(mut w, r) }
     }
-    info
 }
 
-fn State.keep_view(mut s: State, mut w: Work, v: u32) { if s.views.mark(v, s.mark) { w.held.views.push(v) } }
+fn State.keep_view(mut s: State, mut w: Work, v: u32) { if s.views.mark(v, s.mark) { w.run.held.views.push(v) } }
 
 /// Notes that a pass uses a query, and says whether it did before. Queries can only be reset before the pass.
 fn use_query(mut resets: Vec<QueryWrites>, set: u32, query: u32) -> bool {
@@ -278,7 +293,7 @@ fn use_query(mut resets: Vec<QueryWrites>, set: u32, query: u32) -> bool {
 
 /// Ends the pass, and adds its attachments to what it uses.
 fn finish_render_pass(mut s: State, mut g: Gear, w: Work, info: PassInfo, mut textures: TextureScope) needs { bgpu_hal.Gpu, std.Log } fails { RenderPassErrorInner } {
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     g.encoders[e].end_render_pass()
     for a in info.attachments {
         try { s.check_texture_usage(a.index, bgpu_types.TextureUsages.RENDER_ATTACHMENT)? } catch { x => fail RenderPassErrorInner.RenderCommand(.MissingTextureUsage(move x)) }

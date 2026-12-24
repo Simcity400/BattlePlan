@@ -181,7 +181,7 @@ fn discard_texture(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
     s.textures.slots[i.to_u64()].destroyed = true
     s.destroys += 1
     let temp = take_texture(mut s, i)
-    if s.textures.items[i.to_u64()].is_pending { s.pending.temps.push(move temp) } else { s.destroy_after(mut g, s.textures.slots[i.to_u64()].last_use, move temp) }
+    if s.textures.items[i.to_u64()].is_pending { s.pending.run.temps.push(move temp) } else { s.destroy_after(mut g, s.textures.slots[i.to_u64()].last_use, move temp) }
 }
 
 /// The hal's part of a texture, which has none after this.

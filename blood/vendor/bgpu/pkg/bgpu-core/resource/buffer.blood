@@ -204,7 +204,7 @@ fn discard_buffer(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu, std.L
     s.buffers.slots[i.to_u64()].destroyed = true
     s.destroys += 1
     let temp = take_buffer(mut s, i)
-    if s.buffers.items[i.to_u64()].is_pending { s.pending.temps.push(move temp) } else { s.destroy_after(mut g, s.buffers.slots[i.to_u64()].last_use, move temp) }
+    if s.buffers.items[i.to_u64()].is_pending { s.pending.run.temps.push(move temp) } else { s.destroy_after(mut g, s.buffers.slots[i.to_u64()].last_use, move temp) }
 }
 
 /// The hal's part of a buffer, which has none after this.

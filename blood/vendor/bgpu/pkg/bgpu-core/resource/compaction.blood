@@ -153,7 +153,7 @@ priv fn make_compacted(mut s: State, mut g: Gear, id: BlasId) -> u32 needs { bgp
     }, true)
     for b in [i, made] {
         s.blases.hold(b)
-        s.pending.blases.push(b)
+        s.pending.run.held.blases.push(b)
     }
     made
 }

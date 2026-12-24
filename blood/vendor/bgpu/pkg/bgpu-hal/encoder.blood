@@ -21,6 +21,7 @@ pub linear struct CommandEncoder {
     /// Calls are written down instead of made.
     priv is_noting: bool = false
     priv notes: Notes = Notes {}
+    priv made: Vec<CommandBuffer> = []
 }
 
 /// The encoder of the Vulkan back end, which `e` must be of.

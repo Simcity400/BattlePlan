@@ -26,7 +26,7 @@ fn State.apply_rays(mut s: State, mut w: Work, mut undo: Vec<RayUndo>) fails { V
                 // It may be built with others before this has run.
                 for b in s.tlases.items[tlas.to_u64()].content.blases {
                     s.blases.hold(b)
-                    w.held.read_blases.push(b)
+                    w.run.held.read_blases.push(b)
                 }
             }
             .Trace { tlas, pipeline } => {
@@ -103,9 +103,9 @@ fn settle_rays(mut s: State, mut g: Gear, move undo: Vec<RayUndo>) needs { bgpu_
 
 /// Tells the back end which structures the command buffers read, if it wants to know.
 fn State.tell_dependencies(s: State, w: Work) {
-    if w.held.read_blases.is_empty() && w.built.is_empty() { return }
+    if w.run.held.read_blases.is_empty() && w.built.is_empty() { return }
     let all: Vec<bgpu_hal.AccelerationStructure> = []
-    for b in w.held.read_blases { all.push(s.blases.items[b.to_u64()].raw) }
+    for b in w.run.held.read_blases { all.push(s.blases.items[b.to_u64()].raw) }
     for x in w.built { for t in x.tlases { for b in t.content.blases { all.push(s.blases.items[b.to_u64()].raw) } } }
-    bgpu_hal.CommandEncoder.set_acceleration_structure_dependencies(w.list, all)
+    bgpu_hal.CommandEncoder.set_acceleration_structure_dependencies(w.run.list, all)
 }

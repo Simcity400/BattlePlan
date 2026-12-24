@@ -74,7 +74,7 @@ priv fn plan_and_build(mut s: State, mut g: Gear, mut w: Work, mut to: BuildScra
     for i in b.tlases.first..b.tlases.end() {
         let r = t.tlases[i.to_u64()]
         let tlas = s.build_here(g, m, .Tlas, r.tlas)?
-        if s.tlases.mark(tlas, s.mark) { w.held.tlases.push(tlas) }
+        if s.tlases.mark(tlas, s.mark) { w.run.held.tlases.push(tlas) }
         let start = to.instances.len()
         let content = plan_instances(mut s, g, mut w, mut to, m, t, tlas, r.instances)?
         made.tlases.push(BuiltTlas { tlas, content: move content })
@@ -88,7 +88,7 @@ priv fn plan_and_build(mut s: State, mut g: Gear, mut w: Work, mut to: BuildScra
         if size == u64.MAX { fail BuildAccelerationStructureError.Device(.OutOfMemory) }
         let desc = bgpu_hal.BufferDescriptor { label: s.label("(wgpu) scratch buffer"), size, usage: bgpu_types.BufferUses.ACCELERATION_STRUCTURE_SCRATCH, memory_flags: bgpu_hal.MemoryFlags.TRANSIENT }
         let (scratch, _) = try { g.hal.create_buffer(desc)? } catch { e => fail BuildAccelerationStructureError.Device(DeviceError.from_hal(e)) }
-        w.temps.push(Temp.Staging(scratch))
+        w.run.temps.push(Temp.Staging(scratch))
         for p in to.blases { if s.blases.items[p.blas.to_u64()].compaction is .Compacted { fail BuildAccelerationStructureError.CompactedBlas(s.blas_ident(p.blas)) } }
         record_blases(s, mut g, w, to, scratch)
         if !to.tlases.is_empty() { record_tlases(mut s, mut g, mut w, to, scratch)? }
@@ -101,7 +101,7 @@ priv fn State.build_here(s: State, g: Gear, m: Tape, kind: ResourceKind, n: Name
     try { s.here(g, m, kind, n)? } catch { e => fail BuildAccelerationStructureError.Device(move e) }
 }
 
-fn State.keep_blas(mut s: State, mut w: Work, i: u32) { if s.blases.mark(i, s.mark) { w.held.blases.push(i) } }
+fn State.keep_blas(mut s: State, mut w: Work, i: u32) { if s.blases.mark(i, s.mark) { w.run.held.blases.push(i) } }
 
 /// Has a build read part of a buffer, which must have it.
 priv fn read_for_build(s: State, g: Gear, mut w: Work, mut to: BuildScratch, m: Tape, n: Name) -> u32 fails { BuildAccelerationStructureError } {
@@ -253,7 +253,7 @@ priv fn structures_barrier(from_: u8, to: u8) -> bgpu_hal.AccelerationStructureB
 
 /// Builds the bottom level structures, if any, and waits for what comes next to be able to read them.
 priv fn record_blases(s: State, mut g: Gear, w: Work, to: BuildScratch, scratch: bgpu_hal.Buffer) needs { bgpu_hal.Gpu } {
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let (input, output, shader) = (bgpu_hal.AccelerationStructureUses.BUILD_INPUT, bgpu_hal.AccelerationStructureUses.BUILD_OUTPUT, bgpu_hal.AccelerationStructureUses.SHADER_INPUT)
     g.encoders[e].transition_buffers(to.barriers)
     let has_blases = !to.blases.is_empty()
@@ -294,12 +294,12 @@ priv fn record_blases(s: State, mut g: Gear, w: Work, to: BuildScratch, scratch:
 
 /// Copies the instances to the buffer of each top level structure, and builds them.
 priv fn record_tlases(mut s: State, mut g: Gear, mut w: Work, to: BuildScratch, scratch: bgpu_hal.Buffer) needs { bgpu_hal.Gpu, std.Log } fails { BuildAccelerationStructureError } {
-    let e = w.encoder.to_u64()
+    let e = w.run.encoder.to_u64()
     let (written, read) = (bgpu_types.BufferUses.COPY_DST, bgpu_types.BufferUses.TOP_LEVEL_ACCELERATION_STRUCTURE_INPUT)
     let barriers: Vec<bgpu_hal.BufferBarrier> = []
     if !to.instances.is_empty() {
         let staging = try { new_staging(mut s, g, to.instances.len())? } catch { x => fail BuildAccelerationStructureError.Device(move x) }
-        w.temps.push(Temp.Staging(staging.raw))
+        w.run.temps.push(Temp.Staging(staging.raw))
         staging.mapping.write(0, to.instances)
         staging.flush(g)
         g.encoders[e].transition_buffers([barrier_of(staging.raw, bgpu_types.BufferUses.MAP_WRITE, bgpu_types.BufferUses.COPY_SRC)])
