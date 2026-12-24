@@ -134,7 +134,8 @@ pub fn LayerGiven.player_counters(given: LayerGiven) -> bool {
     given.options.player_counters
 }
 
-/// The province that is picked. It is another one with every click, so only a layer that draws it asks for it.
+/// The slot of the country that was clicked in the diplomacy mode. It is another one with every click, so only a layer that draws by it
+/// asks for it.
 pub fn LayerGiven.selected(given: LayerGiven) -> Option<u32> {
     given.used.asks(.Selected)
     given.options.selected
@@ -159,10 +160,12 @@ fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, 
 
 priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }
 
-/// The result of another layer, which this one must name in `Layer.after`, for the hour of this scene.
+/// The result of another layer, which this one must name in `Layer.after`, for the hour of this scene. Whoever names the vision may ask
+/// for the viewer as well: the vision is made anew whenever that is, so what the result was made of stays right.
 fn LayerGiven.result(given: LayerGiven, layer: Layer) -> view LayerOut from { given } fails { map.hour.Withheld } {
     let needs = given.layer.after()
-    if needs[0] != .Some(layer) && needs[1] != .Some(layer) { fail refused(given.layer, "it reads the ${layer.name()} layer, which it does not name among those it needs") }
+    let is_named = needs[0] == .Some(layer) || needs[1] == .Some(layer) || (layer == .Viewer && (needs[0] == .Some(.Vision) || needs[1] == .Some(.Vision)))
+    if !is_named { fail refused(given.layer, "it reads the ${layer.name()} layer, which it does not name among those it needs") }
     let .Some(slot) = given.earlier.slot(layer) else { fail refused(given.layer, "it reads the ${layer.name()} layer, which is not registered before it") }
     if slot.fault is .Some(_) { fail refused(given.layer, "the ${layer.name()} layer it reads is refused") }
     if !slot.stands_at(given.hour) { fail refused(given.layer, "the ${layer.name()} layer it reads is not built") }

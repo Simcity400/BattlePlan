@@ -5,14 +5,41 @@ rust = "the example m11 of crates/viewer-window-host out of blood/apps/parity/M1
 build = "python tools/blood.py build parity_m11.main -o BLOOD"
 wrong = "python blood/apps/parity/M11/wrong.py"
 inputs = """
-GAME is our copy of the game, USER a folder with dlc_load.json (vanilla, or a mod that changes windows). The Rust program loads the
+GAME is our copy of the game, USER a folder with dlc_load.json (vanilla, or a mod that changes windows). Mods that USER/visual.txt names lie
+over the recording's files only to be looked at (odd.py --visual and --spoilt make two). Both programs ask for the interface as the map does,
+through `artwork`, and add nothing to it. The Rust program loads the
 sprites, fonts and shaders that its share of the windows needs, a few hundredths of them left out on purpose, and writes them down with
 all that it does to its windows. Flags of countries are made up, alike on both sides."""
+
+# Ours : Rust, thousand cycles of the thread, the smallest of seven rounds; pieces of memory. Both programs in turn on one computer (Windows,
+# not Boat: under Wine the measurement did not end within an hour): m11.exe .. cost and parity_m11 .. cost, m11.exe .. open and parity_m11 .. open.
+# make = a window for the first time, quiet = a picture in which nothing changes, other = another text and place in every picture,
+# pointer = the pointer over it, pool-other = 192 icons that all change.
+[[cost]]
+what = "unit_counter_navy"
+table = "make 56 : 51 (222 : 68); quiet 0.07 : 0.9; other 27 : 165 (9 : 187); pointer 30 : 192 (12 : 248); pool-quiet 13 : 209; pool-other 5,160 : 54,556 (1,728 : 35,713)"
+
+[[cost]]
+what = "victory_point_mapicon"
+table = "make 11 : 10 (43 : 22); quiet 0.07 : 0.3; other 5 : 32 (0 : 38); pointer 5 : 35 (0 : 40); pool-quiet 13 : 54; pool-other 441 : 2,817 (0 : 3,073)"
+
+[[cost]]
+what = "navalcombatview, the largest"
+table = "make 464 : 260 (1,419 : 271), SLOWER, once for each window; quiet 0.07 : 6.2; other 272 : 1,730 (4 : 2,043); pointer 151 : 1,022 (2 : 1,248)"
+
+[[cost]]
+what = "reading the interface at an opening, milliseconds of all threads"
+table = "first 781 to 1,109 : 1,997 to 2,250. EVERY LATER OPENING 781 to 1,109 : 0 to 31, FAR SLOWER: Rust keeps windows and sprites on disk. Taken by the round blood/content, which owns content/gui and map/world/kept.blood"
 
 [[case]]
 name = "windows"
 kind = "texts"
 what = "every window that the interface files declare, at the sizes of the interface for scales 0.5, 1 and 1.5 of a screen of 1920 by 1080: hidden, shown, at six times, settled; then 24 random calls (places, sizes, showing, fading, thirteen values that code sets, sprites, frames, texts with every mark, scrollbars, the pointer) and the layout after each: every part with its rectangle, picture coordinates, colour, clip, shader and clocks, its order, holders, regions with their hit areas at six points, notes and refusals in the game's words"
+
+[[case]]
+name = "visual"
+kind = "texts"
+what = "the same with visual mods over a recording: one with 10,592 changes in 521 interface files, whose windows and sprites show; and one that also lacks the fleets' window, so that windows and sprites are all the recording's. Beside them what the notes say of files that fell back, the line about what the files hold and the game does not define, and every declared sprite with its picture and frames"
 
 [[case]]
 name = "holders"

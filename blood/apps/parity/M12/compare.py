@@ -5,7 +5,7 @@ usage: compare.py --rust RUST --blood OURS --game GAME --stacks STACKS --work WO
 RUST is the folder that reference.py fills, OURS our program with wgpu_native.dll beside it, STACKS holds the user folders vanilla and
 modded, WORK is a folder of our own. The stacks below are made there. For each case the Rust program writes what it had and what it made of
 it, ours reads that file and writes the same lines; a Rust answer that is there is taken again. KIND is one of reference/main.rs:
-made, quads, info, texts, flags, moves, views, pictures. PART is AT/OF for quads, info and pictures; pictures needs a graphics card, so run
+made, quads, info, texts, flags, moves, sight, views, pictures. PART is AT/OF for quads, info and pictures; pictures needs a graphics card, so run
 it under a card ticket (WGPU_ADAPTER_NAME picks the card), and --raw keeps the pixels of both.
 
 torn   a mod of the recording with broken art: pictures cut off, empty, or no pictures, fonts without files or pages, sprites of every kind

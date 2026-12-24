@@ -3,6 +3,7 @@
 /// `parity_m12 texts GAME USER CACHE OUT RUST DXC`     the texts of RUST, laid out with every font.
 /// `parity_m12 flags GAME USER CACHE OUT RUST DXC`     the flags that RUST asks for, one after the other.
 /// `parity_m12 moves GAME USER CACHE OUT RUST DXC`     icons under cameras that move, tooltips, and the time that a picture shows.
+/// `parity_m12 sight GAME USER CACHE OUT RUST DXC`    lines of sight over made-up ground, and how icons look at a distance.
 /// `parity_m12 views GAME USER CACHE OUT RUST DXC`     tooltips, windows over the map and places under the pointer.
 /// `parity_m12 drag GAME USER CACHE OUT RUST DXC`     how often a frame of a drag over the pictures of RUST asks for memory.
 /// `parity_m12 pace GAME USER CACHE OUT RUST DXC [card]`  what all this costs, with the windows of RUST.
@@ -82,6 +83,7 @@ priv fn cases(mount: content.layers.Mount, args: Vec<str>, shaders: shade.Store,
         "texts" => texts(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
         "flags" => flags(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
         "moves" => moves(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "sight" => sight(lines, mut out)
         "views" => views(given, content.texts.localisation.read(layers, "english") catch { content.Failure { why, .. } => fail Broken { why } }, lines, mut out) catch {
             content.Failure { why, .. } => fail Broken { why }
             Broken { why } => fail Broken { why }

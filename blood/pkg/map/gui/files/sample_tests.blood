@@ -1,7 +1,7 @@
 /// A small made-up interface for the tests of this folder: its words, its pictures, and windows made of a text.
 namespace map.gui.files
 
-const WORDS: str = "guitypes containerwindowtype icontype buttontype instanttextboxtype gridboxtype background name position size width height x y orientation clipping spritetype quadtexturesprite frame clicksound oversound font text maxwidth maxheight format fixedsize slotsize scale fade_type fade_time animation_type animation_time show_position hide overlappingelementsboxtype spacing max_slots_horizontal add_horizontal"
+const WORDS: str = "guitypes containerwindowtype icontype buttontype instanttextboxtype gridboxtype background name position size width height x y orientation clipping spritetype quadtexturesprite frame clicksound oversound font text maxwidth maxheight format fixedsize slotsize scale fade_type fade_time animation_type animation_time show_position hide overlappingelementsboxtype spacing max_slots_horizontal add_horizontal windowtype parent max_resolution spritetypes texturefile"
 fn sample_words() -> content.script.Vocabulary {
     let numbered: Vec<(u32, str)> = []
     let number: u32 = 100
@@ -60,6 +60,6 @@ impl Pictures for Sample {
 fn sample_interface(windows: str) -> Interface {
     let gui = content.gui.native.read(sample_words(), "guiTypes = { $windows }")
     assert gui.refusals().is_empty()
-    Interface { registry: content.gui.native.resources.Registry.from_files([]), recorded: .None, windows: Windows.of(content.gui.native.Guis.new([("made.gui", gui)]), [800, 600]), warnings: [] }
+    Interface { registry: content.gui.native.resources.Registry.from_files([]), recorded: .None, windows: Windows.of(content.gui.native.Guis.new([("made.gui", gui)]), [800, 600]), sees: .Recorded, warnings: [] }
 }
 fn sample_texts() -> content.texts.localisation.Localisation fails { content.Failure } { content.texts.localisation.Localisation.from_pairs("english", [("MADE_TEXT", "ab cd"), ("OTHER", "x")])? }

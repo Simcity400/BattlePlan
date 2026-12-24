@@ -1,0 +1,386 @@
+/// By which of the game's shaders each piece of a model is drawn, with its pipeline and its pictures.
+namespace map.models
+
+/// Whose figures they are. The game hands its shaders other numbers for each.
+@derive(Copy, Eq)
+pub enum Kind {
+    /// Nothing of its own: they find what the ones before them left behind. Houses of towns, bridges.
+    Unchanged
+    /// The same numbers for all: buildings, aircraft, the table.
+    Plain
+    /// Land units and ships.
+    Units
+    /// Supply trains, which fade and come out of tunnels.
+    Trains
+}
+
+fn Kind.is_forced(kind: Kind) -> bool { kind == .Trains }
+
+/// Which figures of a picture are drawn now.
+@derive(Copy, Eq)
+pub enum Queue {
+    /// What covers all that lies behind it.
+    Solid
+    /// What shines through, in the order in which it stands there.
+    Clear
+    /// What the light sees.
+    Casting
+}
+
+/// What a pass leaves behind of depth, stencil and colour. Two that leave the same may be drawn in any order.
+@derive(Copy, Eq)
+struct Trace {
+    mask: u64
+    bias: (i32, u32, u32)
+    stencil: (u32, u32)
+}
+
+/// A pipeline of the models, with the pictures of every material that is drawn by it.
+struct ModelPass {
+    tied: map.base.Tied
+    /// By set the material's own pictures: diffuse, specular, normal.
+    sets: Vec<[wgpu.TextureView; 3]>
+    is_casting: bool
+    reference: u32
+    /// None when what it draws has to keep its order.
+    trace: Option<Trace>
+    is_skinned: bool
+    /// Bytes from row to row of the vertices' block, the pixels' own and the bones, 0 for one that it does not read by rows.
+    strides: [u32; 3]
+    /// Whether it reads the pixels' block of whoever was drawn before.
+    needs_left: bool
+    moves: map.base.Moves
+}
+
+/// How a piece is drawn: its pass and its set of pictures there.
+@derive(Copy, Eq)
+struct Way { pass: u32, set: u32 }
+
+/// What is known of a piece for drawing.
+struct PieceWay {
+    lit: Way
+    casting: Way
+    /// Whether it shines through.
+    is_clear: bool
+}
+
+/// The ways of a body.
+struct BodyWays {
+    /// By piece. One without a way costs its level.
+    pieces: Vec<Option<PieceWay>>
+    /// Whether some piece is solid, and whether some shines through.
+    has: [bool; 2]
+    faults: Vec<(u32, str)>
+}
+fn BodyWays.fault_at(ways: BodyWays, level: u32) -> Option<str> {
+    for (own, why) in ways.faults { if own == level { return .Some(why.clone()) } }
+    .None
+}
+
+/// By model of a library the ways of its bodies. A model without ways is not ready yet.
+pub struct Ways {
+    kind: Kind
+    models: Vec<Vec<BodyWays>> = []
+    is_ready: Vec<bool> = []
+    /// By model the number of its first body among those of all models, and how many there are.
+    starts: Vec<u32> = []
+    bodies: u32 = 0
+}
+pub fn Ways.new(kind: Kind) -> Ways { Ways { kind } }
+
+/// What decides about a pass.
+@derive(Eq)
+struct PassKey {
+    file: str
+    has_second: bool
+    technique: str
+    is_skinned: bool
+    /// Whether the recording's own shader file is meant although a visual mod has another.
+    is_recorded: bool
+    is_casting: bool
+    has_texture: bool
+    keeps_own: bool
+}
+
+/// Everything that models of a view are drawn by. The passes are shared by all kinds of figures.
+struct Workshop {
+    passes: Vec<ModelPass> = []
+    keys: Vec<(PassKey, Result<u32, str>)> = []
+    /// Shader files as they are asked for: name, second coordinates, recorded.
+    effects: Vec<((str, bool, bool), Result<shade.Effect, str>)> = []
+    /// Whether the picture that shines in what glitters has six sides.
+    reflects_cube: bool = false
+}
+
+/// The defines of the shader file for a mesh with two sets of texture coordinates.
+priv fn defines_of(has_second: bool) -> Vec<str> { if has_second { ["PDX_MESH_UV1"] } else { [] } }
+
+priv fn suffix_of(is_skinned: bool, is_casting: bool) -> str { if is_casting { if is_skinned { "SkinnedShadow" } else { "Shadow" } } else if is_skinned { "Skinned" } else { "" } }
+
+/// The shaders of some entities, for the list of what is compiled first.
+pub fn Library.programs(library: Library, kind: Kind) -> Vec<map.world.ProgramAsk> {
+    let out: Vec<map.world.ProgramAsk> = []
+    for model in library.models { for body in model.bodies { for piece in body.pieces {
+        let shape: view Shape = library.shapes[piece.shape.to_u64()]
+        let defines = defines_of(shape.has_second)
+        let at = std.slice.find_index(out, { own => own.file == piece.shader_file && own.defines == defines }) ?? out.len()
+        if at == out.len() { out.push(map.world.ProgramAsk { file: piece.shader_file.clone(), techniques: [], defines }) }
+        let skinned = suffix_of(shape.is_skinned, false)
+        let names: Vec<str> = ["${piece.shader}$skinned", "${piece.shader}${suffix_of(shape.is_skinned, true)}"]
+        if kind.is_forced() { names.push("${piece.shader}${skinned}Alpha") }
+        for name in names { if !out[at].techniques.contains(name) { out[at].techniques.push(name.clone()) } }
+    } } }
+    out
+}
+
+priv fn Workshop.effect(mut shop: Workshop, opening: map.ground.Opening, file: str, has_second: bool, is_recorded: bool) -> shade.Effect needs { map.world.Loading } fails { shade.ShaderFault } {
+    let key = (file.clone(), has_second, is_recorded)
+    let known = std.slice.find_index(shop.effects, { own => own.0 == key })
+    let at = known ?? shop.effects.len()
+    if known is .None {
+        let below = opening.basis.layers().without_overlays()
+        let read: Result<shade.Effect, shade.ShaderFault> = .Err(shade.ShaderFault { why: "" })
+        if is_recorded && below is .Some(recorded) {
+            read = try opening.shaders.effect(recorded, std.bytes.of_str(file), map.world.shader_globals(opening.basis.size(), opening.basis.decode), defines_of(has_second))
+        } else {
+            read = try map.world.shown_effect(opening.basis, opening.shaders, map.world.ProgramAsk { file: file.clone(), techniques: [], defines: defines_of(has_second) })
+        }
+        shop.effects.push((key, match move read {
+            .Ok(own) => Result<shade.Effect, str>.Ok(own)
+            .Err(fault) => Result<shade.Effect, str>.Err(fault.why)
+        }))
+    }
+    match shop.effects[at].1 {
+        .Ok(own) => own.clone()
+        .Err(why) => fail shade.ShaderFault { why: why.clone() }
+    }
+}
+
+/// A technique of a file, by name.
+@derive(Eq)
+priv struct Chosen { file: str, has_second: bool, technique: str }
+
+/// The technique a piece is drawn by: its own, or the plain one of the models' file.
+priv fn Workshop.choose(mut shop: Workshop, opening: map.ground.Opening, piece: Piece, shape: Shape, is_recorded: bool, is_casting: bool) -> Chosen needs { map.world.Loading } fails { shade.ShaderFault } {
+    let suffix = suffix_of(shape.is_skinned, is_casting)
+    let own = shop.effect(opening, piece.shader_file, shape.has_second, is_recorded)?
+    let name = "${piece.shader}$suffix"
+    if !piece.shader.is_empty() && own.place(name) is .Some(at) { return Chosen { file: piece.shader_file.clone(), has_second: shape.has_second, technique: own.program.techniques[at].name.clone() } }
+    let plain = shop.effect(opening, map.base.MESH_SHADERS, false, is_recorded)?
+    let other = "PdxMeshColor$suffix"
+    let .Some(at) = plain.place(other) else { fail shade.ShaderFault { why: "native PdxMeshColor fallback is unavailable" } }
+    Chosen { file: map.base.MESH_SHADERS, has_second: false, technique: plain.program.techniques[at].name.clone() }
+}
+/// The see-through form of a piece's technique, which trains are drawn by.
+priv fn Workshop.choose_clear(mut shop: Workshop, opening: map.ground.Opening, piece: Piece, shape: Shape, is_recorded: bool) -> Chosen needs { map.world.Loading } fails { shade.ShaderFault } {
+    let base = shop.choose(opening, piece, shape, is_recorded, false)?
+    let own = shop.effect(opening, piece.shader_file, shape.has_second, is_recorded)?
+    let .Some(at) = own.place("${piece.shader}${suffix_of(shape.is_skinned, false)}Alpha") else { return base }
+    Chosen { file: piece.shader_file.clone(), has_second: shape.has_second, technique: own.program.techniques[at].name.clone() }
+}
+priv fn Workshop.blend(mut shop: Workshop, opening: map.ground.Opening, chosen: Chosen, is_recorded: bool) -> content.gui.pdxshader.BlendState needs { map.world.Loading } fails { shade.ShaderFault } {
+    let effect = shop.effect(opening, chosen.file, chosen.has_second, is_recorded)?
+    let .Some(at) = effect.place(chosen.technique) else { fail shade.ShaderFault { why: "technique ${chosen.technique} is gone" } }
+    effect.program.blend(effect.program.techniques[at])
+}
+
+/// Whether a piece casts its shadow with its picture, and whether it shines through.
+priv fn blending(lit: content.gui.pdxshader.BlendState, shadow: content.gui.pdxshader.BlendState, has_diffuse: bool) -> (bool, bool) {
+    if has_diffuse && (lit.enable || lit.alpha_test) { return (true, lit.enable) }
+    if shadow.enable || shadow.alpha_test { return (has_diffuse, true) }
+    (false, lit.enable)
+}
+
+/// Makes the ways of some models. Compiles shaders and makes pipelines, so it belongs on a task of its own. What a shader does wrong
+/// costs the models that it draws.
+fn Workshop.open(mut shop: Workshop, opening: map.ground.Opening, library: Library, art: Art, mut ways: Ways, models: [u32]) needs { map.world.Loading } {
+    while ways.models.len() < library.models.len() {
+        ways.starts.push(ways.bodies)
+        ways.bodies += library.models[ways.models.len()].bodies.len().to_u32()
+        ways.models.push([])
+        ways.is_ready.push(false)
+    }
+    for number in models {
+        let model: view Model = library.models[number.to_u64()]
+        if ways.is_ready[number.to_u64()] { continue }
+        let made: Vec<BodyWays> = []
+        for body in model.bodies {
+            let own = BodyWays { pieces: [], has: [false, false], faults: [] }
+            for piece in body.pieces {
+                let paint = library.paints[piece.paint.to_u64()]
+                if art.fault(paint) is .Some(why) {
+                    own.faults.push((piece.level, why))
+                    own.pieces.push(.None)
+                    continue
+                }
+                match move (try shop.way(opening, library, art, piece, paint, model.is_stand_in, ways.kind)) {
+                    .Ok(way) => {
+                        own.has[if way.is_clear { 1u64 } else { 0u64 }] = true
+                        own.pieces.push(.Some(way))
+                    }
+                    .Err(fault) => {
+                        own.faults.push((piece.level, fault.why))
+                        own.pieces.push(.None)
+                    }
+                }
+            }
+            made.push(own)
+        }
+        ways.models[number.to_u64()] = made
+        ways.is_ready[number.to_u64()] = true
+    }
+}
+
+priv fn Workshop.way(mut shop: Workshop, opening: map.ground.Opening, library: Library, art: Art, piece: Piece, paint: Paint, is_recorded: bool, kind: Kind) -> PieceWay needs { map.world.Loading } fails { shade.ShaderFault } {
+    let shape: view Shape = library.shapes[piece.shape.to_u64()]
+    let lit = shop.choose(opening, piece, shape, is_recorded, false)?
+    let shadow = shop.choose(opening, piece, shape, is_recorded, true)?
+    let (has_texture, is_clear) = blending(shop.blend(opening, lit, is_recorded)?, shop.blend(opening, shadow, is_recorded)?, piece.has_diffuse)
+    let drawn = if kind.is_forced() { shop.choose_clear(opening, piece, shape, is_recorded)? } else { lit }
+    let views: [wgpu.TextureView; 3] = [art.picture(paint.diffuse)?, art.picture(paint.specular)?, art.picture(paint.normal)?]
+    let seen = shop.pass(opening, drawn, shape, is_recorded, false, true, kind != .Unchanged)?
+    let cast = shop.pass(opening, shadow, shape, is_recorded, true, has_texture, false)?
+    PieceWay { lit: Way { pass: seen, set: shop.set(seen, views) }, casting: Way { pass: cast, set: shop.set(cast, views) }, is_clear }
+}
+
+priv fn Art.picture(art: Art, at: u32) -> wgpu.TextureView fails { shade.ShaderFault } {
+    if art.pictures[at.to_u64()] is .Some(own) { return own.view_ }
+    fail shade.ShaderFault { why: "native mesh material is not resident" }
+}
+
+priv fn Workshop.set(mut shop: Workshop, pass: u32, views: [wgpu.TextureView; 3]) -> u32 {
+    if std.slice.find_index(shop.passes[pass.to_u64()].sets, { own => own == views }) is .Some(at) { return at.to_u32() }
+    shop.passes[pass.to_u64()].sets.push(views)
+    (shop.passes[pass.to_u64()].sets.len() - 1).to_u32()
+}
+
+/// The pass for a technique, made once.
+priv fn Workshop.pass(mut shop: Workshop, opening: map.ground.Opening, chosen: Chosen, shape: Shape, is_recorded: bool, is_casting: bool, has_texture: bool, keeps_own: bool) -> u32 needs { map.world.Loading } fails { shade.ShaderFault } {
+    let key = PassKey { file: chosen.file.clone(), has_second: shape.has_second, technique: chosen.technique.clone(), is_skinned: shape.is_skinned, is_recorded, is_casting, has_texture, keeps_own }
+    if std.slice.find_index(shop.keys, { own => own.0 == key }) is .Some(at) {
+        match shop.keys[at].1 {
+            .Ok(pass) => return pass
+            .Err(why) => fail shade.ShaderFault { why: why.clone() }
+        }
+    }
+    let read = try shop.effect(opening, chosen.file, chosen.has_second, is_recorded)
+    let made: Result<ModelPass, shade.ShaderFault> = .Err(shade.ShaderFault { why: "" })
+    let reflects_cube = shop.reflects_cube
+    match move read {
+        .Ok(effect) => made = try opening.shaders.with_fall_back(effect, opening.basis.layers()) { own => try made_pass(opening, own, key, reflects_cube) }
+        .Err(fault) => made = .Err(fault)
+    }
+    match move made {
+        .Ok(own) => {
+            let at = shop.passes.len().to_u32()
+            shop.passes.push(own)
+            shop.keys.push((key, .Ok(at)))
+            at
+        }
+        .Err(fault) => {
+            shop.keys.push((key, .Err(fault.why.clone())))
+            fail fault
+        }
+    }
+}
+
+/// Registers that hold a picture: the material's three, and ten of the map. A shadow is cast with the first alone, if at all.
+priv const LIT_FILLED: u32 = 0x3ff7
+priv const ALL_KNOWN: [shade.ByteRange; 0] = []
+/// The bytes of a figure's own block.
+const OBJECT_BYTES: u32 = 208
+priv const LIGHT_GRID_BYTES: u32 = 16
+
+priv fn made_pass(opening: map.ground.Opening, effect: shade.Effect, key: PassKey, reflects_cube: bool) -> ModelPass needs { map.world.Loading } fails { shade.ShaderFault } {
+    let .Some(place) = effect.place(key.technique) else { fail shade.ShaderFault { why: "${key.technique} absent; retained program unavailable" } }
+    let technique: view content.gui.pdxshader.program.Technique = effect.program.techniques[place]
+    let compiled = opening.shaders.compiled(effect, key.technique)?
+    let state = effect.state(key.technique)?
+    let own_registers: u32 = if key.is_casting { 1 } else { 3 }
+    state.samplers = [own.clone() for own in state.samplers if own.binding % 2 == 1 && own.binding / 2 < own_registers]
+    if !key.is_casting { for register in 4u32..14 { state.samplers.push(map_sampler(register)) } }
+    let raster = effect.program.rasterizer(technique)
+    let (front_face, cull) = shade.faces_of(raster)?
+    let (depth, reference) = shade.depth_of(effect.program.depth_stencil(technique), raster, map.base.DEPTH_FORMAT)
+    let target = map.base.target_of(state, if key.is_casting { map.base.LIGHT_DEPTH_FORMAT } else { map.base.SCENE_FORMAT })
+    let rows: u32 = 0
+    if compiled.joins { rows = 1u32 << map.base.vertex_slot(1) | 1u32 << map.base.vertex_slot(2) | (if key.keeps_own { 1u32 << map.base.pixel_slot(1) } else { 0 }) }
+    let ask = shade.PassAsk { streams: mesh_streams(compiled.vertex.facts.inputs, key.has_second, key.is_skinned)?, front_face, cull, depth: .Some(depth), samples: if key.is_casting { 1 } else { opening.quality.samples }, targets: [target], rows }
+    let filled: u32 = if !key.is_casting { LIT_FILLED } else if key.has_texture { 1 } else { 0 }
+    let needs_left = false
+    for block in compiled.pixel.facts.blocks {
+        let register = block.binding / 2
+        if key.is_casting && register != 0 { fail shade.ShaderFault { why: "native constant buffer $register has not been bound" } }
+        if register == 1 && !key.keeps_own { needs_left = true }
+        if register == 2 { block.check_written(LIGHT_GRID_BYTES, [shade.ByteRange { start: 0, end: LIGHT_GRID_BYTES }])? }
+    }
+    for block in compiled.vertex.facts.blocks { if block.binding / 2 == 2 && !key.is_skinned { fail shade.ShaderFault { why: "native constant buffer 2 has not been bound" } } }
+    let known = [
+        map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: if key.is_casting { ALL_KNOWN } else { map.base.FRAME_KNOWN } }
+        map.base.Known { register: 1, held: OBJECT_BYTES, ranges: ALL_KNOWN }, map.base.Known { register: 2, held: 0, ranges: ALL_KNOWN }
+    ]
+    let formats = [wgpu.TextureFormat.Rgba8Unorm; 16]
+    formats[9] = .Rgba32Float
+    let trace = trace_of(target, depth, reference)
+    let moves = map.base.moves_of(compiled, .None, .None)
+    let cubes: u32 = if !key.is_casting && reflects_cube { 1u32 << REFLECTION } else { 0 }
+    // Draws that cannot be joined are asked for one by one.
+    let made = try map.base.Tied.open(opening.passes, opening.card, compiled, state.clone(), ask.clone(), filled, cubes, known, formats)
+    if made is .Err(_) && rows != 0 { made = try map.base.Tied.open(opening.passes, opening.card, compiled, state, shade.PassAsk { rows: 0, ..ask }, filled, cubes, known, formats) }
+    let tied = (move made)?
+    let strides: [u32; 3] = [0, 0, 0]
+    for block in tied.pass.blocks {
+        let .Some(stride) = block.stride else { continue }
+        if block.binding == map.base.vertex_slot(1) { strides[0] = stride } else if block.binding == map.base.pixel_slot(1) { strides[1] = stride } else { strides[2] = stride }
+    }
+    ModelPass { tied: move tied, sets: [], is_casting: key.is_casting, reference, trace, is_skinned: key.is_skinned, strides, needs_left, moves }
+}
+/// The register of the picture that shines in what glitters.
+const REFLECTION: u32 = 7
+
+/// How the map's own pictures are read at their registers, whatever a shader file says.
+priv fn map_sampler(register: u32) -> shade.SamplerFact {
+    let filter: content.gui.pdxshader.program.Filter = if register is 8 | 9 { .Point } else { .Linear }
+    let address: content.gui.pdxshader.Address = if register is 5 | 8 | 9 | 10 | 11 { .Clamp } else { .Wrap }
+    shade.SamplerFact { binding: map.base.pixel_slot(register), sampler: content.gui.pdxshader.program.Sampler { name: "map callback slot$register", index: register, cube: register == 7, mag: filter, min: filter, mip: filter, u: address, v: address, w: .Wrap, lod_bias: 0.0f32, min_lod: 0, max_lod: 1024 } }
+}
+
+/// The vertices of a mesh, and behind them their bones.
+priv fn mesh_streams(inputs: Vec<shade.VertexInput>, has_second: bool, is_skinned: bool) -> Vec<wgpu.VertexStream> fails { shade.ShaderFault } {
+    let out: Vec<wgpu.VertexStream> = [wgpu.VertexStream { stride: VERTEX_BYTES[if has_second { 1u64 } else { 0u64 }], attributes: [] }]
+    if is_skinned { out.push(wgpu.VertexStream { stride: SKIN_BYTES, attributes: [] }) }
+    for input in inputs {
+        let place: Option<(u64, u64, wgpu.VertexFormat, u32, shade.NumberKind)> = match input.semantic {
+            "POSITION" | "POSITION0" => .Some((0, 0, .Float32x3, 3, .Real))
+            "TEXCOORD" | "TEXCOORD0" => .Some((0, 12, .Float32x3, 3, .Real))
+            "TEXCOORD1" => .Some((0, 24, .Float32x4, 4, .Real))
+            "TEXCOORD2" => .Some((0, 40, .Float32x2, 2, .Real))
+            "TEXCOORD3" => if has_second { .Some((0, 48, .Float32x2, 2, .Real)) } else { .None }
+            "TEXCOORD4" => if is_skinned { .Some((1, 0, .Uint8x4, 4, .Unsigned)) } else { .None }
+            "TEXCOORD5" => if is_skinned { .Some((1, 4, .Float32x3, 3, .Real)) } else { .None }
+            _ => .None
+        }
+        let .Some((stream, offset, format, most, number)) = place else { fail shade.ShaderFault { why: "native mesh declaration cannot supply ${map.base.told_input(input)}" } }
+        if input.kind != number || input.components > most { fail shade.ShaderFault { why: "native mesh declaration cannot supply ${map.base.told_input(input)}" } }
+        out[stream].attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
+    }
+    out
+}
+
+/// What a pass leaves behind, or none when its draws have to keep their order.
+priv fn trace_of(target: wgpu.ColorTarget, depth: wgpu.DepthStencil, reference: u32) -> Option<Trace> {
+    if !depth.write || !(depth.compare is .Less | .LessEqual) || target.blend is .Some(_) { return .None }
+    let stencil: (u32, u32) = (0, 0)
+    let front = depth.front
+    let back = depth.back
+    let keeps = front.fail_step == .Keep && front.depth_fail == .Keep && front.pass == .Keep && back.fail_step == .Keep && back.depth_fail == .Keep && back.pass == .Keep
+    if depth.write_mask != 0 && !keeps {
+        if front != back || front.compare != .Always || front.fail_step != .Keep || front.depth_fail != .Keep { return .None }
+        match front.pass {
+            .Replace => stencil = (depth.write_mask, reference & depth.write_mask)
+            .Zero => stencil = (depth.write_mask, 0)
+            _ => return .None
+        }
+    }
+    .Some(Trace { mask: target.mask, bias: (depth.bias, depth.bias_slope.to_bits(), depth.bias_clamp.to_bits()), stencil })
+}

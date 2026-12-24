@@ -42,11 +42,15 @@ struct Lists {
     ideologies: Late
     /// For each of `LINKED` the first row that names a country no link holds.
     strays: Late
+    /// 1 if some character's word is not spelled in the hour.
+    unspelled: Late
+    /// 1 if every row that says whose a character is names a country and a character of the hour.
+    rosters: Late
 }
 fn Lists.none() -> Lists {
     Lists {
         tokens: Words.room(0), variables: Words.room(0), technologies: Words.room(0), characters: Words.room(0), tags: Words.room(0), advisors: Words.room(0), ideas: Late.room(0), members: Late.room(0), area_sizes: Late.room(0), owned_controlled: Late.room(0)
-        commanders: Late.room(0), invasion_groups: Late.room(0), ideologies: Late.room(0), strays: Late.room(0)
+        commanders: Late.room(0), invasion_groups: Late.room(0), ideologies: Late.room(0), strays: Late.room(0), unspelled: Late.room(0), rosters: Late.room(0)
     }
 }
 
@@ -81,7 +85,7 @@ priv fn words_again(move before: Words, same: bool, words: u64) -> Words {
 
 /// Lists for these rows. What `before` has made out of tables that are the same stays.
 fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
-    let Lists { tokens, variables, technologies, characters, tags, advisors, ideas, members, area_sizes, owned_controlled, commanders, invasion_groups, ideologies, strays } = move before
+    let Lists { tokens, variables, technologies, characters, tags, advisors, ideas, members, area_sizes, owned_controlled, commanders, invasion_groups, ideologies, strays, unspelled, rosters } = move before
     let countries = rows.countries.len()
     let linked = Late.room(LINKED.len())
     // Which wars go on depends on the hour itself.
@@ -101,6 +105,8 @@ fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
         invasion_groups: again(move invasion_groups, same.holds([.OrdersGroups, .LandTheatres, .CountryLinks]), rows.orders_groups.len())
         ideologies: again(move ideologies, same.holds([.PoliticalParties]), rows.political_parties.len())
         strays: linked
+        unspelled: again(move unspelled, same.holds([.Characters, .LexicalTokens]), 1)
+        rosters: again(move rosters, same.holds([.CountryCharacters, .CountryRetiredCharacters, .Characters, .CountryLinks]), 1)
     }
 }
 
@@ -392,4 +398,38 @@ fn World.found_in<T>(world: World, mut notes: Notes, table: record.tables.Table,
 fn rows_of<T>(rows: [T], country: u32, country_of: (T) -> u32) -> (u64, u64) {
     let r#from = std.slice.partition_point(rows, { row => country_of(row) < country })
     (r#from, std.slice.partition_point(rows, { row => country_of(row) <= country }))
+}
+
+/// Whether the word of every character who has one is spelled. Then nobody but those called so has to be looked at for a word.
+fn World.spells_all(world: World) -> bool {
+    if !world.rows.is_complete(.Characters) || !world.rows.is_complete(.LexicalTokens) || world.has_nameless() { return false }
+    let list: view Late = world.lists.unspelled
+    if !list.is_made() {
+        // The list of words says nothing of number 0.
+        let lost = at_number(world.rows.lexical_tokens, 0) is .None && world.rows.characters.any({ row => row.name_token_id == 0 })
+        list.fill([if lost { 1 } else { 0 }], false)
+    }
+    list.at(0) == 0
+}
+/// Whether the rows that say whose the characters are can all be followed.
+fn World.follows_rosters(world: World) -> bool {
+    for table in [record.tables.Table.CountryCharacters, .CountryRetiredCharacters, .Characters, .CountryLinks] { if !world.rows.is_complete(table) { return false } }
+    let list: view Late = world.lists.rosters
+    if !list.is_made() {
+        let whole = true
+        for rows in [world.rows.country_characters.view_of(), world.rows.country_retired_characters.view_of()] {
+            for row in rows { if row.character is .Some(id) && (world.link(row.country) is .None || at_number(world.rows.characters, id) is .None) { whole = false } }
+        }
+        list.fill([if whole { 1 } else { 0 }], false)
+    }
+    list.at(0) == 1
+}
+/// The characters that are called so, for a world that spells them all.
+fn World.called(world: World, name: [u8]) -> Vec<u32> from {} {
+    let found: Vec<u32> = []
+    world.each_called(.Characters, name, { at =>
+        found.push(world.rows.characters[at].id)
+        true
+    })
+    found
 }
