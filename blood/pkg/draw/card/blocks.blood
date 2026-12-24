@@ -1,0 +1,55 @@
+/// Who has which stretch of a buffer. Stretches are given out in blocks whose length is a power of two. A block that comes
+/// back joins its other half if that is free too, so nothing ever has to move for another to fit.
+namespace draw.card
+
+@derive(Copy, Eq)
+struct Block { first: u32 = 0, len: u32 = 0 }
+
+struct Blocks {
+    len: u32
+    /// `free[k]` holds where the free blocks of `1 << k` places begin.
+    free: Vec<Vec<u32>>
+}
+/// `len` is a power of two.
+fn Blocks.new(len: u32) -> Blocks {
+    let blocks = Blocks { len, free: [[] for _ in 0..33u32] }
+    blocks.free[size_class(len)].push(0)
+    blocks
+}
+/// The least `k` with room for `len` in `1 << k`.
+priv fn size_class(len: u32) -> u64 {
+    let k: u64 = 0
+    while (1u64 << k) < len.to_u64() { k += 1 }
+    k
+}
+/// A block for `len` places or more. `.None` when none is large enough.
+fn Blocks.take(mut blocks: Blocks, len: u32) -> Option<Block> {
+    let class = size_class(len)
+    let k = class
+    while k < blocks.free.len() && blocks.free[k].is_empty() { k += 1 }
+    if k == blocks.free.len() { return .None }
+    let .Some(first) = blocks.free[k].try_pop() else { return .None }
+    while k > class {
+        k -= 1
+        blocks.free[k].push(first + (1u64 << k).to_u32())
+    }
+    .Some(Block { first, len: (1u64 << class).to_u32() })
+}
+fn Blocks.give_back(mut blocks: Blocks, block: Block) {
+    if block.len == 0 { return }
+    let (first, k) = (block.first, size_class(block.len))
+    while (1u64 << k) < blocks.len.to_u64() {
+        let half = first ^ (1u64 << k).to_u32()
+        let .Some(at) = blocks.free[k].find_index { other => other == half } else { break }
+        let _ = blocks.free[k].swap_remove(at) ?? half
+        first = std.num.min(first, half)
+        k += 1
+    }
+    blocks.free[k].push(first)
+}
+/// As many places again behind those there are.
+fn Blocks.double(mut blocks: Blocks) {
+    let more = Block { first: blocks.len, len: blocks.len }
+    blocks.len *= 2
+    blocks.give_back(more)
+}

@@ -1,0 +1,45 @@
+namespace value.format
+
+priv fn parsed(text: str) -> value.number.Fixed { value.number.Fixed.parse(text) ?? value.number.Fixed.ZERO }
+
+test "a figure is cut off, not rounded" {
+    assert format_shown(parsed("1.999"), .Amount)? == "1.99"
+    assert format_shown(parsed("0.004"), .Amount)? == "<0.01"
+    assert format_shown(parsed("-0.004"), .Decimal1)? == "−<0.1"
+    assert format_shown(parsed("1234.5"), .Amount)? == "1,234"
+}
+test "a share is 0% or 100% only when it is" {
+    assert format_shown(parsed("0.001"), .Share)? == "<1%"
+    assert format_shown(parsed("0.999"), .Share)? == ">99%"
+    assert format_shown(parsed("0.425"), .Share)? == "43%"
+    assert (try format_shown(parsed("1.1"), .Share)) == .Err(.ShareOutOfRange)
+}
+test "short forms are shorter" {
+    assert format_compact(parsed("1234567"), .Integer)?.text == "1.23M"
+    assert shorter_forms(parsed("12.34"), .Number(NumberFormat { decimals: 2 })) == ["12.3", "12"]
+    assert narrow_count(parsed("12345")) == .Some("12K")
+}
+test "a set of figures gets one form" {
+    let set = [parsed("1.5"), parsed("2.25")]
+    let first = set_forms(set, .Amount)[0]
+    assert format_shared(set[0], .Amount, first)? == "1.50"
+}
+test "what is missing is reported under what is drawn and what it is about" {
+    provide { value.missing.Met.Gathering } {
+        value.missing.Gathered.begin("Fuel Stock")
+        let text = format_value(value.not_recorded(value.Reason.of("too old")), .Integer, Options { about: "Fuel" })?
+        assert text.look is .NotRecorded && text.drawn == ""
+        value.missing.Gathered.end()
+        assert printed(value.not_recorded(value.Reason.of("unheard")), .Integer).look is .NotRecorded
+        let met = value.missing.Gathered.taken()
+        assert met.len() == 1 && met.groups()[0].data.len() == 2
+        assert value.missing.Gathered.taken().is_empty()
+    }
+}
+test "at least that much" {
+    provide { value.missing.Met.Nowhere } {
+        let text = printed(value.part(parsed("5"), value.Reason.of("why"), .AtLeast), .Integer)
+        assert text.drawn == "5+" && text.spoken == "5 or more"
+    }
+}
+test "whole percentages add up" { assert whole_percents([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]) == .Some([34, 33, 33]) }

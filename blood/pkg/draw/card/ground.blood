@@ -1,0 +1,234 @@
+/// What lies behind everything: a colour, lights over it, a picture and a pattern, and all that once more blurred, for the
+/// glass of the page to show.
+namespace draw.card
+
+@derive(Copy, Eq)
+pub struct Light { pub box: [f32; 4], pub color: draw.marks.Rgba }
+@derive(Copy, Eq)
+pub struct GroundPattern { pub kind: draw.style.Pattern, pub ink: draw.marks.Rgba, pub scale: f32 }
+/// A picture for the ground, as rows of RGBA. Its name tells it from others: two of one name and size are the same.
+pub struct GroundImage { pub name: str, pub size: [u32; 2], pub rgba: Vec<u8>, pub dim: f32, pub blur: f32 }
+/// The part of the window beside the bars, where it has a ground of its own.
+pub struct MainGround { pub box: [f32; 4], pub lit: bool, pub image: Option<GroundImage> }
+
+pub struct GroundLook {
+    pub canvas: draw.marks.Rgba
+    /// From the lowest to the highest; the boxes in shares of the page.
+    pub lights: Vec<Light>
+    pub lit: bool
+    pub light_blur: f32
+    pub saturation: f32
+    pub pattern: Option<GroundPattern> = .None
+    pub image: Option<GroundImage> = .None
+    pub main: Option<MainGround> = .None
+    /// How far the glass of the page blurs it: that of a widget's panel.
+    pub glass_blur: f32
+}
+priv const LIGHT_BOXES: [[f32; 4]; 2] = [[-0.06f32, -0.18f32, 0.56f32, 0.52f32], [0.50f32, 0.50f32, 1.08f32, 1.22f32]]
+/// The ground a design has when a theme puts no picture there.
+pub fn GroundLook.ambient(backdrop: draw.style.Backdrop, saturation: f32, glass_blur: f32) -> GroundLook {
+    let pattern: Option<GroundPattern> = if backdrop.pattern == .None { .None } else { .Some(GroundPattern { kind: backdrop.pattern, ink: draw.marks.Rgba.from_colour(backdrop.pattern_ink), scale: backdrop.scale }) }
+    GroundLook {
+        canvas: draw.marks.Rgba.from_colour(backdrop.canvas), lit: true, light_blur: backdrop.bake_blur, saturation, pattern, glass_blur
+        lights: [Light { box: LIGHT_BOXES[0], color: draw.marks.Rgba.from_colour(backdrop.lights[1]) }, Light { box: LIGHT_BOXES[1], color: draw.marks.Rgba.from_colour(backdrop.lights[0]) }]
+    }
+}
+/// One colour and nothing else. Where it is transparent, so is the picture.
+pub fn GroundLook.plain(color: draw.marks.Rgba) -> GroundLook { GroundLook { canvas: color, lights: [], lit: false, light_blur: 0.0, saturation: 1.0, glass_blur: 0.0 } }
+priv fn GroundLook.is_plain(look: GroundLook) -> bool { look.lights.is_empty() && look.pattern is .None && look.image is .None && look.main is .None }
+
+/// What is kept of a look to notice another one: everything but the texels.
+priv struct SeenImage { name: str, size: [u32; 2], dim: f32, blur: f32 }
+priv struct SeenGround { canvas: draw.marks.Rgba, lights: Vec<Light>, lit: bool, light_blur: f32, pattern: Option<GroundPattern>, image: Option<SeenImage>, main_box: Option<([f32; 4], bool)>, main_image: Option<SeenImage> }
+priv fn is_seen(seen: Option<SeenImage>, image: Option<GroundImage>) -> bool {
+    let .Some(now) = image else { return seen is .None }
+    let .Some(was) = seen else { return false }
+    was.name == now.name && was.size == now.size && was.dim == now.dim && was.blur == now.blur
+}
+priv fn seen_image(image: Option<GroundImage>) -> Option<SeenImage> { if image is .Some(now) { .Some(SeenImage { name: now.name.clone(), size: now.size, dim: now.dim, blur: now.blur }) } else { .None } }
+priv fn SeenGround.is(seen: SeenGround, look: GroundLook) -> bool {
+    let main_box: Option<([f32; 4], bool)> = if look.main is .Some(main) { .Some((main.box, main.lit)) } else { .None }
+    let same_main = if look.main is .Some(main) { is_seen(seen.main_image, main.image) } else { seen.main_image is .None }
+    seen.canvas == look.canvas && seen.lights == look.lights && seen.lit == look.lit && seen.light_blur == look.light_blur && seen.pattern == look.pattern && is_seen(seen.image, look.image) && seen.main_box == main_box && same_main
+}
+priv fn seen_ground(look: GroundLook) -> SeenGround {
+    let main_box: Option<([f32; 4], bool)> = if look.main is .Some(main) { .Some((main.box, main.lit)) } else { .None }
+    let main_image: Option<SeenImage> = if look.main is .Some(main) { seen_image(main.image) } else { .None }
+    SeenGround { canvas: look.canvas, lights: look.lights.clone(), lit: look.lit, light_blur: look.light_blur, pattern: look.pattern, image: seen_image(look.image), main_box, main_image }
+}
+
+/// A picture of the ground on the card, and it blurred as the look asks.
+priv struct HeldImage { name: str, size: [u32; 2], plain: wgpu.TextureView, bag: Bag, blur: Option<Blur>, blur_bag: Bag }
+priv fn HeldImage.view(image: HeldImage) -> wgpu.TextureView { if image.blur is .Some(blur) { blur.out } else { image.plain } }
+
+struct Ground {
+    seen: Option<SeenGround>
+    width: u32
+    height: u32
+    lights: wgpu.Buffer
+    /// The ground without its pattern, half as large as the picture.
+    sharp: Option<wgpu.TextureView>
+    sharp_group: Option<wgpu.BindGroup>
+    blur: Option<Blur>
+    /// Which of the store's blurred grounds that is, or 0.
+    number: u64
+    /// How far the last look asks for it to be blurred.
+    glass_blur: f32
+    /// For the page and for its main part, none or one each.
+    images: Vec<Vec<HeldImage>>
+    own: Bag
+    sharp_bag: Bag
+    blur_bag: Bag
+}
+fn new_ground(card: wgpu.Card) -> Ground needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let own = Bag {}
+    let lights = own.uniform(card, "lights", 240)?
+    Ground { seen: .None, width: 0, height: 0, lights, sharp: .None, sharp_group: .None, blur: .None, number: 0, glass_blur: 0.0, images: [[], []], own, sharp_bag: Bag {}, blur_bag: Bag {} }
+}
+fn Ground.release(mut ground: Ground) needs { wgpu.Gpu } {
+    for i in 0u64..2 { ground.drop_image(i) }
+    ground.blur_bag.empty()
+    ground.sharp_bag.empty()
+    ground.own.empty()
+}
+fn Ground.bytes(ground: Ground) -> u64 {
+    let sum = ground.own.bytes + ground.sharp_bag.bytes + ground.blur_bag.bytes
+    for held in ground.images { for image in held { sum += image.bag.bytes + image.blur_bag.bytes } }
+    sum
+}
+/// What glass of the page shows: one black texel while no ground was blurred, and no glass shows it then.
+fn Ground.blurred(ground: Ground, tools: Tools) -> wgpu.TextureView { if ground.blur is .Some(blur) { blur.out } else { tools.blank } }
+
+/// Brings the ground up to date for a picture of this size, and blurred if `has_glass`. `true` when it looks different. `grounds`
+/// is the store's count of blurred ones.
+fn Ground.bake(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, mut grounds: u64, look: GroundLook, has_glass: bool, width: u32, height: u32) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault } {
+    let is_new = if ground.seen is .Some(seen) { ground.width != width || ground.height != height || !seen.is(look) } else { true }
+    if is_new { ground.generate(card, mut ring, mut frame, tools, look, width, height)? }
+    ground.glass_blur = look.glass_blur
+    let is_blurred_now = if has_glass { ground.blur_for_glass(card, mut frame, tools, mut grounds)? } else { false }
+    is_new || is_blurred_now
+}
+/// Blurs the ground as its last look asks, where that has not been done. `true` when it was done now.
+fn Ground.blur_for_glass(mut ground: Ground, card: wgpu.Card, mut frame: draw.Frame, tools: Tools, mut grounds: u64) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    // It is half as large, so each of its texels is two pixels wide.
+    let shape = BlurShape.of(ground.glass_blur, 2.0)
+    if ground.blur is .Some(blur) && blur.shape == shape { return false }
+    let .Some(sharp) = ground.sharp else { return false }
+    ground.blur = .None
+    ground.blur_bag.empty()
+    let blur = new_blur(card, tools, mut ground.blur_bag, ground.lights, sharp, half(ground.width), half(ground.height), shape)?
+    frame.record(card) { mut encoder => blur.run(tools, mut encoder) }
+    ground.blur = .Some(move blur)
+    grounds += 1
+    ground.number = grounds
+    true
+}
+priv fn half(side: u32) -> u32 { std.num.max(side / 2, 1) }
+priv fn aspect(size: [u32; 2]) -> f32 { std.num.max(size[0], 1).to_f32() / std.num.max(size[1], 1).to_f32() }
+priv fn pattern_number(kind: draw.style.Pattern) -> f32 { match kind { .None => 0.0, .Grid => 1.0, .Grain => 2.0, .Contours => 3.0, .Scanlines => 4.0 } }
+
+priv fn Ground.generate(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, look: GroundLook, width: u32, height: u32) needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault } {
+    // Nothing of the old one counts from here on, also when a step fails.
+    ground.seen = .None
+    ground.sharp = .None
+    ground.sharp_group = .None
+    ground.blur = .None
+    ground.number = 0
+    ground.blur_bag.empty()
+    ground.sharp_bag.empty()
+    let page = [std.num.max(width, 1).to_f32(), std.num.max(height, 1).to_f32()]
+    let lights = Lights { page, count: std.num.min(look.lights.len(), 4).to_u32(), sigma: look.light_blur, canvas: shares(look.canvas) }
+    for i in 0..lights.count.to_u64() {
+        lights.rects[i] = look.lights[i].box
+        lights.colours[i] = shares(look.lights[i].color)
+    }
+    if look.pattern is .Some(pattern) {
+        lights.pattern = [pattern_number(pattern.kind), pattern.scale, 0.0, 0.0]
+        lights.ink = shares(pattern.ink)
+    }
+    lights.image = [0.0, 0.0, 1.0, if look.lit { 1.0 } else { 0.0 }]
+    if look.image is .Some(image) {
+        lights.image[0] = 1.0
+        lights.image[1] = image.dim.clamp(0.0, 1.0)
+        lights.image[2] = aspect(image.size)
+    }
+    let first = ground.show_image(card, mut ring, mut frame, tools, 0, look.image, page)?
+    let second = tools.blank
+    if look.main is .Some(main) {
+        lights.main_rect = [main.box[0] / page[0], main.box[1] / page[1], main.box[2] / page[0], main.box[3] / page[1]]
+        lights.main = [if main.lit { 2.0 } else { 1.0 }, 0.0, 0.0, 1.0]
+        if main.image is .Some(image) {
+            lights.main[1] = image.dim.clamp(0.0, 1.0)
+            lights.main[2] = 1.0
+            lights.main[3] = aspect(image.size)
+        }
+        second = ground.show_image(card, mut ring, mut frame, tools, 1, main.image, page)?
+    } else { ground.drop_image(1) }
+    frame.write(card, mut ring, ground.lights, 0, [lights])?
+    let numbers = BlurPass {}
+    // A plain ground is one texel of its colour, so that it can be transparent.
+    let is_plain = look.is_plain()
+    let (w, h) = if is_plain { (1u32, 1u32) } else { (half(width), half(height)) }
+    let (texture, sharp) = ground.sharp_bag.picture(card, "ground", w, h, GROUND_FORMAT, wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_DST)?
+    if is_plain {
+        let c = look.canvas
+        frame.write_texels(card, mut ring, wgpu.Texels.of(texture), [c.r(), c.g(), c.b(), c.a()], 4, wgpu.Extent { width: 1, height: 1 })?
+    } else {
+        let group = pass_group(card, tools, mut ground.sharp_bag, ground.lights, numbers, first, second)?
+        frame.record(card) { mut encoder => run_pass(mut encoder, tools.generate, group, sharp) }
+    }
+    ground.sharp_group = .Some(pass_group(card, tools, mut ground.sharp_bag, ground.lights, numbers, sharp, tools.blank)?)
+    ground.sharp = .Some(sharp)
+    ground.width = width
+    ground.height = height
+    ground.seen = .Some(seen_ground(look))
+}
+
+priv fn Ground.drop_image(mut ground: Ground, at: u64) needs { wgpu.Gpu } {
+    for image in ground.images[at] {
+        image.blur_bag.release()
+        image.bag.release()
+    }
+    ground.images[at].clear()
+}
+/// The view to show for a picture of the look, brought to the card if it is another one.
+priv fn Ground.show_image(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, at: u64, wanted: Option<GroundImage>, page: [f32; 2]) -> wgpu.TextureView needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let .Some(image) = wanted else {
+        ground.drop_image(at)
+        return tools.blank
+    }
+    let is_held = !ground.images[at].is_empty() && ground.images[at][0].name == image.name && ground.images[at][0].size == image.size
+    if !is_held {
+        ground.drop_image(at)
+        let bag = Bag {}
+        errdefer bag.empty()
+        let (texture, view) = bag.picture(card, "ground image", image.size[0], image.size[1], GROUND_FORMAT, wgpu.TextureUsage.COPY_DST)?
+        frame.write_texels(card, mut ring, wgpu.Texels.of(texture), image.rgba, image.size[0] * 4, wgpu.Extent { width: image.size[0], height: image.size[1] })?
+        ground.images[at].push(HeldImage { name: image.name.clone(), size: image.size, plain: view, bag: move bag, blur: .None, blur_bag: Bag {} })
+    }
+    // The picture covers the page, so its texels are as wide as that asks.
+    let cover = (page[0] / std.num.max(image.size[0], 1).to_f32()).max(page[1] / std.num.max(image.size[1], 1).to_f32()).max(std.f32.MIN_POSITIVE)
+    let shape: Option<BlurShape> = if image.blur > 0.0 { .Some(BlurShape.of(image.blur / cover, 1.0)) } else { .None }
+    let had: Option<BlurShape> = if ground.images[at][0].blur is .Some(blur) { .Some(blur.shape) } else { .None }
+    if had != shape {
+        ground.images[at][0].blur = .None
+        ground.images[at][0].blur_bag.empty()
+        if shape is .Some(wish) {
+            let (lights, plain) = (ground.lights, ground.images[at][0].plain)
+            let blur = new_blur(card, tools, mut ground.images[at][0].blur_bag, lights, plain, image.size[0], image.size[1], wish)?
+            frame.record(card) { mut encoder => blur.run(tools, mut encoder) }
+            ground.images[at][0].blur = .Some(move blur)
+        }
+    }
+    ground.images[at][0].view()
+}
+/// Draws the ground into these areas of the picture.
+fn Ground.draw(ground: Ground, tools: Tools, mut pass: wgpu.RenderPass, areas: [draw.Area]) needs { wgpu.Gpu } {
+    let .Some(group) = ground.sharp_group else { return }
+    pass.set_pipeline(tools.blit)
+    pass.set_group(0, group, [])
+    for a in areas {
+        pass.set_scissor(a.x0, a.y0, a.width(), a.height())
+        pass.draw(3, 1, 0, 0)
+    }
+}
