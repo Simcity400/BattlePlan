@@ -207,7 +207,8 @@ test "a picture the card won't filter is read texel by texel" {
         let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Border, .Linear), 2, false)?
         let own = opcodes(made)
         own.retain { opcode => opcode == SAMPLE || opcode == SAMPLE_EXPLICIT || opcode == FETCH }
-        assert own == Vec.filled(8, FETCH)
+        // For each of two levels a function, with one texel on one way and the four around the place on the other.
+        assert own == Vec.filled(10, FETCH) && chosen(made, [CALL, NOT, RETURN_VALUE]) == [CALL, CALL, NOT, RETURN_VALUE, RETURN_VALUE, NOT, RETURN_VALUE, RETURN_VALUE]
         assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Clamp, .Anisotropic), 2, false)) is .Err(_)
     }
 }

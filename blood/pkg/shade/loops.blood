@@ -10,7 +10,7 @@ const CHOICE: u32 = 247
 const PHI: u32 = 245
 const SWITCH: u32 = 251
 priv const ALL_TRUE: u32 = 155
-priv const NOT: u32 = 168
+const NOT: u32 = 168
 
 fn Edit.count_rounds(mut edit: Edit) fails { ShaderFault } {
     let (function, block): (u64, u32) = (0, 0)
