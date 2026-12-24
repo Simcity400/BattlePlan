@@ -211,11 +211,13 @@ pub fn LandForces.committed_ever(forces: LandForces, hour: i32, side: u64) -> Op
 pub fn LandForces.most_in_reserve(forces: LandForces, hour: i32, side: u64) -> Option<MostInReserve> { forces.sum_at(hour, side).most }
 /// When fresh divisions joined the fight by then. Those of the first hour are no arrival. Lent: free.
 pub fn LandForces.arrivals(forces: LandForces, hour: i32, side: u64) -> [Arrival] from { forces } { forces.arrived[side].view_of()[..forces.sum_at(hour, side).arrivals] }
+/// Without a copy of the divisions, which a match on the field would make.
+priv fn sides_lent(sides: Result<[SideHour; 2], str>) -> Option<view [SideHour; 2]> from { sides } { if sides is .Ok(both) { .Some(both) } else { .None } }
 /// The tactics of a side by then, the longest used first and equal ones by name. Goes through the hours: some microseconds.
 pub fn LandForces.tactic_shares(forces: LandForces, hour: i32, side: u64) -> Vec<TacticShare> {
     let shares: Vec<TacticShare> = []
     for held in forces.upto(hour) {
-        let .Ok(both) = held.sides else { continue }
+        let .Some(both) = sides_lent(held.sides) else { continue }
         let .Some(tactic) = both[side].tactic else { continue }
         if shares.find_index({ share => share.tactic == tactic }) is .Some(at) { shares[at].hours += 1 } else { shares.push(TacticShare { tactic, hours: 1 }) }
     }

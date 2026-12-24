@@ -58,9 +58,6 @@ fn long_list(bytes: [u8]) -> Option<Vec<u64>> {
     .Some(numbers)
 }
 
-/// Whether a country stands in the slot, and not only a place that is kept free for one.
-fn stands(desk: facts.shared.Desk, slot: u32) -> bool { stands_in(desk.holding(), desk.vacant(), slot) }
-priv fn stands_in(holding: facts.kit.Holding, vacant: [u32], slot: u32) -> bool { holding.held(slot) && !(vacant.contains(slot) && holding.holder(slot) is .One { .. }) }
 /// The tag in a slot that one country holds alone.
 fn tag_in(desk: facts.shared.Desk, slot: u32) -> Option<str> { if desk.holding().holder(slot) is .One { tag, .. } { .Some(tag) } else { .None } }
 /// The tag as people read it, or why there is none: for what has to keep it when the hour is over (`facts.shared.name_country` names the
@@ -79,7 +76,7 @@ struct Seats { seats: Vec<Seat> }
 @derive(Copy, Eq, Ord)
 priv struct Seat { id: u32, slot: u32 }
 fn Seats.at(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Seats { Seats.over(tables, desk.holding(), desk.vacant()) }
-/// The same for a sweep, which has no desk.
+/// The same for a sweep, which has no desk. `vacant`: in order.
 fn Seats.over(tables: facts.kit.Tables, holding: facts.kit.Holding, vacant: [u32]) -> Seats {
     let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
     let seats: Vec<Seat> = []
@@ -90,6 +87,12 @@ fn Seats.over(tables: facts.kit.Tables, holding: facts.kit.Holding, vacant: [u32
     }
     seats.sort()
     Seats { seats }
+}
+/// `facts.shared.Desk.shows` without a desk.
+priv fn stands_in(holding: facts.kit.Holding, vacant: [u32], slot: u32) -> bool {
+    if !holding.held(slot) { return false }
+    let at = vacant.partition_point({ own => own < slot })
+    at == vacant.len() || vacant[at] != slot || holding.holder(slot) is .Many(_)
 }
 /// The lowest slot in which the country stands.
 fn Seats.of(seats: Seats, id: u32) -> Option<u32> {
@@ -116,14 +119,14 @@ fn template_called(tag: Option<str>, name: [u8], key: [u8]) -> value.Value<value
     }
     facts.kit.text_of(shared)
 }
-fn template_counter(tables: facts.kit.Tables, template: u64) -> Option<facts.kit.Art> {
+fn template_counter(tables: facts.kit.Tables, template: u64) -> Option<value.Art> {
     let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
     if !icons.complete() { return .None }
     let row = icons.find(0, template)?
     counter_of(icons.number(COUNTER_UNIT, row) ?? 0, icons.bytes(COUNTER_NAME, row) ?? [], icons.number(COUNTER_CUSTOM, row) ?? -1)
 }
 /// `custom`: the number of the picture that a player chose, -1 for none.
-fn counter_of(priority_unit: i64, unit: [u8], custom: i64) -> Option<facts.kit.Art> {
+fn counter_of(priority_unit: i64, unit: [u8], custom: i64) -> Option<value.Art> {
     if priority_unit == 0 { return .None }
     let name = some_text(unit)
     if facts.shared.custom_icon(custom) is .Some(index) { return .Some(facts.shared.template_picture(index, name, name ?? "custom")) }

@@ -146,9 +146,12 @@ priv fn held_by(tables: facts.kit.Tables, line: u64, mut needs: TrainingNeeds) -
 }
 /// How much of its need a division holds, each type counted up to its need.
 priv fn equipment_share(need: Result<Amounts, str>, held: Result<Amounts, str>) -> facts.kit.Figure {
-    if need is .Err(why) { return unknown(why) }
-    if held is .Err(why) { return unknown(why) }
-    let (.Ok(wanted), .Ok(own)) = (need, held) else { return .Nothing }
+    match need {
+        .Err(why) => unknown(why)
+        .Ok(wanted) => match held { .Err(why) => unknown(why), .Ok(own) => share_held(wanted, own) }
+    }
+}
+priv fn share_held(wanted: Amounts, own: Amounts) -> facts.kit.Figure {
     let (all, filled) = (game.number.Wide.ZERO, game.number.Wide.ZERO)
     for amount in wanted.of {
         if !is_some(amount.units) { continue }
@@ -337,10 +340,10 @@ priv fn order_priority(priority: Option<u64>) -> value.Value<value.Text> needs {
 }
 priv fn order_location(tables: facts.kit.Tables, desk: facts.shared.Desk, province: Option<u32>) -> value.Value<value.Text> needs { facts.kit.Content } {
     if province == .Some(0) { return inapplicable(NO_LOCATION) }
-    place_called(tables, desk, province)
+    province_called(tables, desk, province)
 }
 /// The name of a province, or that there is none.
-fn place_called(tables: facts.kit.Tables, desk: facts.shared.Desk, province: Option<u32>) -> value.Value<value.Text> needs { facts.kit.Content } {
+priv fn province_called(tables: facts.kit.Tables, desk: facts.shared.Desk, province: Option<u32>) -> value.Value<value.Text> needs { facts.kit.Content } {
     if province is .Some(own) && own != 0 { return facts.shared.province_name(facts.shared.place_query(tables, desk, own)) }
     value.not_recorded((try value.Reason.label("Location not recorded")).ok() ?? value.Reason.of(""))
 }

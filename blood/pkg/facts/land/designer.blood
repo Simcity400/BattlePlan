@@ -362,13 +362,17 @@ priv fn Designer.roster(mut designer: Designer, tables: facts.kit.Tables, owner:
 /// The designs of a type in one of the lists, as the game compares them.
 priv fn Designer.candidates(mut designer: Designer, tables: facts.kit.Tables, owner: u32, list: u64, archetype: u32, unrecorded: str) -> Result<Vec<Candidate>, str> needs { facts.kit.Content } {
     let key = designer.roster(tables, owner, list)
-    let found: Vec<Candidate> = []
-    for at in 0..(if designer.rosters.get_view(key) is .Some(listed) { listed.len() } else { 0 }) {
-        let own = if designer.rosters.get_view(key) is .Some(listed) { listed[at] } else { continue }
-        let .Some(kind) = own.archetype else { return .Err(unrecorded.clone()) }
-        if kind == archetype { found.push(designer.candidate(tables, own.handle)?) }
+    // Up to the first design that the recording does not have: a fault in one of those before it is told first.
+    let (handles, lacking): (Vec<u64>, bool) = ([], false)
+    if designer.rosters.get_view(key) is .Some(listed) {
+        for own in listed {
+            let .Some(kind) = own.archetype else { lacking = true; break }
+            if kind == archetype { handles.push(own.handle) }
+        }
     }
-    .Ok(found)
+    let found: Vec<Candidate> = Vec.with_capacity(handles.len())
+    for handle in handles { found.push(designer.candidate(tables, handle)?) }
+    if lacking { .Err(unrecorded.clone()) } else { .Ok(found) }
 }
 priv fn Designer.candidate(mut designer: Designer, tables: facts.kit.Tables, handle: u64) -> Result<Candidate, str> needs { facts.kit.Content } {
     if designer.ranks.get_cloned(handle) is .Some(known) { return known }
@@ -586,11 +590,11 @@ pub fn TemplateShown.of(subject: str) -> Option<TemplateShown> {
         let place = (try fields[at].find("=")).ok()?
         let told: str = fields[at][place + 1..].to_owned()
         if told.is_empty() { return .None }
-        let words: str = told[1..].to_owned()
         let key: str = fields[at][..place].to_owned()
+        // Cut only behind a sign: another first character may be longer than a byte.
         match told.byte(0) {
-            '+' => stats.push((key, .Ok(words)))
-            '-' => stats.push((key, .Err(words)))
+            '+' => stats.push((key, .Ok(told[1..].to_owned())))
+            '-' => stats.push((key, .Err(told[1..].to_owned())))
             _ => return .None
         }
     }

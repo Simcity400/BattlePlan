@@ -247,19 +247,27 @@ priv fn called(own: CommandName) -> value.Value<value.Text> {
 /// `land.leader-command-names`: `RowKey.high` is the source of a formation and `low` the formation, or 2 and the token of a trait.
 /// `before`: what the runs before told.
 pub fn command_names(at: record.file.RunHour, found: LeaderCommands, before: CommandNames) -> facts.kit.Answer {
-    let dark = found.dark.view_of().find_index({ hours => hours.first <= at.hour && at.hour <= hours.last })
-    if dark is .Some(place) { return facts.kit.Answer.refused(at, [], value.missing.Missing.whole(std.text.from_utf8_lossy(found.reasons[found.dark[place].why.to_u64()]))) }
+    for hours in found.dark {
+        if hours.first > at.hour || hours.last < at.hour { continue }
+        let why: str = std.text.from_utf8_lossy(found.reasons[hours.why.to_u64()])
+        let answer = facts.kit.Answer.refused(at, [], if why.ends_with(value.missing.AT_HOUR_IN_PART) { value.missing.Missing.part(why) } else { value.missing.Missing.whole(why) })
+        // No table is read for these rows, so nothing else ends the reason.
+        answer.held = record.hour.Held { from: hours.first, until: hours.last.saturating_add(1) }
+        return answer
+    }
     let answer = facts.kit.Answer.new(at, [])
     for (key, own) in before.with(found, at.hour).names.entries_cloned() {
         answer.keys.push(facts.kit.RowKey { high: key.0.to_u64(), low: key.1 })
         answer.ids.push(.Number(if key.0 == TRAIT_SOURCE { 3 } else { own.kind.to_u64() }))
         if key.0 == TRAIT_SOURCE {
             let word: Option<str> = if own.text is .Some(bytes) { some_text(bytes) } else { .None }
-            answer.ids.push(if word is .Some(text) { answer.word(text) } else { .Nothing })
+            let token: facts.kit.NameId = if word is .Some(text) { answer.word(text) } else { .Nothing }
+            answer.ids.push(token)
             continue
         }
         let name = called(own)
-        answer.ids.push(if name.measured() is .Some(text) { answer.word(text.text().to_owned()) } else if name.reason() is .Some(reason) { .Said(answer.say(.NotRecorded, reason)) } else { .Nothing })
+        let shown: facts.kit.NameId = if name.measured() is .Some(text) { answer.word(text.text().to_owned()) } else if name.reason() is .Some(reason) { .Said(answer.say(.NotRecorded, reason)) } else { .Nothing }
+        answer.ids.push(shown)
     }
     // Held until the finding tells of another name or of dark hours.
     let from = found.names.view_of().partition_point({ name => name.since <= at.hour })

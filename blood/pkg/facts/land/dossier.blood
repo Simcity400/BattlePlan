@@ -173,7 +173,6 @@ priv fn figure_at(answer: facts.kit.Answer, column: u64, row: u64, missing: str)
 priv fn text_at(names: facts.kit.Names, column: u64, place: u64, missing: str) -> value.Value<value.Text> { if names.texts[column][place] is .Some(text) { text.clone() } else { absent(missing) } }
 priv fn whole_of(own: value.Value<value.number.Fixed>) -> Option<i64> { if own.figure() is .Some(fixed) { (try fixed.trunc().to_i64()).ok() } else { .None } }
 priv fn known_text(names: facts.kit.Names, column: u64, place: u64) -> str { if names.texts[column][place] is .Some(.Known(text)) { text.text().to_owned() } else { "" } }
-priv fn shown_art(own: Option<facts.kit.Art>) -> Option<value.Art> { if own is .Some(art) { .Some(value.Art { handle: art.handle.clone(), short: art.short.clone() }) } else { .None } }
 
 priv fn component_label(at: u64, kind: Option<u8>) -> str { skill_label(at + 1, kind == .Some(game.model.leader_career.KIND_NAVY)) }
 priv fn read_experience(raw: value.Value<value.number.Fixed>, required: value.Value<value.number.Fixed>) -> ExperienceRead {
@@ -250,7 +249,8 @@ priv fn read_choices(choices: facts.kit.Answer, names: facts.kit.Names, rows: [u
         let row = rows[place].to_u64()
         let name = text_at(names, 0, place, "Commander name was not recorded")
         let own: Option<str> = if name.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }
-        let skill: Option<i32> = if whole_of(figure_at(choices, CHOICE_SKILL, row, UNREASONED)) is .Some(level) { (try level.to_i32()).ok() } else { .None }
+        let level = whole_of(figure_at(choices, CHOICE_SKILL, row, UNREASONED)) ?? std.i64.MAX
+        let skill: Option<i32> = if level < std.i32.MIN.to_i64() || level > std.i32.MAX.to_i64() { .None } else { .Some(level.to_i32()) }
         let handle = choices.keys[row].low
         ranked.push(RankedChoice {
             choice: CommanderChoice { reference: "$handle", name, country: choice_tag(choices, row), kind: choices.figures[CHOICE_KIND].units[row].to_u8(), serving: choices.figures[CHOICE_SERVING].units[row] != 0 }
@@ -291,12 +291,12 @@ pub fn dossier(reference: str, hour: i32, first: i32, career: facts.kit.Answer, 
     let word = known_text(career_names, CAREER_DATE_TEXT, 0)
     let service_start: ServiceStartRead = .Unknown(reason_at(career, row, "Service start was not recorded"))
     if started is .Some(since) { if word == SINCE_WORD { service_start = .Since(since.to_i32()) } else if word == BEFORE_WORD { service_start = .Before(since.to_i32()) } }
-    let portrait = shown_art(career_names.arts[0][0])
+    let portrait: Option<value.Art> = career_names.arts[0][0].clone()
     let portrait_missing = missing_portrait(portrait)
     CommanderDossier {
         reference: own, hour, serving: true, status: .None, name: text_at(career_names, CAREER_NAME_TEXT, 0, "Commander name was not recorded")
         portrait, portrait_missing, rank: text_at(career_names, CAREER_RANK_TEXT, 0, "Commander rank was not recorded"), country: text_at(career_names, CAREER_COUNTRY_TEXT, 0, "Country was not recorded")
-        flag: shown_art(career_names.arts[1][0]), kind
+        flag: career_names.arts[1][0].clone(), kind
         skill: figure_at(career, CAREER_SKILL, row, "Commander skill was not recorded"), max_skill: figure_at(career, CAREER_MAX_SKILL, row, "Maximum skill level was not recorded")
         components: [component(career, row, 0, kind), component(career, row, 1, kind), component(career, row, 2, kind), component(career, row, 3, kind)]
         service_start
@@ -331,7 +331,7 @@ priv fn held_traits(career: facts.kit.Answer, names: facts.kit.Names, rows: [u32
         if whole_of(figure_at(career, CAREER_DATE, row, UNREASONED)) is .Some(hour) {
             date = if word == HELD_BEFORE_WORD { .HeldBefore(hour.to_i32()) } else if word == GAINED_WORD { .Gained(hour.to_i32()) } else { .FirstObserved(hour.to_i32()) }
         }
-        traits.push(HeldTraitEntry { name: text_at(names, CAREER_NAME_TEXT, place, "The trait's name was not recorded"), art: shown_art(names.arts[0][place]), date })
+        traits.push(HeldTraitEntry { name: text_at(names, CAREER_NAME_TEXT, place, "The trait's name was not recorded"), art: names.arts[0][place].clone(), date })
     }
     .Ok(traits)
 }
@@ -342,7 +342,7 @@ priv fn training_traits(career: facts.kit.Answer, names: facts.kit.Names, rows: 
         let row = rows[place].to_u64()
         if career.keys[row].high >> 32 != CAREER_TRAINING { continue }
         let experience = read_experience(figure_at(career, CAREER_EXPERIENCE, row, "Training experience was not recorded"), figure_at(career, CAREER_REQUIRED, row, "Required trait experience was not recorded"))
-        traits.push(TrainingTraitEntry { key: career_key(career, row), name: text_at(names, CAREER_NAME_TEXT, place, "The trait's name was not recorded"), art: shown_art(names.arts[0][place]), experience })
+        traits.push(TrainingTraitEntry { key: career_key(career, row), name: text_at(names, CAREER_NAME_TEXT, place, "The trait's name was not recorded"), art: names.arts[0][place].clone(), experience })
     }
     .Ok(traits)
 }
@@ -352,7 +352,7 @@ priv fn not_serving(reference: str, hour: i32, status: str, choices: facts.kit.A
     let nothing: value.Value<value.number.Fixed> = value.not_recorded(why)
     let force: i64 = if known is .Some(row) { choices.figures[CHOICE_KIND].units[row] } else { 0 }
     let kind: Option<u8> = if force != 0 { .Some(force.to_u8()) } else { .None }
-    let portrait: Option<value.Art> = if known is .Some(_) { shown_art(names.arts[0][0]) } else { .None }
+    let portrait: Option<value.Art> = if known is .Some(_) { names.arts[0][0].clone() } else { .None }
     // What the picture lacks is only said where there is none at all, as in the Rust app.
     let portrait_missing: Option<value.Reason> = if portrait is .None { missing_portrait(.None) } else { .None }
     CommanderDossier {

@@ -374,7 +374,7 @@ fn trait_values_descriptor() -> Descriptor {
             Column { key: "trait-type", label: "Type", kind: .Text, meaning: "On a trait row, the trait_type its definition gives (personality_trait, status_trait, basic_terrain_trait, assignable_trait and the rest), not applicable where it gives none" }
             Column { key: "group", label: "group", kind: .Text, meaning: "On a value row, where the trait's definition gives it: modifier, non-shared-modifier, field-marshal-modifier, corps-commander-modifier, terrain, sub-unit, skill, proximity, experience or tooltip" }
             Column { key: "scope", label: "Applies To", kind: .Text, meaning: "On a terrain or sub-unit value row, the terrain, combat condition or sub-unit it applies to" }
-            Column { key: "value", label: "Value", kind: .Figure, meaning: VALUE_MEANING.clone() }
+            Column { key: "value", label: "Value", kind: .Figure, meaning: VALUE_MEANING.clone(), figure_decimals: .Some(5) }
             Column { key: "text", label: "Shown", kind: .Text, meaning: SHOWN_MEANING.clone() }
             Column { key: "tone", label: "tone", kind: .Text, meaning: TONE_MEANING.clone() }
             Column { key: "status", label: "status", kind: .Text, meaning: "Empty on a trait row whose values are all known; otherwise why they are not" }
@@ -393,7 +393,7 @@ fn skill_values_descriptor() -> Descriptor {
             Column { key: "skill", label: "Skill", kind: .Text, meaning: "attack, defense, planning, logistics, maneuvering or coordination" }
             Column { key: "level", label: "Level", kind: .Figure, meaning: "The skill level" }
             Column { key: "name", label: "Modifier", kind: .Text, meaning: "What the line gives: the modifier's name from its recorded definition and the recording's localisation, or the game's whole line where the game writes the value into it" }
-            Column { key: "value", label: "Value", kind: .Figure, meaning: VALUE_MEANING.clone() }
+            Column { key: "value", label: "Value", kind: .Figure, meaning: VALUE_MEANING.clone(), figure_decimals: .Some(5) }
             Column { key: "text", label: "Shown", kind: .Text, meaning: SHOWN_MEANING.clone() }
             Column { key: "tone", label: "tone", kind: .Text, meaning: TONE_MEANING.clone() }
             Column { key: "order", label: "order", kind: .Figure, meaning: PLACE_MEANING.clone() }
@@ -473,7 +473,7 @@ fn service_record_descriptor() -> Descriptor {
 fn land_spans(dataset: Dataset, found: Found, entry: Entry) -> Option<facts.kit.SpanRows> {
     if dataset != .LeaderCommands { return .None }
     let .CommandTraits(known) = entry.brought else { return .None }
-    let .Some(own) = found.leader_commands else { return .None }
+    let .Some(own) = lent(found.leader_commands) else { return .None }
     .Some(own.span_rows(known.view()))
 }
 /// Every dataset of the family with each of its choices, for `every_dataset`.

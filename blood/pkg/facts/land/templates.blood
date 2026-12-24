@@ -64,17 +64,38 @@ fn units_in(icons: facts.kit.TableAt, row: u32, owner: u32) -> Result<TemplateUn
     .Ok(TemplateUnits { subunits, locals_of: country.to_u32(), owner, excluded })
 }
 
+/// What `land.templates` keeps from hour to hour, for one recording: which designs were picked, and the figures of the templates with what
+/// they were made from. When only divisions were counted anew, a template then costs a look at four cells instead of about 5 us.
+pub struct TemplatesKept { run: u32, designer: Vec<Designer>, figures: Map<u64, KeptFigures> }
+/// `units`, `excluded`: as recorded.
+@derive(Eq)
+priv struct MadeFrom { owner: u32, country: Option<i64>, units: Option<Vec<u8>>, excluded: Option<Vec<u8>> }
+priv struct KeptFigures { made_from: MadeFrom, figures: Result<DesignerFigures, str> }
+pub fn TemplatesKept.nothing() -> TemplatesKept { TemplatesKept { run: 0, designer: [], figures: Map.new() } }
+/// Afterwards there is a designer for the hour of the tables. The figures go with it, because they rest on the designs it picked.
+priv fn TemplatesKept.go_to(mut kept: TemplatesKept, tables: facts.kit.Tables, at: record.file.RunHour) needs { facts.kit.Content } {
+    if kept.run == at.run && !kept.designer.is_empty() && kept.designer[0].held.holds(at.hour) { return }
+    kept.run = at.run
+    kept.designer = [Designer.at(tables)]
+    kept.figures = Map.new()
+}
+
 /// `land.templates`: a row for each template whose owner somebody holds, keyed by the owner's slot and the template. Its last 26 figures
 /// are those of `DESIGNER_STATS`, in their order.
 ///
 /// They make most of the work, about 5 us for a template, whenever the designs or the templates change. So `which` counts here: a widget
 /// for one country has only that country's templates worked out, and an hour in which nothing changed costs nothing (`Answer.held`).
 pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    let kept = TemplatesKept.nothing()
+    templates_with(tables, desk, at, count, which, mut kept)
+}
+/// The same for whoever asks at one hour after the other and holds `kept` meanwhile.
+pub fn templates_with(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which, mut kept: TemplatesKept) -> facts.kit.Answer needs { facts.kit.Content } {
     if templates_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, template_decimals(), why) }
     let answer = facts.kit.Answer.new(at, template_decimals())
     let roster: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATES)
     let side = if count == .Host { HOST_SIDE } else { OWNER_SIDE }
-    let designer = Designer.at(tables)
+    kept.go_to(tables, at)
     let unplaced: u32 = 0
     for row in roster.rows() {
         let template = roster.key(row).low
@@ -87,7 +108,7 @@ pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
         answer.ids.push(.Number(template))
         answer.ids.push(.Number(slot.to_u64()))
         answer.push(0, fielded(tables, slot, side, template))
-        put_template(tables, template, owner.to_u32(), mut designer, mut answer)
+        put_template(tables, template, owner.to_u32(), mut kept, mut answer)
     }
     answer.population.unplaced = unplaced
     if unplaced > 0 { answer.population.refused = .Some(value.Reason.of("Some templates are not listed because their country is not known at this hour")) }
@@ -103,7 +124,7 @@ priv fn fielded(tables: facts.kit.Tables, slot: u32, side: u8, template: u64) ->
     figure_or(by.number(OF_DIVISIONS, row), unknown("The template's division count was not recorded at this hour"))
 }
 /// All figures behind the first one.
-priv fn put_template(tables: facts.kit.Tables, template: u64, owner: u32, mut designer: Designer, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
+priv fn put_template(tables: facts.kit.Tables, template: u64, owner: u32, mut kept: TemplatesKept, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
     let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
     let row = match icon_row(icons, template) {
         .Ok(own) => own
@@ -132,7 +153,7 @@ priv fn put_template(tables: facts.kit.Tables, template: u64, owner: u32, mut de
             answer.push(11, .Known(own.training_time.to_i64()))
         }
     }
-    let figures: Result<DesignerFigures, str> = if (icons.number(TEMPLATE_UNREADABLE, row) ?? 0) != 0 { .Err(MODEL_UNREADABLE) } else { designed(icons, row, owner, tables, mut designer) }
+    let figures: Result<DesignerFigures, str> = if (icons.number(TEMPLATE_UNREADABLE, row) ?? 0) != 0 { .Err(MODEL_UNREADABLE) } else { designed(icons, row, template, owner, tables, mut kept) }
     match figures {
         .Err(why) => {
             let said = answer.say(.NotRecorded, value.Reason.of(why))
@@ -145,11 +166,18 @@ priv fn put_template(tables: facts.kit.Tables, template: u64, owner: u32, mut de
 }
 priv fn yes_or_no(flag: u8) -> facts.kit.Figure { .Known(if flag != 0 { 1 } else { 0 }) }
 /// The rules and tables are asked before the template itself is looked at, so that their reason comes first.
-priv fn designed(icons: facts.kit.TableAt, row: u32, owner: u32, tables: facts.kit.Tables, mut designer: Designer) -> Result<DesignerFigures, str> needs { facts.kit.Content } {
-    if designer.refused is .Some(why) { return .Err(why) }
-    let units = units_in(icons, row, owner)?
-    designer.reckoned(tables, units)
+priv fn designed(icons: facts.kit.TableAt, row: u32, template: u64, owner: u32, tables: facts.kit.Tables, mut kept: TemplatesKept) -> Result<DesignerFigures, str> needs { facts.kit.Content } {
+    if kept.designer[0].refused is .Some(why) { return .Err(why.clone()) }
+    let made_from = MadeFrom { owner, country: icons.number(TEMPLATE_COUNTRY, row), units: own_bytes(icons, TEMPLATE_SUBUNITS, row), excluded: own_bytes(icons, TEMPLATE_EXCLUDED, row) }
+    if kept.figures.get_view(template) is .Some(held) && held.made_from == made_from { return held.figures.clone() }
+    let figures: Result<DesignerFigures, str> = match units_in(icons, row, owner) {
+        .Ok(units) => kept.designer[0].reckoned(tables, units)
+        .Err(why) => .Err(why)
+    }
+    kept.figures.insert(template, KeptFigures { made_from, figures: figures.clone() })
+    figures
 }
+priv fn own_bytes(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Vec<u8>> { if table.bytes(field, row) is .Some(bytes) { .Some(bytes.to_vec()) } else { .None } }
 pub fn templates_reads() -> Vec<facts.kit.Field> {
     all_of([facts.shared.desk_reads(PLACED_DESK), designer_reads(), [
         TEMPLATE_OWNER, TEMPLATE_WIDTH, TEMPLATE_UNREADABLE, TEMPLATE_SETTINGS, TEMPLATE_SUBUNITS, TEMPLATE_COUNTRY, TEMPLATE_EXCLUDED, COUNT_UNRESOLVED, OF_DIVISIONS

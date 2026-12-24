@@ -112,12 +112,12 @@ fn graded(tables: facts.kit.Tables, division: u64, thresholds: Result<Vec<i64>, 
 fn level_of(experience: i64, thresholds: Result<Vec<i64>, str>) -> Result<i32, str> {
     if thresholds is .Err(why) { return .Err(why.clone()) }
     let .Ok(steps) = thresholds else { return .Err("") }
-    match try game.model.division_career.experience_level(steps, experience) { .Ok(level) => .Ok(level), .Err(refused) => .Err(refused.why.clone()) }
+    match (try game.model.division_career.experience_level(steps, experience)) { .Ok(level) => .Ok(level), .Err(refused) => .Err(refused.why.clone()) }
 }
 fn experience_thresholds() -> Result<Vec<i64>, str> needs { facts.kit.Content } { facts.kit.Content.define_fixed5_list("NMilitary", "UNIT_EXP_LEVELS") }
 
 /// The picture of a medal. `definition`: its place in the game's files, as the award has it.
-fn medal_picture(definition: Option<i32>, token: str, short: str) -> Result<facts.kit.Art, str> needs { facts.kit.Content } {
+fn medal_picture(definition: Option<i32>, token: str, short: str) -> Result<value.Art, str> needs { facts.kit.Content } {
     let .Some(place) = definition else { return .Err("The award's medal definition was not recorded") }
     let .Some(medal) = facts.kit.Content.medal(place, token)? else { return .Err("medal $token definition $place is absent from recorded content") }
     let .Some(sprite) = medal.icon else { return .Err("The medal's definition names no icon") }

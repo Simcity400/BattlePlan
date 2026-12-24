@@ -272,7 +272,7 @@ fn portrait_of(tables: facts.kit.Tables, character: u32, kind: u8) -> Option<(u3
     let identity = some_text(list[place].identity)?
     .Some((list[place].kind, identity))
 }
-fn leader_picture(tables: facts.kit.Tables, character: u32, kind: u8) -> Option<facts.kit.Art> {
+fn leader_picture(tables: facts.kit.Tables, character: u32, kind: u8) -> Option<value.Art> {
     let (source, identity) = portrait_of(tables, character, kind)?
     .Some(facts.shared.portrait(source, identity, "LD"))
 }
@@ -304,7 +304,7 @@ pub fn leaders_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: 
                 let navy = number_at(answer, at + 2) == game.model.leader_career.KIND_NAVY.to_u64()
                 names.texts[0].push(.Some(plain(SKILL_PARENT)))
                 names.texts[1].push(.Some(plain(SKILL_KEYS[skill])))
-                names.arts[0].push(.Some(facts.kit.Art.sprite(word_at(answer, at + 3) ?? "", skill_label(skill, navy))))
+                names.arts[0].push(.Some(facts.shared.sprite(word_at(answer, at + 3) ?? "", skill_label(skill, navy))))
                 push_no_country(mut names)
             }
         }

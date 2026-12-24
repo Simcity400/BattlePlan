@@ -752,7 +752,8 @@ priv fn trained_trait(tables: facts.kit.Tables, token: i64, mut words: Map<str, 
             .Err(reason) => unknown(reason)
         })
     }
-    (word_id(.Some(word), mut words, mut answer), needed.get_cloned(word) ?? unknown(NO_TRAIT_NEED))
+    let own = word_id(.Some(word.clone()), mut words, mut answer)
+    (own, needed.get_cloned(word) ?? unknown(NO_TRAIT_NEED))
 }
 
 /// What a commander's trait is called, which may depend on the country he serves.

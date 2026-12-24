@@ -18,7 +18,6 @@ priv struct TraitLine { group: str, applies_to: Option<value.Value<value.Text>>,
 
 priv fn tone_of(units: i64) -> game.values.modifiers.Tone { if units > 0 { .Good } else if units < 0 { .Bad } else { .Neutral } }
 priv fn whole_value(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
-priv fn fifth_value(units: i64) -> value.Value<value.number.Fixed> { if (try value.number.Fixed.from_i64(units, 5)) is .Ok(own) { .Known(own) } else { value.not_recorded(value.Reason.of("The value does not fit a number")) } }
 priv fn fill(name: str, with: facts.rules.Filling) -> facts.rules.Fill { facts.rules.Fill { name: name.clone(), with: with.clone() } }
 
 priv fn skill_line(key: str, units: i32) -> facts.shared.ModifierLine needs { facts.kit.Content } {
@@ -31,7 +30,7 @@ priv fn adjuster_lines(adjuster: facts.rules.StatAdjuster) -> Vec<facts.shared.M
         if units == 0 { continue }
         let key = "STAT_ADJUSTER_$stat"
         let text = facts.shared.text_with("${key}_DIFF", [fill("VALUE", .Fixed5(units))])
-        lines.push(facts.shared.ModifierLine { name: facts.kit.text_of(key), figure: fifth_value(units), text, tone: tone_of(units) })
+        lines.push(facts.shared.ModifierLine { name: facts.kit.text_of(key), figure: facts.shared.fixed5_value(units), text, tone: tone_of(units) })
     }
     lines
 }
@@ -82,14 +81,15 @@ priv fn trait_lines(desk: facts.shared.Desk, values: facts.rules.LeaderTraitValu
             continue
         }
         let own = adjuster_lines(entry.adjuster)
-        own.append_copy(desk.modifiers().block(entry.block, desk.words()))
+        let more = desk.modifiers().block(entry.block, desk.words())
+        own.append_move(move more)
         put_lines_of("sub-unit", .Some(facts.kit.text_of(key)), own, mut lines)
     }
     put_lines_of("skill", .None, skill_lines(values), mut lines)
     if values.proximity_offset != 0 { put_lines_of("proximity", .None, [proximity_line(values.proximity_offset)], mut lines) }
     for factor in values.experience_factors {
         let name = facts.shared.text_with("trait_xp_factor", [fill("NAME", .Text(facts.shared.label(factor.name))), fill("VAL", .Fixed5(factor.units))])
-        put_lines_of("experience", .None, [facts.shared.ModifierLine { name, figure: fifth_value(factor.units), text: value.not_applicable(value.Reason.of(WRITTEN_IN_NAME)), tone: tone_of(factor.units) }], mut lines)
+        put_lines_of("experience", .None, [facts.shared.ModifierLine { name, figure: facts.shared.fixed5_value(factor.units), text: value.not_applicable(value.Reason.of(WRITTEN_IN_NAME)), tone: tone_of(factor.units) }], mut lines)
     }
     lines
 }
@@ -120,14 +120,6 @@ priv fn figure_with_five(own: value.Value<value.number.Fixed>) -> facts.kit.Figu
             .Incomplete { units: units.to_i64_wrapping(), remark: if bound == .AtLeast { .AtLeast } else { .Partial }, why: reason.text().to_owned() }
         }
         .Absent { gap, reason } => .None { remark: match gap { .Pending => .Pending, .NotRecorded => .NotRecorded, .NotApplicable => .NotApplicable }, why: reason.text().to_owned() }
-    }
-}
-/// A text without blanks around it.
-priv fn trimmed(text: value.Value<value.Text>) -> value.Value<value.Text> {
-    match text {
-        .Known(own) => value.text_or(.Some(game.text.trim(own.text()).to_owned()), value.Reason.of("The recording's localisation gives only blank text"))
-        .Part { value: own, reason, bound } => if (try value.Text.of(game.text.trim(own.text()).to_owned())) is .Ok(short) { .Part { value: short, reason: reason.clone(), bound } } else { value.not_recorded(reason) }
-        _ => text.clone()
     }
 }
 priv fn given(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(NO_TEXT_GIVEN)) }
@@ -194,10 +186,10 @@ pub fn trait_values_names(_tables: facts.kit.Tables, desk: facts.shared.Desk, an
             for column in [3u64, 5, 6, 7, 8] { names.texts[column].push(.None) }
             continue
         }
-        names.texts[3].push(.Some(trimmed(lines[order].line.name)))
+        names.texts[3].push(.Some(facts.shared.trimmed_text(lines[order].line.name)))
         names.texts[5].push(.Some(given(lines[order].group)))
         names.texts[6].push(lines[order].applies_to.clone())
-        names.texts[7].push(.Some(trimmed(lines[order].line.text)))
+        names.texts[7].push(.Some(facts.shared.trimmed_text(lines[order].line.text)))
         names.texts[8].push(.Some(given(facts.shared.tone_word(lines[order].line.tone))))
     }
     names
@@ -251,8 +243,8 @@ pub fn skill_values_names(_tables: facts.kit.Tables, desk: facts.shared.Desk, an
             for column in 1..4u64 { names.texts[column].push(.None) }
             continue
         }
-        names.texts[1].push(.Some(trimmed(lines[order].name)))
-        names.texts[2].push(.Some(trimmed(lines[order].text)))
+        names.texts[1].push(.Some(facts.shared.trimmed_text(lines[order].name)))
+        names.texts[2].push(.Some(facts.shared.trimmed_text(lines[order].text)))
         names.texts[3].push(.Some(given(facts.shared.tone_word(lines[order].tone))))
     }
     names

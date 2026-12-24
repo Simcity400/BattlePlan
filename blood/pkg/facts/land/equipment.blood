@@ -101,7 +101,7 @@ pub fn division_equipment(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
     }
     while next < design_rows.len() {
         let of = design_row(designs.key(design_rows[next]))
-        if of.side == OWNER_SIDE && !stands(desk, of.slot) { note_slot(of.slot, mut nowhere) }
+        if of.side == OWNER_SIDE && !desk.shows(of.slot) { note_slot(of.slot, mut nowhere) }
         next += 1
     }
     answer.population.unplaced = nowhere.len().to_u32()
@@ -109,9 +109,10 @@ pub fn division_equipment(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
     answer
 }
 priv fn note_slot(slot: u32, mut slots: Vec<u32>) { if !slots.contains(slot) { slots.push(slot) } }
-/// Whether a row of designs stands before the group of a type. Its country is noted when it does not stand anywhere.
+/// Whether a row of designs stands before the group of a type. Its country is noted when it does not stand anywhere; that of the type
+/// itself is looked at once, by the caller.
 priv fn comes_before(design: Counted, of: Counted, listed: bool, desk: facts.shared.Desk, mut nowhere: Vec<u32>) -> bool {
-    if design.side == OWNER_SIDE && !stands(desk, design.slot) { note_slot(design.slot, mut nowhere) }
+    if design.side == OWNER_SIDE && design.slot != of.slot && !desk.shows(design.slot) { note_slot(design.slot, mut nowhere) }
     if !listed || design.slot != of.slot { return !listed || design.slot < of.slot }
     if design.side != OWNER_SIDE { return design.side < OWNER_SIDE }
     design.group().1 < of.group().1
@@ -122,7 +123,7 @@ priv struct Country { slot: u32, stands: bool, unread: Option<i64>, why: Option<
 priv fn Country.of(counts: facts.kit.TableAt, desk: facts.shared.Desk, slot: u32) -> Country {
     let row = counts.find(0, count_key(slot, OWNER_SIDE))
     let unread: Option<i64> = if row is .Some(own) { counts.number(COUNT_UNKNOWN, own) } else { .Some(0) }
-    Country { slot, stands: stands(desk, slot), unread, why: why_partly(unread, unresolved_in(counts, slot, OWNER_SIDE)), stock_hour: if row is .Some(own) { counts.number(COUNT_STOCK_HOUR, own) } else { .None } }
+    Country { slot, stands: desk.shows(slot), unread, why: why_partly(unread, unresolved_in(counts, slot, OWNER_SIDE)), stock_hour: if row is .Some(own) { counts.number(COUNT_STOCK_HOUR, own) } else { .None } }
 }
 /// Whether some division could not be given to a country, so that this one's counts may miss it.
 fn unresolved_in(counts: facts.kit.TableAt, slot: u32, side: u8) -> bool { if counts.find(0, count_key(slot, side)) is .Some(row) { (counts.number(COUNT_UNRESOLVED, row) ?? 0) != 0 } else { false } }
@@ -226,7 +227,7 @@ pub fn template_equipment(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
         let key = table.key(row)
         if key.high.to_u8() != OWNER_SIDE { continue }
         let slot = (key.high >> 8).to_u32()
-        if !stands(desk, slot) { unplaced += 1; continue }
+        if !desk.shows(slot) { unplaced += 1; continue }
         if !which.takes_country(slot) { continue }
         let (unread, needed, unresolved) = (table.number(OF_UNKNOWN, row), table.number(OF_NEEDED, row), unresolved_in(counts, slot, OWNER_SIDE))
         let why = why_partly(unread, unresolved)
