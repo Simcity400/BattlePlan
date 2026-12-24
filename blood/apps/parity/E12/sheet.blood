@@ -1,7 +1,8 @@
 /// The lines of the comparison: a tag and its cells, one blank before each. `production.rs` writes the same ones.
 namespace parity_e12
 
-/// Nothing is `-`, a refusal `!why`, a list its length and its values in brackets.
+/// Nothing is `-`, a refusal `!` and its words joined by `_`, a list its length and its values in brackets. So a blank stands
+/// before each cell and nowhere else.
 trait E12Cells { fn e12_cells(value: Self, mut out: str) }
 impl E12Cells for u8 { fn e12_cells(value: u8, mut out: str) { out.push(" $value") } }
 impl E12Cells for u16 { fn e12_cells(value: u16, mut out: str) { out.push(" $value") } }
@@ -13,10 +14,11 @@ impl E12Cells for i64 { fn e12_cells(value: i64, mut out: str) { out.push(" $val
 impl E12Cells for bool { fn e12_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
 /// A reader that only says whether it could.
 impl E12Cells for () { fn e12_cells(_value: (), mut out: str) { out.push(" 0") } }
+/// Every text here is the reason of a refusal.
 impl E12Cells for str {
     fn e12_cells(value: str, mut out: str) {
-        out.push(" ")
-        out.push(value)
+        out.push(" !")
+        for byte in std.bytes.of_str(value) { if byte == 32 { out.push("_") } else { out.push_byte(byte) } }
     }
 }
 impl<T: E12Cells> E12Cells for Option<T> { fn e12_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e12_cells(mut out) } else { out.push(" -") } } }
@@ -24,10 +26,7 @@ impl<T: E12Cells> E12Cells for Result<T, engine.memory.Refused> {
     fn e12_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
         match value {
             .Ok(inner) => inner.e12_cells(mut out)
-            .Err(refused) => {
-                out.push(" !")
-                out.push(refused.why)
-            }
+            .Err(refused) => refused.why.e12_cells(mut out)
         }
     }
 }
@@ -51,10 +50,7 @@ impl E12Cells for engine.memory.Outcome {
         match value {
             .Rows(rows) => out.push(" $rows")
             .Partial { rows, unread } => out.push(" $rows without $unread")
-            .Unavailable(why) => {
-                out.push(" !")
-                out.push(why)
-            }
+            .Unavailable(why) => why.e12_cells(mut out)
         }
     }
 }

@@ -25,9 +25,9 @@ macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: 
 whole!(u8, u16, i16, u32, i32, u64, i64, usize);
 impl Put for bool { fn put(&self, out: &mut String) { u8::from(*self).put(out) } }
 impl Put for () { fn put(&self, out: &mut String) { out.push_str(" 0") } }
-impl Put for &'static str { fn put(&self, out: &mut String) { out.push(' '); out.push_str(self) } }
+impl Put for &'static str { fn put(&self, out: &mut String) { out.push_str(" !"); out.extend(self.chars().map(|letter| if letter == ' ' { '_' } else { letter })) } }
 impl<T: Put> Put for Option<T> { fn put(&self, out: &mut String) { match self { Some(value) => value.put(out), None => out.push_str(" -") } } }
-impl<T: Put> Put for Result<T, &'static str> { fn put(&self, out: &mut String) { match self { Ok(value) => value.put(out), Err(why) => { out.push_str(" !"); out.push_str(why) } } } }
+impl<T: Put> Put for Result<T, &'static str> { fn put(&self, out: &mut String) { match self { Ok(value) => value.put(out), Err(why) => why.put(out) } } }
 impl<T: Put, const N: usize> Put for [T; N] { fn put(&self, out: &mut String) { self.iter().for_each(|value| value.put(out)) } }
 impl<A: Put, B: Put> Put for (A, B) { fn put(&self, out: &mut String) { self.0.put(out); self.1.put(out) } }
 impl<A: Put, B: Put, C: Put> Put for (A, B, C) { fn put(&self, out: &mut String) { self.0.put(out); self.1.put(out); self.2.put(out) } }
@@ -42,7 +42,7 @@ impl Put for Outcome {
         match self {
             Outcome::Rows { len } => len.put(out),
             Outcome::Truncated { len, unread_rows } => { len.put(out); out.push_str(" without"); unread_rows.put(out) }
-            Outcome::Unavailable { reason } => { out.push_str(" !"); out.push_str(reason) }
+            Outcome::Unavailable { reason } => reason.put(out),
         }
     }
 }
@@ -55,11 +55,14 @@ impl Put for cunit_supply_inputs::Failure {
 impl Put for Result<usize, cunit_supply_inputs::Failure> { fn put(&self, out: &mut String) { match self { Ok(value) => value.put(out), Err(failure) => failure.put(out) } } }
 macro_rules! fields { ($($of:ty { $($name:ident)* })*) => { $(impl Put for $of { fn put(&self, out: &mut String) { $(self.$name.put(out);)* } })* } }
 fields! {
-    kinds::Row { id token active factory_cost }
+    kinds::Row { id token active factory_cost address }
     amounts::Row { country resource produced adjustment imported used special_total production_demand to_export base_export exported }
     deposits::Row { state resource ordinal amount }
     lease::Row { giver exchange kind variant receiver amount_raw }
     lease::Identity { id giver receiver }
+    lease::Term { variant amount_raw }
+    lease::TermPool { allow_zero equipment }
+    lease::Terms { identity monthly percentage once active_since fuel_daily_raw fuel_percentage_raw }
     lease::ScheduleHeader { counts allow_zero }
     lease::ScheduleItem { mode ordinal variant amount_raw }
     trades::Row { id exporter importer resource import_ordinal export_ordinal convoys_assigned convoys_required efficiency_a efficiency_b delivered required_factories assigned_factories no_trade_influence no_resources }
@@ -363,7 +366,15 @@ fn resource(memory: &impl Memory, base: usize, state: usize, at: &Places, out: &
     let mut rows = Vec::new();
     table!(out, "leases", "lease", lease::walk(memory, base, state, &mut rows), rows);
     for &exchange in &at.exchanges {
-        line!(out, "lease identity", exchange, lease::identity(memory, base, exchange));
+        let identity = lease::identity(memory, base, exchange);
+        line!(out, "lease identity", exchange, identity);
+        let known = identity.unwrap_or_default();
+        for id in [known.id, known.id ^ 1] {
+            let mut terms = lease::Terms::default();
+            let read = lease::terms(memory, base, exchange, lease::Identity { id, ..known }, &mut terms).map(|()| terms);
+            line!(out, "lease terms", read);
+        }
+        line!(out, "lease dates", read::<i32>(memory, exchange + lease::LAST_DELIVERY_DATE), read::<i64>(memory, exchange + lease::FUEL_SENT), read::<i64>(memory, exchange + lease::FUEL_SUNK), read::<i64>(memory, exchange + lease::LAST_FUEL_DELIVERED));
         let said = RefCell::new(String::new());
         let read = lease::schedules(
             memory,
@@ -380,10 +391,9 @@ fn resource(memory: &impl Memory, base: usize, state: usize, at: &Places, out: &
     match ccountry::Reader::new(memory, base, state) {
         Err(why) => line!(out, "opinions", Err::<(), _>(why)),
         Ok(reader) => for (i, source) in at.countries.iter().take(24).enumerate() {
-            out.push_str("opinions");
-            source.id.put(out);
-            for (j, other) in at.countries.iter().take(24).enumerate() { if i != j { trade_opinion::read_current(memory, base, state, &reader, source.id, other.id, if (i + j) % 3 == 0 { 0 } else { 1_234_567 }).put(out) } }
-            out.push('\n');
+            for (j, other) in at.countries.iter().take(24).enumerate() {
+                line!(out, "opinion", source.id, other.id, trade_opinion::read_current(memory, base, state, &reader, source.id, other.id, if (i + j) % 3 == 0 { 0 } else { 1_234_567 }));
+            }
         },
     }
 }
@@ -399,17 +409,15 @@ fn mapped(memory: &impl Memory, base: usize, state: usize, out: &mut String) {
     clients.truncate(count_of(found.clients));
     let mut path = Vec::new();
     for origin in &origins {
-        path.clear();
         let key = map::RouteKey { class: map::ORIGIN_ROUTE_CLASS, country: origin.country, other: origin.state };
         let route = map::read_route(memory, base, key, origin.route_address, None, &mut path);
         line!(out, "origin route", route);
-        if route.is_ok() { line!(out, "way", path); }
+        if let Ok(route) = route { line!(out, "way", Every(&path[route.path_start..route.path_start + route.path_len])); }
     }
     for client in &clients {
-        path.clear();
         let route = map::read_route(memory, base, client.route, client.route_address, (client.category == map::MARKET).then_some(state), &mut path);
         line!(out, "client route", route);
-        if route.is_ok() { line!(out, "way", path); }
+        if let Ok(route) = route { line!(out, "way", Every(&path[route.path_start..route.path_start + route.path_len])); }
     }
     let mut rows = Vec::new();
     table!(out, "regional", "regional", map::walk_regional(memory, base, state, &origins, &clients, &mut Vec::new(), Buffer::Growing(&mut rows)), rows);

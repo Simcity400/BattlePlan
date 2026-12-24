@@ -8,13 +8,16 @@ const LendLeaseExchange.TABLE: engine.memory.Field<LendLeaseExchange, u64> = eng
 const LendLeaseExchange.HANDLE: engine.memory.Field<LendLeaseExchange, u64> = engine.memory.Field { offset: 0x8 }
 const LendLeaseExchange.GIVER_RESOURCES: engine.memory.Field<LendLeaseExchange, u64> = engine.memory.Field { offset: 0xb0 }
 const LendLeaseExchange.RECEIVER: engine.memory.Field<LendLeaseExchange, u32> = engine.memory.Field { offset: 0xb8 }
-pub const LendLeaseExchange.ACTIVE_SINCE: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x338 }
+/// Hours: since when it holds, and when something arrived last.
+pub const LendLeaseExchange.ACTIVE_SINCE: engine.memory.Field<LendLeaseExchange, i32> = engine.memory.Field { offset: 0x338 }
+pub const LendLeaseExchange.LAST_DELIVERY_DATE: engine.memory.Field<LendLeaseExchange, i32> = engine.memory.Field { offset: 0x320 }
 pub const LendLeaseExchange.DELIVERED: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x2d8 }
 pub const LendLeaseExchange.DELIVERED_KIND: u8 = 0
-pub const LendLeaseExchange.FUEL_DAILY: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x350 }
-pub const LendLeaseExchange.FUEL_PERCENTAGE: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x358 }
-pub const LendLeaseExchange.FUEL_SENT: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x360 }
-pub const LendLeaseExchange.FUEL_SUNK: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x368 }
+pub const LendLeaseExchange.FUEL_DAILY: engine.memory.Field<LendLeaseExchange, i64> = engine.memory.Field { offset: 0x350 }
+pub const LendLeaseExchange.FUEL_PERCENTAGE: engine.memory.Field<LendLeaseExchange, i64> = engine.memory.Field { offset: 0x358 }
+pub const LendLeaseExchange.FUEL_SENT: engine.memory.Field<LendLeaseExchange, i64> = engine.memory.Field { offset: 0x360 }
+pub const LendLeaseExchange.FUEL_SUNK: engine.memory.Field<LendLeaseExchange, i64> = engine.memory.Field { offset: 0x368 }
+pub const LendLeaseExchange.LAST_FUEL_DELIVERED: engine.memory.Field<LendLeaseExchange, i64> = engine.memory.Field { offset: 0x370 }
 pub const LendLeaseExchange.MONTHLY_NEED: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0xd8 }
 pub const LendLeaseExchange.ONCE_NEED: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x158 }
 /// The agreements in which a country gives, in its resources.
@@ -28,6 +31,18 @@ pub struct LendLeaseExchangeIdentity { pub id: u64, pub giver: u32, pub receiver
 
 @derive(Copy, Eq, Default)
 pub struct LendLeaseExchangeRow { pub giver: u32, pub exchange: u32, pub kind: u8, pub variant: u32, pub receiver: u32, pub amount_raw: i64 }
+
+/// What the two agreed on: equipment for every month, a share of what is built, and equipment for once.
+@derive(Eq)
+pub struct LendLeaseExchangeTerms {
+    pub identity: LendLeaseExchangeIdentity
+    pub monthly: MarketLedgerPool
+    pub percentage: MarketLedgerPool
+    pub once: MarketLedgerPool
+    pub active_since: i32
+    pub fuel_daily_raw: i64
+    pub fuel_percentage_raw: i64
+}
 
 /// How many designs each of an agreement's three schedules names, and whether the game keeps entries of nothing in it.
 @derive(Copy, Eq)
@@ -48,6 +63,32 @@ pub fn LendLeaseExchange.identity(exchange: u64) -> LendLeaseExchangeIdentity ne
     let giver = take(resources, engine.parts.CountryResources.OWNER, Words { behind: LEND_OVERFLOW, lost: "lend-lease giver unreadable" })?
     let receiver = take(agreement, LendLeaseExchange.RECEIVER, Words { behind: LEND_OVERFLOW, lost: "lend-lease receiver unreadable" })?
     LendLeaseExchangeIdentity { id, giver, receiver }
+}
+
+/// The terms of the agreement at an address, if it is still the one that `expected` names.
+pub fn LendLeaseExchange.terms(exchange: u64, expected: LendLeaseExchangeIdentity) -> LendLeaseExchangeTerms needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if LendLeaseExchange.identity(exchange)? != expected { return refuse("lend-lease terms identity changed")? }
+    let agreement = the<LendLeaseExchange>(exchange)
+    LendLeaseExchangeTerms {
+        identity: expected
+        monthly: read_need(exchange, LendLeaseExchange.MONTHLY_NEED)?
+        percentage: read_need(exchange, LendLeaseExchange.PERCENTAGE_NEED)?
+        once: read_need(exchange, LendLeaseExchange.ONCE_NEED)?
+        active_since: take(agreement, LendLeaseExchange.ACTIVE_SINCE, Words { behind: LEND_OVERFLOW, lost: "lend-lease active date unreadable" })?
+        fuel_daily_raw: take(agreement, LendLeaseExchange.FUEL_DAILY, Words { behind: LEND_OVERFLOW, lost: "lend-lease daily fuel unreadable" })?
+        fuel_percentage_raw: take(agreement, LendLeaseExchange.FUEL_PERCENTAGE, Words { behind: LEND_OVERFLOW, lost: "lend-lease fuel share unreadable" })?
+    }
+}
+priv fn read_need(exchange: u64, place: engine.memory.Field<LendLeaseExchange, engine.memory.Place>) -> MarketLedgerPool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool = plus(exchange, place.offset, LEND_OVERFLOW)?
+    let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
+    let allow_zero = take(the<engine.equipment.EquipmentVariantPool>(pool), engine.equipment.EquipmentVariantPool.ALLOW_ZERO, Words { behind: LEND_OVERFLOW, lost: "lend-lease terms zero-entry flag unreadable" })? != 0
+    let equipment: Vec<MarketLedgerEquipment> = []
+    for ordinal in 0..entries.count {
+        let entry = engine.equipment.EquipmentEntry.read(need(entries.element(ordinal, engine.equipment.EquipmentEntry.STRIDE), "lend-lease terms entry address invalid")?, ordinal)?
+        equipment.push(MarketLedgerEquipment { variant: entry.variant_handle, amount_raw: entry.amount_raw })
+    }
+    MarketLedgerPool { allow_zero, equipment: move equipment }
 }
 
 /// The schedules at three addresses: `header` hears what they hold before `emit` gets each entry. Answers how many there are.

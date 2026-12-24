@@ -6,6 +6,7 @@ impl E12Cells for engine.production.StrategicResourceRow {
         value.token.e12_cells(mut out)
         value.active.e12_cells(mut out)
         value.factory_cost.e12_cells(mut out)
+        value.address.e12_cells(mut out)
     }
 }
 impl E12Cells for engine.production.CountryResourcesRow {
@@ -46,6 +47,29 @@ impl E12Cells for engine.production.LendLeaseExchangeIdentity {
         value.id.e12_cells(mut out)
         value.giver.e12_cells(mut out)
         value.receiver.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.MarketLedgerEquipment {
+    fn e12_cells(value: engine.production.MarketLedgerEquipment, mut out: str) {
+        value.variant.e12_cells(mut out)
+        value.amount_raw.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.MarketLedgerPool {
+    fn e12_cells(value: engine.production.MarketLedgerPool, mut out: str) {
+        value.allow_zero.e12_cells(mut out)
+        value.equipment.e12_cells(mut out)
+    }
+}
+impl E12Cells for engine.production.LendLeaseExchangeTerms {
+    fn e12_cells(value: engine.production.LendLeaseExchangeTerms, mut out: str) {
+        value.identity.e12_cells(mut out)
+        value.monthly.e12_cells(mut out)
+        value.percentage.e12_cells(mut out)
+        value.once.e12_cells(mut out)
+        value.active_since.e12_cells(mut out)
+        value.fuel_daily_raw.e12_cells(mut out)
+        value.fuel_percentage_raw.e12_cells(mut out)
     }
 }
 impl E12Cells for engine.production.ScheduleHeader {
@@ -354,18 +378,6 @@ impl E12Cells for engine.production.PurchaseContractRow {
         value.equipment_transfer_progress_raw.e12_cells(mut out)
         value.collected_raw.e12_cells(mut out)
         value.completed_deliveries.e12_cells(mut out)
-    }
-}
-impl E12Cells for engine.production.MarketLedgerEquipment {
-    fn e12_cells(value: engine.production.MarketLedgerEquipment, mut out: str) {
-        value.variant.e12_cells(mut out)
-        value.amount_raw.e12_cells(mut out)
-    }
-}
-impl E12Cells for engine.production.MarketLedgerPool {
-    fn e12_cells(value: engine.production.MarketLedgerPool, mut out: str) {
-        value.allow_zero.e12_cells(mut out)
-        value.equipment.e12_cells(mut out)
     }
 }
 impl E12Cells for engine.production.PriceLevel {

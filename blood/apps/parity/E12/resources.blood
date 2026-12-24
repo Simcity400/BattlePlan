@@ -22,7 +22,15 @@ fn push_resources(state: u64, places: Places, mut out: str) needs { engine.memor
     let read_leases = try engine.production.LendLeaseExchange.walk(state, mut leases)
     table(mut out, "leases", "lease", read_leases, leases)
     for exchange in places.exchanges {
-        say(mut out, "lease identity", (exchange, try engine.production.LendLeaseExchange.identity(exchange)))
+        let identity = try engine.production.LendLeaseExchange.identity(exchange)
+        say(mut out, "lease identity", (exchange, identity.clone()))
+        let known = identity.ok() ?? engine.production.LendLeaseExchangeIdentity { id: 0, giver: 0, receiver: 0 }
+        for id in [known.id, known.id ^ 1] { say(mut out, "lease terms", try engine.production.LendLeaseExchange.terms(exchange, engine.production.LendLeaseExchangeIdentity { id, ..known })) }
+        let agreement: engine.memory.Object<engine.production.LendLeaseExchange> = engine.memory.Object { address: exchange }
+        out.push("lease dates")
+        agreement.read(engine.production.LendLeaseExchange.LAST_DELIVERY_DATE).e12_cells(mut out)
+        all(mut out, [agreement.read(engine.production.LendLeaseExchange.FUEL_SENT), agreement.read(engine.production.LendLeaseExchange.FUEL_SUNK), agreement.read(engine.production.LendLeaseExchange.LAST_FUEL_DELIVERED)])
+        out.push("\n")
         let said = ""
         let read = push_schedules(exchange, mut said)
         say(mut out, "schedules", read)
@@ -50,17 +58,14 @@ priv fn kinds_of(mut out: str) -> Vec<engine.production.StrategicResourceRow> ne
 }
 priv fn push_opinions(state: u64, countries: [engine.memory.Country], mut out: str) needs { engine.memory.Game } {
     match (try engine.country.CountryReader.new(state)) {
-        .Err(refused) => out.push("opinions !${refused.why}\n")
+        .Err(refused) => say(mut out, "opinions", refused.why)
         .Ok(reader) => {
             let count = std.num.min(countries.len(), 24)
             for i in 0..count {
-                out.push("opinions ${countries[i].id}")
                 for j in 0..count {
-                    if i == j { continue }
                     let influence: i64 = if (i + j) % 3 == 0 { 0 } else { 1_234_567 }
-                    (try engine.production.TradeOpinion.read_current(state, reader, countries[i].id, countries[j].id, influence)).e12_cells(mut out)
+                    say(mut out, "opinion", (countries[i].id, countries[j].id, try engine.production.TradeOpinion.read_current(state, reader, countries[i].id, countries[j].id, influence)))
                 }
-                out.push("\n")
             }
         }
     }
@@ -73,8 +78,10 @@ fn push_map(state: u64, mut out: str) needs { engine.memory.Game } {
     outcome_table(mut out, "rights", "right", found.rights, rows.rights)
     outcome_table(mut out, "oil", "oil", found.oil, rows.oil)
     outcome_table(mut out, "clients", "client", found.clients, rows.clients)
-    for origin in rows.origins { push_route(mut out, "origin route", engine.production.RouteKey { class: engine.parts.ResourceMap.ORIGIN_ROUTE_CLASS, country: origin.country, other: origin.state }, origin.route_address, .None) }
-    for client in rows.clients { push_route(mut out, "client route", client.route, client.route_address, if client.category == engine.parts.ResourceMap.MARKET { .Some(state) } else { .None }) }
+    // The ways of all routes come one behind the other.
+    let path: Vec<u32> = []
+    for origin in rows.origins { push_route(mut out, mut path, "origin route", engine.production.RouteKey { class: engine.parts.ResourceMap.ORIGIN_ROUTE_CLASS, country: origin.country, other: origin.state }, origin.route_address, .None) }
+    for client in rows.clients { push_route(mut out, mut path, "client route", client.route, client.route_address, if client.category == engine.parts.ResourceMap.MARKET { .Some(state) } else { .None }) }
     let regional: Vec<engine.production.RegionalRow> = []
     let read_regional = try engine.production.ResourceMap.walk_regional(state, rows.origins, rows.clients, mut regional)
     table(mut out, "regional", "regional", read_regional, regional)
@@ -87,11 +94,10 @@ fn push_map(state: u64, mut out: str) needs { engine.memory.Game } {
     let read_temporaries = try engine.production.ResourceMap.walk_temporary(state, kinds, mut temporaries)
     table(mut out, "temporaries", "temporary", read_temporaries, temporaries)
 }
-priv fn push_route(mut out: str, tag: str, key: engine.production.RouteKey, address: u64, market: Option<u64>) needs { engine.memory.Game } {
-    let path: Vec<u32> = []
+priv fn push_route(mut out: str, mut path: Vec<u32>, tag: str, key: engine.production.RouteKey, address: u64, market: Option<u64>) needs { engine.memory.Game } {
     let route = try engine.production.ResourceMap.read_route(key, address, market, mut path)
-    say(mut out, tag, route)
-    if route.is_ok() { say_every(mut out, "way", path) }
+    say(mut out, tag, route.clone())
+    if route is .Ok(row) { say_every(mut out, "way", path[row.path_start..row.path_start + row.path_len]) }
 }
 
 fn push_equipment(state: u64, places: Places, mut out: str) needs { engine.memory.Game } {

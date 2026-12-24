@@ -3,7 +3,7 @@ namespace engine.production
 
 @derive(Copy)
 pub struct ProvinceSupplyData {}
-priv const SUPPLY_DATA_STRIDE: u64 = 0x20
+pub const ProvinceSupplyData.STRIDE: u64 = 0x20
 priv const SUPPLY_CONTROLLER: u64 = 0x10
 priv const SUPPLY_CAPITAL: u64 = 0x12
 priv const SUPPLY_NODE_LEVEL: u64 = 0x14
@@ -25,17 +25,17 @@ pub struct ProvinceSupplyDataRow {
 pub fn ProvinceSupplyData.walk(game_state: u64, mut output: Vec<ProvinceSupplyDataRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let root = engine.world.CountrySupplySystemWorld.read_root(game_state)?
     let provinces = need(the<engine.world.GameState>(game_state).list(engine.world.GameState.PROVINCES, 8), "province array unreadable or invalid")?
-    let supply = need(engine.memory.List.read(root.wrapping_add(engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset), SUPPLY_DATA_STRIDE), "province supply array unreadable or invalid")?
+    let supply = need(engine.memory.List.read(root.wrapping_add(engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset), ProvinceSupplyData.STRIDE), "province supply array unreadable or invalid")?
     if supply.count < 2 || supply.count != provinces.count { return refuse("province supply slot count differs from province array")? }
-    let page = Vec.zeroed_u8(PROVINCES_AT_ONCE * SUPPLY_DATA_STRIDE)
+    let page = Vec.zeroed_u8(PROVINCES_AT_ONCE * ProvinceSupplyData.STRIDE)
     let first: u32 = 1
     while first < supply.count {
         let count = std.num.min((supply.count - first).to_u64(), PROVINCES_AT_ONCE)
         // The bytes behind the flags of the last province are not the game's to show.
-        let used = (count - 1) * SUPPLY_DATA_STRIDE + SUPPLY_FLAGS + 1
-        fill(need(supply.element(first, SUPPLY_DATA_STRIDE), "province supply address overflow")?, mut page[..used], "province supply rows unreadable")?
+        let used = (count - 1) * ProvinceSupplyData.STRIDE + SUPPLY_FLAGS + 1
+        fill(need(supply.element(first, ProvinceSupplyData.STRIDE), "province supply address overflow")?, mut page[..used], "province supply rows unreadable")?
         for i in 0..count {
-            let at = i * SUPPLY_DATA_STRIDE
+            let at = i * ProvinceSupplyData.STRIDE
             output.push(ProvinceSupplyDataRow {
                 province: first + i.to_u32()
                 controller_index: std.bytes.load_u16_le(page, at + SUPPLY_CONTROLLER)

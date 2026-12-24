@@ -20,8 +20,8 @@ priv fn contracted_world() -> Works {
     }
     works.list(MARKET, OWNED, 2)
     // The lists by country have the places of the countries' slots: 1 for the first, 2 for the second.
-    works.list(MARKET + MARKET_SELLERS.offset, BY_SELLER, 3)
-    works.list(MARKET + MARKET_BUYERS.offset, BY_BUYER, 3)
+    works.list(MARKET + MarketContractManager.SELLERS.offset, BY_SELLER, 3)
+    works.list(MARKET + MarketContractManager.BUYERS.offset, BY_BUYER, 3)
     works.list(BY_SELLER + MarketContractManager.COUNTRY_VECTOR_STRIDE, SOLD, 2)
     works.list(BY_BUYER + 2 * MarketContractManager.COUNTRY_VECTOR_STRIDE, BOUGHT, 2)
     for i in 0..2u64 {

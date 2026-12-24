@@ -7,7 +7,8 @@ of the game, over the same memory with changed and missing words, and over the l
 The checkout of blood/E12-reference holds `production.rs` as an example of the crate trace-replay. OUT has its program `e12.exe`
 and gets ours and both sides' answers. GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the
 recorder of unit Z6 and CAPTURES how many of its hours are compared. With `--made-seeds` the last hour is compared again with
-objects that no recorded run holds, whole and that many times damaged. `--ship` builds our side as it is shipped, `--built` takes
+objects that no recorded run holds, whole and that many times damaged; it fails when something that they are there for was not
+read, or a table was only ever refused, because equal refusals prove nothing. `--ship` builds our side as it is shipped, `--built` takes
 one that is built already, `--only rust|blood` runs one side.
 """
 import argparse
@@ -37,6 +38,35 @@ out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
 made = out / "made.words"
 HEADS = ("hour", "seed", "plant")
+ACTED_ON = {"offered"}
+NUMBER = rb"-?[1-9][0-9]*"
+MUST_SHOW = {
+    "a province that waits after it changed hands": rb"rail province \d+ [1-9]",
+    "a province that no longer waits": rb"rail province \d+ -",
+    "an oil bonus": rb"oil \d+ [1-9]",
+    "an oil malus": rb"oil \d+ -",
+    "a second trade of a buyer": rb"trade( \d+){4} [1-9]",
+    "a second trade of a seller": rb"trade( \d+){5} [1-9]",
+    "terms of lend-lease": rb"lease terms \d",
+    "terms under another number": rb"lease terms !lend-lease_terms_identity_changed",
+    "the last delivery": rb"lease dates " + NUMBER + rb" " + NUMBER,
+    "a line that converts": rb"line converts 1",
+    "a design from abroad": rb"modified line( -?\d+){9} 1",
+    "a converting line's output": rb"modified line( -?\d+){10} 1",
+    "another price for policies": rb"policy cost " + NUMBER,
+    "the speed of a gun": rb"gun speed \d+ " + NUMBER,
+    "a gun's supply for divisions, airplanes and ships": rb"gun supply( -?\d+){5}( " + NUMBER + rb"){6}",
+    "a rocket that spends": rb"rocket \d+ \d+ " + NUMBER,
+    "a rocket that costs nothing": rb"rocket \d+ \d+ 0 " + NUMBER,
+    "a rocket without a country": rb"rocket 0 \d+ 0 0 !rocket_spending_country",
+    "a rocket without a design": rb"rocket [1-9]\d* 0 0 0 !rocket_spending_design",
+    "a rocket that is none": rb"rocket .*!rocket_spending_receiver",
+    "a railway of which something is built": rb"railway line( -?\d+){5} [1-9]\d* -",
+    "a building of which something is built": rb"building line( -?\d+){5} [1-9]\d* ",
+    "an organisation's cooldown and place": rb"details( -?\d+){15} [1-9]\d* 34 ",
+    "a technology that an organisation works on": rb"details .* 20101 ",
+    "a variable and a flag of an organisation": rb"details .* 4 \[ 115 105 122 101 \] .* 800 60700024 4 -257 ",
+}
 
 
 def tag(line):
@@ -51,6 +81,33 @@ def sections(side):
             found.append([])
         found[-1].append(line)
     return found
+
+
+def is_another_reason(one, two):
+    """Whether two lines differ only in why something was refused, and nobody asks for the reason."""
+    cells = [*zip(one.split(b" "), two.split(b" "))]
+    return tag(one) == tag(two) and tag(one) not in ACTED_ON and one.count(b" ") == two.count(b" ") and all(a == b or a[:1] == b[:1] == b"!" for a, b in cells)
+
+
+def unproven():
+    """What the made-up additions should have shown on the Rust side and did not."""
+    text = (out / "production.rust").read_bytes()
+    missing = [what for what, line in MUST_SHOW.items() if not re.search(rb"^" + line, text, re.M)]
+    read, refused, opinions = set(), set(), {}
+    plant = b""
+    for line in text.split(b"\n")[:-1]:
+        if line.split(b" ", 1)[0].decode() in HEADS:
+            plant = line
+        (refused if b"!" in line else read).add(tag(line))
+        if line.startswith(b"opinion "):
+            _, buyer, seller, value = line.split(b" ")
+            opinions.setdefault(plant, {})[buyer, seller] = value
+    missing += [f"any line of '{kind}'" for kind in sorted(refused - read)]
+    just, beyond = opinions.get(b"plant monopolies 0", {}), opinions.get(b"plant opinions 0", {})
+    edges = sum(value != beyond.get(pair, value) for pair, value in just.items() if b"!" not in value)
+    if edges != 30:
+        missing.append(f"30 pairs of countries at the edge of a monopoly, only {edges}")
+    return missing
 
 
 def places(want, got):
@@ -68,7 +125,7 @@ def places(want, got):
 
 
 def agree():
-    """Whether both sides wrote the same lines. Where two things are broken each side may name another one first: that is
+    """Whether both sides wrote the same lines. In broken memory each side may give another reason for the same refusal: that is
     counted by itself."""
     want, got = sections("rust"), sections("blood")
     kinds, lines, others = {}, 0, {}
@@ -87,7 +144,7 @@ def agree():
         if len(found) > 1:
             found = [(a, b) for a, b in found if tag((a or b)[0]) != "lines"]
         for a, b in found:
-            if len(a) == len(b) and all(b"!" in x and b"!" in y and tag(x) == tag(y) for x, y in zip(a, b) if x != y):
+            if len(a) == len(b) and all(map(is_another_reason, a, b)):
                 counts["reason"] += 1
                 kind = "another reason"
             else:
@@ -105,7 +162,10 @@ def agree():
     if others:
         print(others)
     print(f"{lines} lines of {len(want)} hours, damaged hours and plants. Places that differ: {counts['changed']}; refused by both, with another reason: {counts['reason']}")
-    return counts["changed"] == 0
+    missing = unproven() if options.made_seeds else []
+    for what in missing:
+        print(f"never shown: {what}")
+    return counts["changed"] == 0 and not missing
 
 
 def run(program, side):

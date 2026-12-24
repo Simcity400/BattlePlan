@@ -128,14 +128,14 @@ test "an empty table keeps its old places, which nobody looks at" {
 priv const SUPPLY_ROOT: u64 = YARD
 priv const SUPPLY_LIST: u64 = YARD + 0x1000
 priv fn supplied_world(count: u32) -> Works {
-    let works = two_countries(0x1000 + count.to_u64() * SUPPLY_DATA_STRIDE)
+    let works = two_countries(0x1000 + count.to_u64() * ProvinceSupplyData.STRIDE)
     works.u64(GAME + engine.world.GameState.SUPPLY_SYSTEM.offset, SUPPLY_ROOT)
     works.table(SUPPLY_ROOT, engine.world.CountrySupplySystemWorld.VTABLE_RVA)
     works.table(SUPPLY_ROOT + 8, engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA)
     works.list(GAME + engine.world.GameState.PROVINCES.offset, 0x9_0000, count)
     works.list(SUPPLY_ROOT + engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset, SUPPLY_LIST, count)
     for i in 1..count.to_u64() {
-        let at = SUPPLY_LIST + i * SUPPLY_DATA_STRIDE
+        let at = SUPPLY_LIST + i * ProvinceSupplyData.STRIDE
         works.u64(at, std.u64.MAX)
         works.u32(at + SUPPLY_CONTROLLER, 0x8000_ffff)
         works.u32(at + SUPPLY_NODE_LEVEL, 0x0403_0201)
@@ -156,7 +156,7 @@ priv fn supplies(works: Works, holes: [u64]) -> Result<Vec<ProvinceSupplyDataRow
 test "every province but none has its supply, however many there are" {
     for count in [67u32, 20_152] {
         // Behind the flags of the last province nothing is read.
-        let rows = supplies(supplied_world(count), [SUPPLY_LIST + count.to_u64() * SUPPLY_DATA_STRIDE - 7]).ok() ?? []
+        let rows = supplies(supplied_world(count), [SUPPLY_LIST + count.to_u64() * ProvinceSupplyData.STRIDE - 7]).ok() ?? []
         assert rows.len() == count.to_u64() - 1
         for i in 0..rows.len() { assert rows[i] == ProvinceSupplyDataRow { province: i.to_u32() + 1, controller_index: std.u16.MAX, capital_country_index: 0x8000, supply_node_level: 1, naval_base_level: 2, flags: 0xff } }
     }

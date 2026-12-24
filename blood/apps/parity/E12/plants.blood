@@ -1,5 +1,6 @@
-/// Objects that no recorded run holds, put into the recorded hour: railway guns on their way, contracts and lend-lease, supply
-/// that is cut off, production lines of every kind, and countries that know each other. What the readers then ask for and nobody recorded is made up too.
+/// Objects that no recorded run holds, put into the recorded hour: railway guns on their way, contracts and lend-lease, trades,
+/// supply that is cut off, production lines of every kind, organisations with all they can have, and countries that know each
+/// other. What the readers then ask for and nobody recorded is made up too. `compare.py` looks whether all of it was read.
 namespace parity_e12
 
 /// Where the made-up objects lie. The game has nothing there.
@@ -174,6 +175,8 @@ priv fn put_trade(state: u64, places: Places, mut made: Made) needs { engine.mem
         made.u64(at + 0xb0, resources)
         made.u32(at + 0xb8, taker.id)
         made.u64(at + 0xc0, way)
+        for (offset, hour) in [(0x320u64, 60_790_900i32), (0x338, 60_780_011)] { made.i32(at + offset, hour + i.to_i32()) }
+        for k in 0..5u64 { made.i64(at + [0x350u64, 0x358, 0x360, 0x368, 0x370][k], (k.to_i64() + 1) * 5_000_000_017 - i.to_i64() * 12_000_000_000) }
         for k in 0..5u64 {
             let pool = at + [0xd8u64, 0x118, 0x158, 0x298, 0x2d8][k]
             made.pool(pool, [(some[(i + k) % 4], 100_000 * (k.to_i64() + 1) - 250_000), (some[(i + k + 1) % 4], 7)][..(k + i + 1) % 3])
@@ -236,20 +239,143 @@ priv fn put_subsidies(mut made: Made, at: u64, variant: u64) needs { engine.memo
         made.u8(entry + 0x28, 1)
     }
 }
-/// Three price levels: a tree with its middle at the root.
+/// Three price levels.
 priv fn put_levels(mut made: Made, at: u64, places: Places) needs { engine.memory.Game } {
-    let head = made.room(0x28)
-    let nodes = [made.room(0x28), made.room(0x28), made.room(0x28)]
-    made.u64(at, head)
-    made.u64(at + 8, 3)
-    for (node, links) in [(head, [nodes[0], nodes[1], nodes[2]]), (nodes[1], [nodes[0], head, nodes[2]]), (nodes[0], [head, nodes[1], head]), (nodes[2], [head, nodes[1], head])] { for i in 0..3u64 { made.u64(node + i * 8, links[i]) } }
-    made.u8(head + 0x19, 1)
+    let nodes = put_tree(mut made, at)
     for i in 0..3u64 {
         made.bytes(nodes[i] + 0x1c, eight(places.variants[i * 7].id))
         made.i32(nodes[i] + 0x24, i.to_i32())
     }
 }
+/// The game's sorted map with three nodes, the middle one at the root. What they hold is not set yet.
+priv fn put_tree(mut made: Made, at: u64) -> [u64; 3] needs { engine.memory.Game } {
+    let head = made.room(0x30)
+    let nodes = [made.room(0x30), made.room(0x30), made.room(0x30)]
+    made.u64(at, head)
+    made.u64(at + 8, 3)
+    for (node, links) in [(head, [nodes[0], nodes[1], nodes[2]]), (nodes[1], [nodes[0], head, nodes[2]]), (nodes[0], [head, nodes[1], head]), (nodes[2], [head, nodes[1], head])] { for i in 0..3u64 { made.u64(node + i * 8, links[i]) } }
+    made.u8(head + 0x19, 1)
+    nodes
+}
 priv fn eight(value: u64) -> Vec<u8> { [(value >> (i * 8)).to_u8() for i in 0..8u64] }
+
+/// Seven trades between six countries, in the lists of both sides, and modifiers that change what their oil gives and what their
+/// policies cost.
+priv fn put_trades(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
+    let kinds: Vec<engine.production.StrategicResourceRow> = []
+    let _ = try engine.production.StrategicResource.walk(mut kinds)
+    let way = known_way(state)
+    let slots: u64 = 0
+    for country in places.countries { slots = std.num.max(slots, country.canonical_slot.to_u64() + 1) }
+    let ways = Vec.filled(slots, way)
+    let sellers = [part_of(places.countries[i], engine.country.Country.RESOURCES.offset) for i in 0..6u64]
+    let trades: Vec<u64> = []
+    // Who sells, who buys, and what.
+    let plan: [(u64, u64, u64); 7] = [(1, 0, 1), (1, 0, 1), (1, 2, 1), (0, 1, 3), (3, 0, 2), (3, 5, 2), (4, 3, 7)]
+    for k in 0..7u64 {
+        let (seller, buyer, kind) = plan[k]
+        let n = k.to_i64()
+        let at = made.room(0x100)
+        trades.push(at)
+        put_convoys(mut made, at, exe.Rva { at: 0x29d8e60 }, 900_021 + k.to_u32(), 100_000 - n * 13_000)
+        made.i64(at + engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset, 40_000 + n * 9_000)
+        made.u8(at + 0x10, 1)
+        made.u32(at + 0x18, places.countries[buyer].id)
+        made.u64(at + 0x80, sellers[seller])
+        made.u32(at + 0x88, places.countries[buyer].id)
+        made.u64(at + 0x90, kinds[kind - 1].address)
+        made.i64(at + 0x98, 9_000_000_001 - n * 3_000_000_000)
+        made.i32(at + 0xe0, 3 + k.to_i32())
+        made.i32(at + 0xe4, 30 - k.to_i32())
+        made.u8(at + 0xe8, (k % 2).to_u8())
+        made.u8(at + 0xe9, (k / 2 % 2).to_u8())
+    }
+    for i in 0..6u64 {
+        let buckets = made.room((kinds.len() + 1) * engine.parts.CountryResources.EXPORT_BUCKET_STRIDE)
+        made.header(sellers[i] + engine.parts.CountryResources.EXPORT_BUCKETS.offset, buckets, kinds.len().to_u32() + 1)
+        for kind in 1..=kinds.len() {
+            // The seller has them in another order than the buyers.
+            let sold: Vec<u64> = []
+            for k in 0..7u64 { if plan[6 - k].0 == i && plan[6 - k].2 == kind { sold.push(trades[6 - k]) } }
+            if !sold.is_empty() { made.list(buckets + kind * engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, sold) }
+        }
+        let bought: Vec<u64> = []
+        for k in 0..7u64 { if plan[k].1 == i { bought.push(trades[k]) } }
+        made.list(sellers[i] + engine.parts.CountryResources.IMPORT_ROUTES.offset, bought)
+        made.list(sellers[i] + engine.parts.ResourceMap.DELIVERY_ROUTES.offset, ways)
+        made.pairs(places.countries[i].pointer + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, [(engine.parts.ResourceMap.PRODUCTION_OIL_FACTOR, [250_000i64, -30_000, 1, 0, 99_999, 1 << 40][i]), (game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST, 20_000 - i.to_i64() * 15_000)])
+    }
+}
+
+/// Organisations with all they can have: a cooldown and a place, traits, technologies and lines to work on, variables and flags.
+priv fn put_organisations(places: Places, mut made: Made) needs { engine.memory.Game } {
+    for i in 0..6u64 {
+        let at = places.organisations[i * 211].0
+        for (offset, value) in [(0xa0u64, 5_003i64), (0xb0, 10_007), (0xb8, 11), (0xc8, 100_013), (0xd0, -17), (0x128, 505_388)] { made.i64(at + offset, value + i.to_i64() * 1_000_000_007) }
+        for (offset, value) in [(0xa8u64, 1i32), (0xc0, 50), (0x130, 400), (0x134, -3), (0x168, 2_000), (0x190 + engine.parts.GameDate.DATE_BASE.offset, 60_791_051)] { made.i32(at + offset, value + i.to_i32()) }
+        made.u8(at + 0x138, 7 + i.to_u8())
+        made.u32(at + 0x188, 19_480 + i.to_u32())
+        made.u8(at + 0x1a8, (i % 2).to_u8())
+        made.u64(at + 0x1b0, ((12 + i) << 32) | 34)
+        made.u8(at + 0x1b8, (i / 2 % 2).to_u8())
+        let traits = put_tree(mut made, at + 0x140)
+        for k in 0..3u64 {
+            made.table(traits[k] + 0x20, exe.Rva { at: 0x27c31e0 })
+            made.u32(traits[k] + 0x28, 34_662 - (k * 7 + i).to_u32())
+        }
+        let queue = made.room(3 * 16)
+        for k in 0..3u64 { made.u32(queue + k * 16 + 8, 77 + (k % 2 * 5 + i).to_u32()) }
+        made.header(at + 0x150, queue, (i % 4).to_u32())
+        made.numbers(at + 0x170, [19_479u32, std.u32.MAX, 3][..i % 3 + 1])
+        put_tasks(mut made, places, at + engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset, i)
+        let store = at + 0x1c0
+        made.table(store, exe.Rva { at: 0x2853318 })
+        made.u32(store + 8, 4_711 + i.to_u32())
+        let nodes = made.room(14 * 0x30)
+        made.u64(store + 0x18, nodes)
+        for (offset, value) in [(0x20u64, 2u32), (0x24, 7)] { made.u32(store + offset, value) }
+        made.u8(store + 0x28, 5)
+        made.u8(nodes + 13 * 0x30 + 4, 0xff)
+        for (slot, name) in [(2u64, "size"), (7, "a_name_of_more_than_fifteen_letters")] {
+            made.u32(nodes + slot * 0x30, slot.to_u32())
+            made.u8(nodes + slot * 0x30 + 4, 1)
+            made.text(nodes + slot * 0x30 + 8, name)
+            made.i64(nodes + slot * 0x30 + 0x28, 1_500 - slot.to_i64() * 1_000 + i.to_i64())
+        }
+        made.table(at + 0x1f8, exe.Rva { at: 0x29d9d98 })
+        let flags = made.room(2 * 0x30)
+        made.u64(at + 0x1f8 + 8, flags)
+        for (offset, value) in [(0x10u64, 4i32), (0x14, 2)] { made.i32(at + 0x1f8 + offset, value) }
+        for k in 0..2u64 {
+            let flag = flags + k * 0x30
+            for (offset, table) in [(0u64, 0x279f310u64), (0x10, 0x27963d0), (0x20, 0x2796400)] { made.table(flag + offset, exe.Rva { at: table }) }
+            made.u32(flag + 8, 900 - (k * 100).to_u32() + i.to_u32())
+            made.i32(flag + 0x18, 60_700_000 + (k * 24).to_i32())
+            made.bytes(flag + 0x28, [(3 + k).to_u8(), 0, 0xff, (255 - k).to_u8()])
+        }
+    }
+}
+/// A technology, a line, and both at once.
+priv fn put_tasks(mut made: Made, places: Places, at: u64, i: u64) needs { engine.memory.Game } {
+    let line = made.room(0x20)
+    made.table(line, engine.parts.MilitaryProductionLine.VTABLE_RVA)
+    made.u64(line + 8, ((900 + i) << 32) | engine.parts.MilitaryProductionLine.REFERENCE_TYPE_ID.to_u64())
+    let (technology, status, template) = (made.room(0x180), made.room(0x140), made.room(0x40))
+    made.table(technology, exe.Rva { at: 0x29f17a0 })
+    made.u32(technology + 8, 91 + i.to_u32())
+    made.u64(technology + 0x158, status)
+    made.u64(technology + 0x160, template)
+    made.u64(status + 0x130, places.countries[i].pointer)
+    made.i32(template + 0x38, 12 - i.to_i32())
+    made.u32(template + 0x3c, 20_101 + i.to_u32())
+    let tasks = made.room(3 * 24)
+    for k in 0..3u64 {
+        made.table(tasks + k * 24, exe.Rva { at: 0x28648a8 })
+        if k != 1 { made.u64(tasks + k * 24 + 8, technology) }
+        if k != 0 { made.u64(tasks + k * 24 + 16, line) }
+    }
+    made.header(at, tasks, 3)
+}
 
 /// Supply that is cut off, railways that wait, and resources that pass.
 priv fn put_supply(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
@@ -306,7 +432,7 @@ priv fn put_supply(state: u64, places: Places, mut made: Made) needs { engine.me
         for i in 0..40u32 {
             let info = engine.memory.read<u64>(header.rail.element(i * 9 + 2, 8) ?? 0) ?? 0
             if info == 0 { continue }
-            if i % 3 == 0 { made.i32(info + 0x58, i.to_i32() - 9) }
+            if i % 3 == 0 { made.i32(info + 0x68, i.to_i32() - 9) }
             let building = engine.memory.read<u64>(info + 0x18) ?? 0
             if building == 0 { continue }
             made.bytes(building + engine.world.Building.LEVEL.offset, [(i % 5).to_u8(), 0, (i % 4).to_u8(), 0])
@@ -353,6 +479,9 @@ priv fn put_guns(state: u64, places: Places, mut made: Made) needs { engine.memo
         made.i64(at + 0x38, 40_000)
         made.i64(at + 0x40, 80_000 - i.to_i64())
         made.i64(at + 0x50, 39_999)
+        for k in 0..5u64 { made.i64(at + [0x58u64, 0x78, 0x88, 0x98, 0xa8][k], (k.to_i64() + 2) * 10_007 - i.to_i64() * 30_000) }
+        made.i64(at + 0xb0, 77 + i.to_i64())
+        for k in 0..3u64 { made.i32(at + [0x80u64, 0x90, 0xa0][k], (k + 1).to_i32() * 5 - i.to_i32()) }
         if i < 2 {
             let origins = made.room(2 * 0x30)
             for k in 0..2u64 {
@@ -485,6 +614,7 @@ priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
         let variant = places.variants[i * 41 + 3].pointer()
         made.u64(at + engine.equipment.ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset, variant)
         made.u8(at + engine.equipment.ProductionStatusEquipmentLine.CONVERSION.offset, (i % 3).to_u8())
+        put_conversion(mut made, places, variant, i)
         made.u64(at + engine.equipment.ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID.offset, (3u64 << 32) | 79)
         made.list(at + engine.equipment.ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, [100_000u64, 5, std.u64.MAX][..i % 4 % 3 + 1])
         let source = made.room(0x40)
@@ -502,6 +632,8 @@ priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
     }
 
     let railway = made.room(0x100)
+    for (offset, value) in [(0x30u64, 6_000_001i64), (0x38, -7_000_002), (0xa8, 8_000_003)] { made.i64(railway + offset, value) }
+    for (offset, value) in [(0x44u64, 13i32), (0x48, 1), (0x58, 60_700_123)] { made.i32(railway + offset, value) }
     made.table(railway, exe.Rva { at: 0x2aa4860 })
     made.u64(railway + 8, (601u64 << 32) | 51)
     made.u64(railway + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status)
@@ -522,21 +654,34 @@ priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
     made.list(status + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, [railway, repair])
     put_builders(places, mut made)
 }
-/// Rockets in the production of the fourth country. The other readers of these lines refuse a rocket.
-priv fn put_rockets(places: Places, mut made: Made) needs { engine.memory.Game } {
+/// The four ways in which other equipment can become the design of a line, and one design from abroad.
+priv fn put_conversion(mut made: Made, places: Places, variant: u64, i: u64) needs { engine.memory.Game } {
+    let kind = engine.memory.read<u64>(variant + exe.sites.after_strength(engine.equipment.EquipmentVariant.DEFINITION.original)) ?? 0
+    made.i32(variant + engine.equipment.EquipmentVariant.ORIGIN_LINK.offset, [0i32, 0, 0, 7, 5, -1, 0, 0][i])
+    if i == 2 { made.u64(variant + exe.sites.after_strength(engine.equipment.EquipmentVariantDesign.PARENT.original), places.variants[0].pointer()) }
+    if i == 4 || i == 5 { made.u8(kind + exe.sites.after_strength(engine.equipment.EquipmentType.CONVERSION_FAMILY.original), 1) }
+    if i == 1 || i == 7 { made.i32(kind + exe.sites.after_strength(engine.equipment.EquipmentType.CONVERT_FROM_COUNT.original), i.to_i32()) }
+    if i == 7 { made.i32(kind + engine.equipment.EquipmentType.SLOTS_COUNT.offset, 3) }
+}
+/// Rockets in the production of the fourth country: two that are built, one without a design, one of nobody, one whose design is
+/// none, and a building among them. The other readers of these lines refuse a rocket. `is_free` sets the cheat that builds
+/// everything at once.
+priv fn put_rockets(places: Places, is_free: bool, mut made: Made) needs { engine.memory.Game } {
     let rockets = part_of(places.countries[3], engine.country.Country.PRODUCTION_STATUS.offset)
     let variant = places.variants[5].pointer()
     let queue: Vec<u64> = []
-    for i in 0..3u64 {
+    for i in 0..6u64 {
         let at = made.room(0x100)
         queue.push(at)
-        made.table(at, exe.Rva { at: 0x29f8a98 })
-        made.u64(at + 0x38, rockets)
-        made.u64(at + 0x40, if i == 2 { 0 } else { variant })
-        made.i64(at + 0x60, 175_003 * i.to_i64())
+        made.table(at, exe.Rva { at: if i == 5 { 0x29f8268 } else { 0x29f8a98 } })
+        made.u64(at + 0x38, if i == 3 { at } else { rockets })
+        made.u64(at + 0x40, if i == 2 { 0 } else if i == 4 { at } else { variant })
+        made.i64(at + 0x60, 175_003 * (i.to_i64() + 1))
     }
     made.list(rockets + engine.equipment.ProductionStatus.LINES.offset, queue)
+    made.list(rockets + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, queue)
     made.list(rockets + 0x88, queue)
+    if is_free && exe.sites.at(exe.Rva { at: 0x33dda98 }) is .Some(at) { made.u8(at, 1) }
 }
 
 /// Three lines of the fifth country for one building in its first state. The first two are finished together: the second one
@@ -558,6 +703,8 @@ priv fn put_builders(places: Places, mut made: Made) needs { engine.memory.Game 
         made.u64(at + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status)
         made.i32(at + 0x18, 3 + i.to_i32())
         made.i64(at + 0x28, 9_876_543_210)
+        made.i64(at + 0x30, 1_000_000_007 * (i.to_i64() + 1))
+        made.i64(at + 0x38, 33_000 - i.to_i64() * 50_000)
         made.i32(at + engine.parts.ProductionLine.PRIORITY.offset, i.to_i32())
         made.i32(at + engine.parts.ProductionLine.AMOUNT.offset, [2i32, 0, 5][i])
         made.i32(at + 0x58, 60_788_575)
@@ -574,7 +721,7 @@ priv fn put_builders(places: Places, mut made: Made) needs { engine.memory.Game 
 }
 
 /// Six countries that know each other: three in a faction, an overlord with its subject, one war and one that is over, units
-/// at the borders, ships at the coasts, and a trade.
+/// at the borders, ships at the coasts, and each buys from every other.
 priv fn put_opinions(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
     let some = [places.countries[i] for i in 0..6u64]
     let slots: u32 = 0
@@ -617,20 +764,10 @@ priv fn put_opinions(state: u64, places: Places, mut made: Made) needs { engine.
         made.u64(homes[i] + engine.world.Province.STATE.offset, if i == 4 { 0 } else { land })
         let definition = engine.memory.read<u64>(homes[i] + engine.world.Province.DEFINITION.offset) ?? 0
         made.u8(definition + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, if i == 1 { 2 } else { 1 })
-        let buckets = made.room(8 * engine.parts.CountryResources.EXPORT_BUCKET_STRIDE)
-        made.header(part_of(country, engine.country.Country.RESOURCES.offset) + engine.parts.CountryResources.EXPORT_BUCKETS.offset, buckets, 8)
         put_borders(mut made, some, i)
         put_fleet(mut made, some, i)
     }
-    // A purchase of the first country from the second one.
-    let seller = part_of(some[1], engine.country.Country.RESOURCES.offset)
-    let trade = made.room(0x100)
-    made.u64(trade + 0x80, seller)
-    made.u32(trade + 0x88, some[0].id)
-    made.i32(trade + 0xe0, 4)
-    made.list((engine.memory.read<u64>(seller + engine.parts.CountryResources.EXPORT_BUCKETS.offset) ?? 0) + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, [trade])
-    let amounts = engine.memory.read<u64>(seller + engine.parts.CountryResources.BASE_EXPORT_POOL.offset + engine.world.StrategicResourcePool.VALUES) ?? 0
-    made.i64(amounts + engine.world.StrategicResourcePool.VALUE_STRIDE, 800_000)
+    put_purchases(places, mut made)
 
     let map = made.room(0x280)
     made.i32(map + 0x40, 5_632)
@@ -647,8 +784,78 @@ priv fn put_opinions(state: u64, places: Places, mut made: Made) needs { engine.
     made.list(database + 0x28, [put_worth(mut made, 0, 3, 1), put_worth(mut made, 900, 40, 1), put_worth(mut made, 901, -2_000, 1)])
     made.list(database + 0x40, [put_worth(mut made, 0, 5, 0), put_worth(mut made, 901, 17, 1)])
     made.global(exe.Rva { at: 0x33dd408 }, database.to_i64())
-    for (place, value) in [(0x33df638u64, 5_000_000i64), (0x33e5d40, -1_234), (0x33df388, 2_000_000), (0x33df410, -700_000), (0x33df750, 1_000_000), (0x33e5dc8, 12_345), (0x33df7e0, 1), (0x33df878, -3_100_000)] { made.global(exe.Rva { at: place }, value) }
+    for (place, value) in [(0x33df638u64, 5_000_000i64), (0x33e5d40, -1_234), (0x33df388, 2_000_000), (0x33df410, -700_000), (0x33df750, 1_000_000), (0x33e5dc8, 12_345), (0x33df7e0, 5_000), (0x33df878, -3_100_000)] { made.global(exe.Rva { at: place }, value) }
     for (place, value) in [(0x33df7ccu64, 3i32), (0x33df868, 2), (0x33e2e54, -100), (0x33e2db8, 30)] { if exe.sites.at(exe.Rva { at: place }) is .Some(at) { made.i32(at, value) } }
+}
+/// Where a country keeps how much it has of a kind of resource.
+priv fn amount_at(country: engine.memory.Country, pool: engine.memory.Field<engine.parts.CountryResources, engine.memory.Place>, kind: u64) -> u64 needs { engine.memory.Game } {
+    let amounts = engine.memory.read<u64>(part_of(country, engine.country.Country.RESOURCES.offset) + pool.offset + engine.world.StrategicResourcePool.VALUES) ?? 0
+    amounts + kind * engine.world.StrategicResourcePool.VALUE_STRIDE
+}
+/// The kind of resource that country `i` of the six buys from country `j`.
+priv fn bought_kind(i: u64, j: u64) -> u64 { (i + 6 - j) % 6 }
+/// Each of the six countries buys another kind from each of the others, behind the purchase of a stranger and before a second
+/// one of its own, which does not count. All sell far more than anybody buys.
+priv fn put_purchases(places: Places, mut made: Made) needs { engine.memory.Game } {
+    let kinds: Vec<engine.production.StrategicResourceRow> = []
+    let _ = try engine.production.StrategicResource.walk(mut kinds)
+    for i in 0..kinds.len() { made.i64(kinds[i].address + engine.parts.StrategicResource.FACTORY_COST.offset, [12_500i64, 7_001, 33_333, 12_500, 999, 50_000, 12_500][i % 7]) }
+    for j in 0..6u64 {
+        let seller = part_of(places.countries[j], engine.country.Country.RESOURCES.offset)
+        let buckets = made.room((kinds.len() + 1) * engine.parts.CountryResources.EXPORT_BUCKET_STRIDE)
+        made.header(seller + engine.parts.CountryResources.EXPORT_BUCKETS.offset, buckets, kinds.len().to_u32() + 1)
+        for kind in 1..=kinds.len() {
+            made.i64(amount_at(places.countries[j], engine.parts.CountryResources.BASE_EXPORT_POOL, kind), if kind == 7 { 0 } else { 1 << 50 })
+            for pool in [engine.parts.CountryResources.ADJUSTMENT_POOL, engine.parts.CountryResources.PRODUCED_POOL] { made.i64(amount_at(places.countries[j], pool, kind), 0) }
+        }
+        for i in 0..6u64 {
+            if i == j { continue }
+            let trades: Vec<u64> = []
+            for (buyer, factories) in [(places.countries[6].id, 50i32), (places.countries[i].id, 1 + ((i * 3 + j) % 7).to_i32()), (places.countries[i].id, 90)] {
+                let trade = made.room(0x100)
+                made.u64(trade + 0x80, seller)
+                made.u32(trade + 0x88, buyer)
+                made.i32(trade + 0xe0, factories)
+                trades.push(trade)
+            }
+            made.list(buckets + bought_kind(i, j) * engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, trades)
+        }
+    }
+}
+/// How country `i` of the six likes to trade with country `j` over these made-up words.
+priv fn opinion_of(state: u64, places: Places, i: u64, j: u64, words: Map<u64, u64>) -> Option<i64> needs { engine.memory.Game } {
+    let nobody = Holes { starts: [], lengths: [] }
+    provide { Damaged(0, 1, nobody, words) } {
+        try {
+            let reader = engine.country.CountryReader.new(state)?
+            engine.production.TradeOpinion.read_current(state, reader, places.countries[i].id, places.countries[j].id, 0)?
+        }.ok()
+    }
+}
+/// Lets each of the six sell exactly so much that a buyer is just a monopolist, or with `is_beyond` so much that it is just
+/// none. Then one unit more or less in any step of the sum changes an opinion.
+priv fn put_edges(state: u64, places: Places, is_beyond: bool, mut made: Made) needs { engine.memory.Game } {
+    for j in 0..6u64 {
+        for i in 0..6u64 {
+            if i == j { continue }
+            let amount = amount_at(places.countries[j], engine.parts.CountryResources.BASE_EXPORT_POOL, bought_kind(i, j))
+            let free = opinion_of(state, places, i, j, made.words)
+            assert free.is_some()
+            for round in 0..2u64 {
+                let (least, most) = (1i64, 1i64 << 50)
+                while most - least > 1 {
+                    let middle = least + (most - least) / 2
+                    made.i64(amount, middle)
+                    if opinion_of(state, places, i, j, made.words) == free { most = middle } else { least = middle }
+                }
+                made.i64(amount, least)
+                assert opinion_of(state, places, i, j, made.words) != free
+                // Most relations let a buyer count what is produced as well: once the edge is known, about so much is produced.
+                if round == 0 { made.i64(amount_at(places.countries[j], engine.parts.CountryResources.PRODUCED_POOL, bought_kind(i, j)), if j < 3 { least / 8 * 9 } else { least / 2 }) }
+                else if is_beyond { made.i64(amount, most) }
+            }
+        }
+    }
 }
 /// What a kind of relation is worth.
 priv fn put_worth(mut made: Made, kind: u32, value: i32, for_trade: u8) -> u64 needs { engine.memory.Game } {
@@ -807,14 +1014,16 @@ priv fn Made.fill(mut made: Made, missing: [(u64, u64)], choice: u64, known: u64
 fn plants_for(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: Places) -> str needs { engine.memory.Game } {
     let lines = ""
     let choice: u64 = 0
-    for name in ["anything", "trade", "supply", "guns", "lines", "rockets", "opinions"] {
+    for name in ["anything", "trade", "trades", "supply", "guns", "lines", "rockets", "free_rockets", "organisations", "monopolies", "opinions"] {
         let made = Made.new()
         if name == "trade" { put_trade(state, places, mut made) }
+        else if name == "trades" { put_trades(state, places, mut made) }
         else if name == "supply" { put_supply(state, places, mut made) }
         else if name == "guns" { put_guns(state, places, mut made) }
         else if name == "lines" { put_lines(places, mut made) }
-        else if name == "rockets" { put_rockets(places, mut made) }
-        else if name == "opinions" { put_opinions(state, places, mut made) }
+        else if name == "rockets" || name == "free_rockets" { put_rockets(places, name == "free_rockets", mut made) }
+        else if name == "organisations" { put_organisations(places, mut made) }
+        else if name == "monopolies" || name == "opinions" { put_opinions(state, places, mut made) }
         choice += 1
         let nobody = Holes { starts: [], lengths: [] }
         for _ in 0..40 {
@@ -830,10 +1039,12 @@ fn plants_for(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: 
                 push_modifiers(state, own, mut ignored)
                 push_market(state, own, mut ignored)
                 push_construction(state, own, mut ignored)
+                push_organisations(state, own, mut ignored)
                 missing = Missing.take()
             }
             if !made.fill(missing, choice, places.countries[0].pointer) { break }
         }
+        if name == "monopolies" || name == "opinions" { put_edges(state, places, name == "opinions", mut made) }
         lines.push("plant $name\n")
         for word in made.order { lines.push("$word ${made.words.lookup(word) ?? 0}\n") }
     }

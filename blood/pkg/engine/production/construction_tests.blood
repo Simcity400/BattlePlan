@@ -29,10 +29,10 @@ priv fn queued_world() -> Works {
     }
     works.list(QUEUE_STATUS + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, QUEUE, 2)
     works.words(QUEUE, [BUILDER, RAILWAY])
-    put_line(mut works, BUILDER, BUILDING_LINE_VTABLE, BUILDER_NUMBER)
-    put_line(mut works, RAILWAY, RAILWAY_LINE_VTABLE, RAILWAY_NUMBER)
-    works.u64(BUILDER + LINE_BUILDING.offset, SITE)
-    works.i32(BUILDER + LINE_REPAIR_LEVELS.offset, 2)
+    put_line(mut works, BUILDER, BuildingProductionLine.VTABLE_RVA, BUILDER_NUMBER)
+    put_line(mut works, RAILWAY, RailwayProductionLine.VTABLE_RVA, RAILWAY_NUMBER)
+    works.u64(BUILDER + BuildingProductionLine.BUILDING.offset, SITE)
+    works.i32(BUILDER + BuildingProductionLine.REPAIR_LEVELS_REMAINING.offset, 2)
     works.i32(RAILWAY + RailwayProductionLine.BASE_LEVEL.offset, -5)
     works.i32(RAILWAY + RailwayProductionLine.TARGET_LEVEL.offset, 7)
     works.u8(RAILWAY + RAILWAY_COMPLETED.offset, 1)
@@ -66,7 +66,7 @@ priv fn put_line(mut works: Works, at: u64, table: exe.Rva, id: u64) {
     works.i64(at + LINE_PRODUCED.offset, 7_654_321_098)
     works.i32(at + LINE_PRIORITY.offset, -9)
     works.i32(at + engine.parts.ProductionLine.AMOUNT.offset, 50)
-    works.i32(at + LINE_CREATED.offset, 60_788_575)
+    works.i32(at + BuildingProductionLine.CREATED_DATE.offset, 60_788_575)
 }
 
 priv struct Queued { buildings: Vec<BuildingProductionLineRow>, railways: Vec<RailwayProductionLineRow>, route: Vec<u32>, walk: BuildingProductionLineWalk }
@@ -104,7 +104,7 @@ test "the repair of a railway gun has no row and counts in the queue" {
 
 test "a broken target costs the buildings, an unknown kind of line both tables" {
     let works = queued_world()
-    works.u64(BUILDER + LINE_BUILDING.offset, 0)
+    works.u64(BUILDER + BuildingProductionLine.BUILDING.offset, 0)
     let found = walked(works)
     assert found.walk == BuildingProductionLineWalk { buildings: .Unavailable(NO_TARGET), railways: .Rows(1) } && found.buildings.is_empty()
     works.u64(BUILDER, 0)
@@ -124,9 +124,9 @@ test "factories are counted by kind, building and repair, the damaged ones with 
     works.i32(GUN_REPAIR + LINE_ACTIVE.offset, 4)
     works.i32(GUN_REPAIR + LINE_DAMAGED.offset, 1)
     works.u64(GUN_REPAIR + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, QUEUE_STATUS)
-    put_line(mut works, SECOND_BUILDER, BUILDING_LINE_VTABLE, 44)
-    works.u64(SECOND_BUILDER + LINE_BUILDING.offset, SITE)
-    works.i32(SECOND_BUILDER + LINE_REPAIR_LEVELS.offset, 2)
+    put_line(mut works, SECOND_BUILDER, BuildingProductionLine.VTABLE_RVA, 44)
+    works.u64(SECOND_BUILDER + BuildingProductionLine.BUILDING.offset, SITE)
+    works.i32(SECOND_BUILDER + BuildingProductionLine.REPAIR_LEVELS_REMAINING.offset, 2)
     works.i32(SECOND_BUILDER + LINE_ACTIVE.offset, 3)
     let used: Vec<FactoryUse> = [FactoryUse { kind: 9, building_type: 9, repairing: false, factories: 9 }]
     assert why(factories(works, mut used)) == ""
@@ -136,7 +136,7 @@ test "factories are counted by kind, building and repair, the damaged ones with 
         FactoryUse { kind: KIND_GUN_REPAIR, building_type: 0, repairing: true, factories: 5 }
     ]
     // A line without factories is not even looked at.
-    works.i32(BUILDER + LINE_REPAIR_LEVELS.offset, 0)
+    works.i32(BUILDER + BuildingProductionLine.REPAIR_LEVELS_REMAINING.offset, 0)
     works.i32(RAILWAY + LINE_ACTIVE.offset, 0)
     works.u64(RAILWAY, 0)
     assert why(factories(works, mut used)) == ""
@@ -212,7 +212,7 @@ test "what the game is about to spend comes with the line's partner and the chea
     works.u64(BUILDER + LINE_LINKED.offset, std.u64.MAX)
     let plain = ConstructionIcSitesOperands { line: BUILDER_NUMBER, identity: .Some(BUILDER_IDENTITY), bank: 50_000, cost: 9_876_543_210, speed: -4_321_098_765, repair: false, partner: .None, instant: false }
     for levels in [-1i32, 0, 2] {
-        works.i32(BUILDER + LINE_REPAIR_LEVELS.offset, levels)
+        works.i32(BUILDER + BuildingProductionLine.REPAIR_LEVELS_REMAINING.offset, levels)
         assert spending(works, [], BUILDER, false) == .Ok(ConstructionIcSitesOperands { repair: levels > 0, ..plain })
         assert spending(works, [QUEUE_STATUS], BUILDER, false) == .Ok(ConstructionIcSitesOperands { repair: levels > 0, identity: .None, ..plain })
     }
@@ -226,7 +226,7 @@ priv fn spending(works: Works, holes: [u64], line: u64, railway: bool) -> Result
 
 test "a line's levels, and what its partner at the same building still builds" {
     let works = queued_world()
-    put_line(mut works, SECOND_BUILDER, BUILDING_LINE_VTABLE, 44)
+    put_line(mut works, SECOND_BUILDER, BuildingProductionLine.VTABLE_RVA, 44)
     works.i32(SECOND_BUILDER + engine.parts.ProductionLine.AMOUNT.offset, -8)
     works.list(SITE + engine.world.Building.PRIMARY_CONSTRUCTION_LINES.offset, QUEUE, 1)
     works.list(SITE + engine.world.Building.SECONDARY_CONSTRUCTION_LINES.offset, QUEUE + 0x40, 1)

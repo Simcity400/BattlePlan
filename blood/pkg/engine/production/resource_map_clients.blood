@@ -242,7 +242,7 @@ fn MapWalk.ordered_list(walk: MapWalk, order: ClientOrder) -> engine.memory.List
     let mismatch = "country market order manager mismatch"
     if status == 0 { return refuse(mismatch)? }
     if need(engine.memory.read<u64>(plus(status, MARKET_MANAGER.offset, MAP_OVERFLOW)?), "country market order backlink unreadable")? != manager { return refuse(mismatch)? }
-    let side = if order.is_owner { MARKET_SELLERS } else { MARKET_BUYERS }
+    let side = if order.is_owner { MarketContractManager.SELLERS } else { MarketContractManager.BUYERS }
     let countries = need(engine.memory.List.read(plus(manager, side.offset, MAP_OVERFLOW)?, MarketContractManager.COUNTRY_VECTOR_STRIDE), "market directional order table unreadable")?
     let header = need(countries.element(country.canonical_slot, MarketContractManager.COUNTRY_VECTOR_STRIDE), "market country order list missing")?
     need(engine.memory.List.read(header, 8), "market country order list unreadable")?

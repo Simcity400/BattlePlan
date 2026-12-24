@@ -32,6 +32,12 @@ const MarketLedger.COUNTRY_SUBSIDY_TOTAL: engine.memory.Field<MarketLedger, i64>
 const MarketLedger.COUNTRY_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x28 }
 const MarketLedger.AUTOMATION: engine.memory.Field<MarketLedger, u8> = engine.memory.Field { offset: 0x60 }
 
+/// What a design costs in the market, and what the game's defines make of it at a low price, at a high one and at any.
+pub const MarketLedger.VARIANT_MARKET_PRICE: engine.memory.Moved<engine.equipment.EquipmentVariant, i64> = engine.memory.Moved { original: 0x3d0 }
+pub const MarketLedger.LOW_PRICE_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e3350 }
+pub const MarketLedger.HIGH_PRICE_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e3460 }
+pub const MarketLedger.MARKET_PRICE_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e31c8 }
+
 /// A subsidy in the list of a country or a draft. What it holds for is a list of countries or a trigger.
 @derive(Copy)
 priv struct SubsidyEntry {}

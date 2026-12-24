@@ -1,10 +1,12 @@
-"""Compares the addresses of the hooks of `engine.production` with the Rust sources (Python 3.11+): no reader calls the tables
-that name them, so the comparison of the readers never sees them.
+"""Compares with the Rust sources what no reader of `engine.production` shows (Python 3.11+): the addresses of the hooks, and
+the places, addresses and functions that other crates take from the four Rust crates.
 
     python blood/apps/parity/E12/sites.py
 
 Market mutations are compared in their order with name, address and call target, the other sites by name, and every other
-address and the numbers of those three files by their constant's name. Ends with 1 when something differs or is missing.
+address and the numbers of those three files by their constant's name. Each constant and each function that product code outside
+the four crates names must be public in Blood under the class of its module, and a constant must have the same number. Ends with
+1 when something differs or is missing.
 """
 from pathlib import Path
 import re
@@ -63,6 +65,123 @@ for name in ("market_mutations", "construction_ic_sites", "line_output_sites"):
     wrong += [f"{name}: {label} is {want[label]} in rust, {got[label]} in blood" for label in sorted(shared) if want[label] != got[label]]
     if want.keys() - got.keys():
         print(f"{name}: kept under another name or not a number of its own: {sorted(want.keys() - got.keys())}")
+
+CLASSES = {
+    "attrition_modifier_breakdown": "AttritionModifierBreakdown",
+    "cbuilding_production_line": "BuildingProductionLine",
+    "ccountry_resources": "CountryResources",
+    "cequipment_upgrades_instance": "EquipmentUpgradesInstance",
+    "cgeneral_production_line": "BuildingProductionLine",
+    "clend_lease_exchange": "LendLeaseExchange",
+    "construction_ic_sites": "ConstructionIcSites",
+    "cprovince_railway_info": "ProvinceRailwayInfo",
+    "cpurchase_contract": "PurchaseContract",
+    "crailway_manager": "RailwayManager",
+    "crailway_manager::fresh_inputs": "RailwayManagerFreshInputs",
+    "crailway_production_line": "RailwayProductionLine",
+    "cresource_exchange": "ResourceExchange",
+    "cstrategic_resource": "StrategicResource",
+    "disrupted_supply_bucket": "DisruptedSupplyBucket",
+    "equipment_module_container": "EquipmentModuleContainer",
+    "line_output_sites": "LineOutputSites",
+    "market_contract_manager": "MarketContractManager",
+    "market_ledger": "MarketLedger",
+    "market_mutations": "MarketMutations",
+    "nindustrial_organisation_corganisation": "IndustrialOrganisation",
+    "nindustrial_organisation_corganisation::details": "IndustrialOrganisationDetails",
+    "production_modifiers": "ProductionModifiers",
+    "railway_gun_counter_inputs": "RailwayGunCounterInputs",
+    "resource_map": "ResourceMap",
+    "sprovince_supply_data": "ProvinceSupplyData",
+    "state_resource_entry": "StateResourceEntry",
+    "trade_opinion": "TradeOpinion",
+}
+RENAMED = {"CONTRACT_TABLE_A": "SELLERS", "CONTRACT_TABLE_B": "BUYERS", "SITES": "sites", "walk_buffer": "walk", "walk_buffer_with_country": "walk_with_country", "walk_with_tooltip_and_combat_references": "walk", "BUILDING_COMPLETE": "building_complete", "BUILDING_RESET": "building_reset", "BUILDING_SPEED": "building_speed", "RAILWAY_ADVANCE": "railway_advance", "RAILWAY_COMPLETE": "railway_complete", "RAILWAY_PROGRESS": "railway_progress", "REMOVE_GENERAL_LINE": "remove_general_line", "CREDIT": "credit", "DELIVERY": "delivery", "ROCKET_ADVANCE": "rocket_advance"}
+SIZING = {"count", "demand", "name_demand", "row_demand", "storage_demand_with_country"}
+CRATES = ("engine_equipment", "engine_production", "engine_railways", "engine_resources")
+TESTS = re.compile(r"(^|/)(tests|examples|benches)(/|\.rs$)|tests\.rs$|test_kit\.rs$")
+
+
+def without_tests(text):
+    kept, at = [], 0
+    for found in re.finditer(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))? )?mod \w+ \{", text):
+        if found.start() < at:
+            continue
+        end, depth = found.end(), 1
+        while depth and end < len(text):
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        kept.append(text[at:found.start()])
+        at = end
+    return "".join([*kept, text[at:]])
+
+
+def imported(prefix, body):
+    depth, start, parts = 0, 0, []
+    for at, letter in enumerate(body):
+        depth += {"{": 1, "}": -1}.get(letter, 0)
+        if letter == "," and depth == 0:
+            parts.append(body[start:at])
+            start = at + 1
+    for part in map(str.strip, [*parts, body[start:]]):
+        if "{" in part:
+            head, rest = part.split("{", 1)
+            yield from imported(prefix + head.strip(), rest.rsplit("}", 1)[0])
+        elif part:
+            path, _, alias = part.partition(" as ")
+            path = (prefix + path.strip()).removesuffix("::self")
+            yield alias.strip() or path.split("::")[-1], path
+
+
+def imports(text):
+    return {name: path for found in re.finditer(r"\buse ([^;]+);", text) for name, path in imported("", re.sub(r"\s+", " ", found.group(1)))}
+
+
+offered = {}
+for crate in CRATES:
+    folder = root / "crates" / crate.replace("_", "-") / "src"
+    for path in folder.rglob("*.rs"):
+        module = path.relative_to(folder).with_suffix("").as_posix().replace("/", "::")
+        if module in CLASSES:
+            text = without_tests(path.read_text("utf-8"))
+            offered[f"{crate}::{module}"] = {name: (kind, value) for kind, name, value in re.findall(r"^pub (const|fn) (\w+)(?:[^=;{]*?=\s*(?:Rva\()?([0-9a-fx_+ ]+)\)?;)?", text, re.M)}
+
+used = {}
+for path in (root / "crates").rglob("*.rs"):
+    place = path.relative_to(root / "crates").as_posix()
+    if place.split("/")[0].replace("-", "_") in CRATES or TESTS.search(place):
+        continue
+    text = without_tests(path.read_text("utf-8"))
+    names = {}
+    for parent in (path.parent.parent.with_suffix(".rs"), path.parent / "lib.rs", path.parent.with_suffix(".rs")):
+        if parent.exists():
+            names |= imports(parent.read_text("utf-8"))
+    names |= imports(text)
+    for name, target in names.items():
+        module, _, last = target.rpartition("::")
+        if last in offered.get(module, ()) and len(re.findall(rf"\b{name}\b", text)) > 1:
+            used.setdefault((module, last), place)
+    for way, last in re.findall(r"((?:\w+::)+)(\w+)", text):
+        first, _, rest = way[:-2].partition("::")
+        module = "::".join(filter(None, [names.get(first, first), rest]))
+        if last in offered.get(module, ()):
+            used.setdefault((module, last), place)
+
+public = {name: value for name, value in re.findall(r"^pub (?:const|fn) (\w+\.\w+)(?:[^=\n]*= .*?(?:offset|original|at)?:? ?((?:0x)?[0-9a-f_]+)(?: \})?$)?", everything, re.M)}
+compared = 0
+for (module, name), place in sorted(used.items()):
+    kind, value = offered[module][name]
+    ours = f"{CLASSES[module.split('::', 1)[1]]}.{RENAMED.get(name, name)}"
+    if name in SIZING:
+        continue
+    if ours not in public:
+        wrong.append(f"{module}::{name} is used in {place}, but {ours} is not public in Blood")
+    elif kind == "const" and value and public[ours]:
+        compared += 1
+        if sum(map(number, value.split("+"))) != number(public[ours]):
+            wrong.append(f"{module}::{name} is {value} in rust, {ours} is {public[ours]} in blood")
+counts["names that other crates use"] = len(used)
+counts["of them numbers"] = compared
 
 print(", ".join(f"{what}: {count}" for what, count in counts.items()))
 print("\n".join(wrong) or "sites: 0 differ")

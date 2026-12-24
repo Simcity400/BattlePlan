@@ -3,11 +3,12 @@ namespace engine.production
 
 @derive(Copy)
 pub struct BuildingProductionLine {}
-priv const BUILDING_LINE_VTABLE: exe.Rva = exe.Rva { at: 0x29f8268 }
+pub const BuildingProductionLine.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f8268 }
 /// A line that repairs a railway gun. It is no building and no railway, and only its factories are counted.
 priv const GUN_REPAIR_LINE_VTABLE: exe.Rva = exe.Rva { at: 0x29f8938 }
-priv const LINE_BUILDING: engine.memory.Field<BuildingProductionLine, u64> = engine.memory.Field { offset: 0x78 }
-priv const LINE_REPAIR_LEVELS: engine.memory.Field<BuildingProductionLine, i32> = engine.memory.Field { offset: 0x80 }
+/// The building that it builds or repairs.
+pub const BuildingProductionLine.BUILDING: engine.memory.Field<BuildingProductionLine, u64> = engine.memory.Field { offset: 0x78 }
+pub const BuildingProductionLine.REPAIR_LEVELS_REMAINING: engine.memory.Field<BuildingProductionLine, i32> = engine.memory.Field { offset: 0x80 }
 priv const LINE_LINKED: engine.memory.Field<BuildingProductionLine, u64> = engine.memory.Field { offset: 0x98 }
 
 /// What lies in the fields that every line has.
@@ -19,7 +20,8 @@ priv const LINE_SPEED: engine.memory.Field<engine.parts.ProductionLine, i64> = e
 priv const LINE_PRODUCED: engine.memory.Field<engine.parts.ProductionLine, i64> = engine.memory.Field { offset: engine.parts.ProductionLine.PRODUCED.offset }
 /// The line's place in its queue.
 priv const LINE_PRIORITY: engine.memory.Field<engine.parts.ProductionLine, i32> = engine.memory.Field { offset: engine.parts.ProductionLine.PRIORITY.offset }
-priv const LINE_CREATED: engine.memory.Field<engine.parts.ProductionLine, i32> = engine.memory.Field { offset: 0x58 }
+/// The hour in which any construction line was begun.
+pub const BuildingProductionLine.CREATED_DATE: engine.memory.Field<engine.parts.ProductionLine, i32> = engine.memory.Field { offset: 0x58 }
 priv const LINE_BANK: engine.memory.Field<engine.parts.ProductionLine, i64> = engine.memory.Field { offset: 0x68 }
 
 @derive(Copy, Eq, Default)
@@ -105,8 +107,8 @@ priv fn outcome_of<T>(failure: Option<str>, mut rows: Vec<T>, before: u64) -> en
 /// Calls `each` with every line of every queue: the country, its production status, the place in the queue, the line and
 /// its kind.
 priv fn visit_queues(game_state: u64, each: (u32, u64, u32, u64, u8) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let building = site(BUILDING_LINE_VTABLE, NO_MODULE)?
-    let railway = site(RAILWAY_LINE_VTABLE, NO_MODULE)?
+    let building = site(BuildingProductionLine.VTABLE_RVA, NO_MODULE)?
+    let railway = site(RailwayProductionLine.VTABLE_RVA, NO_MODULE)?
     let repair = site(GUN_REPAIR_LINE_VTABLE, NO_MODULE)?
     let _ = visit_countries(game_state) { country =>
         let manager = the<engine.equipment.ProductionStatus>(live(the<engine.country.Country>(country.pointer).read(engine.country.Country.PRODUCTION_STATUS), "construction production status unreadable or null")?)
@@ -152,14 +154,14 @@ priv fn line_factories(pointer: u64, manager: u64) -> Option<FactoryUse> needs {
     if active < 0 || damaged < 0 { return refuse("construction line factory count is negative")? }
     let factories = sum_of(active, damaged)?
     if factories == 0 { return .None }
-    let class = exe.sites.which(table, [BUILDING_LINE_VTABLE, RAILWAY_LINE_VTABLE, GUN_REPAIR_LINE_VTABLE])
-    if class == .Some(RAILWAY_LINE_VTABLE) { return .Some(FactoryUse { kind: KIND_RAILWAY, building_type: 0, repairing: false, factories }) }
+    let class = exe.sites.which(table, [BuildingProductionLine.VTABLE_RVA, RailwayProductionLine.VTABLE_RVA, GUN_REPAIR_LINE_VTABLE])
+    if class == .Some(RailwayProductionLine.VTABLE_RVA) { return .Some(FactoryUse { kind: KIND_RAILWAY, building_type: 0, repairing: false, factories }) }
     if class == .Some(GUN_REPAIR_LINE_VTABLE) { return .Some(FactoryUse { kind: KIND_GUN_REPAIR, building_type: 0, repairing: true, factories }) }
-    if class != .Some(BUILDING_LINE_VTABLE) { return refuse(ODD_LINE)? }
+    if class != .Some(BuildingProductionLine.VTABLE_RVA) { return refuse(ODD_LINE)? }
     let building_line = the<BuildingProductionLine>(pointer)
     let target_words = Words { behind: words.behind.clone(), lost: NO_TARGET }
-    let target = take(building_line, LINE_BUILDING, target_words)?
-    let repair = take(building_line, LINE_REPAIR_LEVELS, target_words)?
+    let target = take(building_line, BuildingProductionLine.BUILDING, target_words)?
+    let repair = take(building_line, BuildingProductionLine.REPAIR_LEVELS_REMAINING, target_words)?
     .Some(FactoryUse { kind: KIND_BUILDING, building_type: building_type(the(live(.Some(target), NO_TARGET)?))?, repairing: repair > 0, factories })
 }
 
@@ -178,7 +180,7 @@ fn ConstructionLine.read(pointer: u64, manager: u64) -> ConstructionLine needs {
         produced: take(line, LINE_PRODUCED, words)?
         priority: take(line, LINE_PRIORITY, words)?
         amount: take(line, engine.parts.ProductionLine.AMOUNT, words)?
-        created_hour: take(line, LINE_CREATED, words)?
+        created_hour: take(line, BuildingProductionLine.CREATED_DATE, words)?
     }
     check_status(take(line, engine.parts.ProductionLine.PRODUCTION_STATUS, words)?, manager)?
     if common.id == 0 { return refuse("construction line handle is zero")? }
@@ -193,7 +195,7 @@ priv fn building_row(pointer: u64, country: u32, queue_ordinal: u32, manager: u6
     }
     let common = ConstructionLine.read(pointer, manager)?
     let line = the<BuildingProductionLine>(pointer)
-    let target = ConstructionTarget.read(line.read(LINE_BUILDING), places)?
+    let target = ConstructionTarget.read(line.read(BuildingProductionLine.BUILDING), places)?
     BuildingProductionLineRow {
         id: common.id
         country
@@ -210,7 +212,7 @@ priv fn building_row(pointer: u64, country: u32, queue_ordinal: u32, manager: u6
         target_location: target.place.location
         target_state: target.state
         target_country: target.place.country
-        repair_levels: line.expect(LINE_REPAIR_LEVELS, "construction repair level count unreadable")?
+        repair_levels: line.expect(BuildingProductionLine.REPAIR_LEVELS_REMAINING, "construction repair level count unreadable")?
     }
 }
 
