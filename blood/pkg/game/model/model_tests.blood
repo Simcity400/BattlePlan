@@ -1,0 +1,56 @@
+/// What the comparison with the Rust app can't show.
+namespace game.model
+
+priv fn come_back(side: game.model.naval_battle.NavalFleetSide) -> bool { game.model.naval_battle.decode_fleet_side(game.model.naval_battle.encode_fleet_side(side)) == .Some(side.clone()) }
+
+/// The Rust app breaks these names.
+test "a fleet's name comes back with every letter" {
+    assert come_back(game.model.naval_battle.NavalFleetSide { names: ["Ålesund ; flåte", "第一艦隊", "100 % | Größe\n"], unknown: .Some("à 5 %") })
+    assert come_back(game.model.naval_battle.NavalFleetSide { names: [], unknown: .None })
+    assert game.model.naval_battle.encode_fleet_side(game.model.naval_battle.NavalFleetSide { names: ["Größe;1"], unknown: .None }) == "fl:Größe%3B1|"
+}
+
+test "the relations' numbers are those of the fixed words" {
+    let wanted: [(u32, game.values.fixed_tokens.FixedToken)] = [
+        (game.model.diplomacy.AIR_BASE_ACCESS, .AirBaseAccessRelation)
+        (game.model.diplomacy.GUARANTEE, .GuaranteeRelation)
+    ]
+    for (number, token) in wanted { assert token.id() == number }
+    for number in game.model.diplomacy.PACT_TOKENS { assert game.values.fixed_tokens.FixedToken.of_id(number) is .Some(_) }
+}
+
+priv fn read(text: str) -> Option<str> { if game.model.naval_battle.decode_fleet_side("fl:$text|") is .Some(side) { .Some(side.names[0].clone()) } else { .None } }
+test "a byte written as a number has two digits of either case" {
+    assert read("%30%39%4a%4A%6f%6F%fF") == .None
+    assert read("%30%39%4a%4A%6f%6F") == .Some("09JJoo")
+    for wrong in ["%4", "%", "%4g", "%4G", "%4/", "%4:", "%4@", "%4`", "%g4"] { assert read(wrong) == .None }
+}
+
+test "a focus is on its last day until a whole day more is needed" {
+    assert game.model.focus.current_day(9, 100_000) == 1
+    assert game.model.focus.current_day(9, 100_001) == 2
+    assert game.model.focus.current_day(9, 200_000) == 2
+    assert game.model.focus.current_day(9, 0) == 1
+    assert game.model.focus.current_day(0xffff_ffff, 9_223_372_036_854_775_807) == 0xffff_ffff
+}
+
+/// Rust panics for the last three.
+test "a war without a relation, or of a country on neither side, is refused and not made up" {
+    let world = game.model.war_overview.World.new()
+    let major = game.model.war_overview.Score { major: 1, divisions: 1, factories: 1, view_subject: 0, score_available: 1 }
+    for country in 1u32..5 { world.scores.insert(country, major) }
+    world.relations.insert((1, 3), game.model.war_overview.Relation { first_country: 1, second_country: 3, start_hour: 9, first_was_instigator: 1 })
+    world.relations.insert((2, 3), game.model.war_overview.Relation { first_country: 3, second_country: 2, start_hour: 5, first_was_instigator: 1 })
+    let blob = game.model.war_overview.Blob { first: [1, 2], second: [3] }
+    let orders: Vec<game.model.war_overview.ScoreOrder> = []
+    assert (try world.representative(blob, [(1, 3), (2, 3)], mut orders)) == .Ok((2, 3))
+
+    let no_relation = try world.representative(blob, [(1, 3), (3, 4)], mut orders)
+    assert no_relation == .Err(game.Refused { why: "Not recorded: war overview relation of country slots 3 and 4" })
+    blob.first = [1]
+    let no_first = try world.representative(blob, [(1, 3), (2, 3)], mut orders)
+    assert no_first == .Err(game.Refused { why: "Not recorded: war overview side of country slot 3" })
+    blob.second = []
+    let no_second = try world.representative(blob, [(1, 3)], mut orders)
+    assert no_second == .Err(game.Refused { why: "Not recorded: war overview side of country slot 3" })
+}

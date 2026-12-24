@@ -1,0 +1,59 @@
+/// Who controls a sea region, in the game's own steps. Its sums wrap.
+namespace game.values.naval_supremacy
+
+pub const SCALE: i32 = 100_000
+pub const ONE: i64 = 100_000
+pub const CONTROL_CONTESTED: u8 = 0
+pub const CONTROL_FRIENDLY: u8 = 1
+pub const CONTROL_ENEMY: u8 = 2
+pub const NEGATIVE_SCORE: str = "A naval dominance score is negative, so no share in 0..=100% is defined"
+priv const UNBOUNDED: i64 = 0xffff_ffff
+
+/// The score a side needs, for the least score of the region and the share that counts as control.
+@overflow(wrap)
+pub fn dominance_value(minimum: i64, ratio: i64) -> i64 {
+    let (scaled, remaining) = if ratio < ONE { (minimum * ratio, ONE - ratio) } else { (minimum * 99_000, 1_000i64) }
+    if remaining == 0 { return UNBOUNDED }
+    let quotient = scaled / ONE
+    if quotient.to_u64() + 0x7fff_ffff_ffff_fffe > 0xffff_ffff_ffff_fffc { UNBOUNDED } else { quotient * ONE / remaining }
+}
+
+@overflow(wrap)
+pub fn quotient(numerator: i64, denominator: i64) -> i64 fails { game.Refused } {
+    if denominator == 0 { return ONE }
+    if numerator.to_u64() + 0x7fff_ffff_ffff_fffe >= 0xffff_ffff_ffff_fffd { return UNBOUNDED }
+    (numerator * ONE).checked_div(denominator) catch {
+        std.Overflow {} => fail game.Refused { why: "native regional dominance division overflows" }
+        std.DivByZero {} => ONE
+    }
+}
+
+@overflow(wrap)
+pub fn share(friendly: i64, enemy: i64) -> i64 fails { game.Refused } {
+    let whole = friendly + enemy
+    if whole == 0 { 0 } else { quotient(friendly, whole)? }
+}
+
+pub fn control(friendly: i64, enemy: i64, minimum: i64, ratio: i64) -> u8 fails { game.Refused } {
+    let threshold = dominance_value(minimum, ratio)
+    let close = quotient(friendly, enemy)? < ratio && quotient(enemy, friendly)? < ratio
+    if close || (friendly < threshold && enemy < threshold) { CONTROL_CONTESTED } else if friendly >= enemy { CONTROL_FRIENDLY } else { CONTROL_ENEMY }
+}
+
+/// Both scores together, negative ones as nothing.
+pub fn activity(friendly: i64, enemy: i64) -> u64 { std.num.max(friendly, 0).to_u64() + std.num.max(enemy, 0).to_u64() }
+pub fn is_idle(friendly: i64, enemy: i64) -> bool { friendly <= 0 && enemy <= 0 }
+
+/// The ships of all task forces of a mission. Task force 0 is an empty place.
+pub fn mission_ships_for_ledger(task_forces: [u64], ships: Map<u64, i32>) -> i32 {
+    let sum: i32 = 0
+    for task_force in task_forces { if task_force != 0 { sum = sum.wrapping_add(ships.get(task_force) ?? 0) } }
+    sum
+}
+
+/// The countries in roster order. Refused when a place is missing or taken twice.
+pub fn check_roster_ordinals(move entries: Vec<(u32, u32)>) -> Vec<u32> fails { game.Refused } {
+    entries.sort_by_key { entry => entry.0 }
+    for at in 0..entries.len() { if entries[at].0.to_u64() != at { fail game.Refused { why: "country diplomacy roster ordinal is incomplete" } } }
+    [entry.1 for entry in entries]
+}
