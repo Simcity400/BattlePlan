@@ -161,11 +161,11 @@ pub fn focus_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names nee
     for row in rows {
         let at = row.to_u64() * FOCUS_IDS
         let .Some(token) = word_in(answer, at) else {
-            names.texts[0].push(.Some(if number_in(answer, at) is .Some(_) { value.not_applicable<value.Text>(value.Reason.of(FOCUS_NONE)) } else { text_missing(FOCUS_UNREAD) }))
+            names.texts[0].push(.Some(if id_in(answer, at) is .Some(_) { value.not_applicable<value.Text>(value.Reason.of(FOCUS_NONE)) } else { text_missing(FOCUS_UNREAD) }))
             names.arts[0].push(.None)
             continue
         }
-        let is_continuous = number_in(answer, at + 2) == .Some(std.arena.Ordinal.index(FocusRole.Continuous))
+        let is_continuous = id_in(answer, at + 2) == .Some(std.arena.Ordinal.index(FocusRole.Continuous))
         let (name, art, passes) = focus_look(token, is_continuous, word_in(answer, at + 1), answer.at.hour)
         if passes { names.only_now(names.texts[0].len()) }
         names.texts[0].push(.Some(name))
@@ -173,7 +173,7 @@ pub fn focus_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names nee
     }
     names
 }
-priv fn focus_look(token: str, is_continuous: bool, tag: Option<str>, hour: i32) -> (value.Value<value.Text>, facts.kit.Art, bool) needs { facts.kit.Content } {
+priv fn focus_look(token: str, is_continuous: bool, tag: Option<str>, hour: i32) -> (value.Value<value.Text>, value.Art, bool) needs { facts.kit.Content } {
     match facts.kit.Content.focus_details(token, is_continuous, tag) {
         .Ok(.Some(details)) => {
             let (name, is_scripted) = if tag is .Some(own) { facts.kit.text_in(details.name_key, own, hour) } else { (facts.kit.text_of(details.name_key), facts.kit.Content.scripted(details.name_key) is .Some(_)) }
@@ -190,7 +190,7 @@ priv fn focus_look(token: str, is_continuous: bool, tag: Option<str>, hour: i32)
                 .Err(why) => (name, facts.shared.picture_missing(facts.shared.GOAL_UNKNOWN, short, why), is_scripted)
             }
         }
-        .Ok(.None) => (facts.kit.text_of(token), facts.kit.Art.sprite(facts.shared.GOAL_UNKNOWN, token), false)
+        .Ok(.None) => (facts.kit.text_of(token), facts.shared.sprite(facts.shared.GOAL_UNKNOWN, token), false)
         .Err(why) => {
             if is_continuous || why != facts.rules.NOT_OPENED { return (facts.kit.text_of(token), facts.shared.picture_missing(facts.shared.GOAL_UNKNOWN, token, why), false) }
             let name = facts.kit.text_of(if facts.kit.Content.focus(token) is .Ok(.Some(key)) { key } else { token })

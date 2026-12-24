@@ -7,10 +7,24 @@ pub enum FactoryGroup { Military, Naval, Civilian }
 /// A choice of groups. The order is that of the dataset's columns.
 @derive(Copy, Eq, Ord, std.arena.Ordinal)
 pub enum FactoryTypes { Military, Naval, Civilian, MilitaryNaval, MilitaryCivilian, NavalCivilian, All }
+priv const TYPE_KEYS: [str; 7] = ["military", "naval", "civilian", "military+naval", "military+civilian", "naval+civilian", "all"]
 /// `military+naval`: as options and columns spell it.
-pub fn FactoryTypes.key(types: FactoryTypes) -> str { sys.missing() }
-pub fn FactoryTypes.of(key: str) -> Option<FactoryTypes> { sys.missing() }
-pub fn FactoryTypes.groups(types: FactoryTypes) -> Vec<FactoryGroup> { sys.missing() }
+pub fn FactoryTypes.key(types: FactoryTypes) -> str { TYPE_KEYS[std.arena.Ordinal.index(types)] }
+pub fn FactoryTypes.of(key: str) -> Option<FactoryTypes> {
+    for at in 0..TYPE_KEYS.len() { if TYPE_KEYS[at] == key { return .Some(std.arena.Ordinal.of(at)) } }
+    .None
+}
+pub fn FactoryTypes.groups(types: FactoryTypes) -> Vec<FactoryGroup> {
+    match types {
+        .Military => [.Military]
+        .Naval => [.Naval]
+        .Civilian => [.Civilian]
+        .MilitaryNaval => [.Military, .Naval]
+        .MilitaryCivilian => [.Military, .Civilian]
+        .NavalCivilian => [.Naval, .Civilian]
+        .All => [.Military, .Naval, .Civilian]
+    }
+}
 
 /// How factories move between countries, and what civilian ones are kept for.
 @derive(Copy, Eq, Ord, std.arena.Ordinal)
@@ -35,49 +49,352 @@ pub enum FactoryCount {
 }
 /// How many there are: the figures of an answer.
 pub const FACTORY_COUNTS: u64 = 58
+// Where they begin: three for each group (built, available, damaged), all groups, the pairs of groups, those intact, those damaged and
+// intact of several groups, those received, the own of them, what flows, what civilian ones are used for, and the own built.
+priv const ALL_FROM: u64 = 9
+priv const PAIRS_FROM: u64 = 11
+priv const INTACT_FROM: u64 = 17
+priv const HURT_FROM: u64 = 20
+priv const RECEIVED_FROM: u64 = 28
+priv const OWN_FROM: u64 = 35
+priv const FLOWS_FROM: u64 = 38
+priv const USES_FROM: u64 = 50
+priv const OWN_BUILT_FROM: u64 = 55
 /// The place of a count in the figures: `answer.figure(FactoryCount.Built(.All).figure(), row)`.
-pub fn FactoryCount.figure(count: FactoryCount) -> u64 { sys.missing() }
-/// The part in the key of its line over time, `(slot << 32) | part`, for the counts that have one.
-pub fn FactoryCount.line(count: FactoryCount) -> Option<u32> { sys.missing() }
+pub fn FactoryCount.figure(count: FactoryCount) -> u64 {
+    match count {
+        .Built(types) => counted_at(types, 0)
+        .Available(types) => counted_at(types, 1)
+        .Damaged(types) => {
+            let at = std.arena.Ordinal.index(types)
+            if at < 3 { at * 3 + 2 } else if at == 6 { HURT_FROM } else { HURT_FROM + 2 * (at - 2) }
+        }
+        .Intact(types) => {
+            let at = std.arena.Ordinal.index(types)
+            if at < 3 { INTACT_FROM + at } else if at == 6 { HURT_FROM + 1 } else { HURT_FROM + 2 * (at - 2) + 1 }
+        }
+        .Received(types) => RECEIVED_FROM + std.arena.Ordinal.index(types)
+        .OwnAvailable(group) => OWN_FROM + std.arena.Ordinal.index(group)
+        .OwnBuilt(group) => OWN_BUILT_FROM + std.arena.Ordinal.index(group)
+        .Flow(group, flow) => FLOWS_FROM + std.arena.Ordinal.index(group) * 4 + std.arena.Ordinal.index(flow)
+        .Used(use_of) => USES_FROM + std.arena.Ordinal.index(use_of)
+    }
+}
+/// `mode`: 0 built, 1 available.
+priv fn counted_at(types: FactoryTypes, mode: u64) -> u64 {
+    let at = std.arena.Ordinal.index(types)
+    if at < 3 { at * 3 + mode } else if at == 6 { ALL_FROM + mode } else { PAIRS_FROM + (at - 3) * 2 + mode }
+}
+/// The part in the key of its line over time, `(slot << 32) | part`, for the counts that have one: the place of its column.
+pub fn FactoryCount.line(count: FactoryCount) -> Option<u32> {
+    let has_one = match count {
+        .Built(_) | .Available(_) | .OwnBuilt(_) | .Flow(_, _) | .Used(_) => true
+        .Damaged(types) => std.arena.Ordinal.index(types) < 3
+        .Intact(_) | .Received(_) | .OwnAvailable(_) => false
+    }
+    if has_one { .Some(count.figure().to_u32() + 4) } else { .None }
+}
+priv const TYPE_CHOICES: u64 = 7
+/// Every count that has a line.
+priv fn counts_in_lines() -> Vec<FactoryCount> {
+    let counts: Vec<FactoryCount> = []
+    for at in 0..TYPE_CHOICES { counts.push(.Built(std.arena.Ordinal.of(at))); counts.push(.Available(std.arena.Ordinal.of(at))) }
+    for group in 0..3u64 {
+        counts.push(.Damaged(std.arena.Ordinal.of(group)))
+        counts.push(.OwnBuilt(std.arena.Ordinal.of(group)))
+        for flow in 0..4u64 { counts.push(.Flow(std.arena.Ordinal.of(group), std.arena.Ordinal.of(flow))) }
+    }
+    for at in 0..5u64 { counts.push(.Used(std.arena.Ordinal.of(at))) }
+    counts
+}
 
 /// Why a count is not there.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 pub enum Uncountable { NotRecorded, NotWhole }
 /// What the game keeps for a group, raw: built and damaged in hundred-thousandths, the others whole.
 @derive(Copy, Eq)
 pub struct FactoryReading { pub total: Option<i64>, pub damaged: Option<i64>, pub to_overlord: Option<i64>, pub to_others: Option<i64> }
-pub fn factories_built(group: FactoryReading) -> Result<i64, Uncountable> { sys.missing() }
-pub fn factories_damaged(group: FactoryReading) -> Result<i64, Uncountable> { sys.missing() }
+priv fn there(count: Option<i64>) -> Result<i64, Uncountable> { if count is .Some(units) { .Ok(units) } else { .Err(.NotRecorded) } }
+priv fn whole_factories(raw: Option<i64>) -> Result<i64, Uncountable> {
+    let count = there(raw)? / 100_000
+    if count < std.i32.MIN.to_i64() || count > std.i32.MAX.to_i64() { .Err(.NotWhole) } else { .Ok(count) }
+}
+priv fn plus(a: i64, b: i64) -> Result<i64, Uncountable> { if (try a.checked_add(b)) is .Ok(sum) { .Ok(sum) } else { .Err(.NotWhole) } }
+priv fn less(a: i64, b: i64) -> Result<i64, Uncountable> { if (try a.checked_sub(b)) is .Ok(rest) { .Ok(rest) } else { .Err(.NotWhole) } }
+/// The first that is missing says why the sum is.
+priv fn sum_of(counts: [Result<i64, Uncountable>]) -> Result<i64, Uncountable> {
+    let sum: i64 = 0
+    for count in counts { sum = plus(sum, count?)? }
+    .Ok(sum)
+}
+priv fn difference(a: Result<i64, Uncountable>, b: Result<i64, Uncountable>) -> Result<i64, Uncountable> { less(a?, b?) }
+pub fn factories_built(group: FactoryReading) -> Result<i64, Uncountable> { whole_factories(group.total) }
+pub fn factories_damaged(group: FactoryReading) -> Result<i64, Uncountable> { whole_factories(group.damaged) }
 /// Those that are neither damaged nor given away.
-pub fn factories_kept(group: FactoryReading) -> Result<i64, Uncountable> { sys.missing() }
+pub fn factories_kept(group: FactoryReading) -> Result<i64, Uncountable> {
+    let kept = difference(factories_built(group), factories_damaged(group))?
+    difference(.Ok(kept), sum_of([there(group.to_overlord), there(group.to_others)]))
+}
+priv fn civilian_kept(civilian: FactoryReading, used: [Option<i64>; 5]) -> Result<i64, Uncountable> {
+    let kept = factories_kept(civilian)?
+    difference(.Ok(kept), sum_of([there(used[0]), there(used[1]), there(used[2]), there(used[3]), there(used[4])]))
+}
 /// All that work for the country: those kept, without the civilian ones that `used` takes, by `CivilianUse`.
-pub fn factories_available(military: FactoryReading, naval: FactoryReading, civilian: FactoryReading, used: [Option<i64>; 5]) -> Result<i64, Uncountable> { sys.missing() }
+pub fn factories_available(military: FactoryReading, naval: FactoryReading, civilian: FactoryReading, used: [Option<i64>; 5]) -> Result<i64, Uncountable> { sum_of([factories_kept(military), factories_kept(naval), civilian_kept(civilian, used)]) }
+
+/// By group: what is built, what is damaged, and what goes to the overlord and to others; then what uses civilian ones; then what each
+/// group gets from subjects and from others.
+priv const COUNT_FIELDS: [facts.kit.Field; 23] = [
+    facts.kit.COUNTRY_FACTORIES.field("military_total_raw"), facts.kit.COUNTRY_FACTORIES.field("military_damaged_raw"), facts.kit.COUNTRY_FACTORIES.field("military_to_overlord"), facts.kit.COUNTRY_FACTORIES.field("military_to_others")
+    facts.kit.COUNTRY_FACTORIES.field("naval_total_raw"), facts.kit.COUNTRY_FACTORIES.field("naval_damaged_raw"), facts.kit.COUNTRY_FACTORIES.field("naval_to_overlord"), facts.kit.COUNTRY_FACTORIES.field("naval_to_others")
+    facts.kit.COUNTRY_FACTORIES.field("civilian_total_raw"), facts.kit.COUNTRY_FACTORIES.field("civilian_damaged_raw"), facts.kit.COUNTRY_FACTORIES.field("civilian_to_overlord"), facts.kit.COUNTRY_FACTORIES.field("civilian_to_others")
+    facts.kit.COUNTRY_FACTORIES.field("consumer_goods"), facts.kit.COUNTRY_FACTORIES.field("contract_payments"), facts.kit.COUNTRY_FACTORIES.field("special_projects"), facts.kit.COUNTRY_FACTORIES.field("license_imports"), facts.kit.COUNTRY_FACTORIES.field("trade_imports")
+    facts.kit.COUNTRY_FACTORIES.field("military_from_subjects"), facts.kit.COUNTRY_FACTORIES.field("military_from_others"), facts.kit.COUNTRY_FACTORIES.field("naval_from_subjects"), facts.kit.COUNTRY_FACTORIES.field("naval_from_others"), facts.kit.COUNTRY_FACTORIES.field("civilian_from_subjects"), facts.kit.COUNTRY_FACTORIES.field("civilian_from_others")
+]
+priv const USED_FROM: u64 = 12
+priv const GOT_FROM: u64 = 17
+/// All counts of a country, by `FactoryCount.figure`.
+priv fn counts_of(table: facts.kit.TableAt, row: u32) -> [Result<i64, Uncountable>; 58] {
+    let raw: [Option<i64>; 23] = [.None; 23]
+    for at in 0..23u64 { raw[at] = table.number(COUNT_FIELDS[at], row) }
+    let used: [Option<i64>; 5] = [raw[USED_FROM], raw[USED_FROM + 1], raw[USED_FROM + 2], raw[USED_FROM + 3], raw[USED_FROM + 4]]
+    let counts: [Result<i64, Uncountable>; 58] = [.Err(.NotRecorded); 58]
+    let got: [Result<i64, Uncountable>; 3] = [.Err(.NotRecorded); 3]
+    for group in 0..3u64 {
+        let reading = FactoryReading { total: raw[group * 4], damaged: raw[group * 4 + 1], to_overlord: raw[group * 4 + 2], to_others: raw[group * 4 + 3] }
+        counts[group * 3] = factories_built(reading)
+        counts[group * 3 + 1] = if group == 2 { civilian_kept(reading, used) } else { factories_kept(reading) }
+        counts[group * 3 + 2] = factories_damaged(reading)
+        got[group] = sum_of([there(raw[GOT_FROM + group * 2]), there(raw[GOT_FROM + group * 2 + 1])])
+        counts[OWN_FROM + group] = difference(counts[group * 3 + 1], got[group])
+        counts[OWN_BUILT_FROM + group] = difference(counts[group * 3], got[group])
+        let flows = [GOT_FROM + group * 2, GOT_FROM + group * 2 + 1, group * 4 + 2, group * 4 + 3]
+        for at in 0..4u64 { counts[FLOWS_FROM + group * 4 + at] = there(raw[flows[at]]) }
+    }
+    for at in 0..5u64 { counts[USES_FROM + at] = there(used[at]) }
+    for at in 0..TYPE_CHOICES {
+        let types: FactoryTypes = std.arena.Ordinal.of(at)
+        let groups = types.groups()
+        counts[RECEIVED_FROM + at] = sum_of([got[std.arena.Ordinal.index(group)] for group in groups])
+        if groups.len() > 1 {
+            counts[counted_at(types, 0)] = sum_of([counts[std.arena.Ordinal.index(group) * 3] for group in groups])
+            counts[counted_at(types, 1)] = sum_of([counts[std.arena.Ordinal.index(group) * 3 + 1] for group in groups])
+            counts[FactoryCount.Damaged(types).figure()] = sum_of([counts[std.arena.Ordinal.index(group) * 3 + 2] for group in groups])
+        }
+        counts[FactoryCount.Intact(types).figure()] = difference(counts[counted_at(types, 0)], counts[FactoryCount.Damaged(types).figure()])
+    }
+    counts
+}
+priv fn Uncountable.why(missing: Uncountable) -> str {
+    match missing {
+        .NotRecorded => "A count this figure is made from was not recorded at this hour"
+        .NotWhole => "A factory count does not fit a whole number the game shows"
+    }
+}
 
 /// `world.factories`: a row for each slot, with every count as whole factories. The id is the slot.
-pub fn factories_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn factories(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
-pub fn factories_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn factories_reads() -> Vec<facts.kit.Field> {
+    let fields = desk_reads([.Holding, .Vacant])
+    for field in COUNT_FIELDS { fields.push(field) }
+    fields
+}
+/// Under which numbers the countries of each slot have rows of their own in tables by country: a slot, then the numbers in rising order.
+pub fn ids_by_slot(tables: facts.kit.Tables) -> Vec<(u32, u32)> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let pairs: Vec<(u32, u32)> = []
+    for row in holders.rows() {
+        let key = holders.key(row)
+        if (key.high >> 32).to_u32() != std.u32.MAX && (key.low >> 32).to_u32() != std.u32.MAX { pairs.push(((key.low >> 32).to_u32(), key.low.to_u32())) }
+    }
+    pairs.sort()
+    pairs.dedup()
+    pairs
+}
+pub fn factories(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let decimals = [0u8; 58]
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_FACTORIES)
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, decimals, why.clone()) }
+    if !table.complete() { return facts.kit.Answer.refused(at, decimals, table.stand.refused("Factories are")) }
+    let answer = facts.kit.Answer.new(at, decimals)
+    let pairs = ids_by_slot(tables)
+    let (unplaced, extra): (u32, u32) = (0, 0)
+    // By `Uncountable`, the number of what is said.
+    let said: [u16; 2] = [0; 2]
+    let from: u64 = 0
+    while from < pairs.len() {
+        let slot = pairs[from].0
+        let (row, rows): (Option<u32>, u32) = (.None, 0)
+        while from < pairs.len() && pairs[from].0 == slot {
+            if table.find(0, pairs[from].1.to_u64()) is .Some(own) {
+                if row is .None { row = .Some(own) }
+                rows += 1
+            }
+            from += 1
+        }
+        if rows > 1 { extra += rows - 1 }
+        let .Some(own) = row else { continue }
+        if !desk.shows(slot) { continue }
+        push_country(slot, mut answer)
+        let counts = counts_of(table, own)
+        for column in 0..FACTORY_COUNTS {
+            match counts[column] {
+                .Ok(units) => answer.push_said(column, units, 0)
+                .Err(missing) => {
+                    let place = std.arena.Ordinal.index(missing)
+                    if said[place] == 0 { let number = answer.say(.NotRecorded, value.Reason.of(missing.why())); said[place] = number }
+                    answer.push_said(column, 0, said[place])
+                }
+            }
+        }
+    }
+    // A country in no slot is not placed, and neither are all but the first of those in one slot.
+    let ids: Vec<u32> = [pair.1 for pair in pairs]
+    ids.sort()
+    for row in table.rows() {
+        let id = table.key(row).low.to_u32()
+        let at_id = ids.view_of().partition_point({ own => own < id })
+        if at_id == ids.len() || ids[at_id] != id { unplaced += 1 }
+    }
+    answer.population.unplaced = unplaced + extra
+    if desk.holding().unplaced() is .Some(_) { answer.population.refused = .Some(value.Reason.of("Some factory readings could not be placed on a country because who holds a tag is not known at this hour")) }
+    answer
+}
+pub fn factories_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { countries_names(desk, answer, rows) }
 /// What is said of a country without a row, in the table and in charts.
 pub const FACTORIES_ABSENT: str = "Factories were not recorded for this country at this hour"
 /// What the game calls the factories of a group, for a column or a part: "Military Factory \u{b7} ..". Asked once a recording.
-pub fn factory_group_label(group: FactoryGroup) -> str needs { facts.kit.Content } { sys.missing() }
-/// Its lines over time, by `FactoryCount.line`. In a frame: nothing between two hours in which a count changes.
-pub struct FactoriesDrawing {}
-impl facts.sweep.Drawing for FactoriesDrawing {
-    fn looks_at(_drawing: FactoriesDrawing) -> Vec<facts.kit.Field> { factories_reads() }
-    fn put_lines(mut _drawing: FactoriesDrawing, mut _past: facts.sweep.Past, mut _out: facts.kit.Points) { sys.missing() }
+pub fn factory_group_label(group: FactoryGroup) -> str needs { facts.kit.Content } {
+    let .Ok(buildings) = facts.kit.Content.factory_buildings() else { return value.missing.BLANK }
+    let named: Vec<str> = []
+    for building in buildings {
+        let counts = match group { .Military => building.military, .Naval => building.naval, .Civilian => building.general }
+        if !counts { continue }
+        let text = facts.kit.text_of(building.name_key)
+        named.push(if text.measured() is .Some(name) { name.text().to_owned() } else { label(building.name_key) })
+    }
+    if named.is_empty() { value.missing.BLANK } else { std.text.join(named, " \u{b7} ") }
 }
 
+/// Its lines over time, by `FactoryCount.line`. In a frame: nothing between two hours in which a count changes; else the counts of the
+/// countries that changed. `pairs`: the slots with their countries. `shown`: the slots that tables show.
+pub struct FactoriesDrawing { counts: Vec<FactoryCount>, pairs: Vec<(u32, u32)>, shown: Vec<u32> }
+pub fn FactoriesDrawing.new() -> FactoriesDrawing { FactoriesDrawing { counts: counts_in_lines(), pairs: [], shown: [] } }
+impl facts.sweep.Drawing for FactoriesDrawing {
+    fn looks_at(_drawing: FactoriesDrawing) -> Vec<facts.kit.Field> { factories_reads() }
+    fn put_lines(mut drawing: FactoriesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_FACTORIES)
+        if !table.complete() { out.blind(table.refusal().why); return }
+        let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+        if !holders.complete() { out.blind(holders.stand.refused("Countries are").why); return }
+        let anew = out.lit() || past.whole || past.moves(facts.kit.COUNTRY_FACTORIES).stood
+        for own in [facts.kit.TAG_HOLDERS, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING] { if past.moved(own) || past.moves(own).stood { anew = true } }
+        if anew {
+            out.start_over()
+            drawing.pairs = ids_by_slot(past.tables)
+            drawing.shown = shown_slots(past.tables)
+            for slot in drawing.shown { drawing.put_slot(slot, table, mut out) }
+            return
+        }
+        let slots: Vec<u32> = []
+        for row in past.moves(facts.kit.COUNTRY_FACTORIES).all() {
+            let id = table.key(row).low.to_u32()
+            for pair in drawing.pairs { if pair.1 == id && drawing.shown.contains(pair.0) && !slots.contains(pair.0) { slots.push(pair.0) } }
+        }
+        for slot in slots { drawing.put_slot(slot, table, mut out) }
+    }
+}
+/// The slots that tables by country show, for a drawing, which has no desk.
+fn shown_slots(tables: facts.kit.Tables) -> Vec<u32> {
+    let desk = Desk.of(tables, [.Holding, .Vacant], record.file.RunHour { run: 0, hour: tables.hour })
+    [slot for slot in desk.holding().slots() if desk.shows(slot)]
+}
+/// The first country of a slot that has a row counts for it. Without one its lines end.
+priv fn FactoriesDrawing.put_slot(drawing: FactoriesDrawing, slot: u32, table: facts.kit.TableAt, mut out: facts.kit.Points) {
+    let row: Option<u32> = .None
+    for pair in drawing.pairs { if pair.0 == slot && row is .None { row = table.find(0, pair.1.to_u64()) } }
+    let .Some(own) = row else {
+        for count in drawing.counts { if count.line() is .Some(part) { out.put(part_line(slot, part), .Absent) } }
+        return
+    }
+    let counts = counts_of(table, own)
+    for count in drawing.counts {
+        let .Some(part) = count.line() else { continue }
+        let reading: facts.kit.Reading = match counts[count.figure()] {
+            .Ok(units) => .Value(units)
+            .Err(missing) => { let why = out.why(missing.why()); .Missing(why) }
+        }
+        out.put(part_line(slot, part), reading)
+    }
+}
+
+const POWER: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("power_raw")
+const TREES: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("trees")
 /// What a civilian factory puts out a day, in hundred-thousandths, from the country's share of power. `who`: "exporting country".
+@derive(Copy, Eq)
 pub struct CivilianSpeed { pub unpowered: i64, pub powered: i64 }
-pub fn CivilianSpeed.read() -> Result<CivilianSpeed, str> needs { facts.kit.Content } { sys.missing() }
+pub fn CivilianSpeed.read() -> Result<CivilianSpeed, str> needs { facts.kit.Content } {
+    let (.Ok(unpowered), .Ok(powered)) = (facts.kit.Content.define_fixed5("NProduction", "BASE_FACTORY_SPEED"), facts.kit.Content.define_fixed5("NProduction", "POWERED_FACTORY_SPEED")) else { return .Err("The game's factory speed could not be read from the recording's game content") }
+    .Ok(CivilianSpeed { unpowered, powered })
+}
 /// Every factory puts out the same, whatever power there is: then no country need be asked.
-pub fn CivilianSpeed.same_for_all(speed: CivilianSpeed) -> Option<i64> { sys.missing() }
+pub fn CivilianSpeed.same_for_all(speed: CivilianSpeed) -> Option<i64> { if speed.powered == speed.unpowered { .Some(speed.powered) } else { .None } }
+/// The output at a share of power, both as recorded. Rounded twice towards zero, as the game does it. Nothing when it is out of range.
+pub fn CivilianSpeed.of_power(speed: CivilianSpeed, power: i64, impact: i64) -> Option<i64> { (try reckoned_output(speed, power, impact)).ok() }
+priv fn reckoned_output(speed: CivilianSpeed, power: i64, impact: i64) -> i64 fails { std.Overflow } {
+    let share = std.num.max(impact.checked_add(100_000)?.checked_mul(power)? / 100_000, 0)
+    (share.checked_mul(speed.powered.checked_sub(speed.unpowered)?)? / 100_000).checked_add(speed.unpowered)?
+}
 /// The output of the country in this row of `COUNTRY_PRODUCTION_MODIFIERS`. Its columns are `civilian_output_reads()`.
-pub fn CivilianSpeed.output(speed: CivilianSpeed, tables: facts.kit.Tables, row: u32, who: str) -> Result<i64, str> { sys.missing() }
-pub fn civilian_output_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn CivilianSpeed.output(speed: CivilianSpeed, tables: facts.kit.Tables, row: u32, who: str) -> Result<i64, str> {
+    let (power, impact) = power_inputs(tables, row, who)?
+    output_or_why(speed, power, impact, who)
+}
+priv fn output_or_why(speed: CivilianSpeed, power: i64, impact: i64, who: str) -> Result<i64, str> { if speed.of_power(power, impact) is .Some(units) { .Ok(units) } else { .Err("The $who's civilian factory output is out of range") } }
+pub fn civilian_output_reads() -> Vec<facts.kit.Field> { [POWER, TREES] }
+/// The country's share of power as recorded, and what being without power does to its factories: all that its output follows from, without
+/// the game's files. A finding keeps the two (`RateInputs`). The second comes out of a tree of modifiers, which is nearly all of the work:
+/// `CivilianOutputs` reads it again only when its bytes are others.
+pub fn power_inputs(tables: facts.kit.Tables, row: u32, who: str) -> Result<(i64, i64), str> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS)
+    let .Some(power) = table.number(POWER, row) else { return .Err("The $who's power share was not recorded at this hour") }
+    let .Some(trees) = table.bytes(TREES, row) else { return .Err("The $who's production modifiers were not recorded at this hour") }
+    let impact = impact_of(trees, who)?
+    .Ok((power, impact))
+}
+priv fn impact_of(bytes: [u8], who: str) -> Result<i64, str> {
+    let at: u64 = 0
+    let read: Result<Vec<record.tables.domains.economy.ProductionModifierTree>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    let .Ok(trees) = read else { return .Err("The $who's civilian factory output is not known") }
+    for tree in trees {
+        if tree.key != game.values.modifier_keys.OUT_OF_POWER_IMPACT_FACTOR { continue }
+        if !tree.failure.is_empty() { return .Err("The $who's civilian factory output is not known") }
+        return .Ok(if tree.nodes.is_empty() { 0 } else { tree.nodes[0].value })
+    }
+    .Err("The $who's power impact modifier was not recorded")
+}
 /// The same for a sweep, which meets a country's row in thousands of hours: its tree of modifiers is read again only when its bytes are
 /// others than before. That is nearly all of the work of an output.
 pub struct CivilianOutputs { speed: Result<CivilianSpeed, str>, who: str, impacts: Map<u32, (Vec<u8>, Result<i64, str>)> }
 pub fn CivilianOutputs.new(speed: Result<CivilianSpeed, str>, who: str) -> CivilianOutputs { CivilianOutputs { speed: speed.clone(), who: who.clone(), impacts: Map.new() } }
-pub fn CivilianOutputs.read(mut outputs: CivilianOutputs, tables: facts.kit.Tables, row: u32) -> Result<i64, str> { sys.missing() }
+pub fn CivilianOutputs.read(mut outputs: CivilianOutputs, tables: facts.kit.Tables, row: u32) -> Result<i64, str> {
+    let speed = match outputs.speed {
+        .Ok(own) => own
+        .Err(why) => return .Err(why.clone())
+    }
+    let (power, impact) = outputs.inputs(tables, row)?
+    output_or_why(speed, power, impact, outputs.who)
+}
+/// What an output follows from (`power_inputs`), for whoever does not have the speeds yet.
+pub fn CivilianOutputs.inputs(mut outputs: CivilianOutputs, tables: facts.kit.Tables, row: u32) -> Result<(i64, i64), str> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_PRODUCTION_MODIFIERS)
+    let .Some(power) = table.number(POWER, row) else { return .Err("The ${outputs.who}'s power share was not recorded at this hour") }
+    let .Some(trees) = table.bytes(TREES, row) else { return .Err("The ${outputs.who}'s production modifiers were not recorded at this hour") }
+    let country = table.key(row).low.to_u32()
+    if !outputs.knows(country, trees) { outputs.impacts.insert(country, (trees.to_vec(), impact_of(trees, outputs.who))) }
+    let .Some(held) = outputs.impacts.get_view(country) else { return .Err("The ${outputs.who}'s civilian factory output is not known") }
+    match held.1 {
+        .Ok(impact) => .Ok((power, impact))
+        .Err(why) => .Err(why.clone())
+    }
+}
+priv fn CivilianOutputs.knows(outputs: CivilianOutputs, country: u32, trees: [u8]) -> bool { if outputs.impacts.get_view(country) is .Some(held) { held.0.view_of() == trees } else { false } }

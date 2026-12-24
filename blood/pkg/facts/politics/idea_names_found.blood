@@ -13,11 +13,11 @@ pub struct NameLook {
     pub country: Option<u32>, pub slot: u32, pub refused: Option<u32>, pub cosmetic: Option<u32>, pub name_tag: Option<u32>, pub original: Option<u32>
 }
 /// From this hour on an idea looks so to whom it is told. `tag`: a country's own row, by its place in the texts; nothing for the row that
-/// stands for all, which has the words of the first country that holds the idea. `look`: `NOT_HELD` when the country holds it no more.
+/// stands for all, which has the words of the first country that holds the idea. `look`: `NO_LOOK` when the country holds it no more.
 /// `to_all`: every country that holds the idea is compared with it at once, otherwise when something of its own moves.
 @derive(Copy, Eq, record.rows.Value)
 pub struct NameEvent { pub hour: i32, pub idea: u32, pub tag: Option<u32>, pub character: Option<u32>, pub look: u32, pub to_all: bool }
-pub const NOT_HELD: u32 = std.u32.MAX
+pub const NO_LOOK: u32 = std.u32.MAX
 /// `events`: in the order in which they came, also within an hour.
 @derive(Eq, record.rows.Value)
 pub struct IdeaNamings { pub looks: Vec<NameLook>, pub events: Vec<NameEvent>, pub texts: Vec<Vec<u8>> }
@@ -28,7 +28,7 @@ impl facts.sweep.Lasting for IdeaNamings {
     fn is_sound(found: IdeaNamings, first: i32, through: i32) -> bool {
         let texts = found.texts.len()
         let hours: Vec<i32> = [event.hour for event in found.events]
-        facts.sweep.in_hours(hours, first, through) && found.events.all({ event => is_place(event.tag, texts) && (event.look == NOT_HELD || event.look.to_u64() < found.looks.len()) }) && found.looks.all({ look => look.is_sound(texts) })
+        facts.sweep.in_hours(hours, first, through) && found.events.all({ event => is_place(event.tag, texts) && (event.look == NO_LOOK || event.look.to_u64() < found.looks.len()) }) && found.looks.all({ look => look.is_sound(texts) })
     }
 }
 priv fn NameLook.is_sound(look: NameLook, texts: u64) -> bool {
@@ -211,7 +211,7 @@ priv fn IdeaNameSweep.look(mut sweep: IdeaNameSweep, tables: facts.kit.Tables, c
             if !sweep.rows[place].is_held || sweep.rows[place].written_at == hour { continue }
             sweep.rows[place].is_held = false
             let own = sweep.rows[place]
-            sweep.found.events.push(NameEvent { hour, idea: own.idea, tag: .Some(own.tag), character: own.character, look: NOT_HELD, to_all: false })
+            sweep.found.events.push(NameEvent { hour, idea: own.idea, tag: .Some(own.tag), character: own.character, look: NO_LOOK, to_all: false })
         }
     }
     if moved is .Some(words) { for word in words { sweep.look_at_common(tables, word, true, hour) } }
@@ -242,14 +242,14 @@ priv fn IdeaNameSweep.look_at_country(mut sweep: IdeaNameSweep, tables: facts.ki
 priv fn IdeaNameSweep.own_place(mut sweep: IdeaNameSweep, idea: u32, tag: u32, character: Option<u32>) -> u64 {
     if sweep.own_places.get_cloned((idea, tag, character)) is .Some(place) { return place }
     let place = sweep.rows.len()
-    sweep.rows.push(OwnRow { idea, tag, character, look: NOT_HELD, silent: 0, is_held: false, written_at: std.i32.MIN })
+    sweep.rows.push(OwnRow { idea, tag, character, look: NO_LOOK, silent: 0, is_held: false, written_at: std.i32.MIN })
     sweep.own_places.insert((idea, tag, character), place)
     place
 }
 /// The row of an idea that stands for all, once an hour: as the first country that holds it has it.
 priv fn IdeaNameSweep.look_at_common(mut sweep: IdeaNameSweep, tables: facts.kit.Tables, word: u32, to_all: bool, hour: i32) {
     let idea = word_number(sweep.found.text(word))
-    let common = sweep.common.get_cloned(idea) ?? CommonRow { look: NOT_HELD, silent: 0, named_at: std.i32.MIN }
+    let common = sweep.common.get_cloned(idea) ?? CommonRow { look: NO_LOOK, silent: 0, named_at: std.i32.MIN }
     if common.named_at == hour { return }
     let at = sweep.holders.view_of().partition_point({ holder => holder.word < word })
     if at == sweep.holders.len() || sweep.holders[at].word != word { return }

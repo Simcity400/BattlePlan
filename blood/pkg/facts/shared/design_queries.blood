@@ -1,24 +1,30 @@
 /// Designs that are named long after they were recorded: logs, and sums over a whole campaign, still show a design that the game has
 /// forgotten. What its name and picture follow from is kept with the row, and the name is made when somebody looks at it.
 ///
-/// A dataset of one hour does not need this: `Designs.design` names a design that is there.
+/// A dataset of one hour does not need this: `Designs.design` names a design that is there. It goes the same way, so both say the same.
 namespace facts.shared
 
+@derive(Eq)
 pub enum DesignQuery {
     /// The recording did not name it, and why.
     Missing(str)
     Read { name: DesignNameQuery, picture: DesignPictureQuery }
 }
 /// `append`: the suffix is written behind the name, as the game does for a design's later variants.
+@derive(Eq)
 pub enum DesignNameQuery { Failed(str), Made { base: DesignBase, append: bool, suffix: str } }
 /// A name of its own, or that of its type as the country in `tag` calls it.
+@derive(Eq)
 pub enum DesignBase { Own(str), Localised { tag: Option<str>, token: str } }
 /// Everything that the choice of a picture rests on, or why nobody could ask for one.
+@derive(Eq)
 pub enum DesignPictureQuery {
     Asked(Box<facts.kit.DesignPicture>)
     Unasked { why: str, entry: facts.kit.RecordedPicture }
     Unpictured { why: str, entry: facts.kit.RecordedPicture, equipment: str, capital: bool }
 }
+/// A bit of `VariantDefinitions.classifier_flags`: the design is a convoy.
+pub const CONVOY_FLAG: i64 = 1
 
 /// What is recorded of a design at the hour of the tables. It asks the game's content nothing, so a finding can call it.
 ///
@@ -26,17 +32,313 @@ pub enum DesignPictureQuery {
 ///     book.keep(row, query.spelled())
 ///
 /// A look at some rows for each design: call it when a row begins, not in every hour of a sweep.
-pub fn Designs.query(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, variant: u64) -> DesignQuery { sys.missing() }
+pub fn Designs.query(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, variant: u64) -> DesignQuery {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    if !definitions.complete() { return .Missing(definitions.refusal().why) }
+    let .Some(row) = definitions.find(0, variant) else { return .Missing(NOT_NAMED) }
+    let equipment = spelled(tables, low_number(definitions, TOKEN, row))
+    let name = designs.name_query(tables, holding, row, equipment)
+    let entry = recorded_picture(variant, definitions.number(ICON_ACTIVE, row) ?? 0, definitions.number(ICON_KIND, row) ?? 0, definitions.bytes(ICON, row) ?? [])
+    let kind = match equipment {
+        .Ok(text) => text.clone()
+        .Err(why) => return .Read { name, picture: .Unasked { why: why.clone(), entry } }
+    }
+    let capital = (definitions.number(FLAGS, row) ?? 0) & CAPITAL_FLAG != 0
+    let picture: DesignPictureQuery = match designs.places {
+        .Err(_) => .Unpictured { why: "Equipment icons are not known at this hour", entry, equipment: kind, capital }
+        .Ok(places) => {
+            let (creator, origin) = (low_number(definitions, CREATOR, row), low_number(definitions, ORIGIN, row))
+            let designer: Result<Option<facts.kit.Designer>, str> = if entry == .Pool { places.designer(creator) } else { .Ok(.None) }
+            .Asked(Box.new(facts.kit.DesignPicture { equipment: kind, recorded: entry, capital, designer, owner: places.owner(creator, origin) }))
+        }
+    }
+    .Read { name, picture }
+}
+priv fn low_number(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> u32 { (table.number(field, row) ?? 0).to_u32() }
+/// `equipment`: the spelling of its type.
+priv fn Designs.name_query(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, row: u32, equipment: Result<str, str>) -> DesignNameQuery {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let own = definitions.bytes(OWN_NAME, row) ?? []
+    let base: DesignBase = if own.is_empty() {
+        let token = match equipment {
+            .Ok(text) => text.clone()
+            .Err(why) => return .Failed(why.clone())
+        }
+        match designs.naming_tag(tables, holding, low_number(definitions, CREATOR, row), low_number(definitions, ORIGIN, row)) {
+            .Ok(tag) => .Localised { tag, token }
+            .Err(why) => return .Failed(why)
+        }
+    } else {
+        let .Ok(text) = try std.text.from_utf8_slice(own) else { return .Failed("The design's own name is not UTF-8") }
+        .Own(text)
+    }
+    let .Ok(suffix) = try std.text.from_utf8_slice(definitions.bytes(VARIANT_NAME, row) ?? []) else { return .Failed("The design's variant name is not UTF-8") }
+    .Made { base, append: (definitions.number(APPEND, row) ?? 0) != 0, suffix }
+}
+
 /// The design as `Designs.design` would have told it then. In a frame: nothing for a row that was named before.
-pub fn DesignQuery.design(query: DesignQuery) -> Design needs { facts.kit.Content } { sys.missing() }
-/// The bytes by which a finding keeps it, and back; nothing for bytes that are none. Equal queries have equal bytes, so a finding can
-/// keep each once.
-pub fn DesignQuery.spelled(query: DesignQuery) -> Vec<u8> { sys.missing() }
-pub fn DesignQuery.read(bytes: [u8]) -> Option<DesignQuery> { sys.missing() }
+pub fn DesignQuery.design(query: DesignQuery) -> Design needs { facts.kit.Content } {
+    match query {
+        .Missing(why) => Design { name: absent(why), equipment: absent(why), art: equipment_unresolved(why, "Equipment"), category: .Err(why.clone()) }
+        .Read { name, picture } => pictured(name.text(), picture)
+    }
+}
+priv fn pictured(name: value.Value<value.Text>, picture: DesignPictureQuery) -> Design needs { facts.kit.Content } {
+    let short: str = if name.measured() is .Some(text) { text.text().to_owned() } else { "Equipment" }
+    match picture {
+        .Unasked { why, entry } => Design { name: name.clone(), equipment: absent(why), art: picture_or(.Err(why.clone()), entry, short), category: .Err(why.clone()) }
+        .Unpictured { why, entry, equipment, capital } => Design { name: name.clone(), equipment: facts.kit.text_of(equipment), art: picture_or(.Err(why.clone()), entry, short), category: category_of(equipment, capital) }
+        .Asked(held) => {
+            let asked: view facts.kit.DesignPicture = held.view()
+            let art = match facts.kit.Content.design_picture(asked) {
+                .Ok(.Some(found)) => picture_or(.Ok(found), asked.recorded, short)
+                .Ok(.None) => equipment_unresolved("No picture in the installed interface matches this design's recorded icon, nor equipment ${asked.equipment}'s fallback sprite names or graphics pools at this hour", short)
+                .Err(why) => picture_or(.Err(why), asked.recorded, short)
+            }
+            Design { name: name.clone(), equipment: facts.kit.text_of(asked.equipment), art, category: category_of(asked.equipment, asked.capital) }
+        }
+    }
+}
+priv fn DesignNameQuery.text(query: DesignNameQuery) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match query {
+        .Failed(why) => absent(why)
+        .Made { base, append, suffix } => {
+            let named = match base {
+                .Own(text) => plain_text(text)
+                .Localised { tag, token } => localised(tag, token)
+            }
+            with_suffix(named, game.values.equipment_names.variant_suffix(append, suffix))
+        }
+    }
+}
+priv fn with_suffix(base: value.Value<value.Text>, suffix: Option<view str>) -> value.Value<value.Text> {
+    let .Some(more) = suffix else { return base.clone() }
+    if base.measured() is .Some(text) { value.relabelled(base, game.values.equipment_names.with_suffix(text.text(), more)) } else { base.clone() }
+}
+/// The picture that was found, or the recorded one, or why there is none.
+priv fn picture_or(found: Result<facts.kit.Picture, str>, recorded: facts.kit.RecordedPicture, short: str) -> value.Art {
+    match found {
+        .Ok(.Sprite(name)) => equipment_sprite(name, short)
+        .Ok(.Path(path)) => equipment_path(path, short)
+        .Err(why) => match recorded {
+            .Sprite(name) if usable(name) => equipment_sprite(name, short)
+            .Path(path) if usable(path) => equipment_path(path, short)
+            _ => equipment_unresolved(why, short)
+        }
+    }
+}
+priv fn usable(entry: str) -> bool { !entry.is_empty() && !entry.contains("\0") }
 
 /// The name of a design alone, for a text that shows no picture of it.
-pub fn Designs.design_name(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, variant: u64) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn Designs.design_name(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, variant: u64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    if !definitions.complete() { return absent(definitions.refusal().why) }
+    let .Some(row) = definitions.find(0, variant) else { return absent(NOT_NAMED) }
+    designs.name_query(tables, holding, row, spelled(tables, low_number(definitions, TOKEN, row))).text()
+}
 /// The slot of a country by its number in the game, or the words for one that is not known.
-pub fn country_slot(tables: facts.kit.Tables, country: u32) -> Result<u32, str> { sys.missing() }
-/// A bit of `VariantDefinitions.classifier_flags`: the design is a convoy.
-pub const CONVOY_FLAG: i64 = 1
+pub fn country_slot(tables: facts.kit.Tables, country: u32) -> Result<u32, str> { linked(tables, country) }
+
+/// The bytes by which a finding keeps it, and back; nothing for bytes that are none. Equal queries have equal bytes, so a finding can
+/// keep each once.
+pub fn DesignQuery.spelled(query: DesignQuery) -> Vec<u8> {
+    let out: str = ""
+    match query {
+        .Missing(why) => { out.push("m"); facts.rules.put_text(mut out, why) }
+        .Read { name, picture } => {
+            out.push("r")
+            put_name(mut out, name)
+            put_picture(mut out, picture)
+        }
+    }
+    std.bytes.of_str(out)
+}
+pub fn DesignQuery.read(bytes: [u8]) -> Option<DesignQuery> {
+    let .Ok(text) = try std.text.from_utf8_slice(bytes) else { return .None }
+    (try take_design(text)).ok()
+}
+priv fn take_design(text: str) -> DesignQuery fails { game.Refused } {
+    let at: u64 = 0
+    let query: DesignQuery = match facts.rules.take_letter(text, mut at)? {
+        'm' => .Missing(facts.rules.take_text(text, mut at)?)
+        'r' => {
+            let name = take_name(text, mut at)?
+            let picture = take_picture(text, mut at)?
+            .Read { name, picture }
+        }
+        _ => fail facts.rules.unknown_letter()
+    }
+    facts.rules.take_end(text, at)?
+    query
+}
+priv fn put_name(mut out: str, name: DesignNameQuery) {
+    match name {
+        .Failed(why) => { out.push("f"); facts.rules.put_text(mut out, why) }
+        .Made { base, append, suffix } => {
+            match base {
+                .Own(text) => { out.push("o"); facts.rules.put_text(mut out, text) }
+                .Localised { tag, token } => { out.push("l"); facts.rules.put_text_or_none(mut out, tag); facts.rules.put_text(mut out, token) }
+            }
+            facts.rules.put_mark(mut out, append)
+            facts.rules.put_text(mut out, suffix)
+        }
+    }
+}
+priv fn take_name(text: str, mut at: u64) -> DesignNameQuery fails { game.Refused } {
+    let base: DesignBase = match facts.rules.take_letter(text, mut at)? {
+        'f' => { let why = facts.rules.take_text(text, mut at)?; return .Failed(why) }
+        'o' => .Own(facts.rules.take_text(text, mut at)?)
+        'l' => {
+            let tag = facts.rules.take_text_or_none(text, mut at)?
+            let token = facts.rules.take_text(text, mut at)?
+            .Localised { tag, token }
+        }
+        _ => fail facts.rules.unknown_letter()
+    }
+    let append = facts.rules.take_mark(text, mut at)?
+    let suffix = facts.rules.take_text(text, mut at)?
+    .Made { base, append, suffix }
+}
+priv fn put_picture(mut out: str, picture: DesignPictureQuery) {
+    match picture {
+        .Unasked { why, entry } => { out.push("u"); facts.rules.put_text(mut out, why); put_entry(mut out, entry) }
+        .Unpictured { why, entry, equipment, capital } => {
+            out.push("p")
+            facts.rules.put_text(mut out, why)
+            put_entry(mut out, entry)
+            facts.rules.put_text(mut out, equipment)
+            facts.rules.put_mark(mut out, capital)
+        }
+        .Asked(held) => {
+            let asked: view facts.kit.DesignPicture = held.view()
+            out.push("a")
+            facts.rules.put_text(mut out, asked.equipment)
+            put_entry(mut out, asked.recorded)
+            facts.rules.put_mark(mut out, asked.capital)
+            match asked.designer {
+                .Err(why) => { out.push("e"); facts.rules.put_text(mut out, why) }
+                .Ok(.None) => out.push("n")
+                .Ok(.Some(designer)) => { out.push("s"); put_place(mut out, designer.place); facts.rules.put_text_or_none(mut out, designer.ideology); facts.rules.put_text(mut out, designer.culture) }
+            }
+            match asked.owner {
+                .Err(why) => { out.push("e"); facts.rules.put_text(mut out, why) }
+                .Ok(.None) => out.push("n")
+                .Ok(.Some(owner)) => {
+                    out.push("s")
+                    put_place(mut out, owner.place)
+                    facts.rules.put_text_or_why(mut out, owner.tag)
+                    facts.rules.put_text_or_why(mut out, owner.technology_tag)
+                    match owner.culture_2d {
+                        .Ok(culture) => { facts.rules.put_mark(mut out, true); facts.rules.put_text_or_none(mut out, culture) }
+                        .Err(why) => { facts.rules.put_mark(mut out, false); facts.rules.put_text(mut out, why) }
+                    }
+                }
+            }
+        }
+    }
+}
+priv fn take_picture(text: str, mut at: u64) -> DesignPictureQuery fails { game.Refused } {
+    let kind = facts.rules.take_letter(text, mut at)?
+    if kind == 'a' { return .Asked(Box.new(take_asked(text, mut at)?)) }
+    if kind != 'u' && kind != 'p' { fail facts.rules.unknown_letter() }
+    let why = facts.rules.take_text(text, mut at)?
+    let entry = take_entry(text, mut at)?
+    if kind == 'u' { return .Unasked { why, entry } }
+    let equipment = facts.rules.take_text(text, mut at)?
+    let capital = facts.rules.take_mark(text, mut at)?
+    .Unpictured { why, entry, equipment, capital }
+}
+priv fn take_asked(text: str, mut at: u64) -> facts.kit.DesignPicture fails { game.Refused } {
+    let equipment = facts.rules.take_text(text, mut at)?
+    let recorded = take_entry(text, mut at)?
+    let capital = facts.rules.take_mark(text, mut at)?
+    let designer: Result<Option<facts.kit.Designer>, str> = match facts.rules.take_letter(text, mut at)? {
+        'e' => .Err(facts.rules.take_text(text, mut at)?)
+        'n' => .Ok(.None)
+        's' => {
+            let place = take_place(text, mut at)?
+            let ideology = facts.rules.take_text_or_none(text, mut at)?
+            let culture = facts.rules.take_text(text, mut at)?
+            .Ok(.Some(facts.kit.Designer { place, ideology, culture }))
+        }
+        _ => fail facts.rules.unknown_letter()
+    }
+    let owner: Result<Option<facts.kit.DesignOwner>, str> = match facts.rules.take_letter(text, mut at)? {
+        'e' => .Err(facts.rules.take_text(text, mut at)?)
+        'n' => .Ok(.None)
+        's' => {
+            let place = take_place(text, mut at)?
+            let tag = facts.rules.take_text_or_why(text, mut at)?
+            let technology_tag = facts.rules.take_text_or_why(text, mut at)?
+            let culture_2d: Result<Option<str>, str> = if facts.rules.take_mark(text, mut at)? { .Ok(facts.rules.take_text_or_none(text, mut at)?) } else { .Err(facts.rules.take_text(text, mut at)?) }
+            .Ok(.Some(facts.kit.DesignOwner { place, tag, technology_tag, culture_2d }))
+        }
+        _ => fail facts.rules.unknown_letter()
+    }
+    facts.kit.DesignPicture { equipment, recorded, capital, designer, owner }
+}
+priv fn put_entry(mut out: str, entry: facts.kit.RecordedPicture) {
+    match entry {
+        .Pool => out.push("p")
+        .Inactive => out.push("i")
+        .Sprite(name) => { out.push("s"); facts.rules.put_text(mut out, name) }
+        .Path(path) => { out.push("f"); facts.rules.put_text(mut out, path) }
+        .Refused(why) => { out.push("r"); facts.rules.put_text(mut out, why) }
+    }
+}
+priv fn take_entry(text: str, mut at: u64) -> facts.kit.RecordedPicture fails { game.Refused } {
+    match facts.rules.take_letter(text, mut at)? {
+        'p' => .Pool
+        'i' => .Inactive
+        's' => .Sprite(facts.rules.take_text(text, mut at)?)
+        'f' => .Path(facts.rules.take_text(text, mut at)?)
+        'r' => .Refused(facts.rules.take_text(text, mut at)?)
+        _ => fail facts.rules.unknown_letter()
+    }
+}
+priv fn put_place(mut out: str, place: Result<Option<facts.kit.CountryPlace>, str>) {
+    match place {
+        .Err(why) => { out.push("e"); facts.rules.put_text(mut out, why) }
+        .Ok(.None) => out.push("n")
+        .Ok(.Some(held)) => {
+            out.push("s")
+            facts.rules.put_text(mut out, held.tag)
+            facts.rules.put_number(mut out, held.faction_tags.len())
+            for tag in held.faction_tags { facts.rules.put_text(mut out, tag) }
+            match held.capital_continent {
+                .Known(name) => { out.push("k"); facts.rules.put_text_or_none(mut out, name) }
+                .OfState(state) => { out.push("s"); facts.rules.put_number(mut out, state.to_u64()) }
+                .Unknown(why) => { out.push("u"); facts.rules.put_text(mut out, why) }
+            }
+            match held.continent_from {
+                .Token(token) => { out.push("t"); facts.rules.put_number(mut out, token.to_u64()) }
+                .State(state) => { out.push("s"); facts.rules.put_number(mut out, state.to_u64()) }
+                .Slot(slot) => { out.push("c"); facts.rules.put_number(mut out, slot.to_u64()) }
+            }
+        }
+    }
+}
+priv fn take_place(text: str, mut at: u64) -> Result<Option<facts.kit.CountryPlace>, str> fails { game.Refused } {
+    let kind = facts.rules.take_letter(text, mut at)?
+    if kind == 'e' { return .Err(facts.rules.take_text(text, mut at)?) }
+    if kind == 'n' { return .Ok(.None) }
+    if kind != 's' { fail facts.rules.unknown_letter() }
+    let tag = facts.rules.take_text(text, mut at)?
+    let count = facts.rules.take_number(text, mut at)?
+    let faction_tags: Vec<str> = []
+    // The text ends long before a wrong count does.
+    for _ in 0..count { faction_tags.push(facts.rules.take_text(text, mut at)?) }
+    let capital_continent: facts.kit.Continent = match facts.rules.take_letter(text, mut at)? {
+        'k' => .Known(facts.rules.take_text_or_none(text, mut at)?)
+        's' => .OfState(facts.rules.take_small(text, mut at)?)
+        'u' => .Unknown(facts.rules.take_text(text, mut at)?)
+        _ => fail facts.rules.unknown_letter()
+    }
+    let continent_from: facts.kit.ContinentFrom = match facts.rules.take_letter(text, mut at)? {
+        't' => .Token(facts.rules.take_small(text, mut at)?)
+        's' => .State(facts.rules.take_small(text, mut at)?)
+        'c' => .Slot(facts.rules.take_small(text, mut at)?)
+        _ => fail facts.rules.unknown_letter()
+    }
+    .Ok(.Some(facts.kit.CountryPlace { tag, faction_tags, capital_continent, continent_from }))
+}

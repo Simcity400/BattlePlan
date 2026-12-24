@@ -18,7 +18,7 @@ pub fn IdeaRun.of(span: facts.kit.Span) -> IdeaRun {
 pub fn IdeaRun.key(run: IdeaRun) -> u64 { part_key(run.slot, run.idea) }
 /// The same for a row of `politics.active-ideas`.
 pub fn IdeaRun.of_row(answer: facts.kit.Answer, row: u64) -> IdeaRun {
-    let character = number_in(answer, row * ACTIVE_IDS + 2)
+    let character = id_in(answer, row * ACTIVE_IDS + 2)
     IdeaRun { slot: answer.keys[row].high.to_u32(), idea: answer.keys[row].low.to_u32(), character: if character is .Some(number) { .Some(number.to_u32()) } else { .None } }
 }
 
@@ -300,8 +300,8 @@ pub fn active_ideas_names(tables: facts.kit.Tables, answer: facts.kit.Answer, ro
     for row in rows {
         let at = row.to_u64() * ACTIVE_IDS
         let (token, seat, tag) = (word_in(answer, at) ?? "", word_in(answer, at + 1), word_in(answer, at + 4) ?? "")
-        let character: Option<u32> = if number_in(answer, at + 2) is .Some(id) { .Some(id.to_u32()) } else { .None }
-        let country = (number_in(answer, at + 3) ?? 0).to_u32()
+        let character: Option<u32> = if id_in(answer, at + 2) is .Some(id) { .Some(id.to_u32()) } else { .None }
+        let country = (id_in(answer, at + 3) ?? 0).to_u32()
         let seen = if seat is .Some(_) { AdvisorSeen.of(tables, character) } else { AdvisorSeen.nothing() }
         let look = idea_look(token, seat, seen, .Some(CountryLook { tag, slot: answer.keys[row.to_u64()].high.to_u32(), known: look_at(tables, country, tag) }), answer.at.hour)
         if look.scripted { names.only_now(names.texts[0].len()) }

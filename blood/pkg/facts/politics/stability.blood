@@ -109,7 +109,7 @@ pub fn stability_parts(tables: facts.kit.Tables, at: record.file.RunHour, which:
 }
 /// `1/0/remainder`, `1/1/total`: the slot, the measure and the source's id.
 pub fn stability_parts_key(answer: facts.kit.Answer, row: u64) -> str {
-    let measure = number_in(answer, row * FACTOR_IDS + 1) ?? 0
+    let measure = id_in(answer, row * FACTOR_IDS + 1) ?? 0
     "${answer.keys[row].high}/$measure/${word_in(answer, row * FACTOR_IDS + 4) ?? ""}"
 }
 /// The rows of a country's measure stand together: from the first to the one before the second.
@@ -126,8 +126,8 @@ pub fn stability_parts_names(tables: facts.kit.Tables, answer: facts.kit.Answer,
     let holding = facts.kit.Holding.at(tables)
     for row in rows {
         let at = row.to_u64() * FACTOR_IDS
-        let (handle, measure) = ((number_in(answer, at) ?? 0).to_u32(), (number_in(answer, at + 1) ?? 0).to_u8())
-        let (country, slot) = ((number_in(answer, at + 2) ?? 0).to_u32(), (number_in(answer, at + 3) ?? 0).to_u32())
+        let (handle, measure) = ((id_in(answer, at) ?? 0).to_u32(), (id_in(answer, at + 1) ?? 0).to_u8())
+        let (country, slot) = ((id_in(answer, at + 2) ?? 0).to_u32(), (id_in(answer, at + 3) ?? 0).to_u32())
         let tag = tag_of(holding, slot) ?? ""
         let look = CountryLook { tag, slot, known: look_at(tables, country, tag) }
         names.texts[0].push(.Some(if FactorKey.of(keys, handle) is .Some(key) { factor_name(key, measure, look) } else { text_missing(FACTOR_NO_NAME) }))

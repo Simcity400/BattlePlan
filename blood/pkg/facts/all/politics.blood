@@ -1,5 +1,5 @@
-/// What `facts.all` has to know of the political datasets: one function for each of its questions, so that every shared list has one line for
-/// all seventeen. What the datasets say stands in `facts.politics`; what is copied from the Rust app's descriptors stands here.
+/// What the Rust app's descriptors say of the political datasets. What `facts.all` asks of them stands in `politics_answers.blood`; what they
+/// say stands in `facts.politics`.
 namespace facts.all
 
 priv fn politics_figure(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Figure, meaning: meaning.clone() } }
@@ -30,7 +30,6 @@ fn politics_descriptor(dataset: facts.politics.PoliticsDataset) -> Descriptor {
         .CountryLeaders => country_leaders_descriptor()
         .Elections => elections_descriptor()
         .Exiles => exiles_descriptor()
-        .Feed => feed_descriptor()
         .Focus => focus_descriptor()
         .GovernmentChanges => government_changes_descriptor()
         .IdeaCategories => idea_categories_descriptor()
@@ -338,137 +337,5 @@ fn decisions_descriptor() -> Descriptor {
             politics_text("token", "Token", "The decision's recorded token; not recorded naming why")
             Column { unit: "PP", decimals: 5, of_parents_only: true, ..politics_figure("price", "Price", "The political power the decision costs to take, from the recording's own decision definitions; not applicable when it defines no cost") }
         ]
-    }
-}
-
-/// Whose row has this key. Those of logs, histories and of what no country holds belong to nobody.
-fn politics_country_of(dataset: facts.politics.PoliticsDataset, key: facts.kit.RowKey) -> Option<u32> {
-    match dataset {
-        .ActiveIdeas | .CommandPower | .CountryLeaders | .Elections | .Exiles | .Focus | .Stability | .StabilityParts => .Some(key.high.to_u32())
-        .AdvisorModifiers | .Feed | .GovernmentChanges | .IdeaCategories | .IdeaNames | .Ideas | .Parties | .PowerBalance | .RulingParty => .None
-    }
-}
-fn politics_reads(dataset: facts.politics.PoliticsDataset) -> Vec<facts.kit.Field> {
-    match dataset {
-        .ActiveIdeas => facts.politics.active_ideas_reads()
-        .AdvisorModifiers => facts.politics.advisor_modifiers_reads()
-        .CommandPower => facts.politics.command_power_reads()
-        .CountryLeaders => facts.politics.country_leaders_reads()
-        .Elections => facts.politics.elections_reads()
-        .Exiles => facts.politics.exiles_reads()
-        .Focus => facts.politics.focus_reads()
-        .Parties => facts.politics.parties_reads()
-        .PowerBalance => facts.politics.power_balance_reads()
-        .Stability => facts.politics.stability_lines().reads()
-        .StabilityParts => facts.politics.stability_parts_reads()
-        // Their findings, or the game's files, hold everything that a page shows.
-        .Feed | .GovernmentChanges | .IdeaCategories | .IdeaNames | .Ideas | .RulingParty => []
-    }
-}
-fn politics_name_reads(dataset: facts.politics.PoliticsDataset) -> Vec<facts.kit.Field> {
-    match dataset {
-        .ActiveIdeas => facts.politics.active_ideas_name_reads()
-        .AdvisorModifiers => facts.politics.advisor_modifiers_reads()
-        .CountryLeaders => facts.politics.country_leaders_name_reads()
-        .StabilityParts => facts.politics.stability_parts_name_reads()
-        // Names of countries are F3's, with what they read.
-        .Elections | .Exiles => sys.missing()
-        .CommandPower | .Feed | .Focus | .GovernmentChanges | .IdeaCategories | .IdeaNames | .Ideas | .Parties | .PowerBalance | .RulingParty | .Stability => []
-    }
-}
-fn politics_key_reads(dataset: facts.politics.PoliticsDataset) -> Vec<facts.kit.Field> {
-    match dataset {
-        .ActiveIdeas | .CountryLeaders | .Elections | .Exiles | .Focus => [field for field in facts.kit.HOLDING_READS]
-        .StabilityParts => facts.politics.stability_parts_reads()
-        .AdvisorModifiers | .CommandPower | .Feed | .GovernmentChanges | .IdeaCategories | .IdeaNames | .Ideas | .Parties | .PowerBalance | .RulingParty | .Stability => []
-    }
-}
-fn politics_columns(dataset: facts.politics.PoliticsDataset) -> Option<facts.kit.ColumnLines> { if dataset == .Stability { .Some(facts.politics.stability_lines()) } else { .None } }
-/// The findings behind a dataset. Their cases in `Finding` come with the bodies of their sweeps: a sweep without one would stop everybody who
-/// asks for all findings of a run, the recorder above all.
-fn politics_findings(dataset: facts.politics.PoliticsDataset) -> Vec<Finding> {
-    match dataset {
-        // In this order, of `facts.politics`: `IdeaFound`, `FoundFeed`, `FocusFound`, `GovernmentFound`, `IdeaNamings`, `IdeaFound`, `RulingFound`.
-        .ActiveIdeas | .Feed | .Focus | .GovernmentChanges | .IdeaNames | .Ideas | .RulingParty => sys.missing()
-        .AdvisorModifiers | .CommandPower | .CountryLeaders | .Elections | .Exiles | .IdeaCategories | .Parties | .PowerBalance | .Stability | .StabilityParts => []
-    }
-}
-fn politics_begins(dataset: facts.politics.PoliticsDataset, from: i32) -> Brought {
-    match dataset {
-        .ActiveIdeas => .Politics(Box.new(facts.politics.PoliticsEntry.Ideas(Box.new(facts.politics.IdeaEntry.nothing(from)))))
-        .Focus => .Politics(Box.new(facts.politics.PoliticsEntry.Focus(Box.new(facts.politics.FocusEntry.nothing(from)))))
-        .IdeaNames => .Politics(Box.new(facts.politics.PoliticsEntry.IdeaNames(Box.new(facts.politics.IdeaNamesEntry.nothing()))))
-        _ => .Nothing
-    }
-}
-/// What the runs before had, for the three datasets that take something along. It is made of their findings, so this waits for them.
-fn politics_handed_on(dataset: facts.politics.PoliticsDataset) -> Option<Brought> {
-    match dataset {
-        .ActiveIdeas | .Focus | .IdeaNames => sys.missing()
-        .Feed => .Some(.Nothing)
-        _ => .None
-    }
-}
-fn politics_over_time(dataset: facts.politics.PoliticsDataset) -> OverTime {
-    match dataset {
-        .CommandPower => .Drawn(.Politics(Box.new(facts.politics.PoliticsDrawing.CommandPower(Box.new(facts.politics.CommandPowerDrawing {})))))
-        .Parties => .Drawn(.Politics(Box.new(facts.politics.PoliticsDrawing.Parties(Box.new(facts.politics.PartiesDrawing {})))))
-        .PowerBalance => .Drawn(.Politics(Box.new(facts.politics.PoliticsDrawing.PowerBalance(Box.new(facts.politics.PowerBalanceDrawing {})))))
-        .Stability => .Columns(Box.new(facts.politics.stability_lines()))
-        _ => .Never
-    }
-}
-
-/// The answer of a dataset for some rows at an hour.
-fn politics_answer(tables: facts.kit.Tables, ask: Ask, dataset: facts.politics.PoliticsDataset) -> facts.kit.Answer needs { facts.kit.Content } {
-    match dataset {
-        .AdvisorModifiers => facts.politics.advisor_modifiers(tables, ask.at, ask.which)
-        .CommandPower => drawn_rows(tables, ask)
-        .CountryLeaders => facts.politics.country_leaders(tables, ask.at)
-        .Elections => facts.politics.elections(tables, ask.at)
-        .Exiles => facts.politics.exiles(tables, ask.at)
-        .IdeaCategories => facts.politics.idea_categories(ask.at)
-        .Parties => facts.politics.parties(tables, ask.at)
-        .PowerBalance => facts.politics.power_balance(tables, ask.at)
-        .Stability => column_rows(tables, ask)
-        .StabilityParts => facts.politics.stability_parts(tables, ask.at, ask.which)
-        // `active_ideas`, `focus` and `idea_names`: they take their findings and entries, whose cases come with the sweeps.
-        .ActiveIdeas | .Focus | .IdeaNames => sys.missing()
-        // Logs are asked for their pages, histories for their spans.
-        .Feed | .GovernmentChanges | .Ideas | .RulingParty => not_ready(ask)
-    }
-}
-fn politics_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32], dataset: facts.politics.PoliticsDataset) -> facts.kit.Names needs { facts.kit.Content } {
-    match dataset {
-        .ActiveIdeas => facts.politics.active_ideas_names(tables, answer, rows)
-        .AdvisorModifiers => facts.politics.advisor_modifiers_names(tables, answer, rows)
-        .CountryLeaders => facts.politics.country_leaders_names(tables, answer, rows)
-        .Focus => facts.politics.focus_names(answer, rows)
-        .GovernmentChanges => facts.politics.government_changes_names(answer, rows)
-        .IdeaCategories => facts.politics.idea_categories_names(answer, rows)
-        .IdeaNames => facts.politics.idea_names_names(answer, rows)
-        .Parties => facts.politics.parties_names(answer, rows)
-        .PowerBalance => facts.politics.power_balance_names(answer, rows)
-        .StabilityParts => facts.politics.stability_parts_names(tables, answer, rows)
-        .CommandPower | .Ideas | .RulingParty | .Stability => facts.kit.Names.of(0, 0)
-        // `Feed`: `facts.politics.put_feed_names` for each row, with the finding that its ids name, which `names` does not have yet. `Elections`,
-        // `Exiles`: names, flags and colours of countries are F3's.
-        .Elections | .Exiles | .Feed => sys.missing()
-    }
-}
-fn politics_keys(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32], dataset: facts.politics.PoliticsDataset) -> Vec<str> {
-    match dataset {
-        .ActiveIdeas => { let holding = facts.kit.Holding.at(tables); [facts.politics.active_ideas_key(holding, answer, row.to_u64()) for row in rows] }
-        .AdvisorModifiers => [facts.politics.advisor_modifiers_key(answer, row.to_u64()) for row in rows]
-        .CommandPower | .Stability => [slot_key(answer, row.to_u64()) for row in rows]
-        .Focus => { let holding = facts.kit.Holding.at(tables); [facts.politics.focus_key(holding, answer, row.to_u64()) for row in rows] }
-        .IdeaCategories => [facts.politics.idea_categories_key(answer, row.to_u64()) for row in rows]
-        .IdeaNames => [facts.politics.idea_names_key(answer, row.to_u64()) for row in rows]
-        .Parties => [facts.politics.parties_key(answer, row.to_u64()) for row in rows]
-        .PowerBalance => [facts.politics.power_balance_key(answer, row.to_u64()) for row in rows]
-        .StabilityParts => [facts.politics.stability_parts_key(tables, answer, row.to_u64()) for row in rows]
-        // `GER#1`, spelled by F3 for every dataset of countries.
-        .CountryLeaders | .Elections | .Exiles => sys.missing()
-        .Feed | .GovernmentChanges | .Ideas | .RulingParty => []
     }
 }

@@ -310,7 +310,7 @@ struct PaceStart { country: u32, gain: Option<i64>, since: i32, steady: bool }
 /// of its run. `lists`: those that the run found no other for.
 pub struct FocusEntry { dates: Vec<Option<i32>>, starts: Vec<PaceStart>, lists: Vec<ListBefore> }
 /// A line that begins with a run: what is completed in the first list is dated by it. `next`: what was found in that run.
-pub fn FocusEntry.first(from: i32, next: Option<view FocusFound>) -> FocusEntry { if next is .Some(found) { entry_of(from, true, [], [], found) } else { FocusEntry { dates: [], starts: [], lists: [] } } }
+pub fn FocusEntry.first(from: i32, next: Option<view FocusFound>) -> FocusEntry { if next is .Some(found) { focus_entry_of(from, true, [], [], found) } else { FocusEntry { dates: [], starts: [], lists: [] } } }
 /// What the next run takes over. `found`: of the run that is left. `next`: of the one that goes on.
 pub fn FocusEntry.handed_on(entry: FocusEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: FocusFound, next: Option<view FocusFound>) -> FocusEntry {
     let hour = over.at.hour
@@ -332,10 +332,10 @@ pub fn FocusEntry.handed_on(entry: FocusEntry, tables: facts.kit.Tables, over: f
             paces.push(PaceBefore { country, focus: std.bytes.of_str(word), progress, gain, since })
         }
     }
-    if next is .Some(into) { entry_of(over.from, false, lists, paces, into) } else { FocusEntry { dates: [], starts: [], lists } }
+    if next is .Some(into) { focus_entry_of(over.from, false, lists, paces, into) } else { FocusEntry { dates: [], starts: [], lists } }
 }
 /// `lists`, `paces`: by country. `found`: of the run that begins with them.
-priv fn entry_of(from: i32, opening: bool, lists: [ListBefore], paces: [PaceBefore], found: FocusFound) -> FocusEntry {
+priv fn focus_entry_of(from: i32, opening: bool, lists: [ListBefore], paces: [PaceBefore], found: FocusFound) -> FocusEntry {
     let lit = first_lit(found.unread, from)
     let dates: Vec<Option<i32>> = []
     let at: u64 = 0

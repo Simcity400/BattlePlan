@@ -76,7 +76,7 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
             for at in 0..sweeps.len() {
                 past.turn_to(at)
                 sweeps[at].hour(mut past)
-                next = std.num.min(next, std.num.max(sweeps[at].wake(), hour.saturating_add(1)))
+                next = std.num.min(next, std.num.max(facts.sweep.Sweep.wake(sweeps[at]), hour.saturating_add(1)))
                 remembered = std.num.min(remembered, sweeps[at].remembers())
             }
             past.forget(remembered)

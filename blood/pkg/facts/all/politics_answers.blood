@@ -1,0 +1,340 @@
+/// What `facts.all` has to know of the political datasets: one function for each of its questions, so that every shared list has one line for
+/// all sixteen. Names of the four that have cases of their own, and pages of the feed by moments, stand here as well.
+namespace facts.all
+
+fn every_politics() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.EventChoices, .Decisions, .Feed]
+    for currency in [facts.politics.Currency.Political, .Command] { all.push(.PowerSpending { currency }) }
+    for own in [
+        facts.politics.PoliticsDataset.ActiveIdeas, .AdvisorModifiers, .CommandPower, .CountryLeaders, .Elections, .Exiles, .Focus, .GovernmentChanges, .IdeaCategories, .IdeaNames, .Ideas, .Parties, .PowerBalance
+        .RulingParty, .Stability, .StabilityParts
+    ] { all.push(.Politics(own)) }
+    all
+}
+
+/// Whose row has this key. Those of logs, histories and of what no country holds belong to nobody.
+fn politics_country_of(dataset: facts.politics.PoliticsDataset, key: facts.kit.RowKey) -> Option<u32> {
+    match dataset {
+        .ActiveIdeas | .CommandPower | .CountryLeaders | .Elections | .Exiles | .Focus | .Stability | .StabilityParts => .Some(key.high.to_u32())
+        .AdvisorModifiers | .GovernmentChanges | .IdeaCategories | .IdeaNames | .Ideas | .Parties | .PowerBalance | .RulingParty => .None
+    }
+}
+fn politics_desk_parts(dataset: facts.politics.PoliticsDataset) -> Vec<facts.shared.DeskPart> {
+    match dataset {
+        .ActiveIdeas | .CountryLeaders | .Elections | .Exiles | .Focus | .PowerBalance => [.Holding, .Vacant]
+        .AdvisorModifiers => [.Modifiers]
+        .CommandPower | .GovernmentChanges | .IdeaCategories | .IdeaNames | .Ideas | .Parties | .RulingParty | .Stability | .StabilityParts => []
+    }
+}
+fn politics_reads(dataset: facts.politics.PoliticsDataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .ActiveIdeas => facts.politics.active_ideas_reads()
+        .AdvisorModifiers => facts.politics.advisor_modifiers_reads()
+        .CommandPower => facts.politics.command_power_reads()
+        .CountryLeaders => facts.politics.country_leaders_reads()
+        .Elections => facts.politics.elections_reads()
+        .Exiles => facts.politics.exiles_reads()
+        .Focus => facts.politics.focus_reads()
+        .Parties => facts.politics.parties_reads()
+        .PowerBalance => facts.politics.power_balance_reads()
+        .Stability => facts.politics.stability_lines().reads()
+        .StabilityParts => facts.politics.stability_parts_reads()
+        // Their findings, or the game's files, hold everything that a page shows.
+        .GovernmentChanges | .IdeaCategories | .IdeaNames | .Ideas | .RulingParty => []
+    }
+}
+/// What names need beside the desk.
+fn politics_name_reads(dataset: facts.politics.PoliticsDataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .ActiveIdeas => facts.politics.active_ideas_name_reads()
+        .CountryLeaders => facts.politics.country_leaders_name_reads()
+        .StabilityParts => facts.politics.stability_parts_name_reads()
+        _ => []
+    }
+}
+/// Keys are spelled from the desk, those of parts from the answer.
+fn politics_key_reads(_dataset: facts.politics.PoliticsDataset) -> Vec<facts.kit.Field> { [] }
+fn politics_only(dataset: facts.politics.PoliticsDataset) -> Vec<facts.kit.KeyRange> { if dataset == .Exiles { facts.politics.exiles_only() } else { [] } }
+fn politics_columns(dataset: facts.politics.PoliticsDataset) -> Option<facts.kit.ColumnLines> { if dataset == .Stability { .Some(facts.politics.stability_lines()) } else { .None } }
+/// The findings behind a dataset.
+fn politics_findings(dataset: facts.politics.PoliticsDataset) -> Vec<Finding> {
+    match dataset {
+        .ActiveIdeas | .Ideas => [.Ideas]
+        .Focus => [.Focuses]
+        .GovernmentChanges => [.GovernmentChanges]
+        .IdeaNames => [.IdeaNames]
+        .RulingParty => [.RulingParty]
+        .AdvisorModifiers | .CommandPower | .CountryLeaders | .Elections | .Exiles | .IdeaCategories | .Parties | .PowerBalance | .Stability | .StabilityParts => []
+    }
+}
+
+/// The focuses that were found in a run, if they were asked for.
+priv fn focuses_of(found: [Found], run: u32) -> Option<view facts.politics.FocusFound> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].focuses is .Some(own) { .Some(own) } else { .None }
+}
+priv fn ideas_of(found: [Found], run: u32) -> Option<view facts.politics.IdeaFound> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].ideas is .Some(own) { .Some(own) } else { .None }
+}
+priv fn feed_of(found: [Found], run: u32) -> Option<view facts.politics.FoundFeed> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].feed is .Some(own) { .Some(own) } else { .None }
+}
+
+/// What a line has in a run into which nothing goes, for the three datasets that take something along.
+fn politics_begins(dataset: facts.politics.PoliticsDataset, run: u32, from: i32, found: [Found]) -> Brought needs { facts.kit.Content } {
+    match dataset {
+        .ActiveIdeas => .Politics(Box.new(facts.politics.PoliticsEntry.Ideas(Box.new(facts.politics.IdeaEntry.nothing(from)))))
+        .Focus => .Politics(Box.new(facts.politics.PoliticsEntry.Focus(Box.new(facts.politics.FocusEntry.first(from, focuses_of(found, run))))))
+        .IdeaNames => .Politics(Box.new(facts.politics.PoliticsEntry.IdeaNames(Box.new(facts.politics.IdeaNamesEntry.first(run, from, found)))))
+        _ => .Nothing
+    }
+}
+/// What those three take into the run `into`, or nothing when a finding that it rests on is not there.
+fn politics_handed_on(dataset: facts.politics.PoliticsDataset, tables: facts.kit.Tables, over: facts.kit.Handover, into: u32, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
+    let .Politics(held) = before else { return .None }
+    let next: facts.politics.PoliticsEntry = match held.view() {
+        .Ideas(entry) => {
+            let .Some(own) = ideas_of(found, over.at.run) else { return .None }
+            facts.politics.PoliticsEntry.Ideas(Box.new(entry.view().handed_on(over, own)))
+        }
+        .Focus(entry) => {
+            let .Some(own) = focuses_of(found, over.at.run) else { return .None }
+            facts.politics.PoliticsEntry.Focus(Box.new(entry.view().handed_on(tables, over, own, focuses_of(found, into))))
+        }
+        .IdeaNames(entry) => facts.politics.PoliticsEntry.IdeaNames(Box.new(entry.view().handed_on(over, into, found)))
+    }
+    let _ = dataset
+    .Some(.Politics(Box.new(move next)))
+}
+fn politics_over_time(dataset: facts.politics.PoliticsDataset) -> OverTime {
+    match dataset {
+        .CommandPower => .Drawn(.Politics(Box.new(facts.politics.PoliticsDrawing.CommandPower(Box.new(facts.politics.CommandPowerDrawing.new())))))
+        .Parties => .Drawn(.Politics(Box.new(facts.politics.PoliticsDrawing.Parties(Box.new(facts.politics.PartiesDrawing.new())))))
+        .PowerBalance => .Drawn(.Politics(Box.new(facts.politics.PoliticsDrawing.PowerBalance(Box.new(facts.politics.PowerBalanceDrawing.new())))))
+        .Stability => .Columns(Box.new(facts.politics.stability_lines()))
+        _ => .Never
+    }
+}
+/// The spans of the two histories. Those of ruling parties get the Rust app's numbers of parties here.
+fn politics_span_rows(dataset: facts.politics.PoliticsDataset, found: Found) -> Option<facts.kit.SpanRows> needs { facts.kit.Content } {
+    match dataset {
+        .Ideas => if found.ideas is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .RulingParty => if found.ruling is .Some(own) { .Some(own.numbered()) } else { .None }
+        _ => .None
+    }
+}
+/// The key of a line as agents and saved pages read it. Only lines of parties have another one here (`party_line`): `rows` are those of
+/// `politics.parties` at the hour.
+pub fn printed_line(dataset: Dataset, key: u64, rows: facts.kit.Answer) -> u64 {
+    if dataset != .Politics(.Parties) { return key }
+    if facts.politics.party_row(rows, key) is .Some(row) { ((key >> 32) << 32) | rows.keys[row].low } else { key }
+}
+
+/// The answer of a dataset for some rows at an hour.
+fn politics_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entry: Entry, ask: Ask, dataset: facts.politics.PoliticsDataset) -> facts.kit.Answer needs { facts.kit.Content } {
+    match dataset {
+        .ActiveIdeas => {
+            let .Politics(held) = entry.brought else { return not_ready(ask) }
+            let .Ideas(brought) = held.view() else { return not_ready(ask) }
+            let .Some(own) = ideas_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.politics.active_ideas(tables, desk, ask.at, own, brought.view(), ask.which)
+        }
+        .Focus => {
+            let .Politics(held) = entry.brought else { return not_ready(ask) }
+            let .Focus(brought) = held.view() else { return not_ready(ask) }
+            let .Some(own) = focuses_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.politics.focus(tables, desk, ask.at, own, brought.view(), ask.which)
+        }
+        .IdeaNames => {
+            let .Politics(held) = entry.brought else { return not_ready(ask) }
+            let .IdeaNames(brought) = held.view() else { return not_ready(ask) }
+            facts.politics.idea_names(ask.at, brought.view())
+        }
+        .AdvisorModifiers => facts.politics.advisor_modifiers(tables, desk, ask.at, ask.which)
+        .CommandPower => drawn_rows(tables, found, entry, ask)
+        .CountryLeaders => facts.politics.country_leaders(tables, desk, ask.at)
+        .Elections => facts.politics.elections(tables, desk, ask.at)
+        .Exiles => facts.politics.exiles(tables, desk, ask.at)
+        .IdeaCategories => facts.politics.idea_categories(ask.at)
+        .Parties => facts.politics.parties(tables, ask.at)
+        .PowerBalance => facts.politics.power_balance(tables, desk, ask.at)
+        .Stability => column_rows(tables, ask)
+        .StabilityParts => facts.politics.stability_parts(tables, ask.at, ask.which)
+        // Logs are asked for their pages, histories for their spans.
+        .GovernmentChanges | .Ideas | .RulingParty => not_ready(ask)
+    }
+}
+fn politics_names(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], answer: facts.kit.Answer, rows: [u32], dataset: facts.politics.PoliticsDataset) -> facts.kit.Names needs { facts.kit.Content } {
+    match dataset {
+        .ActiveIdeas => facts.politics.active_ideas_names(tables, answer, rows)
+        .AdvisorModifiers => facts.politics.advisor_modifiers_names(desk, answer, rows)
+        .CountryLeaders => facts.politics.country_leaders_names(tables, desk, answer, rows)
+        .Elections => facts.politics.elections_names(desk, answer, rows)
+        .Exiles => facts.politics.exiles_names(desk, answer, rows)
+        .Focus => facts.politics.focus_names(answer, rows)
+        .GovernmentChanges => facts.politics.government_changes_names(answer, rows)
+        .IdeaCategories => facts.politics.idea_categories_names(answer, rows)
+        .IdeaNames => facts.politics.idea_names_names(found, answer, rows)
+        .Parties => facts.politics.parties_names(answer, rows)
+        .PowerBalance => facts.politics.power_balance_names(answer, rows)
+        .StabilityParts => facts.politics.stability_parts_names(tables, answer, rows)
+        .CommandPower | .Ideas | .RulingParty | .Stability => facts.kit.Names.of(0, 0)
+    }
+}
+fn politics_keys(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32], dataset: facts.politics.PoliticsDataset) -> Vec<str> {
+    match dataset {
+        .ActiveIdeas => [facts.politics.active_ideas_key(desk.holding(), answer, row.to_u64()) for row in rows]
+        .AdvisorModifiers => [facts.politics.advisor_modifiers_key(answer, row.to_u64()) for row in rows]
+        .CommandPower | .Stability => [slot_key(answer, row.to_u64()) for row in rows]
+        .CountryLeaders | .Elections | .Exiles => [facts.shared.country_key(desk.holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
+        .Focus => [facts.politics.focus_key(desk.holding(), answer, row.to_u64()) for row in rows]
+        .IdeaCategories => [facts.politics.idea_categories_key(answer, row.to_u64()) for row in rows]
+        .IdeaNames => [facts.politics.idea_names_key(answer, row.to_u64()) for row in rows]
+        .Parties => [facts.politics.parties_key(answer, row.to_u64()) for row in rows]
+        .PowerBalance => [facts.politics.power_balance_key(answer, row.to_u64()) for row in rows]
+        .StabilityParts => [facts.politics.stability_parts_key(answer, row.to_u64()) for row in rows]
+        .GovernmentChanges | .Ideas | .RulingParty => []
+    }
+}
+
+/// The names of `politics.power-spending`, `politics.event-choices`, `politics.decisions` and `politics.feed`. Each row says in which run it
+/// was called so, and gets the finding of that run.
+fn spending_names(desk: facts.shared.Desk, found: [Found], answer: facts.kit.Answer, rows: [u32], currency: facts.politics.Currency) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(5, 1, 1, 0)
+    for row in rows {
+        let run = facts.politics.spending_run(answer, row.to_u64())
+        facts.politics.put_spending_names(desk, answer, row.to_u64(), if run is .Some(own) { spending_of(found, own) } else { .None }, currency, mut names)
+    }
+    names
+}
+fn choice_names(found: [Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(6, 1)
+    for row in rows { facts.politics.put_choice_names(answer, row.to_u64(), if facts.politics.choice_run(answer, row.to_u64()) is .Some(run) { choices_of(found, run) } else { .None }, mut names) }
+    names
+}
+priv fn choices_of(found: [Found], run: u32) -> Option<view facts.politics.ChoiceEvents> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].choices is .Some(own) { .Some(own) } else { .None }
+}
+fn decision_names(found: [Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(5, 1)
+    for row in rows { facts.politics.put_decision_names(answer, row.to_u64(), if facts.politics.decision_look(answer, row.to_u64()) is .Some((run, _)) { decisions_of(found, run) } else { .None }, mut names) }
+    names
+}
+priv fn decisions_of(found: [Found], run: u32) -> Option<view facts.politics.FoundDecisions> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].decisions is .Some(own) { .Some(own) } else { .None }
+}
+fn feed_names(desk: facts.shared.Desk, found: [Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(3, 1)
+    for row in rows {
+        let (_, run) = facts.politics.feed_word(answer, row.to_u64())
+        facts.politics.put_feed_names(answer, row.to_u64(), feed_of(found, run), desk.words(), mut names)
+    }
+    names
+}
+
+/// The marks of all rows of the feed that a line has, as they came and changed. `places`: where the runs of the line stand among the findings.
+/// `chosen`: only rows that are found under one of these values of the filter's column, from the hour on in which they are.
+fn feed_marks(found: [Found], places: [u64], runs: [facts.kit.RunHours], chosen: Option<facts.kit.Filter>) -> Vec<facts.politics.FeedMark> needs { facts.kit.Content } {
+    let marks: Vec<facts.politics.FeedMark> = []
+    if runs.is_empty() { return marks }
+    let known = facts.politics.EventsKnown.new()
+    // By the run's place and the row: where its last mark stands, one more than the place.
+    let last: Map<(u32, u32), u64> = Map.new()
+    for run in 0..runs.len() {
+        let .Some(own) = found[places[run]].feed else { continue }
+        for row in 0..own.rows.len() {
+            let born = own.log.born[row].hour
+            if born < runs[run].first || born > runs[run].last { continue }
+            let at = (run.to_u32(), row.to_u32())
+            let made = facts.politics.feed_mark(own, own.rows[row], at, born, feed_date(found, places, run, own, own.rows[row]), runs[0].first, mut known)
+            if made is .Some(mark) { marks.push(mark); last.insert(at, marks.len()) }
+        }
+        // What this run found out about rows of its own and of the runs before.
+        for at in 0..own.log.amended.len() {
+            let change = own.log.amended[at]
+            if change.hour < runs[run].first || change.hour > runs[run].last { continue }
+            let .Some(of) = runs.find_index({ held => held.run == change.run }) else { continue }
+            let row = (of.to_u32(), change.row)
+            if last.remove(row) is .Some(place) { marks[place - 1].gone = change.hour }
+            let made = facts.politics.feed_mark(own, own.changes[at], row, change.hour, feed_date(found, places, of, own, own.changes[at]), runs[0].first, mut known)
+            if made is .Some(mark) { marks.push(mark); last.insert(row, marks.len()) }
+        }
+    }
+    let .Some(filter) = chosen else { return marks }
+    let since = chosen_since(found, places, runs, filter)
+    let left: Vec<facts.politics.FeedMark> = []
+    for mark in marks {
+        let .Some(from) = since.get_cloned((mark.run, mark.row)) else { continue }
+        let own = mark
+        own.born = std.num.max(own.born, from)
+        if own.born < own.gone { left.push(own) }
+    }
+    left
+}
+/// The hour of an event. A guarantee from before its run is dated by what the runs before know of the tags at its start.
+priv fn feed_date(found: [Found], places: [u64], run: u64, own: facts.politics.FoundFeed, row: facts.politics.FeedRow) -> i32 {
+    let .Some(at) = row.guarantee else { return row.date }
+    let told = own.guarantees[at.to_u64()]
+    let tags: [Option<str>; 2] = [.None, .None]
+    for place in 0..=run {
+        let .Some(known) = found[places[place]].feed else { continue }
+        if told.actor is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[0] = .Some(tag) }
+        if told.target is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[1] = .Some(tag) }
+    }
+    own.guarantee_hour(told, tags)
+}
+/// By the run's place and the row: the first hour in which it is found under a value of the filter.
+priv fn chosen_since(found: [Found], places: [u64], runs: [facts.kit.RunHours], filter: facts.kit.Filter) -> Map<(u32, u32), i32> {
+    let since: Map<(u32, u32), i32> = Map.new()
+    for run in 0..runs.len() {
+        let .Some(own) = found[places[run]].feed else { continue }
+        for held in own.log.chosen { if held.column == filter.column.to_u32() && filter.holds(held.value) { note_since(mut since, (run.to_u32(), held.row), held.since) } }
+        for held in own.log.chosen_before {
+            if held.column != filter.column.to_u32() || !filter.holds(held.value) || held.since < runs[run].first || held.since > runs[run].last { continue }
+            if runs.find_index({ of => of.run == held.run }) is .Some(of) { note_since(mut since, (of.to_u32(), held.row), held.since) }
+        }
+    }
+    since
+}
+priv fn note_since(mut since: Map<(u32, u32), i32>, row: (u32, u32), hour: i32) {
+    let before = since.get_cloned(row) ?? std.i32.MAX
+    if hour < before { since.insert(row, hour) }
+}
+
+/// The rows that a page of the feed shows: `ask.limit` moments behind the newest `ask.offset`, with all their rows, the oldest first, and how
+/// many moments there are. `runs`: of the whole line, not only up to the hour. `kept`: the moments of this line for these kinds, this
+/// filter and these words; a page through time asks them alone. A page that looks for words keeps them for its hour only.
+///
+///     let (rows, total) = feed_page_rows(found, places, runs, ask, hour, mut given.moments)
+pub fn feed_page_rows(found: [Found], places: [u64], runs: [facts.kit.RunHours], ask: facts.kit.PageAsk, hour: i32, words: facts.shared.Words, mut kept: Option<facts.politics.FeedMoments>) -> (Vec<facts.politics.MomentRow>, u64) needs { facts.kit.Content } {
+    if kept is .None || !ask.sift.is_plain() {
+        let marks = feed_marks(found, places, runs, ask.filter)
+        if !ask.sift.is_plain() {
+            let admitted = feed_rows_with(found, places, runs, ask, hour, words)
+            marks = [mark for mark in marks if admitted.contains((mark.run, mark.row))]
+        }
+        kept = .Some(facts.politics.FeedMoments.of(marks, facts.politics.FeedKinds { bits: ask.moments ?? facts.politics.FeedKinds.usual().bits }))
+    }
+    if kept is .Some(moments) { (moments.page(hour, ask.offset, ask.limit), moments.total(hour)) } else { ([], 0) }
+}
+/// The rows of the feed at an hour that have what is looked for.
+priv fn feed_rows_with(found: [Found], places: [u64], runs: [facts.kit.RunHours], ask: facts.kit.PageAsk, hour: i32, words: facts.shared.Words) -> Set<(u32, u32)> needs { facts.kit.Content } {
+    let own: Vec<facts.kit.RunHours> = [run for run in runs if run.first <= hour]
+    let admitted: Set<(u32, u32)> = Set.new()
+    if own.is_empty() { return admitted }
+    let source = FoundLog { dataset: .Feed, found, places }
+    let all = facts.kit.every_row(source, own, record.file.RunHour { run: own[own.len() - 1].run, hour }, ask.filter, Dataset.Feed.decimals(), Dataset.Feed.sift_columns())
+    let names = facts.kit.Names.of(3, 1)
+    for row in all.cells.places {
+        let (_, run) = facts.politics.feed_word(all.cells.answer, row.to_u64())
+        facts.politics.put_feed_names(all.cells.answer, row.to_u64(), feed_of(found, run), words, mut names)
+    }
+    all.cells.names = .Some(names)
+    let (_, rows) = facts.kit.sift_rows(all.cells, ask.sift, 0, std.u64.MAX)
+    for (_, row) in rows { let _ = admitted.insert((all.rows[row].run.to_u32(), all.rows[row].row)) }
+    admitted
+}

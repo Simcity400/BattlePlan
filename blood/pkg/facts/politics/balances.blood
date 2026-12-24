@@ -18,7 +18,7 @@ pub struct CommandPowerDrawing { placing: Placing }
 pub fn CommandPowerDrawing.new() -> CommandPowerDrawing { CommandPowerDrawing { placing: Placing.nobody() } }
 impl facts.sweep.Drawing for CommandPowerDrawing {
     fn looks_at(_drawing: CommandPowerDrawing) -> Vec<facts.kit.Field> { command_power_reads() }
-    fn put_lines(mut drawing: CommandPowerDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: CommandPowerDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
         let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS)
         if are_others { drawing.placing = Placing.of(holders) }
@@ -192,7 +192,7 @@ pub fn power_balance_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.N
         names.paints[0].push(.None)
         let at = row.to_u64() * BALANCE_IDS
         let .Some(token) = word_in(answer, at) else {
-            names.texts[BALANCE_NAME].push(.Some(text_missing(if number_in(answer, at + 1) == .Some(0) { BALANCE_NO_NAME } else { BALANCES_ALIKE })))
+            names.texts[BALANCE_NAME].push(.Some(text_missing(if id_in(answer, at + 1) == .Some(0) { BALANCE_NO_NAME } else { BALANCES_ALIKE })))
             for text in BALANCE_WORD..=BALANCE_RANGES { names.texts[text].push(.None) }
             continue
         }
@@ -274,7 +274,7 @@ pub struct PowerBalanceDrawing { pairs: Vec<(u32, u32)> }
 pub fn PowerBalanceDrawing.new() -> PowerBalanceDrawing { PowerBalanceDrawing { pairs: [] } }
 impl facts.sweep.Drawing for PowerBalanceDrawing {
     fn looks_at(_drawing: PowerBalanceDrawing) -> Vec<facts.kit.Field> { with_holders([BALANCE_VALUE, BALANCE_TOKEN, MEMBER]) }
-    fn put_lines(mut drawing: PowerBalanceDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: PowerBalanceDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS) || has_moved(past, facts.kit.POWER_BALANCE_MEMBERS)
         if are_others { drawing.pairs = balances_by_slot(Placing.at(past.tables), past.at(facts.kit.POWER_BALANCE_MEMBERS)) }
         if power_balance_refused(past.tables) is .Some(why) { out.blind(why.why); return }

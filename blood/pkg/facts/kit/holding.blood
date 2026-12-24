@@ -30,7 +30,8 @@ pub struct Holding {
 /// Who holds a slot.
 pub enum Holder { Nobody, One { tag: str, shared: bool }, Many(Vec<str>) }
 
-pub fn Holding.nobody() -> Holding { Holding { pairs: [], tags: std.BTreeMap.new(), refused: .None, unknown: .None, unresolved: .None } }
+fn Holding.nothing() -> Holding { Holding { pairs: [], tags: std.BTreeMap.new(), refused: .None, unknown: .None, unresolved: .None } }
+pub fn Holding.nobody() -> Holding { Holding.nothing() }
 pub fn Holding.at(tables: Tables) -> Holding {
     let holders: view TableAt = tables.at(TAG_HOLDERS)
     let names: view TableAt = tables.at(TAG_NAMES)

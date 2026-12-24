@@ -83,7 +83,7 @@ priv fn Naming.place_of(mut naming: Naming, row: NamedIdea) -> u64 {
 priv fn Naming.take(mut naming: Naming, own: IdeaNamings, event: NameEvent, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
     let place = naming.place_of(NamedIdea { tag: own.text_of(event.tag) ?? "", idea: event.idea, character: event.character })
     let holding = naming.by_idea.remove(event.idea) ?? []
-    if event.look == NOT_HELD {
+    if event.look == NO_LOOK {
         naming.now[place] = .None
         holding.retain { held => held != place }
         naming.by_idea.insert(event.idea, holding)
@@ -198,8 +198,8 @@ pub fn idea_names_names(found: [facts.all.Found], answer: facts.kit.Answer, rows
 }
 priv fn put_idea_name(found: [facts.all.Found], answer: facts.kit.Answer, row: u64, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let at = row * NAME_IDS
-    let (run, look, hour) = (number_in(answer, at) ?? 0, number_in(answer, at + 1) ?? 0, number_in(answer, at + 2) ?? 0)
-    let is_shared = number_in(answer, at + 3) == .Some(1)
+    let (run, look, hour) = (id_in(answer, at) ?? 0, id_in(answer, at + 1) ?? 0, id_in(answer, at + 2) ?? 0)
+    let is_shared = id_in(answer, at + 3) == .Some(1)
     let is_common = word_in(answer, at + 4) is .None
     let .Some(own) = namings_of(found, run.to_u32()) else { push_idea_look(shared_look(), .None, mut names); return }
     if is_shared && is_common { push_idea_look(shared_look(), .None, mut names); return }
@@ -211,7 +211,7 @@ priv fn put_idea_name(found: [facts.all.Found], answer: facts.kit.Answer, row: u
 pub fn idea_names_key(answer: facts.kit.Answer, row: u64) -> str {
     let idea = answer.keys[row].low.to_u32()
     let .Some(tag) = word_in(answer, row * NAME_IDS + 4) else { return "#$idea" }
-    if number_in(answer, row * NAME_IDS + 5) is .Some(character) { "$tag/$idea@$character" } else { "$tag/$idea" }
+    if id_in(answer, row * NAME_IDS + 5) is .Some(character) { "$tag/$idea@$character" } else { "$tag/$idea" }
 }
 /// The row that names an idea for a country: the one of the character who fills its seat, otherwise the country's, otherwise the one that
 /// stands for all. Three searches by halves at most.
@@ -226,7 +226,7 @@ priv fn row_with(names: facts.kit.Answer, tag: str, idea: u32, character: Option
     let (from, to) = (0u64, names.keys.len())
     while from < to {
         let middle = (from + to) / 2
-        let of: Option<u32> = if number_in(names, middle * NAME_IDS + 5) is .Some(id) { .Some(id.to_u32()) } else { .None }
+        let of: Option<u32> = if id_in(names, middle * NAME_IDS + 5) is .Some(id) { .Some(id.to_u32()) } else { .None }
         let row = NamedIdea { tag: word_in(names, middle * NAME_IDS + 4) ?? "", idea: names.keys[middle].low.to_u32(), character: of }
         match row_order(row, tag, idea, character) {
             .Less => from = middle + 1

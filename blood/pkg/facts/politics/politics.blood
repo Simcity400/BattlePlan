@@ -183,7 +183,7 @@ fn text_in_part(text: str, why: str) -> value.Value<value.Text> {
 /// The words of a text, or others where it has none.
 fn words_or(text: value.Value<value.Text>, other: str) -> str { if text.measured() is .Some(own) { own.text().clone() } else { other.clone() } }
 /// A sprite, with another picture for a game that lacks it.
-fn sprite_or(sprite: str, stand_in: str, short: str) -> facts.kit.Art { facts.kit.Art.sprite(sprite, short).standing_in(stand_in) }
+fn sprite_or(sprite: str, stand_in: str, short: str) -> value.Art { facts.shared.standing_in(facts.shared.sprite(sprite, short), stand_in) }
 
 /// A figure that is not there, for a reason.
 fn figure_or(units: Option<i64>, why: str) -> facts.kit.Figure { if units is .Some(own) { .Known(own) } else { facts.kit.Figure.missing(why) } }
@@ -193,4 +193,4 @@ fn push_word(mut answer: facts.kit.Answer, word: Option<str>) {
     let id: facts.kit.NameId = if word is .Some(text) { answer.word(text) } else { .Nothing }
     answer.ids.push(id)
 }
-fn number_in(answer: facts.kit.Answer, at: u64) -> Option<u64> { if answer.ids[at] is .Number(number) { .Some(number) } else { .None } }
+fn id_in(answer: facts.kit.Answer, at: u64) -> Option<u64> { if answer.ids[at] is .Number(number) { .Some(number) } else { .None } }

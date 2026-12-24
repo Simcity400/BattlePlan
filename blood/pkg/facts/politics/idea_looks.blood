@@ -37,7 +37,7 @@ pub const IDEA_DESCRIPTION: u64 = 6
 /// `scripted`: the name follows from the state of the world at the hour.
 @derive(Eq)
 struct IdeaLook {
-    name: value.Value<value.Text>, kind: value.Value<value.Text>, category: value.Value<value.Text>, slot: value.Value<value.Text>, art: Option<facts.kit.Art>
+    name: value.Value<value.Text>, kind: value.Value<value.Text>, category: value.Value<value.Text>, slot: value.Value<value.Text>, art: Option<value.Art>
     category_key: value.Value<value.Text>, slot_key: value.Value<value.Text>, scripted: bool
 }
 /// `description`: apart from the rest, because it is long and no two looks of an idea differ by it.
@@ -117,11 +117,11 @@ fn is_hidden_idea(token: str, seat: Option<str>) -> bool needs { facts.kit.Conte
     let slot: str = if seat is .Some(own) { own } else if facts.kit.Content.idea(token) is .Ok(.Some(idea)) { idea.slot } else { return false }
     if facts.kit.Content.idea_category_info(slot) is .Ok(.Some(category)) { category.hidden } else { false }
 }
-priv fn idea_art(token: str, character: Option<str>, country: Option<CountryLook>, short: str) -> facts.kit.Art needs { facts.kit.Content } {
+priv fn idea_art(token: str, character: Option<str>, country: Option<CountryLook>, short: str) -> value.Art needs { facts.kit.Content } {
     let tag: Option<str> = if country is .Some(own) { .Some(own.tag) } else { .None }
     match facts.kit.Content.idea_icon(token, character, tag) {
-        .Ok(.Some(asset)) => facts.shared.asset_picture(asset, short).standing_in(facts.shared.IDEA_UNKNOWN)
-        .Ok(.None) => facts.kit.Art.sprite(facts.shared.IDEA_UNKNOWN, short)
+        .Ok(.Some(asset)) => facts.shared.standing_in(facts.shared.asset_picture(asset, short), facts.shared.IDEA_UNKNOWN)
+        .Ok(.None) => facts.shared.sprite(facts.shared.IDEA_UNKNOWN, short)
         .Err(why) => facts.shared.picture_missing(facts.shared.IDEA_UNKNOWN, short, why)
     }
 }
@@ -133,7 +133,7 @@ fn idea_look(token: str, seat: Option<str>, seen: AdvisorSeen, country: Option<C
         .Ok(.Some(own)) => own
         .Ok(.None) => {
             let why = text_missing(NOT_IN_CONTENT)
-            return IdeaLook { name: facts.kit.text_of(token), kind: why, category: why.clone(), slot: why.clone(), art: .Some(facts.kit.Art.sprite(facts.shared.IDEA_UNKNOWN, token)), category_key: why.clone(), slot_key: why.clone(), scripted: false }
+            return IdeaLook { name: facts.kit.text_of(token), kind: why, category: why.clone(), slot: why.clone(), art: .Some(facts.shared.sprite(facts.shared.IDEA_UNKNOWN, token)), category_key: why.clone(), slot_key: why.clone(), scripted: false }
         }
         .Err(refusal) => {
             let why = text_missing(refusal)
@@ -207,7 +207,7 @@ pub const CATEGORY_CHARACTER: u64 = 0
 pub const CATEGORY_SEATS: u64 = 1
 pub const CATEGORY_ORDER: u64 = 2
 /// The texts: the category's name, on a slot's row the category's word, the slot's word, its name, and a note where the app names it.
-pub const CATEGORY_NAME: u64 = 0
+pub const CATEGORY_TITLE: u64 = 0
 pub const CATEGORY_PARENT: u64 = 1
 pub const CATEGORY_SLOT_WORD: u64 = 2
 pub const CATEGORY_SLOT_NAME: u64 = 3
@@ -248,7 +248,7 @@ pub fn idea_categories_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit
     for row in rows {
         let category = word_in(answer, row.to_u64() * CATEGORY_IDS) ?? ""
         if word_in(answer, row.to_u64() * CATEGORY_IDS + 1) is .Some(slot) {
-            names.texts[CATEGORY_NAME].push(.None)
+            names.texts[CATEGORY_TITLE].push(.None)
             names.texts[CATEGORY_PARENT].push(.Some(plain(category)))
             names.texts[CATEGORY_SLOT_WORD].push(.Some(plain(slot)))
             names.texts[CATEGORY_SLOT_NAME].push(.Some(facts.kit.text_of(slot)))
@@ -256,7 +256,7 @@ pub fn idea_categories_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit
             continue
         }
         let group = facts.shared.grouping(category, .None)
-        names.texts[CATEGORY_NAME].push(.Some(group.name))
+        names.texts[CATEGORY_TITLE].push(.Some(group.name))
         for text in CATEGORY_PARENT..=CATEGORY_SLOT_NAME { names.texts[text].push(.None) }
         names.texts[CATEGORY_NOTE].push(.Some(group.note))
     }

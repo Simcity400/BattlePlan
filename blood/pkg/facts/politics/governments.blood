@@ -318,11 +318,11 @@ pub fn exiles_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u3
     for row in rows {
         let at = row.to_u64() * EXILE_IDS
         facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, .FIRST, mut names)
-        if number_in(answer, at + 1) is .Some(slot) {
+        if id_in(answer, at + 1) is .Some(slot) {
             facts.shared.name_country(desk, .Some(slot.to_u32()), answer.at.hour, facts.shared.CountrySpots { name: .Some(EXILE_HOST_TEXT), tag: .Some(EXILE_HOST_TAG_TEXT), paint: .None, art: .Some(EXILE_HOST_ART) }, mut names)
             continue
         }
-        names.texts[EXILE_HOST_TEXT].push(.Some(text_in_part("${number_in(answer, at + 2) ?? 0}", HOST_NO_IDENTITY)))
+        names.texts[EXILE_HOST_TEXT].push(.Some(text_in_part("${id_in(answer, at + 2) ?? 0}", HOST_NO_IDENTITY)))
         names.texts[EXILE_HOST_TAG_TEXT].push(.None)
         names.arts[EXILE_HOST_ART].push(.None)
     }

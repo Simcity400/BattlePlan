@@ -18,6 +18,11 @@ pub const NAMES_NO_ITEM: str = "This kind of event names no item"
 
 /// The guarantee of a row that is dated by what an earlier run knows, if it is one.
 pub fn FoundFeed.guarantee_of(found: FoundFeed, row: u32) -> Option<FeedGuarantee> { if found.rows[row.to_u64()].guarantee is .Some(place) { .Some(found.guarantees[place.to_u64()]) } else { .None } }
+/// The hour of a guarantee that began before the run did. `tags`: what both sides were called when it began, as the runs of the line know it.
+pub fn FoundFeed.guarantee_hour(found: FoundFeed, own: FeedGuarantee, tags: [Option<str>; 2]) -> i32 {
+    let then: [Option<str>; 2] = [if own.tags[0] is .Some(tag) { .Some(found.text(tag)) } else { .None }, if own.tags[1] is .Some(tag) { .Some(found.text(tag)) } else { .None }]
+    game.model.guarantees.guarantee_date(own.read, .Some(own.dated), then, tags).0
+}
 /// The one tag that a slot had at an hour of the run.
 pub fn FoundFeed.tag_text(found: FoundFeed, slot: u32, hour: i32) -> Option<str> { if tag_at(found.spans, slot, hour) is .Some(tag) { .Some(found.text(tag)) } else { .None } }
 priv fn FoundFeed.text(found: FoundFeed, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }

@@ -81,14 +81,14 @@ pub fn parties_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names n
         names.arts[0].push(.None)
         let at = row.to_u64() * PARTY_IDS
         let .Some(token) = word_in(answer, at) else {
-            names.texts[0].push(.Some(text_missing(if number_in(answer, at + 1) == .Some(0) { PARTY_NO_NAME } else { PARTY_SHARED })))
+            names.texts[0].push(.Some(text_missing(if id_in(answer, at + 1) == .Some(0) { PARTY_NO_NAME } else { PARTY_SHARED })))
             names.texts[1].push(.None)
             names.paints[0].push(.None)
             continue
         }
         if facts.kit.Content.ideology(token) is .Ok(.Some(ideology)) {
             names.texts[0].push(.Some(facts.kit.text_of(ideology.name_key)))
-            names.paints[0].push(if ideology.colour is .Ok(colour) { .Some(colour) } else { .None })
+            names.paints[0].push(if ideology.colour is .Ok(colour) { .Some(.Recorded(colour)) } else { .None })
         } else {
             names.texts[0].push(.Some(facts.kit.text_of(token)))
             names.paints[0].push(.None)
@@ -119,7 +119,7 @@ pub struct PartiesDrawing { placing: Placing, shown: Map<u32, Vec<u32>> }
 pub fn PartiesDrawing.new() -> PartiesDrawing { PartiesDrawing { placing: Placing.nobody(), shown: Map.new() } }
 impl facts.sweep.Drawing for PartiesDrawing {
     fn looks_at(_drawing: PartiesDrawing) -> Vec<facts.kit.Field> { parties_reads() }
-    fn put_lines(mut drawing: PartiesDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: PartiesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS)
         if are_others { drawing.placing = Placing.at(past.tables) }
         if parties_refused(past.tables) is .Some(why) {
