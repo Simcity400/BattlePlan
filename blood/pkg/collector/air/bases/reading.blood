@@ -187,7 +187,8 @@ fn read_ships(game: u64, pointers: [u64]) -> Vec<Base> needs { engine.memory.Gam
         }
         return bases
     }
-    let .Ok(common) = move shared else { return bases }
+    let .Ok(both) = move shared else { return bases }
+    let common = move both
     let buffers = engine.air.RegistrationBuffers {}
     // Where the registrations of each base begin.
     let starts: Vec<u64> = []

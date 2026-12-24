@@ -1,0 +1,92 @@
+/// An hour of the capture (K17) with all of this unit: what is called when, and with what. It is played in a game of which nothing can be read, so every table says why it is missing, and nothing traps.
+namespace collector.air
+
+priv const HOOKS: Hooks = Hooks { places: true, preferences: true, crews: true }
+priv fn first_hour() -> collector.observe.events.market.At {
+    let at = collector.sorties.hour_of(5)
+    at.is_forced = true
+    at
+}
+
+/// What `Air.read` lays out for the crew, one after the other on this thread.
+priv fn read_alone(mut air: Air, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let asked = Asked { at, hooks: HOOKS, mode: air.mode, is_scored: air.is_scored }
+    let withheld = collector.memory.Withheld.nothing()
+    let parts: Vec<collector.air.wings.Part> = []
+    let asks = air.flights.wings.asks(at, HOOKS, air.mode, air.is_scored)
+    for ask in move asks { parts.push(collector.air.wings.read_part(move ask)) }
+    let wanted = air.flights.join(at, move parts, mut withheld, mut times)
+    air.flights.finish(at, wanted, [collector.air.wings.read_equipment(wanted)], mut withheld, mut times)
+    let places = air.bases.begin(at)
+    let read = collector.air.bases.read_land(collector.air.bases.Ask { game: at.game, places: places.clone() })
+    air.bases.finish(at, places, [move read], mut withheld)
+    read_aces(mut air.aces, asked, mut withheld, mut times)
+    read_raids(mut air.raids, asked, mut withheld, mut times)
+    read_countries(mut air.countries, asked, mut withheld, mut times)
+    read_radars(mut air.radars, asked, mut withheld, mut times)
+    read_volunteers(mut air.volunteers, asked, mut withheld, mut times)
+    read_theatres(mut air.theatres, asked, mut withheld, mut times)
+    read_statistics(mut air.statistics, asked, mut withheld, mut times)
+    air.withheld.add(withheld)
+    let supply = read_supply(at.game)
+    air.finish(at, supply, mut times)
+}
+
+test "a game of which nothing can be read leaves every table with its reason" {
+    provide {
+        engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
+        std.sys.Clock.Live
+    } {
+        let (at, stretch) = (first_hour(), collector.sorties.since(5))
+        let times = collector.timing.TableTimes.new()
+        let air = Air.new(.Full, true)
+        read_alone(mut air, at, mut times)
+        air.read_viewers(at, [], .Unavailable("no census"), mut times)
+        let no_countries = "country array unreadable or invalid"
+        assert (try air.memberships()) is .Err(refused) && refused.why == no_countries
+        let told = air.tell(at, stretch, [], mut times)
+        air.settled()
+        assert [collector.sorties.why_of(told.wings), collector.sorties.why_of(told.wing_equipment), collector.sorties.why_of(told.wing_cumulative), collector.sorties.why_of(told.wing_scores)] == [no_countries, no_countries, no_countries, no_countries]
+        assert [collector.sorties.why_of(told.bases), collector.sorties.why_of(told.base_registrations)] == ["air base pointer unreadable or address overflow", "air base pointer unreadable or address overflow"]
+        assert collector.sorties.why_of(told.regional_missions) == "registered missions lack the complete wing census" && collector.sorties.why_of(told.reference_witnesses) == "air mission joins lack the complete registration census"
+        for why in [
+            collector.sorties.why_of(told.mission_inputs), collector.sorties.why_of(told.sortie_base_countries), collector.sorties.why_of(told.sortie_modifiers), collector.sorties.why_of(told.sortie_special_bases)
+            collector.sorties.why_of(told.sortie_modifier_metadata)
+        ] { assert why == "air sortie inputs lack the complete base witnesses" }
+        for why in [
+            collector.sorties.why_of(told.aces), collector.sorties.why_of(told.statistics), collector.sorties.why_of(told.naval_patrol_combats), collector.sorties.why_of(told.ground_crews), collector.sorties.why_of(told.transfers)
+            collector.sorties.why_of(told.raid_scores), collector.sorties.why_of(told.radar), collector.sorties.why_of(told.volunteer_hosts), collector.sorties.why_of(told.sent_volunteers), collector.sorties.why_of(told.theatre_areas)
+            collector.sorties.why_of(told.stationed_units), collector.sorties.why_of(told.unit_intel), collector.sorties.why_of(told.country_scores)
+        ] { assert !why.is_empty() }
+        // The weights are read one by one, and each says for itself that it is missing.
+        assert told.score_multipliers is .Whole(rows) && rows.len() == 1 && rows[0].total_raw.is_none() && !rows[0].total_error.is_empty()
+        assert air.counts().wings == 0
+    }
+}
+test "what a recording of the map leaves out is neither read nor told" {
+    provide {
+        engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
+        std.sys.Clock.Live
+    } {
+        let (at, stretch) = (first_hour(), collector.sorties.since(5))
+        let times = collector.timing.TableTimes.new()
+        let air = Air.new(.Map, false)
+        read_alone(mut air, at, mut times)
+        air.read_viewers(at, [], .Rows(0), mut times)
+        let told = air.tell(at, stretch, [], mut times)
+        assert told.aces is .NotRead && told.statistics is .NotRead && told.wing_cumulative is .NotRead && told.theatre_areas is .NotRead && told.stationed_units is .NotRead && told.unit_intel is .NotRead
+        assert told.wing_scores is .NotRead && told.score_multipliers is .NotRead && collector.sorties.why_of(told.country_scores) == record.tables.GAME_SCORE_DISABLED_REASON && told.wings is .Unavailable(_)
+        air.forget()
+    }
+}
+test "without the places of the game every job fails, and the hour is given up" {
+    provide {
+        engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
+        collector.workers.Crews, std.sys.Clock.Live
+    } {
+        let times = collector.timing.TableTimes.new()
+        let air = Air.new(.Full, true)
+        assert !air.read(first_hour(), HOOKS, mut times)
+        air.forget()
+    }
+}

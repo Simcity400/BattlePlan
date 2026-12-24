@@ -203,7 +203,7 @@ pub fn Air.memberships(air: Air) -> [engine.air.WingMembership] from { air } fai
 ///
 /// **Cost,** while the game goes on. The rows of wings, missions, crews and scores are compared with those of the hour before, field by field, and a row is made only where something differs. Of
 /// equipment and bases only those that were read again are looked at.
-pub fn Air.tell(mut air: Air, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, groups: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) -> AirTables needs { collector.core.Afterwards } {
+pub fn Air.tell(mut air: Air, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, groups: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) -> AirTables needs { std.sys.Clock } {
     let (mode, is_scored) = (air.mode, air.is_scored)
     let wings = times.timed(.AirWings, { mut _times => air.flights.wings.tell(at, stretch, mode, is_scored, groups) })
     let equipment = times.timed(.WingEquipment, { mut _times => air.flights.equipment.tell(stretch.at(.WingEquipment, at.hour), at.is_forced) })

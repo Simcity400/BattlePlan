@@ -135,7 +135,7 @@ struct Told {
     transfers: collector.projection.Told<record.tables.domains.air.AirTransferInputRow>
 }
 /// `bases` are the rows of `AirBases` of the same hour, when all were read.
-fn Missions.tell(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, bases: Option<[engine.air.AirBaseRow]>) -> Told needs { collector.core.Afterwards } {
+fn Missions.tell(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, bases: Option<[engine.air.AirBaseRow]>) -> Told {
     let hour = std.mem.replace(mut missions.hour, Hour.nothing(NOT_READ))
     let Hour { missions: listed, patrols, witnesses, crews, transfers } = move hour
     let rows: Result<Vec<record.tables.domains.air.AirRegionalMissionRow>, engine.memory.Refused> = match move listed {

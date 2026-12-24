@@ -1,0 +1,90 @@
+namespace collector.air.scores
+
+priv const MANAGER: u64 = 0x300_0000
+priv const AIR: u64 = 0x310_0000
+
+/// Countries 1 and 2, and the war in the air of each when `is_there`.
+priv fn wars(is_there: bool) -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.countries(3, 0x1500)
+    made.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, MANAGER)
+    made.object(MANAGER, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.longs(MANAGER + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, MANAGER + 0x1000, [0, AIR, AIR + 0x1000])
+    if is_there { for i in 0u64..2 { made.object(AIR + i * 0x1000, 0x400, engine.world.StrategicAir.VTABLE_RVA) } }
+    made
+}
+/// Brings the air sites to an hour, and answers what is known of each country.
+priv fn known(mut countries: Countries, made: collector.sorties.Made) -> Vec<engine.air.AirState> {
+    provide {
+        engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
+        std.sys.Clock.Live
+    } {
+        let at = collector.sorties.hour_of(5)
+        at.look = collector.timing.Marking.look()
+        countries.reuse = collector.air.Reuse { kept: 0, read: 0 }
+        countries.read_sites(at)
+    }
+    [own.read.state for own in countries.sites]
+}
+test "the air sites of all countries are read again when somebody's were touched" {
+    provide { collector.timing.Marking } {
+        let watch = collector.observe.changes.raids.AIR_SITES
+        let _ = collector.observe.changes.begin([watch])
+        let countries = Countries.new()
+        let there: Vec<engine.air.AirState> = [.Absent, .Present, .Present]
+        assert known(mut countries, wars(true)) == there && countries.reuse == collector.air.Reuse { kept: 0, read: 2 }
+        assert known(mut countries, wars(false)) == there && countries.reuse == collector.air.Reuse { kept: 2, read: 0 }
+        watch.touch_also(1)
+        let nowhere: Vec<engine.air.AirState> = [.Absent, .Unknown, .Unknown]
+        assert known(mut countries, wars(false)) == nowhere
+        // What wasn't known is looked for again.
+        assert known(mut countries, wars(true)) == there && countries.reuse == collector.air.Reuse { kept: 0, read: 2 }
+        assert known(mut countries, collector.sorties.Made.new()).is_empty() && countries.no_sites == "country array unreadable or invalid"
+        collector.observe.changes.end([watch])
+    }
+}
+
+priv fn counted(mut countries: Countries, hour: i32, access: Result<bool, engine.memory.Refused>, navy: str) -> collector.projection.Told<record.tables.domains.wars.CountryGameScoreInputRow> {
+    countries.rows = [
+        engine.air.GameScoreInputsCountryRow { country: 3, canonical_slot: 1, army_count: .Ok(4), navy_count: .Err(engine.memory.Refused { why: navy.clone() }), land_count: .Ok(5), fleet_start: 0, fleet_len: 1 }
+        engine.air.GameScoreInputsCountryRow { country: 8, canonical_slot: 2, army_count: .Ok(1), navy_count: .Ok(1), land_count: .Ok(1), fleet_start: 1, fleet_len: 0 }
+    ]
+    countries.fleets = [engine.air.FleetCount { fleet: 9, task_forces: .Ok(2) }]
+    countries.end = .Some(.Rows(2))
+    countries.sites = [Sites { entry: 0, read: engine.air.AirRead { state: .Absent, error: "" }, sites: [] }, Sites { entry: AIR, read: engine.air.AirRead { state: .Present, error: "" }, sites: [engine.air.AirSite { base: 70, access: access.clone() }] }]
+    let at = collector.sorties.hour_of(hour)
+    countries.tell(at, collector.sorties.since(5), .Full, true).countries
+}
+test "a country's row says why a number is missing, and is told again when only the reason is another one" {
+    let countries = Countries.new()
+    let rows = collector.sorties.rows_of(counted(mut countries, 5, .Ok(true), "no navy"))
+    assert rows.len() == 2 && rows[0].army_count == .Some(4) && rows[0].navy_count.is_none() && rows[0].navy_error == std.bytes.of_str("no navy").to_vec() && rows[0].fleets.len() == 1 && rows[0].fleets[0].task_forces == .Some(2)
+    assert rows[0].first_sites.len() == 1 && rows[0].first_sites[0].access == record.tables.domains.wars.GameScoreAirSite.ACCESS_TRUE && rows[0].air_state == record.tables.domains.wars.CountryGameScoreInputRow.AIR_PRESENT
+    // Slot 2 has nothing in the list.
+    assert rows[1].air_state == record.tables.domains.wars.CountryGameScoreInputRow.AIR_UNKNOWN && rows[1].air_error == std.bytes.of_str(NOT_WITNESSED).to_vec()
+    assert counted(mut countries, 6, .Ok(true), "no navy") == .Same { on: 5 }
+    assert collector.sorties.rows_of(counted(mut countries, 7, .Ok(true), "a broken list")).len() == 1
+    let rows = collector.sorties.rows_of(counted(mut countries, 8, .Ok(false), "a broken list"))
+    assert rows.len() == 1 && rows[0].country == 3 && rows[0].first_sites[0].access == record.tables.domains.wars.GameScoreAirSite.ACCESS_FALSE
+}
+test "a recording without the score says so, and one of the map has none of the weights" {
+    let countries = Countries.new()
+    let told = countries.tell(collector.sorties.hour_of(5), collector.sorties.since(5), .Map, false)
+    assert collector.sorties.why_of(told.countries) == record.tables.GAME_SCORE_DISABLED_REASON && told.multipliers is .NotRead
+}
+
+test "a region's scores are told when one of them is another one" {
+    let raids = Raids.new()
+    assert raids.tell(collector.sorties.since(5).at(.RaidAirScores, 5)) is .NotRead
+    for (hour, impact) in [(5i32, 30i64), (6, 30), (7, 31)] {
+        raids.scores.rows = [engine.raids.RaidAirScoresRow { country: 1, area: area, slot: area, friendly: 10, enemy: 20, impact: if area == 2 { impact } else { 7 }, friendly_missions: 1, enemy_missions: 2, air_spotting_scale: .None, menu: .None } for area in 1u32..3]
+        raids.end = .Some(.Rows(2))
+        let told = raids.tell(collector.sorties.since(5).at(.RaidAirScores, hour))
+        match hour {
+            5 => { assert told is .Whole(rows) && rows.len() == 2 }
+            6 => { assert told == .Same { on: 5 } }
+            _ => { assert told is .Changed { rows, .. } && rows.len() == 1 && rows[0].area == 2 && rows[0].impact == .Value(31) }
+        }
+    }
+}
