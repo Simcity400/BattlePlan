@@ -49,7 +49,11 @@ pub struct Column {
     pub is_indexed: bool = false
     /// Rows below another one have nothing here.
     pub of_parents_only: bool = false
+    /// The figure has so many decimals although the Rust app's descriptor, which `decimals` repeats, names others.
+    pub figure_decimals: Option<u8> = .None
 }
+/// A choice that the dataset is asked with, as agents are told it.
+pub struct Param { pub name: str, pub choices: Vec<str>, pub default: str, pub meaning: str }
 @derive(Copy, Eq)
 pub enum Shape { Table, Countries { unplaced_of_each: bool }, Series, History, Log }
 pub struct Descriptor {
@@ -65,6 +69,7 @@ pub struct Descriptor {
     /// What is said where something is not recorded.
     pub missing: str = ""
     pub is_daily: bool = false
+    pub params: Vec<Param> = []
     pub needs_content: bool = false
 }
 
@@ -133,7 +138,16 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     }
 }
 
-pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings > 0 { .Binary(column.halvings) } else { .Decimal(column.decimals) } }
+/// The decimals of its figures.
+pub fn Column.shown_decimals(column: Column) -> u8 { column.figure_decimals ?? column.decimals }
+pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings > 0 { .Binary(column.halvings) } else { .Decimal(column.shown_decimals()) } }
+/// What is written over a column. For a dataset whose labels the game's own texts decide, a case of its own.
+pub fn Dataset.column_label(dataset: Dataset, column: u64) -> str needs { facts.kit.Content } {
+    match dataset {
+        .Factories => factories_column_label(dataset.descriptor().columns[column])
+        _ => dataset.descriptor().columns[column].label.clone()
+    }
+}
 /// The lines of a dataset whose lines stand in columns.
 fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
     match dataset {
@@ -146,8 +160,10 @@ fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
 /// What `Dataset.columns` reads, for one of these datasets.
 priv fn Dataset.column_reads(dataset: Dataset) -> Vec<facts.kit.Field> { if dataset.columns() is .Some(lines) { lines.reads() } else { [] } }
 
-/// Whose row it is that has this key, by the country's slot, or nothing where rows belong to no country.
-pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
+/// Whose row it is, by the country's slot, or nothing where rows belong to no country. A key that has no room for the slot may be told
+/// apart by the row's ids or by one of its figures.
+pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let key = answer.keys[row]
     match dataset {
         .ProductionLines => .Some(key.high.to_u32())
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
@@ -155,6 +171,30 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
         .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
         .StatPanels => .None
     }
+}
+
+/// The other country of a row that two countries have together, such as the receiver of a trade: a page that asks for either gets the row.
+pub fn Dataset.other_country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> { match dataset { _ => { let _ = answer.keys[row]; .None } } }
+/// The rows that a dataset reads of tables of which it needs few, as `facts.sweep.Sweep.only`. So far it is only said: every table is read whole.
+pub fn Dataset.only(dataset: Dataset) -> Vec<facts.kit.KeyRange> { match dataset { _ => [] } }
+
+/// Every dataset with every combination of its choices, for whoever tells or compares them all. Never asked in a frame.
+pub fn every_dataset() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.ProductionLines, .PoliticalPower, .Score, .Fuel, .OccupationReserve]
+    all.append_copy(every_land())
+    all.append_copy(every_shared())
+    all
+}
+/// Those of `facts.shared`.
+fn every_shared() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.Countries, .Factories, .Holders { by_look: false }, .Holders { by_look: true }, .StatPanels]
+    for count in [facts.shared.ArmyCount.Owner, .Host] { for parts in 0..ARMY_PARTS.len() { all.push(.Army { count, parts: std.arena.Ordinal.of(parts) }) } }
+    all
+}
+fn every_land() -> Vec<Dataset> {
+    let all: Vec<Dataset> = []
+    for ledger in [facts.land.Ledger.Combat, .Attrition, .Recovered, .Enemy] { for stack in [facts.land.Stack.Type, .ArmyGroup] { all.push(.EquipmentLossesMonths { ledger, stack }) } }
+    all
 }
 
 /// The columns that the figures of a dataset rest on, those that its names need, and those that spell its keys.
@@ -290,17 +330,34 @@ pub enum OverTime {
     Columns(Box<facts.kit.ColumnLines>)
     /// They are worked out hour by hour (`facts.sweep.Drawing`): a new case of `AnyDrawing`.
     Drawn(AnyDrawing)
+    /// They rest on what was found in each run and on what the line brought into it, and on no table: `Dataset.put_found_lines`.
+    Found
+    /// They tell how far a running total, which this draws, has come since an earlier hour: `Dataset.earlier_hour` and `compared`.
+    Compared(AnyDrawing)
+}
+/// The hour with which a figure over a period, such as a week, is compared at an hour. Never an earlier one for a later hour.
+pub fn Dataset.earlier_hour(dataset: Dataset, hour: i32) -> Option<i32> { match dataset { _ => { let _ = hour; .None } } }
+/// What a line of `OverTime.Compared` holds at an hour, from the running total then and at the earlier hour, or nothing where that is not known.
+pub fn Dataset.compared(dataset: Dataset, key: u64, now: facts.kit.Reading, earlier: Option<facts.kit.Reading>, hour: i32, mut out: facts.kit.Points) -> facts.kit.Reading {
+    match dataset { _ => { let _ = (key, earlier is .Some(_), hour, out.hour); now } }
+}
+/// Puts the lines of a dataset of `OverTime.Found` in for the hours of one run that the line has in it, the first and the last included.
+/// It sets `out.hour` to each hour in which something changes, in their order, and begins with `out.start_over()` in the first.
+pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, of_line: LineFacts, first: i32, last: i32, mut out: facts.kit.Points) {
+    match dataset { _ => { let _ = (found.run, entry.lost, of_line.tenures.list().len(), last); out.hour = first; out.start_over() } }
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
 pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>) }
-pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
+/// Asked once a question, never beside other threads: a drawing gets here what it needs of the game's files. `lists`: those of the question.
+pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
+    let _ = lists.len()
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
         .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
-        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing {})))
+        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing.new())))
         .Countries | .Holders { .. } | .StatPanels => .Never
     }
 }
@@ -317,8 +374,13 @@ pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row:
         _ => { let _ = found.len() + places.len() + row.changes.len() + answer.keys.len(); 0 }
     }
 }
+/// What a run knows of a history, from what was found in it and what the line brought into it, or nothing for a dataset that is none or was
+/// not made ready.
+pub fn Dataset.span_rows(dataset: Dataset, found: Found, entry: Entry) -> Option<facts.kit.SpanRows> needs { facts.kit.Content } {
+    match dataset { _ => { let _ = (found.run, entry.lost); .None } }
+}
 /// The decimals of its figures, in their order.
-fn Dataset.decimals(dataset: Dataset) -> Vec<u8> { [column.decimals for column in dataset.descriptor().columns if column.kind == .Figure] }
+fn Dataset.decimals(dataset: Dataset) -> Vec<u8> { [column.shown_decimals() for column in dataset.descriptor().columns if column.kind == .Figure] }
 /// Which figure or which text each of its columns is.
 fn Dataset.sift_columns(dataset: Dataset) -> Vec<facts.kit.SiftColumn> {
     let (figures, texts) = (0u64, 0u64)

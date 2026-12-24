@@ -37,8 +37,8 @@ pub struct Answer {
     /// Two answers of one version hold the same rows with the same figures. What the rows are called may still differ: that is
     /// told by `Names.held` and `Keys.held`.
     pub version: u64
-    /// Why this hour cannot be told. A page then shows the reason and nothing else. Rows beside it are what a dataset that
-    /// gathers had shown last; the replies for agents give them too, as in the Rust app.
+    /// Why this hour cannot be told. Rows beside it are what a dataset that gathers had shown last: a page shows them with the
+    /// reason, as the Rust app does.
     pub missing: Option<value.missing.Missing>
     pub population: value.missing.Population
     pub keys: Vec<RowKey>
@@ -51,7 +51,17 @@ pub struct Answer {
     pub words: Vec<str>
     /// The columns that this answer has for parts of its rows, such as types of battalion, in their order.
     pub parts: Vec<PartColumn>
+    /// Cells of rows below another one that are of another kind than their column, by row.
+    pub loose: Vec<LooseCell>
+    /// What is said about the whole answer: that a count is only this run's own (`facts.all.answers` sees to it).
+    pub note: Option<str>
 }
+/// A figure in a column of texts, or a text, by its place among the texts that the dataset names for the row, in a column of figures.
+@derive(Copy, Eq)
+pub enum Loose { Figure(i64), Text(u32) }
+/// `column`: as in the dataset's descriptor.
+@derive(Copy, Eq)
+pub struct LooseCell { pub row: u32, pub column: u16, pub holds: Loose }
 /// One column of figures for one part, of a column that stands for many (`Column.is_family`). `column`: that one's place in the
 /// descriptor. `figures`: its own place in `Answer.figures`, behind those that every answer has. `key`: spelled like that
 /// column's, with the part behind it. `id`: what its label, colour and picture are made from.
@@ -78,13 +88,13 @@ pub fn Answer.new(at: record.file.RunHour, decimals: [u8]) -> Answer {
 pub fn Answer.with_scales(at: record.file.RunHour, scales: [value.number.Scale]) -> Answer {
     Answer {
         at, held: record.hour.Held.EVER, version: 1, missing: .None, population: value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
-        keys: [], figures: [Figures.nothing(scale) for scale in scales], sayings: [], ids: [], words: [], parts: []
+        keys: [], figures: [Figures.nothing(scale) for scale in scales], sayings: [], ids: [], words: [], parts: [], loose: [], note: .None
     }
 }
 /// Whether two answers show the same rows with the same figures.
 pub fn Answer.shows_the_same(answer: Answer, other: Answer) -> bool {
     answer.keys == other.keys && answer.figures == other.figures && answer.ids == other.ids && answer.words == other.words
-        && answer.sayings == other.sayings && answer.missing == other.missing && answer.population == other.population && answer.parts == other.parts
+        && answer.sayings == other.sayings && answer.missing == other.missing && answer.population == other.population && answer.parts == other.parts && answer.loose == other.loose && answer.note == other.note
 }
 /// An answer that only says why there is none.
 pub fn Answer.refused(at: record.file.RunHour, decimals: [u8], move missing: value.missing.Missing) -> Answer {
@@ -93,15 +103,15 @@ pub fn Answer.refused(at: record.file.RunHour, decimals: [u8], move missing: val
     answer
 }
 
-/// Drops the rows whose keys are not wanted. What is said stays, also where only a dropped row said it.
-pub fn Answer.keep_only(mut answer: Answer, wanted: RowKey -> bool) {
+/// Drops the rows that are not wanted. What is said stays, also where only a dropped row said it.
+pub fn Answer.keep_only(mut answer: Answer, wanted: [bool]) {
     let count = answer.keys.len()
     if count == 0 { return }
     let ids = answer.ids.len() / count
     let next: u64 = 0
     let kept: Vec<u32> = []
     for row in 0..count {
-        if !wanted(answer.keys[row]) { continue }
+        if !wanted[row] { continue }
         kept.push(row.to_u32())
         if next != row {
             answer.keys[next] = answer.keys[row]
@@ -114,6 +124,12 @@ pub fn Answer.keep_only(mut answer: Answer, wanted: RowKey -> bool) {
         next += 1
     }
     for column in mut answer.figures { drop_large(mut column.large, kept) }
+    let loose: Vec<LooseCell> = []
+    for own in answer.loose {
+        let at = kept.view_of().partition_point({ row => row < own.row })
+        if at < kept.len() && kept[at] == own.row { loose.push(LooseCell { row: at.to_u32(), ..own }) }
+    }
+    answer.loose = loose
     answer.keys.truncate(next)
     for column in mut answer.figures {
         column.units.truncate(next)
@@ -174,6 +190,12 @@ pub fn Answer.push(mut answer: Answer, column: u64, figure: Figure) {
     answer.figures[column].units.push(units)
     answer.figures[column].said.push(said)
 }
+/// Puts a figure into one column, and nothing into the others.
+pub fn Answer.push_alone(mut answer: Answer, column: u64, figure: Figure) {
+    for own in 0..answer.figures.len() { if own == column { answer.push(own, figure) } else { answer.push_said(own, 0, NOTHING) } }
+}
+/// Gives the row whose key was put in last a cell that is of another kind than its column, which gets `Figure.Nothing` or no text there.
+pub fn Answer.put_loose(mut answer: Answer, column: u16, holds: Loose) { answer.loose.push(LooseCell { row: answer.keys.len().to_u32() - 1, column, holds }) }
 priv fn Answer.note_large(mut answer: Answer, column: u64, units: game.number.Wide) {
     let row = answer.figures[column].units.len().to_u32()
     answer.figures[column].large.push(LargeFigure { row, units })

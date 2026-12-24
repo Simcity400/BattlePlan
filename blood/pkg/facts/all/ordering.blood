@@ -17,8 +17,8 @@ priv fn has_figure(figures: facts.kit.Figures, sayings: [facts.kit.Saying], row:
 }
 
 /// Whether two rows are equal in all that they are sorted by. `texts`: by place in `sort.by`, the texts of all rows where it is one.
-priv struct Sorting { by: Vec<facts.kit.SortBy>, direction: value.Direction, texts: Vec<Vec<value.Value<value.Text>>> }
-priv fn Sorting.compare(sorting: Sorting, answer: facts.kit.Answer, a: u64, b: u64) -> Ordering {
+struct Sorting { by: Vec<facts.kit.SortBy>, direction: value.Direction, texts: Vec<Vec<value.Value<value.Text>>> }
+fn Sorting.compare(sorting: Sorting, answer: facts.kit.Answer, a: u64, b: u64) -> Ordering {
     for at in 0..sorting.by.len() {
         let order: Ordering = match sorting.by[at] {
             .Figure(column) => compare_figures(answer.figures[column], answer.sayings, a, b, sorting.direction)
@@ -28,15 +28,35 @@ priv fn Sorting.compare(sorting: Sorting, answer: facts.kit.Answer, a: u64, b: u
     }
     .Equal
 }
+/// The rows in the order of `Sorting`, for the usual case that they are sorted by one column of figures: compared as plain numbers.
+fn by_one_figure(answer: facts.kit.Answer, sort: facts.kit.Sort) -> Option<Vec<u32>> {
+    if sort.by.len() != 1 { return .None }
+    let .Figure(column) = sort.by[0] else { return .None }
+    let figures: view facts.kit.Figures = answer.figures[column]
+    if !figures.large.is_empty() { return .None }
+    let known: Vec<FigureRow> = Vec.with_capacity(answer.keys.len())
+    let none: Vec<u32> = []
+    for row in 0..answer.keys.len() {
+        // Without its sign a number is as far from the lowest as before.
+        let rank = figures.units[row].wrapping_sub(std.i64.MIN).to_u64()
+        if has_figure(figures, answer.sayings, row) { known.push(FigureRow { rank: if sort.direction == .Descending { ~rank } else { rank }, row: row.to_u32() }) } else { none.push(row.to_u32()) }
+    }
+    known.sort_by_key { own => own.rank }
+    let rows: Vec<u32> = [own.row for own in known]
+    rows.append_copy(none)
+    .Some(rows)
+}
+@derive(Copy)
+priv struct FigureRow { rank: u64, row: u32 }
 priv fn text_or_none(text: Option<value.Value<value.Text>>) -> value.Value<value.Text> { text.clone() ?? value.not_applicable(value.Reason.of("")) }
 
 /// The rows from place `from` on, at most `count`, in the asked order. Only rows that are equal so far and that may stand at one of
 /// these places are named, so a table by figures names little more than it shows.
-pub fn sorted(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, sort: facts.kit.Sort, from: u64, count: u64) -> facts.kit.Sorted needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+pub fn sorted(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, sort: facts.kit.Sort, from: u64, count: u64) -> facts.kit.Sorted needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let held = out.of[place].answer.held
     let every: Vec<u32> = [row.to_u32() for row in 0..out.of[place].answer.keys.len()]
     let sorting = Sorting { by: sort.by.clone(), direction: sort.direction, texts: [] }
-    let texts: Option<facts.kit.Names> = if sort.by.any({ by => by is .Text(_) }) { .Some(names(on, kept, mut out, place, every)?) } else { .None }
+    let texts: Option<facts.kit.Names> = if sort.by.any({ by => by is .Text(_) }) { .Some(names(on, kept, found, mut out, place, every)?) } else { .None }
     for by in sort.by {
         let own: Vec<value.Value<value.Text>> = []
         if by is .Text(column) && texts is .Some(named) { for text in named.texts[column] { own.push(text_or_none(text)) } }
@@ -46,7 +66,7 @@ pub fn sorted(on: record.file.Recording, kept: record.hour.Kept, mut out: Answer
     let rows = every
     {
         let answer: view facts.kit.Answer = out.of[place].answer
-        rows.sort_by { a, b => sorting.compare(answer, a.to_u64(), b.to_u64()) }
+        if by_one_figure(answer, sort) is .Some(order) { rows = move order } else { rows.sort_by { a, b => sorting.compare(answer, a.to_u64(), b.to_u64()) } }
     }
     let end = std.num.min(from.saturating_add(count), rows.len())
     let first = std.num.min(from, end)
@@ -61,8 +81,8 @@ pub fn sorted(on: record.file.Recording, kept: record.hour.Kept, mut out: Answer
             }
             if after - at > 1 && after > first {
                 let group = rows[at..after].to_vec()
-                let named = names(on, kept, mut out, place, group)?
-                let spelled = keys(on, kept, mut out, place, group)?
+                let named = names(on, kept, found, mut out, place, group)?
+                let spelled = keys(on, kept, found, mut out, place, group)?
                 held = held.and(named.held).and(spelled.held)
                 let words: Vec<str> = [words_of(text) for text in named.texts[name]]
                 let order: Vec<u64> = [own for own in 0..group.len()]
@@ -82,12 +102,12 @@ priv fn words_of(text: Option<value.Value<value.Text>>) -> str {
 
 /// The widest text in one of an answer's columns of texts, over all of its rows. Each text is measured once, on this thread. What
 /// was measured for this version of the answer in this style is not measured again.
-pub fn widest(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } {
+pub fn widest(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } {
     let hour = out.of[place].answer.at.hour
     let version = out.of[place].answer.version
     for width in out.of[place].widths { if width.version == version && width.text == text && same_style(width.style, style) && width.widest.held.holds(hour) { return width.widest } }
     let every: Vec<u32> = [row.to_u32() for row in 0..out.of[place].answer.keys.len()]
-    let named = names(on, kept, mut out, place, every)?
+    let named = names(on, kept, found, mut out, place, every)?
     let widest = facts.kit.Widest { width: 0.0, row: .None, lacks: false, held: named.held.and(out.of[place].answer.held) }
     let seen: Set<str> = Set.new()
     for row in 0..every.len() {

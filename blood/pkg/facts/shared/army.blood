@@ -459,7 +459,7 @@ pub fn army_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.ki
     names
 }
 /// What the part columns are called, and their colours: groups of battalions by their place in the content, all others in turn.
-pub fn army_part_names(_tables: facts.kit.Tables, desk: Desk, answer: facts.kit.Answer, parts: ArmyParts) -> facts.kit.PartNames needs { facts.kit.Content } {
+pub fn army_part_names(desk: Desk, answer: facts.kit.Answer, parts: ArmyParts) -> facts.kit.PartNames needs { facts.kit.Content } {
     let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: desk.held([.Holding]) }
     // Types of equipment get their colours by key, that without a type last.
     let turns: Vec<u64> = [at for at in 0..answer.parts.len()]
@@ -490,7 +490,7 @@ pub struct ArmyDrawing { book: ArmyBook, reads: ArmyParts, lines: PartLines, is_
 pub fn ArmyDrawing.of(count: ArmyCount, parts: ArmyParts) -> ArmyDrawing needs { facts.kit.Content } { ArmyDrawing { book: ArmyBook.new(count, parts, BattalionGroups.read()), reads: parts, lines: PartLines.new(), is_open: false } }
 impl facts.sweep.Drawing for ArmyDrawing {
     fn looks_at(drawing: ArmyDrawing) -> Vec<facts.kit.Field> { army_reads(drawing.reads) }
-    fn put_lines(mut drawing: ArmyDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
+    fn put_lines(mut drawing: ArmyDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
 }
 /// Every line that a country without a row is absent from belongs to a country whose totals are gone. An army changes in nearly every hour,
 /// but few of them at once: only those whose rows moved are reckoned anew.

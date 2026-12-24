@@ -281,7 +281,7 @@ pub struct FactoriesDrawing { counts: Vec<FactoryCount>, pairs: Vec<(u32, u32)>,
 pub fn FactoriesDrawing.new() -> FactoriesDrawing { FactoriesDrawing { counts: counts_in_lines(), pairs: [], shown: [] } }
 impl facts.sweep.Drawing for FactoriesDrawing {
     fn looks_at(_drawing: FactoriesDrawing) -> Vec<facts.kit.Field> { factories_reads() }
-    fn put_lines(mut drawing: FactoriesDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: FactoriesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let table: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_FACTORIES)
         if !table.complete() { out.blind(table.refusal().why); return }
         let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
