@@ -1,0 +1,288 @@
+/// Who sees what another country sees, also for the country without a number (slot 0), whose rows are special.
+namespace record.derive.visibility
+
+/// What the rules of this file look at besides the links of countries.
+pub const SHARED_READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "faction reverse_visibility country_intel_sample" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "zero_war zero_subject forward_visibility" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .RelationLinks, columns: "links" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+]
+pub const INTEL_READS: record.derive.Reads = record.derive.Reads { table: .CountryIntel, columns: "army air navy" }
+
+@derive(Copy, Eq)
+pub enum IntelBranch { Army, Navy, Air }
+priv fn IntelBranch.raw(branch: IntelBranch, row: record.tables.domains.intelligence.CountryIntelRow) -> i64 {
+    match branch {
+        .Army => row.army
+        .Navy => row.navy
+        .Air => row.air
+    }
+}
+
+/// Raw intelligence as a share of the most there can be.
+pub fn intel_fraction(raw: i64, maximum: i64) -> i64 fails { record.Invalid } {
+    if maximum == 0 || raw == std.i64.MAX || raw == std.i64.MIN || raw == std.i64.MIN + 1 { return 0xffff_ffff }
+    let scaled = raw.wrapping_mul(100_000)
+    if scaled == std.i64.MIN && maximum == -1 { fail record.Invalid { why: "visibility intel division overflow" } }
+    scaled / maximum
+}
+
+/// What `owner` knows of `target`, both slots. Nothing recorded is 0.
+pub fn intel(frame: record.derive.Frame, links: record.derive.Links, owner: u32, target: u32, branch: IntelBranch) -> i64 fails { record.Invalid } {
+    frame.check_complete(.CountryIntel) catch { record.Invalid { .. } => fail record.Invalid { why: "CountryIntel" } }
+    for raw in links.raws_of(owner) {
+        let row: Option<record.tables.domains.intelligence.CountryIntelRow> = frame.find_by(raw.to_u64() << 32 | target.to_u64())?
+        if row is .Some(held) { return branch.raw(held) }
+    }
+    0
+}
+
+/// The same for the country without a number. Its rows count only when they are proven to be whole.
+pub fn zero_intel(frame: record.derive.Frame, raw_target: u32, target: u32, branch: IntelBranch) -> i64 fails { record.Invalid } {
+    if raw_target.to_i32() <= 0 { return 0 }
+    if target > 0x7fff_ffff { fail record.Invalid { why: "CountryIntel owner0 target outside native index range" } }
+    let row = reserved(frame)?
+    let sample = match row.country_intel_sample {
+        .NotRecorded => fail record.Invalid { why: "ReservedCountryNaming.country_intel_sample not recorded" }
+        .Value(.None) => fail record.Invalid { why: "ReservedCountryNaming.country_intel_sample capture refused" }
+        .Value(.Some(sample)) => sample
+    }
+    if sample.sample_hour > frame.hour { fail record.Invalid { why: "ReservedCountryNaming.country_intel_sample is later than frame" } }
+    if sample.vector_count > 0x7fff_ffff { fail record.Invalid { why: "ReservedCountryNaming.country_intel_sample count outside native range" } }
+    frame.check_complete(.CountryIntel) catch { record.Invalid { .. } => fail record.Invalid { why: "CountryIntel" } }
+    let rows: Vec<record.tables.domains.intelligence.CountryIntelRow> = frame.between(record.file.Key { high: 0, low: 0 }, record.file.Key { high: 0, low: 0xffff_ffff })?
+    for held in rows { if held.target_index >= sample.vector_count { fail record.Invalid { why: "CountryIntel owner0 keys outside admitted vector or duplicated" } } }
+    if sample.vector_count > 0 && (rows.is_empty() || rows[rows.len() - 1].target_index != sample.vector_count - 1) { fail record.Invalid { why: "CountryIntel owner0 final sentinel missing" } }
+    if target >= sample.vector_count { return 0 }
+    for held in rows { if held.target_index == target { return branch.raw(held) } }
+    0
+}
+
+/// The row of the country without a number.
+pub fn reserved(frame: record.derive.Frame) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = whole(frame)?
+    if rows.len() != 1 { fail record.Invalid { why: "ReservedCountryNaming singleton" } }
+    rows[0].clone()
+}
+pub fn reserved_faction(row: record.tables.domains.presentation.ReservedCountryNamingRow) -> u64 fails { record.Invalid } {
+    match row.faction {
+        .NotRecorded => fail record.Invalid { why: "ReservedCountryNaming.faction not recorded" }
+        .Value(.None) => fail record.Invalid { why: "ReservedCountryNaming.faction capture refused" }
+        .Value(.Some(faction)) => faction
+    }
+}
+
+pub fn map_slot(links: record.derive.Links, raw: u32) -> u32 fails { record.Invalid } { if raw == 0 { 0 } else { links.slot_or(raw, "visibility country link")? } }
+pub fn same_slot(links: record.derive.Links, a: u32, b: u32) -> bool fails { record.Invalid } { a == b || (a != 0 && b != 0 && map_slot(links, a)? == map_slot(links, b)?) }
+
+/// Whether the pair of bytes that the game keeps for a war says that it is being fought.
+pub fn active_war(war: [u8; 2]) -> bool fails { record.Invalid } {
+    if war[0] > 1 || (war[0] == 0 && war[1] != 0) { fail record.Invalid { why: "visibility war has invalid native presence" } }
+    war[0] == 1 && war[1] == 0
+}
+
+/// The faction of a slot. Refuses rows that contradict each other.
+fn faction_of(frame: record.derive.Frame, links: record.derive.Links, target: u32) -> Option<u64> fails { record.Invalid } {
+    let members: Vec<record.tables.domains.world.FactionMemberRow> = whole(frame)?
+    let faction: Option<u64> = .None
+    for row in members {
+        let country = map_slot(links, row.country)?
+        if row.faction == 0 { fail record.Invalid { why: "FactionMembers has null faction identity" } }
+        if country != target { continue }
+        if faction is .Some(before) && before != row.faction { fail record.Invalid { why: "FactionMembers has inconsistent faction identity" } }
+        faction = .Some(row.faction)
+    }
+    faction
+}
+
+/// Asks the second question only when the first was not answered with yes. A refusal of the first comes out when the second says no.
+fn either(first: Result<bool, record.Invalid>, second: Result<bool, record.Invalid>) -> bool fails { record.Invalid } {
+    if first is .Ok(yes) && yes { return true }
+    if second is .Ok(yes) && yes { return true }
+    let _ = record.derive.settled(first)?
+    record.derive.settled(second)?
+}
+fn known<T: std.Clone>(value: Option<T>, why: str) -> T fails { record.Invalid } {
+    let .Some(held) = value else { fail record.Invalid { why: why.clone() } }
+    held.clone()
+}
+
+/// Whether the cached subject relation joins the country with `target`, a number that may itself be refused.
+pub fn subject_shared(subject: record.tables.base.ZeroSubjectInputs, links: record.derive.Links, target: Result<u32, record.Invalid>) -> bool fails { record.Invalid } {
+    let .Some(parties) = parties_of(subject, "visibility subject has inconsistent native branches")? else { return false }
+    either(try party_is(parties[0], links, target), try party_is(parties[1], links, target))?
+}
+priv fn party_is(party: Option<u32>, links: record.derive.Links, target: Result<u32, record.Invalid>) -> bool fails { record.Invalid } {
+    let own = known(party, "visibility subject party capture refused")?
+    match target {
+        .Ok(number) => same_slot(links, own, number)?
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+    }
+}
+/// Both sides of a subject relation, or nothing when the pointer leads to none.
+fn parties_of(subject: record.tables.base.ZeroSubjectInputs, why: str) -> Option<[Option<u32>; 2]> fails { record.Invalid } {
+    let is_subject = if subject.relation_type is .Some(kind) { kind == game.values.fixed_tokens.FixedToken.SubjectRelation.id() } else { false }
+    if is_subject != subject.parties.is_some() { fail record.Invalid { why: why.clone() } }
+    subject.parties
+}
+
+priv fn reverse_cell(frame: record.derive.Frame, row: record.tables.domains.presentation.ReservedCountryNamingRow, target: u32) -> record.tables.domains.presentation.ReverseZeroVisibilityInputs fails { record.Invalid } {
+    match row.reverse_visibility {
+        .NotRecorded => fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility not recorded" }
+        .Value(.None) => fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility capture refused" }
+        .Value(.Some(packet)) => {
+            if !packet.sample_hour.fresh_at(frame.hour) { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility sample hour mismatch" } }
+            if target.to_u64() < packet.cells.len() && packet.cells[target.to_u64()] is .Some(cell) { return cell.clone() }
+            fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility cell capture refused" }
+        }
+    }
+}
+const REVERSE: str = "ReservedCountryNaming.reverse_visibility"
+const FORWARD: str = "CountryCounterInputs.forward_visibility"
+
+priv fn cell_war(cell: record.tables.domains.presentation.ReverseZeroVisibilityInputs, name: str) -> bool fails { record.Invalid } {
+    let .Some(war) = cell.war else { fail record.Invalid { why: "$name war capture refused" } }
+    active_war(war)?
+}
+priv fn cell_subject(cell: record.tables.domains.presentation.ReverseZeroVisibilityInputs, links: record.derive.Links, name: str) -> bool fails { record.Invalid } {
+    let target: Result<u32, record.Invalid> = if cell.target is .Some(number) { .Ok(number) } else { .Err(record.Invalid { why: "$name target capture refused" }) }
+    let .Some(subject) = cell.subject else { fail record.Invalid { why: "$name subject capture refused" } }
+    subject_shared(subject, links, target)?
+}
+/// Whether the cell gives military access. An impossible value refuses everything, a missing one only this question.
+priv fn cell_access(cell: record.tables.domains.presentation.ReverseZeroVisibilityInputs, military: bool, name: str) -> Result<bool, record.Invalid> fails { record.Invalid } {
+    if !military { return .Ok(false) }
+    match cell.military_access {
+        .Some(1) => .Ok(true)
+        .Some(0) => .Ok(false)
+        .None => .Err(record.Invalid { why: "$name military access capture refused" })
+        .Some(_) => fail record.Invalid { why: "$name military access invalid" }
+    }
+}
+
+/// Whether `target` sees what the country without a number sees.
+pub fn reverse_zero_shared(frame: record.derive.Frame, links: record.derive.Links, target: u32) -> bool fails { record.Invalid } {
+    let row = reserved(frame)?
+    let cell = reverse_cell(frame, row, target)?
+    if cell_war(cell, REVERSE)? { return false }
+    let faction = reserved_faction(row)?
+    if faction != 0 && (target == 0 || faction_of(frame, links, target)? == .Some(faction)) { return true }
+    cell_subject(cell, links, REVERSE)?
+}
+
+/// The only row of a country among the inputs of counters.
+priv fn counter_inputs(frame: record.derive.Frame, links: record.derive.Links, owner: u32) -> record.tables.domains.presentation.CountryCounterInputRow fails { record.Invalid } {
+    frame.check_complete(.CountryCounterInputs) catch { record.Invalid { .. } => fail record.Invalid { why: "CountryCounterInputs" } }
+    let found: Option<record.tables.domains.presentation.CountryCounterInputRow> = .None
+    for raw in links.raws_of(owner) {
+        let row: Option<record.tables.domains.presentation.CountryCounterInputRow> = frame.find_by(raw.to_u64())?
+        if row is .None { continue }
+        if found is .Some(_) { fail record.Invalid { why: "CountryCounterInputs visibility owner duplicated" } }
+        found = move row
+    }
+    let .Some(row) = found else { fail record.Invalid { why: "CountryCounterInputs visibility owner missing" } }
+    row.clone()
+}
+
+/// Whether the country without a number sees what `owner` sees.
+pub fn forward_zero_shared(frame: record.derive.Frame, links: record.derive.Links, owner: u32) -> bool fails { record.Invalid } {
+    let row = counter_inputs(frame, links, owner)?
+    forward_of(row, links, try same_as_reserved(frame, links, owner))?
+}
+priv fn same_as_reserved(frame: record.derive.Frame, links: record.derive.Links, owner: u32) -> bool fails { record.Invalid } {
+    let .Some(faction) = faction_of(frame, links, owner)? else { return false }
+    reserved_faction(reserved(frame)?)? == faction
+}
+
+/// The same from the row, with the answer to whether both are in one faction. That answer counts only where the game would ask.
+fn forward_of(row: record.tables.domains.presentation.CountryCounterInputRow, links: record.derive.Links, same_faction: Result<bool, record.Invalid>) -> bool fails { record.Invalid } {
+    if !(row.forward_visibility is .NotRecorded) { return forward_cell_shared(row, links, false, same_faction)? }
+    let war = match row.zero_war {
+        .NotRecorded => fail record.Invalid { why: "CountryCounterInputs.zero_war not recorded" }
+        .Value(.None) => fail record.Invalid { why: "CountryCounterInputs.zero_war capture refused" }
+        .Value(.Some(war)) => war
+    }
+    if active_war(war)? { return false }
+    match same_faction {
+        .Ok(yes) => if yes { return true }
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+    }
+    match row.zero_subject {
+        .NotRecorded => fail record.Invalid { why: "CountryCounterInputs.zero_subject not recorded" }
+        .Value(.None) => fail record.Invalid { why: "CountryCounterInputs.zero_subject capture refused" }
+        .Value(.Some(subject)) => subject_shared(subject, links, .Ok(0))?
+    }
+}
+priv fn forward_cell_shared(row: record.tables.domains.presentation.CountryCounterInputRow, links: record.derive.Links, military: bool, same_faction: Result<bool, record.Invalid>) -> bool fails { record.Invalid } {
+    match row.forward_visibility {
+        .NotRecorded => fail record.Invalid { why: "CountryCounterInputs.forward_visibility not recorded" }
+        .Value(.None) => fail record.Invalid { why: "CountryCounterInputs.forward_visibility capture refused" }
+        .Value(.Some(cell)) => {
+            if cell_war(cell, FORWARD)? { return false }
+            let access = cell_access(cell, military, FORWARD)?
+            either(access, try either(same_faction, try cell_subject(cell, links, FORWARD)))?
+        }
+    }
+}
+
+/// Whether the country with the number `receiver` is told of what happens to `raw_target`: they are the same, or allied, or (for
+/// events of armies) one gives the other passage.
+pub fn event_shared(frame: record.derive.Frame, links: record.derive.Links, receiver: u32, raw_target: u32, military: bool) -> bool fails { record.Invalid } {
+    let owner = map_slot(links, receiver)?
+    let own = if owner == 0 { 0u32 } else { country_number(frame, owner)? }
+    if own == raw_target { return true }
+    let target = map_slot(links, raw_target)?
+    if own != 0 && raw_target != 0 && owner == target { return true }
+    if owner == 0 {
+        let row = reserved(frame)?
+        let cell = reverse_cell(frame, row, target)?
+        if cell_war(cell, REVERSE)? { return false }
+        let access = cell_access(cell, military, REVERSE)?
+        return either(access, try either(try in_reserved_faction(frame, links, row, target), try cell_subject(cell, links, REVERSE)))?
+    }
+    if target == 0 {
+        if !military { return forward_zero_shared(frame, links, owner)? }
+        let row = counter_inputs(frame, links, owner)?
+        return forward_cell_shared(row, links, true, try same_as_reserved(frame, links, owner))?
+    }
+    let wars: Vec<record.tables.domains.world.WarRelationRow> = whole(frame)?
+    for row in wars { if joins(links, row.first_country, row.second_country, owner, target)? { return false } }
+    let access: Result<bool, record.Invalid> = if military { try has_access(frame, links, owner, target) } else { .Ok(false) }
+    either(access, try either(try both_in_a_faction(frame, links, owner, target), try subjects_join(frame, links, owner, target)))?
+}
+priv fn country_number(frame: record.derive.Frame, slot: u32) -> u32 fails { record.Invalid } {
+    let countries: Vec<record.tables.domains.world.CountryRow> = whole(frame)?
+    let found: Option<u32> = .None
+    for row in countries {
+        if row.canonical_slot != slot { continue }
+        if found is .Some(_) { fail record.Invalid { why: "map text receiver Countries row duplicated" } }
+        found = .Some(row.id)
+    }
+    known(found, "map text receiver Countries row missing")?
+}
+priv fn joins(links: record.derive.Links, first: u32, second: u32, owner: u32, target: u32) -> bool fails { record.Invalid } {
+    let (a, b) = (map_slot(links, first)?, map_slot(links, second)?)
+    (a == owner && b == target) || (a == target && b == owner)
+}
+priv fn in_reserved_faction(frame: record.derive.Frame, links: record.derive.Links, row: record.tables.domains.presentation.ReservedCountryNamingRow, target: u32) -> bool fails { record.Invalid } {
+    let faction = reserved_faction(row)?
+    faction != 0 && (target == 0 || faction_of(frame, links, target)? == .Some(faction))
+}
+priv fn has_access(frame: record.derive.Frame, links: record.derive.Links, owner: u32, target: u32) -> bool fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.RelationLinkRow> = whole(frame)?
+    for row in rows { if row.target_index == target && map_slot(links, row.country)? == owner && row.links & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0 { return true } }
+    false
+}
+priv fn both_in_a_faction(frame: record.derive.Frame, links: record.derive.Links, owner: u32, target: u32) -> bool fails { record.Invalid } {
+    let .Some(faction) = faction_of(frame, links, owner)? else { return false }
+    faction_of(frame, links, target)? == .Some(faction)
+}
+priv fn subjects_join(frame: record.derive.Frame, links: record.derive.Links, owner: u32, target: u32) -> bool fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.SubjectRow> = whole(frame)?
+    for row in rows { if joins(links, row.overlord, row.subject, owner, target)? { return true } }
+    false
+}
