@@ -1,0 +1,45 @@
+/// Breakdowns of one whole into its parts: as bars, a ring or a mosaic.
+namespace views.shared
+
+/// `.Country`: the parts of the country that is chosen; `none`: "No equipment losses are recorded for". `.Owner`: those of the rows of
+/// one owner, such as `world`; `missing`: what is said when it has none.
+pub enum BreakdownScope { Country { choose: str, none: str }, Owner { owner: str, missing: str } }
+/// `label`: what the whole is. `basis`: what it counts, `hierarchy`: into what it is split, both for the hover card.
+pub struct BreakdownLook { pub title: str, pub label: str, pub unit: Option<str> = .None, pub scope: BreakdownScope, pub nothing: str = "Nothing Yet", pub form: widget.breakdown.Form, pub basis: str = "", pub hierarchy: str = "" }
+
+/// A part with the parts below it.
+pub struct TreePart { pub part: widget.breakdown.Part, pub children: Vec<TreePart> = [] }
+/// Everything that a breakdown shows. A view may change it between reading and building.
+pub struct PartTree {
+    pub format: value.format.Format
+    pub whole: value.Value<value.number.Fixed>
+    /// The row of the whole in the answer.
+    pub whole_row: Option<u32> = .None
+    pub parts: Vec<TreePart> = []
+    pub outside: Vec<widget.breakdown.Outside> = []
+    pub details: Vec<(str, widget.breakdown.Detail)> = []
+    /// "Units", and "IC per unit".
+    pub count_label: Option<(str, Option<str>)> = .None
+    pub empty: Option<str> = .None
+    pub holds: Vec<widget.core.OptionHold> = []
+}
+/// A whole that the recording does not have.
+pub fn PartTree.unrecorded(format: value.format.Format, why: str) -> PartTree { sys.missing() }
+/// Calls for every part from the top down, with its depth.
+pub fn PartTree.each(mut tree: PartTree, f: (mut TreePart, u64) -> ()) { sys.missing() }
+
+/// Reads the parts out of a table of parts (`facts.shared.PartKey`). `figure`: the dataset's own column.
+///
+/// In a frame: nothing while the answer stands; else a pass over its rows and the names of those of one owner.
+pub fn parts_tree(on: Ground, options: Options, look: BreakdownLook, ask_at: u64, figure: u64, mut work: Work) -> PartTree needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// What came together since another hour: each part of `tree` less what it was in `before`. Parts without anything are left out.
+pub fn PartTree.since(move tree: PartTree, before: PartTree) -> PartTree { sys.missing() }
+/// The picture, with what the options of breakdowns say: labels, legend, decimals, hidden parts.
+pub fn breakdown_of(on: Ground, options: Options, look: BreakdownLook, move tree: PartTree) -> widget.breakdown.Breakdown fails { Fault } { sys.missing() }
+
+/// What has gone or been spent in all, in IC: what had come together and what the rate has added since.
+///
+/// `units`: hundred-thousandths of IC a day, summed over hours.
+pub fn ic_of_hours(units: game.number.Wide) -> value.Value<value.number.Fixed> { sys.missing() }
+/// The same between two hours: the later total less the earlier. A lower bound where either is one.
+pub fn ic_between(end: value.Value<value.number.Fixed>, start: Option<value.Value<value.number.Fixed>>) -> value.Value<value.number.Fixed> { sys.missing() }

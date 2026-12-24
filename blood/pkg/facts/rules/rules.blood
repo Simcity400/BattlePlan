@@ -1,0 +1,162 @@
+/// What the game's own files define, as `facts.kit.Content` tells it: ideas, decisions, buildings, traits and the like. Only what
+/// datasets ask for is here. A `Result` says why something could not be read; a missing `Option` that the game has no such thing.
+///
+/// `_key` is the key of a text (`facts.kit.text_of`), `icon` and `sprite` the name of a picture of the interface.
+namespace facts.rules
+
+/// Why nothing at all is known of the game's files.
+pub const NOT_OPENED: str = "The recording's game content was not read"
+
+@derive(Eq)
+pub struct Idea{ pub name_key: Option<str>, pub law: bool, pub slot: str }
+@derive(Eq)
+pub struct Decision { pub category: str, pub state_in_title: bool, pub cost: Option<value.number.Fixed> }
+@derive(Eq)
+pub struct Goal { pub name: Result<str, str>, pub term: Option<str> }
+@derive(Eq)
+pub struct GoalDetails { pub name: Result<str, str>, pub description: Result<Option<str>, str>, pub description_scripted: bool, pub term: Option<str>, pub term_name: Option<str> }
+@derive(Eq)
+pub struct Operation { pub name_key: str, pub icon: Option<str> }
+
+/// A strategic region. `sea`: whether ships move in it.
+@derive(Eq)
+pub struct Area { pub name_key: str, pub sea: Result<bool, str>, pub naval_terrain: Option<str> }
+@derive(Eq)
+pub struct Building { pub name_key: str, pub icon_frame: Option<u32>, pub special_icon: Option<str> }
+/// Which of a country's factories a building is: military factories, dockyards, or those that build everything else.
+@derive(Eq)
+pub struct FactoryBuilding { pub name_key: str, pub military: bool, pub naval: bool, pub general: bool }
+@derive(Eq)
+pub struct Sprite { pub texture: Option<str>, pub frames: u32 }
+
+/// Which governments may have an occupation law.
+@derive(Eq)
+pub enum Admission { Always(bool), Governments(Vec<str>), Undecided }
+/// Whether a country with this ideology group may have it, or nothing when that is not known.
+pub fn Admission.of(admission: Admission, government: Option<str>) -> Option<bool> {
+    match admission {
+        .Always(admitted) => .Some(admitted)
+        .Governments(groups) => if government is .Some(group) { .Some(groups.contains(group)) } else { .None }
+        .Undecided => .None
+    }
+}
+@derive(Eq)
+pub struct Ideology { pub name_key: str, pub colour: Result<facts.kit.Rgb, str>, pub order: u32 }
+@derive(Eq)
+pub struct PowerRange { pub id: str, pub min: i64, pub max: i64 }
+@derive(Eq)
+pub struct PowerBalance { pub left: Option<str>, pub right: Option<str>, pub ranges: Vec<PowerRange> }
+
+/// A kind of battalion, company or ship. `requirements`: how much equipment of each archetype it needs.
+@derive(Eq)
+pub struct SubUnit { pub group: Option<str>, pub order: u32, pub naval: Result<bool, str>, pub naval_order: Option<u32>, pub requirements: Vec<(str, i64)>, pub role: Result<Role, str> }
+@derive(Eq)
+pub struct Role { pub mask: u64, pub names: Vec<str> }
+/// What a kind of battalion counts as when an army is told by its parts. `key`: the group's, `unknown:NAME` where the content does not
+/// have it. `support`: whether it is a support company.
+@derive(Eq)
+pub struct UnitGroup { pub key: str, pub label: str, pub missing: Option<str>, pub support: Result<bool, str>, pub ordinal: Option<u32> }
+@derive(Copy, Eq)
+pub struct EquipmentLogistics { pub category: u64, pub supply_truck: bool }
+@derive(Eq)
+pub struct EquipmentRank { pub depth: i32, pub modular: bool, pub plane: bool, pub failures: Vec<str> }
+/// `modules`: the slot, the module in it, and whether it is there from the start.
+pub struct RankQuery { pub equipment: str, pub dlc_mask: u32, pub modules: Vec<(str, str, bool)> }
+@derive(Eq)
+pub struct EquipmentStat { pub keyword: str, pub label_key: str, pub higher_is_better: bool }
+
+/// What the game looks at to name an idea.
+pub struct IdeaQuery { pub token: str, pub tag: str, pub slot: u32, pub cosmetic_tag: str, pub name_tag: str, pub original_or_own_tag: str, pub civil_war: Option<bool> }
+@derive(Eq)
+pub enum IdeaName { Key(str), Generated(str) }
+@derive(Eq)
+pub struct IdeaSlot { pub token: str, pub character: bool, pub seats: u32 }
+@derive(Eq)
+pub struct IdeaCategory { pub token: str, pub kind: Option<str>, pub hidden: bool, pub politics_tab: bool, pub slots: Vec<IdeaSlot> }
+/// `gap`: why the list may not be whole.
+@derive(Eq)
+pub struct IdeaCategories { pub categories: Vec<IdeaCategory>, pub gap: Option<str> }
+
+/// What the game looks at to name a country, for the name that a war has.
+@derive(Eq)
+pub struct NamingLook { pub tag: str, pub name_tag: Vec<u8>, pub cosmetic_tag: Vec<u8>, pub leader_ideology: Vec<u8>, pub ruling_group: Option<Vec<u8>>, pub autonomy: Option<Vec<u8>> }
+
+@derive(Eq)
+pub struct Event { pub title_key: Result<Option<str>, str>, pub description_key: Result<Option<str>, str>, pub picture: Result<Option<str>, str>, pub option_keys: Vec<Result<Option<str>, str>>, pub hidden: bool }
+@derive(Eq)
+pub struct Medal { pub icon: Option<str>, pub frame: u32 }
+/// A picture by its name in the interface or by its file.
+@derive(Eq)
+pub enum IconAsset { Sprite(str), Texture(str) }
+@derive(Eq)
+pub enum FocusIcon { Sprite(str), Scripted { fallback: Option<str> } }
+/// `days`: how long it takes, in hundred-thousandths of a day.
+@derive(Eq)
+pub struct FocusDetails { pub name_key: str, pub days: Result<Option<i64>, str>, pub icon: Result<FocusIcon, str> }
+@derive(Eq)
+pub struct CharacterInfo { pub name_key: Result<Option<str>, str>, pub small_portrait: Result<Option<IconAsset>, str> }
+@derive(Eq)
+pub struct AdvisorRole { pub character: str, pub slot: str }
+
+@derive(Eq)
+pub struct ResearchFolder { pub key: str, pub available: Option<bool> }
+@derive(Eq)
+pub struct TechnologyDetails { pub name_key: Result<str, str>, pub folder: Result<Option<str>, str>, pub icon: Result<Option<str>, str> }
+/// A doctrine's folder, or one that can be chosen in it.
+@derive(Eq)
+pub struct DoctrineChoice { pub name_key: Result<Option<str>, str>, pub icon: Result<Option<str>, str> }
+/// `threshold`: in hundred-thousandths.
+@derive(Eq)
+pub struct DoctrineReward { pub token: str, pub name_key: str, pub threshold: Result<i64, str> }
+@derive(Eq)
+pub struct DoctrineSub { pub choice: DoctrineChoice, pub rewards: Result<Vec<DoctrineReward>, str> }
+@derive(Eq)
+pub struct SpecialProject { pub name_key: str, pub specialization: Option<str>, pub specialization_key: Result<Option<str>, str>, pub icon: Result<Option<str>, str> }
+
+@derive(Eq)
+pub struct AgencyUpgrade { pub key: str, pub name_key: str, pub sprite: str, pub levels: u64 }
+@derive(Eq)
+pub struct AgencyBranch { pub key: str, pub upgrades: Vec<AgencyUpgrade> }
+
+@derive(Eq)
+pub struct LeaderTrait { pub token: str, pub sprite: Option<str> }
+/// `units`: as the files have it, in hundred-thousandths.
+@derive(Eq)
+pub struct ModifierAmount { pub name: str, pub units: i64 }
+/// Modifiers that the game lists together, and lines of text below them.
+@derive(Eq, Default)
+pub struct ModifierBlock { pub amounts: Vec<ModifierAmount> = [], pub tooltips: Vec<str> = [] }
+@derive(Eq)
+pub struct StatAdjuster { pub key: str, pub attack: i64, pub defence: i64, pub movement: i64 }
+@derive(Eq)
+pub struct SubUnitValues { pub adjuster: StatAdjuster, pub block: ModifierBlock }
+@derive(Eq)
+pub struct LeaderTraitValues {
+    pub token: str
+    pub trait_type: Option<str>
+    pub sprite: Option<str>
+    pub override_tooltips: Vec<str>
+    pub custom_tooltips: Vec<str>
+    /// Four, in the order in which the game lists them.
+    pub blocks: Vec<ModifierBlock>
+    pub adjusters: Vec<StatAdjuster>
+    pub sub_units: Vec<SubUnitValues>
+    /// Six: the key of the skill and what it gets.
+    pub skills: Vec<(str, i32)>
+    pub proximity_offset: i32
+    pub experience_factors: Vec<ModifierAmount>
+    pub refused: Option<str>
+}
+@derive(Eq)
+pub struct LeaderSkillValues { pub category: i32, pub skill: str, pub level: i32, pub block: ModifierBlock }
+
+/// How a country is called and looks at an hour. `art`: its flag, all names under which the game looks for one. `paint`: its colour on
+/// the map, nothing where the recording does not have it.
+@derive(Eq)
+pub struct Identity { pub name: value.Value<value.Text>, pub paint: Option<facts.kit.Rgb>, pub art: Option<facts.kit.Art> }
+/// One that nobody could name: the tag, and why.
+pub fn Identity.unknown(tag: str, why: str) -> Identity {
+    let reason = value.Reason.of(why)
+    let name: value.Value<value.Text> = if (try value.Text.of(tag)) is .Ok(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+    Identity { name, paint: .None, art: .None }
+}

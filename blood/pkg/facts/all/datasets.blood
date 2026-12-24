@@ -36,8 +36,8 @@ pub enum Dataset {
     AirLossCauses
     /// `air.loss-regions`
     AirLossRegions
-    /// `air.losses`
-    AirLosses { only: facts.air.LossFilter }
+    /// `air.losses`. Which regions and causes count is said by the lists of the question.
+    AirLosses
     /// `air.missions`
     AirMissions
     /// `air.region-wings`
@@ -56,6 +56,10 @@ pub enum Dataset {
     AirTheatreRegions
     /// `air.theatres`
     AirTheatres
+    /// `naval.navy-classes`
+    NavyClasses { measure: facts.world.NavyMeasure, owner: facts.world.NavyOwner, grouping: facts.world.NavyGrouping }
+    /// `naval.navy-size`
+    NavySize { measure: facts.world.NavyMeasure, owner: facts.world.NavyOwner }
     /// `world.game-score-multipliers`
     GameScoreMultipliers
     /// `world.game-scores`
@@ -82,6 +86,17 @@ pub enum Dataset {
     WeatherModifiers
     /// `world.weather-temperature`
     WeatherTemperature
+    // What all families share (F3).
+    /// `land.army`
+    Army { count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts }
+    /// `world.countries`
+    Countries
+    /// `world.factories`
+    Factories
+    /// `world.holders`. `by_look`: also a new row where a country gets another name, colour or flag.
+    Holders { by_look: bool }
+    /// `production.stat-panels`
+    StatPanels
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
@@ -197,10 +212,15 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "capacity", label: "Capacity", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit" }
             ]
         }
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_descriptor(dataset)
+        .Army { count, parts } => army_descriptor(count, parts)
+        .Countries => countries_descriptor()
+        .Factories => factories_descriptor()
+        .Holders { by_look } => holders_descriptor(by_look)
+        .StatPanels => stat_panels_descriptor()
     }
 }
 
@@ -212,6 +232,7 @@ fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
         .Score => .Some(facts.world.score_lines())
         .Fuel => .Some(facts.economy.fuel_lines())
         .AirForceSize { measure, owner } => .Some(facts.air.force_size_lines(measure, owner))
+        .NavySize { measure, owner } => .Some(facts.world.navy_size_lines(measure, owner))
         .NuclearArsenal => .Some(facts.world.nuclear_lines())
         .Territory { measure, rule } => .Some(facts.world.territory_lines(measure, rule))
         _ => .None
@@ -228,10 +249,12 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
         .EventChoices => .None
         .PowerSpending { .. } => .Some((key.high >> 32).to_u32())
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_country_of(dataset, key)
+        .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
+        .StatPanels => .None
     }
 }
 
@@ -244,11 +267,15 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .EventChoices => []
         .PoliticalPower | .Score | .Fuel => dataset.column_reads()
         .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
-        .AirForceSize { .. } | .NuclearArsenal | .Territory { .. } => dataset.column_reads()
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => dataset.column_reads()
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_reads(dataset)
+        .Army { parts, .. } => facts.shared.army_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.factories_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -256,10 +283,14 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines => facts.production.lines_name_reads()
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_name_reads(dataset)
+        .Army { parts, .. } => facts.shared.army_name_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.countries_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -267,10 +298,12 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
         .EquipmentLossesMonths { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_key_reads(dataset)
+        .Army { .. } | .Countries | .Factories => [field for field in facts.kit.HOLDING_READS]
+        .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -282,10 +315,11 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
         .PowerSpending { .. } => [.PowerSpending]
         .EventChoices => [.EventChoices]
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_findings(dataset)
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -345,10 +379,11 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
         .EventChoices | .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_begins(dataset, run, from, found)
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .Nothing
     }
     Entry { brought: move brought, lost }
 }
@@ -360,10 +395,11 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_counted_in(dataset)
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
@@ -387,10 +423,11 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
         }
         .EventChoices => .Some(.Nothing)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_handed_on(dataset, tables, over, into, before, found)
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
 }
 
@@ -407,6 +444,8 @@ pub enum OverTime {
 @derive(facts.sweep.Drawing)
 pub enum AnyDrawing {
     OccupationReserve(Box<facts.wars.ReserveDrawing>)
+    Army(Box<facts.shared.ArmyDrawing>)
+    Factories(Box<facts.shared.FactoriesDrawing>)
     AirForce(Box<facts.air.ForceDrawing>)
     AirLosses(Box<facts.air.AirLossDrawing>)
     AirSides(Box<facts.air.SidesDrawing>)
@@ -419,11 +458,14 @@ pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
-        .AirForceSize { .. } | .NuclearArsenal | .Territory { .. } => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
-        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses { .. } | .AirMissions
+        .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
-            | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_over_time(dataset)
+        .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
+        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing {})))
+        .Countries | .Holders { .. } | .StatPanels => .Never
     }
 }
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.

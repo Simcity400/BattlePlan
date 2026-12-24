@@ -65,14 +65,14 @@ pub fn aces_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
 pub fn aces_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
 /// All aces that are listed at the hour, by number. `found`: of the run that the tables stand in.
 ///
-///     let answer = facts.air.aces(tables, at, found, entry)
+///     let answer = facts.air.aces(tables, desk, at, found, entry)
 ///     answer.figure(facts.air.ACE_KILLED, row)          // nothing while it lives, not recorded when it was first read killed
 ///
 /// In a frame: one pass over `AirAces` and one search in what was found for each ace. Nothing is named.
-pub fn aces(tables: facts.kit.Tables, at: record.file.RunHour, found: Aces, entry: AceEntry) -> facts.kit.Answer { sys.missing() }
+pub fn aces(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Aces, entry: AceEntry) -> facts.kit.Answer { sys.missing() }
 /// Seven texts, three pictures and a list for each asked row. In a frame: only for rows whose ids are new to the page; each asks for the
 /// name of its wing, a design for each kind of aircraft in it, and up to 257 sprites for a portrait out of a pool.
-pub fn ace_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn ace_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
 /// `ace#4711`
 pub fn ace_key(key: facts.kit.RowKey) -> str { sys.missing() }
 

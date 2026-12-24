@@ -9,7 +9,11 @@ pub const NUKES: u64 = 0
 pub fn nuclear_types_reads() -> Vec<facts.kit.Field> { sys.missing() }
 pub fn nuclear_types_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
 /// A row for each country with a stockpile. The whole is added up in 32 bits and wraps, as the game's top bar does; the parts are then not
-/// told. In a frame: one pass over `Nukes`, a row for each country and type.
-pub fn nuclear_types(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// told (`facts.shared.split_counts`). In a frame: one pass over `Nukes`, a row for each country and type.
+pub fn nuclear_types(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// The place of the text behind a country's name and tag: why its types are not told.
+pub const NUKES_COMPOSITION: u64 = 2
+/// Name, tag, colour and flag of each asked country, and why its types are not told.
+pub fn nuclear_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
 /// What the columns of the types are called.
 pub fn nuclear_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }

@@ -62,13 +62,13 @@ pub fn bombing_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
 pub fn bombing_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
 /// A row for each country, below it one for each kind of building, and below those one for each state.
 ///
-///     let one = facts.air.bombing(tables, at, found, entry, .Taken, Which.countries([slot]))
+///     let one = facts.air.bombing(tables, desk, at, found, entry, .Taken, Which.countries([slot]))
 ///
 /// In a frame: two searches for each kind of building and state that an asked country ever had damage in, 20 to 200 for a country at war.
 /// `which` saves the other countries.
-pub fn bombing(tables: facts.kit.Tables, at: record.file.RunHour, found: Bombing, entry: BombingEntry, direction: BombingDirection, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+pub fn bombing(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Bombing, entry: BombingEntry, direction: BombingDirection, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
 /// The texts, colours and pictures of a table of parts (`facts.shared.PartKey`).
-pub fn bombing_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn bombing_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
 /// `GER#1/building:infrastructure/state:64`
 pub fn bombing_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
 
@@ -87,4 +87,4 @@ pub fn BombingTotalsEntry.handed_on(entry: BombingTotalsEntry, tables: facts.kit
 pub fn bombing_totals_reads() -> Vec<facts.kit.Field> { sys.missing() }
 pub fn bombing_totals_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
 /// A row for each country that is held at the hour. In a frame: one pass over `BombingTotals`, a row for each country and cause.
-pub fn bombing_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: Bombing, entry: BombingTotalsEntry) -> facts.kit.Answer { sys.missing() }
+pub fn bombing_totals(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Bombing, entry: BombingTotalsEntry) -> facts.kit.Answer { sys.missing() }

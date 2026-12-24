@@ -1,0 +1,60 @@
+/// Keys and ids that several families share: the lines of parts, regions as two sides see them, tables of parts, and counts that may lack
+/// something.
+namespace facts.shared
+
+/// A country's line and one of its parts: `(slot << 32) | part`.
+pub fn part_line(slot: u32, part: u32) -> u64 { (slot.to_u64() << 32) | part.to_u64() }
+pub fn split_line(key: u64) -> (u32, u32) { ((key >> 32).to_u32(), key.to_u32()) }
+
+/// The parts of a line that are named by a text, such as types of equipment, stand from here on: their number is made of the text, the
+/// same in every run and every version of the app.
+pub const TEXT_PARTS: u32 = 2_147_483_648
+/// Stands for all parts together where the recording cannot split them. Never the number of a text.
+pub const UNSPLIT: u32 = TEXT_PARTS
+/// The number of a part with this key: `text_part("infantry_equipment")`. A lookup of the part's name by it is `facts.kit.PartColumn`.
+pub fn text_part(key: str) -> u32 { sys.missing() }
+pub fn is_text_part(part: u32) -> bool { part >= TEXT_PARTS }
+/// What is said when two keys have the same number.
+pub const SAME_PART: str = "Two parts could not be told apart at this hour"
+/// Puts the parts of a country at an hour into its lines: those that are gone end, and where there is a reason instead of parts the line
+/// `UNSPLIT` has it. Rust: `SeriesOut::parts`.
+pub fn put_parts(slot: u32, parts: Result<Vec<(str, facts.kit.Figure)>, str>, mut out: facts.kit.Points) { sys.missing() }
+
+/// Parts that are classes of things, such as types of aircraft or ships. `order`: the place of the class in the game's content.
+@derive(Eq)
+pub struct ClassPart { pub key: str, pub label: str, pub order: Option<u32> }
+/// In the order of the content, then those that it has no place for, by key. Parts of the app's own, whose keys begin with `:`, last.
+pub fn sort_class_parts(mut parts: Vec<ClassPart>) { sys.missing() }
+/// A country's total by its parts. `held`: the counts that were recorded, each with the place of its part; several of a part add up.
+/// Where they do not come to the total, or some are missing, `why` says so and the parts are not known.
+///
+///     let split = split_counts(ships, [(0, .Some(4)), (2, .Some(1)), (0, .Some(3))], 3, "The ships of a class were not recorded at this hour")
+///     // counts: 7, 0 and 1, when `ships` is 8
+pub fn split_counts(total: Option<i64>, held: [(u32, Option<i64>)], parts: u64, not_counted: str) -> SplitCounts { sys.missing() }
+@derive(Eq)
+pub struct SplitCounts { pub counts: Vec<Option<i64>>, pub why: Option<str> }
+pub const NOT_SPLIT: str = "Part breakdown was not recorded at this hour"
+pub const NOT_RECONCILED: str = "Part breakdown does not reconcile with the recorded total at this hour"
+/// The game's name of a class as a label, or these words where it has none that can be shown.
+pub fn class_label(key: str, unavailable: str) -> str needs { facts.kit.Content } { sys.missing() }
+
+/// How two sides see an area: the figure of its own, that of friends, that of enemies.
+@derive(Copy, Eq, Ord)
+pub enum SideMeasure { Main, Friendly, Enemy }
+/// The line of an area as a country sees it. Nothing for an area whose number is too large to be one.
+pub fn side_line(slot: u32, area: u32, measure: SideMeasure) -> Option<u64> { sys.missing() }
+/// The country, the area, and which of the three, or nothing for a key that is none of these.
+pub fn split_side_line(key: u64) -> (u32, u32, Option<SideMeasure>) { sys.missing() }
+
+/// A table in which each row is a whole, a part of it or a part of a part (`dataset::parts`). Its columns are `facts.all.parts_columns(..)`,
+/// its keys `OWNER`, `OWNER/PART` and `OWNER/PARENT/PART`. The figures are the dataset's own.
+///
+/// The key of a row is its place in the answer; the texts of its key lie in `Answer.words`.
+pub struct PartKey { pub owner: str, pub parent: Option<str>, pub part: Option<str> }
+pub fn PartKey.spelled(key: PartKey) -> str { sys.missing() }
+
+/// A total as a figure: known, at least so much, or not at all. `missed`: what may be missing from it.
+pub fn at_least(units: game.number.Wide, missed: Option<str>) -> facts.kit.Figure { if missed is .Some(why) { incomplete_wide(units, why) } else { facts.kit.Figure.of(units) } }
+priv fn incomplete_wide(units: game.number.Wide, why: str) -> facts.kit.Figure {
+    if (try units.to_i64()) is .Ok(small) { .Incomplete { units: small, remark: .AtLeast, why: why.clone() } } else { facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
+}

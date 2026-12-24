@@ -1,0 +1,70 @@
+/// How the war in the air is shown: aces, missions, losses, bombing, superiority and the game's own statistics.
+///
+/// Every picture stays as it is while its answers, names and options stay (`views.shared.made`): that is the usual frame, and costs a
+/// comparison for each answer. The work named with a view is what it does when one of them is another one.
+namespace views.air
+
+/// What `ask` asks stands with each view in the order of its questions: the first is what the view shows. Nobody asks for the countries:
+/// `Ground.world` and `Known.tenures` have them.
+@derive(Copy, Eq)
+pub enum AirView {
+    /// `aces/default`: all aces, or those of the chosen countries, with their aircraft. Asks `AirAces`. A cell for each ace and column.
+    Aces
+    /// `air-missions/default`: where a country's wings fly and on which missions. Asks `AirMissions` for that country. A row for each region.
+    AirMissions
+    /// `air-kills-losses/lines`: aircraft lost and shot down over time. Asks the lines of `AirLosses` with the chosen regions and causes as the
+    /// lists of the question, and `AirLossRegions` and `AirLossCauses` for the menus of these two filters.
+    AirLossesLines
+    /// `air-kills-losses/butterfly`: the same at the hour, a pair of bars for each country. Asks `AirLosses` and the two lists.
+    AirLossesButterfly
+    /// `air-kills-losses/breakdown`: what each country lost its aircraft to. Asks the same.
+    AirLossesCauses
+    /// `bombing-damage-breakdown/parts`, `/ring` and `/mosaic`: a country's damage by kind of building and by state. They ask `AirBombing`, in
+    /// the chosen direction, for that country.
+    BombingParts
+    BombingRing
+    BombingMosaic
+    /// `bombing-damage/default`: levels destroyed and lost, a pair of bars for each country. Asks `AirBombingTotals`.
+    BombingTotals
+    /// `air-superiority/region`: who is ahead over each region, between the sides of the wars or as one country sees it. Asks
+    /// `AirSuperioritySides`, or `AirSuperiority` for the country with the option on its viewpoint, then `AirRegionWings`, `AirStrategicRegions`,
+    /// `AirTheatres` and `AirTheatreRegions`. A bar for each region where something flies.
+    SuperiorityRegions
+    /// `air-superiority/timeline`: a lane for each region, as one country sees it. Asks the lines of `AirSuperiority`, its rows for that
+    /// country, `AirStrategicRegions`, `AirTheatres` and `AirTheatreRegions`. Only the hours after the last whole step are put together anew.
+    SuperiorityTimeline
+    /// `air-superiority/timeline-sides`: the same between the sides of the wars. Asks the lines of `AirSuperioritySides`, its rows, and the
+    /// three lists. Sides are named by the rows of the hour; one that is gone by then by its key and the desk of its last hour.
+    SuperiorityTimelineSides
+    /// `air-statistics/default`: one of the game's twelve yearly statistics by region, a country's own beside its enemies'. Asks
+    /// `AirStatistics` for that country, `AirStatisticChannels` for the menu, and the three lists of regions and theatres. Without a choice it
+    /// shows fighters lost.
+    AirStatistics
+}
+pub const AIR_VIEWS: [AirView; 13] = [
+    .Aces, .AirMissions, .AirLossesLines, .AirLossesButterfly, .AirLossesCauses, .BombingParts, .BombingRing, .BombingMosaic, .BombingTotals
+    .SuperiorityRegions, .SuperiorityTimeline, .SuperiorityTimelineSides, .AirStatistics
+]
+
+/// What a view says of itself. Asked once, when the list of all views is made.
+///
+/// | Kind and view | Title | Label | Family | Options, in their order | Prompt, for `country` |
+/// |---|---|---|---|---|---|
+/// | aces/default | Aces | Table | Table | countries | none |
+/// | air-missions/default | Air Missions | Table | Table | country | Choose a country to see its air missions. |
+/// | air-kills-losses/lines | Air Kills & Losses | Lines | Chart | top, follow, countries, measure (a choice, "Rank By"), regions, causes, window, endLabels, from, to, log, legend, hidden | none |
+/// | air-kills-losses/butterfly | Air Kills & Losses | Butterfly | Bars | top, follow, countries, measure, regions, causes, ratio | none |
+/// | air-kills-losses/breakdown | Air Kills & Losses | Loss Causes | Bars | top, follow, countries, regions, causes, legend, hidden | none |
+/// | bombing-damage-breakdown/parts | Bombing Damage Breakdown | Parts | Breakdown | country, direction, labels on the bar | Choose a country to see its bombing damage. |
+/// | bombing-damage-breakdown/ring | the same | Ring | Breakdown | country, direction, labels on the ring, showLegend, hidden | the same |
+/// | bombing-damage-breakdown/mosaic | the same | Mosaic | Breakdown | country, direction, legend, hidden | the same |
+/// | bombing-damage/default | Bombing Damage | Butterfly | Bars | top, follow, countries, measure (a choice, "Rank By") | none |
+/// | air-superiority/region | Air Superiority | By Region | Bars | mode, sides, theatres, regions, order, country (while mode is viewpoint), legend, hidden | none |
+/// | air-superiority/timeline | Air Superiority | Timeline | Lanes | country, theatres, regions, laneOrder, window, legend | Choose a country to see its air superiority over time |
+/// | air-superiority/timeline-sides | Air Superiority | Timeline By Side | Lanes | sides, theatres, regions, laneOrder, hidden, window, legend | none |
+/// | air-statistics/default | Air Statistics | Butterfly | Bars | country, channel, regions, theatres, top (a count of regions), ratio | Choose a country to see its air statistics |
+pub fn AirView.sheet(view: AirView) -> views.shared.Sheet { sys.missing() }
+/// Puts the view's questions among those of the page. Asked again when an option, a country or the room of the widget changes, not in a frame.
+pub fn AirView.ask(view: AirView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) { sys.missing() }
+/// The picture out of the answers.
+pub fn AirView.make(view: AirView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } { sys.missing() }

@@ -1,0 +1,188 @@
+/// The clock of the campaign: playing, stopped, or held by a finger on the timeline.
+namespace settings.play
+
+/// So long a scrub has to rest before the hour under it is shown for good.
+const DWELL_SECONDS: f64 = 0.15
+pub const OUTSIDE_BRANCH: str = "This date is outside the selected history. Choose a date within its recording."
+
+/// A scrub that still moves, or one that rests and whose hour the clock has taken.
+@derive(Copy, Eq)
+pub enum Still { Moving { seconds: f64 }, Committed }
+@derive(Copy, Eq)
+pub struct Scrub { pub clock: game.time.Clock, pub at: f64, pub still: Still }
+@derive(Copy, Eq)
+pub enum Playback { Ready(game.time.Clock), Scrubbing(Scrub) }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Step { HourBack, HourOn, DayBack, DayOn }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum PlaybackEvent {
+    @game.json.Serde(skip: true) Open { branch: u64, extent: game.time.Extent, at: i32 }
+    /// The file was written anew: the same history with its place.
+    @game.json.Serde(skip: true) Follow { branch: u64, extent: game.time.Extent }
+    /// The same history has other hours now.
+    @game.json.Serde(skip: true) Extend { branch: u64, extent: game.time.Extent }
+    @game.json.Serde(skip: true) Close
+    Play
+    Pause
+    Toggle
+    Seek(i32)
+    Step(Step)
+    Speed(Speed)
+    ScrubBegin(f64)
+    ScrubMove(f64)
+    ScrubEnd
+    Tick(f64)
+}
+
+/// A clock with nothing open. Every speed there is can be played.
+priv fn stopped(hours: f64) -> game.time.Clock { game.time.Clock.new(hours) catch { game.Refused { .. } => stopped(1.0) } }
+pub fn Playback.new() -> Playback { .Ready(stopped(Speed.DEFAULT.hours)) }
+priv fn Playback.clock(playback: Playback) -> game.time.Clock {
+    match playback {
+        .Ready(clock) => clock
+        .Scrubbing(scrub) => scrub.clock
+    }
+}
+/// What is shown: during a scrub the place under the finger.
+pub fn Playback.sample(playback: Playback) -> Option<game.time.Sample> {
+    let sample = playback.clock().sample()?
+    if playback is .Scrubbing(scrub) { .Some(game.time.Sample { position: scrub.at, playing: false, ..sample }) } else { .Some(sample) }
+}
+pub fn Playback.extent(playback: Playback) -> Option<game.time.Extent> { playback.clock().extent() }
+/// The first hour, when playing on would begin there again.
+pub fn Playback.replays_from(playback: Playback) -> Option<i32> {
+    let (extent, sample) = (playback.extent()?, playback.sample()?)
+    if !sample.playing && sample.hour() >= extent.last && extent.first < extent.last { .Some(extent.first) } else { .None }
+}
+pub fn Playback.can_play(playback: Playback) -> bool { playback.sample().is_some() && playback.extent() is .Some(extent) && extent.first < extent.last }
+pub fn Playback.speed(playback: Playback) -> Speed { Speed { hours: playback.clock().hours_per_second() } }
+pub fn Playback.kind(playback: Playback) -> str {
+    if playback is .Scrubbing(_) { return "scrubbing" }
+    let .Some(sample) = playback.clock().sample() else { return "closed" }
+    if sample.playing { "playing" } else { "paused" }
+}
+priv fn Playback.clamped(playback: Playback, position: f64) -> Option<f64> {
+    let extent = playback.extent()?
+    if position.is_finite() { .Some(position.clamp(extent.first.to_f64(), extent.last.to_f64())) } else { .None }
+}
+priv fn Playback.rest_at(mut playback: Playback, clock: game.time.Clock, hour: i32) fails { settings.machine.Undone } {
+    let next = clock
+    next.pause()
+    next.seek(hour.to_f64()) catch { game.Refused { .. } => fail settings.machine.refused(OUTSIDE_BRANCH) }
+    playback = .Ready(next)
+}
+/// Another clock below what the finger holds.
+priv fn Playback.with_clock(mut playback: Playback, clock: game.time.Clock) { playback = if playback is .Scrubbing(scrub) { .Scrubbing(Scrub { clock, ..scrub }) } else { .Ready(clock) } }
+
+pub fn Playback.step(mut playback: Playback, event: PlaybackEvent) fails { settings.machine.Undone } {
+    let clock = playback.clock()
+    let sample = clock.sample()
+    let is_opened = sample.is_some()
+    let is_playing = sample is .Some(own) && own.playing
+    let is_ready = playback is .Ready(_)
+    match event {
+        .Open { branch, extent, at } => {
+            let next = stopped(clock.hours_per_second())
+            next.open(branch, extent, at.to_f64()) catch { game.Refused { why } => fail settings.machine.refused(why) }
+            playback = .Ready(next)
+        }
+        .Follow { branch, extent } => {
+            if !(sample is .Some(own) && own.branch == branch) { fail .NotNow }
+            let next = clock
+            next.open(branch, extent, if sample is .Some(own) { own.position } else { extent.first.to_f64() }) catch { game.Refused { why } => fail settings.machine.refused(why) }
+            playback.with_clock(next)
+        }
+        .Extend { branch, extent } => {
+            if !(sample is .Some(own) && own.branch == branch) { fail .NotNow }
+            let next = clock
+            next.extend(branch, extent) catch { game.Refused { why } => fail settings.machine.refused(why) }
+            playback.with_clock(next)
+        }
+        .Close => {
+            if !is_opened { fail .NotNow }
+            playback = .Ready(stopped(clock.hours_per_second()))
+        }
+        .Speed(speed) => {
+            if speed == playback.speed() { fail .Unchanged }
+            let next = clock
+            next.set_speed(speed.hours) catch { game.Refused { .. } => fail .NotNow }
+            playback.with_clock(next)
+        }
+        .Play => {
+            if !is_ready || !is_opened || is_playing { fail .NotNow }
+            playback.start(clock)?
+        }
+        .Pause => {
+            if !is_ready { fail .NotNow }
+            if !is_playing { fail .Unchanged }
+            let next = clock
+            next.pause()
+            playback = .Ready(next)
+        }
+        .Toggle => {
+            if !is_ready || !is_opened { fail .NotNow }
+            let next = clock
+            if is_playing {
+                next.pause()
+                playback = .Ready(next)
+                return
+            }
+            if playback.replays_from() is .Some(first) { next.seek(first.to_f64()) catch { game.Refused { .. } => fail .NotNow } }
+            playback.start(next)?
+        }
+        .Seek(hour) => {
+            if !is_opened { fail .NotNow }
+            playback.rest_at(clock, hour)?
+        }
+        .Step(step) => {
+            let (extent, own) = (clock.extent(), sample)
+            if !is_ready || !(extent is .Some(_)) || !(own is .Some(_)) { fail .NotNow }
+            let by: i32 = match step { .HourBack => -1, .HourOn => 1, .DayBack => -24, .DayOn => 24 }
+            if extent is .Some(hours) && own is .Some(now) { playback.rest_at(clock, std.num.clamp(now.hour().saturating_add(by), hours.first, hours.last))? }
+        }
+        .ScrubBegin(position) => {
+            if !is_ready || !is_opened { fail .NotNow }
+            let at = playback.clamped(position) ?? fail settings.machine.Undone.NotNow
+            let next = clock
+            next.pause()
+            playback = .Scrubbing(Scrub { clock: next, at, still: .Moving { seconds: 0.0 } })
+        }
+        .ScrubMove(position) => {
+            let .Scrubbing(scrub) = playback else { fail .NotNow }
+            let next = playback.clamped(position) ?? fail settings.machine.Undone.NotNow
+            if next == scrub.at { fail .Unchanged }
+            playback = .Scrubbing(Scrub { clock, at: next, still: .Moving { seconds: 0.0 } })
+        }
+        .ScrubEnd => {
+            let .Scrubbing(scrub) = playback else { fail .NotNow }
+            playback.rest_at(clock, scrub.at.floor().to_i32())?
+        }
+        .Tick(seconds) => {
+            if !(seconds.is_finite() && seconds > 0.0) { fail .NotNow }
+            let next = clock
+            if is_ready {
+                if !is_playing { fail .Unchanged }
+                next.advance(seconds)
+                playback = .Ready(next)
+                return
+            }
+            let .Scrubbing(scrub) = playback else { fail .Unchanged }
+            let .Moving { seconds: rested } = scrub.still else { fail .Unchanged }
+            let still = rested + seconds
+            if still < DWELL_SECONDS {
+                playback = .Scrubbing(Scrub { still: .Moving { seconds: still }, ..scrub })
+                return
+            }
+            next.seek(scrub.at.floor()) catch { game.Refused { .. } => fail .NotNow }
+            playback = .Scrubbing(Scrub { clock: next, still: .Committed, ..scrub })
+        }
+    }
+}
+/// Plays from where the clock is. At the last hour there is nothing to play.
+priv fn Playback.start(mut playback: Playback, clock: game.time.Clock) fails { settings.machine.Undone } {
+    let next = clock
+    next.play()
+    if !(next.sample() is .Some(sample) && sample.playing) { fail .NotNow }
+    playback = .Ready(next)
+}

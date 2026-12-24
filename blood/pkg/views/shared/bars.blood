@@ -1,0 +1,78 @@
+/// Bars by country out of the rows of an answer: races, mixes and pairs.
+namespace views.shared
+
+/// Which columns fill which field of a bar, by the places of the figures. `texts` count the dataset's texts.
+@derive(Eq, Default)
+pub struct BarColumns {
+    pub figure: Option<u64> = .None
+    pub need: Option<u64> = .None
+    pub left: Option<u64> = .None
+    pub right: Option<u64> = .None
+    pub inflow: Option<u64> = .None
+    pub outflow: Option<u64> = .None
+    pub readout_text: Option<u64> = .None
+    pub status_text: Option<u64> = .None
+    pub parts: BarParts = .Without
+    /// What the hover card says besides, in this order.
+    pub facts: Vec<BarFact> = []
+}
+@derive(Eq, Default)
+pub enum BarParts {
+    @std.Default(default) Without
+    /// These columns, with their own labels. The hatched ones take the colour of the part before them.
+    Columns { figures: Vec<u64>, hatched: Vec<u64> }
+    /// The part columns of the answer whose keys begin so: `.Family("part:")`.
+    Family(str)
+}
+@derive(Eq)
+pub enum BarFact { Figure { column: u64, label: str, format: value.format.Format }, Words { text: u64, label: str } }
+
+/// What is asked of the bars by the options that all rankings share: how many, which countries, which one is always there and what it is
+/// called, colours of countries, the legend, hidden parts. The rest of `spec` and `ask` is the view's.
+///
+///     let spec = widget.bars.Spec { form: .Race, label: "Fielded Manpower", unit: .Some("Manpower"), ranks: true }
+///     let ask = widget.bars.Ask { summed: .Some(.Integer) }
+///     by_countries(options, on.world, mut spec, mut ask)
+///     let bars = bars_of(on, options, spec, ask, 0, BarColumns { figure: .Some(facts.shared.ArmyMeasure.Manpower.figure()), parts: .Family("part:") }, mut work)?
+pub fn by_countries(options: Options, world: World, mut spec: widget.bars.Spec, mut ask: widget.bars.Ask) { sys.missing() }
+/// The same for a mix: also counts or shares, and labels on its bars.
+pub fn by_countries_mixed(options: Options, world: World, mut spec: widget.bars.Spec, mut ask: widget.bars.Ask) { sys.missing() }
+/// The bars of the rows of question `ask_at`, whose keys are countries. Only the rows that are drawn are named.
+///
+/// In a frame: nothing while the answer stands. When it changes: all rows are ranked by their figures, and only as many made into bars and
+/// named as are shown.
+pub fn bars_of(on: Ground, options: Options, move spec: widget.bars.Spec, move ask: widget.bars.Ask, ask_at: u64, columns: BarColumns, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// From rows that a view made itself.
+pub fn bars_from(on: Ground, move spec: widget.bars.Spec, rows: [widget.bars.BarRow], move ask: widget.bars.Ask) -> widget.bars.Bars fails { Fault } { sys.missing() }
+/// The bar of a country before it has figures: key, name, colour, flag and tag. The colour is the user's where they chose one.
+pub fn country_bar(on: Ground, options: Options, slot: u32) -> widget.bars.BarRow { sys.missing() }
+/// The same for a tag that the answer has no row for.
+pub fn pinned_bar(on: Ground, options: Options, tag: str) -> widget.bars.BarRow { sys.missing() }
+/// Every bar can be entered: the country's own picture opens. `title`: what the opened one is called.
+pub fn open_countries(mut bars: widget.bars.Bars, title: str) { sys.missing() }
+
+/// Bars whose parts are lines over time: a country's line for each part, at the hour of the page. The question is one of rows of a
+/// dataset with lines, whose keys are `(slot << 32) | part`.
+pub struct MixLook {
+    pub measure: str
+    pub format: value.format.Format
+    /// `.Shares` or `.Stacked`.
+    pub form: widget.bars.Form
+    pub names: PartNames
+    pub absent: str
+    /// The parts that are drawn, in this order; without any all of them.
+    pub parts: Vec<u32> = []
+    /// Parts that only say whether a country is there.
+    pub presence: Vec<u32> = []
+}
+pub fn mix_of_lines(on: Ground, options: Options, look: MixLook, ask_at: u64, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+
+/// The rows that a ranking of countries shows: those chosen, or every one that has something to show, and the followed one. `missing`: the
+/// tags that have no row of their own at this hour.
+pub struct Contenders { pub rows: Vec<u32>, pub missing: Vec<str> }
+/// `figures`: a row counts as having nothing when all of these are 0.
+pub fn contenders(options: Options, world: World, answer: facts.kit.Answer, figures: [u64]) -> Contenders { sys.missing() }
+/// "The ranking is incomplete: 2 contenders are not placed.", or nothing when it is whole.
+pub fn withheld(population: value.missing.Population) -> Option<str> { sys.missing() }
+/// "No Fielded Manpower"
+pub fn nothing_of(measure: str) -> str { "No $measure" }

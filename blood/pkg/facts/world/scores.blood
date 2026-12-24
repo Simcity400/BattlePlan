@@ -12,7 +12,7 @@ pub fn game_scores_reads() -> Vec<facts.kit.Field> { sys.missing() }
 pub fn game_scores_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
 /// A row for each country that has a score, six figures with five decimals in the order of `ScorePart`.
 /// In a frame: one pass over `CountryGameScores`, a row for each country.
-pub fn game_scores(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn game_scores(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
 
 pub fn multipliers_reads() -> Vec<facts.kit.Field> { sys.missing() }
 pub fn multipliers_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }

@@ -48,10 +48,10 @@ pub fn sides_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> 
 /// A row for each side in each region where something flies, or one that says why the region's sides cannot be told.
 /// In a frame: who fights whom is worked out from the factions and wars of the hour, then one pass over `RaidAirScores`. It ends to hold
 /// when a truce runs out, also if no table moves.
-pub fn sides(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn sides(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
 /// Three texts and a colour: the region's name, the side's word (`f:4711`, `w:GER`, `c:SWI`), its name, and the colour of its faction or of
-/// the country that leads it.
-pub fn side_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// the country that leads it. The desk has the names of the factions.
+pub fn side_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
 /// `16>w:GER`
 pub fn side_row_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
 

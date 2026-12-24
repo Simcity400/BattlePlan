@@ -14,7 +14,7 @@ pub fn missions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missin
 ///     answer.figure(facts.air.FIRST_MISSION + 3, row)       // aircraft on the fourth mission
 ///
 /// In a frame: one pass over `AirMissionCounts` with its 19 columns. A page of one country asks with `Which.countries`.
-pub fn missions(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+pub fn missions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
 /// One text: the region's name.
 pub fn mission_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
 /// `GER#1/16`

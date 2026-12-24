@@ -27,12 +27,16 @@ pub fn force_parts_reads(measure: ForceMeasure, owner: ForceOwner) -> Vec<facts.
 pub fn force_parts_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
 /// A row for each country that has an air force.
 ///
-///     let answer = facts.air.force_parts(tables, at, .Worth, .Roster)
+///     let answer = facts.air.force_parts(tables, desk, at, .Worth, .Roster)
 ///     for part in answer.parts { answer.figure(part.figures, row) }
 ///
 /// In a frame: one pass over `AirForceTotals` and over `AirForceParts` (or `AirForceWingKinds`), a row for each country and design; the
-/// type of a design is looked up once an answer, its price too.
-pub fn force_parts(tables: facts.kit.Tables, at: record.file.RunHour, measure: ForceMeasure, owner: ForceOwner) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// type of a design is looked up once an answer, its price too. The parts of a country are summed by `facts.shared.split_counts`.
+pub fn force_parts(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: ForceMeasure, owner: ForceOwner) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// The place of the text behind a country's name and tag: why its types are not told.
+pub const FORCE_COMPOSITION: u64 = 2
+/// Name, tag, colour and flag of each asked country, and why its types are not told.
+pub fn force_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
 /// What the columns of the types are called, with a colour by their place among the game's units.
 pub fn force_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }
 
