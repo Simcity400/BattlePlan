@@ -1,0 +1,285 @@
+how = """
+Why lines of libwebp 1.5.0 stay unreached by the cases, for cover.py. `lines` are blocks of code that never ran, `functions` whole
+functions that nobody enters, `files` whole files. Read against the source on 2026-12-24. The settings are those of pkg/codec/webp:
+method 4, one segment, one partition, no lossless frame, no mixing, no threads, no statistics, a picture of RGBA."""
+
+exits = """
+Only after a failed allocation, a sum past 32 bits, a writer or a hook that says no, another version of the library, or an argument that
+the caller never gives (a null pointer, a side of 0, a frame of another size). The new encoder has none of these but the refusals, and
+those are cases: see `refused`."""
+
+[files]
+"src/dec/idec_dec.c" = "decoding in pieces: nobody asks for it"
+"src/enc/near_lossless_enc.c" = "near_lossless is 100"
+"src/enc/picture_psnr_enc.c" = "a tool of the public interface"
+"src/utils/quant_levels_dec_utils.c" = "alpha dithering is off"
+"src/utils/quant_levels_utils.c" = "alpha_quality is 100"
+"src/utils/random_utils.c" = "preprocessing is 0, so nothing is dithered"
+"src/utils/random_utils.h" = "preprocessing is 0, so nothing is dithered"
+"src/utils/rescaler_utils.c" = "nothing is scaled"
+"src/utils/rescaler_utils.h" = "nothing is scaled"
+"src/dsp/rescaler.c" = "nothing is scaled"
+"src/dsp/rescaler_sse2.c" = "nothing is scaled"
+"src/dsp/ssim.c" = "autofilter is 0"
+"src/dsp/ssim_sse2.c" = "autofilter is 0"
+"src/dsp/cpu.c" = "which processor this is"
+"src/dsp/cpu.h" = "which processor this is"
+"src/utils/thread_utils.c" = "thread_level is 0"
+"src/utils/endian_inl_utils.h" = "for processors of the other byte order"
+"src/dec/webp_dec.c" = "the public interface of the decoder and its checks of damaged files; one path is used, by the single frame that is left"
+"src/dec/buffer_dec.c" = "decoding into other forms than BGRA in memory that is given"
+"src/dec/io_dec.c" = "decoding into other forms than BGRA, scaling, cropping"
+"src/dec/alpha_dec.c" = "damaged files, cropping, dithering"
+"src/dec/vp8_dec.c" = "damaged files, segments, several partitions, a skip probability: this encoder writes none of them"
+"src/dec/vp8i_dec.h" = "version numbers"
+"src/dec/tree_dec.c" = "segments and a skip probability: this encoder writes neither"
+"src/dec/quant_dec.c" = "segments: this encoder writes none"
+"src/dec/frame_dec.c" = "threads, dithering, cropping, the simple filter, segments, sharpness, deltas: this encoder writes none"
+"src/dec/vp8l_dec.c" = "whole lossless pictures, scaling, damaged files; only planes of alpha are read"
+"src/webp/decode.h" = "forms of the public interface"
+"src/webp/encode.h" = "forms of the public interface"
+"src/webp/format_constants.h" = "limits of other chunks"
+"src/mux/muxi.h" = "version numbers"
+"sharpyuv/sharpyuv.c" = "use_sharp_yuv is 0"
+"sharpyuv/sharpyuv.h" = "use_sharp_yuv is 0"
+"sharpyuv/sharpyuv_csp.c" = "use_sharp_yuv is 0"
+"sharpyuv/sharpyuv_dsp.c" = "use_sharp_yuv is 0"
+"sharpyuv/sharpyuv_gamma.c" = "use_sharp_yuv is 0"
+"sharpyuv/sharpyuv_sse2.c" = "use_sharp_yuv is 0"
+
+[[left]]
+file = "src/enc/alpha_enc.c"
+lines = "203 226-229 276-285 329-330 344-347 359-361 387-389 402-407 413-419 430-432 440-445"
+why = "alpha_filtering is 1 and alpha_compression 1, alpha_quality 100, no statistics, no threads"
+
+[[left]]
+file = "src/enc/analysis_enc.c"
+lines = "22-473"
+why = "one segment and method 4: VP8EncAnalyze only calls ResetAllMBInfo, so uv_alpha is 0 and the chroma quantizers are always -2 and -4 off"
+
+[[left]]
+file = "src/enc/backward_references_cost_enc.c"
+functions = "UpdateCostPerInterval"
+lines = "437-439 450-452"
+why = "GUESS: 500 intervals at once. The cases reach 59, a search over 1,752 planes made for it 52. Port it, and test it with a smaller limit"
+
+[[left]]
+file = "src/enc/backward_references_cost_enc.c"
+lines = "288-290 318-320"
+why = "a failed allocation"
+
+[[left]]
+file = "src/enc/backward_references_enc.c"
+functions = "BackwardRefsClone GetBackwardReferencesLowEffort"
+lines = "135-137 156-158 455-461 497-500 524-526 567-568 948-949 982 1021-1026 1043-1051"
+why = "do_no_cache is only set for methods 5 and 6, low effort is method 0; the finders of repeats are always called without a cache of colours, which is added afterwards"
+
+[[left]]
+file = "src/enc/config_enc.c"
+functions = "WebPConfigLosslessPreset"
+lines = "62-89 134-151"
+why = "presets of the public interface"
+
+[[left]]
+file = "src/enc/cost_enc.c"
+functions = "VP8RecordCoeffs"
+why = "for the loop without tokens: methods 0 to 2, or low_memory"
+
+[[left]]
+file = "src/enc/cost_enc.h"
+functions = "VP8LevelCost"
+why = "for the trellis: methods 5 and 6"
+
+[[left]]
+file = "src/enc/filter_enc.c"
+functions = "GetILevel DoFilter GetMBSSIM"
+lines = "70-213"
+why = "autofilter is 0"
+
+[[left]]
+file = "src/enc/frame_enc.c"
+functions = "CalcSkipProba FinalizeSkipProba GetProba ResetSegments PutCoeffs CodeResiduals RecordResiduals StoreSSE OneStatPass StatLoop ResetAfterSkip VP8EncLoop"
+lines = "106-127 185-196 208-211 214-226 236-404 497-501 504-518 530-531 576-672 710-716 730-774"
+why = "the loop without tokens (methods 0 to 2, or low_memory), segments, statistics. So no file has a skip probability"
+
+[[left]]
+file = "src/enc/histogram_enc.c"
+lines = "697-699 731-735"
+why = "low effort is method 0"
+
+[[left]]
+file = "src/enc/histogram_enc.c"
+lines = "1146-1148 1150-1152"
+why = "a histogram that takes in others is never taken in itself, so the chain has one link (HistogramCombineEntropyBin, 665-735)"
+
+[[left]]
+file = "src/enc/iterator_enc.c"
+functions = "VP8IteratorIsDone ImportLine ExportBlock VP8SetSegment"
+lines = "100 152-188 193-216"
+why = "the analysis of segments, show_compressed, no hook"
+
+[[left]]
+file = "src/enc/picture_csp_enc.c"
+functions = "RGBToU RGBToV PreprocessARGB ConvertRowsToUV WebPPictureARGBToYUVA WebPPictureSharpARGBToYUVA WebPPictureSmartARGBToYUVA WebPPictureYUVAToARGB WebPPictureImportBGR WebPPictureImportBGRA WebPPictureImportBGRX WebPPictureImportRGB WebPPictureImportRGBX"
+lines = "72-78 158-190 509-516 531-534 546-554 578-579 590-594 613-614 654-727 746-749 761-765 784-793 802-830"
+why = "sharp conversion, dithering, other forms of input"
+
+[[left]]
+file = "src/enc/picture_enc.c"
+functions = "DummyWriter Encode WebPEncodeBGR WebPEncodeBGRA WebPEncodeRGB WebPEncodeRGBA WebPEncodeLosslessBGR WebPEncodeLosslessBGRA WebPEncodeLosslessRGB WebPEncodeLosslessRGBA"
+lines = "169 174 199-200 242-293"
+why = "other entries of the public interface"
+
+[[left]]
+file = "src/enc/picture_rescale_enc.c"
+functions = "WebPPictureIsView WebPPictureCrop RescalePlane AlphaMultiplyARGB AlphaMultiplyY WebPPictureRescale"
+lines = "26 43-45 69-78 110-118 131-278"
+why = "tools of the public interface; a view and a copy are only taken of ARGB"
+
+[[left]]
+file = "src/enc/picture_tools_enc.c"
+functions = "IsTransparentARGBArea FlattenARGB WebPReplaceTransparentPixels MakeARGB32 WebPBlendAlpha"
+lines = "107-122 185-269"
+why = "for lossless frames and for the public interface; WebPCleanupTransparentArea gets a picture that is already YUVA"
+
+[[left]]
+file = "src/enc/predictor_enc.c"
+lines = "116-247 263-311 436-438 448-457 493-494 501-508 781-787 833-1111"
+why = "near lossless, low effort, and the transform between colours, which has nothing to do when red and blue are 0"
+
+[[left]]
+file = "src/enc/predictor_enc.c"
+lines = "677-696 714-729 737-739 806-807"
+why = "method 4 tries one size of tile only: min_bits is max_bits in ApplyPredictFilter (vp8l_enc.c 1089-1096)"
+
+[[left]]
+file = "src/enc/quant_enc.c"
+functions = "QualityToJPEGCompression SegmentsAreEquivalent SimplifySegments RDScoreTrellis TrellisQuantizeBlock SimpleQuantize RefineUsingDistortion"
+lines = "338-400 409 577-581 588-765 793-805 839-842 948-960 1225-1361 1387-1389 1395-1396"
+why = "emulate_jpeg_size, segments, the trellis (methods 5 and 6), methods 0 to 2"
+
+[[left]]
+file = "src/enc/quant_enc.c"
+lines = "1086-1087"
+why = "the limit for a macroblock's modes would have to be halved 17 times; once is enough for the app's sizes"
+
+[[left]]
+file = "src/enc/syntax_enc.c"
+functions = "VP8EncFreeBitWriters"
+lines = "193-213 225-233 253-260 262-263 297-300"
+why = "segments, deltas of the filter, several partitions, statistics"
+
+[[left]]
+file = "src/enc/syntax_enc.c"
+lines = "121-122"
+why = "partition 0 past 512 KiB: the loop keeps it 2 KiB below that. Only a picture with many more macroblocks than the app's largest could do it with 16 x 16 modes alone"
+
+[[left]]
+file = "src/enc/token_enc.c"
+lines = "73-75 192"
+why = "a failed allocation, and an end that is never reached because the last level is never 0"
+
+[[left]]
+file = "src/enc/tree_enc.c"
+functions = "PutSegment"
+lines = "321-322 324-325 501-502"
+why = "segments, and a skip probability, which only the loop without tokens has"
+
+[[left]]
+file = "src/enc/vp8i_enc.h"
+lines = "34-36"
+why = "version numbers"
+
+[[left]]
+file = "src/enc/vp8l_enc.c"
+functions = "ApplySubtractGreen ApplyCrossColorFilter WriteRiffHeader WriteImageSize WriteRealAlphaAndVersion WriteImage ApplyPaletteHash1 ApplyPaletteHash2 VP8LEncodeImage"
+lines = "225-227 314-315 326-330 341-373 382-389 1120-1197 1297-1310 1558 1560-1566 1604-1605 1618-1624"
+why = "whole lossless pictures, low effort, methods 5 and 6; a plane of alpha has green only and so at most 256 colours"
+
+[[left]]
+file = "src/enc/vp8l_enc.c"
+lines = "472 492-494 1029 1289 1367-1368 1379-1388"
+why = "a failed allocation; a colour that is not in its own table of 3; two colours with one hash, though the hash is the green itself; 472 and 1029 are the counting of the tool, they did run"
+
+[[left]]
+file = "src/enc/vp8l_enc.c"
+lines = "1711-1718 1742-1773 1784-1796 1803-1820"
+why = "thread_level is 0"
+
+[[left]]
+file = "src/enc/webp_enc.c"
+functions = "WebPGetEncoderVersion GetPSNR FinalizePSNR"
+lines = "267-280 287-300 354-356 360-365 384 398-407"
+why = "statistics, sharp conversion, dithering, the loop without tokens, lossless frames"
+
+[[left]]
+file = "src/mux/anim_encode.c"
+functions = "clip WebPAnimEncoderRefineRect IncreaseTransparency KeyFramePenalty WebPAnimEncoderGetError WebPAnimEncoderSetChunk WebPAnimEncoderGetChunk WebPAnimEncoderDeleteChunk"
+lines = "130-131 134-136 143-147 153-159 163-169 226-227 234-235 262-263 589-621 846-847 883-889 893-901 935-937 1048-1050 1144-1145 1147-1148 1227-1272 1311-1314 1386-1394 1403-1408 1469-1476 1551-1557 1588-1610"
+why = "kmin and kmax are 0, which means no key frame but the first; no mixing, no minimize_size, no lossless frame, always a last call without a picture"
+
+[[left]]
+file = "src/mux/muxedit.c"
+functions = "WebPMuxSetChunk WebPMuxDeleteChunk WebPMuxDeleteFrame"
+lines = "92-96 138 165-166 211-213 262-264 323-325 360-361 378-386 492-493 495-496 498-499 517-518 647-650"
+why = "metadata and colour profiles, damaged input"
+
+[[left]]
+file = "src/mux/muxinternal.c"
+functions = "WebPGetMuxVersion ChunkGetTagFromFourCC ChunkGetIndexFromFourCC MuxImageDeleteNth"
+lines = "70 78 81-88 96-97 107-110 164-168 254 263 285-287 293-296 382-383 429 503-504 537-540"
+why = "several chunks of one kind, metadata, deleting, damaged input"
+
+[[left]]
+file = "src/mux/muxread.c"
+functions = "WebPMuxGetChunk WebPMuxGetAnimationParams"
+lines = "45-51 86 92-94 153-163 172-174 232-233 302-306 530"
+why = "other chunks, damaged input: it only reads back what this library has just written"
+
+[[left]]
+file = "src/utils/bit_reader_inl_utils.h"
+lines = "1-196"
+why = "for old Atom processors; the end of a damaged file"
+
+[[left]]
+file = "src/utils/bit_reader_utils.*"
+functions = "VP8RemapBitReader VP8LBitReaderSetBuffer VP8LSetEndOfStream"
+lines = "42 95-100 167-180 191-192 220-222"
+why = "decoding in pieces, the end of a damaged file, old Atom processors"
+
+[[left]]
+file = "src/utils/bit_writer_utils.c"
+functions = "VP8LPutBitsInternal"
+lines = "64-65 156-157 283-286"
+why = "a failed allocation; the only signed values, the chroma quantizers, are -2 and -4; the inline form is the one for 64 bits"
+
+[[left]]
+file = "src/utils/bit_writer_utils.h"
+lines = "144-145"
+why = "for processors of 32 bits"
+
+[[left]]
+file = "src/utils/color_cache_utils.*"
+functions = "VP8LColorCacheCopy VP8LColorCacheGetIndex"
+why = "for the finders of repeats, which are always called without a cache of colours, and for nobody"
+
+[[left]]
+file = "src/utils/huffman_utils.c"
+lines = "1-299"
+why = "tables of a decoder for damaged files and for more than one allocation"
+
+[[left]]
+file = "src/utils/palette.c"
+functions = "SearchColorNoIdx PrepareMapToPalette CoOccurrenceFindMax CoOccurrenceBuild PaletteSortModifiedZeng"
+lines = "63-88 122-123 129-131 172-173 178-179 195-199 223-384 392-400 404-408 412"
+why = "other orders of the colours (methods 5 and 6, low effort); 256 greens never share a place in the table of 1,024; greens in rising order never need sorting"
+
+[[left]]
+file = "src/utils/utils.c"
+functions = "WebPGetColorPalette"
+why = "for mixing lossless and lossy frames"
+
+[[left]]
+file = "src/dsp/*"
+lines = "1-2000"
+why = "another version of the function runs on this processor, or no setting of ours needs it: `cover.py --kernels` lists the ones that ran"

@@ -1,0 +1,48 @@
+how = """
+The other side is the C library libwebp 1.5.0 itself, as the Rust crate webp-animation 0.10.0 calls it, so `blood.py compare` has no program
+for it. The scripts lie in apps/parity/X8 and each says more about itself. `tools/blood.py setup` lays the library's source in. WORK is a
+folder outside the repository. The scripts need numpy where films are made, and Clang.
+
+Is every file the same?
+  python build.py WORK/build reference watched covered rival
+  python tools/blood.py build parity_x8.main -o WORK/build/X8.exe
+  python cases.py WORK/set
+  python compare.py WORK/build/reference.exe WORK/build/X8.exe WORK/set --watched WORK/build/watched.exe
+  python cases.py WORK/cuts --frames FRAMES                       films cut out of rendered frames, FRAMES/NAME.rgbx, then compare.py
+  python cases.py WORK/x5 --x5 FOLDER-OF-X5                       films whose answers came from the Rust app's own library, then compare.py
+
+Can these cases judge an encoder?
+  python cover.py WORK/build/covered.exe WORK/set/cases.tsv       which lines of the C encoder they reach; reached.toml says why not all
+  python wrong.py build wrong-c.toml WORK/build/wrong-c.exe
+  python wrong.py run wrong-c.toml WORK/build/wrong-c.exe WORK/build/reference.exe WORK/set
+  python wrong.py build wrong-blood.toml WORK/build/wrong.exe     the same with wrong values in the Blood encoder, then run
+
+Is it faster? Ten minutes on a busy computer.
+  python times.py WORK/build/X8.exe FRAMES --raw WORK/times.tsv
+  python times.py WORK/build/X8.exe FRAMES --slowed 30 --settings 75 --threads 1 4        does this see a difference of 3 percent?
+
+An answer is the size and the SHA-256 of the file, or the words of the refusal. The films of the first set are made from a seed; none comes
+from Blood code or from the game.
+"""
+
+folders = ["pkg/codec/webp"]
+
+[[case]]
+name = "answers"
+kind = "bytes"
+what = "2,506 made films of 1 to 30 pictures, 1x1 to 3840x2160 and up to 16,383 a side: whole files, and 39 refusals by their words, on 1 and on 4 threads"
+
+[[case]]
+name = "planes"
+kind = "bytes"
+what = "Y, U, V and A of every picture that is encoded, also of the one that is encoded again as a whole canvas: finds faults that quantizing hides"
+
+[[case]]
+name = "cuts"
+kind = "bytes"
+what = "3,000 films cut out of rendered frames of the app and 12 of whole frames, kept outside the repository"
+
+[[case]]
+name = "x5"
+kind = "bytes"
+what = "the 240 WebP cases of unit X5, whose answers the Rust app's own library gave"

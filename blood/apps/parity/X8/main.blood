@@ -1,0 +1,84 @@
+/// The Blood side of unit X8's comparison: animated WebP. `parity/X8.toml` says how all of it is run.
+///
+///     X8 answers CASES OUT THREADS           one line a case: size and SHA-256 of the file, or the refusal
+///     X8 files CASES FOLDER                  the files themselves, as FOLDER/NUMBER.webp
+///     X8 times NAME=VALUE...                 this encoder and the C library by turns (`times.blood`); `times.py` calls it
+///
+/// It ends with 2 when it doesn't know what it is asked. `planes` and `trace`, which the C side answers too, are not known here:
+/// the C library behind `codec.webp` shows neither.
+namespace parity_x8
+
+struct Failure { text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, codec.webp.Library, times.C } {
+        let args = std.os.args()
+        let mode: str = if args.is_empty() { "" } else { args[0] }
+        try {
+            if mode == "answers" && args.len() == 4 { answer_all(args[1], args[2], number(args[3])?)? }
+            else if mode == "files" && args.len() == 3 { write_all(args[1], args[2])? }
+            else if mode == "times" { times.run(args[1..])? }
+            else { return 2 }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+/// Every answer is in the file before the next case begins, so that a trap shows the case that made it.
+priv fn answer_all(cases: str, out: str, threads: u64) needs { std.sys.Fs, codec.webp.Library } fails { Failure } {
+    let lines = lines_of(cases)?
+    let file = std.sys.Fs.open(out, .Truncate) catch { _ => fail Failure { text: "cannot write $out" } }
+    defer std.sys.Fs.close_quiet(move file)
+    for index in 0..lines.len() {
+        let said = match packed(lines[index], threads)? {
+            .Ok(made) => "${made.len()} ${hex(std.crypto.sha256(made))}"
+            .Err(refused) => "refused: ${refused.why}"
+        }
+        std.sys.Fs.write_all(file, "$index\t$said\n") catch { _ => fail Failure { text: "cannot write $out" } }
+    }
+}
+
+priv fn write_all(cases: str, folder: str) needs { std.sys.Fs, codec.webp.Library } fails { Failure } {
+    let lines = lines_of(cases)?
+    for index in 0..lines.len() {
+        if packed(lines[index], 1)? is .Ok(made) {
+            std.sys.Fs.write("$folder/$index.webp", made) catch { _ => fail Failure { text: "cannot write to $folder" } }
+        }
+    }
+}
+
+priv fn lines_of(cases: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    (std.sys.Fs.read_text(cases) catch { _ => fail Failure { text: "cannot read $cases" } }).lines()
+}
+
+/// The file of one case or its refusal.
+priv fn packed(line: str, threads: u64) -> Result<Vec<u8>, codec.Refused> needs { std.sys.Fs, codec.webp.Library } fails { Failure } {
+    let parts = line.split("\t")
+    if parts.len() != 3 { fail Failure { text: "this is no case: $line" } }
+    let options = parts[1]
+    let path = parts[2]
+    let bytes = std.sys.Fs.read(path) catch { _ => fail Failure { text: "cannot read $path" } }
+    let film = Film.read(bytes, if option(options, "cut") is .Some(cut) { number(cut)? } else { 0 })
+    let quality = std.num.parse_f64(option(options, "quality") ?? "") catch { _ => fail Failure { text: "no quality in $options" } }
+    let frame_bytes: Option<u64> = if option(options, "size") is .Some(size) { .Some(number(size)?) } else { .None }
+    try ours.write(film, ours.Settings { quality: quality.to_f32(), frame_bytes, threads })
+}
+
+fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) catch { _ => fail Failure { text: "'$text' is no number" } } }
+
+/// What stands behind `name=` among options with commas between them.
+priv fn option(options: str, name: str) -> Option<str> {
+    for part in options.split(",") { if part.starts_with("$name=") { return .Some("${part[name.len() + 1..]}") } }
+    .None
+}
+
+priv fn hex(sum: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    for byte in sum { text.push_hex(byte.to_u64(), 2, .Lower) }
+    text.to_str() ?? ""
+}

@@ -1,0 +1,28 @@
+/// The only file of this program that touches the encoder: whoever changes how it is called, changes this.
+namespace parity_x8.ours
+
+@derive(Copy)
+pub struct Settings { pub quality: f32, pub frame_bytes: Option<u64>, pub threads: u64 }
+
+/// Packs a whole film. The C library behind `codec.webp` knows no threads, so their number changes nothing yet.
+pub fn write(film: parity_x8.Film, settings: Settings) -> Vec<u8> needs { codec.webp.Library } fails { codec.Refused } {
+    let writer = begin(film, settings)?
+    for i in 0..film.times.len() {
+        let added = try add(mut writer, film, i)
+        if added is .Err(refused) {
+            let why = refused.why.clone()
+            writer.close()
+            fail codec.Refused { why }
+        }
+    }
+    writer.finish(film.end_ms)?
+}
+
+/// Begins a film on the calling thread alone. With `add` for each picture and `Writer.finish` the timing takes turns with C.
+pub fn begin(film: parity_x8.Film, settings: Settings) -> codec.webp.Writer needs { codec.webp.Library } fails { codec.Refused } {
+    codec.webp.Writer.new(film.width.to_u32(), film.height.to_u32(), settings.quality, settings.frame_bytes)?
+}
+
+pub fn add(mut writer: codec.webp.Writer, film: parity_x8.Film, i: u64) needs { codec.webp.Library } fails { codec.Refused } {
+    writer.add(film.picture(i), film.times[i])?
+}

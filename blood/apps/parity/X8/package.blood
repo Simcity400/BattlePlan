@@ -1,0 +1,16 @@
+/// The Blood side of unit X8's comparison: animated WebP. native/rival.c needs the source of the C library, which libs/libwebp-parity.toml lays
+/// into native/libwebp here. While pkg/codec links the library itself, only our own files are compiled here.
+Package {
+    name: "parity_x8"
+    entry: "parity_x8.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {
+        symbols: ["x8_*"]
+        windows: Link {
+            c_sources: ["native/rival.c", "native/clock.c"]
+            include_dirs: ["native/libwebp"]
+            c_flags: ["-std=c17", "-w"]
+        }
+    }
+    deps: [Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

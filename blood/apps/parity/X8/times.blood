@@ -1,0 +1,281 @@
+/// Writes the same films with the C library and with this encoder by turns and prints what every single run took. `times.py` starts this,
+/// says what it must cover, and works out the ratios: nothing is judged here.
+///
+/// On one thread all encoders write a film at the same time, picture by picture by turns, so that each picture meets the same load on
+/// every side. On several threads whole films follow one another, forwards and backwards by turns.
+namespace parity_x8.times
+
+/// `native/rival.c` and `native/clock.c`. `threads` 0 is the C library as the app uses it; from 1 on it plans on the calling thread and
+/// packs the pictures side by side. `slowed` makes C waste so many thousandths of its work.
+pub shareable extern service C {
+    fn open(width: u32, height: u32, quality: f32, frame_bytes: u32, threads: u32, slowed: u32) -> u64 = "x8_open"
+    fn add(film: u64, @ptr rgba: [u8], at_ms: i32) -> i32 = "x8_add"
+    fn finish(film: u64, end_ms: i32, @ptr mut out: [u8], room: u64) -> u64 = "x8_finish"
+    fn show(@ptr mut pictures: [u8], width: u32, height: u32, count: u32, quality: f32) = "x8_show"
+    fn thread_cycles() -> u64 = "x8_thread_cycles"
+    fn process_cycles() -> u64 = "x8_process_cycles"
+    fn nanoseconds() -> u64 = "x8_nanoseconds"
+    fn keep_to_cores(cores: u32) -> u32 = "x8_keep_to_cores"
+    fn processor_time(@ptr mut idle_all_own: [u64]) = "x8_processor_time"
+}
+
+/// Who writes a film. `again` is the same encoder once more: the control, whose ratio must come out as 1. With `slowed` C takes our place.
+@derive(Copy, Eq)
+priv enum Who { Library, LibraryAgain, Rival, RivalAgain, Ours, SlowLibrary, SlowRival }
+
+priv fn Who.name(who: Who) -> str {
+    match who {
+        .Library => "library"
+        .LibraryAgain => "library again"
+        .Rival => "rival"
+        .RivalAgain => "rival again"
+        .Ours => "ours"
+        .SlowLibrary => "slow library"
+        .SlowRival => "slow rival"
+    }
+}
+
+@derive(Copy)
+priv struct Side { who: Who, threads: u32 }
+
+/// What one side needed for one film.
+@derive(Copy)
+priv struct Spent { thread_cycles: u64 = 0, process_cycles: u64 = 0, nanoseconds: u64 = 0 }
+
+/// One film at one setting, as the app would hand it over: the choice of changed blocks (`Shown`) is made and not timed.
+priv struct Reel { name: str, setting: str, film: parity_x8.Film, quality: f32, frame_bytes: u32, right: Vec<u8> }
+
+priv struct Plan { threads: Vec<u32>, minutes: u64, least_rounds: u64, slowed: u32, control: str }
+
+/// Room for the file of one film.
+priv const MOST_BYTES: u64 = 64 << 20u64
+
+/// The arguments, all of them needed: `frames=FOLDER films=A,B settings=75,small threads=1,4 pictures=N minutes=N rounds=N cores=N slowed=N`.
+/// `small` is quality 75 with three fifths of the bytes that it takes by itself. `cores` 0 leaves the processors as they are.
+pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio, codec.webp.Library, C } fails { parity_x8.Failure } {
+    let settings = value(args, "settings")?.split(",")
+    let plan = Plan {
+        threads: [parity_x8.number(text)?.to_u32() for text in value(args, "threads")?.split(",")]
+        minutes: parity_x8.number(value(args, "minutes")?)?, least_rounds: parity_x8.number(value(args, "rounds")?)?
+        slowed: parity_x8.number(value(args, "slowed")?)?.to_u32(), control: if settings.contains("75") { "75" } else { settings[0].clone() }
+    }
+    let processors = C.keep_to_cores(parity_x8.number(value(args, "cores")?)?.to_u32())
+    if processors == 0 { fail parity_x8.Failure { text: "this process may not be kept to so many whole cores" } }
+    say("start\t$processors\t${plan.slowed}")?
+    let room = Vec.zeroed_u8(MOST_BYTES)
+    let reels: Vec<Reel> = []
+    let (folder, pictures) = (value(args, "frames")?, parity_x8.number(value(args, "pictures")?)?)
+    for name in value(args, "films")?.split(",") {
+        let drawn = drawn("$folder/$name.rgbx", pictures)?
+        for setting in settings { reels.push(prepared(name, setting, drawn, mut room)?) }
+    }
+    let end = C.nanoseconds() + plan.minutes * 60_000_000_000
+    let shares = Vec.filled(reels.len(), Share {})
+    while next_reel(shares, plan.least_rounds, C.nanoseconds() < end) is .Some(n) {
+        let begun = C.nanoseconds()
+        if plan.threads.contains(1) { by_turns(reels[n], plan, shares[n].rounds, mut room)? }
+        one_after_another(reels[n], plan, shares[n].rounds, mut room)?
+        shares[n].nanoseconds += C.nanoseconds() - begun
+        shares[n].rounds += 1
+    }
+}
+
+/// What a film has had so far.
+@derive(Copy)
+priv struct Share { rounds: u64 = 0, nanoseconds: u64 = 0 }
+
+/// The films in turn until each has its least number of rounds. The time that is left goes to the one that had the least of it, because
+/// short films need more rounds to say the same.
+priv fn next_reel(shares: [Share], least_rounds: u64, time_left: bool) -> Option<u64> {
+    let (fewest, shortest): (u64, u64) = (0, 0)
+    for n in 0..shares.len() {
+        if shares[n].rounds < shares[fewest].rounds { fewest = n }
+        if shares[n].nanoseconds < shares[shortest].nanoseconds { shortest = n }
+    }
+    if shares[fewest].rounds < least_rounds { .Some(fewest) } else if time_left { .Some(shortest) } else { .None }
+}
+
+priv fn value(args: [str], name: str) -> str fails { parity_x8.Failure } {
+    for arg in args { if arg.starts_with("$name=") { return "${arg[name.len() + 1..]}" } }
+    fail parity_x8.Failure { text: "$name= is missing" }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { parity_x8.Failure } {
+    std.sys.Stdio.write_out("$line\n") catch { _ => fail parity_x8.Failure { text: "cannot print" } }
+}
+
+/// The first pictures of a scene as the app drew them: u32 width, height and count, then RGBA.
+priv fn drawn(path: str, most: u64) -> parity_x8.Film needs { std.sys.Fs } fails { parity_x8.Failure } {
+    let bytes = std.sys.Fs.read(path) catch { _ => fail parity_x8.Failure { text: "cannot read $path" } }
+    let (width, height) = (parity_x8.word(bytes, 0), parity_x8.word(bytes, 4))
+    let count = std.num.min(parity_x8.word(bytes, 8), most)
+    let times = [i.to_i32() * 100 for i in 0..count]
+    parity_x8.Film { width, height, pictures: bytes[12..12 + width * height * 4 * count].to_vec(), times, end_ms: count.to_i32() * 100, cut: 0 }
+}
+
+/// One film at one setting, and the file that the C library makes of it.
+priv fn prepared(name: str, setting: str, drawn: parity_x8.Film, mut room: Vec<u8>) -> Reel needs { std.sys.Stdio, codec.webp.Library, C } fails { parity_x8.Failure } {
+    let small = setting == "small"
+    let quality = if small { 75.0f32 } else { parity_x8.number(setting)?.to_f32() }
+    let film = parity_x8.Film { width: drawn.width, height: drawn.height, pictures: drawn.pictures.clone(), times: drawn.times.clone(), end_ms: drawn.end_ms, cut: 0 }
+    let count = film.times.len()
+    C.show(mut film.pictures, film.width.to_u32(), film.height.to_u32(), count.to_u32(), quality)
+    let reel = Reel { name: name.clone(), setting: setting.clone(), film: move film, quality, frame_bytes: 0, right: [] }
+    let library = Side { who: .Library, threads: 0 }
+    reel.right = whole_film(reel, library, 0, mut room)?
+    if small {
+        reel.frame_bytes = (reel.right.len() * 3 / 5 / count).to_u32()
+        reel.right = whole_film(reel, library, 0, mut room)?
+    }
+    say("film\t$name\t$setting\t$count\t${reel.frame_bytes}\t${reel.right.len()}")?
+    reel
+}
+
+/// Where this encoder stands among the sides that work on one thread.
+priv const OURS_AT: u64 = 2
+
+/// All sides that work on one thread, one picture at a time. Who begins changes from picture to picture and from round to round, and
+/// everybody follows everybody equally often.
+priv fn by_turns(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { std.sys.Stdio, codec.webp.Library, C } fails { parity_x8.Failure } {
+    let ours = Side { who: if plan.slowed == 0 { .Ours } else { .SlowLibrary }, threads: 1 }
+    let sides: Vec<Side> = [Side { who: .Library, threads: 1 }, Side { who: .Rival, threads: 1 }, ours]
+    if reel.setting == plan.control { sides.push(Side { who: .LibraryAgain, threads: 1 }) }
+    let spent = Vec.filled(sides.len(), Spent {})
+    let busy = Busy.begin()
+    let films: Vec<u64> = []
+    for n in 0..sides.len() {
+        let clock = Clock.begin()
+        films.push(if sides[n].who == .Ours { 0 } else { open(reel, sides[n], plan.slowed)? })
+        clock.end(mut spent[n])
+    }
+    let clock = Clock.begin()
+    let writer = parity_x8.ours.begin(reel.film, settings(reel, 1)) catch { codec.Refused { why } => fail parity_x8.Failure { text: "refused: $why" } }
+    if ours.who == .Ours { clock.end(mut spent[OURS_AT]) }
+    let turn = round
+    for i in 0..reel.film.times.len() {
+        for place in 0..sides.len() {
+            let n = in_turn(turn, place, sides.len())
+            let clock = Clock.begin()
+            let added = if sides[n].who == .Ours { (try parity_x8.ours.add(mut writer, reel.film, i)).is_ok() } else { C.add(films[n], reel.film.picture(i), reel.film.times[i]) != 0 }
+            clock.end(mut spent[n])
+            if !added {
+                writer.close()
+                fail parity_x8.Failure { text: "${sides[n].who.name()} refuses picture $i of ${reel.name}" }
+            }
+        }
+        turn += 1
+    }
+    let end_ms = reel.film.end_ms
+    if ours.who == .Ours {
+        let clock = Clock.begin()
+        let made = writer.finish(end_ms) catch { codec.Refused { why } => fail parity_x8.Failure { text: "refused: $why" } }
+        clock.end(mut spent[OURS_AT])
+        check(reel, ours, made)?
+    } else { writer.close() }
+    for n in 0..sides.len() {
+        if sides[n].who == .Ours { continue }
+        let clock = Clock.begin()
+        let size = C.finish(films[n], end_ms, mut room, MOST_BYTES)
+        clock.end(mut spent[n])
+        check(reel, sides[n], room[..std.num.min(size, MOST_BYTES)])?
+    }
+    let others = busy.others()
+    for n in 0..sides.len() { report(reel, sides[n], round, spent[n], others)? }
+}
+
+/// Which side is at a place of a turn. For three sides all six orders, for four the four orders in which each follows each once.
+priv fn in_turn(turn: u64, place: u64, count: u64) -> u64 {
+    if count == 4 {
+        let zigzag = [0u64, 1, 3, 2]
+        return (zigzag[place] + turn) % 4
+    }
+    let forwards = turn / count % 2 == 0
+    (turn + if forwards { place } else { count - place }) % count
+}
+
+/// The library once, then for each number of threads this encoder beside the rival and, for the control, the rival beside itself; every
+/// second round from the last to the first.
+priv fn one_after_another(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { std.sys.Stdio, codec.webp.Library, C } fails { parity_x8.Failure } {
+    let sides: Vec<Side> = [Side { who: .Library, threads: 0 }]
+    for threads in plan.threads {
+        if threads == 1 { continue }
+        if reel.setting == plan.control { sides.push(Side { who: .RivalAgain, threads }) }
+        sides.push(Side { who: .Rival, threads })
+        sides.push(Side { who: if plan.slowed == 0 { .Ours } else { .SlowRival }, threads })
+    }
+    if sides.len() == 1 { return }
+    for place in 0..sides.len() {
+        let side = sides[if round % 2 == 0 { place } else { sides.len() - 1 - place }]
+        let (busy, clock, spent) = (Busy.begin(), Clock.begin(), Spent {})
+        let made = whole_film(reel, side, plan.slowed, mut room)?
+        clock.end(mut spent)
+        check(reel, side, made)?
+        report(reel, side, round, spent, busy.others())?
+    }
+}
+
+priv fn settings(reel: Reel, threads: u32) -> parity_x8.ours.Settings {
+    parity_x8.ours.Settings { quality: reel.quality, frame_bytes: if reel.frame_bytes == 0 { .None } else { .Some(reel.frame_bytes.to_u64()) }, threads: threads.to_u64() }
+}
+
+priv fn open(reel: Reel, side: Side, slowed: u32) -> u64 needs { C } fails { parity_x8.Failure } {
+    let (library, slow) = match side.who {
+        .Library | .LibraryAgain => (true, false)
+        .SlowLibrary => (true, true)
+        .SlowRival => (false, true)
+        .Rival | .RivalAgain | .Ours => (false, false)
+    }
+    let film = C.open(reel.film.width.to_u32(), reel.film.height.to_u32(), reel.quality, reel.frame_bytes, if library { 0 } else { side.threads }, if slow { slowed } else { 0 })
+    if film == 0 { fail parity_x8.Failure { text: "the C library can't begin ${reel.name}" } }
+    film
+}
+
+priv fn whole_film(reel: Reel, side: Side, slowed: u32, mut room: Vec<u8>) -> Vec<u8> needs { codec.webp.Library, C } fails { parity_x8.Failure } {
+    if side.who == .Ours {
+        return parity_x8.ours.write(reel.film, settings(reel, side.threads)) catch { codec.Refused { why } => fail parity_x8.Failure { text: "refused: $why" } }
+    }
+    let film = open(reel, side, slowed)?
+    for i in 0..reel.film.times.len() {
+        if C.add(film, reel.film.picture(i), reel.film.times[i]) == 0 { fail parity_x8.Failure { text: "the C library refuses picture $i of ${reel.name}" } }
+    }
+    let size = C.finish(film, reel.film.end_ms, mut room, MOST_BYTES)
+    room[..std.num.min(size, MOST_BYTES)].to_vec()
+}
+
+/// Times mean nothing if the files are not the same.
+priv fn check(reel: Reel, side: Side, made: [u8]) fails { parity_x8.Failure } {
+    if made != reel.right[..] { fail parity_x8.Failure { text: "${side.who.name()} on ${side.threads} threads writes another file of ${reel.name} at ${reel.setting}" } }
+}
+
+priv fn report(reel: Reel, side: Side, round: u64, spent: Spent, others: u64) needs { std.sys.Stdio } fails { parity_x8.Failure } {
+    say("run\t${reel.name}\t${reel.setting}\t$round\t${side.threads}\t${side.who.name()}\t${spent.nanoseconds}\t${spent.thread_cycles}\t${spent.process_cycles}\t$others")?
+}
+
+@derive(Copy)
+priv struct Clock { thread_cycles: u64, process_cycles: u64, nanoseconds: u64 }
+
+priv fn Clock.begin() -> Clock needs { C } { Clock { process_cycles: C.process_cycles(), nanoseconds: C.nanoseconds(), thread_cycles: C.thread_cycles() } }
+
+priv fn Clock.end(clock: Clock, mut spent: Spent) needs { C } {
+    spent.thread_cycles += C.thread_cycles() - clock.thread_cycles
+    spent.nanoseconds += C.nanoseconds() - clock.nanoseconds
+    spent.process_cycles += C.process_cycles() - clock.process_cycles
+}
+
+/// How much of the whole computer other programs take.
+@derive(Copy)
+priv struct Busy { idle_all_own: [u64; 3] }
+
+priv fn Busy.begin() -> Busy needs { C } {
+    let now: [u64; 3] = [0; 3]
+    C.processor_time(mut now)
+    Busy { idle_all_own: now }
+}
+
+/// In percent since `begin`.
+priv fn Busy.others(busy: Busy) -> u64 needs { C } {
+    let now = Busy.begin().idle_all_own
+    let all = now[1] - busy.idle_all_own[1]
+    let ours_or_nobody = now[0] - busy.idle_all_own[0] + now[2] - busy.idle_all_own[2]
+    if all <= ours_or_nobody { 0 } else { (all - ours_or_nobody) * 100 / all }
+}
