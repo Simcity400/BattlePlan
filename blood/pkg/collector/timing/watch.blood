@@ -52,7 +52,7 @@ pub struct Watch { priv table: Marks }
 /// unit likes; -1 is nobody.
 pub fn Watch.of(table: Marks) -> Watch { Watch { table } }
 @inline
-priv fn Watch.number(watch: Watch) -> u32 { std.arena.Ordinal.index(watch.table).to_u32() }
+fn Watch.number(watch: Watch) -> u32 { std.arena.Ordinal.index(watch.table).to_u32() }
 
 /// In a callback of a WRITES, VOIDS or INSIDE line whose marks are this watch's: what the call is about to change. Call it once for
 /// each row; without it everything counts as touched, and so it does after a touch of -1.
