@@ -1,0 +1,678 @@
+/// Which sound plays when, and how loud: the game's own rules for its sound effects, as the Rust app has them.
+namespace media.sound
+
+/// What the mixer works in, in frames a second.
+const RATE: i32 = 44100
+/// So many frames are mixed at once. Volumes change from block to block.
+pub const BLOCK: u64 = 1024
+priv const VOICES: u64 = 256
+/// The game keeps these voices for itself.
+priv const RESERVED: u64 = 8
+/// So many voices are heard at once. The others go on in silence.
+priv const AT_ONCE: u64 = 32
+/// Full loudness.
+priv const UNITY: i32 = 16384
+/// An event that is not older than this begins its sound although it began before the picture.
+priv const FIRED_WINDOW: f32 = 0.1f32
+priv const LEVEL_SCALE: f32 = 1.0f32 / 32768.0f32
+priv const OF_RANDOM: f32 = 1.0f32 / 2147483648.0f32
+priv const NO_EFFECT: u64 = 0xffff_ffff_ffff_ffff
+
+/// Rust's `f32::max` and `min`: a number wins against what is none.
+fn larger(a: f32, b: f32) -> f32 { if a != a || a < b { b } else { a } }
+fn smaller(a: f32, b: f32) -> f32 { if a != a || a > b { b } else { a } }
+/// Rust's `clamp`: what is no number stays so.
+priv fn within(value: f32, low: f32, high: f32) -> f32 { if value < low { low } else if value > high { high } else { value } }
+
+/// The game's own numbers by chance: the same from the same start.
+struct Random { seed: u32, count: u32 }
+fn Random.new(seed: u32) -> Random { Random { seed, count: 0 } }
+@overflow(wrap)
+fn Random.word(mut random: Random) -> u32 {
+    let x = random.seed - random.count * 0x4ad6_85b3
+    random.count += 1
+    x = (x ^ (x >> 8)) + 0x68e3_1da4
+    x = (x ^ (x << 8)) * 0x1b56_c4e9
+    x = (x ^ (x >> 8)) * 0x92d6_8ca2
+    (x ^ (x >> 8)) & 0x7fff_ffff
+}
+fn Random.fraction(mut random: Random) -> f32 { random.word().to_f32() * OF_RANDOM }
+
+/// Which of the weights a word falls on. Weights of nothing and below are never met.
+fn weighted(weights: [i64], word: u32, fallback: Option<u64>) -> Option<u64> {
+    let total: i64 = 0
+    for weight in weights { if weight > 0 { total += weight } }
+    if total == 0 { return fallback }
+    let target = (word.to_f64() * OF_RANDOM.to_f64() * total.to_f64()).to_u64()
+    let sum: u64 = 0
+    for at in 0..weights.len() {
+        if weights[at] > 0 {
+            sum += weights[at].to_u64()
+            if target < sum { return .Some(at) }
+        }
+    }
+    fallback
+}
+
+/// How loud a sound is at this distance, and whether it is out of reach.
+priv fn falloff_gain(falloff: content.sound.Falloff, listener: [f32; 3], emitter: [f32; 3]) -> (f32, bool) needs { sys.maths.C } {
+    let (dx, dy, dz) = (emitter[0] - listener[0], emitter[1] - listener[1], emitter[2] - listener[2])
+    if falloff.height_scale > 0.0 { dy *= falloff.height_scale }
+    let distance = (dx * dx + dy * dy + dz * dz).sqrt()
+    if distance > falloff.max_distance + falloff.max_distance { return (0.0, true) }
+    let span = falloff.max_distance - falloff.min_distance
+    let t = distance - falloff.min_distance
+    if span > 0.0 { t /= span }
+    t = if t < 0.0 { 0.0f32 } else { smaller(t, 1.0) }
+    let gain = match falloff.curve {
+        .Linear => 1.0f32 - t
+        .Logarithmic => -sys.maths.C.log10(t * 0.9f32 + 0.1f32)
+    }
+    (gain, false)
+}
+
+/// How far to the left (-1) or right (1) a sound is.
+priv fn balance(listener: Listener, emitter: [f32; 3]) -> f32 {
+    let (dx, dy, dz) = (emitter[0] - listener.position[0], emitter[1] - listener.position[1], emitter[2] - listener.position[2])
+    let length = (dx * dx + dy * dy + dz * dz).sqrt()
+    if length <= 0.0 || !length.is_finite() { return 0.0 }
+    within((listener.right[0] * dx + listener.right[1] * dy + listener.right[2] * dz) / length, -1.0, 1.0)
+}
+
+/// The processor's own way to cut a number: what does not fit becomes the lowest one.
+fn cut(value: f32) -> i32 { if value >= -2147483648.0f32 && value < 2147483648.0f32 { value.to_i32() } else { std.i32.MIN } }
+priv fn rounded(value: f32) -> i32 { cut(if value < 0.0 { value - 0.5f32 } else { value + 0.5f32 }) }
+priv fn gain_of(loudness: f32) -> i32 { std.num.clamp(rounded(loudness * UNITY.to_f32()), 0, UNITY) }
+priv fn sides(gain: i32, pan: f32) -> (i32, i32) {
+    if pan == 0.0 { return (gain, gain) }
+    let (left, right): (f32, f32) = if pan < 0.0 { (1.0, pan + 1.0) } else { (1.0 - pan, 1.0) }
+    (rounded(left * gain.to_f32()), rounded(right * gain.to_f32()))
+}
+/// The gain of one frame between the last block's and this one's.
+@overflow(wrap)
+fn ramp(old: i32, new: i32, frame: u64, frames: u64) -> i32 { if old == new { old } else { old + frame.to_i32() * (new - old) / frames.to_i32() } }
+@overflow(wrap)
+fn scale(sample: i16, gain: i32) -> i32 { sample.to_i32() * gain / UNITY }
+
+/// A compressor, and what it remembers of the loudness on both sides.
+struct Dynamics { settings: content.sound.Compressor, attack: f32, release: f32, makeup_ratio: f32, threshold: f32, envelope: [f32; 2] }
+
+fn Dynamics.new(settings: content.sound.Compressor) -> Dynamics needs { sys.maths.C } {
+    Dynamics { settings, attack: coefficient(settings.attack), release: coefficient(settings.release), makeup_ratio: 1.0f32 - 1.0f32 / settings.ratio, threshold: sys.maths.C.pow(10.0, settings.threshold / 20.0f32), envelope: [0.0, 0.0] }
+}
+priv fn coefficient(time: f32) -> f32 needs { sys.maths.C } { if time == 0.0 { 0.0 } else { sys.maths.C.exp(-1.0f32 / (RATE.to_f32() * time)) } }
+
+fn Dynamics.process(mut dynamics: Dynamics, mut sums: [i32]) needs { sys.maths.C } {
+    if !dynamics.settings.enabled { return }
+    let settings = dynamics.settings
+    let follows = dynamics.attack != 0.0 || dynamics.release != 0.0
+    for frame in 0..sums.len() / 2 {
+        let left = sums[frame * 2].unsigned_abs().to_i32().to_f32() * settings.pregain
+        let right = sums[frame * 2 + 1].unsigned_abs().to_i32().to_f32() * settings.pregain
+        let level: f32 = 0.0
+        if follows {
+            dynamics.envelope[0] = dynamics.followed(dynamics.envelope[0], left)
+            dynamics.envelope[1] = dynamics.followed(dynamics.envelope[1], right)
+            level = larger(dynamics.envelope[0], dynamics.envelope[1]) * LEVEL_SCALE
+        } else {
+            level = larger(left, right) * LEVEL_SCALE
+        }
+        if level <= dynamics.threshold && settings.postgain == 1.0 { continue }
+        let decibels = sys.maths.C.log10(larger(level, LEVEL_SCALE)) * 20.0f32
+        let reduction = smaller(0.0, (settings.threshold - decibels) * dynamics.makeup_ratio)
+        let gain = sys.maths.C.pow(10.0, reduction / 20.0f32) * settings.postgain
+        sums[frame * 2] = cut(sums[frame * 2].to_f32() * gain)
+        sums[frame * 2 + 1] = cut(sums[frame * 2 + 1].to_f32() * gain)
+    }
+}
+/// So many frames of silence: the envelope falls by the same factor in each.
+fn Dynamics.rest(mut dynamics: Dynamics, frames: u64) needs { sys.maths.C } {
+    if !dynamics.settings.enabled || dynamics.attack == 0.0 && dynamics.release == 0.0 { return }
+    let left = sys.maths.C.pow(dynamics.release, frames.to_f32())
+    dynamics.envelope[0] = dynamics.envelope[0] * left
+    dynamics.envelope[1] = dynamics.envelope[1] * left
+}
+fn Dynamics.followed(dynamics: Dynamics, envelope: f32, input: f32) -> f32 { (envelope - input) * (if input > envelope { dynamics.attack } else { dynamics.release }) + input }
+
+@derive(Copy, Eq)
+enum State { Delayed, Playing, FadingIn, FadingOut, Stopped }
+
+/// One sound that plays.
+@derive(Copy)
+struct Voice {
+    used: bool = false
+    id: u64 = 0
+    sound: u64 = 0
+    /// Whether its samples are there. They stay as long as a voice has them.
+    loaded: bool = false
+    cursor: u64 = 0
+    rate: f32 = 1.0
+    target: f32 = 0.0
+    volume: f32 = 0.0
+    fade: f32 = 0.0
+    state: State = State.Stopped
+    looping: bool = false
+    gain: f32 = 1.0
+    pan: f32 = 0.0
+    /// How loud and on which side the last block ended. None before the first.
+    mixed: bool = false
+    last_gain: i32 = 0
+    last_pan: f32 = 0.0
+    category: Option<u64> = Option.None
+    group: Group = Group.Units
+    priority: f32 = 0.0
+}
+fn Voice.stop(mut voice: Voice, fade: f32) {
+    voice.looping = false
+    voice.fade = fade
+    voice.state = if fade > 0.0 { .FadingOut } else { .Stopped }
+}
+fn Voice.mixes(voice: Voice) -> bool { voice.loaded && (voice.state is .Playing | .FadingIn | .FadingOut) }
+
+/// One of the sounds an effect plays at once. A voice of number 0 is none, because the first ones are reserved.
+@derive(Copy)
+struct Slot { voice: u64 = 0, id: u64 = 0, choice: Option<u64> = Option.None, delay: f32 = 0.0, rate: f32 = 0.0 }
+
+/// An effect at a place, for as long as its emitter is told.
+struct Instance {
+    maker: Maker
+    effect: u64
+    group: Group
+    position: [f32; 3]
+    age: f32
+    pending: bool
+    restart: bool
+    slots: Vec<Slot>
+    /// How many slots have a voice.
+    count: u64
+    /// Whether more of the effect play already than the game lets be heard.
+    over: bool
+}
+
+/// Something that began to play, for the log.
+pub struct Started { pub at: f64, pub hour: Option<i32>, pub effect: str, pub sound: str, pub position: [f32; 3], pub gain: f32 }
+
+/// A sound file: its samples once they are there.
+struct Sample { words: Vec<i16>, loaded: bool, asked: bool, failed: bool, used: f64 }
+
+/// The effects of a category are added up here before its compressor runs over them.
+struct Bus { sums: Vec<i32>, active: bool }
+
+/// What a picture says besides its emitters. `since`: seconds since the picture before it; an event that began in between is still heard.
+/// `elapsed`: how much of that has not gone by for the sounds yet.
+pub struct Moment { pub listener: Listener, pub mix: Mix, pub jumped: bool, pub since: f32, pub elapsed: f32, pub hour: Option<i32> }
+
+/// Everything between the pictures and the samples, without a clock, a file or a device.
+pub struct Engine { book: Option<Book>, run: Run }
+
+struct Run {
+    samples: Vec<Sample>
+    wanted: Vec<Load>
+    /// Every name of an effect that was ever told, what it stands for in the book, and whether a missing one was noted.
+    names: Vec<str>
+    effects: Vec<u64>
+    noted: Vec<bool>
+    songs: Songs
+    chances: Option<Vec<Option<f64>>>
+    song_dynamics: Option<Dynamics>
+    instances: Vec<Instance>
+    places: Map<Maker, u64>
+    voices: Vec<Voice>
+    next_voice: u64
+    /// How many of each effect are heard.
+    audible: Vec<i32>
+    listener: Listener
+    mix: Mix
+    hour: Option<i32>
+    emitters: u64
+    random: Random
+    dynamics: Vec<Option<Dynamics>>
+    master: Option<Dynamics>
+    notes: content.sound.Notes
+    notes_told: u64
+    logs: bool
+    log: Vec<Started>
+    time: f64
+    /// One for each category, and the songs' behind them.
+    buses: Vec<Bus>
+    sums: Vec<i32>
+    listed: Vec<(u64, f32)>
+    volumes: Vec<f32>
+    weights: Vec<i64>
+    keep: Vec<bool>
+}
+
+/// `logs`: whether `take_log` has anything to give.
+pub fn Engine.new(logs: bool) -> Engine {
+    let run = Run {
+        samples: [], wanted: [], names: [], effects: [], noted: [], songs: Songs.new(), chances: .None, song_dynamics: .None, instances: [], places: Map.new()
+        voices: Vec.from_fn(VOICES) { _ => Voice {} }, next_voice: 0, audible: [], listener: Listener.nowhere(), mix: Mix.usual(), hour: .None, emitters: 0, random: Random.new(0x4155_4449)
+        dynamics: [], master: .None, notes: content.sound.Notes.new(), notes_told: 0, logs, log: [], time: 0.0, buses: [], sums: [], listed: [], volumes: [], weights: [], keep: []
+    }
+    Engine { book: .None, run }
+}
+
+/// From now on this book's sounds are played. All that sounded ends. The songs played lately stay remembered when both books have the same.
+pub fn Engine.set_book(mut engine: Engine, move book: Option<Book>) needs { sys.maths.C } {
+    let same = if engine.book is .Some(old) && book is .Some(new) { old.same_songs == new.same_songs } else { false }
+    engine.run.empty(if book is .Some(book) { book.catalog.sounds.len() } else { 0 }, if book is .Some(book) { book.catalog.effects.len() } else { 0 })
+    if book is .Some(book) {
+        for category in book.catalog.categories { engine.run.dynamics.push(if category.compressor is .Some(settings) { .Some(Dynamics.new(settings)) } else { .None }) }
+        if book.catalog.master_compressor is .Some(settings) { engine.run.master = .Some(Dynamics.new(settings)) }
+        if book.catalog.music_compressor is .Some(settings) { engine.run.song_dynamics = .Some(Dynamics.new(settings)) }
+    }
+    for _ in 0..engine.run.dynamics.len() + 1 { engine.run.buses.push(Bus { sums: [], active: false }) }
+    if !same { engine.run.songs.history.clear() }
+    for at in 0..engine.run.names.len() {
+        engine.run.effects[at] = effect_of(book, engine.run.names[at])
+        engine.run.noted[at] = false
+    }
+    engine.book = move book
+}
+/// Lets go of everything that belongs to a book, and makes room for the next one's sounds and effects.
+fn Run.empty(mut run: Run, sounds: u64, effects: u64) {
+    run.songs.stop()
+    run.songs.failures.clear()
+    run.notes = content.sound.Notes.new()
+    run.wanted.clear()
+    run.samples = Vec.from_fn(sounds) { _ => Sample { words: [], loaded: false, asked: false, failed: false, used: 0.0 } }
+    run.audible = Vec.from_fn(effects) { _ => 0i32 }
+    run.silence_effects()
+    run.dynamics.clear()
+    run.buses.clear()
+    run.master = .None
+    run.song_dynamics = .None
+}
+priv fn effect_of(book: Option<Book>, name: str) -> u64 { if book is .Some(book) { book.catalog.effect(name) ?? NO_EFFECT } else { NO_EFFECT } }
+
+/// Names an effect. `Emitter.effect` counts the names in the order they were given.
+pub fn Engine.name(mut engine: Engine, name: str) {
+    let effect = effect_of(engine.book, name)
+    engine.run.names.push(name.clone())
+    engine.run.effects.push(effect)
+    engine.run.noted.push(false)
+}
+
+/// How likely each song is from now on. `.None`: no new song begins.
+pub fn Engine.set_chances(mut engine: Engine, move chances: Option<Vec<Option<f64>>>) { engine.run.chances = move chances }
+pub fn Engine.set_mix(mut engine: Engine, mix: Mix) { engine.run.mix = mix }
+
+/// The files that are wanted now, each once.
+pub fn Engine.take_wanted(mut engine: Engine) -> Vec<Load> {
+    let wanted = std.mem.replace(mut engine.run.wanted, [])
+    if engine.run.songs.wanted is .Some(track) {
+        wanted.push(.Track(track))
+        engine.run.songs.wanted = .None
+    }
+    wanted
+}
+/// Where a file lies.
+pub fn Engine.path(engine: Engine, load: Load) -> Option<str> {
+    let .Some(book) = engine.book else { return .None }
+    match load {
+        .Sound(at) => if at < book.catalog.sounds.len() { .Some(book.catalog.sounds[at].path.clone()) } else { .None }
+        .Track(at) => if at < book.tracks.len() { .Some(book.tracks[at].path.clone()) } else { .None }
+    }
+}
+
+/// The samples of a sound, or that it has none.
+pub fn Engine.provide(mut engine: Engine, sound: u64, move words: Option<Vec<i16>>) {
+    if sound >= engine.run.samples.len() { return }
+    let made = words is .Some(_)
+    engine.run.samples[sound].failed = !made
+    engine.run.samples[sound].loaded = made
+    engine.run.samples[sound].words = match move words { .Some(words) => words, .None => [] }
+    for voice in mut engine.run.voices {
+        if voice.used && voice.sound == sound && !voice.loaded { if made { voice.loaded = true } else { voice.state = .Stopped } }
+    }
+}
+/// The opened file of a track, or that it can't be opened.
+pub fn Engine.provide_track(mut engine: Engine, track: u64, move file: Option<Track>) needs { sys.maths.C } {
+    let .Some(book) = engine.book else { return }
+    engine.run.songs.provide(book, track, move file)
+}
+/// Whether a song was drawn whose file is not there yet.
+pub fn Engine.waits_for_song(engine: Engine) -> bool { engine.run.songs.waits() }
+/// A number that is another one for every song that was drawn.
+pub fn Engine.songs_drawn(engine: Engine) -> u64 { engine.run.songs.draws }
+
+/// Something is worth telling a person.
+pub fn Engine.note(mut engine: Engine, why: str) { engine.run.note(why) }
+pub fn Engine.notes(engine: Engine) -> Vec<str> { engine.run.notes.lines() }
+/// Goes up with every note, also one that was there before.
+pub fn Engine.notes_told(engine: Engine) -> u64 { engine.run.notes_told }
+fn Run.note(mut run: Run, why: str) {
+    run.notes.note(why)
+    run.notes_told += 1
+}
+
+/// The line of the log for something that began to play.
+pub fn Started.line(started: Started) -> str {
+    let hour = if started.hour is .Some(hour) { "$hour" } else { "" }
+    let place = [game.text.fixed_f32(axis, 1) for axis in started.position]
+    "${game.text.fixed(started.at, 3)}\t$hour\t${started.effect}\t${started.sound}\t${place[0]},${place[1]},${place[2]}\t${game.text.fixed_f32(started.gain, 3)}"
+}
+/// The line of the log that says how things stand.
+pub fn Engine.standing(engine: Engine, device: str) -> str {
+    let (hour, emitters, instances, voices) = engine.census()
+    "# hour ${if hour is .Some(hour) { "$hour" } else { "" }} emitters $emitters instances $instances voices $voices device $device; ${std.text.join(engine.notes(), "; ")}"
+}
+pub fn Engine.take_log(mut engine: Engine) -> Vec<Started> { std.mem.replace(mut engine.run.log, []) }
+/// Seconds that were mixed so far.
+pub fn Engine.time(engine: Engine) -> f64 { engine.run.time }
+
+/// Lets go of samples that nobody played for so many seconds.
+pub fn Engine.evict(mut engine: Engine, retain: f64) {
+    for at in 0..engine.run.samples.len() {
+        if !engine.run.samples[at].loaded || !(engine.run.time - engine.run.samples[at].used > retain) { continue }
+        if engine.run.voices.any({ voice => voice.used && voice.sound == at }) { continue }
+        engine.run.samples[at].words = []
+        engine.run.samples[at].loaded = false
+        engine.run.samples[at].asked = false
+    }
+}
+/// Whether samples are held that may be let go of later.
+pub fn Engine.holds_samples(engine: Engine) -> bool { engine.run.samples.any({ sample => sample.loaded }) }
+
+/// All that sounds ends, the music too.
+pub fn Engine.silence(mut engine: Engine) {
+    engine.run.songs.stop()
+    engine.run.silence_effects()
+}
+fn Run.silence_effects(mut run: Run) {
+    run.instances.clear()
+    for voice in mut run.voices { voice.used = false }
+    for heard in mut run.audible { heard = 0 }
+}
+
+/// What the log says of the last picture: its hour, and how many emitters, instances and voices there are.
+pub fn Engine.census(engine: Engine) -> (Option<i32>, u64, u64, u64) { (engine.run.hour, engine.run.emitters, engine.run.instances.len(), engine.run.voices.count({ voice => voice.used && voice.state != .Stopped })) }
+
+/// Whether time has to go on for what sounds: something fades, waits, or begins again.
+pub fn Engine.needs_time(engine: Engine) -> bool {
+    let run: view Run = engine.run
+    if run.voices.any({ voice => voice.used && (voice.state is .FadingIn | .FadingOut | .Delayed) }) { return true }
+    let .Some(book) = engine.book else { return false }
+    for instance in run.instances {
+        if !instance.restart && !book.catalog.effects[instance.effect].looping { continue }
+        for slot in instance.slots {
+            if slot.voice != 0 && !(run.is_live(slot) && run.voices[slot.voice].state != .Stopped) { return true }
+        }
+    }
+    false
+}
+/// Whether anything but music sounds.
+pub fn Engine.sounds(engine: Engine) -> bool { engine.run.voices.any({ voice => voice.used && voice.state != .Stopped }) }
+/// The track of the song that plays or waits for its file.
+pub fn Engine.song(engine: Engine) -> Option<u64> { if engine.run.songs.plays { .Some(engine.run.songs.track) } else { .None } }
+
+fn Run.is_live(run: Run, slot: Slot) -> bool { slot.voice != 0 && run.voices[slot.voice].used && run.voices[slot.voice].id == slot.id }
+
+fn Run.want(mut run: Run, sound: u64) {
+    run.samples[sound].used = run.time
+    if run.samples[sound].asked { return }
+    run.samples[sound].asked = true
+    run.wanted.push(.Sound(sound))
+}
+
+/// Whether no song plays although one could.
+pub fn Engine.lacks_song(engine: Engine) -> bool {
+    if engine.book is .None || engine.run.songs.plays { return false }
+    if engine.run.chances is .Some(chances) { chances.any({ chance => if chance is .Some(chance) { chance > 0.0 } else { false } }) } else { false }
+}
+/// Draws the next song unless one plays.
+pub fn Engine.draw_song(mut engine: Engine) { if engine.book is .Some(book) { engine.run.draw_song(book) } }
+fn Run.draw_song(mut run: Run, book: Book) {
+    let drawn = run.songs.draw(book, run.chances)
+    if drawn is .Some(track) && run.logs { run.log.push(Started { at: run.time, hour: run.hour, effect: "music", sound: book.tracks[track].name.clone(), position: [0.0, 0.0, 0.0], gain: 1.0 }) }
+}
+
+/// Takes in a picture: what begins, goes on or ends.
+pub fn Engine.picture(mut engine: Engine, moment: Moment, emitters: [Emitter]) needs { sys.maths.C } {
+    engine.run.listener = moment.listener
+    engine.run.mix = moment.mix
+    engine.run.hour = moment.hour
+    engine.run.emitters = emitters.len()
+    if engine.book is .Some(book) { engine.run.picture(book, moment, emitters) }
+}
+/// Lets time go on without a new picture: everything is where it was.
+pub fn Engine.pass(mut engine: Engine, elapsed: f32) needs { sys.maths.C } {
+    let .Some(book) = engine.book else { return }
+    engine.run.draw_song(book)
+    engine.run.keep.clear()
+    for instance in engine.run.instances { engine.run.keep.push(instance.group != .Interface) }
+    engine.run.sort_out(book)
+    engine.run.update(book, larger(elapsed, 0.0))
+}
+
+fn Run.picture(mut run: Run, book: Book, moment: Moment, emitters: [Emitter]) needs { sys.maths.C } {
+    if moment.jumped { run.silence_effects() }
+    run.draw_song(book)
+    let window = larger(moment.since, 0.0) + FIRED_WINDOW
+    let before = run.instances.len()
+    run.places.clear()
+    for at in 0..before { run.places.insert(run.instances[at].maker, at) }
+    run.keep.clear()
+    for _ in 0..before { run.keep.push(false) }
+    let replaced: Vec<u64> = []
+    let stopped: Vec<u64> = []
+    for emitter in emitters {
+        let number = emitter.effect.to_u64()
+        if number >= run.effects.len() { continue }
+        let effect = run.effects[number]
+        if effect == NO_EFFECT {
+            if !run.noted[number] {
+                run.noted[number] = true
+                run.note("Entity event names missing sound effect ${run.names[number]}")
+            }
+            continue
+        }
+        let definition: view content.sound.Effect = book.catalog.effects[effect]
+        if run.places.get_cloned(emitter.maker) is .Some(at) {
+            if emitter.group == .Interface {
+                stopped.push(at)
+            } else if run.instances[at].effect == effect {
+                run.keep[at] = true
+                if emitter.age + 0.001f32 < run.instances[at].age && !definition.looping { run.instances[at].pending = true }
+                run.instances[at].age = emitter.age
+                run.instances[at].position = emitter.position
+                run.instances[at].group = emitter.group
+                run.instances[at].restart = emitter.restart
+                continue
+            } else {
+                replaced.push(at)
+            }
+        }
+        let fired = !moment.jumped && emitter.age <= window
+        let many = definition.polyphony > 0 && definition.polyphony.to_u64() <= definition.choices.len()
+        let slots: Vec<Slot> = Vec.from_fn(if many { definition.polyphony.to_u64() } else { 1 }) { _ => Slot {} }
+        run.instances.push(Instance { maker: emitter.maker, effect, group: emitter.group, position: emitter.position, age: emitter.age, pending: fired || definition.looping, restart: emitter.restart, slots, count: 0, over: false })
+        run.keep.push(true)
+        if fired || definition.looping || emitter.restart { for choice in definition.choices { run.want(choice.sound) } }
+    }
+    for at in replaced { run.keep[at] = false }
+    for at in stopped {
+        run.keep[at] = false
+        run.cut_off(book, at)
+        // So that it isn't kept because it still sounds.
+        run.instances[at].group = .Units
+    }
+    run.sort_out(book)
+    run.update(book, larger(moment.elapsed, 0.0))
+}
+fn Run.cut_off(mut run: Run, book: Book, at: u64) {
+    let fade = book.catalog.effects[run.instances[at].effect].fade_out
+    for index in 0..run.instances[at].slots.len() {
+        let slot = run.instances[at].slots[index]
+        if run.is_live(slot) { run.voices[slot.voice].stop(fade) }
+    }
+}
+/// Lets go of the instances that nobody told. What the interface played goes on to its end.
+fn Run.sort_out(mut run: Run, book: Book) {
+    let to: u64 = 0
+    for at in 0..run.instances.len() {
+        let kept = run.keep[at] || run.instances[at].group == .Interface && run.instances[at].slots.any({ slot => run.is_live(slot) })
+        if !kept {
+            run.retire(book, at)
+            continue
+        }
+        if to != at { run.instances.swap(to, at) }
+        to += 1
+    }
+    run.instances.truncate(to)
+}
+fn Run.retire(mut run: Run, book: Book, at: u64) {
+    let effect = run.instances[at].effect
+    if run.instances[at].count > 0 && !run.instances[at].over { run.audible[effect] -= 1 }
+    if book.catalog.effects[effect].looping { run.cut_off(book, at) }
+}
+
+fn Run.update(mut run: Run, book: Book, elapsed: f32) needs { sys.maths.C } {
+    for voice in mut run.voices {
+        if !voice.used { continue }
+        let step = elapsed / voice.fade
+        if voice.state is .FadingOut {
+            voice.volume = larger(0.0, voice.volume - step)
+            if voice.volume <= 0.0 { voice.state = .Stopped }
+        } else if voice.state is .FadingIn {
+            voice.volume = smaller(voice.target, step + voice.volume)
+            if voice.volume >= voice.target { voice.state = .Playing }
+        }
+        if voice.state is .Stopped { voice.used = false }
+    }
+    let listener = run.listener
+    for at in 0..run.instances.len() {
+        let which = run.instances[at].effect
+        let effect: view content.sound.Effect = book.catalog.effects[which]
+        if run.instances[at].count > 0 {
+            for index in 0..run.instances[at].slots.len() {
+                let slot = run.instances[at].slots[index]
+                if slot.voice != 0 && !run.is_live(slot) {
+                    run.instances[at].slots[index].voice = 0
+                    run.instances[at].count -= 1
+                }
+            }
+            if run.instances[at].count == 0 && !run.instances[at].over { run.audible[which] -= 1 }
+        }
+        let start = run.instances[at].pending || (effect.looping || run.instances[at].restart) && run.instances[at].count != run.instances[at].slots.len()
+        let (gain, beyond): (f32, bool) = if effect.falloff is .Some(falloff) { falloff_gain(book.catalog.falloffs[falloff], listener.position, run.instances[at].position) } else { (1.0, false) }
+        if start { run.start(book, at, !beyond) }
+        if beyond {
+            run.instances[at].pending = false
+            if run.instances[at].count != 0 {
+                run.cut_off(book, at)
+                for index in 0..run.instances[at].slots.len() { run.instances[at].slots[index].voice = 0 }
+                run.instances[at].count = 0
+                if !run.instances[at].over { run.audible[which] -= 1 }
+            }
+        }
+        if run.instances[at].count == 0 { continue }
+        if effect.max_audible >= 0 && effect.overflow == .Silent {
+            if !run.instances[at].over && gain <= 0.0 {
+                run.audible[which] -= 1
+                run.instances[at].over = true
+            }
+            if gain > 0.0 && run.instances[at].over && run.audible[which] < effect.max_audible {
+                run.instances[at].over = false
+                run.audible[which] += 1
+            }
+        }
+        if run.instances[at].over { gain = 0.0 }
+        let pan = if effect.positional { balance(listener, run.instances[at].position) } else { 0.0f32 }
+        for index in 0..run.instances[at].slots.len() {
+            let slot = run.instances[at].slots[index]
+            if !run.is_live(slot) { continue }
+            if slot.delay > 0.0 {
+                run.instances[at].slots[index].delay = slot.delay - elapsed
+                if run.instances[at].slots[index].delay > 0.0 { continue }
+                run.voices[slot.voice].state = .Playing
+            }
+            run.voices[slot.voice].gain = within(gain, 0.0, 1.0)
+            if effect.positional { run.voices[slot.voice].pan = within(pan, -1.0, 1.0) }
+            run.voices[slot.voice].group = run.instances[at].group
+        }
+    }
+}
+
+priv fn is_set(range: content.sound.Range) -> bool { range.first != 0.0 || range.second != 0.0 }
+
+/// Begins the sounds of an instance in its free slots.
+fn Run.start(mut run: Run, book: Book, at: u64, in_range: bool) needs { sys.maths.C } {
+    let pending = run.instances[at].pending
+    run.instances[at].pending = false
+    let which = run.instances[at].effect
+    let effect: view content.sound.Effect = book.catalog.effects[which]
+    let prior = run.instances[at].count
+    let create = in_range
+    if prior == 0 {
+        run.instances[at].over = effect.max_audible >= 0 && effect.max_audible <= run.audible[which]
+        if run.instances[at].over && effect.overflow == .Fail { create = false }
+    }
+    if !pending && !create { return }
+    let (volume_offset, delay_offset, rate_offset) = (is_set(effect.volume_offset), is_set(effect.delay_offset), is_set(effect.playback_rate_offset))
+    let choices = effect.choices.len()
+    if choices == 0 { return }
+    let slots = run.instances[at].slots.len()
+    // A sound that is to be another one, or otherwise loud, late or fast each time does not loop by itself: it begins anew.
+    let looping = effect.looping && !(effect.random_sound_when_looping && choices > slots) && !(effect.looping_volume_offset && volume_offset) && !(effect.looping_delay_offset && delay_offset) && !(effect.looping_playback_rate_offset && rate_offset)
+    run.weights.clear()
+    for choice in effect.choices { run.weights.push(choice.weight.to_i32().to_i64()) }
+    for index in 0..slots {
+        let slot = run.instances[at].slots[index]
+        if slot.choice is .Some(choice) && (slot.voice != 0 || effect.prevent_random_repetition) { run.weights[choice] = 0 }
+    }
+    for index in 0..slots {
+        if run.instances[at].slots[index].voice != 0 { continue }
+        let choice: u64 = 0
+        if run.instances[at].slots[index].choice is .Some(same) && !effect.random_sound_when_looping { choice = same } else {
+            let word = run.random.word()
+            let even = (word.to_f64() * OF_RANDOM.to_f64() * choices.to_f64()).to_u64()
+            choice = weighted(run.weights, word, .Some(even)) ?? even
+            run.weights[choice] = 0
+        }
+        run.instances[at].slots[index].choice = .Some(choice)
+        let delay: f32 = 0.0
+        if delay_offset && (pending || effect.looping_delay_offset) { delay = larger(0.0, run.random.fraction() * (effect.delay_offset.second - effect.delay_offset.first)) }
+        run.instances[at].slots[index].delay = delay
+        let rate = effect.playback_rate
+        if rate_offset && (pending || effect.looping_playback_rate_offset) {
+            let by = run.random.fraction() * (effect.playback_rate_offset.second - effect.playback_rate_offset.first) + effect.playback_rate_offset.first
+            rate += by
+        }
+        run.instances[at].slots[index].rate = rate
+        if !create { continue }
+        let sound = effect.choices[choice].sound
+        run.want(sound)
+        let definition: view content.sound.Sound = book.catalog.sounds[sound]
+        if run.samples[sound].failed {
+            run.note("Sound ${definition.name} of effect ${effect.name} failed to load; start refused")
+            continue
+        }
+        let free = RESERVED
+        while free < VOICES && run.voices[free].used { free += 1 }
+        if free == VOICES { continue }
+        let id = run.next_voice
+        run.next_voice += 1
+        run.instances[at].slots[index].voice = free
+        run.instances[at].slots[index].id = id
+        run.instances[at].count += 1
+        let volume = effect.volume
+        if volume_offset && (pending || effect.looping_volume_offset) {
+            let by = run.random.fraction() * (effect.volume_offset.second - effect.volume_offset.first) + effect.volume_offset.first
+            volume += by
+        }
+        volume = if volume < 0.0 { 0.0f32 } else { smaller(volume, 1.0) }
+        let target = volume * definition.volume
+        let state: State = if delay > 0.0 { .Delayed } else if effect.fade_in > 0.0 { .FadingIn } else { .Playing }
+        if run.logs {
+            let position = run.instances[at].position
+            let gain: f32 = if effect.falloff is .Some(falloff) { falloff_gain(book.catalog.falloffs[falloff], run.listener.position, position).0 } else { 1.0 }
+            run.log.push(Started { at: run.time, hour: run.hour, effect: effect.name.clone(), sound: definition.name.clone(), position, gain })
+        }
+        run.voices[free] = Voice {
+            used: true, id, sound, loaded: run.samples[sound].loaded, cursor: 0, rate, target, volume: if state == .FadingIn { 0.0f32 } else { target }, fade: effect.fade_in, state, looping
+            gain: 1.0, pan: 0.0, mixed: false, last_gain: 0, last_pan: 0.0, category: effect.category, group: run.instances[at].group, priority: definition.priority
+        }
+    }
+    if prior == 0 && run.instances[at].count > 0 && !run.instances[at].over { run.audible[which] += 1 }
+}

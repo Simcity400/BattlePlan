@@ -1,0 +1,44 @@
+unit = "G4"
+folders = ["pkg/media/sound"]
+places = "L:/battleplan-blood holds `game`, `stacks/NAME`, `reference/inputs` and `work/C3/names` (tables.txt and names-STACK.txt of unit C2's comparison); BATTLEPLAN_PARITY_DATA names another place"
+rust = "crates/reference of branch blood/G4-reference (sound.rs calls the app's own functions; viewer-audio/src/tape.rs takes down every call to the app's engine and a hash of every mixed block)"
+build_rust = "python tools/boat.py build --release -p reference --bin reference --out DIR; for the app's own tapes `-p viewer-app --bin viewer`"
+build = "python tools/blood.py build parity_g4.main --final -o OURS.exe, with SDL3.dll beside it"
+run = "python blood/apps/parity/G4/compare.py RUST OURS PART .. (its head lists the parts)"
+wrong = "python blood/apps/parity/G4/wrong.py apply TREE, build there, then `wrong.py run PROGRAM all INPUTS WORK` over the folders that compare.py leaves with KEEP=1"
+not_heard = "No sound was played aloud. The app's own playback ran with its sound system silenced, our player with SDL's drivers `dummy` and one that does not exist"
+
+[[case]]
+kind = "vectors"
+what = "`pure:SEED:COUNT`: samples of made-up files (17 rates, 1 and 2 channels, 4 kinds of numbers, odd lengths) as the mixer takes them, and made-up mixes for devices of 17 rates and 1 to 8 channels, floats and whole numbers, in pieces of 1 to 3,000 frames"
+
+[[case]]
+kind = "content"
+what = "`files:STACK:K/N`: the loader's warnings, the battles' defines and kinds, the songs with their stations, and every sound and song of the stack decoded whole; made stacks hold damaged files and stations that are switched off"
+
+[[case]]
+kind = "scripts"
+what = "`app:STACK:FOLDER`: 87 seconds of the app's own playback of uk8 (a flight over the front) and of long8, with clicks, taken down call by call. Our engine gets the same calls. Equal: what it asks for, every mixed block bit for bit, what still sounds, the notes, and the app's own log (BATTLEPLAN_VIEWER_AUDIO_LOG) byte for byte"
+
+[[case]]
+kind = "scripts"
+what = "`play:STACK:SEED:PICTURES`: made-up playback over a stack's own sounds and songs, call by call as above: emitters that come, move, change, age backwards and go, jumps, late and damaged files, silence, other volumes, a book that is read again. Stacks: vanilla, uk, and made ones with odd rates, polyphony, offsets, fades, limits, compressors and songs cut at any byte"
+
+[[case]]
+kind = "answers"
+what = "`hours:STACK:RECORDING:K/N`: at the recording's 300 hours the battles with their units by kind and what cannot be told, what is heard of them from six places, and the songs' chances for three countries"
+
+[[allowed]]
+where = "live playing only; the comparison gives both sides the same calls"
+why = "When a song ends, the Rust app stops mixing until the next one's file is there, up to two seconds, and every other sound breaks off meanwhile. Ours waits only while the device still has sound to play, then goes on without the song until its file comes."
+approved = false
+
+[[allowed]]
+where = "live playing only"
+why = "Fades and sounds that begin again: the Rust app draws the map anew just to let time pass for them. Ours lets time pass by itself before each block, so a still map draws nothing. With the map held (`moves: false`) both let nothing pass."
+approved = false
+
+[[allowed]]
+where = "live playing only"
+why = "The Rust app keeps the device open and mixes silence for ever once a map was heard. Ours sleeps while nothing sounds and gives the device back when no map is heard."
+approved = false
