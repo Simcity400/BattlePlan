@@ -69,9 +69,18 @@ pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], glo
 }
 
 /// The same file with other defines of the caller, such as the ones for an animated sprite. With a visual mod the file has to stand
-/// for the recording's with these defines as well. Every technique may be compiled for that, so keep the answer.
+/// for the recording's with these defines as well. Every technique may be compiled for that, so the store keeps the answer.
 pub fn Store.variant(store: Store, effect: Effect, layers: content.layers.Layers, caller: Vec<str>) -> Effect needs { content.Reading, Compiling } {
     if caller == effect.caller { return effect.clone() }
+    // No define holds a line end.
+    let place = (effect.number, effect.edited.is_empty(), std.text.join(caller, "\n"))
+    if store.variants.with({ mut variants => variants.lookup(place) }) is .Some(known) { return known.clone() }
+    let made = store.new_variant(effect, layers, caller)
+    store.variants.with { mut variants => variants.insert(place, made.clone()) }
+    made
+}
+
+priv fn Store.new_variant(store: Store, effect: Effect, layers: content.layers.Layers, caller: Vec<str>) -> Effect needs { content.Reading, Compiling } {
     let .Some(recorded) = effect.recorded else { return Effect { number: store.next_effect(), caller: caller.clone(), ..effect.clone() } }
     let base = Effect { number: store.next_effect(), caller: caller.clone(), ..recorded.view().to_owned() }
     let shown = Effect { number: store.next_effect(), caller: caller.clone(), recorded: .Some(Box.new(base.clone())), ..effect.clone() }

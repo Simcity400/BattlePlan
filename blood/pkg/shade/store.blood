@@ -31,6 +31,8 @@ pub linear struct Store {
     priv shelf: std.sync.Mutex<Option<Shelf>>
     /// Techniques with all that is known of them, by the effect that asked, whether it is drawn as written, and the technique's place.
     kept: std.sync.Mutex<Map<(u64, bool, u64), Compiled>>
+    /// Effects with other defines of a caller, by the effect they were asked of and those defines.
+    variants: std.sync.Mutex<Map<(u64, bool, str), Effect>>
     effects: std.sync.Mutex<u64>
     priv turns: Turns
     priv told: std.sync.Mutex<Told>
@@ -52,15 +54,16 @@ pub struct Told {
 
 /// `library` is the whole path of DXC, which is loaded when the first text needs it. Without a `folder` nothing is written.
 pub fn Store.open(library: str, folder: Option<str>) -> Store {
-    Store { library: library.clone(), folder: folder.clone(), compiler: std.sync.Mutex.new(.None), answers: std.sync.Mutex.new(Map.new()), shelf: std.sync.Mutex.new(.None), kept: std.sync.Mutex.new(Map.new()), effects: std.sync.Mutex.new(0), turns: Turns.new(), told: std.sync.Mutex.new(Told {}) }
+    Store { library: library.clone(), folder: folder.clone(), compiler: std.sync.Mutex.new(.None), answers: std.sync.Mutex.new(Map.new()), shelf: std.sync.Mutex.new(.None), kept: std.sync.Mutex.new(Map.new()), variants: std.sync.Mutex.new(Map.new()), effects: std.sync.Mutex.new(0), turns: Turns.new(), told: std.sync.Mutex.new(Told {}) }
 }
 
 pub fn Store.close(move store: Store) {
-    let Store { compiler, answers, shelf, kept, effects, turns, told, .. } = move store
+    let Store { compiler, answers, shelf, kept, variants, effects, turns, told, .. } = move store
     let _ = std.sync.Mutex.into_inner(move compiler)
     let _ = std.sync.Mutex.into_inner(move answers)
     let _ = std.sync.Mutex.into_inner(move shelf)
     let _ = std.sync.Mutex.into_inner(move kept)
+    let _ = std.sync.Mutex.into_inner(move variants)
     let _ = std.sync.Mutex.into_inner(move effects)
     Turns.close(move turns)
     let _ = std.sync.Mutex.into_inner(move told)
