@@ -153,7 +153,7 @@ test "the ships that were sunk are one row, made when it differs" {
     }
     let stretch = collector.projection.Stretch.from_hour(1, 1)
     let times = collector.timing.TableTimes.new()
-    provide { std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+    provide { std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping } {
         assert history.tell(collector.naval.made_hour(19, 1), stretch, mut times).sunk_ships is .Whole(rows) && rows.len() == 1 && rows[0].entries.len() == 1 && rows[0].entries[0].attribution_name == std.bytes.of_str("Bismarck")
         assert history.tell(collector.naval.made_hour(43, 1), stretch, mut times).sunk_ships == .Same { on: 19 }
         history.ships.rows[0].province = 12

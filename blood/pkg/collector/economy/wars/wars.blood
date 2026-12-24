@@ -113,8 +113,6 @@ priv fn are_wars_quiet(owners: [u32], since: u32) -> bool needs { collector.timi
     true
 }
 
-/// Eight letters that stand in the program, with a zero behind them.
-priv const NAME_PREFIX: exe.Rva = exe.Rva { at: 0x29ddc90 }
 priv const PREFIX_LENGTH: u64 = 8
 priv fn read_rule(mut prefix: Vec<u8>, cache: engine.country.DiscoveryCache, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) -> Result<u32, engine.memory.Refused> needs { collector.core.Reading } {
     times.timed(.WarNameRules) { mut _inner => withheld.reading(.WarNameRules, { => try rule_of(mut prefix, cache) }) }
@@ -124,7 +122,7 @@ priv fn rule_of(mut prefix: Vec<u8>, cache: engine.country.DiscoveryCache) -> u3
     let viewpoint = cache.viewpoint()?
     if prefix.is_empty() {
         let bytes: [u8; 9] = [0; 9]
-        let has_all = if exe.sites.at(NAME_PREFIX) is .Some(at) { engine.memory.read_bytes(at, mut bytes) } else { false }
+        let has_all = if exe.sites.at(engine.country.WarRelation.NAME_PREFIX_RVA) is .Some(at) { engine.memory.read_bytes(at, mut bytes) } else { false }
         if !has_all || bytes[PREFIX_LENGTH] != 0 || bytes[..PREFIX_LENGTH].any({ one => one == 0 }) { fail engine.memory.Refused { why: "native war naming prefix unreadable or invalid" } }
         prefix.push_bytes(bytes[..PREFIX_LENGTH])
     }

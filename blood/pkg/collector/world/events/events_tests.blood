@@ -1,6 +1,9 @@
 namespace collector.world.events
 
 priv const ALL: [bool; 8] = [true; 8]
+/// An entry of a unit's list of viewers, and where its level stands.
+priv const VIEWER: u64 = 0x18
+priv const LEVEL_AT: u64 = 0x10
 priv fn at_hour(world: u64, hour: i32) -> collector.projection.At { collector.projection.At { game: collector.world.GAME, world, hour, look: 1, is_forced: false } }
 priv fn hook_of(kind: record.tables.domains.events.MapEventFamily) -> u32 {
     let hook: collector.timing.Hook = match kind {

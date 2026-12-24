@@ -45,7 +45,7 @@ test "a player's own name is told, and one taken from the account neither told n
     }
 }
 
-priv fn tell_combats(mut combats: Combats, hour: i32) -> CombatTables needs { std.sys.Clock } {
+priv fn tell_combats(mut combats: Combats, hour: i32) -> CombatTables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     combats.hour = hour
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { combats.tell(stretch(), mut times) }
@@ -66,7 +66,7 @@ priv fn member(side: u8, slot: u32) -> engine.ship.NavalCombatantRow { engine.sh
 priv fn participant(side: u8, slot: u32) -> record.tables.domains.naval.NavalCombatParticipantRow { record.tables.domains.naval.NavalCombatParticipantRow { combat: std.u64.MAX, side, battle_slot: slot, ship: 0, owner: 6, state: 8 } }
 
 test "battles keep both sides in the game's order, and only one that differs is told again" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let combats = fought()
         let first = tell_combats(mut combats, 1)
         let battle = record.tables.domains.land.LandCombatRow { id: std.u64.MAX, province: std.u32.MAX, duration: std.i32.MIN, day: -1, attackers: [std.u64.MAX, 0x1_0000_0002], defenders: [std.u64.MAX], attacker_classes: [0, 13], defender_classes: [1] }
@@ -84,7 +84,7 @@ test "battles keep both sides in the game's order, and only one that differs is 
 }
 
 test "a side that names somebody twice and a third side refuse their table alone" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let combats = fought()
         combats.members[1] = std.u64.MAX
         combats.ships.push(member(2, 1))
@@ -114,7 +114,7 @@ test "what a build withholds counts for the table that was being read" {
     }
 }
 
-priv fn tell_forces(mut forces: Forces, hour: i32) -> ForceTables needs { std.sys.Clock } {
+priv fn tell_forces(mut forces: Forces, hour: i32) -> ForceTables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     forces.hour = hour
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { forces.tell(stretch(), mut times) }
@@ -137,7 +137,7 @@ priv fn afloat() -> Forces {
 }
 
 test "ships keep their names and what names them, and less than a step of experience is no change" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let forces = afloat()
         let first = tell_forces(mut forces, 1)
         assert first.fleets == .Whole([
@@ -212,7 +212,7 @@ test "counters stand on the walk over the divisions, and never make an empty tab
 }
 
 test "an order is told with its path and its targets, and one that points nowhere refuses the table" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let (orders, times) = (ArmyOrders.new(), collector.timing.TableTimes.new())
         let order = engine.equipment.OrderInstanceRow { owner_group: std.u64.MAX, instance: 3, country: 4, order_type: std.i32.MIN, active: 0xff, paradrop_target: 5, path_start: 0, path_len: 3, target_start: 3, target_len: 2 }
         let geometry: Vec<u32> = [9, 2, 9, 0, std.u32.MAX]

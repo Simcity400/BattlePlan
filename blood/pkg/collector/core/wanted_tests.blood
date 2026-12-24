@@ -21,6 +21,36 @@ test "a family that the recorder doesn't want stays out in Rust's words, and eve
     assert unwanted("map_events.building_damage", one, .Full) == .Some("map event family disabled by attach config")
 }
 
+test "a map recording does without the hooks whose events nobody plays there, and keeps those that a watch rests on" {
+    let all = config(.None)
+    for family in [
+        "combat_log_history", "combat_log_prune", "land_events", "land_combat_edges", "division_damage", "line_output", "construction_ic", "propaganda_changes", "intel_sources", "network_auxiliary", "event_feed_observer"
+        "event_feed_provenance", "market_changes", "fuel_awards", "experience_gains", "peace_settlements", "war_participation", "faction_goals", "faction_companions", "naval_result_sources"
+    ] {
+        assert unwanted(family, all, .Map) == .Some("not recorded in this capture mode") && unwanted(family, all, .Full) is .None
+    }
+    for family in ["politics_changes", "party_leader_changes", "relation_changes", "building_changes", "territory_changes", "country_input_changes", "opinion_changes", "design_changes", "mission_changes", "portrait_changes", "nuclear_strikes", "building_bombing", "combat_engagement_refreshes", "player_commands"] {
+        assert unwanted(family, all, .Map) is .None && unwanted(family, all, .Full) is .None
+    }
+}
+
+test "repairs of ships are kept out by name until the writers around their places are known" {
+    for mode in [record.file.CaptureMode.Full, .Map] { assert unwanted("naval_management_changes", config(.None), mode) == .Some("the writers around its places aren't known yet") }
+}
+
+test "a family that is out is known to be so, and no other" {
+    // Tests run side by side, so this one takes families that no other test asks about: one of the first 64, and the last of all.
+    provide { collector.slots.Native } {
+        let last: collector.timing.Family = .WorldLifetime
+        for family in [collector.timing.Family.Batches, last] {
+            assert !is_out(family)
+            leave_out(std.arena.Ordinal.index(family))
+            assert is_out(family) && !is_out(.Hours)
+        }
+        assert word_of(63) == .FamiliesOut && word_of(64) == .FamiliesOutBehind
+    }
+}
+
 test "why a family is missing is the cause of its own entry" {
     let refusals = [Refusal { family: "a", site: "", stage: "", cause: "first", refusal: "" }, Refusal { family: "ab", site: "", stage: "", cause: "second", refusal: "" }]
     assert cause_of(refusals, "a") == "first" && cause_of(refusals, "ab") == "second"

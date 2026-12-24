@@ -73,8 +73,11 @@ fn tell_bare(head: Head, note: u64) needs { collector.observe.events.notes.Telli
 }
 /// The hook that all events of the feed are told by, also when a hook of another family (wars and conferences, states, politics) has seen them.
 pub fn teller() -> u32 { std.arena.Ordinal.index<collector.timing.Hook>(.WarTied).to_u32() }
+/// Whether anybody plays what is told. A map recording has no feed, and hooks of other families that call us stand in it all the same.
+priv fn is_heard() -> bool needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.is_heard(teller()) }
 /// Says that something couldn't be read, or wasn't as it has to be.
 pub fn refuse(why: str) needs { Seeing } {
+    if !is_heard() { return }
     let note = collector.observe.events.notes.Note.new()
     note.words(why)
     tell(Head { what: .Refused }, mut note)

@@ -1,3 +1,5 @@
 CollectorSites where the sites of the running game lie
 CollectorRuntime what the collector's own thread keeps from one step to the next
 CollectorWorld the number of the world that was read last
+FamiliesOut a bit for each of the first 64 families of hooks that don't stand
+FamiliesOutBehind the same for the families behind them

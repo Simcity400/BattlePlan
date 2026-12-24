@@ -361,8 +361,8 @@ priv fn answer_event(line: str, name: str, first: u64, second: u64, third: u64, 
     true
 }
 priv fn entries_of(list: engine.memory.List, start: u64, count: u64) -> Vec<(u32, i8)> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let entries: Vec<(u32, i8)> = []
-    engine.events.MapEventSites.intel_entries(list, start, count, mut entries)?
+    let entries: Vec<(u32, i8)> = Vec.filled(count, (0, 0))
+    engine.events.MapEventSites.intel_entries(list, start, mut entries)?
     entries
 }
 

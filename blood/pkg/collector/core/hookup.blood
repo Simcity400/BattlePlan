@@ -151,6 +151,32 @@ priv fn build_family(family: u32, game: Game, mut hooks: [collector.hook.Hook]) 
     }
 }
 
+/// The tables that the events of a family are for, when nothing else needs its hooks: no watch of a table that any recording has hangs on them. Rust leaves the four of intelligence and of the feed out of a map recording. The others
+/// can't stay either: a hook keeps texts for its reader, and in a recording without his tables nobody would ever let go of them.
+priv fn events_for(family: str) -> Vec<record.tables.Table> {
+    match family {
+        "combat_log_history" | "combat_log_prune" => [.CombatLogGroups, .CombatLogMonths, .CombatLogEquipment]
+        "land_events" => [.LandCombatResults, .DestroyedDivisions, .LandEventCoverage, .LandCombatResultObservers]
+        "land_combat_edges" => [.LandCombatEdges]
+        "division_damage" => [.LandDivisionDamage]
+        "line_output" => [.ProductionLineOutput, .RocketProductionOutput, .ProductionLineConversions]
+        "construction_ic" => [.ConstructionLineOutput]
+        "propaganda_changes" => [.PropagandaEfforts]
+        "intel_sources" => [.IntelContributions, .IntelSources]
+        "network_auxiliary" => [.IntelNetworkAuxiliaries]
+        "event_feed_observer" | "event_feed_provenance" => [.EventFeedHistory]
+        "market_changes" => [.CountryMarket, .MarketContractTerms, .LendLeaseAgreements, .MarketEvents]
+        "fuel_awards" => [.CountryFuel, .FuelAwardRecipients]
+        "experience_gains" => [.CountryExperienceGains]
+        "peace_settlements" => [.PeaceSettlements, .PeaceBids]
+        "war_participation" => [.WarParticipation, .WarCapturedProvinces, .WarLendLeaseHistories]
+        "faction_goals" => [.FactionGoalStatus, .FactionGoalEntries]
+        "faction_companions" => [.FactionRules, .FactionPrograms, .FactionManpower, .FactionUnlocks, .FactionAccounts, .FactionProjection, .FactionResources, .FactionAdvisorModifiers, .FactionMinimumUpgrades, .FactionDoctrine]
+        "naval_result_sources" => [.NavalResultSources]
+        _ => []
+    }
+}
+
 /// Why the recorder doesn't want a family, in the words of the Rust collector. `.None` when it does.
 priv fn unwanted(family: str, config: Config, mode: record.file.CaptureMode) -> Option<str> {
     if family == "operation_outcomes" {
@@ -158,6 +184,10 @@ priv fn unwanted(family: str, config: Config, mode: record.file.CaptureMode) -> 
         return if config.operation_outcomes && completions.is_recorded_in(mode) { .None } else { .Some("operation outcomes disabled by attach config") }
     }
     if family == "politics_changes" { return if config.politics_capture { .None } else { .Some("politics_capture disabled by attach config") } }
+    // 46 of its 48 places in the middle of functions: nobody knows whether the game comes there within a hooked writer of the same thread, and at the first one outside of any the recording would end.
+    if family == "naval_management_changes" { return .Some("the writers around its places aren't known yet") }
+    let tables = events_for(family)
+    if !tables.is_empty() && !tables.any({ table => table.is_recorded_in(mode) }) { return .Some("not recorded in this capture mode") }
     if !family.starts_with(MAP_EVENTS) { return .None }
     let is_wanted = if config.map_events is .Some(kinds) { kinds.any({ kind => kind == family[MAP_EVENTS.len()..] }) } else { true }
     if is_wanted { .None } else { .Some("map event family disabled by attach config") }
@@ -177,10 +207,11 @@ priv fn take_back(mut hooks: [collector.hook.Hook], families: [u32], mut crowd: 
 }
 
 /// Keeps a family out, and with it every family that stands on it.
-priv fn keep_out(family: u32, stage: str, cause: str, mut refusals: Vec<Refusal>) needs { Core } fails { Failure } {
+priv fn keep_out(family: u32, stage: str, cause: str, mut refusals: Vec<Refusal>) needs { Core, collector.slots.Native } fails { Failure } {
     if Core.family_refused(family) != 0 { return }
     let name = family_name(family)
     Core.family_refuse(family)
+    leave_out(family.to_u64())
     let refusal = "hook family $name not installed: $cause"
     step(refusal, .None)
     refusals.push(Refusal { family: name.clone(), site: sites_of(family)?, stage: stage.clone(), cause: cause.clone(), refusal })
@@ -213,6 +244,8 @@ priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Ho
     let ours = image_of(module) catch { Unreadable {} => fail Failure { why: "the collector's own headers are unreadable" } }
     let game = Game { functions, ours }
     let built: Vec<u32> = []
+    collector.slots.Slot.FamiliesOut.store(0)
+    collector.slots.Slot.FamiliesOutBehind.store(0)
     for of_worlds in [true, false] {
         for family in 0u32..Core.families() {
             if has_duty(family, VOIDS) != of_worlds || Core.family_refused(family) != 0 { continue }

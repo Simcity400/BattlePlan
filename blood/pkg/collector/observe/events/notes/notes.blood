@@ -16,15 +16,18 @@ namespace collector.observe.events.notes
 /// the same words, or compares, collects them.
 ///
 /// `tell` tells it as an event of the hook that is under way. `tell_as` is for functions that hooks of other families call as well: the event
-/// belongs to the family of the hook that it names, whoever calls. A reader takes only the events of its own families.
+/// belongs to the family of the hook that it names, whoever calls. A reader takes only the events of its own families. Such a function asks
+/// `is_heard` first: where that family is out, nobody plays the event, and nobody would let go of its note.
 pub service Telling {
     fn tell(fields: [u64; 6])
     fn tell_as(hook: u32, fields: [u64; 6])
+    fn is_heard(hook: u32) -> bool
 }
 
-pub layer Telling.Game(hook: u32): Telling needs { collector.core.Words } {
+pub layer Telling.Game(hook: u32): Telling needs { collector.core.Words, collector.slots.Native } {
     fn tell(fields: [u64; 6]) { collector.core.tell_event(hook, fields) }
     fn tell_as(own: u32, fields: [u64; 6]) { collector.core.tell_event(own, fields) }
+    fn is_heard(own: u32) -> bool { !collector.core.is_out(collector.timing.Hook.of(own).family()) }
 }
 
 /// Keeps what is told, in order.
@@ -33,6 +36,7 @@ pub layer Telling.Collected(): Telling, Told {
     let events: Shared<Mutex<Vec<[u64; 6]>>> = Shared.new_mutex<Vec<[u64; 6]>>([])
     fn tell(fields: [u64; 6]) { Shared.with_mutex(events) { mut events => events.push(fields) } }
     fn tell_as(_hook: u32, fields: [u64; 6]) { Shared.with_mutex(events) { mut events => events.push(fields) } }
+    fn is_heard(_hook: u32) -> bool { true }
     fn taken() -> Vec<[u64; 6]> { Shared.with_mutex(events) { mut events => std.mem.take(mut events) } }
 }
 

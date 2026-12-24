@@ -115,14 +115,14 @@ priv fn at_hour(hour: i32) -> collector.projection.At { collector.projection.At 
 /// The first number of an event says what it is: 1 is a loss, and this is one that couldn't be read. The second one is a text then.
 priv const LOST: u64 = 0xff
 priv fn loss(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.OwnAirLoss).to_u32(), thread: 1, fields, world: 1 } }
-priv fn hour(mut ledgers: Ledgers, stretch: collector.projection.Stretch, hour: i32, events: [collector.core.Event]) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
+priv fn hour(mut ledgers: Ledgers, stretch: collector.projection.Stretch, hour: i32, events: [collector.core.Event]) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { ledgers.tell(stretch, at_hour(hour), events, HOOKS, mut times) }
 }
 priv fn numbers(told: collector.projection.Told<record.tables.domains.air.AirLossEventRow>) -> Vec<u64> { if told is .Whole(rows) { [row.id for row in rows] } else { [] } }
 
 test "numbers go on behind the recording's, are given again for a lost frame, and an hour with a hole isn't told" {
-    provide { collector.memory.Keeping, std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let ledgers = Ledgers.new(Numbers { air_losses: .Some(40), bombing: .None, strikes: .None }) catch { engine.memory.Refused { .. } => return assert false }
         let stretch = collector.projection.Stretch.from_hour(1, 9)
         let events = [loss(1, [1, 10, 0, 5, 0, 0]), loss(2, [1, 10, 0, 6, 0, 0])]

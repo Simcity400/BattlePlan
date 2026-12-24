@@ -55,6 +55,7 @@ fn go_out(mut aids: Aids, kept: [u64; 2]) needs { Seeing } {
 
 /// An effect of a decision runs. `selector` says whom one against somebody is aimed at.
 pub fn decision_runs(source: record.tables.domains.events.EventFeedSource, definition: u64, country: u64, selector: Option<u64>) needs { Seeing } {
+    if !is_heard() { return }
     let seen = try read_decision(source, definition, country, selector, .None, .None)
     tell_one(seen)
 }

@@ -80,6 +80,7 @@ pub fn refuse(why: str) -> bool needs { Seeing } {
 /// A country was made anew. For the hooks of whoever resets countries (K9, politics), after the game's function and with the number that the country
 /// had before; without one the events of this hour are not all.
 pub fn country_reset(owner: Option<u32>) -> bool needs { Seeing } {
+    if !collector.observe.events.notes.Telling.is_heard(teller()) { return true }
     let .Some(country) = owner else { return refuse("market country reset identity unreadable") }
     match (try hour_now()) {
         .Err(refusal) => return refuse(refusal.why)

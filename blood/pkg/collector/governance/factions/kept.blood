@@ -18,7 +18,7 @@ fn Kept.touches<T>(kept: Kept<T>, watch: collector.timing.Watch, is_forced: bool
 
 /// Goes through the factions of the hour. `read` is for one that is new, that lies elsewhere or whose object was touched: that object lies `offset` bytes into the faction. `again` is asked of the others when anybody was touched
 /// at all, for parts that have an address of their own, and answers whether it has read one. `known` are all factions, so whoever isn't among them is gone.
-fn Kept.read<T: std.Default>(mut kept: Kept<T>, known: [KnownFaction], touches: collector.governance.Touches, look: u32, offset: u64, read: (KnownFaction, mut T) -> Result<(), engine.memory.Refused>, again: (mut T) -> Result<bool, engine.memory.Refused>) {
+fn Kept.read<T: std.Default>(mut kept: Kept<T>, known: [KnownFaction], touches: collector.governance.Touches, look: u32, offset: u64, read: (move KnownFaction, mut T) -> Result<(), engine.memory.Refused>, again: (mut T) -> Result<bool, engine.memory.Refused>) {
     for faction in known {
         let at = std.slice.partition_point(kept.all) { one => one.id < faction.id }
         let is_there = at < kept.all.len() && kept.all[at].id == faction.id
@@ -65,7 +65,7 @@ fn tell_rows<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut last: c
 struct Listed<R> { kept: Kept<Vec<R>>, last: collector.projection.Rows<R> }
 fn Listed.new<R>() -> Listed<R> { Listed { kept: Kept.new(), last: collector.projection.Rows.new() } }
 /// Such a table has no parts with an address of their own, so a faction is read whole or not at all.
-fn Listed.read<R>(mut listed: Listed<R>, known: [KnownFaction], touches: collector.governance.Touches, look: u32, offset: u64, read: (KnownFaction, mut Vec<R>) -> Result<(), engine.memory.Refused>) {
+fn Listed.read<R>(mut listed: Listed<R>, known: [KnownFaction], touches: collector.governance.Touches, look: u32, offset: u64, read: (move KnownFaction, mut Vec<R>) -> Result<(), engine.memory.Refused>) {
     listed.kept.read(known, touches, look, offset, read, { mut _rows => .Ok(false) })
 }
 fn Listed.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut listed: Listed<R>, table: record.tables.Table, moment: collector.projection.Moment, is_forced: bool, why: Option<str>) -> collector.projection.Told<R> {

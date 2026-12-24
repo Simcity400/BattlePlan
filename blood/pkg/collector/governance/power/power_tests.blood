@@ -6,6 +6,7 @@ priv service Heard { fn events() -> Vec<collector.core.Event> }
 priv layer Notebook(): collector.observe.events.notes.Telling, Heard {
     let all: Shared<Mutex<Vec<collector.core.Event>>> = Shared.new_mutex<Vec<collector.core.Event>>([])
     fn tell(_fields: [u64; 6]) {}
+    fn is_heard(_hook: u32) -> bool { true }
     fn tell_as(hook: u32, fields: [u64; 6]) {
         Shared.with_mutex(all) { mut all => {
             let number = 100 + all.len()
@@ -73,7 +74,7 @@ priv fn at_place(world: World, place: Place, notice: collector.core.Notice) need
 }
 
 /// An hour of `Power`, with these balances at its end.
-priv fn hour(mut power: Power, branch: u64, now: i32, events: [collector.core.Event], political: i64, command: i64) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
+priv fn hour(mut power: Power, branch: u64, now: i32, events: [collector.core.Event], political: i64, command: i64) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     let at = collector.projection.At { game: GAME, world: 1, hour: now, look: 1, is_forced: false }
     let row = engine.country.CountryRow {
         politics_witness: .Some((1, .None)), id: 5, canonical_slot: 5, tag: [], political_power_raw: .Some(political), command_power_raw: command, stability_raw: 0, war_support_raw: 0, convoys_raw: .None, peace_conference_participant: 0
@@ -89,7 +90,7 @@ priv fn hour(mut power: Power, branch: u64, now: i32, events: [collector.core.Ev
     }
 }
 /// After the two hours in which nothing can be told: 22 and 23, with 100 and 200 in the end.
-priv fn begun() -> Power needs { collector.memory.Keeping, std.sys.Clock } fails { engine.memory.Refused } {
+priv fn begun() -> Power needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } fails { engine.memory.Refused } {
     let power = Power.new(6)?
     let first = hour(mut power, 1, 22, [], 100, 200)
     assert first.changes == .Unavailable(RESTARTED) && first.daily == .Unavailable(RESTARTED)
@@ -248,7 +249,7 @@ test "what can't be read costs its hour and the next one its proof, and then a n
 }
 
 test "a save of the hour that was told last goes on without a gap only if it has the same balances" {
-    provide { collector.memory.Keeping, std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let same = begun()?
         assert hour(mut same, 2, 23, [], 100, 200).changes == .Whole([])
         let earlier = begun()?

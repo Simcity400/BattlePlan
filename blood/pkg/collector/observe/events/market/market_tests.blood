@@ -652,6 +652,18 @@ priv fn see_without_memory(spot: Spot, is_after: bool, mut seen: collector.obser
 priv layer Counting(): collector.observe.events.notes.Telling {
     fn tell(_fields: [u64; 6]) { assert false }
     fn tell_as(hook: u32, _fields: [u64; 6]) { assert collector.timing.Hook.of(hook).family() == .MarketChanges }
+    fn is_heard(_hook: u32) -> bool { true }
+}
+/// A map recording: the market's hooks are out.
+priv layer Unheard(): collector.observe.events.notes.Telling {
+    fn tell(_fields: [u64; 6]) { assert false }
+    fn tell_as(_hook: u32, _fields: [u64; 6]) { assert false }
+    fn is_heard(_hook: u32) -> bool { false }
+}
+test "where the market's hooks are out, a country that is made anew is nothing to it" {
+    provide { collector.memory.Keeping, collector.slots.Native, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, Unheard() } {
+        assert country_reset(.Some(5)) && country_reset(.None)
+    }
 }
 test "a hook takes no memory" {
     let yard = made()

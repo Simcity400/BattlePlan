@@ -118,6 +118,16 @@ pub bundle Capturing = { Reading, collector.workers.Crews, collector.workers.Obs
 /// What there is before anybody has looked where the game's parts lie.
 bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, std.sys.Clock, Core, Words, Rehearsal }
 
+/// Whether a family of hooks was kept out of the game: it couldn't be placed, or the recording keeps none of its tables. For functions that hooks of other families call. Nobody plays what they would
+/// tell then, and nobody would let go of the texts that they keep for it.
+pub fn is_out(family: collector.timing.Family) -> bool needs { collector.slots.Native } {
+    let number = std.arena.Ordinal.index(family)
+    word_of(number).load() >> (number & 63) & 1 != 0
+}
+priv fn word_of(number: u64) -> collector.slots.Slot { if number < 64 { .FamiliesOut } else { .FamiliesOutBehind } }
+/// From now on it is out. Only before the hooks stand, on the thread that places them.
+priv fn leave_out(number: u64) needs { collector.slots.Native } { word_of(number).store(word_of(number).load() | 1u64 << (number & 63)) }
+
 /// What a callback may say to C, and ask of it.
 pub shareable extern service Words {
     priv fn explain(cause: u32, text: [u8]) = "core_explain"

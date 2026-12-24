@@ -211,18 +211,18 @@ test "only a faction that is new, lies elsewhere, was touched or couldn't be rea
     let read: Vec<u64> = []
     let quiet = collector.governance.Touches { is_vouched: true, keys: [] }
     let known: Vec<KnownFaction> = [KnownFaction { address: 0x2000, id: 9 }, KnownFaction { address: 0x1000, id: 4 }]
-    kept.read(known, quiet, 1, 0x10, { faction, mut rows => try read_made(faction, 9, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    kept.read(known, quiet, 1, 0x10, { move faction, mut rows => try read_made(faction, 9, mut read, mut rows) }, { mut _rows => .Ok(false) })
     assert read == [9u64, 4] && kept.why() == .Some("no") && kept.all[0].id == 4 && kept.all[0].value == [1u32]
     kept.is_changed = false
-    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x1010] }, 2, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x1010] }, 2, 0x10, { move faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
     assert read == [9u64, 4, 9, 4] && kept.why().is_none() && kept.is_changed
     kept.is_changed = false
-    kept.read(known, quiet, 3, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
+    kept.read(known, quiet, 3, 0x10, { move faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
     assert read.len() == 4 && !kept.is_changed
     // Somebody else was touched, so each is asked for its parts.
-    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x5000] }, 4, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
+    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x5000] }, 4, 0x10, { move faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
     assert read.len() == 4 && kept.is_changed
-    kept.read([KnownFaction { address: 0x3000, id: 4 }], quiet, 5, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    kept.read([KnownFaction { address: 0x3000, id: 4 }], quiet, 5, 0x10, { move faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
     assert read.len() == 5 && kept.all.len() == 1 && kept.look == .Some(5)
 }
 

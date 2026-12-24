@@ -25,12 +25,12 @@ priv fn at_sea(mode: record.file.CaptureMode) -> Missions {
     missions.went = Went { task_forces: .Rows(1), has_met_all: true, navies: .None, ledgers: .Rows(1), ranges: .Rows(1), patrols: .Rows(1) }
     missions
 }
-priv fn told(mut missions: Missions, number: i32) -> Tables needs { std.sys.Clock } {
+priv fn told(mut missions: Missions, number: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { missions.tell(collector.naval.made_hour(number, 1), collector.projection.Stretch.from_hour(1, 1), mut times) }
 }
 test "a task force, a register and a patrol are told again when something in them differs" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let missions = at_sea(.Full)
         let first = told(mut missions, 1)
         assert first.task_forces is .Whole(rows) && rows.len() == 1 && rows[0].local_raiding == .Some(-1_000) && rows[0].local_coordination.is_none() && rows[0].weather_detection == .Some(300) && rows[0].headquarters == [71u64, 0]
@@ -63,7 +63,7 @@ test "a task force, a register and a patrol are told again when something in the
     }
 }
 test "a map recording has no companions and no patrols" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let missions = at_sea(.Map)
         let tables = told(mut missions, 1)
         assert tables.ranges == .NotRead && tables.patrols == .NotRead && tables.task_forces is .Whole(rows) && rows.len() == 1

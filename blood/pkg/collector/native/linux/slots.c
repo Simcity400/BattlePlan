@@ -7,7 +7,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-enum { SLOTS = 2048, LOCALS = 64 };
+enum { SLOTS = 2048, LOCALS = 128 };
 static _Alignas(64) _Atomic(uint64_t) slots[SLOTS];
 static _Thread_local uint64_t locals[LOCALS];
 

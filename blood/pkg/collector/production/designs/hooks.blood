@@ -202,11 +202,8 @@ priv fn each_pointer(header: u64, each: (u64) -> () fails E) -> bool needs { eng
 }
 priv fn see_roster(header: u64) needs { Looking } { if !each_pointer(header, { design => DESIGNS.touch_also(design) }) { lose() } }
 
-/// Where a bonus begins, seen from the part of it that these functions are given, and where a set of ideas keeps the bonuses that it gives. They belong into `engine.equipment.EquipmentVariantSourceMutations`.
-const BONUS_BODY: u64 = 0x38
-const IDEA_BONUSES: u64 = 0xa88
 /// Where a function that is given the part finds the bonus. 0 is nowhere.
-fn bonus_of(body: u64) -> u64 { if body > BONUS_BODY { body - BONUS_BODY } else { 0 } }
+fn bonus_of(body: u64) -> u64 { if body > engine.equipment.EquipmentVariantSourceMutations.BONUS_BODY { body - engine.equipment.EquipmentVariantSourceMutations.BONUS_BODY } else { 0 } }
 
 /// The figures of a design hang on the amounts of its bonuses, and nobody says which designs have this one.
 priv fn see_bonus(kind: u64, bonus: u64) needs { Looking } {
@@ -215,7 +212,7 @@ priv fn see_bonus(kind: u64, bonus: u64) needs { Looking } {
     FIGURES.touch_every()
     tell(kind, bonus, 0)
 }
-priv fn see_bonuses_of_ideas(ideas: u64) needs { Looking } { if !each_pointer(ideas.wrapping_add(IDEA_BONUSES), { bonus => see_bonus(BONUS, bonus) }) { lose() } }
+priv fn see_bonuses_of_ideas(ideas: u64) needs { Looking } { if !each_pointer(ideas.wrapping_add(engine.equipment.EquipmentVariantSourceMutations.IDEA_BONUSES), { bonus => see_bonus(BONUS, bonus) }) { lose() } }
 priv fn see_provider(kind: u64, production: u64) needs { Looking } {
     if production == 0 { return lose() }
     if !counts(.Provider, production) { return }

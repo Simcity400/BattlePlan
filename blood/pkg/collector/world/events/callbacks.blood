@@ -92,21 +92,18 @@ priv fn unit_seen(head: u64, state: u64, unit: u64, shown_at: Option<u64>) -> Se
     let why = write_viewers(viewers, mut note)
     with_note(mut note, why, [head, pair(owner, anchor), pair(seen_in, viewers.count), flag(has_fog), 0, 0])
 }
-/// An entry of the list of viewers as `engine.events` knows it: `MapEventSites.intel_entries` pushes onto a list, and a hook takes no memory.
-priv const VIEWER: u64 = 0x18
-priv const LEVEL_AT: u64 = 0x10
 priv const VIEWERS_AT_ONCE: u64 = 32
 /// Answers why the list can't be read to its end.
-priv fn write_viewers(viewers: engine.memory.List, mut note: collector.observe.events.notes.Note) -> Option<str> needs { engine.memory.Memory, collector.memory.Keeping } {
-    let some: [u8; 768] = [0; 768]
+priv fn write_viewers(viewers: engine.memory.List, mut note: collector.observe.events.notes.Note) -> Option<str> needs { engine.memory.Game, collector.memory.Keeping } {
+    let some: [(u32, i8); 32] = [(0, 0); 32]
     let count = viewers.count.to_u64()
     let done: u64 = 0
     while done < count {
         let part = std.num.min(count - done, VIEWERS_AT_ONCE)
-        if !engine.memory.Memory.copy(viewers.data.wrapping_add(done * VIEWER), mut some[..part * VIEWER]) { return .Some("map event intel entries unreadable") }
+        if (try engine.events.MapEventSites.intel_entries(viewers, done, mut some[..part])) is .Err(refused) { return .Some(refused.why.clone()) }
         for i in 0..part {
-            note.word(std.bytes.load_u32_le(some, i * VIEWER))
-            note.byte(some[i * VIEWER + LEVEL_AT])
+            note.word(some[i].0)
+            note.byte(some[i].1.to_u8())
         }
         done += part
     }

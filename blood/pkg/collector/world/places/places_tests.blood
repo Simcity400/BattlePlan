@@ -1,6 +1,6 @@
 namespace collector.world.places
 
-priv fn tell(mut places: Places, hour: i32) -> Tables needs { std.sys.Clock } {
+priv fn tell(mut places: Places, hour: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     places.hour = hour
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { places.tell(collector.projection.Stretch.from_hour(1, 0), mut times) }
@@ -24,7 +24,7 @@ priv fn first_base(move tags: Option<Vec<Vec<u8>>>) -> record.tables.domains.pre
 }
 
 test "a base names who may use it, and another tag tells it again" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let places = with_bases()
         let second = record.tables.domains.presentation.NavalBaseRow { province: 9, country: 7, level: 1, healthy_level: 1, countries: [], countries_unreadable: true, country_tags: .Value(.Some([])) }
         assert tell(mut places, 1).bases == .Whole([first_base(.Some([b"GER".to_vec(), b"ENG".to_vec()])), second])
@@ -88,7 +88,7 @@ test "of several facilities in a province the first one counts, whatever the ord
 }
 
 test "harbours, facilities, targets and sounds are told as they were read" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let places = Places.new()
         places.harbours = [engine.world.FloatingHarborDeployment { country: 2, ordinal: 1, province: -1, status: 3 }]
         places.harbours_went = .Rows(1)

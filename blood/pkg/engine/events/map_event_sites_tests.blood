@@ -67,11 +67,10 @@ test "who sees a unit comes in the game's order with signed levels, from any pla
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } {
         let list = MapEventSites.intel(0x1000)?
         assert list.count == 5000
-        let seen: Vec<(u32, i8)> = []
-        MapEventSites.intel_entries(list, 4000, 70, mut seen)?
-        assert seen.len() == 70
+        let seen: [(u32, i8); 70] = [(0, 0); 70]
+        MapEventSites.intel_entries(list, 4000, mut seen)?
         for i in 0u64..70 { assert seen[i] == (((count - 1 - 4000 - i) % 997).to_u32(), ((4000 + i) % 256).to_u8().to_i8()) }
-        assert (try MapEventSites.intel_entries(list, count + 1_000_000, 2, mut seen)).is_err()
+        assert (try MapEventSites.intel_entries(list, count + 1_000_000, mut seen[..2])).is_err()
     }
 }
 

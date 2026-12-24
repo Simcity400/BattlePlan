@@ -93,6 +93,10 @@ pub fn scope_ends(call: collector.core.Call) needs { collector.slots.Native } { 
 
 /// A state gets another owner (`territory`). Its number and its owner are looked up before, and told if the owner is another one after it.
 pub fn state_owner_begins(mut call: collector.core.Call) needs { Causing } {
+    if !collector.observe.events.notes.Telling.is_heard(collector.observe.events.feed.teller()) {
+        call.kept = [0, 0]
+        return
+    }
     match (try engine.events.EventFeedSitesProvenance.state_owner(call.arguments[0])) {
         .Ok((state, owner)) => call.kept = [state.to_u64() | owner.to_u64() << 32, 1]
         .Err(refused) => {

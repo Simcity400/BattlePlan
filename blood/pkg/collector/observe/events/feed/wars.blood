@@ -62,5 +62,6 @@ priv fn tell_fact(what: What, number: u64, hour: i32, source: record.tables.doma
 }
 /// Something that has happened between two countries, for the hooks around wars and conferences (K4).
 pub fn fact(hour: i32, source: record.tables.domains.events.EventFeedSource, actor: engine.events.CountryIdentity, target: engine.events.CountryIdentity, cause: record.tables.domains.events.EventFeedCause) needs { Seeing } {
+    if !is_heard() { return }
     tell_fact(.Fact, 0, hour, source, actor, target, cause)
 }

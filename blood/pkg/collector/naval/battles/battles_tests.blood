@@ -132,12 +132,12 @@ priv fn fought() -> Battles {
     battles.went = engine.ship.NavalCombatCapture { combats: .Rows(1), participants: .Rows(1) }
     battles
 }
-priv fn told(mut battles: Battles, number: i32) -> Tables needs { std.sys.Clock } {
+priv fn told(mut battles: Battles, number: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { battles.tell(collector.naval.made_hour(number, 1), collector.projection.Stretch.from_hour(1, 1), mut times) }
 }
 test "a battle and a ship are told again when something in them differs, however deep" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let battles = fought()
         let first = told(mut battles, 1)
         assert first.details is .Whole(rows) && rows[0].custom_sea == .Some([253u8, 255, 0, 0, 4, 0]) && rows[0].custom_sea_error == 0 && rows[0].sides[0].damage_by_type[0].token == 17 && rows[0].sides[1].commander_inputs.is_none()

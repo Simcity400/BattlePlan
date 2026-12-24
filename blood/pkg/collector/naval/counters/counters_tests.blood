@@ -38,13 +38,13 @@ priv fn afloat() -> Counters {
     counters.missions_went = .Rows(1)
     counters
 }
-priv fn told(mut counters: Counters, number: i32) -> Tables needs { std.sys.Clock } {
+priv fn told(mut counters: Counters, number: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { counters.tell(collector.naval.made_hour(number, 1), collector.projection.Stretch.from_hour(1, 1), mut times) }
 }
 
 test "a counter, a fleet and a way are told again when something in them differs" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let counters = afloat()
         let first = told(mut counters, 1)
         assert first.task_forces is .Whole(rows) && rows.len() == 2 && rows[0].name == .Value(.Some(std.bytes.of_str("Home"))) && rows[1].name == .Value(.None) && rows[0].port_mission == .Value(.None)

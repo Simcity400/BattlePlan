@@ -113,14 +113,12 @@ fn keep_copied(one: Given) -> Option<bool> needs { engine.memory.Memory, collect
     let (who, found, length) = if one.kind == 1 { copy_base(one)? } else { copy_unit(one, mut page)? }
     .Some(keep_award(if one.kind == 1 { NAMELESS } else { NAMED }, one.amount, who, found, length, mut page) && follows(one))
 }
-/// `engine.fuel` keeps this place to itself.
-priv const TASK_FORCE_NAME: engine.memory.Field<engine.ship.TaskForce, engine.memory.Text> = engine.memory.Field { offset: 0x258 }
 /// Who it is, the table of functions that he had, and how long the name in the page is. A copy has the unit's first 32 bytes, its owner, and from 48 on the head of its name, which a division has in an object of its own.
 priv fn copy_unit(one: Given, mut page: [u8; 256]) -> Option<(engine.fuel.FuelAwardsRecipient, (u64, u64), u64)> needs { engine.memory.Memory } {
     let raw: [u8; 80] = [0; 80]
     let is_division = one.kind == 0
     let named = if is_division { engine.memory.Copied { address: one.pointer.wrapping_add(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset), start: 40, length: 8 } }
-        else { engine.memory.Copied { address: one.pointer.wrapping_add(TASK_FORCE_NAME.offset), start: 48, length: 32 } }
+        else { engine.memory.Copied { address: one.pointer.wrapping_add(engine.ship.TaskForce.CACHED_NAME.offset), start: 48, length: 32 } }
     let places = [engine.memory.Copied { address: one.pointer, start: 0, length: 32 }, engine.memory.Copied { address: one.pointer.wrapping_add(engine.army.Unit.ROSTER_OWNER.offset), start: 32, length: 4 }, named]
     if engine.memory.Memory.spans(places, mut raw) != 3 { return .None }
     let table = std.bytes.load_u64_le(raw, 0)

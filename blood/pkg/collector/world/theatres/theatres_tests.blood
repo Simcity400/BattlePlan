@@ -29,14 +29,14 @@ priv fn north() -> record.tables.domains.land.FactionTheatreRow {
 priv fn unnamed() -> record.tables.domains.land.FactionTheatreRow {
     record.tables.domains.land.FactionTheatreRow { faction: AXIS, ordinal: 3, icon: [], regions: [], country_count: 0, hidden_for: [], name: .Value([]), owner: .Value(0x8000_0002), commander: .Value(.None), countries: .Value([]) }
 }
-priv fn tell(mut theatres: Theatres, hour: i32) -> Tables needs { std.sys.Clock } {
+priv fn tell(mut theatres: Theatres, hour: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     theatres.hour = hour
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { theatres.tell(collector.projection.Stretch.from_hour(1, 0), mut times) }
 }
 
 test "theatres and advisers keep their texts and lists, and only one that differs is told again" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let theatres = read_so()
         let first = tell(mut theatres, 1)
         assert first.theatres == .Whole([north(), unnamed()])

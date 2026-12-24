@@ -18,14 +18,14 @@ priv fn used() -> record.tables.domains.economy.CivilianFactorySinks {
         construction: [record.tables.domains.economy.ConstructionFactoryUse { kind: 0, building_type: 7, repairing: true, factories: 15 }], construction_failure: []
     }
 }
-priv fn tell(mut factories: Factories, hour: i32) -> Tables needs { std.sys.Clock } {
+priv fn tell(mut factories: Factories, hour: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     factories.hour = hour
     let times = collector.timing.TableTimes.new()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { factories.tell(collector.projection.Stretch.from_hour(1, 0), mut times) }
 }
 
 test "each kind of factory keeps its own counts, and what uses them stands beside" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let factories = Factories.new()
         factories.counts = [counted(17), counted(18)]
         factories.sinks = [used(), no_sinks()]
@@ -47,7 +47,7 @@ test "each kind of factory keeps its own counts, and what uses them stands besid
 }
 
 test "a table of once a day is told whole in its hour and then not looked at" {
-    provide { std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
         let factories = Factories.new()
         factories.inputs = Daily.of(.Ok(()), [engine.world.StateBuildingInputsRow {
             state: 9, owner: 3, controller: 4, extra_shared_slots: -1, owner_state: .Some([200_000, -50_000]), owner_country: .None, controller_state: .Some([-30_000, 10_000, 5]), controller_country: .Some(0), energy_factor: .None

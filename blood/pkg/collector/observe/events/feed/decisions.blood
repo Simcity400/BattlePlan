@@ -391,7 +391,8 @@ priv fn read_rebuilt(status: u64) -> (Standing, i32, i32) needs { Seeing } fails
 /// A country's political power has changed. The hooks of politics (K9) say so, for the store tells the balance with each rebuild. No pass is
 /// broken by it, so one that has begun stays untold.
 pub fn political_power(country: u64, number: u32, before: i64, after: i64) needs { Seeing } {
+    if !is_heard() { return }
     collector.observe.events.notes.Telling.tell_as(teller(), [std.arena.Ordinal.index(What.Power) | number.to_u64() << 32, 0, country, before.to_u64(), after.to_u64(), 0])
 }
 /// It has changed, and nobody can say whose or by how much.
-pub fn political_power_lost() needs { Seeing } { collector.observe.events.notes.Telling.tell_as(teller(), [std.arena.Ordinal.index(What.PowerLost), 0, 0, 0, 0, 0]) }
+pub fn political_power_lost() needs { Seeing } { if is_heard() { collector.observe.events.notes.Telling.tell_as(teller(), [std.arena.Ordinal.index(What.PowerLost), 0, 0, 0, 0, 0]) } }

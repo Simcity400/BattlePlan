@@ -66,6 +66,7 @@ pub fn push_texts(events: [collector.core.Event], mut texts: Vec<u64>) {
     for event in events {
         let family = collector.timing.Hook.of(event.hook).family()
         if family != .AirLosses && family != .BuildingBombing && family != .NuclearStrikes && family != .CombatEngagementRefreshes { continue }
-        if event.fields[0] & 0xff == REFUSED { texts.push(event.fields[1]) }
+        let kind = event.fields[0] & 0xff
+        if kind == REFUSED || (family == .NuclearStrikes && kind == collector.observe.changes.strikes.PART_REFUSED) { texts.push(event.fields[1]) }
     }
 }

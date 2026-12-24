@@ -58,7 +58,7 @@ from tickets import Refused
 ROOT = Path(__file__).resolve().parents[2]
 BY = "Written by tools/blood/join.py"
 MADE = BY + " from every {} below blood/pkg. Change those."
-SLOTS, THREAD_SLOTS = 2048, 64
+SLOTS, THREAD_SLOTS = 2048, 128
 NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 HOOK = re.compile(r"[A-Z][A-Z_]*\((\w+)\s*,")
 REACH = {"command": "Command", "setting": "Setting", "in": "In", "click": "Click", "inside": "Inside"}

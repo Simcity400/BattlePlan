@@ -284,6 +284,7 @@ priv fn put_owner_of_event(mut note: collector.observe.events.notes.Note, mut wo
 }
 /// A country is made anew, and its list with it.
 pub fn delayed_reset(country: u64) needs { Seeing } {
+    if !is_heard() { return }
     let note = collector.observe.events.notes.Note.new()
     match (try read_reset(country)) {
         .Ok(told) => {
