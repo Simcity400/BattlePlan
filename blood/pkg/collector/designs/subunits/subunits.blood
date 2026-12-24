@@ -164,7 +164,7 @@ priv fn Subunits.take(mut subunits: Subunits, move done: Done, mut times: collec
 }
 
 /// The gate is open again. A table whose reader failed is `.Unavailable` with the reason, and takes no other with it.
-pub fn Subunits.tell(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Reading } {
+pub fn Subunits.tell(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
     let tables = Tables { local_subunits: .NotRead, rosters: .NotRead, bonuses: .NotRead, designs: .NotRead, modules: .NotRead }
     if !(subunits.locals.look is .NotDue) { tables.local_subunits = times.timed(.CountryLocalSubunits) { mut _more => subunits.locals.tell(at, stretch) } }
     if !(subunits.modules.look is .NotDue) { tables.modules = times.timed(.CountryEquipmentModules) { mut _more => subunits.modules.tell(at, stretch) } }

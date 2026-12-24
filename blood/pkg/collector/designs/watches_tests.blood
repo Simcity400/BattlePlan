@@ -1,0 +1,13 @@
+namespace collector.designs
+
+/// All in one, for a watch is shared by every test and may be opened by one alone. Each folder plays some hours of a made-up game.
+test "only what was touched is read and told again, and all of it after a frame that was lost" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let all: Vec<collector.timing.Watch> = []
+        for (watch, _) in watches() { all.push(watch) }
+        let _ = collector.observe.changes.begin(all)
+        subunits.scenario()
+        templates.scenario()
+        collector.observe.changes.end(all)
+    }
+}

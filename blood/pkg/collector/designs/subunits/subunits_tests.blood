@@ -63,105 +63,101 @@ priv fn play(mut unit: Subunits, hour: i32, stretch: collector.projection.Stretc
     }
 }
 
-/// All in one, for the watches are shared by every test. From Rust's `quiet_hours_carry_and_a_written_country_is_read_again`, `a_failed_walk_forgets_the_store` and `recorder_oracle_quiet_design_capture_skips_when_not_forced_and_replays_when_forced`.
-test "only the countries that were touched are read and told, and all of them after a frame that was lost" {
+/// Some hours of the game, for the test of `collector.designs`. From Rust's `quiet_hours_carry_and_a_written_country_is_read_again`, `a_failed_walk_forgets_the_store` and `recorder_oracle_quiet_design_capture_skips_when_not_forced_and_replays_when_forced`.
+fn scenario() needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
     let made = world()
     let unit = Subunits.new(.Full)
     let stretch = collector.projection.Stretch.from_hour(1, 20)
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
-        let look = collector.observe.changes.begin([LOCAL_SUBUNITS, EQUIPMENT_CONTENT])
-        let told = play(mut unit, 20, stretch, made)
-        assert told.local_subunits == .Whole([local(1, 200_001), local(2, 200_002)])
-        assert told.designs is .NotRead && told.rosters is .NotRead && told.bonuses is .NotRead
-        assert told.modules == .Whole([record.tables.domains.economy.CountryEquipmentModuleRow { country: 1, unlocked: [77], newest: [] }, record.tables.domains.economy.CountryEquipmentModuleRow { country: 2, unlocked: [], newest: [] }])
-        unit.settled()
+    let told = play(mut unit, 20, stretch, made)
+    assert told.local_subunits == .Whole([local(1, 200_001), local(2, 200_002)])
+    assert told.designs is .NotRead && told.rosters is .NotRead && told.bonuses is .NotRead
+    assert told.modules == .Whole([record.tables.domains.economy.CountryEquipmentModuleRow { country: 1, unlocked: [77], newest: [] }, record.tables.domains.economy.CountryEquipmentModuleRow { country: 2, unlocked: [], newest: [] }])
+    unit.settled()
 
-        // Nobody was touched, so not even where a deployment lies is looked at.
-        made.put_64(collector.designs.country(1) + engine.country.Country.DEPLOYMENT_MANAGER.offset, 0)
-        told = play(mut unit, 21, stretch, made)
-        assert told.local_subunits == .Same { on: 20 } && told.modules == .Same { on: 20 }
-        unit.settled()
-        made.put_64(collector.designs.country(1) + engine.country.Country.DEPLOYMENT_MANAGER.offset, collector.designs.deployment(1))
+    // Nobody was touched, so not even where a deployment lies is looked at.
+    made.put_64(collector.designs.country(1) + engine.country.Country.DEPLOYMENT_MANAGER.offset, 0)
+    told = play(mut unit, 21, stretch, made)
+    assert told.local_subunits == .Same { on: 20 } && told.modules == .Same { on: 20 }
+    unit.settled()
+    made.put_64(collector.designs.country(1) + engine.country.Country.DEPLOYMENT_MANAGER.offset, collector.designs.deployment(1))
 
-        told = play(mut unit, 22, stretch, made)
-        assert told.local_subunits == .Same { on: 21 } && told.bonuses == .Whole([]) && told.rosters == .Whole([])
-        assert told.designs is .Whole(rows) && needs_of(rows) == [(0, 5, 100_000), (1, 5, 200_001), (2, 5, 200_002)]
-        unit.settled()
+    told = play(mut unit, 22, stretch, made)
+    assert told.local_subunits == .Same { on: 21 } && told.bonuses == .Whole([]) && told.rosters == .Whole([])
+    assert told.designs is .Whole(rows) && needs_of(rows) == [(0, 5, 100_000), (1, 5, 200_001), (2, 5, 200_002)]
+    unit.settled()
 
-        // The second is touched. The first has changed as well, but nobody says so.
-        put_battalion(mut made, version(2, 0), 5, 300_000)
-        put_battalion(mut made, version(1, 0), 5, 400_000)
-        LOCAL_SUBUNITS.touch_also(collector.designs.deployment(2))
-        assert play(mut unit, 23, stretch, made).local_subunits == .Changed { on: 22, rows: [local(2, 300_000)], gone: [], kept: [] }
-        unit.settled()
-        // Somebody else is touched, and the first has a list of another length.
-        put_versions(mut made, 1, 2)
-        LOCAL_SUBUNITS.touch_also(0xdead)
-        assert play(mut unit, 24, stretch, made).local_subunits == .Changed { on: 23, rows: [local(1, 400_000)], gone: [], kept: [] }
-        unit.settled()
-        // Touched, and what was read is what it was.
-        LOCAL_SUBUNITS.touch_also(collector.designs.deployment(1))
-        assert play(mut unit, 25, stretch, made).local_subunits == .Same { on: 24 }
-        unit.settled()
+    // The second is touched. The first has changed as well, but nobody says so.
+    put_battalion(mut made, version(2, 0), 5, 300_000)
+    put_battalion(mut made, version(1, 0), 5, 400_000)
+    LOCAL_SUBUNITS.touch_also(collector.designs.deployment(2))
+    assert play(mut unit, 23, stretch, made).local_subunits == .Changed { on: 22, rows: [local(2, 300_000)], gone: [], kept: [] }
+    unit.settled()
+    // Somebody else is touched, and the first has a list of another length.
+    put_versions(mut made, 1, 2)
+    LOCAL_SUBUNITS.touch_also(0xdead)
+    assert play(mut unit, 24, stretch, made).local_subunits == .Changed { on: 23, rows: [local(1, 400_000)], gone: [], kept: [] }
+    unit.settled()
+    // Touched, and what was read is what it was.
+    LOCAL_SUBUNITS.touch_also(collector.designs.deployment(1))
+    assert play(mut unit, 25, stretch, made).local_subunits == .Same { on: 24 }
+    unit.settled()
 
-        // A day later the designs of both, but not the game's own.
-        told = play(mut unit, 46, stretch, made)
-        assert changed_needs(told.designs, 22) == [(1, 5, 400_000), (1, 6, 100_000), (2, 5, 300_000)]
-        unit.settled()
-        made.put_64(collector.designs.country(1) + engine.country.Country.DEPLOYMENT_MANAGER.offset, 0)
-        told = play(mut unit, 70, stretch, made)
-        assert told.designs == .Same { on: 46 } && told.bonuses is .Unavailable(_) && told.rosters == .Same { on: 46 }
-        unit.settled()
-        made.put_64(collector.designs.country(1) + engine.country.Country.DEPLOYMENT_MANAGER.offset, collector.designs.deployment(1))
+    // A day later the designs of both, but not the game's own.
+    told = play(mut unit, 46, stretch, made)
+    assert changed_needs(told.designs, 22) == [(1, 5, 400_000), (1, 6, 100_000), (2, 5, 300_000)]
+    unit.settled()
+    made.put_64(collector.designs.country(1) + engine.country.Country.DEPLOYMENT_MANAGER.offset, 0)
+    told = play(mut unit, 70, stretch, made)
+    assert told.designs == .Same { on: 46 } && told.bonuses is .Unavailable(_) && told.rosters == .Same { on: 46 }
+    unit.settled()
+    made.put_64(collector.designs.country(1) + engine.country.Country.DEPLOYMENT_MANAGER.offset, collector.designs.deployment(1))
 
-        // The game reads its files again: all are read, and one is another.
-        put_battalion(mut made, GLOBAL, 5, 450_000)
-        LOCAL_SUBUNITS.touch_every()
-        EQUIPMENT_CONTENT.touch_also(collector.observe.changes.ONLY)
-        told = play(mut unit, 94, stretch, made)
-        assert changed_needs(told.designs, 70) == [(0, 5, 450_000)]
-        assert told.bonuses == .Whole([])
-        // This frame is lost, so the next one stands on nothing.
-        stretch = collector.projection.Stretch.from_hour(1, 118)
-        told = play(mut unit, 118, stretch, made)
-        assert told.designs is .Whole(rows) && needs_of(rows) == [(0, 5, 450_000), (1, 5, 400_000), (1, 6, 100_000), (2, 5, 300_000)]
-        // The second one of the first country needs less than the game says now.
-        assert told.local_subunits is .Whole(rows) && rows.len() == 3
-        unit.settled()
+    // The game reads its files again: all are read, and one is another.
+    put_battalion(mut made, GLOBAL, 5, 450_000)
+    LOCAL_SUBUNITS.touch_every()
+    EQUIPMENT_CONTENT.touch_also(collector.observe.changes.ONLY)
+    told = play(mut unit, 94, stretch, made)
+    assert changed_needs(told.designs, 70) == [(0, 5, 450_000)]
+    assert told.bonuses == .Whole([])
+    // This frame is lost, so the next one stands on nothing.
+    stretch = collector.projection.Stretch.from_hour(1, 118)
+    told = play(mut unit, 118, stretch, made)
+    assert told.designs is .Whole(rows) && needs_of(rows) == [(0, 5, 450_000), (1, 5, 400_000), (1, 6, 100_000), (2, 5, 300_000)]
+    // The second one of the first country needs less than the game says now.
+    assert told.local_subunits is .Whole(rows) && rows.len() == 3
+    unit.settled()
 
-        // A country leaves, and one can't be read any more.
-        made.put_country(2, false)
-        assert play(mut unit, 119, stretch, made).local_subunits == .Changed { on: 118, rows: [], gone: [key(2, 5)], kept: [] }
-        unit.settled()
-        made.put_country(2, true)
-        made.put_64(collector.designs.deployment(2), 0)
-        assert play(mut unit, 120, stretch, made).local_subunits == .Unavailable("deployment status vtable mismatch")
-        made.put_table(collector.designs.deployment(2), engine.parts.DeploymentStatus.VTABLE_RVA)
-        assert play(mut unit, 121, stretch, made).local_subunits is .Whole(rows) && rows.len() == 3
-        unit.settled()
+    // A country leaves, and one can't be read any more.
+    made.put_country(2, false)
+    assert play(mut unit, 119, stretch, made).local_subunits == .Changed { on: 118, rows: [], gone: [key(2, 5)], kept: [] }
+    unit.settled()
+    made.put_country(2, true)
+    made.put_64(collector.designs.deployment(2), 0)
+    assert play(mut unit, 120, stretch, made).local_subunits == .Unavailable("deployment status vtable mismatch")
+    made.put_table(collector.designs.deployment(2), engine.parts.DeploymentStatus.VTABLE_RVA)
+    assert play(mut unit, 121, stretch, made).local_subunits is .Whole(rows) && rows.len() == 3
+    unit.settled()
 
-        // The list of modules has moved.
-        made.put_list(collector.designs.production(2) + engine.equipment.ProductionStatusEquipmentModules.UNLOCKED.offset, MODULE + 0x200, [MODULE])
-        assert play(mut unit, 122, stretch, made).modules == .Changed { on: 121, rows: [record.tables.domains.economy.CountryEquipmentModuleRow { country: 2, unlocked: [77], newest: [] }], gone: [], kept: [] }
+    // The list of modules has moved.
+    made.put_list(collector.designs.production(2) + engine.equipment.ProductionStatusEquipmentModules.UNLOCKED.offset, MODULE + 0x200, [MODULE])
+    assert play(mut unit, 122, stretch, made).modules == .Changed { on: 121, rows: [record.tables.domains.economy.CountryEquipmentModuleRow { country: 2, unlocked: [77], newest: [] }], gone: [], kept: [] }
 
-        // The hooks. A version that is there already touches nobody, unless it is made anew.
-        look = collector.timing.Marking.look()
-        let status = collector.designs.deployment(1)
-        let cases: [(Option<u32>, Option<u32>, u64, bool); 5] = [(.Some(1), .Some(1), 0, false), (.Some(1), .Some(2), 0, true), (.Some(1), .Some(1), 1, true), (.Some(1), .Some(1), 0x100, false), (.None, .None, 0, true)]
-        for (before, after, flag, touched) in cases {
-            let call = collector.observe.changes.call_of(.EnsureLocalSubunit, [status, 0, flag, 0])
-            provide { engine.memory.Memory.Recorded(with_count(status, before)) } { assert ensure_local_subunit_before(mut call) }
-            provide { engine.memory.Memory.Recorded(with_count(status, after)) } { assert ensure_local_subunit_after(mut call) }
-            let keys = collector.observe.changes.taken(LOCAL_SUBUNITS, mut look)
-            assert if touched { keys == [status] } else { keys.is_empty() }
-        }
-        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
-            let call = collector.observe.changes.call_of(.RebuildLocalSubunit, [0x9000, 0, status + engine.parts.DeploymentStatus.UNIT_BONUSES.offset])
-            assert rebuild_local_subunit_before(mut call) && collector.observe.changes.taken(LOCAL_SUBUNITS, mut look) == [status]
-            call = collector.observe.changes.call_of(.FindOrCreateSubunitDefinition, [status])
-            assert find_or_create_subunit_definition_before(mut call) && collector.observe.changes.taken(LOCAL_SUBUNITS, mut look) == [collector.observe.changes.EVERY]
-        }
-        collector.observe.changes.end([LOCAL_SUBUNITS, EQUIPMENT_CONTENT])
+    // The hooks. A version that is there already touches nobody, unless it is made anew.
+    let look = collector.timing.Marking.look()
+    let status = collector.designs.deployment(1)
+    let cases: [(Option<u32>, Option<u32>, u64, bool); 5] = [(.Some(1), .Some(1), 0, false), (.Some(1), .Some(2), 0, true), (.Some(1), .Some(1), 1, true), (.Some(1), .Some(1), 0x100, false), (.None, .None, 0, true)]
+    for (before, after, flag, touched) in cases {
+        let call = collector.observe.changes.call_of(.EnsureLocalSubunit, [status, 0, flag, 0])
+        provide { engine.memory.Memory.Recorded(with_count(status, before)) } { assert ensure_local_subunit_before(mut call) }
+        provide { engine.memory.Memory.Recorded(with_count(status, after)) } { assert ensure_local_subunit_after(mut call) }
+        let keys = collector.observe.changes.taken(LOCAL_SUBUNITS, mut look)
+        assert if touched { keys == [status] } else { keys.is_empty() }
+    }
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+        let call = collector.observe.changes.call_of(.RebuildLocalSubunit, [0x9000, 0, status + engine.parts.DeploymentStatus.UNIT_BONUSES.offset])
+        assert rebuild_local_subunit_before(mut call) && collector.observe.changes.taken(LOCAL_SUBUNITS, mut look) == [status]
+        call = collector.observe.changes.call_of(.FindOrCreateSubunitDefinition, [status])
+        assert find_or_create_subunit_definition_before(mut call) && collector.observe.changes.taken(LOCAL_SUBUNITS, mut look) == [collector.observe.changes.EVERY]
     }
 }
 /// A deployment with so many versions, or one that can't be read.
@@ -186,7 +182,7 @@ priv fn span(start: u64, len: u64) -> engine.equipment.ReferencedDivisionTemplat
 priv fn two_designs(last: i64) -> engine.research.SubunitDesignTables {
     let tables = engine.research.SubunitDesignTables.new()
     for i in 0u64..2 {
-        for value in [7, 8] { tables.values.push(value) }
+        for value in [7i64, 8] { tables.values.push(value) }
         for value in 1i64..18 { tables.values.push(value) }
         tables.values.push(if i == 1 { last } else { 18 })
         tables.requirements.push(engine.research.LocalRequirement { archetype_token: 71, amount_raw: 10 })
@@ -238,7 +234,7 @@ test "a bonus is made anew when something in its lists differs" {
     let stat = record.tables.domains.economy.UnitBonusStat { selector: 2, value_raw: 500 }
     let grant = record.tables.domains.economy.UnitBonusGrant { category_token: 50, add: 0, display_as_percentage: 1, stats: [record.tables.domains.economy.UnitBonusStat { selector: 3, value_raw: 600 }] }
     let row = record.tables.domains.economy.CountryUnitBonusRow {
-        country: 3, ordinal: 1, source_kind: 2, source_id: 99, source_number: -1, label: std.bytes.of_str("elite").to_vec()
+        country: 3, ordinal: 1, source_kind: 2, source_id: 99, source_number: -1, label: std.bytes.of_str("elite")
         targets: [record.tables.domains.economy.UnitBonusTarget { category: true, token: 41, combat_width_raw: -7, stats: [stat], grants: [grant] }]
     }
     let days: Vec<(i32, i64, collector.projection.Told<record.tables.domains.economy.CountryUnitBonusRow>)> = [(0, 600, .Whole([row.clone()])), (1, 600, .Same { on: 22 }), (2, 601, .Changed { on: 46, rows: [with_grant(row, 601)], gone: [], kept: [] })]

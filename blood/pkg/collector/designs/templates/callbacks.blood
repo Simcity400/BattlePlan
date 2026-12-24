@@ -1,0 +1,229 @@
+/// What the game's functions change of templates and headquarters (Rust: `template_changes.rs`). Each touches before the function. Those that run often and mostly change nothing look before and after, and touch only if
+/// something came out differently: a touch means that the next hour reads it again.
+namespace collector.designs.templates
+
+// ---- Templates ----
+
+/// `data` is a template's composition, which lies inside it.
+priv fn data_changes(data: u64) needs { collector.timing.Marking } {
+    let inside = engine.events.TemplateMutations.DATA.offset
+    if data > inside { TEMPLATES.touch_also(data - inside) } else { TEMPLATES.touch_every() }
+}
+/// The template itself, a country's deployment or its occupation.
+priv fn object_changes(object: u64) needs { collector.timing.Marking } { if object != 0 { TEMPLATES.touch_also(object) } else { TEMPLATES.touch_every() } }
+/// The number of the country that the game has written at this address as a number of its own.
+priv fn country_written_at(address: u64) -> Option<u32> needs { engine.memory.Memory, collector.slots.Native } {
+    let raw = engine.memory.read<u32>(address)?
+    collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words), engine.memory.Known.Nothing } { engine.events.CountryInputMutations.of_link(raw) } } ?? .None
+}
+/// All templates of the country in whose name an effect runs. `scope` is the effect's second argument.
+priv fn scope_changes(scope: u64) needs { collector.observe.changes.Naming } { collector.observe.changes.touch_row(TEMPLATES, country_written_at(scope.wrapping_add(engine.events.TemplateMutations.EFFECT_SCOPE_COUNTRY.offset))) }
+/// The occupation that a group of occupied states belongs to.
+priv fn occupation_of(group: u64) -> u64 needs { engine.memory.Memory } { engine.memory.read<u64>(group.wrapping_add(engine.events.TemplateMutations.OCCUPATION_PARENT.offset)) ?? 0 }
+/// Resistance and compliance hang on the garrisons too.
+priv fn holder_changes(occupation: u64) needs { collector.timing.Marking } {
+    collector.observe.changes.occupation.holder_changed(if occupation != 0 { .Some(occupation) } else { .None })
+    object_changes(occupation)
+}
+
+pub fn assign_editable_template_data_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn assign_template_data_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn read_template_data_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn destroy_template_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { object_changes(call.arguments[0]); true }
+pub fn reset_template_data_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn rebuild_template_caches_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_foreign_equipment_permission_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+
+/// On some builds this is the function behind the button, and its first argument is the button, which points at the composition.
+priv const NEW_EQUIPMENT_SITE: exe.Rva = exe.Rva { at: 0xbf8570 }
+priv const BUTTON_TEMPLATE_DATA: u64 = 0x8
+pub fn set_new_equipment_permission_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let is_button = collector.core.LOCATED.look { game =>
+        let code = try game.sites.code(NEW_EQUIPMENT_SITE)
+        if code is .Ok(found) { found.is_alternate } else { false }
+    } ?? false
+    data_changes(if is_button { engine.memory.read<u64>(call.arguments[0].wrapping_add(BUTTON_TEMPLATE_DATA)) ?? 0 } else { call.arguments[0] })
+    true
+}
+pub fn set_regiment_cell_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_regiment_cell_and_rebuild_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_country_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_name_group_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_support_cell_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_support_cell_and_rebuild_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_equipment_niche_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_foreign_origin_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_hq_kind_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_obsolete_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_model_entity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_model_category_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_regimental_support_cell_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_regimental_support_cell_and_rebuild_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_priority_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+
+/// The game sets the kind of a template whenever it looks, and mostly to the one that it has.
+pub fn set_template_unit_type_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    let data = call.arguments[0]
+    let place = data.wrapping_add(engine.equipment.ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.offset - engine.events.TemplateMutations.DATA.offset)
+    if data <= engine.events.TemplateMutations.DATA.offset || engine.memory.read<u32>(place) != .Some(call.arguments[1].to_u32()) { data_changes(data) }
+    true
+}
+pub fn toggle_template_variant_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+
+/// The 12 bytes with the role that the AI gives a template, and in the last bit whether they could be read.
+priv fn ai_role(data: u64) -> [u64; 2] needs { engine.memory.Memory } {
+    let bytes: [u8; 16] = [0; 16]
+    let from = engine.equipment.ReferencedDivisionTemplate.AI_ROLE.offset - engine.events.TemplateMutations.DATA.offset
+    let length = engine.equipment.ReferencedDivisionTemplate.AI_ROLE_FALLBACK.offset + 4 - engine.equipment.ReferencedDivisionTemplate.AI_ROLE.offset
+    if !engine.memory.read_bytes(data.wrapping_add(from), mut bytes[..length]) { return [0, 0] }
+    [std.bytes.load_u64_le(bytes, 0), std.bytes.load_u64_le(bytes, 8) | 1u64 << 63]
+}
+pub fn rebuild_template_ai_role_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    call.kept = ai_role(call.arguments[0])
+    true
+}
+pub fn rebuild_template_ai_role_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    if call.kept[1] == 0 || ai_role(call.arguments[0]) != call.kept { data_changes(call.arguments[0]) }
+    true
+}
+pub fn resize_template_grids_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn refresh_template_name_group_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_force_recruiting_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn effect_template_lock_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { scope_changes(call.arguments[1]); true }
+pub fn effect_template_cap_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { scope_changes(call.arguments[1]); true }
+pub fn effect_clear_template_cap_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { scope_changes(call.arguments[1]); true }
+pub fn effect_remove_template_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { scope_changes(call.arguments[1]); true }
+pub fn effect_country_template_lock_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { scope_changes(call.arguments[1]); true }
+pub fn set_staff_template_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { object_changes(call.arguments[0]); true }
+pub fn set_default_garrison_template_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { object_changes(call.arguments[0]); true }
+pub fn set_group_garrison_template_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { object_changes(occupation_of(call.arguments[0])); true }
+pub fn set_state_garrison_template_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { object_changes(occupation_of(call.arguments[0])); true }
+pub fn reset_occupation_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { holder_changes(call.arguments[0]); true }
+/// The first argument is the table of groups inside the occupation.
+pub fn insert_occupation_group_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    holder_changes(call.arguments[0].saturating_sub(engine.events.TemplateMutations.OCCUPATION_MEMBERSHIP.offset))
+    true
+}
+pub fn destroy_occupation_group_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { holder_changes(occupation_of(call.arguments[0])); true }
+pub fn destroy_occupation_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { holder_changes(call.arguments[0]); true }
+pub fn allocate_hq_deployment_order_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { object_changes(call.arguments[0]); true }
+/// A command of a player or the AI. The country stands in it.
+pub fn set_garrison_priority_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    collector.observe.changes.touch_row(TEMPLATES, country_written_at(call.arguments[0].wrapping_add(engine.events.TemplateMutations.COMMAND_COUNTRY.offset)))
+    true
+}
+pub fn update_template_tracked_variant_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { data_changes(call.arguments[0]); true }
+pub fn set_template_symbol_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { TEMPLATES.touch_every(); true }
+pub fn add_template_effect_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { scope_changes(call.arguments[1]); true }
+pub fn add_colonial_template_effect_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { scope_changes(call.arguments[1]); true }
+
+// ---- Headquarters ----
+
+/// An army, or the holder that keeps its headquarters.
+priv fn headquarters_change(object: u64) needs { collector.timing.Marking } { if object != 0 { HEADQUARTERS.touch_also(object) } else { HEADQUARTERS.touch_every() } }
+
+pub fn set_hq_target_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { headquarters_change(call.arguments[0]); true }
+pub fn begin_hq_deployment_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { headquarters_change(call.arguments[0]); true }
+pub fn cancel_hq_deployment_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { headquarters_change(call.arguments[0]); true }
+/// An army is deleted.
+pub fn destroy_hq_group_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    headquarters_change(call.arguments[0])
+    collector.observe.changes.orders.group_destroyed(call.arguments[0])
+    true
+}
+
+/// The holder of an army's headquarters, and whether it takes equipment from the divisions; 0x100 beside it says that both could be read. An army without a holder has 0.
+priv fn requisition(army: u64) -> [u64; 2] needs { engine.memory.Memory } {
+    let .Some(holder) = engine.memory.read<u64>(army.wrapping_add(engine.land.TemplateHqContext.HOLDER.offset)) else { return [0, 0] }
+    if holder == 0 { return [0, 0x100] }
+    let .Some(flag) = engine.memory.read<u8>(holder.wrapping_add(engine.land.TemplateHqContext.REQUISITIONED.offset)) else { return [0, 0] }
+    [holder, 0x100 | flag.to_u64()]
+}
+/// Mostly it finds nothing to take.
+pub fn requisition_hq_from_army_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    call.kept = requisition(call.arguments[0])
+    true
+}
+pub fn requisition_hq_from_army_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    if call.kept[1] == 0 || requisition(call.arguments[0]) != call.kept { headquarters_change(call.arguments[0]) }
+    true
+}
+
+/// One number for all that a holder says of its headquarters: its own fields, what it has and what it wants. The addresses of the two lists aren't part of it, for the game may lay a list anew with the same in it. 0 when something
+/// can't be read, or when a list is longer than any that makes sense; then it counts as changed.
+fn holder_print(holder: u64) -> u64 needs { engine.memory.Memory } {
+    let record: [u8; 152] = [0; 152]
+    if holder == 0 || !engine.memory.read_bytes(holder, mut record) { return 0 }
+    let print: u64 = 0x9e37_79b9_7f4a_7c15
+    for word in 0u64..19 { if !is_in_header(word * 8) { print = mixed(print, std.bytes.load_u64_le(record, word * 8)) } }
+    for at in HOLDER_LISTS {
+        let .Some(list) = engine.memory.List.from_header(record[at..at + engine.memory.List.HEADER], 16) else { return 0 }
+        if list.count > LONGEST_LIST { return 0 }
+        print = mixed(print, list.count.to_u64())
+        let page: [u8; 256] = [0; 256]
+        let first: u32 = 0
+        while first < list.count {
+            let bytes = std.num.min(list.count - first, 16).to_u64() * 16
+            if !engine.memory.read_bytes(list.data + first.to_u64() * 16, mut page[..bytes]) { return 0 }
+            for word in 0..bytes / 8 { print = mixed(print, std.bytes.load_u64_le(page, word * 8)) }
+            first += 16
+        }
+    }
+    if print == 0 { 1 } else { print }
+}
+/// Where the headers of the two lists begin in a holder: what it has, and what it wants. Both have 16 bytes for each entry.
+priv const HOLDER_LISTS: [u64; 2] = [0x48, 0x70]
+priv fn is_in_header(at: u64) -> bool {
+    for list in HOLDER_LISTS { if at == list || at == list + 8 { return true } }
+    false
+}
+priv const LONGEST_LIST: u32 = 4096
+@inline
+priv fn mixed(print: u64, word: u64) -> u64 {
+    let next = (print ^ word).wrapping_mul(0xff51_afd7_ed55_8ccd)
+    next ^ next >> 32
+}
+/// The game works out anew at every hour what each headquarters wants, mostly with the same result. Rust remembers for each what it was worked out from; here what comes out is compared, so nothing is kept between two hours.
+pub fn rebuild_hq_requirements_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    call.kept = [holder_print(call.arguments[0]), 0]
+    true
+}
+pub fn rebuild_hq_requirements_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    if call.kept[0] == 0 || holder_print(call.arguments[0]) != call.kept[0] { headquarters_change(call.arguments[0]) }
+    true
+}
+/// The fourth argument is how much there was to hand out, and the second points at what is left.
+pub fn distribute_hq_equipment_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    let left = engine.memory.read<i64>(call.arguments[1])
+    if left is .None || (left ?? 0) < call.arguments[3].to_i64() { headquarters_change(call.arguments[0]) }
+    true
+}
+pub fn add_hq_manpower_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { if call.arguments[1].to_i32() > 0 { headquarters_change(call.arguments[0]) }; true }
+/// It answers how many it took.
+pub fn accept_hq_manpower_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { if call.result.to_i32() > 0 { headquarters_change(call.arguments[0]) }; true }
+pub fn take_hq_equipment_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { headquarters_change(call.arguments[0]); true }
+pub fn refund_hq_equipment_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { headquarters_change(call.arguments[0]); true }
+
+/// Whose templates the end of a deployment changes as well: that depends on the build. On an unknown one it may be anybody's.
+priv enum Refreshed { Nobody, Owner, Everybody }
+priv fn refreshed_by(build: Option<[u8; 32]>) -> Refreshed {
+    if build == .Some(exe.build.BUILD_1_20_1.exe_sha256) { return .Owner }
+    if build == .Some(exe.build.BUILD_1_19_5.exe_sha256) || build == .Some(exe.build.BUILD_1_19_4_2.exe_sha256) { return .Nobody }
+    .Everybody
+}
+/// The templates of the country that owns the holder. A number below 1 is nobody.
+priv fn owner_changes(holder: u64) needs { collector.observe.changes.Naming } {
+    let place = holder.wrapping_add(engine.land.TemplateHqContext.OWNER.offset)
+    let owner = engine.memory.read<i32>(place)
+    if (owner ?? 1) > 0 { collector.observe.changes.touch_row(TEMPLATES, country_written_at(place)) }
+}
+pub fn destroy_hq_deployment_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    headquarters_change(call.arguments[0])
+    let refreshed = collector.core.LOCATED.look { game => refreshed_by(game.sites.identity()) } ?? Refreshed.Everybody
+    match refreshed {
+        .Nobody => {}
+        .Owner => owner_changes(call.arguments[0])
+        .Everybody => TEMPLATES.touch_every()
+    }
+    true
+}
