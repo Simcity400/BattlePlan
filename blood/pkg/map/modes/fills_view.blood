@@ -1,0 +1,62 @@
+/// The colours of one view on the card (crates/viewer-map-modes/src/political_gpu.rs and province_colors.rs).
+///
+/// A picture goes through `prepare`, which finds out what differs from what the card holds, and `run`, which has the card fill only the
+/// cells that can differ. The commands of `run` are the same for every hour: how many cells there are lies in a buffer.
+///
+///     // once a view, on the pool; then once a picture:
+///     let anew = colours.prepare(fills, painting, choice.seas, card, mut writes)?
+///     writes.record(mut piece, mut encoder)          // at the head of the picture
+///     colours.run(fills, mut encoder)                // before the first pass that draws the ground
+namespace map.modes
+
+/// The live map, the preview and a film each have one.
+pub struct FillsView {
+    /// The colour of the ground with the strength of its band, for `ViewPictures.first`: the first half of the painting in the upper half,
+    /// the second in the lower. The view and its texture stay the same as long as the view lives.
+    pub colors: map.base.CardPicture
+    /// Who rules the sea, how strong the area is, whether it pulses, and who contests the sea, for `ViewPictures.second`.
+    pub effects: map.base.CardPicture
+}
+
+/// Makes the pictures and buffers of a view. Nothing is sent: the first `run` lays the seas' bands under them.
+pub fn FillsView.open(fills: Fills, card: wgpu.Card) -> FillsView needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn FillsView.release(view_: FillsView) needs { wgpu.Gpu } { sys.missing() }
+
+/// Puts what differs among the writes. `seas` are the looks of `FleetChoice`, or an empty list. The answer is true when commands that were
+/// finished ahead no longer fit: other halves are shown, or a buffer had to grow. With the same painting as before it writes nothing and
+/// the card fills nothing. It fails when the card has no room for so many areas.
+pub fn FillsView.prepare(mut view_: FillsView, fills: Fills, painting: Painting, seas: [record.derive.StyleOf], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+
+/// Has the card fill the cells, before anything is drawn with the pictures.
+pub fn FillsView.run(view_: FillsView, fills: Fills, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { sys.missing() }
+
+/// Whether an area pulses, so that the map has to be drawn again while the hour stands still.
+pub fn FillsView.pulses(view_: FillsView) -> bool { sys.missing() }
+
+/// What was prepared last never reached the card: the next picture brings it again.
+pub fn FillsView.lost(mut view_: FillsView) { sys.missing() }
+
+/// Has the next picture fill every cell, whatever is held. For a check that compares both ways.
+pub fn FillsView.refill(mut view_: FillsView) { sys.missing() }
+
+/// How many cells the last `prepare` marked in both halves together, of how many: for reports.
+pub fn FillsView.marked(view_: FillsView) -> (u64, u64) { sys.missing() }
+
+/// The stripes of a view. Their picture is as large as the map, 46 MB for the game's own, so a view has one only while `Stripes.any` is
+/// true and releases it afterwards; meanwhile `ViewPictures.stripes` is an empty picture.
+pub struct StripesView {
+    /// For `ViewPictures.stripes`.
+    pub picture: map.base.CardPicture
+}
+
+pub fn StripesView.open(fills: Fills, card: wgpu.Card) -> StripesView needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn StripesView.release(view_: StripesView) needs { wgpu.Gpu } { sys.missing() }
+
+/// Puts the provinces whose stripe is another one among the writes. No commands have to be recorded anew.
+pub fn StripesView.prepare(mut view_: StripesView, fills: Fills, stripes: Stripes, mut writes: map.base.Writes) { sys.missing() }
+
+pub fn StripesView.run(view_: StripesView, fills: Fills, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { sys.missing() }
+
+pub fn StripesView.lost(mut view_: StripesView) { sys.missing() }
