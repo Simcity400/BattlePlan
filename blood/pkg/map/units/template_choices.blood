@@ -116,7 +116,6 @@ priv const DEFAULT_WORDS: str = "USE_DEFAULT_MODEL"
 
 /// Words that the designer shows. `viewer` is the number of the country that looks.
 @derive(Copy)
-@derive(Copy)
 priv struct Labels { texts: view content.texts.localisation.Localisation, facts: view HourFacts, rules: view ModelRules, viewer: u32 }
 priv fn Labels.said(labels: Labels, key: [u8]) -> Result<Vec<u8>, str> { match (try labels.texts.localise_bytes(key, [])) { .Ok(text) => .Ok(text.clone()), .Err(refused) => .Err(refused.why()) } }
 /// The text of a country for the key, or the one for all.
