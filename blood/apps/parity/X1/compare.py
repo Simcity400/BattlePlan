@@ -147,14 +147,15 @@ def on_card(ask, card, plans):
     checks(f"{where}: damaged stores of pipelines", run(ask.program, "damaged", plans, **env))
     window = run(ask.program, "window", **env)
     if "NOTE" not in window.stdout:
+        shown = run(ask.program, "seen", **env)
         if os.name == "nt":
             same_lines(f"{where}: what a window offers", run(ask.oracle, "window", **env), window, lambda line: line.startswith(("name", "window")))
             told_of_a_window(ask, where, env)
-            same_lines(f"{where}: what is to be seen in a window", run(ask.oracle, "seen", **env), run(ask.program, "seen", **env), lambda line: line.startswith("seen"))
+            same_lines(f"{where}: what is to be seen in a window", run(ask.oracle, "seen", **env), shown, lambda line: line.startswith("seen"))
             if "dx12" in card and "AMD" in run(ask.program, "card", **{**env, "WGPU_ADAPTER_NAME": "Nobody's Card"}).stdout:
                 checks(f"{where}: AMD's driver", run(ask.program, "stays", **env))
         checks(f"{where}: pictures in a window", window)
-        checks(f"{where}: frames that failed are not to be seen", run(ask.program, "seen", **env))
+        checks(f"{where}: frames that failed are not to be seen", shown)
         checks(f"{where}: a card lost while its window is resized or its picture is out", run(ask.program, "lost", **env))
         checks(f"{where}: another order than opened, with a picture out", run(ask.program, "orders", **env))
         hands(ask, where, env, out, plans, theirs)
