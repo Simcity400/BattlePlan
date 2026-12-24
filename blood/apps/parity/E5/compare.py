@@ -14,8 +14,9 @@ word in RATE changed. With an odd seed some words are gone instead. Standard err
 answer: the hour, counted from 0, the address and the length.
 
 `--grafts N` compares N more hours, which are the last one with things put into it that no recorded run holds: officers attached
-to task forces, admirals with modifiers, terrain, missing fuel, battles, stays in port with a target and searchers, critical
-hits, designs that number ships, names that players gave them, and enemies whose fleets threaten transports. SEEDS damages each of them as well.
+to task forces, admirals with modifiers, doctrines, terrain, missing fuel, supply, repairs, battles, stays in port with a target
+and searchers, movement, exiles, critical hits, designs that number ships, names that players gave them, air capacity, and enemies
+whose fleets threaten transports. SEEDS damages each of them as well.
 
 In every hour that is not damaged both sides are told that the game writes to the crews of ships while they are read.
 
