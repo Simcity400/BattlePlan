@@ -1,0 +1,55 @@
+/// What the card asks of a sheet beside its marks: which stretch of them lies in which box, and where its glasses are.
+namespace draw.marks
+
+/// A part as it is drawn: around all its pixels, the box in the sheet's own pixels, and the stretch of `Sheet.order` that
+/// holds its marks. Between them can lie marks that are leaving, which are a stretch of their own.
+@derive(Copy, Eq)
+pub struct Stretch {
+    pub box: Rect
+    pub first: u32
+    pub end: u32
+    /// Whether the clock changes it while the sheet stays as it is.
+    pub ticking: bool = false
+}
+/// Writes the stretches of everything that shows into `into`, with the boxes that `take_areas` told last.
+pub fn Sheet.put_stretches(sheet: Sheet, mut into: Vec<Stretch>) {
+    into.clear()
+    for part in sheet.parts { put_stretch(sheet, part, mut into) }
+    for part in sheet.told.leaving { put_stretch(sheet, part, mut into) }
+}
+priv fn put_stretch(sheet: Sheet, part: Part, mut into: Vec<Stretch>) {
+    if part.box.is_empty() { return }
+    let first = sheet.states[part.marks[0].to_u64()].at
+    let last = part.marks[part.marks.len() - 1].to_u64()
+    into.push(Stretch { box: part.box, first, end: sheet.states[last].at + sheet.states[last].shown, ticking: part.ticking })
+}
+
+/// A glass that something shines through.
+@derive(Copy)
+pub struct Pane {
+    /// Its corners on the slot, and the slot with what its parent does to it.
+    pub corners: [f32; 4]
+    pub slot: Slot
+    pub clip: Option<Rect>
+    /// How far what lies behind it is blurred, as a standard deviation in pixels.
+    pub blur: f32
+    /// Whether it shows everything below it, or only the ground of the page.
+    pub is_live: bool
+}
+/// Writes the sheet's glasses into `into`, from the lowest to the highest.
+pub fn Sheet.put_panes(mut sheet: Sheet, mut into: Vec<Pane>) {
+    into.clear()
+    if !sheet.has_glass { return }
+    for i in sheet.order {
+        if i == BLANK || sheet.marks[i.to_u64()].kind != GLASS { continue }
+        let m = sheet.marks[i.to_u64()]
+        into.push(Pane { corners: m.a, slot: resolved_slot(sheet, m.slot), clip: clip_rect_of(sheet, m.clip), blur: m.f[3], is_live: m.f[2] > 0.5 })
+    }
+    if into.is_empty() { sheet.has_glass = false }
+}
+
+/// Everything of the sheet is to be looked at again, because letters or pictures it shows are others under the same number.
+pub fn Sheet.look_again(mut sheet: Sheet) {
+    for part in mut sheet.parts { part.is_changed = true }
+    sheet.told.is_leaving_new = true
+}
