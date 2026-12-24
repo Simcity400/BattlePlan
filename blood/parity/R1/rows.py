@@ -31,7 +31,6 @@ def structs():
 
 def tables():
     text = RUST.read_text(encoding="utf-8").split("\ndefine_tables! {")[1]
-    # Rust shares some rows between owners; here a row belongs to one table.
     return [(match[1], int(match[2]), match[3].removeprefix("Shared")) for match in re.finditer(r"^(\w+) = (\d+) => \w+\((\w+)\),$", text, re.M)]
 
 

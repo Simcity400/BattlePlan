@@ -17,6 +17,10 @@ priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.
     wrong == 0 && wanted.len() > 1
 }
 
+/// Part by part against the Rust side's answers. Its rows know only the few nested values that the app's own tests make, so
+/// vectors.rs grows more for `nested`: bytes change, others follow, and what the app reads stays, in a row whose key it
+/// fits. Where the app says that bytes are left over, the value ends earlier. Values are taken evenly by their first byte,
+/// which is mostly a kind or says which parts follow, and by length, because deep ones are long and few.
 fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let good = true
     for part in ["tables", "damage", "nested-damage", "identities", "witnesses", "sums", "countries", "trees"] {

@@ -1,5 +1,3 @@
-//! What the Rust app's own code answers about tables, damaged rows, identities and witnesses, for `parity_r1 facts`.
-//! blood/apps/parity/R1/reference.py builds and runs it.
 use replay_data::cadence::{self, Cadence};
 use replay_data::codec::Decoder;
 use replay_data::kit::FORMAT_VERSION;
@@ -93,8 +91,6 @@ fn changed(table: TableId, old: &TableRows, bytes: &[u8]) -> std::io::Result<Tab
     old.try_clone()?.apply_delta_validated(&deltas, &gone)
 }
 
-/// One set of a table's file: two sets of rows, and the changes that lead from the first to the second. The keys of the
-/// rows that are gone follow once more by themselves.
 #[derive(Clone)]
 struct Set {
     old_count: usize,
@@ -117,8 +113,6 @@ fn sets_of(file: &[u8]) -> Vec<Set> {
     sets
 }
 
-/// Blocks of the exported rows with one byte changed: which byte and how, and what is read from them. `w` is the second
-/// set of rows, `c` the changes that lead to it. A file of several sets is damaged one set after the other.
 fn damage(folder: &Path, rounds: usize) -> String {
     let mut out = String::new();
     for table in TableId::ALL {
@@ -152,14 +146,12 @@ fn varint(out: &mut Vec<u8>, mut value: u128) {
     out.push(value as u8);
 }
 
-/// A row as its key and the stored bytes of each column.
 #[derive(Clone)]
 struct Stored {
     key: u128,
     columns: Vec<Vec<u8>>,
 }
 
-/// The rows of a block, each taken apart.
 fn stored(rows: &TableRows) -> std::io::Result<Vec<Stored>> {
     let mut found = Vec::new();
     for row in rows {
@@ -187,7 +179,6 @@ fn joined<'a>(rows: impl IntoIterator<Item = &'a Stored>) -> Vec<u8> {
 
 fn with_length(value: &[u8]) -> Vec<u8> { [&(value.len() as u32).to_le_bytes()[..], value].concat() }
 
-/// The row with another value in one column, as the app keeps it, or why it refuses it.
 fn with_value(table: TableId, row: &Stored, column: usize, value: &[u8]) -> std::io::Result<Stored> {
     let mut other = row.clone();
     other.columns[column] = with_length(value);
@@ -208,8 +199,6 @@ fn drawn(r: &mut Draws) -> u8 {
     }
 }
 
-/// The row with nothing in its nested columns, texts and lists, and with its numbers or without. Some rules want a row that
-/// holds one thing alone; the row itself may be one that the app refuses.
 fn bare(table: TableId, row: &Stored, numbers: bool) -> Stored {
     let mut row = row.clone();
     for (column, kind) in row.columns.iter_mut().zip(table.schema()) {
@@ -239,7 +228,6 @@ fn bare(table: TableId, row: &Stored, numbers: bool) -> Stored {
     row
 }
 
-/// A value built byte by byte behind `start`: while the app only misses bytes, those before were right.
 fn built(table: TableId, host: &Stored, column: usize, start: &[u8], r: &mut Draws) -> Option<Stored> {
     let mut value = start.to_vec();
     for _ in 0..LONGEST {
@@ -253,20 +241,16 @@ fn built(table: TableId, host: &Stored, column: usize, start: &[u8], r: &mut Dra
     None
 }
 
-/// Rows with values of one nested column, grown from those the exported rows hold: some bytes change, others follow, and
-/// what the app reads stays. Where it says that bytes are left over, the value ends earlier.
 fn grown(table: TableId, hosts: &[Stored], column: usize, r: &mut Draws) -> Vec<Stored> {
     let mut known = BTreeSet::new();
     let mut found: Vec<Stored> = hosts.iter().filter(|row| known.insert(row.columns[column].clone())).cloned().collect();
     let hosts: Vec<Stored> = hosts.iter().flat_map(|row| [row.clone(), row.clone(), bare(table, row, true), bare(table, row, false)]).collect();
-    // By their first byte, which is mostly a kind or says which parts follow.
     let first = |row: &Stored| row.columns[column].get(4).copied().unwrap_or_default();
     let mut groups: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
     for (at, row) in found.iter().enumerate() { groups.entry(first(row)).or_default().push(at); }
     let mut fruitless = 0;
     while fruitless < FRUITLESS && found.len() < 4 * VALUES {
         fruitless += 1;
-        // The newest of a group grew the furthest.
         let group = groups.values().nth(r.below(groups.len() as u64) as usize).unwrap();
         let from = group[if r.below(2) == 0 { group.len() - 1 - r.below(group.len().min(16) as u64) as usize } else { r.below(group.len() as u64) as usize }];
         let host = if r.below(2) == 0 { &found[from] } else { &hosts[r.below(hosts.len() as u64) as usize] };
@@ -312,7 +296,6 @@ fn grown(table: TableId, hosts: &[Stored], column: usize, r: &mut Draws) -> Vec<
             fruitless = 0;
         }
     }
-    // Of every group the same number, spread over their lengths: short values are many and alike, deep ones long and few.
     let mut taken: Vec<Stored> = Vec::new();
     let mut left = groups.len();
     let mut groups: Vec<Vec<usize>> = groups.into_values().collect();
@@ -330,8 +313,6 @@ const FRUITLESS: usize = 800;
 const VALUES: usize = 400;
 const LONGEST: usize = 600;
 
-/// Rows of every table that has nested columns, with many values in them. The exporter knows only the few that the app's
-/// own tests make. A line a table: its nested columns and how many values each got.
 fn nested(exported: &Path, out: &Path) -> String {
     fs::create_dir_all(out).unwrap();
     let next = AtomicUsize::new(0);
@@ -351,8 +332,6 @@ fn nested(exported: &Path, out: &Path) -> String {
     lines.into_iter().map(|(_, line)| line + "\n").collect()
 }
 
-/// Where a value does not fit every row, a rule ties it to the key, and the rows at hand may know only some kinds of it:
-/// rows with a small number at every place of the key, each with a value built for it.
 fn other_keys(table: TableId, hosts: &[Stored], column: usize, r: &mut Draws) -> Vec<Stored> {
     let value = &hosts[0].columns[column][4..];
     let others = &hosts[1..];
@@ -379,7 +358,6 @@ fn nested_table(table: TableId, exported: &Path, out: &Path) -> Option<String> {
     for row in stored(&whole(table, set.old_count, &set.old).unwrap()).unwrap() {
         if hosts.iter().all(|host| host.key != row.key) { hosts.push(row); }
     }
-    // The app's own samples have keys of every kind that a rule ties to a nested value.
     for tick in 0..48 {
         let Some(mut rows) = sample_extended_table(table, tick) else { continue };
         rows.round_to_display();
@@ -397,7 +375,6 @@ fn nested_table(table: TableId, exported: &Path, out: &Path) -> Option<String> {
     let values: Vec<Vec<Stored>> = columns.iter().map(|&column| grown(table, &hosts, column, &mut r)).collect();
     eprintln!("{name}: {} rows to grow in", hosts.len());
     let line = format!("{name}\t{}", columns.iter().zip(&values).map(|(&at, values)| format!("{} {}", table.field_name(at).unwrap_or_default(), values.len())).collect::<Vec<_>>().join("\t"));
-    // The rows of each key: those that values grew in, and some with a value in every column that takes one.
     let mut pool: BTreeMap<u128, Vec<Stored>> = BTreeMap::new();
     for row in values.iter().flatten() { pool.entry(row.key).or_default().push(row.clone()); }
     for turn in 0..3 * hosts.len().max(VALUES / 3) {
@@ -440,7 +417,6 @@ fn roster(r: &mut Draws, dlc: &[String], mods: &[String]) -> Roster {
 
 fn shown(roster: &Roster) -> String { format!("{}|{}", roster.dlc.join(","), roster.mods.join(",")) }
 
-/// One identity as a line of fields with tabs between them.
 fn told(identity: &Identity) -> String {
     let none = Roster::default();
     let nothing = Loaded::default();
@@ -556,7 +532,6 @@ fn witnesses() -> String {
         let total = r.below(4) as u32;
         let mut index = r.below(4) as u32;
         if at % 5 != 0 {
-            // Most of them as the collector writes them.
             witness.committed_campaign_id = witness.committed_segment.map(|_| campaign(&mut r));
             if witness.committed_segment.is_none() { witness.committed_bytes = 0; }
             if witness.pending_segment.is_none() { witness.pending_bytes = 0; } else { witness.pending_campaign_id = Some(campaign(&mut r)); }
@@ -567,7 +542,6 @@ fn witnesses() -> String {
         }
         witness.encode_bundle_record(&mut bytes, index, total);
         if at % 4 == 0 {
-            // Damage behind a right checksum.
             let place = r.below(252) as usize;
             bytes[place] = r.below(4) as u8;
             let check = crc32fast::hash(&bytes[..252]);
@@ -596,7 +570,6 @@ fn sums() -> String {
     out
 }
 
-/// Sums over the exported rows of `CountryStabilityInputs`, with the command power of the row at the same place.
 fn countries(folder: &Path) -> String {
     use replay_data::country_stability::{Terms, max_command_power, stability, war_support};
     use replay_data::rows::tables::{CountryCommandPower, CountryStabilityInputs};
@@ -624,7 +597,6 @@ fn countries(folder: &Path) -> String {
     out
 }
 
-/// Trees of modifiers and what of them is printed, and terrains asked for in lists that may be out of order.
 fn trees() -> String {
     use replay_data::rows::{AttackTerrain, ModifierBreakdownNode, attack_terrain, printed_tree};
     fn grow(r: &mut Draws, depth: u32, nodes: &mut Vec<ModifierBreakdownNode>) {
