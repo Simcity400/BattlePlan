@@ -7,7 +7,7 @@ pub struct Labels {
     pub tag: str
     /// By province, rising. All of the hour, whether in view or not.
     pub places: Vec<LabelPlace>
-    /// Goes up whenever anything in here is another than before.
+    /// Goes up whenever anything in here is another than before. No other `Labels` has the same one.
     pub version: u64
     /// What each label is called. A name stays until the tag that it is looked up by or the recorded name is another.
     names: Vec<LabelName>
@@ -104,7 +104,7 @@ priv const TIED_VICTORY_POINTS: str = "its provinces tie for the most victory po
 
 pub fn Labels.nothing() -> Labels {
     let room = LabelsRoom { rows: [], others: [], points: [], states: [], controllers: [], values: [], bytes: [], facts: [], places: [], withheld: [], unreadable: [], enemies: [], capitals: [], slot_tags: [], state_tags: [], star_of: [], stars: [], overrides: [] }
-    Labels { ours: 0, tag: "", places: [], version: 0, names: [], withheld: [], unreadable: [], made_of: [], name_of: [], tags: [], refusals: Map.new(), of_slots: [], overrides: [], overridden: 0, recording: 0, world: 0, is_whole: false, room }
+    Labels { ours: 0, tag: "", places: [], version: first_version(), names: [], withheld: [], unreadable: [], made_of: [], name_of: [], tags: [], refusals: Map.new(), of_slots: [], overrides: [], overridden: 0, recording: 0, world: 0, is_whole: false, room }
 }
 
 /// It goes over the provinces once for those with points, and over the states for the capitals.
@@ -157,13 +157,16 @@ priv fn Labels.read_overrides(mut out: Labels, hour: map.hour.Hour) fails { map.
     out.overrides.clear()
     let .Some(names) = inside(table) else { return }
     let told = names.bytes(PROVINCE_NAME)?
+    // Both the rows and those of the hour before rise by province, so one walk finds each again.
+    let next: u64 = 0
     for row in names.there(mut out.room.rows) {
         let province = names.key(row.to_u64()).low.to_u32()
         let bytes = told.value(row.to_u64(), mut out.room.bytes) ?? []
         if map.base.unreadable(bytes) { out.room.unreadable.push(province) }
-        let before = std.slice.find_index(out.room.overrides, { own => own.province == province })
-        if before is .Some(at) && out.room.overrides[at].bytes.view_of() == bytes {
-            out.overrides.push(std.mem.replace(mut out.room.overrides[at], Override { province: 0xffff_ffff, bytes: [], number: 0 }))
+        while next < out.room.overrides.len() && out.room.overrides[next].province < province { next += 1 }
+        if next < out.room.overrides.len() && out.room.overrides[next].province == province && out.room.overrides[next].bytes.view_of() == bytes {
+            out.overrides.push(std.mem.replace(mut out.room.overrides[next], Override { province, bytes: [], number: 0 }))
+            next += 1
             continue
         }
         out.overridden += 1
@@ -269,17 +272,20 @@ priv fn Labels.read_tag(mut out: Labels, hour: map.hour.Hour, slot: u32, countri
     out.room.facts.clear()
     out.room.facts.push(match references.state(look) { .Value => 1u8, .Missing => 2u8, _ => 3u8 })
     let has_original = if reference is .Some(number) { number > 0 } else { false }
-    let original: Option<Vec<u8>> = if has_original && table.bytes(ORIGINAL_TAG)?.value(look, mut out.room.bytes) is .Some(stored) { .Some(stored.to_vec()) } else { .None }
     out.room.facts.push(if has_original { 1u8 } else { 0u8 })
-    if original is .Some(stored) {
+    let (originals, tags) = (table.bytes(ORIGINAL_TAG)?, countries.bytes(COUNTRY_TAG)?)
+    if has_original && originals.value(look, mut out.room.bytes) is .Some(stored) {
         out.room.facts.push(1)
         out.room.facts.push_bytes(stored)
     }
     out.room.facts.push(0)
-    let own = (countries.bytes(COUNTRY_TAG)?.value(own_row, mut out.room.bytes) ?? []).to_vec()
-    out.room.facts.push_bytes(own)
+    let named = tags.value(own_row, mut out.room.bytes) ?? []
+    out.room.facts.push_bytes(named)
+    // Nearly always it is the tag of the hour before, and then nothing is copied.
     let held = std.slice.find_index(out.of_slots, { one => one.slot == slot })
     if held is .Some(at) && out.of_slots[at].facts == out.room.facts { return out.of_slots[at].number }
+    let original: Option<Vec<u8>> = if has_original && originals.value(look, mut out.room.bytes) is .Some(stored) { .Some(stored.to_vec()) } else { .None }
+    let own = (tags.value(own_row, mut out.room.bytes) ?? []).to_vec()
     let tag = try original_tag(references.state(look), reference, original, own)
     out.tags.push(match move tag {
         .Ok(text) => .Ok(text)

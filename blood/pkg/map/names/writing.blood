@@ -72,6 +72,8 @@ struct LetterRuns {
     index_buffer: map.base.Growing = map.base.Growing { label: "letters that are seen", usage: wgpu.BufferUsage.INDEX }
     arguments_buffer: map.base.Growing = map.base.Growing { label: "draws of letters", usage: wgpu.BufferUsage.INDIRECT }
     priv is_lost: bool = false
+    /// While names are added: by area the copy of the map that shows it plus one, and whether it is seen one map further west.
+    shown: Vec<(u32, bool)> = []
 }
 
 /// The numbers of an indexed draw out of a buffer.

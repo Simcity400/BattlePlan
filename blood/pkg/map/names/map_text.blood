@@ -57,7 +57,7 @@ priv const TO_HOUR: map.hour.NumberColumn = map.hour.number(.MapEvents, "to_hour
 priv const FIRST_EVENT: map.hour.NumberColumn = map.hour.number(.MapEvents, "first_sequence")
 priv const NEXT_EVENT: map.hour.NumberColumn = map.hour.number(.MapEvents, "next_sequence")
 
-pub fn MapText.nothing() -> MapText { MapText { ours: 0, interval: .None, fault: .None, in_flight: false, events: [], gaps: [], gaps_of: 0, version: 0, rows: [], bytes: [] } }
+pub fn MapText.nothing() -> MapText { MapText { ours: 0, interval: .None, fault: .None, in_flight: false, events: [], gaps: [], gaps_of: 0, version: first_version(), rows: [], bytes: [] } }
 
 /// In an hour without events, which nearly all are, it reads one row and asks nothing of the vision.
 pub fn MapText.build(mut out: MapText, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {

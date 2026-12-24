@@ -24,10 +24,9 @@ priv const SHOWN_LEVEL: u16 = 150
 priv fn unseen(why: str) -> content.Refused { content.Refused { why: why.clone() } }
 /// An answer, or the reason that was kept.
 priv fn known<T>(answer: Result<T, str>) -> view T from { answer } fails { content.Refused } {
-    match answer {
-        .Ok(own) => own
-        .Err(why) => fail content.Refused { why: why.clone() }
-    }
+    if answer is .Err(why) { fail content.Refused { why: why.clone() } }
+    let .Ok(own) = answer else { fail content.Refused { why: "" } }
+    own
 }
 /// The same of a number.
 priv fn known_number<T: std.Copy>(answer: Result<T, str>) -> T fails { content.Refused } {

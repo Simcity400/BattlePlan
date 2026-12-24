@@ -472,8 +472,8 @@ fn ResourceStates.icon(mut own: ResourceStates, cells: ResourceCells, content_: 
 priv fn ResourceStates.amounts(own: ResourceStates, cells: ResourceCells, content_: map.base.sight.ResourceContent, state: u32, definition: u64, slot: u32, own_origin: u64) -> (i64, i64, Option<u32>) fails { record.Invalid } {
     let found: view map.base.sight.ResourceDefinition = own.definitions[definition]
     let (origin, other): (u64, Option<u32>) = (own_origin, .None)
-    if own.rights.find(state, found.index) is .Some(row) {
-        let holder = (cells.right.value(row) ?? 0).to_u32()
+    if own.rights.find(state, found.index) is .Some(row) && cells.right.value(row) is .Some(right) {
+        let holder = right.to_u32()
         let holder_slot = own.slot_of(holder)?
         if holder_slot != slot {
             let .Some(way) = own.origin(cells, state, 1, holder_slot) else { fail no_icon("state $state's ${found.name} rights holder $holder has no recorded origin for it") }

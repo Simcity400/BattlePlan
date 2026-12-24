@@ -57,7 +57,7 @@ priv const SPEED: map.hour.NumberColumn = map.hour.number(.StateResistance, "spe
 priv const COMPLIANCE: map.hour.NumberColumn = map.hour.number(.StateResistance, "compliance")
 priv const MARKERS: map.hour.ByteColumn = map.hour.bytes(.StateResistance, "map")
 
-pub fn OccupationMarks.nothing() -> OccupationMarks { OccupationMarks { marks: [], viewers: [], withheld: .None, missing: .None, version: 0, recording: 0, world: 0, room: MarkRoom { there: [], states: [], rows: [], bytes: [] } } }
+pub fn OccupationMarks.nothing() -> OccupationMarks { OccupationMarks { marks: [], viewers: [], withheld: .None, missing: .None, version: first_version(), recording: 0, world: 0, room: MarkRoom { there: [], states: [], rows: [], bytes: [] } } }
 
 /// Only a state whose own row changed is worked out again.
 pub fn OccupationMarks.build(mut out: OccupationMarks, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
@@ -74,9 +74,9 @@ pub fn OccupationMarks.build(mut out: OccupationMarks, given: map.layers.run.Lay
     let read = try out.read(hour, rules)
     match read {
         .Ok(changed) => {
-            if out.withheld is .Some(_) { changed = true }
+            let is_other = changed || out.withheld is .Some(_)
             out.withheld = .None
-            if changed { out.version += 1 }
+            if is_other { out.version += 1 }
         }
         .Err(refused) => out.hold_back(.Some(refused.why.clone()))
     }

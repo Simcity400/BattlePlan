@@ -279,9 +279,7 @@ priv fn occupation_rules(basis: map.world.Basis, layers: content.layers.Layers) 
     let definitions = content.politics.occupation_modifiers.read(layers, basis.names.names)?
     let tokens: Vec<str> = []
     definitions.definitions.for_each { token, _ => tokens.push(token.clone()) }
-    own.tokens = tokens
-    own.definitions = definitions
-    own
+    OccupationRules { definitions, tokens, ..own }
 }
 
 /// Everything but the modifiers themselves.

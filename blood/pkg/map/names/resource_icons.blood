@@ -35,7 +35,7 @@ struct IconRow {
     flag: Option<u32>
 }
 
-pub fn ResourceIcons.nothing() -> ResourceIcons { ResourceIcons { icons: [], withheld: .None, version: 0, states: ResourceStates.new(), recording: 0, world: 0 } }
+pub fn ResourceIcons.nothing() -> ResourceIcons { ResourceIcons { icons: [], withheld: .None, version: first_version(), states: ResourceStates.new(), recording: 0, world: 0 } }
 
 /// Only a state of which something changed is worked out again, and only numbers that changed are put into words again.
 pub fn ResourceIcons.build(mut out: ResourceIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {

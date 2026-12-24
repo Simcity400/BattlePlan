@@ -33,6 +33,10 @@ pub struct NamedLand {
     priv seen: Vec<bool>
     /// By slot or by state the number of the owner.
     priv numbers: Vec<u32>
+    /// The states that are there with their rows, and lists for going over a table.
+    priv listed: Vec<(u64, u32)>
+    priv rows: Vec<u32>
+    priv values: Vec<i64>
     /// Since when the names of states hold.
     priv named_from: Option<map.hour.LastChange>
     /// Why no group has a name.
@@ -103,7 +107,7 @@ priv const OWNER_NAME: map.hour.ByteColumn = map.hour.bytes(.States, "owner_name
 fn NamedLand.nothing() -> NamedLand {
     NamedLand {
         writing: GroundTexts.new(), areas: [], area_of: [], warnings: [], owners: [], marks: [], marks_before: [], touched: [], places: [], provinces: [], areas_before: [], area_before: [], places_before: []
-        provinces_before: [], texts_before: [], pieces: [], looked: [], sorted: [], seen: [], numbers: [], named_from: .None, refusal: .None, told: [], told_before: [], is_changed: false, is_renamed: false
+        provinces_before: [], texts_before: [], pieces: [], looked: [], sorted: [], seen: [], numbers: [], listed: [], rows: [], values: [], named_from: .None, refusal: .None, told: [], told_before: [], is_changed: false, is_renamed: false
     }
 }
 
@@ -255,19 +259,19 @@ priv fn facts_of(text: Result<str, str>) -> Vec<u8> {
 priv fn NamedLand.read_states(mut land: NamedLand, source: NameSource) fails { map.hour.Withheld } {
     let provinces = core_table(source.hour, .Provinces)?
     let states = core_table(source.hour, .States)?
-    let (room, values): (Vec<u32>, Vec<i64>) = ([], [])
-    let there: Vec<(u64, u32)> = []
-    for row in states.there(mut room) { there.push((states.key(row.to_u64()).low, row)) }
-    there.sort()
+    land.listed.clear()
+    for row in states.there(mut land.rows) { land.listed.push((states.key(row.to_u64()).low, row)) }
+    land.listed.sort()
     land.numbers.clear()
-    for at in 0..there.len() {
-        land.seat(at, there[at].0)
-        land.number(there[at].0, at.to_u32() + 1)
+    for at in 0..land.listed.len() {
+        let state = land.listed[at].0
+        land.seat(at, state)
+        land.number(state, at.to_u32() + 1)
     }
-    land.owners.truncate(there.len())
+    land.owners.truncate(land.listed.len())
     blank(mut land.marks, source.letters.kinds.len(), 0u32)
-    let rows = provinces.there(mut room)
-    let state_of = provinces.numbers(STATE_OF)?.of_rows(rows, 0, mut values)
+    let rows = provinces.there(mut land.rows)
+    let state_of = provinces.numbers(STATE_OF)?.of_rows(rows, 0, mut land.values)
     for at in 0..rows.len() {
         let (province, state) = (provinces.key(rows[at].to_u64()).low, state_of[at].to_u32().to_u64())
         if state != 0 && state < land.numbers.len() && source.letters.is_defined(province) { land.marks[province] = land.numbers[state] }
@@ -278,19 +282,20 @@ priv fn NamedLand.read_states(mut land: NamedLand, source: NameSource) fails { m
     let are_known = since is .Some(_) && since == land.named_from
     let (customs, given) = (states.bytes(CUSTOM_NAME)?, states.bytes(OWNER_NAME)?)
     let (one, other): (Vec<u8>, Vec<u8>) = ([], [])
-    for at in 0..there.len() {
+    for at in 0..land.listed.len() {
         if land.owners[at].count == 0 {
             land.owners[at].version = 0
             continue
         }
         if are_known && land.owners[at].version != 0 { continue }
-        let custom = customs.value(there[at].1.to_u64(), mut one) ?? []
-        let owner = given.value(there[at].1.to_u64(), mut other) ?? []
+        let (state, row) = (land.listed[at].0, land.listed[at].1.to_u64())
+        let custom = customs.value(row, mut one) ?? []
+        let owner = given.value(row, mut other) ?? []
         let facts = custom.to_vec()
         facts.push(0)
         facts.push_bytes(owner)
         if land.owners[at].version != 0 && land.owners[at].facts == facts { continue }
-        land.call(at, "state ${there[at].0}", state_text(source.basis, there[at].0.to_u32(), custom, owner), false, 1)
+        land.call(at, "state $state", state_text(source.basis, state.to_u32(), custom, owner), false, 1)
         land.owners[at].facts = facts
     }
     land.named_from = since
