@@ -47,7 +47,7 @@ python tools/blood.py test pkg/ui pkg/draw/shapes pkg/glyph/hint pkg/window
 
 THE COST (cost.py, both sides in turn on one Boat machine; thread time in ns of one turn, quickest and slowest of 2 x 5 rounds)
     see [cost] in X2.toml. No part is slower than the Rust app once it runs. The very first drawing of 40 buttons is: 1.25 ms against 1.09 ms,
-    measured once in the last run (1.16 to 1.96 against 1.09 to 2.48 in the runs before), because the letters are drawn then. Ten times as fast: menus that are open, the pointer, typing in short texts, and
+    measured once in the last run (1.51 to 1.96 against 1.16 to 2.48 in three runs before), because the letters are drawn then. Ten times as fast: menus that are open, the pointer, typing in short texts, and
     widgets that did not change for a reader. Not ten times: a page that is laid out anew (3.2 to 3.3), a widget that did change for a reader (3.1
     to 7.1), buttons (4.7), a text of 2,000 letters (6.8)
 
