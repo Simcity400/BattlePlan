@@ -331,6 +331,11 @@ pub fn Out.glass_surface(mut out: Out, key: Key, rect: Rect, material: draw.styl
 // Hits and spoken nodes.
 
 /// A box that can be hit. Later ones lie above earlier ones.
+/// Marks that were made elsewhere, as one mark of this sheet, in the slot and the clip that are selected here.
+pub fn Out.given(mut out: Out, key: Key, marks: [Mark]) {
+    begin_shape(mut out, key)
+    for m in marks { push_mark(mut out, m) }
+}
 pub fn Out.hit(mut out: Out, key: Key, rect: Rect, move act: draw.acts.Act) { out.moving_hit(key, still(rect), move act) }
 pub fn Out.moving_hit(mut out: Out, key: Key, rect: Tween<Rect>, move act: draw.acts.Act) {
     if !(rect.from.is_finite() && rect.to.is_finite()) { return }

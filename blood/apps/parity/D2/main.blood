@@ -1,0 +1,50 @@
+/// `parity_d2 TAPE.. [--whole] [--check] [--agree] [--out FOLDER]`: plays tapes of the Rust renderer and compares each picture.
+/// `--whole` draws every picture whole, not only what changed. `--check` also draws each one anew and compares it with the kept
+/// one. `--agree` also reads back what the card holds of each sheet. `--out` writes pictures that differ.
+/// WGPU_ADAPTER_NAME names a part of the card's name; without it the best one is taken.
+namespace parity_d2
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let ask = Asked {}
+    let tapes: Vec<str> = []
+    let args = std.os.args()
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--whole" => ask.whole = true
+            "--check" => ask.check = true
+            "--agree" => ask.agree = true
+            "--out" => { i += 1; ask.out = .Some(args[i].clone()) }
+            _ => tapes.push(args[i].clone())
+        }
+        i += 1
+    }
+    if tapes.is_empty() { std.sys.Stdio.eprintln("parity_d2 TAPE.. [--whole] [--check] [--agree] [--out FOLDER]"); return 2 }
+    let adapter = std.sys.Env.var("WGPU_ADAPTER_NAME") ?? ""
+    let worst: u8 = 0
+    provide { std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fill.Processor, wgpu.Calls, wgpu.Memory, std.Unsafe } {
+        for tape in tapes {
+            let code: u8 = try { play_file(tape, wgpu.CardAsk { adapter: adapter.clone() }, ask)? } catch {
+                wgpu.CardFault { why, .. } => complain(tape, why)
+                draw.card.Refused { why } => complain(tape, why)
+                std.sys.IoError { path, .. } => complain(tape, "$path could not be read or written")
+            }
+            worst = std.num.max(worst, code)
+        }
+    }
+    worst
+}
+priv fn complain(tape: str, why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$tape: $why")
+    2
+}
+priv fn play_file(path: str, ask: wgpu.CardAsk, how: Asked) -> u8 needs { Playing, glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, draw.card.Refused, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let player = Player.open(ask)?
+    defer Player.close(move player)
+    let tally = Tally {}
+    play(mut player, bytes, how, mut tally)?
+    let share = if tally.pixels == 0 { 0 } else { tally.drawn * 1000 / tally.pixels }
+    std.sys.Stdio.write_out("$path on ${player.card.name}: ${tally.frames} pictures, ${tally.pixels} pixels, ${tally.wrong} pictures differ from Rust's, ${tally.kept_wrong} from one drawn anew, ${tally.lists_wrong} lists differ; ${share / 10}.${share % 10} percent of the pixels were drawn, ${tally.still} pictures needed nothing\n")?
+    if tally.wrong + tally.kept_wrong + tally.lists_wrong == 0 { 0 } else { 1 }
+}

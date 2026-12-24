@@ -1,0 +1,96 @@
+/// Sheets of ours that show what a sheet of the Rust app shows. They are built through `Out` like any other, in parts of a
+/// few marks, so that they tell by themselves what changed.
+namespace parity_d2
+
+/// What the Rust renderer holds of one sheet.
+pub struct Mirror {
+    pub renderer: u32
+    pub index: u32
+    pub band: u32
+    pub marks: Vec<draw.marks.Mark>
+    pub order: Vec<u32>
+    pub slots: Vec<draw.marks.Slot>
+    pub clips: Vec<draw.marks.Rect>
+    pub fraction: f32
+    pub opacity: f32
+    pub placement: draw.card.Placement
+    pub id: draw.card.SheetId
+    pub sheet: draw.marks.Sheet
+    pub is_new: bool
+}
+
+/// Takes over a change of the marks, the order, the slots, the clips and the look.
+pub fn Mirror.take(mut m: Mirror, mut line: Line) {
+    if line.maybe() is .Some(len) { fit_list(mut m.marks, len, draw.marks.Mark {}) }
+    for run in line.runs() { for i in run.first..run.first + run.count { m.marks[i.to_u64()] = line.mark() } }
+    if line.maybe() is .Some(len) { fit_list(mut m.order, len, 0u32) }
+    for run in line.runs() { for i in run.first..run.first + run.count { m.order[i.to_u64()] = line.u32() } }
+    if line.maybe() is .Some(len) { fit_list(mut m.slots, len, draw.marks.Slot {}) }
+    for run in line.runs() { for i in run.first..run.first + run.count { m.slots[i.to_u64()] = line.slot() } }
+    if line.yes() {
+        m.clips.clear()
+        for _ in 0..line.u32() { m.clips.push(line.rect()) }
+    }
+    if line.yes() {
+        m.fraction = line.f32()
+        m.opacity = line.f32()
+    }
+    m.is_new = true
+}
+priv fn fit_list<T: std.Copy>(mut list: Vec<T>, len: u32, with: T) {
+    list.truncate(len.to_u64())
+    while list.len() < len.to_u64() { list.push(with.clone()) }
+}
+
+priv fn slot_key(i: u64) -> draw.marks.Key { draw.marks.Key { bits: 1 << 40 | i } }
+/// So many marks at most go into one part.
+priv const PART: u64 = 6
+
+/// Builds our sheet anew. `letters` leads from the Rust app's numbers of letters to ours.
+pub fn Mirror.build(mut m: Mirror, letters: [u32]) {
+    m.is_new = false
+    for i in 1..m.slots.len() {
+        let s = m.slots[i]
+        let at = draw.marks.Transform { translate: draw.marks.Point { x: s.translate[0], y: s.translate[1] }, scale: draw.marks.Point { x: s.scale[0], y: s.scale[1] }, opacity: s.opacity }
+        if s.parent != 0 { let _ = m.sheet.out.ride(slot_key(i), slot_key(s.parent.to_u64()), at) } else { let _ = m.sheet.out.slot(slot_key(i), at) }
+    }
+    let drawn = [m.marks[o.to_u64()] for o in m.order if o != 0]
+    for mark in mut drawn { if mark.kind == draw.marks.GLYPH { mark.color2 = letters[mark.color2.to_u64()] } }
+    // Where in its slot a part stands says which one it is, so that a change in one slot leaves the others alone.
+    let count: Map<u16, u64> = Map.new()
+    let i: u64 = 0
+    while i < drawn.len() {
+        let end = i + 1
+        while end < drawn.len() && end - i < PART && drawn[end].slot == drawn[i].slot && drawn[end].clip == drawn[i].clip { end += 1 }
+        let slot = drawn[i].slot
+        let nth = count.lookup(slot) ?? 0
+        count.insert(slot, nth + 1)
+        let _ = if slot == 0 { m.sheet.out.set_slot(draw.marks.SlotId.NONE); draw.marks.SlotId.NONE } else { m.sheet.out.select_slot(slot_key(slot.to_u64())) }
+        let clip = drawn[i].clip.to_u64()
+        let key = draw.marks.Key { bits: 1 << 50 | slot.to_u64() << 24 | nth }
+        let digest = draw.marks.Digest.new()
+        for mark in drawn[i..end] { feed(mut digest, mark) }
+        if clip > 0 && clip <= m.clips.len() { m.sheet.out.set_clip(m.sheet.out.clip(m.clips[clip - 1])) } else { m.sheet.out.set_clip(draw.marks.ClipId.SHEET) }
+        m.sheet.out.part(key, digest.stamp()) { out => out.given(key.child(1u8), drawn[i..end]) }
+        i = end
+    }
+    m.sheet.settle(draw.marks.Fades.NONE)
+    for i in 1..m.slots.len() {
+        let s = m.slots[i]
+        let _ = m.sheet.set_nudge(slot_key(i), draw.marks.Nudge { by: s.nudge, shade: s.shade, tint: s.tint })
+        let _ = m.sheet.set_wave(slot_key(i), s.wave())
+    }
+    m.sheet.set_fraction(m.fraction)
+    m.sheet.set_opacity(m.opacity)
+}
+priv fn feed(mut digest: draw.marks.Digest, m: draw.marks.Mark) {
+    for i in 0..4 {
+        digest.f32(m.a[i])
+        digest.f32(m.f[i])
+        digest.f32(m.b[i])
+    }
+    digest.u32(m.color)
+    digest.u32(m.color2)
+    digest.u8(m.kind)
+    digest.u8(m.flags)
+}

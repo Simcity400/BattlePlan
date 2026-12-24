@@ -112,16 +112,18 @@ pub fn Picture.bytes(picture: Picture) -> u64 {
 }
 /// The blurred ground, for the glass of another picture to show. It changes when `draw` does.
 pub fn Picture.behind_glass(picture: Picture, store: Store) -> wgpu.TextureView { picture.ground.blurred(store.tools) }
+/// What the last `draw` drew again: boxes of which no two share a pixel.
+pub fn Picture.areas(picture: Picture) -> [draw.Area] { picture.desk.areas }
 /// The next `draw` draws all of it, as if it had never been drawn.
 pub fn Picture.forget(mut picture: Picture) { picture.is_drawn = false }
 
 /// Draws what changed since the last time into the picture and answers whether anything did. `others` draws the steps that
 /// are not sheets, into `Frame.areas` of `Frame.target`. All sheets have been told to the store before.
-pub fn Picture.draw(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: Store, with: Drawing, steps: [Step], news: [News], others: (u32, mut draw.Frame) -> () from { others } fails E) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
+pub fn Picture.draw(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: Store, with: Drawing, steps: [Step], news: [News], others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
     let desk = std.mem.replace(mut picture.desk, PictureDesk {})
     let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, with.ground, with.glass && with.behind is .None && shows_ground(store, steps), picture.target.width, picture.target.height)?
     let look = picture.new_look(store, with, steps)
-    let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || with.behind != picture.behind || picture.has_other_look(look)
+    let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || with.behind != picture.behind || picture.looks_other(look)
     if ground_changed || with.behind != picture.behind {
         picture.behind = with.behind
         picture.ground_line.group = .None
@@ -147,11 +149,11 @@ pub fn Picture.draw(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, 
     picture.make_groups(card, mut ring, mut frame, store)?
     frame.turn_to(picture.target, desk.areas)
     frame.paint(card) { mut pass => picture.ground.draw(store.tools, mut pass, desk.areas) }
-    picture.draw_steps(card, mut frame, store, steps, mut desk, others)?
+    picture.draw_steps(card, mut ring, mut frame, store, steps, mut desk, others)?
     picture.desk = move desk
     true
 }
-priv fn Picture.draw_steps(mut picture: Picture, card: wgpu.Card, mut frame: draw.Frame, store: Store, steps: [Step], mut desk: PictureDesk, others: (u32, mut draw.Frame) -> () from { others } fails E) needs { wgpu.Gpu } fails E {
+priv fn Picture.draw_steps(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, store: Store, steps: [Step], mut desk: PictureDesk, others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) needs { wgpu.Gpu } fails E {
     let (i, line): (u64, Option<u64>) = (0, .None)
     while i < steps.len() {
         let end = i + 1
@@ -164,7 +166,7 @@ priv fn Picture.draw_steps(mut picture: Picture, card: wgpu.Card, mut frame: dra
             for a in desk.areas { if a.meets(area) { desk.cut.push(a.cut(area)) } }
             if !desk.cut.is_empty() {
                 frame.turn_to(picture.target, desk.cut)
-                others(number, mut frame)?
+                others(number, card, mut ring, mut frame)?
             }
         } else {
             while end < steps.len() && steps[end] is .Sheet { .. } { end += 1 }
@@ -175,6 +177,8 @@ priv fn Picture.draw_steps(mut picture: Picture, card: wgpu.Card, mut frame: dra
 }
 
 priv fn Picture.has_other_look(picture: Picture, look: Look) -> bool { if picture.look is .Some(held) { held != look } else { true } }
+/// The same but for the clock, which changes only what ticks.
+priv fn Picture.looks_other(picture: Picture, look: Look) -> bool { if picture.look is .Some(held) { held != Look { clock: held.clock, ..look } } else { true } }
 priv fn Picture.new_look(picture: Picture, store: Store, with: Drawing, steps: [Step]) -> Look {
     let is_ticking = false
     for step in steps { if step is .Sheet { id, .. } && store.find(id) is .Some(h) && store.held[h].has_ticking { is_ticking = true } }
@@ -492,7 +496,7 @@ pub fn Picture.show(picture: Picture, card: wgpu.Card, mut frame: draw.Frame, wi
 pub struct Wrong { pub pixels: u64, pub first: [u32; 2], pub most: u8 }
 /// Draws everything once more into a new picture and compares the two. For test runs: it waits for the card twice. The frame
 /// that drew the picture has been sent.
-pub fn Picture.check(picture: Picture, mut card: wgpu.Card, mut ring: wgpu.Ring, mut store: Store, with: Drawing, steps: [Step], others: (u32, mut draw.Frame) -> () from { others } fails E) -> Option<Wrong> needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
+pub fn Picture.check(picture: Picture, mut card: wgpu.Card, mut ring: wgpu.Ring, mut store: Store, with: Drawing, steps: [Step], others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) -> Option<Wrong> needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
     let target = picture.target
     let anew = Picture.open(card, store, target.width, target.height)?
     defer Picture.close(move anew)
@@ -502,7 +506,7 @@ pub fn Picture.check(picture: Picture, mut card: wgpu.Card, mut ring: wgpu.Ring,
     let fresh = card.read_texture(anew.target.texture, target.format, target.width, target.height)?
     difference(kept, fresh, target.width)
 }
-priv fn drawn_anew(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut store: Store, with: Drawing, steps: [Step], others: (u32, mut draw.Frame) -> () from { others } fails E) -> draw.Frame needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
+priv fn drawn_anew(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut store: Store, with: Drawing, steps: [Step], others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) -> draw.Frame needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
     let frame = draw.Frame.begin(0)
     errdefer frame.drop(mut ring)
     let _ = picture.draw(card, mut ring, mut frame, mut store, with, steps, [], others)?
