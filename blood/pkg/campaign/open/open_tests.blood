@@ -105,6 +105,13 @@ test "hours that no run read are told as missed, whichever way a dataset is carr
     assert passages(into_the_next(104, 101, false, true)) == "anew; $missed; $missed; $missed; $missed"
 }
 
+test "what a parent cannot hand over is lost for the runs after it as well" {
+    // The parent began with the hour that the load asks for, so it lacks the one before.
+    for way in [facts.all.Carry.Counted, facts.all.Carry.Carried { takes_load_hour: true }, facts.all.Carry.Carried { takes_load_hour: false }] {
+        assert passage(way, into_the_next(100, 100, false, true), 1, directory(0, 100, 200)) is .Anew { lost } && lost
+    }
+}
+
 test "into a run that does not say it goes on passes only what was shown" {
     assert passages(into_the_next(101, 101, false, false)) == "anew; anew; lost; lost; 100 then 101, no seam"
     assert passages(into_the_next(100, 100, true, false)) == "anew; anew; lost; lost; 100 then 101, no seam"
