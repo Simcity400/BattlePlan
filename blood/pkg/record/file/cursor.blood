@@ -19,6 +19,55 @@ pub fn Cursor.remaining(c: Cursor) -> u64 { c.bytes.len() - c.at }
 @inline
 pub fn Cursor.room_for(c: Cursor, count: u64) -> u64 { std.num.min(count, c.remaining()) }
 
+/// Varints that were read in one go, up to the first that cannot be.
+struct Varints { read: Vec<u64>, refused: Option<Refused> }
+
+/// Reads `count` varints, of which each takes a byte or more. Most take one, and those are read eight at a time.
+@overflow(wrap)
+fn Cursor.varints(mut passed: Cursor, count: u64) -> Varints {
+    let out = Vec.filled(std.num.min(count, passed.remaining()), 0u64)
+    // A cursor of its own can stay in the processor's registers.
+    let c = passed
+    let next: u64 = 0
+    while next + 8 <= out.len() && c.at + 8 <= c.bytes.len() {
+        let word = std.bytes.load_u64_le(c.bytes, c.at)
+        for i in 0..8u64 { out[next + i] = word >> (8 * i) & 0x7f }
+        let short = (word & 0x8080_8080_8080_8080).trailing_zeros() / 8
+        next += short
+        c.at += short
+        if short == 8 { continue }
+        let longer = try c.varint()
+        match longer {
+            .Ok(number) => out[next] = number
+            .Err(refused) => return Varints.up_to(out, next, refused.clone())
+        }
+        next += 1
+    }
+    while next < count {
+        let number = try c.varint()
+        match number {
+            .Ok(own) => out[next] = own
+            .Err(refused) => return Varints.up_to(out, next, refused.clone())
+        }
+        next += 1
+    }
+    passed.at = c.at
+    Varints { read: out, refused: .None }
+}
+
+@cold
+priv fn Varints.up_to(move read: Vec<u64>, count: u64, move refused: Refused) -> Varints {
+    read.truncate(count)
+    Varints { read, refused: .Some(refused) }
+}
+
+/// Fails with the refusal, when the numbers do not reach as far as `count`.
+@inline
+fn Varints.reach(varints: Varints, count: u64) fails { Refused } {
+    if varints.read.len() >= count { return }
+    if varints.refused is .Some(why) { fail why.clone() }
+}
+
 /// Refuses bytes left over after the last field of `what`.
 pub fn Cursor.finish(c: Cursor, what: str) fails { Refused } {
     if c.remaining() > 0 { fail damaged(what, "has ${c.remaining()} bytes after its end") }

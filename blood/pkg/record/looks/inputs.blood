@@ -1,0 +1,248 @@
+/// Reads the columns that the looks are made of, each epoch once, on all threads.
+namespace record.looks
+
+/// What is held of a column's cells.
+@derive(Copy, Eq)
+enum Keep {
+    /// All of it, in the steps it is stored in.
+    Numbers
+    /// Only whether there is a value.
+    Presence
+    /// The same for a nested value that says itself whether it is there.
+    Nested
+    Texts
+    /// What a battle's member holds of its own (`LandCombatDivisionRow.own`): its five stats as eight-byte numbers, when it has them.
+    MemberValues
+    /// Both sides of a land battle, as `SIDE_PARTS` columns.
+    Sides
+    /// Both sides of a naval battle, as their countries.
+    Countries
+    /// A column of a division's supply as the crate that it says. Nearly every exact number is another one, so they are never held.
+    Crate { exact: bool }
+}
+
+@derive(Copy)
+struct Input { column: record.file.Column, step: i64, keep: Keep }
+
+/// A column by its name. A name that the table does not have does not build.
+fn input(table: record.tables.Table, name: str, keep: Keep) -> Input {
+    let columns = table.columns()
+    let at: u64 = 0
+    while columns[at].name != name { at += 1 }
+    Input { column: record.file.Column { table: .Recorded(table.id()), field: .Value(at.to_u16()) }, step: if columns[at].step is .Some(step) { step.raw } else { 1 }, keep }
+}
+
+/// How many columns come of an input.
+fn Keep.parts(keep: Keep) -> u64 { if keep == .Sides { SIDE_PARTS } else { 1 } }
+
+priv struct Epoch { input: u64, place: record.file.EpochPlace }
+
+/// A part of an input over one epoch.
+priv struct Read { column: u64, first: i32, last: i32, stretch: Result<Stretch, str> }
+
+/// The epochs of some inputs in a run.
+struct Inputs {
+    wanted: Vec<Input>
+    /// Where the columns of each input begin among the held ones, and at the end how many there are.
+    begins: Vec<u64>
+    epochs: Vec<Epoch>
+    /// Hours that no epoch holds, or all of them where the list of epochs cannot be read.
+    unread: Vec<Unread>
+}
+
+fn Inputs.find(on: record.file.Recording, run: u64, wanted: [Input]) -> Inputs needs { record.file.Reading } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    let found = Inputs { wanted: wanted.to_vec(), begins: [0], epochs: [], unread: [] }
+    let unpacker = on.container.unpacker()
+    for i in 0..wanted.len() {
+        found.begins.push(found.begins[i] + wanted[i].keep.parts())
+        // A table or a column that the run does not have has no rows.
+        let .Some(table) = directory.table(wanted[i].column.table) else { continue }
+        let .Some(column) = table.column(wanted[i].column.field) else { continue }
+        let places = try on.container.every_epoch(column, mut unpacker)
+        match move places {
+            .Ok(all) => {
+                found.name_gaps(directory, wanted[i].column, all)
+                for place in move all { found.epochs.push(Epoch { input: i, place }) }
+            }
+            .Err(why) => found.refuse(directory.first, directory.through, why.text())
+        }
+    }
+    unpacker.close()
+    found
+}
+
+fn Inputs.refuse(mut found: Inputs, first: i32, last: i32, why: str) { add_unread(mut found.unread, Unread { first, last, why: why.clone() }) }
+
+fn add_unread(mut unread: Vec<Unread>, hours: Unread) { if !unread.contains(hours) { unread.push(hours.clone()) } }
+
+/// Refuses the hours of the run that no epoch holds.
+priv fn Inputs.name_gaps(mut found: Inputs, directory: record.file.RunDirectory, column: record.file.Column, places: [record.file.EpochPlace]) {
+    let next = directory.first.to_i64()
+    let why = "no epoch of ${table_name(column.table)} holds the hour"
+    for place in places {
+        if place.entry.first.to_i64() > next { found.refuse(next.to_i32(), place.entry.first - 1, why) }
+        next = std.num.max(next, place.entry.last.to_i64() + 1)
+    }
+    if next <= directory.through.to_i64() { found.refuse(next.to_i32(), directory.through, why) }
+}
+
+fn table_name(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "a table" } }
+
+/// About so many changes are held at a time. A longer run is worked through in several spans of hours, so that what this takes for a moment
+/// does not grow with the campaign.
+priv const CHANGES_AT_ONCE: u64 = 1_500_000
+
+/// The spans of a run, one behind the other. An epoch that reaches from one into the next is read for both.
+fn Inputs.spans(found: Inputs, first: i32, through: i32) -> Vec<(i32, i32)> { spans_of([(epoch.place.entry.last, epoch.place.entry.changes) for epoch in found.epochs], first, through) }
+
+/// `ends` says for every epoch its last hour and how many changes it holds.
+fn spans_of(move ends: Vec<(i32, u32)>, first: i32, through: i32) -> Vec<(i32, i32)> {
+    ends.sort_by { a, b => a.0.cmp(b.0) }
+    let (spans, from, held): (Vec<(i32, i32)>, i32, u64) = ([], first, 0)
+    for (last, changes) in ends {
+        held += changes.to_u64()
+        if held < CHANGES_AT_ONCE || last < from || last >= through { continue }
+        spans.push((from, last))
+        from = last + 1
+        held = 0
+    }
+    spans.push((from, through))
+    spans
+}
+
+/// The columns over the hours `from..=to`, the parts of an input that is divided one after the other. What cannot be read is refused.
+fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
+    let held: Vec<Held> = []
+    for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { held.push(Held { stretches: [], step: if found.wanted[i].keep is .Crate { .. } { 1 } else { found.wanted[i].step } }) } }
+    let due: Vec<u32> = []
+    let places: Vec<record.file.EpochPlace> = []
+    for i in 0..found.epochs.len() {
+        let entry = found.epochs[i].place.entry
+        if entry.first > to || entry.last < from { continue }
+        due.push(i.to_u32())
+        places.push(found.epochs[i].place.clone())
+    }
+    let jobs = record.file.by_section(places)
+    let next = std.sync.Atomic.new(0u64)
+    let read = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), record.file.READERS)) { _worker => read_jobs(container, found, rules, due, jobs, next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    let all: Vec<Read> = []
+    for own in move read { for one in move own { all.push(one) } }
+    all.sort_by { a, b => a.column.cmp(b.column).then(a.first.cmp(b.first)).then(a.last.cmp(b.last)) }
+    for one in move all {
+        let Read { column, first, last, stretch } = move one
+        match move stretch {
+            .Ok(whole) => held[column].stretches.push(whole)
+            .Err(why) => {
+                // The rows are unknown there, and the hours are refused.
+                held[column].stretches.push(Stretch { first, last, rows: [], from: [], bytes: [], texts: Texts.nothing() })
+                found.refuse(first, last, why)
+            }
+        }
+    }
+    held
+}
+
+/// Takes one job after the other until none is left.
+priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules, due: Vec<u32>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>) -> Vec<Read> needs { record.file.Reading } {
+    let walker = container.walker()
+    defer walker.close()
+    let (room, sides) = (Room.new(), SidesHeard.new())
+    let out: Vec<Read> = []
+    let largest: u64 = 0
+    loop {
+        let at = next.fetch_add(1, .Relaxed)
+        if at >= jobs.len() { return out }
+        // The jobs grow smaller and what is held more: what larger ones asked for goes back.
+        let weight: u64 = 0
+        for number in jobs[at] { weight = std.num.max(weight, found.epochs[due[number.to_u64()].to_u64()].place.entry.changes.to_u64()) }
+        if 2 * weight < largest {
+            largest = weight
+            walker.let_go()
+            room = Room.new()
+            sides = SidesHeard.new()
+        }
+        largest = std.num.max(largest, weight)
+        for number in jobs[at] {
+            let epoch: view Epoch = found.epochs[due[number.to_u64()].to_u64()]
+            let wanted = found.wanted[epoch.input]
+            let (first, last) = (epoch.place.entry.first, epoch.place.entry.last)
+            let made = try read_epoch(container, epoch.place, wanted, rules, mut walker, mut room, mut sides)
+            match move made {
+                .Ok(parts) => {
+                    let part: u64 = 0
+                    for stretch in move parts {
+                        out.push(Read { column: found.begins[epoch.input] + part, first, last, stretch: .Ok(stretch) })
+                        part += 1
+                    }
+                }
+                .Err(why) => for part in 0..wanted.keep.parts() { out.push(Read { column: found.begins[epoch.input] + part, first, last, stretch: .Err(why.text()) }) }
+            }
+        }
+    }
+}
+
+priv fn read_epoch(container: record.file.Container, place: record.file.EpochPlace, wanted: Input, rules: Rules, mut walker: record.file.Walker, mut room: Room, mut sides: SidesHeard) -> Vec<Stretch> needs { record.file.Reading } fails { record.file.Refused } {
+    if wanted.keep == .Sides {
+        sides.begin(place.entry.first, place.entry.last)
+        walker.tell(container, place, record.file.EVERY_CHUNK, mut sides)?
+        return sides.stretches(mut room)?
+    }
+    if wanted.keep == .Countries {
+        let heard = CountriesHeard.over(place.entry.first, place.entry.last)
+        walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
+        return heard.stretches(mut room)?
+    }
+    if wanted.keep is .Crate { exact } {
+        let heard = CrateHeard { trace: record.file.Trace.over(place.entry.first, place.entry.last), now: [], rules, step: wanted.step, exact }
+        walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
+        return [room.lay_out(heard.trace, .Numbers)?]
+    }
+    walker.walk(container, place, record.file.EVERY_CHUNK)?
+    [room.lay_out(walker.trace, wanted.keep)?]
+}
+
+/// A trace row by row, with as much of its cells as the input keeps.
+fn Room.lay_out(mut room: Room, trace: record.file.Trace, keep: Keep) -> Stretch fails { record.file.Refused } {
+    let is_text = keep == .Nested || keep == .Texts || keep == .MemberValues
+    if is_text != (trace.kind == .Bytes) { fail record.file.damaged("a column", "holds something else than its table says") }
+    room.cells.clear()
+    let texts = Texts.nothing()
+    for at in 0..trace.cells.len() {
+        let cell = Cell { state: trace.cells.states[at], number: if trace.cells.states[at].carries() { trace.cells.numbers[at] } else { 0 } }
+        if cell.state == .Value {
+            match keep {
+                .Presence => cell.number = 0
+                .Nested => {
+                    let bytes = trace.cells.bytes(at)
+                    // An `Option`: its first byte says whether something follows.
+                    cell = if !bytes.is_empty() && bytes[0] == 1 { Cell { state: .Value, number: 0 } } else { Cell { state: .Missing, number: 0 } }
+                }
+                .Texts => {
+                    texts.heap.push_bytes(trace.cells.bytes(at))
+                    texts.ends.push(texts.heap.len().to_u32())
+                    cell.number = texts.ends.len().to_i64() - 1
+                }
+                .MemberValues => {
+                    let own = member_values(trace.cells.bytes(at)) catch { record.Invalid { why } => fail record.file.damaged("a battle member's own values", why) }
+                    if own is .Some(stats) {
+                        for stat in stats { texts.heap.push_u64_le(stat.to_u64()) }
+                        texts.ends.push(texts.heap.len().to_u32())
+                        cell.number = texts.ends.len().to_i64() - 1
+                    } else { cell = Cell { state: .Missing, number: 0 } }
+                }
+                _ => ()
+            }
+        }
+        room.cells.push(cell)
+    }
+    room.stretch(trace, move texts)?
+}
+
+priv fn member_values(bytes: [u8]) -> Option<[i64; 5]> fails { record.Invalid } {
+    let at: u64 = 0
+    let own: Option<record.tables.domains.land.LandCombatMemberValues> = record.rows.Value.take(bytes, mut at)?
+    if at != bytes.len() { fail record.Invalid { why: "trailing nested row bytes" } }
+    if own is .Some(values) { .Some(values.stat_values) } else { .None }
+}

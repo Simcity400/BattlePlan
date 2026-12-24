@@ -192,9 +192,12 @@ pub fn Plane.append(mut plane: Plane, more: Plane) fails { Refused } {
 }
 
 /// Keeps only the hours in which this plane and another one both stay as they are.
-pub fn Plane.meet(mut plane: Plane, other: Plane) {
-    plane.since = std.num.max(plane.since, other.since)
-    plane.until = std.num.min(plane.until, other.until)
+pub fn Plane.meet(mut plane: Plane, other: Plane) { plane.stay(other.since, other.until) }
+
+/// Learns that nothing changes from `since` on and before `until` only.
+fn Plane.stay(mut plane: Plane, since: i32, until: i32) {
+    plane.since = std.num.max(plane.since, since)
+    plane.until = std.num.min(plane.until, until)
 }
 
 /// Appends the cell of row `at` of another plane. A row that it does not have is absent.

@@ -29,8 +29,8 @@ pub fn Container.fact(container: Container, name: str, mut unpacker: Unpacker) -
 }
 
 /// `count` bytes of a fact pack from `from` on, or as many as it has there. Of a pack that is stored as it is only these are
-/// read, and nobody compares them with the check of the whole one, as in the Rust app. But the file must still be the one that
-/// was opened: when the recorder writes it anew, other bytes lie there.
+/// read, and nobody compares them with the check of the whole one, as in the Rust app. But the newest revision must still name
+/// the pack there: when the recorder writes the file anew, other bytes may lie in that place while the old revision's end still stands.
 pub fn Container.fact_part(container: Container, name: str, from: u64, count: u64, mut unpacker: Unpacker) -> Option<Fact> needs { Reading } fails { Refused } {
     let .Some(at) = container.root.facts.find_index({ fact => fact.name == name }) else { return .None }
     let (format, extent) = (container.root.facts[at].format, container.root.facts[at].extent)
@@ -39,10 +39,15 @@ pub fn Container.fact_part(container: Container, name: str, from: u64, count: u6
     let held = std.num.min(count, length - start)
     if extent.codec == .Packed && extent.stored == extent.raw && extent.end() <= container.length {
         let bytes = container.raw_bytes(extent.offset + 1 + start, held)?
-        if !container.still_holds() { fail .Superseded { revision: container.root.revision } }
+        if !container.still_names(container.root.facts[at]) { fail .Superseded { revision: container.root.revision } }
         return .Some(Fact { format, bytes })
     }
     let raw = container.section(extent, mut unpacker)?
     let _ = open_section(.Facts, raw)?
     .Some(Fact { format, bytes: raw[1 + start..1 + start + held].to_vec() })
+}
+
+priv fn Container.still_names(container: Container, fact: FactExtent) -> bool needs { std.sys.Fs } {
+    let newest = try { Root.decode(newest_root(container.fd)?.root)? }
+    if move newest is .Ok(root) { root.facts.any({ held => held.name == fact.name && held.extent == fact.extent }) } else { false }
 }

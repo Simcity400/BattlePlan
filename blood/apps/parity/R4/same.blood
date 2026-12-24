@@ -1,0 +1,93 @@
+/// Whether two files differ only in the order of the epochs that share a section. Rust sorts them by kind and column with a sort
+/// that leaves equal ones in any order once there are more than twenty; here the rest of the order is fixed.
+namespace parity_r4
+
+/// The first thing that differs otherwise, or nothing.
+fn where_apart(path: str, other: str) -> str needs { record.file.Reading } {
+    let _ = compare_paths(path, other) catch {
+        Failed { message } => return message
+        why => return why.text()
+    }
+    ""
+}
+
+/// Returns how many sections were compared.
+priv fn compare_paths(path: str, other: str) -> u64 needs { record.file.Reading } fails { record.file.Refused, Failed } {
+    let one = record.file.Container.open(path, .Today)?
+    defer one.close()
+    let two = record.file.Container.open(other, .Today)?
+    defer two.close()
+    let unpacker = one.unpacker()
+    defer unpacker.close()
+    compare_files(one, two, mut unpacker)?
+}
+
+priv fn is_true(holds: bool, what: str) fails { Failed } { if !holds { fail Failed { message: what.clone() } } }
+
+priv fn part_of(container: record.file.Container, section: record.file.SectionRef, mut held: (u64, Vec<u8>), mut unpacker: record.file.Unpacker) -> (Vec<u8>, bool) needs { record.file.Reading } fails { record.file.Refused } {
+    if held.0 != section.extent.offset { held = (section.extent.offset, container.section(section.extent, mut unpacker)?) }
+    let is_bundle = record.file.SectionKind.of(held.1)? == .Bundle
+    if section.slot is .Some(slot) && !is_bundle { (record.file.slice_pack(held.1, slot)?.to_vec(), false) } else { (held.1.clone(), true) }
+}
+
+priv struct Two {
+    one: (u64, Vec<u8>)
+    two: (u64, Vec<u8>)
+    sections: u64
+}
+
+priv fn Two.section(mut held: Two, one: record.file.Container, two: record.file.Container, first: record.file.SectionRef, second: record.file.SectionRef, what: str, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused, Failed } {
+    let (ours, is_whole) = part_of(one, first, mut held.one, mut unpacker)?
+    let (theirs, _) = part_of(two, second, mut held.two, mut unpacker)?
+    is_true(ours == theirs, "$what holds other bytes")?
+    if is_whole { is_true(first.slot == second.slot, "$what stands in another place")? }
+    held.sections += 1
+}
+
+priv fn alone(extent: record.file.Extent) -> record.file.SectionRef { record.file.SectionRef { extent, slot: .None } }
+
+priv fn compare_files(one: record.file.Container, two: record.file.Container, mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading } fails { record.file.Refused, Failed } {
+    let nothing: (u64, Vec<u8>) = (std.u64.MAX, [])
+    let held = Two { one: nothing.clone(), two: nothing, sections: 0 }
+    is_true(one.root.forms == two.root.forms, "the forms")?
+    is_true(one.root.facts.len() == two.root.facts.len() && one.root.named.len() == two.root.named.len() && one.runs.len() == two.runs.len() && one.root.revision == two.root.revision, "the root")?
+    for at in 0..one.root.facts.len() { held.section(one, two, alone(one.root.facts[at].extent), alone(two.root.facts[at].extent), "fact ${one.root.facts[at].name}", mut unpacker)? }
+    for at in 0..one.runs.len() {
+        is_true(one.runs[at].run == two.runs[at].run && one.runs[at].through == two.runs[at].through, "run $at")?
+        let ours = one.run_directory(one.runs[at], mut unpacker)?
+        let theirs = two.run_directory(two.runs[at], mut unpacker)?
+        is_true(ours.tables.len() == theirs.tables.len() && ours.finished == theirs.finished && ours.lexicon.len() == theirs.lexicon.len(), "the tables of run $at")?
+        for word in 0..ours.lexicon.len() { held.section(one, two, alone(ours.lexicon[word]), alone(theirs.lexicon[word]), "words of run $at", mut unpacker)? }
+        for table in 0..ours.tables.len() { compare_tables(one, two, ours.tables[table], theirs.tables[table], "run $at table $table", mut held, mut unpacker)? }
+    }
+    held.sections
+}
+
+priv fn same_entry(one: record.file.EpochEntry, two: record.file.EpochEntry) -> bool { one.first == two.first && one.last == two.last && one.closed == two.closed && one.keys == two.keys && one.changes == two.changes }
+
+priv fn compare_tables(one: record.file.Container, two: record.file.Container, ours: record.file.TableDirectory, theirs: record.file.TableDirectory, what: str, mut held: Two, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused, Failed } {
+    is_true(record.write.same_declaration(ours, theirs) && ours.keys == theirs.keys && ours.standings.len() == theirs.standings.len(), what)?
+    is_true(ours.key_blocks.len() == theirs.key_blocks.len() && ours.log_blocks.len() == theirs.log_blocks.len() && ours.amendments.len() == theirs.amendments.len(), "$what blocks")?
+    for at in 0..ours.key_blocks.len() { held.section(one, two, ours.key_blocks[at].section, theirs.key_blocks[at].section, "$what keys $at", mut unpacker)? }
+    for at in 0..ours.log_blocks.len() { held.section(one, two, ours.log_blocks[at].section, theirs.log_blocks[at].section, "$what log $at", mut unpacker)? }
+    for at in 0..ours.amendments.len() { held.section(one, two, alone(ours.amendments[at].extent), alone(theirs.amendments[at].extent), "$what amendments $at", mut unpacker)? }
+    for column in 0..ours.columns.len() {
+        let years = ours.columns[column].years.len()
+        is_true(years == theirs.columns[column].years.len(), "$what column $column years")?
+        for year in 0..=years {
+            let first = one.epochs_written(ours.columns[column], year, years, mut unpacker)?
+            let second = two.epochs_written(theirs.columns[column], year, years, mut unpacker)?
+            is_true(first.entries.len() == second.entries.len(), "$what column $column year $year epochs")?
+            for at in 0..first.entries.len() {
+                is_true(same_entry(first.entries[at], second.entries[at]), "$what column $column epoch $at")?
+                let parts = first.parts_of(first.entries[at])
+                let others = second.parts_of(second.entries[at])
+                is_true(parts.len() == others.len(), "$what column $column epoch $at parts")?
+                for part in 0..parts.len() {
+                    is_true(parts[part].after == others[part].after && parts[part].through == others[part].through && parts[part].changes == others[part].changes, "$what column $column epoch $at part $part")?
+                    held.section(one, two, parts[part].section, others[part].section, "$what column $column epoch $at part $part", mut unpacker)?
+                }
+            }
+        }
+    }
+}

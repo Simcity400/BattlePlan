@@ -1,0 +1,50 @@
+Unit X1: pkg/wgpu, libs/wgpu-native (wgpu 30.0.1 behind the C interface, eleven patches)
+commit       5fb196b6a7 on blood/X1, with blood/D2 at 5d3dd96311 and in it t3/rewrite-repo-in-blood-1 at 002e9c5246 merged.
+             Behind it this file and one more merge of the joined branch (7f848efca4), which changes nothing of pkg/wgpu, its library or
+             the comparison. Its programs passed again on the RTX 5090 with Vulkan (178 checks) and Direct3D 12 (160, --quick) and on Mesa.
+reference    19f46a0997, whose Cargo.lock pins wgpu 30.0.1 and naga 30.0.2
+compiler     the pin of blood/toolchain/pin.toml, release, FRESH=1, for an old processor.
+             Our patched one: the whole tree checks, and its programs pass on the RTX 5090 with Vulkan (168 checks, --quick).
+
+COMPARED (the command is in X1.toml; one run for each card and backend, the last line of each is ALL PASS)
+                                      jobs   differ   checks
+RTX 5090, Vulkan                       329        0      178
+RTX 5090, Direct3D 12                  329        0      170
+AMD Radeon, Vulkan                     329        0      172
+AMD Radeon, Direct3D 12                329        0      170
+llvmpipe (Mesa 25.2.8, Ubuntu 24.04)   329        0      160
+Of a run's 329 jobs Rust draws 250 to 253 and refuses the rest; ours draws the same bytes (453,888 to 462,080) and refuses the same
+jobs in the same words, but for the name of the function. The same with BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1. The jobs that are
+drawn run twice more with Rust's shaders as finished SPIR-V, handed to the driver as they are and translated: 0 differ, but for five
+shaders that naga cannot read again (X1.toml).
+Pictures: four captured frames of the map from the captured WGSL, three of them from SPIR-V of our own, handed over and translated:
+0 of 11,059,200 bytes differ in each, against the Rust program on the same card. With Vulkan on the RTX 5090 they are the files of the
+unmodified viewer.
+Also equal: the card taken from 147 lists, under ten environments, and under five where Vulkan has no driver, there for a window as
+well; its words, limits and memory; what a window offers, and what it answers after its size changed and after it is gone; what the
+user is told then, with wgpu's last errors; the store of pipelines (Rust's saved store is taken again and holds our pipelines), 247
+words, 444 numbers of C records and all 104 functions against the headers, the block sizes of 63 formats.
+Ours alone, on every card: the card goes while a window is resized, before a picture is drawn, inside its pass, after it was sent and
+after it was shown: every call says so and the same window shows the pictures of a new card. Window, surface or card close while a
+picture is out, a second picture or another size is asked for meanwhile, pictures go back unseen: refused or done, never the end.
+None of 47,732 saved stores with one wrong bit, of 12 with a page of zeroes and of 9 with another end is taken up (RTX 5090; AMD
+32,264, 8 and 9). AMD's driver for Direct3D 12 is still loaded after its device has gone. Nine kinds of released handle are named.
+python blood/apps/parity/Z5/run.py ... : ALL PASS, 318 checks, with this binding. On Mesa `z5 known, ring, reach, faults, rules` pass.
+blood/D2's comparison with this binding and wgpu 30.0.1 (RTX 5090, Vulkan, its kept tapes): ALL PASS, 4,286 pictures, 0 differ from Rust's.
+
+WRONG VALUES
+157: 117 of the first round, 22 of the reviewer, 7 of the repair in pkg/wgpu and 7 in the library, each behind a word of the
+environment, and 4 in copies of the source. All found on 5fb196b6a7: 141 on Boat (Wine on Mesa's driver,
+x1-work/repair/wrongboat.py), 12 that need a real card or Direct3D 12 here (x1-work/wrong5.py), 4 by abi.py and numbers.py.
+
+TESTS
+pkg/wgpu has no tests of its own: one needs the library at link time. Its pure parts are asked by `x1 choose`, `x1 window`,
+`x1 formats` and `z5 ring`. python tools/blood.py refused wgpu: 5 wrong declarations are refused, each for its own reason.
+blood/D2's `z5 ring` holds its new way of taking pieces back.
+Every public function is reached by x1, z5 or pkg/shade.
+check: ok with both compilers. lint of pkg/wgpu: only the advice that C's records are large; apps/parity/X1 and Z5: nothing.
+python tools/check-comments.py --against t3/rewrite-repo-in-blood-1: nothing.
+
+On Linux ours runs natively, the oracle's jobs run through Wine on the same driver, and its card and memory natively.
+Not reached by any case: a picture that the driver gives while the card is found lost in the same call (Surface.acquire gives it back).
+speed: not timed.

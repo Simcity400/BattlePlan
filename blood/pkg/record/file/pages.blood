@@ -3,8 +3,15 @@ namespace record.file
 
 /// The directory of one run, brought up to date with its pages.
 pub fn Container.run_directory(container: Container, run: RunRef, mut unpacker: Unpacker) -> RunDirectory needs { Reading } fails { Refused } {
+    let room: Vec<u8> = []
+    container.run_directory_in(run, mut unpacker, mut room)?
+}
+
+/// The same for whoever reads one after another. `room` only grows.
+fn Container.run_directory_in(container: Container, run: RunRef, mut unpacker: Unpacker, mut room: Vec<u8>) -> RunDirectory needs { Reading } fails { Refused } {
     let .Some(extent) = run.directory else { fail damaged("the root", "names run ${run.run} without its directory") }
-    let directory = RunDirectory.decode(container.section(extent, mut unpacker)?, container.coding())?
+    container.section_into(extent, mut unpacker, mut room)?
+    let directory = RunDirectory.decode(room.view_of()[..extent.raw.to_u64()], container.coding())?
     let _ = container.apply_pages(run, .None, mut directory, mut unpacker)?
     if directory.run != run.run { fail damaged("a run directory", "names run ${directory.run} where run ${run.run} was asked") }
     directory
@@ -110,7 +117,7 @@ priv fn continue_epoch(mut c: Cursor, coding: Coding, mut recent: EpochList) fai
     recent.continue_open(first, part, through, closed)?
 }
 
-priv fn ColumnDirectory.add_year(mut column: ColumnDirectory, run_first: i32, year: u32, page: Extent) {
+fn ColumnDirectory.add_year(mut column: ColumnDirectory, run_first: i32, year: u32, page: Extent) {
     while column.years.len() <= year.to_u64() { column.years.push(.None) }
     column.years[year.to_u64()] = .Some(page)
     if year.to_u64() < column.held.len() { column.held[year.to_u64()] = .None }

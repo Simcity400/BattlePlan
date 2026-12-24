@@ -28,11 +28,14 @@ pub fn Container.saved_revision(container: Container, mut unpacker: Unpacker) ->
 
 /// What an entry says of the last saved revision.
 @derive(Copy)
-enum Saved {
+pub enum Saved {
     No
     This
     Earlier(RevisionPlace)
 }
+
+/// The same for the recorder's own state, which is the last part of the entry.
+pub fn saved_in(state: [u8]) -> Saved fails { Refused } { read_state(Cursor.over(state))? }
 
 fn read_entry(raw: [u8]) -> Saved fails { Refused } { read_state(state_in(open_section(.Named, raw)?)?)? }
 
