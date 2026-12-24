@@ -2,8 +2,10 @@
 namespace map.hour
 
 /// Every table brings along which of its rows are there, and of a table that can be cut short which of them were read.
+@derive(Eq)
 pub struct Wanted { pub tables: Vec<WantedTable> }
 
+@derive(Eq)
 pub struct WantedTable {
     pub table: record.file.TableId
     /// The value columns, each once, in the order in which they were asked for.

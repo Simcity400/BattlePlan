@@ -113,7 +113,9 @@ priv fn HourColumns.take_log(mut out: HourColumns, on: record.file.Recording, ta
     let record.hour.LogAt { standing, keys, born, columns, .. } = move log
     let from = out.tables[table].from
     out.stand(on, table, moment, move standing)
+    let since = log_since(held, born, moment.at.hour)
     let alive = no_plane()
+    alive.since = since
     // As in a state: 1 for a row that was born in the first hour of the run.
     for row in 0..keys.len() { alive.put_number(row, born[row].to_i64() - run.directory.first.to_i64() + 1) }
     out.columns[from].take(moment, .Some(alive))
@@ -122,7 +124,17 @@ priv fn HourColumns.take_log(mut out: HourColumns, on: record.file.Recording, ta
         let field = held.columns.find_index({ column => column.field == out.columns[at].column.field })
         let plane: Option<record.file.Plane> = if field is .Some(column) && column < columns.len() { .Some(columns[column].clone()) } else { .None }
         out.columns[at].take(moment, move plane)
+        out.columns[at].since = since
     }
     out.tables[table].is_log = true
     out.tables[table].log_keys = move keys
+}
+
+/// The last hour in which a row of a log was born or changed later. In the middle of a block of later changes that is the hour itself:
+/// the directory says only where the block begins and ends.
+priv fn log_since(table: record.file.TableDirectory, born: [i32], hour: i32) -> i32 {
+    let since = std.i32.MIN
+    for one in born { since = std.num.max(since, one) }
+    for block in table.amendments { if block.first <= hour { since = std.num.max(since, std.num.min(block.last, hour)) } }
+    since
 }

@@ -50,6 +50,8 @@ pub struct MapOptions {
     pub player_counters: bool
     /// The province that is picked.
     pub selected: Option<u32>
+    /// Whether somebody looks at the list of what the map does not show. Then everything is read that has a line in it.
+    pub report: bool = false
 }
 
 /// The height of the camera's eye, and of the place it glides to.

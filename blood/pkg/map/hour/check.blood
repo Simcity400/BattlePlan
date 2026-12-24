@@ -6,13 +6,12 @@ namespace map.hour
 pub fn HourColumns.differences(columns: HourColumns, history: History, on: record.file.Recording, chosen: Chosen, mut cells: u64) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } {
     let .At(moment) = columns.shown else { return ["no hour is shown"] }
     let wanted = Wanted.nothing()
-    for at in chosen.held { wanted.add(columns.columns[at].column) }
-    for at in chosen.others { wanted.add(columns.columns[at].column) }
+    for at in chosen.columns { wanted.add(columns.columns[at].column) }
     let plain = History.nothing()
     let fresh = HourColumns.of(plain, wanted)
     fresh.begin(moment)
     let every = fresh.choose(wanted)
-    read_columns(on, record.hour.Kept.nothing(), every.others, mut fresh)
+    read_columns(on, record.hour.Kept.nothing(), every.columns, mut fresh)
     let found: Vec<str> = []
     for place in 0..fresh.tables.len() { compare_table(columns.look(history), fresh.look(plain), place, mut cells, mut found) }
     found
@@ -21,8 +20,9 @@ pub fn HourColumns.differences(columns: HourColumns, history: History, on: recor
 /// The table number `place` of `fresh` with the same one of `held`.
 fn compare_table(held: Hour, fresh: Hour, place: u64, mut cells: u64, mut found: Vec<str>) {
     let table: view TableHour = fresh.columns.tables[place]
-    let hour = fresh.hour() ?? 0
-    let .Some(own) = held.place_of(table.table) else {
+    let hour = fresh.columns.hour() ?? 0
+    let place_there = try held.place_of(table.table)
+    let .Some(own) = place_there.ok() ?? .None else {
         found.push("${name_of(table.table)} was not read for hour $hour")
         return
     }

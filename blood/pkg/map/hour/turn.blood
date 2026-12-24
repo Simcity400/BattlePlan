@@ -5,7 +5,7 @@ namespace map.hour
 /// and whatever else the history leaves to the file. After it every chosen table can be asked, or is refused by name.
 pub fn show(on: record.file.Recording, history: History, near: Near, moment: Moment, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     out.begin(moment)
-    if chosen.held.len() > COLUMNS_ON_ONE_THREAD { history.at_beside(chosen, mut out) } else { history.at(chosen, mut out) }
+    if chosen.columns.len() > COLUMNS_ON_ONE_THREAD { history.at_beside(chosen, mut out) } else { history.at(chosen, mut out) }
     out.finish(on, near, chosen)
 }
 
@@ -27,13 +27,13 @@ pub struct Pair {
 pub fn Pair.of(history: History, wanted: Wanted) -> Pair { Pair { shown: HourColumns.of(history, wanted), spare: HourColumns.of(history, wanted) } }
 
 /// Goes to the hour that `line` has for `hour` and tells what is different there. When nothing was recorded then, every table is
-/// refused as a gap. Outside of the line nothing changes.
+/// refused as a gap, and differs as a whole. Outside of the line nothing changes.
 pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near: Near, line: record.hour.Line, hour: i32, chosen: Chosen, mut differs: Vec<Differs>) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
     let moment = Moment.of(line, hour) catch { refused => {
         if refused is .Gap(_) {
             pair.spare.begin_gap(hour)
+            differ(pair.shown.look(history), pair.spare.look(history), chosen, mut differs)
             pair.swap()
-            differs.clear()
             return
         }
         fail refused
@@ -44,7 +44,6 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
 }
 
 priv fn Pair.swap(mut pair: Pair) {
-    let empty = HourColumns { shown: .Nothing, tables: [], columns: [] }
-    let shown = std.mem.replace(mut pair.shown, empty)
+    let shown = std.mem.replace(mut pair.shown, HourColumns.nothing())
     pair.shown = std.mem.replace(mut pair.spare, shown)
 }

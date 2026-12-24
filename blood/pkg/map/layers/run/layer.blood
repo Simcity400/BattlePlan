@@ -87,43 +87,33 @@ pub fn Layer.name(layer: Layer) -> str {
     }
 }
 
-/// The layers whose results it reads. They are built before it, also when nobody sees them.
-pub fn Layer.after(layer: Layer) -> Vec<Layer> {
+/// The layers whose results it reads, two at most. They are built before it, also when nobody sees them.
+pub fn Layer.after(layer: Layer) -> [Option<Layer>; 2] {
     match layer {
-        .Political => [Layer.Naval]
-        .ModeFills => [Layer.Viewer]
-        .Vision => [Layer.Viewer]
-        .Scripts => [Layer.Viewer]
-        .Intel => [Layer.Vision]
-        .Radar => [Layer.Viewer]
-        .MapText => [Layer.Vision]
-        .Convoys => [Layer.Viewer]
-        .Ships => [Layer.Vision]
-        .Aircraft => [Layer.Vision]
-        .Units => [Layer.Vision]
-        .Orders => [Layer.Viewer]
-        .Buildings => [Layer.Vision]
-        .Naval => [Layer.Viewer]
-        .Engagements => [Layer.Viewer]
-        .IntelIcons => [Layer.Viewer]
-        .Relations => [Layer.Viewer]
-        .Counters => [Layer.Relations, Layer.Vision]
-        .LandMarkers => [Layer.Engagements, Layer.Vision]
-        .NavalMarkers => [Layer.Engagements, Layer.Vision]
-        .BaseCounters => [Layer.Vision]
-        .GunCounters => [Layer.Relations, Layer.Vision]
-        .AirMissionCounters => [Layer.Vision]
-        .Trains => [Layer.Rails, Layer.Viewer]
-        .Labels => [Layer.Viewer]
-        _ => []
+        .Political => [.Some(.Naval), .None]
+        .Intel | .MapText | .Ships | .Aircraft | .Units | .Buildings | .BaseCounters | .AirMissionCounters => [.Some(.Vision), .None]
+        .ModeFills | .Vision | .Scripts | .Radar | .Convoys | .Orders | .Naval | .Engagements | .IntelIcons | .Relations | .Labels => [.Some(.Viewer), .None]
+        .Counters | .GunCounters => [.Some(.Relations), .Some(.Vision)]
+        .LandMarkers | .NavalMarkers => [.Some(.Engagements), .Some(.Vision)]
+        .Trains => [.Some(.Rails), .Some(.Viewer)]
+        .Viewer | .Weather | .Snow | .Sounds | .Strikes | .ResourceIcons | .OccupationMarks | .Rails | .Names => [.None, .None]
     }
 }
 
 /// In which of the three waves it is built: 0 when it needs no other layer, else behind the last one it needs.
-pub fn Layer.wave(layer: Layer) -> u64 {
-    let wave: u64 = 0
-    for needed in layer.after() { wave = std.num.max(wave, needed.wave() + 1) }
-    wave
+pub fn Layer.wave(layer: Layer) -> u64 { WAVE_OF[layer.index()].to_u64() }
+
+priv const WAVE_OF: [u8; 34] = waves()
+
+priv fn waves() -> [u8; 34] {
+    let waves: [u8; 34] = [0u8; 34]
+    // A layer may need one that comes later in the list, so once more for each wave.
+    for _ in 0..WAVES {
+        for at in 0..LAYER_COUNT {
+            for needed in Layer.of(at).after() { if needed is .Some(before) { waves[at] = std.num.max(waves[at], waves[before.index()] + 1) } }
+        }
+    }
+    waves
 }
 
 pub const WAVES: u64 = 3

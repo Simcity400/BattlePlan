@@ -12,8 +12,10 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .Political => options.mode.is(.Default) || options.mode is .Scripted(_)
         .Naval => options.mode.is(.Default)
         .ModeFills => !options.mode.is(.Default)
-        // The fog lies on the ground only near it. The other layers that need the vision ask for it themselves.
-        .Vision | .Intel => seen.fog_of_war && options.fog && camera.below(limits.fog)
+        // The fog lies on the ground only near it. The other layers that need the vision ask for it themselves. The report tells from
+        // every height what is hidden, and from whom.
+        .Vision => options.report || (seen.fog_of_war && options.fog && camera.below(limits.fog))
+        .Intel => seen.fog_of_war && options.fog && camera.below(limits.fog)
         .Scripts => graphics.counter(graphics.raid_icons) || options.sound
         .Radar | .Snow => true
         .Weather => camera.below(limits.weather)
@@ -49,11 +51,8 @@ pub fn Layer.refuses(layer: Layer, options: MapOptions) -> Option<map.hour.Withh
     .None
 }
 
-/// Whether the layer leaves out what lies outside of the ground in view, so that a moved camera asks for it anew.
-pub fn Layer.culls(layer: Layer) -> bool { layer is .Units | .Ships | .Aircraft | .Buildings | .Counters | .GunCounters | .LandMarkers | .NavalMarkers | .BaseCounters | .Labels | .Trains }
-
-/// Whether the layer's result depends on when a table was read, not only on what it held.
-pub fn Layer.sampled(layer: Layer) -> Vec<record.tables.Table> { if layer == .Naval { [record.tables.Table.NavalSupremacy] } else { [] } }
+/// The table of which it matters to the layer when it was read, not only what it held.
+pub fn Layer.sampled(layer: Layer) -> Option<record.tables.Table> { if layer == .Naval { .Some(.NavalSupremacy) } else { .None } }
 
 /// The colours of the ground, its snow and the country lines go to the card first. Everything else is made while it draws those.
 pub fn Layer.is_front(layer: Layer) -> bool { layer is .Viewer | .Political | .ModeFills | .Naval | .Snow }

@@ -49,7 +49,7 @@ priv fn tell_one(mut out: std.bytes.Bytes, hour: map.hour.Hour, table: record.ta
     let rows: u64 = 0
     // Asked for one hour of a log, the Rust reader gives the rows that were born in it.
     if known is .Ok(there) { for row in 0..there.count { if there.holds(row) && (!table.is_log() || there.born(row) == hour.hour()) { rows += 1 } } }
-    let standing = match hour.seen(table) {
+    let standing = match hour.seen(table) ?? .NotRead {
         .Complete => "complete with $rows rows"
         .Truncated { missing } => "truncated with $rows rows, $missing missing"
         .Unavailable { reason } => "unavailable: $reason"
@@ -61,7 +61,7 @@ priv fn tell_one(mut out: std.bytes.Bytes, hour: map.hour.Hour, table: record.ta
     match sampled {
         .Ok(held) => {
             out.push_str("$head ${sampled_text(held)}\n")
-            if hour.last_read(table) != held.last { out.push_str("$head was last read at another hour\n") }
+            if (try hour.last_read(table)).ok() != .Some(held.last) { out.push_str("$head was last read at another hour\n") }
         }
         .Err(why) => out.push_str("$head withheld: ${why.why}\n")
     }
