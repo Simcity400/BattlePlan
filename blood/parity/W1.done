@@ -60,7 +60,8 @@ Those 34 were tried once more in the code after the repair: 32 are found by the 
 a control too), and one changes nothing that can be seen (Enter on a state presses its first button, which in every state is the main one).
 After the first review, in what the repair brought: 38 by the comparison, 35 found at once. "A card of the body is shown beside the title" could
 not happen, and its line is gone. "A sheet sleeps while something fades" and "a sheet sleeps before it was stepped" matter only while a cue is
-shown; a unit test finds them. Ten more were put before the unit tests, among them the three flaws of the Rust app that ours does not have: all found.
+shown; a unit test finds them. Ten were put before the unit tests, those two and the three flaws of the Rust app that ours does not have among them:
+all found, one of them only after its test was sharpened.
 What the reviewer found that no comparison saw is found now: a kept part that says its movement without the dimming of the body (57 lines of
 moves, 455 of widgets), Page Up in a window of whole rows (6 lines of lists), the rail below columns.
 
