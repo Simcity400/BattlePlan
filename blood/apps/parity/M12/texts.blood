@@ -113,7 +113,8 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
     let rules = content.defines.read(given.layers)?
     let kinds: [content.gui.flags.FlagSet; 3] = [.Small, .Medium, .Normal]
     let sets: Vec<map.gui.sprites.Flags> = []
-    for kind in kinds { sets.push(map.gui.sprites.Flags.find(given.layers, kind, kind.cell(rules)?, map.base.PAGE_SIDE)?) }
+    let paths = map.gui.sprites.FlagPaths.of(given.layers)
+    for kind in kinds { sets.push(map.gui.sprites.Flags.find(paths, kind, kind.cell(rules)?, map.base.PAGE_SIDE)?) }
     let art = map.gui.sprites.Art.begin(given)
     let countries = map.gui.sprites.CountryFlags { slots: [if tag == "USA" { .None } else { .Some(map.gui.sprites.CountryFlag { tag: tag.clone(), keys: ["${tag}_FASCISM", tag.clone()], refusal: if tag == "ENG" { .Some("nobody rules there") } else { .None } }) } for tag in TAGS] }
     let (at, turn): (u64, u64) = (0, 0)

@@ -14,12 +14,13 @@ priv const ROUNDS: u64 = 6
 priv fn spot(at: u64) -> [i32; 2] { [(at * 53 % 1200).to_i32(), (at * 37 % 680).to_i32()] }
 priv fn standing(at: u64, camera: map.base.Camera) -> map.gui.sprites.IconAnchor { map.gui.sprites.IconAnchor { world: [camera.center[0] + (at % 40).to_f32() * 4.0f32 - 80.0f32, 12.0f32 + (at % 7).to_f32(), camera.center[1] + (at / 40).to_f32() * 3.0f32], cutoff: 3000.0, family: .Pins } }
 
-priv fn paint(mut batch: map.gui.sprites.Batch, layouts: Vec<map.gui.files.Layout>, count: u64, camera: map.base.Camera, art: map.gui.sprites.Art) needs { sys.maths.C } {
+/// Of every `each` icons one shows another window in each turn; 0: none.
+priv fn paint(mut batch: map.gui.sprites.Batch, layouts: Vec<map.gui.files.Layout>, count: u64, camera: map.base.Camera, art: map.gui.sprites.Art, each: u64, turn: u64) needs { sys.maths.C } {
     batch.clear()
     for at in 0..count {
         batch.at_layer(map.gui.sprites.layer(2, at.to_u32(), 3))
         batch.at_anchor(.Some(standing(at, camera)))
-        map.gui.sprites.draw(layouts[at % layouts.len()], spot(at), art, mut batch) catch { _ => () }
+        map.gui.sprites.draw(layouts[(at + if each != 0 && at % each == 0 { turn } else { 0 }) % layouts.len()], spot(at), art, mut batch) catch { _ => () }
     }
 }
 
@@ -75,12 +76,13 @@ priv fn icons(stage: Stage, art: map.gui.sprites.Art, ground: map.gui.sprites.Gr
     let clock = Clock.of("paint", count, turns)
     for round in 0..ROUNDS {
         let (begin, before) = (sys.process.Native.thread_cycles(), std.perf.heap_allocs())
-        for _ in 0..turns { paint(mut batch, stage.layouts, count, stage.placed, art) }
+        for _ in 0..turns { paint(mut batch, stage.layouts, count, stage.placed, art, 0, 0) }
         let took = (sys.process.Native.thread_cycles() - begin) / turns
         clock.allocs = std.perf.heap_allocs() - before
         if round > 0 { clock.rounds.push("$took") }
     }
     clock.tell(mut out)
+    out.push("handled paint $count ${batch.quads.len()}")
     let shifts = map.gui.sprites.Shifts.new()
     let moving = Clock.of("move", count, turns * 4)
     for round in 0..ROUNDS {
@@ -170,14 +172,17 @@ priv fn flags_opened(given: map.gui.sprites.ArtGiven, rules: content.defines_val
     let keys: Vec<str> = []
     for tag in ["GER", "ENG", "FRA", "ITA", "SOV", "USA", "JAP", "POL", "SPR", "SWE", "NOR", "DEN", "HOL", "BEL", "ROM", "HUN", "BUL", "GRE", "TUR", "YUG"] { for own in ["", "_FASCISM", "_COMMUNISM", "_DEMOCRATIC", "_NEUTRALITY"] { keys.push("$tag$own") } }
     let rounds: Vec<str> = []
+    let found: u64 = 0
     for _ in 0..5 {
         let begin = std.perf.now_ns()
-        let flags = map.gui.sprites.Flags.find(given.layers, .Normal, content.gui.flags.FlagSet.Normal.cell(rules)?, map.base.PAGE_SIDE)?
+        let flags = map.gui.sprites.Flags.find(map.gui.sprites.FlagPaths.of(given.layers), .Normal, content.gui.flags.FlagSet.Normal.cell(rules)?, map.base.PAGE_SIDE)?
         flags.want(keys)
         let own = flags.read(given.layers, { mut _ => () })
         flags.take(move own)
+        found = flags.loaded()
         rounds.push("${(std.perf.now_ns() - begin) / 1000}")
     }
+    out.push("handled flags ${keys.len()} $found")
     out.push("time flags ${keys.len()} ${std.text.join(rounds, " ")}")
 }
 
@@ -196,18 +201,25 @@ priv fn on_card_with(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.s
     let ring = wgpu.Ring.new()
     let counts: [u64; 3] = [40, 200, 800]
     let failed: Option<str> = .None
-    for hour in [false, true] { for count in counts {
-        let turns = if hour { 1200 / count } else { 2400 / count }
+    let kinds: [(str, u64); 4] = [("drag", 0), ("still", 0), ("step", 10), ("all", 1)]
+    for (what, each) in kinds { for count in counts {
+        let drags = what == "drag"
+        let turns = if drags { 2400 / count } else { 1200 / count }
         let batch = map.gui.sprites.Batch.new()
-        paint(mut batch, stage.layouts, count, stage.placed, art)
+        paint(mut batch, stage.layouts, count, stage.placed, art, 0, 0)
+        let quads: u64 = if drags { batch.quads.len() } else { 0 }
         let shifts = map.gui.sprites.Shifts.new()
-        let clock = Clock.of(if hour { "hour" } else { "drag" }, count, turns)
+        let clock = Clock.of(what, count, turns)
         for round in 0..ROUNDS {
             let (begin, before) = (sys.process.Native.thread_cycles(), std.perf.heap_allocs())
-            for turn in 0..turns {
-                if hour { paint(mut batch, stage.layouts, count, stage.placed, art) } else {
+            for turn in round * turns..round * turns + turns {
+                if drags {
                     let step = map.gui.sprites.CameraMove { placed: stage.placed, camera: if turn % 2 == 0 { stage.near } else { stage.placed }, viewport: [1280, 720], extent: [1280, 720], head: map.gui.sprites.Head { hour: 0, fraction: 0.0 }, allow_zoom: false }
-                    let _ = try shifts.move_to(mut batch, step)
+                    let moved = try shifts.move_to(mut batch, step)
+                    if moved is .Err(why) { failed = .Some(why.why()) }
+                } else {
+                    paint(mut batch, stage.layouts, count, stage.placed, art, each, turn)
+                    quads += batch.quads.len()
                 }
                 let sent = try send_one(mut card, mut ring, passes, art, mut painter, batch)
                 if sent is .Err(broken) { failed = .Some(broken.why.clone()) }
@@ -216,6 +228,7 @@ priv fn on_card_with(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.s
             clock.allocs = std.perf.heap_allocs() - before
             if round > 0 { clock.rounds.push("$took") }
         }
+        out.push("handled $what $count $quads")
         clock.tell(mut out)
     } }
     ring.close()

@@ -43,30 +43,44 @@ priv fn folded(key: str) -> str {
     out
 }
 
-/// Which flags of a size the game's files have, and how large they are.
-pub fn Flags.find(layers: content.layers.Layers, set: content.gui.flags.FlagSet, cell: [u32; 2], limit: u32) -> Flags needs { content.Reading } fails { content.Failure } {
+/// All flags that the game's files have, of every size: the files are gone through once.
+pub struct FlagPaths { all: Vec<(Vec<u8>, bool)> }
+priv const FLAG_FOLDER: str = "gfx/flags/"
+
+pub fn FlagPaths.of(layers: content.layers.Layers) -> FlagPaths needs { content.Reading } {
+    let out = FlagPaths { all: [] }
+    let listed = try layers.effective_paths()
+    if listed is .Ok(paths) {
+        for (path, layer) in paths { if is_flag(path) { out.all.push((path.clone(), layers.layer(layer).source is .Archive(_))) } }
+        return out
+    }
+    // Facts of the game are withheld from the list, so each flag is asked for.
+    for path in layers.art_paths() { if is_flag(path) { out.all.push((path.clone(), layers.layer_index(path) is .Some(at) && layers.layer(at).source is .Archive(_))) } }
+    out
+}
+priv fn is_flag(path: [u8]) -> bool { path.len() > FLAG_FOLDER.len() && content.parser.same_word(path[..FLAG_FOLDER.len()], FLAG_FOLDER) }
+
+/// Which flags of a size there are, and how large they are.
+pub fn Flags.find(paths: FlagPaths, set: content.gui.flags.FlagSet, cell: [u32; 2], limit: u32) -> Flags fails { content.Failure } {
     let folder = set.directory()
-    let named: std.BTreeMap<str, str> = std.BTreeMap.new()
-    for path in layers.art_paths() {
-        if path.len() < folder.len() || !content.parser.same_word(path[..folder.len()], folder) { continue }
-        let name = path[folder.len()..]
-        if name.len() < 4 || !content.parser.same_word(name[name.len() - 4..], ".tga") { continue }
+    // Of names that differ only in capitals the first counts.
+    let named: std.BTreeMap<str, (str, bool)> = std.BTreeMap.new()
+    for (path, exactly) in paths.all {
+        if path.len() < folder.len() + 4 || !content.parser.same_word(path.view_of()[..folder.len()], folder) { continue }
+        let name = path.view_of()[folder.len()..]
+        if !content.parser.same_word(name[name.len() - 4..], ".tga") { continue }
         let stem = name[..name.len() - 4]
         if std.bytes.find_byte(stem, 0, stem.len(), '/') < stem.len() { continue }
         let (key, file) = (try std.text.from_utf8_slice(stem), try std.text.from_utf8_slice(path))
-        if key is .Ok(own) && file is .Ok(whole) { named.insert(own.clone(), whole.clone()) }
+        if key is .Ok(own) && file is .Ok(whole) { named.insert(own.clone(), (whole.clone(), exactly)) }
     }
-    let first: std.BTreeMap<str, str> = std.BTreeMap.new()
-    named.for_each { key, path =>
+    let first: std.BTreeMap<str, (str, bool)> = std.BTreeMap.new()
+    named.for_each { key, file =>
         let own = folded(key)
-        if !first.contains(own) { first.insert(own, path.clone()) }
+        if !first.contains(own) { first.insert(own, (file.0.clone(), file.1)) }
     }
-    let archives = std.slice.any(Vec.from_fn(layers.count()) { at => at }, { at => layers.layer(at).source is .Archive(_) })
     let index: Vec<FlagFile> = []
-    first.for_each { key, path =>
-        let exactly = archives && layers.layer_index(path) is .Some(at) && layers.layer(at).source is .Archive(_)
-        index.push(FlagFile { key: key.clone(), path: path.clone(), exactly })
-    }
+    first.for_each { key, file => index.push(FlagFile { key: key.clone(), path: file.0.clone(), exactly: file.1 }) }
     let count = index.len()
     Flags {
         index, pages: map.base.CellPages.plan(cell, limit, folder)?, cells: Vec.filled(count, WANTED), order: [], asked: Vec.from_fn(count / 32 + 1) { _ => std.sync.Atomic.new(0u32) }

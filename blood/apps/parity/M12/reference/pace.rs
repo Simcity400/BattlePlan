@@ -81,6 +81,7 @@ pub fn pace(read: &Read, with_card: bool, out: &mut Vec<String>) -> io::Result<(
             painted.finish();
         });
         paint(&mut batch, &layouts, count, &placed, &own);
+        out.push(format!("handled paint {count} {}", batch.quads.len()));
         let mut shifts = Shifts::default();
         time(out, "move", count, turns * 4, |turn| { black_box(shifts.move_to(&mut batch, &placed, if turn % 2 == 0 { &near } else { &placed }, viewport, VIEW, at, false).unwrap()); });
         let mut free = Camera { pose: Pose::Free(Free { roll: 0.0, ..Free::new(0.1, -0.9, Lens { fov_y: 0.8, near: 1.0, far: 900.0 }) }), height: 120.0, center: [1500.0, 860.0], ..placed };
@@ -109,7 +110,7 @@ pub fn pace(read: &Read, with_card: bool, out: &mut Vec<String>) -> io::Result<(
     }
     let shared = std::sync::Arc::new(read.layers.clone());
     let keys: Vec<String> = ["GER", "ENG", "FRA", "ITA", "SOV", "USA", "JAP", "POL", "SPR", "SWE", "NOR", "DEN", "HOL", "BEL", "ROM", "HUN", "BUL", "GRE", "TUR", "YUG"].iter().flat_map(|tag| ["", "_FASCISM", "_COMMUNISM", "_DEMOCRATIC", "_NEUTRALITY"].iter().map(move |own| format!("{tag}{own}"))).collect();
-    let mut rounds = Vec::new();
+    let (mut rounds, mut found) = (Vec::new(), 0);
     for _ in 0..5 {
         let lazy = LazyTextures::new();
         lazy.set_background(false);
@@ -118,52 +119,60 @@ pub fn pace(read: &Read, with_card: bool, out: &mut Vec<String>) -> io::Result<(
         let flags = lazy_icons::flag_set(&shared, set, set.cell(&rules)?, |_| {}, &lazy)?;
         for key in &keys { let _ = flags.get(key); }
         lazy.settle();
+        found = flags.loaded();
         rounds.push((begin.elapsed().as_nanos() / 1000).to_string());
     }
+    out.push(format!("handled flags {} {found}", keys.len()));
     out.push(format!("time flags {} {}", keys.len(), rounds.join(" ")));
     if with_card { on_card(read, &assets, &layouts, &placed, &near, out)? }
     Ok(())
 }
 
+/// The windows as the layers paint them: one that stands keeps its quads. Of every `each` icons one shows another window in each turn; 0: none.
+fn paint_as_the_app(batch: &mut Batch, painted: &mut Painted<u32, Option<IconAnchor>>, layouts: &[Layout], count: usize, camera: &Camera, assets: &viewer_native_gui::gui_resources::GuiAssets<'_>, each: usize, turn: usize) {
+    batch.clear();
+    for icon in 0..count {
+        let changes = each != 0 && icon % each == 0;
+        let (own_anchor, layer) = (Some(anchor(icon, camera)), sprites::layer(2, icon as u32, 3));
+        let which = icon + if changes { turn } else { 0 };
+        batch.at_anchor(own_anchor);
+        batch.at_layer(layer);
+        painted.paint(WindowKey::new(WindowPool::LandCombat, 0, icon as u64), icon as u32, if changes { turn as u64 + 2 } else { 1 }, place(icon), layer, own_anchor, batch, |batch| native_gui::draw(&layouts[which % layouts.len()], place(icon), assets, batch)).unwrap();
+    }
+    painted.finish();
+}
+
 fn on_card(read: &Read, assets: &viewer_native_gui::native_gui::Assets, layouts: &[Layout], placed: &Camera, near: &Camera, out: &mut Vec<String>) -> io::Result<()> {
     let card = crate::pictures::open()?;
     let mut group = Group::open(&card, read, assets)?;
-    for count in [40, 200, 800] {
-        let turns = 2400 / count;
-        let mut batch = Batch::default();
-        { let own = read.assets(&group.gui); paint(&mut batch, layouts, count, placed, &own) }
-        let mut shifts = Shifts::default();
+    fn upload(group: &mut Group<'_>, card: &crate::pictures::Card, batch: &Batch) {
         let (device, queue) = (&card.device, &card.queue);
-        let mut upload = |batch: &Batch| {
-            let arena = shader_pipeline::gpu::Arena::new(device);
-            group.pass.sync(device, queue);
-            group.pass.upload(device, queue, &arena, batch, [1280, 720], 1.0);
-            arena.flush(queue);
-            queue.submit(group.pass.bake_buffers());
-        };
-        // A picture of a drag: the icons are moved, and all goes to the card again. The moving is in it on both sides.
-        time(out, "drag", count, turns, |turn| { shifts.move_to(&mut batch, placed, if turn % 2 == 0 { near } else { placed }, [1280, 720], VIEW, Head { hour: 0, fraction: 0.0 }, false).unwrap(); upload(&batch); });
+        let arena = shader_pipeline::gpu::Arena::new(device);
+        group.pass.sync(device, queue);
+        group.pass.upload(device, queue, &arena, batch, [1280, 720], 1.0);
+        arena.flush(queue);
+        queue.submit(group.pass.bake_buffers());
     }
-    // Another hour: all windows are painted anew, and the picture goes to the card. The app keeps the quads of windows that stand.
-    for (what, keeps) in [("hour", false), ("hour_kept", true)] { for count in [40, 200, 800] {
+    for count in [40, 200, 800] {
         let mut batch = Batch::default();
-        let mut painted: Painted<u32, Option<IconAnchor>> = Painted::default();
-        time(out, what, count, 1200 / count, |_| {
-            {
-                let own = read.assets(&group.gui);
-                if keeps {
-                    batch.clear();
-                    for icon in 0..count { let (own_anchor, layer) = (Some(anchor(icon, placed)), sprites::layer(2, icon as u32, 3)); batch.at_anchor(own_anchor); batch.at_layer(layer); painted.paint(WindowKey::new(WindowPool::LandCombat, 0, icon as u64), icon as u32, 1, place(icon), layer, own_anchor, &mut batch, |batch| native_gui::draw(&layouts[icon % layouts.len()], place(icon), &own, batch)).unwrap(); }
-                    painted.finish();
-                } else { paint(&mut batch, layouts, count, placed, &own) }
-            }
-            let (device, queue) = (&card.device, &card.queue);
-            let arena = shader_pipeline::gpu::Arena::new(device);
-            group.pass.sync(device, queue);
-            group.pass.upload(device, queue, &arena, &batch, [1280, 720], 1.0);
-            arena.flush(queue);
-            queue.submit(group.pass.bake_buffers());
+        let mut painted = Painted::default();
+        { let own = read.assets(&group.gui); paint_as_the_app(&mut batch, &mut painted, layouts, count, placed, &own, 0, 0) }
+        out.push(format!("handled drag {count} {}", batch.quads.len()));
+        let mut shifts = Shifts::default();
+        // A picture of a drag: the icons are moved, and what changed goes to the card. The moving is in it on both sides.
+        time(out, "drag", count, 2400 / count, |turn| { shifts.move_to(&mut batch, placed, if turn % 2 == 0 { near } else { placed }, [1280, 720], VIEW, Head { hour: 0, fraction: 0.0 }, false).unwrap(); upload(&mut group, &card, &batch); });
+    }
+    // Another hour: nothing changes, one window of ten does, or every one.
+    for (what, each) in [("still", 0), ("step", 10), ("all", 1)] { for count in [40, 200, 800] {
+        let mut batch = Batch::default();
+        let mut painted = Painted::default();
+        let mut quads = 0;
+        time(out, what, count, 1200 / count, |turn| {
+            { let own = read.assets(&group.gui); paint_as_the_app(&mut batch, &mut painted, layouts, count, placed, &own, each, turn) }
+            quads += batch.quads.len();
+            upload(&mut group, &card, &batch);
         });
+        out.push(format!("handled {what} {count} {quads}"));
     } }
     Ok(())
 }

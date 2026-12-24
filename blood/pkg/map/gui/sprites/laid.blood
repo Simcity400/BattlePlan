@@ -15,4 +15,7 @@ pub struct GivenPart {
 pub fn put_part(mut layout: map.gui.files.Layout, part: GivenPart) {
     layout.parts.push(map.gui.files.Part { path: part.path, child: .None, background: .None, kind: part.kind, clip: part.clip, color: part.color, shading: part.shading, moved: map.gui.files.NOTHING })
     if part.moved is .Some(own) { layout.move_from(layout.parts.len() - 1, false, own.0, own.1) }
+    // It is one of the window's own parts, which `draw` goes through.
+    let size = layout.size
+    layout.close(size)
 }

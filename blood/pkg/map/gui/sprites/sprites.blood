@@ -62,9 +62,10 @@ pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     let fonts = MapFonts.choose(art, basis.interface.registry, declared, layers.shows_visual_mods())?
     let rules = basis.rules_for(layers)
     let limit = map.base.page_limit(given.card)
-    let small_flags = Flags.find(layers, .Small, content.gui.flags.FlagSet.Small.cell(rules)?, limit)?
-    let medium_flags = Flags.find(layers, .Medium, content.gui.flags.FlagSet.Medium.cell(rules)?, limit)?
-    let large_flags = Flags.find(layers, .Normal, content.gui.flags.FlagSet.Normal.cell(rules)?, limit)?
+    let paths = FlagPaths.of(layers)
+    let small_flags = Flags.find(paths, .Small, content.gui.flags.FlagSet.Small.cell(rules)?, limit)?
+    let medium_flags = Flags.find(paths, .Medium, content.gui.flags.FlagSet.Medium.cell(rules)?, limit)?
+    let large_flags = Flags.find(paths, .Normal, content.gui.flags.FlagSet.Normal.cell(rules)?, limit)?
     let cell = medium_flags.cell_size()
     let overlay = overlay_of(layers, cell)
     if overlay is .None { notes.push("$FLAG_OVERLAY is missing or not a ${cell[0]} x ${cell[1]} Targa; medium counter flags are drawn without it.") }
