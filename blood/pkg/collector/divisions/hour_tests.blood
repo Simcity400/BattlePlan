@@ -1,4 +1,4 @@
-/// An hour of divisions as K17 plays it. It is compiled and not yet played: the readers have no bodies. Whoever writes them makes a test of it.
+/// An hour of divisions as K17 plays it.
 namespace collector.divisions
 
 struct Units {
@@ -9,24 +9,26 @@ struct Units {
     panels: collector.divisions.panels.Panels
     battles: collector.workers.battles.Battles
 }
+fn Units.new() -> Units {
+    Units { census: CensusReader.new(), divisions: Divisions.new(), provinces: collector.divisions.provinces.ProvinceUnits.new(), speeds: collector.divisions.speeds.Speeds.new(), panels: collector.divisions.panels.Panels.new(), battles: collector.workers.battles.Battles.new() }
+}
 struct UnitsTold {
     divisions: DivisionsTold
     provinces: collector.projection.Told<record.tables.domains.presentation.ProvinceUnitOrderRow>
     speeds: collector.divisions.speeds.SpeedsTold
     panels: collector.divisions.panels.PanelsTold
     battles: collector.workers.battles.TablesTold
-    equipment: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>
 }
 
-/// The gate is closed. False when there is no memory for the census: then the hour is lost.
-fn read_hour(mut units: Units, at: collector.observe.events.market.At, variants: collector.divisions.panels.Variants, templates: collector.divisions.speeds.Templates) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+/// The gate is closed. `.None` when there is no memory for the census: then the hour is lost. The equipment of new divisions lies in the game too, so it is read here, and what it tells waits for the frame.
+fn read_hour(mut units: Units, at: collector.observe.events.market.At, variants: collector.divisions.panels.Variants, templates: collector.divisions.speeds.Templates, equipment: collector.workers.divisions.NewDivisions) -> Option<collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>> needs { collector.core.Reading, collector.workers.Crews } {
     CENSUS.close()
-    if !CENSUS.open(units.census.read(at)) { return false }
-    let is_read = CENSUS.look { census =>
+    if !CENSUS.open(units.census.read(at)) { return .None }
+    let new = CENSUS.look { census =>
         units.divisions.read(at, census)
         units.provinces.read(at, census)
         units.speeds.read(at, census, templates, true)
-        true
+        equipment.read(units.divisions.sources(), units.divisions.outcome())
     }
     units.panels.read(at, variants, true)
     // A border war: here the divisions of province 7 fight in it.
@@ -37,7 +39,7 @@ fn read_hour(mut units: Units, at: collector.observe.events.market.At, variants:
         }
         .Err(refused) => units.panels.refuse_status(refused.why)
     }
-    is_read ?? false
+    new
 }
 
 /// A function of its own, because a closure that asks `units.panels` borrows all of `units`.
@@ -46,15 +48,14 @@ fn tell_battles(mut battles: collector.workers.battles.Battles, panels: collecto
 }
 
 /// The gate is open again.
-fn tell_hour(mut units: Units, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, transports: Option<[engine.land.UnitRow]>, equipment: collector.workers.divisions.NewDivisions) -> UnitsTold needs { collector.core.Reading } {
+fn tell_hour(mut units: Units, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, transports: Option<[engine.land.UnitRow]>) -> UnitsTold needs { collector.slots.Native } {
     let divisions = units.divisions.tell(at, stretch)
     let provinces = units.provinces.tell(at, stretch)
     let speeds = units.speeds.tell(at, stretch)
     let panels = units.panels.tell(at, stretch, units.speeds, transports)
     let battles = tell_battles(mut units.battles, units.panels, stretch, at.hour)
-    let new = equipment.read(units.divisions.sources(), units.divisions.outcome())
     CENSUS.close()
-    UnitsTold { divisions, provinces, speeds, panels, battles, equipment: new }
+    UnitsTold { divisions, provinces, speeds, panels, battles }
 }
 
 /// Another world, or a frame that was lost.
@@ -65,4 +66,19 @@ fn forget_all(mut units: Units) {
     units.speeds.forget()
     units.panels.forget()
     units.battles.forget()
+}
+
+test "the hour as K17 plays it is compiled" {
+    // The crew reads the living game, so this is never played.
+    if std.u64.black_box(0) == 0 { return }
+    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
+    let watch = collector.observe.changes.divisions.ARMY_STATS
+    let units = Units.new()
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let equipment = read_hour(mut units, at, collector.divisions.panels.Variants { terrain: watch, lifetimes: watch }, collector.divisions.speeds.Templates { templates: watch, subunits: watch }, collector.workers.divisions.NewDivisions.new())
+        assert equipment is .Some(.Unavailable(_))
+        let told = tell_hour(mut units, at, collector.projection.Stretch.from_hour(1, 8), .None)
+        assert told.divisions.divisions is .Unavailable(_)
+    }
+    forget_all(mut units)
 }

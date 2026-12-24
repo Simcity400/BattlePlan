@@ -9,8 +9,8 @@
 /// ways don't lie in what was copied, that of its row in `DivisionMovement`. `Held` makes and tells such a row again.
 namespace collector.divisions.panels
 
-/// The watches on designs of equipment, whose hooks are K10's, each by the address of the design. `terrain`: how it suffers in each terrain may be another. `lifetimes`: it was
-/// made or thrown away, so whoever holds it looks at his whole pool again. A watch that is blind makes this reader read all, and never tell anything stale.
+/// The watches on designs of equipment, each by the address of the design. `terrain`: how it suffers in each terrain may be another (`collector.production.designs.FIGURES`, K8). `lifetimes`: it was
+/// made or thrown away, so whoever holds it looks at his whole pool again (`..designs.LIVES`). A watch that is blind makes this reader read all, and never tell anything stale.
 @derive(Copy)
 pub struct Variants { pub terrain: collector.timing.Watch, pub lifetimes: collector.timing.Watch }
 
@@ -51,11 +51,11 @@ pub fn Panels.read_border_stats(mut panels: Panels, divisions: [u64]) needs { co
 pub fn Panels.refuse_status(mut panels: Panels, why: str) { sys.missing() }
 
 /// Once the game goes on. `speeds` are those of the same hour, read but not necessarily told: a division's row says how a battle slows it. `transports` is what
-/// `OrderExecutionPrepared.capture_units` made of this census (K8), `.None` when it couldn't: then only these columns are missing.
+/// `Plans.transports` made of this census (K16), `.None` when it couldn't: then only these columns are missing.
 ///
 /// **Cost:** a note of a few hundred bytes for each division, compared where it stands. A row is made only where its note differs, and of a wide row only the columns that do. History and
 /// sources are told by their touched owners alone (`Keys`), so a quiet hour looks at none of their rows.
-pub fn Panels.tell(mut panels: Panels, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold needs { collector.core.Reading } { sys.missing() }
+pub fn Panels.tell(mut panels: Panels, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold { sys.missing() }
 
 /// Whether the rows of this hour say of a division what the row of its battle would say of it. Then that one leaves it out. Ask it after `tell`:
 ///

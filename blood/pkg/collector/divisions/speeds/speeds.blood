@@ -2,8 +2,8 @@
 /// supply abroad. Five tables, with a row only for what some division on the move needs this hour.
 namespace collector.divisions.speeds
 
-/// K10's watches. `templates`: which modifiers the battalions of a template ask for, by the template's address. `subunits`: what a country has changed in the battalions themselves, whoever it is
-/// (Rust: `core_dependencies`, the quiet mark of `local_subunit_changes`); after a touch no template's list stands.
+/// K10's watches. `templates` (`collector.designs.templates.TEMPLATES`): which modifiers the battalions of a template ask for, by the template's address. `subunits`
+/// (`collector.designs.subunits.LOCAL_SUBUNITS`): what a country has changed in the battalions themselves, whoever it is; after a touch no template's list stands.
 @derive(Copy)
 pub struct Templates { pub templates: collector.timing.Watch, pub subunits: collector.timing.Watch }
 
@@ -19,7 +19,8 @@ pub struct SpeedsTold {
 }
 pub fn Speeds.new() -> Speeds { sys.missing() }
 
-/// Behind the closed gate. `sees_buildings`: the family `building_changes` stands, without which nobody can say whether the map is being edited (`world_inputs.is_map_stable`).
+/// Behind the closed gate. `sees_buildings`: the family `building_changes` stands, without which nobody can say whether the map is being edited (`world_inputs.is_map_stable`). K17 asks
+/// `why_missing(.BuildingChanges).is_none()`.
 ///
 /// **Cost:** nothing for a division that stands still. For the others their ways, and once for each that is named: who controls a province, the modifiers of a state for a country, how two countries
 /// stand to each other, a battle. Provinces with their states and regions, and what lies between two of them, are read once in a world while the map isn't edited. The entries of a
@@ -31,5 +32,5 @@ pub fn Speeds.read(mut speeds: Speeds, at: collector.observe.events.market.At, c
 pub fn Speeds.combat_movement(speeds: Speeds, position: u64, division: u64) -> Option<Option<i64>> { sys.missing() }
 
 /// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before. They are small, and as many as the ways of the hour ask for.
-pub fn Speeds.tell(mut speeds: Speeds, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> SpeedsTold needs { collector.core.Reading } { sys.missing() }
+pub fn Speeds.tell(mut speeds: Speeds, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> SpeedsTold { sys.missing() }
 pub fn Speeds.forget(mut speeds: Speeds) { sys.missing() }
