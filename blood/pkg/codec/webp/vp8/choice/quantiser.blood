@@ -12,7 +12,7 @@ fn Step.of(step: u32, bias: u32) -> Step { Step { step: step.to_i32(), inverse: 
 
 /// What libwebp adds to a coefficient at column x and row y before it quantises luma: `kFreqSharpening` grows by 30 for each step away
 /// from the corner and ends at 90, so `far` is x + y, at most 3.
-priv fn Matrix.sharpening(m: Matrix, far: u64) -> u32 {
+fn Matrix.sharpening(m: Matrix, far: u64) -> u32 {
     if m.sharpens { (30 * far.to_u32() * (if far == 0 { m.first } else { m.step })) >> 11 } else { 0 }
 }
 

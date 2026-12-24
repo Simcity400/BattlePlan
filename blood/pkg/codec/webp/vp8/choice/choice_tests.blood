@@ -1,0 +1,148 @@
+namespace codec.webp.vp8.choice
+
+@overflow(wrap)
+priv fn next(mut seed: u32) -> u32 {
+    seed = seed * 1664525 + 1013904223
+    seed >> 8
+}
+
+/// Prices from probabilities of no particular meaning.
+priv fn some_prices() -> Prices {
+    let p: [u8; 1056] = [0; 1056]
+    for i in 0..1056u64 { p[i] = (1 + (i * 73 + i / 11 * 31) % 254).to_u8() }
+    let prices = Prices.new()
+    prices.set(p, true)
+    prices
+}
+
+/// Levels of eight blocks: few or many, small or up to `most`, some blocks without any.
+priv fn some_sizes(mut seed: u32, most: u32) -> [i16; 128] {
+    let sizes: [i16; 128] = [0; 128]
+    let often = 1 + next(mut seed) % 8
+    let end = 1 + next(mut seed) % 16
+    for n in 0..16u64 {
+        for k in 0..8u64 {
+            if k == 3 || n.to_u32() >= end || next(mut seed) % 8 >= often { continue }
+            sizes[8 * n + k] = (1 + next(mut seed) % (if next(mut seed) % 4 == 0 { most } else { 3 })).to_i16()
+        }
+    }
+    sizes
+}
+
+test "eight blocks at once cost what each costs level by level" {
+    let prices = some_prices()
+    let seed: u32 = 1
+    let entries: [i16; 128] = [0; 128]
+    for turn in 0..300u64 {
+        let sizes = some_sizes(mut seed, if turn % 5 == 0 { 2047 } else { 62 })
+        let around: [i16; 8] = [0; 8]
+        for k in 0..8u64 { around[k] = 0 - (next(mut seed) % 3).to_i16() }
+        let starts = start_of_each(std.simd.i16x8.from_array(around))
+        for kind in [REST, CHROMA] {
+            let own = sizes
+            if kind == REST { for k in 0..8u64 { own[k] = 0 } }
+            let sum: u32 = 0
+            for k in 0..8u64 {
+                assert starts.to_array()[k].to_u32() == start((0 - around[k]).to_u32())
+                sum += prices.of(kind, start((0 - around[k]).to_u32()), lane_of(own, k))
+            }
+            assert prices.together(kind, own, starts, mut entries) == sum
+        }
+        let from = start((turn % 3).to_u32())
+        let (largest, short) = places(sizes, std.simd.i16x8.splat(from.to_i16()), true, mut entries)
+        let paid: [i32; 8] = [0; 8]
+        paid_each(prices.tables[FOURS], entries, short, mut paid)
+        prices.repair(from, sizes, largest, mut paid)
+        for k in 0..8u64 { assert paid[k].to_u32() == prices.of(FOURS, from, lane_of(sizes, k)) }
+    }
+}
+
+test "a pair and a single block cost the same as level by level" {
+    let prices = some_prices()
+    let seed: u32 = 2
+    for turn in 0..300u64 {
+        let sizes = some_sizes(mut seed, if turn % 5 == 0 { 2047 } else { 62 })
+        let a = lane_of(sizes, turn % 8)
+        let b = lane_of(sizes, (turn + 3) % 8)
+        let from = start((turn % 3).to_u32())
+        let both: [i16; 32] = [0; 32]
+        for n in 0..16u64 {
+            both[2 * n] = a[n]
+            both[2 * n + 1] = b[n]
+        }
+        let paid = prices.pair(from, [std.simd.i16x8.load_slice(both, 0), std.simd.i16x8.load_slice(both, 8), std.simd.i16x8.load_slice(both, 16), std.simd.i16x8.load_slice(both, 24)])
+        assert paid[0].to_u32() == prices.of(FOURS, from, a) && paid[1].to_u32() == prices.of(FOURS, from, b)
+        assert prices.single(FIRST, from, std.simd.i16x8.load_slice(a, 0), std.simd.i16x8.load_slice(a, 8)) == prices.of(FIRST, from, a)
+    }
+}
+
+test "the fixed part of a level's price is libwebp's" {
+    // From `VP8LevelFixedCosts`: the ends of the classes, and the two levels where the table doesn't follow the code.
+    for (level, price) in [(0u64, 0u32), (1, 256), (4, 256), (5, 432), (6, 618), (7, 630), (8, 731), (9, 640), (10, 640), (11, 828), (18, 1294), (19, 1042), (34, 1613), (35, 1280), (66, 1905), (67, 1727), (1023, 5973), (2047, 7761)] {
+        assert fixed_price(level) == price
+    }
+}
+
+test "both ways to quantise are exact" {
+    // The steps at the limits of the short way, and beyond them on both sides.
+    for (first, step, sharpens) in [(4u32, 4u32, true), (8, 8, true), (9, 9, true), (24, 30, true), (157, 173, true), (157, 284, true), (132, 284, false)] {
+        let m = Matrix { first, step, first_bias: 96, bias: 110, sharpens }
+        let s = Steps.of(m)
+        // Every coefficient that pixels of eight bits can give: up to 2,040 in size.
+        for from in 0..510u64 {
+            let c: [simd<i16, 8>; 16] = [std.simd.i16x8.splat(0); 16]
+            let v = (4 * from).to_i16()
+            for i in 0..16u64 { c[i] = std.simd.i16x8.from_array([v + 1, v + 2, v + 3, v + 4, -1 - v, -2 - v, -3 - v, -4 - v]) }
+            let given = c[1].to_array()
+            let levels = Levels.new()
+            let _ = s.quantise(mut c, mut levels)
+            for n in 1..16u64 {
+                for k in 0..8u64 {
+                    let size = given[k].to_i32().unsigned_abs()
+                    let i = [0u64, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15][n]
+                    let level = ((size + m.sharpening(std.num.min((i & 3) + (i >> 2), 3))) * (131072 / step) + (110 << 9)) >> 17
+                    assert levels.sizes[8 * n + k].to_u32() == level && c[i].to_array()[k].to_i32().unsigned_abs() == level * step
+                }
+            }
+        }
+    }
+}
+
+test "a block that is proved to be still has no levels" {
+    let seed: u32 = 3
+    let proved: u64 = 0
+    let seen: [i16; 128] = [0; 128]
+    let levels = Levels.new()
+    for (first, step) in [(4u32, 4u32), (12, 13), (24, 30), (60, 120), (157, 284)] {
+        let m = Matrix { first, step, first_bias: 96, bias: 110, sharpens: true }
+        let s = Steps.of(m)
+        let rule = m.still()
+        for turn in 0..400u64 {
+            // Differences as large as the rule can allow, in one direction or in all, against eight guesses.
+            let source: [simd<i16, 8>; 16] = [std.simd.i16x8.splat(0); 16]
+            let much = 1 + next(mut seed) % (2 + step / 5)
+            let pixels: [u8; 160] = [0; 160]
+            let apart: [[i32; 2]; 8] = [[0; 2]; 8]
+            for i in 0..16u64 {
+                let value = 100 + next(mut seed) % 50
+                source[(i & 3) * 4 + (i >> 2)] = std.simd.i16x8.splat(value.to_i16())
+                for k in 0..8u64 {
+                    let gap = (next(mut seed) % (2 * much + 1)).to_i32() - (if turn % 3 == 0 { 0 } else { much.to_i32() })
+                    pixels[16 * k + i] = (value.to_i32() + gap).to_u8()
+                    apart[k][0] += gap
+                    apart[k][1] += gap * gap
+                }
+            }
+            let guesses: [simd<u8, 16>; 10] = [std.simd.u8x16.splat(0); 10]
+            for k in 0..8u64 { guesses[k] = std.simd.u8x16.load(pixels, 16 * k) }
+            let empty = std.simd.i16x8.splat(0)
+            let _ = if s.coarse { eight(Coarse {}, source, 0, guesses, s, mut seen, mut levels, mut empty) } else { eight(Fine {}, source, 0, guesses, s, mut seen, mut levels, mut empty) }
+            for k in 0..8u64 {
+                if apart[k][0].unsigned_abs().to_i32() > rule.sum || 16 * apart[k][1] - apart[k][0] * apart[k][0] > rule.rest { continue }
+                proved += 1
+                for n in 0..16u64 { assert levels.sizes[8 * n + k] == 0 }
+            }
+        }
+    }
+    assert proved > 1000
+}
