@@ -73,7 +73,7 @@ NUMBERS = {"limit", "seconds"}
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 HIDDEN = {"build", "started", "pid", "bytes", "waitedSeconds", "generation", "ref", "path", "folder", "out", "gpu"}
 KEPT_STATE = ("documents", "tooltips", "copied", "focus", "appearanceInUse", "themeInUse", "map")
-UNSTEADY = {"given", "opened", "revived", "destroyed", "ending", "popoutDrawn", "revision", "memory", "seconds"}
+UNSTEADY = {"waits", "given", "opened", "revived", "destroyed", "ending", "popoutDrawn", "revision", "memory", "seconds"}
 
 
 class App:
