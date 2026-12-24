@@ -266,7 +266,8 @@ priv fn Held.end<N, R: record.rows.Row>(mut held: Held<N>, at: Moment, move hour
     if made.is_empty() && gone.is_empty() { return .Same { on } }
     .Changed { on, rows: move made, gone, kept }
 }
-priv fn sort_both<R: record.rows.Row>(mut rows: Vec<R>, mut kept: Vec<u64>) {
+/// Brings rows into the order of their keys, each with its mask.
+fn sort_both<R: record.rows.Row>(mut rows: Vec<R>, mut kept: Vec<u64>) {
     let both: Vec<(u64, R)> = []
     for i in 0..kept.len() {
         let row = rows.pop() catch { std.NotFound { .. } => break }

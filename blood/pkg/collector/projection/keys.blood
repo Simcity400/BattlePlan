@@ -46,17 +46,25 @@ priv const NOT_CONTINUED: str = "certified update has no continuous complete bas
 priv const NOT_COVERED: str = "certified update has invalid rows, owners or keys"
 
 /// A part of the table: `rows` are all rows there are now with a key in one of `covers`. Every other row is as it was.
-pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range], move rows: Vec<R>) -> Told<R> {
+pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range], move rows: Vec<R>) -> Told<R> { keys.tell_masked(at, covers, move rows, []) }
+
+/// Like `tell`, with a bit for each column of a row that is as it was; what the row says there means nothing. `kept` has one number for
+/// each row, or none at all. A row that is new must have all its columns.
+pub fn Keys.tell_masked<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range], move rows: Vec<R>, move kept: Vec<u64>) -> Told<R> {
     let .Some(on) = keys.last.take(at) else {
         keys.forget()
         return .Unavailable(NOT_CONTINUED)
+    }
+    if !kept.is_empty() && kept.len() != rows.len() {
+        keys.forget()
+        return .Unavailable(NOT_COVERED)
     }
     record.rows.round_rows(mut rows)
     let given: Vec<uint.U128> = Vec.with_capacity(rows.len())
     for row in rows { given.push(record.rows.Row.key(row)) }
     let is_covered = rises(given)
     if !is_covered {
-        rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+        if kept.is_empty() { rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) } } else { sort_both(mut rows, mut kept) }
         given.sort_by { a, b => a.cmp(b) }
         is_covered = rises(given)
     }
@@ -76,7 +84,10 @@ pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range]
                 gone.push(keys.keys[old])
                 old += 1
             }
-            if old < keys.keys.len() && keys.keys[old] == given[row] { old += 1 } else { has_new = true }
+            if old < keys.keys.len() && keys.keys[old] == given[row] { old += 1 } else {
+                has_new = true
+                if !kept.is_empty() && kept[row] != 0 { is_covered = false }
+            }
             row += 1
         }
         while old < keys.keys.len() && !part.last.lt(keys.keys[old]) {
@@ -93,7 +104,8 @@ pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range]
     }
     keys.last.is_told(at)
     if rows.is_empty() && gone.is_empty() { return .Same { on } }
-    .Changed { on, rows, gone, kept: [] }
+    if !kept.any({ one => one != 0 }) { kept = [] }
+    .Changed { on, rows, gone, kept }
 }
 
 /// The first place from `from` on whose key is not below `key`. The parts rise, so the next one mostly lies near.

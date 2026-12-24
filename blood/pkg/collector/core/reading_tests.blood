@@ -38,7 +38,8 @@ priv fn read_rows(world: u64) -> Vec<CapitalRow> needs { engine.memory.Game } fa
 }
 
 /// Behind the closed gate: copies what the rows are made from, unless no hook has touched a country.
-fn Capitals.walk(mut unit: Capitals, world: u64) needs { Reading } {
+fn Capitals.read(mut unit: Capitals, at: collector.projection.At) needs { Reading } {
+    let world = at.world
     let touched: Vec<u64> = []
     unit.is_copied = !CAPITALS.touched(unit.looked, mut touched) || !touched.is_empty()
     if !unit.is_copied { return }
@@ -98,11 +99,11 @@ priv fn game(capitals: [i32; 2], links: u32) -> engine.memory.Image {
 /// One hour of the game, as K17 will play it to the unit. In the DLL the first line is `begin_look()`.
 priv fn hour(mut unit: Capitals, at: collector.projection.Moment, move image: engine.memory.Image, sites: exe.sites.Synthetic) -> collector.projection.Told<CapitalRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } {
-        let look = collector.timing.Marking.look()
-        unit.walk(WORLD)
+        let now = collector.projection.At { game: 0, world: WORLD, hour: at.hour, look: collector.timing.Marking.look(), is_forced: false }
+        unit.read(now)
         let told = unit.tell(WORLD, at)
         // The frame is staged.
-        unit.looked = look
+        unit.looked = now.look
         told
     }
 }
