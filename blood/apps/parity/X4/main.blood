@@ -8,6 +8,7 @@
 ///                                           ours lie in OUT.px where they differ.
 /// `parity_x4 vertices CASES OUT`            made-up vertices, packed for a stage.
 /// `parity_x4 cost GAME USER WORK DXC OUT`   what the package costs, in cycles of the thread.
+/// `parity_x4 grow GAME USER WORK DXC OUT`   what one store holds after ten loads.
 /// `parity_x4 passes GAME USER WORK DXC OUT ASKS` the final words of the passes in the file ASKS, into the folder OUT.
 namespace parity_x4
 
@@ -49,7 +50,7 @@ priv fn run(args: Vec<str>) -> bool needs { All, sys.process.Native } fails { Br
             write(args[5], std.bytes.Bytes.into_vec(move out))?
             true
         }
-        "facts" | "wgsl" | "order" | "effects" | "card" | "cost" => {
+        "facts" | "wgsl" | "order" | "effects" | "card" | "cost" | "grow" => {
             if args.len() != 6 { fail Broken { why: "usage: ${args[0]} GAME USER WORK DXC OUT" } }
             let mount = mounted(args[1], args[2], args[3])?
             defer { let _ = mount.close() }
@@ -63,6 +64,7 @@ priv fn run(args: Vec<str>) -> bool needs { All, sys.process.Native } fails { Br
                     effects(mount.layers().presentation(), args[3], args[4], mut out)?
                 }
                 "card" => good = with_card(mount.layers(), args[3], args[4])?
+                "grow" => good = grow(mount.layers(), args[3], args[4])?
                 _ => facts(mount.layers(), args[3], args[4], if args[0] == "wgsl" { .Some("${args[5]}.spv") } else { .None }, mut out)?
             }
             write(args[5], std.bytes.Bytes.into_vec(move out))?

@@ -17,6 +17,12 @@ test "what only looks like an include stays" {
     }
 }
 
+test "a mark behind a # hides nothing, and whatever could hide a word is looked at" {
+    // The game's own constants.fxh has such lines in its comments.
+    for text in ["// a = ###,\nfloat a;\n", "#;\n", "a #\n", "#", "/*\n\t# What it is\n*/\n", "#// include\n", "#define A 1\n # endif\n", "## include\n"] { assert holds_no_include(std.bytes.of_str(text)) && without_host_files(text)? == "$PROLOGUE$text" }
+    for text in ["# include <x>\n", "#/**/include <x>\n", "#\u{e9}include <x>\n", "#error a\n", "#\\\ninclude <x>\n"] { assert !holds_no_include(std.bytes.of_str(text)) }
+}
+
 test "a line that hides where the text goes on is refused, and so is a zero" {
     assert (try without_host_files("#error a /* b\n#include <x>\n*/")) is .Err(_)
     assert (try without_host_files("#pragma mark a /* b\nfloat a;*/")) is .Err(_)
