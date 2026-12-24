@@ -38,6 +38,8 @@ linear struct Gear {
     until_idle: Vec<std.sync.Shared<std.sync.WaitFlag>>
     /// What threads that wait for the GPU without the lock have with them, while they do not.
     waiters: Vec<bgpu_hal.Waiter>
+    /// Encoders that can do nothing, for the places of those that are away.
+    stand_ins: Vec<bgpu_hal.CommandEncoder>
     /// Where the other devices are.
     instance: std.sync.Shared<std.sync.Mutex<InstanceState>>
 }

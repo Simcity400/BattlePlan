@@ -1,7 +1,7 @@
 /// The commands of the back end that does nothing: only what changes buffers is kept.
 namespace bgpu_hal.noop
 
-enum Command {
+@derive(Copy) enum Command {
     ClearBuffer { buffer: bgpu_hal.Buffer, range: bgpu_hal.MemoryRange },
     CopyBufferToBuffer { src: bgpu_hal.Buffer, dst: bgpu_hal.Buffer, copy: bgpu_hal.BufferCopy },
     /// Of an acceleration structure once compacted.

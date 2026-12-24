@@ -49,7 +49,8 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, move tape: E
     if is_open { close_encoder(mut s, mut g, number, idle, move tape) }
     let i = s.command_buffers.insert(move out, true)
     if noted is .Some(encoder) {
-        return (i, .Some(std.mem.replace(mut g.encoders[encoder.to_u64()], bgpu_hal.CommandEncoder.empty())))
+        let empty = g.stand_ins.pop_linear() catch { std.NotFound {} => bgpu_hal.CommandEncoder.empty() }
+        return (i, .Some(std.mem.replace(mut g.encoders[encoder.to_u64()], move empty)))
     }
     (i, .None)
 }
@@ -65,11 +66,11 @@ fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEn
             let error = CommandEncoderError.Device(s.hal_error(e))
             s.handle_error(.CommandEncoder(error.clone()), label, "CommandEncoder::finish")
             s.command_buffers.items[i.to_u64()].error = .Some(move error)
-            bgpu_hal.CommandEncoder.close(move std.mem.replace(mut g.encoders[w.run.encoder.to_u64()], move encoder))
+            g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w.run.encoder.to_u64()], move encoder))
             discard_work(mut s, mut g, move w)
         } else {
             for k in 0..w.run.list.len() { w.run.list[k] = encoder.made()[w.run.list[k].noted_place()] }
-            bgpu_hal.CommandEncoder.close(move std.mem.replace(mut g.encoders[w.run.encoder.to_u64()], move encoder))
+            g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w.run.encoder.to_u64()], move encoder))
             s.command_buffers.items[i.to_u64()].work = .Some(move w)
         }
     } else {

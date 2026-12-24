@@ -10,8 +10,10 @@ fn noop_desc(flags: u32) -> bgpu_types.InstanceDescriptor {
 }
 
 /// An instance and a device on it with all features, for tests.
-fn open_noop(desc: bgpu_types.DeviceDescriptor) -> (Instance, Device) needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } {
-    let i = Instance.new("test", noop_desc(bgpu_types.InstanceFlags.VALIDATION_INDIRECT_CALL))
+fn open_noop(desc: bgpu_types.DeviceDescriptor) -> (Instance, Device) needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } { open_noop_as(desc, noop_desc(bgpu_types.InstanceFlags.VALIDATION_INDIRECT_CALL))? }
+
+fn open_noop_as(desc: bgpu_types.DeviceDescriptor, how: bgpu_types.InstanceDescriptor) -> (Instance, Device) needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } {
+    let i = Instance.new("test", how)
     let a = match try { i.request_adapter(AdapterRequest {}, bgpu_types.Backends.ALL_BITS)? } {
         .Ok(a) => move a,
         .Err(_) => {

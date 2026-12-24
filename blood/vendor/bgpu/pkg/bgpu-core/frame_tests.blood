@@ -43,7 +43,10 @@ priv fn spares(d: Device) -> [u64; 8] {
 
 test "a thousand frames leave no more behind than ten, and take no memory" {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
-        let (i, d) = open_noop(bgpu_types.DeviceDescriptor {})?
+        // Without names the driver calls of an encoder are noted first, as in the app. The calls themselves are not to be kept.
+        let how = noop_desc(bgpu_types.InstanceFlags.DISCARD_HAL_LABELS)
+        how.backend_options.noop.record_calls = false
+        let (i, d) = open_noop_as(bgpu_types.DeviceDescriptor {}, how)?
         let x = frame_things(d)
         for _ in 0..10 { one_frame(d, x) }
         let early = spares(d)

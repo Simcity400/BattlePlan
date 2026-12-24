@@ -48,10 +48,7 @@ fn poll_locked(locked: std.sync.Shared<std.sync.Mutex<Locked>>, how: bgpu_types.
 }
 
 priv fn Gear.take_waiter(mut g: Gear) -> bgpu_hal.Waiter {
-    match move try { g.waiters.pop_linear()? } {
-        .Ok(w) => w,
-        .Err(_) => g.hal.waiter(),
-    }
+    g.waiters.pop_linear() catch { std.NotFound {} => g.hal.waiter() }
 }
 
 /// Everything that is due. `target` is what was waited for, and `reached` whether it was in time.

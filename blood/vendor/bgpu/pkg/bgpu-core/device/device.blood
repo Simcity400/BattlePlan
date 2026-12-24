@@ -19,9 +19,10 @@ fn close_open_device(move open: bgpu_hal.OpenDevice) needs { bgpu_hal.Gpu } {
 }
 
 priv fn close_gear(move g: Gear) needs { bgpu_hal.Gpu, std.Log } {
-    let Gear { hal, queue, encoders, clock, until_idle, waiters, instance } = move g
+    let Gear { hal, queue, encoders, clock, until_idle, waiters, stand_ins, instance } = move g
     tell_idle(move until_idle)
     waiters.drain_with(|move w: bgpu_hal.Waiter| { bgpu_hal.Waiter.close(move w) })
+    stand_ins.drain_with(|move e: bgpu_hal.CommandEncoder| { bgpu_hal.CommandEncoder.close(move e) })
     encoders.drain_with(|move e: bgpu_hal.CommandEncoder| { bgpu_hal.CommandEncoder.close(move e) })
     bgpu_hal.Queue.close(move queue)
     bgpu_hal.Device.close(move hal)
@@ -31,7 +32,7 @@ priv fn close_gear(move g: Gear) needs { bgpu_hal.Gpu, std.Log } {
 
 fn open_device(move open: bgpu_hal.OpenDevice, move facts: Facts, instance: std.sync.Shared<std.sync.Mutex<InstanceState>>) -> Device needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
     let (hal, queue) = bgpu_hal.OpenDevice.into_parts(move open)
-    let gear = Gear { hal: move hal, queue: move queue, encoders: Vec.new_linear(), clock: std.sync.Shared.new_atomic(1u64), until_idle: Vec.new_linear(), waiters: Vec.new_linear(), instance: instance.share() }
+    let gear = Gear { hal: move hal, queue: move queue, encoders: Vec.new_linear(), clock: std.sync.Shared.new_atomic(1u64), until_idle: Vec.new_linear(), waiters: Vec.new_linear(), stand_ins: Vec.new_linear(), instance: instance.share() }
     let state = match move try { new_state(mut gear, move facts)? } {
         .Ok(s) => move s,
         .Err(e) => {
