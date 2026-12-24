@@ -1,11 +1,3 @@
-//! What the Rust readers of divisions, their orders, leaders, supply, names and battles on land make of a recorded run of the game.
-//! usage: armies GAME_EXE TRACE CAPTURES SEEDS RATE OUT
-//! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
-//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away. The recorded armies have no
-//! commanders, so every second time they are given some, with modifiers made up, and every fourth time nothing is damaged but
-//! what was not recorded is 0. Beside OUT, `made.rust` gets the words made up: the seed, the word's number and its value.
-//! Standard error names every read that the trace cannot answer.
-//! `mod pages` and `mod trace` are those of the crate trace-replay.
 mod pages;
 mod trace;
 
@@ -21,7 +13,6 @@ use engine_trace::format::Kind;
 use std::{cell::Cell, collections::HashMap, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
 
-/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
 trait Put { fn put(&self, out: &mut String); }
 macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: &mut String) { out.push_str(&format!(" {self}")) } })* } }
 whole!(u8, u32, i32, u64, i64, usize);
@@ -101,13 +92,9 @@ fields! {
 
 macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.push_str($tag); $($value.put($out);)* $out.push('\n'); }} }
 
-/// How long a name is that its caller keeps.
 fn added(span: Result<Option<cname_group_member::Span>, &'static str>) -> usize { span.ok().flatten().map_or(0, |span| span.1) }
 fn some<'a>(names: &'a [u8], span: Option<cname_group_member::Span>) -> Option<Text<'a>> { span.map(|span| Text(&names[span.0..span.0 + span.1])) }
 
-// ---- memory with damage ----
-
-/// The memory of `inner` in which some words have changed or are gone, always the same ones for a seed.
 struct Damaged<'a> { inner: &'a Replayed, seed: u64, rate: u64, made: &'a HashMap<u64, u64>, reads: &'a Cell<u64> }
 impl Damaged<'_> {
     fn read(&self, address: usize, to: &mut [u8]) -> bool {
@@ -165,12 +152,8 @@ impl Memory for Damaged<'_> {
     fn prefetch(&self, _address: usize, _len: usize) {}
 }
 
-// ---- commanders for armies that have none ----
-
-/// Where the game state keeps the date.
 const CURRENT_DATE: usize = 0x460;
 
-/// Words of the memory, by their numbers.
 fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMap<u64, u64> {
     let mut made = HashMap::new();
     if seed % 2 != 0 { return made }
@@ -201,7 +184,6 @@ fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMa
     let Outcome::Rows { len } = corders_group::walk_roots(memory, base, &mut roots) else { return made };
     roots.truncate(len);
     if leaders.is_empty() { return made }
-    // Lists lie where the game never has anything.
     let mut room = 0x7000_0000_0000_usize;
     let mut keys: Vec<u32> = vec![carmy_leader::CANNOT_RETREAT_WHILE_DEFENDING, carmy_leader::CANNOT_RETREAT_WHILE_ATTACKING, modifier_keys::ARMY_SPEED_FACTOR, modifier_keys::ARMY_ARMOR_SPEED_FACTOR,
         modifier_keys::OUT_OF_SUPPLY_FACTOR, modifier_keys::COMBAT_WIDTH_FACTOR, modifier_keys::RIVER_CROSSING_FACTOR, modifier_keys::SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR, modifier_keys::COMBAT_ENTRENCHMENT, 3, 900];
@@ -250,7 +232,6 @@ fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMa
         }
         for pointer in mine { if seed % 16 != 4 || draw(200) != 0 { put(&mut made, memory, pointer + corders_group_member::HOST_OFFSET + corders_group_member::ORDER_CACHE_DIRTY, &[1]) } }
     }
-    // Leaders on their way, and headquarters that still have to form.
     let table = |rva| (engine_sites::at(base, rva).unwrap_or(0) as u64).to_le_bytes();
     let now = engine_native_memory::read::<i32>(memory, state + CURRENT_DATE + 8).unwrap_or(0);
     put(&mut made, memory, state + CURRENT_DATE, &table(cgame_date_layout::VTABLE_RVA));
@@ -272,7 +253,6 @@ fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMa
     }
     for (rva, value) in [(0x033e_1fb8, 14_i32), (0x033e_2024, 3)] { put(&mut made, memory, engine_sites::at(base, engine_sites::Rva(rva)).unwrap_or(0), &value.to_le_bytes()) }
     for (rva, value) in [(0x033e_22a8, 1_000_000_000_i64), (0x033e_2338, 50_000 + 25_000 * (seed % 5) as i64)] { put(&mut made, memory, engine_sites::at(base, engine_sites::Rva(rva)).unwrap_or(0), &value.to_le_bytes()) }
-    // Some divisions move, withdraw, are in exile, short of supply or badly organised.
     for division in &seeds {
         let pointer = division.pointer;
         if draw(3) != 0 { continue }
@@ -331,8 +311,6 @@ fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMa
     made
 }
 
-// ---- one hour ----
-
 fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, out: &mut String) -> Vec<DivisionSeed> {
     let seeds = divisions(memory, base, state, out);
     names(memory, base, &seeds, out);
@@ -354,8 +332,6 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, out: &mut S
     nations(memory, base, state, out);
     seeds
 }
-
-// ---- what earlier hours leave behind ----
 
 struct Marks<'a> { pass: u64, reads: &'a Cell<u64>, begun: Cell<u64> }
 impl Marks<'_> {
@@ -406,8 +382,6 @@ fn kept<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[DivisionSeed]
     let mut rows = vec![carmy::StatusRow::default(); seeds.len()];
     if let Outcome::Rows { len } = packet.project(&mut rows) { for row in &rows[..len] { line!(out, "kept order", row.division, row.has_order) } }
 }
-
-// ---- divisions ----
 
 fn divisions<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) -> Vec<DivisionSeed> {
     let (mut rows, mut met) = (vec![carmy::Row::default(); 30_000], Vec::new());
@@ -480,8 +454,6 @@ fn names<M: Memory>(memory: &M, base: usize, seeds: &[DivisionSeed], out: &mut S
     }
     line!(out, "names", used);
 }
-
-// ---- their state ----
 
 fn status<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[DivisionSeed], out: &mut String) {
     let source = Outcome::Rows { len: seeds.len() };
@@ -571,8 +543,6 @@ fn movement<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[DivisionS
     }
 }
 
-// ---- orders ----
-
 fn orders<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[DivisionSeed], out: &mut String) -> Vec<usize> {
     let mut roots = Vec::new();
     let end = corders_group::walk_roots(memory, base, &mut roots);
@@ -632,8 +602,6 @@ fn orders<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[DivisionSee
     sources.iter().map(|source| source.1).filter(|pointer| *pointer != 0).collect()
 }
 
-// ---- commanders ----
-
 fn commander<M: Memory>(memory: &M, base: usize, pointer: usize, out: &mut String) {
     let character = engine_native_memory::read::<u32>(memory, pointer.wrapping_add(cunit_leader::CHARACTER_ID)).unwrap_or(0);
     let identity = cunit_leader::identity(memory, base, pointer);
@@ -668,8 +636,6 @@ fn commander<M: Memory>(memory: &M, base: usize, pointer: usize, out: &mut Strin
     for category in 0..3 { line!(out, "formation", cunit_leader::read_formation_reference(memory, pointer, kind, category), cunit_leader::read_deployment_command_power(memory, pointer, kind, category)) }
     line!(out, "attack", carmy_leader::attack_stats(memory, base, pointer));
 }
-
-// ---- battles ----
 
 fn battles<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let (mut rows, mut participants, mut pointers, mut met) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -713,8 +679,6 @@ fn battles<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     }
 }
 
-// ---- kinds of units ----
-
 fn units<M: Memory>(memory: &M, base: usize, seeds: &[DivisionSeed], out: &mut String) {
     let mut sums: Vec<usize> = seeds.iter().filter_map(|seed| seed.stat_block).collect();
     sums.sort_unstable();
@@ -741,8 +705,6 @@ fn units<M: Memory>(memory: &M, base: usize, seeds: &[DivisionSeed], out: &mut S
     }
 }
 
-// ---- countries ----
-
 fn nations<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let mut land = Vec::new();
     let end = cunit::viewer_land_units(memory, base, state, Buffer::Growing(&mut land));
@@ -760,8 +722,6 @@ fn nations<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         if let Ok(context) = context { line!(out, "weight", ccombat_tactic::weight(memory, country.pointer, &found, context), ccombat_tactic::weight(memory, country.pointer, &bare, context)) }
     }
 }
-
-// ---- the run ----
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();

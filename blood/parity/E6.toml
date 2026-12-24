@@ -1,5 +1,3 @@
-# What unit E6 is compared by. `python blood/apps/parity/E6/compare.py` says how; the traces are those of unit Z6.
-
 [[case]]
 kind = "trace"
 what = "every reader of engine.equipment over the recorded day, 26 hours, and over more games whose words are changed or missing; templates are also kept from one walk to the next, as the collector keeps them"

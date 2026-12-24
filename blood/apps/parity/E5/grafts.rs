@@ -22,11 +22,12 @@ const NUMBERS: [(Rva, i64, i64); 8] = [
     (Rva(0x033d_f978), -100_000, 0), (Rva(0x033d_fa08), -100_000, 0), (Rva(0x033d_fbc0), 0, 200_000),
 ];
 
-pub struct Grafted<'a, M> { inner: &'a M, objects: Vec<(usize, Vec<u8>)>, changed: BTreeMap<usize, u8> }
+pub struct Grafted<'a, M> { inner: &'a M, objects: Vec<(usize, Vec<u8>)>, changed: BTreeMap<usize, u8>, gone: BTreeSet<usize>, losses: Vec<(usize, Option<u64>)> }
 impl<M: Memory> Memory for Grafted<'_, M> {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
         if to.is_empty() { return true }
         let Some(end) = address.checked_add(to.len()) else { return false };
+        if self.gone.range(address / 8..=(end - 1) / 8).next().is_some() { return false }
         if AREA.contains(&address) {
             let nth = self.objects.partition_point(|object| object.0 <= address);
             let Some((start, bytes)) = nth.checked_sub(1).map(|nth| &self.objects[nth]) else { return false };
@@ -41,10 +42,21 @@ impl<M: Memory> Memory for Grafted<'_, M> {
     fn prefetch(&self, _address: usize, _len: usize) {}
 }
 
+impl<M> Grafted<'_, M> {
+    pub fn lose(&mut self) {
+        for (at, value) in std::mem::take(&mut self.losses) {
+            match value {
+                Some(value) => self.changed.extend(value.to_le_bytes().into_iter().enumerate().map(|(i, byte)| (at + i, byte))),
+                None => { self.gone.insert(at / 8); }
+            }
+        }
+    }
+}
+
 struct Graft<'a, M> { memory: Grafted<'a, M>, base: usize, r: Random, battles: Vec<(u64, usize)>, characters: Vec<(u64, usize)> }
 
 pub fn graft<M: Memory>(inner: &M, base: usize, state: usize, seed: u64) -> Grafted<'_, M> {
-    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), battles: Vec::new(), characters: Vec::new() };
+    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new(), gone: BTreeSet::new(), losses: Vec::new() }, base, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), battles: Vec::new(), characters: Vec::new() };
     let countries = ccountry::Reader::new(inner, base, state).expect("the recorded run has countries");
     let known: Vec<Country> = (1..countries.count()).filter_map(|slot| countries.at(slot).ok().flatten()).collect();
     let mut owners = Vec::new();
@@ -64,7 +76,7 @@ pub fn graft<M: Memory>(inner: &M, base: usize, state: usize, seed: u64) -> Graf
     let holders: Vec<Country> = (0..6).map(|_| g.r.pick(&owners)).collect();
     for &place in &places { let holder = if g.r.one_in(9) { 0 } else { g.r.pick(&holders).id }; g.u32(place + cprovince::CONTROLLER, holder) }
     g.countries(state, &owners, &holders);
-    let classes: Vec<u32> = ships.iter().map(|ship| g.read(ship + cship::CLASS_DATABASE_ID) as u32).collect::<BTreeSet<_>>().into_iter().collect();
+    let classes: Vec<u32> = ships.iter().map(|ship| g.number(ship + cship::CLASS_DATABASE_ID)).collect::<BTreeSet<_>>().into_iter().collect();
     g.terrains(&places, &classes);
     for &task in &tasks { g.task(task, &places, &owners, &characters, &handles) }
     g.words();
@@ -73,6 +85,10 @@ pub fn graft<M: Memory>(inner: &M, base: usize, state: usize, seed: u64) -> Graf
     for &task in &tasks { g.counter(task, &places, &areas, &handles) }
     let designs = g.designs();
     for &ship in &ships { g.ship(ship, &designs) }
+    g.prides(&owners);
+    g.weather(state, &places);
+    g.kinds_of(&admirals, &ships);
+    g.loss(&fleets, seed);
     let (battles, officers) = (std::mem::take(&mut g.battles), std::mem::take(&mut g.characters));
     g.register(BATTLE, &battles);
     g.register(ccharacter::REFERENCE_TYPE.into(), &officers);
@@ -122,6 +138,7 @@ impl<M: Memory> Graft<'_, M> {
         self.u64(at + 16, bytes.len() as u64); self.u64(at + 24, bytes.len().max(15) as u64);
     }
     fn read(&self, at: usize) -> usize { engine_native_memory::read::<u64>(&self.memory, at).unwrap_or(0) as usize }
+    fn number(&self, at: usize) -> u32 { engine_native_memory::read::<u32>(&self.memory, at).expect("a number of the recorded run") }
     fn read_list(&self, at: usize) -> Vec<usize> {
         let Some(list) = Array::read(&self.memory, at, 8) else { return Vec::new() };
         (0..list.count).filter_map(|i| list.element(i, 8)).map(|at| self.read(at)).filter(|&object| object != 0).collect()
@@ -414,6 +431,51 @@ impl<M: Memory> Graft<'_, M> {
         if medals != 0 && self.r.one_in(20) { self.modifiers(medals + 0x1b0) }
     }
 
+    fn prides(&mut self, owners: &[Country]) {
+        let proud = self.room(0x60);
+        self.modifiers(proud + 0x10);
+        let fixed = self.read(self.site(FIXED_MODIFIERS));
+        self.u64(fixed + 0xb0, proud as u64);
+        for owner in owners {
+            let tasks: Vec<usize> = self.read_list(owner.pointer + ccountry::FLEETS).iter().flat_map(|fleet| self.read_list(fleet + cfleet::TASK_FORCES)).collect();
+            let ships: Vec<usize> = tasks.iter().flat_map(|task| self.read_list(task + ctask_force::SHIPS)).collect();
+            if ships.is_empty() || self.r.one_in(4) { continue }
+            let ship = self.r.pick(&ships);
+            let handle = self.read(ship + cship::HANDLE);
+            self.u64(owner.pointer + 0x250, handle as u64);
+        }
+    }
+
+    fn weather(&mut self, state: usize, places: &[usize]) {
+        let manager = self.read(state + cgame_state::WEATHER_MANAGER);
+        let (areas, provinces) = (self.read(manager + 0x40), self.read(manager + 0x370));
+        for &place in places {
+            let area = self.read(place + cprovince::STRATEGIC_REGION);
+            if area != 0 && !self.r.one_in(3) { let number = self.number(area + cstrategic_region::ID) as usize; self.modifiers(areas + number * 0x160 + 0x58) }
+            if self.r.one_in(2) { let number = self.number(place + cprovince::ID) as usize; self.modifiers(provinces + number * 0x330 + 0x280) }
+        }
+    }
+
+    fn kinds_of(&mut self, admirals: &[(u64, usize)], ships: &[usize]) {
+        let kinds: BTreeSet<u32> = ships.iter().map(|ship| self.number(ship + after_strength(cship::SUBUNIT_INDEX))).collect();
+        for &(_, leader) in admirals {
+            let some: Vec<u32> = kinds.iter().copied().filter(|_| !self.r.one_in(3)).collect();
+            let rows = self.list(leader + 0x148, some.len(), 0xd0);
+            for (i, kind) in some.iter().enumerate() { self.u32(rows + i * 0xd0 + 8, *kind); self.modifiers(rows + i * 0xd0 + 0x20) }
+        }
+    }
+
+    fn loss(&mut self, fleets: &[usize], seed: u64) {
+        let (some, last) = (self.r.pick(&fleets[..fleets.len() - 1]), fleets[fleets.len() - 1]);
+        let half = self.r.below(2) as usize * 8;
+        self.memory.losses = match seed % 4 {
+            0 => vec![(some + cfleet::COLOR_COMPONENTS + half, None)],
+            1 => vec![(some + cfleet::MISSION_REGIONS + half, None)],
+            2 => vec![(some + cfleet::MISSION_REGIONS, Some(0)), (some + cfleet::MISSION_REGIONS + 8, Some(5 << 32 | 5))],
+            _ => vec![(last + cfleet::COLOR_COMPONENTS + half, None)],
+        };
+    }
+
     fn register(&mut self, kind: u64, objects: &[(u64, usize)]) {
         let mut capacity = (objects.len() * 2).next_power_of_two().max(8);
         let cells = loop {
@@ -456,4 +518,6 @@ pub fn write(of: &Grafted<'_, impl Memory>, out: &mut Vec<u8>) {
     for (at, bytes) in &of.objects { long(out, *at); long(out, bytes.len()); out.extend_from_slice(bytes) }
     long(out, of.changed.len());
     for (at, value) in &of.changed { long(out, *at); out.push(*value) }
+    long(out, of.losses.len());
+    for (at, value) in &of.losses { long(out, *at); long(out, usize::from(value.is_none())); long(out, value.unwrap_or(0) as usize) }
 }

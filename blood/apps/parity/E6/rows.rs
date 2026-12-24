@@ -1,4 +1,3 @@
-//! The rows of the unit as cells of a line. `rows.blood` holds the same fields in the same order.
 use super::{Every, Put, Text};
 use engine_native_memory::walk::Outcome;
 

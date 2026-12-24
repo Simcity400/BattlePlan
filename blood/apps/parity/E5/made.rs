@@ -1,5 +1,5 @@
 use crate::naval_details_fixtures::*;
-use engine_native::{ccharacter, cfleet, cnaval_combat, cnaval_combatant, creference_registry as registry, cunit, cunit_leader, modifier_definition as md, naval_commander_inputs as commander};
+use engine_native::{ccharacter, ccountry, cfleet, crelation::status as relation, cnaval_combat, cnaval_combatant, creference_registry as registry, cunit, cunit_leader, modifier_definition as md, naval_commander_inputs as commander};
 use engine_native_memory::{Memory, memory::SliceMemory};
 use engine_native_parts::{cnavy_leader, cunit_leader_skill, cunit_leader_trait, reference_bucket};
 use std::cell::RefCell;
@@ -27,6 +27,7 @@ pub struct Made {
     pub kinds: Vec<(Vec<usize>, usize)>,
     pub asked: RefCell<Vec<(usize, usize)>>,
     pub learns: bool,
+    pub is_moved: bool,
 }
 impl Memory for Made {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
@@ -190,6 +191,16 @@ impl Builder {
             }
         }
         self.terms(leader + 0x408 + 0x10);
+        for (offset, stride) in [(0x130, 0x38), (0x148, 0xd0)] {
+            let kinds: Vec<u32> = (0..7).filter(|_| self.r.below(2) == 0).collect();
+            let data = self.f.allocate((kinds.len() + 1) * stride);
+            self.f.array(leader + offset, data, kinds.len());
+            for (i, kind) in kinds.iter().enumerate() {
+                self.f.u32(data + i * stride + 8, *kind);
+                if stride == 0xd0 { self.terms(data + i * stride + 0x20) } else { for lane in 0x10..0x38 { let value = self.r.below(256) as u8; self.f.put(data + i * stride + lane, &[value]) } }
+            }
+        }
+        self.terms(leader + 0x188 + 0x10);
         for offset in [0x248, 0x260] {
             let data = self.f.allocate(3 * 0x28);
             self.f.array(leader + offset, data, 3);
@@ -216,6 +227,33 @@ impl Builder {
         }
         if self.r.below(4) != 0 { self.f.u64(leader + cunit_leader::CHARACTER_TYPE, if self.r.below(5) == 0 { reference + (77 << 32) } else { reference }) }
         (leader, reference)
+    }
+    fn relations(&mut self) {
+        for slot in 0..COUNTRY_COUNT {
+            let status = self.f.pointer(COUNTRY_BASE + slot * COUNTRY_STRIDE + ccountry::DIPLOMACY_STATUS);
+            let relations = self.f.pointer(status + engine_native_parts::cdiplomacy_status_layout::RELATIONS);
+            for other in 0..=COUNTRY_COUNT {
+                if self.r.one_in(3) { continue }
+                let (own, table) = (self.f.allocate(0x210), self.table(relation::VTABLE_RVA));
+                self.f.u64(own, table);
+                self.f.u64(own + relation::DIPLOMACY_STATUS, status as u64);
+                self.terms(own + relation::MODIFIER_ACCUMULATOR);
+                self.f.u64(relations + other * 8, own as u64);
+            }
+        }
+    }
+    fn classes(&mut self) {
+        let (rows, buckets) = (self.f.allocate(3 * 0x110), self.f.allocate(4 * 12));
+        self.f.array(TERRAIN + 0x198, rows, 3);
+        for i in 0..3 {
+            for lane in (0xe8..0x110).step_by(8) { let value = self.r.raw(); self.f.u64(rows + i * 0x110 + lane, value as u64) }
+            self.terms(rows + i * 0x110 + 0x38);
+            self.f.put(buckets + i * 12, &[i as u8 + 1]);
+            self.f.u32(buckets + i * 12 + 4, i as u32 + 1);
+            self.f.u32(buckets + i * 12 + 8, i as u32);
+        }
+        self.f.u64(TERRAIN + 0x1b8, buckets as u64);
+        self.f.put(TERRAIN + 0x1c8, &[3]);
     }
     fn objects(&mut self, at: usize, rva: engine_sites::Rva, bytes: usize) -> Vec<usize> {
         let count = self.r.below(4) as usize;
@@ -322,6 +360,7 @@ pub fn game(seed: u64) -> Made {
                 b.f.u64(data + i * 16, definition as u64);
                 b.f.u32(data + i * 16 + 8, b.r.below(5) as u32);
             }
+            b.f.u32(ship + engine_native::cship::SUBUNIT_INDEX, 1 + b.r.below(5) as u32);
             if b.r.below(2) == 0 {
                 let data = b.f.allocate(32);
                 b.f.array(ship + engine_native::cship::EQUIPMENT_POOL + engine_native::cequipment_variant::pool::ITEMS, data, 1);
@@ -357,6 +396,27 @@ pub fn game(seed: u64) -> Made {
             for i in 0..count * 2 { let value = b.r.below(1 << 30); b.f.u64(data + i * 8, value) }
         }
     }
+    b.relations();
+    b.classes();
+    let ships = kinds()[5].0.clone();
+    for combat in 0..COMBATS { let holder = b.r.below(COUNTRY_COUNT as u64 + 1) as u32; b.f.u32(BODIES_AT + combat * STRIDE + 0xb00 + engine_native::cprovince::CONTROLLER, holder) }
+    for slot in 0..COUNTRY_COUNT {
+        let task = TASK_BASE + slot * TASK_STRIDE;
+        if b.r.one_in(3) { let lender = 1 + b.r.below(COUNTRY_COUNT as u64) as u32; b.f.u32(task + cunit::EXPEDITIONARY_OWNER, lender) }
+        let count = b.r.below(4) as usize;
+        let data = b.f.allocate((count + 1) * 8);
+        b.f.array(task + engine_native::ctask_force::SHIPS, data, count);
+        for i in 0..count { let ship = b.r.pick(&ships); b.f.u64(data + i * 8, ship as u64) }
+    }
+    for &ship in &ships {
+        let class = b.r.pick(&[0, 1, 2, 3, 4, u32::MAX, 0x8000_0002]);
+        b.f.u32(ship + engine_native::cship::CLASS_DATABASE_ID, class);
+        let task = b.f.pointer(ship + engine_native::cship::TASK_FORCE);
+        if task == 0 || b.r.one_in(3) { continue }
+        let owner = b.f.pointer(task + cunit::ROSTER_OWNER) as u32 as usize;
+        let handle = b.f.pointer(ship + engine_native::cship::HANDLE) as u64;
+        b.f.u64(COUNTRY_BASE + (owner - 1) * COUNTRY_STRIDE + 0x250, handle);
+    }
     let pride = b.f.allocate(0x100);
     let modifier = b.f.allocate(0x100);
     b.f.u64(pride + 0xb0, modifier as u64);
@@ -391,6 +451,8 @@ pub fn game(seed: u64) -> Made {
             definitions[key * md::STRIDE + offset..key * md::STRIDE + offset + 4].copy_from_slice(&value.to_le_bytes());
         }
     }
+    let flags = b.r.next();
+    b.f.u64(VARIANT + engine_native::cequipment_variant::CLASSIFIER_FLAGS, flags);
     let _ = (cunit::HANDLE, cnaval_combat::HANDLE);
     let mut all = kinds();
     let bases: Vec<usize> = all[5].0.iter().map(|ship| b.f.pointer(ship + engine_native::cship::CARRIER_AIR_BASE)).filter(|&at| at != 0).collect();
@@ -400,7 +462,7 @@ pub fn game(seed: u64) -> Made {
     ]);
     let mut stretches = vec![(STATE, b.f.0), (DEFINITIONS, definitions)];
     stretches.extend(globals);
-    Made { stretches, kinds: all, asked: RefCell::default(), learns: false }
+    Made { stretches, kinds: all, asked: RefCell::default(), learns: false, is_moved: false }
 }
 const BODIES_AT: usize = 0x10_0000;
 const REFERENCE_TABLE_AT: usize = 0xf000;
@@ -471,7 +533,28 @@ pub fn settled(mut made: Made) -> Made {
     made
 }
 
+pub fn moved(mut made: Made) -> Made {
+    let (ships, variant) = (made.kinds[5].0.clone(), VARIANT + engine_native::cequipment_variant::CLASSIFIER_FLAGS);
+    let of = |rva: engine_sites::Rva| {
+        let (base, bytes) = &made.stretches[0];
+        bytes.chunks_exact(8).enumerate().filter(|(_, word)| u64::from_le_bytes((*word).try_into().unwrap()) == (IMAGE + rva.0) as u64).map(|(nth, _)| base + nth * 8).collect::<Vec<_>>()
+    };
+    let (wings, definitions) = (of(engine_native_parts::cair_wing_layout::VTABLE_RVA), of(engine_native::csub_unit_definition::VTABLE_RVA));
+    assert!(ships.len() == COMBATS * 30 && !wings.is_empty() && !definitions.is_empty());
+    let mut slide = |objects: &[usize], from: usize, end: usize, gap: u64| for &at in objects {
+        for offset in (from..end).step_by(8).rev() { let value = made.word(at + offset); made.put(at + offset + 8, value) }
+        made.put(at + from, gap);
+    };
+    slide(&ships, 0x318, 0x9f8, 7_777);
+    slide(&wings, 0x9f8, 0xa08, 0);
+    slide(&definitions, 0x588, 0x5b0, 0x0000_0033_0000_0044);
+    slide(&[variant], 0, 8, 0x55);
+    made.is_moved = true;
+    made
+}
+
 pub fn write(made: &Made, out: &mut Vec<u8>) {
+    out.extend_from_slice(&u64::from(made.is_moved).to_le_bytes());
     out.extend_from_slice(&(made.stretches.len() as u64).to_le_bytes());
     for (base, bytes) in &made.stretches {
         out.extend_from_slice(&(*base as u64).to_le_bytes());

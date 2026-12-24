@@ -40,7 +40,6 @@ def newest(folder, name, hint):
     found = [*folder.glob(f"{name.replace('_', '-')}/*/out/lib{name}-*.rlib")]
     if not found:
         sys.exit(f"{name} is not built: see the head of this file")
-    # Crates built for one program belong together: the ones that the replay tool itself was linked with.
     fitting = [path for path in found if path.stem.split("-")[-1] in hint]
     return max(fitting or found, key=lambda path: path.stat().st_mtime)
 
@@ -75,7 +74,6 @@ def agree():
         wrong, i, j = [(at, [a], [b]) for at, (a, b) in enumerate(zip(want, got)) if a != b], len(want), len(got)
     else:
         wrong, i, j = [], 0, 0
-    # Where one side has a line more, the next lines that are the same again are looked for close by.
     near = 60
     while i < len(want) or j < len(got):
         if want[i:i + 1] == got[j:j + 1]:
@@ -100,7 +98,6 @@ def agree():
 
 
 def run(program, side):
-    # An old answer must never stand for a new one.
     (out / f"armies.{side}").unlink(missing_ok=True)
     said = subprocess.run([str(program), options.game, options.trace, options.captures, options.seeds, options.rate, (out / f"armies.{side}").as_posix()], stderr=subprocess.PIPE)
     (out / f"holes.{side}").write_bytes(said.stderr)

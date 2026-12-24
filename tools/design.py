@@ -1,8 +1,9 @@
 """Generate and check scene-style's Rust values from the interface's design source (Python 3.11+).
 
 usage:
-  python tools/design.py generate   write crates/scene-style/src/generated.rs from design/*.json
-  python tools/design.py check      exit 1 when the committed generated.rs differs from design/*.json
+  python tools/design.py generate   write crates/scene-style/src/generated.rs and the generated files of
+                                    blood/pkg/draw/style from design/*.json
+  python tools/design.py check      exit 1 when a committed file differs from design/*.json
 
 design/tokens.json and design/family-styles.json are the one source of every colour, size,
 radius, stroke, blur, opacity and duration the interface draws. A restyle edits them and runs
@@ -55,6 +56,9 @@ from decimal import Context, Decimal, InvalidOperation, localcontext
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import design_blood
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKENS = Path("design") / "tokens.json"
@@ -1636,33 +1640,48 @@ def render(root=ROOT):
     return generator(root).generate()
 
 
+def outputs(root=ROOT):
+    """The text of each generated file by its path below the root."""
+    gen = generator(root)
+    out = {OUTPUT: gen.generate()}
+    if (root / design_blood.FOLDER).is_dir():
+        for name, text in design_blood.Blood(gen, SimpleNamespace(**globals())).files().items():
+            out[design_blood.FOLDER / name] = text
+    return out
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("generate", "check"))
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
     try:
-        text = render(args.root)
+        texts = outputs(args.root)
     except (DesignError, KeyError, ValueError) as error:
         print(f"FAIL design source: {error}")
         return 1
-    path = args.root / OUTPUT
     tokens = json.loads((args.root / TOKENS).read_text(encoding="utf-8"), parse_float=Decimal)
     for entry in tokens["gate"]["pending"]:
         print(f"warning: {entry['pairing']} is pending at {entry['at']}, refused below that and reported up to its floor: {entry['reason']}")
-    if args.command == "generate":
-        generated = text.encode("utf-8")
-        if not path.is_file() or path.read_bytes() != generated:
-            path.write_bytes(generated)
-            print(f"wrote {OUTPUT.as_posix()}")
+    differs = False
+    for output, text in texts.items():
+        path = args.root / output
+        if args.command == "generate":
+            generated = text.encode("utf-8")
+            if not path.is_file() or path.read_bytes() != generated:
+                path.write_bytes(generated)
+                print(f"wrote {output.as_posix()}")
+            else:
+                print(f"{output.as_posix()} is up to date")
+            continue
+        current = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if current.replace("\r\n", "\n") != text:
+            print(f"FAIL {output.as_posix()} does not match design/*.json; run python tools/design.py generate")
+            differs = True
         else:
-            print(f"{OUTPUT.as_posix()} is up to date")
-        return 0
-    current = path.read_text(encoding="utf-8") if path.is_file() else ""
-    if current.replace("\r\n", "\n") != text:
-        print(f"FAIL {OUTPUT.as_posix()} does not match design/*.json; run python tools/design.py generate")
+            print(f"{output.as_posix()} matches design/*.json")
+    if differs:
         return 1
-    print(f"{OUTPUT.as_posix()} matches design/*.json")
     return 0
 
 
