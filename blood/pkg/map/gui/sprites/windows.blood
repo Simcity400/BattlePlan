@@ -68,16 +68,23 @@ pub struct PoolView<K> {
     /// One of each once something was shown.
     windows: Vec<map.gui.files.Window>
     pools: Vec<map.gui.files.Pool<K>>
+    /// The window that all others are made of, until the pool is, and how many the game has.
+    firsts: Vec<map.gui.files.Instance>
+    count: u64
+    /// Why there are no windows.
+    failed: Option<str>
     viewport: [i32; 2]
     last: Option<f32>
     owners: Map<K, ([f32; 2], bool)>
     pass: map.gui.files.Pass<K>
     visible: Vec<(K, map.gui.files.SlotId)>
+    written: Vec<(K, map.gui.files.SlotId)>
+    kept_outside: bool
     /// The windows of the last `present`, in the order in which they are drawn.
     pub drawn: Vec<Drawn<K>>
     is_running: bool
 }
-pub fn PoolView.new<K: std.Storable>() -> PoolView<K> { PoolView { windows: [], pools: [], viewport: [0, 0], last: .None, owners: Map.new(), pass: map.gui.files.Pass.new(), visible: [], drawn: [], is_running: false } }
+pub fn PoolView.new<K: std.Storable>() -> PoolView<K> { PoolView { windows: [], pools: [], firsts: [], count: 0, failed: .None, viewport: [0, 0], last: .None, owners: Map.new(), pass: map.gui.files.Pass.new(), visible: [], written: [], kept_outside: false, drawn: [], is_running: false } }
 
 /// Forgets all windows: for another recording, or when the interface was read for another size of the picture.
 pub fn PoolView.clear<K: std.Storable>(mut view_: PoolView<K>) { view_ = PoolView.new() }
@@ -104,79 +111,99 @@ pub struct Presenting<P> {
     pub flag_stamp: Option<u64> = .None
 }
 
-priv const LONGEST_STEP: f32 = 0.1f32
-priv const EXHAUSTED: str = "a map icon's pool was exhausted; its owner asks again the next frame"
+/// Makes the window ready, unless it is, and as many of it as the game has at first. `first` sets up what no icon changes, once for all of them.
+/// Without a call `present` does it, with nothing set up.
+pub fn PoolView.prepare<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, plan: Plan, first: (mut map.gui.files.Instance, map.gui.files.Window) -> (), mut walk: map.gui.files.Walk) {
+    if view_.is_ready(now) || now.time is .None { return }
+    view_.clear()
+    view_.viewport = now.viewport
+    let made = try view_.make(now, plan, mut walk)
+    if made is .Err(own) { view_.failed = .Some(own.why.clone()) }
+    if view_.firsts.is_empty() { return }
+    let instance = view_.firsts[0].clone()
+    view_.firsts.clear()
+    first(mut instance, view_.windows[0])
+    view_.pools.push(map.gui.files.Pool.new(view_.windows[0], move instance, view_.count, 0))
+}
+priv fn PoolView.is_ready<K: std.Copy + std.Storable + Eq + Hash, P>(view_: PoolView<K>, now: Presenting<P>) -> bool { view_.viewport == now.viewport && (view_.pools.len() > 0 || view_.failed is .Some(_)) }
+priv fn PoolView.make<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, plan: Plan, mut walk: map.gui.files.Walk) fails { map.gui.files.Unmade } {
+    let window = map.gui.files.Window.new(now.given, plan.name)?
+    view_.count = if plan.for_build || plan.kind == .AdjacencyRule { plan.kind.initial_for_build(if plan.build is .Some(own) { .Some(own.to_owned()) } else { .None })? } else { plan.kind.initial() }
+    view_.firsts.push(map.gui.files.Instance.new(now.given, window, now.viewport, mut walk)?)
+    view_.windows.push(window)
+}
 
-/// Gives every icon in `owners` its window at its place, has `write` fill it (or say why it is not drawn), lets time pass and lays out what changed. `first` sets up what no
-/// icon changes, once for all windows. What is not drawn is counted in `notes`.
-pub fn PoolView.present<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, plan: Plan, owners: [Owner<K>], first: (mut map.gui.files.Instance, map.gui.files.Window) -> (), write: (K, map.gui.files.SlotId, mut map.gui.files.Instance, map.gui.files.Window) -> Option<str>, mut walk: map.gui.files.Walk, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C, sys.maths.C64 } {
-    view_.drawn.clear()
-    if view_.pools.is_empty() || view_.viewport != now.viewport {
-        if now.time is .None { return }
-        view_.make(now, plan, first, mut walk) catch { map.gui.files.Unmade { why } => {
-            if owners.len() > 0 { count_note(mut notes, "${plan.name} is not drawn: $why", owners.len()) }
-            return
-        } }
+/// Gives every icon in `owners` its window at its place, has `write` fill it (or say why it is not drawn), lets time pass and lays out what
+/// changed. What is not drawn is counted in `notes`.
+pub fn PoolView.present<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, plan: Plan, owners: [Owner<K>], write: (K, map.gui.files.SlotId, mut map.gui.files.Instance, map.gui.files.Window) -> Option<str>, mut walk: map.gui.files.Walk, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C, sys.maths.C64 } {
+    view_.seat(now, plan, owners, mut walk, mut notes)
+    for at in 0..view_.written.len() {
+        let (held, slot) = view_.written[at]
+        let owner = held.clone()
+        let why = write(owner, slot, mut view_.pools[0].instances[slot.at.to_u64()], view_.windows[0])
+        view_.note_written(slot, why)
     }
+    view_.finish(now, plan, mut walk, mut notes)
+}
+
+/// Gives the icons their windows, and lists in `written` whose are to be filled.
+priv fn PoolView.seat<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, plan: Plan, owners: [Owner<K>], mut walk: map.gui.files.Walk, mut notes: std.BTreeMap<str, u64>) {
+    view_.drawn.clear()
+    view_.written.clear()
+    view_.prepare(now, plan, { mut _, _ => () }, mut walk)
+    if view_.failed is .Some(why) && owners.len() > 0 { count_note(mut notes, "${plan.name} is not drawn: $why", owners.len()) }
+    if view_.pools.is_empty() { return }
     view_.owners.clear()
     for own in owners { view_.owners.insert(own.id.clone(), (own.screen, own.dirty)) }
-    let kept_outside = false
-    if now.time is .Some(_) {
-        let window: view map.gui.files.Window = view_.windows[0]
-        let root = window.element(window.root())
-        let size: [i32; 2] = if root.container() is .Some(container) { (map.gui.files.container_frame(container, .Some(now.viewport), root.path) catch { map.gui.files.NoParent { why } => {
-            if owners.len() > 0 { count_note(mut notes, "${plan.name} is not drawn: $why", owners.len()) }
-            return
-        } }).size } else { [0, 0] }
-        for own in owners {
-            if !own.dirty && !plan.fits(window_point(own.screen, size, plan.alignment), size, now.viewport) { continue }
-            if view_.pools[0].request(own.id) is .None { count_note(mut notes, "${plan.name} is not drawn: $EXHAUSTED", 1) }
+    view_.kept_outside = false
+    if now.time is .None {
+        // No icon gets or loses its window.
+        view_.list_visible()
+        for at in 0..view_.visible.len() {
+            let (held, slot) = view_.visible[at]
+            view_.written.push((held.clone(), slot))
         }
-        let held: view Map<K, ([f32; 2], bool)> = view_.owners
-        view_.pools[0].update(window, mut view_.pass, { owner, _ =>
-            let .Some((screen, dirty)) = held.get_cloned(owner) else { return map.gui.files.Admission.Empty }
-            let point = window_point(screen, size, plan.alignment)
-            if plan.fits(point, size, now.viewport) { return .Inside(point) }
-            if !dirty { return .Outside }
-            kept_outside = true
-            .Inside(point)
-        })
+        return
     }
-    view_.write_all(now, write)
-    let last = view_.last
+    let window: view map.gui.files.Window = view_.windows[0]
+    let root = window.element(window.root())
+    let size: [i32; 2] = if root.container() is .Some(container) { (map.gui.files.container_frame(container, .Some(now.viewport), root.path) catch { map.gui.files.NoParent { why } => {
+        if owners.len() > 0 { count_note(mut notes, "${plan.name} is not drawn: $why", owners.len()) }
+        return
+    } }).size } else { [0, 0] }
+    for own in owners {
+        if !own.dirty && !plan.fits(window_point(own.screen, size, plan.alignment), size, now.viewport) { continue }
+        if view_.pools[0].request(own.id) is .None { count_note(mut notes, "${plan.name} is not drawn: $EXHAUSTED", 1) }
+    }
+    let held: view Map<K, ([f32; 2], bool)> = view_.owners
+    view_.pools[0].update(window, mut view_.pass, { owner, _ =>
+        let .Some((screen, dirty)) = held.get_cloned(owner) else { return map.gui.files.Admission.Empty }
+        let point = window_point(screen, size, plan.alignment)
+        if dirty || plan.fits(point, size, now.viewport) { .Inside(point) } else { .Outside }
+    })
+    for own in owners { if own.dirty && !plan.fits(window_point(own.screen, size, plan.alignment), size, now.viewport) { view_.kept_outside = true } }
+    for at in 0..view_.pass.updated.len() {
+        let (owner, slot) = view_.pass.updated[at]
+        view_.written.push((owner.clone(), slot))
+    }
+}
+
+priv fn PoolView.note_written<K: std.Copy + std.Storable + Eq + Hash>(mut view_: PoolView<K>, slot: map.gui.files.SlotId, move why: Option<str>) { if move why is .Some(text) { view_.pools[0].refuse(slot, .Update, text) } else { view_.pools[0].rewrote(slot, .None) } }
+
+priv const EXHAUSTED: str = "a map icon's pool was exhausted; its owner asks again the next frame"
+priv const LONGEST_STEP: f32 = 0.1f32
+
+/// Lets time pass, lays out what changed, and says whether something runs by itself.
+priv fn PoolView.finish<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, plan: Plan, mut walk: map.gui.files.Walk, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C, sys.maths.C64 } {
+    if view_.pools.is_empty() { return }
     if now.time is .Some(time) {
-        let dt = if last is .Some(before) { (time - before).clamp(0.0f32, LONGEST_STEP) } else { 0.0f32 }
+        let dt = if view_.last is .Some(before) { (time - before).clamp(0.0f32, LONGEST_STEP) } else { 0.0f32 }
         view_.last = .Some(time)
         view_.pools[0].tick(now.given, view_.windows[0], map.gui.files.Tick { time, dt }, mut walk)
         count_noted(mut notes, plan.name, view_.pools[0].take_diagnostics())
     }
     let changed = view_.lay_all(now, plan, mut walk, mut notes)
-    if now.time is .Some(_) { view_.is_running = view_.pools[0].active(view_.windows[0]) || view_.pools[0].requests_pending() || kept_outside && (changed || plan.cleaning) }
-}
-
-/// Makes the window ready and as many of it as the game has at first.
-priv fn PoolView.make<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, plan: Plan, first: (mut map.gui.files.Instance, map.gui.files.Window) -> (), mut walk: map.gui.files.Walk) fails { map.gui.files.Unmade } {
-    view_.clear()
-    let window = map.gui.files.Window.new(now.given, std.bytes.of_str(plan.name))?
-    let count = if plan.for_build || plan.kind == .AdjacencyRule { plan.kind.initial_for_build(if plan.build is .Some(own) { .Some(own.to_owned()) } else { .None })? } else { plan.kind.initial() }
-    let instance = map.gui.files.Instance.new(now.given, window, now.viewport, mut walk)?
-    first(mut instance, window)
-    view_.pools.push(map.gui.files.Pool.new(window, move instance, count, 0))
-    view_.windows.push(window)
-    view_.viewport = now.viewport
-}
-
-priv fn PoolView.write_all<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, write: (K, map.gui.files.SlotId, mut map.gui.files.Instance, map.gui.files.Window) -> Option<str>) {
-    // Without a clock no icon got or lost its window.
-    if now.time is .None { view_.list_visible() }
-    let count = if now.time is .None { view_.visible.len() } else { view_.pass.updated.len() }
-    let window: view map.gui.files.Window = view_.windows[0]
-    for at in 0..count {
-        let (held, slot) = if now.time is .None { view_.visible[at] } else { view_.pass.updated[at] }
-        let owner = held.clone()
-        let why = write(owner, slot, mut view_.pools[0].instances[slot.at.to_u64()], window)
-        if why is .Some(text) { view_.pools[0].refuse(slot, .Update, text) } else { view_.pools[0].rewrote(slot, .None) }
-    }
+    if now.time is .Some(_) { view_.is_running = view_.pools[0].active(view_.windows[0]) || view_.pools[0].requests_pending() || view_.kept_outside && (changed || view_.pass.erased.len() > 0 || plan.cleaning) }
 }
 
 /// Lists the icons whose windows are shown, in the order in which they are drawn.

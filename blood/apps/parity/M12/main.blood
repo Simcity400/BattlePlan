@@ -3,10 +3,11 @@
 /// `parity_m12 texts GAME USER CACHE OUT RUST DXC`     the texts of RUST, laid out with every font.
 /// `parity_m12 flags GAME USER CACHE OUT RUST DXC`     the flags that RUST asks for, one after the other.
 /// `parity_m12 moves GAME USER CACHE OUT RUST DXC`     icons under cameras that move, tooltips, and the time that a picture shows.
+/// `parity_m12 views GAME USER CACHE OUT RUST DXC`     tooltips, windows over the map and places under the pointer.
 /// `parity_m12 pictures GAME USER CACHE OUT RUST DXC [FOLDER]`  the pictures of RUST, drawn on the card. FOLDER gets their pixels.
 namespace parity_m12
 
-pub bundle All = { map.world.Loading, std.sys.Stdio, std.sys.Env, std.Unsafe }
+pub bundle All = { map.world.Loading, sys.maths.C64, std.sys.Stdio, std.sys.Env, std.Unsafe }
 pub struct Broken { why: str }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
@@ -15,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: quads|info|pictures GAME USER CACHE OUT RUST DXC")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
         let out: Vec<str> = []
         if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
         out.push("")
@@ -66,6 +67,10 @@ priv fn cases(mount: content.layers.Mount, args: Vec<str>, shaders: shade.Store,
         "texts" => texts(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
         "flags" => flags(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
         "moves" => moves(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "views" => views(given, content.texts.localisation.read(layers, "english") catch { content.Failure { why, .. } => fail Broken { why } }, lines, mut out) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            Broken { why } => fail Broken { why }
+        }
         "pictures" => pictures(given, lines, if args.len() > 7 { .Some(args[7].clone()) } else { .None }, mut out)?
         _ => fail Broken { why: "what is ${args[0]}?" }
     }

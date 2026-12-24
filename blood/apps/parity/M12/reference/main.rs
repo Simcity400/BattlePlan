@@ -1,6 +1,7 @@
 mod moves;
 mod pictures;
 mod tell;
+mod views;
 
 use content_reader_gui::{flags::FlagSet, gui::native::{self, resources, sprites::SpriteKind as Declared}};
 use content_reader_layers::{self as layers, ResolvedLayers};
@@ -436,6 +437,7 @@ fn main() {
         std::thread::Builder::new().stack_size(1 << 28).spawn_scoped(scope, || executable_tables::scope(Some(tables), || {
             let done = read(&args[1], &args[2], &args[3]).and_then(|read| match args[0].as_str() {
                 "moves" => moves::moves(&read, &mut out),
+                "views" => views::run(&read, &mut out),
                 "quads" => quads(&read, &args[5], &mut out),
                 "made" => made(&read, &mut out),
                 "info" => info(&read, &args[5], &mut out),

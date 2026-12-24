@@ -9,6 +9,7 @@ priv const PULL: f64 = 0.125
 /// After so many intervals at once it begins anew.
 priv const JUMPED: f64 = 4.0
 
+@derive(Copy)
 pub struct FrameHead { at: Option<f64> = .None, clock: f64 = 0.0 }
 pub fn FrameHead.new() -> FrameHead { FrameHead {} }
 

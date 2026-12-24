@@ -29,8 +29,8 @@ pub fn AuthoredTip.tell(tip: AuthoredTip, texts: content.texts.localisation.Loca
         return
     }
     for body in [false, true] {
-        let held: Option<AuthoredKey> = if body { tip.body.clone() } else { tip.title.clone() }
-        let .Some(key) = held else { continue }
+        let keys: view Option<AuthoredKey> = if body { tip.body } else { tip.title }
+        let .Some(key) = keys else { continue }
         let found = try tip.words(key, texts, icon)
         match found {
             .Ok(.Some(text)) => {
@@ -71,7 +71,7 @@ fn any_known(a: Option<bool>, b: Option<bool>) -> Option<bool> { if a == .Some(t
 
 /// What a task force's row says about its orders.
 @derive(Copy)
-pub struct NavalInputs { pub running_away: u8, pub engagement_rule: i32, pub detached_activity: i32, pub repair_last_mission: i32, pub mission_region_count: u32, pub repair_parent: u32 }
+pub struct NavalInputs { pub running_away: u8, pub engagement_rule: i32, pub detached_activity: i32, pub repair_last_mission: i32, pub mission_region_count: i32, pub repair_parent: u64 }
 /// A task force in a port or a stack. None where the recording doesn't tell.
 @derive(Copy)
 pub struct NavalMember { pub own: bool, pub mission: u32, pub has_fleet: bool, pub fleet_regions: Option<i32>, pub pride: Option<bool>, pub inputs: Option<NavalInputs> }
