@@ -4,7 +4,7 @@ Package {
     caps: [.Fs]
     ffi: Ffi {
         // The compiler is a library of its own, called through its COM tables.
-        symbols: ["LoadLibraryW", "GetProcAddress", "@indirect"]
+        symbols: ["LoadLibraryW", "GetProcAddress", "dlopen", "dlsym", "@indirect"]
     }
     deps: [Dep { name: "wgpu", allow_ffi: true }]
 }
