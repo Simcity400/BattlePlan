@@ -28,7 +28,7 @@
 /// - `withheld.told()` names the tables that this build of the game withholds something from.
 /// - `tell` has no `engine.memory.Memory` in its `needs`: what wasn't copied behind the gate can't be filled in from a game that has gone on.
 ///
-/// A table that isn't due is told as `.NotRead`, one that can't be told as `.Unavailable`, in Rust's words. `naval_tests.blood` has an hour of all of it as a function that is compiled.
+/// A table that isn't due is told as `.NotRead`, one that can't be told as `.Unavailable`, in Rust's words. `naval_tests.blood` has an hour of all of it.
 ///
 /// **Cost.** Nothing here is asked in a frame of the app. `read` runs once an hour of the game while it waits, `tell` once an hour while it goes on. What the texts say of it is counted from the readers, and nobody has timed it.
 namespace collector.naval
