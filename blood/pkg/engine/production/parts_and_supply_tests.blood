@@ -66,6 +66,39 @@ test "a module has its slot and keyword, and none may be missing" {
     assert why(modules(works)) == "module definition pointer null or invalid"
 }
 
+test "more upgrades and modules than are read together each keep their own numbers" {
+    let count: u64 = 70
+    let (entries, parts) = (DESIGN + 0x400, DESIGN + 0x400 + count * 16)
+    for table in [engine.parts.EquipmentUpgrade.VTABLE_RVA, engine.parts.EquipmentModule.VTABLE_RVA] {
+        let works = Works.new(DESIGN, 0x400 + count * (16 + 0x100))
+        works.table(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+        works.u64(DESIGN + 8, 70)
+        works.table(DESIGN + engine.equipment.EquipmentVariant.UPGRADES.offset, engine.parts.EquipmentUpgradesInstance.VTABLE_RVA)
+        works.list(DESIGN + engine.equipment.EquipmentVariant.UPGRADES.offset + engine.parts.EquipmentUpgradesInstance.ENTRIES.offset, entries, count.to_u32())
+        works.list(DESIGN + MODULE_LIST.offset, entries, count.to_u32())
+        for i in 0..count {
+            let part = parts + i * 0x100
+            // An upgrade's pointer comes first, a module's behind its slot.
+            works.words(entries + i * 16, if table == engine.parts.EquipmentModule.VTABLE_RVA { [i * 3, part] } else { [part, i * 3] })
+            works.table(part, table)
+            works.u32(part + 8, 900 + i.to_u32())
+            works.u8(part + engine.parts.EquipmentModule.ACTIVE.offset, i.to_u8())
+        }
+        if table == engine.parts.EquipmentModule.VTABLE_RVA {
+            assert modules(works) == .Ok([EquipmentModuleContainerRow { variant: 70, source_ordinal: i.to_u32(), slot: (i * 3).to_u32(), definition_token: 900 + i.to_u32(), definition_active: i.to_u8(), definition_pointer: parts + i * 0x100 } for i in 0..count])
+            works.u64(parts + 41 * 0x100, 1)
+            assert why(modules(works)) == "module definition vtable mismatch"
+            works.u64(entries + 40 * 16 + 8, 0x10)
+            assert why(modules(works)) == "module definition identity or active byte unreadable"
+            continue
+        }
+        assert upgrades(works, []) == .Ok([EquipmentUpgradesInstanceRow { variant: 70, source_ordinal: i.to_u32(), definition_token: 900 + i.to_i32(), definition_pointer: parts + i * 0x100, level: (i * 3).to_u8() } for i in 0..count])
+        assert why(upgrades(works, [entries + 41 * 16])) == "upgrade entry unreadable"
+        works.u64(entries + 40 * 16, 0)
+        assert why(upgrades(works, [entries + 41 * 16])) == "upgrade definition pointer null or invalid"
+    }
+}
+
 /// A table of eight places, of which the second and the third are taken.
 priv const CUT_OFF: u64 = 0x1000
 priv const CUT_BUCKETS: u64 = 0x1400

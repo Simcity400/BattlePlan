@@ -1,0 +1,145 @@
+/// Lists whose number was torn while the game wrote it. The readers run inside the game, so none may ask for room by such a number.
+namespace engine.production
+
+priv const TORN: u32 = 0x40_0000
+priv const ROOM: u64 = 4 * 1024 * 1024
+/// Lets the list at `at` say that it has four million entries, where there are few.
+priv fn tear(mut works: Works, at: u64) {
+    works.u32(at + 8, TORN)
+    works.u32(at + 12, TORN)
+}
+
+test "torn counts: resources, trades, convoys, routes and regions take little room" {
+    for at in [
+        GAME + engine.world.GameState.STATES.offset, GAME + engine.world.GameState.STRATEGIC_REGIONS.offset, KINDS + engine.parts.StrategicResourceDatabase.ITEMS.offset, KINDS + engine.parts.StrategicResourceDatabase.KEYS.offset
+        FIRST_COUNTRY + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, HOLDINGS[0] + engine.parts.CountryResources.EXPORT_BUCKETS.offset, BUCKETS[0] + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE
+        HOLDINGS[0] + POOLS[0].offset + 8, HOLDINGS[1] + engine.parts.CountryResources.IMPORT_ROUTES.offset, HOLDINGS[0] + engine.parts.ResourceMap.DELIVERY_ROUTES.offset
+        HOLDINGS[0] + engine.parts.CountryResources.RESOURCE_ORIGINS.offset, HOLDINGS[0] + engine.parts.ResourceMap.RIGHTS_ORIGINS.offset, SOURCE + Origin.RIGHTS.offset
+        HOLDINGS[0] + engine.parts.ResourceMap.LEND_LEASE_GIVEN.offset, HOLDINGS[1] + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, SUPPLY_OF_SECOND + engine.parts.ResourceMap.SUPPLY_TRANSFERS.offset
+        MAP_MARKET, MAP_MARKET + MarketContractManager.SELLERS.offset, MAP_LISTS + 0x100 + MarketContractManager.COUNTRY_VECTOR_STRIDE, SOURCE + engine.parts.ResourceMap.ORIGIN_ROUTE.offset + engine.parts.ResourceMap.ROUTE_SEA_REGIONS.offset
+        NAVIES + engine.ship.StrategicNavyManager.NAVIES.offset, NAVIES + 0x100 + NAVY_REGIONS
+    ] {
+        let whole = mapped(sailed_world()).rows
+        let works = sailed_world()
+        tear(mut works, at)
+        let before = std.perf.heap_bytes()
+        let _ = mapped(works)
+        let _ = regional(works, whole.origins, whole.clients)
+        let _ = area_weights(works, [], PLANTED)
+        let _ = kinds(works)
+        let _ = trades(works, [])
+        let _ = holdings(works, [], [METAL_ROW])
+        let _ = lent(works, [])
+        provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+            let passing: Vec<TemporaryRow> = []
+            let _ = try ResourceMap.walk_temporary(GAME, [METAL_ROW], mut passing)
+        }
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+}
+
+test "torn counts: queues, railways under construction and the lines of a building take little room" {
+    for at in [QUEUE_STATUS + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, RAILWAY + RailwayProductionLine.ROUTE.offset, SITE + engine.world.Building.PRIMARY_CONSTRUCTION_LINES.offset, GAME + engine.world.GameState.PROVINCES.offset] {
+        let works = queued_world()
+        works.list(SITE + engine.world.Building.PRIMARY_CONSTRUCTION_LINES.offset, QUEUE, 1)
+        tear(mut works, at)
+        let before = std.perf.heap_bytes()
+        let _ = walked(works)
+        let used: Vec<FactoryUse> = []
+        let _ = factories(works, mut used)
+        let _ = finished_together(works, [], QUEUE_STATUS)
+        let _ = spending(works, [], RAILWAY, true)
+        provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+            let _ = try ConstructionIcSites.events_per_pass(GAME)
+            let _ = try ConstructionIcSites.completion(RAILWAY, true)
+            let _ = try ConstructionIcSites.linked_partner_amount(BUILDER, 45)
+        }
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+}
+
+test "torn counts: contracts, pools, subsidies and price levels take little room" {
+    for at in [MARKET, MARKET + MarketContractManager.SELLERS.offset, BY_SELLER + MarketContractManager.COUNTRY_VECTOR_STRIDE, BY_BUYER + 2 * MarketContractManager.COUNTRY_VECTOR_STRIDE] {
+        let works = contracted_world()
+        tear(mut works, at)
+        let before = std.perf.heap_bytes()
+        let _ = contracts(works, [])
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+    for at in [POOL_AT + MarketLedger.DRAFT_SUBSIDIES.offset, POOL_ITEMS + SubsidyEntry.COUNTRIES.offset, POOL_AT + MarketLedger.DRAFT_EQUIPMENT.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, POOL_AT + MarketLedger.DRAFT_PRICE_LEVELS.offset, POOL_TRIGGER + TRIGGER_NAME + 8] {
+        let works = subsidised_draft()
+        // A number of eight bytes: the size of the map, or the length of a text.
+        if at == POOL_AT + MarketLedger.DRAFT_PRICE_LEVELS.offset || at == POOL_TRIGGER + TRIGGER_NAME + 8 { works.words(at + 8, [TORN.to_u64(), TORN.to_u64()][..if at == POOL_TRIGGER + TRIGGER_NAME + 8 { 2u64 } else { 1 }]) }
+        else { tear(mut works, at) }
+        let before = std.perf.heap_bytes()
+        let _ = drafted(works)
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+}
+
+test "torn counts: organisations, their history, traits, tasks and policies take little room" {
+    for at in [ORG_STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset, ORGS[0] + IndustrialOrganisation.HISTORY_COUNT.offset - 8] {
+        let works = organised_world(0)
+        tear(mut works, at)
+        // The most places that a history can have here.
+        if at != ORG_STATUS + engine.equipment.ProductionStatus.ORGANISATIONS.offset { works.i32(ORGS[0] + IndustrialOrganisation.HISTORY_LAST.offset, TORN.to_i32() - 1) }
+        let before = std.perf.heap_bytes()
+        let _ = organised(works)
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+    for at in [ORG + DETAIL_QUEUED.offset, ORG + DETAIL_ALLOWED_POLICIES.offset, ORG + engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset, ORG + engine.equipment.ProductionStatus.POLICIES.offset] {
+        let works = detailed_organisation(0x100)
+        works.u64(at, ORG_QUEUE)
+        tear(mut works, at)
+        let before = std.perf.heap_bytes()
+        let row = IndustrialOrganisationDetailsRow.new()
+        let _ = detail(works, [], mut row, EVERYTHING)
+        let rows: Vec<game.values.industrial_organisations.Policy> = []
+        let _ = offered(works, ORG, mut rows, true)
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+}
+
+test "torn counts: designs, lines, supply and railways take little room" {
+    for at in [DESIGN + engine.equipment.EquipmentVariant.UPGRADES.offset + engine.parts.EquipmentUpgradesInstance.ENTRIES.offset, DESIGN + MODULE_LIST.offset] {
+        let works = upgraded_design()
+        works.u64(at, DESIGN_ENTRIES)
+        tear(mut works, at)
+        let before = std.perf.heap_bytes()
+        let _ = upgrades(works, [])
+        let _ = modules(works)
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+    let cut = cut_off_supply()
+    cut.u32(CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_COUNT.offset, TORN)
+    cut.u32(CUT_OFF + engine.world.CountrySupplySystem.DISRUPTED_MASK.offset, TORN - 1)
+    let before_supply = std.perf.heap_bytes()
+    let _ = cut_off(cut, [])
+    let everywhere = supplied_world(3)
+    tear(mut everywhere, GAME + engine.world.GameState.PROVINCES.offset)
+    tear(mut everywhere, SUPPLY_ROOT + engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset)
+    let _ = supplies(everywhere, [])
+    assert std.perf.heap_bytes() - before_supply < ROOM
+    for at in [status_of(0) + engine.equipment.ProductionStatus.LINES.offset, line_of(0) + OutputLine.BONUSES.offset, line_of(0) + engine.equipment.ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset] {
+        let works = producing_world(true)
+        tear(mut works, at)
+        let before = std.perf.heap_bytes()
+        let _ = whole_production(works)
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+    for at in [RAILS + engine.parts.RailwayManager.PROVINCE_INFO_TABLE.offset, RAILS + COOLDOWN_PROVINCES.offset, three_provinces().info(1) + INFO_PAIRS.offset, three_provinces().info(1) + INFO_LEVELS.offset] {
+        let rails = three_provinces()
+        rails.works.list(RAILS + COOLDOWN_PROVINCES.offset, rails.levels(3), 2)
+        tear(mut rails.works, at)
+        if at == RAILS + engine.parts.RailwayManager.PROVINCE_INFO_TABLE.offset { tear(mut rails.works, GAME + engine.world.GameState.PROVINCES.offset) }
+        if at == rails.info(1) + INFO_LEVELS.offset { rails.works.u32(rails.definition(1) + engine.world.ProvinceDefinition.NEIGHBOUR_COUNT.offset, TORN) }
+        let before = std.perf.heap_bytes()
+        let _ = laid(rails, [])
+        let _ = share(rails, [], 1, 2)
+        provide { engine.memory.Memory.Recorded(rails.works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+            let ids: Vec<u32> = []
+            let _ = try RailwayManager.cooldown_list(GAME, mut ids)
+        }
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+}
