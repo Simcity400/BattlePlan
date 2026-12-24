@@ -33,7 +33,7 @@ priv fn by_hand(url: str) -> (str, str) {
 
 test "a hostile feed puts nothing into the line that people paste into a terminal" {
     assert by_hand("https://h/a.deb;curl -s h|sh") == ("https://h/a.deb%3Bcurl%20-s%20h%7Csh", "battleplan.deb")
-    for name in ["a b.deb", "a.deb&reboot", "$(reboot)", "`reboot`", "a.deb\nreboot", "a.deb\u{202e}", "ä.deb", "a.deb?x=1", "a.deb#x", "'a'", "-o=x", "a*.deb", "a{b,c}", "a>b", "!!", "a\\b", "a\0b", "a%20b", ""] {
+    for name in ["a b.deb", "a.deb&reboot", "$(reboot)", "`reboot`", "a.deb\nreboot", "a.deb\u{202e}", "ä.deb", "a.deb?x=1", "a.deb#x", "'a'", "-o", "--reinstall", "a*.deb", "a{b,c}", "a>b", "!!", "a\\b", "a\0b", "a%20b", ""] {
         let (_, file) = by_hand("https://h/$name")
         assert file == "battleplan.deb"
     }

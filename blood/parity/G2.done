@@ -1,12 +1,12 @@
 Unit G2: pkg/agent, pkg/update; and for them pkg/game/json, pkg/game/text/paths.blood and utf16.blood, pkg/sys/errors, pkg/sys/pipes,
 pkg/sys/blocks, pkg/sys/threads/line.blood and handles.blood, pkg/window/download
-commit       f3f0ee05f9 on blood/G2, with t3/rewrite-repo-in-blood-1 at f9f36cf7ca and blood/X7 at daeb89811e merged. Behind it only
-             this file and two descriptions in native.py.
+commit       91dab1a91b on blood/G2, with t3/rewrite-repo-in-blood-1 at 002e9c5246 merged (X7 is in it). Behind it only the comparison's own
+             scripts and these files.
 reference    crates/app-agent and crates/app-update as they lie in that commit, with oracle/ around them
 compiler     v0.0.19 as in blood/toolchain/pin.toml; and once more with the patched one of tools/blood.py (PATCHED=1)
-program      FRESH=1 python tools/blood.py build parity_g2.main, on Boat: 2,465,280 bytes, twice the same bytes
-reader       one independent review (24 December, eight findings); all eight were right, and all are repaired. The repairs have
-             not been read by anybody else yet.
+program      FRESH=1 python tools/blood.py build parity_g2.main, on Boat: 2,515,968 bytes, SHA-256 fa122711a883..., TWICE
+reader       two independent reviews (24 December, eight and five findings); all were right, and all are repaired. The repairs of the
+             second have not been read by anybody else yet.
 
 COMPARED
 python blood/apps/parity/G2/compare.py RUST BLOOD WORK, with that program
@@ -15,21 +15,19 @@ whole     15887 lines, 0 differ; the contract equals schema-v3.json but for `bui
 update    9313 lines, 0 differ, and 1 besides as meant (a signature with the random number 0)
 crypto    130098 signatures (--rounds 16) with both hashes of their messages, 0 differ from libsodium 1.0.20; 85 of 420 keys with a
           part of small order are taken by libsodium and refused by Blood, as meant
-talk      456 lines compared, 0 differences (MCP 155, the channel 187, session folders 114)
-feed      1347 lines compared, 0 differences (the updater 1165, setup's folder and pipe 182)
+talk      502 lines compared, 0 differences (MCP 166, the channel 222, session folders 114)
+feed      1350 lines compared, 0 differences (the updater 1168, setup's folder and pipe 182)
 ends      106 lines compared, 0 differences
-A package of 150 MB, checked, downloaded and installed, takes 160 MB at most; the Rust app 280.
-Because window.download changed, X7's own cases ran again with parity_x7.main of the same commit: fetch (21 addresses and 9 proxies),
-proxies and system, 1090 lines, 0 differ.
+A package of 150 MB, checked, downloaded and installed, takes 160 MB at most; the Rust app 280 (measured before the second review).
 
 The parts cases, whole, update and crypto gave the same with the program of the patched compiler.
 
 TESTS
 python tools/blood.py test pkg/update pkg/agent pkg/game pkg/sys pkg/window/download
-ok listed=0 picked=105 executed=71 passed=105 failed=0 skipped=0 refused=0 cached=34
-The same with BLOOD_RT_SCRUB=1, BLOOD_CPU=generic, --guard and the patched compiler, on Linux. On Windows itself: pkg/sys/threads 4 of 4,
-pkg/agent 7 of 7, pkg/update 13 of 13, pkg/window/download 4 of 4. What only Linux has (sockets, the exchange of an AppImage, the restart
-into it) is covered by these tests alone, which hold the words of crates/app-update/src/linux.rs. The old crates have no unit tests.
+ok listed=0 picked=118 executed=108 passed=118 failed=0 skipped=0 refused=0 cached=10
+The same with BLOOD_RT_SCRUB=1, BLOOD_CPU=generic, --guard and the patched compiler, on Linux. ONWINDOWS
+What only Linux has (sockets, the exchange of an AppImage, the restart into it, the text for a Debian installation) is covered by these
+tests alone, which hold the words of crates/app-update/src/linux.rs. The old crates have no unit tests.
 check of the whole tree: ok, with both compilers. lint: no warning in this unit, only advice.
 
 A WRONG VALUE IN THE CODE IS FOUND
@@ -86,14 +84,28 @@ WHAT THE REVIEW FOUND, AND WHERE IT IS HELD NOW
 7 a file that somebody holds was called "access denied": sys.errors.refusal; feed "updates.json is held by another program"
 8 the judged program was not a fresh build: it is now, see above
 
+WHAT THE SECOND REVIEW FOUND, AND WHERE IT IS HELD NOW
+1 a hostile feed could put a command into the text for a Debian installation: update.install.plain_name and plain_address; a test
+2 a connection that was open could not be ended, so a session would wait for a silent client: agent.channel.Stopper ends accept, every
+  stream, relay and a question of our own; talk "a host ends while its client ..", five ways, and four tests on both systems
+3 a stop could get lost between accept's look and Windows' wait: the stop is an event that stays set and no call; a test
+4 feed looked at a state after a fixed time: it waits for the state itself (`until`)
+5 after stop a check that got its turn still told the app a state, and no test held the time limits: update.enter and emit; three tests
+
+FOUND WHILE REPAIRING, by nobody before
+The MCP server answered one tool and then nothing more: each tool held a Sink of the output, and a Channel closes with its last Sink. Every
+case until then had asked once. Now the server keeps one of its own; talk "one tool after the other" and a test. The judged program of
+the first round has the fault: 3 lines where Rust gives 11.
+
 SIGNATURES
 libsodium is gone; update.verify uses std.crypto, which says of itself that it is early and unaudited. Tried with the vectors of
 RFC 8032, 7.1, with a file that minisign itself has signed, and against libsodium 1.0.20 (part crypto).
 
-PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 11 of 309, counted from the calls
-tests cover: update.install.restart_into_update, setup_notice, update.verify.to_base64, window.download.curl_gives and curl_step
-nothing covers: agent.channel.Call.canceller, agent.mcp.Call.while_wanted, agent.request.not_unicode, update.control.open_for,
-update.install.refused_during_setup (it would have to pretend that setup runs), update.Source.is_test
+PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 11 of 314, counted from the calls
+tests cover: agent.channel.Call.canceller, agent.mcp.Call.while_wanted, agent.request.not_unicode, update.Source.is_test,
+update.install.restart_into_update, setup_notice, update.verify.to_base64, window.download.curl_gives and curl_step
+nothing covers: update.control.open_for (it would serve the pipe of the user's own app; its two halves are compared) and
+update.install.refused_during_setup (it would have to pretend that setup runs)
 Reached by a call but never run: update.control.other_app_blocked, because it would ask the user's own app; what it asks with,
 update.control.ask and pipe_name, is compared.
 
