@@ -189,6 +189,14 @@ priv fn cut_anew(mut parts: Vec<Part>) {
     }
 }
 
+/// Nobody could look at these divisions, so nothing that was known of them stands for the next hour.
+fn Part.lose(mut part: Part) {
+    for i in 0..part.kept.len() { part.kept[i] = Kept.new(part.kept[i].pointer, part.kept[i].division) }
+    part.ordered_at = 0
+    part.bans_of = Map.new()
+    part.terms = Map.new()
+}
+
 /// Reads everything that lies with these divisions. `edits` are the entries of histories that were written over.
 fn Part.read(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, edits: Option<[u64]>) needs { collector.core.Reading } {
     // Out of the way, so that the rest can change while it is noted what this build withholds.
@@ -428,6 +436,8 @@ priv fn Part.read_land(mut part: Part, seeds: [engine.army.DivisionSeed]) needs 
 priv fn Part.read_shared(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour) needs { collector.core.Reading } {
     let countries = engine.country.CountryReader.new(hour.at.game) catch { engine.memory.Refused { why } => {
         part.found.sources = .Some(why.clone())
+        // Nobody has looked at the pools, so what was touched since the last look would be missed.
+        for one in mut part.kept { one.source = Source.new() }
         return
     } }
     part.found.sources = .None

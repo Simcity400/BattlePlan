@@ -140,7 +140,8 @@ priv fn done_of(move errand: Errand) -> Done needs { collector.core.Reading } {
         .Divisions { part, hour, edits } => {
             let mine = move part
             // A census that was closed meanwhile leaves the part with its refusals.
-            let _ = collector.divisions.CENSUS.look { census => mine.read_from(census, hour, edits) }
+            let is_read = collector.divisions.CENSUS.look { census => mine.read_from(census, hour, edits) }
+            if is_read != .Some(true) { mine.lose() }
             .Divisions(move mine)
         }
         .Shared { torn, asked, game, filter } => {
@@ -155,11 +156,13 @@ priv fn read_all(asked: [Asked], game: u64, filter: Option<engine.world.Category
     for one in asked { contents.push(read_common(one, game, filter)) }
     contents
 }
-priv fn Part.read_from(mut part: Part, census: collector.divisions.Census, hour: Hour, edits: Option<Vec<u64>>) needs { collector.core.Reading } {
+/// False when the census isn't the one that the parts were laid out by.
+priv fn Part.read_from(mut part: Part, census: collector.divisions.Census, hour: Hour, edits: Option<Vec<u64>>) -> bool needs { collector.core.Reading } {
     let (first, count) = (part.first, part.kept.len())
-    if first + count > census.seeds.len() { return }
+    if first + count > census.seeds.len() { return false }
     let seeds: [engine.army.DivisionSeed] = census.seeds.view_of()[first..first + count]
     if edits is .Some(all) { part.read(seeds, hour, .Some(all.view_of())) } else { part.read(seeds, hour, .None) }
+    true
 }
 
 /// Begins a look. What it doesn't find is refused, and what was found before counts only as far as somebody vouches for it.
@@ -208,7 +211,7 @@ priv fn Panels.lay(mut panels: Panels, census: collector.divisions.Census) -> bo
 }
 priv fn Panels.read_here(mut panels: Panels, hour: Hour, census: collector.divisions.Census) needs { collector.core.Reading } {
     let edits = edits_since(hour.since)
-    for part in mut panels.parts { part.read_from(census, hour, edits) }
+    for part in mut panels.parts { if !part.read_from(census, hour, edits) { part.lose() } }
     panels.join(hour)
     let shared = panels.shared_errands(hour)
     for errand in move shared { panels.keep_done(done_of(move errand), hour) }
