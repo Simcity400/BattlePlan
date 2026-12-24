@@ -465,7 +465,7 @@ def strokes(scale, pointer, process, lines):
         lines.append(f"## {what}")
         told, until = len(lines), time.monotonic() + 5
         pointer.turn(swipe.DOWN, 1)
-        while there & seat.POINTER and len(lines) == told and time.monotonic() < until:
+        while there & seat.POINTER and not any(line.startswith("wheel ") for line in lines[told:]) and time.monotonic() < until:
             time.sleep(0.02)
         time.sleep(0.2)
     time.sleep(0.5)
