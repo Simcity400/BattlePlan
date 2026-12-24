@@ -63,10 +63,12 @@ priv fn remember(mut known: Vec<Row>, changed: [Row]) {
 
 /// Reads the game first, then what waits in our own hands. The game goes on while the frame is made. Remembers the new values, and lets go of the names, last: once the
 /// frame that tells them is staged. C does the same with the events.
-priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } fails { collector.core.Unreadable } {
+priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } fails { collector.core.Unreadable } {
     let hour = collector.core.word_at(r.world + WORLD_HOUR)?.to_i32()
     // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
     if capture.loaded == 0 && hour.to_i64() != capture.hour { fail collector.core.Unreadable {} }
+    // A capture knows its own closing, also on the game's thread in the middle of its update.
+    if collector.core.reading_now() == 0 { fail collector.core.Unreadable {} }
     let count = collector.core.word_at(r.world + WORLD_COUNT)?.to_u64()
     let countries = collector.core.long_at(r.world + WORLD_COUNTRIES)?
     let fort_count = collector.core.word_at(r.world + WORLD_FORT_COUNT)?.to_u64()
@@ -91,7 +93,7 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
     true
 }
 
-pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } {
+pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.slots.Native } {
     if capture.loaded != 0 {
         let world = READER.with { mut reader => reader.world } ?? 0
         if (engine.memory.read<u32>(world + WORLD_WANTS_LOADS) ?? 0) == 0 { return .Nothing }

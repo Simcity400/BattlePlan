@@ -122,7 +122,7 @@ priv fn remember("""),
     ("        reader.forts = []\n", "        reader.forts = []\n        reader.looked = 0\n"),
     ("pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win,", "pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.timing.Marking, collector.core.Win,"),
     ("    collector.core.open_marks(STOCK_MARKS, rows.to_u64())?\n    collector.core.open_marks(FORT_MARKS, forts.to_u64())?\n", "    collector.testgame.STOCKS.open(rows.to_u64())?\n    collector.testgame.FORTS.open(forts.to_u64())?\n"),
-    ("Reader { world, stocks: [], forts: [] }", "Reader { world, stocks: [], forts: [], looked: 0 }"),
+    ("mode: session.start.mode, stocks: [], forts: [] }", "mode: session.start.mode, stocks: [], forts: [], looked: 0 }"),
     ("pub fn close() needs { collector.slots.Native } {\n    READER.close()\n", "pub fn close() needs { collector.slots.Native, collector.timing.Marking } {\n    collector.testgame.STOCKS.close()\n    collector.testgame.FORTS.close()\n    READER.close()\n"),
 ]
 

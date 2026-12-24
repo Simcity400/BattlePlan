@@ -90,7 +90,7 @@ priv fn yes(done: bool) -> u32 { if done { 1 } else { 0 } }
 
 @export("core_begin")
 pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> u32 {
-    provide { std.Unsafe, std.mem.Arena, std.sys.SystemFs, std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.hook.Windows, collector.hook.Guard, collector.hook.Stand, collector.hook.Observers } {
+    provide { std.Unsafe, std.mem.Arena, std.sys.SystemFs, std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, collector.core.Win, collector.core.Core, collector.core.Words, collector.core.Rehearsal, collector.hook.Windows, collector.hook.Guard, collector.hook.Stand, collector.hook.Observers } {
         yes(collector.core.begin(module, mut hooks, hook_bytes))
     }
 }
@@ -134,7 +134,7 @@ pub fn release(hooks: [collector.hook.Hook]) -> u32 {
 /// One hour, behind the closed gate: on the reader's thread or, while the game is held, on its own.
 @export("core_read")
 pub fn read(capture: collector.core.Capture) -> u32 {
-    provide { std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, collector.core.Core, collector.core.Rehearsal } {
+    provide { std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, collector.core.Core, collector.core.Words, collector.core.Rehearsal } {
         match collector.core.read(capture) {
             .Failed => 0
             .Staged => 1

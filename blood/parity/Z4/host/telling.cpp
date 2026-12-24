@@ -159,6 +159,27 @@ static void without_a_reader() {
     check_game();
 }
 
+static void world_without_a_reader() {
+    constexpr uint64_t SAVE = 7;
+    Recorder r(dll, folder);
+    Recorder::Lies lies;
+    lies.fault = "acquisition";
+    lies.ordinal = 2;
+    game_world.wants_loads = 1;
+    check(r.attach(lies) && r.reads(), "ready without a reader");
+    for (int i = 0; i < 3; i++) quiet_hour();
+    game_world_load(&game_world, SAVE);
+    for (int i = 0; i < 3; i++) quiet_hour();
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    size_t whole = 0, held = 0;
+    for (auto &f : s.frames) { whole += f.loaded && f.world != s.frames[0].world && f.changed.size() == ROWS && f.changed[5].stock == saved_stock(SAVE, 5); held += !f.placement; }
+    check(whole == 1 && s.worlds_unread == 0, "the game's thread reads a new world in the middle of its first update, and knows its own closing there");
+    check(held == s.frames.size() && s.hours == 6 && s.lost == 0, "each hour is there: %llu, %llu lost", s.hours, s.lost);
+    check_game();
+}
+
 static decltype(&SuspendThread) plain_suspend;
 static const Recorder *telling;
 enum GateWas { NOT_SEEN, OPEN, SHUT, TOO_LATE };
@@ -243,4 +264,4 @@ static void images() {
     check_game();
 }
 
-const std::vector<Scenario> telling_scenarios = {{L"tell-writes", writes}, {L"tell-load", load_meanwhile}, {L"tell-next", next_hour}, {L"tell-held", without_a_reader}, {L"tell-stop", stop_meanwhile}, {L"images", images}};
+const std::vector<Scenario> telling_scenarios = {{L"tell-writes", writes}, {L"tell-load", load_meanwhile}, {L"tell-next", next_hour}, {L"tell-held", without_a_reader}, {L"held-load", world_without_a_reader}, {L"tell-stop", stop_meanwhile}, {L"images", images}};
