@@ -1,11 +1,12 @@
 """Makes the saves that the game tests load: a new campaign of the plain game, without mods and with every DLC of the copy. The
 game opens a save only with the same DLC, so make them again when the copy gets another one.
 
-    python tools/blood.py ticket game --why "new saves" -- python blood/parity/Z4/new_saves.py --game HOI4.EXE --profiles DIR --out DIR --cli battleplan-cli.exe [--tag USA] [--months 2]
+    python tools/blood.py ticket game --why "new saves" -- python blood/parity/Z4/new_saves.py --game HOI4.EXE --profiles DIR --out DIR --cli battleplan-cli.exe --players parity_z4.exe [--tag USA] [--months 2]
 
-The game starts by itself into the campaign (-start_tag). The console then hands every country to the AI (`observe`), the game
-plays at top speed and saves at the start of each month; the script ends it when the wanted number of saves is there. The
-user's own folder is not even read."""
+The game starts by itself into the campaign (-start_tag). The console then hands every country to the computer (`observe`), and the
+game's own memory has to say that it worked (`game.py`, let_the_computer_play). Then the game plays at top speed and saves at the
+start of each month; the script ends it when the wanted number of saves is there. A save doesn't keep that the computer plays every
+country: `game.py` types the word again after each load. The user's own folder is not even read."""
 import argparse
 import json
 from pathlib import Path
@@ -17,10 +18,8 @@ import time
 HERE = Path(__file__).resolve().parent
 MENU = 50_000_000  # the menu stands at hour 43,808,760; 1936 begins at 60,759,371
 ROOT = HERE.parents[2]
-sys.path[:0] = [str(ROOT / "tools" / "blood"), str(ROOT / "tools" / "local")]
 sys.path.insert(0, str(HERE))
 import game as first_runs
-import machine
 
 
 def profile_in(profiles, tag):
@@ -69,7 +68,7 @@ def tell(asked, folder, game, action, *words):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("--game", "--profiles", "--out", "--cli"):
+    for name in ("--game", "--profiles", "--out", "--cli", "--players"):
         parser.add_argument(name, type=Path, required=True)
     parser.add_argument("--tag", default="USA")
     parser.add_argument("--months", type=int, default=2)
@@ -78,8 +77,7 @@ def main():
     asked.out, asked.cli, asked.game = asked.out.resolve(), asked.cli.resolve(), asked.game.resolve()
     asked.out.mkdir(parents=True, exist_ok=True)
     folder = profile_in(asked.profiles.resolve(), asked.tag)
-    job = machine.OwnedJob()
-    job.configure(affinity=None, priority=0x20, kill_on_close=True)
+    job = first_runs.ends_with_us()
     game = job.start([str(asked.game.resolve()), "--gdpr-compliant", f"-userdir={folder}", "-debug", f"-start_tag={asked.tag}", "-historical"],
                      cwd=asked.game.resolve().parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f"started process {game.pid} with {folder}", flush=True)
@@ -97,12 +95,20 @@ def main():
         print(f"{time.monotonic() - began:.0f} s: the campaign is there, {clock.now()}", flush=True)
         time.sleep(8)
         picture(asked, folder, game.pid, "begun.png")
-        if not tell(asked, folder, game.pid, "Console", "-Text", "observe"):
-            sys.exit("the console did not take the word")
-        time.sleep(2)
         keys = first_runs.Game(game.pid)
         if not keys.find_window():
             sys.exit("the game has no window")
+        base = next(base for name, base, _ in keys.modules() if name.lower() == "hoi4.exe")
+
+        def who():
+            asks = subprocess.run([str(asked.players), "players", str(asked.game), str(game.pid), str(base)], capture_output=True, text=True, timeout=300, check=False)
+            return first_runs.Observing(asks.stdout or asks.stderr)
+
+        plays = first_runs.let_the_computer_play(who, lambda word: tell(asked, folder, game.pid, "Console", "-Text", word), keys.key)
+        print(plays.said, flush=True)
+        if not plays.alone:
+            picture(asked, folder, game.pid, "players.png")
+            sys.exit("the computer doesn't play every country")
         for _ in range(12):
             if clock.now()["speed"] == first_runs.TOP_SPEED:
                 break
