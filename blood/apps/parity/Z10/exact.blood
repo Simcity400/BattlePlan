@@ -1,0 +1,135 @@
+/// The losses of each month from every single hour of a history, one by one and without the finding: what the log held in a
+/// month's last hour, or in the last hour that had it. Both splits of an answer must add up to it, and an answer may say of a
+/// month that it was not read from its first day only if hours are missing.
+namespace parity_z10
+
+@derive(Copy)
+priv struct Seen { sum: facts.land.MonthSum, closed: bool }
+@derive(Copy)
+priv struct Tally { asked: u64, months: u64, splits_part: u64, wrong: u64, missing: u64, late: u64, late_for_nothing: u64 }
+/// So many hours are read side by side.
+const AT_ONCE: i32 = 512
+
+fn check_exact(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let ledgers = [facts.land.Ledger.Combat, facts.land.Ledger.Attrition, facts.land.Ledger.Recovered, facts.land.Ledger.Enemy]
+    let datasets = datasets_of("land.equipment-losses-months")
+    let hours = read_hours(asked.hours)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    if opened.lines.is_empty() { fail Failed { message: "the recording has no history" } }
+    let line: u64 = 0
+    for other in 0..opened.lines.len() { if opened.lines[other].stretches.len() >= opened.lines[line].stretches.len() { line = other } }
+    let wanted = facts.kit.wanted(facts.land.losses_reads())
+    let seen: Vec<Map<(u32, i32), Seen>> = [Map.new() for _ in ledgers]
+    let tally: Vec<Tally> = [Tally.nothing() for _ in ledgers]
+    // By ledger: the hours since which the log was read without a break, and whether it was in the hour before.
+    let since: Vec<Vec<i32>> = [[] for _ in ledgers]
+    let whole: Vec<bool> = [false for _ in ledgers]
+    let last: i32 = std.i32.MIN
+    let (read_hours, answered) = (0u64, 0u64)
+    for stretch in opened.lines[line].stretches {
+        let from = stretch.first
+        while from <= stretch.last {
+            let to = std.num.min(from.saturating_add(AT_ONCE - 1), stretch.last)
+            let span: Vec<i32> = [hour for hour in from..=to]
+            let logs = std.tasks.par_map(span) { hour =>
+                let read = try facts.kit.read_tables(opened.recording, record.hour.Kept.nothing(), wanted, record.file.RunHour { run: stretch.run, hour })
+                if move read is .Ok(there) { [facts.land.sums_in_log(there.0, ledger) for ledger in ledgers] } else { [] }
+            }
+            if logs.any({ log => log.is_empty() }) { fail Failed { message: "the recording was written anew meanwhile" } }
+            for at in 0..span.len() {
+                read_hours += 1
+                let month = game.time.month_index(span[at])
+                let ends = span[at] == game.time.month_last_hour(month)
+                let follows = last.saturating_add(1) == span[at]
+                last = span[at]
+                for ledger in 0..ledgers.len() {
+                    let .Some(sums) = logs[at][ledger] else { whole[ledger] = false; continue }
+                    if !whole[ledger] || !follows { since[ledger].push(span[at]) }
+                    whole[ledger] = true
+                    for sum in sums {
+                        if seen[ledger].get_cloned((sum.slot, sum.month)) is .Some(held) && held.closed { continue }
+                        seen[ledger].insert((sum.slot, sum.month), Seen { sum, closed: ends && sum.month == month && sum.known })
+                    }
+                }
+                if !hours.any({ held => held.0 == stretch.run && held.1 == span[at] }) { continue }
+                answered += 1
+                let given = facts.all.Answers.nothing()
+                opened.answers(line, span[at], datasets, mut given) catch { why => fail Failed { message: why.text() } }
+                for ledger in 0..ledgers.len() { tally[ledger] = tally[ledger].and(judged(seen[ledger], since[ledger], given.of[ledger * 2].answer, given.of[ledger * 2 + 1].answer)) }
+            }
+            from = to.saturating_add(1)
+        }
+    }
+    say("$read_hours hours of history ${opened.lines[line].branch.id} read one by one, $answered of them asked")?
+    let wrong: u64 = 0
+    for ledger in 0..ledgers.len() {
+        let told = tally[ledger]
+        let choices = datasets[ledger * 2].descriptor().choices
+        say("${choices.replace("&stack=type", "")}: ${told.months} months, the two splits part in ${told.splits_part}, ${told.wrong} are not what the log held last, ${told.missing} are missing")?
+        say("    the log was read without a break since ${since[ledger].len()} hours; ${told.late} rows say that a month was not read from its first day, ${told.late_for_nothing} of them though no hour is missing")?
+        wrong += told.splits_part + told.wrong + told.missing + told.late_for_nothing
+    }
+    if answered == 0 { fail Failed { message: "the history has none of these hours" } }
+    if wrong > 0 { fail Failed { message: "the losses of a month are not those of the recording" } }
+}
+priv fn Tally.nothing() -> Tally { Tally { asked: 0, months: 0, splits_part: 0, wrong: 0, missing: 0, late: 0, late_for_nothing: 0 } }
+priv fn Tally.and(tally: Tally, more: Tally) -> Tally {
+    Tally {
+        asked: tally.asked + more.asked, months: tally.months + more.months, splits_part: tally.splits_part + more.splits_part, wrong: tally.wrong + more.wrong
+        missing: tally.missing + more.missing, late: tally.late + more.late, late_for_nothing: tally.late_for_nothing + more.late_for_nothing
+    }
+}
+/// Compares both splits of a ledger at an hour with what was seen up to it.
+priv fn judged(seen: Map<(u32, i32), Seen>, since: [i32], by_type: facts.kit.Answer, by_group: facts.kit.Answer) -> Tally {
+    let tally = Tally { asked: 1, ..Tally.nothing() }
+    for months in [facts.land.months_told_late(by_type), facts.land.months_told_late(by_group)] {
+        for month in months {
+            tally.late += 1
+            if !facts.land.may_be_late(since, month) { tally.late_for_nothing += 1 }
+        }
+    }
+    let (types, groups) = (facts.land.sums_shown(by_type), facts.land.sums_shown(by_group))
+    if types.len() != groups.len() { tally.missing += 1; return tally }
+    let found: u64 = 0
+    for at in 0..types.len() {
+        tally.months += 1
+        if types[at] != groups[at] { tally.splits_part += 1 }
+        let .Some(right) = seen.get_cloned((types[at].slot, types[at].month)) else {
+            // The log never named it, so nothing may be shown but that there was nothing.
+            if types[at].units != game.number.Wide.ZERO { tally.wrong += 1 }
+            continue
+        }
+        found += 1
+        if types[at] != right.sum { tally.wrong += 1 }
+    }
+    // An answer of an hour that cannot be told has no rows, and nothing is compared then.
+    if by_type.missing is .None && found != seen.len() { tally.missing += 1 }
+    tally
+}
+
+/// Reads tables of the newest hour of each run once without and once with a column that the run does not declare.
+fn check_undeclared(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(asked.recording, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer recording.close()
+    let kept = record.hour.Kept.nothing()
+    let (undeclared, lost) = (0u64, 0u64)
+    for run in recording.runs {
+        let at = record.file.RunHour { run: run.directory.run, hour: run.directory.through }
+        for field in [facts.kit.COUNTRY_FACTORIES.field("sinks"), facts.kit.VARIANT_BONUS_SNAPSHOTS.field("trait_name")] {
+            let .Some(directory) = run.directory.table(.Recorded(field.table)) else { continue }
+            if directory.column(.Value(field.column)) is .Some(_) { continue }
+            undeclared += 1
+            let (without, _) = facts.kit.read_tables(recording, kept, [facts.kit.Wanted { table: field.table, fields: [] }], at) catch { why => fail Failed { message: why.text() } }
+            let (with, _) = facts.kit.read_tables(recording, kept, facts.kit.wanted([field]), at) catch { why => fail Failed { message: why.text() } }
+            if with.stand_of(field) != without.stand_of(field) { lost += 1; say("run ${at.run}: table ${field.table} is lost with column ${field.column}")? }
+        }
+    }
+    say("$undeclared columns that a run does not know, $lost of them take their table with them")?
+    if undeclared == 0 { fail Failed { message: "every run knows these columns" } }
+    if lost > 0 { fail Failed { message: "a table is lost with one of its columns" } }
+}
