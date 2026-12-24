@@ -13,23 +13,137 @@ pub fn UnitSelection.nothing() -> UnitSelection { UnitSelection { ordered: [], s
 /// The first of them leads: its orders and its theatre count for all.
 pub fn UnitSelection.units(selection: UnitSelection) -> [map.base.Unit] from { selection } { selection.ordered }
 /// A search in a sorted list: for every counter in every picture.
-pub fn UnitSelection.contains(selection: UnitSelection, unit: map.base.Unit) -> bool { sys.missing() }
+pub fn UnitSelection.contains(selection: UnitSelection, unit: map.base.Unit) -> bool {
+    let at = selection.sorted.view_of().partition_point({ own => own < unit })
+    at < selection.sorted.len() && selection.sorted[at] == unit
+}
+
+priv fn UnitSelection.add(mut selection: UnitSelection, unit: map.base.Unit) {
+    if selection.contains(unit) { return }
+    selection.ordered.push(unit)
+    selection.sorted.push(unit)
+    selection.sorted.sort()
+}
+priv fn UnitSelection.leave_out(mut selection: UnitSelection, unit: map.base.Unit) {
+    selection.ordered.retain({ own => own != unit })
+    selection.sorted.retain({ own => own != unit })
+}
+priv fn UnitSelection.forget(mut selection: UnitSelection) {
+    selection.ordered.clear()
+    selection.sorted.clear()
+}
+/// Whether it is another one than before. The version tells everybody who keeps something of it.
+priv fn UnitSelection.is_other(mut selection: UnitSelection, before: [map.base.Unit]) -> bool {
+    if selection.ordered.view_of() == before { return false }
+    selection.version += 1
+    true
+}
+
 /// All of these change the selection and say whether it is another one now.
-pub fn UnitSelection.clear(mut selection: UnitSelection) -> bool { sys.missing() }
+pub fn UnitSelection.clear(mut selection: UnitSelection) -> bool {
+    if selection.ordered.is_empty() { return false }
+    selection.forget()
+    selection.version += 1
+    true
+}
 /// A click on a counter, or on nothing. Units of others are never selected. With `shift` units come and go one by one.
-pub fn UnitSelection.click(mut selection: UnitSelection, hit: Option<view map.gui.sprites.UnitHit>, shift: bool) -> bool { sys.missing() }
+pub fn UnitSelection.click(mut selection: UnitSelection, hit: Option<view map.gui.sprites.UnitHit>, shift: bool) -> bool {
+    let .Some(own) = hit else { return if shift { false } else { selection.clear() } }
+    if !own.ours { return if shift { false } else { selection.clear() } }
+    let before = selection.ordered.clone()
+    if !shift { selection.forget() }
+    for member in own.members {
+        let unit = unit_of(own.kind, member)
+        if shift && selection.contains(unit) { selection.leave_out(unit) } else { selection.add(unit) }
+    }
+    selection.is_other(before)
+}
 /// The units that `take_box` gave.
-pub fn UnitSelection.select_box(mut selection: UnitSelection, units: [map.base.Unit], shift: bool) -> bool { sys.missing() }
+pub fn UnitSelection.select_box(mut selection: UnitSelection, units: [map.base.Unit], shift: bool) -> bool {
+    let before = selection.ordered.clone()
+    if !shift { selection.forget() }
+    for unit in units { selection.add(unit) }
+    selection.is_other(before)
+}
 /// A click on a figure: it selects all `mates` that stand with the one that was hit, if they are of the theatre of the first one selected.
 /// The answer says beside whether the selection changed why units were left out.
-pub fn UnitSelection.model_click(mut selection: UnitSelection, picked: map.base.Unit, mates: [map.base.Unit], ours: bool, shift: bool, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> (bool, Option<TheatreGap>) { sys.missing() }
+pub fn UnitSelection.model_click(mut selection: UnitSelection, picked: map.base.Unit, mates: [map.base.Unit], ours: bool, shift: bool, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> (bool, Option<TheatreGap>) {
+    if shift && selection.contains(picked) {
+        selection.leave_out(picked)
+        selection.version += 1
+        return (true, .None)
+    }
+    let before = selection.ordered.clone()
+    if !shift { selection.forget() }
+    let leader = if selection.ordered.is_empty() { picked } else { selection.ordered[0] }
+    let withheld: Option<TheatreGap> = .None
+    if ours && kind_of(leader) == kind_of(picked) {
+        let admitted: Vec<map.base.Unit> = []
+        if picked is .TaskForce(_) { for unit in mates { admitted.push(unit) } } else {
+            match theatre(leader) {
+                .Err(gap) => { withheld = .Some(gap) }
+                .Ok(home) => {
+                    for unit in mates {
+                        let stands = theatre(unit)
+                        if stands is .Err(gap) {
+                            withheld = .Some(gap)
+                            break
+                        }
+                        if stands is .Ok(place) && place == home { admitted.push(unit) }
+                    }
+                }
+            }
+        }
+        // Where the theatre of one of them is not known, none is taken.
+        if withheld is .None { for unit in admitted { selection.add(unit) } }
+    }
+    (selection.is_other(before), withheld)
+}
 /// Drops units that the hour does not have, and all in another run. A table that is not there drops nobody.
-pub fn UnitSelection.observe(mut selection: UnitSelection, hour: map.hour.Hour) -> bool { sys.missing() }
+pub fn UnitSelection.observe(mut selection: UnitSelection, hour: map.hour.Hour) -> bool {
+    let .Some(now) = hour.unnoted() else { return false }
+    let changed = false
+    if selection.run != .Some(now.run) {
+        selection.run = .Some(now.run)
+        changed = selection.clear()
+    }
+    if selection.ordered.is_empty() { return changed }
+    let count = selection.ordered.len()
+    for table in [record.tables.Table.Divisions, .RailwayGunCounterInputs, .TaskForces] {
+        let read = try hour.whole(table)
+        let .Ok(rows) = read else { continue }
+        selection.ordered.retain({ unit => is_there(unit, table, rows) })
+        selection.sorted.retain({ unit => is_there(unit, table, rows) })
+    }
+    if selection.ordered.len() == count { return changed }
+    selection.version += 1
+    true
+}
+/// Whether the table has the unit. It says nothing of units of another kind.
+priv fn is_there(unit: map.base.Unit, table: record.tables.Table, rows: map.hour.TableAt) -> bool {
+    let (own, number) = match unit {
+        .Division(id) => (record.tables.Table.Divisions, id)
+        .RailwayGun(id) => (record.tables.Table.RailwayGunCounterInputs, id)
+        .TaskForce(id) => (record.tables.Table.TaskForces, id)
+    }
+    own != table || rows.find(record.file.Key { high: 0, low: number }) is .Some(_)
+}
+
+/// A unit by its kind and its number.
+fn unit_of(kind: map.gui.sprites.UnitKind, member: u64) -> map.base.Unit { match kind { .Division => .Division(member), .RailwayGun => .RailwayGun(member), .TaskForce => .TaskForce(member) } }
+fn kind_of(unit: map.base.Unit) -> map.gui.sprites.UnitKind { match unit { .Division(_) => .Division, .RailwayGun(_) => .RailwayGun, .TaskForce(_) => .TaskForce } }
 
 /// Why nobody knows in which theatre a unit is.
 @derive(Copy, Eq)
 pub enum TheatreGap { NotRecorded, Refused, Unread, Absent }
-pub fn TheatreGap.reason(gap: TheatreGap) -> str { sys.missing() }
+pub fn TheatreGap.reason(gap: TheatreGap) -> str {
+    match gap {
+        .NotRecorded => "unit selection: units' theatres are not recorded, so a box or a model click takes no division or railway gun"
+        .Refused => "unit selection: a unit's theatre was refused when read, so a box or a model click takes no division or railway gun"
+        .Unread => "unit selection: the hour's divisions or railway guns did not read, so a box or a model click takes none of them"
+        .Absent => "unit selection: a unit is absent from the hour's rows, so a box or a model click takes no division or railway gun"
+    }
+}
 
 /// Wings, and the bases that go with them, each in the order of selection.
 pub struct AirSelection {
@@ -55,22 +169,178 @@ pub const AIR_CLICK_READS: [record.derive.Reads; 8] = [
     record.derive.Reads { table: .StateFlags, columns: "demilitarized" }
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
 ]
-/// The air base of a recorded kind in a province's state. None when it is not ours to use.
-pub fn base_target(frame: record.derive.Frame, viewer: u32, province: u32, kind: i32) -> Option<BaseTarget> fails { record.Invalid } { sys.missing() }
-/// Our wings that fly a mission over a region, in the order of the game's register.
-pub fn wings_on_mission(frame: record.derive.Frame, viewer: u32, area: u32, mission: u64) -> Vec<u64> fails { record.Invalid } { sys.missing() }
+/// The game has so many missions for planes.
+priv const AIR_MISSIONS: u64 = 18
 
-pub fn AirSelection.clear(mut selection: AirSelection) -> bool { sys.missing() }
-pub fn AirSelection.clear_bases(mut selection: AirSelection) -> bool { sys.missing() }
+priv fn registration_key(base: u64, slot: u32) -> record.file.Key { record.file.Key { high: base >> 32, low: base << 32 | slot.to_u64() } }
+
+/// The air base of a recorded kind in a province's state. None when it is not ours to use.
+pub fn base_target(frame: record.derive.Frame, viewer: u32, province: u32, kind: i32) -> Option<BaseTarget> fails { record.Invalid } {
+    let states = frame.column(.Provinces, "state")?
+    let .Some(place) = states.find(province.to_u64()) else { fail record.Invalid { why: "clicked air-base province is absent" } }
+    let state = states.number(place)
+    let flags = frame.column(.StateFlags, "demilitarized")?
+    if flags.find(state.to_u64()) is .Some(at) && flags.number(at) != 0 { return .None }
+    let (homes, kinds) = (frame.loose_column(.AirBases, "state")?, frame.column(.AirBases, "kind")?)
+    let base: Option<u64> = .None
+    for at in 0..kinds.len() {
+        if homes.optional(at) != .Some(state) || kinds.number(at) != kind.to_i64() { continue }
+        if base is .Some(_) { fail record.Invalid { why: "clicked state has multiple air bases of the same kind" } }
+        base = .Some(kinds.keys()[at].low)
+    }
+    let .Some(own) = base else { return .None }
+    let row: Option<record.tables.domains.air.AirBaseRegistrationRow> = frame.find(registration_key(own, viewer))?
+    let .Some(registration) = row else { return .None }
+    if registration.capacity_raw <= 0 { return .None }
+    let planes = frame.column(.AirWings, "planes")?
+    let occupied = false
+    for wing in registration.wings {
+        let .Some(at) = planes.find(wing) else { fail record.Invalid { why: "registered air-base wing is absent" } }
+        if planes.number(at) > 0 { occupied = true }
+    }
+    .Some(BaseTarget { base: own, members: registration.wings.clone(), occupied })
+}
+/// Our wings that fly a mission over a region, in the order of the game's register.
+pub fn wings_on_mission(frame: record.derive.Frame, viewer: u32, area: u32, mission: u64) -> Vec<u64> fails { record.Invalid } {
+    if mission >= AIR_MISSIONS { fail record.Invalid { why: "air mission kind is outside the native enumeration" } }
+    let (owners, areas, masks) = (frame.column(.AirWings, "owner")?, frame.loose_column(.AirWings, "mission_region")?, frame.column(.AirWings, "mission_mask")?)
+    let links = record.derive.Links.read(frame)?
+    let ordinals = frame.column(.AirRegionalMissions, "ordinal")?
+    let members: Vec<(i64, u64)> = []
+    for row in 0..ordinals.len() {
+        let wing = ordinals.keys()[row].low
+        let .Some(at) = owners.find(wing) else { fail record.Invalid { why: "registered air wing is absent" } }
+        if links.slot(owners.number(at).to_u32()) != .Some(viewer) || areas.optional(at) != .Some(area.to_i64()) { continue }
+        if masks.number(at).to_u64() >> mission & 1 == 1 { members.push((ordinals.number(row), wing)) }
+    }
+    // Wings of one place keep the order of their numbers.
+    members.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    [member.1 for member in members]
+}
+
+/// The base of each wing, and whether a base is one that the recorder found.
+@derive(Copy)
+priv struct WingHomes { bases: record.derive.Column, kinds: record.derive.Column }
+priv fn WingHomes.of(frame: record.derive.Frame) -> WingHomes from { frame } fails { record.Invalid } { WingHomes { bases: frame.column(.AirWings, "air_base")?, kinds: frame.loose_column(.AirReferenceWitnesses, "base_kind")? } }
+/// None for a wing that is not there.
+priv fn WingHomes.base(homes: WingHomes, wing: u64) -> Option<u64> { if homes.bases.find(wing) is .Some(at) { .Some(homes.bases.number(at).to_u64()) } else { .None } }
+priv fn WingHomes.is_known(homes: WingHomes, base: u64) -> bool { base != 0 && homes.kinds.find(base) is .Some(at) && homes.kinds.optional(at) is .Some(_) }
+
+priv fn AirSelection.is_other(mut selection: AirSelection, wings: [u64], bases: [u64]) -> bool {
+    if selection.wings.view_of() == wings && selection.bases.view_of() == bases { return false }
+    selection.version += 1
+    true
+}
+priv fn AirSelection.forget(mut selection: AirSelection) {
+    selection.wings.clear()
+    selection.bases.clear()
+}
+priv fn AirSelection.take_base(mut selection: AirSelection, base: u64) { if !selection.bases.contains(base) { selection.bases.push(base) } }
+
+pub fn AirSelection.clear(mut selection: AirSelection) -> bool {
+    if selection.wings.is_empty() && selection.bases.is_empty() { return false }
+    selection.forget()
+    selection.version += 1
+    true
+}
+pub fn AirSelection.clear_bases(mut selection: AirSelection) -> bool {
+    if selection.bases.is_empty() { return false }
+    selection.bases.clear()
+    selection.version += 1
+    true
+}
 /// Wings of a list, without a look at their bases.
-pub fn AirSelection.click(mut selection: AirSelection, wings: [u64], shift: bool) -> bool { sys.missing() }
+pub fn AirSelection.click(mut selection: AirSelection, wings: [u64], shift: bool) -> bool {
+    let (before, bases) = (selection.wings.clone(), selection.bases.clone())
+    selection.toggle(wings, shift)
+    selection.is_other(before, bases)
+}
+/// With `shift` wings that are all selected already go, else they come.
+priv fn AirSelection.toggle(mut selection: AirSelection, wings: [u64], shift: bool) {
+    if shift && !selection.wings.is_empty() && wings.all({ wing => selection.wings.contains(wing) }) {
+        selection.wings.retain({ own => !wings.contains(own) })
+        return
+    }
+    if !shift { selection.wings.clear() }
+    for wing in wings { if !selection.wings.contains(wing) { selection.wings.push(wing) } }
+}
 /// A click on an entry of a region's missions, on one of a region's grid, on a base, and the wings that `take_box` gave.
-pub fn AirSelection.mission_click(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } { sys.missing() }
-pub fn AirSelection.grid_click(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } { sys.missing() }
-pub fn AirSelection.base_click(mut selection: AirSelection, frame: record.derive.Frame, target: BaseTarget, shift: bool) -> bool fails { record.Invalid } { sys.missing() }
-pub fn AirSelection.select_box(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } { sys.missing() }
+pub fn AirSelection.mission_click(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } {
+    let homes = WingHomes.of(frame)?
+    let (before, bases) = (selection.wings.clone(), selection.bases.clone())
+    selection.toggle(wings, shift)
+    for at in 0..selection.wings.len() {
+        let wing = selection.wings[at]
+        if shift && before.contains(wing) { continue }
+        if homes.base(wing) is .Some(base) && homes.is_known(base) { selection.take_base(base) }
+    }
+    selection.is_other(before, bases)
+}
+pub fn AirSelection.grid_click(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } {
+    let homes = WingHomes.of(frame)?
+    let there: Vec<(u64, u64)> = []
+    for wing in wings { if homes.base(wing) is .Some(base) { there.push((wing, base)) } }
+    if there.is_empty() { return false }
+    let (before, bases) = (selection.wings.clone(), selection.bases.clone())
+    if !shift { selection.forget() }
+    for (wing, base) in there {
+        if selection.wings.contains(wing) {
+            // Whoever stands twice in the list goes again.
+            selection.wings.retain({ own => own != wing })
+            continue
+        }
+        selection.wings.push(wing)
+        if homes.is_known(base) { selection.take_base(base) }
+    }
+    selection.is_other(before, bases)
+}
+pub fn AirSelection.base_click(mut selection: AirSelection, frame: record.derive.Frame, target: BaseTarget, shift: bool) -> bool fails { record.Invalid } {
+    let homes = frame.column(.AirWings, "air_base")?
+    let members: Vec<(u64, u64)> = []
+    for wing in target.members {
+        let .Some(at) = homes.find(wing) else { fail record.Invalid { why: "registered air-base wing is absent" } }
+        members.push((wing, homes.number(at).to_u64()))
+    }
+    let (before, bases) = (selection.wings.clone(), selection.bases.clone())
+    if !shift { selection.forget() }
+    if !target.occupied { selection.take_base(target.base) }
+    for (wing, base) in members {
+        if selection.wings.contains(wing) { continue }
+        selection.wings.push(wing)
+        if base != 0 { selection.take_base(base) }
+    }
+    selection.is_other(before, bases)
+}
+pub fn AirSelection.select_box(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } {
+    let homes = WingHomes.of(frame)?
+    let (before, bases) = (selection.wings.clone(), selection.bases.clone())
+    if !shift { selection.forget() }
+    for wing in wings {
+        let .Some(base) = homes.base(wing) else { continue }
+        if selection.wings.contains(wing) { continue }
+        selection.wings.push(wing)
+        if homes.is_known(base) { selection.take_base(base) }
+    }
+    selection.is_other(before, bases)
+}
 /// Drops wings and bases that the hour does not have for the country at the slot `viewer`, and all in another run.
-pub fn AirSelection.observe(mut selection: AirSelection, hour: map.hour.Hour, viewer: u32) -> bool { sys.missing() }
+pub fn AirSelection.observe(mut selection: AirSelection, hour: map.hour.Hour, viewer: u32) -> bool {
+    let .Some(now) = hour.unnoted() else { return false }
+    let changed = false
+    if selection.run != .Some(now.run) {
+        selection.run = .Some(now.run)
+        changed = selection.clear()
+    }
+    let count = selection.wings.len() + selection.bases.len()
+    if count == 0 { return changed }
+    let wings = try hour.whole(.AirWings)
+    if wings is .Ok(rows) { selection.wings.retain({ wing => rows.find(record.file.Key { high: 0, low: wing }) is .Some(_) }) }
+    let bases = try hour.whole(.AirBaseRegistrations)
+    if bases is .Ok(rows) { selection.bases.retain({ base => rows.find(registration_key(base, viewer)) is .Some(_) }) }
+    if selection.wings.len() + selection.bases.len() == count { return changed }
+    selection.version += 1
+    true
+}
 
 /// Fleets, in the order of selection.
 pub struct FleetSelection {
@@ -79,9 +349,36 @@ pub struct FleetSelection {
     pub version: u64
 }
 pub fn FleetSelection.nothing() -> FleetSelection { FleetSelection { fleets: [], run: .None, version: 0 } }
-pub fn FleetSelection.clear(mut selection: FleetSelection) -> bool { sys.missing() }
-pub fn FleetSelection.click(mut selection: FleetSelection, fleet: u64, shift: bool) -> bool { sys.missing() }
-pub fn FleetSelection.observe(mut selection: FleetSelection, hour: map.hour.Hour) -> bool { sys.missing() }
+pub fn FleetSelection.clear(mut selection: FleetSelection) -> bool {
+    if selection.fleets.is_empty() { return false }
+    selection.fleets.clear()
+    selection.version += 1
+    true
+}
+pub fn FleetSelection.click(mut selection: FleetSelection, fleet: u64, shift: bool) -> bool {
+    let before = selection.fleets.clone()
+    if !shift { selection.fleets.clear() }
+    if selection.fleets.contains(fleet) { selection.fleets.retain({ own => own != fleet }) } else { selection.fleets.push(fleet) }
+    if selection.fleets == before { return false }
+    selection.version += 1
+    true
+}
+pub fn FleetSelection.observe(mut selection: FleetSelection, hour: map.hour.Hour) -> bool {
+    let .Some(now) = hour.unnoted() else { return false }
+    let changed = false
+    if selection.run != .Some(now.run) {
+        selection.run = .Some(now.run)
+        changed = selection.clear()
+    }
+    let count = selection.fleets.len()
+    if count == 0 { return changed }
+    let read = try hour.whole(.Fleets)
+    let .Ok(rows) = read else { return changed }
+    selection.fleets.retain({ fleet => rows.find(record.file.Key { high: 0, low: fleet }) is .Some(_) })
+    if selection.fleets.len() == count { return changed }
+    selection.version += 1
+    true
+}
 
 /// As `AIR_CLICK_READS`, for clicks on ports and naval missions.
 pub const NAVAL_CLICK_READS: [record.derive.Reads; 7] = [
@@ -94,6 +391,69 @@ pub const NAVAL_CLICK_READS: [record.derive.Reads; 7] = [
     record.derive.Reads { table: .NavalMissionLedgers, columns: "*" }
 ]
 /// Our task forces in a port, those that wait for its docks included, fleet by fleet as the game lists them.
-pub fn forces_in_port(frame: record.derive.Frame, viewer: u32, province: u32) -> Vec<u64> fails { record.Invalid } { sys.missing() }
+pub fn forces_in_port(frame: record.derive.Frame, viewer: u32, province: u32) -> Vec<u64> fails { record.Invalid } {
+    let links = record.derive.Links.read(frame)?
+    let countries: Vec<record.tables.domains.wars.CountryGameScoreInputRow> = frame.complete()?
+    let .Some(country) = countries.find_index({ row => links.slot(row.country) == .Some(viewer) }) else { fail record.Invalid { why: "viewing navy's fleet roster is absent" } }
+    let navy: view record.tables.domains.wars.CountryGameScoreInputRow = countries[country]
+    if !navy.navy_error.is_empty() { fail record.Invalid { why: "viewing navy's fleet roster is unreadable" } }
+    if navy.fleets.is_empty() { return [] }
+    let (homes, places) = (frame.column(.TaskForces, "fleet")?, frame.column(.TaskForces, "province")?)
+    let forces = frame.column(.Ships, "task_force")?
+    let queue: Vec<record.tables.domains.naval.NavalRepairQueueRow> = frame.complete()?
+    let waiting: Vec<u64> = []
+    for row in queue { if row.province == province && forces.find(row.ship) is .Some(at) { waiting.push(forces.number(at).to_u64()) } }
+    let ours = [own.fleet for own in navy.fleets]
+    // The task forces of our fleets, and the fleets that have one here.
+    let (known, present): (Vec<(u64, u64)>, Vec<u64>) = ([], [])
+    for at in 0..homes.len() {
+        let fleet = homes.number(at).to_u64()
+        if !ours.contains(fleet) { continue }
+        let force = homes.keys()[at].low
+        known.push((fleet, force))
+        if (places.number(at) == province.to_i64() || waiting.contains(force)) && !present.contains(fleet) { present.push(fleet) }
+    }
+    if present.is_empty() { return [] }
+    let missing: Option<u32> = .None
+    let .Some(inputs) = frame.table(.FleetCounterInputs) else { fail record.Invalid { why: "fleet task-force order is unavailable: ${record.derive.NOT_SELECTED}" } }
+    match inputs.stand {
+        .Complete => {}
+        .Truncated { missing: count } => { missing = .Some(count) }
+        .Unavailable { reason } => fail record.Invalid { why: "fleet task-force order is unavailable: $reason" }
+        .NotRecorded { capture } => fail record.Invalid { why: "fleet task-force order is unavailable: not recorded in a ${if capture == .Full { "full" } else { "map" }} recording" }
+    }
+    let members: Vec<u64> = []
+    for fleet in ours {
+        if !present.contains(fleet) { continue }
+        let row: Option<record.tables.domains.presentation.FleetCounterInputRow> = frame.find_available(fleet)?
+        let .Some(roster) = row else {
+            if missing is .Some(count) { fail record.Invalid { why: "fleet task-force order is unavailable: viewing navy's fleet is absent from truncated FleetCounterInputs ($count missing rows)" } }
+            fail record.Invalid { why: "fleet task-force order is unavailable: viewing navy's fleet is absent from FleetCounterInputs" }
+        }
+        for own in known { if own.0 == fleet && !roster.task_forces.contains(own.1) { fail record.Invalid { why: "fleet task-force order is unavailable: FleetCounterInputs is missing a task force of the viewing navy's fleet" } } }
+        for force in roster.task_forces {
+            let .Some(at) = homes.find(force) else { fail record.Invalid { why: "fleet task-force order has an unresolved task-force handle" } }
+            if homes.number(at).to_u64() != fleet { fail record.Invalid { why: "fleet task-force order is contradictory: FleetCounterInputs lists a task force belonging to another fleet" } }
+            if (places.number(at) == province.to_i64() || waiting.contains(force)) && !members.contains(force) { members.push(force) }
+        }
+    }
+    members
+}
 /// Our task forces on a mission in a region.
-pub fn forces_on_mission(frame: record.derive.Frame, viewer: u32, area: u32, mission: u32) -> Vec<u64> fails { record.Invalid } { sys.missing() }
+pub fn forces_on_mission(frame: record.derive.Frame, viewer: u32, area: u32, mission: u32) -> Vec<u64> fails { record.Invalid } {
+    if mission.to_i32() <= 0 { return [] }
+    let links = record.derive.Links.read(frame)?
+    let ledgers: Vec<record.tables.domains.naval.NavalMissionLedgerRow> = frame.complete()?
+    let missions = frame.column(.TaskForces, "mission")?
+    let members: Vec<u64> = []
+    for row in ledgers {
+        if row.area != area { continue }
+        let .Some(slot) = links.slot(row.owner) else { fail record.Invalid { why: "naval mission ledger owner is unresolved" } }
+        if slot != viewer { continue }
+        for force in row.task_forces {
+            let .Some(at) = missions.find(force) else { fail record.Invalid { why: "naval mission registration has no task force" } }
+            if missions.number(at) == mission.to_i64() { members.push(force) }
+        }
+    }
+    members
+}

@@ -1,18 +1,34 @@
 /// What a box that the user draws over the map takes, and what is heard at a selection or an order.
 namespace map.counters.base
 
+/// How far the pointer moves before it draws a box, and how large that is at least, in pixels of the interface.
+priv const DRAG_START: f32 = 1.0f32
+priv const LEAST_BOX: f32 = 30.0f32
+
+priv fn apart(a: f32, b: f32) -> f32 { (a - b).abs() }
+
 /// Whether the pointer has moved since it was pressed, and whether it has drawn a box that is large enough.
-pub fn is_dragging(from: [f32; 2], at: [f32; 2]) -> bool needs { sys.maths.C } { sys.missing() }
-pub fn is_box(from: [f32; 2], to: [f32; 2]) -> bool needs { sys.maths.C } { sys.missing() }
+pub fn is_dragging(from_: [f32; 2], at: [f32; 2]) -> bool { (at[0] - from_[0]).hypot(at[1] - from_[1]) >= DRAG_START }
+pub fn is_box(from_: [f32; 2], to: [f32; 2]) -> bool { is_dragging(from_, to) && apart(to[0], from_[0]) + apart(to[1], from_[1]) >= LEAST_BOX }
 /// Corner and size of the box between two points.
-pub fn box_of(from: [f32; 2], to: [f32; 2]) -> [f32; 4] { sys.missing() }
+pub fn box_of(from_: [f32; 2], to: [f32; 2]) -> [f32; 4] { [std.num.min(from_[0], to[0]), std.num.min(from_[1], to[1]), apart(to[0], from_[0]), apart(to[1], from_[1])] }
 
 /// What a box can take. It takes things of one sort only.
 @derive(Copy, Eq)
 pub enum Sort { AirWing, Operative, Unit(map.gui.sprites.UnitKind), Fleet }
 
 /// The sorts in the order in which a box looks for them. Ctrl puts ships before land units, and in the naval mode the other way round.
-pub fn box_order(mode: map.modes.MapMode, ctrl: bool) -> Vec<Sort> { sys.missing() }
+pub fn box_order(mode: map.modes.MapMode, ctrl: bool) -> Vec<Sort> {
+    let order: Vec<Sort> = []
+    if mode.is(.StrategicAir) { order.push(.AirWing) }
+    if mode.is(.Operatives) { order.push(.Operative) }
+    let is_land_first = ctrl == mode.is(.StrategicNavy)
+    if !is_land_first { order.push(.Unit(.TaskForce)) }
+    order.push(.Unit(.Division))
+    order.push(.Unit(.RailwayGun))
+    if is_land_first { order.push(.Unit(.TaskForce)) }
+    order
+}
 
 /// Something on the screen that a box may take.
 @derive(Copy)
@@ -25,17 +41,62 @@ pub struct Candidate {
 
 /// What a box takes. `withheld` says why it leaves out units of its sort.
 pub struct Taken { pub sort: Option<Sort>, pub members: Vec<u64>, pub withheld: Option<TheatreGap> }
+fn Taken.nothing() -> Taken { Taken { sort: .None, members: [], withheld: .None } }
+
+priv fn do_meet(a: [f32; 4], b: [f32; 4]) -> bool { a[0] <= b[0] + b[2] && b[0] <= a[0] + a[2] && a[1] <= b[1] + b[3] && b[1] <= a[1] + a[3] }
 
 /// `held` is the sort of what is selected already, `is_held` whether something is, `leads` the first selected unit: with `shift` the box takes
 /// more of the same. Units on land come from one theatre only. At the end of a drag, never in a picture.
 ///
 /// Example:
-///     let taken = take_box(candidates, box_of(from, to), box_order(mode, ctrl), shift, .Some(.Unit(.Division)), leads, { id => units.contains(.Division(id)) }, theatre)
+///     let taken = take_box(candidates, box_of(from_, to), box_order(mode, ctrl), shift, .Some(.Unit(.Division)), leads, { id => units.contains(.Division(id)) }, theatre)
 ///     if taken.sort is .Some(.Unit(kind)) { units.select_box(units_of(kind, taken.members), shift) }
-pub fn take_box(candidates: [Candidate], area: [f32; 4], order: [Sort], shift: bool, held: Option<Sort>, leads: Option<map.base.Unit>, is_held: u64 -> bool, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> Taken { sys.missing() }
+pub fn take_box(candidates: [Candidate], area: [f32; 4], order: [Sort], shift: bool, held: Option<Sort>, leads: Option<map.base.Unit>, is_held: u64 -> bool, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> Taken {
+    // More of what is selected already: then no other sort will do.
+    let is_fixed = shift && held is .Some(_)
+    let first: u64 = 0
+    if is_fixed && held is .Some(sort) {
+        let place = std.slice.find_index(order, { own => own == sort })
+        let .Some(at) = place else { return Taken.nothing() }
+        first = at
+    }
+    for sort in order[first..order.len()] {
+        let members: Vec<u64> = []
+        for candidate in candidates {
+            if candidate.sort != sort || !candidate.ours || !do_meet(candidate.rect, area) { continue }
+            for member in candidate.members { if !(is_fixed && is_held(member)) && !members.contains(member) { members.push(member) } }
+        }
+        if members.is_empty() {
+            if is_fixed { return Taken.nothing() }
+            continue
+        }
+        let .Unit(kind) = sort else { return Taken { sort: .Some(sort), members, withheld: .None } }
+        if kind == .TaskForce { return Taken { sort: .Some(sort), members, withheld: .None } }
+        let leader = if is_fixed && leads is .Some(own) { own } else { unit_of(kind, members[0]) }
+        let told = try of_one_theatre(kind, members, leader, theatre)
+        return match move told {
+            .Ok(admitted) => Taken { sort: .Some(sort), members: admitted, withheld: .None }
+            .Err(gap) => Taken { sort: .Some(sort), members: [], withheld: .Some(gap) }
+        }
+    }
+    Taken.nothing()
+}
+
+/// Those that are of the leader's theatre. It fails when the theatre of one of them is not known: then none is taken.
+priv fn of_one_theatre(kind: map.gui.sprites.UnitKind, members: [u64], leader: map.base.Unit, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> Vec<u64> fails { TheatreGap } {
+    let leads = theatre(leader)
+    if leads is .Err(gap) { fail gap }
+    let admitted: Vec<u64> = []
+    for member in members {
+        let stands = theatre(unit_of(kind, member))
+        if stands is .Err(gap) { fail gap }
+        if stands == leads { admitted.push(member) }
+    }
+    admitted
+}
 
 /// Units of one kind by their numbers.
-pub fn units_of(kind: map.gui.sprites.UnitKind, members: [u64]) -> Vec<map.base.Unit> { sys.missing() }
+pub fn units_of(kind: map.gui.sprites.UnitKind, members: [u64]) -> Vec<map.base.Unit> { [unit_of(kind, member) for member in members] }
 
 /// The game's sound of a fleet that is selected.
 pub const FLEET_SOUND: str = "select_fleet"
@@ -56,19 +117,109 @@ pub const SOUND_READS: [record.derive.Reads; 7] = [
     record.derive.Reads { table: .ReservedCountryNaming, columns: "dynamic_tag_boundary" }
     record.derive.Reads { table: .CountryAppearance, columns: "original_tag original_tag_reference" }
 ]
+/// The kinds of sub-units that have a sound of their own.
+priv const TANKS: u64 = 0x4
+priv const VEHICLES: u64 = 0x18
+
 /// `added` are the units that were not selected before, `mask` gives the kinds of a sub-unit by its name in the files. At a click only.
-pub fn SelectionSounds.of(frame: record.derive.Frame, added: [map.base.Unit], ours: u32, mask: str -> Option<u64>) -> SelectionSounds fails { record.Invalid } { sys.missing() }
+pub fn SelectionSounds.of(frame: record.derive.Frame, added: [map.base.Unit], ours: u32, mask: str -> Option<u64>) -> SelectionSounds fails { record.Invalid } {
+    let sounds = SelectionSounds { effects: [], voice: .None, refused: [] }
+    if added.any({ unit => unit is .RailwayGun(_) }) { sounds.effects.push("select_railway_gun") }
+    if added.any({ unit => unit is .TaskForce(_) }) { sounds.effects.push(FLEET_SOUND.clone()) }
+    let first: Option<u64> = .None
+    for unit in added { if unit is .Division(id) && first is .None { first = .Some(id) } }
+    let .Some(speaker) = first else { return sounds }
+    let (templates, names, separate) = (frame.column(.Divisions, "template")?, frame.loose_column(.DivisionTemplateIcons, "priority_unit_name")?, frame.column(.ArmyIconInputs, "separate_counter")?)
+    for unit in added {
+        let .Division(division) = unit else { continue }
+        let .Some(at) = templates.find(division) else {
+            sounds.refused.push("selection sound: division $division has no Divisions row")
+            continue
+        }
+        let .Some(icon) = names.find(templates.number(at).to_u64()) else {
+            sounds.refused.push("selection sound: division $division's template has no DivisionTemplateIcons row")
+            continue
+        }
+        let name = std.text.from_utf8_lossy(names.bytes(icon))
+        let .Some(kinds) = mask(name) else {
+            sounds.refused.push("selection sound: sub-unit $name has no type mask")
+            continue
+        }
+        let .Some(input) = separate.find(division) else {
+            sounds.refused.push("selection sound: division $division has no ArmyIconInputs row")
+            continue
+        }
+        if separate.number(input) != 0 { sounds.add("select_general") }
+        sounds.add(if kinds & TANKS != 0 { "select_tank" } else if kinds & VEHICLES != 0 { "select_vehicle" } else { "select_army" })
+    }
+    let told = try voice_of(frame, speaker, ours)
+    sounds.voice = .Some(match move told { .Ok(line) => .Ok(line), .Err(refused) => .Err(refused.why.clone()) })
+    sounds
+}
+priv fn SelectionSounds.add(mut sounds: SelectionSounds, effect: str) { if !sounds.effects.contains(effect) { sounds.effects.push(effect.clone()) } }
+
+/// What the division says, or why nobody can tell.
+priv fn voice_of(frame: record.derive.Frame, division: u64, ours: u32) -> str fails { record.Invalid } {
+    for list in ["attackers", "defenders"] {
+        let members = frame.loose_column(.LandCombats, list) catch { _ => fail record.Invalid { why: "selection voice-over: LandCombats is not recorded at this hour" } }
+        for at in 0..members.len() { if holds_unit(members.bytes(at), division) { fail record.Invalid { why: "selection voice-over: the in-combat voice choice is withheld, as the side value the game compares is not resolved" } } }
+    }
+    let slots = frame.column(.Countries, "canonical_slot") catch { _ => fail record.Invalid { why: "selection voice-over: Countries is not recorded at this hour" } }
+    let tags = frame.loose_column(.Countries, "tag") catch { _ => fail record.Invalid { why: "selection voice-over: Countries is not recorded at this hour" } }
+    let own: Option<u64> = .None
+    for at in 0..slots.len() { if own is .None && slots.number(at) == ours.to_i64() { own = .Some(at) } }
+    let .Some(country) = own else { fail record.Invalid { why: "selection voice-over: the viewing country has no Countries row" } }
+    let .Some(boundary) = tag_boundary(frame) else { fail record.Invalid { why: "selection voice-over: the country database's dynamic-tag boundary is not recorded" } }
+    if ours.to_i64() < boundary { return spoken(tags.bytes(country))? }
+    // A country that began in the game speaks as the one that it came from.
+    let references = frame.loose_column(.CountryAppearance, "original_tag_reference") catch { _ => fail record.Invalid { why: "selection voice-over: CountryAppearance is not recorded at this hour" } }
+    let originals = frame.loose_column(.CountryAppearance, "original_tag") catch { _ => fail record.Invalid { why: "selection voice-over: CountryAppearance is not recorded at this hour" } }
+    let .Some(look) = references.find(slots.keys()[country].low) else { fail record.Invalid { why: "selection voice-over: the viewing country has no CountryAppearance row" } }
+    let .Value(.Some(reference)) = references.recorded(look) else { fail record.Invalid { why: "selection voice-over: the dynamic country's original tag is not recorded" } }
+    let original: record.rows.Recorded<Option<Vec<u8>>> = originals.nested(look) catch { _ => .NotRecorded }
+    if reference > 0 && original is .Value(.Some(tag)) { return spoken(tag)? }
+    spoken(tags.bytes(country))?
+}
+priv fn spoken(tag: [u8]) -> str fails { record.Invalid } {
+    let read = try std.bytes.to_str(tag)
+    let .Ok(name) = read else { fail record.Invalid { why: "selection voice-over: the speaking country's tag is not UTF-8" } }
+    "${name}_infantry_idle"
+}
+/// From which slot on countries began in the game.
+priv fn tag_boundary(frame: record.derive.Frame) -> Option<i64> {
+    let boundaries = frame.loose_column(.ReservedCountryNaming, "dynamic_tag_boundary") catch { _ => return .None }
+    if boundaries.len() == 0 { .None } else { boundaries.optional(0) }
+}
+priv fn holds_unit(members: [u8], unit: u64) -> bool {
+    for at in 0..members.len() / 8 { if std.bytes.load_u64_le(members, 8 * at) == unit { return true } }
+    false
+}
 
 /// Sounds that began a moment ago and are not begun again.
 pub struct RecentSounds { started: Vec<(str, f64)> }
+/// So many seconds a sound counts as begun a moment ago.
+priv const RECENT: f64 = 0.4
 pub fn RecentSounds.new() -> RecentSounds { RecentSounds { started: [] } }
 /// Those of `effects` that are to be played at the time `now`, in seconds.
-pub fn RecentSounds.admit(mut recent: RecentSounds, now: f64, effects: [str]) -> Vec<str> from {} { sys.missing() }
+pub fn RecentSounds.admit(mut recent: RecentSounds, now: f64, effects: [str]) -> Vec<str> from {} {
+    recent.started.retain({ own => now - own.1 < RECENT })
+    let played: Vec<str> = []
+    for effect in effects {
+        if recent.started.any({ own => own.0 == effect }) { continue }
+        recent.started.push((effect.clone(), now))
+        played.push(effect.clone())
+    }
+    played
+}
 
 /// Lets a voice speak only when the last one is long enough ago.
 pub struct VoiceGate { last: Option<f64> }
 pub fn VoiceGate.new() -> VoiceGate { VoiceGate { last: .None } }
-pub fn VoiceGate.admit(mut gate: VoiceGate, now: f64, cool_down: f64) -> bool { sys.missing() }
+pub fn VoiceGate.admit(mut gate: VoiceGate, now: f64, cool_down: f64) -> bool {
+    if gate.last is .Some(before) && now - before < cool_down { return false }
+    gate.last = .Some(now)
+    true
+}
 
 /// What the game answers to an order that the replay cannot carry out: sounds, and whether it would ask first, because a wing is given to an
 /// army.
@@ -77,8 +228,81 @@ pub struct AirOrder { pub sounds: Vec<str>, pub asks: bool, pub refused: Vec<str
 pub const AIR_ORDER_TITLE: str = "AIRWING_ATTACHED_MANUAL_ORDER_TITLE"
 pub const AIR_ORDER_TEXT: str = "AIRWING_ATTACHED_MANUAL_ORDER_DESC"
 pub const AIR_ORDER_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .AirWings, columns: "mission_region attached_orders_group" }]
+priv const TRANSFER_SOUND: str = "order_airwing_effect"
+priv const ACCEPTED_SOUND: str = "select_aircraft"
+priv const INVALID_SOUND: str = "order_invalid_effect"
+
+/// The selected wings by their places in AirWings.
+@derive(Copy)
+priv struct Ordered { areas: record.derive.Column, groups: record.derive.Column }
+priv fn Ordered.of(frame: record.derive.Frame) -> Ordered from { frame } fails { record.Invalid } {
+    let areas = frame.loose_column(.AirWings, "mission_region") catch { record.Invalid { why } => fail record.Invalid { why: "air orders: $why" } }
+    let groups = frame.loose_column(.AirWings, "attached_orders_group") catch { record.Invalid { why } => fail record.Invalid { why: "air orders: $why" } }
+    Ordered { areas, groups }
+}
+priv fn Ordered.places(ordered: Ordered, wings: [u64]) -> Vec<u64> fails { record.Invalid } {
+    let places: Vec<u64> = []
+    for wing in wings {
+        let .Some(at) = ordered.areas.find(wing) else { fail record.Invalid { why: "air orders: selected wing $wing is absent from AirWings" } }
+        places.push(at)
+    }
+    places
+}
+/// Whether a wing is given to an army.
+priv fn Ordered.is_attached(ordered: Ordered, at: u64) -> bool fails { record.Invalid } {
+    let .Some(group) = ordered.groups.optional(at) else { fail record.Invalid { why: "air orders: wing ${ordered.groups.keys()[at].low}'s attached orders group is unavailable" } }
+    group != 0
+}
+
 /// A right click on a base with these wings selected.
-pub fn AirOrder.to_base(frame: record.derive.Frame, wings: [u64]) -> AirOrder { sys.missing() }
+pub fn AirOrder.to_base(frame: record.derive.Frame, wings: [u64]) -> AirOrder {
+    let answer = AirOrder { sounds: [TRANSFER_SOUND.clone()], asks: false, refused: [] }
+    let told = try is_any_attached(frame, wings)
+    match told {
+        .Ok(yes) => { answer.asks = yes }
+        .Err(refused) => answer.refused.push(refused.why.clone())
+    }
+    answer
+}
+priv fn is_any_attached(frame: record.derive.Frame, wings: [u64]) -> bool fails { record.Invalid } {
+    let ordered = Ordered.of(frame)?
+    let is_any = false
+    for at in ordered.places(wings)? { if ordered.is_attached(at)? { is_any = true } }
+    is_any
+}
 /// A right click on a region. `checks` says for each wing whether it may fly there (M18's `assignment_checks`) and is asked only without the
 /// `remove` key, which takes wings away from the region.
-pub fn AirOrder.to_region(frame: record.derive.Frame, wings: [u64], area: u32, remove: bool, checks: () -> Vec<Result<bool, str>>) -> AirOrder { sys.missing() }
+pub fn AirOrder.to_region(frame: record.derive.Frame, wings: [u64], area: u32, remove: bool, checks: () -> Vec<Result<bool, str>>) -> AirOrder {
+    let answer = AirOrder { sounds: [], asks: false, refused: [] }
+    if wings.is_empty() { return answer }
+    let read = try Ordered.of(frame)
+    let .Ok(ordered) = read else {
+        if read is .Err(refused) { answer.refused.push(refused.why.clone()) }
+        return answer
+    }
+    let found = try ordered.places(wings)
+    let .Ok(places) = found else {
+        if found is .Err(refused) { answer.refused.push(refused.why.clone()) }
+        return answer
+    }
+    if remove {
+        for at in places { if ordered.areas.optional(at) == .Some(area.to_i64()) { answer.sounds.push(ACCEPTED_SOUND.clone()) } }
+        return answer
+    }
+    let told = checks()
+    for i in 0..std.num.min(places.len(), told.len()) {
+        match told[i] {
+            .Ok(true) => {
+                answer.sounds.push(ACCEPTED_SOUND.clone())
+                let given = try ordered.is_attached(places[i])
+                match given {
+                    .Ok(yes) => if yes { answer.asks = true }
+                    .Err(refused) => answer.refused.push(refused.why.clone())
+                }
+            }
+            .Ok(false) => answer.sounds.push(INVALID_SOUND.clone())
+            .Err(why) => answer.refused.push("air orders: wing ${wings[i]}'s assignment sound is withheld: $why")
+        }
+    }
+    answer
+}
