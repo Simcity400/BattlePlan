@@ -8,8 +8,11 @@ pub struct LinesQuestion { pub dataset: Dataset, pub reach: facts.kit.Reach, pub
 /// A page of a log, as it is at the page's hour or at another one.
 pub struct PageQuestion { pub dataset: Dataset, pub ask: facts.kit.PageAsk, pub hour: Option<i32> = .None }
 
-/// Each is called by its place in its list; that is where its answer stands afterwards (`Answers.of`, `.charts`, `.pages`).
-pub struct Questions { pub rows: Vec<Question> = [], pub lines: Vec<LinesQuestion> = [], pub pages: Vec<PageQuestion> = [] }
+/// What held from when until when, from the start of the line up to the page's hour or another one (`Shape.History`).
+pub struct HistoryQuestion { pub dataset: Dataset, pub hour: Option<i32> = .None }
+
+/// Each is called by its place in its list; that is where its answer stands afterwards (`Answers.of`, `.charts`, `.pages`, `.histories`).
+pub struct Questions { pub rows: Vec<Question> = [], pub lines: Vec<LinesQuestion> = [], pub pages: Vec<PageQuestion> = [], pub histories: Vec<HistoryQuestion> = [] }
 /// All rows of some datasets.
 pub fn Questions.of(datasets: [Dataset]) -> Questions { Questions { rows: [Question { dataset } for dataset in datasets] } }
 /// The datasets that are asked, each once: those that have to be made ready.
@@ -18,6 +21,7 @@ pub fn Questions.datasets(questions: Questions) -> Vec<Dataset> {
     for question in questions.rows { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
     for question in questions.lines { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
     for question in questions.pages { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
+    for question in questions.histories { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
     datasets
 }
 

@@ -170,11 +170,10 @@ fn Points.into_blocks(move points: Points, from_block: i64) -> Vec<Block> {
         let low = std.num.max(at << BLOCK_STEPS.to_i64(), first)
         let high = std.num.max(std.num.min((at + 1) << BLOCK_STEPS.to_i64(), end_step), low)
         let (from, to) = ((low - first).to_u64(), (high - first).to_u64())
-        let block = Block { at, shift, first: low, steps: to - from, keys: [], figures: [], flags: [], extras: [], used: 0, lights: points.lights_from(std.num.max(step_start(low, shift), points.first.to_i64()).to_i32(), step_start((at + 1) << BLOCK_STEPS.to_i64(), shift)) }
+        let block = Block.new(at, shift, low, to - from, points.lights_from(std.num.max(step_start(low, shift), points.first.to_i64()).to_i32(), step_start((at + 1) << BLOCK_STEPS.to_i64(), shift)))
         for line in order {
-            if !points.sums[line].view_of()[from..to].any({ sum => sum.flags != 0 }) { continue }
-            block.keys.push(points.keys[line])
-            for step in from..to { block.push(points.sums[line][step], points.whys[line][step]) }
+            let sums = points.sums[line].view_of()[from..to]
+            if sums.any({ sum => sum.flags != 0 }) { block.add(points.keys[line], sums, points.whys[line].view_of()[from..to]) }
         }
         blocks.push(move block)
     }

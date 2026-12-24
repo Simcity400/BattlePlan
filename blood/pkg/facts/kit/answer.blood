@@ -58,10 +58,10 @@ pub struct Answer {
 @derive(Eq)
 pub struct PartColumn { pub column: u64, pub figures: u64, pub key: str, pub id: NameId }
 /// What the part columns are called, one entry for each.
-pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<PartPaint>>, pub arts: Vec<Option<Art>>, pub held: record.hour.Held }
-/// The colour that the recording has for a part, or one of those that a chart gives out by number.
+pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<Paint>>, pub arts: Vec<Option<Art>>, pub held: record.hour.Held }
+/// The colour that the recording has for something, or one of those that charts give out by number.
 @derive(Copy, Eq)
-pub enum PartPaint { Recorded(Rgb), Series(u8) }
+pub enum Paint { Recorded(Rgb), Series(u8) }
 /// A colour as the recording has it.
 @derive(Copy, Eq)
 pub struct Rgb { pub red: u8, pub green: u8, pub blue: u8 }
@@ -178,6 +178,10 @@ priv fn Answer.note_large(mut answer: Answer, column: u64, units: game.number.Wi
     let row = answer.figures[column].units.len().to_u32()
     answer.figures[column].large.push(LargeFigure { row, units })
 }
+/// Makes a figure so many times as large, for one that was put in by another scale than its column's.
+pub fn Answer.enlarge(mut answer: Answer, column: u64, row: u64, times: i64) {
+    if (try answer.figures[column].units[row].checked_mul(times)) is .Ok(more) { answer.figures[column].units[row] = more } else { assert false }
+}
 /// Puts in a figure that may need more than 64 bits, with what is said about it. Only figures divided by powers of ten may.
 pub fn Answer.push_wide(mut answer: Answer, column: u64, units: game.number.Wide, said: u16) {
     if (try units.to_i64()) is .Err(_) { answer.note_large(column, units) }
@@ -233,7 +237,7 @@ pub fn Answer.figure(answer: Answer, column: u64, row: u64) -> value.Value<value
 pub struct Names {
     pub texts: Vec<Vec<Option<value.Value<value.Text>>>>
     pub arts: Vec<Vec<Option<Art>>>
-    pub paints: Vec<Vec<Option<Rgb>>>
+    pub paints: Vec<Vec<Option<Paint>>>
     pub lists: Vec<Vec<Vec<value.Value<value.Text>>>>
     /// The asked rows, by their places, whose names are only right for the hour they were asked at (`only_now`).
     pub passing: Vec<u32>
