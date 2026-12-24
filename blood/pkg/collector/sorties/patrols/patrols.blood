@@ -5,24 +5,361 @@ namespace collector.sorties.patrols
 /// day at hand; and a history by its own address, when a day ends in it.
 pub const HISTORIES: collector.timing.Watch = collector.timing.Watch.of(.AirHistories)
 /// The day at hand over a region in the air war at this address. Addresses have 48 bits, and the region's number stands above them.
-pub fn day_of(air: u64, area: u32) -> u64 { sys.missing() }
+pub fn day_of(air: u64, area: u32) -> u64 {
+    let above = ((area & 0xffff).to_u64() + 1) << 48
+    air ^ above
+}
+
+/// The game asks an air war for the history of a region, makes it if there is none, and writes into its day.
+pub fn open_air_history_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } {
+    let air = call.arguments[0]
+    HISTORIES.touch(mut call, air)
+    HISTORIES.touch_also(day_of(air, call.arguments[1].to_u32()))
+    true
+}
+/// A day ends. The function is given the windows, which lie 8 bytes inside the history.
+pub fn advance_air_history_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } {
+    let history = call.arguments[0].wrapping_sub(8)
+    HISTORIES.touch(mut call, history)
+    true
+}
 
 /// **What vouches.** `HISTORIES`, and which country has which air war is read every hour. The unit keeps a copy of each history and moves it on by the game's own rules (`engine.air.MenuHistory`), so of a touched one only the
-/// day at hand is read, and how far its days have moved on. A history that can't be followed so is read whole.
+/// day at hand is read, and where its windows stand. A history that can't be followed so is read whole.
 ///
-/// **What it costs an hour.** The list of the countries and nothing else, when nobody was touched. The day at hand of each region where somebody fights, and at midnight that of every history. All
-/// histories, some 90 numbers for each day of each, in the first hour. The countries are split among the crew.
+/// **What it costs an hour.** The list of the countries and nothing else, when nobody was touched. The day at hand of each region where somebody fights, and at midnight where the windows of every history stand. All
+/// histories, some 90 numbers for each day of each, in the first hour; then they are split among the crew. Only the records that differ are told.
 pub struct Patrols {
     priv keys: collector.projection.Keys
+    priv countries: Vec<Country>
+    /// Where a history belongs, by its address. A history that is gone may still stand here: `known` looks.
+    priv spots: Map<u64, Spot>
+    /// How often anything has changed so far. A country's number says when it did last.
+    priv changes: u64
     priv selection: collector.workers.owners.Selection
     priv prints: collector.workers.owners.Prints
+    /// The look of the last frame that was staged, and that of the rows that were told last.
+    priv stands: Option<u32>
+    priv told: Option<u32>
+    priv found: Found
+    priv failure: Option<str>
     pub withheld: collector.memory.Withheld
 }
-pub fn Patrols.new() -> Patrols { sys.missing() }
-pub fn Patrols.read(mut patrols: Patrols, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
-/// The rows of the countries whose turn it is, or of whom something changed: their place in the list of countries is the owner.
-pub fn Patrols.tell(mut patrols: Patrols, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow> needs { collector.core.Reading } { sys.missing() }
-pub fn Patrols.settled(mut patrols: Patrols) { sys.missing() }
-pub fn Patrols.forget(mut patrols: Patrols) { sys.missing() }
-/// Whose rows the last hour told, for `SliceReads`. It is right between `tell` and the next `read`.
-pub fn Patrols.selection(patrols: Patrols) -> view collector.workers.owners.Selection from { patrols } { sys.missing() }
+priv const NOT_READ: str = "naval-patrol history part did not run"
+pub fn Patrols.new() -> Patrols {
+    Patrols {
+        keys: collector.projection.Keys.new(), countries: [], spots: Map.new(), changes: 0, selection: collector.workers.owners.Selection.staggered(0, false), prints: collector.workers.owners.Prints.new()
+        stands: .None, told: .None, found: Found.nothing(), failure: .Some(NOT_READ), withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+pub fn Patrols.read(mut patrols: Patrols, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } {
+    let withheld = std.mem.replace(mut patrols.withheld, collector.memory.Withheld.nothing())
+    let helpers = collector.memory.Withheld.nothing()
+    let read = try withheld.reading(.AirNavalPatrolHistories) { => patrols.find(at.game, mut helpers)? }
+    withheld.add(helpers)
+    patrols.withheld = move withheld
+    match move read {
+        .Ok(found) => {
+            patrols.found = move found
+            patrols.failure = .None
+        }
+        .Err(refused) => {
+            patrols.found = Found.nothing()
+            patrols.failure = .Some(refused.why)
+        }
+    }
+}
+
+/// What a history is to be read for, with its address. `moves`: its days have moved on, and nobody has written since. `days`: only the day at hand was written.
+priv struct Wanted { moves: Vec<(Spot, u64)>, days: Vec<(Spot, u64)>, copies: Vec<(Spot, u64)> }
+
+priv fn Patrols.find(patrols: Patrols, game: u64, mut helpers: collector.memory.Withheld) -> Found needs { engine.memory.Game, collector.timing.Marking, collector.workers.Crews } fails { engine.memory.Refused } {
+    let found = Found.nothing()
+    let _ = engine.air.AirKamikaze.country_air_roots(game, 0, 1, mut found.roots)?
+    let keys: Vec<u64> = []
+    let is_vouched = if patrols.stands is .Some(look) { HISTORIES.touched(look, mut keys) } else { false }
+    let touched: Set<u64> = Set.new()
+    for key in keys { let _ = touched.insert(key) }
+    // The countries of which every history is looked for: a new air war, one that was asked for a history, and all when nobody vouches.
+    let asked: Vec<u32> = []
+    for place in 0..found.roots.len() {
+        let root = found.roots[place]
+        let held = patrols.root_at(place)
+        if root == 0 { if held != 0 { found.emptied.push(place.to_u32()) } }
+        else if !is_vouched || root != held || touched.contains(root) { asked.push(place.to_u32()) }
+    }
+    let wanted = Wanted { moves: [], days: [], copies: [] }
+    for key in keys {
+        let .Some(spot) = patrols.spots.lookup(key) else { continue }
+        if patrols.known(spot, key).is_none() || found.emptied.contains(spot.country) || spot.country.to_u64() >= found.roots.len() { continue }
+        if (try asked.binary_search(spot.country)).is_err() { wanted.moves.push((spot, key)) }
+    }
+    if !asked.is_empty() { patrols.compare(game, asked, touched, is_vouched, mut found, mut wanted)? }
+    if !wanted.moves.is_empty() { patrols.find_moves(mut found, mut wanted)? }
+    if !wanted.days.is_empty() { patrols.find_days(mut found, mut wanted)? }
+    let addresses: Vec<u64> = [one.1 for one in wanted.copies]
+    let histories = read_histories(addresses, mut helpers)?
+    let i: u64 = 0
+    for history in move histories {
+        let spot = wanted.copies[i].0
+        found.copies.push((spot, move history))
+        found.copies[i].1.area = spot.area
+        i += 1
+    }
+    found
+}
+priv fn Patrols.root_at(patrols: Patrols, place: u64) -> u64 { if place < patrols.countries.len() { patrols.countries[place].root } else { 0 } }
+/// The place of a history among those of its country, if it is the one at this address.
+priv fn Patrols.known(patrols: Patrols, spot: Spot, address: u64) -> Option<u64> {
+    if spot.country.to_u64() >= patrols.countries.len() { return .None }
+    let country: view Country = patrols.countries[spot.country.to_u64()]
+    let place = country.place(spot.area)
+    if place < country.histories.len() && country.histories[place].area == spot.area && country.histories[place].address == address { .Some(place) } else { .None }
+}
+
+/// Goes through the histories that the game has of these countries, beside those that are known.
+priv fn Patrols.compare(patrols: Patrols, game: u64, asked: [u32], touched: Set<u64>, is_vouched: bool, mut found: Found, mut wanted: Wanted) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roots: Vec<u64> = [found.roots[place.to_u64()] for place in asked]
+    let countries = engine.country.CountryReader.new(game)?
+    engine.air.AirKamikaze.authenticate_roots(countries, roots) { at => asked[at] }?
+    let listed: Vec<(u64, u32, u64)> = []
+    engine.air.AirKamikaze.region_slots(roots) { at, area, address => listed.push((at, area, address)) }?
+    let none: Vec<History> = []
+    let next: u64 = 0
+    for i in 0..asked.len() {
+        let place = asked[i].to_u64()
+        let old: [History] = if place < patrols.countries.len() { patrols.countries[place].histories.view_of() } else { none.view_of() }
+        let is_same_war = is_vouched && patrols.root_at(place) == roots[i]
+        let k: u64 = 0
+        while next < listed.len() && listed[next].0 == i {
+            let (_, area, address) = listed[next]
+            next += 1
+            while k < old.len() && old[k].area < area {
+                found.dropped.push(Spot { country: asked[i], area: old[k].area })
+                k += 1
+            }
+            let spot = Spot { country: asked[i], area }
+            let is_held = k < old.len() && old[k].area == area
+            if is_held && is_same_war && old[k].address == address {
+                let has_moved = touched.contains(address)
+                let is_written = touched.contains(day_of(roots[i], area))
+                if is_written && (has_moved || !old[k].has_menu) { wanted.copies.push((spot, address)) }
+                else if is_written { wanted.days.push((spot, address)) }
+                else if has_moved { wanted.moves.push((spot, address)) }
+            } else { wanted.copies.push((spot, address)) }
+            if is_held { k += 1 }
+        }
+        while k < old.len() {
+            found.dropped.push(Spot { country: asked[i], area: old[k].area })
+            k += 1
+        }
+    }
+}
+
+/// Counts by how many days each has moved on. At midnight that is all of them, so nothing else is read of them. One whose windows don't stand where moving on brings ours is read whole.
+priv fn Patrols.find_moves(patrols: Patrols, mut found: Found, mut wanted: Wanted) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    // In the order of the rows.
+    wanted.moves.sort_by { a, b => a.0.rank().cmp(b.0.rank()) }
+    let addresses: Vec<u64> = [one.1 for one in wanted.moves]
+    let scratch = engine.air.MenuHistoryScratch.new()
+    engine.air.MenuHistory.capture_windows(addresses, mut scratch) { at, read =>
+        let (spot, address) = wanted.moves[at]
+        let days: u64 = 0
+        if read is .Ok((roll_up, windows)) {
+            if patrols.known(spot, address) is .Some(place) { days = patrols.countries[spot.country.to_u64()].histories[place].days_until(roll_up, windows) }
+        }
+        if days > 0 { found.moved.push((spot, days)) } else { wanted.copies.push((spot, address)) }
+    }?
+}
+/// Reads the day at hand of those that were written to. One whose windows stand elsewhere than ours is read whole.
+priv fn Patrols.find_days(patrols: Patrols, mut found: Found, mut wanted: Wanted) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let addresses: Vec<u64> = [one.1 for one in wanted.days]
+    let scratch = engine.air.MenuHistoryScratch.new()
+    engine.air.MenuHistory.capture_current(addresses, mut scratch) { at, move read =>
+        let (spot, address) = wanted.days[at]
+        let place = patrols.known(spot, address) ?? 0
+        let menu: view engine.air.MenuHistory = patrols.countries[spot.country.to_u64()].histories[place].menu
+        let is_followed = false
+        if move read is .Ok(day) {
+            if day.roll_up == menu.roll_up && day.windows[..] == menu.windows[..] {
+                found.days.push((spot, move day))
+                is_followed = true
+            }
+        }
+        if !is_followed { wanted.copies.push((spot, address)) }
+    }?
+}
+
+/// So many histories are read as one job. Fewer than two jobs are done at once.
+priv const TOGETHER: u64 = 32
+/// What came of a job: the histories in the order of their addresses, without their regions.
+priv struct Part { histories: Vec<History>, failure: Option<str>, withheld: collector.memory.Withheld }
+
+/// Reads whole histories, on many threads when there are many.
+priv fn read_histories(addresses: [u64], mut helpers: collector.memory.Withheld) -> Vec<History> needs { engine.memory.Game, collector.workers.Crews } fails { engine.memory.Refused } {
+    if addresses.len() < 2 * TOGETHER { return read_some(addresses)? }
+    let jobs: Vec<Vec<u64>> = []
+    let first: u64 = 0
+    while first < addresses.len() {
+        let end = std.num.min(first + TOGETHER, addresses.len())
+        jobs.push(addresses[first..end].to_vec())
+        first = end
+    }
+    let done = collector.workers.Crew.Readers.map<Vec<u64>, Part>(collector.workers.Crews.air_histories_part(), move jobs)
+    let .Some(parts) = move done else { fail engine.memory.Refused { why: "naval-patrol history worker broke off" } }
+    let histories: Vec<History> = Vec.with_capacity(addresses.len())
+    for part in move parts {
+        let Part { histories: some, failure, withheld } = move part
+        helpers.add(withheld)
+        if failure is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+        histories.append_move(move some)
+    }
+    histories
+}
+@c_fn("collector_air_histories_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.workers.work<Vec<u64>, Part>(job, { move addresses =>
+            collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { part_of(addresses) } } ?? refused_part("the executable has not been located yet")
+        })
+    }
+}
+priv fn part_of(addresses: [u64]) -> Part needs { engine.memory.Game } {
+    let withheld = collector.memory.Withheld.nothing()
+    match (try withheld.reading(.AirNavalPatrolHistories, { => read_some(addresses)? })) {
+        .Ok(histories) => Part { histories: move histories, failure: .None, withheld: move withheld }
+        .Err(refused) => Part { histories: [], failure: .Some(refused.why), withheld: move withheld }
+    }
+}
+priv fn refused_part(why: str) -> Part { Part { histories: [], failure: .Some(why.clone()), withheld: collector.memory.Withheld.nothing() } }
+
+/// Reads whole histories. Of one whose sums can't all be read, the nine of each day that the other readers want.
+priv fn read_some(addresses: [u64]) -> Vec<History> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let histories: Vec<History> = Vec.with_capacity(addresses.len())
+    let others: Vec<u64> = []
+    let scratch = engine.air.MenuHistoryScratch.new()
+    engine.air.MenuHistory.capture(addresses, mut scratch) { at, move read =>
+        match move read {
+            .Ok(menu) => histories.push(History { area: 0, address: addresses[at], has_menu: true, menu: move menu, days: Days.nothing() })
+            .Err(refused) => {
+                if !engine.air.MenuHistory.REFUSALS.contains(refused.why) { fail engine.memory.Refused { why: refused.why.clone() } }
+                histories.push(History { area: 0, address: addresses[at], has_menu: false, menu: no_menu(), days: Days.nothing() })
+                others.push(at)
+            }
+        }
+    }?
+    if others.is_empty() { return histories }
+    let left: Vec<u64> = [addresses[at] for at in others]
+    let windows = engine.air.WindowScratch.new()
+    engine.air.AirKamikaze.history_windows(left, mut windows) { at, state, days, refused => histories[others[at]].days = Days.of(state, days, refused) }?
+    histories
+}
+
+/// The records that differ from what was told last. The place in the list of countries is the owner.
+pub fn Patrols.tell(mut patrols: Patrols, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow> {
+    let moment = stretch.at(.AirNavalPatrolHistories, at.hour)
+    let is_whole = at.is_forced || !patrols.keys.stands(moment)
+    let telling = Telling { is_idle: is_whole, covers: [], rows: [] }
+    let failure = patrols.failure.clone()
+    let found = std.mem.replace(mut patrols.found, Found.nothing())
+    if failure is .None { if (try patrols.take(move found, mut telling)) is .Err(refused) { failure = .Some(refused.why) } }
+    patrols.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
+    if failure is .Some(why) {
+        patrols.forget()
+        return patrols.keys.missed(.AirNavalPatrolHistories, moment, at.is_forced, why)
+    }
+    patrols.told = .Some(at.look)
+    for place in 0..patrols.countries.len() { patrols.selection.scan(mut patrols.prints, place.to_u32(), .Some(patrols.countries[place].change)) }
+    patrols.selection.finish(mut patrols.prints, true)
+    let Telling { covers, rows, .. } = move telling
+    if !is_whole { return patrols.keys.tell(moment, covers, move rows) }
+    for place in 0..patrols.countries.len() { patrols.countries[place].push_rows(place.to_u32(), mut rows) }
+    let count = rows.len()
+    patrols.keys.tell_whole(moment, .Rows(count), move rows)
+}
+
+/// Brings the copies up to what was found, and tells what that changes.
+priv fn Patrols.take(mut patrols: Patrols, move found: Found, mut telling: Telling) fails { engine.memory.Refused } {
+    let Found { roots, emptied, dropped, moved, days, copies } = move found
+    patrols.changes += 1
+    patrols.fit(roots.len(), mut telling)
+    for country in emptied {
+        let place = country.to_u64()
+        for history in patrols.countries[place].histories { telling.covers_all(Spot { country, area: history.area }) }
+        patrols.countries[place].histories.clear()
+        patrols.countries[place].change = patrols.changes
+    }
+    for place in 0..roots.len() { patrols.countries[place].root = roots[place] }
+    for spot in dropped {
+        let country = spot.country.to_u64()
+        let place = patrols.countries[country].place(spot.area)
+        let _ = patrols.countries[country].histories.try_remove(place)
+        patrols.countries[country].change = patrols.changes
+        telling.covers_all(spot)
+    }
+    for (spot, count) in moved { patrols.move_on(spot, count, mut telling)? }
+    for (spot, day) in days {
+        let country = spot.country.to_u64()
+        let place = patrols.countries[country].place(spot.area)
+        if !patrols.countries[country].histories[place].menu.apply_current(day)? { continue }
+        patrols.countries[country].change = patrols.changes
+        telling.push_record(spot, patrols.countries[country].histories[place].menu, 0, day.windows[0].current)
+    }
+    for (spot, history) in move copies { patrols.put(spot, move history, mut telling) }
+}
+/// The game's list of countries has so many places. Every place has a row that says that its histories were read.
+priv fn Patrols.fit(mut patrols: Patrols, places: u64, mut telling: Telling) {
+    for place in places..std.num.max(patrols.countries.len(), places) { telling.covers(collector.projection.Range.from_owner<record.tables.domains.air.AirNavalPatrolHistoryRow>(place.to_u32())) }
+    patrols.countries.truncate(places)
+    while patrols.countries.len() < places {
+        let witness = record.tables.domains.air.AirNavalPatrolHistoryRow.availability_witness(patrols.countries.len().to_u32())
+        telling.covers(collector.projection.Range.one(record.rows.Row.key(witness)))
+        telling.push(witness)
+        patrols.countries.push(Country { root: 0, histories: [], change: patrols.changes })
+    }
+}
+priv fn Patrols.move_on(mut patrols: Patrols, spot: Spot, count: u64, mut telling: Telling) fails { engine.memory.Refused } {
+    let country = spot.country.to_u64()
+    let place = patrols.countries[country].place(spot.area)
+    patrols.countries[country].change = patrols.changes
+    if patrols.countries[country].histories[place].has_menu {
+        let before = patrols.countries[country].histories[place].menu.windows
+        patrols.countries[country].histories[place].menu.advance(count)?
+        telling.push_moved(spot, patrols.countries[country].histories[place].menu, before)
+    } else {
+        patrols.countries[country].histories[place].days.advance(count)
+        telling.push_all(spot, patrols.countries[country].histories[place])
+    }
+}
+/// Puts a history that was read whole in the place of the old one, or between the others.
+priv fn Patrols.put(mut patrols: Patrols, spot: Spot, move history: History, mut telling: Telling) {
+    let country = spot.country.to_u64()
+    let place = patrols.countries[country].place(spot.area)
+    patrols.spots.insert(history.address, spot)
+    if place == patrols.countries[country].histories.len() || patrols.countries[country].histories[place].area != spot.area {
+        telling.push_all(spot, history)
+        patrols.countries[country].change = patrols.changes
+        patrols.countries[country].histories.insert(place, move history) catch { std.NotFound {} => {} }
+        return
+    }
+    let old = std.mem.replace(mut patrols.countries[country].histories[place], move history)
+    let new: view History = patrols.countries[country].histories[place]
+    if old.has_menu == new.has_menu && old.menu == new.menu && old.days == new.days { return }
+    if old.has_menu && new.has_menu { telling.push_difference(spot, old.menu, new.menu) } else { telling.push_all(spot, new) }
+    patrols.countries[country].change = patrols.changes
+}
+
+pub fn Patrols.settled(mut patrols: Patrols) { patrols.stands = patrols.told }
+pub fn Patrols.forget(mut patrols: Patrols) {
+    patrols.keys.forget()
+    patrols.countries.clear()
+    patrols.spots.clear()
+    patrols.prints.forget()
+    patrols.stands = .None
+    patrols.told = .None
+    patrols.found = Found.nothing()
+    patrols.failure = .Some(NOT_READ)
+}
+/// Whose rows the last hour stands for, for `SliceReads`: those whose turn it is, and those of whom something changed. It is right between `tell` and the next `read`.
+pub fn Patrols.selection(patrols: Patrols) -> view collector.workers.owners.Selection from { patrols } { patrols.selection }

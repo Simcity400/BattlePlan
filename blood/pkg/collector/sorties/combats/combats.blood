@@ -4,18 +4,224 @@ namespace collector.sorties.combats
 /// The records of one country over one region, by the address of the game's object (`CAirRegionCombatData`), when the game writes one of them.
 pub const HOLDERS: collector.timing.Watch = collector.timing.Watch.of(.AirCombatRecords)
 
-/// **What vouches.** `HOLDERS`. Of a touched object only the records from the day of the last look on are read, for the game adds at the end; an object that nobody knows is read whole. The game also throws
-/// old records away, in a function that has no hook in Rust either (`AirRegionCombatData.PRUNE_RVA`): that is noticed when the object is touched the next time.
+/// The game writes into the records of a region: the object, the wing, the cause, the amount and two flags.
+pub fn update_air_record_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } {
+    let holder = call.arguments[0]
+    HOLDERS.touch(mut call, holder)
+    true
+}
+
+/// **What vouches.** `HOLDERS`. Of a touched object only the records from the hour of the last look on are read, for the game adds at the end; an object that nobody knows is read whole. The game also throws
+/// old records away, in a function that has no hook in Rust either (`AirRegionCombatData.PRUNE_RVA`): that is noticed when the object is touched the next time. Once an object doesn't go on from what is known of it, all are read
+/// in every hour from then on, for then the game does something that these rules don't know.
 ///
 /// **What it costs an hour.** Nothing but the question who was touched, when no wing fought. Otherwise the last day's records of each region with a fight, and the rows of those regions, each with all its records. The first hour,
 /// a forced one and one that nobody vouches for walk over all of them.
 pub struct Combats {
     priv keys: collector.projection.Keys
+    priv regions: Vec<Region>
+    /// The place of a region by the address of its object, and by its country and number.
+    priv by_address: Map<u64, u64>
+    priv by_key: Map<u64, u64>
+    /// The hour and the look of the last frame that was staged, and those of the rows that were told last.
+    priv stands: Option<(i32, u32)>
+    priv told: Option<(i32, u32)>
+    priv is_distrusted: bool
     priv reader: engine.air.AirRegionCombatDataReader
+    /// What the last `read` has found, and whether that is everything.
+    priv found: Vec<Found>
+    priv is_whole: bool
+    priv failure: Option<str>
     pub withheld: collector.memory.Withheld
 }
-pub fn Combats.new() -> Combats { sys.missing() }
-pub fn Combats.read(mut combats: Combats, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
-pub fn Combats.tell(mut combats: Combats, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirRegionCombatRow> needs { collector.core.Reading } { sys.missing() }
-pub fn Combats.settled(mut combats: Combats) { sys.missing() }
-pub fn Combats.forget(mut combats: Combats) { sys.missing() }
+priv struct Region { address: u64, row: record.tables.domains.air.AirRegionCombatRow }
+/// `since`: only the records from this hour on were read.
+priv struct Found { address: u64, country: u32, area: u32, since: Option<i32>, holder: engine.air.AirRegionCombatDataHolder }
+priv const NOT_READ: str = "air region combat holders not captured"
+
+pub fn Combats.new() -> Combats {
+    Combats {
+        keys: collector.projection.Keys.new(), regions: [], by_address: Map.new(), by_key: Map.new(), stands: .None, told: .None, is_distrusted: false, reader: engine.air.AirRegionCombatDataReader.new()
+        found: [], is_whole: false, failure: .Some(NOT_READ), withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+pub fn Combats.read(mut combats: Combats, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    combats.found.clear()
+    combats.failure = .None
+    combats.is_whole = false
+    // Another design may lie where one lay an hour ago.
+    combats.reader.forget_variants()
+    let touched: Vec<u64> = []
+    let since: Option<i32> = .None
+    if combats.stands is .Some((hour, look)) && HOLDERS.touched(look, mut touched) { since = .Some(hour) }
+    if at.is_forced || combats.is_distrusted { since = .None }
+    let withheld = std.mem.replace(mut combats.withheld, collector.memory.Withheld.nothing())
+    let read = try withheld.reading(.AirRegionCombat) { =>
+        if since is .Some(hour) { combats.is_distrusted = !combats.follow(at.game, touched, hour)? }
+        if since is .None || combats.is_distrusted { combats.read_all(at.game)? }
+    }
+    combats.withheld = move withheld
+    if read is .Err(refused) { combats.failure = .Some(refused.why) }
+}
+/// Reads what the touched objects have since then. False when one of them doesn't go on from what is known of it.
+priv fn Combats.follow(mut combats: Combats, game: u64, touched: [u64], since: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for address in touched {
+        let holder = engine.air.AirRegionCombatDataHolder {}
+        if combats.by_address.lookup(address) is .Some(place) {
+            engine.air.AirRegionCombatData.read_holder_into(address, .Some(since), mut combats.reader, mut holder)?
+            let row: view record.tables.domains.air.AirRegionCombatRow = combats.regions[place].row
+            if holder.owner != row.owner || first_since(row.own, since) < holder.sides[0].first.to_u64() || first_since(row.foreign, since) < holder.sides[1].first.to_u64() { return false }
+            let (country, area) = (row.country, row.area)
+            combats.found.push(Found { address, country, area, since: .Some(since), holder: move holder })
+            continue
+        }
+        engine.air.AirRegionCombatData.read_holder_into(address, .None, mut combats.reader, mut holder)?
+        let .Some(root) = engine.air.AirRegionCombatData.locate(game, holder.owner, address)? else { return false }
+        combats.found.push(Found { address, country: root.country, area: root.area, since: .None, holder: move holder })
+    }
+    true
+}
+priv fn Combats.read_all(mut combats: Combats, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    combats.found.clear()
+    combats.is_whole = true
+    let known: Set<u64> = Set.new()
+    engine.air.AirRegionCombatData.visit_holders(game) { root =>
+        let holder = engine.air.AirRegionCombatDataHolder {}
+        engine.air.AirRegionCombatData.read_holder_into(root.address, .None, mut combats.reader, mut holder)?
+        let key = key_of(root.country, root.area)
+        if known.contains(key) { fail engine.memory.Refused { why: "air region combat holder key repeats" } }
+        let _ = known.insert(key)
+        combats.found.push(Found { address: root.address, country: root.country, area: root.area, since: .None, holder: move holder })
+    }?
+}
+/// The key of the region's row.
+priv fn key_of(country: u32, area: u32) -> u64 { country.to_u64() << 32 | area.to_u64() }
+
+pub fn Combats.tell(mut combats: Combats, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirRegionCombatRow> {
+    if combats.failure is .Some(why) {
+        combats.drop_all()
+        return combats.keys.missed(.AirRegionCombat, stretch.at(.AirRegionCombat, at.hour), at.is_forced, why)
+    }
+    if combats.is_whole { combats.drop_all() }
+    combats.told = .Some((at.hour, at.look))
+    let touched: Vec<u64> = []
+    for one in std.mem.take(mut combats.found) { if combats.take(one) is .Some(place) { touched.push(place) } }
+    let moment = stretch.at(.AirRegionCombat, at.hour)
+    let rows: Vec<record.tables.domains.air.AirRegionCombatRow> = []
+    if combats.is_whole || !combats.keys.stands(moment) {
+        for region in combats.regions { if !region.is_empty() { rows.push(region.row.clone()) } }
+        return combats.keys.tell_whole(moment, .Rows(rows.len()), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = []
+    for place in touched {
+        let region: view Region = combats.regions[place]
+        covers.push(collector.projection.Range.one(uint.U128.from_u64(key_of(region.row.country, region.row.area))))
+        if !region.is_empty() { rows.push(region.row.clone()) }
+    }
+    combats.keys.tell(moment, covers, move rows)
+}
+/// A region without any record has no row.
+priv fn Region.is_empty(region: Region) -> bool { region.row.own.is_empty() && region.row.foreign.is_empty() }
+priv fn Combats.drop_all(mut combats: Combats) {
+    combats.regions.clear()
+    combats.by_address.clear()
+    combats.by_key.clear()
+    combats.told = .None
+}
+/// Puts what was read of an object to what is known of its region. Answers the region's place if anything differs.
+priv fn Combats.take(mut combats: Combats, found: Found) -> Option<u64> {
+    if found.since is .Some(since) {
+        let place = combats.by_address.lookup(found.address)?
+        let own = splice(mut combats.regions[place].row.own, since, found.holder, 0)
+        let foreign = splice(mut combats.regions[place].row.foreign, since, found.holder, 1)
+        return if own || foreign { .Some(place) } else { .None }
+    }
+    let row = record.tables.domains.air.AirRegionCombatRow { country: found.country, area: found.area, owner: found.holder.owner, own: records_of(found.holder, 0), foreign: records_of(found.holder, 1) }
+    let place = combats.regions.len()
+    let key = key_of(found.country, found.area)
+    if combats.by_key.lookup(key) is .Some(held) {
+        // The game has made a new object for the region.
+        place = held
+        if combats.by_address.lookup(combats.regions[held].address) == .Some(held) { let _ = combats.by_address.remove(combats.regions[held].address) }
+        combats.regions[held] = Region { address: found.address, row: move row }
+    } else {
+        combats.regions.push(Region { address: found.address, row: move row })
+        let _ = combats.by_key.insert(key, place)
+    }
+    let _ = combats.by_address.insert(found.address, place)
+    .Some(place)
+}
+
+/// The first record behind the last one that is older than `since`.
+priv fn first_since(records: [record.tables.domains.air.AirCombatRecord], since: i32) -> u64 {
+    let first = records.len()
+    while first > 0 && records[first - 1].date >= since { first -= 1 }
+    first
+}
+/// Puts what was read of a side in place of the records since then, and lets go of those that the game has thrown away at the front. `follow` has seen that there are no fewer than it says. Answers whether
+/// anything differs.
+priv fn splice(mut held: Vec<record.tables.domains.air.AirCombatRecord>, since: i32, holder: engine.air.AirRegionCombatDataHolder, channel: u64) -> bool {
+    let side: view engine.air.AirRegionCombatDataSide = holder.sides[channel]
+    let gone = first_since(held, since).saturating_sub(side.first.to_u64())
+    let differs = gone > 0
+    if gone > 0 { held.drop_front(gone) }
+    let place = side.first.to_u64()
+    for one in side.records {
+        if place >= held.len() {
+            held.push(record_of(holder, one))
+            differs = true
+        } else if !says(held[place], holder, one) {
+            held[place] = record_of(holder, one)
+            differs = true
+        }
+        place += 1
+    }
+    if held.len() > place {
+        held.truncate(place)
+        differs = true
+    }
+    differs
+}
+priv fn records_of(holder: engine.air.AirRegionCombatDataHolder, channel: u64) -> Vec<record.tables.domains.air.AirCombatRecord> { [record_of(holder, one) for one in holder.sides[channel].records] }
+priv fn record_of(holder: engine.air.AirRegionCombatDataHolder, one: engine.air.AirRegionCombatDataRecord) -> record.tables.domains.air.AirCombatRecord {
+    let equipment: Option<Vec<record.tables.domains.air.AirCombatEquipment>> = .None
+    if (try holder.equipment(one)) is .Ok(entries) { equipment = .Some([record.tables.domains.air.AirCombatEquipment { variant: entry.variant, amount_raw: entry.amount_raw } for entry in entries]) }
+    record.tables.domains.air.AirCombatRecord {
+        wing_id: one.wing_id, date: one.date, planes: one.planes, mission_mask: one.mission_mask, selection: one.selection, classification: one.classification, copied: one.copied
+        attributed_country: one.attributed_country, first_damage: damage_of(holder, one, 0), second_damage: damage_of(holder, one, 1), equipment: .Value(move equipment)
+    }
+}
+priv fn damage_of(holder: engine.air.AirRegionCombatDataHolder, one: engine.air.AirRegionCombatDataRecord, channel: u64) -> Vec<record.tables.domains.air.AirCombatDamage> {
+    [record.tables.domains.air.AirCombatDamage { cause: entry.cause, amount: entry.amount } for entry in holder.damage(one, channel)]
+}
+/// Whether `record_of` would answer this very record. No record is made to find that out.
+priv fn says(held: record.tables.domains.air.AirCombatRecord, holder: engine.air.AirRegionCombatDataHolder, one: engine.air.AirRegionCombatDataRecord) -> bool {
+    if (held.wing_id, held.date, held.planes, held.mission_mask) != (one.wing_id, one.date, one.planes, one.mission_mask) { return false }
+    if (held.selection, held.classification, held.copied, held.attributed_country) != (one.selection, one.classification, one.copied, one.attributed_country) { return false }
+    if !same_damage(held.first_damage, holder.damage(one, 0)) || !same_damage(held.second_damage, holder.damage(one, 1)) { return false }
+    let read = try holder.equipment(one)
+    match held.equipment {
+        .Value(.Some(entries)) => if read is .Ok(now) {
+            if entries.len() != now.len() { return false }
+            for i in 0..now.len() { if entries[i].variant != now[i].variant || entries[i].amount_raw != now[i].amount_raw { return false } }
+            true
+        } else { false }
+        _ => read is .Err(_)
+    }
+}
+priv fn same_damage(held: [record.tables.domains.air.AirCombatDamage], now: [engine.air.AirRegionCombatDataDamage]) -> bool {
+    if held.len() != now.len() { return false }
+    for i in 0..now.len() { if held[i].cause != now[i].cause || held[i].amount != now[i].amount { return false } }
+    true
+}
+
+/// From this hour on the next look needs only what was touched.
+pub fn Combats.settled(mut combats: Combats) { combats.stands = combats.told }
+pub fn Combats.forget(mut combats: Combats) {
+    combats.keys.forget()
+    combats.drop_all()
+    combats.stands = .None
+    combats.found.clear()
+    combats.failure = .Some(NOT_READ)
+}

@@ -1,1 +1,6 @@
+FAMILY(relation_changes, "relation_changes", OPTIONAL)
 MARKS(air_partners, relation_changes)
+HOOK(rebuild_diplomacy, relation_changes, air_partners, WRITES, BEFORE, 0xdac3f0, u64, 4, (u64, u64, u64, u64))
+HOOK(reset_diplomacy, relation_changes, air_partners, WRITES, BEFORE, 0xd9dbf0, u64, 4, (u64, u64, u64, u64))
+HOOK(add_wing_lender, relation_changes, air_partners, WRITES, BEFORE, 0x718f60, u64, 4, (u64, u64, u64, u64))
+HOOK(remove_wing_lender, relation_changes, air_partners, WRITES, BEFORE, 0x756a70, u64, 4, (u64, u64, u64, u64))

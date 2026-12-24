@@ -1,4 +1,5 @@
-/// An hour of the air unit (K11) and of the capture (K17) with the values of this folder and those below it: what is called when, and with what. As long as the bodies are missing it is only compiled.
+/// An hour of the air unit (K11) and of the capture (K17) with the values of this folder and those below it: what is called when, and with what. It is played in a game of which nothing can be read, so every table says why it is
+/// missing, and nothing traps.
 namespace collector.sorties
 
 priv const MOMENT: collector.observe.events.market.At = collector.observe.events.market.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: true }
@@ -12,12 +13,12 @@ priv fn air_hour(mut references: References, mut sorties: Sorties, at: collector
     let pass = engine.raids.MapAirBaseReferencePass.new()
     let found = try BaseWitness.find_hosts(mut witnesses) { host => pass.read_host_owner(host)? }
     let crews: Vec<(u64, u64, Option<engine.raids.MapAirCountryRegionModifierRegion>)> = []
-    if found is .Err(refused) { sorties.missed(refused.why) } else { sorties.read(at, wings, [0], witnesses, true) { country, area, modifiers => crews.push((country, area, modifiers)) } }
+    if found is .Err(refused) { sorties.missed(refused.why) } else { sorties.read(at, wings, [0], witnesses) { country, area, modifiers => crews.push((country, area, modifiers)) } }
     let bases: Vec<engine.air.AirBaseRow> = []
     Told { is_first: crews.is_empty(), references: references.tell(at, stretch, .Rows(witnesses.len()), witnesses, .Some(bases.view_of())), sorties: sorties.tell(at, stretch) }
 }
-/// What the capture does with each of the others.
-priv fn capture_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> u64 needs { collector.core.Reading, collector.workers.Crews } {
+/// What the capture does with each of the others: first all are read, then the gate is open and they are told.
+priv fn capture_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
     let (references, sorties) = (References.new(), Sorties.new())
     let (combats, patrols, partners) = (collector.sorties.combats.Combats.new(), collector.sorties.patrols.Patrols.new(), collector.sorties.partners.Partners.new())
     combats.read(at)
@@ -25,7 +26,7 @@ priv fn capture_hour(at: collector.observe.events.market.At, stretch: collector.
     partners.read(at)
     let told = air_hour(mut references, mut sorties, at, stretch)
     let tables = (combats.tell(at, stretch), patrols.tell(at, stretch), partners.tell(at, stretch))
-    let readers = patrols.selection().read_owners().len() + partners.selection().read_owners().len()
+    assert patrols.selection().read_owners().is_empty() && partners.selection().read_owners().is_empty()
     let is_staged = told.is_first && !(tables.0 is .Unavailable(_))
     if is_staged {
         sorties.settled()
@@ -39,16 +40,13 @@ priv fn capture_hour(at: collector.observe.events.market.At, stretch: collector.
         patrols.forget()
         partners.forget()
     }
-    collector.sorties.combats.HOLDERS.touch_also(0x4000)
-    collector.sorties.patrols.HISTORIES.touch_also(collector.sorties.patrols.day_of(0x5000, 3))
-    collector.sorties.partners.LINKS.touch_also(0x6000)
-    readers
+    assert rows_of(told.references).len() == 1
+    [why_of(told.sorties.missions), why_of(told.sorties.metadata), why_of(tables.0), why_of(tables.1), why_of(tables.2)]
 }
 
-test "the calls of an hour of the air war fit together" {
-    if std.u64.black_box(0) == 1 {
-        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
-            assert capture_hour(MOMENT, collector.projection.Stretch.from_hour(1, 10)) == 0
-        }
+test "a game of which nothing can be read leaves every table with its reason" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let whys = capture_hour(MOMENT, since(10))
+        assert whys == ["map sortie operand unreadable", "map sortie operand unreadable", "country array unreadable or invalid", "strategic air manager unreadable", "country array unreadable or invalid"]
     }
 }

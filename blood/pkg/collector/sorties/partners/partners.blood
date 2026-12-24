@@ -4,20 +4,168 @@ namespace collector.sorties.partners
 /// A country, by its address, when somebody begins or ends to lend it wings; the diplomacy of a country, by its address, when its allies in war or its enemies are worked out anew or it is emptied.
 pub const LINKS: collector.timing.Watch = collector.timing.Watch.of(.AirPartners)
 
+/// The allies and enemies of a country are worked out anew. Counters show them as well.
+pub fn rebuild_diplomacy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let diplomacy = call.arguments[0]
+    LINKS.touch(mut call, diplomacy)
+    collector.observe.changes.countries.wartime_allies_changed(diplomacy)
+    true
+}
+/// The diplomacy of a country is emptied, with every war and opinion in it.
+pub fn reset_diplomacy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let diplomacy = call.arguments[0]
+    LINKS.touch(mut call, diplomacy)
+    collector.observe.changes.countries.diplomacy_reset(diplomacy)
+    true
+}
+/// A country begins or ends to lend its wings to the first one.
+pub fn add_wing_lender_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { touch_country(mut call) }
+pub fn remove_wing_lender_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { touch_country(mut call) }
+priv fn touch_country(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } {
+    let country = call.arguments[0]
+    LINKS.touch(mut call, country)
+    true
+}
+
 /// **What vouches.** `LINKS`. Which country stands in which place is read every hour.
 ///
 /// **What it costs an hour.** The list of the countries, and three lists of numbers for each country that was touched.
 pub struct Partners {
     priv keys: collector.projection.Keys
+    /// What is known of the country in each place of the game's list.
+    priv countries: Vec<Country>
+    /// How often anything has changed so far. A country's number says when it did last.
+    priv changes: u64
     priv selection: collector.workers.owners.Selection
     priv prints: collector.workers.owners.Prints
+    /// The look of the last frame that was staged, and that of the rows that were told last.
+    priv stands: Option<u32>
+    priv told: Option<u32>
+    priv found: Found
     pub withheld: collector.memory.Withheld
 }
-pub fn Partners.new() -> Partners { sys.missing() }
-pub fn Partners.read(mut partners: Partners, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
-/// The rows of the countries whose turn it is, or of whom something changed: their place in the list of countries is the owner.
-pub fn Partners.tell(mut partners: Partners, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> needs { collector.core.Reading } { sys.missing() }
-pub fn Partners.settled(mut partners: Partners) { sys.missing() }
-pub fn Partners.forget(mut partners: Partners) { sys.missing() }
-/// Whose rows the last hour told, for `SliceReads`. It is right between `tell` and the next `read`.
-pub fn Partners.selection(partners: Partners) -> view collector.workers.owners.Selection from { partners } { sys.missing() }
+/// `counts` says how many of `others` are lenders, allies and enemies. A place without a country has the address 0.
+priv struct Country { address: u64, diplomacy: u64, counts: [u32; 3], others: Vec<u32>, change: u64 }
+priv fn Country.nobody() -> Country { Country { address: 0, diplomacy: 0, counts: [0; 3], others: [], change: 0 } }
+/// The countries that were read, with the numbers of all their lists one behind the other, and the places that nobody has any more.
+priv struct Found { failure: Option<str>, places: u32, read: Vec<engine.air.AirParticipantVectorsStaged>, others: Vec<u32>, gone: Vec<u32> }
+priv const NOT_READ: str = "air relation part did not run"
+priv fn Found.nothing(why: str) -> Found { Found { failure: .Some(why.clone()), places: 0, read: [], others: [], gone: [] } }
+
+pub fn Partners.new() -> Partners {
+    Partners {
+        keys: collector.projection.Keys.new(), countries: [], changes: 0, selection: collector.workers.owners.Selection.staggered(0, false), prints: collector.workers.owners.Prints.new()
+        stands: .None, told: .None, found: Found.nothing(NOT_READ), withheld: collector.memory.Withheld.nothing()
+    }
+}
+pub fn Partners.read(mut partners: Partners, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    let touched: Vec<u64> = []
+    let is_vouched = if partners.stands is .Some(look) { LINKS.touched(look, mut touched) } else { false }
+    touched.sort()
+    let withheld = std.mem.replace(mut partners.withheld, collector.memory.Withheld.nothing())
+    let read = try withheld.reading(.AirCountryRelations) { => find(at.game, partners.countries, is_vouched, touched)? }
+    partners.withheld = move withheld
+    partners.found = match move read {
+        .Ok(found) => move found
+        .Err(refused) => Found.nothing(refused.why)
+    }
+}
+/// `known` is what was told last. When the hooks vouch, it still holds for all but those in `touched`, which rises.
+priv fn find(game: u64, known: [Country], is_vouched: bool, touched: [u64]) -> Found needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let links = countries.arrays()[1].count
+    let found = Found { failure: .None, places: countries.count(), read: [], others: [], gone: [] }
+    let wanted: Vec<(u32, u64)> = []
+    for place in 1..countries.count() {
+        let held: u64 = if place.to_u64() < known.len() { known[place.to_u64()].address } else { 0 }
+        let .Some(country) = countries.at(place)? else {
+            if held != 0 { found.gone.push(place) }
+            continue
+        }
+        if is_vouched && held == country.pointer && !is_in(touched, held) && !is_in(touched, known[place.to_u64()].diplomacy) { continue }
+        wanted.push((place, country.pointer))
+    }
+    let first: u64 = 0
+    while first < wanted.len() {
+        let some = wanted[first..std.num.min(first + engine.air.AirParticipantVectors.BATCH, wanted.len())]
+        let statuses = engine.air.AirParticipantVectors.diplomacy_pointers([one.1 for one in some])?
+        engine.air.AirParticipantVectors.headers(links, [(some[i].0, some[i].1, statuses[i]) for i in 0..some.len()], mut found.read)?
+        first += some.len()
+    }
+    found.others = engine.air.AirParticipantVectors.entries(found.read)?
+    found
+}
+priv fn is_in(rising: [u64], number: u64) -> bool { (try rising.binary_search(number)).is_ok() }
+
+/// The rows of the countries of which something changed. The place in the list of countries is the owner.
+pub fn Partners.tell(mut partners: Partners, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> {
+    let moment = stretch.at(.AirCountryRelations, at.hour)
+    partners.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
+    let found = Found.nothing(NOT_READ)
+    std.mem.swap(mut found, mut partners.found)
+    if found.failure is .Some(why) {
+        partners.forget()
+        return partners.keys.missed(.AirCountryRelations, moment, at.is_forced, why)
+    }
+    let changed = partners.take(found)
+    partners.told = .Some(at.look)
+    for place in 1..std.num.max(partners.countries.len(), 1) { if partners.countries[place].address != 0 { partners.selection.scan(mut partners.prints, place.to_u32(), .Some(partners.countries[place].change)) } }
+    partners.selection.finish(mut partners.prints, true)
+    let rows: Vec<record.tables.domains.air.AirCountryRelationRow> = []
+    if at.is_forced || !partners.keys.stands(moment) {
+        for place in 0..partners.countries.len() { partners.push_rows(place.to_u32(), mut rows) }
+        return partners.keys.tell_whole(moment, .Rows(rows.len()), move rows)
+    }
+    for place in changed { partners.push_rows(place, mut rows) }
+    partners.keys.tell(moment, collector.sorties.covers_of<record.tables.domains.air.AirCountryRelationRow>(changed), move rows)
+}
+/// Takes over what was read. Answers the places where anything differs.
+priv fn Partners.take(mut partners: Partners, found: Found) -> Vec<u32> {
+    let changed: Vec<u32> = []
+    let places = found.places.to_u64()
+    for place in places..std.num.max(partners.countries.len(), places) { if partners.countries[place].address != 0 { changed.push(place.to_u32()) } }
+    partners.countries.truncate(places)
+    while partners.countries.len() < places { partners.countries.push(Country.nobody()) }
+    for place in found.gone {
+        partners.countries[place.to_u64()] = Country.nobody()
+        changed.push(place)
+    }
+    let first: u64 = 0
+    for read in found.read {
+        let others = found.others[first..first + read.count()]
+        first += others.len()
+        let place = read.slot.to_u64()
+        let is_same = partners.countries[place].address == read.country && partners.countries[place].counts == read.counts && partners.countries[place].others.view_of() == others
+        // Its diplomacy can lie elsewhere now, without another ally.
+        partners.countries[place].diplomacy = read.diplomacy
+        if is_same { continue }
+        partners.changes += 1
+        partners.countries[place] = Country { address: read.country, diplomacy: read.diplomacy, counts: read.counts, others: others.to_vec(), change: partners.changes }
+        changed.push(read.slot)
+    }
+    changed
+}
+priv const KINDS: [u8; 3] = [record.tables.domains.air.AirCountryRelationRow.DONOR, record.tables.domains.air.AirCountryRelationRow.ALLY, record.tables.domains.air.AirCountryRelationRow.ENEMY]
+priv fn Partners.push_rows(partners: Partners, place: u32, mut rows: Vec<record.tables.domains.air.AirCountryRelationRow>) {
+    if place.to_u64() >= partners.countries.len() { return }
+    let country: view Country = partners.countries[place.to_u64()]
+    let at: u64 = 0
+    for i in 0u64..3 {
+        for ordinal in 0..country.counts[i] {
+            rows.push(record.tables.domains.air.AirCountryRelationRow { country: place, kind: KINDS[i], ordinal, other: country.others[at] })
+            at += 1
+        }
+    }
+}
+
+pub fn Partners.settled(mut partners: Partners) { partners.stands = partners.told }
+pub fn Partners.forget(mut partners: Partners) {
+    partners.keys.forget()
+    partners.countries.clear()
+    partners.prints.forget()
+    partners.stands = .None
+    partners.told = .None
+    partners.found = Found.nothing(NOT_READ)
+}
+/// Whose rows the last hour stands for, for `SliceReads`: those whose turn it is, and those of whom something changed. It is right between `tell` and the next `read`.
+pub fn Partners.selection(partners: Partners) -> view collector.workers.owners.Selection from { partners } { partners.selection }
