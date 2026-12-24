@@ -310,6 +310,10 @@ class Tool(Shared):
             for command in ("check", "refused"):
                 self.assertIn("collector/air/hooks.def:1: ", self.refusal(command))
             self.assertEqual(len(ran), 4, "nothing runs on an older list")
+        self.write(piece, "HOOK(far, AIR, (u64))\n")
+        with mock.patch.dict(os.environ, {"BATTLEPLAN_BLOOD_BOAT": "elsewhere.py"}), mock.patch.object(blood.subprocess, "call", lambda command, **options: run(command, None)):
+            self.assertEqual(blood.main(["check"]), 0)
+        self.assertEqual(ran[4:], [["HOOK(far, AIR, (u64))"]], "another computer gets the files as this checkout joins them")
 
     def test_a_final_build_starts_from_an_empty_store_of_its_own(self):
         installed = blood.install(self.pin())
@@ -475,6 +479,13 @@ class Tool(Shared):
         self.assertEqual(said.getvalue(), "Not in Git, so nobody else gets them:\nblood/package.lock\n")
         git("add", "blood/package.lock")
         self.assertEqual(blood.uncommitted(), 0)
+        self.write(self.tree / ".gitignore", "/pkg/collector/slots/names.blood\n/apps/parity/K7/made.blood\n/pkg/sys/own.c\n")
+        git("add", "blood/.gitignore")
+        for name in ("pkg/collector/slots/names.blood", "apps/parity/K7/made.blood", "pkg/sys/own.c", ".blood/kept.blood"):
+            self.write(self.tree / name)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(blood.uncommitted(), 1)
+        self.assertEqual(said.getvalue(), "Not in Git, so nobody else gets them:\nblood/apps/parity/K7/made.blood\n")
 
     def test_a_unit_marked_done_has_no_stub(self):
         self.write(self.tree / "parity" / "K7.done")

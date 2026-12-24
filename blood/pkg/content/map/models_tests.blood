@@ -1,0 +1,156 @@
+/// The rules of models, their movements and the entities that show them, each on a small made-up one.
+namespace content.map.mesh
+
+/// The game's binary form of a tree: `[` for each step inwards before a name, `!` before a property.
+priv fn node(mut out: Vec<u8>, depth: u64, name: str) {
+    for _ in 0..depth { out.push('[') }
+    out.push_str(name)
+    out.push(0)
+}
+priv fn property(mut out: Vec<u8>, name: str, kind: u8, count: u64) {
+    out.push('!')
+    out.push(name.len().to_u8())
+    out.push_str(name)
+    out.push(kind)
+    out.push_u32_le(count.to_u32())
+}
+priv fn floats(mut out: Vec<u8>, name: str, values: [f32]) {
+    property(mut out, name, 'f', values.len())
+    for value in values { out.push_u32_le(value.to_bits()) }
+}
+priv fn ints(mut out: Vec<u8>, name: str, values: [i32]) {
+    property(mut out, name, 'i', values.len())
+    for value in values { out.push_u32_le(value.to_u32()) }
+}
+priv fn text(mut out: Vec<u8>, name: str, value: str) {
+    property(mut out, name, 's', 1)
+    out.push_u32_le((value.len() + 1).to_u32())
+    out.push_str(value)
+    out.push(0)
+}
+const UNMOVED: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+priv fn made_model() -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str("@@b@")
+    node(mut out, 1, "object")
+    floats(mut out, "loddist", [50.0])
+    node(mut out, 2, "body")
+    ints(mut out, "lod", [1])
+    node(mut out, 3, "mesh")
+    floats(mut out, "p", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+    ints(mut out, "tri", [0, 1, 2])
+    node(mut out, 4, "material")
+    text(mut out, "shader", "Collision")
+    text(mut out, "diff", "body_d.dds")
+    node(mut out, 3, "skeleton")
+    node(mut out, 4, "root")
+    ints(mut out, "ix", [0])
+    ints(mut out, "pa", [255])
+    floats(mut out, "tx", UNMOVED)
+    node(mut out, 4, "arm")
+    ints(mut out, "ix", [1])
+    ints(mut out, "pa", [0])
+    floats(mut out, "tx", [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, -2.0, 0.0, 0.0])
+    node(mut out, 1, "locator")
+    node(mut out, 2, "muzzle")
+    out
+}
+priv fn made_movement(rows: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str("@@b@")
+    node(mut out, 1, "info")
+    floats(mut out, "fps", [10.0])
+    ints(mut out, "sa", [3])
+    node(mut out, 2, "arm")
+    text(mut out, "sa", "t")
+    floats(mut out, "t", [2.0, 0.0, 0.0])
+    node(mut out, 2, "still")
+    text(mut out, "sa", "")
+    floats(mut out, "s", [3.0])
+    node(mut out, 1, "samples")
+    floats(mut out, "t", rows)
+    out
+}
+test "a tree of nodes: what stands where, and how each fault is called" {
+    let tree = parse(made_model())?
+    let .Some(object) = tree.child("object") else { fail content.Failure.content("no object") }
+    let .Some(body) = object.child("body") else { fail content.Failure.content("no body") }
+    assert object.floats("loddist") is .Some(distances) && distances == [50.0] && body.ints("lod") is .Some(levels) && levels == [1] && body.children.len() == 2 && tree.children.len() == 2 && tree.child("nothing") is .None
+    assert body.children[0].children[0].string("shader") is .Some(name) && name == "Collision" && body.ints("loddist") is .None
+    let start: Vec<u8> = std.bytes.of_str("@@b@")
+    let faults: Vec<(Vec<u8>, str)> = [
+        (b"@@", "not a PDX binary asset: the file does not start with the magic \"@@b@\""), (b"@@b@x", "the byte 0x78 at offset 4 starts no PDX asset token"), (b"@@b@[name", "a PDX asset node name at offset 5 has no end")
+        (b"@@b@[[a\0", "the PDX asset node \"a\" opens at depth 2 under an open path of depth 0"), (b"@@b@!\x01ax", "the PDX asset property \"a\" has the unknown type byte 0x78"), (b"@@b@!\x05a", "a PDX asset ends after 7 bytes while reading 5 more at offset 6")
+        (b"@@b@!\x01ai\x02\0\0\0\0\0\0\0", "a PDX asset declares 2 elements of 4 bytes at offset 12, past its 16 byte end")
+    ]
+    for (bytes, why) in faults { assert content.map.failed(try parse(bytes)) == "Invalid: $why" }
+    assert parse(start)?.children.is_empty()
+}
+test "a model: its shapes, levels of detail, skeleton and the shape it is clicked by" {
+    let model = read(made_model())?
+    assert model.lod_distances == [50.0] && model.shapes.len() == 1 && model.shapes[0].name == "body" && model.shapes[0].lod == .Some(1) && model.lods() == [[], [0]] && model.locators == ["muzzle"]
+    let part = model.shapes[0].meshes[0].clone()
+    assert part.vertex_count() == 3 && part.indices == [0, 1, 2] && part.material is .Some(material) && material.diffuse == "body_d.dds" && material.shader == .Some("Collision")
+    assert model.skeleton.len() == 2 && model.skeleton[0].parent is .None && model.skeleton[1].parent == .Some(0)
+    assert model.bind_pose("arm") is .Some(pose) && pose.translation == [2.0, 0.0, 0.0] && model.bind_pose("nothing") is .None
+    assert collision(parse(made_model())?)? is .Some(shape) && shape.positions.len() == 3 && shape.indices == [0, 1, 2]
+    let joints = native_skeleton(parse(made_model())?, 1.0)?
+    assert joints.len() == 2 && joints[0].parent == 255 && joints[1].parent == 0 && joints[1].name == "arm"
+    let bare: Vec<u8> = std.bytes.of_str("@@b@")
+    assert content.map.failed(try read(bare)) == "Invalid: a PDX mesh carries no [object] node"
+}
+test "a movement: joints that move have a row for each frame, the others stay as they are written" {
+    provide { sys.maths.C } {
+        let own = content.map.mesh.animation.read_animation(made_movement([2.0, 0.0, 0.0, 4.0, 0.0, 0.0, 8.0, 0.0, 0.0]))?
+        assert own.samples == 3 && own.duration() == 0.2f32 && own.frame_trs(1)[0].translation == [4.0, 0.0, 0.0] && own.frame_trs(2)[1].scale == 3.0 && own.frame(1)[1].uniform_scale() == 3.0
+        assert own.sample(0.05, false)[0].translation == [3.0, 0.0, 0.0] && own.sample(9.0, false)[0].translation == [8.0, 0.0, 0.0] && own.sample(0.25, true)[0].translation[0] < 4.0
+        // The model's arm stands two to the right of its root; the frame puts it four there.
+        let model = read(made_model())?
+        assert model.pose(own, 1, "arm") is .Some(pose) && pose.translation == [4.0, 0.0, 0.0]
+        let palette = model.palette(own, 1)
+        assert palette.len() == 2 && palette[0] == Transform.IDENTITY && palette[1].translation == [2.0, 0.0, 0.0]
+        assert content.map.failed(try content.map.mesh.animation.read_animation(made_movement([1.0, 2.0]))) == "Invalid: a PDX animation of 3 frames declares 1 joints with a \"t\" channel, so its [samples] \"t\" needs 9 floats and has 2"
+    }
+}
+test "transforms: one after the other, and back" {
+    let turned = Transform.from_trs([1.0, 2.0, 3.0], [0.0, 0.0, 1.0, 0.0], 2.0)
+    assert turned.transform_point([1.0, 1.0, 1.0]) == [-1.0, 0.0, 5.0] && turned.uniform_scale() == 2.0 && turned.determinant() == 8.0
+    assert turned.inverse() is .Some(back) && back.compose(turned).transform_point([5.0, 6.0, 7.0]) == [5.0, 6.0, 7.0]
+    assert Transform.from_trs([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0.0).inverse() is .None && Transform.from_columns([1.0]) is .None && Transform.from_columns(UNMOVED) == .Some(Transform.IDENTITY)
+}
+
+const ENTITIES: str = "entity = { name = \"base\" pdxmesh = \"made_mesh\" scale = 2 default_state = \"idle\" cull_radius = 9 state = { name = \"idle\" animation = \"walk\" looping = yes } state = { name = \"move\" animation = \"run\" } attach = { gun = \"weapon\" } }
+entity = { name = \"copy\" clone = \"base\" scale = 3 state = { name = \"move\" animation = \"walk\" } state = { name = \"move\" animation = \"run\" } attach = { gun = \"other\" } }
+entity = { name = \"round\" clone = \"round\" } entity = { name = \"weapon\" pdxmesh = \"gone\" } entity = { name = \"slow\" pdxmesh = \"made_mesh\" state = { name = \"idle\" animation = \"walk\" animation_speed = 0 } }"
+const MESHES: str = "objectTypes = { pdxmesh = { name = \"made_mesh\" file = \"gfx/models/made.mesh\" scale = 0.5 animation = { id = \"walk\" type = \"made_walk\" } meshsettings = { name = \"body\" index = 0 texture_diffuse = \"other.dds\" shader = \"Made\" } } }"
+priv fn roster_of(folder: str, entities: str) -> content.map.mesh.descriptors.Roster needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("gfx/entities/a.asset", entities.clone()), ("gfx/models/a.gfx", MESHES), ("gfx/models/a.asset", "animation = { name = \"made_walk\" file = \"walk.anim\" }")])?
+    defer content.script.close_sample(move mount)
+    content.map.mesh.descriptors.Roster.read(mount.layers())?
+}
+test "entities: what a clone takes over, and the model that is shown in the end" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-models")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let roster = roster_of(folder.join("whole")?, ENTITIES)?
+        // Of two definitions the later counts, unless it says that it is older.
+        let versions = roster_of(folder.join("versions")?, "entity = { name = a version = 1 scale = 2 } entity = { name = a version = 1 scale = 3 } entity = { name = a scale = 4 }")?
+        assert versions.lookup().inherit("a") is .Some(newest) && newest.scale == .Some(3.0)
+        assert std.text.join(roster.entity_names(), " ") == "base copy slow weapon" && roster.unreadable.is_empty()
+        // One that is cloned from what is not there yet is dropped.
+        assert roster.logged.contains("round in gfx/entities/a.asset: the engine drops it, finding no entity round to clone yet")
+        assert roster.has_entity("copy") && !roster.has_entity("Copy")
+        let found = roster.lookup()
+        let .Some(copy) = found.inherit("copy") else { fail content.Failure.content("no copy") }
+        // Its own scale, the parent's model; its two states of one name take the place of the parent's.
+        assert copy.scale == .Some(3.0) && copy.mesh is .Some(mesh) && mesh == "made_mesh" && copy.states_named("move").len() == 2 && copy.states_named("idle").len() == 1 && copy.attachments.len() == 1 && copy.attachments[0].entity == "other"
+        assert found.resolve_entity("copy") is .Some(shown) && shown.scale == 1.5 && shown.definition.file == "gfx/models/made.mesh" && shown.animation is .Some(walk) && walk.file == "gfx/models/walk.anim"
+        // Without a word of its own an entity stands idle.
+        assert found.resolve_entity("slow") is .Some(idle) && idle.animation is .Some(_)
+        assert found.resolve_entity("made_mesh") is .Some(plain) && plain.scale == 0.5 && found.resolve_entity("weapon") is .None && found.resolve_entity("nothing") is .None && found.inherit("round") is .None
+        assert (roster.refused_declaration("slow") ?? "") == "state idle has unsupported non-positive animation_speed 0"
+        assert (roster.refused_declaration("copy") ?? "") == ""
+        let part = read(made_model())?.shapes[0].meshes[0].clone()
+        let .Some(definition) = roster.mesh_definitions().get_view("made_mesh") else { fail content.Failure.content("no mesh") }
+        let material = definition.material("body", part)
+        assert material.diffuse == "other.dds" && material.shader == .Some("Made") && definition.material("hull", part).diffuse == "body_d.dds"
+    }
+}

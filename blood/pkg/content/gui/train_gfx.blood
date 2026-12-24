@@ -1,3 +1,4 @@
+/// Which models make up a train, by country, graphical culture and equipment.
 namespace content.gui.train_gfx
 
 @derive(Default)
@@ -9,10 +10,12 @@ pub struct Database {
     pub diagnostics: Vec<str>
 }
 
+/// What the names in the files are looked up in.
+@derive(Copy)
 pub struct Registries {
-    pub is_tag: (str) -> bool
-    pub cultures: std.BTreeSet<str>
-    pub has_entity: (str) -> bool
+    pub tags: view Set<str>
+    pub cultures: view std.BTreeSet<str>
+    pub roster: view content.map.mesh.descriptors.Roster
 }
 
 @derive(Eq)
@@ -40,8 +43,152 @@ pub enum Level {
     Default
 }
 
-pub fn cultures(layers: content.layers.Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.read(layers: content.layers.Layers, registries: Registries) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.add(mut database: Database, bytes: [u8], path: str, registries: Registries, mut names: std.BTreeMap<str, u64>) fails { content.Failure } { sys.missing() }
-pub fn Database.lookup(database: Database, tag: Option<str>, culture: Option<str>, equipment: str, archetype: str) -> Option<(Level, view Consist)> from { database, equipment, archetype } { sys.missing() }
-pub fn Consist.fixed(consist: Consist) -> Vec<u64> { sys.missing() }
+priv const CULTURE_FILE: str = "common/graphicalculturetype.txt"
+
+/// The wagons that always stand at the front.
+pub fn Consist.fixed(consist: Consist) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for wagon in [consist.wagon_0, consist.wagon_1, consist.wagon_2] { if wagon is .Some(own) { out.push(own) } }
+    out
+}
+priv fn no_consist() -> Consist { Consist { wagon_0: .None, wagon_1: .None, wagon_2: .None, wagon_last: .None, wagons: [] } }
+
+pub fn Database.read(layers: content.layers.Layers, registries: Registries) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database { wagons: [], default: std.BTreeMap.new(), countries: std.BTreeMap.new(), cultures: std.BTreeMap.new(), diagnostics: [] }
+    let names: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for file in layers.directory_files("gfx/train_gfx_database", "txt")? {
+        let bytes = layers.read_uncovered(file)?
+        database.add(bytes, std.text.from_utf8_lossy(file), registries, mut names)?
+    }
+    database
+}
+priv fn key_text(item: content.parser.Item) -> str { if item.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" } }
+
+/// Adds a file. `names` holds the wagons declared so far, also those of earlier files.
+pub fn Database.add(mut database: Database, bytes: [u8], path: str, registries: Registries, mut names: std.BTreeMap<str, u64>) fails { content.Failure } {
+    let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => fail content.Failure.invalid("$path: $why") }
+    for item in document.items {
+        if item.key is .None { fail content.Failure.invalid("$path: an unkeyed top-level value is not a train database form") }
+        let key = key_text(item)
+        let .Some(items) = item.value.items() else { fail content.Failure.invalid("$path: $key is not a block, which the train database does not support") }
+        if key == "wagon_data" {
+            database.add_wagon(items, path, registries, mut names)
+        } else if key == "default" {
+            let table = std.mem.replace(mut database.default, std.BTreeMap.new())
+            add_consists(mut table, items, path, key, names, mut database.diagnostics)
+            database.default = table
+        } else if key.len() == 3 && registries.tags.contains(key) {
+            let table = database.countries.remove(key) ?? std.BTreeMap.new()
+            add_consists(mut table, items, path, key, names, mut database.diagnostics)
+            database.countries.insert(key, table)
+        } else {
+            let culture = if registries.cultures.contains(key) { key.clone() } else { "${key}_gfx" }
+            if !registries.cultures.contains(culture) {
+                database.diagnostics.push("$path: $key is neither a country tag nor a graphical culture; skipped")
+                continue
+            }
+            let table = database.cultures.remove(culture) ?? std.BTreeMap.new()
+            add_consists(mut table, items, path, key, names, mut database.diagnostics)
+            database.cultures.insert(culture, table)
+        }
+    }
+}
+priv fn add_consists(mut table: std.BTreeMap<str, Consist>, items: [content.parser.Item], path: str, key: str, names: std.BTreeMap<str, u64>, mut diagnostics: Vec<str>) {
+    for entry in items {
+        let equipment = key_text(entry)
+        let .Some(fields) = entry.value.items() else {
+            diagnostics.push("$path: $key holds a value that is not an equipment block; skipped")
+            continue
+        }
+        if entry.key is .None {
+            diagnostics.push("$path: $key holds a value that is not an equipment block; skipped")
+            continue
+        }
+        let place = std.text.ascii_lower_str(equipment)
+        let consist = table.remove(place) ?? no_consist()
+        for field in fields {
+            let name = key_text(field)
+            if name == "wagons" {
+                let .Some(values) = field.value.items() else { continue }
+                for value in values { if value.value.scalar_str() is .Some(wagon) && resolve(names, wagon, "$path: $key.$equipment", mut diagnostics) is .Some(at) { consist.wagons.push(at) } }
+                continue
+            }
+            if !(name is "wagon_0" | "wagon_1" | "wagon_2" | "wagon_last") {
+                diagnostics.push("$path: $key.$equipment has unexpected field $name")
+                continue
+            }
+            let .Some(wagon) = field.value.scalar_str() else { continue }
+            let found = resolve(names, wagon, "$path: $key.$equipment", mut diagnostics)
+            if found is .None { continue }
+            match name {
+                "wagon_0" => consist.wagon_0 = found
+                "wagon_1" => consist.wagon_1 = found
+                "wagon_2" => consist.wagon_2 = found
+                _ => consist.wagon_last = found
+            }
+        }
+        table.insert(place, consist)
+    }
+}
+priv fn resolve(names: std.BTreeMap<str, u64>, wagon: str, place: str, mut diagnostics: Vec<str>) -> Option<u64> {
+    let found = names.get_cloned(wagon)
+    if found is .None { diagnostics.push("$place names unknown wagon $wagon") }
+    found
+}
+priv fn number(value: content.parser.Value) -> Option<f32> { if value.scalar_str() is .Some(text) && content.parser.scan_f32(text) is .Some(own) && own.is_finite() { .Some(own) } else { .None } }
+priv fn Database.add_wagon(mut database: Database, items: [content.parser.Item], path: str, registries: Registries, mut names: std.BTreeMap<str, u64>) {
+    let wagon = Wagon { entity: "", scale: 1.0, rotation: 0.0, shift: [0.0, 0.0, 0.0], length: 2.0 }
+    let registered = false
+    for field in items {
+        let name = key_text(field)
+        let said = number(field.value)
+        let bad: u64 = 0
+        match name {
+            "entity" => {
+                wagon.entity = field.value.scalar_str() ?? ""
+                registered = registries.roster.has_entity(wagon.entity)
+            }
+            "scale" => if said is .Some(own) { wagon.scale = own } else { bad = 1 }
+            "rotation" => if said is .Some(own) { wagon.rotation = sys.maths.to_radians(own) } else { bad = 1 }
+            "length" => if said is .Some(own) { wagon.length = own } else { bad = 1 }
+            "shift" => if field.value.items() is .Some(values) { for at in 0..std.num.min(values.len(), 3) { if number(values[at].value) is .Some(own) { wagon.shift[at] = own } else { bad += 1 } } }
+            _ => bad = 1
+        }
+        for _ in 0..bad { database.diagnostics.push("$path: wagon_data field $name is unreadable; its default is kept") }
+    }
+    if !registered {
+        database.diagnostics.push("$path: wagon_data entity ${game.text.quoted(wagon.entity)} is not a registered entity; the wagon is discarded")
+        return
+    }
+    names.insert(wagon.entity.clone(), database.wagons.len())
+    database.wagons.push(wagon)
+}
+
+/// The train for a kind of equipment: the country's own, else its culture's, else the one for all.
+pub fn Database.lookup(database: Database, tag: Option<str>, culture: Option<str>, equipment: str, archetype: str) -> Option<(Level, view Consist)> from { database } {
+    if tag is .Some(own) {
+        if database.countries.get_view(own) is .Some(table) && find(table, equipment, archetype) is .Some(consist) { return .Some((Level.Country, consist)) }
+        if culture is .Some(kind) && database.cultures.get_view(kind) is .Some(table) && find(table, equipment, archetype) is .Some(consist) { return .Some((Level.Culture, consist)) }
+    }
+    if find(database.default, equipment, archetype) is .Some(consist) { return .Some((Level.Default, consist)) }
+    .None
+}
+priv fn find(table: std.BTreeMap<str, Consist>, equipment: str, archetype: str) -> Option<view Consist> from { table } {
+    if table.get_view(std.text.ascii_lower_str(equipment)) is .Some(own) && own.wagon_0 is .Some(_) { return .Some(own) }
+    if table.get_view(std.text.ascii_lower_str(archetype)) is .Some(own) && own.wagon_0 is .Some(_) { return .Some(own) }
+    .None
+}
+
+/// The graphical cultures, and the one that stands for none.
+pub fn cultures(layers: content.layers.Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } { parse_cultures(layers.read(CULTURE_FILE)?)? }
+pub fn parse_cultures(bytes: [u8]) -> std.BTreeSet<str> fails { content.Failure } {
+    let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => fail content.Failure.invalid("$CULTURE_FILE: $why") }
+    let cultures: std.BTreeSet<str> = std.BTreeSet.new()
+    let _ = cultures.insert("noCultureType")
+    for item in document.items {
+        let name = item.value.scalar_str()
+        if item.key is .Some(_) || name is .None { fail content.Failure.invalid("$CULTURE_FILE: only bare culture names are supported") }
+        let _ = cultures.insert(name ?? "")
+    }
+    cultures
+}

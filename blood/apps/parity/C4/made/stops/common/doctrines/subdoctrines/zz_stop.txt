@@ -1,0 +1,1 @@
+zz_sub = { available = { any_war_participation = { a = b } } }

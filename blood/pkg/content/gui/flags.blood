@@ -1,3 +1,4 @@
+/// The countries' flags, which the game reads in a way of its own.
 namespace content.gui.flags
 
 @derive(Copy, Eq)
@@ -13,6 +14,45 @@ pub enum DecodeFailure {
     Truncated
 }
 
-pub fn decode_checked(bytes: [u8], cell: [u32; 2]) -> content.image.Rgba fails { DecodeFailure } { sys.missing() }
-pub fn FlagSet.directory(move flag_set: FlagSet) -> view str from { flag_set } { sys.missing() }
-pub fn FlagSet.cell(move flag_set: FlagSet, defines: content.defines_values.Defines) -> [u32; 2] fails { content.Failure } { sys.missing() }
+pub fn FlagSet.directory(flag_set: FlagSet) -> str { match flag_set { .Normal => "gfx/flags/", .Medium => "gfx/flags/medium/", .Small => "gfx/flags/small/" } }
+/// The size the game expects of every flag of the set.
+pub fn FlagSet.cell(flag_set: FlagSet, defines: content.defines_values.Defines) -> [u32; 2] fails { content.Failure } {
+    let prefix = match flag_set { .Normal => "COUNTRY_FLAG_TEX", .Medium => "COUNTRY_FLAG_MEDIUM_TEX", .Small => "COUNTRY_FLAG_SMALL_TEX" }
+    let width = size(defines, "${prefix}_WIDTH")?
+    let height = size(defines, "${prefix}_HEIGHT")?
+    let page = size(defines, "${prefix}_MAX_SIZE")?
+    if width > page || height > page { fail content.Failure.invalid("NDefines.NGraphics.${prefix}_WIDTH/HEIGHT $width x $height does not fit its $page MAX_SIZE page") }
+    [width, height]
+}
+priv fn size(defines: content.defines_values.Defines, name: str) -> u32 fails { content.Failure } {
+    let own = defines.int32("NGraphics", name)?
+    if own <= 0 { fail content.Failure.invalid("NDefines.NGraphics.$name is not a positive size") }
+    own.to_u32()
+}
+
+/// A flag of exactly the size of its cell.
+pub fn decode_checked(bytes: [u8], cell: [u32; 2]) -> content.image.Rgba fails { DecodeFailure } {
+    if bytes.len() < 18 { fail .Truncated }
+    let width = std.bytes.load_u16_le(bytes, 12).to_u64()
+    let height = std.bytes.load_u16_le(bytes, 14).to_u64()
+    if bytes[1] != 0 || bytes[2] != 2 || width != cell[0].to_u64() || height != cell[1].to_u64() || width == 0 || height == 0 { fail .EngineRefused }
+    let unit = (bytes[16] >> 3).to_u64()
+    if unit != 3 && unit != 4 { fail .EngineRefused }
+    // The game takes the length of the picture's name for a signed byte, and adds two when there is one.
+    let name = bytes[0].to_i8().to_i64()
+    if name < -20 { fail .EngineRefused }
+    let start = if name == 0 { 18 } else { (name + 20).to_u64() }
+    if start + width * height * unit > bytes.len() { fail .Truncated }
+    let pixels: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for back in 0..height {
+        let row = start + (height - 1 - back) * width * unit
+        for x in 0..width {
+            let at = row + x * unit
+            pixels.push(bytes[at + 2])
+            pixels.push(bytes[at + 1])
+            pixels.push(bytes[at])
+            pixels.push(if unit == 4 { bytes[at + 3] } else { 255 })
+        }
+    }
+    content.image.Rgba { width: cell[0], height: cell[1], pixels }
+}
