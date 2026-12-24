@@ -14,6 +14,11 @@ priv fn links_opened() -> record.file.Recording needs { record.file.Reading, std
         if column.field == .Value(4) { own.push(record.file.ColumnDirectory { field: .Value(0), ..column.clone() }) }
     }
     recording.runs[0].directory.tables[0].columns = own
+    // States without any of its columns: its rows can't say that these were not recorded.
+    let bare = recording.runs[0].directory.tables[0].clone()
+    bare.table = .Recorded(record.tables.Table.States.id())
+    bare.columns.truncate(1)
+    recording.runs[0].directory.tables.push(bare)
     recording.runs[0].directory.tables[0].standings = [record.file.StandingRun { from: 0, standing: .Complete }, record.file.StandingRun { from: 100, standing: .Truncated { missing: 3 } }]
     recording.runs[0].words = ["", "the game was loading"]
     recording
@@ -39,6 +44,9 @@ test "a table with missing rows keeps those that were read, and one that stays a
         assert same.holds([.CountryLinks]) && next.hour == near && next.country_links == whole.country_links && next.state(.CountryLinks) == .Complete
         // A table that the run does not hold is as missing in the next hour.
         assert same.holds([.Countries]) && next.state(.Countries) == whole.state(.Countries) && !next.is_complete(.Countries)
+        // So is one whose rows were read and refused.
+        assert whole.state(.States) is .Unavailable { reason } && reason == "States.owner is not recorded and its row cannot say so"
+        assert same.holds([.States]) && next.state(.States) == whole.state(.States)
         let (later, other) = Rows.after(next, mut marks, on, kept, record.file.RunHour { run, hour: 100 }, 0)
         assert !other.holds([.CountryLinks]) && other.holds([.Countries]) && later == cut
         // Rows that were made up are of no recording.

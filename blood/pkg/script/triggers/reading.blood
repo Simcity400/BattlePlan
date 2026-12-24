@@ -140,10 +140,11 @@ fn Rows.after(move before: Rows, mut marks: Marks, on: record.file.Recording, ke
         let place = wanted[next]
         next += 1
         let table = TABLES[place]
-        match move found {
+        let record.hour.Found { rows: own, held } = move found
+        rows.held[place] = held
+        match move own {
             .Ok(table_rows) => {
-                let record.hour.TableRows { keys, rows: listed, columns, held } = move table_rows
-                rows.held[place] = held
+                let record.hour.TableRows { keys, rows: listed, columns } = move table_rows
                 rows.keep(table, Cut { keys, rows: listed, columns })
             }
             .Err(refused) => {
@@ -155,7 +156,6 @@ fn Rows.after(move before: Rows, mut marks: Marks, on: record.file.Recording, ke
                         cut_short.push(place)
                     }
                 }
-                rows.held[place] = record.hour.refused_through(run, table, at.hour) ?? record.hour.Held { from: 0, until: 0 }
             }
         }
     }
