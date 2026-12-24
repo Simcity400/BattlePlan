@@ -1,4 +1,7 @@
 /// usage: parity_k4 made GAME INPUT OUT
+///        parity_k4 walks GAME TRACE MARKS OUT
+///        parity_k4 cost GAME DAY HOUR ROUNDS OUT
+///        parity_k4 steps TRACE FIRST LAST
 /// INPUT is what `changes.rs` has written: the base of the program, then for each game how many stretches of memory and how many bytes of text, the stretches with address and length before the bytes, and
 /// the text, whose lines are:
 ///
@@ -18,7 +21,10 @@ pub fn main() -> u8 {
         let args = std.os.args()
         try {
             if args.len() == 4 && args[0] == "made" { made(args[1], args[2], args[3])? }
-            else { fail Failure { text: "usage: parity_k4 made GAME INPUT OUT" } }
+            else if args.len() == 5 && args[0] == "walks" { walks(args[1], args[2], args[3], args[4])? }
+            else if args.len() == 6 && args[0] == "cost" { provide { sys.blocks.Native, engine.memory.Native } { cost(args[1], args[2], std.num.parse_u64(args[3]) ?? 0, std.num.parse_u64(args[4]) ?? 1, args[5])? } }
+            else if args.len() == 4 && args[0] == "steps" { steps(args[1], std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 0)? }
+            else { fail Failure { text: "usage: parity_k4 made GAME INPUT OUT | walks GAME TRACE MARKS OUT" } }
             0
         } catch {
             Failure { text } => {
@@ -29,7 +35,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
     std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
 }
 
@@ -40,12 +46,12 @@ extern service Words {
 }
 
 /// The place in INPUT.
-priv struct Input { bytes: Vec<u8>, at: u64 }
-priv fn Input.number(mut input: Input) -> u64 {
+struct Input { bytes: Vec<u8>, at: u64 }
+fn Input.number(mut input: Input) -> u64 {
     input.at += 8
     std.bytes.load_u64_le(input.bytes.view_of(), input.at - 8)
 }
-priv fn Input.take(mut input: Input, length: u64) -> Vec<u8> {
+fn Input.take(mut input: Input, length: u64) -> Vec<u8> {
     let from = input.at
     input.at += length
     input.bytes.view_of()[from..input.at].to_vec()
@@ -65,16 +71,19 @@ priv fn forget_thread() needs { collector.slots.Native } {
 }
 priv const LAST: collector.slots.Local = .StrikeEquipment
 
-priv fn made(game: str, input_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
+/// Finds the game's parts, and opens everything that the hooks use.
+fn locate(game: str, base: u64) needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.timing.Marking } fails { Failure } {
     let program = read_file(game)?
-    let input = Input { bytes: read_file(input_path)?, at: 0 }
-    let base = input.number()
     let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
     let installed = exe.tables.Tables.from_executable(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game" } }
     assert collector.core.LOCATED.open(collector.core.Found { sites: move located, words: installed.tables.fixed_words() })
     open_watches()
     let opened = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.observe.changes.causes.open() } }
     assert opened == .Some(true)
+}
+priv fn made(game: str, input_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
+    let input = Input { bytes: read_file(input_path)?, at: 0 }
+    locate(game, input.number())?
     let playing = Playing { text: "", numbers: Numbers { losses: 0, bombing: 0, strikes: 0 }, look: collector.timing.Marking.look(), calls: 0, reads: 0, events: [NOTHING; 4096] }
     let games: u64 = 0
     while input.at < input.bytes.len() {
@@ -99,32 +108,32 @@ priv fn made(game: str, input_path: str, out: str) needs { std.sys.Fs, std.sys.S
 }
 
 /// The lines of a game.
-priv struct Script { text: Vec<u8>, at: u64 }
+struct Script { text: Vec<u8>, at: u64 }
 priv fn digit(byte: u8) -> u8 { if byte >= 97 { byte - 87 } else { byte - 48 } }
-priv fn Script.word(mut script: Script) -> (u64, u64) {
+fn Script.word(mut script: Script) -> (u64, u64) {
     let from = script.at
     while script.text[script.at] != 32 && script.text[script.at] != 10 { script.at += 1 }
     script.at += 1
     (from, script.at - 1)
 }
-priv fn Script.hex(mut script: Script) -> u64 {
+fn Script.hex(mut script: Script) -> u64 {
     let (from, to) = script.word()
     let value: u64 = 0
     for i in from..to { value = value << 4 | digit(script.text[i]).to_u64() }
     value
 }
-priv fn Script.bytes(mut script: Script) -> Vec<u8> {
+fn Script.bytes(mut script: Script) -> Vec<u8> {
     let (from, to) = script.word()
     [digit(script.text[from + i * 2]) << 4 | digit(script.text[from + i * 2 + 1]) for i in 0..(to - from) / 2]
 }
-priv fn Script.rest(mut script: Script) -> str {
+fn Script.rest(mut script: Script) -> str {
     let from = script.at
     while script.text[script.at] != 10 { script.at += 1 }
     script.at += 1
     script.text[from..script.at - 1].to_vec().into_str() ?? ""
 }
 
-priv const NOTHING: collector.core.Event = collector.core.Event { number: 0, hook: 0, thread: 0, fields: [0; 6], world: 0 }
+const NOTHING: collector.core.Event = collector.core.Event { number: 0, hook: 0, thread: 0, fields: [0; 6], world: 0 }
 priv struct Playing { text: str, numbers: Numbers, look: u32, calls: u64, reads: u64, events: [collector.core.Event; 4096] }
 priv bundle Played = { collector.core.Hooked, World, Words, std.sys.Stdio }
 
@@ -153,8 +162,8 @@ priv fn Playing.tell(mut playing: Playing) needs { Played } {
     playing.text.push(text)
 }
 
-priv const RSI: u32 = 9
-priv const RDI: u32 = 8
+const RSI: u32 = 9
+const RDI: u32 = 8
 priv fn Playing.call(mut playing: Playing, mut script: Script) needs { Played } fails { Failure } {
     playing.calls += 1
     let site = script.hex()

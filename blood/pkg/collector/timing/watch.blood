@@ -95,8 +95,7 @@ pub fn Watch.is_same(watch: Watch, key: u64, since: u32) -> bool needs { Marking
 /// Whether nobody at all was touched since look `since`. For a value that is made from everything the watch tells of, and for a watch with one key.
 pub fn Watch.is_quiet(watch: Watch, since: u32) -> bool needs { Marking } {
     let one: [u64; 1] = [0]
-    let from: u64 = 0
-    Marking.vouches(watch.number(), since) != 0 && Marking.touched(watch.number(), since, mut from, mut one) == 0
+    Marking.vouches(watch.number(), since) != 0 && Marking.touched(watch.number(), since, mut one) == 0
 }
 
 /// Pushes everything that was touched since look `since`, each once and in no order. That may be somebody the reader has never seen: a new
