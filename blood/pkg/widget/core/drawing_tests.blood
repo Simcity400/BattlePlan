@@ -1,0 +1,859 @@
+/// One case for each rule of what widgets draw. What they are worth against the Rust app: apps/parity/W1.
+namespace widget.core
+
+/// Every letter is half as wide as the type is high.
+priv layer Halves: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }
+        for c in words.chars() {
+            if max_width is .Some(most) { if out.width + style.size * 0.5 > most { out.truncated = true; break } }
+            out.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: out.width.round().to_i32(), y: 0 })
+            out.width += style.size * 0.5
+        }
+        out
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 {
+        let sum: f32 = 0.0
+        for _ in words.chars() { sum += style.size * 0.5 }
+        sum
+    }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for text in words { most = most.max(text.len().to_f32() * style.size * 0.5) }
+        most
+    }
+}
+/// `here` is on the card, `gone` cannot be drawn, everything else has not come yet.
+priv layer Two: draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { if handle.contains("here") { .Some(draw.marks.ArtId { number: 1 }) } else if handle == "gone" { .Some(draw.marks.ArtId { number: 2 }) } else { .None } }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { sprite.number == 2 }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { .Some(draw.icons.ArtLook { size: [20, 10], luminance: 0.9, opaque: true, content: [0, 0, 20, 10] }) }
+    fn revision() -> u64 { 0 }
+    fn invalidation_revision() -> u64 { 0 }
+}
+priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { tokens, styles, drawings: draw.icons.Drawings.new() }
+}
+priv fn Kit.cx(kit: Kit) -> Cx { Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+/// Rows of 24 pixels. The key of row 0 is 1; 1000 more is a part of the row, and 5000 a place beside the rows.
+priv struct Lines { names: Vec<str>, viewport: f32, headings: u64 = 0 }
+priv fn Lines.of(count: u64, viewport: f32) -> Lines { Lines { names: ["Row $i" for i in 0..count], viewport } }
+impl Rows for Lines {
+    fn row_count(rows: Lines) -> u64 { rows.names.len() }
+    fn key(rows: Lines, at: u64) -> draw.marks.Key { draw.marks.Key { bits: at + 1 } }
+    fn place(rows: Lines, key: draw.marks.Key) -> Option<u64> {
+        if key.bits == 5000 { return .Some(0) }
+        let at = key.bits % 1000
+        if at > 0 && at <= rows.names.len() { .Some(at - 1) } else { .None }
+    }
+    fn is_heading(rows: Lines, at: u64) -> bool { at < rows.headings }
+    fn span(rows: Lines, at: u64) -> (f32, f32) { (at.to_f32() * 24.0, 24.0) }
+    fn name(rows: Lines, at: u64) -> str { rows.names[at].clone() }
+    fn track(rows: Lines) -> Track { Track.even(24.0, rows.names.len().to_f32() * 24.0, rows.viewport) }
+}
+/// The pointer is on this, somewhere.
+priv fn on(key: draw.marks.Key) -> Option<Over> { .Some(Over { key, rect: draw.marks.Rect {}, local: draw.marks.Point {} }) }
+priv fn drawn_count(sheet: draw.marks.Sheet) -> u64 { sheet.out.marks.len() }
+
+test "a picture is drawn, stood in for, hatched or waited for" {
+    provide { sys.maths.C, sys.maths.C64, Two } {
+        let kit = Kit.new()
+        let counts: Vec<u64> = []
+        for art in [value.Art.of("here", "x"), value.Art.of("gone", "x"), value.Art.missing("x", "why"), value.Art.of("later", "x")] {
+            let sheet = draw.marks.Sheet.new()
+            draw_art(mut sheet.out, draw.marks.Key.of("art"), draw.marks.Rect.of(0.0, 0.0, 40.0, 40.0), art, ArtStyle {}, kit.cx())
+            counts.push(drawn_count(sheet))
+        }
+        assert counts == [2, 1, 2, 0]
+        assert fitted_art(draw.marks.Rect.of(0.0, 0.0, 40.0, 40.0), value.Art.of("here", "x")) == .Some(draw.marks.Rect.of(0.0, 10.0, 40.0, 30.0))
+        assert unshown(value.Art.missing("GER", "why")) == .Some("GER (why)") && unshown(value.Art.of("here", "x")) is .None
+    }
+}
+test "a failure is an alert, and its buttons say what they do" {
+    provide { sys.maths.C, sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let sheet = draw.marks.Sheet.new()
+            let pulses: Vec<Pulse> = []
+            let actions: Vec<value.body.Action> = [.Retry(.Render), .Details { technical: "x" }]
+            let text = value.body.StateText { title: .Some("It broke"), detail: .None, actions: actions.clone(), alert: true }
+            draw_state(mut sheet.out, mut pulses, .Failed { failure: value.body.Failure { reason: .None, detail: "x" }, retry: .Render }, text, StateLook {}, draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), kit.cx())
+            assert sheet.out.hits.len() == 2 && pressed_action(actions, sheet.out.hits[1].key) == .Some(actions[1].clone())
+            assert sheet.out.nodes[0].said.role is .Alert && sheet.out.nodes[0].said.name == "It broke"
+            assert pulses.is_empty()
+        }
+    }
+}
+test "waiting breathes and says nothing until it has words" {
+    provide { sys.maths.C, sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let sheet = draw.marks.Sheet.new()
+            let pulses: Vec<Pulse> = []
+            begin_body(mut sheet.out, 0.5)
+            draw_state(mut sheet.out, mut pulses, .Loading { label: .Loading, label_shown: false }, value.body.StateText { title: .None, detail: .None, actions: [], alert: false }, StateLook {}, draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0), kit.cx())
+            assert pulses.len() == kit.styles.frame.busy_dot_count.to_u64() && pulses[0].high == 0.5
+            assert sheet.out.nodes.is_empty()
+        }
+        assert HeldLook.after(9.0, true, kit.styles.frame) == HeldLook { spinner: true, dimmed: false }
+    }
+}
+test "a header gives up controls before its title" {
+    provide { sys.maths.C64, Halves, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let frame = Frame { title: "Fuel", measure: .Some("Tonnes In Stock"), time: .Some(TimeChip { time: .Pinned { hour: .None } }), country: .Some(CountryChip { label: "Everybody" }) }
+            let wide = FrameLayout.of(frame, 900.0, 300.0, true, kit.cx())
+            assert wide.folded.is_empty() && wide.controls[wide.controls.len() - 1].control is .Menu && wide.measure is .Some(_)
+            let narrow = FrameLayout.of(frame, 110.0, 300.0, true, kit.cx())
+            assert narrow.folded.contains(.Measure) && narrow.folded.contains(.Country) && narrow.controls.len() == 1
+            assert left_out(frame, narrow) == .Some([.Words("Everybody"), .Words("Tonnes In Stock")])
+            let middle = FrameLayout.in_column(frame, 900.0, 300.0, true, .Some(Column { width: 500.0 }), kit.cx())
+            assert middle.width == 900.0 && middle.body.width() < 500.0
+        }
+    }
+}
+test "a foot says less where it is narrow" {
+    provide { sys.maths.C64, Halves, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let scope: Vec<Phrase> = [.Count(Count.countries(45, .Some(10), false)), .Words("By Size")]
+            let given = FootGiven { title: "Fuel", scope: .Some(scope) }
+            let wide = draw.marks.Sheet.new()
+            let (rest, all) = draw_foot(mut wide.out, given, draw.marks.Rect.of(0.0, 0.0, 600.0, 200.0), .None, .None, kit.cx())
+            assert rest.y1 == 200.0 - given.height(kit.cx()) && wide.out.hits.is_empty() && all.scope is .Some(_)
+            // What is cut can be pointed at, and is read out whole.
+            let narrow = draw.marks.Sheet.new()
+            let _ = draw_foot(mut narrow.out, given, draw.marks.Rect.of(0.0, 0.0, 90.0, 200.0), .None, .None, kit.cx())
+            assert narrow.out.hits.len() == 1 && narrow.out.hits[0].key == control_key(.Scope)
+            assert narrow.out.nodes[0].said.name == "Top 10 Of 45 Countries · By Size"
+        }
+    }
+    assert said_once(.Some([.Words("Fuel"), .Words("Rows")]), ["Fuel"], .None) == .Some([.Words("Rows")])
+}
+test "a list comes to rest at the edge of a row" {
+    let tops: [f32; 4] = [0.0f32, 30.0f32, 60.0f32, 90.0f32]
+    let track = Track.of(tops, 120.0, 50.0)
+    assert track.nearest(40.0) == 30.0 && track.nearest(46.0) == 60.0 && track.end() == 90.0
+    assert track.step(0.0, 2) == 60.0 && track.page(0.0, 1) == 30.0 && track.reveal(0.0, 60.0, 30.0) == 60.0
+    let scroll = Scroll.resting(0.0)
+    scroll.free(40.0, track)
+    assert scroll.at() == 40.0 && scroll.target() == 30.0 && scroll.due(0.2) == .Some(0.2)
+}
+test "a list is walked by its letters, past its headings" {
+    let rows = Lines { names: ["Alpha", "Anchor", "Anvil", "Beam"], viewport: 48.0, headings: 1 }
+    let f = draw.style.FamilyStyles.DESIGN.frame
+    let list = ListState {}
+    let letters: [std.text.Char; 2] = ['a', 'n']
+    for letter in letters { let _ = list.obey(.Key { nav: .Char(letter), mods: Mods {}, time_ms: 100 }, rows, f) }
+    // A second letter narrows the search and does not go on from row to row.
+    assert list.focus == .Some(rows.key(1)) && list.keyboard
+    let _ = list.obey(.Key { nav: .Char('v'), mods: Mods {}, time_ms: 100 }, rows, f)
+    assert list.focus == .Some(rows.key(2))
+    let _ = list.obey(.Key { nav: .Home, mods: Mods {}, time_ms: 9000 }, rows, f)
+    assert list.focus == .Some(rows.key(1))
+    let at = draw.marks.Point { x: 5.0, y: 5.0 }
+    let _ = list.obey(.Press { at, over: on(rows.key(3)), button: .Primary }, rows, f)
+    assert list.obey(.Release { at, over: on(rows.key(3)), button: .Primary }, rows, f) == .Some(.Activate(rows.key(3)))
+}
+test "a part of a row is pointed at as long as its row is there" {
+    let f = draw.style.FamilyStyles.DESIGN.frame
+    let (part, beside) = (draw.marks.Key { bits: 1003 }, draw.marks.Key { bits: 5000 })
+    let list = ListState {}
+    for key in [part, beside] {
+        let _ = list.obey(.Move { at: draw.marks.Point {}, over: on(key) }, Lines.of(4, 48.0), f)
+        assert list.settled(Lines.of(4, 48.0)).pointed(Lines.of(4, 48.0)) == .Some(key)
+    }
+    let _ = list.obey(.Move { at: draw.marks.Point {}, over: on(part) }, Lines.of(4, 48.0), f)
+    assert list.settled(Lines.of(2, 48.0)).hover is .None
+    // That something else lies under a pointer at rest is the widget's business and none of the list's.
+    let before = list.clone()
+    assert list.obey(.Rest { at: draw.marks.Point {}, over: on(beside) }, Lines.of(2, 48.0), f) is .None && list == before
+    // From a part of the third row the keyboard goes on to the fourth, and a page goes up by as many rows as are seen.
+    list.focus = .Some(part)
+    let _ = list.obey(.Key { nav: .Down, mods: Mods {}, time_ms: 0 }, Lines.of(4, 48.0), f)
+    assert list.focus == .Some(draw.marks.Key { bits: 4 })
+    let _ = list.obey(.Key { nav: .PageUp, mods: Mods {}, time_ms: 0 }, Lines.of(4, 48.0), f)
+    assert list.focus == .Some(draw.marks.Key { bits: 2 })
+}
+test "an axis shortens its numbers only when none loses a digit" {
+    assert tick_labels([tick(0), tick(500_000), tick(1_000_000)], .Integer) == ["0", "500K", "1M"]
+    assert tick_labels([tick(1_234_567), tick(2_000_000)], .Integer) == ["1,234,567", "2,000,000"]
+}
+priv fn tick(units: i64) -> draw.marks.Decimal { draw.marks.Decimal { units: game.number.Wide.from_i64(units), scale: 0 } }
+test "a date chip keeps clear of what is there" {
+    provide { sys.maths.C64, Halves } {
+        let kit = Kit.new()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            let cx = kit.cx()
+            let role = cx.styles.date_chip.font
+            let date = cx.lay_date(60_759_400, value.date.Behind { year: true, time: false }, role, cx.date_rooms(role))
+            let room = draw.marks.Rect.of(0.0, 0.0, 600.0, 30.0)
+            let chip = DateChip.place(date, 300.0, room, cx)
+            // It moves behind what is there, as long as it still touches its place.
+            let .Some(moved) = DateChip.place_clear(date, 60_759_400, 300.0, room, [(chip.rect.x0, 280.0)], cx) else { assert false; return }
+            assert moved.rect.x0 == (280.0 + cx.styles.date_chip.clear).ceil() && moved.date.label == chip.date.label
+            assert DateChip.place_clear(date, 60_759_400, 300.0, room, [(chip.rect.x0, 330.0)], cx) is .None
+        }
+    }
+}
+test "labels at the ends of lines keep apart" {
+    let at: Vec<f32> = [10.0, 12.0, 95.0]
+    separate_labels(mut at, [10.0, 10.0, 10.0], (0.0, 98.0), 2.0)
+    assert at == [10.0, 22.0, 93.0]
+    let labels = AxisLabels { axis: draw.marks.Key {}, origin: 0.0, sign: 1.0, gap: 4.0, reach: 0.0, labels: [TickLabel { key: draw.marks.Key {}, at: 0.0, width: 20.0 }, TickLabel { key: draw.marks.Key {}, at: 10.0, width: 20.0 }, TickLabel { key: draw.marks.Key {}, at: 50.0, width: 20.0 }] }
+    assert labels.placed(1.0, 60.0) == [.Some(0.0), .None, .Some(40.0)]
+}
+
+/// A widget whose light breathes, because the campaign plays.
+priv fn live_given() -> WidgetGiven {
+    let frame = Frame { title: "Fuel", time: .Some(TimeChip { time: .Live { playing: true } }) }
+    WidgetGiven { frame, body: .Picture, subject: value.body.Subject { subject: "Fuel", things: "Rows", loading_label: .None, pinned: false }, width: 400.0, height: 300.0, data: .Some(draw.marks.Stamp { bits: 1 }) }
+}
+/// Builds it with a body that is one box, drawn twice under one key if `is_faulty`.
+priv fn build_box(mut w: Widget, given: WidgetGiven, kit: Kit, is_faulty: bool) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let natural = Natural { width: .Some(200.0), height: .Some(100.0) }
+    let layout: Option<draw.marks.Rect> = .None
+    w.build(given, mut layout, draw.marks.Fades.NONE, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid { natural: .Some(natural), stops: [room.rect.inset(20.0)] }, room.rect) }, { out, _, _, laid, _, _ =>
+        let fill = draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0001 })
+        out.rect(draw.marks.Key.of("box"), laid, fill)
+        if is_faulty { out.rect(draw.marks.Key.of("box"), laid, fill) }
+        Due { from: 10, until: 20 }
+    })
+}
+/// Builds it with a list of rows that are 700 pixels wide, seven of them seen from above and each with a part at its left end.
+priv struct LinesLaid { rows: Lines, list: ListState, across: f32 }
+priv fn build_lines(mut w: Widget, given: WidgetGiven, kit: Kit, count: u64) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let layout: Option<LinesLaid> = .None
+    w.build(given, mut layout, draw.marks.Fades { enter: 0.1, exit: 0.1 }, kit.cx(), draw.style.Design.built_in(), { room, move _, _ =>
+        let rows = Lines.of(count, room.rect.height())
+        let beyond = (700.0 - room.rect.width()).max(0.0)
+        (BodyLaid { list: .Some(room.list.settled(rows)), across: .Some(room.across.clamp(0.0, beyond)) }, LinesLaid { rows, list: room.list.clone(), across: room.across })
+    }, { out, moves, rails, laid, rect, cx =>
+        moves.show_hour(mut out, 10)
+        let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of("lines"), role: .List, bounds: rect, hour: .Clock }, region_key())
+        let scroll = laid.list.scroll.at().round()
+        for i in 0..count {
+            let y = rect.y0 + laid.rows.span(i).0 - scroll
+            if y >= rect.y1 || y + 24.0 <= rect.y0 { continue }
+            let key = laid.rows.key(i)
+            let _ = moves.carry(mut out, Moving { key: key.child("slot"), glide: true, y })
+            out.rect(key, draw.marks.Rect.of(rect.x0, 0.0, rect.x1, 23.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0001 }))
+            // A row lies under one key in two boxes.
+            out.hit(key, draw.marks.Rect.of(rect.x0 + 30.0, 0.0, rect.x0 + 100.0, 24.0), .Named)
+            out.hit(key, draw.marks.Rect.of(rect.x0 + 100.0, 0.0, rect.x1, 24.0), .Named)
+            out.hit(draw.marks.Key { bits: key.bits + 1000 }, draw.marks.Rect.of(rect.x0, 0.0, rect.x0 + 30.0, 24.0), .Named)
+        }
+        // A place that the rows do not know.
+        back_to_body(mut out)
+        out.hit(draw.marks.Key { bits: 999 }, draw.marks.Rect.of(rect.x1 - 9.0, rect.y0, rect.x1, rect.y0 + 9.0), .Named)
+        rails.beside(mut out, draw.marks.Key.of("down"), rect, scroll, laid.rows.track(), cx)
+        rails.below(mut out, draw.marks.Key.of("across"), rect, laid.across, 700.0 - rect.width(), cx)
+        Due { from: 10, until: 500 }
+    })
+}
+priv const STEP: FrameTime = FrameTime { dt: 0.016f32, fraction: 0.0f32, interval: 1.0f32 }
+/// Steps and builds as a page does, until the widget says that nothing is due any more. Answers in how many steps.
+priv fn rest_lines(mut w: Widget, given: WidgetGiven, kit: Kit, count: u64) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let steps: u64 = 0
+    while w.next_step(given, kit.styles.frame) is .Some(after) {
+        if !w.keep(given, 12, kit.cx()) { build_lines(mut w, given, kit, count) }
+        let _ = w.step(given, FrameTime { dt: after.max(0.016), ..STEP }, kit.cx())
+        steps += 1
+        assert steps < 1000
+    }
+    steps
+}
+test "a widget is built again only when something it shows has changed" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = live_given()
+        let w = Widget.new()
+        assert !w.keep(given, 12, kit.cx())
+        build_box(mut w, given, kit, false)
+        assert w.keep(given, 12, kit.cx()) && w.keep(given, 19, kit.cx()) && !w.keep(given, 20, kit.cx()) && !w.keep(given, 9, kit.cx())
+        assert !w.keep(WidgetGiven { width: 401.0, ..given.clone() }, 12, kit.cx()) && !w.keep(WidgetGiven { data: .Some(draw.marks.Stamp { bits: 2 }), ..given.clone() }, 12, kit.cx())
+        assert !w.keep(given, 12, Cx { look: 1, ..kit.cx() })
+        // A step in which nothing moves is the last one.
+        let still = FrameTime { dt: 0.5, ..STEP }
+        assert w.next_step(given, kit.styles.frame) == .Some(0.0)
+        assert w.step(given, still, kit.cx()).0 && !w.step(given, still, kit.cx()).0 && w.next_step(given, kit.styles.frame) is .None
+        // What the page has changed since is not slept over.
+        assert w.next_step(WidgetGiven { width: 401.0, ..given.clone() }, kit.styles.frame) == .Some(0.0)
+        // A card that has lost everything is told everything again.
+        let told: Vec<u64> = []
+        for is_lost in [false, false, true] {
+            if is_lost { w.forget() }
+            assert w.keep(given, 12, kit.cx()) != is_lost
+            build_box(mut w, given, kit, false)
+            let changes = draw.marks.Changes {}
+            w.kept.sheet.take_changes(mut changes)
+            let sum: u64 = 0
+            for run in changes.marks { sum += run.count.to_u64() }
+            told.push(sum)
+        }
+        assert told[0] > 0 && told[1] == 0 && told[2] == told[0]
+    }
+}
+/// The picture "later" comes when `come` is 1, and at 2 everything has to be drawn anew.
+priv layer Coming(come: view std.cell.Cell<u64>): draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { if handle == "here" || come.get() > 0 { .Some(draw.marks.ArtId { number: 1 }) } else { .None } }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { false }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { .Some(draw.icons.ArtLook { size: [200, 100], luminance: 0.9, opaque: true, content: [0, 0, 200, 100] }) }
+    fn revision() -> u64 { come.get() }
+    fn invalidation_revision() -> u64 { come.get() / 2 }
+}
+test "a picture that comes is noticed by those who wait for it" {
+    let come = std.cell.Cell.new(0u64)
+    provide { sys.maths.C, sys.maths.C64, Halves, value.missing.Met.Nowhere, Coming(come) } {
+        let kit = Kit.new()
+        let kept: Vec<bool> = []
+        for handle in ["later", "here"] {
+            come.set(0)
+            let given = live_given()
+            given.frame.icon = .Some(value.Art.of(handle, "x"))
+            let w = Widget.new()
+            build_box(mut w, given, kit, false)
+            // Its header is kept in the next build and still waits.
+            build_box(mut w, WidgetGiven { data: .Some(draw.marks.Stamp { bits: 2 }), ..given.clone() }, kit, false)
+            build_box(mut w, given, kit, false)
+            kept.push(w.keep(given, 12, kit.cx()))
+            come.set(1)
+            kept.push(w.keep(given, 12, kit.cx()))
+            let before = w.kept.sheet.mark_count()
+            build_box(mut w, given, kit, false)
+            kept.push(w.kept.sheet.mark_count() > before)
+            kept.push(w.keep(given, 12, kit.cx()))
+            come.set(2)
+            kept.push(w.keep(given, 12, kit.cx()))
+        }
+        assert kept == [true, false, true, true, false, true, true, false, true, false]
+    }
+}
+test "a list in a body is dragged, wheeled and walked, and glides by itself" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        let w = Widget.new()
+        build_lines(mut w, given, kit, 40)
+        let _ = rest_lines(mut w, given, kit, 40)
+        assert w.rails.all.len() == 2 && w.rails.all[1].across
+        let rows = Lines.of(40, (w.whole ?? draw.marks.Rect {}).height())
+        // The rail beside the rows: its thumb is taken and goes down, and the pointer that left the rows points at none.
+        let thumb = w.rails.all[0].thumb.centre()
+        let row = draw.marks.Point { x: 200.0, y: 100.0 }
+        assert w.move_to(given, row) is .Body { .. } && w.obey(.Move { at: row, over: on(rows.key(2)) }, rows, f) is .None && w.card(given, .None) is .Pointed
+        // Its card hangs at the box that is pointed at, and without a pointer at the upper one.
+        let left = (w.whole ?? draw.marks.Rect {}).x0
+        let places: Vec<(f32, f32)> = []
+        for x in [left + 50.0, 200.0] {
+            let _ = w.move_to(given, draw.marks.Point { x, y: row.y })
+            let .Some(place) = w.place_of(rows.key(2)) else { assert false; return }
+            places.push((place.x0 - left, place.x1 - left))
+        }
+        assert places[0] == (30.0, 100.0) && places[1].0 == 100.0
+        assert w.press(given, thumb, .Primary, f) is .Body { input: .Leave, .. }
+        let _ = w.obey(.Leave, rows, f)
+        assert w.move_to(given, draw.marks.Point { x: thumb.x, y: thumb.y + 40.0 }) is .Used
+        let dragged = w.list.scroll.at()
+        assert dragged > 100.0 && !w.keep(given, 12, kit.cx()) && w.glides_in is .None && w.card(given, .None) is .Nothing && w.list.hover is .None
+        build_lines(mut w, given, kit, 40)
+        let below_thumb = draw.marks.Point { x: thumb.x, y: thumb.y + 40.0 }
+        assert w.release(given, below_thumb, .Primary) is .Body { input: .Move { .. }, .. } && w.obey(.Move { at: below_thumb, over: .None }, rows, f) is .None
+        // Let go between two rows it waits a little and then goes on to the edge of one.
+        assert w.glides_in is .Some(_) && rest_lines(mut w, given, kit, 40) > 3
+        assert w.list.scroll.at() == rows.track().nearest(dragged) && w.glides_in is .None
+        // The rail below the columns.
+        let below = w.rails.all[1].thumb.centre()
+        let _ = w.press(given, below, .Primary, f)
+        let _ = w.release(given, draw.marks.Point { x: below.x + 900.0, y: below.y }, .Primary)
+        assert w.across > 0.0
+        build_lines(mut w, given, kit, 40)
+        assert w.across == 700.0 - (w.whole ?? draw.marks.Rect {}).width()
+        // A turn of the wheel glides, unless motion is reduced; what it brings under a pointer at rest is pointed at.
+        let _ = rest_lines(mut w, given, kit, 40)
+        let _ = w.move_to(given, row)
+        let was = w.list.hover
+        let from = w.list.scroll.at()
+        assert w.wheel(given, row, draw.marks.Point { y: 24.0 }, .Notches(1), f) is .Body { .. }
+        let _ = w.obey(.Wheel { at: row, by: draw.marks.Point { y: 24.0 }, step: .Notches(1) }, rows, f)
+        assert w.list.scroll.at() == from && w.glides_in == .Some(0.0)
+        let _ = rest_lines(mut w, given, kit, 40)
+        assert w.list.scroll.at() == from + 24.0 && w.list.hover is .Some(_) && w.list.hover != was
+        // A place that the rows do not know is not pointed at, and does not keep the widget awake.
+        let corner = w.whole ?? draw.marks.Rect {}
+        let nowhere = draw.marks.Point { x: corner.x1 - 4.0, y: corner.y0 + 4.0 }
+        assert w.move_to(given, nowhere) is .Body { .. } && w.pointing.under == .Some(draw.marks.Key { bits: 999 })
+        let _ = w.obey(.Move { at: nowhere, over: on(draw.marks.Key { bits: 999 }) }, rows, f)
+        let woken = rest_lines(mut w, given, kit, 40)
+        assert woken > 0 && woken < 20 && w.list.hover is .None
+        // A list that became short goes back to its beginning and has no rail.
+        build_lines(mut w, WidgetGiven { data: .Some(draw.marks.Stamp { bits: 2 }), ..given.clone() }, kit, 2)
+        assert w.list.scroll.at() == 0.0 && w.rails.all.len() == 1
+    }
+}
+test "the rail of an expanded body stands at the edge of the plate" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = WidgetGiven { is_expanded: true, width: 1600.0, height: 900.0, column: .Some(500.0), ..live_given() }
+        let w = Widget.new()
+        build_lines(mut w, given, kit, 90)
+        let whole = w.whole ?? draw.marks.Rect {}
+        assert whole.x1 < 1200.0 && w.rails.all[0].track.x0 > 1500.0
+        assert w.press(given, w.rails.all[0].thumb.centre(), .Primary, kit.styles.frame) is .Body { input: .Leave, .. } && w.pointing.drag is .Some(_)
+        // Without its data nothing is dragged any more.
+        build_lines(mut w, WidgetGiven { data: .None, ..given.clone() }, kit, 90)
+        assert w.pointing.drag is .None && w.rails.all.is_empty()
+    }
+}
+test "a widget at rest sleeps, and wakes for all that is still to come" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let w = Widget.new()
+        let given = live_given()
+        // Rows that are new fade in.
+        build_lines(mut w, given, kit, 3)
+        let _ = rest_lines(mut w, given, kit, 3)
+        build_lines(mut w, WidgetGiven { data: .Some(draw.marks.Stamp { bits: 2 }), ..given.clone() }, kit, 6)
+        given.data = .Some(draw.marks.Stamp { bits: 2 })
+        assert !w.kept.sheet.is_settled() && w.next_step(given, f) == .Some(0.0)
+        let _ = w.step(given, STEP, kit.cx())
+        assert !w.kept.sheet.is_settled() && w.next_step(given, f) == .Some(0.0)
+        let _ = rest_lines(mut w, given, kit, 6)
+        assert w.kept.sheet.is_settled()
+        // Waiting is said only after a while.
+        let waiting = Widget.new()
+        let loading = WidgetGiven { data: .None, ..given.clone() }
+        build_lines(mut waiting, loading, kit, 0)
+        for _ in 0..3 { let _ = waiting.step(loading, STEP, kit.cx()) }
+        let .Some(after) = waiting.next_step(loading, f) else { assert false; return }
+        assert after > 0.0 && !waiting.is_said
+        let _ = waiting.step(loading, FrameTime { dt: after, ..STEP }, kit.cx())
+        assert waiting.is_said && waiting.next_step(loading, f) == .Some(0.0)
+        // So is a picture that is held: first its sign, then it is dimmed.
+        given.body = .Held { since: 4 }
+        let looks: Vec<HeldLook> = []
+        for _ in 0..200 {
+            if !w.keep(given, 12, kit.cx()) { build_lines(mut w, given, kit, 6) }
+            let look = held_look(w, given, f)
+            if looks.is_empty() || looks[looks.len() - 1] != look { looks.push(look) }
+            let .Some(next) = w.next_step(given, f) else { break }
+            let _ = w.step(given, FrameTime { dt: next.max(0.016), ..STEP }, kit.cx())
+        }
+        assert looks == [HeldLook {}, HeldLook { spinner: true }, HeldLook { spinner: true, dimmed: true }] && w.next_step(given, f) is .None
+    }
+}
+/// What a page does with a widget in a frame in which nothing has changed.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn idle_frame(mut w: Widget, given: WidgetGiven, kit: Kit) -> bool needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    w.keep(given, 12, kit.cx()) && !w.step(given, STEP, kit.cx()).0 && w.next_step(given, kit.styles.frame) is .None
+}
+test "a frame in which nothing has changed takes no memory and builds nothing" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = live_given()
+        let w = Widget.new()
+        build_lines(mut w, given, kit, 40)
+        let _ = rest_lines(mut w, given, kit, 40)
+        for _ in 0..3 { assert idle_frame(mut w, given, kit) }
+        // Nor does one in which the pointer rests on a row.
+        let _ = w.move_to(given, draw.marks.Point { x: 200.0, y: 100.0 })
+        let _ = rest_lines(mut w, given, kit, 40)
+        assert w.pointing.under is .Some(_)
+        for _ in 0..3 { assert idle_frame(mut w, given, kit) }
+    }
+}
+test "a sheet that is kept speaks of the hour that is shown" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = live_given()
+        let w = Widget.new()
+        build_lines(mut w, given, kit, 3)
+        let hours: Vec<Option<i32>> = []
+        for hour in [10i32, 400, 499] {
+            assert w.keep(given, hour, kit.cx())
+            for node in w.kept.sheet.spoken() { if node.said.key == draw.marks.Key.of("lines") { hours.push(node.hour) } }
+        }
+        assert hours == [.Some(10i32), .Some(400i32), .Some(499i32)] && !w.keep(given, 500, kit.cx()) && w.kept.sheet.hour() == .Some(499i32)
+    }
+}
+test "the ring of the keyboard is seen on a live widget" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = live_given()
+        let counts: Vec<(u64, u64)> = []
+        for is_reached in [false, true] {
+            let w = Widget.new()
+            build_box(mut w, given, kit, false)
+            if is_reached { assert w.tab(false) && w.pointing.keyed == .Some(.Panel) && !w.keep(given, 12, kit.cx()) }
+            build_box(mut w, given, kit, false)
+            let faint: u64 = 0
+            for item in w.kept.sheet.draw_list() { if item.1.opacity < 1.0 { faint += 1 } }
+            counts.push((w.kept.sheet.mark_count(), faint))
+        }
+        // Only the light itself is faint; in the Rust app the ring is as well.
+        assert counts[0].1 == 1 && counts[1].1 == 1 && counts[1].0 > counts[0].0
+    }
+}
+test "the ring of the keyboard is there with a fault and after it" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = live_given()
+        // The header of a sheet with a fault has no way back, so that after it another one is drawn.
+        given.frame.back = .Some(Drill { title: .None, suffix: "", parent: .Some("Fuel"), path: ["Fuel"] })
+        // What is drawn before, with and after the fault, first without the keyboard and then with it.
+        let counts: Vec<u64> = []
+        for is_reached in [false, true] {
+            let w = Widget.new()
+            build_box(mut w, given, kit, false)
+            if is_reached { let _ = w.tab(false) }
+            for is_faulty in [false, true, false] {
+                build_box(mut w, given, kit, is_faulty)
+                assert (w.fault is .Some(_)) == is_faulty
+                // The keyboard does not stop at places of a body that is not drawn.
+                assert w.stops.is_empty() == is_faulty
+                counts.push(w.kept.sheet.mark_count())
+            }
+        }
+        assert counts[2] == counts[0] && counts[3] > counts[0] && counts[4] > counts[1] && counts[5] == counts[3]
+    }
+}
+test "a control that is gone from the header cannot be pressed" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        given.frame.expand = .Some(.Expand)
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        assert w.activate(given, control_key(.Expand), f) is .Control(.Expand)
+        given.frame.expand = .None
+        build_box(mut w, given, kit, false)
+        assert w.activate(given, control_key(.Expand), f) is .Nothing
+    }
+}
+test "the other button opens the icon's menu and presses no control" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        given.frame.expand = .Some(.Expand)
+        given.frame.icon = .Some(value.Art.of("here", "x"))
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        for control in [Control.Expand, Control.Icon] {
+            let .Some(place) = w.kept.sheet.extent(control_key(control)) else { assert false; return }
+            assert w.press(given, place.centre(), .Primary, f) is .Nothing && w.release(given, place.centre(), .Primary) is .Control(_)
+            assert w.press(given, place.centre(), .Secondary, f) is .Nothing
+            let meant = w.release(given, place.centre(), .Secondary)
+            // The family hears that a button was let go beside its body.
+            assert if control is .Icon { meant is .IconMenu(_) } else { meant is .Body { input: .Release { over: .None, button: .Secondary, .. }, .. } }
+        }
+    }
+}
+test "beside a control whose words are gone no card of the body is shown" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for control in [Control.Title, Control.Expand] {
+            let given = live_given()
+            given.frame.title = "Fuel Of All Countries That Were Ever Recorded, By The Hour Of The Day"
+            given.frame.expand = .Some(.Expand)
+            let w = Widget.new()
+            build_lines(mut w, given, kit, 40)
+            // The keyboard is on a row, which has a card.
+            let rows = Lines.of(40, (w.whole ?? draw.marks.Rect {}).height())
+            let _ = w.obey(.Key { nav: .Down, mods: Mods {}, time_ms: 0 }, rows, kit.styles.frame)
+            let _ = rest_lines(mut w, given, kit, 40)
+            assert w.card(given, .None) is .Pointed
+            let .Some(place) = w.kept.sheet.extent(control_key(control)) else { assert false; return }
+            let _ = w.move_to(given, place.centre())
+            assert w.card(given, .None) is .Own(_)
+            // Now the title is not cut any more, or Expand finds no place, and nobody has looked again yet.
+            if control is .Title { given.frame.title = "Fuel" } else { given.width = 60.0 }
+            build_lines(mut w, given, kit, 40)
+            assert w.pointing.hover == .Some(control) && w.card(given, .None) is .Nothing
+        }
+    }
+}
+test "the keyboard goes through a widget and presses what it has reached" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        let reached: Vec<KeyStop> = []
+        while w.tab(false) { if w.pointing.keyed is .Some(stop) { reached.push(stop) } }
+        assert reached == [.Panel, .Control(.Time), .Control(.Menu), .Body(0)] && w.pointing.keyed is .None
+        // Backwards it comes from the end.
+        assert w.tab(true) && w.pointing.keyed == .Some(.Body(0)) && w.card(given, .None) is .Stop(0)
+        assert w.key(given, .Activate, Mods {}, 0, f) is .Body { input: .Press { .. }, then: .Some(.Release { .. }) }
+        // A press takes the ring away.
+        assert w.pointing.keyed is .None && w.tab(true) && w.tab(true)
+        assert w.key(given, .Activate, Mods {}, 0, f) is .Control(.Menu) && w.key(given, .Escape, Mods {}, 0, f) is .Nothing && w.pointing.keyed == .Some(.Panel)
+        assert w.focus(given, false, f) is .Body { input: .Focus { on: false }, .. } && w.pointing.keyed is .None
+    }
+}
+test "an expanded widget grows with its room, and a sheet with a fault says so" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = live_given()
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        assert w.growth.grow == 1.0 && w.fault is .None
+        let wide = WidgetGiven { is_expanded: true, width: 1600.0, height: 900.0, ..given.clone() }
+        build_box(mut w, wide, kit, false)
+        assert w.growth.grow > 1.0 && w.growth.letters <= w.growth.grow
+        build_box(mut w, given, kit, true)
+        assert w.growth.grow == 1.0 && w.fault is .Some(_) && !w.kept.sheet.faults().is_empty()
+        build_box(mut w, given, kit, false)
+        assert w.fault is .None && w.kept.sheet.faults().is_empty()
+    }
+}
+test "a kept sheet holds as long as all it shows" {
+    let both = Due { from: 5, until: 30, clock: .Some(2.0) }.both(Due { until: 12 })
+    assert both == Due { from: 5, until: 12, clock: .Some(2.0) } && both.holds(5) && both.holds(11) && !both.holds(12) && !both.holds(4)
+    provide { sys.maths.C64, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        let kept: KeptSheet<u64> = KeptSheet.new()
+        assert !kept.keep(7, 6, kit.cx())
+        for _ in 0..2 {
+            kept.build(7, draw.marks.Fades.NONE, kit.cx(), { given, out, _ =>
+                out.rect(draw.marks.Key.of("box"), draw.marks.Rect.of(0.0, 0.0, given.to_f32(), 1.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 1 }))
+                both
+            })
+            assert kept.keep(7, 6, kit.cx()) && !kept.keep(8, 6, kit.cx()) && !kept.keep(7, 12, kit.cx()) && kept.sheet.mark_count() == 1
+            // At rest it sleeps until its two seconds are over, and is then built again.
+            assert kept.next_frame() == .Some(0.0) && kept.step(FrameTime { dt: 0.5, ..STEP }, kit.cx()) && kept.next_frame() == .Some(1.5)
+            assert !kept.step(FrameTime { dt: 1.0, ..STEP }, kit.cx()) && kept.next_frame() == .Some(0.5) && kept.keep(7, 6, kit.cx())
+            assert !kept.step(FrameTime { dt: 0.5, ..STEP }, kit.cx()) && kept.next_frame() == .Some(0.0) && !kept.keep(7, 6, kit.cx())
+        }
+        kept.forget()
+        assert !kept.keep(7, 6, kit.cx())
+    }
+}
+test "a press counts where it is let go, as long as what it was on is there" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = WidgetGiven { body: .Failed { failure: value.body.Failure { reason: .None, detail: "x" }, retry: .Render }, ..live_given() }
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        assert !w.actions.is_empty()
+        let f = kit.styles.frame
+        let again = action_key(w.actions[0])
+        let .Some(place) = w.kept.sheet.extent(again) else { assert false; return }
+        assert w.press(given, place.centre(), .Primary, f) is .Nothing && w.card(given, .None) is .Nothing
+        assert w.release(given, place.centre(), .Primary) is .Action(_)
+        // Let go beside it, or over it after it was gone for a while, it does nothing.
+        let _ = w.press(given, place.centre(), .Primary, f)
+        assert w.release(given, draw.marks.Point { x: 1.0, y: 1.0 }, .Primary) is .Nothing
+        let _ = w.press(given, place.centre(), .Primary, f)
+        build_box(mut w, WidgetGiven { body: .Picture, ..given.clone() }, kit, false)
+        build_box(mut w, given, kit, false)
+        assert w.release(given, place.centre(), .Primary) is .Nothing
+    }
+}
+priv fn chosen_row(meant: Meant) -> str { if meant is .Action(action) { if action is .Pick(pick) { return pick.label.clone() } }; "-" }
+test "a choice is walked to with the keyboard and chosen" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let rows: Vec<value.body.PickRow> = []
+        for i in 0..20 { rows.push(value.body.PickRow { pick: value.body.Pick { option: "row", set: .Choice("c$i"), label: "Row $i" }, flags: (.None, .None), detail: "", active: false }) }
+        let given = WidgetGiven { body: .Blocked { block: .Choose, ask: value.body.Ask { title: .None, control: .None, rows: rows.clone() } }, ..live_given() }
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        let f = kit.styles.frame
+        assert w.key(given, .End, Mods {}, 0, f) is .Used && !w.keep(given, 12, kit.cx()) && w.choosing.scroll.target() > 0.0
+        assert chosen_row(w.key(given, .Activate, Mods {}, 0, f)) == "Row 19"
+        // The page has another body already, and nothing is built yet: a second Enter chooses nothing.
+        assert w.key(WidgetGiven { body: .Loading { label: .Loading, label_shown: false }, data: .None, ..given.clone() }, .Activate, Mods {}, 0, f) is .Nothing
+        let failed = WidgetGiven { body: .Failed { failure: value.body.Failure { reason: .None, detail: "x" }, retry: .Render }, data: .None, ..given.clone() }
+        assert w.key(failed, .Activate, Mods {}, 0, f) is .Action(.Retry(_))
+        // Another, shorter list counts once it is drawn.
+        let letter: std.text.Char = 'r'
+        let short = WidgetGiven { body: .Blocked { block: .Choose, ask: value.body.Ask { title: .None, control: .None, rows: [rows[0].clone()] } }, ..given.clone() }
+        assert w.key(short, .Char(letter), Mods {}, 0, f) is .Used && w.key(short, .End, Mods {}, 0, f) is .Used && chosen_row(w.key(short, .Activate, Mods {}, 0, f)) == "Row 19"
+        // A wheel over the list is used, one beside it is the page's.
+        let .Some(choices) = w.choices else { assert false; return }
+        let (over, beside) = (choices.area.centre(), draw.marks.Point { x: 1.0, y: 1.0 })
+        assert w.wheel(given, over, draw.marks.Point { y: 9.0 }, .Free, f) is .Used && w.wheel(given, beside, draw.marks.Point { y: 9.0 }, .Free, f) is .Nothing
+        // Its rail is dragged; another body forgets that, and how far the list was walked.
+        assert w.press(given, w.rails.all[0].thumb.centre(), .Primary, f) is .Used && w.pointing.drag is .Some(_)
+        given.body = .Picture
+        build_box(mut w, given, kit, false)
+        assert w.choices is .None && w.choosing.scroll.target() == 0.0 && w.choosing.focus is .None && w.pointing.drag is .None
+    }
+}
+/// A widget with a plot of ten hours, 40 pixels each, that goes on by one of them until the next hour. As a time chart does, its
+/// family keeps the hour under the pointer and shows it.
+priv struct Plot { w: Widget, given: WidgetGiven, laid: Option<draw.marks.Rect>, first: i32, hour: Option<i32>, builds: u64 }
+priv fn Plot.turn(mut plot: Plot, fraction: f32, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if !plot.w.keep(plot.given, 12, kit.cx()) {
+        plot.builds += 1
+        plot.w.build(plot.given, mut plot.laid, draw.marks.Fades.NONE, kit.cx(), draw.style.Design.built_in(), { room, move _, _ => (BodyLaid {}, draw.marks.Rect.from_size(room.rect.x0, room.rect.y0, 400.0, 100.0)) }, { out, moves, _, laid, _, _ =>
+            let _ = moves.project(mut out, Projection { key: draw.marks.Key.of("plot"), x: .Some(TimeWindow { px: (laid.x0, laid.x1), data: draw.marks.Tween { from: (0.0, 10.0), to: (1.0, 11.0) }, origin: 0.0 }) })
+            out.hit(draw.marks.Key.of("hours"), draw.marks.Rect.of(0.0, laid.y0, 11.0, laid.y1), .Named)
+            Due {}
+        })
+    }
+    plot.tell(plot.w.step(plot.given, FrameTime { fraction, ..STEP }, kit.cx()).1)
+}
+priv fn Plot.tell(mut plot: Plot, meant: Meant) {
+    let .Body { input, .. } = meant else { return }
+    if input is .Move { over, .. } { plot.point(over) } else if input is .Rest { over, .. } { plot.point(over) }
+}
+priv fn Plot.point(mut plot: Plot, over: Option<Over>) {
+    plot.hour = if over is .Some(own) { .Some(plot.first + own.local.x.round().to_i32()) } else { .None }
+    plot.given.data = .Some(draw.marks.Stamp.of((plot.first, plot.hour ?? -1)))
+}
+test "a plot that moves under a pointer at rest says which hour is there now" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let plot = Plot { w: Widget.new(), given: WidgetGiven { width: 600.0, ..live_given() }, laid: .None, first: 0, hour: .None, builds: 0 }
+        for _ in 0..3 { plot.turn(0.0, kit) }
+        let .Some(area) = plot.laid else { assert false; return }
+        let at = draw.marks.Point { x: area.x0 + 136.0, y: area.y0 + 50.0 }
+        plot.tell(plot.w.move_to(plot.given, at))
+        assert plot.hour == .Some(3)
+        let seen: Vec<(Option<i32>, u64)> = []
+        plot.turn(0.0, kit)
+        let before = plot.builds
+        for fraction in [0.0f32, 0.05f32, 0.2f32, 0.9f32, 0.95f32] {
+            plot.turn(fraction, kit)
+            seen.push((plot.hour, plot.builds - before))
+        }
+        // The hour turns over in the middle of the way, and only then something is built.
+        assert seen == [(.Some(3i32), 0u64), (.Some(3i32), 0u64), (.Some(4i32), 0u64), (.Some(4i32), 1u64), (.Some(4i32), 1u64)]
+        // The next hour comes while the pointer rests: the plot begins anew, one hour later.
+        plot.first = 1
+        plot.given.data = .Some(draw.marks.Stamp { bits: 1 })
+        plot.turn(0.0, kit)
+        assert plot.hour == .Some(4)
+        // Something else in the same place, and nothing on the sheet has moved: it is asked again all the same.
+        plot.turn(0.0, kit)
+        plot.first = 7
+        plot.given.data = .Some(draw.marks.Stamp { bits: 2 })
+        plot.turn(0.0, kit)
+        assert plot.hour == .Some(10)
+        // Then it sleeps, and the family hears no more.
+        let steps: u64 = 0
+        while plot.w.next_step(plot.given, kit.styles.frame) is .Some(_) { plot.turn(0.0, kit); steps += 1; assert steps < 20 }
+        assert plot.w.step(plot.given, FrameTime { fraction: 0.0, ..STEP }, kit.cx()).1 is .Nothing
+        // Beside the plot there is no hour, on a control of the header neither.
+        plot.tell(plot.w.move_to(plot.given, draw.marks.Point { x: area.x0 + 1.0, y: area.y1 + 9.0 }))
+        assert plot.hour is .None
+        let .Some(menu) = plot.w.kept.sheet.extent(control_key(.Menu)) else { assert false; return }
+        plot.tell(plot.w.move_to(plot.given, menu.centre()))
+        plot.turn(0.5, kit)
+        assert plot.hour is .None && plot.w.pointing.hover == .Some(.Menu)
+    }
+}
+test "what was laid out before is handed on only as long as it counts" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = live_given()
+        let (w, laid) = (Widget.new(), Option<u64>.None)
+        // Which body was laid out first since nothing before it counted.
+        let first: Vec<u64> = []
+        for i in 0..14u64 {
+            let cx = kit.cx()
+            match i {
+                1 => given.data = .Some(draw.marks.Stamp { bits: 2 })
+                2 => given.width = 500.0
+                3 => given.zoom = 1.25
+                4 => given.names = false
+                5 => given.has_foot = false
+                6 => given.below = 20.0
+                8 => given.body = .Loading { label: .Loading, label_shown: false }
+                9 => given.body = .Picture
+                // Nobody else sees the level of a body that is not expanded.
+                12 => given.level = 1
+                _ => {}
+            }
+            if i >= 7 { cx.look = 1 }
+            w.build(given, mut laid, draw.marks.Fades.NONE, cx, draw.style.Design.built_in(), { _, move before, _ => (BodyLaid {}, before ?? i) }, { out, _, _, _, rect, _ =>
+                let fill = draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 1 })
+                out.rect(draw.marks.Key.of("box"), rect, fill)
+                if i == 10 { out.rect(draw.marks.Key.of("box"), rect, fill) }
+                Due {}
+            })
+            first.push(laid ?? 100)
+        }
+        assert first == [0u64, 0, 0, 3, 4, 5, 6, 7, 100, 9, 100, 11, 11, 11]
+    }
+}
+test "an expanded body begins anew when it grows and at another level" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = WidgetGiven { is_expanded: true, width: 700.0, height: 400.0, ..live_given() }
+        let (w, laid) = (Widget.new(), Option<u64>.None)
+        let handed: Vec<bool> = []
+        for i in 0..4u64 {
+            if i == 2 { given.level = 1 }
+            if i == 3 { given.width = 2400.0; given.height = 1300.0 }
+            let grow = w.growth.grow
+            let begins: u64 = 0
+            w.build(given, mut laid, draw.marks.Fades.NONE, kit.cx(), draw.style.Design.built_in(), { _, move before, _ =>
+                if before is .None { begins += 1 }
+                (BodyLaid { natural: .Some(Natural { width: .Some(690.0), height: .Some(400.0) }) }, i)
+            }, { _, _, _, _, _, _ => Due {} })
+            assert (w.growth.grow > grow) == (i == 3)
+            handed.push(begins == 0)
+        }
+        assert handed == [false, true, false, false]
+    }
+}
+test "rows with the same words are tied" {
+    assert tie_of("1.2K") == tie_of("1.2K") && tie_of("1.2K") != tie_of("1.3K")
+}
+/// Two ranked rows, of which the lower one has overtaken after the tenth hour, and something that is new at each hour and
+/// fades in longer than the rows take.
+priv fn build_ranks(mut kept: KeptSheet<i32>, hour: i32, kit: Kit) needs { draw.icons.Atlas } {
+    kept.build(hour, draw.marks.Fades { enter: 0.4, exit: 0.4 }, kit.cx(), { given, out, moves =>
+        moves.show_hour(mut out, given)
+        for i in 0..2u64 {
+            let row = draw.marks.Key { bits: i + 1 }
+            let place = if given == 10 { i } else { 1 - i }
+            let _ = moves.carry(mut out, Moving { key: row, y: place.to_f32() * 20.0, glide: true })
+            out.rect(row.child("bar"), draw.marks.Rect.of(0.0, 0.0, 50.0, 18.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 1 }))
+            let _ = moves.rank(mut out, Ranked { row, place: place.to_u32(), up: row.child("up"), down: row.child("down") })
+        }
+        let fresh = draw.marks.Key.of(("fresh", given.to_u32()))
+        let slot = out.slot(fresh, draw.marks.Transform.IDENTITY)
+        out.set_slot(slot)
+        out.rect(fresh, draw.marks.Rect.of(60.0, 0.0, 70.0, 18.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 1 }))
+        Due {}
+    })
+    assert kept.next_frame() == .Some(0.0)
+}
+test "after a jump in time a sheet at rest sleeps, and between the ends of a cue as well" {
+    provide { sys.maths.C64, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        let kept: KeptSheet<i32> = KeptSheet.new()
+        let waits: Vec<f32> = []
+        // One row overtakes the other, and a year later both stand where they stood.
+        for hour in [10i32, 11, 8770] {
+            build_ranks(mut kept, hour, kit)
+            let steps: u64 = 0
+            while kept.next_frame() is .Some(after) {
+                if after > 0.0 {
+                    waits.push(after)
+                    assert kept.sheet.is_settled()
+                    // Built again meanwhile it is awake at once.
+                    if waits.len() == 1 { build_ranks(mut kept, hour, kit); continue }
+                }
+                let _ = kept.step(FrameTime { dt: after.max(0.016), ..STEP }, kit.cx())
+                steps += 1
+                assert steps < 1000
+            }
+        }
+        // Only the cue has a while in which nothing moves.
+        assert waits.len() == 2 && waits[1] > 0.1
+    }
+}

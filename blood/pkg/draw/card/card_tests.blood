@@ -1,0 +1,277 @@
+/// The rules of the card's side that need no card.
+namespace draw.card
+
+test "blocks never overlap, and all of them come back as one" {
+    let blocks = Blocks.new(16)
+    let held: Vec<Block> = []
+    let random: u64 = 88172645463325252
+    for turn in 0u64..4000 {
+        random ^= random << 13
+        random ^= random >> 7
+        random ^= random << 17
+        if held.len() > 0 && random % 3 == 0 {
+            let at = (random >> 8) % held.len()
+            blocks.give_back(held.swap_remove(at)?)
+        } else if held.len() < 40 {
+            let wanted = ((random >> 8) % 50 + 1).to_u32()
+            let block = blocks.take(wanted)
+            while block is .None {
+                blocks.double()
+                block = blocks.take(wanted)
+            }
+            let taken = block ?? Block {}
+            assert taken.len >= wanted && taken.len < 2 * wanted && taken.first % taken.len == 0 && taken.first + taken.len <= blocks.len
+            for other in held { assert taken.first + taken.len <= other.first || other.first + other.len <= taken.first }
+            held.push(taken)
+        }
+    }
+    for block in held { blocks.give_back(block) }
+    assert blocks.take(blocks.len) == .Some(Block { first: 0, len: blocks.len })
+}
+
+/// No two pictures share a texel, and every one lies on a page.
+priv fn assert_laid(shelves: ArtShelves) needs { std.test.Asserts } {
+    for i in 0..shelves.arts.len() {
+        let a = shelves.arts[i]
+        if !a.has_picture { continue }
+        assert a.place.page < shelves.pages && a.place.x + a.width + 2 <= ART_PAGE && a.place.y + a.height + 2 <= ART_PAGE
+        for j in 0..i {
+            let b = shelves.arts[j]
+            if !b.has_picture || b.place.page != a.place.page { continue }
+            assert a.place.x + a.width + 2 <= b.place.x || b.place.x + b.width + 2 <= a.place.x || a.place.y + a.height + 2 <= b.place.y || b.place.y + b.height + 2 <= a.place.y
+        }
+    }
+}
+test "pictures share no texel, also after all were laid anew, and say why one has no place" {
+    let shelves = ArtShelves.new()
+    let moves: Vec<ArtMove> = []
+    let moved: u64 = 0
+    for turn in 0u32..60 {
+        let id = turn % 23
+        let (w, h) = (60 + turn * 97 % 400, 40 + turn * 61 % 300)
+        let was = [art.place for art in shelves.arts]
+        let place = shelves.place(id, w, h, w.to_u64() * h.to_u64() * 4, mut moves)?
+        assert shelves.arts[id.to_u64()].place == place
+        for one in moves { assert one.from == was[one.id.to_u64()] && one.to == shelves.arts[one.id.to_u64()].place && one.id != id }
+        moved += moves.len()
+        assert_laid(shelves)
+        // The same size again stays where it is.
+        assert shelves.place(id, w, h, w.to_u64() * h.to_u64() * 4, mut moves)? == place && moves.is_empty()
+        if turn % 7 == 6 { shelves.forget(turn % 5) }
+    }
+    assert moved > 0 && shelves.pages > 1
+    let why = ""
+    for one in [(90u32, 0u32, 5u32, 0u64), (91, 1023, 1, 4092), (92, 2, 2, 15), (90, 0, 0, 0)] {
+        try { let _ = shelves.place(one.0, one.1, one.2, one.3, mut moves)? } catch { fault => why = "$why${fault.text()}\n" }
+        assert shelves.knows(one.0) && shelves.arts[one.0.to_u64()].row().layer == MISSING
+    }
+    assert why == "the picture is empty (0 by 5 pixels)\nthe picture is 1023 by 1 pixels, larger than the 1024-pixel page pictures are kept on\nthe picture carries 15 bytes of pixels where its size needs 16\nthe picture is empty (0 by 0 pixels)\n"
+    let large = ArtShelves.new()
+    for id in 0u32..8 { let _ = large.place(id, 1022, 1022, 1022 * 1022 * 4, mut moves)? }
+    let answer = try large.place(8, 1, 1, 4, mut moves)
+    assert answer is .Err(fault) && large.pages == 8
+}
+test "a picture is copied with its edge around it" {
+    let into: Vec<u8> = []
+    // Two by two texels: a b, c d.
+    bordered(2, 2, [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], mut into)
+    let texels = [into[i * 4] for i in 0..into.len() / 4]
+    assert texels == [1, 1, 2, 2, 1, 1, 2, 2, 3, 3, 4, 4, 3, 3, 4, 4]
+}
+test "a glass that covers no pixel is not copied, and one that does gets room for its blur" {
+    let pane = draw.marks.Pane { corners: [10.0, 10.0, 40.0, 30.0], slot: draw.marks.Slot {}, clip: .None, blur: 3.0, is_live: true }
+    let sheet = draw.marks.Rect.of(0.0, 0.0, 200.0, 200.0)
+    let seen = seen_pane(pane, sheet, sheet, 300, 300)
+    if seen is .Some(one) { assert one.box == draw.marks.Rect.of(3.0, 3.0, 47.0, 37.0) } else { assert false }
+    assert seen_pane(draw.marks.Pane { is_live: false, ..pane }, sheet, sheet, 300, 300) is .None
+    assert seen_pane(pane, sheet, draw.marks.Rect.of(0.0, 0.0, 9.4, 200.0), 300, 300) is .None
+    assert seen_pane(draw.marks.Pane { slot: draw.marks.Slot { opacity: 0.0 }, ..pane }, sheet, sheet, 300, 300) is .None
+}
+test "regions are few, whole steps wide, inside the picture and around every pane" {
+    let (desk, regions): (Vec<Cluster>, Vec<Region>) = ([], [])
+    let random: u64 = 88172645463325252
+    for turn in 0u64..500 {
+        let panes: Vec<Seen> = []
+        for i in 0..turn % 9 {
+            random ^= random << 13
+            random ^= random >> 7
+            random ^= random << 17
+            let (x, y) = ((random % 700).to_f32() - 40.0, (random >> 12 & 511).to_f32() - 20.0)
+            panes.push(Seen { box: draw.marks.Rect.from_size(x, y, 20.0 + (random >> 30 & 127).to_f32(), 15.0 + (random >> 40 & 63).to_f32()), blur: if random >> 50 & 3 == 0 { 9.0 } else { 18.0 } })
+        }
+        plan_regions(panes, 640, 400, mut desk, mut regions)
+        assert regions.len() <= MOST_REGIONS
+        for one in regions {
+            assert one.area.x1 <= 640 && one.area.y1 <= 400 && one.area.width() % 64 == 0 && (one.area.height() % 64 == 0 || one.area.height() == 400) && one.least <= one.most
+        }
+        for pane in panes {
+            let inside = pane.box.clipped(.Some(draw.marks.Rect.of(0.0, 0.0, 640.0, 400.0)))
+            if inside.is_empty() { continue }
+            assert regions.view_of().any { r => r.least <= pane.blur && r.most >= pane.blur && draw.Area.touched(inside).cut(r.area) == draw.Area.touched(inside) }
+        }
+    }
+}
+test "of five blurs the two that cost least share a copy, and the shader is told the least and the most of each" {
+    let (desk, regions): (Vec<Cluster>, Vec<Region>) = ([], [])
+    let panes: Vec<Seen> = []
+    for i in 0u64..5 { panes.push(Seen { box: draw.marks.Rect.from_size(150.0 * i.to_f32() + (if i == 4 { -60.0 } else { 0.0 }), 10.0, 60.0, 50.0), blur: [2.0f32, 4.0, 7.0, 11.0, 16.0][i] }) }
+    plan_regions(panes, 960, 200, mut desk, mut regions)
+    let band = band_of(regions)
+    assert band.count == 4 && band.low == [2.0, 4.0, 7.0, 11.0] && band.high == [2.0, 4.0, 7.0, 16.0]
+    assert band.rects == [[0.0, 10.0, 64.0, 74.0], [150.0, 10.0, 214.0, 74.0], [300.0, 10.0, 364.0, 74.0], [450.0, 10.0, 642.0, 74.0]]
+    assert band_of([]).count == 0
+}
+test "a blur looks at its middle once, at everything else twice, and sums up to one" {
+    provide { sys.maths.C } {
+        for sigma in [0.0f32, 0.7, 2.0, 5.9, 18.0, 40.0, 300.0] {
+            for texel in [1.0f32, 2.0] {
+                let shape = BlurShape.of(sigma, texel)
+                let passes = shape.passes()
+                let (across, down) = (passes[0], passes[1])
+                let sum = across.weights[0][0]
+                for i in 1..across.count.to_u64() { sum += 2.0 * across.weights[i / 4][i % 4] }
+                assert (sum - 1.0).abs() < 1e-5 && across.count >= 1 && across.count <= 16 && across.dir[0] == 1.0 && down.dir[1] == 1.0
+            }
+        }
+        assert BlurShape.of(18.0, 1.0).octaves == 2 && BlurShape.of(18.0, 2.0).octaves == 1 && BlurShape.of(1000.0, 1.0).octaves == 5
+    }
+}
+// The records lie in memory as the structs of marks.wgsl and backdrop.wgsl name them, word for word. Every field gets a number
+// of its own, counted in the shader's order, so one that is moved, left out or of another size is found.
+
+@repr(C, union) @derive(Copy) priv struct RowMemory { row: SheetRow, words: [u32; 16] }
+@repr(C, union) @derive(Copy) priv struct LookMemory { look: Look, words: [u32; 8] }
+@repr(C, union) @derive(Copy) priv struct BandMemory { band: Band, words: [u32; 28] }
+@repr(C, union) @derive(Copy) priv struct LetterMemory { letter: Letter, words: [u32; 4] }
+@repr(C, union) @derive(Copy) priv struct ArtMemory { art: ArtRow, words: [u32; 8] }
+@repr(C, union) @derive(Copy) priv struct LightsMemory { lights: Lights, words: [u32; 60] }
+/// Four numbers with a fraction, from `first` on.
+priv fn four(first: f32) -> [f32; 4] { [first, first + 1.0, first + 2.0, first + 3.0] }
+/// Whether the words `from` up to `to` count on from `from` + 1, with a fraction or whole.
+priv fn counts(words: [u32], from: u64, to: u64, is_float: bool) -> bool {
+    for i in from..to { if words[i] != (if is_float { (i + 1).to_f32().to_bits() } else { (i + 1).to_u32() }) { return false } }
+    true
+}
+
+test "a sheet's row is 64 bytes in the shader's order" {
+    assert std.mem.size_of<SheetRow>() == 64
+    let memory = RowMemory { row: SheetRow { rect: four(1.0), shown: four(5.0), fraction: 9.0, opacity: 10.0, slot_base: 11, clip_base: 12, clip_count: 13, slot_count: 14, overlay: 15, pad: 16 } }
+    let words = memory.words
+    assert counts(words, 0, 10, true) && counts(words, 10, 16, false)
+}
+test "a picture's look is 32 bytes in the shader's order" {
+    assert std.mem.size_of<Look>() == 32
+    let memory = LookMemory { look: Look { page: [1.0, 2.0], tier: 3, pad: 4, text_gamma: [5.0, 6.0], saturation: 7.0, clock: 8.0 } }
+    let words = memory.words
+    assert counts(words, 0, 2, true) && counts(words, 2, 4, false) && counts(words, 4, 8, true)
+}
+test "where the copies below a line lie is 112 bytes in the shader's order" {
+    assert std.mem.size_of<Band>() == 112
+    let memory = BandMemory { band: Band { rects: [four(1.0), four(5.0), four(9.0), four(13.0)], low: four(17.0), high: four(21.0), count: 25, pad: [26, 27, 28] } }
+    let words = memory.words
+    assert counts(words, 0, 24, true) && counts(words, 24, 28, false)
+}
+test "a letter is 16 bytes in the shader's order, two numbers to a word" {
+    assert std.mem.size_of<Letter>() == 16
+    let memory = LetterMemory { letter: Letter { xy: 1, wh: 2, lt: 3, page: 4 } }
+    let words = memory.words
+    assert counts(words, 0, 4, false)
+    // The lower half is x, the width and the left edge; what is above the line or left of the place is less than 0.
+    let row = letter_row(glyph.masks.AtlasEntry { page: 7, x: 0x0102, y: 0x0304, w: 0x0506, h: 0x0708, left: -2, top: -3 })
+    assert row == Letter { xy: 0x0304_0102, wh: 0x0708_0506, lt: 0xfffd_fffe, page: 7 }
+    assert letter_row(glyph.masks.AtlasEntry { page: 7, missing: true }).page == 0x8000_0007
+}
+test "a picture's row is 32 bytes in the shader's order" {
+    assert std.mem.size_of<ArtRow>() == 32
+    let memory = ArtMemory { art: ArtRow { rect: four(1.0), layer: 5, pad: [6, 7, 8] } }
+    let words = memory.words
+    assert counts(words, 0, 4, true) && counts(words, 4, 8, false)
+    // Without its border: it lies one texel further in than its place.
+    let row = Art { is_known: true, has_picture: true, width: 30, height: 20, place: ArtPlace { x: 100, y: 200, page: 3 } }.row()
+    assert row.rect == [101.0, 201.0, 131.0, 221.0] && row.layer == 3
+}
+test "what a ground is made of is 240 bytes in the shader's order" {
+    assert std.mem.size_of<Lights>() == 240
+    let memory = LightsMemory { lights: Lights {
+        page: [1.0, 2.0], count: 3, sigma: 4.0, canvas: four(5.0), rects: [four(9.0), four(13.0), four(17.0), four(21.0)], colours: [four(25.0), four(29.0), four(33.0), four(37.0)]
+        pattern: four(41.0), ink: four(45.0), image: four(49.0), main_rect: four(53.0), main: four(57.0)
+    } }
+    let words = memory.words
+    assert counts(words, 0, 2, true) && words[2] == 3 && counts(words, 3, 60, true)
+}
+test "a pass of a blur is written as 160 bytes in the shader's order" {
+    let bytes = pass_bytes(BlurPass { texel: [1.0, 2.0], dir: [3.0, 4.0], count: 5, offsets: [four(9.0), four(13.0), four(17.0), four(21.0)], weights: [four(25.0), four(29.0), four(33.0), four(37.0)] })
+    let words = [std.bytes.load_u32_le(bytes, i * 4) for i in 0..bytes.len() / 4]
+    assert bytes.len() == 160 && counts(words, 0, 4, true) && words[4] == 5 && words[5] == 0 && words[6] == 0 && words[7] == 0 && counts(words, 8, 40, true)
+}
+
+/// What is worked out of a sheet for the card in every turn takes no memory once its lists are as long as they get.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn without_taking_memory(mut sheet: draw.marks.Sheet, mut changes: draw.marks.Changes, mut runs: Vec<draw.marks.Run>, mut boxes: Vec<draw.marks.Rect>, mut stretches: Vec<draw.marks.Stretch>, mut panes: Vec<draw.marks.Pane>, mut seen: Vec<Seen>, mut clusters: Vec<Cluster>, mut regions: Vec<Region>) {
+    sheet.take_changes(mut changes)
+    runs_to_copy(changes.marks, false, 0, 64, mut runs)
+    sheet.take_areas(mut boxes) { _ => draw.marks.Rect { x0: 0.0, y0: -8.0, x1: 6.0, y1: 0.0 } }
+    sheet.put_stretches(mut stretches)
+    sheet.put_panes(mut panes)
+    let whole = draw.marks.Rect.of(0.0, 0.0, 640.0, 400.0)
+    seen.clear()
+    for pane in panes { if seen_pane(pane, whole, whole, 640, 400) is .Some(one) { seen.push(one) } }
+    plan_regions(seen, 640, 400, mut clusters, mut regions)
+}
+test "telling a sheet that keeps changing takes no memory after its first turns" {
+    let sheet = draw.marks.Sheet.new()
+    let changes = draw.marks.Changes {}
+    let (runs, boxes, stretches): (Vec<draw.marks.Run>, Vec<draw.marks.Rect>, Vec<draw.marks.Stretch>) = ([], [], [])
+    let (panes, seen): (Vec<draw.marks.Pane>, Vec<Seen>) = ([], [])
+    let (clusters, regions): (Vec<Cluster>, Vec<Region>) = ([], [])
+    let ink = draw.marks.Rgba { bits: 0xff00_ff00 }
+    let glass = draw.marks.Glass { tint: ink, flat_tint: ink, highlight: ink, edge: ink, edge_width: 1.0, blur: 9.0, source: .Live }
+    for turn in 0u64..40 {
+        for row in 0u64..12 {
+            let key = draw.marks.Key { bits: 100 + row }
+            let _ = sheet.out.slot(key, draw.marks.Transform.moving((turn % 5).to_f32(), 30.0 * row.to_f32()))
+            sheet.out.part(key.child(1u8), draw.marks.Stamp { bits: (turn + row) % 3 }) { out =>
+                let _ = out.select_slot(key)
+                out.rect(key.child(2u8), draw.marks.Rect.from_size(turn.to_f32(), 0.0, 20.0, 20.0), draw.marks.RectStyle.filled(ink))
+                out.glass(key.child(3u8), draw.marks.Rect.from_size(50.0 * row.to_f32(), 0.0, 40.0, 20.0), 3.0, glass)
+            }
+        }
+        sheet.settle(draw.marks.Fades.NONE)
+        if turn < 15 {
+            sheet.take_changes(mut changes)
+            runs_to_copy(changes.marks, false, 0, 64, mut runs)
+            sheet.take_areas(mut boxes) { _ => draw.marks.Rect {} }
+            sheet.put_stretches(mut stretches)
+            sheet.put_panes(mut panes)
+            for pane in panes { if seen_pane(pane, draw.marks.Rect.of(0.0, 0.0, 640.0, 400.0), draw.marks.Rect.of(0.0, 0.0, 640.0, 400.0), 640, 400) is .Some(one) { seen.push(one) } }
+            plan_regions(seen, 640, 400, mut clusters, mut regions)
+        } else { without_taking_memory(mut sheet, mut changes, mut runs, mut boxes, mut stretches, mut panes, mut seen, mut clusters, mut regions) }
+        assert stretches.len() == 12 && panes.len() == 12 && regions.len() > 0
+    }
+}
+test "runs that lie close together are copied as one" {
+    let into: Vec<draw.marks.Run> = []
+    runs_to_copy([draw.marks.Run { first: 2, count: 3 }, draw.marks.Run { first: 9, count: 1 }, draw.marks.Run { first: 15, count: 2 }], false, 100, 4, mut into)
+    assert into == [draw.marks.Run { first: 2, count: 8 }, draw.marks.Run { first: 15, count: 2 }]
+    runs_to_copy([], true, 7, 4, mut into)
+    assert into == [draw.marks.Run { first: 0, count: 7 }]
+    runs_to_copy([], true, 0, 4, mut into)
+    assert into.is_empty()
+}
+test "a box of pixels holds every pixel it touches, and nothing off the window" {
+    assert draw.Area.touched(draw.marks.Rect.of(-3.5, 2.2, 9.1, 4.0)) == draw.Area.of(0, 2, 10, 4)
+    assert draw.Area.touched(draw.marks.Rect.of(std.f32.NAN, 0.0, std.f32.INFINITY, 1.0)) == draw.Area.of(0, 0, std.u32.MAX, 1)
+    let (a, b) = (draw.Area.of(0, 0, 10, 10), draw.Area.of(10, 0, 20, 10))
+    assert !a.meets(b) && a.around(b) == draw.Area.of(0, 0, 20, 10) && a.cut(b).is_empty() && !a.meets(a.cut(b)) && a.cut(b).width() == 0
+}
+/// The numbers are what the Rust app told its renderer. At its usual size it draws everything at 0.9 of the design's.
+test "the ground of the design is the one the Rust app draws" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.from_factor(0.9)?)
+        let look = GroundLook.ambient(tokens.backdrop_lit(true), tokens.glass_saturation, 20.0)
+        assert look.canvas.bits == 0xff0c_0908 && look.lights.len() == 2 && look.lights[0].color.bits == 0x176a_4838 && look.lights[1].color.bits == 0x145f_4132
+        assert look.lights[0].box == [-0.06, -0.18, 0.56, 0.52] && look.lights[1].box == [0.5, 0.5, 1.08, 1.22]
+        assert look.light_blur == 144.0 && look.saturation == 1.35 && look.pattern is .None && look.lit
+    }
+}
