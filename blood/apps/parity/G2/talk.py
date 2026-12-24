@@ -142,10 +142,14 @@ for side, program in sides.items():
     pipe = rf"\\.\pipe\BattlePlan.test.{os.getpid()}.{side}.rubbish"
     serving = subprocess.Popen([program, "serve", pipe, str(len(rubbish) + 1)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     first = serving.stdout.readline() + serving.stdout.readline()
-    met[side] = [native.rights_of(pipe)]
+    met[side] = [native.rights_of(pipe, lines=True)]
     for parts in rubbish:
         native.say_raw(pipe, *parts)
-    out, err = serving.communicate(timeout=60)
+    try:
+        out, err = serving.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        serving.kill()
+        out, err = serving.communicate()
     met[side] += (first + out).decode().replace("\r\n", "\n").split("\n") + [err.decode(), f"exit {serving.returncode}"]
 differ("who may open the channel, and callers that send rubbish", met["rust"], met["blood"])
 for side, program in sides.items():

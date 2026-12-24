@@ -11,6 +11,7 @@ NONE = 2 ** 64 - 1
 for library, name, result, arguments in [
     (kernel, "CreateFileW", handle, [ctypes.c_wchar_p, number, number, handle, number, number, handle]),
     (kernel, "CloseHandle", wintypes.BOOL, [handle]),
+    (kernel, "WaitNamedPipeW", wintypes.BOOL, [ctypes.c_wchar_p, number]),
     (kernel, "CreateNamedPipeW", handle, [ctypes.c_wchar_p] + [number] * 6 + [handle]),
     (kernel, "ConnectNamedPipe", wintypes.BOOL, [handle, handle]),
     (kernel, "ReadFile", wintypes.BOOL, [handle, handle, number, handle, handle]),
@@ -42,7 +43,14 @@ def opened(name, tries=200, flags=0):
     raise RuntimeError(f"nobody serves {name}")
 
 
-def rights_of(name):
+def hang_up(name, pipe, lines):
+    """Ends a call. A server with many lines only counts it when it has taken it, and then it opens the next line."""
+    if lines:
+        kernel.WaitNamedPipeW(name, 10000)
+    kernel.CloseHandle(pipe)
+
+
+def rights_of(name, lines=False):
     """Who may open a pipe, and how it is made: the kind (2: not from another computer), and its room."""
     pipe = opened(name)
     held, text = handle(), ctypes.c_wchar_p()
@@ -50,7 +58,7 @@ def rights_of(name):
     rights.ConvertSecurityDescriptorToStringSecurityDescriptorW(held, 1, 7, ctypes.byref(text), None)
     room, status = (wintypes.ULONG * 10)(), (ctypes.c_uint64 * 2)()
     inner.NtQueryInformationFile(pipe, status, room, 40, 24)
-    kernel.CloseHandle(pipe)
+    hang_up(name, pipe, lines)
     text = re.sub(r"S-1-5-21-[0-9-]+", "USER", text.value or "")
     return f"{code} {text} kind {room[0]} open {room[1]} lines {room[2]:#x} room {room[4]} {room[6]}"
 
@@ -80,7 +88,7 @@ def say_raw(name, *parts):
     pipe, moved = opened(name), number()
     for part in parts:
         kernel.WriteFile(pipe, part, len(part), ctypes.byref(moved), None)
-    kernel.CloseHandle(pipe)
+    hang_up(name, pipe, True)
 
 
 class Held:

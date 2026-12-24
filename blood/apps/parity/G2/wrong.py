@@ -1,8 +1,8 @@
-"""wrong.py RUST WORK: puts one wrong value or more into each folder of unit G2 and shows that every one is found, by the comparison or,
-where that can't look, by the unit's own tests (the part `tests`).
+"""wrong.py RUST WORK [PART ..]: puts one wrong value or more into each folder of unit G2 and shows that every one is found, by the
+comparison or, where that can't look, by the unit's own tests (the part `tests`).
 
 All of them go into one build, because each shows in a place of its own. The files get their right bytes back at the end, also
-when something fails. Exits 1 if a value was not found.
+when something fails. With a PART only that part is compared again, with the program built before. Exits 1 if a value was not found.
 """
 import os
 from pathlib import Path
@@ -57,28 +57,28 @@ VALUES = [
 
 rust, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 work.mkdir(parents=True, exist_ok=True)
-program = work / "wrong.exe"
-right = {file: (TREE / file).read_bytes() for file, *_ in VALUES}
-try:
-    for file, was, now, *_ in VALUES:
-        text = (TREE / file).read_bytes().decode("utf-8")
-        if text.count(was) != 1:
-            sys.exit(f"{file} holds {was!r} {text.count(was)} times")
-        (TREE / file).write_bytes(text.replace(was, now).encode("utf-8"))
-    tool = [sys.executable, str(TREE.parent / "tools" / "blood.py")]
-    built = subprocess.run([*tool, "build", "parity_g2.main", "--dev", "-o", str(program)], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    tested = subprocess.run([*tool, "test", "pkg/update", "pkg/sys/blocks"], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-finally:
-    for file, held in right.items():
-        (TREE / file).write_bytes(held)
-if built.returncode:
-    sys.exit(built.stdout.decode("utf-8", "replace")[-4000:])
-said = {"tests": tested.stdout.decode("utf-8", "replace").replace("\r\n", "\n")}
-(work / "tests.txt").write_text(said["tests"], encoding="utf-8")
-for part in dict.fromkeys(part for *_, part, _ in VALUES if part != "tests"):
+program, again = work / "wrong.exe", sys.argv[3:]
+if not again:
+    right = {file: (TREE / file).read_bytes() for file, *_ in VALUES}
+    try:
+        for file, was, now, *_ in VALUES:
+            text = (TREE / file).read_bytes().decode("utf-8")
+            if text.count(was) != 1:
+                sys.exit(f"{file} holds {was!r} {text.count(was)} times")
+            (TREE / file).write_bytes(text.replace(was, now).encode("utf-8"))
+        tool = [sys.executable, str(TREE.parent / "tools" / "blood.py")]
+        built = subprocess.run([*tool, "build", "parity_g2.main", "--dev", "-o", str(program)], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        tested = subprocess.run([*tool, "test", "pkg/update", "pkg/sys/blocks"], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    finally:
+        for file, held in right.items():
+            (TREE / file).write_bytes(held)
+    if built.returncode:
+        sys.exit(built.stdout.decode("utf-8", "replace")[-4000:])
+    (work / "tests.txt").write_text(tested.stdout.decode("utf-8", "replace").replace("\r\n", "\n"), encoding="utf-8")
+for part in dict.fromkeys(part for *_, part, _ in VALUES if part != "tests" and (not again or part in again)):
     ran = subprocess.run([sys.executable, str(HERE / "compare.py"), str(rust), str(program), str(work / part), part, "--all"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-    said[part] = ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
-    (work / f"{part}.txt").write_text(said[part], encoding="utf-8")
+    (work / f"{part}.txt").write_text(ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n"), encoding="utf-8")
+said = {part: (work / f"{part}.txt").read_text(encoding="utf-8") for *_, part, _ in VALUES}
 missed = 0
 for file, was, now, part, sign in VALUES:
     found = re.search(sign, said[part])
