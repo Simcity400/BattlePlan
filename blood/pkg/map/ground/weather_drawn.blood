@@ -62,7 +62,7 @@ pub fn WeatherView.open(weather: Weather, relief: map.world.Relief, opening: Ope
 /// The name of a trail's shader as an emitter gives it: a technique's name has the kind of drawing behind it.
 fn shader_of(technique: str) -> str {
     let out = technique.clone()
-    for end in ["NoBillboard", "Trail"] { if std.text.ends_with(out, end) { out = out[0..out.len() - end.len()].to_owned() } }
+    for end in ["NoBillboard", "Trail"] { if std.text.ends_with(out, end) { out = out[0..out.len() - end.len()] } }
     out
 }
 
