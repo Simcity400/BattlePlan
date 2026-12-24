@@ -40,30 +40,90 @@ priv struct Epoch { input: u64, place: record.file.EpochPlace }
 /// A part of an input over one epoch.
 priv struct Read { column: u64, first: i32, last: i32, stretch: Result<Stretch, str> }
 
-/// The columns of `inputs`, the parts of one that is divided one after the other.
-fn read_inputs(on: record.file.Recording, run: u64, inputs: [Input], rules: Rules) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
+/// The epochs of some inputs in a run.
+struct Inputs {
+    wanted: Vec<Input>
+    /// Where the columns of each input begin among the held ones, and at the end how many there are.
+    begins: Vec<u64>
+    epochs: Vec<Epoch>
+    /// Hours that no epoch holds, or all of them where the list of epochs cannot be read.
+    unread: Vec<Unread>
+}
+
+fn Inputs.find(on: record.file.Recording, run: u64, wanted: [Input]) -> Inputs needs { record.file.Reading } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
-    let begins: Vec<u64> = []
-    let held: Vec<Held> = []
-    let epochs: Vec<Epoch> = []
+    let found = Inputs { wanted: wanted.to_vec(), begins: [0], epochs: [], unread: [] }
     let unpacker = on.container.unpacker()
-    for i in 0..inputs.len() {
-        begins.push(held.len())
-        for _ in 0..inputs[i].keep.parts() { held.push(Held { stretches: [], unread: [], step: if inputs[i].keep == .Crate { 1 } else { inputs[i].step } }) }
+    for i in 0..wanted.len() {
+        found.begins.push(found.begins[i] + wanted[i].keep.parts())
         // A table or a column that the run does not have has no rows.
-        let .Some(table) = directory.table(inputs[i].column.table) else { continue }
-        let .Some(column) = table.column(inputs[i].column.field) else { continue }
-        let found = try on.container.every_epoch(column, mut unpacker)
-        match move found {
-            .Ok(places) => for place in move places { epochs.push(Epoch { input: i, place }) }
-            .Err(why) => held[begins[i]].unread.push(Unread { first: directory.first, last: directory.through, why: why.text() })
+        let .Some(table) = directory.table(wanted[i].column.table) else { continue }
+        let .Some(column) = table.column(wanted[i].column.field) else { continue }
+        let places = try on.container.every_epoch(column, mut unpacker)
+        match move places {
+            .Ok(all) => {
+                found.name_gaps(directory, wanted[i].column, all)
+                for place in move all { found.epochs.push(Epoch { input: i, place }) }
+            }
+            .Err(why) => found.refuse(directory.first, directory.through, why.text())
         }
     }
     unpacker.close()
-    let places: Vec<record.file.EpochPlace> = [epoch.place.clone() for epoch in epochs]
+    found
+}
+
+fn Inputs.refuse(mut found: Inputs, first: i32, last: i32, why: str) { add_unread(mut found.unread, Unread { first, last, why: why.clone() }) }
+
+fn add_unread(mut unread: Vec<Unread>, hours: Unread) { if !unread.contains(hours) { unread.push(hours.clone()) } }
+
+/// Refuses the hours of the run that no epoch holds.
+priv fn Inputs.name_gaps(mut found: Inputs, directory: record.file.RunDirectory, column: record.file.Column, places: [record.file.EpochPlace]) {
+    let next = directory.first.to_i64()
+    let why = "no epoch of ${table_name(column.table)} holds the hour"
+    for place in places {
+        if place.entry.first.to_i64() > next { found.refuse(next.to_i32(), place.entry.first - 1, why) }
+        next = std.num.max(next, place.entry.last.to_i64() + 1)
+    }
+    if next <= directory.through.to_i64() { found.refuse(next.to_i32(), directory.through, why) }
+}
+
+fn table_name(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "a table" } }
+
+/// About so many changes are held at a time. A longer run is worked through in several spans of hours, so that what this takes for a moment
+/// does not grow with the campaign.
+priv const CHANGES_AT_ONCE: u64 = 3_000_000
+
+/// The spans of a run, one behind the other. An epoch that reaches from one into the next is read for both.
+fn Inputs.spans(found: Inputs, first: i32, through: i32) -> Vec<(i32, i32)> {
+    let ends: Vec<(i32, u32)> = [(epoch.place.entry.last, epoch.place.entry.changes) for epoch in found.epochs]
+    ends.sort_by { a, b => a.0.cmp(b.0) }
+    let (spans, from, held): (Vec<(i32, i32)>, i32, u64) = ([], first, 0)
+    for (last, changes) in ends {
+        held += changes.to_u64()
+        if held < CHANGES_AT_ONCE || last < from || last >= through { continue }
+        spans.push((from, last))
+        from = last + 1
+        held = 0
+    }
+    spans.push((from, through))
+    spans
+}
+
+/// The columns over the hours `from..=to`, the parts of an input that is divided one after the other. What cannot be read is refused.
+fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
+    let held: Vec<Held> = []
+    for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { held.push(Held { stretches: [], step: if found.wanted[i].keep == .Crate { 1 } else { found.wanted[i].step } }) } }
+    let due: Vec<u32> = []
+    let places: Vec<record.file.EpochPlace> = []
+    for i in 0..found.epochs.len() {
+        let entry = found.epochs[i].place.entry
+        if entry.first > to || entry.last < from { continue }
+        due.push(i.to_u32())
+        places.push(found.epochs[i].place.clone())
+    }
     let jobs = record.file.by_section(places)
     let next = std.sync.Atomic.new(0u64)
-    let read = std.tasks.run_workers(std.tasks.Tasks.width()) { _worker => read_jobs(on.container, inputs, rules, epochs, jobs, begins, next) }
+    let read = std.tasks.run_workers(std.tasks.Tasks.width()) { _worker => read_jobs(container, found, rules, due, jobs, next) }
     let _ = std.sync.Atomic.into_inner(move next)
     let all: Vec<Read> = []
     for own in move read { for one in move own { all.push(one) } }
@@ -75,32 +135,15 @@ fn read_inputs(on: record.file.Recording, run: u64, inputs: [Input], rules: Rule
             .Err(why) => {
                 // The rows are unknown there, and the hours are refused.
                 held[column].stretches.push(Stretch { first, last, rows: [], from: [], bytes: [], texts: Texts.nothing() })
-                held[column].unread.push(Unread { first, last, why })
+                found.refuse(first, last, why)
             }
         }
     }
-    for i in 0..inputs.len() { if directory.table(inputs[i].column.table) is .Some(table) && table.column(inputs[i].column.field) is .Some(_) { held[begins[i]].name_gaps(directory, inputs[i].column) } }
     held
 }
 
-/// Refuses the hours of the run that no epoch holds.
-priv fn Held.name_gaps(mut held: Held, directory: record.file.RunDirectory, column: record.file.Column) {
-    if !held.unread.is_empty() && held.stretches.is_empty() { return }
-    let next = directory.first.to_i64()
-    let gaps: Vec<Unread> = []
-    let why = "no epoch of ${table_name(column.table)} holds the hour"
-    for own in held.stretches {
-        if own.first.to_i64() > next { gaps.push(Unread { first: next.to_i32(), last: own.first - 1, why: why.clone() }) }
-        next = std.num.max(next, own.last.to_i64() + 1)
-    }
-    if next <= directory.through.to_i64() { gaps.push(Unread { first: next.to_i32(), last: directory.through, why: why.clone() }) }
-    for gap in move gaps { held.unread.push(gap) }
-}
-
-fn table_name(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "a table" } }
-
 /// Takes one job after the other until none is left.
-priv fn read_jobs(container: record.file.Container, inputs: [Input], rules: Rules, epochs: Vec<Epoch>, jobs: Vec<Vec<u32>>, begins: Vec<u64>, next: std.sync.Atomic<u64>) -> Vec<Read> needs { record.file.Reading } {
+priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules, due: Vec<u32>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>) -> Vec<Read> needs { record.file.Reading } {
     let walker = container.walker()
     defer walker.close()
     let (room, sides) = (Room.new(), SidesHeard.new())
@@ -111,7 +154,7 @@ priv fn read_jobs(container: record.file.Container, inputs: [Input], rules: Rule
         if at >= jobs.len() { return out }
         // The jobs grow smaller and what is held more: what larger ones asked for goes back.
         let weight: u64 = 0
-        for number in jobs[at] { weight = std.num.max(weight, epochs[number.to_u64()].place.entry.changes.to_u64()) }
+        for number in jobs[at] { weight = std.num.max(weight, found.epochs[due[number.to_u64()].to_u64()].place.entry.changes.to_u64()) }
         if 2 * weight < largest {
             largest = weight
             walker.let_go()
@@ -120,19 +163,19 @@ priv fn read_jobs(container: record.file.Container, inputs: [Input], rules: Rule
         }
         largest = std.num.max(largest, weight)
         for number in jobs[at] {
-            let epoch: view Epoch = epochs[number.to_u64()]
-            let wanted = inputs[epoch.input]
+            let epoch: view Epoch = found.epochs[due[number.to_u64()].to_u64()]
+            let wanted = found.wanted[epoch.input]
             let (first, last) = (epoch.place.entry.first, epoch.place.entry.last)
             let made = try read_epoch(container, epoch.place, wanted, rules, mut walker, mut room, mut sides)
             match move made {
                 .Ok(parts) => {
                     let part: u64 = 0
                     for stretch in move parts {
-                        out.push(Read { column: begins[epoch.input] + part, first, last, stretch: .Ok(stretch) })
+                        out.push(Read { column: found.begins[epoch.input] + part, first, last, stretch: .Ok(stretch) })
                         part += 1
                     }
                 }
-                .Err(why) => for part in 0..wanted.keep.parts() { out.push(Read { column: begins[epoch.input] + part, first, last, stretch: .Err(why.text()) }) }
+                .Err(why) => for part in 0..wanted.keep.parts() { out.push(Read { column: found.begins[epoch.input] + part, first, last, stretch: .Err(why.text()) }) }
             }
         }
     }

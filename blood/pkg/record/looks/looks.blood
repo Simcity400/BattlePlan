@@ -79,39 +79,45 @@ pub fn of_run(on: record.file.Recording, run: u64, rules: Rules, mut unpacker: r
 pub fn work_out(on: record.file.Recording, run: u64, rules: Rules) -> Looks needs { record.file.Reading, std.tasks.Tasks } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
     let looks = Looks { run: directory.run, first: directory.first, through: directory.through, traces: [], unread: [] }
-    let colour = colours(on, run, rules)
-    let (crate_, attrition, countries) = plain_looks(on, run, rules)
-    for one in [move colour, move crate_, move attrition, move countries] {
-        looks.traces.push(one.trace.clone())
-        looks.unread.push(one.unread.clone())
+    for look in LOOKS {
+        let Told { trace, unread } = if look == .Colour { colours(on, run, rules) } else { plain_look(on, run, look, rules) }
+        looks.traces.push(trace)
+        looks.unread.push(unread)
     }
     looks
 }
 
-/// What a row of a look holds, from the run's first hour on.
-struct RowLook { start: Shown, changes: Vec<(i32, Shown)> }
+/// What a row of a look holds, from the run's first hour on. The number of a value in a look of lists says which of `lists` it is.
+struct RowLook { start: Cell, changes: Vec<(i32, Cell)>, lists: Vec<Vec<u8>> }
 
-/// A cell of a look. A list is in `list`, everything else in `number`.
-@derive(Eq)
-struct Shown { state: record.file.State, number: i64, list: Vec<u8> }
+fn RowLook.nothing() -> RowLook { RowLook { start: GONE, changes: [], lists: [] } }
 
-fn RowLook.begin(move start: Shown) -> RowLook { RowLook { start, changes: [] } }
-
-fn RowLook.put(mut look: RowLook, hour: i32, move cell: Shown) {
+/// The row holds `cell` from `hour` on. Hours come in their order; a cell that is the same as before is no change.
+fn RowLook.put(mut look: RowLook, first: i32, hour: i32, cell: Cell) {
     let count = look.changes.len()
-    let same = if count == 0 { look.start == cell } else { look.changes[count - 1].1 == cell }
-    if !same { look.changes.push((hour, cell)) }
+    if hour == first { look.start = cell } else if cell != (if count == 0 { look.start } else { look.changes[count - 1].1 }) { look.changes.push((hour, cell)) }
+}
+
+/// The cell for a list. A row has few different ones.
+fn RowLook.cell_of(mut look: RowLook, list: [u8]) -> Cell {
+    let at: u64 = 0
+    while at < look.lists.len() && look.lists[at] != list { at += 1 }
+    if at == look.lists.len() { look.lists.push(list.to_vec()) }
+    Cell { state: .Value, number: at.to_i64() }
 }
 
 /// The rows as one trace. Their cells are numbered in the order of the rows, whichever thread worked them out.
 fn trace_of(rows: [RowLook], kind: record.file.ColumnKind, first: i32, through: i32) -> record.file.Trace fails { record.file.Refused } {
     let trace = record.file.Trace.over(first, through)
     let start = record.file.Plane.with_capacity(kind, rows.len())
-    for row in 0..rows.len() { start.set(row, rows[row].start.state, rows[row].start.number, rows[row].start.list)? }
+    for row in 0..rows.len() {
+        let cell = rows[row].start
+        if kind == .Bytes && cell.state == .Value { start.put_bytes(row, rows[row].lists[cell.number.to_u64()])? } else { start.clear(row, cell.state, cell.number) }
+    }
     trace.opened(start, first)
     for row in 0..rows.len() {
         for (hour, cell) in rows[row].changes {
-            if cell.state != .Value { trace.emptied(row, hour, cell.state, cell.number) } else if kind == .Bytes { trace.bytes(row, hour, cell.list) } else { trace.number(row, hour, cell.number) }
+            if cell.state != .Value { trace.emptied(row, hour, cell.state, cell.number) } else if kind == .Bytes { trace.bytes(row, hour, rows[row].lists[cell.number.to_u64()]) } else { trace.number(row, hour, cell.number) }
         }
     }
     trace

@@ -67,7 +67,7 @@ priv const ALIVE_COLUMNS: [(u64, record.tables.Table); 6] = [
 ]
 
 /// Everything the battles of a run are worked out from.
-priv struct Ground { held: Vec<Held>, rows: BattleRows, rules: Rules, first: i32, through: i32 }
+priv struct Ground { held: Vec<Held>, rows: BattleRows, rules: Rules }
 
 /// Where the other tables have the rows of a battle and of a division.
 priv struct BattleRows {
@@ -115,56 +115,75 @@ priv fn BattleRows.read(on: record.file.Recording, run: u64) -> BattleRows needs
 
 fn colours(on: record.file.Recording, run: u64, rules: Rules) -> Told needs { record.file.Reading, std.tasks.Tasks } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
+    let inputs = Inputs.find(on, run, COLOUR_INPUTS)
+    let marks = [Marks.find(on, run, table) for (_, table) in ALIVE_COLUMNS]
     let read = try BattleRows.read(on, run)
-    match move read {
-        .Err(why) => told(on, run, [], .Number, [Unread { first: directory.first, last: directory.through, why: why.text() }])
-        .Ok(rows) => {
-            let held = read_inputs(on, run, COLOUR_INPUTS, rules)
-            for (column, table) in ALIVE_COLUMNS { show_rows(on, run, table, rules, mut held[column]) }
-            let ground = Ground { held, rows, rules, first: directory.first, through: directory.through }
-            let battles = row_parts(ground.rows.details.len())
-            let looks = std.tasks.par_map_dynamic(battles, 1) { part => [battle_row(ground, row) for row in part.0..part.1] }
-            let unread = all_unread(ground.held)
-            told(on, run, move looks, .Number, move unread)
+    let nothing = BattleRows { details: [], members: [], divisions: [] }
+    let rows = match move read {
+        .Ok(whole) => whole
+        .Err(why) => {
+            inputs.refuse(directory.first, directory.through, why.text())
+            nothing
         }
     }
+    let looks: Vec<RowLook> = [RowLook.nothing() for _ in rows.details]
+    for (from, to) in inputs.spans(directory.first, directory.through) {
+        let held = inputs.read(on.container, rules, from, to)
+        let span = Span { first: directory.first, from, to }
+        for i in 0..ALIVE_COLUMNS.len() { marks[i].show(on, run, rules, span, mut held[ALIVE_COLUMNS[i].0]) }
+        let ground = Ground { held, rows: move rows, rules }
+        std.tasks.par_for_chunks_mut(mut looks, ROWS_AT_ONCE) { index, mut part => for i in 0..part.len() { part[i].follow_battle(ground, index * ROWS_AT_ONCE + i, span) } }
+        rows = move ground.rows
+    }
+    for own in marks { for hours in own.inputs.unread { add_unread(mut inputs.unread, hours) } }
+    told(looks, .Number, directory.first, directory.through, inputs.unread.clone())
 }
 
-/// Leaves only the hours of the rows that are there in which the table shows them.
-priv fn show_rows(on: record.file.Recording, run: u64, table: record.tables.Table, rules: Rules, mut alive: Held) needs { record.file.Reading, std.tasks.Tasks } {
-    let directory: view record.file.RunDirectory = on.runs[run].directory
-    let .Some(own) = directory.table(.Recorded(table.id())) else { return }
-    if !own.standings.any({ stands => stands.standing != .Complete }) { return }
-    let marks = read_inputs(on, run, [Input { column: record.file.Column { table: .Recorded(table.id()), field: .Read }, step: 1, keep: .Numbers }], rules)
-    let trace = record.file.Trace.over(directory.first, directory.through)
+/// Which rows a table shows in the hours in which it is not whole. Few tables ever are.
+priv struct Marks { table: record.tables.Table, inputs: Inputs }
+
+priv fn Marks.find(on: record.file.Recording, run: u64, table: record.tables.Table) -> Marks needs { record.file.Reading } {
+    let is_whole = if on.runs[run].directory.table(.Recorded(table.id())) is .Some(own) { !own.standings.any({ stands => stands.standing != .Complete }) } else { true }
+    let wanted: Vec<Input> = []
+    if !is_whole { wanted.push(Input { column: record.file.Column { table: .Recorded(table.id()), field: .Read }, step: 1, keep: .Numbers }) }
+    Marks { table, inputs: Inputs.find(on, run, wanted) }
+}
+
+/// Leaves of the rows that are there only the hours in which the table shows them.
+priv fn Marks.show(mut marks: Marks, on: record.file.Recording, run: u64, rules: Rules, span: Span, mut alive: Held) needs { record.file.Reading, std.tasks.Tasks } {
+    if marks.inputs.wanted.is_empty() { return }
+    let .Some(own) = on.runs[run].directory.table(.Recorded(marks.table.id())) else { return }
+    let read = marks.inputs.read(on.container, rules, span.from, span.to)
+    let trace = record.file.Trace.over(span.from, span.to)
     let start = record.file.Plane.with_capacity(.Number, own.rows())
     let moves: Vec<(u64, i32, bool)> = []
     for row in 0..own.rows() {
-        let (there, mark) = (alive.pen(row.to_u32(), directory.first), marks[0].pen(row.to_u32(), directory.first))
-        let shown = own.shows_at(directory.first, there, mark)
+        let (there, mark) = (alive.pen(row.to_u32(), span.from), read[0].pen(row.to_u32(), span.from))
+        let shown = own.shows_at(span.from, there, mark)
         start.clear(row, if shown { .Value } else { .Absent }, 0)
-        let hour = directory.first
+        let hour = span.from
         loop {
             let next = std.num.min(there.next, mark.next)
             for stands in own.standings { if stands.from > hour { next = std.num.min(next, stands.from) } }
-            if next > directory.through || next == std.i32.MAX { break }
+            if next > span.to || next == std.i32.MAX { break }
             hour = next
             there.go(alive, hour)
-            mark.go(marks[0], hour)
+            mark.go(read[0], hour)
             let now = own.shows_at(hour, there, mark)
             if now != shown { moves.push((row, hour, now)) }
             shown = now
         }
     }
-    trace.opened(start, directory.first)
+    trace.opened(start, span.from)
     for (row, hour, now) in moves { if now { trace.number(row, hour, 0) } else { trace.emptied(row, hour, .Absent, 0) } }
     let room = Room.new()
-    for state in trace.cells.states { room.cells.push(Cell { state, number: 0 }) }
-    for hours in marks[0].unread { alive.unread.push(hours.clone()) }
-    let made = try room.stretch(trace, Texts.nothing())
+    let made = try room.lay_out(trace, .Presence)
     match move made {
         .Ok(stretch) => alive.stretches = [stretch]
-        .Err(why) => alive.unread.push(Unread { first: directory.first, last: directory.through, why: why.text() })
+        .Err(why) => {
+            alive.stretches = []
+            marks.inputs.refuse(span.from, span.to, why.text())
+        }
     }
 }
 
@@ -224,19 +243,20 @@ priv struct Battle {
     committed: [ListAt; 2]
 }
 
-priv fn battle_row(ground: Ground, row: u64) -> RowLook {
+priv fn RowLook.follow_battle(mut look: RowLook, ground: Ground, row: u64, span: Span) {
     let blank: [Pen; 6] = [NOWHERE; 6]
     let battle = Battle {
-        row, alive: ground.held[COMBAT_ALIVE].pen(row.to_u32(), ground.first), begun: false, fighting: [NOWHERE, NOWHERE], fighters: [[], []], lists: [NO_LIST, NO_LIST], detail: NOWHERE
+        row, alive: ground.held[COMBAT_ALIVE].pen(row.to_u32(), span.from), begun: false, fighting: [NOWHERE, NOWHERE], fighters: [[], []], lists: [NO_LIST, NO_LIST], detail: NOWHERE
         bonus: [NOWHERE, NOWHERE], sides: blank, members: [], members_until: std.i32.MIN, units: [[], []], committed: [NO_LIST, NO_LIST]
     }
-    let next = std.i32.MAX
-    let look = RowLook.begin(plain(battle.at(ground, ground.first, mut next)))
-    while next <= ground.through && next < std.i32.MAX {
-        let hour = next
-        look.put(hour, plain(battle.at(ground, hour, mut next)))
+    let hour = span.from
+    loop {
+        let next = std.i32.MAX
+        let cell = battle.at(ground, hour, mut next)
+        look.put(span.first, hour, cell)
+        if next > span.to || next == std.i32.MAX { return }
+        hour = next
     }
-    look
 }
 
 /// The colours at `hour`; `next` becomes the first hour in which they may be others. Hours are asked for in their order.

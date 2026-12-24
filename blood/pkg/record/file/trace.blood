@@ -592,6 +592,12 @@ priv fn SharedChanges.read(raw: [u8]) -> SharedChanges fails { Refused } {
     let heads = read_chunk_heads(mut c)?
     let shared = SharedChanges { head, chunks: [], snapshots: c.position(), runs: [], hours: [], masks: [] }
     for held in shared.head.columns { c.skip(held.snapshot_bytes)? }
+    let every: u64 = 0
+    for own in heads { every += own.changes }
+    if every > c.remaining() { fail damaged(BUNDLE, "counts more chunk changes than its bytes can hold") }
+    shared.hours = Vec.filled(every, 0u64)
+    shared.masks = Vec.with_capacity(every)
+    let first_event: u64 = 0
     let through = shared.head.through.to_i64() - shared.head.first.to_i64()
     let rows: Vec<RowRun> = []
     for number in 0..heads.len() {
@@ -599,10 +605,9 @@ priv fn SharedChanges.read(raw: [u8]) -> SharedChanges fails { Refused } {
         let body = c.within(heads[number].bytes)?
         let events = heads[number].changes
         if events == 0 { continue }
-        let (first_run, first_event) = (shared.runs.len(), shared.hours.len())
+        let first_run = shared.runs.len()
         rows.clear()
         read_row_runs(mut body, number, events, BUNDLE, mut rows)?
-        shared.hours.append_move(Vec.filled(events, 0u64))
         read_run_hours(mut body, rows, 0, through, mut shared.hours.slice_mut(first_event, first_event + events))?
         let present: u64 = 0
         for row in rows {
@@ -617,6 +622,7 @@ priv fn SharedChanges.read(raw: [u8]) -> SharedChanges fails { Refused } {
             shared.runs.push(run)
         }
         shared.chunks.push(SharedChunk { number, runs: first_run, events: first_event, runs_end: shared.runs.len(), events_end: first_event + events, present, planes: from + body.position(), end: from + heads[number].bytes })
+        first_event += events
     }
     c.finish(BUNDLE)?
     shared

@@ -5,7 +5,6 @@ namespace record.looks
 struct Held {
     /// In the order of their hours.
     stretches: Vec<Stretch>
-    unread: Vec<Unread>
     /// What one of its numbers stands for (`Pen.amount`).
     step: i64
 }
@@ -261,12 +260,4 @@ fn amount_of(units: i64, step: i64) -> i64 { if step == 1 || units <= std.i64.MI
 fn Pen.text(pen: Pen, held: Held) -> [u8] from { held } {
     if pen.cell.state != .Value { return [] }
     held.stretches[pen.stretch.to_u64()].texts.get(pen.cell.number.to_u64())
-}
-
-/// Hours that lie in several of the lists, joined where they touch and have the same reason.
-fn all_unread(columns: [Held]) -> Vec<Unread> {
-    let out: Vec<Unread> = []
-    for held in columns { for hours in held.unread { if !out.contains(hours) { out.push(hours.clone()) } } }
-    out.sort_by { a, b => a.first.cmp(b.first).then(a.last.cmp(b.last)) }
-    out
 }
