@@ -6,6 +6,7 @@ use engine_native::{
     coperation_instance as operations, cpolitical_party_layout as party, cprovince, creference_registry as registry, ctechnology_sharing_faction as sharing, cwar_goal_type, equipment_entry, equipment_variant_identity,
     nproject_cprogram_status, nproject_cproject_pool as projects, stored_string::StoredString,
 };
+use engine_native::{cequipment_variant::{mutations, source_mutations}, cpdx_lexer, cproduction_status::design_templates};
 use engine_native_memory::{Memory, cpdx_array::Array, memory::SliceMemory};
 use engine_native_parts::{cair_wing_layout, cideology_group, nproject_cproject_layout, reference_bucket};
 
@@ -266,6 +267,10 @@ pub fn objects<M: Memory>(memory: &M, places: &Places, out: &mut String) {
     let at = |place: usize| places.all[place] as usize;
     let (types, variants, texts) = (&places.all[10..14], &places.all[14..19], &places.all[19..]);
 
+    for m in mutations::MUTATIONS { line!(out, "hook", m.name, m.rva.0, m.receiver as u32, m.witness) }
+    for m in source_mutations::MUTATIONS.iter().chain(source_mutations::ORGANISATIONS) { line!(out, "source hook", m.name, m.rva.0) }
+    for m in design_templates::MUTATIONS { line!(out, "budget hook", m.name, m.rva.0, m.receiver as u32) }
+    line!(out, "hooks", mutations::WRITER_AUDIT_REFUSAL);
     line!(out, "operation kind", coperation::definition(memory, base, at(1)));
     let operation = operations::instance(memory, base, at(0));
     line!(out, "operation", operation.as_ref().map(|found| found.row).map_err(|why| *why));
@@ -331,5 +336,7 @@ pub fn objects<M: Memory>(memory: &M, places: &Places, out: &mut String) {
     for &text in texts {
         string(out, "name", memory, StoredString::read(memory, text as usize));
         string(out, "whole name", memory, StoredString::read_whole(memory, text as usize));
+        if let Some(header) = engine_native_memory::read::<[u8; 32]>(memory, text as usize) { string(out, "copied name", memory, StoredString::from_whole_header(memory, text as usize, header)) }
+        for (len, used, capacity) in [(20, 5, 0), (9_000, 100, 3_000), (5, 9_000, 0), (usize::MAX, 1, 1)] { line!(out, "room", cpdx_lexer::probe_growth_prefix(memory, text as usize, len, used, capacity)) }
     }
 }

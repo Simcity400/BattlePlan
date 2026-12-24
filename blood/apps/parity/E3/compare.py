@@ -3,6 +3,7 @@ game, and over the same memory with changed and missing words.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
     python blood/apps/parity/E3/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--short] [--ship]
+        [--rust PROGRAM] [--built PROGRAM]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder), this one if left out. OUT gets the
@@ -32,6 +33,7 @@ options.add_argument("--short", action="store_true")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--only", choices=["rust", "blood"])
 options.add_argument("--built", type=Path, help="the Blood side, built already")
+options.add_argument("--rust", type=Path, help="the Rust side, built already")
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -42,7 +44,6 @@ def newest(folder, name, hint):
     found = [*folder.glob(f"{name.replace('_', '-')}/*/out/lib{name}-*.rlib")]
     if not found:
         sys.exit(f"{name} is not built: see the head of this file")
-    # Crates built for one program belong together: the ones that the replay tool itself was linked with.
     fitting = [path for path in found if path.stem.split("-")[-1] in hint]
     return max(fitting or found, key=lambda path: path.stat().st_mtime)
 
@@ -84,7 +85,6 @@ def agree():
 
 
 def run(program, side):
-    # An old answer must never stand for a new one.
     (out / f"world.{side}").unlink(missing_ok=True)
     said = subprocess.run([str(program), options.game, options.trace, options.captures, options.seeds, options.rate, str(int(options.short)), (out / f"world.{side}").as_posix()], stderr=subprocess.PIPE)
     (out / f"holes.{side}").write_bytes(said.stderr)
@@ -95,7 +95,7 @@ def run(program, side):
 
 
 if options.only != "blood":
-    run(rust(), "rust")
+    run(options.rust or rust(), "rust")
 if options.only != "rust":
     program = options.built or out / "parity_e3.exe"
     if not options.built:

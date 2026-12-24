@@ -27,6 +27,7 @@ pub trait RegistrationReuse {
 }
 
 /// Keeps nothing.
+@derive(Copy)
 pub struct NoReuse {}
 impl RegistrationReuse for NoReuse {
     fn previous(_own: NoReuse, _handle: u64, _pointer: u64) -> Option<view HeldBase> { .None }

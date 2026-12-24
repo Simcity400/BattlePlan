@@ -10,15 +10,15 @@ priv fn new_collectors() -> Collectors { Collectors { motion: engine.ship.MapMot
 fn Kept.new() -> Kept { Kept { kept: new_collectors(), bare: new_collectors(), ships: Map.new(), power: [engine.ship.NavalPowerCache.new(), engine.ship.NavalPowerCache.new()] } }
 
 fn push_hour(state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
-    push_census(state, mut kept, mut out)
+    let places = push_census(state, mut kept, mut out)
     push_counters(state, hour, mut kept, mut out)
     push_visits(state, mut out)
     push_battles(state, mut out)
     push_navies(state, mut out)
-    push_speeds(state, mut out)
+    push_speeds(state, places, mut out)
 }
 
-priv fn push_census(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+priv fn push_census(state: u64, mut kept: Kept, mut out: str) -> Vec<u32> needs { engine.memory.Game, engine.equipment.PreImages } {
     let fleets: Vec<engine.ship.FleetRow> = []
     let tasks: Vec<engine.ship.TaskForceRow> = []
     let ships: Vec<engine.ship.ShipRow> = []
@@ -41,6 +41,8 @@ priv fn push_census(state: u64, mut kept: Kept, mut out: str) needs { engine.mem
     for row in ships { push_ship(mut out, "ship", row, naming.ship_names, naming.ship_overrides) }
     say(mut out, "visited", seen.len())
     let leaders: Vec<u64> = [row.leader ?? 0 for row in fleets if (row.leader ?? 0) != 0]
+    let places: Vec<u32> = [row.province for row in tasks]
+    places.truncate(40)
 
     fleets.clear()
     tasks.clear()
@@ -58,6 +60,7 @@ priv fn push_census(state: u64, mut kept: Kept, mut out: str) needs { engine.mem
     for row in ships { push_ship(mut out, "plain ship", row, [], []) }
     push_models(seen, mut kept, mut out)
     push_leaders(leaders, mut out)
+    places
 }
 priv fn push_ends(mut out: str, tag: str, walk: engine.ship.FleetCapture) {
     out.push(tag)

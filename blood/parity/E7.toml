@@ -1,0 +1,23 @@
+# What unit E7 is compared by. `python blood/apps/parity/E7/compare.py OUT GAME_FILE TRACE CAPTURES ...` runs both cases.
+# The Rust side needs the crates of trace-replay (branch blood/Z6-recorder), built for release.
+
+[[case]]
+kind = "trace"
+what = "every reader of engine.air at each of 26 hours of a recorded day of the game, and again with one word in some hundreds changed or gone"
+rust = "blood/apps/parity/E7/air.rs"
+blood = "parity_e7 trace GAME_FILE day.trace 26 150 300 OUT"
+
+[[case]]
+kind = "trace"
+what = "the last hour's memory with made-up histories, fights, missions, raids, aces, weather, orders and people in it, each game again with damage"
+rust = "blood/apps/parity/E7/air.rs, blood/apps/parity/E7/grafts.rs"
+blood = "parity_e7 made GAME_FILE day.trace 1 30 20 100 GRAFTS OUT"
+
+[[case]]
+kind = "vectors"
+what = "the places in the game that only hooks use: orders, loss writer, histories, replacements, score multipliers"
+rust = "the lines `place` of the first case"
+blood = "the lines `place` of the first case"
+
+# The recorded day is of August 1939, in peace: 408 wings, one ace, one volunteer force, bases, figures, launch sites and the
+# score of every country, but no air history, fight, mission, raid or order. Only the made-up memory reaches what is read of those.

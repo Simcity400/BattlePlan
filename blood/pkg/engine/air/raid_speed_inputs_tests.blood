@@ -77,6 +77,7 @@ priv fn flying_game() -> Made {
 }
 
 /// Sees that nobody writes to designs.
+@derive(Copy)
 priv struct Watcher {}
 impl engine.equipment.StatWitness for Watcher { fn quiet(_own: Watcher) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.QuietToken.new(1, 7) } }
 

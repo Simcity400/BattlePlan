@@ -409,7 +409,7 @@ priv fn add_officer(officer: u64, mut total: Terms, mut memo: EtaMemo) needs { e
     let reference = eta_field(the<TaskForceMission>(commander), TaskForceMission.COMMANDER_CHARACTER)?
     let .Some(character) = memo.references.resolve(reference)? else { return }
     check_eta(character, engine.equipment.Character.VTABLE_RVA)?
-    if eta_field(the<engine.equipment.Character>(character), engine.equipment.Character.TYPE)? != reference { fail engine.memory.Refused { why: "fresh task-force commander character mismatch" } }
+    if eta_field(the<engine.equipment.Character>(character), CHARACTER_HANDLE)? != reference { fail engine.memory.Refused { why: "fresh task-force commander character mismatch" } }
     let leader = eta_field(the<TaskForceMission>(character), TaskForceMission.CHARACTER_UNIT_LEADER)?
     if leader == 0 {
         let named = eta_field(the<TaskForceMission>(character), TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE)?

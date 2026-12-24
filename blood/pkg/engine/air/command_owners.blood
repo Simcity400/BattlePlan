@@ -3,6 +3,7 @@
 namespace engine.air
 
 /// A kind of building as the game's list has it.
+@derive(Copy)
 priv struct CommandBuilding { index: u32, ordinal: u32, pointer: u64, is_enabled: bool }
 
 /// The game's kinds of buildings, read once. A command is not followed when they changed since.
