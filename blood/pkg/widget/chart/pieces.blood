@@ -22,7 +22,7 @@ pub fn TimeChart.trace(c: TimeChart, line: u64, scale: Scale) -> Trace { trace_o
 priv fn trace_of(history: value.series.History, scale: Scale) -> Trace { Trace { history, scale } }
 pub fn Trace.bucket(t: Trace, shift: u32, at: u64) -> value.series.Summary needs { sys.maths.C } { t.scale.summary(t.history.bucket(shift, at)) }
 /// The step below which nothing is known of these hours; 0 where every hour is.
-priv fn Trace.floor(t: Trace, at: u64, shift: u32) -> u32 { if t.history.window() is .Some(window) { if at << shift.to_u64() < window.end() { return window.shift() } }; 0 }
+priv fn trace_floor(t: Trace, at: u64, shift: u32) -> u32 { if t.history.window() is .Some(window) { if at << shift.to_u64() < window.end() { return window.shift() } }; 0 }
 /// The hours from `from` to `until`. Of hours known as summaries only, whole steps count.
 pub fn Trace.range(t: Trace, from: u64, until: u64) -> value.series.Summary needs { sys.maths.C } {
     if t.history.window() is .Some(window) { if from < window.end() && from < until {
@@ -37,7 +37,7 @@ pub fn Trace.range(t: Trace, from: u64, until: u64) -> value.series.Summary need
 }
 /// The same, hour by hour: on the scale of a logarithm an hour without a point breaks the line and not all of the stretch.
 priv fn Trace.hours(t: Trace, from: u64, until: u64) -> value.series.Summary needs { sys.maths.C } {
-    if t.scale is .Linear || t.floor(from, 0) > 0 { return t.range(from, until) }
+    if t.scale is .Linear || trace_floor(t, from, 0) > 0 { return t.range(from, until) }
     let sum = value.series.Summary.EMPTY
     t.history.runs(from, until, { run => sum = sum.then(t.scale.summary(value.series.Summary.held(run.reading))) })
     sum
@@ -59,7 +59,7 @@ pub fn split(t: Trace, shift: u32, b: u64, sum: value.series.Summary, head: f32,
     if sum.is_empty() { return }
     let piece = Piece { x: centre_of(b, shift, head), low: b << shift.to_u64(), high: (b + 1) << shift.to_u64(), sum }
     if shift == 0 || !is_uneven(sum, false) { out.push(piece); return }
-    if shift <= t.floor(b, shift) {
+    if shift <= trace_floor(t, b, shift) {
         piece.sum.flags |= value.series.BREAK_BEFORE | value.series.BREAK_AFTER
         out.push(piece)
         return

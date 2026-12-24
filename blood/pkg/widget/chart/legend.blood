@@ -1,0 +1,161 @@
+/// The legend of a chart: which lines it names, and what else its entries say.
+namespace widget.chart
+
+priv struct LegendWish { form: Form, window: (f32, f32), in_view: bool, is_compact: bool, is_narrow: bool, has_labels: bool, is_page: bool, within: Within, label_count: u64 }
+/// `side`: how wide it is where it stands beside the plot. `names_all`: it names every line, so that labels need not. `listed`: the
+/// lines it was made for, `names` the places of its first entries.
+priv struct ChartLegend { placed: widget.core.LegendAt, side: f32, entries: Vec<widget.core.LegendEntry>, names: Vec<ChartPlace>, height: f32, is_folded: bool, names_all: bool, listed: Vec<u64>, readings: Vec<Reading> }
+
+priv fn has_icon_of(line: ChartLine) -> bool { if line.art is .Some(art) { !art.is_flag() } else { false } }
+/// What tells a line and the one it is compared with apart, when all of a kind have it behind the same dot in their names.
+priv fn shared_end(c: TimeChart, second: bool) -> Option<str> {
+    let found: Option<str> = .None
+    for i in 0..c.lines.len() {
+        let role = c.lines[i].role
+        if role is .Tail | .Part || (role is .Comparison | .Ceiling) != second { continue }
+        let words = line_words(c, i)
+        let .Ok(at) = try words.rfind(" · ") else { return .None }
+        let end = "${words[at + 4..]}"
+        if found is .Some(own) { if own != end { return .None } } else { found = .Some(end) }
+    }
+    found
+}
+priv fn stroke_entries(c: TimeChart, cx: widget.core.Cx) -> Vec<widget.core.LegendEntry> {
+    let .Some(dashed) = shared_end(c, true) else { return [] }
+    let st = cx.styles.time_chart
+    let ink = cx.ink(cx.styles.legend.ink)
+    let out: Vec<widget.core.LegendEntry> = []
+    if shared_end(c, false) is .Some(solid) { out.push(widget.core.LegendEntry { pattern: .Stroke, ..widget.core.LegendEntry.of(solid, ink) }) }
+    out.push(widget.core.LegendEntry { dash: .Some((st.paired_dash, st.paired_gap)), ..widget.core.LegendEntry.of(dashed, ink) })
+    out
+}
+/// Whether the line ends before the window does.
+priv fn ends_early(c: TimeChart, line: u64, wish: LegendWish) -> bool needs { sys.maths.C } { !(c.lines[line].role is .Tail) && is_seen_in(c, line, wish.form, wish.window) && !is_seen_in(c, line, wish.form, (wish.window.1, wish.window.1)) }
+/// Whether there is something of the line that an entry could name.
+priv fn is_nameable(c: TimeChart, line: u64, wish: LegendWish) -> bool needs { sys.maths.C } {
+    let own = c.lines[line]
+    if own.role is .Part || line_words(c, line).is_empty() { return false }
+    if own.role is .Ceiling || c.is_hidden(line) { return true }
+    if wish.form is .Lines { let is_flag = if own.art is .Some(art) { art.is_flag() } else { false }; if !is_flag || is_followed(c, line) { return true } }
+    is_drawn_in(c, line, wish.window)
+}
+
+priv fn chart_legend(given: ChartGiven, state: ChartState, keys: [u64], paints: Paints, body: draw.marks.Rect, wish: LegendWish, cx: widget.core.Cx) -> ChartLegend needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let c = given.now
+    let st = cx.styles.time_chart
+    let spec = c.spec
+    let placed: widget.core.LegendAt = if spec.placed is .Side && !widget.core.is_wide(body, cx) { .Top } else { spec.placed }
+    let out = ChartLegend { placed, side: 0.0, entries: [], names: [], height: 0.0, is_folded: false, names_all: false, listed: [], readings: [] }
+    if placed is .Side {
+        let named = [widget.core.LegendEntry.of(line_words(c, line), draw.marks.Rgba.TRANSPARENT) for line in 0..c.lines.len() if !(c.lines[line].role is .Tail)]
+        out.side = widget.core.legend_side_width(named, cx).min(body.width())
+    }
+    let are_strokes_named = spec.end_labels && wish.in_view && spec.months is .None && wish.is_page && wish.label_count.to_f32() * (st.end_label_height + st.end_label_gap) <= body.height()
+    let strokes: Vec<widget.core.LegendEntry> = if paints.is_paired && !are_strokes_named { stroke_entries(c, cx) } else { [] }
+    let (nameable, hidden_any, early_any): (Vec<u64>, bool, bool) = ([], false, false)
+    for line in 0..c.lines.len() {
+        if is_nameable(c, line, wish) { nameable.push(line) }
+        if c.is_hidden(line) { hidden_any = true }
+    }
+    if wish.is_page && wish.form is .Lines { for line in keys { if !early_any && ends_early(c, line, wish) { early_any = true } } }
+    let has_several = nameable.len() > 1
+    let names_series = spec.legend && (has_several || spec.months is .None) || !wish.has_labels && has_several || hidden_any || early_any
+    out.names_all = names_series && (spec.legend || !wish.has_labels)
+    if wish.within.is_under || !(names_series || !strokes.is_empty()) { return out }
+    if names_series { for line in nameable { if spec.legend || !wish.has_labels || c.is_hidden(line) || ends_early(c, line, wish) { out.listed.push(line) } } }
+    fill_legend(c, state, paints, body, wish, strokes, mut out, cx)
+    let has_icons = out.listed.any({ line => has_icon_of(c.lines[line]) })
+    if state.is_expanded && !wish.is_compact && body.height() >= cx.styles.frame.tile_height && wish.in_view && wish.form is .Lines && spec.months is .None && !(placed is .Side) && has_icons && !out.is_folded {
+        out.readings = entry_readings(c, out.entries, body.width(), cx)
+        if !out.readings.is_empty() { out.height = cx.letters(.BodyStrong).line_height + cx.letters(.FigureTotal).line_height + st.plot_pad_top }
+    }
+    out
+}
+priv fn fill_legend(c: TimeChart, state: ChartState, paints: Paints, body: draw.marks.Rect, wish: LegendWish, strokes: [widget.core.LegendEntry], mut out: ChartLegend, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let spec = c.spec
+    let shares: Vec<(u64, str)> = if wish.is_compact && wish.form is .Share { c.share_texts() } else { [] }
+    let entries: Vec<widget.core.LegendEntry> = []
+    for line in out.listed {
+        let own = c.lines[line]
+        if own.role is .Tail { continue }
+        let name = widget.family.name_text(own.name).drawn
+        let dash = paints_dash(paints, line, st)
+        let entry = widget.core.LegendEntry { dash, pattern: if paints.is_paired && dash is .None { .Stroke } else { .Solid }, id: .Some(own.key.text.clone()), hidden: c.is_hidden(line), art: own.art.clone(), ..widget.core.LegendEntry.of(name, paints.line(line).colour(cx.tokens)) }
+        if level_now(c, line) is .Some(y) { entry.size = .Some(y.abs().to_f64().max(2.2250738585072014e-308)) }
+        if wish.is_compact && (!(wish.form is .Share) || !entry.hidden) { if c.answer(line, c.hour()) is .Some(.At { figure, .. }) {
+            if (try value.format.format_value(figure, spec.format, value.format.Options { compact: true })) is .Ok(text) { if !text.drawn.is_empty() {
+                let reading = text.drawn.clone()
+                for share in shares { if share.0 == line { reading = share.1.clone() } }
+                let has_flag = if own.art is .Some(art) { art.is_flag() && art.why_missing() is .None } else { false }
+                if has_flag { entry.flag_name = .Some(name); entry.label = reading } else { entry.label = "$name $reading" }
+            } }
+        } }
+        entries.push(entry)
+    }
+    let count = entries.len()
+    if count == 0 && strokes.is_empty() { return }
+    if wish.is_compact && spec.headline is .Some(_) { entries.sort_by({ a, b => game.number.total_cmp(b.size ?? 0.0, a.size ?? 0.0) }) }
+    let row = cx.styles.legend.row_height
+    let is_side = out.placed is .Side
+    let space = (if is_side { out.side } else { body.width() }, body.height())
+    let fold = space
+    if !strokes.is_empty() {
+        if is_side { fold.1 = space.1 - row * strokes.len().to_f32() } else {
+            // Rust adds up from -0.
+            let taken: f32 = -0.0
+            for rect in widget.core.legend_places(strokes, draw.marks.Rect.of(0.0, 0.0, std.f32.MAX, row), .None, .Top, cx) { taken += rect.width() + cx.styles.legend.entry_gap }
+            fold.0 = space.0 - taken
+        }
+    }
+    let lines = widget.core.legend_lines(out.placed, fold.1, cx)
+    let most: Option<u64> = if spec.months is .Some(_) && wish.is_narrow { .Some(std.num.max(st.month_legend_narrow_count.to_u64(), 1)) } else { .None }
+    out.entries = widget.core.legend_fold(entries, fold.0, widget.core.Fold { lines, open: state.is_legend_open }, most, .None, out.placed, cx)
+    for entry in mut out.entries { entry.size = .None }
+    let has_more = if out.entries.is_empty() { false } else { out.entries[out.entries.len() - 1].id == .Some(widget.core.MORE_ID.clone()) }
+    let shown = if has_more { out.entries.len() - 1 } else { count }
+    out.is_folded = shown < count
+    for i in 0..std.num.min(shown, out.entries.len()) { if out.entries[i].id is .Some(id) { out.names.push(.Legend(id.clone())) } }
+    if has_more { out.names.push(.LegendMore) }
+    for entry in strokes { out.entries.push(entry.clone()) }
+    let cap = if state.is_legend_open { std.num.max((space.1 / row).floor().to_u64(), 1) } else { widget.core.legend_room(lines, out.placed, cx) + (if is_side { strokes.len() } else { 0 }) }
+    out.height = std.num.min(widget.core.legend_rows(out.entries, space.0, .None, out.placed, cx).len(), cap).to_f32() * row
+}
+/// Every entry with its figure in large letters below its name; nothing where not all have one or not all have room.
+priv fn entry_readings(c: TimeChart, entries: [widget.core.LegendEntry], room: f32, cx: widget.core.Cx) -> Vec<Reading> needs { draw.text.Measure, value.missing.Met } {
+    let l = cx.styles.legend
+    let left = room
+    let out: Vec<Reading> = []
+    for entry in entries {
+        let .Some(id) = entry.id else { return [] }
+        let has_icon = if entry.art is .Some(art) { !art.is_flag() } else { false }
+        if !has_icon || entry.dash is .Some(_) || entry.clipped { return [] }
+        let .Some(line) = c.position(value.RowKey.of(id)) else { return [] }
+        let .Some(said) = c.said_last(line) else { return [] }
+        if said.text.drawn.is_empty() { return [] }
+        let name = cx.shape(entry.label, .BodyStrong, .None)
+        let figure = cx.shape(said.text.drawn, .FigureTotal, .None)
+        let width = cx.styles.table.media_art_w + l.swatch_gap + name.width.max(figure.width).ceil()
+        if width > left { return [] }
+        left -= width + l.entry_gap + l.entry_gap
+        out.push(Reading { name, figure, width })
+    }
+    out
+}
+/// The legend in its box. The readings go to the layout.
+priv fn place_legend(move legend: ChartLegend, rect: draw.marks.Rect, mut readings: Vec<Reading>, cx: widget.core.Cx) -> LegendPlace needs { draw.text.Measure, draw.icons.Atlas } {
+    let places: Vec<(ChartPlace, draw.marks.Rect)> = []
+    readings = std.mem.replace(mut legend.readings, [])
+    if readings.is_empty() {
+        let all = widget.core.legend_places(legend.entries, rect, .None, legend.placed, cx)
+        for i in 0..std.num.min(legend.names.len(), all.len()) { places.push((legend.names[i].clone(), all[i])) }
+    } else {
+        let x = rect.x0
+        for i in 0..std.num.min(legend.names.len(), readings.len()) {
+            let own = draw.marks.Rect.from_size(x, rect.y0, readings[i].width, rect.height())
+            x = own.x1 + cx.styles.legend.entry_gap + cx.styles.legend.entry_gap
+            places.push((legend.names[i].clone(), own))
+        }
+    }
+    LegendPlace { rect, entries: legend.entries.clone(), places, is_folded: legend.is_folded }
+}

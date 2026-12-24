@@ -134,4 +134,4 @@ pub fn Paints.of(c: TimeChart, cx: widget.core.Cx) -> Paints needs { value.missi
     Paints { lines, parts: part_book.deal(parts, cx.tokens), is_paired }
 }
 pub fn Paints.line(paints: Paints, line: u64) -> widget.core.Swatch { paints.lines[line] }
-priv fn Paints.dash(paints: Paints, line: u64, st: draw.style.TimeChartStyle) -> Option<(f32, f32)> { if paints.lines[line] is .Legend(_, .Dashed) { .Some((st.paired_dash, st.paired_gap)) } else { .None } }
+priv fn paints_dash(paints: Paints, line: u64, st: draw.style.TimeChartStyle) -> Option<(f32, f32)> { if paints.lines[line] is .Legend(_, .Dashed) { .Some((st.paired_dash, st.paired_gap)) } else { .None } }
