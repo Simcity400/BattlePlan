@@ -38,6 +38,7 @@ priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
 priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }
 
 /// The place in INPUT.
+@derive(Copy)
 priv struct Input { bytes: view Vec<u8>, at: u64 }
 priv fn Input.number(mut input: Input) -> u64 {
     input.at += 8

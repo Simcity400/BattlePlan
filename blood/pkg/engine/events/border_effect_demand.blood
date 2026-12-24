@@ -228,6 +228,7 @@ fn is_name_there(name: engine.memory.Part, wanted: [u8]) -> bool needs { engine.
     }
     compared.is_same ?? true
 }
+@derive(Copy)
 priv struct NameComparison { at: u64, is_same: Option<bool> }
 priv fn NameComparison.go_on(mut compared: NameComparison, piece: [u8], wanted: [u8]) fails { engine.memory.Refused } {
     for one in piece {

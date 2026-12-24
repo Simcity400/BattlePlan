@@ -50,6 +50,7 @@ pub struct DecisionStatusRow {
 pub struct RandomItemRow { pub country: u32, pub ordinal: u32, pub token_start: u64, pub token_len: u64, pub count: i32, pub target: i32 }
 
 /// Whose texts are wanted: decisions against somebody whose names an effect of a border conflict removes.
+@derive(Copy)
 priv struct WantedTexts { demand: view BorderEffectDemand, game_state: u64 }
 
 /// Reads the decisions of the country at `country`. The lengths of its lists are there as soon as all of them make sense,
@@ -153,13 +154,7 @@ priv struct DecisionSeeds { status: engine.memory.Object<DecisionStatus>, items:
 
 /// The number for the text of a decision, if that text is wanted and has one.
 priv fn wanted_seed(wanted: WantedTexts, row: DecisionStatusRow, definition: u64, token: [u8], mut seeds: DecisionSeeds) -> Option<Option<i32>> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let is_wanted = false
-    for name in wanted.demand.names {
-        if is_same_name(name.of(wanted.demand.bytes), token)? {
-            is_wanted = true
-            break
-        }
-    }
+    let is_wanted = for name in wanted.demand.names { if is_same_name(name.of(wanted.demand.bytes), token)? { break true } } else { false }
     if !is_wanted { return .None }
     let is_fixed = object<Decision>(definition).expect(Decision.FIXED_RANDOM_SEED, "decision fixed-random-seed flag unreadable")?
     if is_fixed != 0 { return .None }
