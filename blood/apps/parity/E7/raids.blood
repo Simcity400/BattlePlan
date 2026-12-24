@@ -39,8 +39,8 @@ fn push_raids(state: u64, mut out: str) needs { engine.memory.Game } {
     let quiet_speeds: Vec<i64> = []
     let quiet = try engine.air.RaidSpeedInputs.walk(state, other_memo, mut quiet_rows, mut quiet_speeds, Quiet {})
     push_raid_speeds(quiet, quiet_rows, quiet_speeds, mut out)
-    let ends: [Option<i32>; 5] = [.None, .Some(0), .Some(-1), .Some(100), .Some(40)]
-    for hour in [0i32, 100] {
+    let ends: [Option<i32>; 8] = [.None, .Some(0), .Some(-1), .Some(100), .Some(40), .Some(98), .Some(99), .Some(std.i32.MIN)]
+    for hour in [0i32, 100, std.i32.MIN] {
         for end in ends { for phase in -1i32..6 { for outcome in -1i32..6 { say(mut out, "raid lives", engine.air.RaidSpeedInputs.live(phase, outcome, end, hour)) } } }
     }
 

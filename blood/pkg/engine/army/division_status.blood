@@ -151,6 +151,9 @@ priv fn attrition_flags(key: u32) -> u32 needs { engine.memory.Game } fails { en
 
 /// The rows of a stretch of divisions. A part is kept from hour to hour: it remembers which divisions have orders.
 pub struct StatusPart {
+    /// The places of the divisions that were asked for last.
+    priv first: u64
+    priv end: u64
     priv rows: Vec<StatusRow>
     priv origins: Vec<UnitSupplyInputsOrigin>
     priv failure: Option<str>
@@ -159,7 +162,7 @@ pub struct StatusPart {
     priv orders: MembershipCache
 }
 
-pub fn StatusPart.new() -> StatusPart { StatusPart { rows: [], origins: [], failure: .None, organisation_refused: 0, orders: MembershipCache.new() } }
+pub fn StatusPart.new() -> StatusPart { StatusPart { first: 0, end: 0, rows: [], origins: [], failure: .None, organisation_refused: 0, orders: MembershipCache.new() } }
 pub fn StatusPart.fail(mut part: StatusPart, why: str) {
     part.failure = .Some(why.clone())
     part.organisation_refused = 0
@@ -170,6 +173,8 @@ pub fn StatusPart.fail(mut part: StatusPart, why: str) {
 pub fn StatusPart.capture(
     mut part: StatusPart, state: u64, seeds: [DivisionSeed], first: u64, end: u64, plan: StatusPlan, experience: [Option<i64>], wants_supply: Option<[bool]>
 ) needs { engine.memory.Game, MembershipSignals } {
+    part.first = first
+    part.end = end
     part.rows.clear()
     part.origins.clear()
     part.failure = .None
@@ -286,6 +291,8 @@ pub fn DivisionStatus.join(plan: StatusPlan, parts: [StatusPart]) -> DivisionSta
     let status = DivisionStatus { rows: [], origins: [], sums: [unit.maxima.pointer for unit in plan.units], places: Map.new() }
     for part in parts {
         if part.failure is .Some(why) { return refused(why)? }
+        if part.first != status.rows.len() { return refused("division status part range invalid")? }
+        if part.rows.len() != part.end - part.first { return refused("division status part length invalid")? }
         let shift = status.origins.len()
         for row in part.rows {
             status.places.insert(row.division, status.rows.len())

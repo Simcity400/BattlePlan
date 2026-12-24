@@ -590,7 +590,7 @@ fn raids<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         all(out, "raid speed", walk.outcome, &rows);
         for row in &rows[..len(walk.outcome)] { line!(out, "raid speed key", row.key()); for one in &speeds[row.transport_start..row.transport_start + row.transport_len] { line!(out, "raid transport", one) } }
     }
-    for hour in [0, 100] { for end in [None, Some(0), Some(-1), Some(100), Some(40)] { for phase in -1..6 { for outcome in -1..6 { line!(out, "raid lives", speed::live(phase, outcome, end, hour)) } } } }
+    for hour in [0, 100, i32::MIN] { for end in [None, Some(0), Some(-1), Some(100), Some(40), Some(98), Some(99), Some(i32::MIN)] { for phase in -1..6 { for outcome in -1..6 { line!(out, "raid lives", speed::live(phase, outcome, end, hour)) } } } }
 
     let (mut rows, mut variants, mut amounts, mut tokens, mut archetypes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let walk = raid_equipment::walk(memory, base, state, &mut rows, raid_equipment::Arenas { variants: &mut variants, amounts: &mut amounts, archetype_tokens: &mut tokens, archetype_amounts: &mut archetypes });

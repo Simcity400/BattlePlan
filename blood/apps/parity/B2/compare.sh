@@ -3,6 +3,8 @@ set -u
 out=$1 ours=$2 kind=$3; shift 3
 rust="$out/${kind/files/tables}"; [ -x "$rust" ] || rust="$rust.exe"
 failed=0 lines=0 files=; [ "$kind" = files ] && files=1
+# damaged.py holds two of its files while this script runs again.
+[ -n "$files" ] && [ -z "${HELD:-}" ] && HELD=1 exec python "$(dirname "$0")/damaged.py" "$out/damaged" "$1" "$BASH" "$0" "$out" "$ours" files "$1"
 if [ "$kind" = synthetic ]; then
     mkdir -p "$out/made-rust" "$out/made-ours"
     TMP="$out/made-rust" TEMP="$out/made-rust" "$rust" > "$out/synthetic.rust.txt"
@@ -15,7 +17,7 @@ fi
 for game in "$@"; do
     name=$(basename "$game")
     if [ "$kind" = sites ]; then inputs=("$out/keys.txt" "$out/plan.txt" "$game/hoi4.exe")
-    elif [ "$kind" = files ]; then readarray -t inputs < <(python "$(dirname "$0")/damaged.py" "$out/damaged" "$game" | tr -d '\r')
+    elif [ "$kind" = files ]; then inputs=("$out"/damaged/*)
     else inputs=("$out/plan-$name.txt" "$game"); [ -s "${inputs[0]}" ] || "$rust" plan "$game" > "${inputs[0]}"; fi
     nice -n 10 "$rust" ${files:+files} "${inputs[@]}" > "$out/$kind-$name.rust.txt" 2> "$out/$kind-$name.rust.err" &
     nice -n 10 "$ours" "$kind" "${inputs[@]}" > "$out/$kind-$name.ours.txt" 2> "$out/$kind-$name.ours.err"; code=$?

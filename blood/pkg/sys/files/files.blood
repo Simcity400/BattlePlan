@@ -1,0 +1,22 @@
+/// Why the system refuses a file, for people to read. `std.sys.IoError` keeps only a kind, and one kind stands for
+/// several of Windows' numbers.
+namespace sys.files
+
+pub shareable extern service Native {
+    /// Opens a file and reads it to its end. The system's number for what fails first, or 0.
+    fn refusal(path: [u8]) -> u32 = "sys_file_refusal"
+    /// The system's words for a number, in the user's language. Answers how many bytes they take.
+    fn words(code: u32, mut to: [u8]) -> u64 = "sys_error_words"
+}
+
+/// As Rust prints an `io::Error` of the system.
+pub fn system_words(code: u32) -> str needs { Native } {
+    let bytes = [0u8; 4096]
+    let count = Native.words(code, mut bytes)
+    "${std.text.from_utf8_lossy(bytes[..count])} (os error ${code.to_i32()})"
+}
+/// Why this file can't be read, or nothing if it can be by now.
+pub fn why_unreadable(path: str) -> Option<str> needs { Native } {
+    let code = Native.refusal(path)
+    if code == 0 { .None } else { .Some(system_words(code)) }
+}

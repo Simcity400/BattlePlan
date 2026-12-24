@@ -215,6 +215,29 @@ test "organisation: what the task force has in common is kept, and every ship is
     assert abroad.is_ok() && most_with(made, mut memo) == abroad && memo.country_terms() == .Some((country, NOTHING))
 }
 
+test "organisation: attached officers make critical hits matter more" {
+    let made = supported()
+    for i in 0u64..4 { made.put_modifiers(0x1a000 + i * 0x200 + 0xe0, 0x1a000 + i * 0x200 + 0x100, [(ORG, 3), (FACTOR, 4), (HITS, 12_500), (ALL, 5)]) }
+    made.put_list(LISTED_HITS, 0x6300, 1)
+    made.put_u64(0x6300, 0x7400)
+    made.put_i32(0x6308, 2)
+    made.put_modifiers(0x7400 + 0x98, 0x6400, [(ORG, 10_000), (HITS, 5_000)])
+    // Two hits of 10,000 count 1 + 4 * 0.125 + 2 * 0.05 times: 100,000 + 32,000 + 12.
+    assert most(made) == .Ok(13_175_263) && 13_175_263 == Ship.organisation_maximum(10_000_000, [132_012, 10_016, 20_020])
+}
+
+test "organisation: of several broken sources the one that the game's sum needs first gives the reason" {
+    let made = supported()
+    made.put_u32(T + TaskForce.INFLUENCES.offset + 12, 5)
+    assert is_refused(most(made), NO_ORGANISATION_LIST)
+    made.put_u64(T + TaskForce.DOCTRINES.offset, 0)
+    assert is_refused(most(made), "ship organisation doctrine head invalid")
+    made.put_u64(S + Ship.EXPERIENCE_OBJECT.original, 0)
+    assert is_refused(most(made), ORGANISATION.withheld)
+    made.put_u64(T, 1)
+    assert is_refused(most(made), ORGANISATION.mismatch)
+}
+
 test "organisation: what is held of a ship stands when its task force moved on" {
     for factor in [100_000i64, 25_000, -1, std.i64.MIN, std.i64.MAX] {
         let made = in_weather()

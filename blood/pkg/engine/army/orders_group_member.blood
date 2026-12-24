@@ -38,11 +38,18 @@ pub struct MembershipCache { priv entries: Map<u64, MembershipEntry>, priv quiet
 
 @derive(Copy, Eq)
 priv struct Stamp { first: u64, second: u64 }
-/// `stamps` are those of the division's army and of the army group above it.
+/// Whose answer it is. `is_army` says that the army was found to be one when its commander was looked up.
+@derive(Copy, Eq)
+priv struct MembershipKey { member: u64, group: u64, is_army: bool }
+/// `parent` is the army group above the division's army, and `stamps` are those of both. An answer stands only with them.
 @derive(Copy)
-priv struct MembershipEntry { member: u64, group: u64, parent: u64, has_order: bool, stamps: Option<GroupStamps> }
+priv struct MembershipEntry { key: MembershipKey, parent: u64, has_order: bool, stamps: Option<GroupStamps> }
 @derive(Copy, Eq)
 priv struct GroupStamps { own: Stamp, above: Option<Stamp> }
+/// What a pass knows of a division before it reads anything: the answer of an earlier pass if it still stands, or else the
+/// stamps from before the reading.
+@derive(Copy)
+priv struct MembershipStart { held: Option<MembershipEntry>, stands: bool, before: Option<GroupStamps> }
 
 pub fn MembershipCache.new() -> MembershipCache { MembershipCache { entries: Map.new(), quiet: .None } }
 
@@ -54,46 +61,67 @@ priv fn stamps_of(group: u64, parent: u64) -> Option<GroupStamps> needs { Member
     if above.is_none() { .None } else { .Some(GroupStamps { own, above }) }
 }
 
+priv fn key_of(seed: DivisionSeed) -> MembershipKey {
+    MembershipKey {
+        member: seed.pointer.wrapping_add(OrdersGroupMember.HOST_OFFSET.offset)
+        group: seed.orders_group ?? 0
+        is_army: if seed.selected is .Some(selected) { selected.is_army } else { false }
+    }
+}
+/// While the common stamp `is_quiet`, nobody's own stamps are looked at.
+priv fn MembershipCache.start(cache: MembershipCache, seed: DivisionSeed, is_quiet: bool) -> MembershipStart needs { MembershipSignals } {
+    let held = cache.entries.lookup(seed.division)
+    let .Some(entry) = held else { return MembershipStart { held, stands: false, before: .None } }
+    let key = key_of(seed)
+    let is_known = entry.stamps.is_some() && entry.key == key
+    if is_known && is_quiet { return MembershipStart { held, stands: true, before: .None } }
+    let before = stamps_of(key.group, entry.parent)
+    MembershipStart { held, stands: is_known && before == entry.stamps, before }
+}
+
 /// Whether each division has an order, itself or through the army group above its army. `cache` spares reading what no
 /// signal has touched.
 pub fn MembershipCache.has_orders(mut cache: MembershipCache, seeds: [DivisionSeed]) -> Vec<Result<bool, engine.memory.Refused>> needs { engine.memory.Game, MembershipSignals } {
     MembershipSignals.prepare(seeds.len())
     loop {
-        let before = stamp(MembershipSignals.quiet())
-        let is_quiet = before.is_some() && before == cache.quiet
+        let quiet = stamp(MembershipSignals.quiet())
+        let is_quiet = quiet.is_some() && quiet == cache.quiet
+        // What is read of an army answers all its divisions. So the stamps of all are taken before anything is read, and
+        // again behind the last reading: a change in between then shows for each of them.
+        let starts: Vec<MembershipStart> = []
+        for seed in seeds { starts.push(cache.start(seed, is_quiet)) }
         let searches = OrderSearches.new()
+        let found: Vec<Option<Result<OrderFound, engine.memory.Refused>>> = []
+        for i in 0..seeds.len() {
+            let key = key_of(seeds[i])
+            found.push(if starts[i].stands { .None } else { .Some(try searches.find(key.group, key.member, MEMBERSHIP)) })
+        }
         let next: Map<u64, MembershipEntry> = Map.new()
         let answers: Vec<Result<bool, engine.memory.Refused>> = []
-        let trusted_quiet = false
-        for seed in seeds {
-            let member = seed.pointer.wrapping_add(OrdersGroupMember.HOST_OFFSET.offset)
-            let group = seed.orders_group ?? 0
-            let held = cache.entries.lookup(seed.division)
-            let entry = held ?? MembershipEntry { member, group, parent: 0, has_order: false, stamps: .None }
-            let is_same = held.is_some() && entry.member == member && entry.group == group
-            let now: Option<GroupStamps> = if is_same && !(is_quiet && entry.stamps.is_some()) { stamps_of(group, entry.parent) } else { .None }
-            if is_same && entry.stamps.is_some() && (is_quiet || now == entry.stamps) {
-                if is_quiet { trusted_quiet = true }
-                answers.push(.Ok(entry.has_order))
-                next.insert(seed.division, entry)
-                continue
-            }
-            let read = try searches.find(group, member, MEMBERSHIP)
-            match read {
-                .Ok(found) => {
-                    // What was read stands from now on if the stamps before the reading are those behind it.
-                    let after = stamps_of(group, found.parent)
-                    let stands = is_same && now.is_some() && entry.parent == found.parent && now == after
-                    next.insert(seed.division, MembershipEntry { member, group, parent: found.parent, has_order: found.order != 0, stamps: if stands { after } else { .None } })
-                    answers.push(.Ok(found.order != 0))
+        for i in 0..seeds.len() {
+            let start = starts[i]
+            match found[i] {
+                .Some(.Ok(order)) => {
+                    let key = key_of(seeds[i])
+                    let has_order = order.order != 0
+                    let is_same = start.before.is_some() && stamps_of(key.group, order.parent) == start.before
+                    next.insert(seeds[i].division, MembershipEntry { key, parent: order.parent, has_order, stamps: if is_same { start.before } else { .None } })
+                    answers.push(.Ok(has_order))
                 }
-                .Err(refusal) => answers.push(.Err(refusal))
+                .Some(.Err(refusal)) => {
+                    if start.held is .Some(entry) { next.insert(seeds[i].division, MembershipEntry { stamps: .None, ..entry }) }
+                    answers.push(.Err(refusal.clone()))
+                }
+                .None => if start.held is .Some(entry) {
+                    next.insert(seeds[i].division, entry)
+                    answers.push(.Ok(entry.has_order))
+                }
             }
         }
         cache.entries = move next
-        let after = stamp(MembershipSignals.quiet())
-        cache.quiet = if before.is_some() && after == before { after } else { .None }
-        // The game changed an order while the common stamp stood for all of them: look at each again.
-        if cache.quiet.is_some() || !trusted_quiet { return answers }
+        cache.quiet = if quiet.is_some() && stamp(MembershipSignals.quiet()) == quiet { quiet } else { .None }
+        // The game changed an order while the common stamp stood for some of them: look at each again.
+        let is_doubtful = is_quiet && cache.quiet.is_none() && starts.any { start => start.stands }
+        if !is_doubtful { return answers }
     }
 }

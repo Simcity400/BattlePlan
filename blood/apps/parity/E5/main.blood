@@ -56,7 +56,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
             provide { Damaged(0, rate, holes[done], nothing), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                 out.push(if exe.sites.Sites.is_postern_1_20_2() { "hour ${step.hour}\nupdated 1\n" } else { "hour ${step.hour}\nupdated 0\n" })
-                push_hour(state, step.hour, mut kept, mut out)
+                push_hour(state, step.hour, false, mut kept, mut out)
             }
             done += 1
             if done < captures { continue }
@@ -66,14 +66,14 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             for seed in 1..=seeds {
                 out.push("seed $seed\n")
                 provide { Damaged(seed, rate, none, nothing), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                    push_hour(state, step.hour, mut kept, mut out)
+                    push_hour(state, step.hour, true, mut kept, mut out)
                 }
             }
             for i in 0..grafts.len() {
                 for seed in 0..=seeds {
                     out.push(if seed == 0 { "graft ${i + 1}\n" } else { "seed ${(i + 1) * 1000 + seed}\n" })
                     provide { Damaged(seed, rate, none, grafts[i]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                        push_hour(state, step.hour, mut kept, mut out)
+                        push_hour(state, step.hour, seed != 0, mut kept, mut out)
                     }
                 }
             }
