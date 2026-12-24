@@ -1,0 +1,128 @@
+/// The steps in which an image is told, and the two simple ways to find them.
+namespace codec.webp.mask
+
+@derive(Copy, Eq)
+enum Kind { Pixel, Cached, Copied }
+
+/// `PixOrCopy`.
+@derive(Copy)
+struct Token {
+    kind: Kind
+    /// How many pixels it stands for; 1 for all but a copy.
+    length: u16
+    /// A pixel's value, a place in the color cache, or how far back a copy begins: first in pixels, in the finished list as `near_code`.
+    value: u32
+}
+
+/// `VP8LPrefixEncode`: a length or distance as a symbol and some bits that follow it as they are.
+@derive(Copy)
+struct Prefix { symbol: u32, extra: u32, rest: u32 }
+
+@inline(always) @overflow(wrap)
+fn Prefix.of(x: u32) -> Prefix {
+    if x <= 2 { return Prefix { symbol: (x >> 1), extra: 0, rest: 0 } }
+    let extra = 30 - (x - 1).leading_zeros()
+    Prefix { symbol: 2 * extra + ((x - 1) >> extra), extra, rest: (x - 1) & ((1u32 << extra) - 1) }
+}
+
+/// How many bits follow a symbol.
+@inline @overflow(wrap)
+fn extra_of(symbol: u64) -> u32 { if symbol < 4 { 0 } else { ((symbol - 2) >> 1).to_u32() } }
+
+/// The order in which the format numbers the pixels around one: rows upwards, in each from eight pixels to the right to seven to the left.
+priv const NEAR: [u8; 128] = [
+    96, 73, 55, 39, 23, 13, 5, 1, 255, 255, 255, 255, 255, 255, 255, 255,
+    101, 78, 58, 42, 26, 16, 8, 2, 0, 3, 9, 17, 27, 43, 59, 79,
+    102, 86, 62, 46, 32, 20, 10, 6, 4, 7, 11, 21, 33, 47, 63, 87,
+    105, 90, 70, 52, 37, 28, 18, 14, 12, 15, 19, 29, 38, 53, 71, 91,
+    110, 99, 82, 66, 48, 35, 30, 24, 22, 25, 31, 36, 49, 67, 83, 100,
+    115, 108, 94, 76, 64, 50, 44, 40, 34, 41, 45, 51, 65, 77, 95, 109,
+    118, 113, 103, 92, 80, 68, 60, 56, 54, 57, 61, 69, 81, 93, 104, 114,
+    119, 116, 111, 106, 97, 88, 84, 74, 72, 75, 85, 89, 98, 107, 112, 117
+]
+
+/// `VP8LDistanceToPlaneCode`: what the file says for a copy from `back` pixels before.
+@overflow(wrap)
+fn near_code(width: u64, back: u64) -> u32 {
+    let up = back / width
+    let left = back - up * width
+    if left <= 8 && up < 8 { return NEAR[(up * 16 + 8 - left) & 127].to_u32() + 1 }
+    if left + 8 > width && up < 7 { return NEAR[((up + 1) * 16 + 8 + width - left) & 127].to_u32() + 1 }
+    back.to_u32() + 120
+}
+
+/// `BackwardReferencesLz77`: at each pixel the copy that `matches` has for it, cut off where another one reaches further.
+@overflow(wrap)
+fn follow_matches(im: Image, matches: Vec<Match>, mut out: Vec<Token>) {
+    out.clear()
+    let at: u64 = 0
+    let here: u64 = 0
+    while at < im.count {
+        while matches[here + 1].start.to_u64() <= at { here += 1 }
+        let length = matches[here].length(at)
+        if length >= 4 { length = furthest(matches, here, at, std.num.min(at + length, im.count - 1)) - at } else { length = 1 }
+        if length == 1 { out.push(Token { kind: .Pixel, length: 1, value: im.value(at) }) }
+        else { out.push(Token { kind: .Copied, length: length.to_u16(), value: matches[here].back }) }
+        at += length
+    }
+}
+
+/// Where the copy at `at`, of the match `own`, should end so that the token after it reaches furthest: the first such pixel up to `last`. A match of fewer
+/// than four pixels counts as one pixel. Inside a match only few pixels can be the first to reach further.
+@inline(never) @overflow(wrap)
+priv fn furthest(matches: Vec<Match>, own: u64, at: u64, last: u64) -> u64 {
+    let here = own
+    let best = at
+    let reach: u64 = 0
+    let from = at + 1
+    while from <= last {
+        while matches[here + 1].start.to_u64() <= from { here += 1 }
+        let m = matches[here]
+        let to = std.num.min(matches[here + 1].start.to_u64() - 1, last)
+        let end = m.end.to_u64()
+        if m.back != 0 {
+            // While the match is longer than a copy can be, each pixel reaches one further than the one before it.
+            if from + LONGEST <= end {
+                let place = std.num.min(to, end - LONGEST)
+                if place + LONGEST > reach { reach = place + LONGEST; best = place }
+                from = place + 1
+            }
+            // Then all reach its end.
+            if from <= to && from + 4 <= end {
+                if end > reach { reach = end; best = from }
+                from = end - 3
+            }
+        }
+        if from <= to && to + 1 > reach { reach = to + 1; best = to }
+        from = to + 1
+    }
+    best
+}
+
+/// `BackwardReferencesRle`: copies only from the pixel before and from the row above.
+@overflow(wrap)
+fn follow_neighbours(im: Image, mut out: Vec<Token>) {
+    out.clear()
+    out.push(Token { kind: .Pixel, length: 1, value: im.value(0) })
+    // The first pixels from `at` on that are not the one before, and not the one above.
+    let turn: u64 = 0
+    let above: u64 = 0
+    let at: u64 = 1
+    while at < im.count {
+        if turn < at { turn = im.next_change(1, at, im.count) }
+        let along = std.num.min(turn - at, LONGEST)
+        let down: u64 = 0
+        if at >= im.width {
+            if above < at { above = im.next_change(im.width, at, im.count) }
+            down = std.num.min(above - at, LONGEST)
+        }
+        let length = std.num.max(along, down)
+        if length < 4 {
+            out.push(Token { kind: .Pixel, length: 1, value: im.value(at) })
+            at += 1
+        } else {
+            out.push(Token { kind: .Copied, length: length.to_u16(), value: if along >= down { 1 } else { im.width.to_u32() } })
+            at += length
+        }
+    }
+}

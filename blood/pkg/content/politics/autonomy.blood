@@ -3,6 +3,8 @@ namespace content.politics.autonomy
 @derive(Eq)
 pub struct AutonomyStates {
     pub states: Vec<AutonomyState>
+    priv levels: content.parser.Coverage
+    priv places: content.parser.Coverage
 }
 
 @derive(Eq)
@@ -17,8 +19,114 @@ pub struct Order {
     pub unplaced: Vec<AutonomyState>
 }
 
-pub fn read(layers: content.layers.Layers) -> (AutonomyStates, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn AutonomyStates.new(states: Vec<AutonomyState>) -> AutonomyStates { sys.missing() }
-pub fn AutonomyStates.get(autonomy_states: AutonomyStates, id: str) -> Option<view AutonomyState> from { autonomy_states, id } fails { content.parser.Gap } { sys.missing() }
-pub fn AutonomyStates.gap(autonomy_states: AutonomyStates) -> Option<view content.parser.Gap> from { autonomy_states } { sys.missing() }
-pub fn AutonomyStates.ordered(autonomy_states: AutonomyStates) -> Order { sys.missing() }
+pub fn AutonomyStates.new(states: Vec<AutonomyState>) -> AutonomyStates { AutonomyStates { states: states.clone(), levels: content.parser.Coverage.default(), places: content.parser.Coverage.default() } }
+pub fn AutonomyStates.get(autonomy_states: AutonomyStates, id: str) -> Option<view AutonomyState> from { autonomy_states } fails { content.parser.Gap } {
+    if autonomy_states.levels.unknown(id) is .Some(gap) { fail gap.to_owned() }
+    for at in 0..autonomy_states.states.len() { if autonomy_states.states[at].id == id { return .Some(autonomy_states.states[at]) } }
+    .None
+}
+pub fn AutonomyStates.gap(autonomy_states: AutonomyStates) -> Option<view content.parser.Gap> from { autonomy_states } { autonomy_states.levels.any_gap() }
+
+/// The states from the least free on, and those whose place in that order nobody knows.
+pub fn AutonomyStates.ordered(autonomy_states: AutonomyStates) -> Order {
+    let states = autonomy_states.states
+    let unplaced: Vec<bool> = []
+    let placed: Vec<(i64, u64)> = []
+    for at in 0..states.len() {
+        let level: Option<i64> = if autonomy_states.levels.unknown(states[at].id) is .None { states[at].min_freedom_level } else { .None }
+        if level is .Some(level) { placed.push((level, at)) }
+        unplaced.push(level is .None)
+    }
+    placed.sort()
+    let from: u64 = 0
+    while from < placed.len() {
+        let to = from
+        let doubtful: Option<u64> = .None
+        while to < placed.len() && placed[to].0 == placed[from].0 {
+            if doubtful is .None && autonomy_states.places.before_first(states[placed[to].1].id) is .Some(_) { doubtful = .Some(to) }
+            to += 1
+        }
+        if doubtful is .Some(first) && to - first > 1 { for at in first..to { unplaced[placed[at].1] = true } }
+        from = to
+    }
+    let order = Order { placed: [], unplaced: [] }
+    for entry in placed { if !unplaced[entry.1] { order.placed.push(states[entry.1].clone()) } }
+    for at in 0..states.len() { if unplaced[at] { order.unplaced.push(states[at].clone()) } }
+    order
+}
+
+priv fn plain_number(bytes: [u8]) -> bool {
+    let digits = if bytes.len() > 0 && (bytes[0] == '-' || bytes[0] == '+') { bytes[1..] } else { bytes }
+    let dot = std.bytes.find_byte(digits, 0, digits.len(), '.')
+    content.politics.all_digits(digits[..dot]) && (dot + 1 >= digits.len() || content.politics.all_digits(digits[dot + 1..]))
+}
+/// The place of the last field with this name.
+priv fn last(items: [content.parser.Item], key: str) -> Option<u64> {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].keyword_is(key) { return .Some(at) }
+    }
+    .None
+}
+priv struct Reading { result: AutonomyStates, warnings: Vec<content.parser.Diagnostic> }
+priv fn Reading.refuse(mut reading: Reading, move text: str) { reading.warnings.push(content.parser.Diagnostic { kind: .Refused, text }) }
+
+/// The state that a definition says, or none and a warning why not.
+priv fn Reading.state(mut reading: Reading, definition: content.parser.Item, path: str) -> Option<AutonomyState> {
+    let .Some(items) = definition.value.items() else {
+        reading.refuse("$path: an autonomy_state is not a block and is left out.")
+        return .None
+    }
+    let id = ""
+    if last(items, "id") is .Some(at) {
+        id = items[at].value.read_str() catch { refused => {
+            reading.refuse("$path: an autonomy_state id is ${refused.why()}; the state is left out.")
+            return .None
+        } }
+    }
+    if id.is_empty() {
+        reading.refuse("$path: an autonomy_state has no id and is left out.")
+        return .None
+    }
+    let level = last(items, "min_freedom_level")
+    let min_freedom_level: Option<i64> = .None
+    if level is .Some(at) && items[at].value.scalar() is .Some(bytes) && plain_number(bytes) { min_freedom_level = content.parser.script_fixed5(bytes) }
+    if min_freedom_level is .None {
+        let what = if level is .Some(_) { "a min_freedom_level that is not a plain number" } else { "no min_freedom_level" }
+        reading.refuse("$path: autonomy state $id has $what; its place in the level order is not known.")
+    }
+    .Some(AutonomyState { id, min_freedom_level })
+}
+priv fn Reading.merge(mut reading: Reading, move state: AutonomyState, path: str) {
+    reading.result.levels.replace(state.id)
+    reading.result.places.add(state.id)
+    for at in 0..reading.result.states.len() {
+        if reading.result.states[at].id == state.id {
+            reading.warnings.push(content.parser.Diagnostic { kind: .Warning, text: "$path: autonomy state ${state.id} is defined again; the later definition is used." })
+            reading.result.states[at] = state
+            return
+        }
+    }
+    reading.result.states.push(state)
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (AutonomyStates, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let reading = Reading { result: AutonomyStates.new([]), warnings: [] }
+    for path in content.politics.text_files(layers, "common/autonomous_states/")? {
+        let shown = content.politics.shown(path)
+        let bytes = layers.read(path)?
+        let (definitions, stop) = content.script.autonomy_definitions.read_definitions(layers.words(), bytes, names)
+        let states: Vec<AutonomyState> = []
+        for definition in definitions { if reading.state(definition, shown) is .Some(state) { states.push(state) } }
+        for state in move states { reading.merge(state, shown) }
+        if stop is .Some(cause) {
+            reading.warnings.push(content.parser.Diagnostic { kind: .ParseFailure, text: "Autonomy states in $shown are unknown from $cause; a level it could define or redefine is not ordered." })
+            reading.result.levels.gap(shown, cause.clone())
+            reading.result.places.gap(shown, cause.clone())
+        }
+        reading.result.levels.next_file()
+        reading.result.places.next_file()
+    }
+    let Reading { result, warnings } = move reading
+    (result, warnings)
+}
