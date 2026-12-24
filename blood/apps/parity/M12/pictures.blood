@@ -1,10 +1,12 @@
 /// The pictures of reference/pictures.rs, drawn on the card. With `drag`, ours alone: what a frame of a drag over them takes of the memory.
 namespace parity_m12
 
-priv fn faulted(fault: wgpu.CardFault) -> Broken { Broken { why: fault.why.clone() } }
+fn opened_card() -> wgpu.Card needs { All } fails { Broken } { wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+
+fn faulted(fault: wgpu.CardFault) -> Broken { Broken { why: fault.why.clone() } }
 
 fn pictures(given: map.gui.sprites.ArtGiven, lines: Vec<str>, folder: Option<str>, drags: Option<map.base.Camera>, mut out: Vec<str>) needs { All } fails { Broken } {
-    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let card = opened_card()?
     let passes = shade.Passes.open()
     let begins: Vec<u64> = []
     for at in 0..lines.len() { if lines[at] == "group" { begins.push(at) } }
@@ -40,7 +42,7 @@ priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.
 }
 
 /// The art of a group, on the card.
-priv fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted) -> map.gui.sprites.Art needs { All } fails { Broken } {
+fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted) -> map.gui.sprites.Art needs { All } fails { Broken } {
     let uploads = map.base.Uploads.new(card)
     let made = try lit_with(card, given, wanted, mut uploads)
     match move made {

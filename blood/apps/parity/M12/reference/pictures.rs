@@ -11,9 +11,9 @@ use viewer_native_gui::{
     sprites::{self, Batch, IconTextures, Placed, SpritePass, Zoom},
 };
 
-struct Card { device: wgpu::Device, queue: wgpu::Queue }
+pub struct Card { pub device: wgpu::Device, pub queue: wgpu::Queue }
 
-fn open() -> io::Result<Card> {
+pub fn open() -> io::Result<Card> {
     let instance = shader_pipeline::gpu::instance();
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
     let adapter = gpu_contract::select_adapter(&adapters, None)?;
@@ -25,10 +25,10 @@ fn open() -> io::Result<Card> {
 /// What a picture is made of, as the other side reads it, and the batch that this side draws.
 struct Scene { lines: Vec<String>, batch: Batch }
 
-struct Group<'a> { read: &'a Read, gui: viewer_native_gui::native_resources::GuiResources, images: Vec<viewer_gpu::textures::GuiSource>, textures: IconTextures, pass: SpritePass, lazy: Arc<LazyTextures> }
+pub struct Group<'a> { read: &'a Read, pub gui: viewer_native_gui::native_resources::GuiResources, images: Vec<viewer_gpu::textures::GuiSource>, textures: IconTextures, pub pass: SpritePass, lazy: Arc<LazyTextures> }
 
 impl<'a> Group<'a> {
-    fn open(card: &Card, read: &'a Read, assets: &viewer_native_gui::native_gui::Assets) -> io::Result<Self> {
+    pub fn open(card: &Card, read: &'a Read, assets: &viewer_native_gui::native_gui::Assets) -> io::Result<Self> {
         let (gui, images) = read.load(assets)?;
         let textures = IconTextures::from_sources(&card.device, &card.queue, &images)?;
         let lazy = LazyTextures::new();
