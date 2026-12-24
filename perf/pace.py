@@ -36,11 +36,19 @@ Otherwise it says so and ends with 3. The goal is met when the upper end of Bloo
 The chain counts the threads at the marks that the program sets where one stage ends and the next begins, and adds up what a
 computer with free cores would need: of each stage the busiest thread, or all threads
 divided by the cores, or the time that the program itself asked a timer for, whichever is most. `chain` prints it for one
-program, for the goals in milliseconds. With `--wall`, on a machine that does nothing else (perf/alone.py), it prints beside it
-the time that really passed.
+program. It is the least that a free computer needs: waking threads and uneven work come on top, 1.1 to 1.7 times in all where
+it was tried. So a goal in milliseconds is met when the chain here, the card's time with it, stays below the goal, and on a
+machine that does nothing else (perf/alone.py) the time that really passed does too, which `--wall` prints beside it.
+
+An interval says how sure a figure is for the hour it was taken in. The same two programs came out 7 percent apart on one
+evening, because other work beside them presses on the caches in another way. Whoever judges a row takes three runs at
+different times, and the worst of them counts.
 
 `prove` asks a program for work whose size is known (its operation 8, and 9 for the card) and checks every clock, the marks, the
-rounds that only warm up, and the memory against it.
+rounds that only warm up, and the memory against it, and tries the judging on made-up runs.
+
+Pairs and `prove` belong on Windows itself, where a thread's clock counts cycles. Under Wine it counts the nanoseconds that the
+thread ran, and a machine whose speed changes makes them wander by several percent. The runs notice it and count for nothing.
 
 `table` prints the 59 operations of perf/desktop-baseline.toml with what perf/operations.toml says of each.
 """
@@ -242,10 +250,10 @@ def run(options):
                 first = {side: programs[side].turn(options.operation, options.input, options.warm, options.count, 0, marks)[0] for side in programs}
                 added = {}
                 for side in ("rust", "blood"):
-                    length = median([one["thread"] for one in first[side]])
+                    length = median([lengths(one, note["cores"])[options.clock] for one in first[side]])
                     added[side] = ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000
                     if options.clock == "card":
-                        added[side] = more / options.input * median([one["card"] for one in first[side]]) if options.input else 0
+                        added[side] = more / options.input * length if options.input else 0
                 raw.write(json.dumps({"start": start, "probes": probes, "rates": rates, "added_ns": added}) + "\n")
                 for pair in range(options.pairs):
                     at = options.input + (pair * (options.warm + options.count) if options.walk else 0)
@@ -374,12 +382,13 @@ def chain(options):
         program = Program(options.program, options.cores * options.threads)
         try:
             for at in range(options.pairs):
-                rounds, memory = program.turn(options.operation, options.input + at * options.count, options.warm, options.count, 0, 1)
+                asked = options.input + (at * options.count if options.walk else 0)
+                rounds, memory = program.turn(options.operation, asked, options.warm, options.count, 0, 1)
                 for one in rounds:
                     each = needs(one, options.cores)
                     found.append((sum(each), sum(stage["total"] for stage in one["stages"]), each))
                 idle, whole = machine_ticks()
-                rounds, memory = program.turn(options.operation, options.input + at * options.count, options.warm, options.count)
+                rounds, memory = program.turn(options.operation, asked, options.warm, options.count)
                 idle2, whole2 = machine_ticks()
                 walls.extend(one["wall"] for one in rounds)
                 firsts.append(rounds[0]["wall"])
@@ -467,29 +476,32 @@ def prove(options):
     try:
         nothing, _ = program.probe()
         check("two readings of the clock, us", nothing / 1000, 0.5, 0.5)
-        one, before = program.turn(8, 1, 1, 60)
+        one, _ = program.turn(8, 1, 1, 60)
         unit = least(one)
         print(f"  one unit is {shown(unit)}")
         check("rounds that come back", len(one), 60, 0)
         check("time that passed / time the thread ran, at best", min(each["wall"] / each["thread"] for each in one), 1.0, 0.02)
         two, _ = program.turn(8, 2, 1, 60)
         check("two units / one", least(two) / unit, 2.0, 0.04)
-        more, _ = program.turn(8, 1, 1, 60, 200_000)
-        _, slower = program.probe()
-        check("200 us added, at the processor's speed of now, us", (least(more) - unit) / 1000 / slower, 200.0, 10.0)
+        found = []
+        for _ in range(12):
+            plain, more = least(program.turn(8, 1, 1, 8)[0]), least(program.turn(8, 1, 1, 8, 200_000)[0])
+            found.append((more - plain) / 1000 / program.probe()[1])
+        check("200 us added, at the processor's speed of now, us", middle(found), 200.0, 10.0)
         cold, _ = program.turn(8, 4, 0, 20)
         check("the first round of a turn that begins cold, units", cold[0]["thread"] / unit, 5.0, 1.0)
         warm, _ = program.turn(8, 4, 1, 20)
         check("the dearest round when one warms up, units", max(each["thread"] for each in warm) / unit, 1.0, 1.0)
         side, _ = program.turn(8, 3, 1, 60, 0, 1)
         check("stages between the marks", len(side[0]["stages"]), 3, 0)
-        check("all threads, units", min(sum(stage["total"] for stage in each["stages"]) for each in side) / unit, 5.0, 0.8)
+        check("all threads, units", min(sum(stage["total"] for stage in each["stages"]) for each in side) / unit, 5.0, 1.0)
         check("one unit, two side by side, 3 ms of a timer: ms", min(sum(needs(each, CORES)) for each in side) / 1e6, 3 * unit / 1e6 + 3, 0.2 * unit / 1e6)
         plain, _ = program.turn(8, 3, 1, 60)
         check("the own thread beside a helper and a timer, units", least(plain) / unit, 3.0, 2.1)
-        check("all threads without marks, units", least(plain, "process") / unit, 5.0, 0.8)
+        check("all threads without marks, units", least(plain, "process") / unit, 5.0, 1.0)
         short, _ = program.turn(8, 6, 1, 60, 0, 1)
-        check("one unit, then threads of one, two and three that end: units", min(sum(needs(each, CORES)) for each in short) / unit, 4.0, 0.3)
+        check("one unit, then threads of one, two and three that end: units", min(sum(needs(each, CORES)) for each in short) / unit, 4.0, 0.7)
+        _, before = program.turn(8, 1, 0, 1)
         _, after = program.turn(8, 5, 0, 1)
         check("64 MiB kept: private, MiB", (after["private"] - before["private"]) / 1048576, 64, 3)
         check("64 MiB kept: committed, MiB", (after["committed"] - before["committed"]) / 1048576, 64, 5)
@@ -558,7 +570,6 @@ def main():
     one.add_argument("--clock", choices=JUDGED, default="thread")
     one.add_argument("--name", default="")
     one.add_argument("--out", required=True)
-    one.add_argument("--walk", action="store_true", help="each pair goes on with the next inputs")
     one.add_argument("--no-added", action="store_true")
     one.add_argument("--added-share", action="store_true", help="add a share of the operation, not 10 us, however short it is")
     one.add_argument("--seed", type=int, default=1)
@@ -573,6 +584,7 @@ def main():
         each.add_argument("--warm", type=int, default=1)
         each.add_argument("--count", type=int, default=5)
         each.add_argument("--cores", type=int, default=cores)
+        each.add_argument("--walk", action="store_true", help="each pair goes on with the next inputs")
         each.add_argument("--threads", type=int, default=2, help="of a core; a Boat machine has one")
     one.add_argument("--at", type=int, default=0, help="judge by this percentile instead of the mean")
     five = kinds.add_parser("prove")

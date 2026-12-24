@@ -11,8 +11,9 @@ judged = "chain": several turns, or work beside the turn. The app sets a mark wh
 
 A row is met when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
 baseline. Four rows have a goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under
-four milliseconds at the 95th percentile, right after opening as well as later. For these the length on four cores decides,
-and a free machine with four cores confirms the part without a card.
+four milliseconds at the 95th percentile, right after opening as well as later. For these the length on four cores has to stay
+below the goal, and so has the time that really passes on a machine of its own, for the part without a card. The eight
+processors of such a machine at Boat are eight cores and not four with two threads each, so it is held to four of them.
 
 Every row also gives the memory of the process and of the card, Blood beside Rust, in the same turns. It may not grow.
 """
