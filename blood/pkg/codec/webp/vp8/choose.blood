@@ -6,6 +6,8 @@ pub struct Settings {
     pub index: u32
     /// The filter level before `Chooser.sharpest` is looked at.
     pub filter_level: u32
+    /// The step of all but the first level of `Block.first` (`y2_.q_[1]`), which `Chooser.sharpest` is counted in.
+    pub edge_step: u32
 }
 
 /// `quality` is 0 to 100, also a broken number between two passes of the search for a size. `filter_strength` is 0 or 60.
