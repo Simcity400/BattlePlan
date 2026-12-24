@@ -1,6 +1,14 @@
+/// Where the equipment in a pool changes.
 namespace engine.events
 
 @derive(Copy)
 pub struct DivisionPanelMutations {}
 
-pub fn DivisionPanelMutations.mutations() -> [AdvisorMutationsMutationSite; 6] { sys.missing() }
+pub fn DivisionPanelMutations.mutations() -> [MutationSite; 6] { [
+    change_at("add_pool", 0x1092970)
+    change_at("add_variant", 0x1092b70)
+    change_at("set_variant", 0x10980e0)
+    change_at("scale_pool", 0x1096e40)
+    change_at("clear_pool", 0x1093830)
+    change_at("assign_pool", 0xccaca0)
+] }

@@ -1,3 +1,4 @@
+/// Where a script variable changes, and where a script ends that may have changed some.
 namespace engine.events
 
 @derive(Copy)
@@ -5,16 +6,50 @@ pub struct ScriptVariableMutations {}
 
 pub const ScriptVariableMutations.CLEAR_RVA: exe.Rva = exe.Rva { at: 0xc1b9c0 }
 pub const ScriptVariableMutations.END_CONTEXT_RVA: exe.Rva = exe.Rva { at: 0x589580 }
-pub fn ScriptVariableMutations.mutations() -> [(AdvisorMutationsMutationSite, ScriptVariableMutationsReceiver, ScriptVariableMutationsPatch); 15] { sys.missing() }
-pub const ScriptVariableMutations.TEMPORARY_STORE: engine.memory.Field<ScriptVariableMutations, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
+/// Where the game keeps the number under which each thread finds its temporary variables, and where they lie there.
 pub const ScriptVariableMutations.TLS_INDEX_RVA: exe.Rva = exe.Rva { at: 0x3693a98 }
+pub const ScriptVariableMutations.TEMPORARY_STORE: engine.memory.Field<ScriptVariableMutations, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
 
+/// What the function is given: the variables as its first or second argument, the table inside them, or a script's context.
+@derive(Copy, Eq)
+pub enum ScriptVariableMutationsReceiver { First, Second, Table, Context }
+/// A function, a call in the middle of one, or the call that ends a context.
 @derive(Copy, Eq)
 pub enum ScriptVariableMutationsPatch { Entry, Call, EndContext }
 
-@derive(Copy, Eq)
-pub enum ScriptVariableMutationsReceiver { First, Second, Table, Context }
+pub fn ScriptVariableMutations.mutations() -> [(MutationSite, ScriptVariableMutationsReceiver, ScriptVariableMutationsPatch); 15] { [
+    (change_at("get_mutable_value", 0x5897d0), .Second, .Entry)
+    (change_at("erase_variable", 0xc1e970), .First, .Entry)
+    (change_at("read_variables", 0xc1e720), .First, .Entry)
+    (change_at("release_variables", 0x5916f0), .Table, .Entry)
+    (change_at("reset_country_variables", 0x72ac30), .First, .Call)
+    (change_at("reset_state_variables", 0xa21c6a), .First, .Call)
+    (change_at("reset_global_variables", 0x1e76e0), .First, .Call)
+    (change_at("end_effect_command", 0x2969ec), .Context, .EndContext)
+    (change_at("end_effect_command_run", 0x296a94), .Context, .EndContext)
+    (change_at("end_effect_execute", 0x584fe9), .Context, .EndContext)
+    (change_at("end_country_daily", 0x72fb65), .Context, .EndContext)
+    (change_at("end_delayed_events", 0x74489f), .Context, .EndContext)
+    (change_at("end_state_daily", 0xa221c9), .Context, .EndContext)
+    (change_at("end_scripted_window", 0x11e089f), .Context, .EndContext)
+    (change_at("end_fire_event", 0x142fc2f), .Context, .EndContext)
+] }
 
-pub fn ScriptVariableMutations.context_store(context: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ScriptVariableMutations.store(receiver: ScriptVariableMutationsReceiver, first: u64, second: u64) -> u64 { sys.missing() }
-pub fn ScriptVariableMutationsReceiver.handle(receiver: ScriptVariableMutationsReceiver) -> Option<u64> { sys.missing() }
+/// The variables, or the context, out of the first two arguments.
+pub fn ScriptVariableMutations.store(receiver: ScriptVariableMutationsReceiver, first: u64, second: u64) -> u64 {
+    match receiver {
+        .First | .Context => first
+        .Second => second
+        .Table => first.wrapping_sub(0x10)
+    }
+}
+
+/// The variables of a script's context, when it can have changed them.
+pub fn ScriptVariableMutations.context_store(context: u64) -> Option<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bytes: [u8; 16] = [0; 16]
+    fill(context, mut bytes, "scripted variable context unreadable")?
+    let is_active = bytes[0] != 0
+    let may_change = bytes[1] != 0
+    let store = std.bytes.load_u64_le(bytes, 8)
+    if is_active && may_change && store != 0 { .Some(store) } else { .None }
+}

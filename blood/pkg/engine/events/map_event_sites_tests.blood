@@ -1,0 +1,130 @@
+namespace engine.events
+
+priv const MAP_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const GAME_AT: u64 = engine.country.World.GAME_STATE
+
+/// So many countries, and provinces from 1 on. The one with the number `sea` is sea.
+priv fn map_world(countries: u32, count: u64, sea: u64) -> engine.country.World {
+    let world = engine.country.World.new(countries, engine.country.Country.DIPLOMACY_STATUS.offset + 0x10)
+    let table = world.made.alloc((count + 1) * 8)
+    world.made.put_list(GAME_AT + engine.world.GameState.PROVINCES.offset, table, count.to_u32() + 1)
+    for id in 1..=count {
+        let province = world.made.alloc(0x200)
+        let definition = world.made.alloc(0x100)
+        world.made.put_64(table + id * 8, province)
+        world.made.put_32(province + engine.world.Province.ID.offset, id.to_u32())
+        world.made.put_64(province + engine.world.Province.DEFINITION.offset, definition)
+        world.made.put_8(definition + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, if id == sea { 1 } else { 0 })
+    }
+    world
+}
+priv fn province_of(world: engine.country.World, id: u64) -> u64 { world.made.get_64(world.made.get_64(GAME_AT + engine.world.GameState.PROVINCES.offset) + id * 8) }
+
+test "the chosen map mode counts from the first that a mod can add" {
+    let made = engine.country.Made.new(0x1000, 0x10)
+    for (mode, found) in [(FIRST_SCRIPTED_MAP_MODE + 9, Option<u32>.Some(9)), (FIRST_SCRIPTED_MAP_MODE - 1, .None)] {
+        made.put_i32(0x1000, mode)
+        let shown = made.clone()
+        shown.put_elsewhere(MAP_MODE_RVA.at, 0x1000)
+        provide { engine.memory.Memory.Recorded(shown.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } {
+            assert (try MapEventSites.scripted_map_mode()).ok() == found
+        }
+    }
+    made.put_elsewhere(MAP_MODE_RVA.at, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert (try MapEventSites.scripted_map_mode()).is_err() }
+}
+
+test "a level of a building is whole, gone or what is left" {
+    let whole = health_of_level(4, 2, 7_000_000, 0)
+    assert health_of_level(0, 3, 5, 1) == 0 && health_of_level(4, 2, 7_000_000, 2) == whole && health_of_level(4, 2, 7_000_000, 3) == 7_000_000
+    assert health_of_level(4, 2, 7_000_000, 4) == 0 && health_of_level(4, -1, 9, 0) == 9 && health_of_level(4, std.i16.MAX, 9, std.i16.MAX) == whole
+    assert whole == engine.world.Building.PARTIAL_HEALTH_PER_LEVEL
+}
+
+test "a unit stands in its province, also when it marches or is no division" {
+    let world = map_world(4, 3, 3)
+    for (class, route) in [(0u32, 0u32), (0, 2), (13, 3)] {
+        let unit = world.made.alloc(0x300)
+        let path = world.made.alloc(8)
+        world.made.put_32(unit + engine.army.Unit.CLASS.offset, class)
+        world.made.put_64(unit + engine.army.Unit.LOCATION.offset, province_of(world, 1))
+        world.made.put_32(unit + engine.army.Unit.ORDINARY_ROUTE_COUNT.offset, if route == 0 { 0 } else { 1 })
+        world.made.put_32(path, route)
+        world.made.put_64(unit + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, path)
+        provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert MapEventSites.unit_province(GAME_AT, unit)? == 1 }
+    }
+}
+
+test "who sees a unit comes in the game's order with signed levels, from any place on" {
+    let count: u64 = 5000
+    let made = engine.country.Made.new(0x1000, 0x300)
+    let entries = made.alloc(count * INTEL_STRIDE)
+    made.put_list(0x1000 + engine.army.Unit.VIEWER_DATA.offset, entries, count.to_u32())
+    for i in 0..count {
+        made.put_32(entries + i * INTEL_STRIDE, ((count - 1 - i) % 997).to_u32())
+        made.put_8(entries + i * INTEL_STRIDE + INTEL_LEVEL_AT, (i % 256).to_u8())
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } {
+        let list = MapEventSites.intel(0x1000)?
+        assert list.count == 5000
+        let seen: Vec<(u32, i8)> = []
+        MapEventSites.intel_entries(list, 4000, 70, mut seen)?
+        assert seen.len() == 70
+        for i in 0u64..70 { assert seen[i] == (((count - 1 - 4000 - i) % 997).to_u32(), ((4000 + i) % 256).to_u8().to_i8()) }
+        assert (try MapEventSites.intel_entries(list, count + 1_000_000, 2, mut seen)).is_err()
+    }
+}
+
+test "an act of resistance is shown in the state's best province, with who holds it and whose subject its owner is" {
+    let world = map_world(6, 4, 0)
+    let state = world.made.alloc(0x900)
+    let provinces = world.made.alloc(32)
+    let diplomacy = world.made.alloc(0x200)
+    let resistance = world.made.alloc(0x20)
+    for i in 0u64..4 { world.made.put_64(provinces + i * 8, province_of(world, i + 1)) }
+    world.made.put_64(state + engine.world.State.PROVINCES.offset, provinces)
+    world.made.put_32(state + engine.world.State.OWNER.offset, 3)
+    world.made.put_32(state + engine.world.State.CONTROLLER.offset, 5)
+    world.made.put_64(world.object(3) + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy)
+    world.made.put_32(diplomacy + engine.parts.DiplomacyStatus.OVERLORD.offset, 4)
+    world.made.put_64(resistance + MAP_RESISTANCE_STATE_AT, state)
+    for (best, province) in [(2i32, 3u32), (-1, 1)] {
+        world.made.put_i32(state + engine.world.State.BEST_VP_INDEX.offset, best)
+        provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert MapEventSites.resistance(GAME_AT, resistance)? == MapEventSitesResistance { province, controller: 5, overlord: 4 } }
+    }
+}
+
+test "a building is shown in its province, and one of a state in the state's first" {
+    let world = map_world(3, 5, 0)
+    for (id, controller) in [(2u64, 7u32), (4, 9)] { world.made.put_32(province_of(world, id) + engine.world.Province.CONTROLLER.offset, controller) }
+    let states = world.made.alloc(24)
+    let state = world.made.alloc(0x100)
+    let members = world.made.alloc(16)
+    world.made.put_list(GAME_AT + engine.world.GameState.STATES.offset, states, 3)
+    world.made.put_64(members, province_of(world, 4))
+    world.made.put_64(members + 8, province_of(world, 5))
+    world.made.put_64(state + engine.world.State.PROVINCES.offset, members)
+    world.made.put_64(states + 16, state)
+    for (flags, kind, province, controller) in [(1u32, 11u32, 2u32, 7u32), (2, 12, 4, 9)] {
+        let place = world.made.alloc(0x80)
+        let building = world.made.alloc(0x200)
+        world.made.put_32(place + engine.world.ProvinceBuildings.FLAGS.offset, flags)
+        world.made.put_32(place + engine.world.ProvinceBuildings.ID.offset, 2)
+        world.made.put_32(building + engine.world.Building.TYPE_ID.offset, kind)
+        world.made.put_64(building + engine.world.Building.BUILDING_STATUS.offset, place)
+        provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert MapEventSites.building(GAME_AT, building)? == MapEventSitesBuilding { building_type: kind, province, controller } }
+    }
+}
+
+test "the key of an act's text is found where it lies, short or long" {
+    let made = engine.country.Made.new(0x1000, 0x500)
+    let at = 0x1000 + ACTIVITY_MAP_TEXT_AT
+    made.put_text(at, std.bytes.of_str("short"))
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } {
+        assert MapEventSites.activity_key(0x1000)? == engine.memory.Part { from: at, length: 5 }
+        assert (try MapEventSites.activity_key(0)).is_err()
+    }
+    let long = made.with_64(at, 0x1400).with_64(at + 16, 28).with_64(at + 24, 31)
+    provide { engine.memory.Memory.Recorded(long.image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert MapEventSites.activity_key(0x1000)? == engine.memory.Part { from: 0x1400, length: 28 } }
+    provide { engine.memory.Memory.Recorded(long.with_64(at + 16, 40).image()), exe.sites.Sites.Synthetic(MAP_HERE), engine.memory.Known.Nothing } { assert (try MapEventSites.activity_key(0x1000)).is_err() }
+}
