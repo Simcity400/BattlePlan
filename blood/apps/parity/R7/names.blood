@@ -112,7 +112,7 @@ priv fn looks(frame: record.derive.Frame, naming: record.derive.names.NamingOper
     for country in rows {
         let appearance: Option<record.derive.names.FlagAppearance> = .None
         let known: Option<record.tables.domains.presentation.CountryAppearanceRow> = (try frame.find_by<record.tables.domains.presentation.CountryAppearanceRow>(country.id.to_u64())).ok() ?? .None
-        if known is .Some(row) && country.id % 41 != 0 { appearance = .Some(record.derive.names.FlagAppearance { cosmetic: row.cosmetic_tag.clone(), reference: row.original_tag_reference.clone(), original: row.original_tag.clone() }) }
+        if known is .Some(row) && country.id % 41 != 0 { appearance = .Some(record.derive.names.FlagAppearance { cosmetic: row.cosmetic_tag.clone(), reference: row.original_tag_reference, original: row.original_tag.clone() }) }
         let ruling: Option<Option<u32>> = .None
         let politics: Option<record.tables.domains.politics.PoliticsRow> = (try frame.find_by<record.tables.domains.politics.PoliticsRow>(country.id.to_u64())).ok() ?? .None
         if politics is .Some(row) && country.id % 43 != 0 { ruling = .Some(row.ruling_party) }
@@ -131,7 +131,7 @@ priv fn looks(frame: record.derive.Frame, naming: record.derive.names.NamingOper
             next = if own is .Ok(held) { held.overlord } else { .None }
             chain.push(record.derive.names.ChainLink { slot, operands: move own })
         }
-        if country.id % 7 == 0 && flag.appearance is .Some(held) { flag.appearance = .Some(record.derive.names.FlagAppearance { cosmetic: held.cosmetic.clone(), reference: held.reference.clone(), original: .NotRecorded }) }
+        if country.id % 7 == 0 && flag.appearance is .Some(held) { flag.appearance = .Some(record.derive.names.FlagAppearance { cosmetic: held.cosmetic.clone(), reference: held.reference, original: .NotRecorded }) }
         let colour: Option<[u8; 3]> = if country.id % 3 != 0 { .Some([country.id.to_u8(), 0, 200]) } else { .None }
         let built: Option<u8> = if country.id % 5 == 0 { .Some(3) } else { .None }
         let look = record.derive.names.Look { slot: country.canonical_slot, id: country.id, colour, chain, built, flag }

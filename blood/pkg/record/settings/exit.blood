@@ -59,8 +59,9 @@ priv fn tell(mut waiters: Vec<std.sync.Sink<bool>>) {
     }
 }
 
-/// One for the whole program, made in `main`.
-pub linear struct Exit { state: Mutex<State> }
+/// One for the whole program, made in `main` and lent to every thread. It has to be closed, but isn't marked
+/// `linear`: the compiler lends no value with that mark to a task.
+pub struct Exit { state: Mutex<State> }
 pub fn Exit.new() -> Exit { Exit { state: Mutex.new(State {}) } }
 pub fn Exit.close(move exit: Exit) {
     let Exit { state } = move exit

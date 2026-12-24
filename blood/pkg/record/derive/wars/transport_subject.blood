@@ -15,7 +15,7 @@ pub fn transport_subject(rows: [record.tables.domains.politics.RelationLinkRow],
     let .Some(packet) = rows[found].transport_subject.require("RelationLinks.transport_subject")? else { fail record.Invalid { why: "transport subject status capture refused" } }
     if !packet.sample_hour.fresh_at(hour) { fail record.Invalid { why: "transport subject status stale" } }
     if packet.complete_owner { fail record.Invalid { why: "transport subject reached owner certificate as a status" } }
-    .Some(packet.clone())
+    .Some(packet)
 }
 priv fn status_row(rows: [record.tables.domains.politics.RelationLinkRow], owner: u32, slot: u32) -> Option<u64> fails { record.Invalid } {
     let found: Option<u64> = .None

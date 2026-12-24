@@ -136,7 +136,7 @@ priv fn reverse_cell(frame: record.derive.Frame, row: record.tables.domains.pres
         .Value(.None) => fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility capture refused" }
         .Value(.Some(packet)) => {
             if !packet.sample_hour.fresh_at(frame.hour) { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility sample hour mismatch" } }
-            if target.to_u64() < packet.cells.len() && packet.cells[target.to_u64()] is .Some(cell) { return cell.clone() }
+            if target.to_u64() < packet.cells.len() && packet.cells[target.to_u64()] is .Some(cell) { return cell }
             fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility cell capture refused" }
         }
     }

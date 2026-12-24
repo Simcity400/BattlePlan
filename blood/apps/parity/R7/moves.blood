@@ -67,7 +67,7 @@ priv fn moving(frame: record.derive.Frame) -> Vec<Moving> fails { record.Invalid
     let by_id: Map<u64, u64> = Map.new()
     for at in 0..divisions.len() { by_id.insert(divisions[at].id, at) }
     let all: Vec<Moving> = []
-    for row in movements { if by_id.get_cloned(row.division) is .Some(at) { all.push(Moving { division: divisions[at].clone(), movement: row.clone() }) } }
+    for row in movements { if by_id.get_cloned(row.division) is .Some(at) { all.push(Moving { division: divisions[at], movement: row.clone() }) } }
     all
 }
 
@@ -108,7 +108,7 @@ priv fn movement(frame: record.derive.Frame, names: record.derive.modifiers.Modi
     for at in some(on_the_way, 3, frame.hour) { asked.push(at) }
     for at in asked {
         let one = all[at]
-        let (division, movement) = (one.division.clone(), one.movement.clone())
+        let (division, movement) = (one.division, one.movement.clone())
         let rules = rules_of(division.id)
         let location = division.province
         out.say("${division.id} width ${answer(try hour.panel_width(division))} organisation ${answered(try hour.organisation(division, movement, rules))} attrition ${answered(try hour.attrition_supply(division, movement, 35_000, Ground {}))} ${answered(try hour.attrition_supply(division, movement, 100_000, Ground {}))}")

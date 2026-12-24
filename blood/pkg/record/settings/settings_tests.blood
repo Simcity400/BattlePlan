@@ -1,0 +1,75 @@
+namespace record.settings
+
+priv fn admits(exit: Exit, what: What) -> str {
+    let asked = try exit.admit(what)
+    match move asked {
+        .Ok(receipt) => {
+            exit.finish(move receipt)
+            "yes"
+        }
+        .Err(refused) => refused.why.clone()
+    }
+}
+
+test "nothing new starts while the program closes, and what runs may finish" {
+    let exit = Exit.new()
+    errdefer exit.close()
+    let work = exit.admit(.Recording)?
+    let refusals = [admits(exit, .Install), admits(exit, .Export), admits(exit, .Change)]
+    let first = exit.seal(["The film was not finished"])
+    let (again, late, soon) = (exit.seal([]), admits(exit, .Change), exit.empty_within(1_000_000))
+    let half = exit.split(work)
+    exit.finish(move work)
+    let still = exit.held()
+    exit.finish(move half)
+    let (empty, notices) = (exit.empty_within(1_000_000), exit.notices())
+    exit.wait_sealed()
+    exit.close()
+    assert refusals == [BUSY.clone(), "yes", "yes"]
+    assert first && !again && late == CLOSED && !soon && still == .Some(.Recording) && empty && notices == ["The film was not finished"]
+}
+
+test "whoever waits is told when the last work ends" {
+    provide { std.tasks.PoolTasks } {
+        let exit = Exit.new()
+        errdefer exit.close()
+        let work = exit.admit(.Change)?
+        let empty = scope {
+            let waits = fork { exit.empty_within(20_000_000_000) }
+            exit.finish(move work)
+            waits.join_ok()
+        }
+        exit.close()
+        assert empty
+    }
+}
+
+test "a folder's name leads nowhere else" {
+    let root = if std.os.target() is .Windows { "C:\\Rec" } else { "/rec" }
+    assert folder_in(root, .Some("Spain")) == game.text.join_path(root, "Spain")
+    for name in ["", "..", ".", "/etc", "a/b", "../a"] { assert folder_in(root, .Some(name.clone())) == root }
+    assert folder_in(root, .None) == root
+}
+
+test "names of files leave out what Windows forbids" {
+    assert file_stem("  Spain: 1936 / part? ") == .Some("Spain 1936 part")
+    assert file_stem("con") == .Some("con_") && file_stem("COM1.old") == .Some("COM1_.old") && file_stem("comet") == .Some("comet")
+    assert file_stem(" ... ") is .None && file_stem("a. .") == .Some("a")
+    assert stem_is("Spain (2)", "Spain") && !stem_is("Spain (1)", "Spain") && !stem_is("Spain (02)", "Spain") && stem_is("Spain", "Spain")
+    assert is_recording("x.battleplan") && is_recording("a/X.BattlePlan") && !is_recording(".battleplan") && !is_recording("battleplan")
+}
+
+test "the recorder's settings of an old file have what was added later switched on" {
+    let settings = RecorderSettings.parse(std.bytes.of_str("{\"autoSave\":false}"))?
+    assert !settings.auto_save && settings.first_save_seen && settings.start_with_replay && settings.record_every_campaign && !settings.show_after_save
+    let none = RecorderSettings.new()
+    assert !none.first_save_seen && !none.start_with_replay
+    let again = RecorderSettings.parse(settings.text())?
+    assert again == settings
+}
+
+test "the cache may lie elsewhere" {
+    let folders = if std.os.target() is .Windows { sys.process.Folders.under("C:\\config", "C:\\local") } else { sys.process.Folders.under("/config", "/local") }
+    assert recorder_cache(folders, .Some("D:\\cache"))? == "D:\\cache"
+    assert recorder_cache(folders, .Some(""))? == recorder_folder(folders)? && recorder_cache(folders, .None)? == recorder_folder(folders)?
+}

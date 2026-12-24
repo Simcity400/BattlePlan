@@ -62,10 +62,11 @@ priv fn document(seed: u64, pieces: [str]) -> str {
     }
 }
 
-priv fn write(path: str, text: [u8]) needs { std.sys.Fs } { std.sys.Fs.write(path, text.to_vec()) catch { _ => {} } }
+/// What can't be written shows in the lists of files.
+priv fn write(path: str, text: [u8]) needs { std.sys.Fs } { let _ = try std.sys.Fs.write(path, text.to_vec()) }
 priv fn text_bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 priv fn remove(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
-priv fn make(folder: str) needs { std.sys.Fs } { std.sys.Fs.make_dir_all(folder) catch { _ => {} } }
+priv fn make(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.make_dir_all(folder) }
 priv fn at_in(folder: str, name: str) -> str { game.text.join_path(folder, name) }
 
 fn said<V>(applied: Result<record.settings.Applied<V>, record.settings.Failed>) -> str {
