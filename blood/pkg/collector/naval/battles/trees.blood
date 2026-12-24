@@ -50,7 +50,7 @@ priv fn Trees.read_all(mut trees: Trees, game: u64, battles: Option<[engine.ship
     engine.naval.NavalModifierTrees.enumerate(game, fought, members, buffers.planes, buffers.weapons.sources) { request => requests.push(request) }?
     trees.read_requested(move requests)?
 }
-priv fn Trees.read_requested(mut trees: Trees, move requests: Vec<engine.naval.NavalModifierTreesRequest>) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+fn Trees.read_requested(mut trees: Trees, move requests: Vec<engine.naval.NavalModifierTreesRequest>) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
     if requests.is_empty() { return }
     let definitions = engine.naval.NavalModifierTreesDefinitions.read()?
     requests.sort_by { a, b => a.accumulator.cmp(b.accumulator) }

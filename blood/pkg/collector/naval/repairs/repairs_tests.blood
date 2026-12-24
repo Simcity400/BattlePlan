@@ -25,21 +25,8 @@ priv fn put_ship(mut made: collector.naval.MadeGame, pointer: u64, handle: u64, 
     made.put_64(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA.at, 0)
 }
 /// The line of production at `LINE`, and the table in which the game finds it by its number.
-@overflow(wrap)
 priv fn put_line(mut made: collector.naval.MadeGame, handle: u64, progress: i64) {
-    let (table, buckets) = (0x70000u64, 0x71000u64)
-    made.put_64(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + (handle & 0xffff_ffff) * 8, table)
-    made.put_64(table + engine.equipment.ReferenceRegistry.ENTRIES, buckets)
-    made.put_32(table + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
-    made.put_32(table + engine.equipment.ReferenceRegistry.MASK.offset, 7)
-    made.put_8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
-    made.zeros(buckets, 14 * engine.parts.ReferenceBucket.STRIDE)
-    made.put_8(buckets + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
-    let hash = ((handle << 32) | (handle >> 32)) * game.values.native.reference_registry.HASH_MULTIPLIER
-    let cell = buckets + (((hash >> 32) ^ hash) & 7) * engine.parts.ReferenceBucket.STRIDE
-    made.put_8(cell + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
-    made.put_64(cell + engine.parts.ReferenceBucket.TYPE.offset, handle)
-    made.put_64(cell + engine.parts.ReferenceBucket.OBJECT.offset, LINE)
+    made.registered(handle, LINE)
     made.put_64(LINE, engine.parts.ShipRefitProductionLine.VTABLE_RVA.at)
     made.put_64(LINE + engine.parts.ProductionLine.REFERENCE_TYPE.offset, handle)
     made.put_64(LINE + engine.parts.ProductionLine.PRODUCED.offset, progress.to_u64())

@@ -1,0 +1,324 @@
+/// The task forces of all countries: which there are, and what those on a mission bring to it (Rust: `walk`, `read_weather`, `read_dominance_ranges`, `read_patrol_members` and `read_escort_demand` in `naval_mission_inputs.rs`).
+///
+/// **Kept within a capture:** the start of a mission, the weather of a region, the design of a country's convoys, the tables in which references are found.
+namespace collector.naval.missions
+
+/// What was read of a task force. Its officers are a part of the list of all. In the census those on such a mission come first, then the others in the fleets of patrols, then those that a navy has in its register although they are neither.
+struct Force {
+    row: engine.naval.NavalMissionInputsOperands
+    slot: u32
+    country: u32
+    first_officer: u64
+    grid: Option<engine.naval.RaidingGrid>
+    /// Its place in the walk.
+    order: u64
+}
+/// `is_refused`: what a mission needs of it couldn't be read.
+@derive(Copy)
+struct Member { visit: engine.ship.TaskForceVisit, is_refused: bool }
+/// What a task force in a navy's register sees and hunts. `officers` are a part of the list of all; missing when they stand elsewhere or couldn't be read.
+struct Patrol {
+    id: u64
+    owner: Option<u32>
+    row: engine.naval.NavalPatrolInputsOperands
+    local: Option<engine.memory.ModifierValue>
+    weather: Option<engine.memory.ModifierValue>
+    leader: u64
+    officers: Option<[u64; 2]>
+    spotting: Option<engine.memory.ModifierValue>
+}
+
+struct Census {
+    members: Vec<Member>
+    /// What the walk already knows of a member, by its place.
+    originals: Map<u64, engine.naval.OriginalSelectors>
+    /// The members by reference, sorted. Made when somebody asks.
+    by_id: Vec<(u64, u64)>
+    forces: Vec<Force>
+    officers: Vec<u64>
+    /// The countries whose modifiers count for any of them. A country may be there many times.
+    named: Vec<engine.memory.Country>
+    patrols: Vec<Patrol>
+    /// The countries that somebody escorts convoys for, rising.
+    escorted: Vec<u32>
+    /// What the weather of a region adds, by region.
+    weather: Vec<(u32, [engine.memory.ModifierValue; 9])>
+    reader: Option<engine.world.WeatherManagerReader>
+    resolver: engine.equipment.ScopedResolver
+    designs: engine.naval.ConvoyDesigns
+}
+fn Census.new() -> Census {
+    Census {
+        members: [], originals: Map.new(), by_id: [], forces: [], officers: [], named: [], patrols: [], escorted: [], weather: [], reader: .None, resolver: engine.equipment.ScopedResolver.new(), designs: engine.naval.ConvoyDesigns.new()
+    }
+}
+fn Census.clear(mut census: Census) {
+    census.members.clear()
+    census.originals.clear()
+    census.by_id.clear()
+    census.forces.clear()
+    census.officers.clear()
+    census.named.clear()
+    census.patrols.clear()
+    census.escorted.clear()
+    census.weather.clear()
+    census.reader = .None
+    census.resolver = engine.equipment.ScopedResolver.new()
+    census.designs.clear()
+}
+fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+const PATROL: u32 = 2
+priv fn is_on_mission(kind: u32) -> bool { engine.naval.NavalMissionInputs.mission_kinds().any({ one => one == kind }) }
+
+/// Meets every task force, and reads those on such a mission. One that can't be read costs the table.
+fn Census.walk(mut census: Census, countries: engine.country.CountryReader) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.ship.Fleet.visit_mission_task_forces(countries) { event =>
+        if event is .TaskForce(visit, _) {
+            let member = census.members.len()
+            census.members.push(Member { visit, is_refused: false })
+            if is_on_mission(visit.kind) {
+                census.read_force(countries, member)?
+                let grid = census.read_grid(countries, visit)
+                let place = census.forces.len() - 1
+                census.forces[place].grid = move grid
+            }
+        }
+    }?
+}
+fn Census.read_force(mut census: Census, countries: engine.country.CountryReader, member: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let visit = census.members[member].visit
+    let first_officer = census.officers.len()
+    let original = engine.naval.OriginalSelectors {}
+    let read = try engine.naval.NavalMissionInputs.read_task_force(visit, mut census.officers, mut original)
+    census.members[member].is_refused = read.is_err()
+    let _ = census.originals.insert(member, move original)
+    let row = match move read {
+        .Ok(found) => found
+        .Err(refusal) => {
+            census.officers.truncate(first_officer)
+            fail refusal
+        }
+    }
+    census.named.push(visit.country)
+    census.name(countries, visit.country, row.mission_owner)
+    if row.expeditionary_owner > 0 { census.name(countries, visit.country, row.expeditionary_owner.to_u32()) }
+    census.forces.push(Force { row: move row, slot: visit.country.canonical_slot, country: visit.country.id, first_officer, grid: .None, order: member })
+}
+/// Notes a country, if there is one with this number. `own` is that of the task force.
+priv fn Census.name(mut census: Census, countries: engine.country.CountryReader, own: engine.memory.Country, raw: u32) needs { engine.memory.Game } {
+    if raw == own.id { return }
+    let found = try countries.resolve(raw)
+    if found is .Ok(country) { census.named.push(country) }
+}
+/// What the raider that was read last has found.
+priv fn Census.read_grid(mut census: Census, countries: engine.country.CountryReader, visit: engine.ship.TaskForceVisit) -> Option<engine.naval.RaidingGrid> needs { engine.memory.Game } {
+    let read = engine.naval.NavalMissionInputs.read_raiding_grid(visit, mut census.resolver)
+    let .Some(grid) = move read else { return .None }
+    if grid.target.country is .Some(owner) {
+        grid.design = census.designs.read(countries, owner)
+        if has_prey(grid.targets) && grid.design.variant != .Some(0) { grid.source_speed = engine.naval.NavalMissionInputsConvoyTargets.read_source_speed(.Some(census.forces[census.forces.len() - 1].row.stat_block)) }
+    }
+    .Some(move grid)
+}
+/// Whether a raider's target still exists. Trade goes before troops, and when trade can't be told nothing is.
+priv fn has_prey(targets: Option<[Option<bool>; 2]>) -> bool {
+    let .Some(both) = targets else { return false }
+    both[0] == .Some(true) || both[0] == .Some(false) && both[1] == .Some(true)
+}
+
+/// Reads the weather over all that are on a mission.
+fn Census.read_weather(mut census: Census, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0..census.forces.len() {
+        let area = census.forces[i].row.area
+        if area != 0 { let _ = census.weather_at(game, area)? }
+    }
+}
+/// The place of a region's weather, which is read when nobody has asked for it before.
+priv fn Census.weather_at(mut census: Census, game: u64, area: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = std.slice.partition_point(census.weather) { one => one.0 < area }
+    if at < census.weather.len() && census.weather[at].0 == area { return at }
+    if census.reader.is_none() { census.reader = .Some(engine.world.WeatherManagerReader.new(game)?) }
+    let values = NO_VALUES
+    if census.reader is .Some(reader) { engine.naval.NavalMissionInputs.region_weather(reader, area, mut values)? }
+    if at == census.weather.len() { census.weather.push((area, values)) } else { census.weather.insert(at, (area, values)) catch { std.NotFound { .. } => return refused("naval mission weather place invalid")? } }
+    at
+}
+const NO_VALUES: [engine.memory.ModifierValue; 9] = [engine.memory.ModifierValue { raw: 0, present: false }; 9]
+/// What was read of a region's weather. Nothing for no region.
+fn Census.weather_of(census: Census, area: u32) -> [engine.memory.ModifierValue; 9] {
+    let at = std.slice.partition_point(census.weather) { one => one.0 < area }
+    if area != 0 && at < census.weather.len() && census.weather[at].0 == area { census.weather[at].1 } else { NO_VALUES }
+}
+
+/// How long the lists are that a part adds to, and back to that when it is refused.
+priv fn Census.lengths(census: Census) -> [u64; 3] { [census.forces.len(), census.officers.len(), census.named.len()] }
+priv fn Census.cut(mut census: Census, lengths: [u64; 3]) {
+    census.forces.truncate(lengths[0])
+    census.officers.truncate(lengths[1])
+    census.named.truncate(lengths[2])
+}
+
+/// The other task forces of each fleet of which one patrols and is registered: how far they get counts for the patrol. `registered` rises.
+fn Census.read_ranges(mut census: Census, countries: engine.country.CountryReader, game: u64, registered: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let before = census.lengths()
+    let read = try census.read_companions(countries, game, registered)
+    if read is .Err(refusal) {
+        census.cut(before)
+        return refused(refusal.why)?
+    }
+}
+priv fn Census.read_companions(mut census: Census, countries: engine.country.CountryReader, game: u64, registered: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fleets: Set<u64> = Set.new()
+    for member in census.members { if member.visit.kind == PATROL && is_in(registered, member.visit.id) { let _ = fleets.insert(member.visit.fleet_handle) } }
+    if fleets.is_empty() { return }
+    for member in 0..census.members.len() {
+        let visit = census.members[member].visit
+        if is_on_mission(visit.kind) || !fleets.contains(visit.fleet_handle) { continue }
+        census.read_force(countries, member)?
+        let area = census.forces[census.forces.len() - 1].row.area
+        if area != 0 { let _ = census.weather_at(game, area)? }
+    }
+}
+priv fn is_in(rising: [u64], number: u64) -> bool {
+    let at = std.slice.partition_point(rising) { one => one < number }
+    at < rising.len() && rising[at] == number
+}
+
+/// The place of the member with this reference.
+priv fn Census.member(mut census: Census, id: u64) -> Option<u64> {
+    if census.by_id.is_empty() {
+        for member in 0..census.members.len() { census.by_id.push((census.members[member].visit.id, member)) }
+        census.by_id.sort()
+    }
+    let at = std.slice.partition_point(census.by_id) { one => one.0 < id }
+    if at < census.by_id.len() && census.by_id[at].0 == id { .Some(census.by_id[at].1) } else { .None }
+}
+/// What the walk knows of a member already. Whatever it didn't get to is missing.
+priv fn Census.original(census: Census, member: u64) -> engine.naval.OriginalSelectors {
+    match census.originals.get_view(member) {
+        .Some(known) => known.clone()
+        .None => engine.naval.OriginalSelectors {}
+    }
+}
+/// The same with the start of the mission, read now if nobody has before.
+priv fn Census.with_header(mut census: Census, member: u64) -> engine.naval.OriginalSelectors needs { engine.memory.Game } {
+    let original = census.original(member)
+    if original.header.is_none() {
+        original.header = .Some(try engine.naval.NavalPatrolInputs.read_header(census.members[member].visit))
+        let _ = census.originals.insert(member, original.clone())
+    }
+    original
+}
+
+/// Everybody in a register, by reference. `registered` rises.
+fn Census.read_patrols(mut census: Census, countries: engine.country.CountryReader, game: u64, registered: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let before = census.lengths()
+    let known: Vec<(u64, u64)> = [(census.forces[i].row.id, i) for i in 0..census.forces.len()]
+    known.sort()
+    for id in registered {
+        let read = try census.read_patrol(countries, game, id, known)
+        if read is .Err(refusal) {
+            census.cut(before)
+            census.patrols.clear()
+            return refused(refusal.why)?
+        }
+    }
+}
+priv fn Census.read_patrol(mut census: Census, countries: engine.country.CountryReader, game: u64, id: u64, known: [(u64, u64)]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(member) = census.member(id) else { return refused("naval patrol member outside authenticated census")? }
+    let visit = census.members[member].visit
+    let original = census.with_header(member)
+    let at = std.slice.partition_point(known) { one => one.0 < id }
+    let force: Option<u64> = if at < known.len() && known[at].0 == id { .Some(known[at].1) } else { .None }
+    let stats = original.stats.clone()
+    let hunts = false
+    let location: Option<u64> = .None
+    if force is .Some(place) {
+        if stats.is_none() { stats = .Some(.Ok(census.forces[place].row.stat_block)) }
+        location = .Some(census.forces[place].row.location)
+        if visit.kind == game.values.native.naval_missions.RAIDING && census.forces[place].grid is .Some(grid) { hunts = has_prey(grid.targets) }
+    }
+    let row = engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, original.header, stats, hunts, mut census.resolver)
+    let owner: Option<u32> = if original.owner is .Some(read) && read is .Ok(country) { .Some(country) } else { .None }
+    let patrol = Patrol { id, owner, row, local: .None, weather: .None, leader: 0, officers: .None, spotting: .None }
+    if hunts { patrol.spotting = (try engine.ship.TaskForceTargetedSpotting.read(countries, visit.country, location)).ok() }
+    if force.is_none() && !census.members[member].is_refused {
+        let first = census.officers.len()
+        let context = engine.naval.NavalPatrolInputs.read_context_with_location(visit, original.location, mut census.officers)
+        patrol.local = context.local_detection
+        patrol.weather = census.detection_over(game, context.area)
+        patrol.leader = context.leader
+        let count: u64 = 0
+        if context.headquarters is .Ok(officers) {
+            count = officers
+            patrol.officers = .Some([first, count])
+        }
+        census.officers.truncate(first + count)
+        census.named.push(visit.country)
+        census.forces.push(Force { row: context_row(visit, context.leader, count), slot: visit.country.canonical_slot, country: visit.country.id, first_officer: first, grid: .None, order: member })
+    }
+    census.patrols.push(patrol)
+}
+/// What the weather adds to how well one sees. `.None` when it can't be told.
+priv fn Census.detection_over(mut census: Census, game: u64, area: Option<u32>) -> Option<engine.memory.ModifierValue> needs { engine.memory.Game } {
+    let .Some(over) = area else { return .None }
+    if over == 0 { return .Some(NO_VALUES[DETECTION]) }
+    let found = try census.weather_at(game, over)
+    if found is .Ok(at) { .Some(census.weather[at].1[DETECTION]) } else { .None }
+}
+priv const DETECTION: u64 = 2
+/// A task force of which only the admiral and the officers count.
+priv fn context_row(visit: engine.ship.TaskForceVisit, leader: u64, officers: u64) -> engine.naval.NavalMissionInputsOperands {
+    engine.naval.NavalMissionInputsOperands {
+        stat_block: 0, location: 0, id: visit.id, kind: visit.kind, mission_owner: visit.country.id, raiding_factor: 0, range_base: 0, fuel: [0, 0], underway: 0, replenishment: [0, 0], expeditionary_owner: 0, leader, headquarters: officers
+        range: [0, 0], convoys: 0
+    }
+}
+
+/// Whose convoys are escorted: in each register with an escort, the owner of the first mission in it.
+fn Census.read_escorted(mut census: Census, countries: engine.country.CountryReader, ledgers: Ledgers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let escorts: Set<u64> = Set.new()
+    for member in census.members { if member.visit.kind == game.values.native.naval_missions.ESCORT { let _ = escorts.insert(member.visit.id) } }
+    if escorts.is_empty() { return }
+    for ledger in ledgers.rows {
+        let registered: [u64] = ledgers.registered(ledger)
+        if !registered.any({ id => escorts.contains(id) }) { continue }
+        let first = registered[0]
+        let .Some(member) = census.member(first) else { return refused("escort source first registration outside authenticated census")? }
+        let original = census.with_header(member)
+        if original.owner.is_none() {
+            let header: Result<[u8; 16], engine.memory.Refused> = original.header.clone() ?? .Err(engine.memory.Refused { why: "patrol mission header unreadable" })
+            original.owner = .Some(try engine.naval.NavalPatrolInputs.read_owner(census.members[member].visit, header))
+            let _ = census.originals.insert(member, original.clone())
+        }
+        let owner: Option<u32> = if original.owner is .Some(read) && read is .Ok(country) { .Some(country) } else { .None }
+        let at = std.slice.partition_point(census.patrols) { one => one.id < first }
+        if at < census.patrols.len() && census.patrols[at].id == first { census.patrols[at].owner = owner }
+        let .Some(raw) = owner else { continue }
+        let found = try countries.resolve(raw)
+        if found is .Ok(country) {
+            census.escorted.push(country.id)
+            census.named.push(country)
+        }
+    }
+    census.escorted.sort()
+    census.escorted.dedup()
+}
+
+/// The officers of a task force: the character of each, 0 for one without.
+fn Census.officers_of(census: Census, force: Force) -> [u64] from { census } { census.officers[force.first_officer..force.first_officer + force.row.headquarters] }
+/// The task forces by the place of their country, in the order of the walk: the country's place, the walk's, and the place in `forces`.
+fn Census.by_slot(census: Census) -> Vec<(u32, u64, u64)> {
+    let all: Vec<(u32, u64, u64)> = [(census.forces[i].slot, census.forces[i].order, i) for i in 0..census.forces.len()]
+    all.sort()
+    all
+}
+/// Each country that counts, once, by its place.
+fn Census.countries(census: Census) -> Vec<engine.memory.Country> {
+    let all = census.named.clone()
+    all.sort_by { a, b => a.canonical_slot.cmp(b.canonical_slot) }
+    let each: Vec<engine.memory.Country> = []
+    for country in all { if each.is_empty() || each[each.len() - 1].canonical_slot != country.canonical_slot { each.push(country) } }
+    each
+}

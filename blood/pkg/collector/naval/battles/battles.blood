@@ -133,7 +133,7 @@ priv fn base_handles(fought: [engine.ship.NavalCombatDetailsRow], ships: [engine
     handles
 }
 
-priv fn Places.read(mut places: Places, at: collector.observe.events.market.At) needs { engine.memory.Game, collector.timing.Marking } {
+fn Places.read(mut places: Places, at: collector.observe.events.market.At) needs { engine.memory.Game, collector.timing.Marking } {
     let listed: Vec<u32> = []
     let is_vouched = places.looked != 0 && places.world == at.world && !at.is_forced
     if is_vouched {

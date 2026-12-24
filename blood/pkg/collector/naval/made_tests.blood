@@ -41,6 +41,39 @@ fn MadeGame.definitions(mut game: MadeGame, keys: [u32]) {
     game.list(engine.world.ModifierDefinition.TABLE_RVA.at, 0x7000_0000, 0x800)
     for key in keys { game.zeros(0x7000_0000 + key.to_u64() * engine.world.ModifierDefinition.STRIDE, engine.world.ModifierDefinition.STRIDE) }
 }
+/// The table in which the game finds this one object by its reference.
+@overflow(wrap)
+fn MadeGame.registered(mut made: MadeGame, handle: u64, object: u64) {
+    let (table, buckets) = (0x70000u64, 0x71000u64)
+    made.put_64(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + (handle & 0xffff_ffff) * 8, table)
+    made.put_64(table + engine.equipment.ReferenceRegistry.ENTRIES, buckets)
+    made.put_32(table + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
+    made.put_32(table + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.put_8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.zeros(buckets, 14 * engine.parts.ReferenceBucket.STRIDE)
+    made.put_8(buckets + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
+    let hash = ((handle << 32) | (handle >> 32)) * game.values.native.reference_registry.HASH_MULTIPLIER
+    let cell = buckets + (((hash >> 32) ^ hash) & 7) * engine.parts.ReferenceBucket.STRIDE
+    made.put_8(cell + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+    made.put_64(cell + engine.parts.ReferenceBucket.TYPE.offset, handle)
+    made.put_64(cell + engine.parts.ReferenceBucket.OBJECT.offset, object)
+}
+/// Countries in the places `1..count`, each with its place for its number, and nobody in the first.
+fn MadeGame.countries(mut game: MadeGame, count: u32) {
+    let (listed, links) = (0x12000u64, 0x13000u64)
+    game.list(MADE_STATE + engine.world.GameState.COUNTRIES.offset, listed, count)
+    game.list(MADE_STATE + engine.world.GameState.COUNTRY_LINKS.offset, links, count)
+    game.put_64(listed, 0)
+    game.put_32(links, 0)
+    for slot in 1..count {
+        game.put_64(listed + slot.to_u64() * 8, made_country(slot))
+        game.put_32(links + slot.to_u64() * 4, slot)
+        game.put_64(made_country(slot), engine.country.Country.VTABLE_RVA.at)
+        game.put_32(made_country(slot) + engine.country.Country.ID.offset, slot)
+    }
+    game.put_64(engine.world.GameState.SINGLETON_RVA.at, MADE_STATE)
+}
+fn made_country(slot: u32) -> u64 { 0x100_0000 + slot.to_u64() * 0x4000 }
 fn MadeGame.image(game: MadeGame) -> engine.memory.Image {
     let places = game.bytes.keys()
     places.sort()
@@ -55,5 +88,6 @@ fn MadeGame.image(game: MadeGame) -> engine.memory.Image {
 }
 fn nothing_there() -> engine.memory.Image { engine.memory.Image.new([]) }
 
+const MADE_STATE: u64 = 0x10000
 /// An hour as a test plays it.
-fn made_hour(hour: i32, look: u32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: 0x10000, world: 1, hour, look, is_forced: false } }
+fn made_hour(hour: i32, look: u32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: MADE_STATE, world: 1, hour, look, is_forced: false } }

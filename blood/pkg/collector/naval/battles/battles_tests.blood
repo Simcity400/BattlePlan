@@ -196,7 +196,8 @@ priv fn provinces(fought_over: u32) -> collector.naval.MadeGame {
         let at = 0x5f000 + id.to_u64() * 0x1000
         made.put_64(at, engine.world.Province.VTABLE_RVA.at)
         made.put_32(at + engine.world.Province.ID.offset, id)
-        made.pointers(at + engine.world.Province.COMBATS.offset, 0x70000, if id == fought_over { [0x71000] } else { [] })
+        let combats: Vec<u64> = if id == fought_over { [0x71000] } else { [] }
+        made.pointers(at + engine.world.Province.COMBATS.offset, 0x70000, combats)
     }
     made.put_64(0x71000, engine.ship.NavalCombat.VTABLE_RVA.at)
     made.put_64(0x71000 + engine.ship.NavalCombat.HANDLE.offset, 77)

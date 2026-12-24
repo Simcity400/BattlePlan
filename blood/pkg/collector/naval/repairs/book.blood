@@ -22,6 +22,17 @@ fn Book.take_out<R>(mut book: Book<R>, key: uint.U128) {
     let _ = book.rows.remove(key)
     book.changed.push(key)
 }
+/// These are all rows there are now, each key once. Nobody has named what changed, so each is compared.
+fn Book.put_all<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut book: Book<R>, rows: [R]) {
+    let now: Set<uint.U128> = Set.new()
+    for row in rows {
+        let _ = now.insert(record.rows.Row.key(row))
+        book.put(row)
+    }
+    if book.rows.len() == now.len() { return }
+    let all = book.rows.keys()
+    for key in all { if !now.contains(key) { book.take_out(key) } }
+}
 fn Book.row<R: std.Clone>(book: Book<R>, key: uint.U128) -> Option<R> { book.rows.lookup(key) }
 
 /// What the hour changed, or why there is no table in it.

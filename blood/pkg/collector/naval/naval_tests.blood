@@ -37,7 +37,7 @@ fn Parts.go_along(mut parts: Parts, at: collector.observe.events.market.At, is_f
 }
 
 /// Behind the closed gate. Each part may as well have a thread of its own.
-fn Parts.read(mut parts: Parts, at: collector.observe.events.market.At, events: [collector.core.Event], roots: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
+fn Parts.read(mut parts: Parts, at: collector.observe.events.market.At, events: [collector.core.Event], roots: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
     let hour = collector.observe.changes.HourOfEvents { world: at.world, is_unbroken: true, is_hooked: true }
     parts.go_along(at, true, mut times)
     parts.battles.read(at, mut times)
@@ -110,12 +110,12 @@ fn in_the_air(mut crews: collector.naval.changes.GroundCrews, at: collector.obse
     (collector.naval.changes.AIR_MISSIONS.is_same(air, since), flag)
 }
 
-/// One hour from the closed gate to the staged frame.
-fn hour(mut parts: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> u64 needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
+/// One hour from the closed gate to the staged frame. How many tables are as they were.
+fn hour(mut parts: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> u64 needs { collector.core.Reading, engine.equipment.PreImages } {
     let times = collector.timing.TableTimes.new()
     let wings: Vec<engine.air.WingMembership> = [engine.air.WingMembership { wing: 1, group: 2 }]
     let bases = collector.naval.launch_bases(at)
-    if !parts.read(at, [], [], mut times) { return if parts.missed(at, stretch, "no world") { 0 } else { 1 } }
+    parts.read(at, [], [], mut times)
     let (same, theatres) = parts.tell(at, stretch, .Ok(wings), mut times)
     if theatres is .None || bases is .Unavailable {
         parts.forget()
@@ -128,7 +128,12 @@ fn hour(mut parts: Parts, at: collector.observe.events.market.At, stretch: colle
 fn push_tables(tables: [record.tables.Table], mut all: Vec<record.tables.Table>) { for table in tables { all.push(table) } }
 
 /// One after the other, for the watch is there only once and tests run side by side.
-test "what countries and admirals add stands until somebody touches them" { provide { collector.timing.Marking } { collector.naval.battles.play_trees() } }
+test "what countries and admirals add stands until somebody touches them" {
+    provide { collector.timing.Marking, collector.slots.Native } {
+        collector.naval.battles.play_trees()
+        collector.naval.missions.play_family()
+    }
+}
 
 test "each table of the sea is told by one part" {
     let all: Vec<record.tables.Table> = []
@@ -145,18 +150,18 @@ test "each table of the sea is told by one part" {
         assert !all[i].is_retired()
         for j in 0..i { assert all[i] != all[j] }
     }
-    // The bodies aren't there yet, so the hour is compiled and not played.
-    if all.is_empty() {
-        let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 13, look: 1, is_forced: true }
-        let crews = collector.naval.changes.GroundCrews.new()
-        provide {
-            engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
-            std.sys.Clock.Live, collector.workers.Crews, engine.equipment.PreImages.Nothing
-        } {
-            let parts = Parts.new(.Full)?
-            assert hour(mut parts, at, collector.projection.Stretch.from_hour(1, 13)) != 0
-            collector.naval.changes.navy_reset(0x70000)
-            assert in_the_air(mut crews, at, 0x40000, 0x50000, 0x60000, 1).0
-        }
+}
+/// No table is as it was, for there has never been one, and none is told as empty.
+test "an hour of the whole sea without the game" {
+    let at = collector.observe.events.market.At { game: MADE_STATE, world: 1, hour: 13, look: 1, is_forced: true }
+    let stretch = collector.projection.Stretch.from_hour(1, 13)
+    let crews = collector.naval.changes.GroundCrews.new()
+    provide {
+        engine.memory.Memory.Recorded(nothing_there()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live
+        engine.equipment.PreImages.Nothing
+    } {
+        let parts = Parts.new(.Full)?
+        assert hour(mut parts, at, stretch) == 0 && parts.missed(at, stretch, "no world")
+        assert in_the_air(mut crews, at, 0x40000, 0x50000, 0x60000, 1).1.is_none()
     }
 }
