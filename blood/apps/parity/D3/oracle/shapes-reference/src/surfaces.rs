@@ -235,7 +235,7 @@ fn fields(to: &mut Record, look: &Look) {
         }
         let mut held = text.to_owned();
         look.play(to, &format!("search {name}"), vec2(300.0, 60.0), still(2), |ui| {
-            let shortcut = app_state::keys::Chord::parse("Ctrl+K").ok();
+            let shortcut = "Ctrl+K".parse::<app_state::keys::Chord>().ok();
             app_ui::chrome::search_field(ui, &look.kit, Rect::from_min_size(pos2(10.0, 12.0), vec2(270.0, 30.0)), &mut held, shortcut);
         });
         let mut held = text.to_owned();
@@ -278,7 +278,8 @@ fn fields(to: &mut Record, look: &Look) {
 }
 
 fn app(greeting: bool, folders: bool) -> app_state::app::App {
-    use app_state::app::{App, Restored, Start};
+    use app_state::app::{App, Start};
+    use app_state::notice::Restored;
     let mut settings = app_state::settings::Settings::default();
     settings.review_folders = greeting;
     let path = |name: &str| folders.then(|| PathBuf::from(name));
@@ -367,7 +368,7 @@ fn pages(to: &mut Record, look: &Look) {
     });
     for (held, hovered) in [(false, false), (true, false), (false, true)] {
         look.play(to, &format!("line {held} {hovered}"), vec2(800.0, 60.0), vec![vec![], vec![moved(pos2(412.3, 30.0))], vec![]], |ui| {
-            let mut timeline = app_ui::frame::Timeline { extent: playback_clock::Extent { first: 0.0, last: 5000.0 }, position: 1234.0, drawn: 1234.0, gaps: vec![], loads: vec![(400.0, "a".into()), (4100.5, "b".into())], enabled: true, playing: false, dim: 0.0, key: 0, clock: false, trim: None, bands: vec![], framings: vec![] };
+            let mut timeline = app_ui::frame::Timeline { extent: app_ui::frame::line::Extent { first: 0.0, last: 5000.0 }, position: 1234.0, drawn: 1234.0, gaps: vec![], loads: vec![(400.0, "a".into()), (4100.5, "b".into())], enabled: true, playing: false, dim: 0.0, key: 0, clock: false, trim: None, bands: vec![], framings: vec![] };
             timeline.position = 1734.0;
             let line = app_ui::overlay::Scrub { rect: Rect::from_min_size(pos2(20.0, 14.0), vec2(760.0, 32.0)), extent: timeline.extent, c: &look.styles.chrome };
             line.paint(ui, &look.kit, &timeline, 1734.0, hovered, held, !held && !hovered);

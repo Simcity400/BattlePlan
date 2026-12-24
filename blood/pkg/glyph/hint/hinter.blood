@@ -9,7 +9,10 @@ enum Way {
     Never
     /// Not at this size: a program failed. The glyph that found out is missing, all others are drawn as they are.
     Stuck
+    /// By the programs that a TrueType font brings.
     Programs
+    /// By the strokes the hinter finds itself.
+    Shapes
 }
 
 /// Fits the glyphs of one face. It keeps what belongs to the last size and place on the axes.
@@ -19,11 +22,14 @@ pub struct Hinter {
     priv size: Option<f32>
     priv place: Vec<i16>
     priv machine: Machine
+    /// For `Way.Shapes`: each glyph's style, and what is known of the styles met so far at this place on the axes.
+    priv styles: Vec<u16>
+    priv known: Vec<Option<Known>>
 }
 
 /// A face whose bytes stay the same for as long as the `Hinter` lives; every call gets them again.
 pub fn Hinter.open(file: [u8], index: u32) -> Hinter {
-    let hinter = Hinter { way: .Never, able: .Never, size: .None, place: [], machine: idle_machine() }
+    let hinter = Hinter { way: .Never, able: .Never, size: .None, place: [], machine: idle_machine(), styles: [], known: [] }
     let font = glyph.outline.Font.read(file, index) catch { glyph.outline.Broken {} => return hinter }
     let tables = Tables.read(file, index) catch { glyph.outline.Broken {} => return hinter }
     if font.has_contours() && tables.has_programs() {
@@ -31,6 +37,9 @@ pub fn Hinter.open(file: [u8], index: u32) -> Hinter {
         let ppem = (glyph.outline.fixed_mul(0x10000, font.units_per_em.to_i32()) + 32) >> 6
         let first = try hinter.machine.prepare(tables, 0x10000, ppem, [])
         if first is .Ok(_) { hinter.able = .Programs }
+    } else if font.has_contours() {
+        hinter.able = .Shapes
+        hinter.styles = styles_of(font, tables)
     }
     hinter.way = hinter.able
     hinter
@@ -44,6 +53,7 @@ pub fn Hinter.outline(mut hinter: Hinter, file: [u8], index: u32, one: u32, size
     if !font.draws { return false }
     let tables = Tables.read(file, index) catch { glyph.outline.Broken {} => return false }
     if hinter.able != .Never && (hinter.size != .Some(size) || !std.slice.eq(hinter.place, place)) {
+        if hinter.known.len() == 0 || !std.slice.eq(hinter.place, place) { hinter.known = [.None for _ in 0..STYLES.len()] }
         hinter.size = .Some(size)
         hinter.place = place.to_vec()
         hinter.way = hinter.able
@@ -59,6 +69,7 @@ pub fn Hinter.outline(mut hinter: Hinter, file: [u8], index: u32, one: u32, size
     }
     let drawn = match hinter.way {
         .Programs if hinter.machine.is_on() => try fitted(font, tables, mut hinter.machine, one, size, place, mut path)
+        .Shapes => try hinter.shaped(font, tables, one, size, place, mut path)
         _ => try font.whole_outline(one, size, place, mut path)
     }
     if drawn is .Err(_) { path.steps.clear() }
@@ -70,4 +81,19 @@ fn fitted(font: glyph.outline.Font, tables: Tables, mut machine: Machine, one: u
     let xs: Vec<i32> = [spot.x for spot in loaded.points]
     let ys: Vec<i32> = [spot.y for spot in loaded.points]
     glyph.outline.trace_all(xs, ys, loaded.flags, loaded.ends, mut path)?
+}
+
+fn Hinter.shaped(mut hinter: Hinter, font: glyph.outline.Font, tables: Tables, one: u32, size: f32, place: [i16], mut path: glyph.outline.Path) fails { glyph.outline.Broken } {
+    if one.to_u64() >= hinter.styles.len() { fail glyph.outline.Broken {} }
+    let style = hinter.styles[one.to_u64()]
+    let kind = style & 0xff
+    if hinter.known[kind.to_u64()] is .None { hinter.known[kind.to_u64()] = .Some(learn(font, tables, mut hinter.machine, kind, place)) }
+    let shape = shape_of(font, tables, mut hinter.machine, one, place)?
+    let scale = glyph.outline.scale(font, size)
+    if hinter.known[kind.to_u64()] is .Some(known) { shape.fit(known, kind, style & RIDES != 0, scale) }
+    let xs: Vec<i32> = [mark.to.x for mark in shape.marks]
+    let ys: Vec<i32> = [mark.to.y for mark in shape.marks]
+    let flags: Vec<u8> = [mark.flags & ON_CURVE for mark in shape.marks]
+    let ends: Vec<u16> = [ring.last.to_u16() for ring in shape.rings]
+    glyph.outline.trace_all(xs, ys, flags, ends, mut path)?
 }

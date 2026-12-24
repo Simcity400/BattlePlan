@@ -1,0 +1,398 @@
+/// Which script's rules fit each glyph of a font. It follows the characters, and the font's own substitutions (the table `GSUB`)
+/// for glyphs that no character names.
+namespace glyph.hint
+
+/// The lower eight bits of a glyph's style are the style, or this for none.
+const NO_STYLE: u16 = 0xff
+/// A sign that sits on another letter.
+const RIDES: u16 = 0x100
+/// A substitution makes this glyph, and no style has claimed it yet.
+const MADE: u16 = 0x8000
+
+const DFLT: u32 = 0x4446_4c54
+
+/// The places of the three lists of `GSUB`, each from the start of the table.
+@derive(Copy)
+struct Substitutions { gsub: [u8], scripts: u64, features: u64, lookups: u64 }
+
+fn substitutions(gsub: [u8]) -> Option<Substitutions> from { gsub } {
+    let at = [(glyph.outline.u16_at(gsub, 4 + i * 2) ?? 0).to_u64() for i in 0..3u64]
+    for place in at { if place == 0 || !whole_list(gsub, place, if place == at[2] { 2 } else { 6 }) { return .None } }
+    .Some(Substitutions { gsub, scripts: at[0], features: at[1], lookups: at[2] })
+}
+/// Whether a list with its count in front lies in the table.
+fn whole_list(gsub: [u8], at: u64, size: u64) -> bool {
+    let count = glyph.outline.u16_at(gsub, at) ?? { return false }
+    at + 2 + count.to_u64() * size <= gsub.len()
+}
+fn Substitutions.u16(s: Substitutions, at: u64) -> u64 fails { glyph.outline.Broken } { glyph.outline.u16_at(s.gsub, at)?.to_u64() }
+
+/// The tags a font may give a script, newest first.
+fn tags_of(script: u32) -> Vec<u32> {
+    let found: Vec<u32> = []
+    let newer: u32 = match script {
+        0x4265_6e67 => 0x626e_6732 // Beng, bng2
+        0x4465_7661 => 0x6465_7632 // Deva, dev2
+        0x4775_6a72 => 0x676a_7232 // Gujr, gjr2
+        0x4775_7275 => 0x6775_7232 // Guru, gur2
+        0x4b6e_6461 => 0x6b6e_6432 // Knda, knd2
+        0x4d6c_796d => 0x6d6c_6d32 // Mlym, mlm2
+        0x4d79_6d72 => 0x6d79_6d32 // Mymr, mym2
+        0x4f72_7961 => 0x6f72_7932 // Orya, ory2
+        0x5461_6d6c => 0x746d_6c32 // Taml, tml2
+        0x5465_6c75 => 0x7465_6c32 // Telu, tel2
+        _ => 0
+    }
+    if newer != 0 {
+        if newer != 0x6d79_6d32 { found.push(newer + 1) }
+        found.push(newer)
+    }
+    found.push(match script {
+        0x4c61_6f6f => 0x6c61_6f20 // Laoo, "lao "
+        0x4e6b_6f6f => 0x6e6b_6f20 // Nkoo, "nko "
+        0x5661_6969 => 0x7661_6920 // Vaii, "vai "
+        _ => script | 0x2000_0000
+    })
+    found
+}
+
+/// The place of a script's table.
+fn Substitutions.script(s: Substitutions, tag: u32) -> Option<u64> {
+    let low: u64 = 0
+    let high = s.u16(s.scripts) ?? 0
+    while low < high {
+        let i = (low + high) / 2
+        let at = s.scripts + 2 + i * 6
+        let here = glyph.outline.u32_at(s.gsub, at) ?? { return .None }
+        if here == tag {
+            let by = s.u16(at + 4) ?? 0
+            return if by == 0 { .None } else { .Some(s.scripts + by) }
+        }
+        if here < tag { low = i + 1 } else { high = i }
+    }
+    .None
+}
+/// The numbers of the features that a language of a script uses. The table is a script's, `by` the place of the language in it.
+fn Substitutions.features_of(s: Substitutions, script: u64, by: u64) -> Vec<u64> fails { glyph.outline.Broken } {
+    if by == 0 { fail glyph.outline.Broken {} }
+    let at = script + by
+    let count = s.u16(at + 4)?
+    if at + 6 + count * 2 > s.gsub.len() { fail glyph.outline.Broken {} }
+    [s.u16(at + 6 + i * 2)? for i in 0..count]
+}
+/// The lookups of a feature, when it has the tag that is asked for; 0 asks for any.
+fn Substitutions.lookups_of(s: Substitutions, feature: u64, tag: u32) -> Vec<u16> fails { glyph.outline.Broken } {
+    if feature >= s.u16(s.features)? { fail glyph.outline.Broken {} }
+    let record = s.features + 2 + feature * 6
+    if tag != 0 && glyph.outline.u32_at(s.gsub, record)? != tag { fail glyph.outline.Broken {} }
+    let by = s.u16(record + 4)?
+    if by == 0 { fail glyph.outline.Broken {} }
+    let at = s.features + by
+    let count = s.u16(at + 2)?
+    if at + 4 + count * 2 > s.gsub.len() { fail glyph.outline.Broken {} }
+    [glyph.outline.u16_at(s.gsub, at + 4 + i * 2)? for i in 0..count]
+}
+/// The kind of a lookup and the places of its parts. A part that can't be found is left out.
+fn Substitutions.lookup(s: Substitutions, number: u16) -> (u64, Vec<u64>) fails { glyph.outline.Broken } {
+    if number.to_u64() >= s.u16(s.lookups)? { fail glyph.outline.Broken {} }
+    let by = s.u16(s.lookups + 2 + number.to_u64() * 2)?
+    if by == 0 { fail glyph.outline.Broken {} }
+    let at = s.lookups + by
+    let kind = s.u16(at)?
+    let count = s.u16(at + 4)?
+    if at + 6 + count * 2 > s.gsub.len() { fail glyph.outline.Broken {} }
+    let parts: Vec<u64> = []
+    for i in 0..count {
+        let by = s.u16(at + 6 + i * 2)?
+        if by != 0 { parts.push(at + by) }
+    }
+    if kind != 7 { return (kind, parts) }
+    // Parts that lie far away; the first says what kind they are.
+    if parts.len() == 0 { return (0, []) }
+    kind = s.u16(parts[0] + 2)?
+    let far: Vec<u64> = []
+    for part in parts {
+        let by = glyph.outline.u32_at(s.gsub, part + 4) ?? 0
+        if by != 0 { far.push(part + by.to_u64()) }
+    }
+    (kind, far)
+}
+
+/// The place of a glyph in a list of covered glyphs.
+fn Substitutions.covered(s: Substitutions, at: u64, one: u32) -> Option<u64> { (try s.covered_or_not(at, one)).ok() }
+fn Substitutions.covered_or_not(s: Substitutions, at: u64, one: u32) -> u64 fails { glyph.outline.Broken } {
+    let format = s.u16(at)?
+    let low: u64 = 0
+    let high = s.u16(at + 2)?
+    while low < high {
+        let i = (low + high) / 2
+        if format == 1 {
+            let here = s.u16(at + 4 + i * 2)?.to_u32()
+            if here == one { return i }
+            if here < one { low = i + 1 } else { high = i }
+        } else if format == 2 {
+            let record = at + 4 + i * 6
+            if s.u16(record + 2)?.to_u32() < one { low = i + 1 }
+            else if s.u16(record)?.to_u32() > one { high = i }
+            else { return s.u16(record + 4)? + one.to_u64() - s.u16(record)? }
+        } else { break }
+    }
+    fail glyph.outline.Broken {}
+}
+fn Substitutions.all_covered(s: Substitutions, at: u64) -> Vec<u32> fails { glyph.outline.Broken } {
+    let format = s.u16(at)?
+    let count = s.u16(at + 2)?
+    let found: Vec<u32> = []
+    if format == 1 { for i in 0..count { found.push(s.u16(at + 4 + i * 2)?.to_u32()) } }
+    if format == 2 {
+        for i in 0..count {
+            let (first, last) = (s.u16(at + 4 + i * 6)?, s.u16(at + 6 + i * 6)?)
+            for one in first..last + 1 { found.push(one.to_u32()) }
+        }
+    }
+    found
+}
+
+/// Follows the substitutions of one style and marks the glyphs they make.
+struct Follower { styles: Vec<u16>, seen: Vec<bool>, unsure: bool, least: u64, most: u64, depth: u32 }
+const DEEPEST_LOOKUP: u32 = 64
+
+fn Follower.make(mut f: Follower, one: u64) {
+    if one >= f.styles.len() { return }
+    f.styles[one] = f.styles[one] | MADE
+    f.least = std.num.min(f.least, one)
+    f.most = std.num.max(f.most, one)
+}
+/// Marks the glyphs of a list with its count in front.
+fn Follower.make_all(mut f: Follower, s: Substitutions, at: u64) fails { glyph.outline.Broken } {
+    let count = s.u16(at)?
+    if at + 2 + count * 2 > s.gsub.len() { fail glyph.outline.Broken {} }
+    for i in 0..count { f.make(s.u16(at + 2 + i * 2)?) }
+}
+
+/// Fails when lookups name each other too deeply, and then what called them ends as well.
+fn Follower.follow(mut f: Follower, font: glyph.outline.Font, s: Substitutions, script: Script, number: u16) fails { glyph.outline.Broken } {
+    if f.depth == DEEPEST_LOOKUP { fail glyph.outline.Broken {} }
+    if number.to_u64() >= f.seen.len() || f.seen[number.to_u64()] { return }
+    f.seen[number.to_u64()] = true
+    let (kind, parts) = s.lookup(number) catch { glyph.outline.Broken {} => return }
+    f.depth += 1
+    let calls: Vec<u16> = []
+    for part in parts {
+        calls.clear()
+        let first_level = f.depth == 1
+        let _ = try f.follow_part(font, s, script, kind, part, first_level, mut calls)
+        for call in calls {
+            f.follow(font, s, script, call) catch { glyph.outline.Broken {} => {
+                f.depth -= 1
+                fail glyph.outline.Broken {}
+            } }
+        }
+    }
+    f.depth -= 1
+}
+
+fn Follower.follow_part(mut f: Follower, font: glyph.outline.Font, s: Substitutions, script: Script, kind: u64, at: u64, first_level: bool, mut calls: Vec<u16>) fails { glyph.outline.Broken } {
+    let format = s.u16(at)?
+    match kind {
+        1 => {
+            let coverage = at + s.u16(at + 2)?
+            if format == 1 {
+                let step = s.u16(at + 4)?.to_u16()
+                for one in s.all_covered(coverage)? { f.make(one.to_u16().wrapping_add(step).to_u64()) }
+            } else { f.make_all(s, at + 4)? }
+            if first_level { f.ask(font, s, script, coverage) }
+        }
+        2 | 3 => {
+            for i in 0..s.u16(at + 4)? {
+                let by = s.u16(at + 6 + i * 2)?
+                if by != 0 { let _ = try f.make_all(s, at + by) }
+            }
+            if kind == 2 && first_level { f.ask(font, s, script, at + s.u16(at + 2)?) }
+        }
+        4 => for i in 0..s.u16(at + 4)? {
+            let set = at + s.u16(at + 6 + i * 2)?
+            for k in 0..s.u16(set) ?? 0 {
+                let ligature = set + (s.u16(set + 2 + k * 2) ?? { break })
+                f.make(s.u16(ligature) ?? { continue })
+            }
+        }
+        5 | 6 => {
+            if format == 3 { return s.calls_in(at + 2, kind == 6, true, mut calls)? }
+            let sets = at + (if format == 1 { 4 } else if kind == 5 { 6 } else { 10 })
+            for i in 0..s.u16(sets)? {
+                let by = s.u16(sets + 2 + i * 2)?
+                if by == 0 { continue }
+                let set = at + by
+                for k in 0..s.u16(set) ?? 0 {
+                    let rule = set + (s.u16(set + 2 + k * 2) ?? { break })
+                    let _ = try s.calls_in(rule, kind == 6, false, mut calls)
+                }
+            }
+        }
+        8 => {
+            let behind = at + 4
+            behind += 2 + s.u16(behind)? * 2
+            behind += 2 + s.u16(behind)? * 2
+            f.make_all(s, behind)?
+        }
+        _ => {}
+    }
+}
+
+/// The lookups that a rule about neighbours names. Its lists count the glyphs before, in and after the match; without `covers` the
+/// first glyph of the match is counted but not listed.
+fn Substitutions.calls_in(s: Substitutions, at: u64, chained: bool, covers: bool, mut calls: Vec<u16>) fails { glyph.outline.Broken } {
+    let missing: u64 = if covers { 0 } else { 1 }
+    let records = at
+    let count: u64 = 0
+    if chained {
+        records += 2 + s.u16(records)? * 2
+        records += 2 + s.u16(records)?.saturating_sub(missing) * 2
+        records += 2 + s.u16(records)? * 2
+        count = s.u16(records)?
+        records += 2
+    } else {
+        count = s.u16(at + 2)?
+        records = at + 4 + s.u16(at)?.saturating_sub(missing) * 2
+    }
+    if records + count * 4 > s.gsub.len() { fail glyph.outline.Broken {} }
+    for i in 0..count { calls.push(s.u16(records + i * 4 + 2)?.to_u16()) }
+}
+
+/// Whether a substitution of a feature changes one of the letters that show the script's heights. Only then the feature's letters
+/// have heights of their own.
+fn Follower.ask(mut f: Follower, font: glyph.outline.Font, s: Substitutions, script: Script, coverage: u64) {
+    if !f.unsure { return }
+    for line in script_lines(script) {
+        for c in line.letters.chars() {
+            if font.glyph(c) is .Some(one) && s.covered(coverage, one) is .Some(_) {
+                f.unsure = false
+                return
+            }
+        }
+    }
+}
+
+/// One of a script's heights.
+struct Height { zones: u32, letters: str }
+fn script_lines(script: Script) -> Vec<Height> {
+    let found: Vec<Height> = []
+    if script.blues.len() == 0 { return found }
+    for line in std.text.split(script.blues, "\n") {
+        let end = line.find(" ") ?? { continue }
+        found.push(Height { zones: (std.num.parse_u64(line[..end]) ?? 0).to_u32(), letters: "${line[end + 1..]}" })
+    }
+    found
+}
+
+/// Gives the glyphs that a style's substitutions make to the style, if no other has them.
+fn claim(font: glyph.outline.Font, s: Substitutions, style: u16, default_script: bool, mut styles: Vec<u16>, mut seen: Vec<bool>) {
+    let kind = STYLES[style.to_u64()]
+    let script = SCRIPTS[kind.script.to_u64()]
+    let tags = tags_of(script.tag)
+    if default_script {
+        if tags.len() == 1 { tags.push(DFLT) } else if tags.len() == 2 { tags.push(DFLT) } else { tags[2] = DFLT }
+    }
+    for one in mut seen { one = false }
+    let f = Follower { styles: std.mem.replace(mut styles, []), seen: std.mem.replace(mut seen, []), unsure: kind.feature != 0, least: 0xffff_ffff, most: 0, depth: 0 }
+    for tag in tags {
+        let .Some(at) = s.script(tag) else { continue }
+        let languages: Vec<u64> = [s.u16(at + 4 + i * 6 + 4) ?? 0 for i in 0..s.u16(at + 2) ?? 0]
+        languages.push(s.u16(at) ?? 0)
+        for language in languages {
+            for feature in s.features_of(at, language) ?? [] {
+                for number in s.lookups_of(feature, kind.feature) ?? [] { let _ = try f.follow(font, s, script, number) }
+            }
+        }
+    }
+    if f.least <= f.most {
+        for i in f.least..f.most + 1 {
+            if f.unsure { f.styles[i] = f.styles[i] & ~MADE }
+            else if f.styles[i] & MADE != 0 && f.styles[i] & 0xff == NO_STYLE { f.styles[i] = (f.styles[i] & 0x7f00) | style }
+        }
+    }
+    styles = move f.styles
+    seen = move f.seen
+}
+
+fn may_claim(mut styles: Vec<u16>, one: u32, range: Range) {
+    let i = one.to_u64()
+    if i < styles.len() && range.style <= styles[i] & 0xff { styles[i] = (styles[i] & 0xff00) | range.style | (if range.rides { RIDES } else { 0 }) }
+}
+
+/// The style of every glyph, and `RIDES` for signs. A glyph that nothing claims is taken for a Chinese one.
+fn styles_of(font: glyph.outline.Font, tables: Tables) -> Vec<u16> {
+    let styles: Vec<u16> = [NO_STYLE for _ in 0..font.glyphs]
+    let substitutions = substitutions(tables.gsub)
+    let seen: Vec<bool> = if substitutions is .Some(s) { [false for _ in 0..s.u16(s.lookups) ?? 0] } else { [] }
+    if substitutions is .Some(s) { for i in 0..STYLES.len() { if STYLES[i].feature != 0 { claim(font, s, i.to_u16(), false, mut styles, mut seen) } } }
+    let last: Option<Range> = .None
+    font.each_character { c, one =>
+        if last is .Some(range) && c >= range.first && c <= range.last { may_claim(mut styles, one, range) }
+        else {
+            let low: u64 = 0
+            let high = RANGES.len()
+            while low < high {
+                let i = (low + high) / 2
+                if RANGES[i].first <= c { low = i + 1 } else { high = i }
+            }
+            let range = RANGES[low.saturating_sub(1)]
+            if c >= range.first && c <= range.last && one.to_u64() < styles.len() {
+                may_claim(mut styles, one, range)
+                last = .Some(range)
+            }
+        }
+    }
+    if substitutions is .Some(s) {
+        for i in 0..STYLES.len() { if STYLES[i].feature == 0 { claim(font, s, i.to_u16(), false, mut styles, mut seen) } }
+        claim(font, s, LATIN, true, mut styles, mut seen)
+    }
+    for style in mut styles { if style & 0xff == NO_STYLE { style = (style & 0xff00) | HANI } }
+    styles
+}
+
+/// Turns clusters of letters into glyphs of a style: by the characters, and for the letters of a feature by its simple
+/// substitutions.
+struct Speller { lookups: Option<Vec<u16>> }
+fn speller(tables: Tables, style: u16) -> Speller {
+    let kind = STYLES[style.to_u64()]
+    if kind.feature == 0 { return Speller { lookups: .None } }
+    let .Some(s) = substitutions(tables.gsub) else { return Speller { lookups: .None } }
+    let tags = tags_of(SCRIPTS[kind.script.to_u64()].tag)
+    for tag in [DFLT, 0x6466_6c74u32, 0x6c61_746eu32] { tags.push(tag) }
+    for tag in tags {
+        let .Some(at) = s.script(tag) else { continue }
+        for feature in s.features_of(at, s.u16(at) ?? 0) ?? [] {
+            if (glyph.outline.u32_at(s.gsub, s.features + 2 + feature * 6) ?? 0) != kind.feature { continue }
+            return Speller { lookups: (try s.lookups_of(feature, kind.feature)).ok() }
+        }
+        break
+    }
+    Speller { lookups: .None }
+}
+fn Speller.spell(speller: Speller, font: glyph.outline.Font, tables: Tables, cluster: str) -> Vec<u32> {
+    let glyphs: Vec<u32> = [font.glyph(c) ?? 0 for c in cluster.chars()]
+    let .Some(lookups) = speller.lookups else { return glyphs }
+    let .Some(s) = substitutions(tables.gsub) else { return glyphs }
+    let changed = false
+    for number in lookups {
+        let (kind, parts) = s.lookup(number) ?? { continue }
+        if kind != 1 { continue }
+        for one in mut glyphs {
+            for part in parts {
+                let to = s.substitute(part, one) ?? { continue }
+                one = to
+                changed = true
+                break
+            }
+        }
+    }
+    if changed { glyphs } else { [] }
+}
+fn Substitutions.substitute(s: Substitutions, at: u64, one: u32) -> u32 fails { glyph.outline.Broken } {
+    let i = s.covered_or_not(at + s.u16(at + 2)?, one)?
+    if s.u16(at)? == 1 { return one.to_u16().wrapping_add(s.u16(at + 4)?.to_u16()).to_u32() }
+    if i >= s.u16(at + 4)? { fail glyph.outline.Broken {} }
+    s.u16(at + 6 + i * 2)?.to_u32()
+}
