@@ -152,7 +152,7 @@ priv struct Added {
     places: Map<u64, u32>
     shown: Vec<Shown>
     amounts: Vec<Amount>
-    /// Those of before, and then the new ones, so that one number means one part in both.
+    /// Only the new ones. They are numbered behind those of before, so that one number means one part in both.
     parts: Parts
     memory: ArmyMemory
     /// Months without a fight whose last hour was not looked at.
@@ -160,9 +160,17 @@ priv struct Added {
 }
 priv fn Added.over(before: LossTotals) -> Added {
     Added {
-        marks: Map.new(), places: Map.new(), shown: [], amounts: [], parts: before.parts.clone(), memory: before.memory.clone()
+        marks: Map.new(), places: Map.new(), shown: [], amounts: [], parts: Parts.nothing(), memory: before.memory.clone()
         open: [held.key for held in before.shown if held.quiet && !held.ended]
     }
+}
+priv fn Added.number_of(mut added: Added, before: LossTotals, part: Part) -> u32 {
+    if before.parts.places.get_cloned(part) is .Some(at) { return at }
+    before.parts.list.len().to_u32() + added.parts.place(part)
+}
+priv fn Added.part(added: Added, before: LossTotals, number: u64) -> view Part from { added, before } {
+    let known = before.parts.list.len()
+    if number < known { before.parts.list[number] } else { added.parts.list[number - known] }
 }
 priv fn Added.shows(added: Added, before: LossTotals, key: u64) -> Option<Shown> {
     let now: Option<Shown> = if added.places.get_cloned(key) is .Some(at) { .Some(added.shown[at.to_u64()]) } else { before.shows(key) }
@@ -245,7 +253,7 @@ priv fn Added.go_to(mut added: Added, tables: facts.kit.Tables, hour: i32, found
     for of in read.months {
         let from = added.amounts.len().to_u32()
         for amount in of.amounts {
-            let part = added.parts.place(read.parts.list[amount.part.to_u64()])
+            let part = added.number_of(before, read.parts.list[amount.part.to_u64()])
             added.amounts.push(Amount { part, units: amount.units })
         }
         added.put(before, Shown { from, count: of.amounts.len().to_u32(), unknown: of.unknown, ended: of.month == month && hour == game.time.month_last_hour(month), ..Shown.nothing(month_key(of.slot, of.month)) }, when, judge)
@@ -264,7 +272,7 @@ priv fn Added.keep(mut added: Added, found: EquipmentLosses, next: u64, hour: i3
         if of.hour < entry.from || of.ledger != number { continue }
         let (from, amounts) = (added.amounts.len().to_u32(), if stack == .Type { of.by_type.view_of() } else { of.by_group.view_of() })
         for amount in amounts {
-            let part = added.parts.place(entry.before.memory.known_again(found.parts[amount.part.to_u64()].part()))
+            let part = added.number_of(entry.before, entry.before.memory.known_again(found.parts[amount.part.to_u64()].part()))
             added.amounts.push(Amount { part, units: amount.units })
         }
         let shown = Shown { from, count: amounts.len().to_u32(), unknown: std.arena.Ordinal.of(of.unknown.to_u64()), ended: of.hour == game.time.month_last_hour(of.month), ..Shown.nothing(month_key(of.slot, of.month)) }
@@ -299,9 +307,11 @@ priv fn Added.over_before(added: Added, before: LossTotals, since: Option<i32>) 
     let amounts: Vec<Amount> = []
     added.each(before) { month, own =>
         shown.push(Shown { from: amounts.len().to_u32(), ..month })
-        amounts.append_copy(own.to_vec())
+        for amount in own { amounts.push(amount) }
     }
-    LossTotals { since, marks, shown, amounts, parts: added.parts.clone(), memory: added.memory.clone() }
+    let parts = before.parts.clone()
+    for part in added.parts.list { let _ = parts.place(part) }
+    LossTotals { since, marks, shown, amounts, parts, memory: added.memory.clone() }
 }
 
 /// What a part is called and where it stands in its month. `order` decides the place, `word` spells it in the key.
@@ -318,10 +328,10 @@ priv fn Added.push_rows(added: Added, before: LossTotals, mut answer: facts.kit.
     let amounts: Vec<Amount> = []
     added.each(before) { month, own =>
         months.push((month, amounts.len(), amounts.len() + own.len()))
-        amounts.append_copy(own.to_vec())
+        for amount in own { amounts.push(amount) }
     }
     // Each part is asked for once, and only if a month shows it.
-    let named: Vec<Option<Named>> = [Option<Named>.None for _ in added.parts.list]
+    let named: Vec<Option<Named>> = [Option<Named>.None for _ in 0..before.parts.list.len() + added.parts.list.len()]
     let sayings = Sayings { numbers: [0; 32] }
     let rows: Vec<Row> = []
     for (month, from, to) in months {
@@ -329,7 +339,7 @@ priv fn Added.push_rows(added: Added, before: LossTotals, mut answer: facts.kit.
         if month.unknown == .Nothing {
             for amount in amounts[from..to] {
                 let at = amount.part.to_u64()
-                if named[at] is .None { named[at] = .Some(name_part(mut answer, added.parts.list[at])) }
+                if named[at] is .None { named[at] = .Some(name_part(mut answer, added.part(before, at))) }
                 if named[at] is .Some(part) { add_row(mut rows, part, amount.units) }
             }
         }

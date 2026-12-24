@@ -15,7 +15,16 @@ pub fn read_tables(on: record.file.Recording, kept: record.hour.Kept, tables: [W
         stood.push(table_of(on, kept, tables[place], move planes))
         place += 1
     }
-    (Tables { hour: at.hour, held: stood }, held)
+    let start: Option<i32> = if stood.any({ table => table.table == CAMPAIGN.id && !table.complete() }) { start_before(on, kept, at) } else { .None }
+    (Tables { hour: at.hour, held: stood, start }, held)
+}
+/// When the campaign began, as the run said it in the last hour before this one in which its table was whole.
+priv fn start_before(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(at.run) else { return .None }
+    let .Some(hour) = last_whole_hour(run.directory, [CAMPAIGN.id], at.hour.saturating_sub(1)) else { return .None }
+    let (tables, _) = read_tables(on, kept, wanted([CAMPAIGN_START]), record.file.RunHour { run: at.run, hour })
+    let campaign: view TableAt = tables.at(CAMPAIGN)
+    if campaign.find(0, 0) is .Some(row) { campaign.small_number(CAMPAIGN_START, row) } else { .None }
 }
 priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, move planes: record.hour.Planes) -> TableAt needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(run) = on.run(planes.at.run) else { return TableAt.nothing(wanted.table, .Unavailable) }

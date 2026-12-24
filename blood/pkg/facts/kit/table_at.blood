@@ -21,7 +21,8 @@ pub struct TableAt {
 }
 const NOWHERE: u16 = 65_535
 
-pub struct Tables { pub hour: i32, held: Vec<TableAt> }
+/// `start`: when the campaign began, as the run said it last, if its table does not say it at this hour.
+pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None }
 
 /// The table, which must be one that was asked for.
 pub fn Tables.at(tables: Tables, table: Table) -> view TableAt from { tables } { tables.held[tables.place(table.id)] }

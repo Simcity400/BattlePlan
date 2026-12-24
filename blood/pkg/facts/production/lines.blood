@@ -78,7 +78,8 @@ priv fn made_by(tables: facts.kit.Tables) -> Map<u64, Made> needs { facts.kit.Co
     made
 }
 
-/// The totals that the next run goes on from. `before`: what the run of the tables itself went on from.
+/// The totals that the next run goes on from. `before`: what the run of the tables itself went on from. A run that does not say
+/// how it joins the one before may have missed anything.
 pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> LineTotals needs { facts.kit.Content } {
     let made = made_by(tables)
     let totals: Map<u64, Made> = Map.new()
@@ -88,7 +89,7 @@ pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, over: 
     }
     let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
     let uncounted = before.uncounted.clone()
-    let lost = uncounted.restarted(over.seam, over.whole && !output.complete())
+    let lost = if over.seam is .Some(seam) { uncounted.restarted(seam, over.whole && !output.complete()) } else { true }
     LineTotals { made: totals, uncounted, missed: before.missed || lost }
 }
 

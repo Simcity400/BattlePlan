@@ -1,11 +1,12 @@
 /// The losses of each month from every single hour of a history, one by one and without the finding: what the log held in a
-/// month's last hour, or in the last hour that had it. Both splits of an answer must add up to it.
+/// month's last hour, or in the last hour that had it. Both splits of an answer must add up to it, and an answer may say of a
+/// month that it was not read from its first day only if hours are missing.
 namespace parity_z10
 
 @derive(Copy)
 priv struct Seen { sum: facts.land.MonthSum, closed: bool }
 @derive(Copy)
-priv struct Tally { asked: u64, months: u64, splits_part: u64, wrong: u64, missing: u64 }
+priv struct Tally { asked: u64, months: u64, splits_part: u64, wrong: u64, missing: u64, late: u64, late_for_nothing: u64 }
 /// So many hours are read side by side.
 const AT_ONCE: i32 = 512
 
@@ -22,7 +23,11 @@ fn check_exact(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Read
     for other in 0..opened.lines.len() { if opened.lines[other].stretches.len() >= opened.lines[line].stretches.len() { line = other } }
     let wanted = facts.kit.wanted(facts.land.losses_reads())
     let seen: Vec<Map<(u32, i32), Seen>> = [Map.new() for _ in ledgers]
-    let tally: Vec<Tally> = [Tally { asked: 0, months: 0, splits_part: 0, wrong: 0, missing: 0 } for _ in ledgers]
+    let tally: Vec<Tally> = [Tally.nothing() for _ in ledgers]
+    // By ledger: the hours since which the log was read without a break, and whether it was in the hour before.
+    let since: Vec<Vec<i32>> = [[] for _ in ledgers]
+    let whole: Vec<bool> = [false for _ in ledgers]
+    let last: i32 = std.i32.MIN
     let (read_hours, answered) = (0u64, 0u64)
     for stretch in opened.lines[line].stretches {
         let from = stretch.first
@@ -37,17 +42,22 @@ fn check_exact(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Read
                 read_hours += 1
                 let month = game.time.month_index(span[at])
                 let ends = span[at] == game.time.month_last_hour(month)
+                let follows = last.saturating_add(1) == span[at]
+                last = span[at]
                 for ledger in 0..ledgers.len() {
-                    for sum in logs[at][ledger] {
+                    let .Some(sums) = logs[at][ledger] else { whole[ledger] = false; continue }
+                    if !whole[ledger] || !follows { since[ledger].push(span[at]) }
+                    whole[ledger] = true
+                    for sum in sums {
                         if seen[ledger].get_cloned((sum.slot, sum.month)) is .Some(held) && held.closed { continue }
                         seen[ledger].insert((sum.slot, sum.month), Seen { sum, closed: ends && sum.month == month && sum.known })
                     }
                 }
                 if !hours.any({ held => held.0 == stretch.run && held.1 == span[at] }) { continue }
                 answered += 1
-                let given: Vec<facts.kit.Answer> = []
+                let given: Vec<facts.all.Given> = []
                 opened.answers(line, span[at], datasets, mut given) catch { record.hour.Gap { .. } => fail Failed { message: "an hour lies in a gap" } }
-                for ledger in 0..ledgers.len() { tally[ledger] = tally[ledger].and(judged(seen[ledger], given[ledger * 2], given[ledger * 2 + 1])) }
+                for ledger in 0..ledgers.len() { tally[ledger] = tally[ledger].and(judged(seen[ledger], since[ledger], given[ledger * 2].answer, given[ledger * 2 + 1].answer)) }
             }
             from = to.saturating_add(1)
         }
@@ -58,17 +68,28 @@ fn check_exact(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Read
         let told = tally[ledger]
         let choices = datasets[ledger * 2].descriptor().choices
         say("${choices.replace("&stack=type", "")}: ${told.months} months, the two splits part in ${told.splits_part}, ${told.wrong} are not what the log held last, ${told.missing} are missing")?
-        wrong += told.splits_part + told.wrong + told.missing
+        say("    the log was read without a break since ${since[ledger].len()} hours; ${told.late} rows say that a month was not read from its first day, ${told.late_for_nothing} of them though no hour is missing")?
+        wrong += told.splits_part + told.wrong + told.missing + told.late_for_nothing
     }
     if answered == 0 { fail Failed { message: "the history has none of these hours" } }
     if wrong > 0 { fail Failed { message: "the losses of a month are not those of the recording" } }
 }
+priv fn Tally.nothing() -> Tally { Tally { asked: 0, months: 0, splits_part: 0, wrong: 0, missing: 0, late: 0, late_for_nothing: 0 } }
 priv fn Tally.and(tally: Tally, more: Tally) -> Tally {
-    Tally { asked: tally.asked + more.asked, months: tally.months + more.months, splits_part: tally.splits_part + more.splits_part, wrong: tally.wrong + more.wrong, missing: tally.missing + more.missing }
+    Tally {
+        asked: tally.asked + more.asked, months: tally.months + more.months, splits_part: tally.splits_part + more.splits_part, wrong: tally.wrong + more.wrong
+        missing: tally.missing + more.missing, late: tally.late + more.late, late_for_nothing: tally.late_for_nothing + more.late_for_nothing
+    }
 }
 /// Compares both splits of a ledger at an hour with what was seen up to it.
-priv fn judged(seen: Map<(u32, i32), Seen>, by_type: facts.kit.Answer, by_group: facts.kit.Answer) -> Tally {
-    let tally = Tally { asked: 1, months: 0, splits_part: 0, wrong: 0, missing: 0 }
+priv fn judged(seen: Map<(u32, i32), Seen>, since: [i32], by_type: facts.kit.Answer, by_group: facts.kit.Answer) -> Tally {
+    let tally = Tally { asked: 1, ..Tally.nothing() }
+    for months in [facts.land.months_told_late(by_type), facts.land.months_told_late(by_group)] {
+        for month in months {
+            tally.late += 1
+            if !facts.land.may_be_late(since, month) { tally.late_for_nothing += 1 }
+        }
+    }
     let (types, groups) = (facts.land.sums_shown(by_type), facts.land.sums_shown(by_group))
     if types.len() != groups.len() { tally.missing += 1; return tally }
     let found: u64 = 0

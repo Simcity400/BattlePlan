@@ -12,17 +12,32 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
             assert !answer.held.holds(50) && answer.figures.len() == (if dataset == .ProductionLines { 8u64 } else { 3 })
         }
         // An entry without the finding of the run is no reason to guess either.
-        assert answer(nothing, record.hour.Held.EVER, [], [LOSSES.begins(0)], asked(LOSSES, .Some(0))).missing is .Some(_)
+        assert answer(nothing, record.hour.Held.EVER, [], [LOSSES.begins(0, false)], asked(LOSSES, .Some(0))).missing is .Some(_)
     }
 }
 
-test "totals that were lost on the way are gone, and the run counts from its own beginning" {
+test "an answer stands only for the question it was given for" {
+    let held = Given { dataset: LOSSES, entry: .Some(4), answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []) }
+    held.answer.held = record.hour.Held { from: 45, until: 51 }
+    let ask = asked(LOSSES, .Some(4))
+    assert held.answers(ask)
+    assert !held.answers(Ask { dataset: .ProductionLines, ..ask })
+    assert !held.answers(Ask { dataset: .EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.ArmyGroup }, ..ask })
+    assert !held.answers(Ask { entry: .Some(5), ..ask }) && !held.answers(Ask { entry: .None, ..ask })
+    assert !held.answers(Ask { at: record.file.RunHour { run: 2, hour: 50 }, ..ask }) && !held.answers(Ask { at: record.file.RunHour { run: 3, hour: 51 }, ..ask })
+    held.answer.version = 0
+    assert !held.answers(ask)
+}
+
+test "where the runs before could hand nothing over, a run tells its own, and what a dataset rests on must be there" {
     let tables = facts.kit.standing(50, Dataset.ProductionLines.reads(), [])
     provide { facts.kit.Plain(.Ok(12)) } {
-        let lost = answer(tables, record.hour.Held.EVER, [], [.Lost], asked(.ProductionLines, .Some(0)))
+        let lost = answer(tables, record.hour.Held.EVER, [], [Dataset.ProductionLines.begins(50, true)], asked(.ProductionLines, .Some(0)))
         assert lost.missing is .None && lost.keys.is_empty()
-        let over = facts.kit.Handover { at: record.file.RunHour { run: 3, hour: 50 }, from: 51, whole: true, joined: true, seam: facts.kit.Seam { last: 50, first: 51, handed: 50 } }
-        assert Dataset.ProductionLines.handed_on(tables, over, .Lost, []) is .Lost && LOSSES.handed_on(tables, over, LOSSES.begins(0), []) is .Lost
+        let over = facts.kit.Handover { at: record.file.RunHour { run: 3, hour: 50 }, from: 51, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 50, first: 51, handed: 50 }) }
+        assert Dataset.ProductionLines.handed_on(tables, over, .Nothing, []) is .None
+        // Nobody made the finding of the run.
+        assert LOSSES.handed_on(tables, over, LOSSES.begins(0, false).brought, []) is .None
     }
 }
 

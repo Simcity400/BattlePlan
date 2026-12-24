@@ -32,36 +32,37 @@ fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Readi
 priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32)) -> (u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let (run, hour) = asked
     if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0, 0) }
-    let given: Vec<facts.kit.Answer> = []
+    let given: Vec<facts.all.Given> = []
     campaign.answers(line, hour, [dataset], mut given) catch { record.hour.Gap { .. } => return (1, 0, 1) }
     let (ends, wrong) = (0u64, 0u64)
-    for other in [given[0].held.from, given[0].held.until.saturating_sub(1)] {
+    for other in [given[0].answer.held.from, given[0].answer.held.until.saturating_sub(1)] {
         if other == hour { continue }
-        let alone: Vec<facts.kit.Answer> = []
+        let alone: Vec<facts.all.Given> = []
         campaign.answers(line, other, [dataset], mut alone) catch { record.hour.Gap { .. } => return (1, ends, wrong + 1) }
         ends += 1
-        if !alone[0].shows_the_same(given[0]) { wrong += 1 }
+        if !alone[0].answer.shows_the_same(given[0].answer) { wrong += 1 }
     }
-    let rows: Vec<u32> = [row.to_u32() for row in 0..given[0].keys.len()]
-    let names = campaign.names(line, dataset, given[0], rows)
-    let keys = campaign.keys(line, dataset, given[0])
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given[0].answer.keys.len()]
+    let names = campaign.names(line, given[0], rows)
+    let keys = campaign.keys(line, given[0])
+    // The same answer, asked at another hour.
+    let later: Vec<facts.all.Given> = []
+    campaign.answers(line, hour, [dataset], mut later) catch { record.hour.Gap { .. } => return (1, ends, wrong + 1) }
     // Names are asked for the same rows, as a page does while the answer stays.
-    let named = names.held.and(given[0].held)
+    let named = names.held.and(given[0].answer.held)
     for other in [named.from, named.until.saturating_sub(1)] {
         if other == hour { continue }
-        let later = given[0].clone()
-        later.at.hour = other
+        later[0].answer.at.hour = other
         ends += 1
-        let there = campaign.names(line, dataset, later, rows)
+        let there = campaign.names(line, later[0], rows)
         if there.texts != names.texts || there.arts != names.arts { wrong += 1 }
     }
-    let spelled = keys.held.and(given[0].held)
+    let spelled = keys.held.and(given[0].answer.held)
     for other in [spelled.from, spelled.until.saturating_sub(1)] {
         if other == hour { continue }
-        let later = given[0].clone()
-        later.at.hour = other
+        later[0].answer.at.hour = other
         ends += 1
-        if campaign.keys(line, dataset, later).spelled != keys.spelled { wrong += 1 }
+        if campaign.keys(line, later[0]).spelled != keys.spelled { wrong += 1 }
     }
     (1, ends, wrong)
 }
@@ -134,10 +135,10 @@ priv fn allocations(asked: Asked, datasets: [facts.all.Dataset], hours: [(u32, i
         let counts: Vec<(u64, u64)> = []
         for (run, hour) in hours {
             if !opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
-            let given: Vec<facts.kit.Answer> = []
+            let given: Vec<facts.all.Given> = []
             let before = std.perf.heap_allocs()
             opened.answers(line, hour, [dataset], mut given) catch { record.hour.Gap { .. } => fail Failed { message: "an hour lies in a gap" } }
-            counts.push((std.perf.heap_allocs() - before, given[0].keys.len()))
+            counts.push((std.perf.heap_allocs() - before, given[0].answer.keys.len()))
         }
         counts.sort()
         if counts.is_empty() { continue }

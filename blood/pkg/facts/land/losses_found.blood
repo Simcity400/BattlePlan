@@ -167,16 +167,16 @@ priv fn LossSweep.moved_slots(mut sweep: LossSweep, past: facts.sweep.Past) -> O
             all = true
         }
     }
-    let orders: view facts.kit.TableAt = past.at(facts.kit.ORDERS_GROUPS)
-    // An army that becomes a group leaves the log's count, and the other way round, so everything is looked at again.
-    for row in past.moves(facts.kit.ORDERS_GROUPS).touched {
-        let id = orders.key(row).low
-        if !past.whole && (if is_group(orders, row) { sweep.memory.groups.contains(id) } else { sweep.memory.names.contains(id) }) { all = true }
-    }
     if all { return .None }
     let countries: Vec<u32> = []
     let months: view facts.kit.TableAt = past.at(facts.kit.COMBAT_LOG_MONTHS)
     let groups: view facts.kit.TableAt = past.at(facts.kit.COMBAT_LOG_GROUPS)
+    // What stands in the log is counted there unless its order says that it is a group. So whether it is counted may change with
+    // the order: an army becomes a group or a group an army, and a group that is dissolved is counted from then on.
+    let orders: view facts.kit.TableAt = past.at(facts.kit.ORDERS_GROUPS)
+    let ordered: Set<u64> = Set.new()
+    for row in past.moves(facts.kit.ORDERS_GROUPS).all() { let _ = ordered.insert(orders.key(row).low) }
+    if !ordered.is_empty() { for row in groups.rows() { if ordered.contains(groups.key(row).low) { countries.push(groups.key(row).high.to_u32()) } } }
     for row in past.moves(facts.kit.COMBAT_LOG_MONTHS).all() { countries.push(book_of(months.key(row)).country) }
     for row in past.moves(facts.kit.COMBAT_LOG_GROUPS).all() { countries.push(groups.key(row).high.to_u32()) }
     countries.sort()

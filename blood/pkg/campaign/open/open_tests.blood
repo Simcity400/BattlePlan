@@ -9,13 +9,14 @@ priv fn directory(run: u32, first: i32, through: i32) -> record.file.RunDirector
 }
 priv fn join(hour: i32, rereads: bool) -> record.hour.Join { record.hour.Join { hour, parent: 0, child: 1, carried: true, rereads } }
 
-test "a run that read its parent's last hour again takes over that hour" {
-    assert seam_of(directory(0, 0, 100), directory(1, 100, 200), join(100, true)) == facts.kit.Seam { last: 100, first: 100, handed: 100 }
+test "a run that read its parent's last hour again takes over that hour, unless the dataset leaves it to the run" {
+    assert seam_of(directory(0, 0, 100), 100, join(100, true), true) == facts.kit.Seam { last: 100, first: 100, handed: 100 }
+    assert seam_of(directory(0, 0, 100), 100, join(100, true), false) == facts.kit.Seam { last: 100, first: 100, handed: 99 }
 }
 
 test "a run from an older save takes over the hour before it, wherever its parent went on to" {
-    assert seam_of(directory(0, 0, 500), directory(1, 100, 200), join(100, false)) == facts.kit.Seam { last: 500, first: 100, handed: 99 }
-    assert seam_of(directory(0, 0, 80), directory(1, 100, 200), join(100, false)) == facts.kit.Seam { last: 80, first: 100, handed: 80 }
+    assert seam_of(directory(0, 0, 500), 100, join(100, false), true) == facts.kit.Seam { last: 500, first: 100, handed: 99 }
+    assert seam_of(directory(0, 0, 80), 100, join(100, false), true) == facts.kit.Seam { last: 80, first: 100, handed: 80 }
 }
 
 priv fn line(stretches: Vec<(u32, i32, i32)>) -> record.hour.Line {
@@ -53,11 +54,61 @@ test "a parent hands over only an hour that it has, and the one before the load 
     let hands = [(directory(0, 0, 100), true), (directory(0, 100, 200), false), (directory(0, 101, 200), false)]
     for (parent, able) in hands {
         let again = join(100, true)
-        assert can_hand_over(parent, seam_of(parent, directory(1, 100, 200), again), again) == able
+        assert can_hand_over(parent, seam_of(parent, 100, again, true), again) == able
     }
     let load = join(100, false)
-    assert can_hand_over(directory(0, 99, 200), seam_of(directory(0, 99, 200), directory(1, 100, 200), load), load)
-    assert !can_hand_over(directory(0, 100, 200), seam_of(directory(0, 100, 200), directory(1, 100, 200), load), load)
+    assert can_hand_over(directory(0, 99, 200), seam_of(directory(0, 99, 200), 100, load, true), load)
+    assert !can_hand_over(directory(0, 100, 200), seam_of(directory(0, 100, 200), 100, load, true), load)
+}
+
+/// Nothing, counted, carried with the hour of a load and without it, and shown.
+const WAYS: [facts.all.Carry; 5] = [facts.all.Carry.Nothing, facts.all.Carry.Counted, facts.all.Carry.Carried { takes_load_hour: true }, facts.all.Carry.Carried { takes_load_hour: false }, facts.all.Carry.Shown]
+/// A line from run 0, whose last recorded hour is 100, into run 1, which begins at an hour and joins it at another.
+priv fn into_the_next(began: i32, at: i32, rereads: bool, carried: bool) -> record.hour.Line {
+    let made = line([(0, 0, if rereads { at } else { std.num.min(100, at - 1) }), (1, if rereads { began + 1 } else { began }, 200)])
+    made.stretches[1].began = began
+    made.joins[0] = record.hour.Join { hour: at, parent: 0, child: 1, carried, rereads }
+    made
+}
+/// How each of the ways passes: `anew` or `lost`, or the hour that is handed over, the first that counts on top, whether they
+/// join, and the seam. In the order of `WAYS`; what is told for one way after another of them stands once.
+priv fn passages(held: record.hour.Line) -> str {
+    let told: Vec<str> = []
+    for way in WAYS {
+        let one: str = match passage(way, held, 1, directory(0, 0, 100)) {
+            .Anew { lost } => if lost { "lost" } else { "anew" }
+            .Over(over) => {
+                assert over.whole && over.at.run == 0
+                let seam: str = if over.seam is .Some(seam) { "${seam.last} ${seam.first} ${seam.handed}" } else { "no seam" }
+                "${over.at.hour} then ${over.from}${if over.joined { "" } else { " with a gap" }}, $seam"
+            }
+        }
+        if told.is_empty() || told[told.len() - 1] != one { told.push(one) }
+    }
+    std.text.join(told, "; ")
+}
+
+test "an hour that the next run read again is taken over, and nothing is missed" {
+    // A dataset that does not take it counts it as the new run read it.
+    assert passages(into_the_next(100, 100, true, true)) == "anew; 100 then 101, 100 100 100; 99 then 100, 100 100 99; 100 then 101, 100 100 100"
+}
+
+test "a run that goes on at the next hour or from an older save misses nothing either" {
+    assert passages(into_the_next(101, 101, false, true)) == "anew; 100 then 101, 100 101 100"
+    assert passages(into_the_next(60, 60, false, true)) == "anew; 59 then 60, 100 60 59"
+}
+
+test "hours that no run read are told as missed, whichever way a dataset is carried" {
+    assert passages(into_the_next(104, 101, false, true)) == "anew; 100 then 104 with a gap, 100 104 100"
+}
+
+test "into a run that does not say it goes on passes only what was shown" {
+    assert passages(into_the_next(101, 101, false, false)) == "anew; lost; 100 then 101, no seam"
+    assert passages(into_the_next(100, 100, true, false)) == "anew; lost; 100 then 101, no seam"
+    assert passages(into_the_next(104, 104, false, false)) == "anew; lost; 100 then 104 with a gap, no seam"
+    // A run whose state is carried tells all of itself then, also the hour that the line has from the run before.
+    let here = into_the_next(100, 100, true, false).stretches[1]
+    assert [own_from(way, here) for way in WAYS] == [101i32, 101, 100, 100, 101]
 }
 
 test "a run follows when it reads the parent's last hour again or the next one" {
@@ -82,20 +133,35 @@ test "a dataset answers once it was made ready, whichever page asks first" {
         assert opened.lines.len() == 1 && opened.lines[0].stretches.len() == 1
         let line = opened.lines.len() - 1
         let hour = opened.lines[line].through()
-        let given: Vec<facts.kit.Answer> = []
+        let given: Vec<facts.all.Given> = []
         opened.answers(line, hour, [losses, .ProductionLines], mut given)?
-        assert given[0].missing is .Some(lacks) && lacks.why == "This was not available at this hour"
-        assert given[1].missing is .Some(early) && early.why == "production.lines was asked before the recording was made ready for it"
+        assert given[0].answer.missing is .Some(lacks) && lacks.why == "This was not available at this hour"
+        assert given[1].answer.missing is .Some(early) && early.why == "production.lines was asked before the recording was made ready for it"
         // The second page: the lines are worked out, and what was there stays.
         let before = opened.entries.len()
         opened.show([.ProductionLines, losses, .ProductionLines])?
         assert opened.entries.len() > before && opened.is_ready(.ProductionLines) && opened.is_ready(losses)
         opened.answers(line, hour, [losses, .ProductionLines], mut given)?
-        assert given[1].missing is .Some(told) && told.why == "Countries are not available at this hour"
+        assert given[1].answer.missing is .Some(told) && told.why == "Countries are not available at this hour"
         // Making ready what is ready adds nothing.
         let count = opened.entries.len()
         opened.prepare([losses, .ProductionLines])?
         assert opened.entries.len() == count
-        assert opened.keys(line, losses, given[0]).spelled.is_empty() && opened.names(line, losses, given[0], []).held == answered_by(opened.lines[line], opened.lines[line].stretches.len() - 1)
+        assert opened.keys(line, given[0]).spelled.is_empty() && opened.names(line, given[0], []).held == answered_by(opened.lines[line], opened.lines[line].stretches.len() - 1)
+        // Another question at the same place is never answered with what stood there, and has a version of its own, even when
+        // both show nothing for the same reason.
+        opened.answers(line, hour, [.ProductionLines, losses], mut given)?
+        assert given[0].answer.missing is .Some(lines) && lines.why == "Countries are not available at this hour" && given[0].dataset == .ProductionLines
+        let other = facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Attrition, stack: facts.land.Stack.Type }
+        let version = given[1].answer.version
+        opened.prepare([other])?
+        opened.answers(line, hour, [.ProductionLines, other], mut given)?
+        assert given[1].dataset == other && given[1].answer.version == version + 1
+        opened.answers(line, hour, [other], mut given)?
+        assert given.len() == 1 && given[0].dataset == other
+        // The same question again changes nothing.
+        let same = given[0].answer.version
+        opened.answers(line, hour, [other], mut given)?
+        assert given[0].answer.version == same
     }
 }

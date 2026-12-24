@@ -69,15 +69,22 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     }
 }
 
-/// What a line takes along from one run into the next, because a run counts from nothing.
+/// What a line takes along from one run into the next, because a run counts from nothing. The Rust app has a way for each,
+/// but calls two of them `Seed::BranchStart`: look where the dataset is made.
 @derive(Copy, Eq)
 pub enum Carry {
     /// Nothing: the hour alone tells everything, with what was found in its run.
     Nothing
-    /// What the runs before had counted. It passes only into a run that says it goes on from the one before, as it was in the
-    /// hour that this run took over. `Seed::RunCarried` in the Rust app.
+    /// What the runs before had counted, as it was in the hour that this run took over. It passes only into a run that says it
+    /// goes on from the one before. A run that does not say so begins a count of its own, and later runs go on from that one.
+    /// `Seed::RunCarried`, made by `run_carry.rs`.
     Counted
-    /// What was shown when the line left the run before. It passes into every run. `Seed::BranchStart` in the Rust app.
+    /// The same, but where one run did not say so, the count is lost for all later runs too: each tells only what is its own.
+    /// `Seed::BranchStart` with `Stored::Form`, handed over by `carry.rs`. `takes_load_hour`: what the fold answers to
+    /// `takes_up_load_hour`. If not, an hour that the run read again counts as this run read it, and not as its parent did.
+    Carried { takes_load_hour: bool }
+    /// What was shown when the line left the run before. It passes into every run, and only hours that nobody read lie between.
+    /// `Seed::BranchStart` for the three datasets of `monthly.rs`, and for no other.
     Shown
 }
 pub fn Dataset.carry(dataset: Dataset) -> Carry {
@@ -87,23 +94,24 @@ pub fn Dataset.carry(dataset: Dataset) -> Carry {
     }
 }
 
-/// What a line has gathered when it comes to a run. The cases are boxed because a `match` copies what a case holds.
-pub enum Entry {
+/// What a line has gathered when it comes to a run. `lost`: the runs before could not hand over what they had, so the run tells
+/// only what is its own, and a later run that goes on from it has no more.
+pub struct Entry { pub brought: Brought, pub lost: bool }
+/// The cases are boxed because a `match` copies what a case holds.
+pub enum Brought {
     /// The dataset takes nothing along.
     Nothing
-    /// It was lost on the way, and no later run that goes on from this one has it either.
-    Lost
     Lines(Box<facts.production.LineTotals>)
     Losses(Box<facts.land.LossEntry>)
 }
 
-/// What a line has in a run that nothing is taken into: its first one, or one that does not go on from the run before. `from`:
-/// its first hour there.
-pub fn Dataset.begins(dataset: Dataset, from: i32) -> Entry {
-    match dataset {
+/// What a line has in a run that nothing is taken into, which is told from hour `from` on.
+pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
+    let brought: Brought = match dataset {
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
     }
+    Entry { brought: move brought, lost }
 }
 /// Why the dataset cannot be told at the hour of the tables, whatever the line brings along.
 pub fn Dataset.refused(dataset: Dataset, tables: facts.kit.Tables) -> Option<value.missing.Missing> {
@@ -112,19 +120,19 @@ pub fn Dataset.refused(dataset: Dataset, tables: facts.kit.Tables) -> Option<val
         .EquipmentLossesMonths { ledger, .. } => facts.land.losses_refused(tables, ledger)
     }
 }
-/// What the line takes into the next run. `before`: what it had brought into the run of the tables. The tables hold the
-/// columns of `reads`.
-pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, before: Entry, found: [Found]) -> Entry needs { facts.kit.Content } {
+/// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
+/// run of the tables. The tables hold the columns of `reads`.
+pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
     match dataset {
         .ProductionLines => {
-            let .Lines(totals) = before else { return .Lost }
-            .Lines(Box.new(totals.view().handed_on(tables, over)))
+            let .Lines(totals) = before else { return .None }
+            .Some(.Lines(Box.new(totals.view().handed_on(tables, over))))
         }
         .EquipmentLossesMonths { ledger, stack } => {
-            let .Losses(entry) = before else { return .Lost }
-            let .Some(own) = losses_of(found, over.at.run) else { return .Lost }
+            let .Losses(entry) = before else { return .None }
+            let .Some(own) = losses_of(found, over.at.run) else { return .None }
             let totals = facts.land.losses_handed_on(tables, over.at, own, entry.view(), ledger, stack)
-            .Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined }))
+            .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
         }
     }
 }

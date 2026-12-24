@@ -5,12 +5,13 @@ namespace facts.kit
 pub struct Handover {
     /// The hour of the run before that the tables stand at.
     pub at: record.file.RunHour
-    /// The line's first hour in the new run.
+    /// The first hour of the new run that counts on top of what is handed over.
     pub from: i32
     /// Whether that is the hour that is handed over. If the dataset could not be told in it, the tables are those of the last
     /// hour before it in which they were whole, or empty when there is none.
     pub whole: bool
-    /// Whether the new run goes on without a missed hour.
+    /// Whether no hour was missed between the one of the tables and `from`.
     pub joined: bool
-    pub seam: Seam
+    /// How the new run joins the one before, or nothing when it does not say that it goes on from it.
+    pub seam: Option<Seam>
 }

@@ -6,16 +6,26 @@ namespace facts.all
 @derive(Copy)
 pub struct Ask { pub dataset: Dataset, pub at: record.file.RunHour, pub entry: Option<u64> }
 
-/// The figures of all asks. What they read at one hour is read together, each section once. `out` holds what the same asks
-/// gave before: an answer that still holds stays as it is, and one that shows something else gets the next version.
-pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], asks: [Ask], mut out: Vec<facts.kit.Answer>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+/// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
+pub struct Given { pub dataset: Dataset, entry: Option<u64>, pub answer: facts.kit.Answer }
+/// Whether it answers this question as well: the same one, at an hour for which it still holds.
+fn Given.answers(given: Given, ask: Ask) -> bool {
+    given.answer.version > 0 && given.dataset == ask.dataset && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour)
+}
+
+/// The figures of all asks. What they read at one hour is read together, each section once. `out` holds what was given
+/// before, for these questions or for others, of the same recording: an answer that still holds stays as it is, and one that
+/// shows something else gets the next version. Afterwards it has one answer for each ask, in their order.
+pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], asks: [Ask], mut out: Vec<Given>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    out.truncate(asks.len())
     let open: Vec<u64> = []
     for place in 0..asks.len() {
+        let ask = asks[place]
         if place >= out.len() {
-            out.push(facts.kit.Answer.new(asks[place].at, []))
-            out[place].version = 0
+            out.push(Given { dataset: ask.dataset, entry: ask.entry, answer: facts.kit.Answer.new(ask.at, []) })
+            out[place].answer.version = 0
         }
-        if out[place].version > 0 && out[place].at.run == asks[place].at.run && out[place].held.holds(asks[place].at.hour) { out[place].at = asks[place].at } else { open.push(place) }
+        if out[place].answers(ask) { out[place].answer.at = ask.at } else { open.push(place) }
     }
     let hours: Vec<record.file.RunHour> = [asks[place].at for place in open]
     hours.sort()
@@ -27,23 +37,23 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         for place in open {
             if asks[place].at != at { continue }
             let next = answer(tables, held, found, entries, asks[place])
-            let before = out[place].version
-            next.version = if before > 0 && next.shows_the_same(out[place]) { before } else { before + 1 }
-            out[place] = move next
+            let before = out[place].answer.version
+            // Two datasets may show the same rows, or both nothing, under other names.
+            let same = before > 0 && out[place].dataset == asks[place].dataset && next.shows_the_same(out[place].answer)
+            next.version = if same { before } else { before + 1 }
+            out[place] = Given { dataset: asks[place].dataset, entry: asks[place].entry, answer: move next }
         }
     }
 }
 priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found], entries: [Entry], ask: Ask) -> facts.kit.Answer needs { facts.kit.Content } {
     let .Some(place) = ask.entry else { return not_ready(ask) }
     let answer = match ask.dataset {
-        .ProductionLines => match entries[place] {
-            .Lines(totals) => facts.production.lines(tables, ask.at, totals.view())
-            // Lost on the way: the run counts from its own beginning and says so, as in the Rust app.
-            .Lost => facts.production.lines(tables, ask.at, facts.production.LineTotals.nothing())
-            _ => not_ready(ask)
+        .ProductionLines => {
+            let .Lines(totals) = entries[place].brought else { return not_ready(ask) }
+            facts.production.lines(tables, ask.at, totals.view())
         }
         .EquipmentLossesMonths { ledger, stack } => {
-            let .Losses(entry) = entries[place] else { return not_ready(ask) }
+            let .Losses(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
@@ -62,9 +72,10 @@ priv fn not_ready(ask: Ask) -> facts.kit.Answer {
 }
 
 /// The names of some rows of an answer, and how long they last.
-pub fn names(on: record.file.Recording, kept: record.hour.Kept, dataset: Dataset, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(dataset.name_reads()), answer.at)
-    let names = match dataset {
+pub fn names(on: record.file.Recording, kept: record.hour.Kept, given: Given, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let answer: view facts.kit.Answer = given.answer
+    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.name_reads()), answer.at)
+    let names = match given.dataset {
         .ProductionLines => facts.production.line_names(tables, answer, rows)
         .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, rows, stack)
     }
@@ -72,9 +83,10 @@ pub fn names(on: record.file.Recording, kept: record.hour.Kept, dataset: Dataset
     names
 }
 /// The keys of all rows of an answer, spelled.
-pub fn keys(on: record.file.Recording, kept: record.hour.Kept, dataset: Dataset, answer: facts.kit.Answer) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } {
-    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(dataset.key_reads()), answer.at)
-    let spelled = match dataset {
+pub fn keys(on: record.file.Recording, kept: record.hour.Kept, given: Given) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } {
+    let answer: view facts.kit.Answer = given.answer
+    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.key_reads()), answer.at)
+    let spelled = match given.dataset {
         .ProductionLines => {
             let holding = facts.kit.Holding.at(tables)
             [facts.production.line_key(holding, key) for key in answer.keys]
