@@ -5,7 +5,7 @@ reference    d94c5981b7 on blood/D2-reference: 71e97dd60d with rust/tape.patch a
 compiler     the pin of blood/toolchain/pin.toml; check and tests also with our patched one
 card         NVIDIA GeForce RTX 5090, Windows. No other card and no Linux.
 reader       independent reviews of 72a650be31 and of its repair f6a49c9a06. The findings of both are repaired, see below. The second repair
-             has had no reader yet.
+             (5d3dd96311) was read on 24 December, 20:30, and holds.
 
 COMPARED (compare.py, commands in README.md; release build from an empty store)
 vectors: 0 of 40000 vectors differ
