@@ -59,16 +59,13 @@ struct Held {
     looks: u64 = 0
 }
 
-/// One letter in one ink.
+/// One letter in one ink. `box` is what it covers around its place on the line, empty when it draws nothing. `is_waiting` while
+/// an outline is drawn in place of its mask, because the pages are full.
 @derive(Copy)
-struct LetterHeld { row: Letter = Letter {}, users: u32 = 0, is_taken: bool = false, is_idle: bool = false, is_told: bool = false }
-/// A mask's box around the letter's place on the line. Empty for one that draws nothing.
+struct LetterHeld { row: Letter = Letter {}, box: draw.marks.Rect = draw.marks.Rect {}, users: u32 = 0, is_taken: bool = false, is_idle: bool = false, is_waiting: bool = false }
 priv fn letter_box(letters: [LetterHeld], one: glyph.InkedGlyph) -> draw.marks.Rect {
     let i = one.index().to_u64()
-    if i >= letters.len() { return draw.marks.Rect {} }
-    let row = letters[i].row
-    let (left, top) = (row.lt.to_i16().to_f32(), (row.lt >> 16).to_i16().to_f32())
-    draw.marks.Rect.from_size(left, top, (row.wh & 0xffff).to_f32(), (row.wh >> 16).to_f32())
+    if i < letters.len() { letters[i].box } else { draw.marks.Rect {} }
 }
 
 /// Masks lie on pages of this many texels a side, 8 MiB in all.
@@ -101,13 +98,18 @@ pub linear struct Store {
     priv free: Vec<u32>
     priv atlas: glyph.masks.Atlas
     priv letters: Vec<LetterHeld>
+    /// Letters that lost their last user. They keep their room until another letter needs it.
     priv idle: Vec<u32>
+    /// How many letters are waiting for room.
+    priv waiting: u64
     priv shelves: ArtShelves
     priv ramp_known: Vec<bool>
     /// Rises when a buffer or a texture was replaced, so that the groups which name it are made anew.
     version: u64
     /// Rises when marks can look different although no sheet changed.
     looks: u64
+    /// How many grounds the pictures of this store have blurred: the number of the last one.
+    grounds: u64
     priv desk: StoreDesk
 }
 /// Lists to work with, kept for their memory.
@@ -125,7 +127,7 @@ pub fn Store.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Store needs { 
         ramps: card.new_buffer(wgpu.BufferAsk { label: "ramps", size: RAMPS * RAMP_STRIDE * 16, usage: table })?, lenses: card.new_buffer(wgpu.BufferAsk { label: "lenses", size: LENS_BYTES, usage: table })?
         letter_pages: new_pages(card, "letters", LETTER_PAGE, 1, .R8Unorm)?, art_pages: new_pages(card, "pictures", ART_PAGE, 1, .Rgba8Unorm)?
         mark_blocks: Blocks.new(1024), order_blocks: Blocks.new(4096), slot_blocks: Blocks.new(256), clip_blocks: Blocks.new(256)
-        held: [], free: [], atlas: glyph.masks.Atlas.new(LETTER_PAGE, LETTER_BYTES), letters: [], idle: [], shelves: ArtShelves.new(), ramp_known: Vec.filled(RAMPS, false), version: 1, looks: 1, desk: StoreDesk {}
+        held: [], free: [], atlas: glyph.masks.Atlas.new(LETTER_PAGE, LETTER_BYTES), letters: [], idle: [], waiting: 0, shelves: ArtShelves.new(), ramp_known: Vec.filled(RAMPS, false), version: 1, looks: 1, grounds: 0, desk: StoreDesk {}
     }
 }
 pub fn Store.close(move store: Store) needs { wgpu.Gpu } {
@@ -169,7 +171,8 @@ pub fn Store.place(mut store: Store, id: SheetId, placement: Placement) {
     store.held[i].is_moved = true
 }
 pub fn Store.placement(store: Store, id: SheetId) -> Option<Placement> { if store.find(id) is .Some(i) { .Some(store.held[i].placement) } else { .None } }
-/// Forgets a sheet. Pictures draw what lies below it where it was.
+/// Forgets a sheet. Pictures draw what lies below it where it was. Remove before the turn's updates: they give the room of its
+/// letters to those that have none.
 pub fn Store.remove(mut store: Store, id: SheetId) {
     let .Some(i) = store.find(id) else { return }
     let gone = std.mem.replace(mut store.held[i], Held { turn: id.turn + 1 })
@@ -184,8 +187,17 @@ pub fn Store.remove(mut store: Store, id: SheetId) {
 
 /// Tells the card what changed in a sheet. It costs next to nothing when nothing did. `Refused` when a mark shows a letter, a
 /// picture or a ramp that is not there; the card then keeps the sheet as it was.
+///
+/// Another sheet may take over the number, for a widget that starts anew in its place: a new one, or one that was told to
+/// `resend`. Nothing of the sheet before it stays.
 pub fn Store.update(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: SheetId, mut sheet: draw.marks.Sheet, text: glyph.Text) needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Refused, wgpu.CardFault } {
     let .Some(i) = store.find(id) else { fail Refused { why: "it had already been removed" } }
+    if store.can_help_waiting() {
+        let desk = std.mem.replace(mut store.desk, StoreDesk {})
+        desk.new.clear()
+        store.take_letters(card, mut ring, mut frame, text, mut desk)?
+        store.desk = move desk
+    }
     if store.held[i].looks != store.looks && !store.held[i].is_new { sheet.look_again() }
     if sheet.is_told() && !store.held[i].is_new { return }
     let desk = std.mem.replace(mut store.desk, StoreDesk {})
@@ -195,9 +207,10 @@ pub fn Store.update(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut 
 }
 
 priv fn Store.take_over(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, i: u64, mut sheet: draw.marks.Sheet, text: glyph.Text, mut desk: StoreDesk) needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Refused, wgpu.CardFault } {
+    // Before the changes are taken, which count the sheet as told.
+    let is_whole = store.held[i].is_new || sheet.is_unsent()
     sheet.take_changes(mut desk.changes)
     let (marks, order, slots, clips) = (sheet.marks().len().to_u32(), sheet.order().len().to_u32(), sheet.slot_count().to_u32(), sheet.clips().len().to_u32())
-    let is_whole = store.held[i].is_new
     // Until everything below is done the sheet counts as not told, so that the next time tells it whole.
     store.held[i].is_new = true
     if is_whole {
@@ -254,8 +267,9 @@ priv fn Store.take_over(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, 
     // One that no picture shows is drawn whole when one does.
     if store.held[i].is_shown { for box in desk.boxes { store.held[i].changed.push(box) } }
     sheet.put_stretches(mut store.held[i].stretches)
-    // Two boxes for each part say no more than that all of it is new: a window that is not drawn for hours must not fill the memory.
-    if store.held[i].changed.len() > 2 * store.held[i].stretches.len() + 2 {
+    // A sheet that is told whole doesn't know what was shown under its number before. And two boxes for each part say no more than
+    // that all of it is new: a window that is not drawn for hours must not fill the memory.
+    if is_whole || store.held[i].changed.len() > 2 * store.held[i].stretches.len() + 2 {
         store.held[i].changed.clear()
         store.held[i].is_moved = true
     }
@@ -321,6 +335,11 @@ priv fn Store.note_shown(mut store: Store, i: u64, sheet: draw.marks.Sheet, mut 
     desk.new.clear()
     desk.lost.clear()
     let shows = std.mem.take(mut store.held[i].shows)
+    // Another sheet can have fewer places than the one before it.
+    while shows.len() > sheet.marks().len() {
+        let shown = shows.try_pop() ?? NOTHING
+        if shown != NOTHING { desk.lost.push(shown) }
+    }
     while shows.len() < sheet.marks().len() { shows.push(NOTHING) }
     for run in desk.changes.marks { for place in run.first..run.first + run.count { store.note_mark(sheet, place, mut shows, mut desk) } }
     for place in desk.changes.turned { store.note_mark(sheet, place, mut shows, mut desk) }
@@ -364,18 +383,25 @@ priv fn Store.let_go(mut store: Store, shown: u64) {
     }
 }
 
-/// Gets masks for `desk.new` and brings them and the table of letters to the card.
+/// Whether letters came free since those that wait last looked for room.
+priv fn Store.can_help_waiting(store: Store) -> bool { store.waiting > 0 && !store.idle.is_empty() }
+/// Gets masks for `desk.new`, and for letters that wait where there is room now, and brings them and the table of letters to the
+/// card.
 priv fn Store.take_letters(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text, mut desk: StoreDesk) needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
-    if desk.new.is_empty() { return }
+    if desk.new.is_empty() && !store.can_help_waiting() { return }
     for l in store.idle {
         let i = l.to_u64()
         store.letters[i].is_idle = false
         if store.letters[i].users > 0 { continue }
         store.letters[i].is_taken = false
+        if store.letters[i].is_waiting {
+            store.letters[i].is_waiting = false
+            store.waiting -= 1
+        }
         store.atlas.release(glyph.InkedGlyph { id: glyph.GlyphId { number: l / 2 }, ink: if l % 2 == 1 { .Light } else { .Dark } })
     }
     store.idle.clear()
-    store.atlas.acquire(text, desk.new, glyph.masks.Drawn.none())
+    if !desk.new.is_empty() { store.atlas.acquire(text, desk.new, glyph.masks.Drawn.none()) }
     store.atlas.retry(text)
     for mask in store.atlas.take_uploads() {
         if mask.page.to_u32() >= store.letter_pages.count {
@@ -390,10 +416,19 @@ priv fn Store.take_letters(mut store: Store, card: wgpu.Card, mut ring: wgpu.Rin
         let l = line.0.index()
         let i = l.to_u64()
         while store.letters.len() <= i { store.letters.push(LetterHeld {}) }
-        // A letter that stood in for by a box has its mask now.
-        if store.letters[i].is_told && store.letters[i].users > 0 { store.looks += 1 }
+        let is_missing = line.1.missing
+        // It has its mask now, on every sheet that shows it.
+        if store.letters[i].is_waiting && !is_missing { store.looks += 1 }
+        if is_missing && !store.letters[i].is_waiting { store.waiting += 1 }
+        if !is_missing && store.letters[i].is_waiting { store.waiting -= 1 }
+        store.letters[i].is_waiting = is_missing
         store.letters[i].row = letter_row(line.1)
-        store.letters[i].is_told = store.letters[i].users > 0
+        store.letters[i].box = box_of(line.1)
+        if is_missing {
+            // Its mask can come after its sheet was told and before the picture is drawn, so the box holds both.
+            let mask = text.mask(line.0)
+            store.letters[i].box = store.letters[i].box.union(draw.marks.Rect.from_size(mask.left.to_f32(), mask.top.to_f32(), mask.width.to_f32(), mask.height.to_f32()))
+        }
         desk.words.push(l)
     }
     // The shader counts letters from the length of the table, which holds both inks of each.
@@ -413,15 +448,16 @@ priv fn Store.take_letters(mut store: Store, card: wgpu.Card, mut ring: wgpu.Rin
         frame.write(card, mut ring, store.letter_table.buffer, run.first.to_u64() * 16, desk.letter_rows)?
     }
 }
-priv fn letter_row(e: glyph.masks.AtlasEntry) -> Letter {
+priv fn box_of(e: glyph.masks.AtlasEntry) -> draw.marks.Rect { draw.marks.Rect.from_size(e.left.to_f32(), e.top.to_f32(), e.w.to_f32(), e.h.to_f32()) }
+fn letter_row(e: glyph.masks.AtlasEntry) -> Letter {
     Letter { xy: e.x.to_u32() | e.y.to_u32() << 16, wh: e.w.to_u32() | e.h.to_u32() << 16, lt: e.left.to_u16().to_u32() | e.top.to_u16().to_u32() << 16, page: e.page.to_u32() | (if e.missing { MISSING } else { 0 }) }
 }
 
 // Pictures and ramps.
 
-/// Brings a picture to the card under a number of the caller's, in place of the one it had: rows of RGBA. Without room for
-/// it, or when it is none, marks show a chequered field where it would be. Count the numbers from 0: the table of pictures is
-/// as long as the highest one.
+/// Brings a picture to the card under a number of the caller's, in place of the one it had: rows of RGBA. When it is refused, a
+/// number that had a picture keeps that, and marks with one that had none show a chequered field. Count the numbers from 0: the
+/// table of pictures is as long as the highest one.
 pub fn Store.set_art(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: draw.marks.ArtId, width: u32, height: u32, rgba: [u8]) needs { wgpu.Gpu, std.Unsafe } fails { ArtFault, wgpu.CardFault } {
     let was_seen = store.shelves.knows(id.number) && store.shelves.arts[id.number.to_u64()].users > 0
     let desk = std.mem.replace(mut store.desk, StoreDesk {})

@@ -61,7 +61,7 @@ priv fn Toy.build(mut toy: Toy) needs { sys.maths.C } {
     toy.sheet.settle(draw.marks.Fades { enter: 0.2, exit: 0.2 })
 }
 
-priv fn expect(what: str, is_so: bool, mut wrong: u64) needs { std.sys.Stdio } {
+fn expect(what: str, is_so: bool, mut wrong: u64) needs { std.sys.Stdio } {
     if !is_so { wrong += 1 }
     say("${if is_so { "PASS" } else { "FAIL" }} $what")
 }
@@ -104,7 +104,7 @@ priv fn random_pictures(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Te
             toys.push(move toy)
         }
         let t = r.below(toys.len())
-        match r.below(13) {
+        match r.below(14) {
             0 | 1 => {
                 let p = r.below(toys[t].versions.len())
                 toys[t].versions[p] += 1
@@ -140,6 +140,13 @@ priv fn random_pictures(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Te
                 if id == old || store.has(old) || !store.has(id) { wrong += 1 }
                 toys[t].id = id
                 toys[t].sheet.resend()
+            }
+            12 => {
+                // Another sheet under the number of this one, with fewer parts or more.
+                toys[t].sheet = draw.marks.Sheet.new()
+                toys[t].seed = r.next()
+                toys[t].versions = Vec.filled(1 + r.below(4), 0u64)
+                toys[t].build()
             }
             _ => toys[t].sheet.advance(0.07)
         }
@@ -349,6 +356,10 @@ pub fn check_alone(ask: wgpu.CardAsk, seeds: u64) -> u64 needs { Playing, glyph.
     refusals(mut card, mut ring, text, mut wrong)?
     returning(mut card, mut ring, text, mut wrong)?
     frames(mut card, mut ring, mut wrong)?
+    other_sheets(mut card, mut ring, text, mut wrong)?
+    full_letters(mut card, mut ring, text, mut wrong)?
+    other_grounds(mut card, mut ring, text, mut wrong)?
+    five_blurs(mut card, mut ring, text, mut wrong)?
     // The last: it ends the card.
     second_picture(mut card, mut ring, text, mut wrong)?
     wrong

@@ -6,7 +6,7 @@ namespace draw.card
 pub const ART_PAGE: u32 = 1024
 priv const MOST_ART_PAGES: u32 = 8
 
-/// Why a picture got no place. Marks that show it draw a chequered field.
+/// Why a picture got no place. Marks show the one its number had before, or a chequered field if it had none.
 @derive(Copy, Eq)
 pub enum ArtFault {
     Empty { width: u32, height: u32 }

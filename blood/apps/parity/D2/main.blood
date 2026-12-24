@@ -60,13 +60,18 @@ priv fn play_file(path: str, ask: wgpu.CardAsk, how: Asked) -> u8 needs { Playin
     let tally = Tally {}
     play(mut player, bytes, how, mut tally)?
     let share = if tally.pixels == 0 { 0 } else { tally.drawn * 1000 / tally.pixels }
-    std.sys.Stdio.write_out("$path on ${player.card.name}: ${tally.frames} pictures, ${tally.pixels} pixels, ${tally.wrong} pictures differ from Rust's (${tally.black} more where its glass is black), ${tally.kept_wrong} from one drawn anew, ${tally.skipped} not compared, ${tally.lists_wrong} of ${tally.agreed} lists differ; ${share / 10}.${share % 10} percent of the pixels were drawn, ${tally.still} pictures needed nothing, ${player.refused} loaded ones were refused\n")?
+    std.sys.Stdio.write_out("$path on ${player.card.name}: ${tally.frames} pictures, ${tally.pixels} pixels, ${tally.compared} compared, ${tally.wrong} pictures differ from Rust's (${tally.black} more where its glass is black), ${tally.kept_wrong} from one drawn anew, ${tally.skipped} not compared, ${tally.lists_wrong} of ${tally.agreed} lists differ, ${tally.replaced} sheets took the number of another; ${share / 10}.${share % 10} percent of the pixels were drawn, ${tally.still} pictures needed nothing, ${player.refused} loaded ones were refused\n")?
     // The first pictures fill every list for the first time, so the middle and the end are looked at.
-    let (told, drawn) = ([one.0 for one in tally.allocs], [one.1 for one in tally.allocs if one.2 > 0])
-    told.sort()
-    drawn.sort()
-    if !drawn.is_empty() { std.sys.Stdio.write_out("memory was taken so often for telling the sheets of a picture: at least ${told[0]}, in the middle ${told[told.len() / 2]}, at most ${told[told.len() - 1]}; and for drawing it: ${drawn[0]}, ${drawn[drawn.len() / 2]}, ${drawn[drawn.len() - 1]}\n")? }
-    if tally.wrong + tally.kept_wrong + tally.lists_wrong == 0 { 0 } else { 1 }
+    std.sys.Stdio.write_out("memory was taken so often, at least, in the middle and at most: ${spread([one.told for one in tally.allocs])} to tell the sheets of a picture, ${spread([one.drawn for one in tally.allocs if one.areas > 0])} to draw it, ${spread([one.sent for one in tally.allocs if one.areas > 0])} to send it\n")?
+    // A tape that compares nothing, or leaves something out, proves nothing.
+    if tally.compared > 0 && tally.wrong + tally.black + tally.skipped + tally.kept_wrong + tally.lists_wrong == 0 { 0 } else { 1 }
+}
+
+priv fn spread(counts: Vec<u64>) -> str {
+    if counts.is_empty() { return "never" }
+    let sorted = counts.clone()
+    sorted.sort()
+    "${sorted[0]}, ${sorted[sorted.len() / 2]}, ${sorted[sorted.len() - 1]}"
 }
 
 priv fn words_of(text: str) -> Vec<u32> {

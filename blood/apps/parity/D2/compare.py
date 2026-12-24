@@ -4,8 +4,8 @@
                       [--app BATTLEPLAN --recording FILE --game DIR --user DIR]
 
 Run it under a card ticket: it draws. --reference and --app are the Rust programs of README.md, whose renderer writes a tape of what
-it is told and of what it drew. --sessions made-up sessions are taped with the first (default 48), and as many calm ones, and with
---app the eleven built-in pages, dark at scale 1 and light at 1.5. `PARITY_D2 --check --agree` plays each tape, compares every
+it is told and of what it drew. --sessions made-up sessions are taped with the first (default 48), as many calm ones and as many in
+which the pages of letters are full, and with --app the eleven built-in pages, dark at scale 1 and light at 1.5. `PARITY_D2 --check --agree` plays each tape, compares every
 picture with Rust's and with one that is drawn from nothing, and what the card holds of a sheet with the sheet. `PARITY_D2 --alone`
 needs no Rust. DIR is a new folder; --keep leaves the tapes there.
 """
@@ -18,7 +18,7 @@ import sys
 import pages
 
 AT_ONCE = 8
-KINDS = {"made": (1, 16), "calm": (1000, 40)}
+KINDS = {"made": (1, 16), "calm": (1000, 40), "full": (2000, 14)}
 ALONE = 6
 LIMIT = 1800
 

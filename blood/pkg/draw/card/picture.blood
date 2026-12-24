@@ -23,7 +23,13 @@ pub enum Step {
 @derive(Copy, Eq)
 pub struct News { pub number: u32, pub area: draw.Area }
 
-/// What a picture is drawn with beside its steps.
+/// The blurred ground of a picture, for the glass of another one to show. The card can put a new one where the one before it
+/// lay, so its address does not tell them apart: the number does, among all grounds of one store.
+@derive(Copy, Eq)
+pub struct GlassGround { priv view: wgpu.TextureView, priv number: u64 }
+
+/// What a picture is drawn with beside its steps. Keep one for each picture and change what is new in it: the ground has all
+/// texels of its images in it, which nobody should copy in every turn.
 pub struct Drawing {
     pub ground: GroundLook
     /// Whether glass shows what lies behind it. Else it is solid.
@@ -31,7 +37,9 @@ pub struct Drawing {
     /// The app's own time in seconds, for what dims and turns.
     pub clock: f64
     /// What glass shows as the ground instead of this picture's own: another picture's `behind_glass`.
-    pub behind: Option<wgpu.TextureView> = .None
+    pub behind: Option<GlassGround> = .None
+    /// Whether the glass of another picture shows this one's ground. It is then blurred also while no glass here shows it.
+    pub is_lent: bool = false
 }
 
 /// A step as it was drawn last, where it showed, and how many lines lay below it.
@@ -58,7 +66,7 @@ pub linear struct Picture {
     priv ground: Ground
     /// For the sheets whose glass shows the ground.
     priv ground_line: Line
-    priv behind: Option<wgpu.TextureView>
+    priv behind: Option<GlassGround>
     priv lines: Vec<Line>
     priv shown: Vec<Shown>
     priv clock: f64
@@ -110,12 +118,22 @@ pub fn Picture.bytes(picture: Picture) -> u64 {
     for line in picture.lines { sum += line.bytes() }
     sum
 }
-/// The blurred ground, for the glass of another picture to show. It changes when `draw` does.
-pub fn Picture.behind_glass(picture: Picture, store: Store) -> wgpu.TextureView { picture.ground.blurred(store.tools) }
+/// The blurred ground, for the glass of another picture to show. Ask after each `draw` of this one, with `Drawing.is_lent`, and
+/// draw the other after it: until then the ground is the one before, or black. When this one's store ends while the other lives
+/// on in a store of its own, the other has to `forget`, because a new store counts its grounds anew.
+pub fn Picture.behind_glass(picture: Picture, store: Store) -> GlassGround { GlassGround { view: picture.ground.blurred(store.tools), number: picture.ground.number } }
 /// What the last `draw` drew again: boxes of which no two share a pixel.
 pub fn Picture.areas(picture: Picture) -> [draw.Area] { picture.desk.areas }
 /// The next `draw` draws all of it, as if it had never been drawn.
-pub fn Picture.forget(mut picture: Picture) { picture.is_drawn = false }
+pub fn Picture.forget(mut picture: Picture) {
+    picture.is_drawn = false
+    picture.show_other_ground()
+}
+/// The groups that name the ground are made anew.
+priv fn Picture.show_other_ground(mut picture: Picture) {
+    picture.ground_line.group = .None
+    for line in mut picture.lines { line.group = .None }
+}
 
 /// Draws what changed since the last time into the picture and answers whether anything did. `others` draws the steps that
 /// are not sheets, into `Frame.areas` of `Frame.target`. All sheets have been told to the store before.
@@ -123,13 +141,12 @@ pub fn Picture.draw(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, 
     // A window that is folded away has no pixel.
     if picture.target.whole().is_empty() { return false }
     let desk = std.mem.replace(mut picture.desk, PictureDesk {})
-    let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, with.ground, with.glass && with.behind is .None && shows_ground(store, steps), picture.target.width, picture.target.height)?
+    let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, mut store.grounds, with.ground, with.glass && (with.is_lent || with.behind is .None && shows_ground(store, steps)), picture.target.width, picture.target.height)?
     let look = picture.new_look(store, with, steps)
     let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || with.behind != picture.behind || picture.looks_other(look)
     if ground_changed || with.behind != picture.behind {
         picture.behind = with.behind
-        picture.ground_line.group = .None
-        for line in mut picture.lines { line.group = .None }
+        picture.show_other_ground()
     }
     let same_steps = picture.find_changes(store, steps, news, with.clock, mut desk)
     picture.plan_glass(card, store, with.glass, steps, is_whole, same_steps, mut desk)?
@@ -334,16 +351,12 @@ priv fn Picture.plan_glass(mut picture: Picture, card: wgpu.Card, store: Store, 
         // Other glass may have looked into a region that is not there any more.
         for copy in picture.lines[n].copies { if !desk.regions.contains(copy.spot) { tell_change(mut desk, i, copy.spot.area) } }
         fit_copies(card, store.tools, mut picture.lines[n], picture.ground.lights, desk.regions)?
-        let band = Band { count: desk.regions.len().to_u32() }
         for r in 0..desk.regions.len() {
             let spot = desk.regions[r]
-            band.rects[r] = [spot.area.x0.to_f32(), spot.area.y0.to_f32(), spot.area.x1.to_f32(), spot.area.y1.to_f32()]
-            band.low[r] = spot.least
-            band.high[r] = spot.most
             if is_whole || !same_steps || is_changed_below(desk.changes, i, spot.area) { picture.lines[n].copies[r].is_stale = true }
             if picture.lines[n].copies[r].is_stale { tell_change(mut desk, i, spot.area) }
         }
-        picture.lines[n].band = band
+        picture.lines[n].band = band_of(desk.regions)
         n += 1
     }
     while picture.lines.len() > n {
@@ -437,7 +450,7 @@ priv fn Picture.make_groups(mut picture: Picture, card: wgpu.Card, mut ring: wgp
         ])?)
         picture.version = store.version
     }
-    let ground = if picture.behind is .Some(view) { view } else { picture.ground.blurred(store.tools) }
+    let ground = if picture.behind is .Some(other) { other.view } else { picture.ground.blurred(store.tools) }
     make_line_group(card, mut ring, mut frame, store.tools, mut picture.ground_line, ground)?
     for line in mut picture.lines { make_line_group(card, mut ring, mut frame, store.tools, mut line, ground)? }
 }

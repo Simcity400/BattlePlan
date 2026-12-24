@@ -20,7 +20,9 @@ pub linear struct Side {
 /// Reading back what the card holds takes long, so only every so many pictures.
 priv const AGREE_EACH: u64 = 23
 pub struct Asked { pub whole: bool = false, pub check: bool = false, pub agree: bool = false, pub out: Option<str> = .None, pub only: Option<u64> = .None }
-pub struct Tally { pub frames: u64 = 0, pub wrong: u64 = 0, pub kept_wrong: u64 = 0, pub pixels: u64 = 0, pub drawn: u64 = 0, pub still: u64 = 0, pub lists_wrong: u64 = 0, pub black: u64 = 0, pub skipped: u64 = 0, pub agreed: u64 = 0, pub allocs: Vec<(u64, u64, u64)> = [] }
+pub struct Tally { pub frames: u64 = 0, pub wrong: u64 = 0, pub kept_wrong: u64 = 0, pub pixels: u64 = 0, pub drawn: u64 = 0, pub still: u64 = 0, pub lists_wrong: u64 = 0, pub black: u64 = 0, pub skipped: u64 = 0, pub agreed: u64 = 0, pub compared: u64 = 0, pub replaced: u64 = 0, pub allocs: Vec<Taken> = [] }
+/// How often memory was taken for one picture: to tell its sheets, to draw it and to send it. `areas` is 0 when nothing was drawn.
+@derive(Copy) pub struct Taken { pub told: u64, pub drawn: u64, pub sent: u64, pub areas: u64 }
 
 pub linear struct Player {
     card: wgpu.Card
@@ -129,7 +131,9 @@ pub fn play(mut p: Player, tape: [u8], ask: Asked, mut tally: Tally) needs { Pla
             }
             "ptch" => {
                 let i = mirror_of(p.mirrors, line.u32(), line.u32())
+                let before = p.mirrors[i].replaced
                 p.mirrors[i].take(mut line)
+                tally.replaced += p.mirrors[i].replaced - before
             }
             "fram" => p.draw_frame(mut line, ask, mut tally)?
             "pixl" => p.compare(mut line, ask, mut tally)?
@@ -166,7 +170,7 @@ priv fn Player.add_sheet(mut p: Player, mut line: Line) fails { draw.card.Refuse
     let s = side_of(p.sides, renderer)
     let id = p.sides[s].store.add(placement)?
     p.sides[s].paint.push(index)
-    p.mirrors.push(Mirror { renderer, index, band, marks: [], order: [], slots: [], clips: [], fraction: 1.0, opacity: 1.0, placement, id, sheet: draw.marks.Sheet.new(), is_new: true })
+    p.mirrors.push(Mirror { renderer, index, band, marks: [], order: [], slots: [], clips: [], fraction: 1.0, opacity: 1.0, placement, id, sheet: draw.marks.Sheet.new(), is_new: true, replaced: 0 })
 }
 priv fn Player.set_ramp(mut p: Player, mut line: Line) needs { wgpu.Gpu, sys.maths.C64 } fails { wgpu.CardFault } {
     let s = side_of(p.sides, line.u32())
@@ -307,12 +311,14 @@ priv fn Player.draw_frame(mut p: Player, mut line: Line, ask: Asked, mut tally: 
     let paints = p.make_paints(others)?
     let before = std.perf.heap_allocs()
     let is_drawn = draw_side(p.card, mut p.ring, mut p.frame, mut p.sides[s], with, steps, news, paints)?
-    tally.allocs.push((told, std.perf.heap_allocs() - before, p.sides[s].pictures[0].areas().len()))
+    let drawn = std.perf.heap_allocs() - before
     for area in p.sides[s].pictures[0].areas() { tally.drawn += area.width().to_u64() * area.height().to_u64() }
     tally.pixels += width.to_u64() * height.to_u64()
     tally.frames += 1
     if !is_drawn { tally.still += 1 }
+    let sending = std.perf.heap_allocs()
     let _ = p.frame.send(mut p.card, mut p.ring)?
+    tally.allocs.push(Taken { told, drawn, sent: std.perf.heap_allocs() - sending, areas: p.sides[s].pictures[0].areas().len() })
     p.sides[s].others = move others
     p.last = .Some((s, width, height))
     if ask.agree && tally.frames % AGREE_EACH == 1 {
@@ -385,10 +391,11 @@ priv fn Player.compare(mut p: Player, mut line: Line, ask: Asked, mut tally: Tal
     }
     let .Some((s, w, h)) = p.last else { tally.skipped += 1; return }
     assert w == width && h == height
+    tally.compared += 1
     let ours = p.card.read_texture(p.sides[s].pictures[0].target().texture, .Bgra8Unorm, width, height)?
     if draw.card.difference(ours, p.expected, width) is .Some(wrong) {
-        if p.is_black { tally.black += 1; return }
-        tally.wrong += 1
+        // Nobody has agreed to such a difference yet, so it fails like any other, but by its own name.
+        if p.is_black { tally.black += 1 } else { tally.wrong += 1 }
         std.sys.Stdio.write_out("frame ${tally.frames}: ${wrong.pixels} of ${bytes / 4} pixels differ, first ${wrong.first[0]},${wrong.first[1]}, by at most ${wrong.most}\n")?
         if ask.out is .Some(folder) {
             std.sys.Fs.write("$folder/${tally.frames}-ours-${width}x$height.bgra", ours)?

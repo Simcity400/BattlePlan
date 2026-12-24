@@ -125,6 +125,19 @@ priv fn join_overlapping(mut clusters: Vec<Cluster>, width: u32, height: u32) ->
     false
 }
 
+/// What the shader is told of the copies. Glass finds its copy by the place alone; the blurs are there for a lens, which nobody
+/// draws yet and which asks for the copy that fits its own.
+fn band_of(regions: [Region]) -> Band {
+    let band = Band { count: regions.len().to_u32() }
+    for r in 0..regions.len() {
+        let spot = regions[r]
+        band.rects[r] = [spot.area.x0.to_f32(), spot.area.y0.to_f32(), spot.area.x1.to_f32(), spot.area.y1.to_f32()]
+        band.low[r] = spot.least
+        band.high[r] = spot.most
+    }
+    band
+}
+
 /// The regions for boxes and blurs, for the comparison with the Rust app: left, top, right, bottom, then the least and the most
 /// blur as bits.
 pub fn told_regions(boxes: [(draw.marks.Rect, f32)], width: u32, height: u32) -> Vec<[u32; 6]> {

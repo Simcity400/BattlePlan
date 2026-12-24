@@ -70,6 +70,8 @@ struct Ground {
     sharp: Option<wgpu.TextureView>
     sharp_group: Option<wgpu.BindGroup>
     blur: Option<Blur>
+    /// Which of the store's blurred grounds that is, or 0.
+    number: u64
     /// For the page and for its main part, none or one each.
     images: Vec<Vec<HeldImage>>
     own: Bag
@@ -79,7 +81,7 @@ struct Ground {
 fn new_ground(card: wgpu.Card) -> Ground needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let own = Bag {}
     let lights = own.uniform(card, "lights", 240)?
-    Ground { seen: .None, width: 0, height: 0, lights, sharp: .None, sharp_group: .None, blur: .None, images: [[], []], own, sharp_bag: Bag {}, blur_bag: Bag {} }
+    Ground { seen: .None, width: 0, height: 0, lights, sharp: .None, sharp_group: .None, blur: .None, number: 0, images: [[], []], own, sharp_bag: Bag {}, blur_bag: Bag {} }
 }
 fn Ground.release(mut ground: Ground) needs { wgpu.Gpu } {
     for i in 0u64..2 { ground.drop_image(i) }
@@ -92,11 +94,12 @@ fn Ground.bytes(ground: Ground) -> u64 {
     for held in ground.images { for image in held { sum += image.bag.bytes + image.blur_bag.bytes } }
     sum
 }
-/// What glass of the page shows.
+/// What glass of the page shows: one black texel while no ground was blurred.
 fn Ground.blurred(ground: Ground, tools: Tools) -> wgpu.TextureView { if ground.blur is .Some(blur) { blur.out } else { tools.blank } }
 
-/// Brings the ground up to date for a picture of this size, and blurred if `has_glass`. `true` when it looks different.
-fn Ground.bake(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, look: GroundLook, has_glass: bool, width: u32, height: u32) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault } {
+/// Brings the ground up to date for a picture of this size, and blurred if `has_glass`. `true` when it looks different. `grounds`
+/// is the store's count of blurred ones.
+fn Ground.bake(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, mut grounds: u64, look: GroundLook, has_glass: bool, width: u32, height: u32) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault } {
     let is_new = if ground.seen is .Some(seen) { ground.width != width || ground.height != height || !seen.is(look) } else { true }
     if is_new { ground.generate(card, mut ring, mut frame, tools, look, width, height)? }
     if !has_glass { return is_new }
@@ -109,6 +112,8 @@ fn Ground.bake(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut fra
     let blur = new_blur(card, tools, mut ground.blur_bag, ground.lights, sharp, std.num.max(width / 2, 1), std.num.max(height / 2, 1), shape)?
     frame.record(card) { mut encoder => blur.run(tools, mut encoder) }
     ground.blur = .Some(move blur)
+    grounds += 1
+    ground.number = grounds
     true
 }
 priv fn half(side: u32) -> u32 { std.num.max(side / 2, 1) }
@@ -121,6 +126,7 @@ priv fn Ground.generate(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring
     ground.sharp = .None
     ground.sharp_group = .None
     ground.blur = .None
+    ground.number = 0
     ground.blur_bag.empty()
     ground.sharp_bag.empty()
     let page = [std.num.max(width, 1).to_f32(), std.num.max(height, 1).to_f32()]

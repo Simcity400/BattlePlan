@@ -17,23 +17,32 @@ pub struct Mirror {
     pub id: draw.card.SheetId
     pub sheet: draw.marks.Sheet
     pub is_new: bool
+    /// How often another sheet took its number.
+    pub replaced: u64
 }
 
-/// Takes over a change of the marks, the order, the slots, the clips and the look.
+/// Takes over a change of the marks, the order, the slots, the clips and the look. A change that has all of them comes from a sheet
+/// the Rust renderer has not seen, also under a number it knows. It is another sheet with us too then.
 pub fn Mirror.take(mut m: Mirror, mut line: Line) {
-    if line.maybe() is .Some(len) { fit_list(mut m.marks, len, draw.marks.Mark {}) }
+    let (marks, order, slots, clips) = (m.marks.len(), m.order.len(), m.slots.len(), m.clips.len())
+    let is_all = true
+    if line.maybe() is .Some(len) { fit_list(mut m.marks, len, draw.marks.Mark {}) } else { is_all = false }
     for run in line.runs() { for i in run.first..run.first + run.count { m.marks[i.to_u64()] = line.mark() } }
-    if line.maybe() is .Some(len) { fit_list(mut m.order, len, 0u32) }
+    if line.maybe() is .Some(len) { fit_list(mut m.order, len, 0u32) } else { is_all = false }
     for run in line.runs() { for i in run.first..run.first + run.count { m.order[i.to_u64()] = line.u32() } }
-    if line.maybe() is .Some(len) { fit_list(mut m.slots, len, draw.marks.Slot {}) }
+    if line.maybe() is .Some(len) { fit_list(mut m.slots, len, draw.marks.Slot {}) } else { is_all = false }
     for run in line.runs() { for i in run.first..run.first + run.count { m.slots[i.to_u64()] = line.slot() } }
     if line.yes() {
         m.clips.clear()
         for _ in 0..line.u32() { m.clips.push(line.rect()) }
-    }
+    } else { is_all = false }
     if line.yes() {
         m.fraction = line.f32()
         m.opacity = line.f32()
+    } else { is_all = false }
+    if is_all && marks + order + slots + clips > 0 {
+        m.sheet = draw.marks.Sheet.new()
+        m.replaced += 1
     }
     m.is_new = true
 }

@@ -111,6 +111,16 @@ test "regions are few, whole steps wide, inside the picture and around every pan
         }
     }
 }
+test "of five blurs the two that cost least share a copy, and the shader is told the least and the most of each" {
+    let (desk, regions): (Vec<Cluster>, Vec<Region>) = ([], [])
+    let panes: Vec<Seen> = []
+    for i in 0u64..5 { panes.push(Seen { box: draw.marks.Rect.from_size(150.0 * i.to_f32() + (if i == 4 { -60.0 } else { 0.0 }), 10.0, 60.0, 50.0), blur: [2.0f32, 4.0, 7.0, 11.0, 16.0][i] }) }
+    plan_regions(panes, 960, 200, mut desk, mut regions)
+    let band = band_of(regions)
+    assert band.count == 4 && band.low == [2.0, 4.0, 7.0, 11.0] && band.high == [2.0, 4.0, 7.0, 16.0]
+    assert band.rects == [[0.0, 10.0, 64.0, 74.0], [150.0, 10.0, 214.0, 74.0], [300.0, 10.0, 364.0, 74.0], [450.0, 10.0, 642.0, 74.0]]
+    assert band_of([]).count == 0
+}
 test "a blur looks at its middle once, at everything else twice, and sums up to one" {
     provide { sys.maths.C } {
         for sigma in [0.0f32, 0.7, 2.0, 5.9, 18.0, 40.0, 300.0] {
@@ -126,9 +136,73 @@ test "a blur looks at its middle once, at everything else twice, and sums up to 
         assert BlurShape.of(18.0, 1.0).octaves == 2 && BlurShape.of(18.0, 2.0).octaves == 1 && BlurShape.of(1000.0, 1.0).octaves == 5
     }
 }
-test "the records are as long as the shaders count them" {
-    assert std.mem.size_of<SheetRow>() == 64 && std.mem.size_of<Look>() == 32 && std.mem.size_of<Band>() == 112 && std.mem.size_of<Letter>() == 16
-    assert std.mem.size_of<ArtRow>() == 32 && std.mem.size_of<Lights>() == 240 && std.mem.size_of<BlurPass>() == 160
+// The records lie in memory as the structs of marks.wgsl and backdrop.wgsl name them, word for word. Every field gets a number
+// of its own, counted in the shader's order, so one that is moved, left out or of another size is found.
+
+@repr(C, union) @derive(Copy) priv struct RowMemory { row: SheetRow, words: [u32; 16] }
+@repr(C, union) @derive(Copy) priv struct LookMemory { look: Look, words: [u32; 8] }
+@repr(C, union) @derive(Copy) priv struct BandMemory { band: Band, words: [u32; 28] }
+@repr(C, union) @derive(Copy) priv struct LetterMemory { letter: Letter, words: [u32; 4] }
+@repr(C, union) @derive(Copy) priv struct ArtMemory { art: ArtRow, words: [u32; 8] }
+@repr(C, union) @derive(Copy) priv struct LightsMemory { lights: Lights, words: [u32; 60] }
+/// Four numbers with a fraction, from `first` on.
+priv fn four(first: f32) -> [f32; 4] { [first, first + 1.0, first + 2.0, first + 3.0] }
+/// Whether the words `from` up to `to` count on from `from` + 1, with a fraction or whole.
+priv fn counts(words: [u32], from: u64, to: u64, is_float: bool) -> bool {
+    for i in from..to { if words[i] != (if is_float { (i + 1).to_f32().to_bits() } else { (i + 1).to_u32() }) { return false } }
+    true
+}
+
+test "a sheet's row is 64 bytes in the shader's order" {
+    assert std.mem.size_of<SheetRow>() == 64
+    let memory = RowMemory { row: SheetRow { rect: four(1.0), shown: four(5.0), fraction: 9.0, opacity: 10.0, slot_base: 11, clip_base: 12, clip_count: 13, slot_count: 14, overlay: 15, pad: 16 } }
+    let words = memory.words
+    assert counts(words, 0, 10, true) && counts(words, 10, 16, false)
+}
+test "a picture's look is 32 bytes in the shader's order" {
+    assert std.mem.size_of<Look>() == 32
+    let memory = LookMemory { look: Look { page: [1.0, 2.0], tier: 3, pad: 4, text_gamma: [5.0, 6.0], saturation: 7.0, clock: 8.0 } }
+    let words = memory.words
+    assert counts(words, 0, 2, true) && counts(words, 2, 4, false) && counts(words, 4, 8, true)
+}
+test "where the copies below a line lie is 112 bytes in the shader's order" {
+    assert std.mem.size_of<Band>() == 112
+    let memory = BandMemory { band: Band { rects: [four(1.0), four(5.0), four(9.0), four(13.0)], low: four(17.0), high: four(21.0), count: 25, pad: [26, 27, 28] } }
+    let words = memory.words
+    assert counts(words, 0, 24, true) && counts(words, 24, 28, false)
+}
+test "a letter is 16 bytes in the shader's order, two numbers to a word" {
+    assert std.mem.size_of<Letter>() == 16
+    let memory = LetterMemory { letter: Letter { xy: 1, wh: 2, lt: 3, page: 4 } }
+    let words = memory.words
+    assert counts(words, 0, 4, false)
+    // The lower half is x, the width and the left edge; what is above the line or left of the place is less than 0.
+    let row = letter_row(glyph.masks.AtlasEntry { page: 7, x: 0x0102, y: 0x0304, w: 0x0506, h: 0x0708, left: -2, top: -3 })
+    assert row == Letter { xy: 0x0304_0102, wh: 0x0708_0506, lt: 0xfffd_fffe, page: 7 }
+    assert letter_row(glyph.masks.AtlasEntry { page: 7, missing: true }).page == 0x8000_0007
+}
+test "a picture's row is 32 bytes in the shader's order" {
+    assert std.mem.size_of<ArtRow>() == 32
+    let memory = ArtMemory { art: ArtRow { rect: four(1.0), layer: 5, pad: [6, 7, 8] } }
+    let words = memory.words
+    assert counts(words, 0, 4, true) && counts(words, 4, 8, false)
+    // Without its border: it lies one texel further in than its place.
+    let row = Art { is_known: true, has_picture: true, width: 30, height: 20, place: ArtPlace { x: 100, y: 200, page: 3 } }.row()
+    assert row.rect == [101.0, 201.0, 131.0, 221.0] && row.layer == 3
+}
+test "what a ground is made of is 240 bytes in the shader's order" {
+    assert std.mem.size_of<Lights>() == 240
+    let memory = LightsMemory { lights: Lights {
+        page: [1.0, 2.0], count: 3, sigma: 4.0, canvas: four(5.0), rects: [four(9.0), four(13.0), four(17.0), four(21.0)], colours: [four(25.0), four(29.0), four(33.0), four(37.0)]
+        pattern: four(41.0), ink: four(45.0), image: four(49.0), main_rect: four(53.0), main: four(57.0)
+    } }
+    let words = memory.words
+    assert counts(words, 0, 2, true) && words[2] == 3 && counts(words, 3, 60, true)
+}
+test "a pass of a blur is written as 160 bytes in the shader's order" {
+    let bytes = pass_bytes(BlurPass { texel: [1.0, 2.0], dir: [3.0, 4.0], count: 5, offsets: [four(9.0), four(13.0), four(17.0), four(21.0)], weights: [four(25.0), four(29.0), four(33.0), four(37.0)] })
+    let words = [std.bytes.load_u32_le(bytes, i * 4) for i in 0..bytes.len() / 4]
+    assert bytes.len() == 160 && counts(words, 0, 4, true) && words[4] == 5 && words[5] == 0 && words[6] == 0 && words[7] == 0 && counts(words, 8, 40, true)
 }
 
 /// What is worked out of a sheet for the card in every turn takes no memory once its lists are as long as they get.

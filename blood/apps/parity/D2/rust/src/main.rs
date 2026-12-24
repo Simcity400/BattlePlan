@@ -359,6 +359,118 @@ fn session(card: &Card, seed: u64, frames: u64) {
     }
 }
 
+const LARGE: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+const FIVE: [f32; 5] = [2.0, 4.0, 7.0, 11.0, 16.0];
+
+fn large(thing: &mut Thing, text: &TextSystem, count: usize, colour: Color) {
+    let style = TypeStyle { size: 400.0, line_height: 400.0, weight: 400, tracking: 0.0, tabular: false, family: TypeFamily::Interface };
+    let b = &mut thing.builder;
+    b.bind(&thing.scene);
+    b.slot(Key(1000), Transform::translate(0.0, 0.0));
+    b.select_slot(Key(1000));
+    if count > 0 {
+        b.text(Key(7), Tween { from: Point::new(-300.0, 290.0), to: Point::new(-300.0, 290.0) }, &text.shape(&LARGE[..count], &style, None), colour);
+    }
+    thing.scene.reconcile_from(&mut thing.builder, Fades::NONE);
+}
+
+fn panes(thing: &mut Thing, r: &mut Random) {
+    let b = &mut thing.builder;
+    b.bind(&thing.scene);
+    for (i, blur) in FIVE.into_iter().enumerate() {
+        let at = r.between(0.0, 12.0);
+        let rect = Rect::new(4.0 + 84.0 * i as f32 + at, at, 44.0 + 84.0 * i as f32 + at, 40.0 + at);
+        b.glass(Key(1 + i as u64), rect, 6.0, &Glass { tint: colour(r).with_alpha(0.3), flat_tint: colour(r), highlight: colour(r), edge: colour(r), edge_width: 1.0, blur, source: GlassSource::Live });
+    }
+    thing.scene.reconcile_from(&mut thing.builder, Fades::NONE);
+}
+
+fn full(card: &Card, seed: u64, frames: u64) {
+    let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    for _ in 0..8 {
+        r.next();
+    }
+    let text = Arc::new(TextSystem::bundled_only());
+    let tokens = Tokens::resolve(Theme::built_in(if seed % 2 == 0 { Mode::Dark } else { Mode::Light }), Scale::ONE);
+    let size = [480, 360];
+    let mut renderer = Renderer::new(&card.device, FORMAT, RendererOptions::default(), Arc::clone(&text)).expect("a renderer");
+    renderer.set_backdrop(ground(&mut r, &tokens, size));
+    for (i, kind) in [RampKind::Sequential, RampKind::Diverging, RampKind::Sequential, RampKind::Diverging].into_iter().enumerate() {
+        renderer.set_ramp(RampId(i as u8), tokens.ramp(kind));
+    }
+    for id in 0..12 {
+        let pixels = picture(&mut r, 40, 30);
+        renderer.set_art(&card.queue, ArtId(id), &format!("art {id}"), 40, 30, &pixels).expect("room");
+    }
+    let add = |renderer: &mut Renderer, layer: Layer, rect: Rect, seed: u64| Thing {
+        id: renderer.add_widget(Placement { rect, layer }).expect("a widget"),
+        layer,
+        rect,
+        scene: Scene::new(),
+        builder: SceneBuilder::new(),
+        rows: (0..6).map(|row| (row, 0)).collect(),
+        glass: None,
+        fades: Fades::NONE,
+        seed,
+    };
+    let ink = colour(&mut r);
+    let mut things = vec![add(&mut renderer, Layer::Page, Rect::new(0.0, 0.0, 480.0, 360.0), 0)];
+    large(&mut things[0], &text, LARGE.len(), ink);
+    let texture = target(card, size);
+    let freed = 3 + r.below(4);
+    let mut here = true;
+    for frame in 0..frames {
+        if frame == 1 {
+            for layer in [Layer::Page, Layer::Page, Layer::Chrome, Layer::Overlay] {
+                let (x, y) = (r.between(0.0, 220.0), r.between(0.0, 160.0));
+                let seed = r.next();
+                things.push(add(&mut renderer, layer, Rect::new(x, y, x + r.between(120.0, 250.0), y + r.between(100.0, 190.0)), seed));
+                build(things.last_mut().expect("one"), &text, &tokens);
+            }
+            things.push(add(&mut renderer, Layer::Window, Rect::new(20.0, 150.0, 460.0, 210.0), 0));
+            panes(things.last_mut().expect("one"), &mut r);
+        }
+        if frame > 1 {
+            let at = 1 + r.below(4) as usize;
+            if r.below(3) == 0 {
+                things[at].scene = Scene::new();
+                things[at].builder.forget();
+                things[at].seed = r.next();
+                things[at].rows = (0..1 + r.below(9)).map(|row| (row, 0)).collect();
+            } else {
+                let row = r.below(things[at].rows.len() as u64) as usize;
+                things[at].rows[row].1 += 1;
+            }
+            build(&mut things[at], &text, &tokens);
+            panes(&mut things[5], &mut r);
+        }
+        if frame == freed {
+            match seed % 3 {
+                0 => {
+                    renderer.remove_widget(things[0].id).expect("a widget");
+                    here = false;
+                }
+                1 => large(&mut things[0], &text, 0, ink),
+                _ => {
+                    things[0].scene = Scene::new();
+                    things[0].builder.forget();
+                    large(&mut things[0], &text, 3, ink);
+                }
+            }
+        }
+        if frame > freed && here {
+            large(&mut things[0], &text, r.below(9) as usize, ink);
+        }
+        for thing in &mut things[usize::from(!here)..] {
+            let patch = thing.scene.patch();
+            if !patch.is_empty() {
+                renderer.apply(thing.id, &patch).expect("a patch that fits");
+            }
+        }
+        draw(card, &mut renderer, &texture, size, &things, &mut r, true, None);
+    }
+}
+
 fn draw(card: &Card, renderer: &mut Renderer, texture: &wgpu::Texture, size: [u32; 2], things: &[Thing], r: &mut Random, exports: bool, paint: Option<u32>) {
     renderer.prepare(&card.device, &card.queue);
     let mut encoder = card.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -440,6 +552,6 @@ fn main() {
     let (device, queue) = pollster::block_on(adapter.request_device(&asked)).expect("a device");
     let card = Card { device, queue };
     for seed in first..first + count {
-        session(&card, seed, frames);
+        if seed >= 2000 { full(&card, seed, frames) } else { session(&card, seed, frames) }
     }
 }

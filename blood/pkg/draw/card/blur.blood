@@ -87,7 +87,7 @@ fn pass_group(card: wgpu.Card, tools: Tools, mut bag: Bag, lights: wgpu.Buffer, 
         wgpu.Entry { binding: 3, bound: .Sampler(tools.sampler) }, wgpu.Entry { binding: 4, bound: .View(second) }
     ])?
 }
-priv fn pass_bytes(pass: BlurPass) -> Vec<u8> {
+fn pass_bytes(pass: BlurPass) -> Vec<u8> {
     let bytes = std.bytes.Bytes.with_capacity(160)
     for x in [pass.texel[0], pass.texel[1], pass.dir[0], pass.dir[1]] { bytes.push_u32_le(x.to_bits()) }
     for word in [pass.count, 0, 0, 0] { bytes.push_u32_le(word) }
