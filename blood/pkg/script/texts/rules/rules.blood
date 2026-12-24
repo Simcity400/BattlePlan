@@ -75,13 +75,12 @@ pub fn battle_name_places(regions: std.BTreeMap<u32, Vec<u32>>, states: std.BTre
         let all: Vec<u32> = []
         for province in provinces {
             if !valid(province) { continue }
-            if state_of.get_cloned(province) is .Some(state) && seen.insert(state) { all.push_all(lists.get_cloned(state) ?? []) }
+            if state_of.get_cloned(province) is .Some(state) && seen.insert(state) { for one in lists.get_cloned(state) ?? [] { all.push(one) } }
         }
         out.insert(id, all)
     }
     out
 }
-priv fn Vec.push_all(mut list: Vec<u32>, more: [u32]) { for one in more { list.push(one) } }
 
 /// How a battle at sea gets the name of a place on land: the nearer and the more important, the better.
 @derive(Copy, Eq)

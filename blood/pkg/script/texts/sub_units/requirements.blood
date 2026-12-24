@@ -69,7 +69,7 @@ pub fn Content.group(own: Content, template: record.tables.domains.presentation.
     let names = sources.names()?
     let subunit = own.subunit_of(names, token)?
     if local == 0 { return Group { identity: .Global(token), subunit, count, requirements: subunit.requirements.clone() } }
-    let slot = if template.country >= 0 { sources.links.slot(template.country.to_u32()) } else { .None }
+    let slot: Option<u32> = if template.country >= 0 { sources.links.slot(template.country.to_u32()) } else { .None }
     let .Some(country) = slot else { fail content.Failure.invalid("template ${template.template} country ${template.country} names no country for its local sub-units") }
     let identity = Definition.Local { country, token }
     Group { identity, subunit, count, requirements: own.requirements(identity, subunit, sources)? }

@@ -53,7 +53,7 @@ priv fn is_one_of(names: [str], field: str) -> bool {
 }
 priv fn is_kept(field: str) -> bool { is_one_of(KEPT_WORDS, field) || is_one_of(KEPT_LISTS, field) }
 
-priv fn invalid(why: str) -> content.Failure { content.Failure.invalid(why) }
+priv fn invalid(why: str) -> content.Failure { content.Failure.invalid(why.clone()) }
 priv fn scalar(value: content.parser.Value) -> str fails { content.Failure } { value.scalar_str() ?? { fail invalid("model content field is not a UTF8 scalar") } }
 priv fn yes(value: content.parser.Value) -> Result<bool, str> {
     let said = value.scalar_str()
@@ -70,7 +70,10 @@ priv fn Sheet.fixed5(mut sheet: Sheet, key: str, field: str, value: content.pars
     0
 }
 priv fn Sheet.whole(mut sheet: Sheet, key: str, field: str, value: content.parser.Value) -> i32 {
-    if value.scalar_str() is .Some(text) { if (try std.num.parse_i32(text)) is .Ok(number) { return number } }
+    if value.scalar_str() is .Some(text) {
+        let read: Option<i32> = try std.num.parse_i32(text)
+        if read is .Some(number) { return number }
+    }
     sheet.refuse(field, "sub-unit $key: $field is not a whole number")
     0
 }
@@ -103,7 +106,7 @@ priv fn Sheet.grant(mut sheet: Sheet, key: str, value: content.parser.Value) {
         let word = std.text.from_utf8_lossy(content.parser.lower(keyword))
         let said = item.value.scalar_str()
         match word {
-            "category" => if said is .Some(category) { grant.category = category } else { sheet.refuse(field, "sub-unit $key: battalion_mult category is not a name") }
+            "category" => if said is .Some(category) { grant.category = category.clone() } else { sheet.refuse(field, "sub-unit $key: battalion_mult category is not a name") }
             "add" => match yes(item.value) { .Ok(add) => { grant.add = add }, .Err(why) => sheet.refuse(field, "sub-unit $key: battalion_mult $why") }
             _ => if said is .Some(own) { grant.words.push((word, own)) } else { sheet.refuse(field, "sub-unit $key: battalion_mult field $word is not a scalar") }
         }
@@ -169,7 +172,7 @@ fn SubUnit.read(key: str, before: Option<view SubUnit>, fields: [content.parser.
             "training_time" => { unit.sheet.training_time = unit.sheet.whole(key, word, field.value) }
             "transport" => { unit.sheet.transport = field.value.scalar_str() }
             "own_equipment_fuel_consumption_mult" => {
-                assigned.push(word)
+                assigned.push(word.clone())
                 let own = unit.sheet.fixed5(key, word, field.value)
                 unit.sheet.own_fuel_consumption = .Some(own)
             }
@@ -189,7 +192,7 @@ fn SubUnit.read(key: str, before: Option<view SubUnit>, fields: [content.parser.
             "need" => for own in content.names.unit_leader.sub_unit_needs.entries(field.value)? { unit.requirements.push(own.clone()) }
             _ => {
                 if field.value.scalar_str() is .Some(said) {
-                    if is_one_of(KEPT_WORDS, word) { assigned.push(word) }
+                    if is_one_of(KEPT_WORDS, word) { assigned.push(word.clone()) }
                     unit.sheet.words.push((word, said))
                 } else if field.value.items() is .Some(items) { unit.sheet.terrain(key, word, items) }
             }

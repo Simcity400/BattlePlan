@@ -11,17 +11,17 @@ pub struct Content {
     pub dropped: Vec<str>
 }
 
-priv fn failed(why: str) -> content.Failure { content.Failure.invalid(why) }
+priv fn failed(why: str) -> content.Failure { content.Failure.invalid(why.clone()) }
 
 pub fn Content.read(layers: content.layers.Layers, equipment: content.names.equipment.Database) -> Content needs { content.Reading } fails { content.Failure } {
     let made = Content { units: [], by_name: std.BTreeMap.new(), equipment: equipment.clone(), dropped: [] }
-    for path in content.names.unit_leader.sub_unit_files(layers)? {
+    for path in content.names.unit_leader.sub_units.sub_unit_files(layers)? {
         let shown = lossy(path)
         let bytes = layers.read(path)?
         let document = content.parser.parse(bytes) catch { failure => fail failed("$shown: ${failure.why}") }
         made.take(document) catch { failure => fail failed("$shown: ${failure.why}") }
     }
-    let known = content.names.unit_leader.sub_units(layers)?
+    let known = content.names.unit_leader.sub_units.sub_units(layers)?
     made.settle(known)?
     made
 }
@@ -91,7 +91,11 @@ pub fn Content.units_with(own: Content, key: str) -> Vec<view SubUnit> from { ow
     let at = own.place(key)?
     let found: Vec<view SubUnit> = []
     if !own.equipment.equipment[at].is_archetype { return found }
-    for unit in own.units { if std.slice.any(unit.requirements, { need => need.0 == key && need.1 > 0 }) { found.push(unit) } }
+    for place in 0..own.units.len() {
+        if !own.units[place].requirements.any({ need => need.0 == key && need.1 > 0 }) { continue }
+        let one: view SubUnit = own.units[place]
+        found.push(one)
+    }
     found
 }
 pub fn Content.has_enabled_module_slots(own: Content, key: str, dlc_mask: u64) -> bool fails { content.Failure } {
@@ -131,7 +135,7 @@ pub fn Content.equipment_model(own: Content, key: str) -> EquipmentModel fails {
 /// The names of all units as the files write them.
 pub fn unit_keys(layers: content.layers.Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
     let keys: std.BTreeSet<str> = std.BTreeSet.new()
-    for path in content.names.unit_leader.sub_unit_files(layers)? {
+    for path in content.names.unit_leader.sub_units.sub_unit_files(layers)? {
         let bytes = layers.read(path)?
         let document = content.parser.parse(bytes) catch { failure => fail failed("${lossy(path)}: ${failure.why}") }
         for root in document.items {
