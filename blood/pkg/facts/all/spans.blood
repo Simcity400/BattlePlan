@@ -2,7 +2,7 @@
 namespace facts.all
 
 /// A history, and what it answers.
-pub struct GivenHistory {
+pub struct GivenSpans {
     pub dataset: Dataset
     line: u64
     pub hour: i32
@@ -13,43 +13,47 @@ pub struct GivenHistory {
     /// Why there is none.
     pub missing: Option<value.missing.Missing>
     pub spans: facts.kit.Spans
-    /// Over the whole line, and the hours at which something in it changes.
-    whole: Option<facts.kit.Spans>
+    /// The one over the whole line, or none when it was not made ready, and the hours at which something in it changes.
+    whole: Vec<facts.kit.Spans>
     turns: Vec<i32>
 }
 /// The next question puts it together anew.
-fn GivenHistory.start_anew(mut given: GivenHistory) {
-    given.whole = .None
+fn GivenSpans.start_anew(mut given: GivenSpans) {
+    given.whole.clear()
     given.held = facts.kit.no_hour(given.hour)
 }
 
 /// The histories of all questions up to an hour of a line, each at its place. `brought`: for each question, by stretch of the line, which
 /// of the entries the line has there.
-pub fn histories(found: [Found], entries: [Entry], line: record.hour.Line, questions: [HistoryQuestion], brought: [Vec<Option<u64>>], hour: i32, mut out: Answers) needs { facts.kit.Content } {
-    out.histories.truncate(questions.len())
+pub fn spans(found: [Found], entries: [Entry], line: record.hour.Line, questions: [SpansQuestion], brought: [Vec<Option<u64>>], hour: i32, mut out: Answers) needs { facts.kit.Content } {
+    out.spans.truncate(questions.len())
     for place in 0..questions.len() {
         let (dataset, at) = (questions[place].dataset, questions[place].hour ?? hour)
-        if place == out.histories.len() { out.histories.push(GivenHistory { dataset, line: 0, hour: at, held: facts.kit.no_hour(at), version: 0, missing: .None, spans: nothing(), whole: .None, turns: [] }) }
-        let same = out.histories[place].dataset == dataset && out.histories[place].line == line.id && out.histories[place].version > 0
-        if !same || out.histories[place].whole is .None {
-            out.histories[place].whole = over_line(found, entries, line, dataset, brought[place])
-            out.histories[place].turns = if out.histories[place].whole is .Some(whole) { turns_of(whole) } else { [] }
-        } else if out.histories[place].held.holds(at) {
-            out.histories[place].hour = at
+        if place == out.spans.len() { out.spans.push(GivenSpans { dataset, line: 0, hour: at, held: facts.kit.no_hour(at), version: 0, missing: .None, spans: nothing(), whole: [], turns: [] }) }
+        let same = out.spans[place].dataset == dataset && out.spans[place].line == line.id && out.spans[place].version > 0
+        if !same || out.spans[place].whole.is_empty() {
+            out.spans[place].whole.clear()
+            out.spans[place].turns.clear()
+            if over_line(found, entries, line, dataset, brought[place]) is .Some(whole) {
+                out.spans[place].turns = turns_of(whole)
+                out.spans[place].whole.push(whole)
+            }
+        } else if out.spans[place].held.holds(at) {
+            out.spans[place].hour = at
             continue
         }
-        let ready = out.histories[place].whole is .Some(_)
-        let next = if out.histories[place].whole is .Some(whole) { up_to(whole, at) } else { nothing() }
-        if !same || ready != (out.histories[place].missing is .None) || next != out.histories[place].spans {
+        let ready = !out.spans[place].whole.is_empty()
+        let next = if ready { up_to(out.spans[place].whole[0], at) } else { nothing() }
+        if !same || ready != (out.spans[place].missing is .None) || next != out.spans[place].spans {
             out.made += 1
-            out.histories[place].version = out.made
+            out.spans[place].version = out.made
         }
-        out.histories[place].dataset = dataset
-        out.histories[place].line = line.id
-        out.histories[place].hour = at
-        out.histories[place].held = if ready { between(out.histories[place].turns, at) } else { facts.kit.no_hour(at) }
-        out.histories[place].missing = if ready { .None } else { .Some(value.missing.Missing.whole("${dataset.descriptor().name} was asked before the recording was made ready for it")) }
-        out.histories[place].spans = move next
+        out.spans[place].dataset = dataset
+        out.spans[place].line = line.id
+        out.spans[place].hour = at
+        out.spans[place].held = if ready { between(out.spans[place].turns, at) } else { facts.kit.no_hour(at) }
+        out.spans[place].missing = if ready { .None } else { .Some(value.missing.Missing.whole("${dataset.descriptor().name} was asked before the recording was made ready for it")) }
+        out.spans[place].spans = move next
     }
 }
 priv fn nothing() -> facts.kit.Spans { facts.kit.Spans { spans: [], gaps: [], reasons: [] } }
