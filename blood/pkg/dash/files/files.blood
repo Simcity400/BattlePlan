@@ -53,8 +53,10 @@ priv fn full(path: str) -> Option<str> needs { std.sys.Fs } {
         whole = game.text.join_path(here, path)
     }
     // Windows takes `..` out by the letters, Linux follows the links before it.
-    .Some(if std.os.target() is .Windows { std.path.normalize(without_mark(whole)) } else { whole })
+    .Some(if std.os.target() is .Windows { by_letters(without_mark(whole)) } else { whole })
 }
+/// Without `.`, `..` and separators too many, as the system that the app runs on writes paths: `std.path.normalize` knows no `\`.
+priv fn by_letters(path: str) -> str { std.path.normalize_in(std.path.host_flavor(), path) }
 /// Without Windows' mark for long paths.
 priv fn without_mark(path: str) -> str { if path.starts_with("\\\\?\\UNC\\") { "\\\\${path[8..]}" } else if path.starts_with("\\\\?\\") { "${path[4..]}" } else { path.clone() } }
 /// In the form in which two spellings of one path are the same text.
@@ -96,7 +98,7 @@ priv fn begins_with(path: str, folder: str) -> bool {
 /// Whether of two folders one lies in the other, by their names or by what they lead to. Neither has to be there yet.
 pub fn overlaps(left: str, right: str) -> bool needs { std.sys.Fs, sys.files.Native } {
     if full(left) is .Some(one) && full(right) is .Some(other) {
-        let (a, b) = (folded(std.path.normalize(one)), folded(std.path.normalize(other)))
+        let (a, b) = (folded(by_letters(one)), folded(by_letters(other)))
         if begins_with(a, b) || begins_with(b, a) { return true }
     }
     leads_into(left, right) || leads_into(right, left)

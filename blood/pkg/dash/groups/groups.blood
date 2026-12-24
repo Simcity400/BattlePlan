@@ -14,10 +14,13 @@ pub const EVER_HINT: str = "Every country that had joined by the displayed hour"
 /// A question for the members of a group. `ever`: everybody who had joined by the hour, not only who is in it then.
 @derive(Eq)
 pub struct Wanted { pub group: settings.pages.Group, pub ever: bool = false, pub hour: i32 }
-/// What a campaign knows of it. `members`: their tags, or why it can't tell. `leader`, `name`: of a faction. `held`: the hours
-/// around the one asked in which all of this stays.
+/// What a campaign knows of it. `wanted`: what it was asked. `members`: their tags, or why it can't tell. `leader`, `name`: of a faction.
+/// `held`: the hours around the one asked in which all of this stays.
 @derive(Eq)
-pub struct Known { pub members: Result<Vec<str>, str>, pub name: Option<str> = .None, pub leader: Option<str> = .None, pub held: record.hour.Held }
+pub struct Known { pub wanted: Wanted, pub members: Result<Vec<str>, str>, pub name: Option<str> = .None, pub leader: Option<str> = .None, pub held: record.hour.Held }
+
+/// Whether it tells of this group at this hour as well.
+pub fn Known.answers(known: Known, wanted: Wanted) -> bool { known.wanted.group == wanted.group && known.wanted.ever == wanted.ever && (known.wanted.hour == wanted.hour || known.held.holds(wanted.hour)) }
 
 /// A faction by the number that a widget has saved; nothing for a text that is none.
 priv fn faction_number(id: str) -> Option<u64> { (try std.num.parse_u64(id)).ok() }
@@ -26,14 +29,14 @@ pub fn answer(groups: campaign.content.Memberships, wanted: Wanted) -> Known {
     let counted: campaign.content.Counted = if wanted.ever { .Ever } else { .AtHour }
     let held = groups.held(wanted.hour)
     match wanted.group {
-        .Humans => Known { members: groups.members(.Humans, counted, wanted.hour), held }
-        .War(tag) => Known { members: groups.members(.War(tag.clone()), counted, wanted.hour), held }
+        .Humans => Known { wanted: wanted.clone(), members: groups.members(.Humans, counted, wanted.hour), held }
+        .War(tag) => Known { wanted: wanted.clone(), members: groups.members(.War(tag.clone()), counted, wanted.hour), held }
         .Faction(id) => {
-            let .Some(faction) = faction_number(id) else { return Known { members: .Err(campaign.content.GROUP_UNAVAILABLE.clone()), held: record.hour.Held.EVER } }
-            Known { members: groups.members(.Faction(faction), counted, wanted.hour), name: .Some(groups.faction_name(faction, wanted.hour)), leader: groups.faction_leader(faction, wanted.hour), held }
+            let .Some(faction) = faction_number(id) else { return Known { wanted: wanted.clone(), members: .Err(campaign.content.GROUP_UNAVAILABLE.clone()), held: record.hour.Held.EVER } }
+            Known { wanted: wanted.clone(), members: groups.members(.Faction(faction), counted, wanted.hour), name: .Some(groups.faction_name(faction, wanted.hour)), leader: groups.faction_leader(faction, wanted.hour), held }
         }
         // Nobody has to be asked who the first few are: the widget ranks them.
-        .Top(_) => Known { members: .Ok([]), held: record.hour.Held.EVER }
+        .Top(_) => Known { wanted: wanted.clone(), members: .Ok([]), held: record.hour.Held.EVER }
     }
 }
 

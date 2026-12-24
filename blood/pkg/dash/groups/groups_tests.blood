@@ -23,7 +23,7 @@ priv fn widget_of(kind: str, countries: settings.pages.Countries) -> settings.pa
     own.countries = countries.clone()
     own
 }
-priv fn told(members: Result<Vec<str>, str>) -> Known { Known { members: members.clone(), name: .Some("Axis"), leader: .Some("GER"), held: record.hour.Held.EVER } }
+priv fn told(members: Result<Vec<str>, str>) -> Known { Known { wanted: Wanted { group: .Faction("12"), hour: 40 }, members: members.clone(), name: .Some("Axis"), leader: .Some("GER"), held: record.hour.Held.EVER } }
 priv fn resolved(countries: settings.pages.Countries, known: Option<view Known>) -> Resolved {
     let own = widget_of("army-size", countries)
     resolve(catalogue(), own, own.options.clone(), known)
@@ -47,6 +47,12 @@ test "a group becomes the countries of the widget" {
     let nobody = told(.Err("Nobody is in it"))
     assert resolved(.Group(.Humans), .Some(nobody)) == .Without("Nobody is in it")
     assert resolved(.Group(.Faction("axis")), .None) == .Without(campaign.content.GROUP_UNAVAILABLE.clone())
+}
+test "an answer is found by what was asked, not by its place" {
+    let axis = Known { held: record.hour.Held { from: 30, until: 50 }, ..told(.Ok(["GER"])) }
+    assert axis.answers(Wanted { group: .Faction("12"), hour: 40 }) && axis.answers(Wanted { group: .Faction("12"), hour: 49 })
+    assert !axis.answers(Wanted { group: .Faction("12"), hour: 50 }) && !axis.answers(Wanted { group: .Faction("13"), hour: 40 })
+    assert !axis.answers(Wanted { group: .Faction("12"), ever: true, hour: 40 }) && !axis.answers(Wanted { group: .Humans, hour: 40 })
 }
 test "the first few are a matter of the ranking" {
     let .Options(options) = resolved(.Group(.Top(5)), .None) else { assert false; return }

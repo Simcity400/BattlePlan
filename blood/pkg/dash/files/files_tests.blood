@@ -56,6 +56,8 @@ test "two folders overlap when one lies in the other" {
         let root = folder.path()
         assert overlaps("$root/a", "$root/a/b") && overlaps("$root/a/b/", "$root/a") && overlaps("$root/a/../b", "$root/b")
         assert !overlaps("$root/a", "$root/ab") && !overlaps("$root/a", "$root/b")
+        // Windows writes a way around with its own separator, and other paths mean the same.
+        if std.os.target() is .Windows { assert overlaps("$root\\a\\..\\b", "$root/b/c") && !overlaps("$root\\a\\..\\b", "$root\\a") }
         assert nearest_existing("$root/a/b/c") == (try sys.files.canonical(root)).ok()
     }
 }
