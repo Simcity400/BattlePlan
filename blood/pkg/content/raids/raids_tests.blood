@@ -1,0 +1,118 @@
+/// Raids from files of a line or two, a rule a test.
+namespace content.raids
+
+const EQUIPMENT: str = "equipments = { made_gun = { is_archetype = yes type = infantry } made_gun_1 = { archetype = made_gun } made_gun_2 = { archetype = made_gun parent = made_gun_1 } made_lost = { archetype = no_such } }"
+const BUILDINGS: str = "buildings = { made_port = { level_cap = { province_max = 5 } tags = { made_place } } made_plant = { level_cap = { state_max = 4 } tags = { made_place } } made_base = { level_cap = { province_max = 5 } } }"
+struct Told { catalog: Catalog, caps: Result<std.BTreeMap<Vec<u8>, i32>, str> }
+fn raids_of(folder: str, types: [str], categories: str) -> Told needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let files: Vec<(str, str)> = [("common/units/equipment/made.txt", EQUIPMENT), ("common/buildings/made.txt", BUILDINGS), ("common/raids/categories/made.txt", categories.clone())]
+    for at in 0..types.len() { files.push(("common/raids/$at.txt", types[at].clone())) }
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    let names = content.script.sample_names()
+    let equipment = content.names.equipment.read(mount.layers(), names)?
+    let products = content.names.key_name_products.KeyNameProducts.read(mount.layers(), .Err(content.Failure.content("no defines")))?
+    let catalog = read(mount.layers(), names, equipment, products.buildings ?? content.names.buildings.Buildings.default())?
+    let caps = try catalog.essential_caps(equipment)
+    Told { catalog, caps: match move caps { .Ok(caps) => .Ok(caps), .Err(refused) => .Err(refused.why) } }
+}
+priv fn why(told: Told) -> str { match told.caps { .Ok(caps) => std.text.join(["${std.text.from_utf8_lossy(name)} ${caps.get_cloned(name) ?? 0}" for name in caps.keys_cloned()], ", "), .Err(why) => why.clone() } }
+priv fn single(folder: str, body: str) -> Told needs { content.Reading } fails { content.Failure, std.sys.IoError } { raids_of(folder, ["types = { made = { $body } }"], "")? }
+priv fn unread(folder: str, body: str) -> str needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let told = single(folder, body)?
+    if told.catalog.unsupported.len() == 0 { "read" } else { told.catalog.unsupported[0].1.clone() }
+}
+
+test "a raid with everything the game reads of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-raids")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let body = "category = SOME days_to_prepare = 7 custom_map_icon = GFX_made command_power = 1.5 fire_only_once = yes nuke_type = thermonuclear_bomb max_distance = 900.5 speed_multiplier = 0.5 range_factor = 1.25 unlimited_ai_range = yes visible = { always = yes } essential_equipment = { made_gun_1 = 5 nukes = 2 MADE_GUN_1 = 6 no_such = 3 } additional_equipment = { made_gun_2 = 1 } arrow = { type = ballistic } unit_model = { scale = 1.5 entity = made_entity start_offset = -2.25 } unit_animations = { stage = { state = one intro = in at_progress = 0.5 } } target_type = { province = { 1 2 } state = 7 province = any captured_army_leader = yes building = { type = air_base tags = { a b } level = { min = 1 max = 5 } is_coastal = yes } } starting_point = { types = { air_base submarine } building_types = { made_place } allow_faction_buildings = yes } unit_requirements = { battalion_types = { infantry = { min = 2 } } equipment = { type = { x y } modules = { a b } modules = { c } amount = { max = 9 } } }"
+        let told = raids_of(folder.path(), ["types = { made = { $body } }"], "categories = { some = { free_targeting = no } Some = { free_targeting = yes visible = { always = yes } } }")?
+        assert why(told) == "made_gun 6" && told.catalog.categories.keys_cloned() == ["Some"]
+        let notes = std.text.join([note.text.clone() for note in told.catalog.misreads], " / ")
+        let .Some(own) = told.catalog.get("made") else { fail content.Refused { why: "no raid" } }
+        assert own.category == .Some("Some") && own.tooltip.days_to_prepare == 7 && own.base_icon() == "GFX_made" && own.command_power_raw == 150_000 && own.fire_only_once && own.thermonuclear
+        assert own.max_distance_raw == .Some(90_050_000) && own.speed_multiplier_raw == 50_000 && own.range_factor_raw == 125_000 && own.unlimited_ai_range && content.script.shown(own.visible) == "always=yes"
+        assert own.essential_equipment == [("made_gun_1", 6)] && own.nukes == 2 && own.additional_equipment == [("made_gun_2", 1)] && own.additional_nukes == 0
+        assert own.arrow == .Ballistic && own.unit_model.scale_raw == 150_000 && own.unit_model.entity == .Some("made_entity") && own.unit_model.start_offset_raw == -225_000
+        assert own.unit_animations == [RaidAnimationStage { state: "one", intro: .Some("in"), at_progress_raw: 50_000 }] && own.any_province
+        assert own.target_types.len() == 4 && own.target_types[0] == .Building(BuildingSelector { types: ["air_base"], tags: ["a", "b"], minimum_level: .Some(1), maximum_level: .Some(5), is_coastal: true })
+        assert own.target_types[1] == .Provinces([1, 2]) && own.target_types[2] == .State { ids: [7], triggers: [] } && own.target_types[3] == .CapturedArmyLeader
+        // Only what stands in a province can be a source.
+        assert own.starting_point == StartingPoint { types: [.AirBase, .Submarine], building_types: ["made_port"], allow_faction_buildings: true }
+        assert notes.contains("raid made: state building made_plant cannot be used as a raid source")
+        assert own.unit_requirements.len() == 1 && own.unit_requirements[0].battalions == [BattalionRequirement { name: "infantry", min: .Some(2), max: .None }]
+        let needed: view EquipmentRequirement = own.unit_requirements[0].equipment[0]
+        assert needed.types == ["x", "y"] && std.text.join([std.text.join(own, "+") for own in needed.modules], " ") == "a+b c" && needed.min is .None && needed.max == .Some(9)
+    }
+}
+
+test "a raid that is declared twice is refused with all its declarations; one that can't be read is named with its fault" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-raids")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let twice = raids_of(folder.join("twice")?, ["types = { made = { arrow = { type = air } } other = { } }", "types = { MADE = { arrow = { type = land } } }"], "")?
+        assert why(twice) == "raid type made is declared twice" && twice.catalog.refused == ["made"] && twice.catalog.types.len() == 1 && twice.catalog.get("made") is .None
+        assert twice.catalog.uncertain.len() == 1 && twice.catalog.uncertain[0].reason == "it is declared more than once" && twice.catalog.uncertain[0].kind == .Refused
+        assert [own.arrow for own in twice.catalog.uncertain[0].declarations] == [.Air, .Land]
+        let odd = raids_of(folder.join("odd")?, ["types = { made = { starting_point = { types = { building } } } }", "types = { other = { } }"], "")?
+        assert odd.catalog.types.len() == 1 && odd.catalog.refused.is_empty() && odd.catalog.unsupported.len() == 1 && odd.catalog.unsupported[0].0 == "made"
+        assert why(odd) == "raid type made is unsupported: ${odd.catalog.unsupported[0].1}" && odd.catalog.uncertain[0].reason == "it cannot be read: ${odd.catalog.unsupported[0].1}" && odd.catalog.uncertain[0].declarations.is_empty()
+        // One bad declaration of two leaves none to go by.
+        let both = raids_of(folder.join("both")?, ["types = { made = { } made = { starting_point = { types = { building } } } }"], "")?
+        assert both.catalog.refused == ["made"] && both.catalog.unsupported.is_empty() && both.catalog.uncertain[0].declarations.is_empty()
+        assert why(single(folder.join("lost")?, "essential_equipment = { made_lost = 1 }")?) == "essential equipment made_lost has no archetype in the content"
+    }
+}
+
+test "what makes a raid unreadable" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-raids")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        assert unread(folder.join("a")?, "starting_point = { types = { air_base building } }")? == "raid made: unsupported starting point kind building"
+        assert unread(folder.join("b")?, "unit_requirements = { battalion_types = { infantry = { min = abc } } }")? == "raid made: unsupported indeterminate integer"
+        assert unread(folder.join("c")?, "unit_requirements = { battalion_types = { \"odd one\" = { min = 1 } } }")? == "raid made: unsupported quoted battalion type \"odd one\""
+        assert unread(folder.join("d")?, "target_type = { building = { type = a level = { max = x } } }")? == "raid made target_type: unsupported indeterminate integer"
+        // A number that is none keeps what stood there; a second list of the same battalions is skipped.
+        assert unread(folder.join("e")?, "days_to_prepare = x command_power = { } unit_requirements = { battalion_types = { a = { min = 1 } a = { min = x } } }")? == "read"
+    }
+}
+
+test "what a raid's success hangs on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-raids")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let told = single(folder.path(), "success_factors = { success = { base = 0.5 Experience = { weight = 0.25 start_weight = -0.5 } own = { weight = 3 formula = { base = 1 modifier = { factor = 2 } } } empty = { formula = { base = 1 } } } critical = { base = 9 } }")?
+        let .Some(own) = told.catalog.get("made") else { fail content.Refused { why: "no raid" } }
+        assert own.tooltip.success.base == 50_000 && own.tooltip.success.modifiers.len() == 2 && own.tooltip.refused is .None
+        assert own.tooltip.success.modifiers[0] == content.raids.tooltips.Modifier { name: "experience", weight: 25_000, reference: 100_000, start_weight: -50_000, start_reference: 0, custom: [] }
+        assert own.tooltip.success.modifiers[1].name == "own" && own.tooltip.success.modifiers[1].weight == 300_000 && own.tooltip.success.modifiers[1].custom.len() == 1
+        assert own.tooltip.misreads == ["success formula \"empty\": a custom modifier whose formula has no modifier is recorded as an error and dropped"]
+    }
+    // What stood before the fault is kept.
+    let odd = content.raids.tooltips.read(content.script.sample_items("days_to_prepare = 4 success_factors = 3 days_to_prepare = 5"))
+    assert odd.days_to_prepare == 4 && odd.refused == .Some("success_factors is not a block") && odd.success.modifiers.is_empty()
+    let told: Vec<str> = []
+    for text in ["target_loc_key = { a }", "success_factors = { success = 3 }", "success_factors = { success = { radar = 5 } }"] {
+        let own = content.raids.tooltips.read(content.script.sample_items(text))
+        told.push(own.refused.clone() ?? "-")
+    }
+    assert std.text.join(told, " / ") == "target_loc_key: a block where one value is stored / success_factors.success is not a block / radar is not a block"
+}
+
+test "arrows by their words, and a raid's picture" {
+    let words: Vec<str> = []
+    for kind in RaidArrowKind.ALL { words.push(kind.arrow_type()) }
+    assert words == ["active_raid_line", "active_raid_ballistic", "active_raid_air", "active_raid_naval", "active_raid_land"]
+    let read: Vec<Option<RaidArrowKind>> = [RaidArrowKind.parse(word) for word in ["line", "ballistic", "air", "naval", "land", "none"]]
+    assert read == [.Some(.Line), .Some(.Ballistic), .Some(.Air), .Some(.Naval), .Some(.Land), .None]
+    let words = content.script.Vocabulary.none()
+    let catalog = parse(words, [], [content.script.sample_items("types = { made = { } }")], EquipmentNames { names: Set.new(), complete: true })?
+    let own = catalog.types[0].clone()
+    let special = own.icon(.Some("tank"), { name => name == "GFX_raid_type_icon_made_tank" })
+    let common = own.icon(.Some("tank"), { name => name == "GFX_raid_type_icon_made" })
+    assert special == .Some("GFX_raid_type_icon_made_tank") && common == .Some("GFX_raid_type_icon_made") && own.icon(.None, { _ => false }) == .None
+    assert own.arrow == .Line && own.unit_model.scale_raw == 100_000 && own.max_distance_raw is .None
+    assert EquipmentNames { names: Set.new(), complete: false }.has("made") is .None && EquipmentNames { names: Set.new(), complete: true }.has("made") == .Some(false)
+}

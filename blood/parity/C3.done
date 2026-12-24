@@ -1,0 +1,97 @@
+commit     391a3cc409 for the three stacks, 000ee86a79 for the wrong values. In the packages this unit reads, one line has changed since
+           (names/unit_leader.blood, a merge of C2), which nothing here reaches
+reference  the crates content-reader-* of the reference checkout, as at 19f46a0997 (its later commits change nothing in them
+           but two `Debug` derives)
+compiler   v0.0.19 without our patches, built with BLOOD_CPU=generic; our patched compiler accepts pkg/content and
+           apps/parity/C3 and passes the same tests
+reader     an independent reviewer on 24 December: four findings, all mended (see below). The repair itself has no second reader yet.
+
+python apps/parity/C3/compare.py --rust BUILD --work WORK --game GAME --user USER --blood build/parity_c3.exe
+  the game without mods: 0 of 1057717 lines differ
+    vanilla small: 0 of 731052 lines differ
+    vanilla rest: 0 of 18137 lines differ
+    vanilla scripts: 0 of 17645 lines differ
+    vanilla shaders: 0 of 25034 lines differ
+    vanilla sounds: 0 of 5867 lines differ
+    vanilla sprites: 0 of 74663 lines differ
+    vanilla windows: 0 of 17828 lines differ
+    vanilla provinces: 0 of 16610 lines differ
+    vanilla texts: 0 of 108194 lines differ
+    vanilla bare: 0 of 38866 lines differ
+    vanilla models: 0 of 3821 lines differ
+  the Spain campaign's mod: 0 of 326719 lines differ
+    campaign rest: 0 of 18142 lines differ
+    campaign scripts: 0 of 17650 lines differ
+    campaign shaders: 0 of 25034 lines differ
+    campaign sounds: 0 of 5867 lines differ
+    campaign sprites: 0 of 74673 lines differ
+    campaign windows: 0 of 17849 lines differ
+    campaign provinces: 0 of 16610 lines differ
+    campaign texts: 0 of 108195 lines differ
+    campaign bare: 0 of 38878 lines differ
+    campaign models: 0 of 3821 lines differ
+  --made, a mod that breaks 1,250 files a little (no resources: key names come from them): 0 of 310887 lines differ
+    made rest: 0 of 2998 lines differ
+    made scripts: 0 of 19978 lines differ
+    made shaders: 0 of 24915 lines differ
+    made sounds: 0 of 5781 lines differ
+    made sprites: 0 of 72289 lines differ
+    made windows: 0 of 17007 lines differ
+    made provinces: 0 of 16610 lines differ
+    made texts: 0 of 108545 lines differ
+    made bare: 0 of 38943 lines differ
+    made models: 0 of 3821 lines differ
+
+kind `small`: 663 made-up games of 24 provinces and 150 visual mods (small.py). Failures are compared with their cause, in every kind.
+The Rust side was compiled anew for this round (its functions were split up and give failures instead of ending). Worked out anew with it:
+for the game without mods small, rest, scripts, shaders, sounds, sprites, windows and provinces; for the other two rest, scripts and
+shaders, and bare of the broken mod. The rest are the answers of the round before, from the same crates. Where both are there (sprites, windows, provinces of the game without mods) they are the same byte for byte.
+
+--wrong: 30 wrong values in 26 files, all in one program, the game without mods: 30 found
+    found  sound/sound.blood: 'volume: 0.9, priority: 1.0, source: path.clone()', 9402 other lines beside 4862 'sound ' of sounds
+    found  sound/combat_sounds.blood: 'count > combat_sound.min.to_u64()', 16 other lines beside 11 'battle ' of sounds
+    found  sound/music.blood: 'value.is_finite() { volume = -value }', 330 other lines beside 165 'track ' of scripts
+    found  map/positions.blood: 'small: word + 6 <= size.len()', 664 other lines beside 400 'weatherpositions.txt piece' of provinces
+    found  map/railways.blood: 'if provinces.len() >= 3 {', 2 other lines beside 1 'railways ' of scripts
+    found  map/animation.blood: 'let last = animation.samples.saturating_sub(2)', 2492 other lines beside 3218 'gfx/' of models
+    found  map/adjacency_rules.blood: 'made.permissions[2] =', 8 other lines beside 9 'rule ' of scripts
+    found  map/states.blood: 'impassable: true, manpower: .None', 2120 other lines beside 1081 'state ' of scripts
+    found  map/descriptors.blood: 'pub const DEFAULT_STATE: str = "move"', 4032 other lines beside 5470 'entity ' of scripts
+    found  texts/localisation.blood: 'wrapping_abs(whole) <= 1000', 550 other lines beside 60000 'format ' of texts
+    found  texts/wargoals.blood: '.wrapping_add(100_001) }', 16 other lines beside 10 'war goal ' of scripts
+    found  texts/division_names.blood: 'if ordered && order <= 0 {', 3282 other lines beside 1667 'names ' of scripts
+    found  texts/scripted_localisation.blood: '.to_i64() * 200_000', 16 other lines beside 1557 'scripted ' of scripts
+    found  weather/weather.blood: 'range[0] <= value && value <= range[1]', 8 other lines beside 220 'weather at ' of rest
+    found  weather/temperature.blood: 'settings.change_smoothing = value + 1 }', 2 other lines beside 1 'temperature ' of rest
+    found  map/states.blood: 'if token.is_rejected() { return .Null }\n    if resources.tokens.contains(token) {', 16 other lines beside 671 'state note Misread Some(NonStrategicResource)' of small
+    found  map/terrain_images.blood: 'content.image.decode_indexed_bmp(layers.read(path)?) catch', 5 other lines beside 6 'cities !NotFound' of small
+    found  weather/weather.blood: 'let names = effect_names(read_weather(layers)?) catch', 1 other lines beside 1 'weather effects !NotFound' of small
+    found  weather/temperature.blood: 'let rows = content.map.definition_rows(layers.read(path)?) catch', 4 other lines beside 6 'temperature !NotFound' of small
+    found  sound/music.blood: 'settings.txt")? else { return .Some([]) }', 2 other lines beside 1 'stations without a file ' of rest
+    found  gui/elements.blood: 'fade_time: 1001,', 6968 other lines beside 3894 'windows ' of windows
+    found  gui/inherit.blood: '[.MaxResolution { less: 0 }, .MaxResolution { less: 1 }]', 1860 other lines beside 6000 'piece ' of windows
+    found  gui/windows.blood: '(name, fields.frame + 1)', 386 other lines beside 785 'frame ' of windows
+    found  gui/sprites.blood: 'Plain { texture: [], frames: 2,', 448 other lines beside 374 'file ' of sprites
+    found  gui/fonts.blood: 'height: if id == 0x21 {', 376 other lines beside 188 'font ' of sprites
+    found  gui/resources.blood: 'plain.frames > 1 &&', 60460 other lines beside 32377 'registry ' of sprites
+    found  gui/pdxshader.blood: 'fill_mode: 2, cull_mode: 3,', 96 other lines beside 53 'program ' of shaders
+    found  gui/program.blood: 'if count <= 1 {', 96 other lines beside 53 'program ' of shaders
+    found  gui/flags.blood: '(name + 19).to_u64()', 66 other lines beside 22594 'flag ' of shaders
+    found  gui/train_gfx.blood: 'wagon.length = own + 0.5 }', 106 other lines beside 53 'wagon ' of shaders
+
+the review's four findings, each among the wrong values above and in the unit's own tests:
+  a resource whose name is empty or begins with a digit or `-` was never found (map/states.blood);
+  a missing file was named twice and came as a fault of the content (weather, terrain_images, temperature): `f(g()?) catch` also
+  catches what g fails with. All 93 `catch` of the unit were read for it;
+  the player's stations could not say that there is no file (sound/music.blood);
+  the unit had no tests of its own.
+
+unit tests: 65 in the five folders, plain, with BLOOD_RT_SCRUB=1 and with --guard, on Linux; the old crates have none. Put in one after the
+           other, each of the 30 wrong values is noticed by them too.
+public functions no case reaches: none.
+no longer open: a visual mod's file that breaks (sprites, descriptors, textures) is compared; layers the game did not prove and art
+that is not at hand have tests of their own on a recorded mount, their words held against the Rust source, not compared by running it.
+not covered: a recording's own mount in the comparison itself.
+catch_unwind: `localisation.rs` observe_files and read_map (a worker each): a file that can't be read is a failure as a value,
+and 9,000 damaged pieces, the broken mod and the small games trap nowhere. `ogg.rs`: codec.sound of X5.
+Speed and memory use: not measured. Rust keeps texts, sprites and windows packed between uses; ours are plain values the caller keeps.

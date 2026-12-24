@@ -7,7 +7,7 @@ typedef struct Start { Entry entry, trapped; uint64_t argument; } Start;
 static DWORD WINAPI run(void *given) {
     Start start = *(Start *)given;
     HeapFree(GetProcessHeap(), 0, given);
-    if (!start.entry(start.argument)) start.trapped(start.argument);
+    if (!start.entry(start.argument) && start.trapped) start.trapped(start.argument);
     return 0;
 }
 
@@ -23,4 +23,11 @@ uint64_t sys_thread_start(Entry entry, uint64_t argument, Entry trapped) {
 void sys_thread_join(uint64_t thread) {
     WaitForSingleObject((HANDLE)(uintptr_t)thread, INFINITE);
     CloseHandle((HANDLE)(uintptr_t)thread);
+}
+
+uint32_t sys_thread_alone(Entry entry, uint64_t argument) {
+    uint64_t thread = sys_thread_start(entry, argument, NULL);
+    if (!thread) return 0;
+    CloseHandle((HANDLE)(uintptr_t)thread);
+    return 1;
 }

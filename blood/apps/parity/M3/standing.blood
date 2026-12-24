@@ -1,0 +1,90 @@
+/// How every table stands at single hours, how many rows are there, and when it was last read: the lines of
+/// blood/parity/R3/lines.rs, which asks the Rust app's reader.
+namespace parity_m3
+
+fn tell_standings(path: str, hours: str) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let histories = record.hour.Histories.of(on, mut unpacker)
+    let wanted = map.hour.Wanted.nothing()
+    for id in 0..record.tables.TABLE_COUNT { if record.tables.Table.of(id.to_u16()) is .Some(table) { wanted.table(table) } }
+    wanted.number(map.hour.number(.SliceReads, "sample_hour"))
+    wanted.add_all(map.layers.run.report_reads())
+    let history = map.hour.History.fill(on, wanted, wanted, map.hour.FAR_SHARE)
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let out = std.bytes.Bytes.new()
+    let not_given: Vec<str> = []
+    for (run, hour) in read_pairs(hours)? {
+        let line = histories.line(run.to_u64(), []) catch { refused => fail Failed { message: refused.text() } }
+        let place = try map.hour.Moment.of(line, hour.to_i32())
+        let .Ok(moment) = place else { continue }
+        if moment.at.run.to_i64() != run { continue }
+        map.hour.show(on, history, map.hour.Near.nothing(), moment, chosen, mut shown)
+        for id in 0..record.tables.TABLE_COUNT {
+            let .Some(table) = record.tables.Table.of(id.to_u16()) else { continue }
+            tell_one(mut out, shown.look(history), table, "run $run hour $hour ${table.name()}")
+        }
+        let (facts, missing) = map.layers.run.row_facts(shown.look(history))
+        // What the report says of the counters has to agree with the rows of the hour.
+        for (table, there) in [(record.tables.Table.Divisions, facts.divisions), (record.tables.Table.TaskForces, facts.task_forces)] {
+            let whole = try shown.look(history).whole(table)
+            let .Ok(rows) = whole else { continue }
+            let any = false
+            for row in 0..rows.count { any = any || rows.holds(row) }
+            if any != there { out.push_str("run $run hour $hour the report is wrong about ${table.name()}\n") }
+        }
+        for line in missing { if !not_given.contains(line) { not_given.push(line.clone()) } }
+    }
+    out.push_str("the report was not given ${not_given.len()} things\n")
+    for line in not_given { out.push_str("  $line\n") }
+    out
+}
+
+priv fn tell_one(mut out: std.bytes.Bytes, hour: map.hour.Hour, table: record.tables.Table, head: str) {
+    let known = try hour.known(table)
+    let rows: u64 = 0
+    // Asked for one hour of a log, the Rust reader gives the rows that were born in it.
+    if known is .Ok(there) { for row in 0..there.count { if there.holds(row) && (!table.is_log() || there.born(row) == hour.hour()) { rows += 1 } } }
+    let standing = match hour.seen(table) {
+        .Complete => "complete with $rows rows"
+        .Truncated { missing } => "truncated with $rows rows, $missing missing"
+        .Unavailable { reason } => "unavailable: $reason"
+        .NotRecorded { capture } => "not recorded in ${if capture == .Full { "Full" } else { "Map" }}"
+        .NotRead => "not read"
+    }
+    out.push_str("$head $standing\n")
+    let sampled = try hour.sampled(table)
+    match sampled {
+        .Ok(held) => {
+            out.push_str("$head ${sampled_text(held)}\n")
+            if hour.last_read(table) != held.last { out.push_str("$head was last read at another hour\n") }
+        }
+        .Err(why) => out.push_str("$head withheld: ${why.why}\n")
+    }
+}
+
+priv fn sampled_text(held: record.hour.Sampling) -> str {
+    let slots = match held.sampled {
+        .Hour(from) => "hour $from"
+        .Unread => "unread"
+        .ByOwner => {
+            let digest: u64 = 0
+            for slot in held.slots { digest = chained(digest, if slot is .Some(from) { from.to_i64().to_u64() } else { std.u64.MAX }) }
+            "by owner digest ${hex(digest)}"
+        }
+    }
+    let slices = "none"
+    if held.slices is .Some(reads) {
+        let digest: u64 = 0
+        for (owner, from) in reads { digest = chained(chained(digest, owner.to_u64()), from.to_i64().to_u64()) }
+        slices = "${reads.len()} digest ${hex(digest)}"
+    }
+    let owners: u64 = 0
+    for owner in 0..50u32 { owners = chained(owners, if held.reads_owner(owner) { 1u64 } else { 0u64 }) }
+    let last = if held.last is .Some(hour) { "Some($hour)" } else { "None" }
+    "read ${held.read} whole ${held.whole} last $last $slots slices $slices owners ${hex(owners)}"
+}

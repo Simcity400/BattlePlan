@@ -1,0 +1,37 @@
+/// What the history of some columns takes. The counts are the same on every computer; the times say something only on a quiet one.
+namespace parity_m3
+
+fn weigh(path: str, columns: str, share: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let wanted = map.hour.Wanted.nothing()
+    for (table, field) in read_pairs(columns)? { wanted.add(record.file.Column { table: .Recorded(table.to_u16()), field: .Value(field.to_u16()) }) }
+    let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
+    let history = map.hour.History.fill(on, wanted, wanted, share)
+    let (filled, work) = (std.perf.now_ns(), sys.process.process_ns() - worked)
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let random = Random { state: 7 }
+    let times: Vec<u64> = []
+    let allocated: u64 = 0
+    for _ in 0..1_000 {
+        let run = random.below(on.runs.len())
+        let directory: view record.file.RunDirectory = on.runs[run].directory
+        let hour = directory.first + random.below((directory.through - directory.first).to_u64() + 1).to_i32()
+        let from = std.perf.now_ns()
+        let held = std.perf.heap_allocs()
+        shown.begin(map.hour.Moment { at: record.file.RunHour { run: directory.run, hour }, read_from: directory.first })
+        history.at(chosen, mut shown)
+        allocated += std.perf.heap_allocs() - held
+        times.push(std.perf.now_ns() - from)
+    }
+    times.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str("${history.changes()} changes in ${history.memory()} bytes; ${history.unheld.len()} tables not held\n")
+    for part in history.weights() { out.push_str("$part\n") }
+    out.push_str("filled in ${(filled - begun) / 1_000} us on ${std.tasks.Tasks.width()} threads with ${work / 1_000_000} ms of processor time; an hour in ${times[500] / 1_000} us, 95th ${times[950] / 1_000} us, with $allocated allocations in 1,000 hours\n")
+    out
+}

@@ -1,0 +1,44 @@
+/// Where the game and the player's own folder lie, as the user chose them.
+namespace content.settings.config
+
+@derive(Eq, Default, std.Json)
+pub struct Config { pub game_dir: str, pub user_dir: str }
+
+pub struct ContentOptions { pub options: content.layers.ResolveOptions, pub allow_unverified: bool }
+
+pub const MISSING_USER: str = "This Paradox user folder doesn’t exist."
+pub fn missing_game() -> str { if std.os.target() is .Windows { "Choose the game folder that contains hoi4.exe." } else { "Choose the game folder that contains hoi4.exe or hoi4." } }
+
+pub fn Config.path(folders: sys.process.Folders) -> str fails { content.Failure } { sys.process.joined(sys.process.Layout.current(), folders.config() catch { sys.process.NoFolder { why } => fail content.Failure.not_found(why) }, "content.json") }
+
+/// The saved folders; empty ones if nothing was saved yet.
+pub fn Config.load(folders: sys.process.Folders) -> Config needs { content.Files } fails { content.Failure } {
+    let path = Config.path(folders)?
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return Config { game_dir: "", user_dir: "" }
+        std.sys.IoError { kind, .. } => fail content.settings.unreadable(path, kind)
+    }
+    let config: Config = Config.parse(path, bytes)?
+    for folder in [config.game_dir.clone(), config.user_dir.clone()] {
+        if folder.len() > 0 && !sys.process.is_absolute(sys.process.Layout.current(), folder) {
+            let shape = if std.os.target() is .Windows { "not a full Windows path" } else { "not a full path on this system" }
+            fail content.Failure.invalid("$path: the saved folder $folder is $shape; choose the folder again")
+        }
+    }
+    config
+}
+pub fn Config.parse(path: str, bytes: [u8]) -> Config fails { content.Failure } {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Failure.invalid("$path: the file is not text") }
+    std.json.decode(text) catch { bad => fail content.Failure.invalid("$path: ${bad.format_in(bytes)}") }
+}
+/// The file's text.
+pub fn Config.text(config: Config) -> str { std.json.format_pretty(std.json.encode(config)) ?? "" }
+
+/// What content is read with, once both folders are there. A choice that fails this is not saved.
+pub fn Config.resolve_options(config: Config, folders: sys.process.Folders) -> content.layers.ResolveOptions needs { std.sys.Fs } fails { content.Failure } {
+    if content.layers.GameExecutable.find(config.game_dir) is .None { fail content.Failure.invalid(missing_game()) }
+    let user = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(config.user_dir))
+    if !(user is .Ok(stat) && stat.kind is .Dir) { fail content.Failure.invalid(MISSING_USER.clone()) }
+    content.layers.ResolveOptions { game_dir: config.game_dir.clone(), user_dir: config.user_dir.clone(), cache_dir: content_cache_dir(folders)? }
+}
+pub fn content_cache_dir(folders: sys.process.Folders) -> str fails { content.Failure } { sys.process.joined(sys.process.Layout.current(), folders.cache() catch { sys.process.NoFolder { why } => fail content.Failure.not_found(why) }, "viewer") }

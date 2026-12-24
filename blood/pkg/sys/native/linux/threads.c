@@ -8,7 +8,7 @@ typedef struct Start { Entry entry, trapped; uint64_t argument; } Start;
 static void *run(void *given) {
     Start start = *(Start *)given;
     free(given);
-    if (!start.entry(start.argument)) start.trapped(start.argument);
+    if (!start.entry(start.argument) && start.trapped) start.trapped(start.argument);
     return NULL;
 }
 
@@ -28,3 +28,10 @@ uint64_t sys_thread_start(Entry entry, uint64_t argument, Entry trapped) {
 }
 
 void sys_thread_join(uint64_t thread) { pthread_join((pthread_t)thread, NULL); }
+
+uint32_t sys_thread_alone(Entry entry, uint64_t argument) {
+    uint64_t thread = sys_thread_start(entry, argument, NULL);
+    if (!thread) return 0;
+    pthread_detach((pthread_t)thread);
+    return 1;
+}

@@ -1,0 +1,54 @@
+unit = "C5"
+folders = ["pkg/content/units", "pkg/content/graphics", "pkg/content/focus", "pkg/content/raids", "pkg/content/settings", "pkg/content/tables", "pkg/content/aircraft"]
+compare = "python blood/apps/parity/C5/compare.py --rust OUT/c5.exe --names DIR --work DIR --game GAME --blood PROGRAM"
+reference = "the branch blood/C5-reference: the Rust files of blood/apps/parity/C5 as an example of the crate aircraft-catalogue; compare.py says how it is built"
+
+[[case]]
+kind = "settings"
+inputs = "the game's settings.txt with each value missing once, with other values in its place, cut and with bytes changed; pdx_settings.txt; six sets of monitors"
+compares = "every key as text, number, flag and point, the display with its window, frame and scale, sound, the map's own options and what they refuse"
+
+[[case]]
+kind = "documents"
+inputs = "3,014 files of saved map settings, right, wrong and damaged"
+compares = "what each place shows, takes over and sets; switches turned around, saved and read again, byte for byte. Of damaged JSON only that it is refused"
+
+[[case]]
+kind = "pure"
+inputs = "40,000 states, 12,000 spellings of tokens, 200 lists of aircraft, 400 lists of candidates"
+compares = "amounts of resources, what buildings give, keys behind spellings, the order, counts and pages of the list, where a model of the older names goes, the kinds of arrows"
+
+[[case]]
+kind = "rest"
+inputs = "seventeen files of chosen folders, 400 findings, times of files, ten players with keys of their own, games without what is asked for, five players with settings, 400 small cases"
+compares = "folders, options and refusals, the order of findings, a recording's revision, keys, what an installed game says to whoever knows only the folders, sample counts, a campaign's name, texts stored in another language; of the system's errors its own words and number"
+
+[[case]]
+kind = "moves"
+inputs = "the map of the game and of the campaign's mod, and two made maps of islands with lakes and straits; made-up owners, wars, access, armies, fleets and orders; in `-odd` one fact in so many is unknown and some ways have no length"
+compares = "which provinces an army reaches, routes by land, over straits, in invasions, of railway guns and fleets, transport with its reasons, the pointer, distances over the sea"
+
+[[case]]
+kind = "content"
+inputs = "focuses, raids, name groups, abilities, state categories, pools of equipment graphics, provinces, the numbers of naval combat, buildings, keys; 20,000 made-up pieces of equipment"
+compares = "every field and note, icons by condition, models, icons and their weights, the continent of 1,200 states, areas, resources of buildings, the keys of nine players"
+
+[[case]]
+kind = "sprites"
+inputs = "every sprite by name, in small and in large letters; recordings whose mod or one DLC may not have been loaded"
+compares = "texture, frames, file, whether it is declared, every wording of a refusal"
+
+[[case]]
+kind = "aircraft"
+inputs = "6,000 made-up rows of designs; a mod laid over the game with aircraft that can and that can't be drawn, and one that takes the game's own aircraft away or declares them so that they can't be played"
+compares = "the list of the recording, of the files shown over it and of the installed mod: names, titles, country, references, refusals, origin, warnings, order"
+
+[[case]]
+kind = "raids"
+inputs = "raids that are declared twice or three times, eighteen that are odd or can't be read, each in a file of its own, categories in several spellings"
+compares = "as `content` does for raids: what is refused, unsupported and uncertain with all its declarations, and the caps that follow or why there are none"
+
+[[case]]
+kind = "pools"
+inputs = "made pools for every continent, for factions and forty countries, with conditions of AND, OR and NOT up to four deep; in `-bad` six of a hundred conditions are odd; 20,000 made-up pieces of equipment, the capital of every fourth unknown"
+compares = "as `content` does for pools: models, icons and their weights, the plan with a branch for each continent, where it is cut off, what each condition is refused for"
