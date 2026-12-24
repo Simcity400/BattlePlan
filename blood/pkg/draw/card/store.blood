@@ -420,7 +420,8 @@ priv fn letter_row(e: glyph.masks.AtlasEntry) -> Letter {
 // Pictures and ramps.
 
 /// Brings a picture to the card under a number of the caller's, in place of the one it had: rows of RGBA. Without room for
-/// it, or when it is none, marks show a chequered field where it would be.
+/// it, or when it is none, marks show a chequered field where it would be. Count the numbers from 0: the table of pictures is
+/// as long as the highest one.
 pub fn Store.set_art(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: draw.marks.ArtId, width: u32, height: u32, rgba: [u8]) needs { wgpu.Gpu, std.Unsafe } fails { ArtFault, wgpu.CardFault } {
     let was_seen = store.shelves.knows(id.number) && store.shelves.arts[id.number.to_u64()].users > 0
     let desk = std.mem.replace(mut store.desk, StoreDesk {})

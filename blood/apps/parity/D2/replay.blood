@@ -20,7 +20,7 @@ pub linear struct Side {
 /// Reading back what the card holds takes long, so only every so many pictures.
 priv const AGREE_EACH: u64 = 23
 pub struct Asked { pub whole: bool = false, pub check: bool = false, pub agree: bool = false, pub out: Option<str> = .None, pub only: Option<u64> = .None }
-pub struct Tally { pub frames: u64 = 0, pub wrong: u64 = 0, pub kept_wrong: u64 = 0, pub pixels: u64 = 0, pub drawn: u64 = 0, pub still: u64 = 0, pub lists_wrong: u64 = 0, pub black: u64 = 0, pub agreed: u64 = 0, pub allocs: Vec<(u64, u64, u64)> = [] }
+pub struct Tally { pub frames: u64 = 0, pub wrong: u64 = 0, pub kept_wrong: u64 = 0, pub pixels: u64 = 0, pub drawn: u64 = 0, pub still: u64 = 0, pub lists_wrong: u64 = 0, pub black: u64 = 0, pub skipped: u64 = 0, pub agreed: u64 = 0, pub allocs: Vec<(u64, u64, u64)> = [] }
 
 pub linear struct Player {
     card: wgpu.Card
@@ -34,6 +34,8 @@ pub linear struct Player {
     last: Option<(u64, u32, u32)>
     /// Whether the Rust renderer had no blurred ground for the glass of this picture.
     is_black: bool
+    /// Pictures without room or without pixels, which both sides show as a chequered field.
+    refused: u64
     /// What the lines before a picture write goes along with it.
     frame: draw.Frame
 }
@@ -50,7 +52,7 @@ priv fn mirror_of(mirrors: [Mirror], renderer: u32, index: u32) -> u64 { mirrors
 priv fn leave_out(mut list: Vec<u32>, one: u32) { list.retain { other => other != one } }
 
 pub fn Player.open(ask: wgpu.CardAsk) -> Player needs { std.sys.Env, wgpu.Gpu, glyph.fill.Processor } fails { wgpu.CardFault } {
-    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.Installed(glyph.fonts.Whereabouts.read())), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, is_black: false, frame: draw.Frame.new() }
+    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.Installed(glyph.fonts.Whereabouts.read())), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, is_black: false, refused: 0, frame: draw.Frame.new() }
 }
 pub fn Player.close(move p: Player) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     let Player { card, ring, text, sides, frame, .. } = move p
@@ -185,7 +187,7 @@ priv fn Player.set_art(mut p: Player, mut line: Line) needs { wgpu.Gpu, std.Unsa
     let _ = line.some_bytes()
     let rgba = line.some_bytes()
     try { p.sides[s].store.set_art(p.card, mut p.ring, mut p.frame, id, width, height, rgba)? } catch {
-        draw.card.ArtFault.Empty { .. } | draw.card.ArtFault.Bytes { .. } | draw.card.ArtFault.Larger { .. } | draw.card.ArtFault.Full => ()
+        draw.card.ArtFault.Empty { .. } | draw.card.ArtFault.Bytes { .. } | draw.card.ArtFault.Larger { .. } | draw.card.ArtFault.Full => p.refused += 1
         wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
     }
 }
@@ -270,7 +272,7 @@ priv fn Player.draw_frame(mut p: Player, mut line: Line, ask: Asked, mut tally: 
         }
         let s = side_of(p.sides, renderer)
         // Pictures drawn from two stores at once are stamps of exports, which are not played.
-        if side is .Some(other) && other != s { p.last = .None; return }
+        if (side ?? s) != s { p.last = .None; return }
         side = .Some(s)
         match kind {
             0 => is_clear_ground = false
@@ -323,7 +325,7 @@ priv fn Player.draw_frame(mut p: Player, mut line: Line, ask: Asked, mut tally: 
         }
     }
     if ask.check {
-        let wrong = p.sides[s].pictures[0].check(mut p.card, mut p.ring, mut p.sides[s].store, with, steps) { number, card, mut ring, mut frame => paint_other(card, mut frame, paints[number.to_u64()]) }?
+        let wrong = p.sides[s].pictures[0].check(mut p.card, mut p.ring, mut p.sides[s].store, with, steps) { number, card, mut _ring, mut frame => paint_other(card, mut frame, paints[number.to_u64()]) }?
         if wrong is .Some(w) {
             tally.kept_wrong += 1
             std.sys.Stdio.write_out("frame ${tally.frames}: the kept picture differs from one drawn anew in ${w.pixels} pixels, first ${w.first[0]},${w.first[1]}, by at most ${w.most}\n")?
@@ -332,7 +334,7 @@ priv fn Player.draw_frame(mut p: Player, mut line: Line, ask: Asked, mut tally: 
     for paint in paints { paint.release() }
 }
 priv fn draw_side(card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut side: Side, with: draw.card.Drawing, steps: [draw.card.Step], news: [draw.card.News], paints: [wgpu.Texture]) -> bool needs { Playing } fails { wgpu.CardFault } {
-    side.pictures[0].draw(card, mut ring, mut frame, mut side.store, with, steps, news) { number, card, mut ring, mut frame => paint_other(card, mut frame, paints[number.to_u64()]) }?
+    side.pictures[0].draw(card, mut ring, mut frame, mut side.store, with, steps, news) { number, card, mut _ring, mut frame => paint_other(card, mut frame, paints[number.to_u64()]) }?
 }
 /// The things others draw are boxes of one colour.
 priv fn Player.make_paints(p: Player, others: [(u32, draw.Area)]) -> Vec<wgpu.Texture> needs { wgpu.Gpu } fails { wgpu.CardFault } {
@@ -381,7 +383,7 @@ priv fn Player.compare(mut p: Player, mut line: Line, ask: Asked, mut tally: Tal
         at += run
         line.at += run
     }
-    let .Some((s, w, h)) = p.last else { return }
+    let .Some((s, w, h)) = p.last else { tally.skipped += 1; return }
     assert w == width && h == height
     let ours = p.card.read_texture(p.sides[s].pictures[0].target().texture, .Bgra8Unorm, width, height)?
     if draw.card.difference(ours, p.expected, width) is .Some(wrong) {

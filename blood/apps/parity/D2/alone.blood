@@ -155,11 +155,11 @@ priv fn random_pictures(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Te
             }
         }
         let with = draw.card.Drawing { ground: ground.clone(), glass: turn % 40 < 34, clock }
-        let _ = picture.draw(card, mut ring, mut frame, mut store, with, steps, news) { number, card, mut ring, mut frame => paint_fields(card, mut frame, at, fields, paints) }?
+        let _ = picture.draw(card, mut ring, mut frame, mut store, with, steps, news) { _number, card, mut _ring, mut frame => paint_fields(card, mut frame, at, fields, paints) }?
         for area in picture.areas() { drawn += area.width().to_u64() * area.height().to_u64() }
         whole += width.to_u64() * height.to_u64()
         let _ = frame.send(mut card, mut ring)?
-        let checked = picture.check(mut card, mut ring, mut store, with, steps) { number, card, mut ring, mut frame => paint_fields(card, mut frame, at, fields, paints) }?
+        let checked = picture.check(mut card, mut ring, mut store, with, steps) { _number, card, mut _ring, mut frame => paint_fields(card, mut frame, at, fields, paints) }?
         if checked is .Some(w) {
             wrong += 1
             if wrong < 4 { say("seed $seed, turn $turn: ${w.pixels} pixels differ from one drawn anew, first ${w.first[0]},${w.first[1]}, by at most ${w.most}") }
@@ -297,11 +297,11 @@ priv fn second_picture(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Tex
     let whole = draw.Area.of(0, 0, 200, 120)
     let with = draw.card.Drawing { ground: lit.clone(), glass: true, clock: 0.0 }
     let steps = [draw.card.Step.Sheet { id: ids[0], cut: whole, behind: .Ground }]
-    let _ = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { number, card, mut ring, mut frame => () }?
+    let _ = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }?
     let plain = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x405060)), glass: true, clock: 0.0, behind: .Some(main.behind_glass(store)) }
     let other = [draw.card.Step.Sheet { id: ids[1], cut: whole, behind: .Ground }]
-    let _ = popped.draw(card, mut ring, mut frame, mut store, plain, other, []) { number, card, mut ring, mut frame => () }?
-    let is_quiet = !folded.draw(card, mut ring, mut frame, mut store, plain, [], []) { number, card, mut ring, mut frame => () }?
+    let _ = popped.draw(card, mut ring, mut frame, mut store, plain, other, []) { _number, _card, mut _ring, mut _frame => () }?
+    let is_quiet = !folded.draw(card, mut ring, mut frame, mut store, plain, [], []) { _number, _card, mut _ring, mut _frame => () }?
     let window = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 200, height: 120 }, format: .Bgra8Unorm, usage: wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.COPY_DST })?
     defer window.release()
     popped.show(card, mut frame, window)
@@ -313,16 +313,16 @@ priv fn second_picture(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Tex
     expect("glass of another window shows the first one's ground, and nothing else there does", first[middle..middle + 4] == second[middle..middle + 4] && first[corner..corner + 3] != second[corner..corner + 3], mut wrong)
     expect("a window gets the picture as it is", draw.card.difference(shown, second, 200) is .None, mut wrong)
     expect("a window without a pixel draws nothing", is_quiet, mut wrong)
-    let is_drawn = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { number, card, mut ring, mut frame => () }?
+    let is_drawn = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }?
     let sent = frame.send(mut card, mut ring)?
     expect("nothing is sent when nothing changed", !is_drawn && sent is .None, mut wrong)
     main.forget()
-    let is_again = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { number, card, mut ring, mut frame => () }?
+    let is_again = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }?
     expect("a picture that is to forget is drawn whole", is_again && main.areas() == [whole], mut wrong)
     expect("the store and the pictures say what they hold", store.bytes() > (2u64 << 20) && main.bytes() > 200 * 120 * 4 && store.placement(ids[0]) is .Some(_), mut wrong)
     card.destroy()
     main.forget()
-    let lost = try main.draw(card, mut ring, mut frame, mut store, with, steps, []) { number, card, mut ring, mut frame => () }
+    let lost = try main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }
     let is_said = lost is .Err(_)
     if !is_said {
         let told = try frame.send(mut card, mut ring)

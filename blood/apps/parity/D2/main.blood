@@ -60,7 +60,7 @@ priv fn play_file(path: str, ask: wgpu.CardAsk, how: Asked) -> u8 needs { Playin
     let tally = Tally {}
     play(mut player, bytes, how, mut tally)?
     let share = if tally.pixels == 0 { 0 } else { tally.drawn * 1000 / tally.pixels }
-    std.sys.Stdio.write_out("$path on ${player.card.name}: ${tally.frames} pictures, ${tally.pixels} pixels, ${tally.wrong} pictures differ from Rust's (${tally.black} more where its glass is black), ${tally.kept_wrong} from one drawn anew, ${tally.lists_wrong} of ${tally.agreed} lists differ; ${share / 10}.${share % 10} percent of the pixels were drawn, ${tally.still} pictures needed nothing\n")?
+    std.sys.Stdio.write_out("$path on ${player.card.name}: ${tally.frames} pictures, ${tally.pixels} pixels, ${tally.wrong} pictures differ from Rust's (${tally.black} more where its glass is black), ${tally.kept_wrong} from one drawn anew, ${tally.skipped} not compared, ${tally.lists_wrong} of ${tally.agreed} lists differ; ${share / 10}.${share % 10} percent of the pixels were drawn, ${tally.still} pictures needed nothing, ${player.refused} loaded ones were refused\n")?
     // The first pictures fill every list for the first time, so the middle and the end are looked at.
     let (told, drawn) = ([one.0 for one in tally.allocs], [one.1 for one in tally.allocs if one.2 > 0])
     told.sort()
@@ -83,7 +83,10 @@ priv fn hex(text: str) -> u32 {
     out
 }
 priv fn compare_vectors(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, sys.maths.C } {
-    let text = std.sys.Fs.read_text(path) catch { _ => { std.sys.Stdio.eprintln("$path could not be read"); return 2 } }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return complain(path, "it could not be read")
+        std.Malformed { .. } => return complain(path, "it is not text")
+    }
     let (count, wrong): (u64, u64) = (0, 0)
     for line in text.split("\n") {
         let parts = line.split("\t")

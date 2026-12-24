@@ -190,10 +190,11 @@ test "a box of pixels holds every pixel it touches, and nothing off the window" 
     let (a, b) = (draw.Area.of(0, 0, 10, 10), draw.Area.of(10, 0, 20, 10))
     assert !a.meets(b) && a.around(b) == draw.Area.of(0, 0, 20, 10) && a.cut(b).is_empty() && !a.meets(a.cut(b)) && a.cut(b).width() == 0
 }
+/// The numbers are what the Rust app told its renderer. At its usual size it draws everything at 0.9 of the design's.
 test "the ground of the design is the one the Rust app draws" {
     provide { sys.maths.C64 } {
         let design = draw.style.Design.built_in()
-        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+        let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.from_factor(0.9)?)
         let look = GroundLook.ambient(tokens.backdrop_lit(true), tokens.glass_saturation, 20.0)
         assert look.canvas.bits == 0xff0c_0908 && look.lights.len() == 2 && look.lights[0].color.bits == 0x176a_4838 && look.lights[1].color.bits == 0x145f_4132
         assert look.lights[0].box == [-0.06, -0.18, 0.56, 0.52] && look.lights[1].box == [0.5, 0.5, 1.08, 1.22]
