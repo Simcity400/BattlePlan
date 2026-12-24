@@ -1,3 +1,4 @@
+/// One side of a sea battle, and the ships and convoys that fight on it.
 namespace engine.ship
 
 @derive(Copy)
@@ -8,13 +9,63 @@ pub const NavalCombatant.COMMANDER: engine.memory.Field<NavalCombatant, u64> = e
 pub const NavalCombatant.GROUPS: engine.memory.Field<NavalCombatant, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
 pub const NavalCombatant.UNITS: engine.memory.Field<NavalCombatant, engine.memory.List> = engine.memory.Field { offset: 0x20 }
 pub const NavalCombatant.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a5d3b8 }
+pub const NavalCombatant.POSITIONING: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x158 }
+pub const NavalCombatant.ANTI_AIR: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x170 }
+priv const NavalCombatant.TABLE: engine.memory.Field<NavalCombatant, u64> = engine.memory.Field { offset: 0 }
 
 @derive(Copy, Eq)
 pub struct NavalCombatantRow { pub combat: u64, pub side: u8, pub battle_slot: u32, pub ship: u64, pub owner: u32, pub state: u32 }
 
+/// `scalars` are the positioning and the anti-air defence.
+@derive(Eq)
 pub struct NavalCombatantSide { pub pointer: u64, pub scalars: Result<(i64, i64), engine.memory.Refused> }
 
-pub fn NavalCombatant.field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCombatant.side(pointer: u64, combat: u64, read_scalars: bool) -> NavalCombatantSide needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCombatantRow.key(row: NavalCombatantRow) -> uint.U128 { sys.missing() }
-pub fn NavalCombatantRow.allocated_bytes(row: NavalCombatantRow) -> u64 { sys.missing() }
+/// The combat above the side above the place in the battle.
+pub fn NavalCombatantRow.key(row: NavalCombatantRow) -> uint.U128 {
+    uint.U128.from_halves(row.combat >> 31, (row.combat << 33) | (row.side.to_u64() << 32) | row.battle_slot.to_u64())
+}
+
+pub fn NavalCombatant.field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object: engine.memory.Object<NavalCombatant> = engine.memory.Object { address: pointer }
+    let field: engine.memory.Field<NavalCombatant, T> = engine.memory.Field { offset }
+    naval(object, field)?
+}
+
+/// The side at `pointer`, if it belongs to `combat`. That its scalars cannot be read does not refuse the side.
+pub fn NavalCombatant.side(pointer: u64, combat: u64, read_scalars: bool) -> NavalCombatantSide needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 && !read_scalars { fail engine.memory.Refused { why: "null naval object pointer" } }
+    let side: engine.memory.Object<NavalCombatant> = engine.memory.Object { address: pointer }
+    let table = side.expect(NavalCombatant.TABLE, "naval field unreadable")?
+    if table != site(NavalCombatant.VTABLE_RVA, "naval side vtable overflow")? { fail engine.memory.Refused { why: "naval side identity or combat back-reference mismatch" } }
+    if side.expect(NavalCombatant.COMBAT, "naval field unreadable")? != combat { fail engine.memory.Refused { why: "naval side identity or combat back-reference mismatch" } }
+    let scalars: Result<(i64, i64), engine.memory.Refused> = if read_scalars { try scalars_of(side) } else { .Err(engine.memory.Refused { why: "naval side scalars not requested" }) }
+    NavalCombatantSide { pointer, scalars }
+}
+priv fn scalars_of(side: engine.memory.Object<NavalCombatant>) -> (i64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let positioning = side.expect(NavalCombatant.POSITIONING, "naval side scalars unreadable")?
+    (positioning, side.expect(NavalCombatant.ANTI_AIR, "naval side scalars unreadable")?)
+}
+
+/// The groups of ships that a side has formed.
+priv fn groups_of(side: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object: engine.memory.Object<NavalCombatant> = engine.memory.Object { address: side }
+    let .Some(groups) = object.list(NavalCombatant.GROUPS, 8) else { fail engine.memory.Refused { why: "naval side group array unreadable or invalid" } }
+    groups
+}
+
+/// A ship or convoy of a group.
+priv fn member_row(pointer: u64, group: u64, combat: u64, side: u8) -> NavalCombatantRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let member: engine.memory.Object<engine.army.FexMember> = engine.memory.Object { address: pointer }
+    if table_of(pointer)? != site(engine.army.FexMember.VTABLE_RVA, "naval member vtable overflow")? || naval(member, engine.army.FexMember.GROUP)? != group {
+        fail engine.memory.Refused { why: "naval member identity or group back-reference mismatch" }
+    }
+    if combat == 0 { fail engine.memory.Refused { why: "naval member combat reference invalid" } }
+    let ship = naval(member, engine.army.FexMember.SHIP_HANDLE)?
+    if ship != 0 && (ship.to_u32() != Ship.HANDLE_TYPE || ship >> 32 == 0) { fail engine.memory.Refused { why: "naval member ship reference invalid" } }
+    NavalCombatantRow {
+        combat, side, ship
+        battle_slot: naval(member, engine.army.FexMember.BATTLE_SLOT)?.to_u32()
+        owner: naval(member, engine.army.FexMember.OWNER)?
+        state: naval(member, engine.army.FexMember.STATE)?
+    }
+}

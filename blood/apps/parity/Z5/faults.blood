@@ -58,7 +58,7 @@ priv fn paint(mut card: wgpu.Card, mut surface: wgpu.Surface) -> bool needs { wg
 priv fn mistakes(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     tally.refused("an adapter nobody has", opened("no such adapter"), "no graphics adapter is named like", false)?
     tally.refused("WGSL that is none", try card.new_wgsl("broken", "fn main( {"), "Device::create_shader_module", false)?
-    tally.refused("SPIR-V that is none", try card.new_spirv("broken", [1, 2, 3, 4, 5, 6, 7, 8]), "Device::create_shader_module", false)?
+    tally.refused("SPIR-V that is none", try card.new_spirv("broken", [1, 2, 3, 4, 5, 6, 7, 8]), "does not hold together", false)?
     tally.refused("a buffer larger than the card", try card.new_buffer(wgpu.BufferAsk { size: 1u64 << 60, usage: wgpu.BufferUsage.COPY_DST }), "Device::create_buffer", false)?
     tally.refused("a picture without a side", try card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 0, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST }), "Device::create_texture", false)?
     let buffer = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.STORAGE })?

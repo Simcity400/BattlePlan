@@ -1,36 +1,11 @@
+/// What the game's own score of a country counts: its armies, its task forces, its land, its air sites and its wings.
+/// One number that cannot be read leaves the others standing.
 namespace engine.air
 
 @derive(Copy)
 pub struct GameScoreInputs {}
 
-@derive(Eq)
-pub struct AirRead { pub state: AirState, pub error: str, pub len: u64, pub required: u64 }
-
-@derive(Eq)
-pub struct AirSite { pub base: u64, pub access: Result<bool, engine.memory.Refused> }
-
-@derive(Copy, Eq)
-pub enum AirState { Unknown, Absent, Present }
-
-@derive(Copy, Eq)
-pub struct ArenaDemand { pub countries: u64, pub fleets: u64, pub sites: u64, pub wings: u64 }
-
-@derive(Eq)
-pub struct ArenaSizing { pub demand: ArenaDemand, pub failures: Vec<(str, u64)> }
-
-@derive(Eq)
-pub struct CountryCapture {
-    pub outcome: engine.memory.Outcome
-    pub country_len: u64
-    pub fleet_len: u64
-    pub fleet_required: u64
-    pub slot_zero_null: bool
-    pub slot_zero_refusal: Option<str>
-}
-
-@derive(Eq)
-pub struct FleetCount { pub fleet: u64, pub task_forces: Result<i32, engine.memory.Refused> }
-
+/// `fleet_len` fleets from `fleet_start` on are the country's.
 @derive(Eq)
 pub struct GameScoreInputsCountryRow {
     pub country: u32
@@ -41,7 +16,144 @@ pub struct GameScoreInputsCountryRow {
     pub fleet_start: u64
     pub fleet_len: u64
 }
+@derive(Eq)
+pub struct FleetCount { pub fleet: u64, pub task_forces: Result<i32, engine.memory.Refused> }
 
+/// The country in slot 0 stands for nobody. Either there is none, or it could not be read.
+@derive(Eq)
+pub struct CountryCapture { pub outcome: engine.memory.Outcome, pub slot_zero_null: bool, pub slot_zero_refusal: Option<str> }
+
+pub fn GameScoreInputs.walk_country_inputs(game_state: u64, mut output: Vec<GameScoreInputsCountryRow>, mut fleets: Vec<FleetCount>) -> CountryCapture needs { engine.memory.Game } {
+    let before = output.len()
+    let capture = CountryCapture { outcome: .Rows(0), slot_zero_null: false, slot_zero_refusal: .None }
+    let walked = try walk_score_countries(game_state, mut output, mut fleets, mut capture)
+    capture.outcome = engine.memory.Outcome.of(walked, mut output, before)
+    capture
+}
+priv fn walk_score_countries(game_state: u64, mut output: Vec<GameScoreInputsCountryRow>, mut fleets: Vec<FleetCount>, mut capture: CountryCapture) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 0..countries.count() {
+        let found: Option<engine.memory.Country> = .None
+        if slot == 0 {
+            let nobody = try engine.equipment.GameScoreCountry.read_slot_zero(countries.arrays()[0])
+            match nobody {
+                .Ok(country) => {
+                    found = country
+                    capture.slot_zero_null = country.is_none()
+                }
+                .Err(refused) => { capture.slot_zero_refusal = .Some(refused.why.clone()) }
+            }
+        } else { found = countries.at(slot)? }
+        let .Some(country) = found else { continue }
+        let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        let army_count = try field<engine.country.Country, engine.memory.Place, i32>(object, engine.country.Country.DIVISIONS_COUNT, "game score army roster count unreadable")
+        let land_count = try field<engine.country.Country, engine.memory.Place, i32>(object, engine.country.Country.CONTROLLED_PROVINCES_COUNT, "game score controlled province count unreadable")
+        let fleet_start = fleets.len()
+        let navy_count = try count_task_forces(object, mut fleets)
+        output.push(GameScoreInputsCountryRow { country: country.id, canonical_slot: country.canonical_slot, army_count, navy_count, land_count, fleet_start, fleet_len: fleets.len() - fleet_start })
+    }
+}
+
+priv fn count_task_forces(country: engine.memory.Object<engine.country.Country>, mut fleets: Vec<FleetCount>) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = list_of(country, engine.country.Country.FLEETS, 8, "game score fleet roster unreadable or invalid")?
+    let sum: i32 = 0
+    let failure: Option<str> = .None
+    for index in 0..roster.count {
+        let read = try fleet_count(roster, index)
+        let row = if read is .Ok(known) { known.clone() } else if read is .Err(refused) { FleetCount { fleet: 0, task_forces: .Err(refused.clone()) } } else { continue }
+        // The game's own sum wraps.
+        if row.task_forces is .Ok(count) { sum = sum.wrapping_add(count) }
+        else if row.task_forces is .Err(refused) && failure.is_none() { failure = .Some(refused.why.clone()) }
+        fleets.push(move row)
+    }
+    if failure is .Some(why) { return refused(why)? }
+    sum
+}
+priv fn fleet_count(roster: engine.memory.List, index: u32) -> FleetCount needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "game score fleet pointer unreadable"
+    let fleet: engine.memory.Object<engine.ship.Fleet> = need(engine.memory.read(need(roster.element(index, 8), unreadable)?), unreadable)?
+    if fleet.address == 0 { return refused("game score fleet pointer is null")? }
+    let no_identity = "game score fleet identity unreadable"
+    let table = need(engine.memory.read<u64>(fleet.address), no_identity)?
+    let handle = fleet.expect(engine.ship.Fleet.HANDLE, no_identity)?
+    if exe.sites.at(engine.ship.Fleet.VTABLE_RVA) != Option.Some(table) { return refused("game score fleet vtable mismatch")? }
+    if handle == 0 { return refused("game score fleet handle is null")? }
+    FleetCount { fleet: handle, task_forces: try field<engine.ship.Fleet, u32, i32>(fleet, engine.ship.Fleet.TASK_FORCE_COUNT, "game score task force count unreadable") }
+}
+
+/// An air site and whether the country may use it.
+@derive(Eq)
+pub struct AirSite { pub base: u64, pub access: Result<bool, engine.memory.Refused> }
+
+@derive(Copy, Eq)
+pub enum AirState { Unknown, Absent, Present }
+/// `error` is empty unless the state is unknown.
+@derive(Eq)
+pub struct AirRead { pub state: AirState, pub error: str }
+
+/// The country's own air sites. `entry` is the address of its air war, if it has one.
+pub fn GameScoreInputs.read_first_sites(canonical_slot: u32, entry: Option<u64>, mut output: Vec<AirSite>) -> AirRead needs { engine.memory.Game } {
+    let .Some(address) = entry else { return AirRead { state: .Absent, error: "" } }
+    let air: engine.memory.Object<engine.world.StrategicAir> = engine.memory.Object { address }
+    let sites = list_of(air, FIRST_SITES, 8, "game score first air-site roster unreadable or invalid") catch { engine.memory.Refused { why } => return AirRead { state: .Unknown, error: why.clone() } }
+    for index in 0..sites.count {
+        let read = try air_site(sites, index, canonical_slot)
+        match move read {
+            .Ok(known) => output.push(known)
+            .Err(refused) => output.push(AirSite { base: 0, access: .Err(refused) })
+        }
+    }
+    AirRead { state: .Present, error: "" }
+}
+priv fn air_site(sites: engine.memory.List, index: u32, slot: u32) -> AirSite needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "game score air-site pointer unreadable"
+    let base: engine.memory.Object<engine.parts.AirBase> = need(engine.memory.read(need(sites.element(index, 8), unreadable)?), unreadable)?
+    if base.address == 0 { return refused("game score air-site pointer is null")? }
+    let no_identity = "game score air-site identity unreadable"
+    let table = need(engine.memory.read<u64>(base.address), no_identity)?
+    let handle = base.expect(engine.parts.AirBase.HANDLE, no_identity)?
+    if exe.sites.at(engine.parts.AirBase.VTABLE_RVA) != Option.Some(table) { return refused("game score air-site vtable mismatch")? }
+    if handle == 0 { return refused("game score air-site handle is null")? }
+    AirSite { base: handle, access: try has_access(base, slot) }
+}
+priv fn has_access(base: engine.memory.Object<engine.parts.AirBase>, slot: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let count = base.expect(engine.parts.AirBase.COUNTRY_CONTAINERS_COUNT, "game score air-site access bounds unreadable")?
+    if slot > 0x7fff_ffff { return refused("game score air-site country index invalid")? }
+    if slot.to_i32() >= count { return false }
+    let data = word(base, engine.parts.AirBase.COUNTRY_CONTAINERS, "game score air-site container pointer unreadable")?
+    if data == 0 { return refused("game score air-site container pointer is null")? }
+    if data > std.u64.MAX - slot.to_u64() * 8 { return refused("game score air-site container address overflow")? }
+    need(engine.memory.read<u64>(data + slot.to_u64() * 8), "game score air-site access unreadable")? != 0
+}
+
+/// A wing with the figure that the game's score takes, for air superiority.
+@derive(Eq)
+pub struct WingRow { pub id: u64, pub planes: Result<i32, engine.memory.Refused>, pub stat_raw: Result<i64, engine.memory.Refused>, pub mission_index: Result<i32, engine.memory.Refused> }
+
+priv const SUPERIORITY_STAT: u64 = 0x33 * 8
+pub fn GameScoreInputs.read_wing(pointer: u64, leaf: ScoreLeaf) -> WingRow needs { engine.memory.Game } {
+    if leaf.score_stat is .Some((index, header, own)) {
+        let stat_raw = if index == -1 { Result<i64, engine.memory.Refused>.Ok(own) } else { try listed_stat(index, header) }
+        return WingRow { id: leaf.id, planes: leaf.planes.clone(), stat_raw, mission_index: .Ok(index.to_i32()) }
+    }
+    WingRow { id: leaf.id, planes: leaf.planes.clone(), stat_raw: try wing_stat(pointer), mission_index: try superiority_index(pointer) }
+}
+priv fn listed_stat(index: i8, header: [u8; 16]) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if index < 0 { return refused(engine.equipment.MissionStatError.IndexNegative.reason())? }
+    let stride = engine.equipment.AirWingMissionStats.mission_stat_stride()
+    let stats = need(engine.memory.List.from_header(header, stride), engine.equipment.MissionStatError.HeaderInvalid.reason())?
+    stat_at(need(stats.element(index.to_u32(), stride), engine.equipment.MissionStatError.IndexOutsideArray.reason())?)?
+}
+priv fn superiority_index(pointer: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    (engine.equipment.AirWingMissionStats.mission_stat_index(pointer, 1) catch { error => return refused(error.reason())? }).to_i32()
+}
+priv fn wing_stat(pointer: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let index = superiority_index(pointer)?
+    stat_at(engine.equipment.AirWingMissionStats.mission_stat_record(pointer, index.to_i8()) catch { error => return refused(error.reason())? })?
+}
+priv fn stat_at(record: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.read<i64>(record.wrapping_add(SUPERIORITY_STAT)), "game score air superiority stat unreadable")? }
+
+/// The weights of the score's parts, as the game's defines have them.
 @derive(Eq)
 pub struct GameScoreInputsMultipliers {
     pub total_raw: Result<i64, engine.memory.Refused>
@@ -51,18 +163,25 @@ pub struct GameScoreInputsMultipliers {
     pub industry_raw: Result<i64, engine.memory.Refused>
     pub land_raw: Result<i64, engine.memory.Refused>
 }
+pub const GameScoreInputs.COUNTRY_SCORE_MULTIPLIER_RVA: exe.Rva = exe.Rva { at: 0x033e_1f00 }
+pub const GameScoreInputs.ARMY_SCORE_MULTIPLIER_RVA: exe.Rva = exe.Rva { at: 0x033e_1f98 }
+pub const GameScoreInputs.NAVY_SCORE_MULTIPLIER_RVA: exe.Rva = exe.Rva { at: 0x033e_2038 }
+pub const GameScoreInputs.AIR_SCORE_MULTIPLIER_RVA: exe.Rva = exe.Rva { at: 0x033e_20c8 }
+pub const GameScoreInputs.INDUSTRY_SCORE_MULTIPLIER_RVA: exe.Rva = exe.Rva { at: 0x033e_2158 }
+pub const GameScoreInputs.PROVINCE_SCORE_MULTIPLIER_RVA: exe.Rva = exe.Rva { at: 0x033e_21f8 }
 
-@derive(Eq)
-pub struct WingRow {
-    pub id: u64
-    pub planes: Result<i32, engine.memory.Refused>
-    pub stat_raw: Result<i64, engine.memory.Refused>
-    pub mission_index: Result<i32, engine.memory.Refused>
+pub fn GameScoreInputs.read_multipliers() -> GameScoreInputsMultipliers needs { engine.memory.Game } {
+    GameScoreInputsMultipliers {
+        total_raw: try multiplier(GameScoreInputs.COUNTRY_SCORE_MULTIPLIER_RVA, "COUNTRY")
+        army_raw: try multiplier(GameScoreInputs.ARMY_SCORE_MULTIPLIER_RVA, "ARMY")
+        navy_raw: try multiplier(GameScoreInputs.NAVY_SCORE_MULTIPLIER_RVA, "NAVY")
+        air_raw: try multiplier(GameScoreInputs.AIR_SCORE_MULTIPLIER_RVA, "AIR")
+        industry_raw: try multiplier(GameScoreInputs.INDUSTRY_SCORE_MULTIPLIER_RVA, "INDUSTRY")
+        land_raw: try multiplier(GameScoreInputs.PROVINCE_SCORE_MULTIPLIER_RVA, "PROVINCE")
+    }
 }
-
-pub fn GameScoreInputs.arena_demand(state: u64) -> ArenaSizing needs { engine.memory.Game } { sys.missing() }
-pub fn GameScoreInputs.read_first_sites_buffer(canonical_slot: u32, entry: Option<u64>, mut output: Vec<AirSite>) -> AirRead needs { engine.memory.Game } { sys.missing() }
-pub fn GameScoreInputs.read_multipliers() -> GameScoreInputsMultipliers needs { engine.memory.Game } { sys.missing() }
-pub fn GameScoreInputs.read_wing(pointer: u64, row: ScoreLeaf) -> WingRow needs { engine.memory.Game } { sys.missing() }
-pub fn GameScoreInputs.walk_country_inputs(state: u64, mut output: Vec<GameScoreInputsCountryRow>, mut fleets: Vec<FleetCount>) -> CountryCapture needs { engine.memory.Game } { sys.missing() }
-pub fn ArenaSizing.unavailable(reason: str) -> ArenaSizing { sys.missing() }
+priv fn multiplier(rva: exe.Rva, name: str) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = exe.sites.at(rva) else { fail engine.memory.Refused { why: "NDefines.NCountry.${name}_SCORE_MULTIPLIER unreadable" } }
+    let .Some(value) = engine.memory.read<i64>(address) else { fail engine.memory.Refused { why: "NDefines.NCountry.${name}_SCORE_MULTIPLIER unreadable" } }
+    value
+}

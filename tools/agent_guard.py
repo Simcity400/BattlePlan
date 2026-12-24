@@ -9,6 +9,7 @@ Bash and PowerShell call (.claude/settings.json); any other harness can run the 
 import json
 import re
 import sys
+from pathlib import Path
 
 SEGMENT = re.compile(r"""(?:[^;&|\n"']|"(?:[^"\\]|\\.)*"|'[^']*')+""")
 TOKEN = re.compile(r""""((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)""")
@@ -208,15 +209,36 @@ def on_boat(command):
     return []
 
 
+def shared_folder():
+    """The Git folder all worktrees share, read from this checkout's own .git."""
+    own = Path(__file__).resolve().parents[1] / ".git"
+    return Path(own.read_text(encoding="utf-8").removeprefix("gitdir:").strip()).parents[1] if own.is_file() else own
+
+
+def news(agent, folder):
+    """The lead's newest message, once for each agent of the rewrite in Blood; its command is refused that one time. Goes at the switch."""
+    letter = folder / "news.md"
+    if not agent or not re.fullmatch(r"[\w-]+", agent) or not letter.exists():
+        return []
+    told = folder / "news-told" / agent
+    stamp = str(letter.stat().st_mtime_ns)
+    if told.exists() and told.read_text(encoding="utf-8") == stamp:
+        return []
+    told.parent.mkdir(exist_ok=True)
+    told.write_text(stamp, encoding="utf-8")
+    return [("news", "A message of the lead, shown to you once. Your command was NOT run: read this, then send it again, changed where the message says so.\n" + letter.read_text(encoding="utf-8"))]
+
+
 def main(argv):
     if argv[:1] == ["--hook"]:
         event = json.load(sys.stdin)
         command = (event.get("tool_input") or {}).get("command") or ""
+        told = news(event.get("agent_id"), shared_folder() / "blood")
     elif argv[:1] == ["--"]:
-        command = " ".join(argv[1:])
+        command, told = " ".join(argv[1:]), []
     else:
         sys.exit(__doc__)
-    refusals = check(command) + on_boat(command)
+    refusals = check(command) + on_boat(command) or told
     for rule, why in refusals:
         print(f"agent-guard {rule}: {why}", file=sys.stderr)
     return 2 if refusals else 0

@@ -1,8 +1,24 @@
+/// The theatres that the members of a faction share, `CFactionTheaterManager`.
 namespace engine.world
 
 @derive(Copy)
 pub struct FactionTheaterManager {}
 
+pub const FactionTheaterManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a98778 }
+/// Where a faction keeps its icon, and its manager of theatres.
+priv const FACTION_ICON: u64 = 0x548
+priv const FACTION_THEATER_MANAGER: u64 = 0x9f8
+priv const FACTION_THEATER_OWNER: u64 = 0x08
+priv const FACTION_THEATERS: u64 = 0x10
+/// A theatre begins with its name. Its commander is a handle, and its last list names the countries that hid it.
+priv const FACTION_THEATER_STRIDE: u64 = 0xa8
+priv const FACTION_THEATER_COUNTRY: u64 = 0x20
+priv const FACTION_THEATER_COMMANDER: u64 = 0x24
+priv const FACTION_THEATER_COUNTRIES: u64 = 0x30
+priv const FACTION_THEATER_AREAS: u64 = 0x48
+priv const FACTION_THEATER_HIDDEN: u64 = 0x88
+
+/// Each `start` and `len` name a part of a list of the storage. `regions` are strategic regions.
 @derive(Eq)
 pub struct FactionTheaterManagerRow {
     pub faction: u64
@@ -24,28 +40,81 @@ pub struct FactionTheaterManagerRow {
 
 pub struct FactionTheaterManagerStorage {
     pub rows: Vec<FactionTheaterManagerRow>
+    /// The icon of each faction once, and the names of the theatres.
     pub icons: Vec<u8>
     pub names: Vec<u8>
     pub countries: Vec<u32>
     pub regions: Vec<u32>
     pub hidden: Vec<u32>
 }
-
-@derive(Eq)
-pub struct FactionTheaterManagerWalk {
-    pub outcome: engine.memory.Outcome
-    pub icons_len: u64
-    pub names_len: u64
-    pub countries_len: u64
-    pub regions_len: u64
-    pub hidden_len: u64
-    pub required_rows: u64
-    pub required_icons: u64
-    pub required_names: u64
-    pub required_countries: u64
-    pub required_regions: u64
-    pub required_hidden: u64
+pub fn FactionTheaterManagerStorage.new() -> FactionTheaterManagerStorage { FactionTheaterManagerStorage { rows: [], icons: [], names: [], countries: [], regions: [], hidden: [] } }
+pub fn FactionTheaterManagerStorage.clear(mut storage: FactionTheaterManagerStorage) {
+    storage.rows.clear()
+    storage.icons.clear()
+    storage.names.clear()
+    storage.countries.clear()
+    storage.regions.clear()
+    storage.hidden.clear()
 }
 
-pub fn FactionTheaterManager.count(game_state: u64) -> FactionTheaterManagerWalk needs { engine.memory.Game } { sys.missing() }
-pub fn FactionTheaterManager.walk(game_state: u64, mut storage: FactionTheaterManagerStorage) -> FactionTheaterManagerWalk needs { engine.memory.Game } { sys.missing() }
+/// Reads the theatres of all factions, in place of what was there.
+pub fn FactionTheaterManager.walk(game_state: u64, mut storage: FactionTheaterManagerStorage) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    storage.clear()
+    let factions = engine.country.FactionSystem.roster(game_state)?
+    for index in 0..factions.count {
+        let (faction, id) = engine.country.FactionSystem.faction(factions, index)?
+        let theatres = faction_theatres(faction)?
+        if theatres.count == 0 { continue }
+        let described = try engine.memory.TextAt.read(faction.wrapping_add(FACTION_ICON))
+        let icon = some(described.ok(), "faction icon string unreadable or invalid")?
+        let icon_start = storage.icons.len()
+        for ordinal in 0..theatres.count {
+            let at = some(theatres.element(ordinal, FACTION_THEATER_STRIDE), "faction theatre unreadable")?
+            let entry: [u8; 168] = [0; 168]
+            if !engine.memory.read_bytes(at, mut entry) { fail engine.memory.Refused { why: "faction theatre unreadable" } }
+            let header: [u8; 32] = [0; 32]
+            sys.bytes.copy(mut header, entry[..32])
+            let named = try engine.memory.TextAt.from_header(at, header)
+            let name = some(named.ok(), "faction theatre name unreadable or invalid")?
+            let countries = theater_numbers(entry, FACTION_THEATER_COUNTRIES)?
+            let areas = theater_numbers(entry, FACTION_THEATER_AREAS)?
+            let hidden = theater_numbers(entry, FACTION_THEATER_HIDDEN)?
+            if ordinal == 0 && (try icon.push_onto(mut storage.icons)).is_err() { fail engine.memory.Refused { why: "faction icon bytes unreadable" } }
+            let name_start = storage.names.len()
+            if (try name.push_onto(mut storage.names)).is_err() { fail engine.memory.Refused { why: "faction theatre name bytes unreadable" } }
+            let countries_start = storage.countries.len()
+            countries.push_numbers(mut storage.countries, "faction theatre countries unreadable")?
+            let regions_start = storage.regions.len()
+            areas.push_numbers(mut storage.regions, "faction theatre regions unreadable")?
+            let hidden_start = storage.hidden.len()
+            hidden.push_numbers(mut storage.hidden, "faction theatre hidden tags unreadable")?
+            storage.rows.push(FactionTheaterManagerRow {
+                faction: id
+                ordinal
+                icon_start
+                icon_len: icon.length
+                name_start
+                name_len: name.length
+                owner: std.bytes.load_u32_le(entry, FACTION_THEATER_COUNTRY)
+                commander: std.bytes.load_u64_le(entry, FACTION_THEATER_COMMANDER)
+                countries_start
+                countries_len: countries.count.to_u64()
+                regions_start
+                regions_len: areas.count.to_u64()
+                country_count: countries.count
+                hidden_start
+                hidden_len: hidden.count.to_u64()
+            })
+        }
+    }
+}
+priv fn theater_numbers(entry: [u8], from: u64) -> engine.memory.List fails { engine.memory.Refused } { some(engine.memory.List.from_header(entry[from..from + 16], 4), "faction theatre array header invalid")? }
+
+/// The list of a faction's theatres.
+priv fn faction_theatres(faction: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(faction.wrapping_add(FACTION_THEATER_MANAGER), mut header) { fail engine.memory.Refused { why: "faction theatre manager unreadable" } }
+    if std.bytes.load_u64_le(header, 0) != site(FactionTheaterManager.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "faction theatre manager vtable mismatch" } }
+    if std.bytes.load_u64_le(header, FACTION_THEATER_OWNER) != faction { fail engine.memory.Refused { why: "faction theatre manager owner differs from faction" } }
+    some(engine.memory.List.from_header(header[FACTION_THEATERS..FACTION_THEATERS + 16], FACTION_THEATER_STRIDE), "faction theatre array header invalid")?
+}

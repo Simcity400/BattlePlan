@@ -1,0 +1,137 @@
+namespace engine.air
+
+priv const ACE_ROSTER: u64 = 0x40_0000
+priv const ACES: [u64; 2] = [0x41_0000, 0x42_0000]
+priv const ACE_NAMES: [u64; 2] = [0xffff_ffff_0000_0008, 8]
+priv const LONG_NAME: u64 = 0x43_0000
+
+/// A text that lies in its own object.
+fn Made.short_text(mut made: Made, address: u64, text: str) {
+    made.zeros(address, 32)
+    made.put(address, std.bytes.of_str(text))
+    made.u64(address + 16, text.len())
+    made.u64(address + 24, 15)
+}
+fn Made.far_text(mut made: Made, address: u64, far: u64, bytes: [u8]) {
+    made.u64(address, far)
+    made.u64(address + 16, bytes.len())
+    made.u64(address + 24, bytes.len() + 7)
+    made.put(far, bytes)
+    made.u8(far + bytes.len(), 0)
+}
+
+/// A country with a living ace and a dead one whose name is long.
+priv fn ace_game() -> Made {
+    let made = Made.new()
+    made.countries(2, 1)
+    let country = country_at(1)
+    made.list(country + engine.country.Country.ACES.offset, ACE_ROSTER, 2)
+    for i in 0..2u64 {
+        let ace = ACES[i]
+        made.u64(ACE_ROSTER + i * 8, ace)
+        made.table(ace, engine.parts.Ace.VTABLE_RVA)
+        made.u64(ace + engine.parts.Ace.REFERENCE.offset, ACE_NAMES[i])
+        made.u32(ace + engine.parts.Ace.AIRCRAFT_TYPE_MASK.offset, 0xf123_4567)
+        made.u64(ace + engine.parts.Ace.OWNER_COUNTRY.offset, country)
+        made.u64(ace + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, 0xffff_ffff_0000_0038)
+        made.u8(ace + engine.parts.Ace.ALIVE.offset, if i == 0 { 1 } else { 0 })
+        made.u32(ace + engine.parts.Ace.KILL_TYPE.offset, std.u32.MAX)
+        made.u8(ace + engine.parts.Ace.HANDLED.offset, if i == 0 { 1 } else { 0 })
+        made.short_text(ace + engine.parts.Ace.NAME.offset, "J?")
+        made.u8(ace + engine.parts.Ace.NAME.offset + 1, 0xff)
+        made.short_text(ace + engine.parts.Ace.SURNAME.offset, "")
+        made.short_text(ace + engine.parts.Ace.CALLSIGN.offset, "One")
+    }
+    made.u64(ACES[1] + engine.parts.Ace.KILLER_ACE_REFERENCE.offset, std.u64.MAX)
+    made.u32(ACES[1] + engine.parts.Ace.KILLER_COUNTRY.offset, std.u32.MAX)
+    let long = Vec.filled(40, 0xfeu8)
+    made.far_text(ACES[1] + engine.parts.Ace.NAME.offset, LONG_NAME, long)
+    made
+}
+priv fn aces_of(made: Made) -> (Vec<AceRow>, Vec<u8>) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<AceRow> = []
+        let names: Vec<u8> = []
+        Ace.walk(GAME, mut rows, mut names)?
+        (rows, names)
+    }
+}
+priv fn text_at(names: Vec<u8>, span: engine.memory.Span) -> Vec<u8> { names[span.start..span.start + span.length].to_vec() }
+
+test "aces keep their whole reference, their killer and every byte of their names" {
+    let (rows, names) = aces_of(ace_game())?
+    assert rows.len() == 2 && names.len() == 48
+    let living = rows[0]
+    assert living.id == ACE_NAMES[0] && living.country == 1 && living.ordinal == 0 && living.aircraft_type_mask == 0xf123_4567
+    assert living.assigned_wing == 0xffff_ffff_0000_0038 && living.kill_type == std.u32.MAX && living.death.is_none() && living.presentation.is_none()
+    assert text_at(names, living.name) == [0x4au8, 0xff] && living.surname.length == 0
+    assert rows[1].handled == 0 && rows[1].death == Option.Some(AceDeath { killer_ace: std.u64.MAX, killer_country: std.u32.MAX })
+    assert text_at(names, rows[1].name) == Vec.filled(40, 0xfeu8)
+}
+
+test "an ace that is not sound refuses them all" {
+    for (address, words) in [
+        (ACES[1] + engine.parts.Ace.KILLER_ACE_REFERENCE.offset, "dead ace killer fields unreadable")
+        (LONG_NAME + 3, "ace name bytes or terminator unreadable or invalid")
+        (ACES[1] + engine.parts.Ace.NAME.offset + 16, "ace fields unreadable")
+        (ACE_ROSTER + 8, "ace roster pointer unreadable or null")
+    ] {
+        let made = ace_game()
+        made.forget(address)
+        assert why(try aces_of(made)) == words
+    }
+    for (address, value, width, words) in [
+        (ACES[0], 0u64, 8u64, "ace vtable unreadable or mismatch")
+        (ACES[0] + engine.parts.Ace.OWNER_COUNTRY.offset, 0, 8, "ace owner differs from roster country")
+        (ACES[0] + engine.parts.Ace.REFERENCE.offset, 0, 8, "non-null ace has null reference")
+        (ACES[0] + engine.parts.Ace.ALIVE.offset, 2, 1, "ace alive or handled flag invalid")
+        (ACES[0] + engine.parts.Ace.HANDLED.offset, 2, 1, "ace alive or handled flag invalid")
+        (LONG_NAME + 40, 1, 1, "ace name bytes or terminator unreadable or invalid")
+    ] {
+        let made = ace_game()
+        made.word(address, value, width)
+        assert why(try aces_of(made)) == words
+    }
+}
+
+test "an ace that is listed twice comes twice, and one that is nobody refuses them all" {
+    let made = ace_game()
+    made.list(country_at(1) + engine.country.Country.ACES.offset, 0, 0)
+    assert aces_of(made)?.0.len() == 0
+    let twice = ace_game()
+    twice.u64(ACE_ROSTER + 8, ACES[0])
+    let (rows, _) = aces_of(twice)?
+    assert rows.len() == 2 && rows[0].id == rows[1].id && rows[1].ordinal == 1
+    twice.u64(ACE_ROSTER + 8, 0)
+    assert why(try aces_of(twice)) == "ace roster pointer unreadable or null"
+}
+
+test "an ace is shown with the name of its kind and the portrait that its country keeps for it" {
+    let kind: u64 = 0x44_0000
+    let gui: u64 = 0x45_0000
+    let pools: u64 = 0x46_0000
+    let texts: u64 = 0x47_0000
+    let made = ace_game()
+    made.list(country_at(1) + engine.country.Country.ACES.offset, ACE_ROSTER, 1)
+    made.u8(ACES[0] + engine.parts.Ace.PORTRAIT_GENDER.offset, 7)
+    made.i32(ACES[0] + Ace.PORTRAIT_POOL_INDEX.offset, 3)
+    made.u64(ACES[0] + engine.parts.Ace.TYPE_DEFINITION.offset, kind)
+    made.short_text(kind + engine.parts.Ace.TYPE_NAME.offset, "custommod_type")
+    made.u64(BASE + engine.parts.Gui.SINGLETON_RVA.at, gui)
+    made.table(gui, engine.parts.GameGui.VTABLE_RVA)
+    made.list(gui + engine.parts.Ace.GUI_FEMALE_PORTRAIT_POOLS.offset, pools, 2)
+    made.list(pools + engine.memory.List.STRIDE, texts, 2)
+    made.short_text(texts, "GFX_other_ace")
+    made.short_text(texts + engine.memory.Text.STRIDE, "GFX_stale_ace")
+    let (rows, names) = aces_of(made)?
+    let .Some(shown) = rows[0].presentation else { assert false; return }
+    let .Some(portrait) = shown.portrait else { assert false; return }
+    assert shown.gender == 7 && shown.pool_index == 3 && names.len() == 5 + 14 + 13
+    assert text_at(names, shown.definition ?? engine.memory.Span { start: 0, length: 0 }) == std.bytes.of_str("custommod_type")
+    // The third of two portraits is the second.
+    assert text_at(names, portrait.cached ?? engine.memory.Span { start: 0, length: 0 }) == std.bytes.of_str("GFX_stale_ace")
+    assert portrait.culture.is_none() && portrait.fallback.is_none()
+    made.forget(kind + engine.parts.Ace.TYPE_NAME.offset + 16)
+    let (bare, _) = aces_of(made)?
+    assert bare.len() == 1 && bare[0].presentation.is_none() && bare[0].id == ACE_NAMES[0]
+}

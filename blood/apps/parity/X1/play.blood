@@ -207,14 +207,25 @@ priv fn Made.render(mut made: Made, card: wgpu.Card, plan: RenderPlan) needs { w
     made.renders.push(card.new_render_pipeline(ask)?)
 }
 
-priv fn Made.fill(mut made: Made, card: wgpu.Card, case: Case, shaders: Vec<str>) needs { wgpu.Gpu } fails { Unknown, wgpu.CardFault } {
+/// A shader as the sheet has it, or finished SPIR-V of the same.
+pub enum Code {
+    Wgsl(str)
+    Spirv(Vec<u8>)
+}
+
+priv fn Made.fill(mut made: Made, card: wgpu.Card, case: Case, shaders: Vec<Code>) needs { wgpu.Gpu } fails { Unknown, wgpu.CardFault } {
     for plan in case.buffers { made.buffer(card, plan)? }
     for plan in case.textures { made.texture(card, plan)? }
     for plan in case.views { made.view(card, plan)? }
     for plan in case.samplers { made.sampler(card, plan)? }
     for plan in case.layouts { made.layout(card, plan)? }
     for plan in case.groups { made.group(card, plan)? }
-    for at in case.modules { made.modules.push(card.new_wgsl("", shaders[at])?) }
+    for at in case.modules {
+        made.modules.push(match shaders[at] {
+            .Wgsl(text) => card.new_wgsl("", text)?
+            .Spirv(words) => card.new_spirv("", words)?
+        })
+    }
     for plan in case.renders { made.render(card, plan)? }
     for plan in case.computes {
         let layout = made.pipeline_layout(card, plan.layouts)?
@@ -316,7 +327,7 @@ priv fn Made.steps(made: Made, mut encoder: wgpu.Encoder, case: Case) needs { wg
     for step in case.steps { made.step(mut encoder, step)? }
 }
 
-pub fn run_case(mut card: wgpu.Card, case: Case, shaders: Vec<str>) -> Vec<u8> needs { wgpu.Gpu } fails { Unknown, wgpu.CardFault } {
+pub fn run_case(mut card: wgpu.Card, case: Case, shaders: Vec<Code>) -> Vec<u8> needs { wgpu.Gpu } fails { Unknown, wgpu.CardFault } {
     let made = Made {}
     defer Made.release(move made)
     made.fill(card, case, shaders)?

@@ -167,14 +167,14 @@ const SPIRV_MAGIC: u32 = 0x0723_0203
 /// `OpEntryPoint`.
 const ENTRY_POINT: u32 = 15
 
-/// `words` are SPIR-V as bytes, little-endian. With Vulkan the driver gets them as they are and nobody looks for mistakes
-/// in them, so they have to come from a compiler; DirectX gets them translated.
+/// `words` are SPIR-V as bytes, little-endian. A card with `Feature.OWN_SPIRV` hands them to the driver as they are: nobody looks
+/// for mistakes in them then, so they have to come from a compiler. Elsewhere they are translated.
 pub fn Card.new_spirv(card: Card, label: str, words: [u8]) -> ShaderModule needs { Gpu } fails { CardFault } {
     if words.len() % 4 != 0 { fail CardFault { why: "SPIR-V of $label is cut inside a word" } }
     let held = [std.bytes.load_u32_le(words, i * 4) for i in 0..words.len() / 4]
-    if card.translates { return card.new_translated(label, held)? }
     let entries = entry_points(held)
-    if entries.is_empty() { fail CardFault { why: "In Device::create_shader_module, label = '$label'\n  These bytes are no SPIR-V" } }
+    if entries.is_empty() { fail CardFault { why: "SPIR-V of $label does not hold together" } }
+    if !card.has(Feature.OWN_SPIRV) { return card.new_translated(label, held)? }
     card.new_shader(card.device.create_shader_module_passthrough(bgpu_types.CreateShaderModuleDescriptorPassthrough { label: label.clone(), entry_points: move entries, spirv: .Some(move held) }))?
 }
 

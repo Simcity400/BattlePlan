@@ -3,4 +3,13 @@ namespace engine.world
 @derive(Copy)
 pub struct GameDate {}
 
-pub fn GameDate.read_raw(address: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The hour of the date at an address.
+pub fn GameDate.read_raw(address: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let primary = site(engine.parts.GameDate.VTABLE_RVA, "game date vtable withheld")?
+    let persistent = site(engine.parts.GameDate.PERSISTENT_VTABLE_RVA, "game date vtable withheld")?
+    let date = engine.memory.Object<engine.parts.GameDate> { address }
+    if engine.memory.read<u64>(address) != .Some(primary) || engine.memory.read<u64>(date.address_of(engine.parts.GameDate.PERSISTENT_BASE)) != .Some(persistent) {
+        fail engine.memory.Refused { why: "game date vtable mismatch or unreadable" }
+    }
+    some(engine.memory.read<i32>(date.address_of(engine.parts.GameDate.DATE_BASE)), "game date raw hour unreadable")?
+}

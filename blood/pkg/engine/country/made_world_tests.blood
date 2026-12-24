@@ -1,0 +1,99 @@
+/// Made memory for the tests of this folder: bytes from an address on, written by address, with holes that cannot be
+/// read.
+namespace engine.country
+
+pub struct Made { base: u64, bytes: Vec<u8>, more: Vec<engine.memory.Stretch>, holes: Vec<(u64, u64)> }
+
+pub fn Made.new(base: u64, length: u64) -> Made { Made { base, bytes: Vec.zeroed_u8(length), more: [], holes: [] } }
+pub fn Made.put(mut made: Made, address: u64, bytes: [u8]) { sys.bytes.copy(mut made.bytes[address - made.base..address - made.base + bytes.len()], bytes) }
+pub fn Made.put_8(mut made: Made, address: u64, value: u8) { made.bytes[address - made.base] = value }
+pub fn Made.put_32(mut made: Made, address: u64, value: u32) { made.bytes.put_u32_le(address - made.base, value) }
+pub fn Made.put_i32(mut made: Made, address: u64, value: i32) { made.put_32(address, value.to_u32()) }
+pub fn Made.put_64(mut made: Made, address: u64, value: u64) { made.bytes.put_u64_le(address - made.base, value) }
+pub fn Made.put_i64(mut made: Made, address: u64, value: i64) { made.put_64(address, value.to_u64()) }
+pub fn Made.get_64(made: Made, address: u64) -> u64 { std.bytes.load_u64_le(made.bytes, address - made.base) }
+/// The method table of a class at the start of its object. The program lies at address 0.
+pub fn Made.put_table(mut made: Made, address: u64, table: exe.Rva) { made.put_64(address, table.at) }
+pub fn Made.put_list(mut made: Made, address: u64, data: u64, count: u32) {
+    made.put_64(address, data)
+    made.put_32(address + 8, count)
+    made.put_32(address + 12, count)
+}
+/// A text of up to 15 bytes.
+pub fn Made.put_text(mut made: Made, address: u64, text: [u8]) {
+    made.put(address, text)
+    made.put_64(address + 16, text.len())
+    made.put_64(address + 24, 15)
+}
+/// More bytes at the end, at a multiple of 16.
+pub fn Made.alloc(mut made: Made, length: u64) -> u64 {
+    let address = (made.base + made.bytes.len() + 15) & ~15u64
+    made.bytes.resize_u8(address + length - made.base, 0)
+    address
+}
+/// Another stretch, somewhere else.
+pub fn Made.put_elsewhere(mut made: Made, address: u64, value: u64) {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(value)
+    made.more.push(engine.memory.Stretch { address, bytes })
+}
+pub fn Made.without(made: Made, address: u64, length: u64) -> Made {
+    let holed = made.clone()
+    holed.holes.push((address, length))
+    holed
+}
+/// The first bytes alone.
+pub fn Made.until(made: Made, address: u64) -> Made {
+    let cut = made.clone()
+    cut.bytes.truncate(address - made.base)
+    cut
+}
+pub fn Made.with_64(made: Made, address: u64, value: u64) -> Made {
+    let changed = made.clone()
+    changed.put_64(address, value)
+    changed
+}
+pub fn Made.with_32(made: Made, address: u64, value: u32) -> Made {
+    let changed = made.clone()
+    changed.put_32(address, value)
+    changed
+}
+
+pub fn Made.image(made: Made) -> engine.memory.Image {
+    let holes = made.holes.clone()
+    holes.sort_by { a, b => a.0.cmp(b.0) }
+    let stretches = made.more.clone()
+    let from = made.base
+    for (address, length) in holes {
+        if address > from { stretches.push(engine.memory.Stretch { address: from, bytes: made.bytes[from - made.base..address - made.base].to_vec() }) }
+        from = address + length
+    }
+    if from < made.base + made.bytes.len() { stretches.push(engine.memory.Stretch { address: from, bytes: made.bytes[from - made.base..].to_vec() }) }
+    engine.memory.Image.new(stretches)
+}
+
+/// A game with countries, each with its own slot and number, and room for more.
+pub struct World { pub made: Made, objects: u64, object_size: u64 }
+pub const World.GAME_STATE: u64 = 0x10_0000
+
+pub fn World.new(countries: u32, object_size: u64) -> World {
+    let slots = countries.to_u64() + 1
+    let table = World.GAME_STATE + 0x1000
+    let links = table + slots * 8
+    let objects = (links + slots * 4 + 15) & ~15u64
+    let world = World { made: Made.new(World.GAME_STATE, objects + slots * object_size - World.GAME_STATE), objects, object_size }
+    world.made.put_list(World.GAME_STATE + engine.world.GameState.COUNTRIES.offset, table, slots.to_u32())
+    world.made.put_list(World.GAME_STATE + engine.world.GameState.COUNTRY_LINKS.offset, links, slots.to_u32())
+    for slot in 1..slots {
+        let at = world.object(slot)
+        world.made.put_64(table + slot * 8, at)
+        world.made.put_32(links + slot * 4, slot.to_u32())
+        world.made.put_table(at, Country.VTABLE_RVA)
+        world.made.put_32(at + Country.ID.offset, slot.to_u32())
+    }
+    world
+}
+pub fn World.object(world: World, slot: u64) -> u64 { world.objects + slot * world.object_size }
+
+/// What a refused reader said, or nothing.
+pub fn why<T>(result: Result<T, engine.memory.Refused>) -> str { if result is .Err(refusal) { refusal.why.clone() } else { "" } }

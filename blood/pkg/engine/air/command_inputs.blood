@@ -1,25 +1,120 @@
+/// The orders that players give, `CCommand`: who gave one, and whether a country is played by a person.
 namespace engine.air
 
 @derive(Copy)
 pub struct CommandInputs {}
 
-pub const CommandInputs.REMOVED_PLAYER_KEY: engine.memory.Field<CommandInputs, i32> = engine.memory.Field { offset: 0x2c }
+/// A place in the game that a hook watches, and the lengths of its instructions.
+pub struct CommandInputsSite { pub rva: exe.Rva, pub spans: Vec<u64> }
+pub fn CommandInputs.sites() -> Vec<CommandInputsSite> {
+    [
+        CommandInputsSite { rva: exe.Rva { at: 0x022c_64a4 }, spans: [5] }
+        CommandInputsSite { rva: exe.Rva { at: 0x022c_6d07 }, spans: [6] }
+        CommandInputsSite { rva: exe.Rva { at: 0x022c_4847 }, spans: [6] }
+        CommandInputsSite { rva: exe.Rva { at: 0x00e4_8dd9 }, spans: [7] }
+        CommandInputsSite { rva: exe.Rva { at: 0x00e4_79c2 }, spans: [10] }
+        CommandInputsSite { rva: exe.Rva { at: 0x00e4_ae94 }, spans: [7, 6] }
+        CommandInputsSite { rva: exe.Rva { at: 0x00e4_b6a6 }, spans: [5] }
+        CommandInputsSite { rva: exe.Rva { at: 0x00e4_cac5 }, spans: [7] }
+        CommandInputsSite { rva: exe.Rva { at: 0x00e4_e17d }, spans: [6] }
+        CommandInputsSite { rva: exe.Rva { at: 0x00e4_e643 }, spans: [7] }
+    ]
+}
+
+/// The session's state, and the player that it removes.
 pub const CommandInputs.SESSION_STATE: engine.memory.Field<CommandInputs, i32> = engine.memory.Field { offset: 0x30 }
-pub fn CommandInputs.sites() -> [CommandInputsSite; 10] { sys.missing() }
+pub const CommandInputs.REMOVED_PLAYER_KEY: engine.memory.Field<CommandInputs, i32> = engine.memory.Field { offset: 0x2c }
+/// Whether the game itself plays the people's countries.
+priv const HUMAN_COUNTRY_AUTOMATION_RVA: exe.Rva = exe.Rva { at: 0x033d_daa9 }
+
+priv const NO_PAUSE: str = "command pause state unreadable"
+
+/// Whether this build of the game lets us see if it is paused.
+pub fn CommandInputs.idler_sites() needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    exe.sites.require([engine.parts.InGameIdler.SINGLETON_A_RVA, engine.parts.InGameIdler.VTABLE_RVA]) catch { withheld => fail engine.memory.Refused { why: "$withheld" } }
+}
+
+/// The object that runs a game under way, or `.None` in the main menu.
+pub fn CommandInputs.in_game_idler() -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot = site(engine.parts.InGameIdler.SINGLETON_A_RVA, NO_PAUSE)?
+    let table = site(engine.parts.InGameIdler.VTABLE_RVA, NO_PAUSE)?
+    let idler = engine.memory.read<u64>(slot) ?? 0
+    if idler == 0 || engine.memory.read<u64>(idler) != .Some(table) { return .None }
+    .Some(idler)
+}
+pub fn CommandInputs.idler_paused(idler: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object: engine.memory.Object<engine.parts.InGameIdler> = engine.memory.Object { address: idler }
+    let flag: u8 = field(object, engine.parts.InGameIdler.PAUSED, NO_PAUSE)?
+    if flag > 1 { return refused(NO_PAUSE)? }
+    flag == 1
+}
+pub fn CommandInputs.paused() -> Option<bool> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(idler) = CommandInputs.in_game_idler()? else { return .None }
+    .Some(CommandInputs.idler_paused(idler)?)
+}
+
+/// The tag of a country, `.None` for nobody's.
+pub fn CommandInputs.country_tag(game_state: u64, country: u32) -> Option<engine.memory.TextAt> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if country == 0 { return .None }
+    let found = engine.country.CountryReader.new(game_state)?.resolve(country)?
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let tags = list_of(state, engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE, "command country tags unreadable")?
+    .Some(engine.memory.TextAt.read(need(tags.element(found.id, engine.memory.Text.STRIDE), "command country tag absent")?)?)
+}
+
+/// Whether the player who gave the order plays the country that it is for.
+pub fn CommandInputs.manual_country(game_state: u64, command_country: u32, actor_country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "human-country automation mode unreadable"
+    if need(engine.memory.read<u8>(site(HUMAN_COUNTRY_AUTOMATION_RVA, unreadable)?), unreadable)? != 0 { return false }
+    if command_country == 0 || actor_country == 0 { return false }
+    if command_country == actor_country { return true }
+    let countries = engine.country.CountryReader.new(game_state)?
+    countries.resolve(command_country)?.canonical_slot == countries.resolve(actor_country)?.canonical_slot
+}
 
 @derive(Copy)
 pub struct CommandInputsHeader { pub vtable: u64, pub player: i32, pub sequence: u32 }
+pub fn CommandInputs.header(command: u64) -> CommandInputsHeader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 36] = [0; 36]
+    if !engine.memory.read_bytes(command, mut bytes) { return refused("command envelope unreadable")? }
+    CommandInputsHeader { vtable: std.bytes.load_u64_le(bytes, 0), player: std.bytes.load_i32_le(bytes, 12), sequence: std.bytes.load_u32_le(bytes, 28) }
+}
 
+/// A person in the session. The name is missing when it is the name of an account.
 pub struct CommandInputsPlayer { pub key: i32, pub country: u32, pub name: Option<engine.memory.TextAt> }
+pub fn CommandInputs.player_at(pointer: u64) -> CommandInputsPlayer needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let person: engine.memory.Object<engine.equipment.Human> = engine.memory.Object { address: pointer }
+    let mismatch = "player identity mismatch"
+    expect_table(person, engine.equipment.Human.VTABLE_RVA, mismatch, mismatch)?
+    let key = person.expect(engine.equipment.Human.PLAYER_KEY, "player key unreadable")?
+    let country = person.expect(engine.equipment.Human.COUNTRY_TAG, "player country unreadable")?
+    let name: Option<engine.memory.TextAt> = .None
+    if !engine.equipment.Human.name_is_account(pointer)? { name = .Some(engine.memory.TextAt.read(person.address_of(engine.equipment.Human.NAME))?) }
+    CommandInputsPlayer { key, country, name }
+}
 
-pub struct CommandInputsSite { pub rva: exe.Rva, pub spans: Vec<u64> }
-
-pub fn CommandInputs.autonomous(state: u64, raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CommandInputs.country_tag(state: u64, country: u32) -> Option<engine.memory.TextAt> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CommandInputs.header(command: u64) -> CommandInputsHeader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CommandInputs.idler_paused(idler: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CommandInputs.idler_sites() needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
-pub fn CommandInputs.in_game_idler() -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CommandInputs.manual_country(state: u64, command_country: u32, actor_country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CommandInputs.paused() -> Option<bool> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CommandInputs.player_at(pointer: u64) -> CommandInputsPlayer needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Whether the game plays a country, given by its number.
+pub fn CommandInputs.autonomous(game_state: u64, raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let slot = if raw == 0 { 0u32 } else { countries.resolve(raw)?.canonical_slot }
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let counts = list_of(state, engine.world.GameState.HUMAN_STATUS, 1, "command human control header invalid")?
+    if slot < counts.count {
+        let people = need(engine.memory.read<i8>(need(counts.element(slot, 1), "command control slot overflow")?), "command human control unreadable")?
+        if people < 0 { return refused("command human controller count negative")? }
+        let flags = list_of(state, engine.world.GameState.AUTONOMOUS_STATUS, 1, "command autonomous control header invalid")?
+        let unreadable = "command autonomous control unreadable"
+        let flag = need(engine.memory.read<u8>(need(flags.element(slot, 1), unreadable)?), unreadable)?
+        return flag != 0 && people == 0
+    }
+    let players = list_of(state, engine.world.GameState.PLAYER_RECORDS, engine.equipment.Human.STRIDE, "command fallback roster unreadable")?
+    let mismatch = "command fallback player identity mismatch"
+    for index in 0..players.count {
+        let person: engine.memory.Object<engine.equipment.Human> = engine.memory.Object { address: need(players.element(index, engine.equipment.Human.STRIDE), "command fallback player overflow")? }
+        expect_table(person, engine.equipment.Human.VTABLE_RVA, mismatch, mismatch)?
+        let country = person.expect(engine.equipment.Human.COUNTRY_TAG, "command fallback country unreadable")?
+        if country == raw { return false }
+        if country != 0 && raw != 0 && countries.resolve(country)?.canonical_slot == slot { return false }
+    }
+    true
+}

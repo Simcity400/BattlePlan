@@ -19,14 +19,13 @@ pub const Feature.PIPELINE_CACHE: u32 = 0x0003_002B
 /// Only of a card that was asked to be `timed`, and it needs both.
 pub const Feature.TIMES: u32 = 0x09
 pub const Feature.TIMES_BETWEEN_PASSES: u32 = 0x0003_0024
-/// Finished SPIR-V goes to the driver as it is.
-pub const Feature.OWN_SPIRV: u32 = 0x0003_0033
+/// Finished SPIR-V goes to the driver as it is. Only Vulkan has it.
+pub const Feature.OWN_SPIRV: u32 = 0x0003_0036
 
-const WANTED: [(u32, bgpu_types.Features); 7] = [
+const WANTED: [(u32, bgpu_types.Features); 6] = [
     (Feature.TEXTURE_COMPRESSION_BC, bgpu_types.Features.TEXTURE_COMPRESSION_BC), (Feature.FLOAT32_FILTERABLE, bgpu_types.Features.FLOAT32_FILTERABLE)
     (Feature.DUAL_SOURCE_BLENDING, bgpu_types.Features.DUAL_SOURCE_BLENDING), (Feature.ADAPTER_FORMATS, bgpu_types.Features.TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
     (Feature.CLAMP_TO_BORDER, bgpu_types.Features.ADDRESS_MODE_CLAMP_TO_BORDER), (Feature.PIPELINE_CACHE, bgpu_types.Features.PIPELINE_CACHE)
-    (Feature.OWN_SPIRV, bgpu_types.Features.PASSTHROUGH_SHADERS)
 ]
 const FOR_TIMES: [(u32, bgpu_types.Features); 2] = [
     (Feature.TIMES, bgpu_types.Features.TIMESTAMP_QUERY), (Feature.TIMES_BETWEEN_PASSES, bgpu_types.Features.TIMESTAMP_QUERY_INSIDE_ENCODERS)
@@ -40,7 +39,6 @@ pub linear struct Card {
     /// What its objects say they belong to.
     priv number: u32
     /// Shaders in SPIR-V are read and written again, as DirectX needs them.
-    priv translates: bool
     pub about: About
     pub limits: Limits
     priv features: Vec<u32>
@@ -103,6 +101,7 @@ priv fn card_of(move found: Found, ask: CardAsk) -> (Card, Vec<bgpu_core.Surface
     errdefer bgpu_core.Adapter.close(move adapter)
     let (features, wanted): (Vec<u32>, bgpu_types.Features) = ([], bgpu_types.Features.empty())
     add_wanted(adapter, WANTED, mut features, mut wanted)
+    if ask.own_spirv && about.backend == .Vulkan { add_wanted(adapter, [(Feature.OWN_SPIRV, bgpu_types.Features.PASSTHROUGH_SHADERS)], mut features, mut wanted) }
     if ask.timed { add_wanted(adapter, FOR_TIMES, mut features, mut wanted) }
     let most = limits_of(adapter)
     let device = try {
@@ -112,9 +111,8 @@ priv fn card_of(move found: Found, ask: CardAsk) -> (Card, Vec<bgpu_core.Surface
     device.keep_uncaptured_errors(true)
     let store = store_of(device, features, [])?
     let limits = Limits { texture_side: most.max_texture_dimension_2d, buffer_bytes: most.max_buffer_size, storage_bytes: most.max_storage_buffer_binding_size }
-    let translates = ask.translated || about.backend != .Vulkan || !features.contains(Feature.OWN_SPIRV)
     let number = Cards.enter(device.share())
-    (move Card { instance: move instance, adapter: move adapter, device: move device, number, translates, about: move about, limits, features: move features, store }, move surfaces)
+    (move Card { instance: move instance, adapter: move adapter, device: move device, number, about: move about, limits, features: move features, store }, move surfaces)
 }
 
 pub fn Card.open(ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
@@ -157,6 +155,7 @@ pub fn Card.lacks(card: Card) -> Vec<str> {
     if !card.has(Feature.DUAL_SOURCE_BLENDING) {
         missing.push("the adapter lacks DUAL_SOURCE_BLENDING: compiled effects whose blend state reads the second source colour are not drawn on this device (a viewer hardware requirement, not missing replay data)")
     }
+    if !card.has(Feature.OWN_SPIRV) { missing.push("finished shaders are translated by the graphics library before the driver gets them: loading takes longer, and the pictures are the same") }
     missing
 }
 

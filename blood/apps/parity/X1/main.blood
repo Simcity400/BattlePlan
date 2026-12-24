@@ -1,4 +1,6 @@
 /// `x1 cases PLANS OUT`    runs every case of PLANS on the card: answers.txt and answers.bin as the oracle writes them.
+/// `x1 cases PLANS OUT SPIRV` the same with the finished shaders that the oracle left in the folder SPIRV. With OWN_SPIRV=0 the
+///                         library reads them and writes them anew, without it the driver gets them as they are.
 /// `x1 choose PLANS`       which of the cards of each choice would be taken.
 /// `x1 card`               which card is taken here and what it can do.
 /// `x1 cache PLANS OUT`    the driver's store of pipelines: new, filled, taken up again, and from damaged bytes.
@@ -17,7 +19,7 @@
 namespace x1
 
 priv fn ask() -> wgpu.CardAsk needs { std.sys.Env } {
-    wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF"))
+    wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF")) }
 }
 
 pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
@@ -25,13 +27,18 @@ pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sy
 priv fn sheet_of(path: str) -> Sheet needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Sheet>(std.sys.Fs.read_text(path)?)? }
 
 /// Runs every case. Nothing may be left on the card between two of them.
-priv fn cases(mut card: wgpu.Card, sheet: Sheet, out: str) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { Unknown, std.sys.IoError } {
+priv fn cases(mut card: wgpu.Card, sheet: Sheet, out: str, finished: Option<str>) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { Unknown, std.sys.IoError } {
     let (words, bytes): (str, Vec<u8>) = ("", [])
     let kept: u64 = 0
     let own = wgpu.held_objects()
+    let shaders: Vec<Code> = []
+    for at in 0..sheet.shaders.len() {
+        shaders.push(if finished is .Some(folder) { .Spirv(std.sys.Fs.read(std.path.join(folder, "$at.spv"))?) } else { .Wgsl(sheet.shaders[at].clone()) })
+    }
+    if finished is .Some(_) { say(if card.has(wgpu.Feature.OWN_SPIRV) { "NOTE the driver gets the shaders as they are" } else { "NOTE the library translates the shaders" })? }
     for case in sheet.cases {
         let refused = ""
-        let found: Vec<u8> = run_case(mut card, case, sheet.shaders) catch {
+        let found: Vec<u8> = run_case(mut card, case, shaders) catch {
             wgpu.CardFault { why, .. } => {
                 refused = why.clone()
                 []
@@ -118,7 +125,7 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, st
     defer wgpu.Card.close(move card)
     match args[0] {
         "card" => told(card)?
-        "cases" => return cases(mut card, sheet_of(args[1])?, args[2])?
+        "cases" => return cases(mut card, sheet_of(args[1])?, args[2], if args.len() > 3 { .Some(args[3].clone()) } else { .None })?
         "cache" => cache(mut card, sheet_of(args[1])?, args[2])?
         "kept" => kept(mut card, sheet_of(args[1])?, args[2])?
         "memory" => memory(card)?
@@ -145,7 +152,7 @@ priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < least(args) { return complain("x1 cases PLANS OUT | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | memory | window | lost | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | memory | window | lost | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
     try {
         provide { Windows, wgpu.Memory, std.Unsafe } { provide { wgpu.Driver } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } } }
     } catch {

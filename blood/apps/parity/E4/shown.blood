@@ -1,0 +1,838 @@
+/// Every row as text: the fields in their order, each behind a space, as the Rust reference program writes them.
+namespace parity_e4
+
+fn push_outcome(mut to: std.bytes.Bytes, outcome: engine.memory.Outcome) {
+    match outcome {
+        .Rows(rows) => to.push_str(" rows $rows")
+        .Partial { rows, unread } => to.push_str(" rows $rows unread $unread")
+        .Unavailable(why) => to.push_str(" refused '$why'")
+    }
+}
+
+fn push_country_row(mut to: std.bytes.Bytes, row: engine.country.CountryRow) {
+    if row.politics_witness is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" ${v1.0}")
+        if v1.1 is .Some(v2) {
+            to.push_str(" some")
+            to.push_str(" $v2")
+        } else { to.push_str(" none") }
+    } else { to.push_str(" none") }
+    to.push_str(" ${row.id}")
+    to.push_str(" ${row.canonical_slot}")
+    to.push_str(" [")
+    for v1 in row.tag {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    if row.political_power_raw is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    to.push_str(" ${row.command_power_raw}")
+    to.push_str(" ${row.stability_raw}")
+    to.push_str(" ${row.war_support_raw}")
+    if row.convoys_raw is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    to.push_str(" ${row.peace_conference_participant}")
+    to.push_str(" ${row.manpower_residual}")
+    if row.border_land_doctrine_level is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+}
+
+fn push_country_link_row(mut to: std.bytes.Bytes, row: engine.country.CountryLinkRow) {
+    to.push_str(" ${row.id}")
+    to.push_str(" ${row.canonical_slot}")
+}
+
+fn push_sent_volunteer_row(mut to: std.bytes.Bytes, row: engine.country.SentVolunteerRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.division}")
+}
+
+fn push_volunteer_host_row(mut to: std.bytes.Bytes, row: engine.country.VolunteerHostRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.position}")
+    to.push_str(" ${row.host}")
+    to.push_str(" ${row.deployed_divisions}")
+    if row.air_capacity_modifier is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+}
+
+fn push_civil_war_row(mut to: std.bytes.Bytes, row: engine.country.CivilWarRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.target}")
+}
+
+fn push_appearance_row(mut to: std.bytes.Bytes, row: engine.country.AppearanceRow) {
+    to.push_str(" ${row.country}")
+    push_list(mut to, row.subjects)
+    to.push_str(" [")
+    for v1 in row.rgba {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.ui_rgba {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.cosmetic_tag {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.name_tag {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.leader_ideology {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    if row.leader_character is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    to.push_str(" [")
+    for v1 in row.graphical_culture {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.graphical_culture_2d {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" ${row.overlord}")
+    if row.old_names is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            to.push_str(" [")
+            for v3 in v2 {
+                to.push_str(" $v3")
+            }
+            to.push_str(" ]")
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    to.push_str(" ${row.original_tag_reference}")
+    if row.original_tag is .Some(v1) {
+        to.push_str(" some")
+        push_relation_subject_name(mut to, v1)
+    } else { to.push_str(" none") }
+    if row.original_tag_failure is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" '${v1}'")
+    } else { to.push_str(" none") }
+}
+
+fn push_reserved_naming_row(mut to: std.bytes.Bytes, row: engine.country.ReservedNamingRow) {
+    push_relation_subject_name(mut to, row.tag)
+    push_relation_subject_name(mut to, row.name_tag)
+    push_relation_subject_name(mut to, row.cosmetic_tag)
+    push_relation_subject_name(mut to, row.leader_ideology)
+    if row.group is .Some(v1) {
+        to.push_str(" some")
+        push_relation_subject_name(mut to, v1)
+    } else { to.push_str(" none") }
+    to.push_str(" ${row.overlord}")
+    if row.autonomy is .Some(v1) {
+        to.push_str(" some")
+        push_relation_subject_name(mut to, v1)
+    } else { to.push_str(" none") }
+    to.push_str(" ${row.built}")
+    if row.original_tag is .Some(v1) {
+        to.push_str(" some")
+        push_relation_subject_name(mut to, v1)
+    } else { to.push_str(" none") }
+    if row.original_tag_failure is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" '${v1}'")
+    } else { to.push_str(" none") }
+    to.push_str(" ${row.original_tag_reference}")
+    to.push_str(" ${row.dynamic_tag_boundary}")
+    if row.owned_state_count is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.owned_state_count_failure is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" '${v1}'")
+    } else { to.push_str(" none") }
+    if row.faction is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.faction_failure is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" '${v1}'")
+    } else { to.push_str(" none") }
+}
+
+fn push_counter_inputs_row(mut to: std.bytes.Bytes, row: engine.country.CounterInputsRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.pride_of_the_fleet}")
+    to.push_str(" ${row.owned_state_count}")
+    to.push_str(" ${row.controlled_state_count}")
+    to.push_str(" ${row.first_division}")
+    if row.state_rosters is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            push_roster_span(mut to, v2)
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    if row.leader_rosters is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            push_roster_span(mut to, v2)
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    if row.sent_expeditionaries is .Some(v1) {
+        to.push_str(" some")
+        push_roster_span(mut to, v1)
+    } else { to.push_str(" none") }
+    if row.roster_reason is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" '${v1}'")
+    } else { to.push_str(" none") }
+    if row.neighbors is .Some(v1) {
+        to.push_str(" some")
+        push_roster_span(mut to, v1)
+    } else { to.push_str(" none") }
+    if row.mio_policies is .Some(v1) {
+        to.push_str(" some")
+        push_roster_span(mut to, v1)
+    } else { to.push_str(" none") }
+    if row.neighbor_reason is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" '${v1}'")
+    } else { to.push_str(" none") }
+    if row.policy_reason is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" '${v1}'")
+    } else { to.push_str(" none") }
+    if row.attack_modifiers is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            if v2 is .Some(v3) {
+                to.push_str(" some")
+                to.push_str(" $v3")
+            } else { to.push_str(" none") }
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    if row.movement_modifiers is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            if v2 is .Some(v3) {
+                to.push_str(" some")
+                to.push_str(" $v3")
+            } else { to.push_str(" none") }
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    if row.recruitment_modifiers is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            if v2 is .Some(v3) {
+                to.push_str(" some")
+                to.push_str(" $v3")
+            } else { to.push_str(" none") }
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    if row.air_modifiers is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            if v2 is .Some(v3) {
+                to.push_str(" some")
+                to.push_str(" $v3")
+            } else { to.push_str(" none") }
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    if row.air_combat_modifiers is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            if v2 is .Some(v3) {
+                to.push_str(" some")
+                to.push_str(" $v3")
+            } else { to.push_str(" none") }
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    if row.mines_effect_reduction is .Some(v1) {
+        to.push_str(" some")
+        if v1 is .Some(v2) {
+            to.push_str(" some")
+            to.push_str(" $v2")
+        } else { to.push_str(" none") }
+    } else { to.push_str(" none") }
+    if row.naval_detection is .Some(v1) {
+        to.push_str(" some")
+        if v1 is .Some(v2) {
+            to.push_str(" some")
+            to.push_str(" $v2")
+        } else { to.push_str(" none") }
+    } else { to.push_str(" none") }
+}
+
+fn push_reserved_capture(mut to: std.bytes.Bytes, row: engine.country.ReservedCapture) {
+    push_outcome(mut to, row.outcome)
+    match row.vector_count {
+        .Ok(v1) => {
+            to.push_str(" ok")
+            to.push_str(" $v1")
+        }
+        .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+    }
+    to.push_str(" ${row.reserved_required}")
+    to.push_str(if row.reserved_reached { " yes" } else { " no" })
+}
+
+fn push_country_intel_row(mut to: std.bytes.Bytes, row: engine.country.CountryIntelRow) {
+    to.push_str(" ${row.owner_country}")
+    to.push_str(" ${row.target_index}")
+    to.push_str(" ${row.army}")
+    to.push_str(" ${row.air}")
+    to.push_str(" ${row.civilian}")
+    to.push_str(" ${row.navy}")
+}
+
+fn push_country_manpower_row(mut to: std.bytes.Bytes, row: engine.country.CountryManpowerRow) {
+    if row.ratio is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.host is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.legitimacy is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.leaders is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.exile_pool is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.exile_cap is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+}
+
+fn push_capitulation_row(mut to: std.bytes.Bytes, row: engine.country.CapitulationRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.capitulated}")
+    to.push_str(" ${row.capitulated_hour}")
+    if row.war_goals is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    to.push_str(" ${row.war_goals_start}")
+}
+
+fn push_manpower_contribution(mut to: std.bytes.Bytes, row: engine.country.ManpowerContribution) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.value}")
+}
+
+fn push_advisor_row(mut to: std.bytes.Bytes, row: engine.country.AdvisorRow) {
+    to.push_str(" ${row.faction}")
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.token_start}")
+    to.push_str(" ${row.token_len}")
+}
+
+fn push_faction_row(mut to: std.bytes.Bytes, row: engine.country.FactionRow) {
+    to.push_str(" ${row.id}")
+    to.push_str(" ${row.name_start}")
+    to.push_str(" ${row.name_len}")
+    if row.template_token is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    to.push_str(" [")
+    for v1 in row.color {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" ${row.color_overridden}")
+}
+
+fn push_faction_name_walk(mut to: std.bytes.Bytes, row: engine.country.FactionNameWalk) {
+    push_outcome(mut to, row.outcome)
+    to.push_str(" ${row.bytes_len}")
+    to.push_str(" ${row.required_bytes}")
+}
+
+fn push_member_row(mut to: std.bytes.Bytes, row: engine.country.MemberRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.faction}")
+    to.push_str(" ${row.ordinal}")
+}
+
+fn push_faction_goal_status_goal(mut to: std.bytes.Bytes, row: engine.country.FactionGoalStatusGoal) {
+    to.push_str(" ${row.token}")
+    to.push_str(" ${row.status}")
+    to.push_str(" ${row.progress_raw}")
+    to.push_str(" ${row.date}")
+}
+
+fn push_faction_goal_status_snapshot(mut to: std.bytes.Bytes, row: engine.country.FactionGoalStatusSnapshot) {
+    if row.manifest is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    to.push_str(" [")
+    for v1 in row.goals {
+        push_faction_goal_status_goal(mut to, v1)
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.goal_addresses {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.active_sections {
+        to.push_str(" [")
+        for v2 in v1 {
+            to.push_str(" $v2")
+        }
+        to.push_str(" ]")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.completed {
+        if v1 is .Some(v2) {
+            to.push_str(" some")
+            to.push_str(" $v2")
+        } else { to.push_str(" none") }
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.cancelled {
+        if v1 is .Some(v2) {
+            to.push_str(" some")
+            to.push_str(" $v2")
+        } else { to.push_str(" none") }
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.extra_slots {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.term_dates {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+}
+
+fn push_faction_member_status_snapshot(mut to: std.bytes.Bytes, row: engine.country.FactionMemberStatusSnapshot) {
+    to.push_str(" ${row.country}")
+    to.push_str(" [")
+    for v1 in row.influence {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.power_projection {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" ${row.influence_share_raw}")
+    to.push_str(" ${row.power_projection_share_raw}")
+    to.push_str(" ${row.initiative_raw}")
+    to.push_str(" ${row.power_projection_rank}")
+    to.push_str(" ${row.contribution_raw}")
+    to.push_str(" [")
+    for v1 in row.contribution_gain {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+    to.push_str(" ${row.previous_war_score_raw}")
+    to.push_str(" [")
+    for v1 in row.upgrades {
+        push_faction_member_status_upgrade(mut to, v1)
+    }
+    to.push_str(" ]")
+    to.push_str(" [")
+    for v1 in row.completed_goals {
+        if v1 is .Some(v2) {
+            to.push_str(" some")
+            to.push_str(" $v2")
+        } else { to.push_str(" none") }
+    }
+    to.push_str(" ]")
+}
+
+fn push_relation_status_link_row(mut to: std.bytes.Bytes, row: engine.country.RelationStatusLinkRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.target}")
+    to.push_str(" ${row.links}")
+    if row.transport_subject is .Some(v1) {
+        to.push_str(" some")
+        match v1 {
+            .Ok(v2) => {
+                to.push_str(" ok")
+                push_transport_subject(mut to, v2)
+            }
+            .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+        }
+    } else { to.push_str(" none") }
+}
+
+fn push_war_row(mut to: std.bytes.Bytes, row: engine.country.WarRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.can_occupy_non_war}")
+    to.push_str(if row.enemies_read { " yes" } else { " no" })
+    to.push_str(" ${row.enemies_start}")
+    to.push_str(" ${row.enemies_len}")
+    if row.ordered is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" ${v1.0}")
+        to.push_str(" ${v1.1}")
+    } else { to.push_str(" none") }
+    if row.ordered_hour is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.ordered_failure is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" '${v1}'")
+    } else { to.push_str(" none") }
+}
+
+fn push_link_walk(mut to: std.bytes.Bytes, row: engine.country.LinkWalk) {
+    push_outcome(mut to, row.links)
+    push_outcome(mut to, row.wars)
+    to.push_str(" ${row.countries_len}")
+    to.push_str(" ${row.required_countries}")
+    to.push_str(" ${row.ordered_refusals}")
+}
+
+fn push_opinion_row(mut to: std.bytes.Bytes, row: engine.country.OpinionRow) {
+    to.push_str(" ${row.owner_country}")
+    to.push_str(" ${row.target_country}")
+    to.push_str(" ${row.opinion}")
+}
+
+fn push_tuple_row(mut to: std.bytes.Bytes, row: engine.country.TupleRow) {
+    to.push_str(" ${row.owner_country}")
+    to.push_str(" ${row.target_country}")
+    to.push_str(" ${row.type_id}")
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.first_country}")
+    to.push_str(" ${row.second_country}")
+    to.push_str(" ${row.start_hour}")
+    to.push_str(" ${row.end_hour}")
+    to.push_str(" ${row.cancel}")
+    to.push_str(" ${row.retired}")
+}
+
+fn push_relation_status_walk(mut to: std.bytes.Bytes, row: engine.country.RelationStatusWalk) {
+    push_outcome(mut to, row.opinions)
+    push_outcome(mut to, row.tuples)
+}
+
+fn push_co_belligerent_inputs(mut to: std.bytes.Bytes, row: engine.country.CoBelligerentInputs) {
+    match row.targets {
+        .Ok(v1) => {
+            to.push_str(" ok")
+            to.push_str(" $v1")
+        }
+        .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+    }
+    match row.zero_war {
+        .Ok(v1) => {
+            to.push_str(" ok")
+            to.push_str(" [")
+            for v3 in v1 {
+                to.push_str(" $v3")
+            }
+            to.push_str(" ]")
+        }
+        .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+    }
+    match row.zero_subject {
+        .Ok(v1) => {
+            to.push_str(" ok")
+            push_zero_subject_inputs(mut to, v1)
+        }
+        .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+    }
+}
+
+fn push_reverse_zero_visibility_capture(mut to: std.bytes.Bytes, row: engine.country.ReverseZeroVisibilityCapture) {
+    match row.value {
+        .Ok(v1) => {
+            to.push_str(" ok")
+            push_reverse_zero_visibility_inputs(mut to, v1)
+        }
+        .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+    }
+    to.push_str(" [")
+    for v1 in row.failures {
+        if v1 is .Some(v2) {
+            to.push_str(" some")
+            to.push_str(" '${v2}'")
+        } else { to.push_str(" none") }
+    }
+    to.push_str(" ]")
+}
+
+fn push_relation_subject_row(mut to: std.bytes.Bytes, row: engine.country.RelationSubjectRow) {
+    to.push_str(" ${row.overlord}")
+    to.push_str(" ${row.subject}")
+    to.push_str(" ${row.start_hour}")
+    to.push_str(" ${row.end_hour}")
+    to.push_str(" ${row.cancel}")
+    to.push_str(" ${row.autonomy_ratio}")
+    push_relation_subject_name(mut to, row.state)
+}
+
+fn push_relation_subject_name_walk(mut to: std.bytes.Bytes, row: engine.country.RelationSubjectNameWalk) {
+    push_outcome(mut to, row.outcome)
+    to.push_str(" ${row.bytes_len}")
+    to.push_str(" ${row.required_bytes}")
+}
+
+fn push_war_relation_row(mut to: std.bytes.Bytes, row: engine.country.WarRelationRow) {
+    to.push_str(" ${row.first_country}")
+    to.push_str(" ${row.second_country}")
+    to.push_str(" ${row.start_hour}")
+    to.push_str(" ${row.end_hour}")
+    to.push_str(" ${row.cancel}")
+    to.push_str(" ${row.first_casualties}")
+    to.push_str(" ${row.second_casualties}")
+    to.push_str(" ${row.first_unknown_casualties}")
+    to.push_str(" ${row.second_unknown_casualties}")
+    to.push_str(" ${row.first_was_instigator}")
+}
+
+fn push_war_relation_goals_relation_row(mut to: std.bytes.Bytes, row: engine.country.WarRelationGoalsRelationRow) {
+    to.push_str(" ${row.owner}")
+    to.push_str(" ${row.relation_ordinal}")
+    to.push_str(" ${row.side}")
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.handle}")
+    to.push_str(" ${row.resolved}")
+    to.push_str(" ${row.type_token}")
+    to.push_str(" ${row.actor}")
+    to.push_str(" ${row.recipient}")
+    to.push_str(" ${row.state_count}")
+    to.push_str(" ${row.first_state}")
+    to.push_str(" ${row.country_count}")
+    to.push_str(" ${row.first_country}")
+}
+
+fn push_war_relation_goals_inventory_goal(mut to: std.bytes.Bytes, row: engine.country.WarRelationGoalsInventoryGoal) {
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.handle}")
+    to.push_str(" ${row.actor}")
+    to.push_str(" ${row.recipient}")
+    to.push_str(" ${row.goal_type}")
+    to.push_str(" ${row.name_token}")
+    to.push_str(" ${row.expires}")
+}
+
+fn push_war_relation_goals_inventory_justification(mut to: std.bytes.Bytes, row: engine.country.WarRelationGoalsInventoryJustification) {
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.actor}")
+    to.push_str(" ${row.recipient}")
+    to.push_str(" ${row.goal_type}")
+    to.push_str(" ${row.total_cost}")
+    to.push_str(" ${row.daily_cost}")
+    to.push_str(" ${row.progress}")
+    to.push_str(" ${row.start}")
+    to.push_str(" ${row.end}")
+    to.push_str(" ${row.pay_upfront}")
+    to.push_str(" ${row.threat}")
+}
+
+fn push_war_relation_goals_inventory_target(mut to: std.bytes.Bytes, row: engine.country.WarRelationGoalsInventoryTarget) {
+    to.push_str(" ${row.kind}")
+    to.push_str(" ${row.goal}")
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.value}")
+}
+
+fn push_owned_row(mut to: std.bytes.Bytes, row: engine.country.OwnedRow) {
+    push_war_relation_overview_source(mut to, row.source)
+    to.push_str(" ${row.owner}")
+    to.push_str(" ${row.ordinal}")
+    to.push_str(" ${row.first_country}")
+    to.push_str(" ${row.second_country}")
+    to.push_str(" ${row.retired}")
+    to.push_str(" ${row.first_goal_count}")
+    to.push_str(" ${row.second_goal_count}")
+}
+
+fn push_war_relation_overview_country_row(mut to: std.bytes.Bytes, row: engine.country.WarRelationOverviewCountryRow) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.major}")
+    to.push_str(" ${row.divisions}")
+    to.push_str(" ${row.factories}")
+    to.push_str(" ${row.view_subject}")
+    to.push_str(" ${row.score_available}")
+}
+
+fn push_country_source(mut to: std.bytes.Bytes, row: engine.country.CountrySource) {
+    to.push_str(" ${row.country}")
+    to.push_str(" ${row.slot}")
+    to.push_str(" ${row.diplomacy}")
+}
+
+fn push_war_relation_participation_ledger(mut to: std.bytes.Bytes, row: engine.country.WarRelationParticipationLedger) {
+    push_scores(mut to, row.scores)
+    to.push_str(" [")
+    for v1 in row.captured_provinces {
+        to.push_str(" $v1")
+    }
+    to.push_str(" ]")
+}
+
+fn push_delivery_seed_work(mut to: std.bytes.Bytes, row: engine.country.DeliverySeedWork) {
+    to.push_str(" ${row.matrix_entries}")
+    to.push_str(" ${row.status_entries}")
+    to.push_str(" ${row.nonzero_histories}")
+}
+
+fn push_country(mut to: std.bytes.Bytes, row: engine.memory.Country) {
+    to.push_str(" ${row.pointer}")
+    to.push_str(" ${row.canonical_slot}")
+    to.push_str(" ${row.id}")
+}
+
+fn push_delivery_history(mut to: std.bytes.Bytes, row: game.values.war_participation.DeliveryHistory) {
+    to.push_str(" ${row.industry_sent}")
+    to.push_str(" ${row.fuel_sent}")
+    to.push_str(" ${row.industry_received}")
+    to.push_str(" ${row.fuel_received}")
+}
+
+fn push_list(mut to: std.bytes.Bytes, row: engine.memory.List) {
+    to.push_str(" ${row.data}")
+    to.push_str(" ${row.count}")
+}
+
+fn push_relation_subject_name(mut to: std.bytes.Bytes, row: engine.country.RelationSubjectName) {
+    to.push_str(" ${row.start}")
+    to.push_str(" ${row.len}")
+}
+
+fn push_roster_span(mut to: std.bytes.Bytes, row: engine.country.RosterSpan) {
+    to.push_str(" ${row.start}")
+    to.push_str(" ${row.count}")
+}
+
+fn push_faction_member_status_upgrade(mut to: std.bytes.Bytes, row: engine.country.FactionMemberStatusUpgrade) {
+    to.push_str(" ${row.group}")
+    to.push_str(" ${row.token}")
+}
+
+fn push_transport_subject(mut to: std.bytes.Bytes, row: engine.country.TransportSubject) {
+    to.push_str(" ${row.sample_hour}")
+    to.push_str(if row.complete_owner { " yes" } else { " no" })
+    if row.target_raw is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.subject is .Some(v1) {
+        to.push_str(" some")
+        push_zero_subject_inputs(mut to, v1)
+    } else { to.push_str(" none") }
+}
+
+fn push_zero_subject_inputs(mut to: std.bytes.Bytes, row: engine.country.ZeroSubjectInputs) {
+    if row.relation_type is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.parties is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            if v2 is .Some(v3) {
+                to.push_str(" some")
+                to.push_str(" $v3")
+            } else { to.push_str(" none") }
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+}
+
+fn push_reverse_zero_visibility_inputs(mut to: std.bytes.Bytes, row: engine.country.ReverseZeroVisibilityInputs) {
+    if row.target is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+    if row.war is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" [")
+        for v2 in v1 {
+            to.push_str(" $v2")
+        }
+        to.push_str(" ]")
+    } else { to.push_str(" none") }
+    if row.subject is .Some(v1) {
+        to.push_str(" some")
+        push_zero_subject_inputs(mut to, v1)
+    } else { to.push_str(" none") }
+    if row.military_access is .Some(v1) {
+        to.push_str(" some")
+        to.push_str(" $v1")
+    } else { to.push_str(" none") }
+}
+
+fn push_war_relation_overview_source(mut to: std.bytes.Bytes, row: engine.country.WarRelationOverviewSource) {
+    to.push_str(" ${row.relation}")
+    to.push_str(" ${row.diplomacy}")
+    to.push_str(" ${row.owner_slot}")
+    to.push_str(" ${row.first_slot}")
+    to.push_str(" ${row.second_slot}")
+}
+
+fn push_scores(mut to: std.bytes.Bytes, row: game.values.war_participation.Scores) {
+    to.push_str(" ${row.first}")
+    to.push_str(" ${row.second}")
+    to.push_str(" ${row.equipment_damage}")
+    to.push_str(" ${row.province_capture}")
+    to.push_str(" ${row.air_damage}")
+    to.push_str(" ${row.strategic_bombing}")
+    to.push_str(" ${row.sunk_ships}")
+    to.push_str(" ${row.sunk_convoys}")
+    to.push_str(" ${row.casualties}")
+    to.push_str(" ${row.unknown_casualties}")
+    to.push_str(" ${row.lend_lease_sent}")
+    to.push_str(" ${row.lend_lease_received}")
+}

@@ -1,0 +1,138 @@
+namespace engine.air
+
+priv const FIGHTS: u64 = 0x400_0000
+priv const FIGHT_FIRST: u64 = FIGHTS + 0x200
+priv const FIGHT_SECOND: u64 = FIGHTS + 0x500
+priv const FIGHT_DAMAGE: u64 = FIGHTS + 0x800
+priv const FIGHT_ENTRIES: u64 = FIGHTS + 0x900
+priv const FIGHT_DESIGN: u64 = FIGHTS + 0xa00
+/// The bytes of one record in the game.
+priv const FIGHT_BYTES: u64 = 0x98
+
+/// Two records of wing 9 on the first side, which differ in one mark, and one of wing 10 on the second. The first has done
+/// damage by two causes.
+priv fn fight_game() -> Made {
+    let made = Made.new()
+    made.table(FIGHTS, AirRegionCombatData.VTABLE_RVA)
+    made.list(FIGHTS + 0x08, FIGHT_FIRST, 2)
+    made.list(FIGHTS + 0x20, FIGHT_SECOND, 1)
+    made.u32(FIGHTS + 0x38, 77)
+    for (at, wing, mark) in [(FIGHT_FIRST, 9u32, 0u8), (FIGHT_FIRST + FIGHT_BYTES, 9, 1), (FIGHT_SECOND, 10, 0)] {
+        made.zeros(at, FIGHT_BYTES)
+        made.table(at, AirWingCombatData.VTABLE_RVA)
+        made.u32(at + 0x08, wing)
+        made.i32(at + 0x0c, -3)
+        made.i32(at + 0x10, std.i32.MAX)
+        made.u32(at + 0x14, std.u32.MAX)
+        made.u8(at + 0x19, mark)
+    }
+    made.list(FIGHT_FIRST + 0x20, FIGHT_DAMAGE, 2)
+    for (at, cause, amount) in [(FIGHT_DAMAGE, std.u32.MAX, std.i64.MAX), (FIGHT_DAMAGE + 0x18, 1, std.i64.MIN)] {
+        made.zeros(at, 0x18)
+        made.table(at, DamageEntry.VTABLE_RVA)
+        made.u32(at + 0x08, cause)
+        made.i64(at + 0x10, amount)
+    }
+    made
+}
+priv fn fights_with(made: Made, address: u64, since: Option<i32>, mut reader: AirRegionCombatDataReader) -> AirRegionCombatDataHolder fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let holder = AirRegionCombatDataHolder {}
+        AirRegionCombatData.read_holder_into(address, since, mut reader, mut holder)?
+        holder
+    }
+}
+priv fn fights_of(made: Made, address: u64, since: Option<i32>) -> AirRegionCombatDataHolder fails { engine.memory.Refused } {
+    let reader = AirRegionCombatDataReader.new()
+    fights_with(made, address, since, mut reader)?
+}
+
+test "a record keeps its wing, its marks and the whole width of its damage" {
+    let made = fight_game()
+    let found = fights_of(made, FIGHTS, .None)?
+    let first = found.sides[0].records[0].clone()
+    assert found.owner == 77 && found.sides[0].records.len() == 2 && found.sides[1].records.len() == 1
+    assert first.wing_id == 9 && first.date == -3 && first.planes == std.i32.MAX && first.mission_mask == std.u32.MAX
+    assert first.attributed_country == 0 && first.selection == 0 && first.classification == 0 && first.copied == 0
+    assert found.sides[0].records[1].classification == 1 && found.sides[1].records[0].wing_id == 10
+    let damage = found.damage(first, 0).to_vec()
+    assert damage == [AirRegionCombatDataDamage { cause: std.u32.MAX, amount: std.i64.MAX }, AirRegionCombatDataDamage { cause: 1, amount: std.i64.MIN }]
+    assert found.damage(first, 1).len() == 0
+    made.u8(FIGHT_FIRST + 0x18, 1)
+    made.u8(FIGHT_FIRST + 0x90, 1)
+    made.u32(FIGHT_FIRST + 0x08, 0)
+    let marked = fights_of(made, FIGHTS, .None)?.sides[0].records[0].clone()
+    assert marked.selection == 1 && marked.copied == 1 && marked.wing_id == 0
+}
+
+test "records that are not sound refuse the region by name" {
+    for (address, value, width, words) in [
+        (FIGHT_DAMAGE, 0u64, 8u64, "air damage entry vtable mismatch")
+        (FIGHT_FIRST + 0x19, 2, 1, "air combat record flag is not boolean")
+        (FIGHT_SECOND, 0, 8, "air combat record vtable mismatch")
+        (FIGHTS + 0x08 + 8, 0x8000_0000, 4, "air combat record vector invalid")
+    ] {
+        let made = fight_game()
+        made.word(address, value, width)
+        assert why(try fights_of(made, FIGHTS, .None)) == words
+    }
+    assert why(try fights_of(fight_game(), FIGHTS + 8, .None)) == "air combat region vtable mismatch or unreadable"
+}
+
+test "from a day on only the records at the end are read" {
+    let made = fight_game()
+    made.i32(FIGHT_FIRST + FIGHT_BYTES + 0x0c, 5)
+    let late = fights_of(made, FIGHTS, .Some(0))?
+    assert late.owner == 77 && late.sides[0].count == 2 && late.sides[0].first == 1 && late.sides[0].records.len() == 1
+    let last = late.sides[0].records[0].clone()
+    assert last.date == 5 && last.wing_id == 9 && last.classification == 1
+    assert late.sides[1].count == 1 && late.sides[1].first == 1 && late.sides[1].records.len() == 0
+    let whole = fights_of(made, FIGHTS, .None)?
+    assert whole.sides[0].first == 0 && whole.sides[0].records.len() == 2
+}
+
+test "lost planes name their design, which is asked for once" {
+    let made = fight_game()
+    let pool = FIGHT_FIRST + 0x58
+    made.table(pool, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    made.list(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, FIGHT_ENTRIES, 2)
+    for (at, amount) in [(FIGHT_ENTRIES, 5i64), (FIGHT_ENTRIES + 16, -7)] {
+        made.u64(at, FIGHT_DESIGN)
+        made.i64(at + 8, amount)
+    }
+    let design: u64 = (9u64 << 32) | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()
+    made.table(FIGHT_DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.u64(FIGHT_DESIGN + 8, design)
+    let expected = [AirRegionCombatDataEquipment { variant: design, amount_raw: 5 }, AirRegionCombatDataEquipment { variant: design, amount_raw: -7 }]
+    let reader = AirRegionCombatDataReader.new()
+    let found = fights_with(made, FIGHTS, .None, mut reader)?
+    assert found.equipment(found.sides[0].records[0])?.to_vec() == expected
+    assert equipment_refusal(found, 1) == AirRegionCombatData.EQUIPMENT_REFUSALS[0]
+    made.forget(FIGHT_DESIGN)
+    assert fights_with(made, FIGHTS, .None, mut reader)? == found
+    reader.forget_variants()
+    assert equipment_refusal(fights_with(made, FIGHTS, .None, mut reader)?, 0) == AirRegionCombatData.EQUIPMENT_REFUSALS[3]
+}
+priv fn equipment_refusal(holder: AirRegionCombatDataHolder, record: u64) -> str {
+    let read = try holder.equipment(holder.sides[0].records[record])
+    if read is .Err(refused) { refused.why.clone() } else { "" }
+}
+
+test "a region's records are found through the country that has them" {
+    let made = Made.new()
+    made.countries(3, 1)
+    made.air_wars(3)
+    made.u32(air_at(2) + engine.world.StrategicAir.COUNTRY.offset, 3)
+    made.list(air_at(2) + engine.world.StrategicAir.REGION_COMBAT.offset, 0x500_0000, 3)
+    made.zeros(0x500_0000, 24)
+    made.u64(0x500_0000 + 8, FIGHTS)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let seen: Vec<(u32, u32, u64)> = []
+        AirRegionCombatData.visit_holders(GAME) { root => seen.push((root.country, root.area, root.address)) }?
+        assert seen == [(3u32, 1u32, FIGHTS)]
+        let .Some(found) = AirRegionCombatData.locate(GAME, 3, FIGHTS)? else { assert false; return }
+        assert found.country == 3 && found.area == 1 && found.address == FIGHTS
+        assert AirRegionCombatData.locate(GAME, 3, FIGHTS + 0x100)?.is_none()
+        assert AirRegionCombatData.locate(GAME, 2, FIGHTS)?.is_none()
+    }
+}

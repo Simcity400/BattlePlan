@@ -1,0 +1,56 @@
+namespace engine.land
+
+priv const QUARTERS: engine.army.OrdersGroupRoot = engine.army.OrdersGroupRoot { pointer: 0x1000, handle: 0x9_0000_0035, country: 7 }
+priv const WANTED_DESIGN: u64 = 0x13_0000_0034
+
+/// An army whose headquarters is still being put up: it has two entries of one design and wants two of one kind.
+priv fn quarters() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x7000)
+    made.put_u64(0x1000 + TemplateHqContext.HOLDER.offset, 0x2000)
+    made.put_u64(0x1000 + TARGET.offset, WANTED_DESIGN)
+    made.put_u8(0x1000 + DEPLOYED, 2)
+    made.put_u8(0x1001 + DEPLOYED, 3)
+    made.put_u64(0x2000, HOLDER_VTABLE_RVA.at)
+    made.put_i32(0x2000 + PRIORITY, 9)
+    made.put_u64(0x2000 + PERSISTENT, HOLDER_PERSISTENT_VTABLE_RVA.at)
+    made.put_i32(0x2000 + TemplateHqContext.OWNER.offset, 7)
+    put_variant(mut made, 0x3000, std.u32.MAX)
+    put_pool(mut made, 0x2000 + HELD_POOL, 0x5000, [(0x3000u64, 0i64), (0x3000, std.i64.MIN)])
+    made.put_u8(0x2000 + HELD_POOL + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, 4)
+    made.put_u64(0x2000 + REQUIRED_POOL, REQUIRED_POOL_VTABLE_RVA.at)
+    made.put_list(0x2000 + REQUIRED_POOL + REQUIRED_ENTRIES, 0x5100, 2)
+    made.put_u64(0x4000, engine.equipment.EquipmentType.VTABLE_RVA.at)
+    made.put_u32(0x4008, 41)
+    for (at, amount) in [(0x5100u64, std.i64.MAX), (0x5110, -19)] {
+        made.put_u64(at, 0x4000)
+        made.put_i64(at + 8, amount)
+    }
+    made.put_i32(0x2000 + ASSEMBLED_MANPOWER, -7)
+    made.put_i32(0x2000 + REQUESTED_MANPOWER, 19)
+    made.put_i32(0x2000 + HQ_ORDER, 31)
+    made.put_u8(0x2000 + TemplateHqContext.REQUISITIONED.offset, 5)
+    made
+}
+
+test "a headquarters keeps the order of its equipment, its signs and the game's own flags" {
+    provide { engine.memory.Memory.Recorded(quarters().image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let header = TemplateHqContext.header(QUARTERS)?
+        assert header.target == WANTED_DESIGN && header.state == [2, 3]
+        assert header.deployment == .Some(TemplateHqContextDeployment { country: 7, priority: 9, allow_zero: 4, assembled_manpower: -7, requested_manpower: 19, order: 31, requisitioned: 5 })
+        let pools = TemplateHqContextPools { equipment: [TemplateHqContextEquipment { variant: 1, amount: 1 }].to_vec(), required: [] }
+        TemplateHqContext.pools(header, mut pools)?
+        assert pools.equipment.view_of() == [TemplateHqContextEquipment { variant: variant_handle(std.u32.MAX), amount: 0 }, TemplateHqContextEquipment { variant: variant_handle(std.u32.MAX), amount: std.i64.MIN }][..]
+        assert pools.required.view_of() == [TemplateHqContextRequirement { token: 41, amount: std.i64.MAX }, TemplateHqContextRequirement { token: 41, amount: -19 }][..]
+    }
+}
+
+test "an army without one still names the design it wants, and a pool of another class is refused" {
+    let made = quarters()
+    made.put_u64(0x2000 + HELD_POOL, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { assert why(try TemplateHqContext.header(QUARTERS)) == "headquarters deployment pool identity mismatch" }
+    made.put_u64(0x1000 + TemplateHqContext.HOLDER.offset, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let header = TemplateHqContext.header(QUARTERS)?
+        assert header.target == WANTED_DESIGN && header.deployment.is_none()
+    }
+}

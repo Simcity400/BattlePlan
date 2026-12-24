@@ -35,9 +35,8 @@ pub struct CardAsk {
     pub power: Power = .High
     /// Whether frames will be timed on the card, with `Encoder.time`.
     pub timed: bool = false
-    /// Whether finished SPIR-V is read and written again by bgpu's own compiler with Vulkan too, which checks it and adds its
-    /// guards. Without it the driver gets our bytes. DirectX always needs the translation.
-    pub translated: bool = false
+    /// Whether the driver gets finished SPIR-V as it is, where it can. Without that the library reads it and writes it anew.
+    pub own_spirv: bool = true
 }
 
 priv fn backends_named(list: str) -> u64 {
