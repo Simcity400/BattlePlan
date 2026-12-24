@@ -1,0 +1,24 @@
+commit     0bf9b39401
+reference  the readers of blood-Z6-recorder, built from this checkout's crates; the comparison compiles equipment.rs and made.rs against them
+compiler   the pin of blood/toolchain/pin.toml. The patched compiler checks pkg/engine and apps/parity/E6 and passes the 127 tests
+reader     one independent reviewer, 2026-12-24: a check missing in read_named_bonus_source, named bonuses and kept templates compared
+           by nothing, a moved field as a bare number. All four were right and are repaired. Nobody has read this repair yet
+
+All with the program as it is shipped (`blood.py build parity_e6.main`), run on Windows:
+python blood/apps/parity/E6/compare.py OUT GAME_FILE paused.trace 1 --recorder ../blood-Z6-recorder --built parity_e6.exe
+    289897 lines of 1 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
+python blood/apps/parity/E6/compare.py OUT GAME_FILE paused.trace 1 --seeds 14 --rate 20000 ..
+    1571592 lines of 15 hours and damaged games. Places that differ: 0; refused by both, with another reason: 1
+python blood/apps/parity/E6/compare.py OUT GAME_FILE day.trace 26 ..
+    of the hour as the game had it: 299204 lines, 11 readers of 26 hours; with bytes of an earlier hour among them: 7644117 lines
+    7943555 lines of 26 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
+python blood/apps/parity/E6/compare.py OUT made 500 --seeds 20 --rate 60 ..
+    3841878 lines of 10500 hours and damaged games. Places that differ: 0; refused by both, with another reason: 57
+
+python tools/blood.py test pkg/engine/equipment --timeout=600
+    127 passed, 0 failed; the same with BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic and PATCHED=1 (Linux). On Windows 127 passed at d9781d84b0
+
+Ten wrong values in one build, d9781d84b0's parent: name and description of a named bonus swapped, its owner, its terrain, the
+provider's address, the check of its second table left out, the grids, the excluded designs and the name key of a kept template not
+shifted, the witness of EnableUpgradeVariant. Four tests failed, and 100 made-up games differed in 366 places, the real hour in 580
+rows of kept templates.

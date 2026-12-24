@@ -40,3 +40,26 @@ test "a path longer than 260 characters works everywhere" {
         assert std.sys.Fs.list(deep)?.len() == 1
     }
 }
+
+test "a file that can't be read has the system's own reason" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let is_windows = std.os.target() is .Windows
+        let path = folder.join("Łódź.md")?
+        assert (why_unreadable(path) ?? "").ends_with("(os error 2)")
+        std.sys.Fs.write_atomic(path, SAMPLE)?
+        assert why_unreadable(path).is_none()
+        assert why_unreadable(folder.path()) == .Some(system_words(if is_windows { 5 } else { 21 }))
+        assert (why_unreadable(std.path.join(folder.path(), "none/below.md")) ?? "").ends_with(if is_windows { "(os error 3)" } else { "(os error 2)" })
+        let deep = folder.path().clone()
+        for _ in 0u64..12 { deep = std.path.join(deep, "a folder with quite a long name") }
+        std.sys.Fs.make_dir_all(deep)?
+        let missing = std.path.join(deep, "none.md")
+        assert (why_unreadable(missing) ?? "").ends_with("(os error 2)")
+        std.sys.Fs.write_atomic(missing, b"")?
+        assert why_unreadable(missing).is_none()
+        assert system_words(2).len() > " (os error 2)".len() && !system_words(2).contains("\n") && !system_words(2).contains(" (os error 2) ")
+        if is_windows { assert system_words(0x20000000) == "OS Error 536870912 (FormatMessageW() returned error 317) (os error 536870912)" }
+    }
+}

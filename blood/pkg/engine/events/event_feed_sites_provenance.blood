@@ -1,32 +1,165 @@
+/// Why wars, conferences, annexations and changes of a state's owner happen, told by who calls the function, and what the
+/// hooks there read of the world.
 namespace engine.events
 
 @derive(Copy)
 pub struct EventFeedSitesProvenance {}
 
-pub fn EventFeedSitesProvenance.civil_war_callers() -> [EventFeedSitesProvenanceCaller; 4] { sys.missing() }
-pub fn EventFeedSitesProvenance.diplomacy_callers() -> [EventFeedSitesProvenanceCaller; 9] { sys.missing() }
-pub fn EventFeedSitesProvenance.entries() -> [EventFeedSitesProvenanceEntry; 8] { sys.missing() }
-pub fn EventFeedSitesProvenance.state_owner_callers() -> [EventFeedSitesProvenanceCaller; 20] { sys.missing() }
-
-@derive(Eq)
+/// The place behind a call, and what the call is made for.
 pub struct EventFeedSitesProvenanceCaller { pub return_rva: exe.Rva, pub route: str }
-
 pub struct EventFeedSitesProvenanceEntry { pub name: str, pub rva: exe.Rva, pub callers: Vec<EventFeedSitesProvenanceCaller> }
+/// A call takes five bytes.
+priv fn call_at(at: u64, route: str) -> EventFeedSitesProvenanceCaller { EventFeedSitesProvenanceCaller { return_rva: exe.Rva { at: at + 5 }, route: route.clone() } }
 
-pub struct EventFeedSitesProvenanceWorld {}
+/// The functions whose callers say why something happens. One without callers in the list is told by itself.
+pub fn EventFeedSitesProvenance.entries() -> [EventFeedSitesProvenanceEntry; 8] { [
+    EventFeedSitesProvenanceEntry { name: "JoinWar", rva: exe.Rva { at: 0xda4e70 }, callers: [call_at(0x118c33d, "DeclarationJoin"), call_at(0x36500f, "AddToWarEffect"), call_at(0xd89b5b, "SubjectJoinsOverlord"), call_at(0xd89e1b, "OverlordJoinsSubject"), call_at(0x118e40a, "JoinAlly"), call_at(0x11c61b2, "CallAlly")] }
+    EventFeedSitesProvenanceEntry { name: "EndWar", rva: exe.Rva { at: 0xd7e5c0 }, callers: [call_at(0x11688a8, "CivilWarTransferEnd"), call_at(0x71d06a, "AnnexEnd"), call_at(0xd8973e, "SubjectOverlordEnd"), call_at(0xd898d1, "SubjectWarsEnd"), call_at(0xd800fb, "StatusResetEnd"), call_at(0xeb14d2, "PeaceEnd")] }
+    EventFeedSitesProvenanceEntry { name: "CreateConference", rva: exe.Rva { at: 0xc12630 }, callers: [call_at(0x2b0244, "ConsolePeace"), call_at(0x37f045, "StartPeaceConferenceEffect"), call_at(0x38182f, "WhitePeaceEffect"), call_at(0x72a906, "Surrender"), call_at(0x118f1fd, "PeaceProposal")] }
+    EventFeedSitesProvenanceEntry { name: "StartConference", rva: exe.Rva { at: 0xebe3e0 }, callers: [] }
+    EventFeedSitesProvenanceEntry { name: "ApplyConference", rva: exe.Rva { at: 0xeb0ce0 }, callers: [] }
+    EventFeedSitesProvenanceEntry { name: "Annex", rva: exe.Rva { at: 0x71ba50 }, callers: [call_at(0x11670c7, "CivilWarAnnex"), call_at(0x256319, "ConsoleAnnex"), call_at(0x256548, "ConsoleAnnexSecond"), call_at(0x6bfe63, "Integration"), call_at(0x148a9aa, "BorderWarAnnex"), call_at(0x148ab0c, "BorderWarAnnexSecond"), call_at(0x14f1ae6, "PeaceAnnex"), call_at(0x365fee, "AnnexEffect"), call_at(0x32b195, "TransferStateToAnnex"), call_at(0x380137, "TransferStateAnnex")] }
+    EventFeedSitesProvenanceEntry { name: "Release", rva: exe.Rva { at: 0x754b10 }, callers: [call_at(0x35e88f, "ReleasePuppetEffect"), call_at(0x35e5ef, "ReleasePuppetOnControlledEffect"), call_at(0x35e568, "ReleaseEffect"), call_at(0x35e518, "ReleaseOnControlledEffect"), call_at(0x374d1a, "ReleaseAutonomyEffect")] }
+    EventFeedSitesProvenanceEntry { name: "ReleaseCommand", rva: exe.Rva { at: 0x754c30 }, callers: [call_at(0x11e22c9, "ReleaseCommand")] }
+] }
+/// Who begins or ends a relation.
+pub fn EventFeedSitesProvenance.diplomacy_callers() -> [EventFeedSitesProvenanceCaller; 9] { [
+    call_at(0x118acb7, "DiplomaticCommand")
+    call_at(0x36c949, "DeclareWarEffect")
+    call_at(0x11676e4, "CivilWarDeclaration")
+    call_at(0x370950, "GiveGuaranteeEffect")
+    call_at(0x370ba3, "GiveMilitaryAccessEffect")
+    call_at(0x36e543, "EmbargoEffect")
+    call_at(0x31d743, "GiveMarketAccessEffect")
+    call_at(0x169c8f0, "OfferJoinFaction")
+    call_at(0x25b8d3, "ConsoleDiplomacy")
+] }
+/// Who begins a civil war.
+pub fn EventFeedSitesProvenance.civil_war_callers() -> [EventFeedSitesProvenanceCaller; 4] { [
+    call_at(0x37eb96, "StartCivilWarEffect")
+    call_at(0xb2d936, "Coup")
+    call_at(0x25a483, "ConsoleCivilWar")
+    call_at(0x25a53b, "ConsoleCivilWarSecond")
+] }
+/// Who gives a state another owner.
+pub fn EventFeedSitesProvenance.state_owner_callers() -> [EventFeedSitesProvenanceCaller; 20] { [
+    call_at(0x207cbc, "StateOwnerFix")
+    call_at(0x71c8bd, "StateAnnex")
+    call_at(0x37cc9b, "SetStateOwnerEffect")
+    call_at(0x14f204d, "StatePeaceWinner")
+    call_at(0xa22362, "StateDaily")
+    call_at(0xa26c24, "StateRead")
+    call_at(0x1167972, "StateCivilWar")
+    call_at(0x1167ba8, "StateCivilWarSecond")
+    call_at(0x29ca2a, "ConsoleStateOwner")
+    call_at(0x14f5d1e, "StatePeaceLiberated")
+    call_at(0x32b0fc, "TransferStateToEffect")
+    call_at(0x754e01, "StateRelease")
+    call_at(0x14f146f, "StatePeaceBeneficiary")
+    call_at(0x148a953, "StateBorderWar")
+    call_at(0x148aab5, "StateBorderWarSecond")
+    call_at(0x3800b6, "TransferStateEffect")
+    call_at(0x1167ce3, "StateCivilWarTransfer")
+    call_at(0x329b80, "SetStateOwnerToEffect")
+    call_at(0xa28741, "StateImpassable")
+    call_at(0x163d5ec, "StateHistory")
+] }
 
-pub fn EventFeedSitesProvenance.conference_reference(conference: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenance.route(callers: [EventFeedSitesProvenanceCaller], return_address: u64) -> Option<str> needs { exe.sites.Sites } { sys.missing() }
-pub fn EventFeedSitesProvenance.state_owner(state: u64) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.state_pointer(world: EventFeedSitesProvenanceWorld) -> u64 { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.new() -> EventFeedSitesProvenanceWorld needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.from_prefetched(state: u64, arrays: Option<[engine.memory.List; 2]>) -> EventFeedSitesProvenanceWorld needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.verify_country_identity(world: EventFeedSitesProvenanceWorld, country: u64, reference: u32, instance: u32) -> (engine.memory.Country, CountryIdentity) fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.hour(world: EventFeedSitesProvenanceWorld) -> i32 fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.country(world: EventFeedSitesProvenanceWorld, reference: u32) -> CountryIdentity fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.country_and_object(world: EventFeedSitesProvenanceWorld, reference: u32) -> (CountryIdentity, u64) fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.country_at(world: EventFeedSitesProvenanceWorld, reference: u64) -> CountryIdentity fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.country_object(world: EventFeedSitesProvenanceWorld, country: u64) -> CountryIdentity fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.country_record(world: EventFeedSitesProvenanceWorld, country: u64) -> (engine.memory.Country, CountryIdentity) fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.war_endpoints(world: EventFeedSitesProvenanceWorld, war: u64) -> [CountryIdentity; 2] fails { engine.memory.Refused } { sys.missing() }
-pub fn EventFeedSitesProvenanceWorld.conference(world: EventFeedSitesProvenanceWorld, conference: u64) -> (u64, [CountryIdentity; 2]) fails { engine.memory.Refused } { sys.missing() }
+/// What the call was made for that returns to an address.
+pub fn EventFeedSitesProvenance.route(callers: [EventFeedSitesProvenanceCaller], return_address: u64) -> Option<str> needs { exe.sites.Sites } {
+    let .Some(place) = exe.sites.Sites.site_at(return_address) else {
+        // Asks for one after the other, so that a caller that this build withholds is remembered.
+        for caller in callers { if exe.sites.at(caller.return_rva).is_none() { break } }
+        return .None
+    }
+    for caller in callers { if caller.return_rva == place { return .Some(caller.route.clone()) } }
+    .None
+}
+
+/// The world as a hook finds it. The countries are read when the first of them is wanted.
+pub struct EventFeedSitesProvenanceWorld { priv game_state: u64, priv countries: Option<engine.country.CountryReader> }
+
+pub fn EventFeedSitesProvenanceWorld.new() -> EventFeedSitesProvenanceWorld needs { engine.memory.Game } fails { engine.memory.Refused } { EventFeedSitesProvenanceWorld { game_state: feed_game_state()?, countries: .None } }
+/// The same with the game's state at hand, and its two lists of countries if they are known.
+pub fn EventFeedSitesProvenanceWorld.from_prefetched(game_state: u64, arrays: Option<[engine.memory.List; 2]>) -> EventFeedSitesProvenanceWorld needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if game_state == 0 { return refused("event feed game state is null")? }
+    let world = EventFeedSitesProvenanceWorld { game_state, countries: .None }
+    if arrays is .Some(lists) { world.countries = .Some(engine.country.CountryReader.from_arrays(game_state, lists)?) }
+    world
+}
+pub fn EventFeedSitesProvenanceWorld.state_pointer(world: EventFeedSitesProvenanceWorld) -> u64 { world.game_state }
+pub fn EventFeedSitesProvenanceWorld.hour(world: EventFeedSitesProvenanceWorld) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { feed_field(world.game_state, engine.world.GameState.CURRENT_HOUR)? }
+
+/// Looks a country up, once the countries are there.
+priv fn EventFeedSitesProvenanceWorld.find(mut world: EventFeedSitesProvenanceWorld, reference: u32) -> (engine.memory.Country, CountryIdentity) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if world.countries.is_none() { world.countries = .Some(engine.country.CountryReader.new(world.game_state)?) }
+    let .Some(countries) = world.countries else { return refused("event feed game state is null")? }
+    identify_country(countries, reference)?
+}
+/// The country that a number means.
+pub fn EventFeedSitesProvenanceWorld.country(mut world: EventFeedSitesProvenanceWorld, reference: u32) -> CountryIdentity needs { engine.memory.Game } fails { engine.memory.Refused } { world.find(reference)?.1 }
+pub fn EventFeedSitesProvenanceWorld.country_and_object(mut world: EventFeedSitesProvenanceWorld, reference: u32) -> (CountryIdentity, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (country, identity) = world.find(reference)?
+    (identity, country.pointer)
+}
+/// The country whose number stands at an address.
+pub fn EventFeedSitesProvenanceWorld.country_at(mut world: EventFeedSitesProvenanceWorld, address: u64) -> CountryIdentity needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reference = feed_value<u32>(address, 0)?
+    world.country(reference)?
+}
+/// The country whose object lies at an address.
+pub fn EventFeedSitesProvenanceWorld.country_object(mut world: EventFeedSitesProvenanceWorld, country: u64) -> CountryIdentity needs { engine.memory.Game } fails { engine.memory.Refused } { world.country_record(country)?.1 }
+pub fn EventFeedSitesProvenanceWorld.country_record(mut world: EventFeedSitesProvenanceWorld, country: u64) -> (engine.memory.Country, CountryIdentity) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_feed_class(country, engine.country.Country.VTABLE_RVA)?
+    let reference = feed_field(country, engine.country.Country.ID)?
+    let instance = object<engine.country.Country>(country).read(engine.country.Country.SURRENDER_TARGET)
+    if instance is .Some(known) { return world.verify_country_identity(country, reference, known)? }
+    world.canonical_country(country, reference)?
+}
+/// The same for a country whose own number and surrenders are known. The object must be the one that its number leads to.
+pub fn EventFeedSitesProvenanceWorld.verify_country_identity(mut world: EventFeedSitesProvenanceWorld, country: u64, reference: u32, instance: u32) -> (engine.memory.Country, CountryIdentity) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if world.countries.is_none() { world.countries = .Some(engine.country.CountryReader.new(world.game_state)?) }
+    if world.countries is .Some(countries) {
+        if countries.verify_canonical_pointer(country, reference) is .Some(resolved) { return (resolved, CountryIdentity { reference, id: resolved.id, instance }) }
+    }
+    world.canonical_country(country, reference)?
+}
+priv fn EventFeedSitesProvenanceWorld.canonical_country(mut world: EventFeedSitesProvenanceWorld, country: u64, reference: u32) -> (engine.memory.Country, CountryIdentity) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (resolved, identity) = world.find(reference)?
+    if resolved.pointer != country { return refused("event feed country is not its canonical object")? }
+    (resolved, identity)
+}
+/// Both sides of a war.
+pub fn EventFeedSitesProvenanceWorld.war_endpoints(mut world: EventFeedSitesProvenanceWorld, war: u64) -> [CountryIdentity; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_feed_class(war, engine.country.WarRelation.VTABLE_RVA)?
+    if feed_field(war, engine.country.Relation.TYPE_ID)? != war_relation_type()? { return refused("event feed war type mismatch")? }
+    let first_reference = feed_field(war, engine.country.Relation.FIRST_COUNTRY)?
+    let first = world.country(first_reference)?
+    let second_reference = feed_field(war, engine.country.Relation.SECOND_COUNTRY)?
+    let second = world.country(second_reference)?
+    [first, second]
+}
+
+/// The country that has lost the most in a conference, and the one that has won it.
+priv const MAIN_LOSER_AT: u64 = 0x34
+priv const MAIN_WINNER_AT: u64 = 0x38
+/// A conference's reference, its first winner and its first loser.
+pub fn EventFeedSitesProvenanceWorld.conference(mut world: EventFeedSitesProvenanceWorld, conference: u64) -> (u64, [CountryIdentity; 2]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reference = EventFeedSitesProvenance.conference_reference(conference)?
+    let winner_reference = feed_value<u32>(conference, MAIN_WINNER_AT)?
+    let winner = world.country(winner_reference)?
+    let loser_reference = feed_value<u32>(conference, MAIN_LOSER_AT)?
+    let loser = world.country(loser_reference)?
+    (reference, [winner, loser])
+}
+pub fn EventFeedSitesProvenance.conference_reference(conference: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_feed_class(conference, engine.parts.PeaceConference.VTABLE_RVA)?
+    let reference = feed_field(conference, engine.parts.PeaceConference.REFERENCE)?
+    if reference == 0 { return refused("event feed conference reference is null")? }
+    reference
+}
+/// The number of a state and its owner.
+pub fn EventFeedSitesProvenance.state_owner(state: u64) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_feed_class(state, engine.world.State.VTABLE_RVA)?
+    (feed_field(state, engine.world.State.ID)?, feed_field(state, engine.world.State.OWNER)?)
+}

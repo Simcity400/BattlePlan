@@ -1,0 +1,147 @@
+/// The records of a campaign that a recording holds beside its tables: seven lists, each item behind its length.
+namespace record.records
+
+const MAGIC: [u8; 4] = b"H4CR"
+/// The only form of the records' rows that there is so far.
+const ROW_FORMAT: u16 = 1
+
+/// How a damaged or unfinished recording was put in order.
+@derive(Eq)
+pub struct RecoveryNote { pub session: Option<u64>, pub segment: u32, pub valid_bytes: u64, pub reason: str }
+
+/// How far the collector's journal was taken over.
+@derive(Eq)
+pub struct JournalCursor { pub source: str, pub capture: u32, pub session: u64, pub segments: u32, pub finished: bool }
+
+/// Where recording ended before the game did.
+@derive(Eq)
+pub struct CaptureStop { pub spool: str, pub capture: u32, pub branch: u64, pub last_hour: Option<i32>, pub reason: str }
+
+@derive(Eq)
+pub struct CampaignRecords {
+    pub sessions: Vec<Session>
+    pub branches: Vec<BranchStart>
+    pub gaps: Vec<Gap>
+    pub controls: Vec<Control>
+    pub notes: Vec<RecoveryNote>
+    pub cursors: Vec<JournalCursor>
+    pub stops: Vec<CaptureStop>
+}
+
+pub fn CampaignRecords.none() -> CampaignRecords { CampaignRecords { sessions: [], branches: [], gaps: [], controls: [], notes: [], cursors: [], stops: [] } }
+
+pub fn CampaignRecords.is_empty(records: CampaignRecords) -> bool {
+    records.sessions.is_empty() && records.branches.is_empty() && records.gaps.is_empty() && records.controls.is_empty() && records.notes.is_empty() && records.cursors.is_empty()
+        && records.stops.is_empty()
+}
+
+pub fn RecoveryNote.put(note: RecoveryNote, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    if is_blank(note.reason) { fail record.Invalid { why: "empty recovery reason" } }
+    put_flag(mut out, note.session.is_some())
+    if note.session is .Some(session) { out.push_u64_le(session) }
+    out.push_u32_le(note.segment)
+    out.push_u64_le(note.valid_bytes)
+    put_text(mut out, note.reason)?
+}
+
+priv fn RecoveryNote.take(bytes: [u8], mut at: u64) -> RecoveryNote fails { record.Invalid } {
+    let session: Option<u64> = if take_flag(bytes, mut at)? { .Some(take_u64(bytes, mut at)?) } else { .None }
+    let segment = record.codec.take_u32_le(bytes, mut at)?
+    let valid_bytes = take_u64(bytes, mut at)?
+    let note = RecoveryNote { session, segment, valid_bytes, reason: take_text(bytes, mut at)? }
+    if is_blank(note.reason) { fail record.Invalid { why: "empty recovery reason" } }
+    note
+}
+
+priv fn JournalCursor.put(cursor: JournalCursor, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    put_text(mut out, cursor.source)?
+    out.push_u32_le(cursor.capture)
+    out.push_u64_le(cursor.session)
+    out.push_u32_le(cursor.segments)
+    put_flag(mut out, cursor.finished)
+}
+
+priv fn JournalCursor.take(bytes: [u8], mut at: u64) -> JournalCursor fails { record.Invalid } {
+    let source = take_text(bytes, mut at)?
+    let capture = record.codec.take_u32_le(bytes, mut at)?
+    let session = take_u64(bytes, mut at)?
+    let segments = record.codec.take_u32_le(bytes, mut at)?
+    JournalCursor { source, capture, session, segments, finished: take_flag(bytes, mut at)? }
+}
+
+priv fn CaptureStop.put(stop: CaptureStop, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    put_text(mut out, stop.spool)?
+    out.push_u32_le(stop.capture)
+    out.push_u64_le(stop.branch)
+    put_hour(mut out, stop.last_hour)
+    put_text(mut out, stop.reason)?
+}
+
+priv fn CaptureStop.take(bytes: [u8], mut at: u64) -> CaptureStop fails { record.Invalid } {
+    let spool = take_text(bytes, mut at)?
+    let capture = record.codec.take_u32_le(bytes, mut at)?
+    let branch = take_u64(bytes, mut at)?
+    let last_hour = take_hour(bytes, mut at)?
+    CaptureStop { spool, capture, branch, last_hour, reason: take_text(bytes, mut at)? }
+}
+
+/// Writes a list of `count` items.
+priv fn put_list(mut out: std.bytes.Bytes, count: u64, put: (u64, mut std.bytes.Bytes) -> () fails E) fails { record.Invalid, E } {
+    put_length(mut out, count, "a record list passes 2^32")?
+    let item = std.bytes.Bytes.new()
+    for i in 0..count {
+        item.clear()
+        put(i, mut item)?
+        put_field(mut out, item)?
+    }
+}
+
+/// Hands each item of a list to `take`, which must read all of it.
+priv fn take_list(bytes: [u8], mut at: u64, take: ([u8], mut u64) -> () fails E) fails { record.Invalid, E } {
+    for _ in 0..take_length(bytes, mut at, 4)? {
+        let item = take_field(bytes, mut at)?
+        let used: u64 = 0
+        take(item, mut used)?
+        record.codec.finish(item, used)?
+    }
+}
+
+pub fn CampaignRecords.put(records: CampaignRecords, mut out: std.bytes.Bytes) needs { codec.zstd.Library } fails { record.Invalid } {
+    out.push_bytes(MAGIC)
+    out.push_u16_le(ROW_FORMAT)
+    put_list(mut out, records.sessions.len()) { i, item => records.sessions[i].put(mut item)? }?
+    put_list(mut out, records.branches.len()) { i, item => records.branches[i].put(mut item)? }?
+    put_list(mut out, records.gaps.len()) { i, item => records.gaps[i].put(mut item)? }?
+    put_list(mut out, records.controls.len()) { i, item => records.controls[i].put(mut item)? }?
+    put_list(mut out, records.notes.len()) { i, item => records.notes[i].put(mut item)? }?
+    put_list(mut out, records.cursors.len()) { i, item => records.cursors[i].put(mut item)? }?
+    put_list(mut out, records.stops.len()) { i, item => records.stops[i].put(mut item)? }?
+}
+
+/// Reads all of `bytes` and adds it.
+pub fn CampaignRecords.add_from(mut records: CampaignRecords, bytes: [u8]) fails { record.Invalid } {
+    if bytes.len() < 6 || !bytes.starts_with(MAGIC) { fail record.Invalid { why: "A campaign records extent holds no campaign records" } }
+    let format = std.bytes.load_u16_le(bytes, 4)
+    if format != ROW_FORMAT { fail record.Invalid { why: "row format $format; this build reads row format $ROW_FORMAT only" } }
+    let at: u64 = 6
+    take_list(bytes, mut at) { item, used => records.sessions.push(Session.take(item, mut used)?) }?
+    take_list(bytes, mut at) { item, used => records.branches.push(BranchStart.take(item, mut used)?) }?
+    take_list(bytes, mut at) { item, used => records.gaps.push(Gap.take(item, mut used)?) }?
+    take_list(bytes, mut at) { item, used => records.controls.push(Control.take(item, mut used)?) }?
+    take_list(bytes, mut at) { item, used => records.notes.push(RecoveryNote.take(item, mut used)?) }?
+    take_list(bytes, mut at) { item, used => records.cursors.push(JournalCursor.take(item, mut used)?) }?
+    take_list(bytes, mut at) { item, used => records.stops.push(CaptureStop.take(item, mut used)?) }?
+    record.codec.finish(bytes, at)?
+}
+
+/// Moves the records of `other` behind these.
+pub fn CampaignRecords.append(mut records: CampaignRecords, move other: CampaignRecords) {
+    let CampaignRecords { sessions, branches, gaps, controls, notes, cursors, stops } = move other
+    records.sessions.append_move(sessions)
+    records.branches.append_move(branches)
+    records.gaps.append_move(gaps)
+    records.controls.append_move(controls)
+    records.notes.append_move(notes)
+    records.cursors.append_move(cursors)
+    records.stops.append_move(stops)
+}

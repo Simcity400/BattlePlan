@@ -1,4 +1,17 @@
-folders = ["pkg/exe"]
+unit = "B2"
+folders = ["pkg/exe", "pkg/sys/files"]
+rust = "bash blood/apps/parity/B2/oracle/build.sh OUT sites tables synthetic"
+blood = "python tools/blood.py build parity_b2.main -o build/parity_b2.exe"
+compare = "bash blood/apps/parity/B2/compare.sh OUT PROGRAM KIND GAME..."
+notes = """OUT is a folder that gets the Rust programs, once, and the answers of both sides. KIND is the kind of a case below;
+`synthetic` takes no game, `pin` is a command of the program itself. build.sh copies the oracle's sources into crates/*/examples
+for the build and removes them again. For `files`, damaged.py holds two files while compare.sh runs again below it.
+The Rust program `tables` also writes its own pinned identities, which compare.sh cuts out: `pin` compares ours.
+`tables plan GAME` chooses the bytes to change: words that the decoders find, the code that names them, method tables, headers.
+In oracle/tables.rs `objects` reads the classes of the commands' operands out of the recorded form, because Rust keeps them private:
+of tables without anything else they begin at byte 121, behind 46 bytes of heading, six parts of 11 bytes, a mark, an empty list
+of commands and their own number, and end 22 bytes before the end. `commands_digest` puts commands of one name in the order of the
+list, where Rust's sort is unstable, and stops unless it gives Rust's own digest with one command a name."""
 
 [[case]]
 kind = "sites"
@@ -10,17 +23,19 @@ with holes in it, for cut files, for 40 changed bytes and for one changed byte i
 [[case]]
 kind = "tables"
 inputs = "the same builds, as folders"
-compares = """the text of executable-tables-check, every row of every table, the recorded form, that form damaged and cut at 200 places,
-known builds and their warnings, classes and functions of the program, and the refusals of 134 to 173 copies with one byte changed"""
+compares = """the text of executable-tables-check, every row of every table, the recorded form; that form damaged and cut at 200 places,
+with each list of the registries shortened and emptied, and with a word's or a class's number there three times: of each what it means (its
+digests and every row) or why it is refused; known builds and their warnings, classes and functions of the program, and the
+refusals of 134 to 173 copies with one byte changed"""
 
 [[case]]
 kind = "files"
-inputs = "the installed game, from whose documentation damaged.py makes 23 folders"
+inputs = "the installed game, from whose documentation damaged.py makes 25 folders; two hold a file that another program keeps for itself"
 compares = "what is read of an installation in which a file is missing, damaged or changed, and the texts that say so"
 
 [[case]]
 kind = "synthetic"
-compares = "every file that a made-up installation and map write, and the recorded form of 15 made-up executables"
+compares = "every file that a made-up installation and map write; the recorded form of 16 made-up executables, and for each of the 105 fixed words whether it is proven and what it says"
 
 [[case]]
 kind = "pin"

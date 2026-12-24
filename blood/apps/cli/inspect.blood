@@ -55,8 +55,10 @@ fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, st
 
 priv fn parse_query(options: Vec<str>) -> CharacterQuery fails { Failed } {
     let needle = value_of(options, "--characters")?
-    let hour = std.num.parse_i32(value_of(options, "--hour")?) catch { _ => fail Failed { message: "--hour requires an engine i32 hour" } }
-    let branch = std.num.parse_u64(value_of(options, "--branch")?) catch { _ => fail Failed { message: "--branch requires a u64 branch id" } }
+    let hour = value_of(options, "--hour")?
+    let branch = value_of(options, "--branch")?
+    let hour = std.num.parse_i32(hour) catch { _ => fail Failed { message: "--hour requires an engine i32 hour" } }
+    let branch = std.num.parse_u64(branch) catch { _ => fail Failed { message: "--branch requires a u64 branch id" } }
     CharacterQuery { needle, hour, branch }
 }
 

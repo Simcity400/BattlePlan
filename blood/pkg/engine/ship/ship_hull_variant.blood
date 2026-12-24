@@ -1,8 +1,10 @@
+/// Which look a ship's design gives its hull.
 namespace engine.ship
 
 @derive(Copy)
 pub struct ShipHullVariant {}
 
+/// `.None` for each number that cannot be read. The others stay.
 @derive(Copy, Eq)
 pub struct HullVariantInputs {
     pub definition_index: Option<i32>
@@ -13,4 +15,82 @@ pub struct HullVariantInputs {
     pub organisation_marker: Option<i32>
 }
 
-pub fn ShipHullVariant.read_hull_variant(source: SelectedModelVariant, mut memo: ModelMemo) -> Option<HullVariantInputs> needs { engine.memory.Game } { sys.missing() }
+priv const HULL_MODULE_COUNT: engine.memory.Field<engine.equipment.EquipmentVariant, i32> = engine.memory.Field { offset: 0xc4 }
+priv const HULL_UPGRADE_LEVELS: engine.memory.Moved<engine.equipment.EquipmentVariant, i32> = engine.memory.Moved { original: 0x414 }
+priv const HULL_MODULE_PRIORITIES: engine.memory.Moved<engine.equipment.EquipmentVariant, i32> = engine.memory.Moved { original: 0x418 }
+priv const HULL_ORGANISATION: engine.memory.Moved<engine.equipment.EquipmentVariant, i32> = engine.memory.Moved { original: 0x4b0 }
+/// The number of a kind of equipment in the game's list of them. The kind that stands for none has -1.
+priv const DEFINITION_INDEX: engine.memory.Moved<engine.equipment.EquipmentType, i32> = engine.memory.Moved { original: 0x478 }
+priv const DEFINITIONS: engine.memory.Field<engine.parts.EquipmentDatabase, engine.memory.List> = engine.memory.Field { offset: 0x68 }
+priv const NULL_DEFINITION_RVA: exe.Rva = exe.Rva { at: 0x33e75a8 }
+
+/// Whether this is the game's one kind of equipment that stands for none. `table` and `token` are its first fields.
+priv fn is_null_definition(pointer: u64, table: u64, token: u32) -> bool needs { engine.memory.Game } {
+    if exe.sites.at(engine.equipment.EquipmentType.NULL_VTABLE_RVA) != .Some(table) || token != exe.sites.fixed(.NullDefinition) { return false }
+    let .Some(global) = exe.sites.at(NULL_DEFINITION_RVA) else { return false }
+    engine.memory.read<u64>(global) == .Some(pointer) && the<engine.equipment.EquipmentType>(pointer).read(engine.equipment.EquipmentType.ACTIVE) == .Some(0)
+}
+
+/// What was read for a design. An answer with every number is kept for all ships, any other only for the ships that
+/// follow with the same design.
+priv struct HullMemo { last: Option<(SelectedModelVariant, Option<HullVariantInputs>)>, whole: Map<SelectedModelVariant, HullVariantInputs> }
+priv fn new_hulls() -> HullMemo { HullMemo { last: .None, whole: Map.new() } }
+
+/// Forgets the last answer unless it is for this design.
+priv fn retain_source(mut memo: HullMemo, source: Option<SelectedModelVariant>) {
+    if memo.last is .Some(kept) && source != Option.Some(kept.0) { memo.last = .None }
+}
+
+pub fn ShipHullVariant.read_hull_variant(source: SelectedModelVariant, mut memo: ModelMemo) -> Option<HullVariantInputs> needs { engine.memory.Game } {
+    if memo.hull_variants.last is .Some(kept) && kept.0 == source { return kept.1 }
+    let known = memo.hull_variants.whole.lookup(source)
+    let inputs = if known.is_some() { known } else { read_hull(source) }
+    if known.is_none() && inputs is .Some(read) && is_whole(read) { memo.hull_variants.whole.insert(source, read) }
+    memo.hull_variants.last = .Some((source, inputs))
+    inputs
+}
+priv fn is_whole(inputs: HullVariantInputs) -> bool {
+    inputs.definition_index.is_some() && inputs.module_count.is_some() && inputs.upgrade_level_sum.is_some() && inputs.module_priority_sum.is_some() && inputs.version.is_some() && inputs.organisation_marker.is_some()
+}
+
+/// `.None` when the design is no longer the one that was selected.
+priv fn read_hull(source: SelectedModelVariant) -> Option<HullVariantInputs> needs { engine.memory.Game } {
+    let table = exe.sites.at(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)?
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(source.pointer, mut identity) { return .None }
+    let handle = (try engine.equipment.EquipmentVariantIdentity.identity_from_header(table, identity)).ok()?
+    let variant = the<engine.equipment.EquipmentVariant>(source.pointer)
+    if handle != source.handle || variant.read(engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN)? != source.token { return .None }
+    if variant.read(engine.equipment.EquipmentVariant.DEFINITION.now())? != source.definition { return .None }
+    .Some(HullVariantInputs {
+        definition_index: definition_index(source)
+        module_count: variant.read(HULL_MODULE_COUNT)
+        upgrade_level_sum: variant.read(HULL_UPGRADE_LEVELS.now())
+        module_priority_sum: variant.read(HULL_MODULE_PRIORITIES.now())
+        version: variant.read(engine.equipment.EquipmentVariant.VERSION.now())
+        organisation_marker: variant.read(HULL_ORGANISATION.now())
+    })
+}
+
+/// The number of the design's kind, if the game's list has that very kind at that number.
+priv fn definition_index(source: SelectedModelVariant) -> Option<i32> needs { engine.memory.Game } {
+    let expected = exe.sites.at(engine.equipment.EquipmentType.VTABLE_RVA)?
+    let header: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(source.definition, mut header) { return .None }
+    let table = std.bytes.load_u64_le(header, 0)
+    if std.bytes.load_u32_le(header, 8) != source.token { return .None }
+    let kind = the<engine.equipment.EquipmentType>(source.definition)
+    if table != expected {
+        if source.handle >> 32 == 0 || !is_null_definition(source.definition, table, source.token) { return .None }
+        let index = kind.read(DEFINITION_INDEX.now())?
+        return if index == -1 { .Some(index) } else { .None }
+    }
+    let index = kind.read(DEFINITION_INDEX.now())?
+    if index <= 0 { return .None }
+    let database = engine.memory.read<u64>(exe.sites.at(engine.parts.EquipmentDatabase.SINGLETON_RVA)?)?
+    let of_database = exe.sites.at(engine.parts.EquipmentDatabase.VTABLE_RVA)?
+    if engine.memory.read<u64>(database)? != of_database { return .None }
+    let listed = the<engine.parts.EquipmentDatabase>(database).list(DEFINITIONS, 8)?
+    if engine.memory.read<u64>(listed.element(index.to_u32(), 8)?)? != source.definition { return .None }
+    .Some(index)
+}

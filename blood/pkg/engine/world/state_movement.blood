@@ -1,0 +1,190 @@
+/// What a state means to units on the move: its modifiers for their country, its infrastructure and its continent.
+namespace engine.world
+
+priv const NO_INPUT: str = "state movement input unreadable"
+/// The level a building may have when its kind says nothing, and what a missing level of infrastructure costs.
+priv const DEFAULT_BUILDING_MAXIMUM: exe.Rva = exe.Rva { at: 0x33e5274 }
+priv const INFRASTRUCTURE_PER_LEVEL: exe.Rva = exe.Rva { at: 0x33e5080 }
+/// Where the building database points at the infrastructure, and where a kind of building keeps its largest level in
+/// a state and in a province.
+priv const INFRASTRUCTURE_OF_DATABASE: u64 = 0x3b0
+priv const STATE_MAXIMUM: u64 = 0x2b8
+priv const PROVINCE_MAXIMUM: u64 = 0x2bc
+
+priv fn global_i32(rva: exe.Rva) -> Option<i32> needs { engine.memory.Game } { engine.memory.read<i32>(exe.sites.at(rva)?) }
+priv fn global_i64(rva: exe.Rva) -> Option<i64> needs { engine.memory.Game } { engine.memory.read<i64>(exe.sites.at(rva)?) }
+
+/// What a modifier of a state comes to for a country.
+pub fn State.movement_modifier(game_state: u64, state: u64, owner_raw: u32, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    State.movement_modifier_with(game_state, state, owner_raw, key) { list, key => ModifierAccumulator.lookup_effective_at(list, key)?.effective }?
+}
+/// The same with the caller's own way to look up a key in a list of modifiers.
+pub fn State.movement_modifier_with(game_state: u64, state: u64, owner_raw: u32, key: u32, effective: (u64, u32) -> i64 fails E) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    check_movement_state(state)?
+    effective(State.country_modifier_accumulator(game_state, state, owner_raw)?, key)?
+}
+priv fn check_movement_state(state: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if state == 0 || engine.memory.read<u64>(state) != .Some(site(State.VTABLE_RVA, "state movement identity invalid")?) { fail engine.memory.Refused { why: "state movement identity invalid" } }
+}
+
+/// Where the modifiers of a state lie that count for a country: its own, or those for everybody.
+pub fn State.country_modifier_accumulator(game_state: u64, state: u64, owner_raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let links: Option<engine.memory.List> = .None
+    if game_state != 0 && owner_raw != 0 { links = .Some(some(engine.memory.Object<GameState> { address: game_state }.list(GameState.COUNTRY_LINKS, 4), "state movement country links invalid")?) }
+    State.country_modifier_accumulator_with_links(links, state, owner_raw)?
+}
+/// The same with the list of links at hand. Without it a number stands for itself.
+pub fn State.country_modifier_accumulator_with_links(links: Option<engine.memory.List>, state: u64, owner_raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 17] = [0; 17]
+    if !engine.memory.read_bytes(engine.memory.Object<State> { address: state }.address_of(State.COUNTRY_MODIFIERS), mut header) { fail engine.memory.Refused { why: "state movement hash header unreadable" } }
+    State.country_modifier_accumulator_with_canonical(state, owner_raw, header) { raw =>
+        if owner_raw != 0 && links is .Some(list) { some(engine.memory.read<u32>(list.element(raw, 4) ?? 0), "state movement country link unreadable")? } else { raw }
+    }?
+}
+/// The same with a copy of the table's header, and the caller's own way from a country's number to its slot.
+pub fn State.country_modifier_accumulator_with_canonical(state: u64, owner_raw: u32, header: [u8; 17], canonical: (u32) -> u32 fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let hash = canonical(owner_raw)?
+    let data = std.bytes.load_u64_le(header, 0)
+    let mask = std.bytes.load_u32_le(header, 12)
+    let buckets = mask.to_u64() + 1
+    if buckets & mask.to_u64() != 0 || buckets > 0x7fff_ffff { fail engine.memory.Refused { why: "state movement hash mask invalid" } }
+    let end = buckets + header[16].to_u64()
+    let index = (hash & mask).to_u64()
+    let probe: u8 = 1
+    loop {
+        if data == 0 || index >= end { fail engine.memory.Refused { why: "state movement hash probe outside allocation" } }
+        let bucket = data.wrapping_add(index * State.COUNTRY_MODIFIER_STRIDE)
+        let distance = some(engine.memory.read<u8>(bucket.wrapping_add(4)), NO_INPUT)?
+        if distance == 0 || probe > distance { return engine.memory.Object<State> { address: state }.address_of(State.BASE_MODIFIERS) }
+        let raw = some(engine.memory.read<u32>(bucket.wrapping_add(8)), NO_INPUT)?
+        if raw == owner_raw || (raw != 0 && owner_raw != 0 && canonical(raw)? == hash) { return bucket.wrapping_add(0x20) }
+        if probe == 255 { fail engine.memory.Refused { why: "state movement hash probe distance invalid" } }
+        index += 1
+        probe += 1
+    }
+}
+
+/// What the speed of units needs of the kind `infrastructure`, the same for every state.
+@derive(Copy)
+priv struct InfrastructureKind { definition: u64, maximum: i32, is_looked_up: bool, per_level: i64 }
+
+/// Fills in how much the infrastructure of the `selected` rows slows units down.
+pub fn State.read_movement_infrastructure(game_state: u64, mut rows: [StateRow], selected: (u64) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8) ?? engine.memory.List {}
+    if list.count < 2 { fail engine.memory.Refused { why: "state movement root invalid" } }
+    let kind: Option<InfrastructureKind> = .None
+    for i in 0..rows.len() {
+        if !selected(i) { continue }
+        let state = some(engine.memory.read<u64>(list.element(rows[i].id, 8) ?? 0), "state movement slot outside census")?
+        check_movement_state(state)?
+        let known = if kind is .Some(known) { known } else { infrastructure_kind()? }
+        kind = .Some(known)
+        rows[i].movement_infrastructure = infrastructure_value(known, infrastructure_level(state, known)?)
+    }
+}
+priv fn infrastructure_kind() -> InfrastructureKind needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = some(pointer_at_site(engine.parts.BuildingDatabase.SINGLETON_RVA), NO_INPUT)?
+    if database == 0 { fail engine.memory.Refused { why: "state movement building database null" } }
+    let definition = some(engine.memory.read<u64>(database.wrapping_add(INFRASTRUCTURE_OF_DATABASE)), NO_INPUT)?
+    if definition == 0 { fail engine.memory.Refused { why: "state movement infrastructure definition null" } }
+    let maximum = some(engine.memory.read<i32>(definition.wrapping_add(PROVINCE_MAXIMUM)), NO_INPUT)?
+    if maximum < 1 { maximum = some(engine.memory.read<i32>(definition.wrapping_add(STATE_MAXIMUM)), NO_INPUT)? }
+    if maximum < 1 { maximum = some(global_i32(DEFAULT_BUILDING_MAXIMUM), NO_INPUT)? }
+    let is_looked_up = engine.memory.Object<engine.parts.BuildingTemplate> { address: definition }.expect(engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE, NO_INPUT)? != 0
+    InfrastructureKind { definition, maximum, is_looked_up, per_level: some(global_i64(INFRASTRUCTURE_PER_LEVEL), NO_INPUT)? }
+}
+priv fn infrastructure_level(state: u64, kind: InfrastructureKind) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = engine.memory.Object<ProvinceBuildings> { address: engine.memory.Object<State> { address: state }.address_of(State.BUILDING_STATUS) }
+    if !kind.is_looked_up || status.expect(ProvinceBuildings.BUILDING_INDEX_COUNT, NO_INPUT)? == 0 { return 0 }
+    let indices = some(status.list(ProvinceBuildings.BUILDING_INDICES, 4), "state movement building indices invalid")?
+    let ordinal = engine.memory.Object<engine.parts.BuildingTemplate> { address: kind.definition }.expect(engine.parts.BuildingTemplate.DATABASE_ORDINAL, NO_INPUT)?
+    let index = some(engine.memory.read<i32>(indices.element(ordinal, 4) ?? 0), "state movement building ordinal outside indices")?
+    if index == ProvinceBuildings.NO_BUILDING_INDEX { return 0 }
+    let buildings = some(status.list(ProvinceBuildings.BUILDINGS, 8), "state movement buildings invalid")?
+    let entry = if index < 0 { 0u64 } else { buildings.element(index.to_u32(), 8) ?? 0 }
+    let building = engine.memory.Object<Building> { address: some(engine.memory.read<u64>(entry), "state movement building index outside array")? }
+    if building.address == 0 { return 0 }
+    if building.expect(Building.TEMPLATE, NO_INPUT)? != kind.definition { fail engine.memory.Refused { why: "state movement infrastructure template mismatch" } }
+    building.expect(Building.HEALTHY_LEVEL, NO_INPUT)?.to_i32()
+}
+/// The game's own sum, which wraps.
+@overflow(wrap)
+priv fn infrastructure_value(kind: InfrastructureKind, level: i32) -> i64 {
+    std.num.max((kind.maximum - level).to_i64() * kind.per_level * 100_000 / 100_000, -95_000)
+}
+
+/// The database of states: its method table, and its list of continents, whose first one stands for none.
+priv const STATE_DATABASE: exe.Rva = exe.Rva { at: 0x33dd4b8 }
+priv const STATE_DATABASE_VTABLE: exe.Rva = exe.Rva { at: 0x29c0988 }
+priv const CONTINENTS: u64 = 0x58
+/// Where a continent keeps a flag that it is in use, its keyword and its place in the list.
+priv const CONTINENT_IDENTITY: u64 = 0x28
+
+/// Fills in the continents of the `selected` rows, 0 for none. What cannot be read is `.None`.
+pub fn State.read_continents(game_state: u64, mut rows: [StateRow], selected: (u64) -> bool) needs { engine.memory.Game } {
+    let continents = continent_list()
+    let states = engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8)
+    for i in 0..rows.len() {
+        if !selected(i) { continue }
+        rows[i].continent = .None
+        if continents is .Some(list) && states is .Some(states) { rows[i].continent = continent_of(states, list, rows[i].id) }
+    }
+}
+/// The list of continents with the one that stands for none.
+priv fn continent_list() -> Option<(engine.memory.List, u64)> needs { engine.memory.Game } {
+    let database = pointer_at_site(STATE_DATABASE)?
+    if database == 0 || engine.memory.read<u64>(database)? != exe.sites.at(STATE_DATABASE_VTABLE)? { return .None }
+    let list = engine.memory.List.read(database.wrapping_add(CONTINENTS), 8)?
+    let none = engine.memory.read<u64>(list.element(0, 8)?)?
+    if none == 0 { .None } else { .Some((list, none)) }
+}
+priv fn continent_of(states: engine.memory.List, continents: (engine.memory.List, u64), id: u32) -> Option<u32> needs { engine.memory.Game } {
+    let state = engine.memory.read<u64>(states.element(id, 8)?)?
+    if state == 0 { return .None }
+    let template = engine.memory.Object<engine.parts.StateTemplate> { address: engine.memory.Object<State> { address: state }.read(State.TEMPLATE)? }
+    if template.address == 0 || engine.memory.read<u64>(template.address)? != exe.sites.at(engine.parts.StateTemplate.VTABLE_RVA)? { return .None }
+    let pointer = template.read(engine.parts.StateTemplate.CONTINENT)?
+    if pointer == continents.1 { return .Some(0) }
+    if pointer == 0 { return .None }
+    let bytes: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(pointer.wrapping_add(CONTINENT_IDENTITY), mut bytes) { return .None }
+    let token = std.bytes.load_u32_le(bytes, 4)
+    let ordinal = std.bytes.load_u32_le(bytes, 8)
+    if bytes[0] == 0 || token == 0 || ordinal == 0 || engine.memory.read<u64>(continents.0.element(ordinal, 8)?)? != pointer { return .None }
+    .Some(token)
+}
+
+/// Everything outside the states that the rows depend on. While it stays the same, a row of an unmarked state stands.
+@derive(Copy, Eq)
+pub struct StateGlobals {
+    priv building_database: u64
+    priv definition: u64
+    priv kind: u32
+    priv is_looked_up: u8
+    priv maxima: [i32; 2]
+    priv ordinal: u32
+    priv templates: [u8; 16]
+    priv per_level: i64
+    priv default_maximum: i32
+    priv state_database: u64
+    priv continents: [u8; 16]
+}
+pub fn State.globals() -> Option<StateGlobals> needs { engine.memory.Game } {
+    let building_database = pointer_at_site(engine.parts.BuildingDatabase.SINGLETON_RVA)?
+    if building_database == 0 { return .None }
+    let definition = engine.memory.read<u64>(building_database.wrapping_add(INFRASTRUCTURE_OF_DATABASE))?
+    if definition == 0 { return .None }
+    let template = engine.memory.Object<engine.parts.BuildingTemplate> { address: definition }
+    let templates: [u8; 16] = [0; 16]
+    let kind = template.read(engine.parts.BuildingTemplate.TYPE_ID)?
+    let is_looked_up = template.read(engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE)?
+    let maxima = [engine.memory.read<i32>(definition.wrapping_add(STATE_MAXIMUM))?, engine.memory.read<i32>(definition.wrapping_add(PROVINCE_MAXIMUM))?]
+    let ordinal = template.read(engine.parts.BuildingTemplate.DATABASE_ORDINAL)?
+    if !engine.memory.read_bytes(building_database.wrapping_add(engine.parts.BuildingDatabase.TEMPLATES.offset), mut templates) { return .None }
+    let per_level = global_i64(INFRASTRUCTURE_PER_LEVEL)?
+    let default_maximum = global_i32(DEFAULT_BUILDING_MAXIMUM)?
+    let state_database = pointer_at_site(STATE_DATABASE) ?? 0
+    let continents: [u8; 16] = [0; 16]
+    if state_database == 0 || !engine.memory.read_bytes(state_database.wrapping_add(CONTINENTS), mut continents) { continents = [0; 16] }
+    .Some(StateGlobals { building_database, definition, kind, is_looked_up, maxima, ordinal, templates, per_level, default_maximum, state_database, continents })
+}

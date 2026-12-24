@@ -1,0 +1,60 @@
+/// Whether a state is demilitarized, and who is in conflict over its borders.
+namespace engine.world
+
+@derive(Eq)
+pub struct FlagRow {
+    pub state: u32
+    pub demilitarized: u8
+    pub border_conflict_active: u8
+    /// Attacker and defender.
+    pub border_conflict_countries: Vec<[i32; 2]>
+}
+priv const FLAG_SHAPE: engine.memory.Shape<State> = engine.memory.Shape.new([State.TABLE.part(), State.ID.part(), State.DEMILITARIZED.part()])
+
+/// Pushes the flags of the states that `State.walk_with` has visited.
+pub fn State.read_flags(game_state: u64, sources: [StateSource], mut output: Vec<FlagRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if sources.len() == 0 { fail engine.memory.Refused { why: "state source has no readable states" } }
+    let list = engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8) ?? engine.memory.List {}
+    if list.count < 2 { fail engine.memory.Refused { why: "state source root invalid" } }
+    let expected = site(State.VTABLE_RVA, NO_TABLE)?
+    let previous: u32 = 0
+    let first: u64 = 0
+    while first < sources.len() {
+        let batch = sources[first..std.num.min(first + engine.memory.PAGE, sources.len())]
+        for source in batch {
+            if source.id <= previous || source.pointer == 0 { fail engine.memory.Refused { why: "state source identity invalid or duplicate" } }
+            previous = source.id
+            if source.id >= list.count { fail engine.memory.Refused { why: "state source slot outside root" } }
+        }
+        let records = engine.memory.gather([source.pointer for source in batch], FLAG_SHAPE)
+        for i in 0..batch.len() {
+            let slot = engine.memory.read<u64>(list.element(batch[i].id, 8) ?? 0)
+            if slot != .Some(batch[i].pointer) || records.read(i, State.TABLE) != .Some(expected) || records.read(i, State.ID) != .Some(batch[i].id) { fail engine.memory.Refused { why: "state source identity changed" } }
+            let flags = some(records.read(i, State.DEMILITARIZED), "state flag bytes unreadable")?
+            let row = FlagRow { state: batch[i].id, demilitarized: flags.to_u8(), border_conflict_active: (flags >> 8).to_u8(), border_conflict_countries: [] }
+            if row.border_conflict_active != 0 { push_conflict_countries(records.object(i), mut row.border_conflict_countries)? }
+            output.push(move row)
+        }
+        first += batch.len()
+    }
+}
+
+/// Pushes the two countries of every border conflict in a state.
+priv fn push_conflict_countries(state: engine.memory.Object<State>, mut output: Vec<[i32; 2]>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let invalid = "state border conflict pointer unreadable or null"
+    let count = state.expect(State.BORDER_CONFLICT_COUNT, "state border conflict size unreadable")?
+    let head = target(state.read(State.BORDER_CONFLICT_TREE), invalid)?
+    let combat_table = site(engine.parts.LandBorderWarCombat.VTABLE_RVA, NO_TABLE)?
+    let side_table = site(engine.parts.LandBorderWarCombatant.VTABLE_RVA, NO_TABLE)?
+    each_conflict(head, count, "state ") { combat =>
+        if combat == 0 || engine.memory.read<u64>(combat) != .Some(combat_table) { fail engine.memory.Refused { why: "state border conflict CLandBorderWarCombat identity mismatch" } }
+        let countries: [i32; 2] = [0, 0]
+        for i in 0..2u64 {
+            let from = if i == 0 { engine.army.LandCombat.ATTACKER.offset } else { engine.army.LandCombat.DEFENDER.offset }
+            let side = target(engine.memory.read<u64>(combat.wrapping_add(from)), invalid)?
+            if engine.memory.read<u64>(side) != .Some(side_table) { fail engine.memory.Refused { why: "state border conflict CLandBorderWarCombatant identity mismatch" } }
+            countries[i] = engine.memory.Object<engine.parts.LandBorderWarCombatant> { address: side }.expect(engine.parts.LandBorderWarCombatant.COUNTRY, "state border conflict country unreadable")?
+        }
+        output.push(countries)
+    }?
+}

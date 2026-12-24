@@ -1,8 +1,19 @@
+/// Where the role of an adviser changes.
 namespace engine.events
 
 @derive(Copy)
 pub struct AdvisorMutations {}
 
-pub fn AdvisorMutations.mutations() -> [AdvisorMutationsMutationSite; 11] { sys.missing() }
-
-pub struct AdvisorMutationsMutationSite { pub name: str, pub rva: exe.Rva }
+pub fn AdvisorMutations.mutations() -> [MutationSite; 11] { [
+    change_at("construct", 0x132da90)
+    change_at("destroy", 0x132dd10)
+    change_at("set_idea", 0x1334a80)
+    change_at("read_role", 0x13338f0)
+    change_at("insert_map", 0x342750)
+    change_at("insert_map_value", 0x1022db0)
+    change_at("erase_map", 0x3d2a00)
+    change_at("clear_map", 0x342af0)
+    change_at("merge_character", 0x1025580)
+    change_at("read_character", 0x1029640)
+    change_at("destroy_character", 0x1023710)
+] }

@@ -1,8 +1,12 @@
+/// Where the links between countries change.
 namespace engine.events
 
 @derive(Copy)
 pub struct DiplomacyMutations {}
 
-pub fn DiplomacyMutations.mutations() -> [DiplomacyMutationsMutationSite; 4] { sys.missing() }
-
-pub struct DiplomacyMutationsMutationSite { pub name: str, pub rva: exe.Rva }
+pub fn DiplomacyMutations.mutations() -> [MutationSite; 4] { [
+    change_at("rebuild_wartime_allies", 0xdac3f0)
+    change_at("diplomacy_reset", 0xd9dbf0)
+    change_at("add_reciprocal_link", 0x718f60)
+    change_at("remove_reciprocal_link", 0x756a70)
+] }

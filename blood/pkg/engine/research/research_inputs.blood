@@ -1,8 +1,59 @@
+/// What a country researches in each of its slots, and the bonuses that it spends on it.
 namespace engine.research
 
 @derive(Copy)
 pub struct ResearchInputs {}
 
+/// What the game's own settings say of the cost of all research.
+@derive(Copy)
+pub struct ResearchInputsContext { priv cost_scale_raw: i64, priv cost_debug: u8 }
+
+pub fn ResearchInputsContext.read() -> ResearchInputsContext needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let scale = site(Technology.BASE_COST_SCALE_RVA, NO_MODULE)?
+    let debug = site(Technology.BASE_COST_DEBUG_FLAG_RVA, NO_MODULE)?
+    let unreadable = "research cost defines unreadable"
+    let cost_scale_raw = need(engine.memory.read<i64>(scale), unreadable)?
+    ResearchInputsContext { cost_scale_raw, cost_debug: need(engine.memory.read<u8>(debug), unreadable)? }
+}
+/// Another number when a setting has changed.
+pub fn ResearchInputsContext.digest(context: ResearchInputsContext) -> u64 {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(context.cost_scale_raw.to_u64())
+    bytes.push(context.cost_debug)
+    digest_of(bytes)
+}
+/// FNV-1a. It wraps on purpose.
+@overflow(wrap)
+priv fn digest_of(bytes: [u8]) -> u64 {
+    let hash = 0xcbf2_9ce4_8422_2325u64
+    for byte in bytes { hash = (hash ^ byte.to_u64()) * 0x0100_0000_01b3 }
+    hash
+}
+
+/// A slot. What describes a technology is empty or 0 in a slot without one.
+@derive(Eq)
+pub struct ResearchInputsRow {
+    pub technology_pointer: u64
+    pub template_pointer: u64
+    pub status_pointer: u64
+    pub template_year: i32
+    pub template_index: i32
+    pub template_max_level: i32
+    pub slot: ResearchSlotRow
+    pub token: Vec<u8>
+    pub classifier: u32
+    pub level: i32
+    pub progress_raw: i64
+    pub cost_raw: i64
+    pub cost_scale_raw: i64
+    pub cost_debug: u8
+    pub ahead_reduction_raw: i64
+    pub speed_bonus_raw: i64
+    pub bonus_count: u32
+}
+
+/// A bonus that is spent on the technology of the slot `index`. `resolved` is 0 for one that the country no longer lists,
+/// of which only the number is known. `cost_reduction_raw` is there for a cost reduction alone.
 @derive(Eq)
 pub struct BonusRow {
     pub source_pointer: u64
@@ -15,30 +66,173 @@ pub struct BonusRow {
     pub cost_reduction_raw: Option<i64>
 }
 
-pub struct ResearchInputsContext {}
-
-@derive(Eq)
-pub struct ResearchInputsRow {
-    pub technology_pointer: u64
-    pub template_pointer: u64
-    pub status_pointer: u64
-    pub template_year: i32
-    pub template_index: i32
-    pub template_max_level: i32
-    pub slot: ResearchSlotRow
-    pub token: ResearchInputsText
-    pub classifier: u32
-    pub level: i32
-    pub progress_raw: i64
-    pub cost_raw: i64
-    pub cost_scale_raw: i64
-    pub cost_debug: u8
-    pub ahead_reduction_raw: i64
-    pub speed_bonus_raw: i64
-    pub bonus_count: u32
+/// Reads the slots of a country in the order of their numbers, and the bonuses. Answers how both went, and where the
+/// country's status lies, 0 when it was not found.
+pub fn ResearchInputs.walk_country(country_pointer: u64, country: u32, context: Result<ResearchInputsContext, engine.memory.Refused>, mut output: Vec<ResearchInputsRow>, mut bonuses: Vec<BonusRow>) -> (engine.memory.Outcome, engine.memory.Outcome, u64) needs { engine.memory.Game } {
+    let status: u64 = 0
+    let spent = SpentBonuses { rows: [], refusal: .None }
+    match (try read_assignments(country_pointer, country, context, mut status, mut spent)) {
+        .Err(refusal) => (.Unavailable(refusal.why.clone()), .Unavailable(refusal.why.clone()), status)
+        .Ok(rows) => {
+            let SpentBonuses { rows: spent_rows, refusal } = move spent
+            let slots = rows.len()
+            output.append_move(move rows)
+            if refusal is .Some(why) { return (.Rows(slots), .Unavailable(why.clone()), status) }
+            let count = spent_rows.len()
+            bonuses.append_move(move spent_rows)
+            (.Rows(slots), .Rows(count), status)
+        }
+    }
 }
 
-pub fn ResearchInputs.walk_country_buffer(country_pointer: u64, country: u32, context: Result<ResearchInputsContext, engine.memory.Refused>, mut output: Vec<ResearchInputsRow>, mut bonuses: Vec<BonusRow>) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } { sys.missing() }
-pub fn ResearchInputs.walk_country_buffer_with_status(country_pointer: u64, country: u32, context: Result<ResearchInputsContext, engine.memory.Refused>, mut output: Vec<ResearchInputsRow>, mut bonuses: Vec<BonusRow>) -> (engine.memory.Outcome, engine.memory.Outcome, u64) needs { engine.memory.Game } { sys.missing() }
-pub fn ResearchInputsContext.read() -> ResearchInputsContext needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ResearchInputsContext.digest(context: ResearchInputsContext) -> u64 { sys.missing() }
+/// The bonuses found so far. They fail by themselves: `refusal` leaves the slots as they are.
+priv struct SpentBonuses { rows: Vec<BonusRow>, refusal: Option<str> }
+
+priv fn read_assignments(country_pointer: u64, country: u32, context: Result<ResearchInputsContext, engine.memory.Refused>, mut status_pointer: u64, mut spent: SpentBonuses) -> Vec<ResearchInputsRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let costs = settled(context)?
+    let status = TechnologyStatus.of_country(country_pointer)?
+    status_pointer = status
+    let slots = need(object<TechnologyStatus>(status).list(TechnologyStatus.RESEARCH_SLOTS, 8), "research slots header invalid")?
+    let rows: Vec<ResearchInputsRow> = []
+    whole_pages(slots, "slot pointers unreadable") { _, page =>
+        for pointer in page {
+            if pointer == 0 { return refused("null research slot")? }
+            let slot = read_slot(pointer, status, country, "assigned technology unreadable")?
+            if slot.row.index >= slots.count { return refused("research slot index outside roster")? }
+            let row = idle_row(slot.row, status, costs)
+            if slot.technology is .Some(assigned) { describe(assigned, mut row, mut spent)? }
+            rows.push(move row)
+        }
+    }?
+    rows.sort_by { a, b => a.slot.index.cmp(b.slot.index) }
+    let numbers = [row.slot.index for row in rows]
+    check_slot_numbers(numbers)?
+    spent.rows.sort_by { a, b => a.index.cmp(b.index).then(a.ordinal.cmp(b.ordinal)) }
+    if spent.refusal.is_none() {
+        let resolved = try resolve_bonuses(status, mut spent.rows)
+        if resolved is .Err(refusal) { spent.refusal = .Some(refusal.why.clone()) }
+    }
+    rows
+}
+
+priv fn idle_row(slot: ResearchSlotRow, status_pointer: u64, costs: ResearchInputsContext) -> ResearchInputsRow {
+    ResearchInputsRow {
+        technology_pointer: 0
+        template_pointer: 0
+        status_pointer
+        template_year: 0
+        template_index: 0
+        template_max_level: 0
+        slot
+        token: []
+        classifier: 0
+        level: 0
+        progress_raw: 0
+        cost_raw: 0
+        cost_scale_raw: costs.cost_scale_raw
+        cost_debug: costs.cost_debug
+        ahead_reduction_raw: 0
+        speed_bonus_raw: 0
+        bonus_count: 0
+    }
+}
+
+/// Fills in the technology of a slot, and pushes the bonuses that are spent on it.
+priv fn describe(assigned: Assigned, mut row: ResearchInputsRow, mut spent: SpentBonuses) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let technology = object<Technology>(assigned.pointer)
+    let instance = assigned.instance
+    let header = technology_header(instance.template, row.slot.technology_handle, "assigned technology template unreadable")?
+    engine.memory.push_bytes(header.id, header.id_len, mut row.token, "technology token unreadable")?
+    row.technology_pointer = assigned.pointer
+    row.template_pointer = instance.template
+    row.template_year = header.year
+    row.template_index = header.database_index
+    row.slot.database_index = header.database_index
+    row.template_max_level = header.max_level
+    row.classifier = instance.row.classifier
+    row.level = instance.row.level
+    row.progress_raw = instance.row.progress_raw
+    row.ahead_reduction_raw = instance.row.ahead_reduction_years_raw
+    row.cost_raw = header.research_cost_raw
+    let operands: [u8; 24] = [0; 24]
+    if !engine.memory.read_bytes(technology.address_of(Technology.APPLIED_SPEED_BONUS), mut operands) { return refused("research bonus operands unreadable")? }
+    row.speed_bonus_raw = std.bytes.load_i64_le(operands, 0)
+    let ids = need(engine.memory.List.from_header(operands[8..], 4), "applied research bonus IDs invalid")?
+    row.bonus_count = ids.count
+    if spent.refusal.is_some() || ids.count == 0 { return }
+    let numbers: Vec<u32> = []
+    let read = try ids.push_numbers(mut numbers, "applied research bonus IDs unreadable")
+    if read is .Err(refusal) {
+        spent.refusal = .Some(refusal.why.clone())
+        return
+    }
+    for i in 0..numbers.len() {
+        spent.rows.push(BonusRow {
+            source_pointer: 0
+            country: row.slot.country
+            index: row.slot.index
+            ordinal: i.to_u32()
+            technology_handle: row.slot.technology_handle
+            resolved: 0
+            value: LimitedUseTechBonusValue { id: numbers[i].to_i32(), name: [], ahead_reduction_raw: 0, speed_bonus_raw: 0 }
+            cost_reduction_raw: .None
+        })
+    }
+}
+
+/// Finds the bonuses among those that the country still lists, first those of speed, then those of cost.
+priv fn resolve_bonuses(status: u64, mut rows: Vec<BonusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    resolve_from(status, false, mut rows)?
+    resolve_from(status, true, mut rows)?
+}
+priv fn are_resolved(rows: [BonusRow]) -> bool {
+    for row in rows { if row.resolved == 0 { return false } }
+    true
+}
+
+priv fn resolve_from(status: u64, is_cost: bool, mut rows: Vec<BonusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if are_resolved(rows) { return }
+    let listed = object<TechnologyStatus>(status).list(if is_cost { TechnologyStatus.COST_REDUCTIONS } else { TechnologyStatus.LIMITED_BONUSES }, 8)
+    let roster = need(listed, "research bonus roster invalid")?
+    let table = site(if is_cost { LimitedUseTechCostReduction.VTABLE_RVA } else { LimitedUseTechBonus.VTABLE_RVA }, NO_MODULE)?
+    let id_at = if is_cost { LimitedUseTechCostReduction.ID.offset } else { LimitedUseTechBonus.ID.offset }
+    let first: u32 = 0
+    while first < roster.count {
+        let page = pointer_page(roster, first, "research bonus pointers unreadable")?
+        for pointer in page { if pointer == 0 { return refused("research bonus pointer invalid")? } }
+        let identities: Vec<(u64, i32)> = []
+        for pointer in page {
+            let own_table = need(engine.memory.read<u64>(pointer), "research bonus identities unreadable")?
+            identities.push((own_table, need(engine.memory.read<i32>(pointer.wrapping_add(id_at)), "research bonus identities unreadable")?))
+        }
+        for i in 0..page.len() {
+            let (own_table, id) = identities[i]
+            if own_table != table { return refused("research bonus vtable mismatch")? }
+            if !is_wanted(rows, id, is_cost) { continue }
+            fill_bonus(page[i], id, is_cost, mut rows)?
+            if are_resolved(rows) { return }
+        }
+        first += page.len().to_u32()
+    }
+}
+/// Whether a row asks for this bonus. A number that a speed bonus has answered is not asked for among those of cost.
+priv fn is_wanted(rows: [BonusRow], id: i32, is_cost: bool) -> bool {
+    for row in rows { if row.value.id == id && (!is_cost || row.resolved == 0) { return true } }
+    false
+}
+priv fn fill_bonus(pointer: u64, id: i32, is_cost: bool, mut rows: Vec<BonusRow>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let reduction: Option<i64> = .None
+    let value = if is_cost {
+        let (value, amount) = cost_reduction_value(pointer, id)?
+        reduction = .Some(amount)
+        value
+    } else { speed_bonus_value(pointer, id)? }
+    for i in 0..rows.len() {
+        if rows[i].value.id != id { continue }
+        if rows[i].resolved != 0 { return refused("duplicate research bonus ID")? }
+        rows[i].source_pointer = pointer
+        rows[i].value = value.clone()
+        rows[i].cost_reduction_raw = reduction
+        rows[i].resolved = 1
+    }
+}
