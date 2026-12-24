@@ -1,0 +1,8 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct CharacterPortraits {}
+
+pub fn CharacterPortraits.mutations() -> [MutationSite; 6] { sys.missing() }
+
+pub struct MutationSite { pub name: str, pub rva: exe.Rva }

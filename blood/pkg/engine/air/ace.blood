@@ -1,0 +1,39 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct Ace {}
+
+@derive(Copy, Eq)
+pub struct AceDeath { pub killer_ace: u64, pub killer_country: u32 }
+
+@derive(Eq)
+pub struct AcePortrait { pub cached: Option<TextRange>, pub culture: Option<TextRange>, pub fallback: Option<TextRange> }
+
+@derive(Eq)
+pub struct AcePresentation { pub gender: u8, pub pool_index: i32, pub definition: Option<TextRange>, pub portrait: Option<AcePortrait> }
+
+@derive(Eq)
+pub struct AceRow {
+    pub id: u64
+    pub country: u32
+    pub ordinal: u32
+    pub aircraft_type_mask: u32
+    pub assigned_wing: u64
+    pub alive: u8
+    pub handled: u8
+    pub kill_type: u32
+    pub death: Option<AceDeath>
+    pub name: TextRange
+    pub surname: TextRange
+    pub callsign: TextRange
+    pub presentation: Option<AcePresentation>
+}
+
+@derive(Eq)
+pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+@derive(Copy, Eq)
+pub struct TextRange { pub start: u64, pub len: u64 }
+
+pub fn Ace.count(game_state: u64) -> NameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn AceRow.key(row: AceRow) -> u64 { sys.missing() }

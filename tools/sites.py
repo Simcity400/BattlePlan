@@ -1,7 +1,9 @@
 """Generate and check engine-sites, the collector's attach-time site locator.
 
 usage:
-  python tools/sites.py generate               write crates/engine-sites/src/generated.rs, then check
+  python tools/sites.py generate               write crates/engine-sites/src/generated.rs and its packed twin
+                                               blood/pkg/exe/sites/generated.blood, then check
+  python tools/sites.py pack                   write only the packed twin, from the committed generated.rs
   python tools/sites.py check                  locate every key in every known build
   python tools/sites.py relocate --exe P --build ID   locate every key in another executable
 
@@ -65,6 +67,7 @@ if not DATA and (hoi4re := shutil.which("hoi4re")):
     DATA = os.path.join(os.path.dirname(hoi4re), "hoi4re", "data")
 INDEX = os.path.join(DATA, "builds", "{build}", "index.sqlite3")
 OUTPUT = os.path.join(ROOT, "crates", "engine-sites", "src", "generated.rs")
+PACKED = os.path.join(ROOT, "blood", "pkg", "exe", "sites", "generated.blood")
 LIB = os.path.join(ROOT, "crates", "engine-sites", "src", "lib.rs")
 U64 = (1 << 64) - 1
 IMAGE_BASE = 0x140000000
@@ -1266,6 +1269,151 @@ def emit(spec, version):
     return "\n".join(w)
 
 
+def pack(rust):
+    """generated.blood: the tables of generated.rs as little-endian rows, one constant a table.
+
+    blood/pkg/exe/sites/tables.blood reads the rows and says what each field is. A number that does
+    not fit its field stops the generator, and so does a line of generated.rs that it does not know."""
+    number = r"(0x[0-9a-f]+|\d+)"
+
+    def fields(pattern, line):
+        found = re.fullmatch(pattern.replace("#", number), line)
+        if found is None:
+            raise SystemExit("generated.rs has a line this script does not know: %s" % line)
+        return [int(g, 0) if re.fullmatch(number, g or "") else g for g in found.groups()]
+
+    blocks, block = {}, None
+    digests = {}
+    for line in rust.splitlines():
+        line = line.strip()
+        if digest := re.fullmatch(r"const (BUILD_\w+): \[u8; 32\] = \[(.*)\];", line):
+            digests[digest[1]] = bytes(int(x, 16) for x in digest[2].split(", "))
+        elif start := re.fullmatch(r"pub\(crate\) static (\w+): .* = &\[", line):
+            block = blocks[start[1]] = []
+        elif line == "];":
+            block = None
+        elif block is not None:
+            block.append(line)
+    out = {}
+
+    functions = bytearray()
+    for line in blocks["FUNCTIONS"]:
+        ref, length, first, value, m0, mn, tail, tail_hash, t0, tn, pdata, root, e0, en = fields(
+            r"Function \{ reference: #, len: #, head: #, hash: #, masks: \(#, #\), tail: #, tail_hash: #, "
+            r"tail_masks: \(#, #\), pdata: (true|false), root: (true|false), edges: \(#, #\) \},", line)
+        functions += struct.pack("<3Q5I5H2x", first, value, tail_hash, ref, length, m0, t0, e0, mn, tn, en, tail,
+                                 (pdata == "true") | (root == "true") << 1)
+    out["FUNCTIONS"] = functions
+
+    vtables = bytearray()
+    for line in blocks["VTABLES"]:
+        name, offset, slots, w0, wn, veto = fields(
+            r"Vtable \{ name: #, offset: #, slots: #, witnesses: \(#, #\), veto: (true|false) \},", line)
+        vtables += struct.pack("<QI4H4x", name, offset, slots, w0, wn, veto == "true")
+    out["VTABLES"] = vtables
+
+    builds, changed, slots, callees = bytearray(), bytearray(), bytearray(), bytearray()
+    counts = lambda: (len(changed) // 32, len(slots) // 4, len(callees) // 24)
+    for line in blocks["BUILD_EVIDENCE"]:
+        if line == "crate::locate::BuildEvidence {":
+            begun = counts()
+        elif line.startswith("identity: "):
+            identity = digests[fields(r"identity: (BUILD_\w+),", line)[0]]
+        elif line.startswith("slots: "):
+            for index, count in re.findall(r"\((\d+), (\d+)\)", line):
+                slots += struct.pack("<2H", int(index), int(count))
+        elif line.startswith("(") and "CodeAlternative" in line:
+            index, length, first, value = fields(
+                r"\(#, CodeAlternative \{ len: #, head: #, hash: #, sites: &\[\] \}\),", line)
+            callees += struct.pack("<2I2Q", index, length, first, value)
+        elif line.startswith("("):
+            changed += struct.pack("<4Q", *fields(r"\(#, #, #, #\),", line))
+        elif line == "},":
+            builds += identity + b"".join(struct.pack("<2I", a, b - a) for a, b in zip(begun, counts()))
+        elif line not in ("functions: &[", "callees: &[", "],"):
+            fields("a line of BUILD_EVIDENCE", line)
+    out |= {"BUILDS": builds, "CHANGED_FUNCTIONS": changed, "CHANGED_SLOTS": slots, "CHANGED_CALLEES": callees}
+
+    layouts, layout_witnesses = bytearray(), bytearray()
+    order = list(digests)
+    for line in blocks["LAYOUT_ALTERNATIVES"]:
+        if line.startswith("("):
+            build, vtable = fields(r"\((None|Some\(&BUILD_\w+\)), #, &\[", line)
+            begun = len(layout_witnesses) // 40
+        elif line == "]),":
+            layouts += struct.pack("<2H2I", 0xFFFF if build == "None" else order.index(build[6:-1]), vtable, begun,
+                                   len(layout_witnesses) // 40 - begun)
+        else:
+            length, value, position, slot, _, call_end, callee_len, callee = fields(
+                r"LayoutWitness \{ len: #, hash: #, position_hash: #, slot: (?:None|Some\(#\)), callee: "
+                r"(None|Some\(LayoutCallee \{ call_end: #, len: #, hash: # \}\)) \},", line)
+            if slot == 0xFFFF or call_end is not None and call_end < 4:
+                raise SystemExit("a layout witness needs a slot below 65535 and a call of at least four bytes")
+            layout_witnesses += struct.pack("<3Q3IH2x", value, position, callee or 0, length, call_end or 0,
+                                            callee_len or 0, 0xFFFF if slot is None else slot)
+    if [out["BUILDS"][at:at + 32] for at in range(0, len(builds), 56)] != [digests[name] for name in order]:
+        raise SystemExit("the builds with evidence are not in the order of their digests")
+    out |= {"LAYOUTS": layouts, "LAYOUT_WITNESSES": layout_witnesses}
+
+    coded, alternatives, sites = bytearray(), bytearray(), bytearray()
+    for line in blocks["CODE_ALTERNATIVES"]:
+        if line.startswith("(["):
+            identity = bytes(int(x, 16) for x in re.fullmatch(r"\(\[(.*)\], &\[", line)[1].split(", "))
+            begun = len(alternatives) // 32
+        elif line == "]),":
+            coded += identity + struct.pack("<2I", begun, len(alternatives) // 32 - begun)
+        else:
+            length, first, value, entries = fields(
+                r"CodeAlternative \{ len: #, head: #, hash: #, sites: &\[(.*)\] \},", line)
+            entries = re.findall(r"\((0x[0-9a-f]+), (\d+)\)", entries)
+            alternatives += struct.pack("<2Q3I4x", first, value, length, len(sites) // 8, len(entries))
+            for key, offset in entries:
+                sites += struct.pack("<2I", int(key, 16), int(offset))
+    out |= {"CODE_BUILDS": coded, "CODE_ALTERNATIVES": alternatives, "CODE_SITES": sites}
+
+    data = bytearray()
+    for line in blocks["DATA"]:
+        section, e0, en = fields(r"Data \{ section: Section::(Text|Rdata|Data), edges: \(#, #\) \},", line)
+        data += struct.pack("<I2H", e0, en, ("Text", "Rdata", "Data").index(section))
+    out["GLOBALS"] = data
+
+    edges = bytearray()
+    for line in blocks["EDGES"]:
+        kind, *values = fields(r"Edge::(Field) \{ from: #, field: #, end: # \},", line) if "Field" in line else \
+            fields(r"Edge::(Slot) \{ vtable: #, slot: # \},", line) if "Slot" in line else \
+            fields(r"Edge::(After) \{ function: #, delta: # \},", line)
+        edges += struct.pack("<2H2I", ("Field", "Slot", "After").index(kind), values[0], values[1],
+                             values[2] if kind == "Field" else 0)
+    out["EDGES"] = edges
+
+    for name in ("MASKS", "WITNESSES"):
+        values = [int(v) for line in blocks[name] for v in line.rstrip(",").split(", ")]
+        out[name] = struct.pack("<%dH" % len(values), *values)
+
+    checks = bytearray()
+    kinds = ("Function", "Data", "Vtable", "Internal", "Inside")
+    for line in blocks["CHECKS"]:
+        function, field, end, kind, target, offset = fields(
+            r"Check \{ function: #, field: #, end: #, target: Target::(\w+)\(#(?:, #)?\) \},", line)
+        checks += struct.pack("<2H4I", function, kinds.index(kind), field, end, target, offset or 0)
+    out["CHECKS"] = checks
+
+    keys, names = bytearray(), ""
+    for line in blocks["KEYS"]:
+        rva, name, kind, index = fields(r'Key \{ rva: #, name: "([^"]*)", kind: Kind::(Code|Vtable|Data)\(#\) \},', line)
+        keys += struct.pack("<2I3H2x", rva, len(names), len(name), ("Code", "Vtable", "Data").index(kind), index)
+        names += name
+    out["KEYS"] = keys
+
+    version = PUBLISHED_VERSION.search(rust)[1]
+    text = ["/// Generated by `python tools/sites.py generate` from the game %s, the reference build; do not edit." % version,
+            "/// The rows are read in `tables.blood`.", "namespace exe.sites", ""]
+    for name, rows in out.items():
+        rows = "".join(chr(b) if 32 <= b < 127 and b not in (34, 92) else "\\x%02x" % b for b in bytes(rows))
+        text += ['priv const %s: [u8; %d] = b"%s"' % (name, len(out[name]), rows), ""]
+    text += ['priv const NAMES: str = r"%s"' % names, ""]
+    return "\n".join(text)
+
 
 BUILDS = {"c184": "1.19.5.0", "0bdb": "1.19.4.2", "f584": "1.19.4.1"}
 LAYOUT_BUILDS = {"724a": "1.20.1.0", "1ca0": "1.20.2.0", "0f3f": "1.20.2.1"}
@@ -1536,8 +1684,13 @@ def verify(spec, images, reference, written, promoted_from=None):
     failed = False
     if written:
         with open(OUTPUT, encoding="utf-8") as f:
-            if f.read() != emit(spec, BUILDS[reference]):
-                print("FAIL generated.rs does not match the spec; run tools/sites.py generate")
+            committed = f.read()
+        if committed != emit(spec, BUILDS[reference]):
+            print("FAIL generated.rs does not match the spec; run tools/sites.py generate")
+            failed = True
+        with open(PACKED, encoding="utf-8") as f:
+            if f.read() != pack(committed):
+                print("FAIL generated.blood is not the packed generated.rs; run tools/sites.py pack")
                 failed = True
     unwitnessed = {k["rva"]: k["index"] for k in spec["keys"]
                    if k["kind"] == "vtable" and not spec["vtables"][k["index"]]["witnesses"]}
@@ -1621,10 +1774,15 @@ def main(argv):
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("generate")
     sub.add_parser("check")
+    sub.add_parser("pack")
     r = sub.add_parser("relocate")
     r.add_argument("--exe", required=True)
     r.add_argument("--build", required=True)
     a = p.parse_args(argv)
+    if a.cmd == "pack":
+        with open(OUTPUT, encoding="utf-8") as f:
+            replace_files([(PACKED, pack(f.read()))])
+        return
     if not DATA:
         p.error("set HOI4RE_DATA to the RE data directory or put hoi4re on PATH")
     if a.cmd == "relocate":
@@ -1675,7 +1833,8 @@ def main(argv):
                 or verify_layout_alternatives(spec, evidence, layout_images)):
             raise SystemExit("%s and spec.json are unchanged: publishing a failing table would lose or "
                              "replace published names" % OUTPUT)
-        replace_files([(OUTPUT, emit(spec, BUILDS[reference])),
+        tables = emit(spec, BUILDS[reference])
+        replace_files([(OUTPUT, tables), (PACKED, pack(tables)),
                        (os.path.join(DATA, "sites", "spec.json"), json.dumps(spec))])
         raise SystemExit(0)
     spec = json.load(open(os.path.join(DATA, "sites", "spec.json")))

@@ -19,7 +19,7 @@ priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.
 
 fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let good = true
-    for part in ["tables", "damage", "identities", "witnesses", "sums", "countries", "trees"] {
+    for part in ["tables", "damage", "nested-damage", "identities", "witnesses", "sums", "countries", "trees"] {
         let text = std.sys.Fs.read_text("$folder/$part.rust") catch { std.sys.IoError { .. } | std.Malformed { .. } => {
             out.push_str("$part: not there\n")
             good = false
@@ -28,7 +28,8 @@ fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.
         let lines = text.split("\n")
         let ours: str = match part {
             "tables" => table_facts()
-            "damage" => damage_facts(folder, lines, mut out)
+            "damage" => damage_facts("$folder/rows", lines, mut out)
+            "nested-damage" => damage_facts("$folder/nested", lines, mut out)
             "identities" => identity_facts(lines)
             "witnesses" => witness_facts(lines)
             "sums" => sum_facts(lines)
@@ -38,7 +39,9 @@ fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.
         let same = compare_lines(part, lines, ours, mut out)
         if !same { good = false }
     }
-    good
+    let nested = std.sys.Fs.read_text("$folder/nested.rust") catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    out.push_str("nested: ")
+    compare_tables("$folder/nested", [line.split("\t")[0].clone() for line in nested.split("\n") if !line.is_empty()], mut out) && good
 }
 
 priv fn bit(held: bool) -> str { if held { "1" } else { "0" } }
@@ -118,25 +121,26 @@ priv fn damage_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes)
         out.push(name)
         let table: record.tables.Table = .Clock
         for id in 0..record.tables.TABLE_COUNT { if (record.tables.Table.of(id.to_u16()) ?? .Clock).name() == name { table = record.tables.Table.of(id.to_u16()) ?? .Clock } }
-        let given = try { take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?)? } catch { std.sys.IoError { .. } | record.Invalid { .. } => {
+        let sets = try { all_vectors(std.sys.Fs.read("$folder/$name.rows")?)? } catch { std.sys.IoError { .. } | record.Invalid { .. } => {
             out.push("\tno rows\n")
             continue
         } }
         // Each damage is four fields: where the rows are changed, where the changes are, and what came of both.
         for i in 0..(fields.len() - 1) / 4 {
             let results: Vec<str> = []
+            let set = i % sets.len()
             for which in 0u64..2 {
                 let how = fields[1 + i * 4 + which].split(" ")
                 let (place, by) = (number(how[1]), number(how[2]).to_u8())
                 out.push("\t${fields[1 + i * 4 + which]}")
                 if which == 0 {
-                    given.new[place] ^= by
-                    results.push(said(try whole_rows(table, given.new_count, given.new), fields[3 + i * 4], mut apart))
-                    given.new[place] ^= by
+                    sets[set].new[place] ^= by
+                    results.push(said(try whole_rows(table, sets[set].new_count, sets[set].new), fields[3 + i * 4], mut apart))
+                    sets[set].new[place] ^= by
                 } else {
-                    given.changes[place] ^= by
-                    results.push(said(try changed(table, given), fields[4 + i * 4], mut apart))
-                    given.changes[place] ^= by
+                    sets[set].changes[place] ^= by
+                    results.push(said(try changed(table, sets[set]), fields[4 + i * 4], mut apart))
+                    sets[set].changes[place] ^= by
                 }
             }
             out.push("\t${results[0]}\t${results[1]}")
@@ -273,8 +277,9 @@ priv fn shown_terms(terms: record.tables.country.Terms) -> str {
 
 /// The first set of rows that the Rust side exported.
 priv fn exported<T: record.rows.Row>(folder: str, name: str) -> Vec<T> needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
-    let given = take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?)?
     let at: u64 = 0
+    let given = take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?, mut at)?
+    at = 0
     record.rows.take_rows(given.old_count, given.old, mut at)?
 }
 

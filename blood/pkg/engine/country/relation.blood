@@ -1,0 +1,9 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct Relation {}
+
+pub const Relation.FIRST_COUNTRY: engine.memory.Field<Relation, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const Relation.RETIRED: engine.memory.Field<Relation, u8> = engine.memory.Field { offset: 0x49 }
+pub const Relation.SECOND_COUNTRY: engine.memory.Field<Relation, engine.memory.Place> = engine.memory.Field { offset: 0x14 }
+pub const Relation.TYPE_ID: engine.memory.Field<Relation, u32> = engine.memory.Field { offset: 0x8 }

@@ -1,0 +1,65 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct ProductionModifiers {}
+
+pub struct ProductionModifiersBuffers {
+    pub countries: Vec<ProductionModifiersCountry>
+    pub country_len: u64
+    pub country_required: u64
+    pub lines: Vec<ProductionModifiersLine>
+    pub line_len: u64
+    pub line_required: u64
+    pub efficiencies: Vec<i64>
+    pub efficiency_len: u64
+    pub efficiency_required: u64
+    pub requests: Vec<AttritionModifierBreakdownRequest>
+    pub request_len: u64
+    pub request_required: u64
+    pub archetypes: Vec<u64>
+    pub archetype_required: u64
+}
+
+@derive(Eq)
+pub struct ProductionModifiersContext {
+    pub start: i32
+    pub cap: i32
+    pub gain: i64
+    pub balance: i64
+    pub factory_speed: [i64; 4]
+    pub retention: [i64; 4]
+    pub conversion: i64
+    pub module_mask: u64
+    pub bonus_keys: [u32; 7]
+}
+
+@derive(Copy, Eq)
+pub struct ProductionModifiersCountry { pub country: u32, pub accumulator: u64, pub power_raw: i64, pub slot: u32 }
+
+@derive(Copy, Eq)
+pub struct ProductionModifiersDemand { pub countries: u64, pub lines: u64, pub efficiencies: u64, pub requests: u64 }
+
+@derive(Eq)
+pub struct ProductionModifiersLine {
+    pub handle: u64
+    pub country: u32
+    pub variant: u64
+    pub organisation: u64
+    pub kind: u8
+    pub active_factories: i32
+    pub resource_penalty: i64
+    pub organisation_dirty: bool
+    pub conversion: bool
+    pub licensed: bool
+    pub conversion_output: bool
+    pub refit_output: bool
+    pub naval_efficiency: bool
+    pub naval_output: bool
+    pub bonuses: [i64; 7]
+    pub efficiencies: [u64; 2]
+}
+
+pub fn ProductionModifiers.capture_slots(state: u64, slots: (u32, u32), provided: Option<Result<ProductionModifiersContext, engine.memory.Refused>>, mut context: Option<ProductionModifiersContext>, mut out: ProductionModifiersBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProductionModifiers.demand(state: u64) -> ProductionModifiersDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProductionModifiersContext.read() -> ProductionModifiersContext needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProductionModifiersDemand.any(demand: ProductionModifiersDemand) -> bool { sys.missing() }

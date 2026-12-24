@@ -1,0 +1,492 @@
+/// Finding the code that builds the list of cursors, and running it with known values to read the list off.
+namespace exe.cursors
+
+/// Where the made-up machine keeps things.
+priv const STACK: u64 = 0x100000
+priv const HEAP: u64 = 0x300000
+priv const MOUSE_OBJECT: u64 = 0x500000
+priv const MOUSE_VTABLE: u64 = 0x501000
+priv const MAX_ALLOCATION: u64 = 0x10000
+
+priv fn decode_with_anchors(program: exe.program.Program, anchors: Anchors, action_slots: [(CursorAction, u32)]) -> CursorTable needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let loader = verify_loader(program, anchors)?
+    for (action, slot) in action_slots {
+        if slot >= loader.capacity { fail invalid("verified binding for ${action.name()} targets slot $slot, outside loader capacity ${loader.capacity}") }
+    }
+    let texts = program.find_hashed_texts([anchors.loading_log])
+    let anchor = exe.machine.sole(all_references(program, texts[0]), "reference to $LOADING_LOG")?
+    let (start, end) = program.function_at(anchor)?
+    let code = program.instructions(start, end)?
+    let places: Vec<u64> = []
+    for i in 0..code.len() {
+        if exe.machine.rip_target(program, code[i]) is .Some(target) && texts[0].contains(target) { places.push(i) }
+    }
+    let after = exe.machine.sole(places, "instruction referencing $LOADING_LOG")? + 1
+    let plan = locate_builder(program, code, after, loader, frame_delta_at(code, after)?)?
+    let frame_delta = frame_delta_at(code, plan.start)?
+    let builder = code.view_of()[plan.start..plan.load]
+    let flow = validate_branches(program, builder, plan.push)?
+    let calls = classify_calls(program, builder, plan, flow)?
+    verify_helpers(program, plan, calls)?
+
+    let list = slot_address(plan.list, frame_delta)?
+    let run = new_construction(program, frame_delta, list, loader)
+    for i in 0..builder.len() {
+        for register in flow.merges[i] {
+            run.registers.remove(register)
+            run.vectors.remove(register)
+        }
+        construct(program, plan, calls, mut run, builder[i])?
+    }
+    verify_load(program, run, code[plan.load], loader)?
+    if run.paths.is_empty() { fail invalid("cursor registry pushed no paths") }
+    CursorTable.from_found(run.paths, loader.capacity, action_slots)
+}
+
+/// How far RBP lies above RSP at `builder_start`, if the function's first instructions settle it.
+@overflow(wrap)
+priv fn frame_delta_at(code: [x86.Instruction], builder_start: u64) -> Option<i64> fails { exe.Invalid } {
+    let rsp: i64 = 0
+    let rbp: Option<i64> = .None
+    let prologue_end = builder_start
+    for at in 0..builder_start {
+        let i = code[at]
+        if i.flow_control() != .Next {
+            prologue_end = at
+            break
+        }
+        let mnemonic = i.mnemonic()
+        let is_register = i.op0_kind() == .Register
+        if mnemonic == .Push { rsp -= 8 }
+        else if mnemonic == .Pop { rsp += 8 }
+        else if mnemonic is .Sub | .Add && is_register && i.op0_register() == .RSP {
+            let amount = (exe.machine.immediate(i, 1) ?? fail invalid("immediate operand is missing")).to_i64()
+            if mnemonic == .Sub { rsp -= amount } else { rsp += amount }
+        } else if mnemonic == .Lea && is_register && i.op0_register() == .RBP {
+            rbp = if i.memory_base() == .RSP && i.memory_index() == .None { .Some(rsp + i.memory_displacement64().to_i64()) } else { .None }
+        } else if mnemonic == .Mov && is_register && i.op0_register() == .RBP {
+            rbp = if i.op1_kind() == .Register && i.op1_register() == .RSP { .Some(rsp) } else { .None }
+        } else if is_register && !(mnemonic is .Cmp | .Test) {
+            let register = i.op0_register().full_register()
+            if register == .RSP { fail invalid("unsupported stack adjustment in function prologue") }
+            if register == .RBP { rbp = .None }
+        }
+    }
+    let .Some(frame) = rbp else { return .None }
+    for i in code[prologue_end..builder_start] {
+        let mnemonic = i.mnemonic()
+        if mnemonic is .Push | .Pop { return .None }
+        if i.op0_kind() == .Register && !(mnemonic is .Cmp | .Test) && i.op0_register().full_register() is .RSP | .RBP { return .None }
+    }
+    .Some(frame - rsp)
+}
+
+/// A place on the stack as the code names it.
+@derive(Copy, Eq)
+priv struct StackSlot { base: x86.Register, offset: u64 }
+
+@overflow(wrap)
+priv fn slot_address(slot: StackSlot, frame_delta: Option<i64>) -> u64 fails { exe.Invalid } {
+    if slot.base == .RSP { return STACK + slot.offset }
+    if slot.base != .RBP { fail invalid("cursor vector is not addressed from RSP or RBP") }
+    let delta = frame_delta ?? fail invalid("cursor vector uses RBP without a proven frame delta")
+    STACK + delta.to_u64() + slot.offset
+}
+priv fn is_same_slot(maybe: Option<StackSlot>, other: StackSlot, frame_delta: Option<i64>) -> bool {
+    let .Some(slot) = maybe else { return false }
+    if slot == other { return true }
+    let .Ok(a) = try slot_address(slot, frame_delta) else { return false }
+    let .Ok(b) = try slot_address(other, frame_delta) else { return false }
+    a == b
+}
+
+/// Which registers hold the address of a stack slot.
+priv struct Slots { rows: Vec<(x86.Register, StackSlot)> }
+priv fn slot_in(slots: Slots, register: x86.Register) -> Option<StackSlot> { exe.machine.get(slots.rows, register) }
+priv fn track_slots(mut slots: Slots, i: x86.Instruction) {
+    let mnemonic = i.mnemonic()
+    let is_register = i.op0_kind() == .Register && i.op0_register().size() <= 8
+    if mnemonic is .Cmp | .Test || !is_register { return }
+    let register = i.op0_register().full_register()
+    if mnemonic == .Lea && i.memory_base() is .RSP | .RBP && i.memory_index() == .None {
+        exe.machine.put(mut slots.rows, register, StackSlot { base: i.memory_base(), offset: i.memory_displacement64() })
+        return
+    }
+    let moved: Option<StackSlot> = if mnemonic == .Mov && i.op1_kind() == .Register && i.op1_register().size() <= 8 { slot_in(slots, i.op1_register().full_register()) } else { .None }
+    if moved is .Some(slot) { exe.machine.put(mut slots.rows, register, slot) } else { exe.machine.forget(mut slots.rows, register) }
+}
+priv fn clobber_slots(mut slots: Slots) { for register in exe.machine.VOLATILE { exe.machine.forget(mut slots.rows, register) } }
+
+/// Which registers hold a method table, and which a method out of one: its offset there.
+priv struct Methods { tables: Set<x86.Register>, methods: Vec<(x86.Register, u64)> }
+priv fn track_methods(mut held: Methods, i: x86.Instruction) {
+    if i.op0_kind() != .Register || i.mnemonic() is .Cmp | .Test { return }
+    let register = i.op0_register().full_register()
+    let is_load = i.mnemonic() == .Mov && i.op1_kind() == .Memory && i.memory_size().size() == 8 && i.memory_index() == .None && !(i.memory_base() is .None | .RSP | .RBP)
+    if is_load && held.tables.contains(i.memory_base().full_register()) {
+        let _ = held.tables.remove(register)
+        exe.machine.put(mut held.methods, register, i.memory_displacement64())
+    } else if is_load && i.memory_displacement64() == 0 {
+        exe.machine.forget(mut held.methods, register)
+        let _ = held.tables.insert(register)
+    } else {
+        let _ = held.tables.remove(register)
+        exe.machine.forget(mut held.methods, register)
+    }
+}
+priv fn is_load_call(program: exe.program.Program, i: x86.Instruction, loader: Loader, held: Methods) -> bool {
+    if exe.machine.call_target(program, i) == .Some(loader.entry) { return true }
+    if i.op0_kind() == .Register { return exe.machine.get(held.methods, i.op0_register().full_register()) == .Some(loader.vtable_offset) }
+    i.op0_kind() == .Memory && i.memory_index() == .None && held.tables.contains(i.memory_base().full_register()) && i.memory_displacement64() == loader.vtable_offset
+}
+
+/// A call with the stack slots it is given.
+priv struct CallSite { index: u64, direct: Option<u32>, rcx: Option<StackSlot>, rdx: Option<StackSlot>, r8: Option<StackSlot>, r9: Option<StackSlot> }
+
+/// Which instructions build the list, and with which helpers. The places count from the function's start.
+@derive(Copy)
+priv struct Plan { start: u64, last_push: u64, load: u64, list: StackSlot, init: Option<u32>, push: u32 }
+
+priv fn locate_builder(program: exe.program.Program, code: [x86.Instruction], after: u64, loader: Loader, frame_delta: Option<i64>) -> Plan fails { exe.Invalid } {
+    let slots = Slots { rows: [] }
+    let held = Methods { tables: Set.new(), methods: [] }
+    let calls: Vec<CallSite> = []
+    let loads: Vec<(u64, StackSlot)> = []
+    for index in after..code.len() {
+        let i = code[index]
+        if i.mnemonic() != .Call {
+            track_slots(mut slots, i)
+            track_methods(mut held, i)
+            continue
+        }
+        let site = CallSite {
+            index
+            direct: exe.machine.call_target(program, i)
+            rcx: slot_in(slots, .RCX)
+            rdx: slot_in(slots, .RDX)
+            r8: slot_in(slots, .R8)
+            r9: slot_in(slots, .R9)
+        }
+        if is_load_call(program, i, loader, held) && site.rdx is .Some(list) && !is_same_slot(site.rcx, list, frame_delta) { loads.push((index, list)) }
+        calls.push(site)
+        clobber_slots(mut slots)
+        for register in exe.machine.VOLATILE {
+            let _ = held.tables.remove(register)
+            exe.machine.forget(mut held.methods, register)
+        }
+    }
+    let (load, list) = exe.machine.sole(loads, "verified cursor loader call")?
+    let _ = slot_address(list, frame_delta)?
+
+    let init_site: Option<CallSite> = .None
+    let pushes: Vec<CallSite> = []
+    let touching: u64 = 0
+    for site in calls {
+        let is_receiver = is_same_slot(site.rcx, list, frame_delta)
+        let is_argument = is_same_slot(site.rdx, list, frame_delta) || is_same_slot(site.r8, list, frame_delta) || is_same_slot(site.r9, list, frame_delta)
+        if site.index >= load || (!is_receiver && !is_argument) { continue }
+        touching += 1
+        if is_receiver && site.rdx.is_some() && !is_argument { pushes.push(site.clone()) }
+        else if pushes.is_empty() && init_site.is_none() && is_receiver && site.rdx.is_none() && !is_argument { init_site = .Some(site) }
+        else { fail invalid("unverified call touches cursor vector before cursor load") }
+    }
+    if touching == 0 { fail invalid("cursor list has no calls populating its vector") }
+    if pushes.is_empty() { fail invalid("cursor list has no push calls") }
+    let targets: Set<u32> = Set.new()
+    for site in pushes { let _ = targets.insert(site.direct ?? fail invalid("indirect cursor push call")) }
+    let push = exe.machine.sole(targets.items_view(), "cursor vector push function")?
+
+    let init: Option<u32> = .None
+    let start = after
+    if init_site is .Some(site) {
+        init = .Some(site.direct ?? fail invalid("indirect cursor vector initializer call"))
+        start = site.index + 1
+    } else {
+        // The last call before the first push that is given something else on the stack ends what does not belong here.
+        for site in calls {
+            if site.index >= pushes[0].index || site.rcx.is_none() || is_same_slot(site.rcx, list, frame_delta) { continue }
+            let is_entry = false
+            for push_site in pushes { if push_site.rdx is .Some(entry) && is_same_slot(site.rcx, entry, frame_delta) { is_entry = true } }
+            if !is_entry { start = site.index + 1 }
+        }
+    }
+    Plan { start, last_push: pushes[pushes.len() - 1].index, load, list, init, push }
+}
+
+/// Instructions that a branch may skip, and for each instruction the registers that are not known behind such a branch.
+priv struct Flow { is_guarded: Vec<bool>, merges: Vec<Vec<x86.Register>> }
+
+priv fn validate_branches(program: exe.program.Program, builder: [x86.Instruction], push: u32) -> Flow fails { exe.Invalid } {
+    let flow = Flow { is_guarded: [false for _ in 0..builder.len()], merges: [[] for _ in 0..builder.len()] }
+    let last = if builder.is_empty() { 0u64 } else { builder[builder.len() - 1].ip() }
+    for at in 0..builder.len() {
+        let control = builder[at].flow_control()
+        if control is .Return | .IndirectBranch | .UnconditionalBranch { fail invalid("unexpected branch or return inside cursor list") }
+        if control == .IndirectCall { fail invalid("indirect call inside cursor list") }
+        if control != .ConditionalBranch { continue }
+        let target = builder[at].near_branch_target()
+        if target > last && builds_nothing(program, target)? { continue }
+        let join = at + 1
+        while join < builder.len() && builder[join].ip() != target { join += 1 }
+        if join == builder.len() { fail invalid("cursor list branch leaves builder or runs backwards") }
+        for index in at + 1..join {
+            let skipped = builder[index]
+            flow.is_guarded[index] = true
+            if skipped.mnemonic() == .Call {
+                let callee = exe.machine.call_target(program, skipped) ?? fail invalid("indirect call inside cursor release branch")
+                if callee == push { fail invalid("branch skips a cursor push") }
+            }
+            if skipped.mnemonic() is .Cmp | .Test { continue }
+            if skipped.op0_kind() == .Memory { fail invalid("branch skips a memory write in cursor list") }
+            if skipped.op0_kind() == .Register {
+                let register = skipped.op0_register()
+                flow.merges[join].push(if register.size() > 8 { register } else { register.full_register() })
+            }
+        }
+    }
+    flow
+}
+
+/// The helpers that the code calls besides the push. A release takes either the string or its memory.
+priv struct Calls { assign: Option<u32>, allocate: Option<u32>, mouse: Option<u32>, releases: std.BTreeMap<u32, bool> }
+
+priv fn classify_calls(program: exe.program.Program, builder: [x86.Instruction], plan: Plan, flow: Flow) -> Calls fails { exe.Invalid } {
+    let releases: std.BTreeMap<u32, bool> = std.BTreeMap.new()
+    let unguarded: Set<u32> = Set.new()
+    let assigns: Set<u32> = Set.new()
+    let allocates: Set<u32> = Set.new()
+    let mice: Set<u32> = Set.new()
+    let slots = Slots { rows: [] }
+    let rdx_is_text = false
+    let r8_is_number = false
+    let rcx_is_number = false
+    for index in 0..builder.len() {
+        let i = builder[index]
+        if i.mnemonic() == .Call {
+            let callee = exe.machine.call_target(program, i) ?? fail invalid("indirect call inside cursor list")
+            let receiver = slot_in(slots, .RCX)
+            let has_slot = receiver.is_some() || slot_in(slots, .RDX).is_some() || slot_in(slots, .R8).is_some() || slot_in(slots, .R9).is_some()
+            if flow.is_guarded[index] {
+                if releases.get_cloned(callee) is .Some(takes_string) {
+                    if takes_string != receiver.is_some() { fail invalid("release helper called with inconsistent signatures") }
+                } else { releases.insert(callee, receiver.is_some()) }
+            } else {
+                let _ = unguarded.insert(callee)
+                if callee != plan.push {
+                    if index > plan.last_push - plan.start && !has_slot { let _ = mice.insert(callee) }
+                    else if receiver.is_some() && receiver != .Some(plan.list) && rdx_is_text && r8_is_number { let _ = assigns.insert(callee) }
+                    else if receiver.is_none() && rcx_is_number { let _ = allocates.insert(callee) }
+                    else { fail invalid("unexpected call inside cursor list") }
+                }
+            }
+            clobber_slots(mut slots)
+            rdx_is_text = false
+            r8_is_number = false
+            rcx_is_number = false
+            continue
+        }
+        track_slots(mut slots, i)
+        if i.op0_kind() != .Register || i.mnemonic() is .Cmp | .Test { continue }
+        let register = i.op0_register().full_register()
+        let is_number = i.mnemonic() == .Mov && exe.machine.immediate(i, 1).is_some()
+        if register == .RDX { rdx_is_text = if i.mnemonic() == .Lea && exe.machine.rip_target(program, i) is .Some(target) { program.is_read_only(target, 1) } else { false } }
+        if register == .R8 { r8_is_number = is_number }
+        if register == .RCX { rcx_is_number = is_number }
+    }
+    for (callee, _) in releases.entries_cloned() { if unguarded.contains(callee) { fail invalid("cursor release function is also called unconditionally") } }
+    for callee in assigns.items_view() { if allocates.contains(callee) { fail invalid("cursor string assign and allocator functions collide") } }
+    if assigns.len() > 1 { fail invalid("several cursor string assign functions found") }
+    if allocates.len() > 1 { fail invalid("several cursor string allocator functions found") }
+    if mice.len() > 1 { fail invalid("several mouse getter calls precede cursor load") }
+    Calls { assign: first_of(assigns), allocate: first_of(allocates), mouse: first_of(mice), releases }
+}
+priv fn first_of(found: Set<u32>) -> Option<u32> { if found.is_empty() { .None } else { .Some(found.items_view()[0]) } }
+
+/// The machine that builds the list.
+priv struct Construction {
+    list: u64
+    registers: exe.machine.Registers
+    vectors: exe.machine.Vectors
+    memory: exe.machine.Memory
+    /// Strings that a helper made, by the place of their object.
+    strings: Vec<(u64, CursorSlot)>
+    next_heap: u64
+    paths: Vec<CursorSlot>
+}
+
+@overflow(wrap)
+priv fn new_construction(program: exe.program.Program, frame_delta: Option<i64>, list: u64, loader: Loader) -> Construction {
+    let run = Construction { list, registers: exe.machine.Registers.new(), vectors: exe.machine.Vectors.new(), memory: exe.machine.Memory.new(), strings: [], next_heap: HEAP, paths: [] }
+    assert (try run.registers.set(.RSP, STACK)).is_ok()
+    if frame_delta is .Some(delta) { assert (try run.registers.set(.RBP, STACK + delta.to_u64())).is_ok() }
+    run.memory.write_u64(MOUSE_OBJECT, MOUSE_VTABLE)
+    run.memory.write_u64(MOUSE_VTABLE + loader.vtable_offset, program.address_of(loader.entry))
+    run
+}
+
+priv fn known(registers: exe.machine.Registers, register: x86.Register) -> u64 fails { exe.Invalid } {
+    registers.value(register) ?? fail invalid("cursor construction register value is unknown")
+}
+priv fn set(mut registers: exe.machine.Registers, register: x86.Register, value: u64) fails { exe.Invalid } {
+    registers.set(register, value) catch { exe.Invalid { .. } => fail invalid("cursor construction unsupported register width") }
+}
+priv fn address_of(registers: exe.machine.Registers, i: x86.Instruction) -> u64 fails { exe.Invalid } {
+    registers.address(i) ?? fail invalid("cursor construction register value is unknown")
+}
+
+priv fn read_built(program: exe.program.Program, run: Construction, address: u64, len: u64) -> Vec<u8> fails { exe.Invalid } {
+    if address >= program.base { return program.bytes_at(program.rva_of(address)?, len)?.to_vec() }
+    run.memory.read(address, len) ?? fail invalid("cursor construction byte is unknown")
+}
+priv fn number_built(program: exe.program.Program, run: Construction, address: u64, len: u64) -> u64 fails { exe.Invalid } {
+    let bytes = read_built(program, run, address, len)?
+    let value: u64 = 0
+    for i in 0..bytes.len() { value |= bytes[i].to_u64() << (i * 8) }
+    value
+}
+/// Leaves no string whose object is written over.
+priv fn overwrite_strings(mut run: Construction, address: u64, len: u64) {
+    let end = address.saturating_add(len)
+    run.strings.retain { entry => entry.0.saturating_add(STRING_OBJECT) <= address || end <= entry.0 }
+}
+priv fn check_store(program: exe.program.Program, run: Construction, address: u64, len: u64) fails { exe.Invalid } {
+    if address >= program.base { fail invalid("cursor construction writes image storage") }
+    if address < run.list.saturating_add(VECTOR_HEADER) && run.list < address + len { fail invalid("cursor vector header is mutated directly") }
+}
+priv fn store(program: exe.program.Program, mut run: Construction, address: u64, bytes: [u8]) fails { exe.Invalid } {
+    check_store(program, run, address, bytes.len())?
+    overwrite_strings(mut run, address, bytes.len())
+    run.memory.write(address, bytes)
+}
+priv fn forget(program: exe.program.Program, mut run: Construction, address: u64, len: u64) fails { exe.Invalid } {
+    check_store(program, run, address, len)?
+    overwrite_strings(mut run, address, len)
+    run.memory.forget(address, len)
+}
+
+/// The text of a string object: in itself up to 15 bytes, elsewhere if longer.
+@overflow(wrap)
+priv fn string_bytes(object: u64, read: (u64, u64) -> Result<Vec<u8>, exe.Invalid>) -> Vec<u8> fails { exe.Invalid } {
+    let len = std.bytes.load_u64_le(read(object + 16, 8)?, 0)
+    let capacity = std.bytes.load_u64_le(read(object + 24, 8)?, 0)
+    if len > capacity { fail invalid("cursor string length exceeds capacity") }
+    let payload = object
+    if capacity > 15 { payload = std.bytes.load_u64_le(read(object, 8)?, 0) }
+    if len == std.u64.MAX { fail invalid("cursor string extent overflow") }
+    let bytes = read(payload, len + 1)?
+    if bytes[len] != 0 { fail invalid("cursor string missing trailing terminator") }
+    bytes.truncate(len)
+    bytes
+}
+
+priv fn construct_call(program: exe.program.Program, plan: Plan, calls: Calls, mut run: Construction, target: u32) fails { exe.Invalid } {
+    let returned: Option<u64> = .None
+    if target == plan.push {
+        if known(run.registers, .RCX)? != run.list { fail invalid("cursor push targets another vector") }
+        let object = known(run.registers, .RDX)?
+        let made: Option<CursorSlot> = .None
+        for (at, slot) in run.strings { if at == object { made = .Some(slot.clone()) } }
+        if made is .Some(slot) { run.paths.push(slot.clone()) }
+        else {
+            let bytes = string_bytes(object, { at, len => try read_built(program, run, at, len) })?
+            run.paths.push(slot_of_bytes(bytes))
+        }
+    } else if calls.assign == .Some(target) {
+        let object = known(run.registers, .RCX)?
+        let address = known(run.registers, .RDX)?
+        let len = known(run.registers, .R8)?
+        let bytes = read_built(program, run, address, len)?
+        forget(program, mut run, object, STRING_OBJECT)?
+        run.strings.push((object, slot_of_bytes(bytes)))
+    } else if calls.allocate == .Some(target) {
+        let len = known(run.registers, .RCX)?
+        if len == 0 || len > MAX_ALLOCATION { fail invalid("cursor string allocation size is out of bounds") }
+        returned = .Some(run.next_heap)
+        run.next_heap += (len + 31) & ~15u64
+        if run.next_heap >= program.base { fail invalid("cursor allocation overlaps image") }
+    } else if calls.mouse == .Some(target) { returned = .Some(MOUSE_OBJECT) }
+    else if !calls.releases.contains(target) { fail invalid("unsupported call in cursor list") }
+    for register in exe.machine.VOLATILE { run.registers.remove(register) }
+    for register in exe.machine.VOLATILE_VECTORS { run.vectors.remove(register) }
+    if returned is .Some(value) { set(mut run.registers, .RAX, value)? }
+}
+
+@overflow(wrap)
+priv fn construct_sum(program: exe.program.Program, mut run: Construction, i: x86.Instruction) fails { exe.Invalid } {
+    if i.op0_kind() != .Register { fail invalid("unsupported arithmetic destination in cursor list") }
+    let register = i.op0_register()
+    if register.full_register() is .RSP | .RBP { fail invalid("stack or frame pointer moves inside cursor list") }
+    let width = register.size()
+    if width == 0 || width > 8 { fail invalid("unsupported arithmetic register width in cursor list") }
+    let operand: Option<u64> = .Some(1)
+    if i.mnemonic() != .Inc {
+        operand = match i.op1_kind() {
+            .Register => run.registers.value(i.op1_register())
+            .Memory => (try number_at_operand(program, run, i, width)).ok()
+            _ => exe.machine.immediate(i, 1)
+        }
+    }
+    if run.registers.value(register) is .Some(value) && operand is .Some(operand) {
+        set(mut run.registers, register, if i.mnemonic() == .Sub { value - operand } else { value + operand })?
+    } else { run.registers.remove(register) }
+}
+priv fn number_at_operand(program: exe.program.Program, run: Construction, i: x86.Instruction, width: u64) -> u64 fails { exe.Invalid } {
+    number_built(program, run, address_of(run.registers, i)?, width)?
+}
+
+/// Runs one instruction of the builder. A value that is not known makes its destination unknown.
+priv fn construct(program: exe.program.Program, plan: Plan, calls: Calls, mut run: Construction, i: x86.Instruction) fails { exe.Invalid } {
+    let mnemonic = i.mnemonic()
+    let clears = i.op0_kind() == .Register && i.op0_register() == i.op1_register()
+    if mnemonic is .Mov | .Movzx | .Movsx | .Movsxd | .Movups | .Movaps | .Movdqa | .Movdqu | .Movsd | .Movq {
+        let value = try exe.machine.moved_bytes(run.registers, run.vectors, i, { at, len => try read_built(program, run, at, len) })
+        if i.op0_kind() == .Register && i.op0_register().size() > 8 {
+            if value is .Ok(chunk) { run.vectors.set(i.op0_register(), chunk) } else { run.vectors.remove(i.op0_register()) }
+        } else if i.op0_kind() == .Register {
+            if i.op0_register().full_register() is .RSP | .RBP { fail invalid("stack or frame pointer overwritten in cursor list") }
+            if value is .Ok(chunk) { set(mut run.registers, i.op0_register(), chunk.low())? } else { run.registers.remove(i.op0_register()) }
+        } else if i.op0_kind() == .Memory {
+            let address = run.registers.address(i) ?? fail invalid("cursor construction store address is unknown")
+            if value is .Ok(chunk) { store(program, mut run, address, chunk.bytes[..chunk.len])? } else { forget(program, mut run, address, i.memory_size().size())? }
+        } else { fail invalid("unsupported move destination in cursor list") }
+    } else if mnemonic == .Lea {
+        if i.op0_register().full_register() is .RSP | .RBP { fail invalid("stack or frame pointer overwritten in cursor list") }
+        if run.registers.address(i) is .Some(address) { set(mut run.registers, i.op0_register(), address)? } else { run.registers.remove(i.op0_register()) }
+    } else if mnemonic == .Xor && clears { set(mut run.registers, i.op0_register(), 0)? }
+    else if mnemonic is .Xorps | .Xorpd | .Pxor && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.from_number(0, 16)) }
+    else if mnemonic == .Call {
+        let target = exe.machine.call_target(program, i) ?? fail invalid("indirect call inside cursor list")
+        construct_call(program, plan, calls, mut run, target)?
+    } else if mnemonic is .Add | .Sub | .Inc { construct_sum(program, mut run, i)? }
+    else if !(mnemonic is .Cmp | .Test | .Jbe | .Jb | .Ja | .Jae | .Je | .Jne | .Nop) {
+        fail invalid("unsupported instruction ${mnemonic.name()} in cursor list")
+    }
+}
+
+/// The loader must be called with the list that was built, and it must be the loader.
+priv fn verify_load(program: exe.program.Program, run: Construction, load: x86.Instruction, loader: Loader) fails { exe.Invalid } {
+    if known(run.registers, .RDX)? != run.list { fail invalid("cursor loader does not receive the populated cursor vector") }
+    if exe.machine.call_target(program, load) == .Some(loader.entry) { return }
+    if load.op0_kind() == .Register {
+        if known(run.registers, load.op0_register())? != program.address_of(loader.entry) { fail invalid("indirect cursor loader call does not resolve to the mouse loader slot") }
+    } else if load.op0_kind() == .Memory {
+        let target = number_built(program, run, address_of(run.registers, load)?, 8)?
+        if target != program.address_of(loader.entry) { fail invalid("memory-indirect cursor loader call does not resolve to the mouse loader slot") }
+    } else { fail invalid("unsupported cursor loader call form") }
+}
+
+/// Whether a branch out of the builder only leads to an end: a return, or a report that never comes back.
+priv fn builds_nothing(program: exe.program.Program, address: u64) -> bool fails { exe.Invalid } {
+    let start = program.rva_of(address)?
+    let .Ok((function, end)) = try program.function_at(start) else { return false }
+    let decoder = x86.Decoder.new(program.bytes_at(start, std.num.min(end - start, 64).to_u64())?, address)
+    for _ in 0..16 {
+        if !decoder.can_decode() { break }
+        let i = decoder.decode()
+        let mnemonic = i.mnemonic()
+        if mnemonic == .Ret || (mnemonic == .Jmp && i.near_branch_target() == i.ip()) { return true }
+        if mnemonic == .Call && i.op0_kind() is .NearBranch64 | .NearBranch32 { return exe.machine.never_returns(program, program.rva_of(i.near_branch_target())?)? }
+        if !(mnemonic is .Pop | .Add | .Lea | .Mov) || i.op0_kind() != .Register { return false }
+    }
+    function == start && exe.machine.never_returns(program, start)?
+}

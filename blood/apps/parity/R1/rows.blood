@@ -3,7 +3,7 @@ namespace parity_r1
 
 struct Differs { why: str }
 
-/// A table's file: two sets of rows, each a count and the rows, then what leads from the first to the second.
+/// One set of a table's file: two sets of rows, each a count and the rows, then what leads from the first to the second.
 struct Vectors { old_count: u64, old: Vec<u8>, new_count: u64, new: Vec<u8>, changes: Vec<u8> }
 
 priv fn block(file: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
@@ -11,13 +11,22 @@ priv fn block(file: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
     record.codec.take(file, mut at, length)?.to_vec()
 }
 
-priv fn take_vectors(file: [u8]) -> Vectors fails { record.Invalid } {
-    let at: u64 = 0
+priv fn take_vectors(file: [u8], mut at: u64) -> Vectors fails { record.Invalid } {
     let old_count = record.codec.take_u32_le(file, mut at)?.to_u64()
     let old = block(file, mut at)?
     let new_count = record.codec.take_u32_le(file, mut at)?.to_u64()
     let new = block(file, mut at)?
-    Vectors { old_count, old, new_count, new, changes: block(file, mut at)? }
+    let changes = block(file, mut at)?
+    // The keys of the rows that are gone, once more.
+    let _ = block(file, mut at)?
+    Vectors { old_count, old, new_count, new, changes }
+}
+
+priv fn all_vectors(file: [u8]) -> Vec<Vectors> fails { record.Invalid } {
+    let sets: Vec<Vectors> = []
+    let at: u64 = 0
+    while at < file.len() { sets.push(take_vectors(file, mut at)?) }
+    sets
 }
 
 priv fn selected(only: Vec<str>) -> Vec<record.tables.Table> {
@@ -51,10 +60,12 @@ priv fn compare_table(folder: str, table: record.tables.Table) -> (u64, u64) nee
     let listed = std.sys.Fs.read_text("$folder/$name.columns") catch { _ => fail Differs { why: "no list of columns" } }
     if columns_of(table) != listed { fail Differs { why: "columns differ" } }
     let file = std.sys.Fs.read("$folder/$name.rows") catch { std.sys.IoError { .. } => fail Differs { why: "no rows" } }
-    through(table, file) catch {
+    let rows: u64 = 0
+    try { for given in all_vectors(file)? { rows += through(table, given)? } } catch {
         record.Invalid { why } => fail Differs { why: "refused: $why" }
         Differs { why } => fail Differs { why }
     }
+    (rows, file.len())
 }
 
 priv fn columns_of(table: record.tables.Table) -> str {
@@ -66,8 +77,7 @@ priv fn columns_of(table: record.tables.Table) -> str {
     shown
 }
 
-priv fn through(table: record.tables.Table, file: [u8]) -> (u64, u64) fails { record.Invalid, Differs } {
-    let given = take_vectors(file)?
+priv fn through(table: record.tables.Table, given: Vectors) -> u64 fails { record.Invalid, Differs } {
     let old = whole(table, given.old_count, given.old, "first rows")?
     let new = whole(table, given.new_count, given.new, "second rows")?
     let changes = std.bytes.Bytes.new()
@@ -79,7 +89,7 @@ priv fn through(table: record.tables.Table, file: [u8]) -> (u64, u64) fails { re
     let again = std.bytes.Bytes.new()
     applied.put(mut again)?
     if again.view_of() != given.new { fail Differs { why: "changes lead to other rows" } }
-    (given.old_count + given.new_count, file.len())
+    given.old_count + given.new_count
 }
 
 /// Rows read from their bytes, after everything that must give the same bytes again did.
@@ -112,7 +122,8 @@ fn damage_tables(folder: str, rounds: u64, only: Vec<str>, mut out: std.bytes.By
             wrong += 1
             continue
         } }
-        let given = take_vectors(file) catch { record.Invalid { .. } => {
+        let from: u64 = 0
+        let given = take_vectors(file, mut from) catch { record.Invalid { .. } => {
             wrong += 1
             continue
         } }

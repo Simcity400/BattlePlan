@@ -1,0 +1,21 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct CountryIntel {}
+
+pub const CountryIntel.DATA: engine.memory.Field<CountryIntel, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const CountryIntel.OWNER: engine.memory.Field<CountryIntel, i32> = engine.memory.Field { offset: 0x8 }
+pub const CountryIntel.SIZE: u64 = 0xf0
+pub const CountryIntel.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dbb28 }
+
+pub struct ReservedCapture {
+    pub outcome: engine.memory.Outcome
+    pub vector_count: Result<u32, engine.memory.Refused>
+    pub reserved_required: u64
+    pub reserved_reached: bool
+}
+
+pub fn CountryIntel.native_rows(game_state: u64) -> Option<u64> needs { engine.memory.Game } { sys.missing() }
+pub fn CountryIntel.walk_reserved_only(game_state: u64, positive_len: u64, mut output: Vec<CountryIntelRow>, mut scratch: [u8], visit: (u32, u64, u64) -> ()) -> ReservedCapture needs { engine.memory.Game } { sys.missing() }
+pub fn CountryIntel.walk_slot_range(countries: CountryReader, slots: (u32, u32), mut output: Vec<CountryIntelRow>, mut scratch: [u8], visit: (u32, u64, u64) -> ()) -> (u64, u32, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryIntel.walk_with_reserved_visit(game_state: u64, mut output: Vec<CountryIntelRow>, mut scratch: [u8], visit: (u32, u64, u64) -> ()) -> ReservedCapture needs { engine.memory.Game } { sys.missing() }

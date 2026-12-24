@@ -70,6 +70,35 @@ test "a table of one row has the key zero" {
     assert (try row_from_cells<PairRow>(uint.U128.ONE, 1, Cells.new())) is .Err(record.Invalid { why }) && why == "singleton row key must be zero"
 }
 
+@derive(Eq, Row)
+@Row(key_bits: 32, check: record.rows.check_even, check_taken: record.rows.check_even)
+struct EvenRow {
+    @Row(key_shift: 0) id: u32
+    even: u8
+}
+
+priv fn check_even(row: EvenRow) fails { record.Invalid } { if row.even & 1 != 0 { fail record.Invalid { why: "odd" } } }
+
+test "a row may ask its rule as soon as it was read" {
+    let at: u64 = 0
+    let whole: Result<Vec<EvenRow>, record.Invalid> = try take_rows(1, b"\x05\x03", mut at)
+    assert whole is .Err(record.Invalid { why }) && why == "odd"
+    let out = std.bytes.Bytes.new()
+    put_changes_from([EvenRow { id: 5, even: 4 }], [EvenRow { id: 5, even: 2 }], mut out)?
+    let changes = std.bytes.Bytes.into_vec(move out)
+    at = 0
+    let old: Vec<EvenRow> = [EvenRow { id: 5, even: 2 }]
+    let new: Vec<EvenRow> = [EvenRow { id: 5, even: 4 }]
+    assert take_changes_onto(old.clone(), changes, mut at)? == new
+    for i in 0..changes.len() {
+        changes[i] ^= 1
+        at = 0
+        let read: Result<Vec<EvenRow>, record.Invalid> = try take_changes_onto(old.clone(), changes, mut at)
+        if read is .Ok(rows) { for row in rows { assert row.even & 1 == 0 } }
+        changes[i] ^= 1
+    }
+}
+
 @derive(Copy, Eq, std.arena.Ordinal, Cell, Value)
 @Cell(kind: .U16, refusal: "unknown Season")
 enum Season { Spring, Summer, Autumn, Winter }

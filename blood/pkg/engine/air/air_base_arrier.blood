@@ -1,0 +1,10 @@
+namespace engine.air
+
+@derive(Eq)
+pub struct ContainerFuel { pub demand: Result<i64, engine.memory.Refused>, pub allocated: Result<i64, engine.memory.Refused> }
+
+@derive(Copy, Eq)
+pub struct CountryOccurrence { pub country: u32, pub slot: u32 }
+
+@derive(Copy, Eq)
+pub struct IndexedContainer { pub base: u64, pub pointer: u64, pub country: u32, pub slot: u32 }

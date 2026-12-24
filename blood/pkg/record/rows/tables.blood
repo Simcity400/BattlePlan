@@ -60,6 +60,7 @@ pub fn take_rows<T: Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {}
         let row: T = blank_row(key)?
         Row.take_cells(mut row, all, cells)?
         Row.settle(mut row)
+        Row.check_taken(row)?
         rows.push(move row)
         before = key
     }
@@ -226,6 +227,7 @@ priv fn apply_change<T: Row>(mut row: T, change: Change, known: bool, kinds: [Ki
     }
     Row.take_cells(mut row, change.mask, cells)?
     Row.settle(mut row)
+    Row.check_taken(row)?
 }
 
 /// `old` with the changes that `put_changes_from` wrote.

@@ -1,0 +1,335 @@
+/// The numbers that a script can ask for by name, such as a country's political power. Each comes from a list that one
+/// function goes through, or from a class of its own.
+namespace exe.numeric
+
+priv const DISPATCHER_TEXT: exe.program.Hashed = exe.program.Hashed { len: 29, fnv: 0x962d6ca5bde6e20d }
+priv const CALLBACK_TYPE: u64 = 0xccac759a14671f98
+priv const COUNTRY_SCOPE: exe.program.Hashed = exe.program.Hashed { len: 7, fnv: 0x9cf7402fe920f7d1 }
+priv const STATE_SCOPE: exe.program.Hashed = exe.program.Hashed { len: 5, fnv: 0xae239213b7c70376 }
+priv const UNIT_LEADER_SCOPE: exe.program.Hashed = exe.program.Hashed { len: 10, fnv: 0x0699b0f619e073d2 }
+priv const CHARACTER_SCOPE: exe.program.Hashed = exe.program.Hashed { len: 9, fnv: 0xabfe23c45dfe3050 }
+priv const PROPERTY_ROW_WIDTH: u64 = 16
+priv const LOOKUP_BYTES: u64 = 14
+priv const CALLBACK_VALUE_READER: u32 = 16
+priv const CALLBACK_INPUT_READER: u32 = 24
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Scope { Country, State, UnitLeader, Character }
+priv const SCOPES: [Scope; 4] = [.Country, .State, .UnitLeader, .Character]
+/// How the game's own description names a scope.
+priv fn documented(scope: Scope) -> exe.program.Hashed {
+    match scope { .Country => COUNTRY_SCOPE, .State => STATE_SCOPE, .UnitLeader => UNIT_LEADER_SCOPE, .Character => CHARACTER_SCOPE }
+}
+
+/// Which code answers for a property. All places are those of the build at hand.
+@derive(Copy, Eq)
+pub enum Identity {
+    Scope { scope: Scope, ordinal: u32, handler_rva: u32 }
+    Callback { vtable_rva: u32, value_reader_rva: u32, input_reader_rva: u32 }
+}
+
+pub struct Property { pub name: str, pub identity: Identity }
+pub struct Tables { pub properties: Vec<Property> }
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
+pub fn Tables.content_digest(tables: Tables) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.new()
+    for property in tables.properties {
+        match property.identity {
+            .Scope { scope, ordinal, .. } => {
+                bytes.push_byte(0)
+                bytes.push_byte(std.arena.Ordinal.index(scope).to_u8())
+                bytes.push_u32_le(ordinal)
+            }
+            .Callback { .. } => { bytes.push_byte(1) }
+        }
+        bytes.push_u32_le(property.name.len().to_u32())
+        bytes.push_str(property.name)
+    }
+    std.crypto.sha256(bytes)
+}
+
+pub fn Tables.exact(tables: Tables, name: str) -> Option<view Property> {
+    for i in 0..tables.properties.len() { if tables.properties[i].name == name { return .Some(tables.properties[i]) } }
+    .None
+}
+
+/// A list of properties and the functions that answer for its places.
+priv struct Registry { count: u32, table: u32, handlers: Set<u32> }
+priv struct Scoped { scope: Scope, handler: u32, rows: Vec<(str, u32)> }
+
+pub fn Tables.decode(program: exe.program.Program) -> Tables fails { exe.Invalid } {
+    let callbacks = callback_vtables(program)?
+    let anchors: Vec<u32> = []
+    let callback_references: Vec<(u32, u32)> = []
+    let row_references: Vec<(u32, u32)> = []
+    for lea in program.leas() {
+        if DISPATCHER_TEXT.is_at(program, lea.target) { anchors.push(lea.instruction) }
+        if holds(callbacks, lea.target) { callback_references.push((lea.target, lea.instruction)) }
+        if lea.register == x86.Register.RDX.number() { row_references.push((lea.target, lea.instruction)) }
+    }
+    let scoped: Vec<Scoped> = []
+    for registry in registries(program, anchors)? {
+        let users: Vec<u32> = [reference.1 for reference in row_references if reference.0 == registry.table]
+        let initializers = program.referencing_functions(users)?
+        if initializers.is_empty() { fail invalid("numeric property initializer missing") }
+        if initializers.len() > 1 { fail invalid("numeric property initializer repeated") }
+        let (scope, rows) = decode_registry(program, registry, initializers[0].0)?
+        let .Some(scope) = scope else { continue }
+        if registry.handlers.len() != 1 { fail invalid("numeric property handler missing or ambiguous") }
+        for other in scoped { if other.scope == scope { fail invalid("numeric property scope repeated") } }
+        scoped.push(Scoped { scope, handler: registry.handlers.items_view()[0], rows })
+    }
+    let properties: Vec<Property> = []
+    for scope in SCOPES {
+        let is_there = false
+        for list in scoped {
+            if list.scope != scope { continue }
+            is_there = true
+            for (name, ordinal) in list.rows { properties.push(Property { name: name.clone(), identity: .Scope { scope, ordinal, handler_rva: list.handler } }) }
+        }
+        if !is_there { fail invalid("numeric property scope missing") }
+    }
+    let (start, end) = callback_initializer(program, callbacks, callback_references)?
+    decode_callbacks(program, start, end, callbacks, mut properties)?
+    Tables { properties }
+}
+
+/// The one function that names every callback class.
+priv fn callback_initializer(program: exe.program.Program, callbacks: [u32], references: [(u32, u32)]) -> (u32, u32) fails { exe.Invalid } {
+    let common: Vec<(u32, u32)> = []
+    for i in 0..callbacks.len() {
+        let holders: Set<(u32, u32)> = Set.new()
+        for (target, at) in references {
+            if target != callbacks[i] { continue }
+            if (try program.function_at(at)) is .Ok(function) { let _ = holders.insert(function) }
+        }
+        if i == 0 { for holder in holders.items_view() { common.push(holder) } } else { common.retain { function => holders.contains(function) } }
+    }
+    if common.len() != 1 { fail invalid("numeric callback initializer missing or repeated") }
+    common[0]
+}
+
+priv fn holds(sorted: [u32], value: u32) -> bool {
+    let low: u64 = 0
+    let high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if sorted[middle] < value { low = middle + 1 } else { high = middle }
+    }
+    low < sorted.len() && sorted[low] == value
+}
+
+/// The lists that the game's dispatcher looks a name up in. Each lookup leaves its answer in a stack slot of its own,
+/// and the function that is later called with that slot's number answers for the list.
+priv fn registries(program: exe.program.Program, anchors: [u32]) -> Vec<Registry> fails { exe.Invalid } {
+    let dispatchers = program.referencing_functions(anchors)?
+    if dispatchers.is_empty() { fail invalid("numeric property dispatcher missing") }
+    if dispatchers.len() > 1 { fail invalid("numeric property dispatcher repeated") }
+    let code = program.instructions(dispatchers[0].0, dispatchers[0].1)?
+    let found: Vec<Registry> = []
+    let slots: Vec<(x86.Register, u64)> = []
+    for at in 0..code.len() {
+        let .Some(target) = direct_call(program, code[at]) else { continue }
+        let .Some((count, table)) = lookup(program, target) else { continue }
+        let slot: Option<(x86.Register, u64)> = .None
+        for next in at + 1..code.len() {
+            let instruction = code[next]
+            if instruction.mnemonic() == .Call || slot.is_some() { break }
+            if instruction.mnemonic() == .Mov && instruction.op0_kind() == .Memory && instruction.op1_kind() == .Register && instruction.op1_register().is_gpr32() {
+                slot = stack_slot(instruction)
+            }
+        }
+        let .Some(slot) = slot else { fail invalid("numeric property search has no index slot") }
+        if place_of(slots, slot).is_some() { fail invalid("numeric property searches share an index slot") }
+        slots.push(slot)
+        found.push(Registry { count, table, handlers: Set.new() })
+    }
+    for at in 0..code.len() {
+        let .Some(handler) = direct_call(program, code[at]) else { continue }
+        let index: Option<x86.Instruction> = .None
+        let has_output = false
+        let back = at
+        while back > 0 && at - back < 3 {
+            back -= 1
+            let operand = code[back]
+            if operand.flow_control() != .Next { break }
+            if operand.mnemonic() == .Mov && operand.op0_kind() == .Register && operand.op0_register() == .R8D && index.is_none() { index = .Some(operand) }
+            if operand.mnemonic() == .Lea && operand.op0_register() == .RDX && is_stack_base(operand.memory_base()) { has_output = true }
+        }
+        let .Some(index) = index else { continue }
+        if !has_output { continue }
+        let slot = if index.op1_kind() == .Register { loaded_slot(code[..at], index.op1_register(), slots) } else { stack_slot(index) }
+        let .Some(slot) = slot else { continue }
+        if place_of(slots, slot) is .Some(place) { let _ = found[place].handlers.insert(handler) }
+    }
+    found
+}
+priv fn place_of(slots: [(x86.Register, u64)], slot: (x86.Register, u64)) -> Option<u64> {
+    for i in 0..slots.len() { if slots[i] == slot { return .Some(i) } }
+    .None
+}
+/// The known slot that a register was last loaded from.
+priv fn loaded_slot(code: [x86.Instruction], register: x86.Register, slots: [(x86.Register, u64)]) -> Option<(x86.Register, u64)> {
+    let at = code.len()
+    while at > 0 {
+        at -= 1
+        if code[at].mnemonic() != .Mov || code[at].op0_kind() != .Register || code[at].op0_register() != register { continue }
+        if stack_slot(code[at]) is .Some(slot) && place_of(slots, slot).is_some() { return .Some(slot) }
+    }
+    .None
+}
+
+priv fn direct_call(program: exe.program.Program, instruction: x86.Instruction) -> Option<u32> {
+    if instruction.mnemonic() != .Call || instruction.op0_kind() != .NearBranch64 { return .None }
+    (try program.rva_of(instruction.near_branch_target())).ok()
+}
+/// A function that only hands out how many rows a list has and where they lie.
+priv fn lookup(program: exe.program.Program, function: u32) -> Option<(u32, u32)> {
+    let .Ok(bytes) = try program.bytes_at(function, LOOKUP_BYTES) else { return .None }
+    let decoder = x86.Decoder.new(bytes, program.address_of(function))
+    let count = decoder.decode()
+    let rows = decoder.decode()
+    let end = decoder.decode()
+    if count.mnemonic() != .Mov || !is_at_start_of(count, .RCX) || count.op1_kind() != .Immediate32 { return .None }
+    if rows.mnemonic() != .Lea || rows.op0_register() != .RAX || !rows.is_ip_rel_memory_operand() || end.mnemonic() != .Ret { return .None }
+    let .Ok(table) = try program.rva_of(rows.ip_rel_memory_address()) else { return .None }
+    .Some((count.immediate32(), table))
+}
+priv fn stack_slot(instruction: x86.Instruction) -> Option<(x86.Register, u64)> {
+    let has_memory = false
+    for n in 0..instruction.op_count() { if instruction.op_kind(n) == .Memory { has_memory = true } }
+    if !has_memory || !is_stack_base(instruction.memory_base()) || instruction.memory_index() != .None || instruction.memory_size() != .UInt32 { return .None }
+    .Some((instruction.memory_base(), instruction.memory_displacement64()))
+}
+priv fn is_stack_base(register: x86.Register) -> bool { register is .RSP | .RBP }
+priv fn is_at_start_of(instruction: x86.Instruction, receiver: x86.Register) -> bool {
+    instruction.op0_kind() == .Memory && instruction.memory_base() == receiver && instruction.memory_index() == .None && instruction.memory_displacement64() == 0
+}
+
+/// The rows of a list in the order in which its initializer makes them, and the scope that all their descriptions name.
+priv fn decode_registry(program: exe.program.Program, registry: Registry, initializer: u32) -> (Option<Scope>, Vec<(str, u32)>) fails { exe.Invalid } {
+    let instructions = program.function_instructions(initializer)?
+    let rows: Vec<(str, u32)> = []
+    let ordinals: Set<u32> = Set.new()
+    let scopes: u8 = 0
+    for at in 0..instructions.len() {
+        let instruction = instructions[at]
+        if instruction.mnemonic() != .Call { continue }
+        if at < 2 { fail invalid("numeric property registration lacks its operands") }
+        let destination = registry.table.to_u64() + rows.len() * PROPERTY_ROW_WIDTH
+        if destination > std.u32.MAX.to_u64() { fail invalid("numeric property registry destination overflows") }
+        let row = instructions[at - 2]
+        let output = instructions[at - 1]
+        let is_row = row.mnemonic() == .Lea && row.op0_register() == .RDX && row.is_ip_rel_memory_operand()
+            && program.rva_of(row.ip_rel_memory_address())?.to_u64() == destination
+        if !is_row || output.mnemonic() != .Lea || output.op0_register() != .RCX || !is_stack_base(output.memory_base()) || instruction.op0_kind() != .NearBranch64 {
+            fail invalid("numeric property registration has unsupported operands")
+        }
+        let constructor = program.rva_of(instruction.near_branch_target())?
+        let (name, ordinal, documented) = decode_row(program, constructor)?
+        if !ordinals.insert(ordinal) { fail invalid("numeric property registry repeats a handler ordinal") }
+        scopes = if rows.is_empty() { documented } else { scopes & documented }
+        rows.push((name, ordinal))
+    }
+    if rows.len() != registry.count.to_u64() { fail invalid("numeric property registry count differs from its lookup") }
+    let found: Option<Scope> = .None
+    for scope in SCOPES {
+        if scopes & scope_bit(scope) == 0 { continue }
+        if found.is_some() { fail invalid("numeric property registry scope is ambiguous") }
+        found = .Some(scope)
+    }
+    if found.is_some() {
+        let names: Set<str> = Set.new()
+        for (name, _) in rows { if !names.insert(name.clone()) { fail invalid("numeric property registry repeats a name") } }
+    }
+    (found, rows)
+}
+priv fn scope_bit(scope: Scope) -> u8 { 1u8 << std.arena.Ordinal.index(scope).to_u8() }
+
+/// What the constructor of one row makes: its name, its place, and the scopes that its description names.
+priv fn decode_row(program: exe.program.Program, constructor: u32) -> (str, u32, u8) fails { exe.Invalid } {
+    let (start, end) = program.function_at(constructor)?
+    if start != constructor { fail invalid("numeric property constructor is not a complete function") }
+    let instructions = program.instructions(start, end)?
+    let is_receiver = false
+    let descriptor: Option<u32> = .None
+    let documented_scopes: u8 = 0
+    for at in 0..instructions.len() {
+        let instruction = instructions[at]
+        if instruction.op0_kind() == .Register && instruction.op0_register() is .RBX | .EBX | .BX | .BL | .BH && !(instruction.mnemonic() is .Cmp | .Test | .Push) {
+            is_receiver = instruction.mnemonic() == .Mov && instruction.op0_register() == .RBX && instruction.op1_kind() == .Register && instruction.op1_register() == .RDX
+        }
+        if instruction.is_ip_rel_memory_operand() && (try program.rva_of(instruction.ip_rel_memory_address())) is .Ok(text) {
+            for scope in SCOPES { if documented(scope).is_at(program, text) { documented_scopes |= scope_bit(scope) } }
+        }
+        if at + 1 == instructions.len() || !is_descriptor_copy(instruction, instructions[at + 1]) { continue }
+        if !is_receiver || descriptor.is_some() { fail invalid("numeric property descriptor has an ambiguous receiver") }
+        descriptor = .Some(program.rva_of(instruction.ip_rel_memory_address())?)
+    }
+    let .Some(descriptor) = descriptor else { fail invalid("numeric property constructor has no descriptor copy") }
+    let name = program.text(program.rva_of(program.u64_at(descriptor)?)?)?
+    let ordinal = program.u64_at(offset(descriptor, 8)?)?
+    if ordinal > std.u32.MAX.to_u64() { fail invalid("numeric property handler ordinal exceeds its field") }
+    if name == "" { fail invalid("numeric property name is empty") }
+    (name, ordinal.to_u32(), documented_scopes)
+}
+/// `movups xmm, [constant]` and `movups [rbx], xmm`
+priv fn is_descriptor_copy(load: x86.Instruction, store: x86.Instruction) -> bool {
+    load.mnemonic() == .Movups && load.op0_kind() == .Register && load.is_ip_rel_memory_operand() && store.mnemonic() == .Movups
+        && is_at_start_of(store, .RBX) && store.op1_kind() == .Register && store.op1_register() == load.op0_register()
+}
+
+/// The method tables of every class that stems from the callback base, in order.
+priv fn callback_vtables(program: exe.program.Program) -> Vec<u32> fails { exe.Invalid } {
+    let names: Map<u32, u64> = Map.new()
+    let locators: Vec<u32> = []
+    let last: Option<u32> = .None
+    for class in program.classes() {
+        if class.offset != 0 || last == .Some(class.locator) { continue }
+        last = .Some(class.locator)
+        let bases = program.locator_bases(class.locator)?
+        for i in 1..bases.len() {
+            if exe.commands.type_hash(program, mut names, bases[i].0)? != CALLBACK_TYPE { continue }
+            locators.push(class.locator)
+            break
+        }
+    }
+    let vtables: Vec<u32> = [class.vtable for class in program.classes() if holds(locators, class.locator)]
+    if locators.is_empty() || vtables.len() != locators.len() { fail invalid("numeric callback types missing or repeated") }
+    vtables.sort()
+    vtables
+}
+
+/// Pairs each name in the initializer with the class that follows it.
+priv fn decode_callbacks(program: exe.program.Program, start: u32, end: u32, vtables: [u32], mut properties: Vec<Property>) fails { exe.Invalid } {
+    let pending: Option<str> = .None
+    let names: Set<str> = Set.new()
+    let registered: Set<u32> = Set.new()
+    for instruction in program.instructions(start, end)? {
+        if instruction.mnemonic() is .Movsd | .Movups && instruction.op1_kind() == .Memory && instruction.is_ip_rel_memory_operand() {
+            let source = program.rva_of(instruction.ip_rel_memory_address())?
+            if source > 0 && (try program.u8_at(source - 1)) == .Ok(0) {
+                if pending.is_some() { fail invalid("numeric callback name has no handler identity") }
+                pending = .Some(program.text(source)?)
+            }
+        }
+        if instruction.mnemonic() != .Lea || instruction.op0_register() != .RAX || !instruction.is_ip_rel_memory_operand() { continue }
+        let .Some(name) = std.mem.replace(mut pending, .None) else { fail invalid("numeric callback handler has no name") }
+        if !names.insert(name.clone()) { fail invalid("numeric callback repeats a name") }
+        let vtable_rva = program.rva_of(instruction.ip_rel_memory_address())?
+        if !holds(vtables, vtable_rva) || !registered.insert(vtable_rva) { fail invalid("numeric callback handler is not one callback type") }
+        let value_reader_rva = executable_pointer(program, offset(vtable_rva, CALLBACK_VALUE_READER)?)?
+        let input_reader_rva = executable_pointer(program, offset(vtable_rva, CALLBACK_INPUT_READER)?)?
+        properties.push(Property { name: move name, identity: .Callback { vtable_rva, value_reader_rva, input_reader_rva } })
+    }
+    if pending.is_some() { fail invalid("numeric callback name has no handler identity") }
+    if registered.len() != vtables.len() { fail invalid("numeric callback type has no registered name") }
+}
+priv fn executable_pointer(program: exe.program.Program, at: u32) -> u32 fails { exe.Invalid } {
+    let pointer = program.u64_at(at)?
+    if !program.is_code_pointer(pointer) { fail invalid("numeric callback reader is outside executable storage") }
+    program.rva_of(pointer)?
+}
+priv fn offset(rva: u32, by: u32) -> u32 fails { exe.Invalid } { rva.checked_add(by) catch { std.Overflow {} => fail invalid("numeric property RVA arithmetic overflows") } }

@@ -1,0 +1,12 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct RailwayManager {}
+
+pub const RailwayManager.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xf051e0 }
+pub const RailwayManager.DESTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xf054c0 }
+pub const RailwayManager.LOAD_TOKEN_RVA: exe.Rva = exe.Rva { at: 0xf08180 }
+pub const RailwayManager.PROVINCE_INFO_STRIDE: u64 = 8
+pub const RailwayManager.PROVINCE_INFO_TABLE: engine.memory.Field<RailwayManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+pub const RailwayManager.SET_PROVINCE_ON_COOLDOWN_RVA: exe.Rva = exe.Rva { at: 0xf07810 }
+pub const RailwayManager.UPDATE_COOLDOWNS_RVA: exe.Rva = exe.Rva { at: 0xf06fc0 }

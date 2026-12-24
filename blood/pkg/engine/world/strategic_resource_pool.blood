@@ -1,0 +1,14 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct StrategicResourcePool {}
+
+pub const StrategicResourcePool.VALUES: u64 = 0x8
+pub const StrategicResourcePool.VALUE_STRIDE: u64 = 0x10
+
+@derive(Copy, Eq)
+pub struct StoredAmount { pub token: u32, pub raw: i64 }
+
+pub fn StrategicResourcePool.from_header(header: [u8; 24], count: u32) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicResourcePool.from_record(bytes: [u8; 12], token: u32) -> i64 fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicResourcePool.read_into(pool: u64, mut output: Vec<StoredAmount>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

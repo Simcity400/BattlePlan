@@ -1,0 +1,81 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct RaidLaunchInputs {}
+
+@derive(Copy, Eq)
+pub struct ArchetypeRow { pub canonical_slot: u32, pub archetype: u32, pub units: i32 }
+
+@derive(Eq)
+pub struct CommandPowerRow {
+    pub canonical_slot: u32
+    pub allocated_raw: i64
+    pub maximum: Option<i64>
+    pub maximum_factor: Option<i64>
+    pub ace_effectiveness: Option<i64>
+    pub ace_bonuses: Option<i64>
+}
+
+@derive(Eq)
+pub struct RaidLaunchInputsAceRow {
+    pub ace: u64
+    pub canonical_slot: u32
+    pub wing: u64
+    pub alive: u8
+    pub range: i64
+    pub type_range: i64
+    pub normalization: Option<[Option<i64>; 2]>
+    pub fuel_modifier: Option<[Option<i64>; 1]>
+    pub combat_modifiers: Option<[Option<i64>; 3]>
+    pub type_speed_modifier_raw: Option<i64>
+    pub type_combat_flags: u8
+}
+
+pub struct RaidLaunchInputsBuffers {
+    pub memo: engine.world.DefinitionMemo
+    pub keys: RaidLaunchInputsKeys
+    pub essentials: Vec<RaidLaunchInputsEssential>
+    pub countries: Vec<RaidLaunchInputsCountryRow>
+    pub command_power: Vec<CommandPowerRow>
+    pub reservations: Vec<u32>
+    pub archetypes: Vec<ArchetypeRow>
+    pub sites: Vec<SiteRow>
+    pub aces: Vec<RaidLaunchInputsAceRow>
+}
+
+@derive(Eq)
+pub struct RaidLaunchInputsCountryRow {
+    pub canonical_slot: u32
+    pub volunteer_stockpile_planes: Option<i32>
+    pub modifiers: [Option<i64>; 6]
+    pub autonomous: Option<u32>
+    pub reservations_start: u64
+    pub reservations_len: u64
+}
+
+@derive(Copy, Eq)
+pub struct RaidLaunchInputsEssential { pub archetype: u64, pub token: u32, pub cap: i32 }
+
+@derive(Copy, Eq)
+pub struct RaidLaunchInputsKeys { pub keys: [Option<u32>; 6] }
+
+@derive(Eq)
+pub struct RaidLaunchInputsWalk {
+    pub countries: engine.memory.Outcome
+    pub command_power: engine.memory.Outcome
+    pub archetypes: engine.memory.Outcome
+    pub sites: engine.memory.Outcome
+    pub aces: engine.memory.Outcome
+    pub reservations_len: u64
+    pub required_reservations: u64
+}
+
+@derive(Copy, Eq)
+pub struct SiteRow { pub canonical_slot: u32, pub ordinal: u32, pub list: u8, pub base: u64, pub container_capacity_raw: Option<i64> }
+
+@derive(Copy, Eq)
+pub struct StorageDemand { pub countries: u64, pub archetypes: u64, pub sites: u64, pub aces: u64, pub reservations: u64 }
+
+pub fn RaidLaunchInputs.required_reservations(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RaidLaunchInputs.storage_demand(state: u64) -> StorageDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RaidLaunchInputs.walk_with_volunteer_air(game_state: u64, mut buffers: RaidLaunchInputsBuffers, selected: (u32) -> bool, mut volunteer_air: Option<VolunteerAir>) -> RaidLaunchInputsWalk needs { engine.memory.Game } { sys.missing() }

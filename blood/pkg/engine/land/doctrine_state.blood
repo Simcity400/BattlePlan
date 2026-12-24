@@ -1,0 +1,55 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct DoctrineState {}
+
+pub const DoctrineState.BANK: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+pub const DoctrineState.COSTS: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const DoctrineState.COST_NAME: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const DoctrineState.COST_STRIDE: u64 = 0x40
+pub const DoctrineState.COUNTRY: engine.memory.Field<DoctrineState, u32> = engine.memory.Field { offset: 0x8 }
+pub const DoctrineState.DAILY: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const DoctrineState.EQUIPMENT: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+pub const DoctrineState.EQUIPMENT_STRIDE: u64 = 0x18
+pub const DoctrineState.FOLDER_STRIDE: u64 = 0x50
+pub const DoctrineState.GRANTS: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+pub const DoctrineState.GRANT_NAME: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const DoctrineState.GRANT_STRIDE: u64 = 0x70
+pub const DoctrineState.LEADERS: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
+pub const DoctrineState.LEADER_STRIDE: u64 = 0x18
+pub const DoctrineState.MASTERY: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const DoctrineState.REWARDS: engine.memory.Field<DoctrineState, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const DoctrineState.STATUS_VTABLE: exe.Rva = exe.Rva { at: 0x29e1d48 }
+pub const DoctrineState.TRACK_STRIDE: u64 = 0x60
+pub const DoctrineState.TRACK_VTABLE: exe.Rva = exe.Rva { at: 0x29e1ca8 }
+
+@derive(Copy, Eq)
+pub struct DoctrineStateFilter {
+    pub track: Option<u32>
+    pub folder: Option<u32>
+    pub grand: Option<u32>
+    pub sub: Option<u32>
+    pub track_index: Option<i32>
+}
+
+@derive(Copy)
+pub struct DoctrineStateFolder { pub token: u32, pub grand: Option<u32>, pub tracks: engine.memory.List, pub completed: engine.memory.List }
+
+@derive(Copy)
+pub struct DoctrineStateStatus { pub folders: engine.memory.List }
+
+@derive(Copy)
+pub struct DoctrineStateTrack { pub sub: Option<u32>, pub rewards: i32, pub mastery: i64, pub bank: i64, pub daily: i64, pub effective_daily: i64 }
+
+pub fn DoctrineState.array(object: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.authenticate(object: u64, vtable: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.completed(entry: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.cost(pointer: u64) -> (i32, i64, Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.equipment(pointer: u64) -> (u32, i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.field<T: engine.memory.Raw>(object: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.folder(pointer: u64, owner: u64) -> DoctrineStateFolder needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.grant(pointer: u64) -> (DoctrineStateFilter, i64, i64, i32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.leader(pointer: u64) -> (u64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.name(pointer: u64, offset: u64, mut bytes: Vec<u8>, mut used: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.status(pointer: u64, country: u32) -> DoctrineStateStatus needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DoctrineState.track(pointer: u64, owner: u64, folder: u64) -> DoctrineStateTrack needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

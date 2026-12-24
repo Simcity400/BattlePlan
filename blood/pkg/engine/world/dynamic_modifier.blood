@@ -1,0 +1,12 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct DynamicModifier {}
+
+pub const DynamicModifier.ID: engine.memory.Field<DynamicModifier, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
+pub const DynamicModifier.VALUE_COUNT: engine.memory.Field<DynamicModifier, i32> = engine.memory.Field { offset: 0x1c4 }
+pub const DynamicModifier.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2853e78 }
+
+pub fn DynamicModifier.literal(address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DynamicModifier.token(definition: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DynamicModifier.value_count(definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

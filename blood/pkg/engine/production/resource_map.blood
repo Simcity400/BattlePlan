@@ -1,0 +1,82 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct ResourceMap {}
+
+@derive(Eq)
+pub struct ClientRow {
+    pub owner_ordinal: Option<u32>
+    pub other_ordinal: Option<u32>
+    pub address: u64
+    pub handle: u32
+    pub category: u8
+    pub owner: u32
+    pub other: u32
+    pub route: RouteKey
+    pub bad: bool
+    pub convoys: [i32; 2]
+    pub efficiency: [i64; 2]
+    pub convoys_base: i32
+    pub route_address: u64
+}
+
+@derive(Copy, Eq)
+pub struct OilRow { pub country: u32, pub factor: i64 }
+
+@derive(Copy, Eq)
+pub struct OriginRow {
+    pub state: u32
+    pub country: u32
+    pub list: u8
+    pub ordinal: u32
+    pub efficiency: i64
+    pub route_factor: i64
+    pub local_resources_factor: i64
+    pub bad: bool
+    pub convoys: [i32; 2]
+    pub convoys_base: i32
+    pub route_address: u64
+}
+
+@derive(Copy, Eq)
+pub struct RegionWeightRow { pub area: u32, pub weight: i32 }
+
+@derive(Copy, Eq)
+pub struct RegionalRow { pub country: u32, pub area: u32, pub efficiency: i64 }
+
+@derive(Eq)
+pub struct ResourceMapOutcomes {
+    pub origins: engine.memory.Outcome
+    pub rights: engine.memory.Outcome
+    pub oil: engine.memory.Outcome
+    pub clients: engine.memory.Outcome
+}
+
+pub struct ResourceMapOutputs { pub origins: Vec<OriginRow>, pub rights: Vec<RightsRow>, pub oil: Vec<OilRow>, pub clients: Vec<ClientRow> }
+
+@derive(Copy, Eq)
+pub struct RightsRow { pub ordinal: u32, pub state: u32, pub resource: u32, pub holder: u32 }
+
+@derive(Copy, Eq, Ord)
+pub struct RouteKey { pub class: u8, pub country: u32, pub other: u32 }
+
+@derive(Copy, Eq)
+pub struct RouteRow {
+    pub key: RouteKey
+    pub kind: u8
+    pub r#from: u32
+    pub to: u32
+    pub source_state: Option<u32>
+    pub destination_state: Option<u32>
+    pub path_start: u64
+    pub path_len: u64
+}
+
+@derive(Copy, Eq)
+pub struct TemporaryRow { pub state: u32, pub resource: u32, pub amount: i64 }
+
+pub fn ResourceMap.read_route(key: RouteKey, address: u64, market_game_state: Option<u64>, mut path: Vec<u32>) -> RouteRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ResourceMap.walk_buffer(game_state: u64, mut outputs: ResourceMapOutputs) -> ResourceMapOutcomes needs { engine.memory.Game } { sys.missing() }
+pub fn ResourceMap.walk_region_weights(game_state: u64, mut output: Vec<RegionWeightRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ResourceMap.walk_regional(game_state: u64, origins: [OriginRow], clients: [ClientRow], mut scratch: Vec<(u32, u32)>, mut output: Vec<RegionalRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ResourceMap.walk_temporary(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<TemporaryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
