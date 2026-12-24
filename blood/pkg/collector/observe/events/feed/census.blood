@@ -69,7 +69,7 @@ priv fn Store.read_lists(mut store: Store, hour: i32) needs { Looking } fails { 
     let read = try engine.events.ScriptEventRegistry.walk_pending(state) { row => waiting.push(row) }
     for row in waiting {
         let told = told_of(pending(mut world, hour, row)?)?
-        let _ = store.script(game, told)
+        let _ = store.script(game, move told)
     }
     read?
     let _ = store.script(game, state_told(hour, .PendingReady, .None))
@@ -78,7 +78,7 @@ priv fn Store.read_lists(mut store: Store, hour: i32) needs { Looking } fails { 
     let walked = try engine.events.ScriptEventRegistry.walk_fired(state) { definition => members.push(definition) }
     for definition in members {
         let told = told_of(fired(hour, definition, .FiredMember)?)?
-        let _ = store.script(game, told)
+        let _ = store.script(game, move told)
     }
     walked?
     let _ = store.script(game, state_told(hour, .FiredReady, .None))
@@ -282,12 +282,12 @@ priv fn Store.read_coming(mut store: Store, game: u64, hour: i32, country: engin
             let owner = named(named_as ?? engine.events.CountryIdentity { reference: country.id, id: country.id, instance: 0 })
             let begun = state_told(hour, if coming.is_empty() { .DelayedEmpty } else { .DelayedBaseline }, .None)
             begun.plain.target = owner
-            let _ = store.script(game, begun)
+            let _ = store.script(game, move begun)
             if !coming.is_empty() {
                 for (event, told) in coming { store.delayed_stored(game, event, country.pointer, country.id, .Ok(told.clone())) }
                 let ready = state_told(hour, .DelayedReady, .None)
                 ready.plain.target = owner
-                let _ = store.script(game, ready)
+                let _ = store.script(game, move ready)
             }
             store.delayed.keep(slot, DelayedOwner { country: country.pointer, id: country.id, is_ready: true, is_refused: false })
         }

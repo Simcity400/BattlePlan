@@ -127,7 +127,7 @@ fn Books.play(mut books: Books, step: Step, mut events: Vec<record.tables.domain
             books.end_contract(root, number, 1, true)
         }
         .Reset => books.reset_country(root.country)
-        .Refused(_) | .Paid(_) => {}
+        .Refused(_) | .Paid { .. } => {}
     }
     step.push_rows(mut events)
 }
@@ -190,7 +190,9 @@ priv fn Books.amend(mut books: Books, root: Root, number: u64, flags: u8, date: 
 priv fn Books.take_totals(mut books: Books, root: Root, event: record.tables.domains.economy.MarketEventRow, delivered: record.tables.domains.economy.MarketPool, sunk: record.tables.domains.economy.MarketPool, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
     let key = agreement_key(root.country, root.id)
     let _ = books.agreement_marks.take(key)
-    if books.unsure_agreements.contains(key) {
+    // Of one that nobody has read it isn't known how much was told before. Rust counts from nothing then, and tells again all that was ever delivered.
+    let is_unknown = !books.agreements.has(key) && !(delivered.items.is_empty() && sunk.items.is_empty())
+    if books.unsure_agreements.contains(key) || is_unknown {
         books.miss(event, false, READ_DELIVERED | READ_SUNK, NO_BASELINE, mut events)
         return
     }

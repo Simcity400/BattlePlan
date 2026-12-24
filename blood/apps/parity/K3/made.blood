@@ -39,7 +39,7 @@ priv fn hook_at(site: u64) -> (collector.observe.events.market.Spot, u8) {
         18 => (.RequestCreated, AFTER)
         19 => (.RequestRemoved, BEFORE)
         20 => (.ContractDestroyed, BEFORE)
-        21 => (.ContractDelivery, BEFORE)
+        21 => (.ContractDelivery, BEFORE | AFTER)
         23 => (.ContractPaid, AFTER)
         24 => (.ContractDaily, BEFORE)
         25 => (.ContractRouteRebuilt, BEFORE)
@@ -49,7 +49,7 @@ priv fn hook_at(site: u64) -> (collector.observe.events.market.Spot, u8) {
 
 /// The script's lines, and all bytes that are written, one behind the other.
 priv struct Script { lines: Vec<Act>, bytes: Vec<u8> }
-priv fn digit(byte: u8) -> u8 { if byte >= 97 { byte - 87 } else { byte - 48 } }
+fn digit(byte: u8) -> u8 { if byte >= 97 { byte - 87 } else { byte - 48 } }
 priv struct Reader { text: Vec<u8>, at: u64 }
 priv fn Reader.word(mut reader: Reader) -> (u64, u64) {
     let from = reader.at
@@ -118,11 +118,23 @@ priv fn parse(move text: Vec<u8>) -> Script fails { Failure } {
     script
 }
 
-priv const BASE: u64 = 0x10_0000_0000
-priv const BLOCK: u64 = 0x10000
+const BASE: u64 = 0x10_0000_0000
+const BLOCK: u64 = 0x10000
+
+/// What a kind of work has cost: how often, the time, and what it took from the heap.
+@derive(Copy)
+struct Spent { times: u64 = 0, ns: u64 = 0, allocations: u64 = 0, bytes: u64 = 0 }
+const HOOKS: u64 = 0
+const FIRST: u64 = 1
+const QUIET: u64 = 2
+const BUSY: u64 = 3
 
 /// One game on its way.
 priv struct Playing {
+    spent: [Spent; 4]
+    is_busy: bool
+    /// Only the cost is wanted.
+    is_timed: bool
     market: collector.observe.events.market.Market
     trade: Trade
     /// The same without the fields that the books keep in their own way, for the look at ourselves.
@@ -142,7 +154,7 @@ priv bundle Played = {
 priv const VARIABLES: collector.timing.Watch = collector.timing.Watch.of(.CapitalMarks)
 
 /// `made SCRIPT OUT`: every game of the script.
-fn made(script_path: str, out: str) needs {
+fn made(script_path: str, out: str, is_timed: bool) needs {
     std.sys.Fs, std.sys.Stdio, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, std.sys.Clock, sys.blocks.Native, sys.process.Native, engine.memory.Native
 } fails { Failure } {
     let script = parse(read_file(script_path)?)?
@@ -150,11 +162,13 @@ fn made(script_path: str, out: str) needs {
     let reserved: Set<u64> = Set.new()
     let text: str = ""
     let (looks, checked, games) = (0u64, 0u64, 0u64)
+    let spent: [Spent; 4] = [Spent {}; 4]
     let faults: Vec<str> = []
     let at: u64 = 0
     while at < script.lines.len() {
         if script.lines[at] is .Game { seed, is_postern } {
             let playing = Playing {
+                spent: [Spent {}; 4], is_busy: false, is_timed
                 market: collector.observe.events.market.Market.new(.None) catch { engine.memory.Refused { why } => fail Failure { text: why } }
                 trade: Trade.new(), steady: Trade.new(), events: [], number: 0, last: .None, stretch: .None, text: "game $seed\n", faults: [], looks: 0, checked: 0
             }
@@ -166,6 +180,12 @@ fn made(script_path: str, out: str) needs {
             } { let _ = playing.go(script, mut at, mut reserved) }
             text.push(playing.text)
             for fault in playing.faults { if faults.len() < 12 { faults.push("game $seed: $fault") } }
+            for i in 0u64..4 {
+                spent[i].times += playing.spent[i].times
+                spent[i].ns += playing.spent[i].ns
+                spent[i].allocations += playing.spent[i].allocations
+                spent[i].bytes += playing.spent[i].bytes
+            }
             looks += playing.looks
             checked += playing.checked
             games += 1
@@ -173,7 +193,13 @@ fn made(script_path: str, out: str) needs {
     }
     for fault in faults { std.sys.Stdio.eprintln(fault) }
     std.sys.Stdio.eprintln("$games games, $looks looks, $checked tables read a second time, ${faults.len()} that differ from what we had")
+    push_spent(spent)
     write_file(out, text)?
+}
+
+fn push_spent(spent: [Spent; 4]) needs { std.sys.Stdio } {
+    let names: [str; 4] = ["hooks", "first", "quiet", "busy"]
+    for i in 0u64..4 { std.sys.Stdio.eprintln("cost ${names[i]} ${spent[i].times} ${spent[i].ns} ${spent[i].allocations} ${spent[i].bytes}") }
 }
 
 /// Plays on to the end of the function that is under way, or of the game. Answers what the function gives back.
@@ -197,23 +223,18 @@ priv fn Playing.go(mut playing: Playing, script: Script, mut at: u64, mut reserv
             .Write { at: to, from, count } => sys.blocks.Native.put_windows(to, script.bytes[from..from + count], count)
             .Call { spot, asks, arguments } => {
                 let seen = collector.observe.events.feed.Seen { arguments, result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
-                if asks & BEFORE != 0 {
-                    assert collector.observe.events.market.act(spot, false, mut seen)
-                    playing.take()
-                }
+                if asks & BEFORE != 0 { playing.act(spot, false, mut seen) }
                 seen.result = playing.go(script, mut at, mut reserved)
-                if asks & AFTER != 0 {
-                    assert collector.observe.events.market.act(spot, true, mut seen)
-                    playing.take()
-                }
+                if asks & AFTER != 0 { playing.act(spot, true, mut seen) }
+                playing.spent[HOOKS].times += 1
             }
             .End(result) => return result
             .Fuel { is_lost, rsi, rax } => {
                 let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
                 seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rsi)] = rsi
                 seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rax)] = rax
-                assert collector.observe.events.market.act(if is_lost { .AgreementFuelLost } else { .AgreementFuelSent }, true, mut seen)
-                playing.take()
+                playing.act(if is_lost { .AgreementFuelLost } else { .AgreementFuelSent }, true, mut seen)
+                playing.spent[HOOKS].times += 1
             }
             .Variable(store) => VARIABLES.touch_also(store)
             .Unknown => VARIABLES.touch_every()
@@ -227,6 +248,15 @@ priv fn Playing.go(mut playing: Playing, script: Script, mut at: u64, mut reserv
         }
     }
     0
+}
+/// A callback, with its cost.
+priv fn Playing.act(mut playing: Playing, spot: collector.observe.events.market.Spot, is_after: bool, mut seen: collector.observe.events.feed.Seen) needs { Played } {
+    let began = std.sys.Clock.now()
+    let is_told = collector.observe.events.market.act(spot, is_after, mut seen)
+    playing.spent[HOOKS].ns += std.sys.Clock.now() - began
+    assert is_told
+    playing.is_busy = true
+    playing.take()
 }
 /// What the hook has just told goes where the core would keep it.
 priv fn Playing.take(mut playing: Playing) needs { Played } {
@@ -245,7 +275,14 @@ priv fn Playing.look(mut playing: Playing, hour: i32, is_forced: bool, is_lost: 
     let stretch = playing.stretch.clone() ?? collector.projection.Stretch.from_hour(branch, hour)
     let at = collector.observe.events.market.At { game, world: branch, hour, look: collector.timing.Marking.look(), is_forced }
     let hooks = collector.observe.events.market.Hooks { market: .None, resets: true, variables: true }
+    let kind = if !follows { FIRST } else if playing.is_busy { BUSY } else { QUIET }
+    let (began, allocations, bytes) = (std.sys.Clock.now(), std.perf.heap_allocs(), std.perf.heap_bytes())
     let tables = playing.market.look(at, playing.events, stretch, hooks, VARIABLES)
+    playing.spent[kind].ns += std.sys.Clock.now() - began
+    playing.spent[kind].allocations += std.perf.heap_allocs() - allocations
+    playing.spent[kind].bytes += std.perf.heap_bytes() - bytes
+    playing.spent[kind].times += 1
+    playing.is_busy = false
     if is_lost {
         playing.text.push("hour $hour lost\n")
         playing.stretch = .Some(collector.projection.Stretch.from_hour(branch, hour + 1))
@@ -254,6 +291,7 @@ priv fn Playing.look(mut playing: Playing, hour: i32, is_forced: bool, is_lost: 
     playing.market.settled()
     playing.events.clear()
     playing.looks += 1
+    if playing.is_timed { return }
     playing.trade.push(mut playing.text, hour, tables)
     playing.check(at, tables, hooks)
 }

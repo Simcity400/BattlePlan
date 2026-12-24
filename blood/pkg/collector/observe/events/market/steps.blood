@@ -28,8 +28,8 @@ const ERASED: u32 = 5
 /// `number` is the first that the event takes; a contract that delivers takes two. What is paid carries the number of its delivery.
 struct Step { root: Root, number: u64, heard: Heard }
 
-/// Numbers events as they come in, over the hours.
-struct Counter { next: u64, deliveries: Map<u32, (Root, u64)> }
+/// Numbers events as they come in, over the hours. `deliveries` are the last of each thread and contract, for what is paid in them.
+struct Counter { next: u64, deliveries: Map<uint.U128, (Root, u64)> }
 /// `last` is the highest number of an event in the recording.
 fn Counter.new(last: Option<u64>) -> Counter fails { engine.memory.Refused } {
     let next: u64 = 0
@@ -42,9 +42,9 @@ fn Counter.new(last: Option<u64>) -> Counter fails { engine.memory.Refused } {
 fn Counter.step(mut counter: Counter, thread: u32, root: Root, move heard: Heard) -> Step {
     let step = Step { root, number: counter.next, heard: move heard }
     counter.next += step.heard.steps()
-    if step.heard is .Delivery { .. } { let _ = counter.deliveries.insert(thread, (root, step.number)) }
-    if step.heard is .Paid(_) {
-        match counter.deliveries.lookup(thread) {
+    if step.heard is .Delivery { pointer, .. } { let _ = counter.deliveries.insert(uint.U128.from_halves(thread.to_u64(), pointer), (root, step.number)) }
+    if step.heard is .Paid { pointer, .. } {
+        match counter.deliveries.lookup(uint.U128.from_halves(thread.to_u64(), pointer)) {
             .Some((of, number)) => {
                 step.root = of
                 step.number = number
@@ -91,7 +91,7 @@ fn Step.push_rows(step: Step, mut events: Vec<record.tables.domains.economy.Mark
             row.flags = 1
             events.push(row)
         }
-        .Paid(amount) => {
+        .Paid { amount, .. } => {
             let row = event_of(step.root, step.number, CONTRACT_PAYMENT)
             row.amount_raw = amount
             events.push(row)

@@ -9,8 +9,13 @@ cost = """Before and now in turn, five rounds, middles in ns a hooked call: an e
 event 89.1 and 90.6, a command batch 3.7 and 3.9. An hour costs three system calls more, for the thread that shuts the gate. On a computer
 with three times more to do than it can, a writer that has a processor waited 233 to 337 ms at the longest at the gate, now 7 to 11. Today's
 collector runs in nothing but the game, so there is no ratio to Rust for the calls: its way of stopping the game's threads, rebuilt from its
-source, is timed beside ours (hooks many), and B7 tells how long the game stood still for it. What Rust's core
-keeps from hour to hour has not been gone through one by one yet."""
+source, is timed beside ours (hooks many), and B7 tells how long the game stood still for it.
+What Rust's core reuses, and where ours has it. The same: the sets of processors are worked out once (cores.c), a thread's record stays for the
+next thread (threads.c), a mark that is set already isn't written again (marks.c), the table of the game's threads is kept from try to try
+(Crowd). Left out: (1) the pool of frame buffers (frame_pool.rs, frame_capacities.rs): `core_frame_stage` takes a new block for each hour
+and copies the hour into it. (2) The allocator with size classes for each thread (private_heap.rs): all of ours goes through one heap of
+Windows (heap.c). Neither shows with the 439 rows of the small reader, and neither has been measured with a whole hour: that takes the
+readers of K1 to K19."""
 
 [[case]]
 kind = "scenarios"
