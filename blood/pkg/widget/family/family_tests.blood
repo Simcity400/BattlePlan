@@ -1,0 +1,67 @@
+/// What the tests of all families of widgets need: letters, pictures, a look, and which parts a build drew.
+namespace widget.family
+
+/// Every letter is half as wide as the type is high.
+pub layer Halves: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }
+        for c in words.chars() {
+            if max_width is .Some(most) { if out.width + style.size * 0.5 > most { out.truncated = true; break } }
+            out.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: out.width.round().to_i32(), y: 0 })
+            out.width += style.size * 0.5
+        }
+        out
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 {
+        let sum: f32 = 0.0
+        for _ in words.chars() { sum += style.size * 0.5 }
+        sum
+    }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for text in words { most = most.max(text.len().to_f32() * style.size * 0.5) }
+        most
+    }
+}
+/// Every picture is there.
+pub layer Shown1: draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { .Some(draw.marks.ArtId { number: 1 }) }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { false }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { .Some(draw.icons.ArtLook { size: [20, 10], luminance: 0.9, opaque: true, content: [0, 0, 20, 10] }) }
+    fn revision() -> u64 { 0 }
+    fn invalidation_revision() -> u64 { 0 }
+}
+pub struct Kit { pub design: draw.style.Design, tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+pub fn Kit.new() -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { design, tokens, styles, drawings: draw.icons.Drawings.new() }
+}
+pub fn Kit.cx(kit: Kit) -> widget.core.Cx { widget.core.Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+/// A widget with a body of this size.
+pub fn framed(width: f32, height: f32, data: draw.marks.Stamp) -> widget.core.WidgetGiven {
+    widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject: value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }, width, height, data: .Some(data) }
+}
+/// How many parts were drawn since there were `from` items, and how many were kept.
+pub fn parts_since(out: draw.marks.Out, from: u64) -> (u64, u64) {
+    let (drawn, kept): (u64, u64) = (0, 0)
+    for item in out.items.view_of()[from..] { if item.part is .Some(_) { if item.kept { kept += 1 } else { drawn += 1 } } }
+    (drawn, kept)
+}
+pub fn named(words: str) -> value.Value<value.Text> { value.text_or(.Some(words.clone()), value.Reason.of("no text")) }
+pub fn counted(n: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(n)) }
+
+test "the longest few, the earlier of two that are equally long" {
+    assert longest([3, 9, 9, 1, 4], 3) == [1, 2, 4]
+    assert longest([3], 5) == [0] && longest([], 5).is_empty()
+}
+test "a click on an entry hides it, and the next one shows it again" {
+    let .Rows { option, keys } = toggle_entry(["a"], "b") else { assert false; return }
+    assert option == HIDDEN_OPTION && keys == ["a", "b"]
+    let .Rows { keys: after, .. } = toggle_entry(keys, "b") else { assert false; return }
+    assert after == ["a"]
+}
+test "what is held back is not missing" {
+    assert Shown.of(.NotApplicable) is .Withheld && Shown.of(.Pending) is .Missing && Shown.of(.NotRecorded) is .Missing && Shown.of(.Zero) is .Exact
+}

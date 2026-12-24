@@ -108,12 +108,28 @@ class Agree(unittest.TestCase):
         one = numpy.full((40, 30, 3), 100, numpy.uint8)
         other = one.copy()
         other[7, 9] = 150
-        kept = {"a.png": agree.png_of(one), "a.png.or": agree.png_of(other)}
+        kept = {"a.png": agree.png_of(one), "a.png.or1": agree.png_of(other)}
         self.assertEqual([self.folders({"a.png": agree.png_of(ours)}, kept).differ for ours in (one, other)], [0, 0])
         for at, value in (((7, 9), 125), ((8, 9), 150)):
             ours = one.copy()
             ours[at] = value
             self.assertEqual(self.folders({"a.png": agree.png_of(ours)}, kept).differ, 1)
+
+
+    def test_only_what_chance_parts_is_kept_as_another_version(self):
+        one = numpy.full((100, 100, 3), 100, numpy.uint8)
+        near, far = one.copy(), one.copy()
+        near[5, :9] = 90
+        far[5, :11] = 90
+        with tempfile.TemporaryDirectory() as folder:
+            kept, again = Path(folder) / "kept", Path(folder) / "again"
+            for place, shown in ((kept, (one, one, one)), (again, (one, near, far))):
+                place.mkdir()
+                for name, texels in zip(("same.png", "near.png", "far.png"), shown):
+                    (place / name).write_bytes(agree.png_of(texels))
+            agree.keep_versions(kept, again, 1)
+            self.assertEqual(sorted(agree.files(kept)), ["far.png", "near.png", "near.png.or1", "same.png"])
+            self.assertEqual(agree.folders(again, kept).differ, 11)
 
 
 if __name__ == "__main__":
