@@ -1,0 +1,65 @@
+Unit Z4: pkg/collector (core, hook, world; politics and capture only as small stand-ins), apps/collector, the test game
+commit       ae597e3c2a on blood/Z4, with the joined branch at 7f4e2948d4 merged; after it only game.py, standin.py and this file changed
+reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb
+compiler     our patched one (stage three, 6e0d934b) for everything below, on Windows; check and lint of the whole tree with the patched
+             one on Linux
+state        done but for the game: nothing here has run inside it. Three independent reviews are worked in. Not timed
+
+python blood/parity/Z4/run.py, with HOI4_EXE, RUST_CLI and Z4_TRACES
+scenarios: 340 runs, 4364 PASS, 0 FAIL, 0 NOT RUN                      85 scenarios as built, for an old processor, with freed memory
+                                                                       overwritten, and with guard pages
+hooks: 392 PASS, 0 FAIL, 0 NOT RUN                                     and 5 mistakes, one in each file of pkg/collector/hook, all found
+ship: 12 of 12 checks                                                  no export and no place that fails on purpose, 0 AVX instructions
+                                                                       but those that keep the game's registers; loaded into a program
+                                                                       that isn't the game it withholds all sites by name and leaves
+sites: 8 of 8 hooks have their place in hoi4.exe 1.20.2.1; of all functions in the table 1,021 can be hooked at their entry, 3 can't
+eng_day and eng_paused: hour, campaign and 439 capitals in the memory of a real game are those that today's app recorded, every read
+at a place where today's collector read the same
+
+controls: 90 runs of 86 controls, 90 fail as they must, 0 don't        on deb0b8aa18. Since then one rule in hook/publication.blood
+controls: 9 runs of 9 controls, 9 fail as they must, 0 don't           changed; the 9 that stand on it or beside it ran again on ae597e3c2a
+
+the game run: 21 of 21 checks of game.py that need no game
+the stand-in: 24 checks PASS, 0 FAIL, 0 NOT RUN; 9 of 9 controls         all nine steps, and what must stop them; with Z4_BUILT also
+                                                                       today's own recorder and the DLL of the build below that only looks
+
+THE DLLS FOR THE FIRST GAME RUN, built from ae597e3c2a into an empty folder, for any processor, each finished file looked over (AVX,
+exports, loaded into a program that isn't the game)
+few         c3ab99b22a44e51f949a9941e5c333ae486bd8cc7d1481878c1e8382a0fda821
+ship        c96ad5ad7c61acdca5644da92f76203a690b04bdf20104dc16022938b62bba1d
+rehearsal   958eecba9df930e96dcba4fa8ffe1b25245dc177f0dffb5b8e80fd28585bced1
+
+TESTS
+blood test pkg/collector on Windows: executed=11 passed=11, also with --guard and with BLOOD_RT_SCRUB=1. Slots, hooks and the DLL are
+for Windows only, so Linux checks and lints them and can't run them.
+tools/blood/pieces_test.py: 8 pass; tools/check_comments_test.py: 12 pass; tools/blood_test.py: 27 pass
+
+FOUND BY THE REVIEWS, AND REPAIRED (each with a scenario, a control or a case of the stand-in)
+- An hour that ended while a world was asked for was recorded twice, with 2^64-1 lost hours (double-world).
+- A world that couldn't be read was lost without a word, and events with it (blind, first-frame).
+- Calling off in the middle of an update lost its hour, which Rust waits for (last-hour).
+- Hours on their way to the file counted as dropped, which the tray app shows as a failure (backlog).
+- The reader gave its priority up behind the closed gate (opens-first).
+- A family that stood in the game for a moment lost its code at once (undone).
+- The witness of a failure named an hour that is in the file (witness-hook, witness-reading).
+- Nothing tested a trap while the whole game stands still, the last act of a call, and the end of the exception counter (trap-standing,
+  trap-look, still-inside, exceptions). All three were right.
+- game.py: the lock of its own ticket stopped it; today's recorder tried again and again and deleted what a try had said; no picture could
+  be taken; B1's failures didn't keep B2 from hooking; a crash behind the last step went unseen; a killed script left the game open; the
+  test game got the user's settings; B6, B8 and B3 couldn't fail; the DLLs were built for AVX2.
+
+FOUND ON THE WAY, AND REPAIRED
+- A page of the game's code that didn't close once stayed writable for good.
+- Looking for other recorders kept the script from looking at the game for seconds.
+
+NOT REACHED BY ANY CASE
+Sites found in the running image of the real game (in another program find_sites finds none, as it must), the frames, end and status fields
+of the small stand-in for K19 (collector.capture), set_capital_before, and the world hooks at their real sites: B1 to B9 of game.py are for
+these. Attaching while a thread is inside a tapped function; a thread killed with TerminateThread inside a hook; a stack overflow in our own
+code, which ends the game (K17 to K19 have to bound their depth); our DLL beside today's collector.
+
+CATCH_UNWIND of the Rust core, and what replaces it
+collector-workers/panic_failure.rs    each door is an export: a trap answers 0, C stops the recording, counts what is lost, takes the DLL out
+collector-capture/{capture_point,sampling}.rs    the door core_read: the hour is lost and the recording ends there
+a panic within a panic                blood_cdylib_die: the recording ends, the thread goes back to the C frame that called Blood, the DLL stays
+collector-workers/{acquisition,spool_helper}.rs, collector-capture/{acquisition_jobs,decode}, collector-spool/spool_writer.rs: K17 to K19

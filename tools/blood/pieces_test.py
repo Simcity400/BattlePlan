@@ -11,7 +11,8 @@ class Joined(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.packages = Path(folder.name)
+        self.packages = Path(folder.name) / "pkg"
+        self.packages.mkdir()
 
     def piece(self, name, *lines):
         path = self.packages / name
@@ -35,11 +36,23 @@ class Joined(unittest.TestCase):
         self.assertLess(names.index("pub enum Local"), names.index("    /// how deep it is\n    BatchDepth\n"))
 
     def test_the_hooks_of_the_core_come_last_and_the_joined_file_is_no_piece(self):
-        self.piece("collector/core/hooks.def", "HOOK(batch, CLOCK, (u64))", "HOOK(hourly, CLOCK, (u64))")
-        self.piece("collector/observe/air/hooks.def", "TAP(air_loss, AIR, (u64))")
+        self.piece("collector/core/hooks.def", 'FAMILY(hours, "hourly", "every hour")', "HOOK(batch, hours, NO_MARKS, BATCH, NEITHER, 0x10, u64, 1, (u64))",
+                   "HOOK(hourly, hours, NO_MARKS, HOUR, AFTER, 0x20, NONE, 1, (u64))")
+        self.piece("collector/observe/air/hooks.def", 'FAMILY(air, "air", OPTIONAL)', "MARKS(wings, air)", "TAP(air_loss, air, wings, INSIDE, NOTICE, 0x30)")
         for _ in range(2):
             lines = self.joined("collector/native/hooks.def").splitlines()[1:]
-            self.assertEqual([line.split(",")[0] for line in lines], ["TAP(air_loss", "HOOK(batch", "HOOK(hourly"])
+            self.assertEqual([line.split(",")[0] for line in lines], ["FAMILY(air", "MARKS(wings", "TAP(air_loss", "FAMILY(hours", "HOOK(batch", "HOOK(hourly"])
+
+    def test_each_callback_a_hook_asks_for_has_a_door_into_the_dll(self):
+        self.piece("collector/air/hooks.def", 'FAMILY(air, "air", OPTIONAL)', "HOOK(sortie, air, NO_MARKS, LOOKS, BOTH, 0x10, u64, 1, (u64))",
+                   "TAP(air_loss, air, NO_MARKS, INSIDE, NOTICE, 0x20)", "COUNTED(landing, air, NO_MARKS, VOIDS, NEITHER, 0x30)")
+        made = self.joined("../apps/collector/callbacks.blood")
+        self.assertEqual([line.split("(")[0] for line in made.splitlines() if line.startswith("pub fn")], ["pub fn sortie_before", "pub fn sortie_after", "pub fn air_loss_notice"])
+        for part in ('@export("core_sortie_before")', "yes(collector.air.sortie_after(mut call))", "mut notice: collector.core.Notice"):
+            self.assertIn(part, made)
+        (self.packages / "collector/air/hooks.def").unlink()
+        join.join(self.packages)
+        self.assertFalse((self.packages / "../apps/collector/callbacks.blood").exists())
 
     def test_reach_names_every_case_and_field(self):
         self.piece("app/reach.txt", "enum draw.acts.App", "Go command app show | place", "Look in draw.acts.Look", 'Close click the "x"')
@@ -74,6 +87,8 @@ class Joined(unittest.TestCase):
             ("collector/a/slots.txt", ["Same one", "Same two"], "Same stands already in collector/a/slots.txt:1"),
             ("collector/a/hooks.def", ["HOOK(batch, CLOCK,", "     (u64))"], "collector/a/hooks.def:2"),
             ("collector/a/hooks.def", ["HOOK(batch, A)", "TAP(batch, B)"], "batch stands already"),
+            ("collector/a/hooks.def", ["HOOK(one, A, 1)", "HOOK(two, B, 2)", "HOOK(three, A, 3)"], "the lines of the family A stand together"),
+            ("collector/a/hooks.def", ["HOOK(one, A, NO_MARKS, LOOKS, SOMETIMES, 0x10, u64, 1, (u64))"], "says which callbacks it has"),
             ("app/reach.txt", ["Go command app show"], "begin with `enum` or `struct`"),
             ("app/reach.txt", ["enum app.Act", "Go press it"], "app/reach.txt:2"),
             ("app/reach.txt", ["enum app.Act", "Go in app.Other"], "no reach.txt has the type app.Other"),
