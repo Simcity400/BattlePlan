@@ -87,6 +87,9 @@ pub struct RunRows {
     order: [u32]
 }
 
+/// Whether the rows of the table were looked up.
+fn MapRows.has(rows: MapRows, table: record.file.TableId) -> bool { rows.tables.any({ held => held.table == table }) }
+
 /// The rows of a table in a run that has it, or why nobody knows them. None when the run does not have the table.
 fn MapRows.in_run(rows: MapRows, table: record.file.TableId, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
     let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { fail Withheld { why: "${name_of(table)} is not known to the history, so nobody knows its rows" } }

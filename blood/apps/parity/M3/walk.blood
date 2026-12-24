@@ -31,7 +31,7 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     let both = map.hour.Wanted.nothing()
     both.add_all(wanted)
     both.add_all(near)
-    let history = map.hour.History.fill(on, wanted, both, map.hour.FAR_SHARE)
+    let history = in_two_parts(on, wanted, both)
     let ground = map.hour.Near.nothing()
     ground.fill(on, near)
     let pair = map.hour.Pair.of(history, both)

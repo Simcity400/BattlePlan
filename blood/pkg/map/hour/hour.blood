@@ -138,7 +138,7 @@ priv const SLICE_READS: NumberColumn = number(.SliceReads, "sample_hour")
 priv fn Hour.rule_of(hour: Hour, id: record.file.TableId) -> record.hour.Sampling fails { Withheld } {
     let .Some(moment) = hour.moment() else { fail withheld("no hour is shown") }
     let .Some(run) = hour.history.run_place(moment.at.run) else { fail Withheld { why: "${name_of(id)} is not read by the map's layers here" } }
-    let .Some(place) = hour.history.tables.find_index({ held => held.table == id }) else { fail Withheld { why: "${name_of(id)} is not held, so nobody knows when it was read" } }
+    let .Some(place) = hour.history.tables.find_index({ held => held == id }) else { fail Withheld { why: "${name_of(id)} is not held, so nobody knows when it was read" } }
     let held: view RunHistory = hour.history.runs[run]
     if held.tables[place].source is .Lacking(_) { fail Withheld { why: "${name_of(id)} ${record.tables.NOT_IN_SESSION}" } }
     match held.notes {

@@ -19,14 +19,8 @@ struct Lane {
     table: u64
     /// The most rows it has in any run.
     rows: u64
-}
-
-@derive(Copy)
-struct HeldTable {
-    table: record.file.TableId
-    /// Its lanes: the rows that are there, the ones that were read, then the value columns.
-    from: u64
-    to: u64
+    /// Changes weigh as much as this many full states before the next one.
+    share: u64
 }
 
 /// The era and the block that hold every 256th hour of a run, so that an hour is found in a step or two.
@@ -80,7 +74,7 @@ struct RunHistory {
 pub struct History {
     runs: Vec<RunHistory>
     lanes: Vec<Lane>
-    tables: Vec<HeldTable>
+    tables: Vec<record.file.TableId>
     pub rows: MapRows
     /// What could not be held, and why. It is read from the file instead, hour by hour.
     pub unheld: Vec<Unheld>
@@ -100,6 +94,9 @@ pub fn Unheld.text(unheld: Unheld) -> str { "${unheld.table} of session ${unheld
 
 /// Changes weigh as much as this many full states before the next one: the far columns, which every frame reads.
 pub const FAR_SHARE: u64 = 1
+
+/// The same for the columns that only a camera near the ground reads. There are many more of them, so memory counts for more.
+pub const NEAR_SHARE: u64 = 4
 
 pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [], taken_over: 0, filled: 0 } }
 
@@ -148,18 +145,106 @@ pub fn History.changes(history: History) -> u64 {
 /// Reads the columns `held` over the whole campaign, once, and the rows of all tables of `every`, which the others are read by.
 /// `on` should hold its epochs (`Recording.hold_epochs`).
 pub fn History.fill(on: record.file.Recording, held: Wanted, every: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
-    History.fill_after(on, held, every, share, History.nothing())
+    let tables = every.clone()
+    tables.add_all(held)
+    History.fill_after(on, held, MapRows.of(on, tables), share, History.nothing())
 }
 
-/// The history of a recording that has grown since `before` was filled. Epochs that lie where they lay are taken over.
+/// The history of a recording that has grown since `before` was filled. Epochs that lie where they lay are taken over, and columns
+/// that `before` holds keep their share.
 pub fn History.follow(move before: History, on: record.file.Recording, held: Wanted, every: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
-    History.fill_after(on, held, every, share, move before)
+    let tables = every.clone()
+    tables.add_all(held)
+    History.fill_after(on, held, MapRows.of(on, tables), share, move before)
+}
+
+/// The columns of `wanted` that this history does not hold, as a history of their own. It is filled beside the pictures that are
+/// drawn from this one, and `join` takes it in.
+pub fn History.beside(history: History, on: record.file.Recording, wanted: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
+    let (missing, unknown) = (Wanted.nothing(), Wanted.nothing())
+    for table in wanted.tables {
+        let alive = record.file.Column { table: table.table, field: .Alive }
+        if !history.rows.has(table.table) { unknown.tables.push(WantedTable { table: table.table, fields: [] }) }
+        if !history.holds(alive) { missing.tables.push(WantedTable { table: table.table, fields: [] }) }
+        for field in table.fields {
+            let column = record.file.Column { table: table.table, field }
+            if !history.holds(column) { missing.add(column) }
+        }
+    }
+    History.fill_after(on, missing, MapRows.of(on, unknown), share, History.nothing())
+}
+
+/// Takes in what a history from `beside` holds. No file is read and no cell is copied, so it fits between two frames. A view made
+/// before goes on as it was; to read the new columns from here it is made anew (`HourColumns.of`). Says no, and changes nothing, when
+/// the recording has grown between the two.
+pub fn History.join(mut history: History, move other: History) -> bool {
+    if history.runs.len() != other.runs.len() { return false }
+    for run in 0..history.runs.len() {
+        let (one, two): (view RunHistory, view RunHistory) = (history.runs[run], other.runs[run])
+        if one.run != two.run || one.first != two.first || one.through != two.through { return false }
+    }
+    let History { runs, lanes, tables, rows, unheld, taken_over, filled } = move other
+    let known = history.tables.len()
+    let before = history.lanes.len()
+    let places: Vec<u64> = []
+    for table in tables {
+        let place = history.tables.find_index({ held => held == table }) ?? history.tables.len()
+        if place == history.tables.len() { history.tables.push(table) }
+        places.push(place)
+    }
+    let taken = [!history.holds(lane.column) for lane in lanes]
+    for i in 0..lanes.len() { if taken[i] { history.lanes.push(Lane { column: lanes[i].column, table: places[lanes[i].table], rows: lanes[i].rows, share: lanes[i].share }) } }
+    let at: u64 = 0
+    for run in move runs {
+        history.runs[at].join(move run, before, known, places, taken)
+        at += 1
+    }
+    for table in move rows.tables { if !history.rows.has(table.table) { history.rows.tables.push(table) } }
+    for one in move unheld { if !history.unheld.any({ held => held.run == one.run && held.table == one.table }) { history.unheld.push(one) } }
+    history.taken_over += taken_over
+    history.filled += filled
+    true
+}
+
+/// `before` lanes and `known` tables were there. `places` has the place of each table that comes, `taken` whether a lane is new.
+priv fn RunHistory.join(mut held: RunHistory, move other: RunHistory, before: u64, known: u64, places: [u64], taken: [bool]) {
+    let RunHistory { eras, from, marks, tables, .. } = move other
+    let next: u64 = 0
+    for table in move tables {
+        // A table is answered from here as a whole or not at all: each hour of it stands and falls together.
+        if places[next] >= known { held.tables.push(table) } else if table.source == .File { held.tables[places[next]].source = .File }
+        next += 1
+    }
+    let begins: Vec<u32> = []
+    let end = held.eras.len().to_u32()
+    for lane in 0..taken.len() {
+        begins.push(end)
+        if !taken[lane] { continue }
+        end += from[lane + 1] - from[lane]
+        held.from.push(end)
+    }
+    let (at, lane) = (0u32, 0u64)
+    for era in move eras {
+        while at >= from[lane + 1] { lane += 1 }
+        at += 1
+        if taken[lane] { held.eras.push(era) }
+    }
+    let joined: Vec<Mark> = Vec.with_capacity(held.marks.len() + marks.len())
+    for hour in 0..held.mark_count() {
+        for i in 0..before { joined.push(held.marks[hour * before + i]) }
+        for i in 0..taken.len() {
+            let mark = marks[hour * taken.len() + i]
+            if taken[i] { joined.push(Mark { era: mark.era - from[i] + begins[i], block: mark.block }) }
+        }
+    }
+    held.marks = move joined
 }
 
 /// An epoch that has to be read.
 priv struct Use {
     run: u64
     lane: u64
+    share: u64
     /// Which of the lane's epochs it is.
     order: u64
     place: record.file.EpochPlace
@@ -185,12 +270,9 @@ priv struct LaneOfRun {
     lane: u64
 }
 
-priv fn History.fill_after(on: record.file.Recording, held: Wanted, every: Wanted, share: u64, move before: History) -> History needs { record.file.Reading, std.tasks.Tasks } {
-    let tables_read = Wanted.nothing()
-    tables_read.add_all(every)
-    tables_read.add_all(held)
-    let history = History { runs: [], lanes: [], tables: [], rows: MapRows.of(on, tables_read), unheld: [], taken_over: 0, filled: 0 }
-    history.name_lanes(held)
+priv fn History.fill_after(on: record.file.Recording, held: Wanted, move rows: MapRows, share: u64, move before: History) -> History needs { record.file.Reading, std.tasks.Tasks } {
+    let history = History { runs: [], lanes: [], tables: [], rows: move rows, unheld: [], taken_over: 0, filled: 0 }
+    history.name_lanes(held, share, before)
     for run in on.runs { history.runs.push(history.begin_run(on, run)) }
     // Which epochs there are.
     let asked: Vec<LaneOfRun> = []
@@ -218,7 +300,7 @@ priv fn History.fill_after(on: record.file.Recording, held: Wanted, every: Wante
                         made.push(Made { run, lane, order, eras: .Ok(eras) })
                         history.taken_over += 1
                     } else {
-                        uses.push(Use { run, lane, order, place })
+                        uses.push(Use { run, lane, share: history.lanes[lane].share, order, place })
                     }
                 }
             }
@@ -226,7 +308,7 @@ priv fn History.fill_after(on: record.file.Recording, held: Wanted, every: Wante
     }
     history.filled = uses.len()
     let jobs = jobs_of(move uses)
-    let filled = std.tasks.par_map_dynamic(jobs, 1) { job => fill_job(on, job, share) }
+    let filled = std.tasks.par_map_dynamic(jobs, 1) { job => fill_job(on, job) }
     for one in move filled {
         for eras in move one { made.push(eras) }
     }
@@ -237,14 +319,16 @@ priv fn History.fill_after(on: record.file.Recording, held: Wanted, every: Wante
 }
 
 /// The tables and lanes of the wanted columns.
-priv fn History.name_lanes(mut history: History, held: Wanted) {
+priv fn History.name_lanes(mut history: History, held: Wanted, share: u64, before: History) {
     for wanted in held.tables {
-        let from = history.lanes.len()
-        let table = history.tables.len()
-        history.lanes.push(Lane { column: record.file.Column { table: wanted.table, field: .Alive }, table, rows: 0 })
-        history.lanes.push(Lane { column: record.file.Column { table: wanted.table, field: .Read }, table, rows: 0 })
-        for field in wanted.fields { history.lanes.push(Lane { column: record.file.Column { table: wanted.table, field }, table, rows: 0 }) }
-        history.tables.push(HeldTable { table: wanted.table, from, to: history.lanes.len() })
+        let fields: Vec<record.file.Field> = [.Alive, .Read]
+        for field in wanted.fields { fields.push(field) }
+        for field in fields {
+            let column = record.file.Column { table: wanted.table, field }
+            let as_before = if before.lane_of(column) is .Some(lane) { before.lanes[lane].share } else { share }
+            history.lanes.push(Lane { column, table: history.tables.len(), rows: 0, share: as_before })
+        }
+        history.tables.push(wanted.table)
     }
 }
 
@@ -254,15 +338,16 @@ priv fn History.begin_run(mut history: History, on: record.file.Recording, run: 
     defer unpacker.close()
     let begun = RunHistory { run: run.directory.run, first: run.directory.first, through: run.directory.through, eras: [], from: [], marks: [], tables: [], notes: try on.read_marks(run, mut unpacker) }
     for at in 0..history.tables.len() {
-        let id = history.tables[at].table
+        let id = history.tables[at]
         let .Some(table) = run.directory.table(id) else {
             begun.tables.push(RunTable { source: .Lacking(standing_without(on, id)), stands: [], truncatable: false, refresh: .Hourly })
             continue
         }
         let source: Source = .Held
         if table.shape == .Log { source = .File }
-        for lane in history.tables[at].from..history.tables[at].to {
-            let column = history.lanes[lane].column
+        for lane in history.lanes {
+            if lane.table != at { continue }
+            let column = lane.column
             if table.column(column.field) is .Some(recorded) && expected_kind(column) is .Some(kind) && kind != recorded.kind {
                 source = .File
                 history.unheld.push(Unheld { run: begun.run, table: name_of(id), why: "a column holds something else than this version expects" })
@@ -328,7 +413,7 @@ priv fn jobs_of(move uses: Vec<Use>) -> Vec<Job> {
     jobs
 }
 
-priv fn fill_job(on: record.file.Recording, job: Job, share: u64) -> Vec<Made> needs { record.file.Reading } {
+priv fn fill_job(on: record.file.Recording, job: Job) -> Vec<Made> needs { record.file.Reading } {
     let unpacker = on.container.unpacker()
     defer unpacker.close()
     let wanted: Vec<record.file.Extent> = []
@@ -336,7 +421,7 @@ priv fn fill_job(on: record.file.Recording, job: Job, share: u64) -> Vec<Made> n
         for part in one.place.parts { wanted.push(part.section.extent) }
     }
     let sections = on.container.sections(move wanted, mut unpacker)
-    [Made { run: one.run, lane: one.lane, order: one.order, eras: eras_of(sections, one.place, share) } for one in job.uses]
+    [Made { run: one.run, lane: one.lane, order: one.order, eras: eras_of(sections, one.place, one.share) } for one in job.uses]
 }
 
 /// Walks an epoch from its first hour to its last and lays it out.
@@ -373,10 +458,10 @@ priv fn History.take_eras(mut history: History, move made: Vec<Made>) {
     }
 }
 
-priv fn History.give_up(mut history: History, run: u64, table: u64, why: str) {
+fn History.give_up(mut history: History, run: u64, table: u64, why: str) {
     if history.runs[run].tables[table].source == .File { return }
     history.runs[run].tables[table].source = .File
-    history.unheld.push(Unheld { run: history.runs[run].run, table: name_of(history.tables[table].table), why: why.clone() })
+    history.unheld.push(Unheld { run: history.runs[run].run, table: name_of(history.tables[table]), why: why.clone() })
 }
 
 /// An era and the one behind it.
@@ -422,10 +507,12 @@ fn joins(before: Era, after: Era) -> bool {
     true
 }
 
+/// How many hours of the run have marks.
+priv fn RunHistory.mark_count(run: RunHistory) -> u64 { if run.through < run.first { 0 } else { ((run.through.to_i64() - run.first.to_i64()) / MARK_HOURS.to_i64() + 1).to_u64() } }
+
 priv fn RunHistory.mark(mut run: RunHistory) {
     let lanes = run.from.len() - 1
-    if run.through < run.first { return }
-    let count = ((run.through.to_i64() - run.first.to_i64()) / MARK_HOURS.to_i64() + 1).to_u64()
+    let count = run.mark_count()
     let marks: Vec<Mark> = Vec.with_capacity(count * lanes)
     let at: Vec<Mark> = [Mark { era: run.from[lane], block: 0 } for lane in 0..lanes]
     for i in 0..count {

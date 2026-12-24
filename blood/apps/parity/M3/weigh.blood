@@ -1,7 +1,7 @@
 /// What the history of some columns takes. The counts are the same on every computer; the times say something only on a quiet one.
 namespace parity_m3
 
-fn weigh(path: str, columns: str) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+fn weigh(path: str, columns: str, share: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
@@ -9,9 +9,9 @@ fn weigh(path: str, columns: str) -> std.bytes.Bytes needs { record.file.Reading
     on.hold_epochs()
     let wanted = map.hour.Wanted.nothing()
     for (table, field) in read_pairs(columns)? { wanted.add(record.file.Column { table: .Recorded(table.to_u16()), field: .Value(field.to_u16()) }) }
-    let begun = std.perf.now_ns()
-    let history = map.hour.History.fill(on, wanted, wanted, map.hour.FAR_SHARE)
-    let filled = std.perf.now_ns()
+    let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
+    let history = map.hour.History.fill(on, wanted, wanted, share)
+    let (filled, work) = (std.perf.now_ns(), sys.process.process_ns() - worked)
     let shown = map.hour.HourColumns.of(history, wanted)
     let chosen = shown.choose(wanted)
     let random = Random { state: 7 }
@@ -32,6 +32,6 @@ fn weigh(path: str, columns: str) -> std.bytes.Bytes needs { record.file.Reading
     let out = std.bytes.Bytes.new()
     out.push_str("${history.changes()} changes in ${history.memory()} bytes; ${history.unheld.len()} tables not held\n")
     for part in history.weights() { out.push_str("$part\n") }
-    out.push_str("filled in ${(filled - begun) / 1_000} us on ${std.tasks.Tasks.width()} threads; an hour in ${times[500] / 1_000} us, 95th ${times[950] / 1_000} us, with $allocated allocations in 1,000 hours\n")
+    out.push_str("filled in ${(filled - begun) / 1_000} us on ${std.tasks.Tasks.width()} threads with ${work / 1_000_000} ms of processor time; an hour in ${times[500] / 1_000} us, 95th ${times[950] / 1_000} us, with $allocated allocations in 1,000 hours\n")
     out
 }
