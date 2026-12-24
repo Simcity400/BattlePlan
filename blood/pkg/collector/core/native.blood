@@ -42,8 +42,10 @@
 /// again. The reader too opens the gate first and lowers itself then: the other way round Windows may take the processor from it with
 /// the gate still shut, and whoever waits has raised it already. No lock lies on that way, because a thread that waits could lose
 /// its processor while it holds it. So the reader may lower itself just when somebody has raised it for the next hour: it looks once
-/// more behind that, and whoever waits raises it again before each wait. A reader that is raised a moment too late, when all is over,
-/// stays so for one hour. Nobody raises it while hooks change, for then it has nothing to do.
+/// more behind that, and whoever waits raises it again before each wait. Every closing of the gate has its own number, so that somebody who
+/// lost his processor between raising the reader and falling asleep doesn't sleep through the next closing with nobody raised for it. A
+/// reader that is raised a moment too late, when all is over, stays so for one hour. Nobody raises it while hooks change, for then it has
+/// nothing to do.
 ///
 /// **The end of the process.** Windows has already ended every thread but one, so whoever still calls in must not wait for a reader
 /// that is gone: the gate opens for good. And once Blood is gone (`core_gone`) nobody waits longer than two seconds for a

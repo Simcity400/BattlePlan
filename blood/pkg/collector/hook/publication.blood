@@ -15,10 +15,10 @@
 ///   not waited for. The stop ends at once, and one of the next finds it asleep.
 ///
 /// **The game never stands longer than two ticks of Windows' clock,** some 31 ms (`stand.c`), plus the time until the watching
-/// thread has its turn. That is how long one thread may run before the next one gets the processor. A raised thread waits for
-/// nobody's turn, so a stop that takes longer shows that somebody does, and nobody can say how long. Then the watching thread
-/// starts everybody again, whatever we are waiting for, and nothing is changed: writing begins only after `may_change`, and once
-/// it has begun nobody is let go.
+/// thread has its turn, which made it 47 to 50 ms on a full computer. Two ticks are how long one thread may run before the next
+/// one gets the processor. A raised thread waits for nobody's turn, so a stop that takes longer shows that somebody does, and
+/// nobody can say how long. Then the watching thread starts everybody again, whatever we are waiting for, and nothing is
+/// changed: writing begins only after `may_change`, and once it has begun nobody is let go.
 namespace collector.hook
 
 /// A thread of the game, as the tries of one change get to know it.
@@ -419,7 +419,9 @@ pub struct Stood {
     /// Stops that took too long, so that the game was let go.
     pub late: u64 = 0
     pub last: u64 = 0
+    /// Of those that were finished, and of those that were let go.
     pub longest: u64 = 0
+    pub longest_late: u64 = 0
     pub total: u64 = 0
 }
 

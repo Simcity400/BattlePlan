@@ -185,6 +185,8 @@ CONTROLS = {
         ("native/gate.c", "    open_gate();\n    if (placement == HELD) return;\n", "    if (placement == HELD) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    open_gate();\n    if (placement == HELD) return;\n")]),
     "forgets-who-waits": ("still-hurried", "takes it again", "a reader gives its priority up although somebody waits for the next hour already", [
         ("native/gate.c", "    if (atomic_load(&core_gate) && core_waiting()) hurry_reader();\n", "")]),
+    "takes-one-gate-for-another": ("still-dozing", "raises the reader for the next one", "every closing of the gate looks like the one before", [
+        ("native/gate.c", "atomic_fetch_add(&closings, 2) | 1", "atomic_fetch_add(&closings, 0) | 1")]),
     "keeps-the-gate-shut": ("still-late-out", "goes on with the rest of the game", "a stop that is let go keeps the gate shut until its own thread is back", [
         ("native/stand.c", "    hooks_goes_on();\n", "")]),
     "opens-another-gate": ("still-late-out", "keeps its gate shut", "the end of a stop opens the gate, whoever has shut it", [

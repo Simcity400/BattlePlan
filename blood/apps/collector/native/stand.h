@@ -16,6 +16,6 @@ uint32_t hooks_may_change(void);
 uint32_t hooks_watcher(void);
 void hooks_all_go(void);
 void hooks_stand_ends(void);
-typedef struct Stood { uint64_t stops, late, last, longest, total; } Stood;
+typedef struct Stood { uint64_t stops, late, last, longest, longest_late, total; } Stood;
 void hooks_stood(Stood *out);
 void hooks_count_anew(void);
