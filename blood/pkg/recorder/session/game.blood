@@ -31,7 +31,7 @@ pub layer GameMemory(process: view publish.games.Process): engine.memory.Memory 
 ///
 /// Opening one reads the game's program from the disk and finds the places of its data in it, which takes some tenths of a second. So
 /// there is one for as long as a game runs, and `record` is lent it instead of looking a second time.
-pub linear struct Probe { priv process: publish.games.Process, priv located: exe.sites.Located, priv words: exe.sites.FixedWords }
+pub linear struct Probe { process: publish.games.Process, located: exe.sites.Located, priv words: exe.sites.FixedWords }
 
 pub enum Unprobed {
     /// This build of the game has the data at places that are not proven. It stays so for as long as the game runs: don't try again.
@@ -58,7 +58,8 @@ fn Probe.open_pid(pid: u32) -> Probe needs { Looking } fails { Unprobed } {
     let process = publish.games.Process.open(pid, .Look) catch { refused => fail .Unread { why: refused.why.clone() } }
     Probe.of(move process)?
 }
-priv fn Probe.of(move process: publish.games.Process) -> Probe needs { Looking } fails { Unprobed } {
+/// The same for a process that is open. It is closed when nothing comes of it.
+fn Probe.of(move process: publish.games.Process) -> Probe needs { Looking } fails { Unprobed } {
     let found = try located_in(process)
     match move found {
         .Ok(located) => Probe { process: move process, located: move located, words: .Unknown }
@@ -162,7 +163,7 @@ priv fn sample_once(presentation: bool) -> Option<ClockSample> needs { engine.me
     let .Some(clock) = engine.world.GameState.read_clock() else { return .None }
     let sample = ClockSample { clock: move clock, is_paused: .None, camera: .None }
     if !presentation { return .Some(move sample) }
-    let idler: Option<u64> = engine.air.CommandInputs.in_game_idler() ?? .None
+    let idler: Option<u64> = (try engine.air.CommandInputs.in_game_idler()).ok() ?? .None
     if idler is .Some(idler) {
         sample.is_paused = (try engine.air.CommandInputs.idler_paused(idler)).ok()
         if sample.is_paused.is_some() { sample.camera = engine.politics.CameraRoot.read_camera(idler) }

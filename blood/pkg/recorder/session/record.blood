@@ -464,7 +464,7 @@ priv fn Course.take(mut course: Course, news: News) needs { std.sys.Stdio, Owner
 }
 priv fn by_campaign(rows: [OfCampaign]) -> std.BTreeMap<str, str> {
     let map: std.BTreeMap<str, str> = std.BTreeMap.new()
-    for row in rows { let _ = map.insert(row.campaign.clone(), row.text.clone()) }
+    for row in rows { map.insert(row.campaign.clone(), row.text.clone()) }
     map
 }
 priv fn tell_set_aside(told: SetAsideNews) needs { Owner } {

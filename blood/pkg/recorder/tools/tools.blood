@@ -142,7 +142,7 @@ pub fn command(args: [str], oracle_usage: str, version: str, folders: sys.proces
         "ship-name-witness" => return ship_name_witness(rest, version, folders)?
         "metrics" => return metrics(rest)?
         "sizes" => return sizes(rest)?
-        "derived" => return derived(rest, folders)?
+        "derived" => return check_derivations(rest, folders)?
         "clock" => return clock(rest)?
         _ => ()
     }

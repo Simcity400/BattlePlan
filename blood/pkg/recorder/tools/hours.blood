@@ -22,6 +22,21 @@ fn with_recording(path: str, work: (Opened) -> Result<(), publish.Failed>) needs
     done?
 }
 
+/// One hour of a span, with a note of when `noted` was read last. The span is seen from the line that ends in it, as the Rust app sees it.
+fn Opened.frame_at(opened: Opened, span: record.session.Span, hour: i32, reads: [record.derive.Reads], noted: record.tables.Table) -> record.derive.Frame needs { record.file.Reading, std.tasks.Tasks } {
+    let at = record.file.RunHour { run: span.run, hour }
+    let (frame, _) = record.derive.read_frame(opened.on, opened.kept, reads, at)
+    let .Some(run) = opened.on.run(span.run) else { return frame }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let floor = span.first_hour
+    let line = try record.hour.Histories.of(opened.on, mut unpacker).line(span.run.to_u64(), [])
+    if line is .Ok(own) { for stretch in own.stretches { if stretch.run == span.run { floor = stretch.read_from } } }
+    let marks: Option<record.hour.ReadMarks> = (try opened.on.read_marks(run, mut unpacker)).ok() ?? .None
+    record.derive.note_sampled(opened.on, opened.kept, mut frame, noted, at, marks, floor)
+    frame
+}
+
 /// How many hours are read at once. A column's section covers up to a year, so one hour at a time would unpack it again and again.
 priv const HOURS_AT_ONCE: i64 = 32
 
