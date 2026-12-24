@@ -61,6 +61,10 @@ pub struct Shares {
     pub by_column: bool
     /// The fewest raw bytes of a bundle.
     pub bundled: u64
+    /// The most raw bytes of epochs that nobody reads all the time. They follow each other by column, which packs best.
+    pub unread: u64
+    /// What a stored byte of a state is worth to begin with (`record.layout.KAPPA`).
+    pub kappa: u64
     /// Which sections may build on an earlier one that holds the same.
     pub builds: Builds
 }

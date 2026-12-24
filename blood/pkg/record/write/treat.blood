@@ -58,7 +58,7 @@ priv fn Writer.treat_with(
 ) -> Treated needs { Writing } fails { NotWritten } {
     let pressed = move tables
     let most = container.length / 100 * MOST_ADDED
-    let kappa = record.layout.KAPPA
+    let kappa = tightener.shares.kappa
     let plans = plan_runs(container, forms, kappa, mut tightener, go_on)?
     for _ in 0..DOUBLINGS {
         if states_of(plans) + bytes_of(pressed) <= most { break }

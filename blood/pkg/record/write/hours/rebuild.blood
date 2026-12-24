@@ -26,7 +26,7 @@ priv fn Rebuilding.numbers_at(rebuilding: Rebuilding, container: record.file.Con
     let alive = cells_at(container, rebuilding.directory, rebuilding.texts, .Alive, hour, mut unpacker)?
     let ids = cells_at(container, rebuilding.directory, rebuilding.texts, .Value(0), hour, mut unpacker)?
     let numbers: Map<record.file.Key, u32> = Map.new()
-    for row in 0..alive.len() {
+    for row in 0..std.num.min(alive.len(), rebuilding.text_keys.len()) {
         if alive.state(row) != .Value { continue }
         if ids.state(row) != .Value { fail record.file.inconsistent("a recorded text without its id") }
         if ids.numbers[row] < 0 || ids.numbers[row] > std.u32.MAX.to_i64() { fail record.file.inconsistent("a recorded text id past 32 bits") }
@@ -86,7 +86,7 @@ priv fn open_rebuilding(container: record.file.Container, run: record.file.RunRe
     for block in directory.tables[strings_at].log_blocks {
         let rows = container.log_rows(directory.tables[strings_at], block, mut unpacker)?
         for row in 0..rows.born.len() {
-            if rows.columns[0].state(row) != .Value { fail record.file.inconsistent("a recorder's string that holds no text") }
+            if rows.columns.is_empty() || rows.columns[0].state(row) != .Value { fail record.file.inconsistent("a recorder's string that holds no text") }
             strings.push(rows.columns[0].bytes(row).to_vec())
         }
     }
@@ -130,7 +130,11 @@ priv fn Rebuilding.fill(rebuilding: Rebuilding, container: record.file.Container
         store.set_status(table, status, true, sampled, false)?
         let before = if extras.before.find_index({ log => log.0.to_u64() == table }) is .Some(at) { extras.before[at].1 } else { 0u64 }
         store.tables[table].count = before + record.write.log_length(rebuilding.directory.tables[held])
-        if extras.listed.find_index({ log => log.table.to_u64() == table }) is .Some(at) { store.tables[table].listed = extras.listed[at].rows.clone() }
+        let .Some(at) = extras.listed.find_index({ log => log.table.to_u64() == table }) else { return }
+        for (first, end) in extras.listed[at].stretches {
+            if end > store.tables[table].count { fail record.file.inconsistent("log table $table lists a row that it never had") }
+            for row in first..end { store.tables[table].listed.append(row) }
+        }
         return
     }
     store.set_status(table, status, true, sampled, false)?

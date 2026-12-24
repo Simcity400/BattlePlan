@@ -84,9 +84,10 @@ struct TableRead {
     kept_at: Option<i32>
 }
 
+/// The rows that a log still lists, as stretches from a first up to an end.
 struct ListedRows {
     table: u32
-    rows: record.columnar.store.Listed
+    stretches: Vec<(u64, u64)>
 }
 
 priv fn push_optional(mut out: std.bytes.Bytes, value: Option<i32>) {
@@ -180,16 +181,16 @@ priv fn StoreExtras.read(mut extras: StoreExtras, mut c: record.file.Cursor) fai
     }
     for _ in 0..c.u32()? {
         let table = c.u32()?
-        let rows = record.columnar.store.Listed.none()
+        let stretches: Vec<(u64, u64)> = []
         let after: u64 = 0
         for _ in 0..c.u64()? {
             let first = c.u64()?
             let end = c.u64()?
             if end <= first || first < after { fail record.file.inconsistent("log table $table lists its rows out of order") }
-            for row in first..end { rows.append(row) }
+            stretches.push((first, end))
             after = end
         }
-        extras.listed.push(ListedRows { table, rows })
+        extras.listed.push(ListedRows { table, stretches })
     }
     if c.remaining() == 0 { return }
     for _ in 0..c.u32()? {

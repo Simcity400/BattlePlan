@@ -1,7 +1,7 @@
 /// How short epochs share sections in a recording that is laid out for reading one hour at a time.
 namespace record.write
 
-pub const SHARES: Shares = Shares { together: 262_144, apart: 32_768, by_column: false, bundled: 4_096, builds: .Openings }
+pub const SHARES: Shares = Shares { together: 262_144, apart: 32_768, by_column: false, bundled: 4_096, unread: 524_288, kappa: record.layout.KAPPA, builds: .Openings }
 
 /// What decides which short epochs share a section, and in which order.
 @derive(Copy, Eq, Ord)
@@ -38,9 +38,11 @@ fn Laying.pack_by_time(mut laying: Laying, tables: [record.file.TableDirectory],
         let held = mixed[at]
         let column = laid[held.table].lists[held.list].column
         let entry = laid[held.table].lists[held.list].epochs[held.epoch].entry
-        let is_part = (entry.last.to_i64() - entry.first.to_i64() + 1) * 4 < run * 3
-        let column_first: u64 = if is_part && laying.shares.by_column { held.table << 32 | column } else { 0 }
-        order.push(TimeKey { reader: laying.reader(tables[held.table], column), is_part, column_first, first: if is_part { entry.first } else { 0 }, last: if is_part { entry.last } else { 0 }, kind: kind_tag(held.kind), table: held.table, column, at })
+        let reader = laying.reader(tables[held.table], column)
+        let is_unread = reader == record.layout.Reader.Nobody.number()
+        let is_part = is_unread || (entry.last.to_i64() - entry.first.to_i64() + 1) * 4 < run * 3
+        let column_first: u64 = if is_part && (is_unread || laying.shares.by_column) { held.table << 32 | column } else { 0 }
+        order.push(TimeKey { reader, is_part, column_first, first: if is_part { entry.first } else { 0 }, last: if is_part { entry.last } else { 0 }, kind: kind_tag(held.kind), table: held.table, column, at })
     }
     order.sort()
     let from: u64 = 0
@@ -48,7 +50,8 @@ fn Laying.pack_by_time(mut laying: Laying, tables: [record.file.TableDirectory],
         let to = from
         while to < order.len() && order[to].reader == order[from].reader && order[to].is_part == order[from].is_part { to += 1 }
         let group: Vec<Candidate> = [mixed[held.at] for held in order[from..to]]
-        for batch in batches_of(group, record.file.MAX_PACK_SLOTS, if order[from].is_part { laying.shares.apart } else { laying.shares.together }) {
+        let most = if order[from].reader == record.layout.Reader.Nobody.number() { laying.shares.unread } else if order[from].is_part { laying.shares.apart } else { laying.shares.together }
+        for batch in batches_of(group, record.file.MAX_PACK_SLOTS, most) {
             if batch.len() < 2 {
                 laying.move_epoch(batch[0].kind, mut laid[batch[0].table].lists[batch[0].list].epochs[batch[0].epoch], .Final)?
                 continue
