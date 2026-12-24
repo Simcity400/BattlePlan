@@ -3,35 +3,60 @@
 namespace facts.kit
 
 /// The tables with the wanted columns at an hour of a run, and the hours in which nothing in them changes. A table that is
-/// not there or cannot be read refuses only itself.
-pub fn read_tables(on: record.file.Recording, kept: record.hour.Kept, tables: [Wanted], at: record.file.RunHour) -> (Tables, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks } {
+/// not there or cannot be read refuses only itself. Fails only when the recorder has written the recording anew since it was
+/// opened: then nothing read of it goes together any more, and it has to be opened again.
+pub fn read_tables(on: record.file.Recording, kept: record.hour.Kept, tables: [Wanted], at: record.file.RunHour) -> (Tables, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (stood, held) = stand_at(on, kept, tables, at)?
+    if stood.held.any({ table => table.table == CAMPAIGN.id && !table.complete() }) { find_start(on, kept, at, mut stood)? }
+    (stood, if stood.unread.is_empty() { held } else { no_hour(at.hour) })
+}
+/// Takes along when the campaign began, as the run said it in the last hour before this one in which its table was whole. It is
+/// looked for in that one hour: where it cannot be read there either, it is not known.
+priv fn find_start(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, mut stood: Tables) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(run) = on.run(at.run) else { return }
+    let .Some(hour) = last_whole_hour(run.directory, [CAMPAIGN.id], at.hour.saturating_sub(1)) else { return }
+    let (before, _) = stand_at(on, kept, wanted([CAMPAIGN_START]), record.file.RunHour { run: at.run, hour })?
+    let campaign: view TableAt = before.at(CAMPAIGN)
+    if campaign.find(0, 0) is .Some(row) { stood.start = campaign.small_number(CAMPAIGN_START, row) }
+    if !before.unread.is_empty() && !stood.unread.contains(CAMPAIGN.id) { stood.unread.push(CAMPAIGN.id) }
+}
+/// The tables as this hour alone has them.
+priv fn stand_at(on: record.file.Recording, kept: record.hour.Kept, tables: [Wanted], at: record.file.RunHour) -> (Tables, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table.table), fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All } for table in tables]
     let read = record.hour.read(on, kept, wishes, [at])
     let held = record.hour.Held.EVER
-    let stood: Vec<TableAt> = Vec.with_capacity(tables.len())
+    let stood = Tables { hour: at.hour, held: Vec.with_capacity(tables.len()) }
     let place: u64 = 0
     for planes in move read {
         held = held.and(planes.held)
-        stood.push(table_of(on, kept, tables[place], move planes))
+        let table = try table_of(on, kept, tables[place], move planes)
+        match move table {
+            .Ok(there) => stood.held.push(move there)
+            .Err(why) => {
+                if why is .Superseded { .. } { fail why }
+                stood.held.push(TableAt.nothing(tables[place].table, .Unavailable))
+                stood.unread.push(tables[place].table)
+            }
+        }
         place += 1
     }
-    let start: Option<i32> = if stood.any({ table => table.table == CAMPAIGN.id && !table.complete() }) { start_before(on, kept, at) } else { .None }
-    (Tables { hour: at.hour, held: stood, start }, held)
+    (move stood, held)
 }
-/// When the campaign began, as the run said it in the last hour before this one in which its table was whole.
-priv fn start_before(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } {
-    let .Some(run) = on.run(at.run) else { return .None }
-    let .Some(hour) = last_whole_hour(run.directory, [CAMPAIGN.id], at.hour.saturating_sub(1)) else { return .None }
-    let (tables, _) = read_tables(on, kept, wanted([CAMPAIGN_START]), record.file.RunHour { run: at.run, hour })
-    let campaign: view TableAt = tables.at(CAMPAIGN)
-    if campaign.find(0, 0) is .Some(row) { campaign.small_number(CAMPAIGN_START, row) } else { .None }
-}
-priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, move planes: record.hour.Planes) -> TableAt needs { record.file.Reading, std.tasks.Tasks } {
+/// For what is to be looked at again when it is asked the next time, also at the same hour.
+pub fn no_hour(hour: i32) -> record.hour.Held { record.hour.Held { from: hour, until: hour } }
+
+/// Fails when the table is in the file and cannot be read.
+priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, move planes: record.hour.Planes) -> TableAt needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(run) = on.run(planes.at.run) else { return TableAt.nothing(wanted.table, .Unavailable) }
     let .Some(directory) = run.directory.table(.Recorded(wanted.table)) else { return TableAt.nothing(wanted.table, .Unavailable) }
-    let stand: Stand = if planes.standing is .Unreadable(_) { .Unavailable } else { stand_of(directory.standing_at(planes.at.hour)) }
+    if planes.standing is .Unreadable(damage) {
+        // Without a reason nothing is wrong with the file: the run began to have the table later than this hour.
+        if damage.why is .Some(why) { fail why.clone() }
+        return TableAt.nothing(wanted.table, .Unavailable)
+    }
+    let stand = stand_of(directory.standing_at(planes.at.hour))
     if stand != .Complete && stand != .InPart { return TableAt.nothing(wanted.table, stand) }
-    let .Ok(keys) = try on.keys_of(kept, directory) else { return TableAt.nothing(wanted.table, .Unavailable) }
+    let keys = on.keys_of(kept, directory)?
     let record.hour.Planes { alive, columns, .. } = move planes
     let .Some(cells) = declared_cells(wanted, directory, keys.len(), move columns) else { return TableAt.nothing(wanted.table, .Unavailable) }
     TableAt.with(wanted, stand, move keys, move alive, move cells)

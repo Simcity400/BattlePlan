@@ -21,8 +21,12 @@ pub struct TableAt {
 }
 const NOWHERE: u16 = 65_535
 
-/// `start`: when the campaign began, as the run said it last, if its table does not say it at this hour.
-pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None }
+/// `start`: when the campaign began, as the run said it last, if its table does not say it at this hour. `unread`: the tables
+/// that the file has and that could not be read, which stand as not available.
+pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None, unread: Vec<u16> = [] }
+
+/// Whether one of the columns' tables could not be read. What rests on them may be known the next time somebody looks.
+pub fn Tables.lacks(tables: Tables, fields: [Field]) -> bool { !tables.unread.is_empty() && fields.any({ field => tables.unread.contains(field.table) }) }
 
 /// The table, which must be one that was asked for.
 pub fn Tables.at(tables: Tables, table: Table) -> view TableAt from { tables } { tables.held[tables.place(table.id)] }

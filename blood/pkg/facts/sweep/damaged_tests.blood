@@ -1,0 +1,148 @@
+/// A sweep over a recording with a damaged part, against reading each hour alone. The recording is a made-up one of the package
+/// `record`: 9,100 hours of a run that was committed 56 times, with tables that are missing for some hours, one that the run
+/// began to have later, and epochs in several parts.
+namespace facts.sweep
+
+const STOCK: facts.kit.Field = facts.kit.Field { table: 200, column: 0, letter: 'n' }
+const STOCK_NAME: facts.kit.Field = facts.kit.Field { table: 200, column: 2, letter: 'b' }
+const LATER: facts.kit.Field = facts.kit.Field { table: 201, column: 0, letter: 'n' }
+const READ: [facts.kit.Field; 3] = [STOCK, STOCK_NAME, LATER]
+
+/// How the tables stand, and every cell of those that are whole.
+priv fn told(tables: facts.kit.Tables) -> str {
+    let told: str = ""
+    for field in READ {
+        let table: view facts.kit.TableAt = tables.held[tables.place(field.table)]
+        told.push(match table.stand { .Complete => "whole", .InPart => "in part", .NotRecorded => "not recorded", .Unavailable => "not there" })
+        if !table.complete() { continue }
+        for row in table.rows() {
+            told.push(" ${table.key(row).low} ")
+            if field.letter == 'b' { told.push(std.text.from_utf8_lossy(table.bytes(field, row) ?? [])) } else { told.push("${table.number(field, row) ?? -1}") }
+        }
+        told.push("; ")
+    }
+    told
+}
+
+/// Notes what it is shown in every so many hours, and in the hours around each change of a standing.
+priv struct Noting { every: i32, noted: Vec<(i32, str)>, stood: u64 }
+impl Sweep for Noting {
+    fn reads(sweep: Noting) -> Vec<facts.kit.Field> { let _ = sweep.every; [field for field in READ] }
+    fn hour(mut sweep: Noting, mut past: Past) {
+        let stood = past.moves.any({ moves => moves.stood })
+        if stood { sweep.stood += 1 }
+        if stood && !past.whole {
+            past.go_to(past.hour - 1)
+            sweep.noted.push((past.hour - 1, told(past.tables)))
+            past.go_to(past.hour)
+        }
+        if stood || past.hour % sweep.every == 0 { sweep.noted.push((past.hour, told(past.tables))) }
+    }
+    fn wake(sweep: Noting) -> i32 { let count = sweep.noted.len(); if count == 0 { std.i32.MIN } else { (sweep.noted[count - 1].0 / sweep.every + 1) * sweep.every } }
+    fn remembers(sweep: Noting) -> i32 { let _ = sweep.every; std.i32.MAX }
+    fn end(mut sweep: Noting, through: i32) { let _ = (sweep.every, through) }
+}
+
+/// Sweeps the first run and reads every noted hour alone. Returns how many hours differ, how many were noted, in how many of
+/// them a table was not there, and how often a standing changed.
+priv fn parted(on: record.file.Recording, every: i32, mut unpacker: record.file.Unpacker) -> (u64, u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let sweeps: Vec<Noting> = [Noting { every, noted: [], stood: 0 }]
+    sweep(on, on.runs[0], mut sweeps, mut unpacker)?
+    let wanted = facts.kit.wanted(READ)
+    let (differ, dark) = (0u64, 0u64)
+    for (hour, said) in sweeps[0].noted {
+        let (alone, _) = facts.kit.read_tables(on, record.hour.Kept.nothing(), wanted, record.file.RunHour { run: on.runs[0].directory.run, hour })?
+        if told(alone) != said { differ += 1 }
+        if said.contains("not there") { dark += 1 }
+    }
+    (differ, sweeps[0].noted.len(), dark, sweeps[0].stood)
+}
+/// Writes other bytes into the file that is open.
+priv fn write_over(bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let again = std.sys.Fs.open("r", .Truncate)?
+    defer std.sys.Fs.close_quiet(move again)
+    std.sys.Fs.write_all(again, bytes)?
+}
+/// Every section of the two tables in a run, each once, by its place in the file. Not those of the marks which rows were read:
+/// a sweep has no use for them. A table that was read in part is refused either way, only in other words.
+priv fn places(run: record.file.Run) -> Vec<u64> {
+    let extents: Vec<record.file.Extent> = []
+    for number in [200u16, 201] {
+        let .Some(table) = run.directory.table(.Recorded(number)) else { continue }
+        for block in table.key_blocks { extents.push(block.section.extent) }
+        for column in table.columns {
+            if column.field == .Read { continue }
+            column.sections(mut extents)
+            for year in column.years { if year is .Some(page) { extents.push(page) } }
+        }
+    }
+    let at: Vec<u64> = [extent.offset for extent in extents]
+    at.sort()
+    at.dedup()
+    at
+}
+
+test "a sweep and a read of a single hour say the same, whichever part of the tables is damaged" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let whole = parted(on, 211, mut unpacker)?
+        assert whole.0 == 0 && whole.1 > 50 && whole.2 > 0
+        let hidden: u64 = 0
+        let damaged = places(on.runs[0])
+        assert damaged.len() > 20
+        for place in damaged {
+            let bytes = file.clone()
+            bytes[place] = bytes[place] ^ 1
+            write_over(bytes)?
+            let found = parted(on, 613, mut unpacker)?
+            assert found.0 == 0
+            if found.3 > whole.3 || found.2 * whole.1 > whole.2 * found.1 { hidden += 1 }
+        }
+        // Nearly every one of them hides some hours; the rest are parts whose hours another table's gap hides already.
+        assert hidden * 10 > damaged.len() * 8
+        write_over(file)?
+        assert parted(on, 211, mut unpacker)? == whole
+    }
+}
+
+test "a sweep ends when the recording was written anew or is cut off, and says so" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    let rewritten = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        for other in [rewritten.view_of(), file.view_of()[..file.len() / 2], []] {
+            write_over(other)?
+            assert (try parted(on, 613, mut unpacker)) is .Err(record.file.Refused.Superseded { .. })
+        }
+        write_over(file)?
+        assert parted(on, 613, mut unpacker)?.0 == 0
+    }
+}
+
+test "the hours of a column follow its epochs, and a damaged one hides its own" {
+    let readable = Readable.nothing()
+    readable.go_on(10, 19)
+    readable.go_on(20, 29)
+    assert readable.stretches == [(10, 29)] && readable.holds(10) && readable.holds(29) && !readable.holds(9) && !readable.holds(30)
+    // Not readable at all, then up to an hour.
+    readable.go_on(30, 29)
+    readable.go_on(40, 44)
+    readable.go_on(50, 59)
+    assert readable.stretches == [(10, 29), (40, 44), (50, 59)] && !readable.holds(35) && !readable.holds(47)
+    // The first epoch of a year opens in the hour in which the last one of the year before closes, and answers for it.
+    readable.go_on(59, 58)
+    assert readable.stretches == [(10, 29), (40, 44), (50, 58)]
+    readable.end_before(50)
+    assert readable.stretches == [(10, 29), (40, 44)]
+    readable.end_before(60)
+    assert readable.stretches == [(10, 29), (40, 44)]
+}

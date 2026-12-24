@@ -20,28 +20,33 @@ pub fn Answers.nothing() -> Answers { Answers { of: [], made: 0 } }
 
 /// The figures of all asks. What they read at one hour is read together, each section once. `out` holds what was given
 /// before, for these questions or for others, of the same recording: an answer that still holds stays as it is, and one that
-/// shows something else gets a new version. Afterwards it has one answer for each ask, in their order.
-pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], asks: [Ask], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    out.of.truncate(asks.len())
-    let open: Vec<u64> = []
-    for place in 0..asks.len() {
-        let ask = asks[place]
-        if place >= out.of.len() {
-            out.of.push(Given { dataset: ask.dataset, entry: ask.entry, answer: facts.kit.Answer.new(ask.at, []) })
-            out.of[place].answer.version = 0
-        }
-        if out.of[place].answers(ask) { out.of[place].answer.at = ask.at } else { open.push(place) }
-    }
+/// shows something else gets a new version. Afterwards it has one answer for each ask, in their order. When the recording was
+/// written anew it fails and `out` stays as it was, for the page to show until the recording is open again.
+pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], asks: [Ask], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let open: Vec<u64> = [place for place in 0..asks.len() if place >= out.of.len() || !out.of[place].answers(asks[place])]
     let hours: Vec<record.file.RunHour> = [asks[place].at for place in open]
     hours.sort()
     hours.dedup()
+    let read: Vec<(facts.kit.Tables, record.hour.Held)> = []
     for at in hours {
         let fields: Vec<facts.kit.Field> = []
         for place in open { if asks[place].at == at { for field in asks[place].dataset.reads() { fields.push(field) } } }
-        let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(fields), at)
+        read.push(facts.kit.read_tables(on, kept, facts.kit.wanted(fields), at)?)
+    }
+    // From here on nothing fails.
+    out.of.truncate(asks.len())
+    for place in 0..asks.len() {
+        let ask = asks[place]
+        if place < out.of.len() { if !open.contains(place) { out.of[place].answer.at = ask.at } } else {
+            out.of.push(Given { dataset: ask.dataset, entry: ask.entry, answer: facts.kit.Answer.new(ask.at, []) })
+            out.of[place].answer.version = 0
+        }
+    }
+    for hour in 0..hours.len() {
+        let at = hours[hour]
         for place in open {
             if asks[place].at != at { continue }
-            let next = answer(tables, held, found, entries, asks[place])
+            let next = answer(read[hour].0, read[hour].1, found, entries, asks[place])
             let before = out.of[place].answer.version
             // Two datasets may show the same rows, or both nothing, under other names.
             let same = before > 0 && out.of[place].dataset == asks[place].dataset && next.shows_the_same(out.of[place].answer)
@@ -73,14 +78,14 @@ priv fn not_ready(ask: Ask) -> facts.kit.Answer {
     let descriptor = ask.dataset.descriptor()
     let decimals: Vec<u8> = [column.decimals for column in descriptor.columns if column.kind == .Figure]
     let answer = facts.kit.Answer.refused(ask.at, decimals, value.missing.Missing.whole("${descriptor.name} was asked before the recording was made ready for it"))
-    answer.held = record.hour.Held { from: ask.at.hour, until: ask.at.hour }
+    answer.held = facts.kit.no_hour(ask.at.hour)
     answer
 }
 
-/// The names of some rows of an answer, and how long they last.
-pub fn names(on: record.file.Recording, kept: record.hour.Kept, given: Given, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+/// The names of some rows of an answer, and how long they last. Like `answers` it fails when the recording was written anew.
+pub fn names(on: record.file.Recording, kept: record.hour.Kept, given: Given, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let answer: view facts.kit.Answer = given.answer
-    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.name_reads()), answer.at)
+    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.name_reads()), answer.at)?
     let names = match given.dataset {
         .ProductionLines => facts.production.line_names(tables, answer, rows)
         .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, rows, stack)
@@ -88,10 +93,10 @@ pub fn names(on: record.file.Recording, kept: record.hour.Kept, given: Given, ro
     names.held = names.held.and(held)
     names
 }
-/// The keys of all rows of an answer, spelled.
-pub fn keys(on: record.file.Recording, kept: record.hour.Kept, given: Given) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } {
+/// The keys of all rows of an answer, spelled. Like `answers` it fails when the recording was written anew.
+pub fn keys(on: record.file.Recording, kept: record.hour.Kept, given: Given) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let answer: view facts.kit.Answer = given.answer
-    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.key_reads()), answer.at)
+    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.key_reads()), answer.at)?
     let spelled = match given.dataset {
         .ProductionLines => {
             let holding = facts.kit.Holding.at(tables)

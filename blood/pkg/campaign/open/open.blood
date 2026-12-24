@@ -18,28 +18,40 @@ pub linear struct Campaign {
     found: Vec<facts.all.Found>
     entries: Vec<facts.all.Entry>
     places: Map<EntryKey, u64>
+    /// Datasets for which a table could not be read at a join. What the runs bring along for them is worked out again the next
+    /// time they are asked for: a drive or a share may be back.
+    unsure: Vec<facts.all.Dataset>
 }
 
-/// Why a recording does not open, or a dataset cannot be made ready.
-pub enum NotOpened { File(record.file.NotOpened), Line(record.hour.NoLine), Finding { run: u32, why: record.file.Refused } }
+/// Why a recording does not open, or a dataset cannot be made ready. `Run`: what a run holds was needed and could not be read.
+pub enum NotOpened { File(record.file.NotOpened), Line(record.hour.NoLine), Run { run: u32, why: record.file.Refused } }
 pub fn NotOpened.text(why: NotOpened) -> str {
     match why {
         .File(refused) => refused.text()
         .Line(refused) => refused.text()
-        .Finding { run, why: refused } => "run $run: ${refused.text()}"
+        .Run { run, why: refused } => "run $run: ${refused.text()}"
+    }
+}
+/// Whether the recorder has only written the recording anew meanwhile, so that it opens when it is tried again. `names`
+/// and `keys` fail for no other reason, and `answers` says it with `NoAnswer.Rewritten`.
+pub fn NotOpened.is_rewritten(why: NotOpened) -> bool {
+    match why {
+        .File(.File(refused)) | .File(.Contents(refused)) => refused is .Superseded { .. }
+        .Run { why: refused, .. } => refused is .Superseded { .. }
+        .Line(_) => false
     }
 }
 
 /// Opens a recording at its last save, as the Rust app does, and makes the datasets ready.
 pub fn Campaign.open(path: str, datasets: [facts.all.Dataset], mut unpacker: record.file.Unpacker) -> Campaign needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
-    let campaign = Campaign.with_histories(path, mut unpacker)?
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail NotOpened.File(refused) }
+    let campaign = Campaign.of(move recording, mut unpacker)?
     errdefer campaign.close()
     campaign.prepare(datasets)?
     campaign
 }
 /// The recording and its histories, with nothing made ready.
-priv fn Campaign.with_histories(path: str, mut unpacker: record.file.Unpacker) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
-    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail NotOpened.File(refused) }
+fn Campaign.of(move recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
     errdefer recording.close()
     recording.hold_epochs()
     let histories = record.hour.Histories.of(recording, mut unpacker)
@@ -49,7 +61,7 @@ priv fn Campaign.with_histories(path: str, mut unpacker: record.file.Unpacker) -
         if !line.stretches.is_empty() { lines.push(line) }
     }
     let found: Vec<facts.all.Found> = [facts.all.Found.nothing(run.directory.run) for run in recording.runs]
-    Campaign { recording: move recording, histories, lines, kept: record.hour.Kept.nothing(), found, entries: [], places: Map.new() }
+    Campaign { recording: move recording, histories, lines, kept: record.hour.Kept.nothing(), found, entries: [], places: Map.new(), unsure: [] }
 }
 pub fn Campaign.close(move campaign: Campaign) needs { std.sys.Fs } {
     let Campaign { recording, .. } = move campaign
@@ -57,16 +69,34 @@ pub fn Campaign.close(move campaign: Campaign) needs { std.sys.Fs } {
 }
 
 /// Works out what questions about these datasets need besides their hour, as far as that is not done yet: the findings that
-/// the file does not hold, and what each run goes on from. A dataset answers only after this.
+/// the file does not hold, and what each run goes on from. A dataset answers only after this. When it fails, the datasets are
+/// as unready as before and can be tried again; the others answer as they did.
 pub fn Campaign.prepare(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let fresh: Vec<facts.all.Dataset> = []
     for dataset in datasets { if !fresh.contains(dataset) && !campaign.is_ready(dataset) { fresh.push(dataset) } }
     if fresh.is_empty() { return }
     campaign.find(fresh)?
-    campaign.enter(fresh)
+    campaign.forget(fresh)
+    let entered = try campaign.enter(fresh)
+    if move entered is .Err(why) {
+        campaign.forget(fresh)
+        fail why
+    }
 }
 fn Campaign.is_ready(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
-    campaign.lines.is_empty() || campaign.places.contains(EntryKey { line: campaign.lines[0].id, stretch: 0, dataset })
+    campaign.lines.is_empty() || (campaign.places.contains(EntryKey { line: campaign.lines[0].id, stretch: 0, dataset }) && !campaign.unsure.contains(dataset))
+}
+/// Lets go of what the runs bring along for some datasets. Its places are not given out again: an answer that rests on one of
+/// them would seem to hold still.
+priv fn Campaign.forget(mut campaign: Campaign, datasets: [facts.all.Dataset]) {
+    for dataset in datasets {
+        for line in 0..campaign.lines.len() {
+            for stretch in 0..campaign.lines[line].stretches.len() {
+                if campaign.places.remove(EntryKey { line: campaign.lines[line].id, stretch, dataset }) is .Some(place) { campaign.entries[place] = facts.all.Entry { brought: .Nothing, lost: true } }
+            }
+        }
+    }
+    campaign.unsure.retain { held => !datasets.any({ dataset => dataset == held }) }
 }
 
 /// Makes the findings that the datasets need, the runs side by side. Which run is swept by which thread changes nothing in
@@ -82,7 +112,7 @@ priv fn Campaign.find(mut campaign: Campaign, datasets: [facts.all.Dataset]) nee
     for result in move made {
         match move result {
             .Ok(own) => campaign.found[at].take_in(move own)
-            .Err(why) => fail NotOpened.Finding { run: campaign.recording.runs[at].directory.run, why }
+            .Err(why) => fail NotOpened.Run { run: campaign.recording.runs[at].directory.run, why }
         }
         at += 1
     }
@@ -107,27 +137,32 @@ pub fn Campaign.show(mut campaign: Campaign, page: [facts.all.Dataset]) needs { 
 }
 
 /// The tables at the hours at which a line leaves a run. All datasets that are made ready together rest on them, so they are
-/// read once.
-priv struct Leaving { wanted: Vec<facts.kit.Wanted>, read: Vec<(record.file.RunHour, facts.kit.Tables)> }
-priv fn Leaving.tables(mut leaving: Leaving, campaign: Campaign, at: record.file.RunHour) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
+/// read once. `unsure`: the datasets among them for which one of the tables could not be read.
+priv struct Leaving { wanted: Vec<facts.kit.Wanted>, read: Vec<(record.file.RunHour, facts.kit.Tables)>, unsure: Vec<facts.all.Dataset> }
+priv fn Leaving.tables(mut leaving: Leaving, campaign: Campaign, at: record.file.RunHour) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
     if leaving.read.find_index({ held => held.0 == at }) is .Some(place) { return place }
-    let (tables, _) = facts.kit.read_tables(campaign.recording, campaign.kept, leaving.wanted, at)
+    let (tables, _) = facts.kit.read_tables(campaign.recording, campaign.kept, leaving.wanted, at) catch { why => fail NotOpened.Run { run: at.run, why } }
     leaving.read.push((at, tables))
     leaving.read.len() - 1
 }
 
+/// Notes when a table that the dataset needs could not be read in one of the hours.
+priv fn Leaving.doubt(mut leaving: Leaving, dataset: facts.all.Dataset, place: u64) {
+    if leaving.read[place].1.lacks(dataset.reads()) && !leaving.unsure.contains(dataset) { leaving.unsure.push(dataset) }
+}
+
 /// Works out what every line brings into each of its runs. Lines that came the same way bring the same.
-priv fn Campaign.enter(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+priv fn Campaign.enter(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let fields: Vec<facts.kit.Field> = []
     for dataset in datasets { if dataset.carry() != .Nothing { for field in dataset.reads() { fields.push(field) } } }
-    let leaving = Leaving { wanted: facts.kit.wanted(fields), read: [] }
+    let leaving = Leaving { wanted: facts.kit.wanted(fields), read: [], unsure: [] }
     for line in 0..campaign.lines.len() {
         for stretch in 0..campaign.lines[line].stretches.len() {
             let twin = twin_of(campaign.lines, line, stretch)
             for dataset in datasets {
                 let same: Option<u64> = if twin is .Some(other) { campaign.entry(campaign.lines[other].id, stretch, dataset) } else { .None }
                 let place = if same is .Some(held) { held } else {
-                    let entry = campaign.entry_made(line, stretch, dataset, mut leaving)
+                    let entry = campaign.entry_made(line, stretch, dataset, mut leaving)?
                     campaign.entries.push(move entry)
                     campaign.entries.len() - 1
                 }
@@ -136,6 +171,7 @@ priv fn Campaign.enter(mut campaign: Campaign, datasets: [facts.all.Dataset]) ne
             leaving.read.clear()
         }
     }
+    for dataset in leaving.unsure { campaign.unsure.push(dataset) }
 }
 /// An earlier line that came to the run the same way.
 fn twin_of(lines: [record.hour.Line], line: u64, stretch: u64) -> Option<u64> {
@@ -151,7 +187,7 @@ fn came_the_same_way(a: record.hour.Line, b: record.hour.Line, stretch: u64) -> 
     true
 }
 /// Which entry is that of a line's run, or nothing when the dataset was never made ready.
-priv fn Campaign.entry(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<u64> { campaign.places.get_cloned(EntryKey { line, stretch, dataset }) }
+fn Campaign.entry(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<u64> { campaign.places.get_cloned(EntryKey { line, stretch, dataset }) }
 
 /// Which hour of the parent is the last whose totals are taken over, and what lies between the two runs. `first`: the first hour
 /// of the new run. `takes_load_hour`: whether an hour that it read again is taken over from the parent.
@@ -217,7 +253,7 @@ fn own_from(carry: facts.all.Carry, here: record.hour.Stretch) -> i32 { if carry
 
 /// What a line brings into its run at `stretch`, for any dataset. How runs follow each other is known here alone; what a
 /// dataset makes of it stands in `facts.all`.
-fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset, mut leaving: Leaving) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset, mut leaving: Leaving) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let held: view record.hour.Line = campaign.lines[line]
     let own = own_from(dataset.carry(), held.stretches[stretch])
     if stretch == 0 { return dataset.begins(own, false) }
@@ -228,7 +264,7 @@ fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: fac
     }
     let .Some(before) = campaign.entry(held.id, stretch - 1, dataset) else { return dataset.begins(own, true) }
     if campaign.entries[before].lost { return dataset.begins(own, true) }
-    let brought = campaign.handed_on(dataset, over, parent.directory, campaign.entries[before].brought, mut leaving)
+    let brought = campaign.handed_on(dataset, over, parent.directory, campaign.entries[before].brought, mut leaving)?
     match move brought {
         .Some(more) => facts.all.Entry { brought: move more, lost: false }
         .None => dataset.begins(own, true)
@@ -236,8 +272,9 @@ fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: fac
 }
 /// What a dataset hands over in the hour that is taken over. If it could not be told then, what it had counted is looked up in
 /// the last hour in which it could.
-fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: facts.kit.Handover, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    let place = leaving.tables(campaign, over.at)
+fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: facts.kit.Handover, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
+    let place = leaving.tables(campaign, over.at)?
+    leaving.doubt(dataset, place)
     if dataset.carry() == .Shown || dataset.refused(leaving.read[place].1) is .None { return dataset.handed_on(leaving.read[place].1, over, before, campaign.found) }
     let needed: Vec<u16> = []
     for fields in [dataset.reads(), dataset.name_reads()] { for field in fields { if !needed.contains(field.table) { needed.push(field.table) } } }
@@ -245,7 +282,8 @@ fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: fact
         return dataset.handed_on(facts.kit.Tables.nothing(leaving.wanted, over.at.hour), from_earlier(over, over.at.hour), before, campaign.found)
     }
     let earlier = from_earlier(over, hour)
-    let there = leaving.tables(campaign, earlier.at)
+    let there = leaving.tables(campaign, earlier.at)?
+    leaving.doubt(dataset, there)
     dataset.handed_on(leaving.read[there].1, earlier, before, campaign.found)
 }
 /// The same way into the next run, but as of an earlier hour: what happened between the two is not known.
@@ -253,19 +291,37 @@ fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {
     facts.kit.Handover { at: record.file.RunHour { run: over.at.run, hour }, from: over.from, whole: false, joined: false, seam: over.seam }
 }
 
+/// Why a question has no answer at all.
+pub enum NoAnswer {
+    /// No run of the line answers for the hour.
+    Gap(record.hour.Gap)
+    /// The recorder has written the recording anew since it was opened, so it has to be opened again.
+    Rewritten(record.file.Refused)
+}
+pub fn NoAnswer.text(why: NoAnswer) -> str {
+    match why {
+        .Gap(gap) => gap.reason.clone()
+        .Rewritten(refused) => refused.text()
+    }
+}
+
 /// The answers of several datasets at one hour of a line, or why no run answers for it. `out`: what this campaign gave before,
 /// or nothing yet. What still answers the question at its place stays, whatever was asked there before.
-pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, datasets: [facts.all.Dataset], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.hour.Gap } {
+///
+/// A table that cannot be read refuses only what rests on it, by name, and is looked at again by the next question. Only a
+/// recording that the recorder has written anew since it was opened refuses the question as a whole: `out` then stays as it
+/// was, and whoever asked opens the recording again.
+pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, datasets: [facts.all.Dataset], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
     let held: view record.hour.Line = campaign.lines[line]
     let at = match held.place(hour) {
         .At(place) => place
-        .Gap(gap) => fail gap.clone()
-        .Outside { first, last } => fail record.hour.Gap { first, last, reason: "outside the history" }
-        .Beyond { through } => fail record.hour.Gap { first: through, last: through, reason: "not recorded yet" }
+        .Gap(gap) => fail NoAnswer.Gap(gap.clone())
+        .Outside { first, last } => fail NoAnswer.Gap(record.hour.Gap { first, last, reason: "outside the history" })
+        .Beyond { through } => fail NoAnswer.Gap(record.hour.Gap { first: through, last: through, reason: "not recorded yet" })
     }
     let stretch = held.stretch_at(hour) ?? 0
     let asks: Vec<facts.all.Ask> = [facts.all.Ask { dataset, at, entry: campaign.entry(held.id, stretch, dataset) } for dataset in datasets]
-    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, asks, mut out)
+    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, asks, mut out) catch { why => fail NoAnswer.Rewritten(why) }
     let own = answered_by(held, stretch)
     for given in mut out.of { given.answer.held = given.answer.held.and(own) }
 }
@@ -274,14 +330,14 @@ fn answered_by(line: record.hour.Line, stretch: u64) -> record.hour.Held {
     record.hour.Held { from: line.stretches[stretch].first, until: line.stretches[stretch].last.saturating_add(1) }
 }
 /// The names of some rows of an answer that a line gave.
-pub fn Campaign.names(campaign: Campaign, line: u64, given: facts.all.Given, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    let names = facts.all.names(campaign.recording, campaign.kept, given, rows)
+pub fn Campaign.names(campaign: Campaign, line: u64, given: facts.all.Given, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let names = facts.all.names(campaign.recording, campaign.kept, given, rows)?
     names.held = names.held.and(answered_by(campaign.lines[line], campaign.lines[line].stretch_at(given.answer.at.hour) ?? 0))
     names
 }
 /// The keys of all its rows as people and saved pages spell them.
-pub fn Campaign.keys(campaign: Campaign, line: u64, given: facts.all.Given) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } {
-    let keys = facts.all.keys(campaign.recording, campaign.kept, given)
+pub fn Campaign.keys(campaign: Campaign, line: u64, given: facts.all.Given) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let keys = facts.all.keys(campaign.recording, campaign.kept, given)?
     keys.held = keys.held.and(answered_by(campaign.lines[line], campaign.lines[line].stretch_at(given.answer.at.hour) ?? 0))
     keys
 }

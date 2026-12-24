@@ -35,9 +35,10 @@ fn check_exact(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Read
             let to = std.num.min(from.saturating_add(AT_ONCE - 1), stretch.last)
             let span: Vec<i32> = [hour for hour in from..=to]
             let logs = std.tasks.par_map(span) { hour =>
-                let (tables, _) = facts.kit.read_tables(opened.recording, record.hour.Kept.nothing(), wanted, record.file.RunHour { run: stretch.run, hour })
-                [facts.land.sums_in_log(tables, ledger) for ledger in ledgers]
+                let read = try facts.kit.read_tables(opened.recording, record.hour.Kept.nothing(), wanted, record.file.RunHour { run: stretch.run, hour })
+                if move read is .Ok(there) { [facts.land.sums_in_log(there.0, ledger) for ledger in ledgers] } else { [] }
             }
+            if logs.any({ log => log.is_empty() }) { fail Failed { message: "the recording was written anew meanwhile" } }
             for at in 0..span.len() {
                 read_hours += 1
                 let month = game.time.month_index(span[at])
@@ -56,7 +57,7 @@ fn check_exact(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Read
                 if !hours.any({ held => held.0 == stretch.run && held.1 == span[at] }) { continue }
                 answered += 1
                 let given = facts.all.Answers.nothing()
-                opened.answers(line, span[at], datasets, mut given) catch { record.hour.Gap { .. } => fail Failed { message: "an hour lies in a gap" } }
+                opened.answers(line, span[at], datasets, mut given) catch { why => fail Failed { message: why.text() } }
                 for ledger in 0..ledgers.len() { tally[ledger] = tally[ledger].and(judged(seen[ledger], since[ledger], given.of[ledger * 2].answer, given.of[ledger * 2 + 1].answer)) }
             }
             from = to.saturating_add(1)
@@ -123,8 +124,8 @@ fn check_undeclared(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file
             let .Some(directory) = run.directory.table(.Recorded(field.table)) else { continue }
             if directory.column(.Value(field.column)) is .Some(_) { continue }
             undeclared += 1
-            let (without, _) = facts.kit.read_tables(recording, kept, [facts.kit.Wanted { table: field.table, fields: [] }], at)
-            let (with, _) = facts.kit.read_tables(recording, kept, facts.kit.wanted([field]), at)
+            let (without, _) = facts.kit.read_tables(recording, kept, [facts.kit.Wanted { table: field.table, fields: [] }], at) catch { why => fail Failed { message: why.text() } }
+            let (with, _) = facts.kit.read_tables(recording, kept, facts.kit.wanted([field]), at) catch { why => fail Failed { message: why.text() } }
             if with.stand_of(field) != without.stand_of(field) { lost += 1; say("run ${at.run}: table ${field.table} is lost with column ${field.column}")? }
         }
     }

@@ -33,28 +33,28 @@ priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.a
     let (run, hour) = asked
     if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0, 0) }
     let given = facts.all.Answers.nothing()
-    campaign.answers(line, hour, [dataset], mut given) catch { record.hour.Gap { .. } => return (1, 0, 1) }
+    campaign.answers(line, hour, [dataset], mut given) catch { _ => return (1, 0, 1) }
     let (ends, wrong) = (0u64, 0u64)
     for other in [given.of[0].answer.held.from, given.of[0].answer.held.until.saturating_sub(1)] {
         if other == hour { continue }
         let alone = facts.all.Answers.nothing()
-        campaign.answers(line, other, [dataset], mut alone) catch { record.hour.Gap { .. } => return (1, ends, wrong + 1) }
+        campaign.answers(line, other, [dataset], mut alone) catch { _ => return (1, ends, wrong + 1) }
         ends += 1
         if !alone.of[0].answer.shows_the_same(given.of[0].answer) { wrong += 1 }
     }
     let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
-    let names = campaign.names(line, given.of[0], rows)
-    let keys = campaign.keys(line, given.of[0])
+    let names = campaign.names(line, given.of[0], rows) catch { _ => return (1, ends, wrong + 1) }
+    let keys = campaign.keys(line, given.of[0]) catch { _ => return (1, ends, wrong + 1) }
     // The same answer, asked at another hour.
     let later = facts.all.Answers.nothing()
-    campaign.answers(line, hour, [dataset], mut later) catch { record.hour.Gap { .. } => return (1, ends, wrong + 1) }
+    campaign.answers(line, hour, [dataset], mut later) catch { _ => return (1, ends, wrong + 1) }
     // Names are asked for the same rows, as a page does while the answer stays.
     let named = names.held.and(given.of[0].answer.held)
     for other in [named.from, named.until.saturating_sub(1)] {
         if other == hour { continue }
         later.of[0].answer.at.hour = other
         ends += 1
-        let there = campaign.names(line, later.of[0], rows)
+        let there = campaign.names(line, later.of[0], rows) catch { _ => return (1, ends, wrong + 1) }
         if there.texts != names.texts || there.arts != names.arts { wrong += 1 }
     }
     let spelled = keys.held.and(given.of[0].answer.held)
@@ -62,7 +62,8 @@ priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.a
         if other == hour { continue }
         later.of[0].answer.at.hour = other
         ends += 1
-        if campaign.keys(line, later.of[0]).spelled != keys.spelled { wrong += 1 }
+        let there = campaign.keys(line, later.of[0]) catch { _ => return (1, ends, wrong + 1) }
+        if there.spelled != keys.spelled { wrong += 1 }
     }
     (1, ends, wrong)
 }
@@ -137,7 +138,7 @@ priv fn allocations(asked: Asked, datasets: [facts.all.Dataset], hours: [(u32, i
             if !opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
             let given = facts.all.Answers.nothing()
             let before = std.perf.heap_allocs()
-            opened.answers(line, hour, [dataset], mut given) catch { record.hour.Gap { .. } => fail Failed { message: "an hour lies in a gap" } }
+            opened.answers(line, hour, [dataset], mut given) catch { why => fail Failed { message: why.text() } }
             counts.push((std.perf.heap_allocs() - before, given.of[0].answer.keys.len()))
         }
         counts.sort()
@@ -178,4 +179,27 @@ priv fn hour_sections(recording: record.file.Recording, tables: [facts.kit.Wante
         }
     }
     extents
+}
+
+/// A line for each block of keys and each part of an epoch of one table: the run, `keys` or the column, the first and the last
+/// hour, and the place and length of its bytes.
+fn list_sections(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let number = std.num.parse_u16(asked.only) catch { _ => fail Failed { message: "${asked.only} is no table's number" } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(asked.recording, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let told: str = ""
+    for run in on.runs {
+        let .Some(table) = run.directory.table(.Recorded(number)) else { continue }
+        for block in table.key_blocks { told.push("${run.directory.run} keys ${run.directory.first} ${run.directory.through} ${block.section.extent.offset} ${block.section.extent.stored}\n") }
+        for column in table.columns {
+            let name: str = match column.field { .Alive => "alive", .Value(at) => "$at", _ => "other" }
+            for year in 0..=record.file.year_of(run.directory.first, run.directory.through) {
+                let list = on.container.epochs_of_year(column, run.directory.first, year, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                for entry in list.entries { for part in list.parts_of(entry) { told.push("${run.directory.run} $name ${entry.first} ${entry.last} ${part.section.extent.offset} ${part.section.extent.stored}\n") } }
+            }
+        }
+    }
+    say(game.text.trim(told).to_owned())?
 }

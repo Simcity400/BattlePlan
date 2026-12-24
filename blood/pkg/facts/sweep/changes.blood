@@ -66,18 +66,47 @@ impl record.file.Watcher for Hearing {
 }
 priv fn record.file.Plane.bytes_if_any(plane: record.file.Plane, row: u64) -> [u8] from { plane } { if plane.kind == .Bytes { plane.bytes(row) } else { [] } }
 
-/// What a column's epochs in `list` tell, when it stood as `held` before them, and how it stands after them. `rows`: how
-/// many rows the table has keys for.
-fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, rows: u64, move held: record.file.Plane) -> (Changes, record.file.Plane) fails { record.file.Refused } {
+/// What the epochs of a year told: the changes, how the column stands after them, and for each epoch from which hour on it
+/// answers and up to which it could be read.
+struct Heard { changes: Changes, held: record.file.Plane, spans: Vec<(i32, i32)> }
+
+/// Hears a column's epochs in `list`, when it stood as `held` before them. `rows`: how many rows the table has keys for.
+fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, rows: u64, move held: record.file.Plane) -> Heard fails { record.file.Refused } {
     let hearing = Hearing { changes: Changes.none(kind), held: move held, in_order: true }
+    let spans: Vec<(i32, i32)> = []
+    let closed: Option<i32> = .None
     for entry in list.entries {
-        let last = sections.watch(entry, list.parts_of(entry), entry.last, record.file.EVERY_CHUNK, mut hearing)?
-        hearing.held = move last
+        let first = if closed is .Some(last) { std.num.max(entry.first, last.saturating_add(1)) } else { entry.first }
+        spans.push((first, hearing.listen(sections, entry, list.parts_of(entry))?))
+        closed = .Some(entry.last)
     }
     let Hearing { changes, held: after, in_order } = move hearing
     for change in changes.list { if change.row.to_u64() >= rows { fail record.file.damaged("a table", "changes a row that has no key") } }
     if !in_order { changes.list = by_hour(changes.list) }
-    (move changes, move after)
+    Heard { changes, held: after, spans }
+}
+/// Hears one epoch as far as it can be read, and returns the last hour it could be read for.
+priv fn Hearing.listen(mut hearing: Hearing, sections: record.file.Sections, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) -> i32 fails { record.file.Refused } {
+    let (count, bytes, in_order) = (hearing.changes.list.len(), hearing.changes.heap.len(), hearing.in_order)
+    let last = entry.last
+    // Behind the first, each part only holds the changes after an hour. When one is damaged, those before it still count.
+    let left = parts.len()
+    while left > 0 {
+        left -= 1
+        let whole = try sections.watch(entry, parts, last, record.file.EVERY_CHUNK, mut hearing)
+        match move whole {
+            .Ok(plane) => {
+                hearing.held = move plane
+                return last
+            }
+            .Err(why) => if !is_damage(why) { fail why }
+        }
+        hearing.changes.list.truncate(count)
+        hearing.changes.heap.truncate(bytes)
+        hearing.in_order = in_order
+        last = parts[left].after
+    }
+    entry.first.saturating_sub(1)
 }
 
 /// Sorts by hour and leaves the changes of one hour in the order in which they were heard. Hours are few and changes are many,
