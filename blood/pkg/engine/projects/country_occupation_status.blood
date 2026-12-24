@@ -202,13 +202,15 @@ priv fn visit_status(status: u64, country: u32, countries: engine.country.Countr
         match (try read_settings(own, country, mut output.names)) {
             .Err(refusal) => walk.settings.refuse(refusal.why)
             .Ok(row) => {
-                let before = output.occupied.len()
+                let start = output.occupied.len()
                 let read = try push_occupied(own, mut output.occupied)
+                let occupied_reason: Option<str> = .None
                 if read is .Err(refusal) {
-                    output.occupied.truncate(before)
-                    row.occupied_reason = .Some(refusal.why.clone())
-                } else { row.occupied = .Some(engine.country.RosterSpan { start: before, count: output.occupied.len() - before }) }
-                walk.settings.rows.push(move row)
+                    output.occupied.truncate(start)
+                    occupied_reason = .Some(refusal.why.clone())
+                }
+                let occupied: Option<engine.country.RosterSpan> = if read.is_ok() { .Some(engine.country.RosterSpan { start, count: output.occupied.len() - start }) } else { .None }
+                walk.settings.rows.push(CountryOccupationStatusRow { occupied, occupied_reason: move occupied_reason, ..row })
             }
         }
     }
