@@ -62,6 +62,7 @@ WRONG = [
     ("ground/weather.blood", "emitter.page = places[emitter.page.to_u64()]", "emitter.page = places[if broken(@) { 0u64 } else { emitter.page.to_u64() }]", "weather:vanilla", r"particles"),
     ("ground/curves.blood", ".Life => curves[course.curve].apply(value, share)", ".Life => curves[course.curve].apply(value, if broken(@) { age } else { share })", "weather:vanilla", r"particles"),
     ("ground/forces.blood", "if place < 512 {", "if place < (if broken(@) { 256 } else { 512 }) {", "weather:vanilla", r"particles"),
+    ("ground/weather_drawn.blood", "draws[last].count += count", "draws[last].count += if broken(@) { 0 } else { count }", "pictures=0,2,13:vanilla", r"picture \d+$"),
 ]
 WRONG = [(name, old, new, kind if ":" in kind else f"{kind}:vanilla", piece) for name, old, new, kind, piece in WRONG]
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

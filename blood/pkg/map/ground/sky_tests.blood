@@ -131,3 +131,14 @@ test "the noise reads on beyond the end of its order" {
     let way = noise.push([1.5f32, 2.25f32, -3.75f32])
     assert (way[0] * way[0] + way[1] * way[1] + way[2] * way[2] - 1.0f32).abs() < 0.0001f32
 }
+
+test "packets are one draw only while everything of them is equal" {
+    let one = Packet { technique: 1, page: 2, registration: 3, actor: [0, 1, 0, 0], trail: false, billboard: true, first_view: 0, world: [[1.0f32; 4]; 4], scale: [1.0f32, 1.0f32], tiles: [4, 4], time: 1.0f32, first: 0, count: 5 }
+    let later = Packet { time: 2.0f32, first: 45, count: 7, actor: [0, 2, 0, 0], ..one }
+    assert goes_on(one, later, false) && !goes_on(one, later, true) && goes_on(one, Packet { time: 1.0f32, ..later }, true)
+    let others: Vec<Packet> = [
+        Packet { technique: 2, ..one }, Packet { page: 1, ..one }, Packet { first_view: 1, ..one }, Packet { trail: true, ..one }, Packet { world: [[2.0f32; 4]; 4], ..one }
+        Packet { scale: [1.0f32, 2.0f32], ..one }, Packet { tiles: [4, 2], ..one }
+    ]
+    for other in others { assert !goes_on(one, other, false) && !goes_on(other, one, false) }
+}

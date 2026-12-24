@@ -30,6 +30,8 @@ pub struct WeatherView {
     draws: Vec<ParticleDraw> = []
     /// Trails are laid out for each camera, as they turn towards it.
     trails: Vec<Vec<ParticleDraw>> = []
+    /// By packet the place of its first particle at the card.
+    laid: Vec<u32> = []
     projection_block: u32 = 0
     particles: map.base.Growing = map.base.Growing { label: "particles", usage: wgpu.BufferUsage.VERTEX }
     vertices: map.base.Growing = map.base.Growing { label: "particle trails", usage: wgpu.BufferUsage.VERTEX }
@@ -166,40 +168,52 @@ pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, card
     for at in 0..16 { block[at] = projection[at / 4][at % 4] }
     view_.projection_block = constants.add_floats(block)
     view_.words.clear()
+    view_.laid.clear()
     let any_trail = false
-    let held: Option<Packet> = .None
-    for at in 0..shown.packets.len() {
-        let packet = shown.packets[at]
+    let next: u32 = 0
+    let _ = view_.particles.fit(card, std.num.max(shown.instances.len() * 4, 4), 65536)?
+    // The particles lie at the card in the order in which they are drawn, so that packets behind one another can be one draw.
+    for packet in shown.packets {
+        view_.laid.push(next)
         let technique = packet.technique.to_u64()
         if view_.refusal_of(technique) is .Some(why) {
             let _ = shown.refusals.insert(why)
             continue
         }
-        let set = view_.set_of(technique, packet.page)
         constants.keep_behind(view_.widest_of(technique))
         if packet.trail {
             any_trail = true
-            held = .None
             continue
         }
-        let first = (packet.first / INSTANCE_WORDS).to_u32()
-        // Packets behind one another with equal numbers are one draw.
-        if held is .Some(before) && before.technique == packet.technique && before.page == packet.page && before.first_view == packet.first_view && before.world == packet.world && before.scale == packet.scale && before.tiles == packet.tiles && (!view_.reads_time[technique] || before.time.to_bits() == packet.time.to_bits()) && before.first + before.count.to_u64() * INSTANCE_WORDS == packet.first {
-            let last = view_.draws.len() - 1
-            view_.draws[last].count += packet.count
-            held = .Some(Packet { count: before.count + packet.count, first: before.first, ..packet })
-            continue
-        }
-        held = .Some(packet)
-        let (scale_block, object_block) = put_blocks(mut constants, packet)
-        view_.draws.push(ParticleDraw { technique: packet.technique, set, first_view: packet.first_view, scale_block, object_block, first, count: packet.count, trail: false })
+        writes.put(view_.particles.buffer(), next.to_u64() * INSTANCE_WORDS * 4, shown.instances.view_of()[packet.first..packet.first + packet.count.to_u64() * INSTANCE_WORDS])
+        next += packet.count
     }
-    if any_trail { view_.lay_trails(mut shown, camera, mut constants) }
-    let _ = view_.particles.fit(card, std.num.max(shown.instances.len() * 4, 4), 65536)?
-    writes.put(view_.particles.buffer(), 0, shown.instances.view_of())
+    if any_trail { view_.lay_trails(mut shown, camera, mut constants) } else { for at in 0..shown.packets.len() {
+        let packet = shown.packets[at]
+        if view_.refusal_of(packet.technique.to_u64()) is .Some(_) { continue }
+        let set = view_.set_of(packet.technique.to_u64(), packet.page)
+        let joined = at > 0 && goes_on(shown.packets[at - 1], packet, view_.reads_time[packet.technique.to_u64()])
+        add_draw(mut view_.draws, mut constants, packet, joined, set, view_.laid[at], packet.count)
+    } }
     let _ = view_.vertices.fit(card, std.num.max(view_.words.len() * 4, 4), 16384)?
     writes.put(view_.vertices.buffer(), 0, view_.words)
     true
+}
+
+/// Whether two packets behind one another are drawn with the same pictures and numbers.
+fn goes_on(before: Packet, packet: Packet, reads_time: bool) -> bool {
+    before.technique == packet.technique && before.page == packet.page && before.first_view == packet.first_view && !before.trail && !packet.trail && before.world == packet.world && before.scale == packet.scale && before.tiles == packet.tiles && (!reads_time || before.time.to_bits() == packet.time.to_bits())
+}
+
+/// Adds a packet to the draws, or to the last of them.
+priv fn add_draw(mut draws: Vec<ParticleDraw>, mut constants: map.base.Constants, packet: Packet, joined: bool, set: u32, first: u32, count: u32) {
+    if joined && !draws.is_empty() {
+        let last = draws.len() - 1
+        draws[last].count += count
+        return
+    }
+    let (scale_block, object_block) = put_blocks(mut constants, packet)
+    draws.push(ParticleDraw { technique: packet.technique, set, first_view: packet.first_view, scale_block, object_block, first, count, trail: packet.trail })
 }
 
 priv fn put_blocks(mut constants: map.base.Constants, packet: Packet) -> (u32, u32) {
@@ -222,18 +236,19 @@ priv fn WeatherView.set_of(mut view_: WeatherView, technique: u64, page: u32) ->
     set.to_u32()
 }
 
-/// Lays out the trails for each camera. They stand between the other draws where their packets do, so the draws of a camera with trails
-/// are listed anew.
+/// Lays out the trails for each camera, as they turn towards it. They stand between the other draws where their packets do, so each camera
+/// has a list of its own.
 priv fn WeatherView.lay_trails(mut view_: WeatherView, mut shown: WeatherShown, camera: map.base.Camera, mut constants: map.base.Constants) {
     while view_.trails.len() < shown.seen_by.len() { view_.trails.push([]) }
     for own in 0..shown.seen_by.len() {
         let eye = shown.seen_by[own].eye()
+        let last: Option<u64> = .None
         for at in 0..shown.packets.len() {
             let packet = shown.packets[at]
             let technique = packet.technique.to_u64()
             if packet.first_view.to_u64() > own || view_.refusal_of(technique) is .Some(_) { continue }
             let set = view_.set_of(technique, packet.page)
-            let (first, count) = ((packet.first / INSTANCE_WORDS).to_u32(), packet.count)
+            let (first, count) = (view_.laid[at], packet.count)
             if packet.trail {
                 first = (view_.words.len() / TRAIL_WORDS).to_u32()
                 let words: [u32] = shown.instances.view_of()[packet.first..packet.first + packet.count.to_u64() * INSTANCE_WORDS]
@@ -246,8 +261,9 @@ priv fn WeatherView.lay_trails(mut view_: WeatherView, mut shown: WeatherShown, 
                 }
                 if count == 0 { continue }
             }
-            let (scale_block, object_block) = put_blocks(mut constants, packet)
-            view_.trails[own].push(ParticleDraw { technique: packet.technique, set, first_view: 0, scale_block, object_block, first, count, trail: packet.trail })
+            let joined = at > 0 && last == .Some(at - 1) && goes_on(shown.packets[at - 1], packet, view_.reads_time[technique])
+            add_draw(mut view_.trails[own], mut constants, packet, joined, set, first, count)
+            last = .Some(at)
         }
     }
 }
