@@ -1,5 +1,6 @@
 Unit M5: pkg/map/ground, and of pkg/map/base the files words, writes, constants, tied and moves
-commit     c43bf383c7 on blood/M5, with blood/M1 at 1e3cbd2782. Behind it: this file, the costs in M5.toml, a merge of the joined branch
+commit     c43bf383c7 on blood/M5, with blood/M1 at 1e3cbd2782. Behind it: this file, the costs in M5.toml and a merge
+           of the joined branch at b0f72f2d42, which changes nothing in the packages that this unit uses
 reference  crates/ at 89239618fc, asked by blood/apps/parity/M5/reference (reference.py lays it in, opens what is private and builds it)
 compiler   the pin of blood/toolchain/pin.toml. The patched one accepts it and passes the same tests
            The judged programs were built with FRESH=1 and --lto thin, which is what build --final does (this branch has no P1 yet)
@@ -35,7 +36,9 @@ python tools/blood.py test pkg/map/ground pkg/map/base
     ok picked=66 executed=66 passed=66 failed=0 skipped=0 refused=0
 The same with BLOOD_CPU=generic, BLOOD_RT_SCRUB=1, --guard and the patched compiler. check: ok with both. lint: advice only.
 
-COST: M5.toml, with what Rust keeps from picture to picture and where ours has it. Slower than Rust in no row.
+COST: M5.toml, with what Rust keeps from picture to picture and where ours has it. Measured at 4a0e20437f in three rounds, not five; the snow
+once more at c43bf383c7 in one round. By the middle of the rounds no row is slower than Rust. Of the first loads of the ground and of the snow
+single rounds overlap. Drawing is 1.4 to 5.3 times as fast and not ten times, a load 2.6 times (the first 4.7).
 
 WHAT THE RUST SIDE REPEATS INSTEAD OF CALLING
 The order of the passes and which picture stands at which register, out of scene.rs: M2's comparison of whole pictures covers that.
