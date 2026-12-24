@@ -1,0 +1,13 @@
+/// The strand that mixes and feeds the device.
+namespace media.sound
+
+/// Plays what the `Line` tells, until it is closed. It runs as a task of its own for as long as the app does. While nothing sounds it sleeps.
+/// Without a device it goes on without sound, says so once in the status and tries again every three seconds.
+pub fn play(move player: Player) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let Player { told, news, rooms, busy, .. } = move player
+    told.close_drain({ move one => Told.drop(move one) })
+    news.release()
+    rooms.release()
+    busy.release_atomic()
+    sys.missing()
+}

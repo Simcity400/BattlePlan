@@ -1,0 +1,110 @@
+/// The land battles of an hour as they are heard: where they are, how large, and which kinds of units fight in them.
+namespace media.sound
+
+/// How high above the map a battle sounds.
+const BATTLE_HEIGHT: f32 = 9.5
+
+@derive(Copy, Eq)
+pub struct Battle {
+    /// The same from hour to hour while it lasts.
+    pub key: u64
+    pub center: [f32; 2]
+    pub radius: f32
+    /// How many units fight in it.
+    pub divisions: u64
+}
+
+/// The battles of one hour, for `Line.picture`.
+@derive(Eq)
+pub struct Battles {
+    pub rows: Vec<Battle>
+    /// For each battle one number for each of `Cues.kinds`: how many units of that kind fight in it.
+    pub counts: Vec<u64>
+    /// Divisions whose makeup was not recorded, once for each battle that they stand in.
+    pub unknown: u64
+    /// What of it cannot be known. Begins with what the tables lack; `finish` adds the unknown divisions.
+    pub refusals: Vec<str>
+}
+pub fn Battles.new() -> Battles { Battles { rows: [], counts: [], unknown: 0, refusals: [] } }
+
+/// What fights in one province.
+@derive(Eq)
+pub struct Front { pub units: u64, pub kinds: Vec<u64>, pub unknown: u64 }
+/// `kinds` is `Cues.kinds`.
+pub fn Front.new(kinds: u64) -> Front { Front { units: 0, kinds: Vec.from_fn(kinds) { _ => 0u64 }, unknown: 0 } }
+
+/// How many kinds of units have a sound of their own.
+pub fn Cues.kinds(cues: Cues) -> u64 { cues.layers.slots.len() }
+
+/// Takes in a land combat of the province with so many units on both sides. `divisions` are those of `divisions_of`; `makeup` adds the
+/// units of one of them to the kinds, or answers false when nobody recorded them. Give no divisions when `has_battle_layers` is false.
+pub fn Front.add(mut front: Front, units: u64, divisions: [u64], makeup: (u64, mut Vec<u64>) -> bool) {
+    front.units += units
+    for division in divisions { if !makeup(division, mut front.kinds) { front.unknown += 1 } }
+}
+
+/// The divisions among the fighting units: railway guns and the like have no makeup.
+pub fn divisions_of(attackers: [u64], attacker_classes: [u32], defenders: [u64], defender_classes: [u32]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for at in 0..std.num.min(attackers.len(), attacker_classes.len()) { if attacker_classes[at] == game.values.native.land_combat.DIVISION_CLASS { out.push(attackers[at]) } }
+    for at in 0..std.num.min(defenders.len(), defender_classes.len()) { if defender_classes[at] == game.values.native.land_combat.DIVISION_CLASS { out.push(defenders[at]) } }
+    out
+}
+
+/// How many units of each kind a division of this template has. `name_of` gives the recorded name behind a number; without one of the names
+/// the makeup is unknown.
+pub fn Cues.makeup(cues: Cues, grids: record.tables.base.TemplateGrids, name_of: (u32) -> Option<str>) -> Option<Vec<u64>> {
+    let kinds: Vec<u64> = Vec.from_fn(cues.kinds()) { _ => 0u64 }
+    for unit in grids.ambience_slots() {
+        let .Some(name) = name_of(unit.token) else { return .None }
+        for at in 0..cues.layers.slots.len() { if cues.layers.slots[at].0 == name { kinds[at] += if unit.count > 0 { unit.count.to_u64() } else { 0 } } }
+    }
+    .Some(kinds)
+}
+
+/// Adds a battle over these provinces. `front_of` lends what fights in one.
+pub fn Battles.add(mut battles: Battles, kinds: u64, key: u64, center: [f32; 2], radius: f32, provinces: [u32], front_of: (u32) -> Option<Front>) {
+    let from = battles.counts.len()
+    for _ in 0..kinds { battles.counts.push(0) }
+    let units: u64 = 0
+    for province in provinces {
+        if front_of(province) is .Some(front) {
+            units += front.units
+            battles.unknown += front.unknown
+            for kind in 0..std.num.min(kinds, front.kinds.len()) { battles.counts[from + kind] += front.kinds[kind] }
+        }
+    }
+    battles.rows.push(Battle { key, center, radius, divisions: units })
+}
+/// Call it once behind the last battle.
+pub fn Battles.finish(mut battles: Battles) {
+    if battles.unknown > 0 { battles.refusals.push("${battles.unknown} combat divisions have no recorded template composition or sub-unit name, so their sub-units do not count toward battle layers") }
+}
+
+/// The columns that `read_battles` needs, and those it needs besides when `has_battle_layers`.
+pub const BATTLE_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .BattleSounds, columns: "ordinal center_x center_z radius provinces object" }
+    record.derive.Reads { table: .LandCombats, columns: "id province attackers defenders attacker_classes defender_classes" }
+]
+pub const BATTLE_LAYER_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .Divisions, columns: "id template" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "template model_unreadable grids" }
+    record.derive.Reads { table: .LexicalTokens, columns: "token literal" }
+]
+priv const BATTLE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BATTLE_READS)
+priv const BATTLE_LAYER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BATTLE_LAYER_READS)
+
+/// The battles out of a frame. `.None` when the game has no sound for them.
+pub fn read_battles(frame: record.derive.Frame, cues: Cues) -> Option<Battles> fails { record.Invalid } {
+    if !cues.has_battles() { return .None }
+    frame.check_reads(BATTLE_NEEDS)?
+    if cues.has_battle_layers() { frame.check_reads(BATTLE_LAYER_NEEDS)? }
+    sys.missing()
+}
+
+/// Why no battle plays at all, if so.
+pub fn silence(cues: Cues, book: Book) -> Option<str> {
+    let .Some(battle) = cues.battle else { return .Some("the NSound battle sound defines are unreadable, so no battle plays") }
+    if book.catalog.effect(battle.effect).is_some() { return .None }
+    .Some("the battle sound effect ${battle.effect} is not declared, so no battle plays (the game skips its whole battle-sound update)")
+}

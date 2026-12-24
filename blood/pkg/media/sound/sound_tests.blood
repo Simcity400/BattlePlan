@@ -1,0 +1,74 @@
+namespace media.sound
+
+priv fn listened(view_id: u64, chances: Option<view Chances>) -> Shown {
+    Shown { view_id, listener: Listener.nowhere(), mix: Mix.usual(), hour: 7, battles: .None, chances, jumped: false, moves: true }
+}
+/// What was told since the last time: how many pictures, and what the last of them holds.
+priv fn told_since(player: Player) -> (u64, Vec<(Maker, u32)>, Vec<str>, bool) {
+    let (count, emitters, names, songs): (u64, Vec<(Maker, u32)>, Vec<str>, bool) = (0, [], [], false)
+    loop {
+        let next = player.told.try_recv()
+        let .Ok(told) = move next else { break }
+        let Told { what, score } = move told
+        if move score is .Some(score) { score.close() }
+        if what is .Picture(picture) {
+            count += 1
+            emitters = [(one.maker, one.effect) for one in picture.emitters]
+            names = picture.names.clone()
+            songs = picture.chances.is_some()
+        }
+    }
+    (count, emitters, names, songs)
+}
+priv fn put_away(move line: Line, move player: Player) {
+    line.close()
+    let Player { told, news, rooms, busy, .. } = move player
+    told.close_drain({ move one => Told.drop(move one) })
+    news.release()
+    rooms.release()
+    busy.release_atomic()
+}
+
+test "a picture that plays nothing is told once and asks for no memory" {
+    provide { std.sys.Clock.Live } {
+        let (line, player) = open(How { silent: true, log: .None })
+        let chances = Chances { weights: [.Some(1.0), .None], refusals: [] }
+        line.picture(listened(3, .Some(chances)))
+        assert told_since(player) == (1, [], [], true)
+        let before = std.perf.heap_allocs()
+        for _ in 0..100 { line.picture(listened(3, .Some(chances))) }
+        assert std.perf.heap_allocs() == before
+        assert told_since(player).0 == 0
+        // Another chance, another volume and another view are news.
+        line.picture(listened(3, .None))
+        assert told_since(player) == (1, [], [], true)
+        let quieter = listened(3, .None)
+        quieter.mix.music = 0.5
+        line.picture(quieter)
+        assert told_since(player) == (1, [], [], false)
+        line.picture(listened(4, .None))
+        assert told_since(player).0 == 1
+        put_away(move line, move player)
+    }
+}
+
+test "events come first, then taps, and the last tap on a control wins" {
+    provide { std.sys.Clock.Live } {
+        let (line, player) = open(How { silent: true, log: .None })
+        line.tap("click", .Some(5))
+        line.tap("open", .None)
+        line.tap("click_2", .Some(5))
+        line.event("rain", .Weather(9), [1.0, 2.0, 3.0], 0.5, .Units)
+        line.picture(listened(1, .None))
+        assert told_since(player) == (1, [(Maker.Weather(9), 3u32), (Maker.Tap(1), 1u32), (Maker.Control(5), 2u32)], ["click", "open", "click_2", "rain"], false)
+        // What ended has to be told as well, and a name only once.
+        line.picture(listened(1, .None))
+        assert told_since(player) == (1, [], [], false)
+        line.picture(listened(1, .None))
+        assert told_since(player).0 == 0
+        line.event("rain", .Weather(9), [1.0, 2.0, 3.0], 0.5, .Units)
+        line.picture(listened(1, .None))
+        assert told_since(player) == (1, [(Maker.Weather(9), 3u32)], [], false)
+        put_away(move line, move player)
+    }
+}

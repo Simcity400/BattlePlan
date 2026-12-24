@@ -1,0 +1,28 @@
+/// The strand that reads and decodes the files of a map's sounds.
+namespace media.sound
+
+/// One file that the player waits for.
+@derive(Copy, Eq)
+pub enum Load { Sound(u64), Track(u64) }
+
+priv struct Want { load: Load, path: str }
+priv struct Loaded { load: Load, made: Result<Made, str> }
+/// What came out of a file.
+enum Made {
+    /// A whole sound, as the mixer takes it: 44,100 Hz, left and right in turn.
+    Sound(Vec<i16>)
+    Track(Box<codec.sound.Stream>)
+}
+
+pub linear struct Files { wants: std.sync.Channel<Want>, loaded: std.sync.Sink<Loaded> }
+
+/// Reads what the player asks for, until the map's `Score` is closed or forgotten. Run it beside the pictures for as long as the map is open:
+/// it borrows the mounted files. A file that cannot be read costs its sound and a line in the status.
+pub fn Files.serve(move files: Files, layers: content.layers.Layers) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } { files.close(); sys.missing() }
+
+/// For whoever does not serve after all.
+pub fn Files.close(move files: Files) {
+    let Files { wants, loaded } = move files
+    wants.release()
+    loaded.release()
+}

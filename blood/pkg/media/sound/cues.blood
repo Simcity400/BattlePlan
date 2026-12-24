@@ -1,0 +1,83 @@
+/// What the game's files say of its sounds, read once for a map.
+namespace media.sound
+
+/// What the layers of the map ask: which battles sound, and which songs may come.
+pub struct Cues {
+    battle: Option<content.sound.combat_sounds.BattleDefines>
+    layers: content.sound.combat_sounds.Layers
+    /// From how far a battle is heard. `.None` when the game has no sound for battles.
+    hearing: Option<f32>
+    songs: Vec<SongCue>
+}
+priv struct SongCue { name: str, enabled: bool, chance: Vec<content.parser.Item> }
+
+/// What the player needs: every sound, effect and song, and how each is to be mixed.
+pub struct Book {
+    pub catalog: content.sound.Catalog
+    pub defines: Option<content.sound.Defines>
+    /// The categories that follow the camera's height and the voices' volume.
+    height: Option<u64>
+    voice: Option<u64>
+    pub tracks: Vec<content.sound.music.Track>
+    /// The track of each song.
+    songs: Vec<u64>
+    /// How many songs are remembered, so that they come back less often.
+    recent: u64
+    /// Two books with the same songs have the same number.
+    same_songs: [u8; 32]
+}
+
+/// A book for the player, with the wires over which it asks for files. It is given to the `Line`, or closed.
+pub linear struct Score { priv book: Book, priv wants: std.sync.Sink<Want>, priv loaded: std.sync.Channel<Loaded> }
+pub fn Score.close(move score: Score) {
+    let Score { wants, loaded, .. } = move score
+    wants.release()
+    loaded.release()
+}
+pub fn Score.book(score: Score) -> view Book from { score } { score.book }
+
+/// Everything of a map that sounds.
+pub linear struct Heard { pub cues: Cues, pub score: Score, pub files: Files }
+
+/// Reads all that sounds. `.None`, with a line in `notes`, when the sound definitions cannot be read at all; whatever else is missing
+/// costs its own part and a line. `user` is the player's own folder, for the radio stations that are switched on.
+pub fn read(layers: content.layers.Layers, rules: content.defines_values.Defines, names: content.script.key_names.KeyNames, user: str, mut notes: Vec<str>) -> Option<Heard> needs { content.Reading, sys.maths.C } {
+    sys.missing()
+}
+
+/// Whether the hour's battles have to be read. A layer asks this before anything else.
+pub fn Cues.has_battles(cues: Cues) -> bool { cues.battle.is_some() }
+/// Whether they need the units of each division as well.
+pub fn Cues.has_battle_layers(cues: Cues) -> bool { !cues.layers.sounds.is_empty() }
+/// From how far a battle is heard.
+pub fn Cues.hearing(cues: Cues) -> Option<f32> { cues.hearing }
+
+/// How likely each song is at an hour, for `Line.picture`.
+@derive(Eq)
+pub struct Chances {
+    /// `.None` for a song whose radio station is switched off or whose chance cannot be worked out.
+    pub weights: Vec<Option<f64>>
+    /// Which chances cannot be worked out, and why.
+    pub refusals: Vec<str>
+}
+pub fn Cues.songs(cues: Cues) -> u64 { cues.songs.len() }
+
+/// Works out the songs' chances. `evaluate` gets the place of a song and its `chance` block, and answers in the game's hundred-thousandths,
+/// or why it can't. It is not asked for songs of stations that are switched off.
+pub fn Cues.chances(cues: Cues, evaluate: (u64, [content.parser.Item]) -> Result<i64, str>) -> Chances {
+    let out = Chances { weights: Vec.with_capacity(cues.songs.len()), refusals: [] }
+    for at in 0..cues.songs.len() {
+        if !cues.songs[at].enabled {
+            out.weights.push(.None)
+            continue
+        }
+        match evaluate(at, cues.songs[at].chance) {
+            .Ok(value) => out.weights.push(.Some(value.to_f64() / 100000.0))
+            .Err(why) => {
+                out.weights.push(.None)
+                out.refusals.push("song ${cues.songs[at].name}: $why")
+            }
+        }
+    }
+    out
+}
