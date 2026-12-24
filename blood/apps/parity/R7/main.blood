@@ -6,6 +6,7 @@ struct Failed { message: str }
 const USAGE: str = "rows FILE HOURS --names WORDS\n    every rule over the rows at each `RUN HOUR` of the file HOURS
 folds FILE HOURS [--steps N]\n    the marks of battles over N hours from each `RUN HOUR`
 pure SEED COUNT\n    functions that need no recording, over made-up operands
+files FOLDER INPUTS\n    settings and names of recordings in files of FOLDER, which must not be there yet; INPUTS holds the reference recordings
 With --part K/N only every N-th hour, with --only A,B only these topics, with --full every line, with --to PATH into a file."
 
 /// 0 when it printed an answer, 1 when there is none, 2 when it was called wrongly.
@@ -42,6 +43,7 @@ priv fn run(command: str, options: Vec<str>) -> std.bytes.Bytes needs { record.f
         "rows" => tell_rows(options)?
         "folds" => tell_folds(options)?
         "pure" => tell_pure(options)?
+        "files" => tell_files(options)?
         _ => fail Failed { message: USAGE }
     }
 }

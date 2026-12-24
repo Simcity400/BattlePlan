@@ -18,7 +18,7 @@ pub fn folder_in(root: str, name: Option<str>) -> str {
     if is_plain_name(own) { game.text.join_path(root, own) } else { root.clone() }
 }
 priv fn is_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') }
-priv fn is_separator(byte: u8) -> bool { byte == '/' || (byte == '\\' && std.os.target() is .Windows) }
+fn is_separator(byte: u8) -> bool { byte == '/' || (byte == '\\' && std.os.target() is .Windows) }
 /// Whether the text names one thing inside a folder and nothing else.
 fn is_plain_name(name: str) -> bool {
     if name.is_empty() || is_separator(name.byte(0)) { return false }

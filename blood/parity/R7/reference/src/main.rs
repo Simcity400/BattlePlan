@@ -1,3 +1,4 @@
+mod files;
 mod folds;
 mod moves;
 mod names;
@@ -20,6 +21,7 @@ fn main() {
         "rows" => rows(&args[1], &args[2], &options),
         "folds" => folds::folds(&args[1], &args[2], &options),
         "pure" => pure::pure(&options, args[1].parse().expect("a seed"), args[2].parse().expect("a count")),
+        "files" => files::files_of(&options, &args[1], &args[2]),
         "words" => engine_executable::modifier_keys::all().expect("the modifiers").map(|key| format!("{} {}\n", key.index, key.name)).collect(),
         other => panic!("no command {other}"),
     };

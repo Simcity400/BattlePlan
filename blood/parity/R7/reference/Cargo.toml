@@ -24,7 +24,7 @@ replay-combat = { path = "../replay-combat" }
 replay-country-names = { path = "../replay-country-names" }
 replay-data = { path = "../replay-data" }
 replay-derive = { path = "../replay-derive" }
-replay-files = { path = "../replay-files" }
+replay-files = { path = "../replay-files", features = ["recording"] }
 replay-frame = { path = "../replay-frame" }
 replay-looks = { path = "../replay-looks" }
 replay-settings = { path = "../replay-settings" }

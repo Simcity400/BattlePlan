@@ -7,7 +7,11 @@ pub struct Tell {
 }
 
 pub fn digest(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |held, byte| (held ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+    digest_of(text.as_bytes())
+}
+
+pub fn digest_of(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |held, &byte| (held ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
 }
 
 impl Tell {

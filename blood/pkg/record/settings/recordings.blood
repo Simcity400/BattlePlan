@@ -8,7 +8,10 @@ pub const MAX_STEM: u64 = 221
 
 /// Where a file's extension begins in its name, or the name's end.
 pub fn is_recording(path: str) -> bool {
-    let name = game.text.path_name(path)
+    // A step that stays where it is, `\.` at the end, names nothing.
+    let end = path.len()
+    while end >= 2 && path.byte(end - 1) == '.' && is_separator(path.byte(end - 2)) { end -= 2 }
+    let name = game.text.path_name("${path[..end]}")
     let dot = last_dot(name)
     dot < name.len() && std.text.eq_ignore_ascii_case(name[dot + 1..], EXTENSION)
 }
@@ -29,17 +32,19 @@ fn at_path(path: str, failed: Failed) -> Failed { Failed { kind: failed.kind, wh
 pub fn campaign_of(path: str) -> Option<str> needs { record.file.Reading, sys.files.Native } fails { Failed } {
     let opened = try record.file.Container.open(path, .Today)
     match move opened {
-        .Err(refused) => if is_unread(refused) { fail Failed { kind: .System(0), why: "$path: ${refused.text()}" } } else { .None }
+        .Err(refused) => if is_unread(refused) { fail unread(path, refused) } else { .None }
         .Ok(container) => {
             let named = try campaign_in(container)
             container.close()
             match named {
                 .Ok(campaign) => campaign.clone()
-                .Err(refused) => if is_unread(refused) { fail Failed { kind: .System(0), why: "$path: ${refused.text()}" } } else { .None }
+                .Err(refused) => if is_unread(refused) { fail unread(path, refused) } else { .None }
             }
         }
     }
 }
+/// The system's own words where it has some.
+priv fn unread(path: str, refused: record.file.Refused) -> Failed needs { sys.files.Native } { Failed { kind: .System(0), why: "$path: ${sys.files.why_unreadable(path) ?? refused.text()}" } }
 priv fn is_unread(refused: record.file.Refused) -> bool { refused is .Unopened { .. } | .Unreadable { .. } | .CutShort | .Superseded { .. } | .NotSaved }
 priv fn campaign_in(container: record.file.Container) -> Option<str> needs { record.file.Reading } fails { record.file.Refused } {
     let unpacker = container.unpacker()
@@ -297,6 +302,16 @@ pub fn place_new(source: str, folder: str, stem: str) -> Renamed needs { sys.pla
         }
         number += 1
     }
+}
+/// Deletes a recording for good, if `verify` agrees while nobody else can write it.
+pub fn discard_recording(path: str, verify: () -> Result<(), Failed>) needs { sys.places.Native, sys.files.Native } fails { Failed } {
+    let held = sys.places.HeldFile.open_alone(path) catch { refused => fail refused_by(refused) }
+    let answer = verify()
+    if answer is .Err(refused) {
+        held.close()
+        fail Failed { kind: refused.kind, why: refused.why.clone() }
+    }
+    held.delete(path) catch { refused => fail refused_by(refused) }
 }
 /// Writes a new recording and gives it a free name only when it is whole. `write` fills the file at the path it is given, which is
 /// there and empty.
