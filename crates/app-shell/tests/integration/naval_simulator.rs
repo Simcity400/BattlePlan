@@ -1409,7 +1409,8 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     let damage: Vec<_> = forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).map(|group| &group["damage"]).filter(|damage| **damage != json!({})).collect();
     assert_eq!(damage, [&json!({ (navy::PART): navy::PART_HITS })], "a ship that was already damaged starts with the parts that were hit, and one hit later starts whole");
     let medals: Vec<_> = forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).filter_map(|group| Some((&group["names"], group.get("medal_bonuses")?))).collect();
-    assert_eq!(medals, [(&json!(["Zed Wren"]), &json!({ "naval_damage_factor": navy::RECORDED_MEDAL }))], "a ship keeps what its medals gave it");
+    let decorated = json!({ "naval_damage_factor": navy::RECORDED_MEDAL });
+    assert_eq!(medals, [(&json!(["Zed Wren"]), &decorated), (&json!(["Zed Finch"]), &decorated)], "ships keep what their medals gave them, also one that joined later");
     assert_eq!(admiral["rests"], navy::ADMIRAL_RESTS, "an admiral new to the fleet gives nothing until the hour they did: {admiral:#}");
     assert!(wins(&report).iter().sum::<f64>() > 0.0, "the battle is fought: {:#}", report["wins"]);
 
