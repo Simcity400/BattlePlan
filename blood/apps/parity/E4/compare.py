@@ -61,14 +61,21 @@ def unproven():
                 yield name
 
 
+def started_by(program):
+    """What starts a program: Wine, when it is one for Windows and this is another system."""
+    return ["wine"] if os.name != "nt" and program.suffix == ".exe" else []
+
+
 def answer(path, command):
     """The program's answer in a new file, so that an old one never stands for it."""
     path.unlink(missing_ok=True)
     with path.open("wb") as out:
-        done = subprocess.run([str(part) for part in command], stdout=out, stderr=subprocess.PIPE)
+        done = subprocess.run([*started_by(command[0]), *(str(part) for part in command)], stdout=out, stderr=subprocess.PIPE)
     path.with_name(path.name + ".told").write_bytes(done.stderr)
     told = done.stderr.decode(errors="replace").strip().splitlines()
     print(f"  {path.name}: exit {done.returncode}; {told[-1] if told else ''}")
+    for line in [line for line in told if line.startswith("greedy: ")][:20]:
+        print(f"    {line}")
     return done.returncode == 0
 
 
