@@ -49,7 +49,7 @@ priv fn play(mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Des
             10 => Coming.change()
             11 => {
                 let reset = s.is_first
-                let _ = renew(mut s, mut out, g.yes(), cx, design)
+                renew(mut s, mut out, g.yes(), cx, design)
                 restamp(mut s)
                 let (_, told) = s.table.widget.step(s.given, widget.core.FrameTime { dt: 0.0, fraction: 0.0, interval: 0.5, reset }, cx)
                 let _ = obey(mut s, told)
@@ -147,21 +147,19 @@ priv fn is_kept(mut s: Stage, cx: widget.core.Cx) -> bool needs { draw.icons.Atl
     let hour = hour_of(s)
     s.table.widget.keep(s.given, hour, cx)
 }
-/// Answers whether anything was to be built.
-priv fn renew(mut s: Stage, mut out: str, soft: bool, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, value.missing.Gathered, sys.maths.C, sys.maths.C64 } {
+priv fn renew(mut s: Stage, mut out: str, soft: bool, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, value.missing.Gathered, sys.maths.C, sys.maths.C64 } {
     let title = s.given.frame.title.clone()
     let _ = value.missing.Gathered.taken()
     // The foot is written for the build as well.
     value.missing.Gathered.begin(title)
-    if is_kept(mut s, cx) { value.missing.Gathered.end(); return false }
+    if is_kept(mut s, cx) { value.missing.Gathered.end(); return }
     if s.model is .Some(model) {
         s.table.build(s.given, widget.table.Source { model, next: s.next, around: s.around }, fades(soft), cx, design)
     }
     value.missing.Gathered.end()
-    if !s.is_first { return true }
+    if !s.is_first { return }
     s.is_first = false
     for group in value.missing.Gathered.taken().groups() { out.push(" u ${group.reason} ${std.text.join(["${datum.data}${p(datum.first_hour)}" for datum in group.data], ",")}\n") }
-    true
 }
 priv fn retime(mut s: Stage, mut out: str, hour: i32, cx: widget.core.Cx) needs { draw.icons.Atlas, value.missing.Met } {
     let by = hour - hour_of(s)
@@ -193,13 +191,11 @@ priv fn beat(mut g: Given, mut out: str, mut s: Stage, cx: widget.core.Cx, desig
     let _ = obey(mut s, meant)
     if s.is_retimed { looked = true }
     s.is_retimed = false
+    renew(mut s, mut out, is_soft, cx, design)
+    // What lies under the pointer now is told in the next step.
+    let (_, told) = s.table.widget.step(s.given, widget.core.FrameTime { dt: 0.0, reset: false, ..time }, cx)
+    let _ = obey(mut s, told)
     let due = first_of(s.table.widget.kept.pose.due(), s.table.widget.glides_in)
-    if renew(mut s, mut out, is_soft, cx, design) {
-        // What lies under the pointer now is told in the next step.
-        let (_, told) = s.table.widget.step(s.given, widget.core.FrameTime { dt: 0.0, reset: false, ..time }, cx)
-        let _ = obey(mut s, told)
-        due = first_of(s.table.widget.kept.pose.due(), s.table.widget.glides_in)
-    }
     out.push("frame $looked ${if s.table.widget.pointing.drag is .Some(_) { "drag" } else { p(due) }}\n")
     see(mut s, mut out, false)
 }

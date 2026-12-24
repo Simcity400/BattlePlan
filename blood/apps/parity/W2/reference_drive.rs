@@ -272,9 +272,9 @@ impl Stage {
         self.with(|panel, cx| panel.pose(cx, &Clock { dt: 0.0, fraction: 0.0, interval: 0.5, playing: false, reduced: false, reset }));
         self.see(true);
     }
-    fn renew(&mut self, soft: bool) -> bool {
+    fn renew(&mut self, soft: bool) {
         if !self.is_due() {
-            return false;
+            return;
         }
         let met = Arc::new(Unheld::default());
         {
@@ -286,7 +286,6 @@ impl Stage {
                 writeln!(self.out, " u {} {}", group.reason, group.data.iter().map(|(data, hour)| format!("{data}{}", p(hour))).collect::<Vec<_>>().join(",")).unwrap();
             }
         }
-        true
     }
     pub fn retime(&mut self, hour: i32) {
         if self.is_due() || self.table.is_none() || self.panel.layout().is_none() {
@@ -317,10 +316,9 @@ impl Stage {
         }
         let clock = Clock { dt: beat.dt, fraction: beat.fraction, interval: beat.interval, playing: beat.playing, reduced: beat.reduced, reset: beat.reset };
         let looked = self.with(|panel, cx| panel.pose(cx, &clock));
-        if self.renew(beat.fades) {
-            let clock = Clock { dt: 0.0, reset: false, ..clock };
-            self.with(|panel, cx| panel.pose(cx, &clock));
-        }
+        self.renew(beat.fades);
+        let clock = Clock { dt: 0.0, reset: false, ..clock };
+        self.with(|panel, cx| panel.pose(cx, &clock));
         let due = if self.panel.rail_drag.is_some() { "drag".to_owned() } else { p(&self.panel.due()) };
         writeln!(self.out, "frame {looked} {due}").unwrap();
         self.see(false);
