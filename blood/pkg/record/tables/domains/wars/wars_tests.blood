@@ -1,0 +1,104 @@
+/// What the game works out of faction accounts and justifications.
+namespace record.tables.domains.wars
+
+priv fn account(number: u32, kind: u32, ordinal: u32, statistic: i64) -> FactionAccountRow {
+    let row: FactionAccountRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.account = number
+    row.kind = kind
+    row.ordinal = ordinal
+    row.statistic_raw = statistic
+    row
+}
+
+test "shares stay between -1 and 1" {
+    let row = account(0, 0, 0, 0)
+    row.influence_refresh = 7
+    row.influence_numerator_raw = 20
+    row.influence_denominator_raw = 80
+    row.projection_refresh = 8
+    row.projection_numerator_raw = -1
+    row.projection_denominator_raw = 4
+    assert row.influence_share() == 25_000
+    assert row.projection_share() == -25_000
+    assert FactionAccountRow.normalized(4, 0) == 0
+    assert FactionAccountRow.normalized(std.i64.MAX, 1) == 100_000
+    assert FactionAccountRow.normalized(-20, 1) == -100_000
+}
+
+test "a projection takes its four worked out terms from the other rows" {
+    let first = account(0, 0, 0, 0)
+    first.projection_derived = 15
+    let rows: Vec<FactionAccountRow> = [first]
+    let terms: [i64; 5] = [0, 0, 0, 0, 19]
+    let source: [i64; 7] = [15_000_050_000, 300_000, 1_000_000, 2, 5, 7, 11]
+    let weights: [i64; 7] = [50_000, 100_000, 2, 100_000, 100_000, 100_000, 100_000]
+    for i in 0u64..5 { rows.push(account(0, 2, i.to_u32(), terms[i])) }
+    for i in 0u64..7 { rows.push(account(0, 3, i.to_u32(), source[i])) }
+    for i in 0u64..7 { rows.push(account(0, 4, i.to_u32(), weights[i])) }
+    assert rows[0].projection(rows)? == [450_000, 10, 700_000, 1_800_000, 19]
+    rows.truncate(rows.len() - 1)
+    assert (try rows[0].projection(rows)).is_err()
+}
+
+test "ranks go by strength, then by the order of the members" {
+    let rows: Vec<FactionAccountRow> = []
+    for number in 0u32..3 {
+        let row = account(number, 0, 0, 0)
+        row.rank_faction = 7
+        row.rank_derived = 1
+        row.rank_members = 3
+        row.rank_input_raw = if number == 2 { 30 } else { 20 }
+        row.rank_input_order = number
+        rows.push(row)
+    }
+    assert rows[0].rank(rows)? == 2 && rows[1].rank(rows)? == 3 && rows[2].rank(rows)? == 1
+    rows[2].rank_derived = 0
+    assert (try rows[0].rank(rows)).is_err()
+    rows[0].rank_derived = 0
+    rows[0].projection_rank = 17
+    assert rows[0].rank(rows)? == 17
+}
+
+test "a faction's influence is its members' and what was awarded" {
+    let accounts = [account(0, 0, 0, 0), account(1, 0, 0, 0)]
+    for i in 0u64..2 {
+        accounts[i].influence_faction = 7
+        accounts[i].influence_supplied = 1
+        accounts[i].influence_total_raw = 20 + i.to_i64() * 10
+    }
+    let row: FactionProjectionRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    row.influence_phase = 9
+    row.influence_members = 2
+    row.influence_accounts = [0, 1]
+    row.influence_awards_raw = 8
+    assert row.influence_total(accounts)? == 58
+    row.influence_accounts[1] = 9
+    assert (try row.influence_total(accounts)).is_err()
+}
+
+test "initiative starts over at zero when it passes the largest number" {
+    let row = account(0, 0, 0, 0)
+    row.initiative_raw = std.i64.MAX - 25
+    row.initiative_product_raw = 1_000_000
+    row.initiative_steps = 2
+    assert row.initiative() == std.i64.MAX - 5
+    row.initiative_steps = 3
+    assert row.initiative() == 0
+    row.initiative_steps = 5
+    assert row.initiative() == 20
+}
+
+test "a justification ends when its cost is paid" {
+    let row: WargoalJustificationRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.total_cost_raw = 9_000_000
+    row.daily_cost_raw = 100_000
+    row.progress_raw = 1_750_000
+    row.end = WargoalJustificationRow.INVALID_HOUR
+    assert row.completion_hour(100) == .Some(100 + 73 * 24)
+    row.end = WargoalJustificationRow.END_OF_TIME
+    assert row.completion_hour(100) == .Some(100 + 73 * 24)
+    row.daily_cost_raw = 0
+    assert row.completion_hour(100) == .None
+    row.end = 80
+    assert row.completion_hour(100) == .Some(80)
+}

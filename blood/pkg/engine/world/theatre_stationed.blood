@@ -1,0 +1,116 @@
+/// The theatres of volunteers: the areas they are responsible for, and the units that are stationed there.
+namespace engine.world
+
+@derive(Copy, Eq)
+pub struct StationedUnitRow { pub theatre: u64, pub ordinal: u32, pub unit: u64 }
+
+/// The lists of a walk over them. Without `areas_active` only the units are read.
+pub struct StationedStorage {
+    pub areas_active: bool
+    pub areas: Vec<engine.parts.ControllerAreaRow>
+    /// The provinces of the areas, one area behind the other.
+    pub area_provinces: Vec<u32>
+    pub units: Vec<StationedUnitRow>
+}
+pub fn StationedStorage.new(areas_active: bool) -> StationedStorage { StationedStorage { areas_active, areas: [], area_provinces: [], units: [] } }
+
+@derive(Eq)
+pub struct StationedWalk { pub areas: engine.memory.Outcome, pub units: engine.memory.Outcome, pub provinces_len: u64, pub required_provinces: u64 }
+
+/// Reads the areas and the units, in place of what was there. A fault in one does not hide the other.
+pub fn Theatre.walk_stationed_buffers(game_state: u64, mut buffers: StationedStorage) -> StationedWalk needs { engine.memory.Game } {
+    buffers.areas.clear()
+    buffers.area_provinces.clear()
+    buffers.units.clear()
+    let area_failure: Option<str> = .None
+    let unit_failure: Option<str> = .None
+    let walked = try walk_stationed(game_state, mut buffers, mut area_failure, mut unit_failure)
+    if walked is .Err(refusal) {
+        area_failure = .Some(refusal.why.clone())
+        unit_failure = .Some(refusal.why.clone())
+    }
+    if area_failure.is_some() { buffers.area_provinces.clear() }
+    let provinces = buffers.area_provinces.len()
+    StationedWalk { areas: end_of(area_failure, mut buffers.areas), units: end_of(unit_failure, mut buffers.units), provinces_len: provinces, required_provinces: provinces }
+}
+priv fn walk_stationed(game_state: u64, mut buffers: StationedStorage, mut area_failure: Option<str>, mut unit_failure: Option<str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = site(Theatre.VTABLE_RVA, NO_TABLE)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let theatres = theatre_list(country.pointer, engine.country.Country.THEATRES.offset)?
+        for ordinal in 0..theatres.count {
+            let theatre = theatre_pointer(theatres, ordinal)?
+            let id = theatre_handle(theatre)?
+            let volunteers = engine.memory.Object<Theatre> { address: theatre }.expect(Theatre.VOLUNTEERS_THEATRE, NO_THEATRE_FIELD)?
+            if volunteers <= 0 { continue }
+            if buffers.areas_active && area_failure.is_none() {
+                let read = try push_areas(theatre, id, mut buffers.areas, mut buffers.area_provinces)
+                if read is .Err(refusal) { area_failure = .Some(refusal.why.clone()) }
+            }
+            if unit_failure.is_none() {
+                let read = try push_stationed_units(theatre, id, mut buffers.units)
+                if read is .Err(refusal) { unit_failure = .Some(refusal.why.clone()) }
+            }
+        }
+    }
+}
+
+priv fn push_areas(theatre: u64, id: u64, mut areas: Vec<engine.parts.ControllerAreaRow>, mut provinces: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = theatre_list(theatre, Theatre.CONTROLLER_AREAS.offset)?
+    let members: Vec<u64> = []
+    for ordinal in 0..list.count {
+        let area = engine.memory.Object<engine.parts.ControllerArea> { address: target(engine.memory.read<u64>(list.element(ordinal, 8) ?? 0), "theatre controller area pointer unreadable or null")? }
+        let expected = site(engine.parts.ControllerArea.VTABLE_RVA, NO_TABLE)?
+        if engine.memory.read<u64>(area.address) != .Some(expected) { fail engine.memory.Refused { why: "theatre controller area vtable mismatch" } }
+        let first = area.expect(engine.parts.ControllerArea.REPRESENTATIVE_PROVINCE, NO_THEATRE_FIELD)?
+        let representative: Option<u32> = if first == 0 { .None } else { .Some(theatre_province(first)?) }
+        let member_list = some(engine.memory.List.read(area.address.wrapping_add(engine.parts.ControllerArea.PROVINCE_DATA.offset), 8), "controller area province vector unreadable or invalid")?
+        let provinces_start = provinces.len()
+        members.clear()
+        let is_read = push_pointers(member_list, mut members)
+        let records = engine.memory.gather(members.clone(), IDENTITY_SHAPE)
+        for i in 0..records.len() {
+            if members[i] == 0 { fail engine.memory.Refused { why: "controller area province pointer unreadable or null" } }
+            if !records.is_whole(i) { fail engine.memory.Refused { why: "controller area province fields unreadable" } }
+            provinces.push(theatre_province_of(records, i)?)
+        }
+        if !is_read { fail engine.memory.Refused { why: "controller area province pointer unreadable or null" } }
+        areas.push(engine.parts.ControllerAreaRow { theatre: id, ordinal, representative, provinces_start, provinces_len: member_list.count.to_u64() })
+    }
+}
+priv fn theatre_province(address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(Province.VTABLE_RVA, NO_TABLE)?
+    if engine.memory.read<u64>(address) != .Some(expected) { fail engine.memory.Refused { why: "theatre province vtable mismatch" } }
+    let id = engine.memory.Object<Province> { address }.expect(Province.ID, NO_THEATRE_FIELD)?
+    if id == 0 { fail engine.memory.Refused { why: "theatre province id is zero" } }
+    id
+}
+priv fn theatre_province_of(records: engine.memory.Gathered<Province>, at: u64) -> u32 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let expected = site(Province.VTABLE_RVA, NO_TABLE)?
+    if records.get(at, Province.TABLE) != .Some(expected) { fail engine.memory.Refused { why: "theatre province vtable mismatch" } }
+    let id = records.get(at, Province.ID) ?? 0
+    if id == 0 { fail engine.memory.Refused { why: "theatre province id is zero" } }
+    id
+}
+
+priv const STATIONED_UNIT_SHAPE: engine.memory.Shape<engine.army.Unit> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 8 }, engine.army.Unit.HANDLE.part()])
+
+priv fn push_stationed_units(theatre: u64, id: u64, mut units: Vec<StationedUnitRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = theatre_list(theatre, Theatre.STATIONED_UNITS.offset)?
+    let army = exe.sites.at(engine.army.Army.VTABLE_RVA)
+    let task_force = exe.sites.at(engine.ship.TaskForce.VTABLE_RVA)
+    let pointers: Vec<u64> = []
+    let is_read = push_pointers(list, mut pointers)
+    let records = engine.memory.gather(move pointers, STATIONED_UNIT_SHAPE)
+    let table: engine.memory.Field<engine.army.Unit, u64> = engine.memory.Field { offset: 0 }
+    for i in 0..records.len() {
+        if records.object(i).address == 0 { fail engine.memory.Refused { why: "stationed unit pointer unreadable or null" } }
+        let own = records.read(i, table)
+        if own.is_none() || (own != army && own != task_force) { fail engine.memory.Refused { why: "stationed unit is neither a division nor a task force" } }
+        let unit = some(records.read(i, engine.army.Unit.HANDLE), NO_THEATRE_FIELD)?
+        if unit == 0 { fail engine.memory.Refused { why: "stationed unit has a null reference handle" } }
+        units.push(StationedUnitRow { theatre: id, ordinal: i.to_u32(), unit })
+    }
+    if !is_read { fail engine.memory.Refused { why: "stationed unit pointer unreadable or null" } }
+}

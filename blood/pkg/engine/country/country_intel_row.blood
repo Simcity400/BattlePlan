@@ -1,7 +1,23 @@
 namespace engine.country
 
-pub const CountryIntelRow.NAVY: engine.memory.Field<CountryIntelRow, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
-pub const CountryIntelRow.STRIDE: u64 = 0x20
-
+/// What one country knows of another, in four amounts. `target_index` is the other country's place in the game's list.
 @derive(Copy, Eq)
 pub struct CountryIntelRow { pub owner_country: u32, pub target_index: u32, pub army: i64, pub air: i64, pub civilian: i64, pub navy: i64 }
+
+pub const CountryIntelRow.STRIDE: u64 = 0x20
+pub const CountryIntelRow.CIVILIAN: engine.memory.Field<CountryIntelRow, i64> = engine.memory.Field { offset: 0x00 }
+pub const CountryIntelRow.ARMY: engine.memory.Field<CountryIntelRow, i64> = engine.memory.Field { offset: 0x08 }
+pub const CountryIntelRow.NAVY: engine.memory.Field<CountryIntelRow, i64> = engine.memory.Field { offset: 0x10 }
+pub const CountryIntelRow.AIR: engine.memory.Field<CountryIntelRow, i64> = engine.memory.Field { offset: 0x18 }
+
+pub fn CountryIntelRow.from_bytes(owner_country: u32, target_index: u32, bytes: [u8]) -> CountryIntelRow {
+    CountryIntelRow {
+        owner_country
+        target_index
+        army: std.bytes.load_u64_le(bytes, CountryIntelRow.ARMY.offset).to_i64()
+        air: std.bytes.load_u64_le(bytes, CountryIntelRow.AIR.offset).to_i64()
+        civilian: std.bytes.load_u64_le(bytes, CountryIntelRow.CIVILIAN.offset).to_i64()
+        navy: std.bytes.load_u64_le(bytes, CountryIntelRow.NAVY.offset).to_i64()
+    }
+}
+pub fn CountryIntelRow.is_zero(row: CountryIntelRow) -> bool { row.army == 0 && row.air == 0 && row.civilian == 0 && row.navy == 0 }

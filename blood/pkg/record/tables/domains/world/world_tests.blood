@@ -1,0 +1,13 @@
+/// The trees beside a balance of power, and the names of players.
+namespace record.tables.domains.world
+
+test "the two trees of a balance of power are there together or not at all" {
+    let row: PowerBalanceModifierBreakdownRow = record.rows.Row.blank(uint.U128.ZERO)
+    record.rows.check_rows([row.clone()])?
+    row.daily = [game.values.modifier_breakdown.Node { children: 0, value: 1, name: [] }]
+    assert (try record.rows.check_rows([row.clone()])).is_err()
+    row.weekly = row.daily.clone()
+    record.rows.check_rows([row.clone()])?
+    row.weekly[0].children = 1
+    assert (try record.rows.check_rows([row])).is_err()
+}

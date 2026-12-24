@@ -1,0 +1,292 @@
+namespace engine.air
+
+priv const BASE_MANAGER: u64 = 0x40_0000
+priv const STATE_BASE: u64 = 0x41_0000
+priv const SHIP_BASE: u64 = 0x42_0000
+priv const HOME_STATE: u64 = 0x43_0000
+priv const HOME_PROVINCE: u64 = 0x44_0000
+priv const ROOMS: [u64; 2] = [0x45_0000, 0x46_0000]
+priv const ROOM_POOLS: [u64; 2] = [0x47_0000, 0x48_0000]
+priv const ROOM_WINGS: [u64; 2] = [0x49_0000, 0x4a_0000]
+priv const ROOM_SLOTS: u64 = 0x4b_0000
+priv const ROOM_LIST: u64 = 0x4c_0000
+priv const POOL_WINGS: u64 = 0x4d_0000
+priv const STATE_BASE_ID: u64 = (7u64 << 32) | 65
+priv const SHIP_BASE_ID: u64 = (9u64 << 32) | 65
+priv const ROOM_WING_IDS: [u64; 2] = [(11u64 << 32) | 69, std.u64.MAX]
+
+/// A base in state 1 and one on a ship.
+priv fn base_game() -> Made {
+    let made = Made.new()
+    made.countries(3, 7)
+    // Number 5 stands for the first country, 9 for the second, the rest for nobody.
+    for i in 3..10u64 { made.u32(GAME + 0x4000 + i * 4, if i == 5 { 1 } else if i == 9 { 2 } else { 0 }) }
+    made.u32(country_at(1) + engine.country.Country.ID.offset, 5)
+    made.u32(country_at(2) + engine.country.Country.ID.offset, 9)
+    made.u64(GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, BASE_MANAGER)
+    made.zeros(BASE_MANAGER, 0x100)
+    made.table(BASE_MANAGER, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.list(BASE_MANAGER + engine.parts.StrategicAirManager.STATE_AIR_BASES.offset, BASE_MANAGER + 0x1000, 2)
+    made.u64(BASE_MANAGER + 0x1000, 0)
+    made.u64(BASE_MANAGER + 0x1008, STATE_BASE)
+    made.list(BASE_MANAGER + engine.parts.StrategicAirManager.STATELESS_AIR_BASES.offset, BASE_MANAGER + 0x2000, 1)
+    made.u64(BASE_MANAGER + 0x2000, SHIP_BASE)
+    for (base, id) in [(STATE_BASE, STATE_BASE_ID), (SHIP_BASE, SHIP_BASE_ID)] {
+        made.zeros(base, 0x90)
+        made.table(base, engine.parts.AirBase.VTABLE_RVA)
+        made.u64(base + engine.parts.AirBase.HANDLE.offset, id)
+    }
+    made.u64(STATE_BASE + engine.parts.AirBase.STATE.offset, HOME_STATE)
+    made.u64(STATE_BASE + engine.parts.AirBase.PROVINCE.offset, HOME_PROVINCE)
+    made.i32(STATE_BASE + engine.parts.AirBase.CAPACITY.offset, 1200)
+    made.table(HOME_STATE, engine.world.State.VTABLE_RVA)
+    made.u32(HOME_STATE + engine.world.State.ID.offset, 1)
+    made.table(HOME_PROVINCE, engine.world.Province.VTABLE_RVA)
+    made.u32(HOME_PROVINCE + engine.world.Province.ID.offset, 14)
+    made.u64(HOME_PROVINCE + engine.world.Province.STATE.offset, HOME_STATE)
+    made.u64(SHIP_BASE + engine.parts.AirBase.HOST_REFERENCE.offset, (123u64 << 32) | 51)
+    made.i32(SHIP_BASE + engine.parts.AirBase.CAPACITY.offset, -17)
+    made.i32(SHIP_BASE + engine.parts.AirBase.KIND.offset, 1)
+    made
+}
+priv fn bases_of(made: Made) -> Vec<AirBaseRow> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<AirBaseRow> = []
+        AirBase.walk(GAME, mut rows)?
+        rows
+    }
+}
+
+test "bases of states and of ships keep their fields, and a state without one is passed over" {
+    assert bases_of(base_game())? == [
+        AirBaseRow { id: STATE_BASE_ID, state: .Some(1), province: .Some(14), host: 0, capacity: 1200, kind: 0 }
+        AirBaseRow { id: SHIP_BASE_ID, state: .None, province: .None, host: (123u64 << 32) | 51, capacity: -17, kind: 1 }
+    ]
+}
+
+test "a base that does not fit its list refuses them all" {
+    for (address, value, width, words) in [
+        (BASE_MANAGER + 0x2000, 0u64, 8u64, "stateless air base roster contains null base")
+        (HOME_STATE + engine.world.State.ID.offset, 3, 4, "air base state differs from roster slot")
+        (HOME_PROVINCE + engine.world.Province.STATE.offset, 0, 8, "air base province belongs to another state")
+    ] {
+        let made = base_game()
+        made.word(address, value, width)
+        assert why(try bases_of(made)) == words
+    }
+}
+
+/// Room for planes at the base: that of nobody in slot 0 with two wings, and that of number 9 in slot 2 with none.
+fn Made.rooms(mut made: Made, base: u64) {
+    made.list(base + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, ROOM_SLOTS, 4)
+    made.zeros(ROOM_SLOTS, 32)
+    made.u64(ROOM_SLOTS, ROOMS[0])
+    made.u64(ROOM_SLOTS + 16, ROOMS[1])
+    for (i, country) in [(0u64, 0u32), (1, 9)] {
+        let room = ROOMS[i]
+        made.zeros(room, engine.parts.CountryAirContainer.SIZE)
+        made.table(room, engine.parts.CountryAirContainer.VTABLE_RVA)
+        made.u32(room + engine.parts.CountryAirContainer.COUNTRY.offset, country)
+        made.list(room + engine.parts.CountryAirContainer.POOLS.offset, room + 0x1000, 1)
+        made.u64(room + 0x1000, ROOM_POOLS[i])
+        made.zeros(ROOM_POOLS[i], 0x48)
+        made.table(ROOM_POOLS[i], engine.parts.AirWingPool.VTABLE_RVA)
+    }
+    made.list(ROOM_POOLS[0] + engine.parts.AirWingPool.WINGS.offset, POOL_WINGS, 2)
+    for i in 0..2u64 {
+        made.u64(POOL_WINGS + i * 8, ROOM_WINGS[i])
+        made.table(ROOM_WINGS[i], engine.parts.AirWing.VTABLE_RVA)
+        made.zeros(ROOM_WINGS[i] + 8, 0x38)
+        made.table(ROOM_WINGS[i] + engine.parts.AirWing.SECONDARY.offset, engine.parts.AirWing.SECONDARY_VTABLE_RVA)
+        made.u64(ROOM_WINGS[i] + engine.parts.AirWing.REFERENCE_TYPE.offset, ROOM_WING_IDS[i])
+        made.u64(ROOM_WINGS[i] + engine.parts.AirWing.POOL.offset, ROOM_POOLS[0])
+    }
+}
+priv fn room_game() -> Made {
+    let made = base_game()
+    made.rooms(STATE_BASE)
+    made
+}
+priv fn registered_with<R: RegistrationReuse>(made: Made, is_dense: bool, mut reuse: R) -> (RegistrationWalk, RegistrationBuffers) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let buffers = RegistrationBuffers {}
+        let walk = AirBase.walk_registrations_planned(GAME, mut buffers, SlotMode { dense: is_dense }, mut reuse)
+        (walk, buffers)
+    }
+}
+priv fn registered(made: Made, is_dense: bool) -> (RegistrationWalk, RegistrationBuffers) {
+    let none = NoReuse {}
+    registered_with(made, is_dense, mut none)
+}
+
+test "planes at a base come by slot, nobody's too, and room without planes stays" {
+    let (walk, found) = registered(room_game(), false)
+    assert walk.outcome == engine.memory.Outcome.Rows(2) && found.wings == [ROOM_WING_IDS[0], ROOM_WING_IDS[1]]
+    assert found.registrations == [
+        RegistrationRow { base: STATE_BASE_ID, slot: 0, capacity_raw: 0, wings_start: 0, wings_len: 2 }
+        RegistrationRow { base: STATE_BASE_ID, slot: 2, capacity_raw: 0, wings_start: 2, wings_len: 0 }
+    ]
+}
+
+test "room that is not sound refuses them all" {
+    let country = engine.parts.CountryAirContainer.COUNTRY.offset
+    let pool = engine.parts.AirWing.POOL.offset
+    for (address, value, width, words) in [
+        (ROOMS[0], 0x1234u64, 8u64, "air base or linked object vtable mismatch"), (ROOMS[0] + 0x1000, 0, 8, "air container pool pointer unreadable or null")
+        (POOL_WINGS, 0, 8, "air pool wing pointer unreadable or null"), (ROOM_WINGS[0] + engine.parts.AirWing.REFERENCE_TYPE.offset, 0, 8, "registered air wing has a null reference handle")
+        (ROOM_WINGS[0] + engine.parts.AirWing.SECONDARY.offset, 0x1234, 8, "air pool wing vtable mismatch")
+        (ROOM_WINGS[0] + pool, ROOM_POOLS[1], 8, "registered air wing backlink differs from containing pool"), (ROOM_WINGS[1] + pool, 0, 8, "registered air wing backlink differs from containing pool")
+        (ROOMS[1] + country, 5, 4, "air base container country differs from its slot"), (ROOMS[0] + country, 5, 4, "air base container at the reserved slot is linked to a country slot")
+        (ROOM_POOLS[0] + engine.parts.AirWingPool.WINGS.offset + 12, 9, 4, "air pool wing vector unreadable or invalid")
+    ] {
+        let made = room_game()
+        made.word(address, value, width)
+        let (walk, found) = registered(made, false)
+        assert walk.outcome == engine.memory.Outcome.Unavailable(words.clone()) && found.wings.len() == 0
+    }
+}
+
+test "nobody's room may name a number that is linked to nobody" {
+    let made = room_game()
+    made.u32(ROOMS[0] + engine.parts.CountryAirContainer.COUNTRY.offset, 7)
+    made.i64(ROOMS[0] + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, 100_000)
+    let (walk, found) = registered(made, false)
+    assert walk.outcome == engine.memory.Outcome.Rows(2) && found.registrations[0].slot == 0 && found.registrations[0].capacity_raw == 100_000
+    made.u32(GAME + 0x4000 + 7 * 4, 4)
+    assert registered(made, false).0.outcome == engine.memory.Outcome.Unavailable("country link unreadable or outside country table")
+    made.list(STATE_BASE + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, ROOM_SLOTS, 0)
+    assert registered(made, false).0.outcome == engine.memory.Outcome.Rows(0)
+}
+
+// ---- the short list of a base
+
+priv const MANY: u32 = 129
+priv const OCCUPIED: [u32; 3] = [1, 70, 128]
+priv fn room_of(i: u64) -> u64 { 0x4e_0000 + i * 0x1000 }
+/// One base on a ship with room for 129 countries, of which three have planes. `listed` is its short list.
+priv fn sparse_game(listed: [u64]) -> Made {
+    let made = Made.new()
+    made.countries(MANY, 0)
+    made.u64(GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, BASE_MANAGER)
+    made.zeros(BASE_MANAGER, 0x100)
+    made.table(BASE_MANAGER, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.list(BASE_MANAGER + engine.parts.StrategicAirManager.STATELESS_AIR_BASES.offset, BASE_MANAGER + 0x2000, 1)
+    made.u64(BASE_MANAGER + 0x2000, SHIP_BASE)
+    made.zeros(SHIP_BASE, 0x90)
+    made.table(SHIP_BASE, engine.parts.AirBase.VTABLE_RVA)
+    made.u64(SHIP_BASE + engine.parts.AirBase.HANDLE.offset, SHIP_BASE_ID)
+    made.list(SHIP_BASE + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, ROOM_SLOTS, MANY)
+    made.zeros(ROOM_SLOTS, (MANY.to_u64() + 1) * 8)
+    made.list(SHIP_BASE + engine.parts.AirBase.REGISTERED_CONTAINERS.offset, ROOM_LIST, listed.len().to_u32())
+    made.zeros(ROOM_LIST, (MANY.to_u64() + 1) * 8)
+    for i in 0..listed.len() { made.u64(ROOM_LIST + i * 8, room_of(listed[i])) }
+    for i in 0..3u64 {
+        made.zeros(room_of(i), engine.parts.CountryAirContainer.SIZE)
+        made.table(room_of(i), engine.parts.CountryAirContainer.VTABLE_RVA)
+        made.u32(room_of(i) + engine.parts.CountryAirContainer.COUNTRY.offset, OCCUPIED[i])
+        made.i64(room_of(i) + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, OCCUPIED[i].to_i64())
+        made.u64(ROOM_SLOTS + OCCUPIED[i].to_u64() * 8, room_of(i))
+    }
+    made
+}
+
+test "the short list of a base saves looking at every slot" {
+    let made = sparse_game([2, 0, 1])
+    let (walk, found) = registered(made, true)
+    assert walk.outcome == engine.memory.Outcome.Rows(3) && walk.dense_bases == 1
+    assert found.registrations == registered(made, false).1.registrations && found.registrations[1].slot == 70
+    // Nobody looks at the slots in between.
+    made.forget(ROOM_SLOTS + 50 * 8)
+    assert registered(made, true).0.outcome == engine.memory.Outcome.Rows(3) && registered(made, false).0.outcome is .Unavailable(_)
+    let (empty, _) = registered(sparse_game([]), true)
+    assert empty.dense_bases == 1 && empty.outcome == engine.memory.Outcome.Rows(0)
+}
+
+test "a short list that disagrees with the slots is left, and the answer is that of the slots" {
+    let twice = sparse_game([0, 0, 2])
+    let longer = sparse_game([0, 1, 2])
+    longer.list(SHIP_BASE + engine.parts.AirBase.REGISTERED_CONTAINERS.offset, ROOM_LIST, MANY + 1)
+    let stale = sparse_game([0, 1, 2])
+    stale.u64(ROOM_SLOTS + 70 * 8, 0)
+    stale.u64(ROOM_SLOTS + 71 * 8, room_of(1))
+    let shorter = sparse_game([0, 1, 2])
+    shorter.list(SHIP_BASE + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, ROOM_SLOTS, 100)
+    let expected: [engine.memory.Outcome; 4] = [.Rows(3), .Rows(3), .Unavailable("air base container country differs from its slot"), .Rows(2)]
+    let games = [twice, longer, stale, shorter]
+    for i in 0..4u64 {
+        let (by_list, listed) = registered(games[i], true)
+        let (by_slot, all) = registered(games[i], false)
+        assert by_list.dense_bases == 0 && by_list.outcome == expected[i] && by_slot.outcome == expected[i] && listed.registrations == all.registrations
+    }
+}
+
+// ---- bases that are taken over
+
+/// Keeps every base as it was read.
+priv struct Keep { bases: Map<u64, HeldBase> = Map.new(), open: u64 = 0, countries: Vec<u32> = [], reused: Vec<u64> = [] }
+impl RegistrationReuse for Keep {
+    fn previous(own: Keep, handle: u64, _pointer: u64) -> Option<view HeldBase> { own.bases.get_view(handle) }
+    fn is_trusted(_own: Keep, _handle: u64, _pointer: u64) -> bool { false }
+    fn reused(mut own: Keep, handle: u64, _pointer: u64) { own.reused.push(handle) }
+    fn begin(mut own: Keep, handle: u64, _pointer: u64) {
+        own.open = handle
+        own.countries.clear()
+    }
+    fn container(mut own: Keep, country: u32) { own.countries.push(country) }
+    fn walked(mut own: Keep, move output: WalkedBase) {
+        let countries = std.mem.replace(mut own.countries, [])
+        own.bases.insert(own.open, HeldBase { output: move output, countries: move countries })
+    }
+}
+
+test "a base that stands as it did is taken over, and one that does not is read" {
+    let made = room_game()
+    let keep = Keep {}
+    let (first, rows) = registered_with(made, false, mut keep)
+    assert first.reused_bases == 0
+    let (again, same) = registered_with(made, false, mut keep)
+    // Only the state's base: one on a ship is read each time.
+    assert again.reused_bases == 1 && again.outcome == first.outcome && same.registrations == rows.registrations && same.wings == rows.wings
+    // Number 9 stands for another country now, so its room must be looked at again, and is refused.
+    let moved = Made { bytes: made.bytes.clone() }
+    moved.u32(GAME + 0x4000 + 9 * 4, 1)
+    let (changed, _) = registered_with(moved, false, mut keep)
+    assert changed.outcome is .Unavailable(_) && changed.outcome == registered(moved, false).0.outcome
+    let other = Keep {}
+    let _ = registered_with(made, false, mut other)
+    assert registered_with(made, true, mut other).0.reused_bases == 0
+}
+
+// ---- what a page of a state's base asks
+
+test "the countries at a state's base come in the game's order" {
+    let made = room_game()
+    made.list(STATE_BASE + engine.parts.AirBase.REGISTERED_CONTAINERS.offset, ROOM_LIST, 3)
+    for (i, room) in [(0u64, 1u64), (1, 0), (2, 1)] { made.u64(ROOM_LIST + i * 8, ROOMS[room]) }
+    let source = AirBaseRow { id: STATE_BASE_ID, state: .Some(1), province: .Some(14), host: 0, capacity: 0, kind: 0 }
+    let image = made.image()
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(GAME)?
+        let resolved = Resolved.new()
+        let order: Vec<CountryOccurrence> = []
+        AirBase.state_country_order(STATE_BASE, source, countries, mut resolved, mut order)?
+        assert order == [CountryOccurrence { country: 9, slot: 2 }, CountryOccurrence { country: 0, slot: 0 }, CountryOccurrence { country: 9, slot: 2 }]
+        assert AirBase.verify_country_occurrences(countries, mut resolved, order)
+        let other = [CountryOccurrence { country: 9, slot: 1 }]
+        assert !AirBase.verify_country_occurrences(countries, mut resolved, other)
+        assert why(try AirBase.state_country_order(STATE_BASE, AirBaseRow { id: 1, ..source }, countries, mut resolved, mut order)) == "state air-base summary identity mismatch"
+    }
+}
+
+test "the words of a room hold its size and both amounts of fuel" {
+    let first = engine.parts.CountryAirContainer.COUNTRY.offset
+    assert AirBase.CONTAINER_SPAN == 72 && first + 72 == engine.parts.CountryAirContainer.SIZE
+    let made = Made.new()
+    made.zeros(first, 72)
+    made.i64(engine.parts.CountryAirContainer.CAPACITY_RAW.offset, 100_000)
+    made.i64(engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.offset, std.i64.MIN)
+    made.i64(engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset, std.i64.MAX)
+    let image = made.image()
+    let span = image.stretches()[0].bytes.clone()
+    assert AirBase.container_words(span) == (0u32, 100_000i64, ContainerFuel { demand: .Ok(std.i64.MIN), allocated: .Ok(std.i64.MAX) })
+}
