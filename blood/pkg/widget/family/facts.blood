@@ -37,8 +37,13 @@ pub fn Share.of(part: value.Value<value.number.Fixed>, whole: value.Value<value.
     let share = value.format.share_of(part, whole)
     Share { text: value.format.printed_share(share), share }
 }
-pub fn Share.fraction(own: Share) -> Option<f64> { if own.text.look.is_missing() { .None } else { value.format.fraction_of(own.share) } }
-pub fn Share.prints_whole(own: Share) -> bool { !own.text.look.is_missing() && value.format.prints_whole(own.share) }
+/// How long it is in a bar, from 0 to 1. A share that could be written can be drawn.
+pub fn Share.fraction(own: Share) -> Option<f64> { if own.text.look.is_missing() { .None } else if own.share.figure() is .Some(x) { .Some(x.to_f64().clamp(0.0, 1.0)) } else { .None } }
+/// Whether it is written as a plain whole number of percent.
+pub fn Share.prints_whole(own: Share) -> bool {
+    if own.text.look.is_missing() || own.share is .Part { bound: .AtLeast, .. } { return false }
+    if own.share.figure() is .Some(x) { value.format.prints_whole_share(x.numerator(), x.denominator()) } else { false }
+}
 
 /// Moves the letters of a line, for one that stands beside something that moves.
 pub fn shifted(move line: draw.text.Line, dx: f32) -> draw.text.Line {
