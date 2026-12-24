@@ -1,0 +1,262 @@
+/// Raids: where they start, what they are aimed at, and how far they are.
+namespace oracle.state.projects
+
+const NO_RAIDS: str = "save lacks raids root; absence does not certify empty graph"
+/// The raids of each country, by the country's place in the game's list.
+fn saved_raids(pack: content.save.projects.Pack) -> [content.save.projects.RaidCountry] from { pack } fails { record.Invalid } {
+    let .Some(raids) = oracle.there(pack.raids) else { fail oracle.invalid(NO_RAIDS.clone()) }
+    raids.view_of()
+}
+/// Where the raid with this handle stands: its country and its place there.
+fn raid_places(raids: [content.save.projects.RaidCountry]) -> std.BTreeMap<u64, (u64, u64)> {
+    let places: std.BTreeMap<u64, (u64, u64)> = std.BTreeMap.new()
+    for parent in 0..raids.len() { for at in 0..raids[parent].instances.len() { places.insert(raids[parent].instances[at].id, (parent, at)) } }
+    places
+}
+fn end_hour(raid: content.save.projects.Raid) -> Option<i32> fails { record.Invalid } {
+    let .Some(date) = raid.end_date else { return .None }
+    .Some(oracle.told_by_content(try date.engine_hour())?)
+}
+
+fn compare_raid_countries(captured: oracle.Captured, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let expected = saved_raids(pack)?
+    let rows: Vec<record.tables.domains.projects.RaidCountryRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let slot = row.canonical_slot
+        if !seen.insert(slot) { fail oracle.invalid("duplicate raid parent slot") }
+        if slot.to_u64() >= expected.len() {
+            missing(mut report, "RaidCountries", slot, "absent from save")
+            continue
+        }
+        let saved: view content.save.projects.RaidCountry = expected[slot]
+        let label = "RaidCountry $slot"
+        report.equal({ => "$label.country" }, signed_country(row.country, countries)?, oracle.lent(saved.country))
+        report.equal({ => "$label.used_types.len" }, row.used_types.len(), saved.used_types.len())
+        for index in 0..std.num.min(row.used_types.len(), saved.used_types.len()) { compare_word(mut report, "$label.used_types[$index]", tokens, row.used_types[index], saved.used_types[index]) }
+        count += 1
+    }
+    for parent in expected { if !seen.contains(parent.ordinal) { missing(mut report, "RaidCountries", parent.ordinal, "absent from replay") } }
+    report.compared("RaidCountries", count)
+    report.limitation("the eligible-type cache is rebuilt at load and not saved", "RaidCountries.eligible_types")
+}
+
+/// The save has nothing beside the types that the player may start.
+fn check_raid_player(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.projects.RaidPlayerAllowedTypeRow> = captured.frame.complete()?
+    if rows.len() > 1 { report.difference("RaidPlayerAllowedTypes rows", rows.len(), 1u64) }
+    report.limitation("the player raid cache is rebuilt at load and on a player switch and is not saved", "RaidPlayerAllowedTypes")
+}
+
+fn compare_raids(captured: oracle.Captured, pack: content.save.projects.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let expected = saved_raids(pack)?
+    let places = raid_places(expected)
+    let rows: Vec<record.tables.domains.projects.RaidRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let id = handle(row.reference_type, row.id)
+        if !seen.insert(id) { fail oracle.invalid("duplicate raid full reference") }
+        let .Some((parent, at)) = places.get_cloned(id) else {
+            missing(mut report, "Raids", id, "absent from save")
+            continue
+        }
+        let label = "Raid $id"
+        report.equal({ => "$label.parent" }, row.parent_slot, expected[parent].ordinal)
+        report.equal({ => "$label.ordinal" }, row.ordinal.to_u64(), at)
+        compare_raid(row, expected[parent].instances[at], label, countries, tokens, mut report)?
+        count += 1
+    }
+    places.for_each { id, _ => if !seen.contains(id) { missing(mut report, "Raids", id, "absent from replay") } }
+    report.compared("Raids", count)
+    report.limitation("dummy payloads and equipment payloads are outside this field set", "Raids and RaidCountries")
+}
+priv fn compare_raid(row: record.tables.domains.projects.RaidRow, saved: content.save.projects.Raid, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.phase" }, row.phase, saved.phase)
+    report.equal({ => "$label.outcome" }, row.outcome, saved.outcome)
+    if row.show_for.any({ raw => raw.to_i32() <= 0 }) { report.limitation("the save writes no show_for entry without a country; those entries are not compared", "$label.show_for") }
+    let shown: Vec<Vec<u8>> = []
+    for raw in row.show_for { if signed_country(raw.to_i32(), countries)? is .Some(tag) { shown.push(tag.to_owned()) } }
+    if shown != saved.show_for { report.difference("$label.show_for", shown, saved.show_for) }
+    let source = row.source()
+    if source.kind_present > 1 || (source.kind_present != 0) != source.kind.is_some() { fail oracle.invalid("raid source kind payload disagrees with presence") }
+    let start = oracle.there(saved.source)
+    let kind: Option<u32> = if start is .Some(own) { .Some(own.kind) } else { .None }
+    report.equal({ => "$label.source_kind" }, source.kind, kind)
+    if start is .Some(own) { compare_source(source, own, label, countries, tokens, mut report)? } else {
+        report.limitation("absent raid source kind suppresses the whole saved source; province, ship and country raw fields cannot be checked", label.clone())
+    }
+    report.equal({ => "$label.unit" }, row.unit, saved.army ?? 0)
+    report.equal({ => "$label.air_wing" }, row.air_wing, saved.air_wing ?? 0)
+    report.equal({ => "$label.preparation_hours" }, row.preparation_hours, saved.preparation_hours)
+    if row.travelled is .Some(travelled) { report.equal({ => "$label.travelled" }, travelled, oracle.raw(saved.travelled) ?? 0) } else {
+        report.limitation("the recording did not read this raid's travelled distance", "$label.travelled")
+    }
+    let ended = end_hour(saved)?
+    if row.end_hour_recorded() is .Value(hour) { report.equal({ => "$label.end_hour" }, hour, ended) } else { report.limitation("the recording did not read this raid's completion date", "$label.end_hour") }
+    if row.completion_country_recorded() is .Value(completed) {
+        let victim: Option<view Vec<u8>> = if completed is .Some(raw) { signed_country(raw.to_i32(), countries)? } else { .None }
+        report.equal({ => "$label.completion_country" }, victim, oracle.lent(saved.victim_country))
+    } else { report.limitation("the recording did not read this raid's completion country", "$label.completion_country") }
+}
+priv fn compare_source(source: record.tables.domains.projects.RaidSource, saved: content.save.projects.RaidSource, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    if saved.province == .Some(0) { fail oracle.invalid("saved raid source has zero id for nonnull province pointer") }
+    report.equal({ => "$label.source_province" }, source.province, saved.province ?? 0)
+    report.equal({ => "$label.source_ship" }, handle(source.ship_reference_type, source.ship_reference_id), saved.ship ?? 0)
+    report.equal({ => "$label.source_country" }, signed_country(source.country, countries)?, oracle.lent(saved.country))
+    compare_source_building(source, saved, label, tokens, mut report)
+}
+/// The building that a raid starts from. The game saves one that has a place or a country, unless its type stands for none.
+priv fn compare_source_building(source: record.tables.domains.projects.RaidSource, saved: content.save.projects.RaidSource, label: str, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let is_set = false
+    if source.building_location != -1 || source.building_country > 0 {
+        let unselected = try tokens.is_fixed(source.building_type, .Unselected)
+        if unselected is .Err(refused) {
+            report.limitation(refused.why, "$label.source_building_type")
+            return
+        }
+        is_set = unselected is .Ok(is_none) && !is_none
+    }
+    let template = oracle.there(saved.building_template)
+    if is_set != template.is_some() {
+        report.difference("$label.source_building", if is_set { "set" } else { "unset" }, if template is .Some(name) { oracle.shown(name) } else { "absent" })
+        return
+    }
+    let .Some(name) = template else { return }
+    if tokens.word(source.building_type) is .Some(word) { if word != name { report.difference("$label.source_building_type", word, name) } } else {
+        report.limitation("the source building type token is absent from the recorded lexical dictionary", "$label.source_building_type")
+    }
+    report.equal({ => "$label.source_building_location" }, source.building_location.to_i64(), saved.building_location ?? -1)
+}
+
+/// A number of which 0 stands for none.
+priv fn unless_zero(number: u32) -> Option<u32> { if number != 0 { .Some(number) } else { .None } }
+priv fn compare_scope(scope: record.tables.domains.projects.RaidScope, saved: content.save.projects.RaidTarget, label: str, tokens: oracle.Tokens, mut report: oracle.Report) {
+    report.equal({ => "$label.province" }, unless_zero(scope.province), saved.province)
+    report.equal({ => "$label.state" }, unless_zero(scope.state), saved.state)
+    report.equal({ => "$label.leader_province" }, unless_zero(scope.leader_province), saved.leader_province)
+    let leader: Option<u64> = if scope.leader_reference != 0 { .Some(scope.leader_reference) } else { .None }
+    report.equal({ => "$label.leader" }, leader, saved.leader)
+    compare_optional_word(mut report, "$label.building_template", tokens, unless_zero(scope.building_type), oracle.lent(saved.building_template))
+    let location: Option<i64> = if scope.building_type != 0 { .Some(scope.building_location.to_i32().to_i64()) } else { .None }
+    report.equal({ => "$label.building_location" }, location, saved.building_location)
+    if scope.building_type == 0 { return }
+    let is_province = scope.building_flags & game.values.native.province_buildings.PROVINCE_FLAG != 0
+    if saved.building_location is .Some(place) {
+        let is_wrong = if place == -1 { is_province } else { !is_province && scope.building_country > 0 }
+        if is_wrong { report.difference("$label.building_flags", scope.building_flags, "a status the writer saves with location ${oracle.debugged(saved.building_location)} (override ${scope.building_country})") }
+    }
+    report.limitation(
+        "the saved building reference writes a location without saying whether it is a province or a state, so the building location flags are checked only where the writer's branch fixes bit 0 (location -1, or a positive country override); a clear bit 0 with a state location and bit 1 and the other bits are not saved",
+        "$label.building_flags"
+    )
+}
+fn compare_raid_targets(captured: oracle.Captured, pack: content.save.projects.Pack, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let expected = saved_raids(pack)?
+    let places = raid_places(expected)
+    let rows: Vec<record.tables.domains.projects.RaidTargetRow> = captured.frame.complete()?
+    let nowhere = content.save.projects.RaidTarget { province: .None, state: .None, leader_province: .None, building_template: .None, building_location: .None, leader: .None }
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let id = handle(row.reference_type, row.id)
+        if !seen.insert(id) { fail oracle.invalid("duplicate raid target reference") }
+        let .Some((parent, at)) = places.get_cloned(id) else {
+            missing(mut report, "RaidTargets", id, "absent from save")
+            continue
+        }
+        let saved: view content.save.projects.Raid = expected[parent].instances[at]
+        let label = "RaidTarget $id"
+        report.equal({ => "$label.detected" }, row.detected != 0, saved.detected)
+        compare_optional_word(mut report, "$label.type", tokens, unless_zero(row.raid_type), oracle.lent(saved.raid_type))
+        if oracle.there(saved.target) is .Some(target) { compare_scope(row.scope(), target, label, tokens, mut report) } else { compare_scope(row.scope(), nowhere, label, tokens, mut report) }
+        count += 1
+    }
+    places.for_each { id, _ => if !seen.contains(id) { missing(mut report, "RaidTargets", id, "absent from replay") } }
+    report.compared("RaidTargets", count)
+    report.limitation("the building country override and the leader's captor are not saved", "RaidTargets")
+}
+fn compare_raid_cooldowns(captured: oracle.Captured, pack: content.save.projects.Pack, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let expected = saved_raids(pack)?
+    let rows: Vec<record.tables.domains.projects.RaidCooldownRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for row in rows {
+        let key = (row.owner_slot, row.ordinal)
+        let _ = seen.insert(key)
+        if row.owner_slot.to_u64() >= expected.len() || row.ordinal.to_u64() >= expected[row.owner_slot].cooldowns.len() {
+            missing(mut report, "RaidCooldowns", key, "absent from save")
+            continue
+        }
+        let cooldown: view content.save.projects.RaidCooldown = expected[row.owner_slot].cooldowns[row.ordinal]
+        let label = "RaidCooldown ${oracle.debugged(key)}"
+        compare_word(mut report, "$label.type", tokens, row.raid_type, cooldown.raid_type)
+        compare_scope(row.scope(), cooldown.target, label, tokens, mut report)
+        report.equal({ => "$label.days" }, row.days, cooldown.days)
+    }
+    for parent in expected {
+        for ordinal in 0..parent.cooldowns.len() {
+            let key = (parent.ordinal, ordinal.to_u32())
+            if !seen.contains(key) { missing(mut report, "RaidCooldowns", key, "absent from replay") }
+        }
+    }
+    report.compared("RaidCooldowns", seen.len())
+    report.limitation(
+        "the cooldown target is written by the raid-target writer, which saves the province, state, leader and leader_province arms and the building's template and location but not the building's raw country override (saved only as a tag in the location -1 branch) or the leader's captor",
+        "RaidCooldowns.scope.building_country, RaidCooldowns.scope.leader_country"
+    )
+}
+fn compare_target_statuses(captured: oracle.Captured, pack: content.save.projects.Pack, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(expected) = oracle.there(pack.raid_targets) else { fail oracle.invalid("save lacks raids.targets; absence does not certify no targets") }
+    let rows: Vec<record.tables.domains.projects.RaidTargetStatusRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        if !seen.insert(row.ordinal) { fail oracle.invalid("duplicate raid target status ordinal") }
+        if row.ordinal.to_u64() >= expected.len() {
+            missing(mut report, "RaidTargetStatuses", row.ordinal, "absent from save")
+            continue
+        }
+        let saved: view content.save.projects.RaidTargetStatus = expected[row.ordinal]
+        let label = "RaidTargetStatus ${row.ordinal}"
+        report.equal({ => "$label.valid" }, row.valid != 0, saved.valid)
+        compare_scope(row.scope(), saved.target, label, tokens, mut report)
+        if row.detected != saved.detected { report.difference("$label.detected", row.detected, saved.detected) }
+        count += 1
+    }
+    for ordinal in 0..expected.len() { if !seen.contains(ordinal.to_u32()) { missing(mut report, "RaidTargetStatuses", ordinal, "absent from replay") } }
+    report.compared("RaidTargetStatuses", count)
+    report.limitation("the building country override and the leader's captor are not saved", "RaidTargetStatuses")
+}
+
+/// The distances that the game has worked out for raids, against the way through the content's map. The save has none of them.
+fn check_raid_paths(captured: oracle.Captured, graph: Result<(content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry), str>, mut report: oracle.Report) fails { record.Invalid } {
+    let map = oracle.required("verified province graph", graph)?
+    let rows: Vec<record.tables.domains.projects.RaidPathDistanceRow> = captured.frame.complete()?
+    let compared: u64 = 0
+    for row in rows {
+        let recorded: Option<i64> = if row.ok != 0 { .Some(row.distance) } else { .None }
+        let by_land = row.dispatcher == .Land
+        let label = "RaidPathDistance ${if by_land { "Land" } else { "Naval" }} ${row.source}->${row.target}"
+        let path: content.map.province_graph.RaidPath = if by_land { .Land } else { .Naval }
+        let search = try content.map.province_graph.raid_distance(map.0, map.1, row.source, row.target, path)
+        match search {
+            .Ok(distance) => {
+                compared += 1
+                if distance != recorded { report.difference(label, recorded, Found { distance }) }
+            }
+            .Err(refused) => report.limitation("the content raid search cannot decide this dispatcher's pair", "$label: Err(${game.text.quoted(refused.why)})")
+        }
+    }
+    report.compared("RaidPathDistances", compared)
+    report.limitation("the raid path memos are not saved; entries are checked against each dispatcher's content search, not the save", "RaidPathDistances")
+}
+/// What the search found, as Rust writes a result that did not fail.
+priv struct Found { distance: Option<i64> }
+impl oracle.Debug for Found {
+    fn debug(value: Self, mut out: str) {
+        out.push("Ok(")
+        oracle.Debug.debug(value.distance, mut out)
+        out.push(")")
+    }
+}

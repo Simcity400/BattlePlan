@@ -1,0 +1,95 @@
+namespace oracle.state.characters
+
+/// An hour with these tables whole, GER as its only country, number 5, and two words.
+priv fn hour_with(move tables: Vec<record.derive.Held>) -> oracle.Captured fails { record.Invalid } {
+    let frame = record.derive.Frame.empty(8)
+    let germany = record.tables.domains.world.CountryRow {
+        id: 5, canonical_slot: 1, tag: b"GER".to_vec(), political_power_raw: .None, command_power_raw: 0, stability_raw: 0, war_support_raw: 0, convoys_raw: .None
+        peace_conference_participant: 0, manpower_residual: 0, border_land_doctrine_level: .Value(.None)
+    }
+    frame.put(record.derive.Held.of_rows([germany], .Complete, .Some(8))?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 5, canonical_slot: 1 }], .Complete, .Some(8))?)
+    let words = [record.tables.domains.politics.LexicalTokenRow { token: 40, literal: b"GER_man".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 41, literal: b"brave".to_vec() }]
+    frame.put(record.derive.Held.of_rows(words, .Complete, .Some(8))?)
+    for table in move tables { frame.put(move table) }
+    oracle.Captured.of(1, move frame)
+}
+priv fn recorded_character(id: u32, ordinal: u32) -> record.tables.domains.intelligence.CharacterRow {
+    record.tables.domains.intelligence.CharacterRow {
+        id, country: 5, name_token_id: 40, roster: 0, ordinal, name: [], token: b"Hans".to_vec(), template_present: 0, template_tag: 0, template_file: [], template_line: 0, template_generated: 0, gender: 1
+    }
+}
+priv fn saved_character(id: u32, ordinal: u32, move name: Option<Vec<u8>>) -> content.save.characters.Character {
+    content.save.characters.Character {
+        gender: .Some(b"male".to_vec()), portraits: .None, id: character_handle(id), roster: 0, ordinal, token: b"GER_man".to_vec(), template: .None, flags: .None, variables: .None, name
+        country: .Some(b"GER".to_vec()), country_leaders: [], advisors: [], scientist: .None, operative: .None
+    }
+}
+priv fn nobody() -> content.save.characters.Manager { content.save.characters.Manager { characters: std.BTreeMap.new(), unit_leaders: std.BTreeMap.new() } }
+
+test "characters are found by their whole handles" {
+    let captured = hour_with([record.derive.Held.of_rows([recorded_character(1, 0), recorded_character(2, 1)], .Complete, .Some(8))?])?
+    let manager = nobody()
+    manager.characters.insert(character_handle(1), saved_character(1, 0, .Some(b"Hans".to_vec())))
+    manager.characters.insert(character_handle(3), saved_character(3, 1, .Some(b"Otto".to_vec())))
+    let report = oracle.Report.new(.None)
+    let tokens = captured.required_tokens("lexical dictionary")?
+    compare_characters(captured, manager, captured.required_countries()?, tokens, mut report)?
+    assert report.differences == ["character 8589934665 membership: replay true, save false", "character 12884901961 membership: replay false, save true"]
+    assert report.compared_tables.get_cloned("Characters") == .Some(1)
+}
+
+test "characters without a name are gone once the save was loaded" {
+    let captured = hour_with([record.derive.Held.of_rows([recorded_character(1, 0), recorded_character(2, 1)], .Complete, .Some(8))?])?
+    let manager = nobody()
+    manager.characters.insert(character_handle(1), saved_character(1, 1, .Some(b"Hans".to_vec())))
+    manager.characters.insert(character_handle(2), saved_character(2, 0, .None))
+    let pack = content.save.characters.Pack {
+        portraits: std.BTreeMap.new(), manager: .Some(manager), abilities: std.BTreeMap.new(), appointed_advisors: std.BTreeMap.new(), character_status: std.BTreeMap.new()
+        retired_character_status: std.BTreeMap.new()
+    }
+    assert fit_saved_roster(captured, mut pack, false) == .Some(.Written { unloadable: 1 })
+    assert fit_saved_roster(captured, mut pack, true) == .Some(.Loaded { unloadable: 1 })
+    let .Some(left) = pack.manager else { assert false; return }
+    assert left.characters.len() == 1 && left.characters.get_cloned(character_handle(1)) == .Some(saved_character(1, 0, .Some(b"Hans".to_vec())))
+    assert fit_saved_roster(captured, mut pack, true) == .None
+}
+
+test "roles are joined in the order of their signed ideologies" {
+    let role = record.tables.domains.intelligence.CountryLeaderRoleRow { character: 1, ideology: 3, country: 5, current_ideology: .NotRecorded }
+    let rows = [role, record.tables.domains.intelligence.CountryLeaderRoleRow { ideology: -1, ..role }, record.tables.domains.intelligence.CountryLeaderRoleRow { character: 2, ..role }]
+    let places = role_places(rows)
+    assert places.len() == 2 && places.get_cloned(character_handle(1)) == .Some([1, 0]) && places.get_cloned(character_handle(2)) == .Some([2])
+}
+
+test "traits of roles are compared by name and the unknown ones told" {
+    let captured = hour_with([])?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let manager = nobody()
+    let leader = saved_character(1, 0, .Some(b"Hans".to_vec()))
+    leader.country_leaders = [content.save.characters.CountryLeader { ideology: b"fascism".to_vec(), id: .None, traits: [b"brave".to_vec()] }]
+    leader.advisors = [content.save.characters.Advisor { slot: .None, idea: .None, traits: [b"clever".to_vec()] }]
+    manager.characters.insert(character_handle(1), leader)
+    let roles = [record.tables.domains.intelligence.CountryLeaderRoleRow { character: 1, ideology: 7, country: 5, current_ideology: .NotRecorded }]
+    let traits = [
+        record.tables.domains.intelligence.CharacterRoleTraitRow { character: 1, kind: COUNTRY_LEADER, role: 7, tokens: [41], definitions: [9] }
+        record.tables.domains.intelligence.CharacterRoleTraitRow { character: 1, kind: ADVISOR, role: 0, tokens: [41], definitions: [9] }
+    ]
+    let report = oracle.Report.new(.None)
+    compare_role_traits(.Ok(traits), .Ok(roles), manager, tokens, .Err("not read"), mut report)?
+    assert report.differences.is_empty() && report.scalar_checks == 1
+    let told = report.limitations.get_cloned("role traits the recorded lexical dictionary, or for an advisor the content's country-leader traits, cannot name are not compared")
+    assert told == .Some(["CharacterRoleTraits 4294967369/1/0 (content's country-leader traits unavailable: not read)"])
+}
+
+test "code names need a saved operative" {
+    let report = oracle.Report.new(.None)
+    let actual = record.tables.base.NameOperands { kind: 2, order: 3, ordered: 1, programmatic: 0, custom: [], group: [] }
+    let saved: std.BTreeMap<u64, Option<content.save.units.DivisionName>> = std.BTreeMap.new()
+    saved.insert(9, .Some(content.save.units.DivisionName { kind: 2, order: .Some(4), ordered: .None, custom: .None, programmatic: .None }))
+    saved.insert(10, .None)
+    assert !compare_codename("x", actual, saved.get_view(8), mut report) && report.limitations.len() == 1 && report.scalar_checks == 0
+    assert compare_codename("x", actual, saved.get_view(9), mut report) && report.scalar_checks == 4
+    assert compare_codename("y", actual, saved.get_view(10), mut report)
+    assert report.differences == ["x name_order: replay 3, save 4", "y: replay \"present\", save \"absent\""]
+}

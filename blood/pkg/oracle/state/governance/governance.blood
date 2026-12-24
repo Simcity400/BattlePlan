@@ -2,4 +2,290 @@
 namespace oracle.state.governance
 
 /// Group "governance" with one group inside for each table.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("governance") { mut report => try compare_tables(captured, save.governance, mut report) } }
+
+priv fn compare_tables(captured: oracle.Captured, pack: content.save.governance.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    // Each of these is asked by two groups.
+    let parties: Result<Vec<record.tables.domains.politics.PoliticalPartyRow>, record.Invalid> = try captured.frame.complete()
+    let politics: Result<Vec<record.tables.domains.politics.PoliticsRow>, record.Invalid> = try captured.frame.complete()
+    let modifiers: Result<Vec<record.tables.domains.politics.ResearchModifierRow>, record.Invalid> = try captured.frame.complete()
+    let whole = true
+    if !report.attempt("governance PoliticalParties", { mut report => try compare_parties(parties, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance Politics", { mut report => try compare_politics(politics, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance Politics.ruling_party", { mut report => try compare_ruling_party(parties, politics, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance ActiveIdeas", { mut report => try compare_ideas(captured, pack, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("governance TimedIdeas", { mut report => try compare_timed_ideas(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance Focus", { mut report => try compare_focus(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance CompletedFocuses", { mut report => try compare_completed_focuses(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance doctrines", { mut report => try compare_doctrines(captured, pack, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("governance Research", { mut report => try compare_research(captured, modifiers, pack, countries, tokens, mut report) }) { whole = false }
+    let read = try record.derive.kept(modifiers)
+    if read is .Ok(rows) { check_rosters(rows.view_of(), countries, mut report)? }
+    if captured.frame.is_complete(.ResearchInputs) || captured.frame.is_complete(.ResearchAppliedBonuses) {
+        report.limitation(
+            "sliced research inputs and applied-bonus attribution have synthetic reader/codec coverage but no fresh-save oracle validation; rows keep their read hour in SliceReads, and the existing Research comparison covers only its own staggered tables",
+            "ResearchInputs, ResearchAppliedBonuses"
+        )
+    }
+    if !report.attempt("governance DecisionCounts", { mut report => try compare_decision_counts(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance Decisions", { mut report => try compare_decisions(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance DecisionRandomItems", { mut report => try compare_random_items(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance DynamicModifiers", { mut report => try compare_modifiers(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance PreferredTactics", { mut report => try compare_tactics(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance CountryTacticUnlocks", { mut report => try compare_tactic_unlocks(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance TechSharingGroups", { mut report => try compare_sharing_groups(captured, pack, tokens, mut report) }) { whole = false }
+    if !report.attempt("governance TechSharingMembers", { mut report => try compare_sharing_members(captured, pack, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("governance PowerBalances", { mut report => try compare_balances(captured, pack, mut report) }) { whole = false }
+    if !report.attempt("governance PowerBalanceMembers", { mut report => try compare_balance_members(captured, pack, countries, mut report) }) { whole = false }
+    if !report.attempt("governance PowerBalanceOverrides", { mut report => try compare_balance_overrides(captured, pack, mut report) }) { whole = false }
+    if !report.attempt("governance PowerBalanceRanges", { mut report => try check_balance_ranges(captured, mut report) }) { whole = false }
+    report.limitation("saved country tags do not retain raw reference aliases", "governance country references")
+    if !whole { fail oracle.invalid("governance comparisons incomplete; independent results retained") }
+}
+
+/// What the save has of a country. Refuses one that it lacks.
+fn saved_country(pack: content.save.governance.Pack, tag: Vec<u8>) -> view content.save.governance.Country from { pack } fails { record.Invalid } {
+    let .Some(country) = pack.countries.get_view(tag) else { fail oracle.invalid("governance country ${std.text.from_utf8_lossy(tag)} absent from save") }
+    country
+}
+/// The number is one of the game's numbers for a country and not nobody.
+fn is_country(raw: u32) -> bool { raw.to_i32() > 0 }
+fn text_of(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
+/// Compares a recorded text with a saved one, which ends at its first NUL.
+fn compare_literal(mut report: oracle.Report, label: () -> str, actual: [u8], saved: [u8]) {
+    let _ = report.saved_text(label, actual)
+    let text = content.parser.c_string(actual)
+    if text != saved { report.difference(label(), text, saved) }
+}
+
+/// The rows of each country, by its tag and by the place that the game has them in. A country can go by several numbers.
+struct Listed { by_tag: std.BTreeMap<Vec<u8>, std.BTreeMap<u32, u64>> }
+fn Listed.new() -> Listed { Listed { by_tag: std.BTreeMap.new() } }
+/// Refuses a second row for one place, in the words of `why`.
+fn Listed.add(mut listed: Listed, tag: Vec<u8>, ordinal: u32, at: u64, why: str) fails { record.Invalid } {
+    let own = listed.by_tag.remove(tag) ?? std.BTreeMap.new()
+    if own.replace(ordinal, at).is_some() { fail oracle.invalid(why.clone()) }
+    listed.by_tag.insert(tag.clone(), own)
+}
+/// Takes out where the rows of a country stand, in the order of their places. Refuses places that are not 0, 1, 2 and so on.
+fn Listed.take(mut listed: Listed, tag: Vec<u8>) -> Vec<u64> fails { record.Invalid } {
+    let places: Vec<u64> = []
+    let is_dense = true
+    if listed.by_tag.remove(tag) is .Some(own) {
+        own.for_each { ordinal, at =>
+            if ordinal.to_u64() != places.len() { is_dense = false }
+            places.push(at)
+        }
+    }
+    if !is_dense { fail oracle.invalid(GAP.clone()) }
+    places
+}
+const GAP: str = "governance array ordinals are not contiguous from zero"
+
+priv fn compare_parties(read: Result<Vec<record.tables.domains.politics.PoliticalPartyRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let seen: std.BTreeSet<(Vec<u8>, Vec<u8>)> = std.BTreeSet.new()
+    let ids: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let country = saved_country(pack, tag)?
+        let subject = "${oracle.shown(tag)}.party"
+        let token = report.saved_text({ => subject.clone() }, row.token).to_vec()
+        if !seen.insert((tag.to_owned(), token.clone())) || !ids.insert((tag.to_owned(), row.id)) { fail oracle.invalid("duplicate political party key or serialized token") }
+        if oracle.there(country.politics) is .Some(politics) && politics.parties.get_view(token) is .Some(saved) {
+            report.equal({ => "$subject.popularity" }, row.popularity, saved.raw)
+            compare_party(row, token, politics, "$subject.${text_of(token)}", countries, mut report)?
+            count += 1
+        } else { report.difference(subject, token, "missing saved political party") }
+    }
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.politics) is .Some(politics) {
+            politics.parties.for_each { token, _ => if !seen.contains((tag.clone(), token.clone())) { report.difference("${text_of(tag)}.party", "missing captured party", token) } }
+        }
+    }
+    report.compared("PoliticalParties", count)
+    report.limitation("party numeric IDs are lexical identifiers; saves compare their exact tokens and ruling membership, not the numeric registry allocation", "PoliticalParties")
+    report.limitation("the game writes a party's name and long-name keys only when its default flag is clear; a default-named party's stored keys are not save-comparable", "PoliticalParties")
+}
+priv fn compare_party(row: record.tables.domains.politics.PoliticalPartyRow, token: Vec<u8>, politics: content.save.governance.Politics, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let is_ruling = oracle.there(politics.ruling_party) is .Some(ruling) && ruling.view_of() == token.view_of()
+    report.equal({ => "$label.is_ruling" }, row.is_ruling, if is_ruling { 1 } else { 0 })
+    let .Some(owner) = countries.of_number(row.country) else { fail oracle.invalid("political party owner absent from countries") }
+    report.equal({ => "$label.tag" }, row.tag, owner.id)
+    let default: Option<bool> = .None
+    let named = politics.names.get_view(token)
+    if named is .Some(name) { default = name.default }
+    if default is .Some(is_default) { report.equal({ => "$label.default" }, row.name_default, if is_default { 1 } else { 0 }) } else { report.difference("$label.default", row.name_default, "default omitted from save") }
+    if named is .Some(name) && oracle.there(name.keys) is .Some(keys) {
+        compare_literal(mut report, { => "$label.name" }, row.name, keys.0)
+        compare_literal(mut report, { => "$label.long_name" }, row.long_name, keys.1)
+    }
+}
+
+priv fn compare_politics(read: Result<Vec<record.tables.domains.politics.PoliticsRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let country = saved_country(pack, tag)?
+        if !seen.insert(tag.to_owned()) { fail oracle.invalid("duplicate politics country") }
+        let subject = "${oracle.shown(tag)}.politics"
+        let .Some(saved) = oracle.there(country.politics) else {
+            report.difference(subject, "present", "missing save politics")
+            continue
+        }
+        let election: Option<i32> = .None
+        if saved.last_election is .Some(date) { election = .Some(oracle.told_by_content(try date.engine_hour())?) }
+        report.equal({ => "$subject.last_election" }, Option.Some(row.last_election), election)
+        report.equal({ => "$subject.capital" }, Option.Some(row.capital), country.capital)
+        report.equal({ => "$subject.original_capital" }, Option.Some(row.original_capital), country.original_capital)
+        if report.recorded(row.election_interval, "Politics.election_interval", { => subject.clone() }) is .Some(interval) {
+            let recorded: Option<i32> = .Some(interval.to_owned())
+            report.equal({ => "$subject.election_frequency" }, recorded, saved.election_frequency)
+        }
+        if row.has_elections is .Value(has_elections) {
+            let expected: Option<bool> = if saved.elections_allowed is .Some(allowed) && saved.election_frequency is .Some(frequency) { .Some(allowed && frequency > 0) } else { .None }
+            report.equal({ => "$subject.has_elections" }, Option.Some(has_elections), expected)
+        }
+        count += 1
+    }
+    pack.countries.for_each { tag, country => if report.is_canonical(tag) && country.politics.is_some() && !seen.contains(tag) { report.difference("${text_of(tag)}.politics", "missing captured country", "present") } }
+    report.compared("Politics", count)
+}
+
+priv fn compare_ruling_party(parties: Result<Vec<record.tables.domains.politics.PoliticalPartyRow>, record.Invalid>, politics: Result<Vec<record.tables.domains.politics.PoliticsRow>, record.Invalid>, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let party_rows = record.derive.kept(parties)?.view_of()
+    let rows = record.derive.kept(politics)?.view_of()
+    let names: std.BTreeMap<(Vec<u8>, u32), Vec<u8>> = std.BTreeMap.new()
+    for row in party_rows {
+        let tag = countries.required_tag(row.country)?
+        let _ = saved_country(pack, tag)?
+        let token = report.saved_text({ => "${oracle.shown(tag)}.party" }, row.token).to_vec()
+        if names.replace((tag.to_owned(), row.id), token).is_some() { fail oracle.invalid("duplicate political party ID") }
+    }
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let .Some(saved) = oracle.there(saved_country(pack, tag)?.politics) else { continue }
+        let ruling: Option<Vec<u8>> = .None
+        if row.ruling_party is .Some(id) {
+            ruling = names.get_cloned((tag.to_owned(), id))
+            if ruling is .None { fail oracle.invalid("ruling party ID is absent from party table") }
+        }
+        if ruling != saved.ruling_party { report.difference("${oracle.shown(tag)}.politics.ruling_party", ruling, saved.ruling_party) }
+    }
+}
+
+priv fn compare_ideas(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.ActiveIdeaRow> = captured.frame.complete()?
+    let spellings = tokens.spellings()
+    let listed = Listed.new()
+    let words: Vec<Vec<u8>> = Vec.with_capacity(rows.len())
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        let _ = saved_country(pack, tag)?
+        let name = report.saved_text({ => "${oracle.shown(tag)}.ideas" }, rows[at].token)
+        words.push(tokens.respelled(spellings, name, "active idea")?.to_vec())
+        listed.add(tag, rows[at].ordinal, at, "duplicate active-idea ordinal")?
+    }
+    let count: u64 = 0
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.politics) is .Some(saved) {
+            let places = listed.take(tag)?
+            let actual: Vec<Vec<u8>> = [words[at].clone() for at in places]
+            if actual != saved.ideas { report.difference("${text_of(tag)}.ideas.ordered_tokens", actual, saved.ideas) }
+            count += std.num.min(actual.len(), saved.ideas.len())
+        }
+    }
+    if listed.by_tag.len() != 0 { fail oracle.invalid("active ideas have no saved politics container") }
+    report.compared("ActiveIdeas", count)
+}
+priv fn compare_timed_ideas(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.TimedIdeaRow> = captured.frame.complete()?
+    let listed = Listed.new()
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        let _ = saved_country(pack, tag)?
+        let _ = report.saved_text({ => "${oracle.shown(tag)}.timed_idea" }, rows[at].token)
+        listed.add(tag, rows[at].ordinal, at, "duplicate timed-idea ordinal")?
+    }
+    let count: u64 = 0
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let places = listed.take(tag)?
+            let actual: Vec<(Vec<u8>, i32)> = [(content.parser.c_string(rows[at].token).to_vec(), rows[at].days) for at in places]
+            let expected: Vec<(Vec<u8>, i32)> = []
+            if oracle.there(country.politics) is .Some(politics) { for idea in politics.timed_ideas { expected.push((idea.token.clone(), idea.days)) } }
+            if actual != expected { report.difference("${text_of(tag)}.timed_idea.ordered_tokens_and_days", actual, expected) }
+            count += std.num.min(actual.len(), expected.len())
+        }
+    }
+    report.compared("TimedIdeas", count)
+}
+
+/// An optional name of the focus table, which ends at its first NUL in the save.
+priv fn compare_optional_name(mut report: oracle.Report, label: () -> str, actual: Option<Vec<u8>>, saved: Option<Vec<u8>>) {
+    let name: Option<Vec<u8>> = .None
+    if oracle.there(actual) is .Some(own) { name = .Some(report.saved_text(label, own.view_of()).to_vec()) }
+    if name != saved { report.difference(label(), name, saved) }
+}
+priv fn compare_focus(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.FocusRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    // How many countries were compared, and how many of them have no focus at all.
+    let (count, idle) = (0u64, 0u64)
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let country = saved_country(pack, tag)?
+        if !seen.insert(tag.to_owned()) { fail oracle.invalid("duplicate focus country") }
+        let subject = "${oracle.shown(tag)}.focus"
+        let .Some(saved) = oracle.there(country.focus) else {
+            report.difference(subject, "present", "missing saved focus")
+            continue
+        }
+        compare_optional_name(mut report, { => "$subject.tree" }, row.tree, country.focus_tree)
+        compare_optional_name(mut report, { => "$subject.current" }, row.current, saved.current)
+        compare_optional_name(mut report, { => "$subject.continuous" }, row.continuous, saved.continuous)
+        report.equal({ => "$subject.progress" }, row.progress, oracle.raw(saved.progress) ?? 0)
+        report.equal({ => "$subject.paused" }, row.paused == 0, saved.paused == .Some(false))
+        if saved.current.is_none() && saved.continuous.is_none() { idle += 1 }
+        if row.paused > 1 { report.limitation("focus serializer omits every nonzero paused byte; it cannot prove its exact nonzero bits", subject.clone()) }
+        if saved.paused == .Some(true) { report.difference("$subject.paused", "native writer emits false or omits", true) }
+        report.equal({ => "$subject.completed_count" }, row.completed_count.to_i64(), saved.completed.len().to_i64())
+        count += 1
+    }
+    pack.countries.for_each { tag, country => if report.is_canonical(tag) && country.focus.is_some() && !seen.contains(tag) { report.difference("${text_of(tag)}.focus", "missing captured country", "present") } }
+    report.limitation(
+        "the focus writer writes paused only while the native byte is zero, and that write is not nested inside the selected-focus branches; an omitted paused therefore proves a nonzero byte for every country with a focus-progress object, without proving its exact bits",
+        "$count paused comparisons, of which $idle are countries with neither a current nor a continuous focus"
+    )
+    report.compared("Focus.paused", count)
+    report.compared("Focus", count)
+}
+priv fn compare_completed_focuses(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CompletedFocusRow> = captured.frame.complete()?
+    let listed = Listed.new()
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        let _ = saved_country(pack, tag)?
+        let _ = report.saved_text({ => "${oracle.shown(tag)}.focus.completed" }, rows[at].token)
+        listed.add(tag, rows[at].ordinal, at, "duplicate completed-focus ordinal")?
+    }
+    let count: u64 = 0
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.focus) is .Some(saved) {
+            let subject = "${text_of(tag)}.focus"
+            let places = listed.take(tag)?
+            let actual: Vec<Vec<u8>> = [content.parser.c_string(rows[at].token).to_vec() for at in places]
+            let expected: Vec<Vec<u8>> = [focus.token.clone() for focus in saved.completed]
+            if actual != expected { report.difference("$subject.completed.ordered_tokens", actual, expected) }
+            count += std.num.min(actual.len(), expected.len())
+            if saved.completed.any({ focus => focus.originator.is_some() }) { report.limitation("joint focus originators are serialized separately but are outside the captured completed-focus field set", subject) }
+        }
+    }
+    if listed.by_tag.len() != 0 { fail oracle.invalid("completed focuses have no saved focus container") }
+    report.compared("CompletedFocuses", count)
+}

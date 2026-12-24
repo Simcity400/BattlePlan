@@ -10,11 +10,208 @@ pub enum SavedRoster { Written { unloadable: u64 }, Loaded { unloadable: u64 } }
 /// Comes before every comparison, and `note_saved_roster` once there is a report.
 ///
 ///     let roster = oracle.state.characters.fit_saved_roster(captured, mut save.characters, load_hour)
-pub fn fit_saved_roster(captured: oracle.Captured, mut pack: content.save.characters.Pack, load_hour: bool) -> Option<SavedRoster> { sys.missing() }
-pub fn note_saved_roster(mut report: oracle.Report, roster: SavedRoster) { sys.missing() }
+pub fn fit_saved_roster(captured: oracle.Captured, mut pack: content.save.characters.Pack, load_hour: bool) -> Option<SavedRoster> {
+    let nameless = unloadable_of(pack)
+    if nameless.is_empty() { return .None }
+    if !load_hour && has_any(captured, nameless) { return .Some(.Written { unloadable: nameless.len() }) }
+    pack.manager = loaded_manager(pack)
+    .Some(.Loaded { unloadable: nameless.len() })
+}
+priv fn unloadable_of(pack: content.save.characters.Pack) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    if oracle.there(pack.manager) is .Some(manager) { manager.characters.for_each { _, character => if !character.survives_load() { ids.push(character.id) } } }
+    ids
+}
+priv fn loaded_manager(pack: content.save.characters.Pack) -> Option<content.save.characters.Manager> { if oracle.there(pack.manager) is .Some(manager) { .Some(manager.loaded()) } else { .None } }
+/// Whether the hour has one of these characters. Also when it can't say, because its table isn't whole.
+priv fn has_any(captured: oracle.Captured, ids: [u64]) -> bool {
+    let read: Result<Vec<record.tables.domains.intelligence.CharacterRow>, record.Invalid> = try captured.frame.complete()
+    let .Ok(rows) = read else { return true }
+    for id in ids {
+        let at = rows.view_of().partition_point({ row => character_handle(row.id) < id })
+        if at < rows.len() && character_handle(rows[at].id) == id { return true }
+    }
+    false
+}
+pub fn note_saved_roster(mut report: oracle.Report, roster: SavedRoster) {
+    match roster {
+        .Written { unloadable } => report.limitation(
+            "the save holds characters without a name, which loading destroys; the frame holds them, so its memory wrote the save and every saved character is compared",
+            "Characters and every character-keyed table: $unloadable characters"
+        )
+        .Loaded { unloadable } => report.limitation(
+            "the save holds characters without a name, which loading destroys; the frame's memory loaded the save (a load hour, or the frame holds none of them), so they and their roles are not expected and later roster positions close up",
+            "Characters and every character-keyed table: $unloadable characters"
+        )
+    }
+}
 
 /// Groups "characters" (with one inside for each table) and "operative codenames".
-pub fn compare(captured: oracle.Captured, save: content.save.Save, leader_traits: Result<content.military.leader_traits.LeaderTraits, str>, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, leader_traits: Result<content.military.leader_traits.LeaderTraits, str>, mut report: oracle.Report) {
+    // Both groups ask for these two.
+    let operatives: Result<Vec<record.tables.domains.intelligence.CharacterOperativeRow>, record.Invalid> = try captured.frame.complete()
+    let leaders: Result<Vec<record.tables.domains.intelligence.UnitLeaderRow>, record.Invalid> = try captured.frame.complete()
+    let _ = report.attempt("characters") { mut report => try compare_tables(captured, save.characters, leader_traits, operatives, leaders, mut report) }
+    let _ = report.attempt("operative codenames") { mut report => try compare_codenames(save.intel, operatives, leaders, mut report) }
+}
 
-/// The ideologies under which each character leads a country, rising, by the character's whole number.
-pub fn leader_role_keys(captured: oracle.Captured) -> std.BTreeMap<u64, Vec<i32>> fails { record.Invalid } { sys.missing() }
+priv fn compare_tables(captured: oracle.Captured, pack: content.save.characters.Pack, leader_traits: Result<content.military.leader_traits.LeaderTraits, str>, operatives: Result<Vec<record.tables.domains.intelligence.CharacterOperativeRow>, record.Invalid>, leaders: Result<Vec<record.tables.domains.intelligence.UnitLeaderRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let whole = true
+    if oracle.there(pack.manager) is .Some(manager) {
+        // Two groups each ask for the roles of the leaders and for the traits of the roles.
+        let roles: Result<Vec<record.tables.domains.intelligence.CountryLeaderRoleRow>, record.Invalid> = try captured.frame.complete()
+        let traits: Result<Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>, record.Invalid> = try captured.frame.complete()
+        // The commanders of a kind that no save has. Stays nothing when their group did not go through.
+        let unrepresented: Option<std.BTreeSet<u64>> = .None
+        if !report.attempt("Characters", { mut report => try compare_characters(captured, manager, countries, tokens, mut report) }) { whole = false }
+        if !report.attempt("CountryLeaderRoles", { mut report => try compare_country_leader_roles(roles, manager, countries, tokens, mut report) }) { whole = false }
+        if !report.attempt("AdvisorRoles", { mut report => try compare_advisors(captured, traits, manager, countries, tokens, leader_traits, mut report) }) { whole = false }
+        if !report.attempt("UnitLeaders", { mut report => try compare_leaders(leaders, manager, pack.character_status, countries, mut unrepresented, mut report) }) { whole = false }
+        if !report.attempt("UnitLeaderTraits", { mut report => try compare_traits(captured, manager, tokens, unrepresented, mut report) }) { whole = false }
+        if !report.attempt("UnitLeaderTraitExperience", { mut report => try compare_trait_progress(captured, manager, tokens, mut report) }) { whole = false }
+        if !report.attempt("CharacterRoleTraits", { mut report => try compare_role_traits(traits, roles, manager, tokens, leader_traits, mut report) }) { whole = false }
+        if !report.attempt("CharacterOperatives", { mut report => try compare_operatives(operatives, manager, mut report) }) { whole = false }
+    } else if !report.attempt("character manager", { mut _report => .Err(oracle.invalid("save lacks character_manager; character, role and trait comparisons cannot treat missing coverage as an empty roster")) }) { whole = false }
+    if !report.attempt("ActiveAbilities", { mut report => try compare_abilities(captured, pack, countries, mut report) }) { whole = false }
+    report.limitation("saved country tags do not preserve native country-reference aliases; omitted character/ability scope references prove only signed-nonpositive values", "Characters, CountryLeaderRoles, AdvisorRoles, ActiveAbilities")
+    if !whole { fail oracle.invalid("one or more character or ability table comparisons failed; independent results and individual errors are retained") }
+}
+
+/// The game's handle of a thing: its number and its kind.
+fn handle(kind: u32, id: u32) -> u64 { id.to_u64() << 32 | kind.to_u64() }
+fn character_handle(id: u32) -> u64 { handle(game.values.native.character.REFERENCE_TYPE, id) }
+/// The tag behind a number, nothing for one that isn't above 0 with a sign: the game writes no country for it.
+fn country_of(raw: u32, countries: oracle.Countries) -> Option<view Vec<u8>> from { countries } fails { record.Invalid } { if raw.to_i32() <= 0 { .None } else { .Some(countries.required_tag(raw)?) } }
+
+/// Notes that only one side has the row `key` of `table`.
+fn membership<K: oracle.Debug>(mut report: oracle.Report, table: str, key: K, present: bool) { report.difference("$table ${oracle.debugged(key)} membership", present, !present) }
+/// Compares a recorded text with a saved one, which ends at its first NUL. Not `Report.equal_text`, whose note has other words.
+fn compare_text(mut report: oracle.Report, label: () -> str, actual: [u8], expected: [u8]) {
+    let text = content.parser.c_string(actual)
+    if text != expected { report.difference(label(), text, expected) }
+    if text.len() != actual.len() { report.limitation("text serialization stops at the first NUL; captured suffix bytes are not comparable", label()) }
+}
+/// The same for a text that the save leaves out when it is empty.
+fn compare_optional_text(mut report: oracle.Report, label: () -> str, actual: [u8], expected: Option<Vec<u8>>) {
+    let saved = oracle.there(expected)
+    if actual.is_empty() {
+        let nothing: Option<[u8]> = .None
+        if saved.is_some() { report.difference(label(), nothing, saved) }
+        return
+    }
+    if saved is .Some(text) { compare_text(mut report, label, actual, text.view_of()) } else {
+        let recorded: Option<[u8]> = .Some(content.parser.c_string(actual))
+        report.difference(label(), recorded, saved)
+    }
+}
+/// Compares the word that a number stands for.
+fn compare_word(mut report: oracle.Report, label: () -> str, tokens: oracle.Tokens, number: i32, expected: [u8]) {
+    if tokens.word(number.to_u32()) is .Some(word) { compare_text(mut report, label, word.view_of(), expected) } else {
+        report.limitation("lexer literal is not recorded; this field's token spelling is unverified and neither native string slot is substituted", "${label()} (native token $number)")
+    }
+}
+/// The same for the name of a trait.
+fn compare_trait_word(mut report: oracle.Report, label: () -> str, tokens: oracle.Tokens, number: i32, expected: [u8]) {
+    if tokens.word(number.to_u32()) is .Some(word) && word.contains(0) {
+        report.limitation("trait lexer literal contains an interior NUL; the text stream's projection is unproved, so this token spelling is unverified", label())
+    } else { compare_word(mut report, label, tokens, number, expected) }
+}
+
+priv fn compare_characters(captured: oracle.Captured, manager: content.save.characters.Manager, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.CharacterRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let places: std.BTreeSet<(u8, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let id = character_handle(row.id)
+        if !seen.insert(id) || row.roster > 1 || !places.insert((row.roster, row.ordinal)) { fail oracle.invalid("duplicate character identity or invalid native roster position") }
+        let .Some(expected) = manager.characters.get_view(id) else {
+            membership(mut report, "character", id, true)
+            continue
+        }
+        count += 1
+        compare_character(row, expected, "character $id", countries, tokens, mut report)?
+    }
+    manager.characters.for_each { id, _ => if !seen.contains(id) { membership(mut report, "character", id, false) } }
+    report.compared("Characters", count)
+    report.limitation("the captured character name is not serialized; the saved name comes from the captured token field", "Characters.name")
+    report.limitation("the character writer saves only its template's tag; the template's source file and line and generated byte are runtime-only", "Characters.template_file, template_line, template_generated")
+}
+priv fn compare_character(row: record.tables.domains.intelligence.CharacterRow, expected: content.save.characters.Character, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.roster" }, row.roster, expected.roster)
+    report.equal({ => "$label.ordinal" }, row.ordinal, expected.ordinal)
+    report.equal({ => "$label.country" }, country_of(row.country, countries)?, oracle.lent(expected.country))
+    compare_optional_text(mut report, { => "$label.name" }, row.token, expected.name)
+    compare_word(mut report, { => "$label.token" }, tokens, row.name_token_id, expected.token)
+    let gender: str = match row.gender {
+        1 => "male"
+        2 => "female"
+        _ => "undefined"
+    }
+    if oracle.there(expected.gender) is .Some(saved) { compare_text(mut report, { => "$label.gender" }, std.bytes.of_str(gender), saved.view_of()) } else { report.difference("$label.gender", gender, "missing serialized gender") }
+    let is_present = row.template_present != 0
+    if is_present != expected.template.is_some() { report.difference("$label.template presence", is_present, !is_present) } else if oracle.there(expected.template) is .Some(template) {
+        compare_word(mut report, { => "$label.template" }, tokens, row.template_tag.to_i32(), template.view_of())
+    }
+}
+
+/// Which characters are operatives, by the handle of the commander behind them.
+priv fn compare_operatives(read: Result<Vec<record.tables.domains.intelligence.CharacterOperativeRow>, record.Invalid>, manager: content.save.characters.Manager, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let recorded: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for row in rows { recorded.insert(character_handle(row.character), row.reference) }
+    manager.characters.for_each { id, character => report.check({ => "CharacterOperatives $id.reference" }, recorded.remove(id), character.operative) }
+    recorded.for_each { id, _ => membership(mut report, "CharacterOperatives character", id, true) }
+    report.compared("CharacterOperatives", rows.len())
+    report.limitation("the resolved unit leader's category, owner, skill level and trait definitions are not saved with the character", "CharacterOperatives.resolved, category, owner, skill_level, trait_definitions")
+}
+
+priv fn compare_abilities(captured: oracle.Captured, pack: content.save.characters.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.ActiveAbilityRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let owner = countries.required_tag(row.country)?
+        if !seen.insert((owner.to_owned(), row.ordinal)) { fail oracle.invalid("duplicate country ability position") }
+        let key = (owner.to_owned(), row.ordinal)
+        let saved = pack.abilities.get_view(owner)
+        if !(saved is .Some(own) && row.ordinal.to_u64() < own.len()) {
+            membership(mut report, "active ability", key, true)
+            continue
+        }
+        let .Some(abilities) = saved else { continue }
+        count += 1
+        compare_ability(row, abilities[row.ordinal], "active ability ${oracle.debugged(key)}", countries, mut report)?
+    }
+    pack.abilities.for_each { owner, abilities =>
+        if report.is_canonical(owner) {
+            for ordinal in 0..abilities.len() {
+                let key = (owner.clone(), ordinal.to_u32())
+                if !seen.contains(key) { membership(mut report, "active ability", key, false) }
+            }
+        }
+    }
+    report.compared("ActiveAbilities", count)
+    report.limitation("ability division count is initialized and captured for every record, but the country writer omits it when no caster resolves", "ActiveAbilities.division_count")
+    report.limitation(
+        "ability phase, allocation flag, duration, cooldown and target kind are not serialized by the country writer; omitted allocated cost proves only nonpositive raw value",
+        "ActiveAbilities.phase/allocate_cost/duration_hours/cooldown_hours/target_kind"
+    )
+    report.limitation("ability ordinal is a native vector position reused by swap removal; the oracle compares current state, not ability lifetime identity or instantaneous effects", "ActiveAbilities")
+}
+priv fn compare_ability(row: record.tables.domains.intelligence.ActiveAbilityRow, expected: content.save.characters.Ability, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    compare_text(mut report, { => "$label.id" }, row.token, expected.token)
+    let start = oracle.told_by_content(try expected.start_date.engine_hour())?
+    report.equal({ => "$label.start_date" }, row.activation_hour, start)
+    report.equal({ => "$label.country" }, country_of(row.scope_country, countries)?, oracle.lent(expected.country))
+    report.equal({ => "$label.leader" }, row.caster, expected.leader)
+    let led: Option<i32> = if row.caster.is_some() { .Some(row.division_count) } else { .None }
+    report.equal({ => "$label.num_units" }, led, expected.num_units)
+    let area: Option<i32> = if row.strategic_region is .Some(id) { .Some(id.to_i32()) } else { .None }
+    report.equal({ => "$label.strategic_region" }, area, expected.strategic_region)
+    if expected.cost.is_some() { report.scalar(label, "cost", .Some(row.allocated_command_power), oracle.raw(expected.cost)) } else if row.allocated_command_power > 0 {
+        report.difference("$label.cost", row.allocated_command_power, "missing positive serialized cost")
+    }
+}
