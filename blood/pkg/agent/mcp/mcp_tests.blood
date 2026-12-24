@@ -2,7 +2,10 @@ namespace agent.mcp
 
 /// Answers every tool with what it was asked.
 priv layer Asked: Executor {
-    fn execute(request: agent.request.Request, _call: Call) -> agent.Reply { agent.Reply.ok(request.wire()) }
+    fn execute(request: agent.request.Request, call: Call) -> agent.Reply {
+        assert !call.while_wanted({ cancel => cancel.is_set() })
+        agent.Reply.ok(request.wire())
+    }
     fn finish() {}
 }
 /// A client that says its next line only when the last one was answered, or after ten seconds.

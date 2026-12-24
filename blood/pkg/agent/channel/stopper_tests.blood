@@ -152,3 +152,16 @@ test "a question of our own ends with its stopper, also before it is asked" {
         assert ended? == ("no answer: true", true)
     }
 }
+
+test "somebody else may end a call" {
+    let ((updates, back), checks) = (sys.threads.line<Update>(0), std.sync.Channel.unbounded<bool>())
+    let call = Call { request: .Null, at: 0, cancel: Shared.new(Cancel.new()), cancellable: false, back, checks: checks.with_receiver { checks => checks.share() } }
+    let (other, before) = (call.canceller(), call.is_cancelled())
+    set(other)
+    other.release()
+    let after = call.is_cancelled()
+    call.leave()
+    updates.close()
+    checks.release()
+    assert !before && after
+}

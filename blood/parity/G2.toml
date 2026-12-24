@@ -25,7 +25,7 @@ what = "versions, their order, feeds right, broken and cut at every byte, signat
 [[case]]
 kind = "run"
 part = "talk"
-what = "MCP over standard input; the channel between processes with each program serving the other, who may open it, how much a caller gives away, callers that send rubbish, 268 MB in one answer, taking a request back; more waits than threads; the name of a session's pipe; session folders held by the other program"
+what = "MCP over standard input, also one tool after the other; the channel between processes with each program serving the other, who may open it, how much a caller gives away, callers that send rubbish, 268 MB in one answer, several questions over one line, taking a request back; a host that ends while its client holds on, in five ways; more waits than threads; the name of a session's pipe; session folders held by the other program"
 
 [[case]]
 kind = "run"
@@ -56,3 +56,13 @@ why = "libsodium 1.0.20 refuses it, and nothing that libsodium refuses may pass 
 approved = true
 where = "update.verify: a key with a part of small order"
 why = "std.crypto refuses such keys, where libsodium and the Rust app take one of their signatures now and then. Nobody makes such a key by accident, and the app's own key is none: its order was worked out."
+
+[[allowed]]
+approved = true
+where = "update.install: the file that the text for a Debian installation names after `sudo apt install ./`"
+why = "the Rust app takes it from the feed's address as it is, and nobody has signed the feed: a hostile one could put a command into a line that people paste into a terminal. Ours names battleplan.deb unless the name has only letters, digits and . - _ + ~ and does not begin with a hyphen (the lead, 24 December, 18:04; bugs-found.md). The Rust side is built for Windows, so install_tests.blood holds this."
+
+[[allowed]]
+approved = false
+where = "update.install: the address in the same text"
+why = "it stands two lines before the command, and people copy it too. Ours writes every byte but letters, digits and . - _ + ~ / : % ? = as % and its number, so the address stays one word that a shell and a reader take for an address. The addresses of our own releases have no other bytes, so nothing changes for them. Suggested by the second reviewer; the lead decides."
