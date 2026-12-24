@@ -142,7 +142,7 @@ priv fn flag(bits: u32, i: u32) -> i16 { (0 - ((bits >> i) & 1)).to_i16() }
 @inline(always) @overflow(wrap)
 priv fn Room.paid(mut room: Room, at: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
     let largest = codec.webp.vp8.prices.places(room.ways[at].levels.sizes, starts, true, mut room.places)
-    if (largest > std.simd.i16x8.splat(126)).any() { return codec.webp.vp8.whole.long_prices(room.ways[at].levels.sizes, codec.webp.vp8.prices.CHROMA, starts, prices) }
+    if (largest > std.simd.i16x8.splat(codec.webp.vp8.prices.MOST)).any() { return codec.webp.vp8.whole.long_prices(room.ways[at].levels.sizes, codec.webp.vp8.prices.CHROMA, starts, prices) }
     codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.CHROMA], room.places)
 }
 

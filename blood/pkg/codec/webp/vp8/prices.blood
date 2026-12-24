@@ -12,27 +12,30 @@ pub const CHROMA: u64 = 2
 pub const FOURS: u64 = 3
 
 /// Up to this level a price has an entry of its own.
-priv const MOST: i16 = 126
+pub const MOST: i16 = 62
 
-/// An entry is band << 9 | row << 7 | value. Row 0 to 2 is the context: how large the level before was, 2 standing for all above 1. Row 3 is
-/// context 0 at the start of a block, where the price of "there are levels" comes on top. A value is 0 for "no more levels", else the level + 1.
-/// Entry 0 is no more levels behind a 0, which never happens, so it can cost nothing.
+/// tables[kind][band] has a row of 64 entries for each context, which is how large the level before was, 2 standing for all above 1. Row 3 is
+/// context 0 at the start of a block, where the price of "there are levels" comes on top. Entry 0 of a row is the price of "no more levels",
+/// entry n + 1 that of level n. The very first entry would be no more levels behind a 0, which never happens, so it can cost nothing.
+/// An entry's number fits into a byte, so it needs no check, and the prices have 32 bits, so that they can be added from where they stand.
 pub struct Prices {
-    tables: [[u16; 4096]; 4]
+    tables: [[[u32; 256]; 8]; 4]
+    /// What the levels from 67 on have in common, for the same rows.
+    large: [[[u32; 4]; 8]; 4]
     /// The least that a 4x4 block can cost: nothing at all, or a level, which has at least a sign.
     least: i32
     /// The least that one of its levels other than 0 can cost, wherever it stands.
     least_level: i16
 }
 
-pub fn Prices.new() -> Prices { Prices { tables: [[0; 4096]; 4], least: 0, least_level: 0 } }
+pub fn Prices.new() -> Prices { Prices { tables: [[[0; 256]; 8]; 4], large: [[[0; 4]; 8]; 4], least: 0, least_level: 0 } }
 
 /// `VP8EncBands`, with one more place behind the last.
 priv const BAND: [u8; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
 
 /// The row of a block's first level, from the number of its neighbours (left and above) that have levels.
 @inline(always)
-pub fn start(neighbours: u32) -> u32 { if neighbours == 0 { 3 << 7 } else { neighbours << 7 } }
+pub fn start(neighbours: u32) -> u32 { if neighbours == 0 { 3 << 6 } else { neighbours << 6 } }
 
 /// `VP8EntropyCost`: what a 0 costs whose probability is p / 256; a 1 costs the entry 255 - p.
 priv const BIT: [u16; 256] = [
@@ -99,10 +102,10 @@ priv fn class_of(level: u64) -> u64 {
 }
 
 /// `fixed_price` of the levels that have entries.
-priv const FIXED: [u16; 127] = fixed_prices()
-priv fn fixed_prices() -> [u16; 127] {
-    let all: [u16; 127] = [0; 127]
-    for level in 0..127u64 { all[level] = fixed_price(level).to_u16() }
+priv const FIXED: [u32; 63] = fixed_prices()
+priv fn fixed_prices() -> [u32; 63] {
+    let all: [u32; 63] = [0; 63]
+    for level in 0..63u64 { all[level] = fixed_price(level) }
     all
 }
 
@@ -114,35 +117,37 @@ pub fn Prices.set(mut prices: Prices, probabilities: [u8; 1056], levels_too: boo
             for context in 0..3u64 {
                 let at = 11 * (3 * (8 * kind + band) + context)
                 let p = probabilities[at..at + 11]
-                let row = (band << 9) | (context << 7)
-                if levels_too { price_levels(p, context, row, mut prices.tables[kind]) }
-                if context > 0 { prices.tables[kind][row] = no(p[0]).to_u16() }
+                if levels_too { prices.large[kind][band][context] = price_levels(p, context, mut prices.tables[kind][band]) }
+                if context > 0 { prices.tables[kind][band][64 * context] = no(p[0]) }
             }
         }
         // The start: context 0 with the price of "there are levels".
         let band: u64 = if kind == REST { 1 } else { 0 }
-        let row = band << 9
         let p = probabilities[33 * (8 * kind + band)]
-        for value in 1..128u64 { prices.tables[kind][row + 384 + value] = prices.tables[kind][row + value] + yes(p).to_u16() }
-        prices.tables[kind][row + 384] = no(p).to_u16()
+        for value in 1..64u64 { prices.tables[kind][band][192 + value] = prices.tables[kind][band][value] + yes(p) }
+        prices.tables[kind][band][192] = no(p)
+        prices.large[kind][band][3] = prices.large[kind][band][0] + yes(p)
     }
-    let least: u16 = 256
-    for start in [128u64, 256, 384] { least = std.num.min(least, prices.tables[FOURS][start]) }
+    let least: u32 = 256
+    for start in [64u64, 128, 192] { least = std.num.min(least, prices.tables[FOURS][0][start]) }
     prices.least = least.to_i32()
-    let level: u16 = 32767 / 15
-    for row in 0..32u64 { for value in 2..128u64 { if prices.tables[FOURS][128 * row + value] != 0 { level = std.num.min(level, prices.tables[FOURS][128 * row + value]) } } }
+    // Row 3 is never below row 0, and a level from 67 on costs over 1,500 more than its row has in common.
+    let level: u32 = 32767 / 15
+    for band in 0..8u64 { for context in 0..3u64 { for value in 2..64u64 { level = std.num.min(level, prices.tables[FOURS][band][64 * context + value]) } } }
     prices.least_level = level.to_i16()
 }
 
-/// The levels 0 to 126 behind a level of the given context.
-priv fn price_levels(p: [u8], context: u64, row: u64, mut table: [u16; 4096]) {
+/// The levels 0 to 62 behind a level of the given context. Answers what those from 67 on have in common.
+priv fn price_levels(p: [u8], context: u64, mut table: [u32; 256]) -> u32 {
     let there = if context > 0 { yes(p[0]) } else { 0 }
-    table[row + 1] = (no(p[1]) + there).to_u16()
+    let row = 64 * context
+    table[row + 1] = no(p[1]) + there
     let some = yes(p[1]) + there
-    for class in 0..10u64 {
-        let price = (some + class_price(class, p)).to_u16()
-        for level in CLASS[class]..std.num.min(CLASS[class + 1], 127) { table[row + 1 + level] = price + FIXED[level] }
+    for class in 0..9u64 {
+        let price = some + class_price(class, p)
+        for level in CLASS[class]..std.num.min(CLASS[class + 1], 63) { table[row + 1 + level] = price + FIXED[level] }
     }
+    some + class_price(9, p)
 }
 
 /// `VP8GetResidualCost` level by level, for any levels. `start` comes from the function of that name.
@@ -154,93 +159,84 @@ pub fn Prices.of(prices: Prices, kind: u64, start: u32, levels: [i16; 16]) -> u3
     let price: u32 = 0
     for n in first..end {
         let size = levels[n].to_i32().unsigned_abs().to_u64()
-        let at = (BAND[n].to_u64() << 9) | row
-        price += if size <= 126 { prices.tables[kind][at | (size + 1)].to_u32() }
-            else { prices.tables[kind][at | 127].to_u32() - FIXED[126].to_u32() + fixed_price(size) }
-        row = std.num.min(size, 2) << 7
+        let band = BAND[n].to_u64()
+        price += if size <= 62 { prices.tables[kind][band][row | (size + 1)] }
+            else if size < 67 { prices.tables[kind][band][row | 63] - FIXED[62] + fixed_price(size) }
+            else { prices.large[kind][band][row >> 6] + fixed_price(size) }
+        row = std.num.min(size, 2) << 6
     }
-    if end < 16 { price += prices.tables[kind][(BAND[end].to_u64() << 9) | row].to_u32() }
+    if end < 16 { price += prices.tables[kind][BAND[end].to_u64()][row] }
     price
 }
 
-/// Works out the entries for eight blocks side by side from the sizes of their levels, which lie row by row. `starts` holds each block's `start`. Without
-/// `with_first` the first levels don't count, as in 16x16 luma. The entries come in the order of the file, eight for each place. Answers the
-/// largest level of each block: above 126 the entries are wrong, and the caller asks `Prices.of`.
+/// Works out the entries for eight blocks side by side from the sizes of their levels, eight for each place of the file. `starts` holds each
+/// block's `start`. Without `with_first` the first levels don't count, as in 16x16 luma. Answers the largest level of each block: above `MOST`
+/// the entries are wrong, and the caller asks `Prices.of`.
 @inline(never) @overflow(wrap)
 pub fn places(sizes: [i16; 128], starts: simd<i16, 8>, with_first: bool, mut out: [i16; 128]) -> simd<i16, 8> {
-    let size = std.simd.i16x8.load_slice(sizes, 8 * 15)
-    let largest = size
-    let none = std.simd.i16x8.select(size == std.simd.i16x8.splat(0), std.simd.i16x8.splat(-1), std.simd.i16x8.splat(0))
-    place(sizes, 14, 7, 15, mut size, mut largest, mut none, mut out)
-    place(sizes, 11, 6, 14, mut size, mut largest, mut none, mut out)
-    place(sizes, 7, 6, 13, mut size, mut largest, mut none, mut out)
-    place(sizes, 10, 6, 12, mut size, mut largest, mut none, mut out)
-    place(sizes, 13, 6, 11, mut size, mut largest, mut none, mut out)
-    place(sizes, 12, 6, 10, mut size, mut largest, mut none, mut out)
-    place(sizes, 9, 6, 9, mut size, mut largest, mut none, mut out)
-    place(sizes, 6, 6, 8, mut size, mut largest, mut none, mut out)
-    place(sizes, 3, 6, 7, mut size, mut largest, mut none, mut out)
-    place(sizes, 2, 5, 6, mut size, mut largest, mut none, mut out)
-    place(sizes, 5, 4, 5, mut size, mut largest, mut none, mut out)
-    place(sizes, 8, 6, 4, mut size, mut largest, mut none, mut out)
-    place(sizes, 4, 3, 3, mut size, mut largest, mut none, mut out)
-    place(sizes, 1, 2, 2, mut size, mut largest, mut none, mut out)
+    let zero = std.simd.i16x8.splat(0)
     let one = std.simd.i16x8.splat(1)
-    if with_first {
-        place(sizes, 0, 1, 1, mut size, mut largest, mut none, mut out)
-        std.simd.i16x8.store_slice(starts + size + one + none, mut out, 0)
-    } else {
-        std.simd.i16x8.store_slice(starts + std.simd.i16x8.splat(1 << 9) + size + one + none, mut out, 8)
-        std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut out, 0)
+    let two = std.simd.i16x8.splat(2)
+    let six = std.simd.i16x8.splat(6)
+    // From the last place to the first: the size of its level, the largest from there on, and all ones where they are all 0.
+    let size = std.simd.i16x8.load_slice(sizes, 120)
+    let largest = size
+    let none = std.simd.i16x8.select(size == zero, std.simd.i16x8.splat(-1), zero)
+    let first: u64 = if with_first { 0 } else { 8 }
+    let at: u64 = 112
+    loop {
+        let before = std.simd.i16x8.load_slice(sizes, at & 120)
+        let entry = (std.simd.i16x8.min(before, two) << six) + size + one + none
+        largest = std.simd.i16x8.max(largest, before)
+        none = std.simd.i16x8.select(largest == zero, std.simd.i16x8.splat(-1), zero)
+        // Behind the last level and its "no more" there is nothing.
+        std.simd.i16x8.store_slice(entry & ~none, mut out, (at & 112) + 8 + (at & 8))
+        size = before
+        if at <= first { break }
+        at -= 8
     }
+    std.simd.i16x8.store_slice(starts + size + one + none, mut out, first)
+    if !with_first { std.simd.i16x8.store_slice(zero, mut out, 0) }
     largest
 }
 
-/// The entries of place n, going from the last place to the first. In go the size of level n, the largest from there on and where they are
-/// all 0; out come the same for the level before, which lies at `before`.
+/// The price of block k out of the entries of `places`. The parts of a sum are kept apart, or LLVM makes one long chain of it.
 @inline(always) @overflow(wrap)
-priv fn place(
-    sizes: [i16; 128], before: u64, band: i16, n: u64, mut size: simd<i16, 8>, mut largest: simd<i16, 8>, mut none: simd<i16, 8>, mut out: [i16; 128]
-) {
-    let zero = std.simd.i16x8.splat(0)
-    let one = std.simd.i16x8.load_slice(sizes, 8 * before)
-    let all = std.simd.i16x8.max(largest, one)
-    let nothing = std.simd.i16x8.select(all == zero, std.simd.i16x8.splat(-1), zero)
-    let row = std.simd.i16x8.min(one, std.simd.i16x8.splat(2)) << std.simd.i16x8.splat(7)
-    let entry = row + size + none + std.simd.i16x8.splat((band << 9) + 1)
-    std.simd.i16x8.store_slice(entry & ~nothing, mut out, 8 * n)
-    size = one
-    largest = all
-    none = nothing
-}
-
-/// The price of block k out of the entries of `places`.
-@inline(always) @overflow(wrap)
-pub fn paid(table: [u16; 4096], places: [i16; 128], k: u64) -> u32 {
+pub fn paid(table: [[u32; 256]; 8], places: [i16; 128], k: u64) -> u32 {
     let i = k & 7
-    entry(table, places[i]) + entry(table, places[8 + i]) + entry(table, places[16 + i]) + entry(table, places[24 + i])
-        + entry(table, places[32 + i]) + entry(table, places[40 + i]) + entry(table, places[48 + i]) + entry(table, places[56 + i])
-        + entry(table, places[64 + i]) + entry(table, places[72 + i]) + entry(table, places[80 + i]) + entry(table, places[88 + i])
-        + entry(table, places[96 + i]) + entry(table, places[104 + i]) + entry(table, places[112 + i]) + entry(table, places[120 + i])
+    let a = entry(table[0], places[i]) + entry(table[1], places[8 + i]) + entry(table[2], places[16 + i]) + entry(table[3], places[24 + i])
+        + entry(table[6], places[32 + i]) + entry(table[4], places[40 + i])
+    let b = entry(table[5], places[48 + i]) + entry(table[6], places[56 + i])
+        + entry(table[6], places[64 + i]) + entry(table[6], places[72 + i]) + entry(table[6], places[80 + i])
+    let c = entry(table[6], places[88 + i]) + entry(table[6], places[96 + i]) + entry(table[6], places[104 + i])
+        + entry(table[6], places[112 + i]) + entry(table[7], places[120 + i])
+    a.black_box() + b.black_box() + c
 }
 @inline(always)
-priv fn entry(table: [u16; 4096], place: i16) -> u32 { table[place.to_u16().to_u64() & 4095].to_u32() }
+priv fn entry(row: [u32; 256], place: i16) -> u32 { row[place.to_u16().to_u64() & 255] }
 
 /// The price of all eight blocks.
 @inline(never) @overflow(wrap)
-pub fn paid_together(table: [u16; 4096], places: [i16; 128]) -> u32 {
-    let sum: u32 = 0
-    for i in 0..128u64 { sum += entry(table, places[i]) }
-    sum
+pub fn paid_together(table: [[u32; 256]; 8], places: [i16; 128]) -> u32 {
+    let a = across(table[0], places, 0) + across(table[1], places, 8) + across(table[2], places, 16)
+    let b = across(table[3], places, 24) + across(table[6], places, 32) + across(table[4], places, 40)
+    let c = across(table[5], places, 48) + across(table[6], places, 56) + across(table[6], places, 64)
+    let d = across(table[6], places, 72) + across(table[6], places, 80) + across(table[6], places, 88)
+    let e = across(table[6], places, 96) + across(table[6], places, 104) + across(table[6], places, 112) + across(table[7], places, 120)
+    a + b + c + d + e
+}
+/// One place of all eight blocks.
+@inline(always) @overflow(wrap)
+priv fn across(row: [u32; 256], places: [i16; 128], i: u64) -> u32 {
+    let low = entry(row, places[i]) + entry(row, places[i + 1]) + entry(row, places[i + 2]) + entry(row, places[i + 3])
+    let high = entry(row, places[i + 4]) + entry(row, places[i + 5]) + entry(row, places[i + 6]) + entry(row, places[i + 7])
+    low.black_box() + high.black_box()
 }
 
-/// The price of a block without levels.
+/// The price of a block without levels, any kind but `REST`.
 @inline(always)
-pub fn Prices.nothing(prices: Prices, kind: u64, start: u32) -> u32 { prices.tables[kind & 3][start.to_u64() & 4095].to_u32() }
+pub fn Prices.nothing(prices: Prices, kind: u64, start: u32) -> u32 { prices.tables[kind & 3][0][start.to_u64() & 255] }
 
-/// The bands of the first and the last eight places as they stand in an entry, with the 1 of its value.
-priv const EARLY: [i16; 8] = [1, 513, 1025, 1537, 3073, 2049, 2561, 3073]
-priv const LATE: [i16; 8] = [3073, 3073, 3073, 3073, 3073, 3073, 3073, 3585]
 /// Loaded from entry 15 - last on, the places up to `last` are kept and those behind it cut away.
 priv const KEEP: [i16; 32] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
@@ -257,22 +253,24 @@ pub fn Prices.single(prices: Prices, kind: u64, start: u32, a: simd<i16, 8>, b: 
     if (std.simd.i16x8.max(x, y) > std.simd.i16x8.splat(MOST)).any() { return prices.long(kind, start, a, b) }
     let last = (31 - some.leading_zeros()).to_u64() & 15
     let two = std.simd.i16x8.splat(2)
-    let seven = std.simd.i16x8.splat(7)
-    let after_x = (std.simd.i16x8.min(x, two) << seven).to_array()
-    let after_y = (std.simd.i16x8.min(y, two) << seven).to_array()
+    let six = std.simd.i16x8.splat(6)
+    let one = std.simd.i16x8.splat(1)
+    let after_x = (std.simd.i16x8.min(x, two) << six).to_array()
+    let after_y = (std.simd.i16x8.min(y, two) << six).to_array()
     let out: [i16; 16] = [0; 16]
     let early = std.simd.i16x8.from_array([start.to_i16(), after_x[0], after_x[1], after_x[2], after_x[3], after_x[4], after_x[5], after_x[6]])
     let late = std.simd.i16x8.from_array([after_x[7], after_y[0], after_y[1], after_y[2], after_y[3], after_y[4], after_y[5], after_y[6]])
     let keep_early = std.simd.i16x8.load_slice(KEEP, 15 - last)
     let keep_late = std.simd.i16x8.load_slice(KEEP, 23 - last)
-    std.simd.i16x8.store_slice((x + early + std.simd.i16x8.load_slice(EARLY, 0)) & keep_early, mut out, 0)
-    std.simd.i16x8.store_slice((y + late + std.simd.i16x8.load_slice(LATE, 0)) & keep_late, mut out, 8)
-    let table = kind & 3
-    let sum: u32 = 0
-    for i in 0..16u64 { sum += entry(prices.tables[table], out[i]) }
+    std.simd.i16x8.store_slice((x + early + one) & keep_early, mut out, 0)
+    std.simd.i16x8.store_slice((y + late + one) & keep_late, mut out, 8)
+    let t = kind & 3
+    let sum = entry(prices.tables[t][0], out[0]) + entry(prices.tables[t][1], out[1]) + entry(prices.tables[t][2], out[2]) + entry(prices.tables[t][3], out[3])
+    sum = sum + entry(prices.tables[t][6], out[4]) + entry(prices.tables[t][4], out[5]) + entry(prices.tables[t][5], out[6]) + entry(prices.tables[t][6], out[7])
+    sum = sum + entry(prices.tables[t][6], out[8]) + entry(prices.tables[t][6], out[9]) + entry(prices.tables[t][6], out[10]) + entry(prices.tables[t][6], out[11])
+    sum = sum + entry(prices.tables[t][6], out[12]) + entry(prices.tables[t][6], out[13]) + entry(prices.tables[t][6], out[14]) + entry(prices.tables[t][7], out[15])
     if last == 15 { return sum }
-    let row = (if last < 8 { after_x[last] } else { after_y[last & 7] }).to_u64()
-    sum + prices.tables[table][((BAND[last + 1].to_u64() << 9) | row) & 4095].to_u32()
+    sum + entry(prices.tables[t][BAND[last + 1].to_u64() & 7], if last < 8 { after_x[last] } else { after_y[last & 7] })
 }
 @cold
 priv fn Prices.long(prices: Prices, kind: u64, start: u32, a: simd<i16, 8>, b: simd<i16, 8>) -> u32 {

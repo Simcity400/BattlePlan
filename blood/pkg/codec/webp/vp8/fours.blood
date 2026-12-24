@@ -226,7 +226,7 @@ priv fn Room.block(
     if best.mode < 8 {
         let k = best.mode & 7
         for j in 0..4u64 { rows[j] = row(room.seen[32 * j + k], room.seen[32 * j + 8 + k], room.seen[32 * j + 16 + k], room.seen[32 * j + 24 + k]) }
-        in_order(room.levels.signed, k, at, mut luma)
+        for n in 0..16u64 { luma[at + n] = room.levels.signed[8 * n + k] }
     }
     best
 }
@@ -343,7 +343,7 @@ priv fn Room.eight(
     std.simd.i16x8.store_slice(names, mut bits, 0)
     let sizes: [i16; 8] = [0; 8]
     std.simd.i16x8.store_slice(largest, mut sizes, 0)
-    let trusted = !(largest > std.simd.i16x8.splat(126)).any()
+    let trusted = !(largest > std.simd.i16x8.splat(codec.webp.vp8.prices.MOST)).any()
     // First the way that can become the best, then those that can still be better than it.
     let left = lowest(low, high)
     let best = Best { mode: 8, score: std.i32.MAX, bits: 0, some: false }
@@ -399,10 +399,8 @@ priv fn least(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4
 
 @cold
 priv fn Room.long_price(room: Room, k: u64, start: u32, prices: codec.webp.vp8.prices.Prices) -> u32 {
-    let luma: [i16; 256] = [0; 256]
-    in_order(room.levels.signed, k & 7, 0, mut luma)
     let levels: [i16; 16] = [0; 16]
-    for n in 0..16u64 { levels[n] = luma[n] }
+    for n in 0..16u64 { levels[n] = room.levels.sizes[8 * n + (k & 7)] }
     prices.of(codec.webp.vp8.prices.FOURS, start, levels)
 }
 
@@ -540,25 +538,4 @@ priv fn Room.one_guess(
     let name = std.num.min(first, second)
     let price = prices.single(codec.webp.vp8.prices.FOURS, start, a, b).to_i32()
     Best { mode: if first <= second { 0 } else { other }, score: far[0] + (price + name) * s.lambda_fours, bits: price + name, some: marks.levels != 0 }
-}
-
-/// The levels of way k in the order of the file. Written out, because LLVM leaves a loop over a table a loop.
-@inline(always) @overflow(wrap)
-priv fn in_order(from: [i16; 128], k: u64, at: u64, mut to: [i16; 256]) {
-    to[at] = from[k]
-    to[at + 1] = from[8 + k]
-    to[at + 2] = from[32 + k]
-    to[at + 3] = from[64 + k]
-    to[at + 4] = from[40 + k]
-    to[at + 5] = from[16 + k]
-    to[at + 6] = from[24 + k]
-    to[at + 7] = from[48 + k]
-    to[at + 8] = from[72 + k]
-    to[at + 9] = from[96 + k]
-    to[at + 10] = from[104 + k]
-    to[at + 11] = from[80 + k]
-    to[at + 12] = from[56 + k]
-    to[at + 13] = from[88 + k]
-    to[at + 14] = from[112 + k]
-    to[at + 15] = from[120 + k]
 }

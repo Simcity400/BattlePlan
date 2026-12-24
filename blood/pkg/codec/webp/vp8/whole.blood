@@ -158,14 +158,14 @@ priv fn flag(bits: u32, i: u32) -> i16 { (0 - ((bits >> i) & 1)).to_i16() }
 pub fn rows(neighbours: simd<i16, 8>) -> simd<i16, 8> {
     let zero = std.simd.i16x8.splat(0)
     let alone = std.simd.i16x8.select(neighbours == zero, std.simd.i16x8.splat(-1), zero) & std.simd.i16x8.splat(3)
-    (alone - neighbours) << std.simd.i16x8.splat(7)
+    (alone - neighbours) << std.simd.i16x8.splat(6)
 }
 
 /// The price of eight blocks without their first levels.
 @inline(always) @overflow(wrap)
 priv fn Room.paid(mut room: Room, m: u64, half: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
     let largest = codec.webp.vp8.prices.places(room.ways[m].levels[half].sizes, starts, false, mut room.places)
-    if (largest > std.simd.i16x8.splat(126)).any() { return long_prices(room.ways[m].levels[half].sizes, codec.webp.vp8.prices.REST, starts, prices) }
+    if (largest > std.simd.i16x8.splat(codec.webp.vp8.prices.MOST)).any() { return long_prices(room.ways[m].levels[half].sizes, codec.webp.vp8.prices.REST, starts, prices) }
     codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.REST], room.places)
 }
 
@@ -175,14 +175,11 @@ pub fn long_prices(sizes: [i16; 128], kind: u64, starts: simd<i16, 8>, prices: c
     let sum: u32 = 0
     for k in 0..8u64 {
         let own: [i16; 16] = [0; 16]
-        for n in 0..16u64 { own[n] = sizes[8 * PLACE[n].to_u64() + k] }
+        for n in 0..16u64 { own[n] = sizes[8 * n + k] }
         sum += prices.of(kind, starts.to_array()[k].to_u32(), own)
     }
     sum
 }
-/// `kZigzag`: the coefficient, counted row by row, that comes n-th in the file.
-priv const PLACE: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
-
 /// `FTransformWHT`, `QuantizeBlockWHT` and `TransformWHT` of the first coefficients of the sixteen blocks, row by row in a and b. Answers the
 /// levels in the order of the file.
 @inline(always) @overflow(wrap)
@@ -293,7 +290,7 @@ priv const BLOCK: [u8; 8] = [0, 4, 2, 6, 1, 5, 3, 7]
 @inline(always)
 pub fn turned(levels: [i16; 128], from: u64) -> [simd<i16, 8>; 8] {
     let v: [simd<i16, 8>; 8] = [std.simd.i16x8.splat(0); 8]
-    for n in 0..8u64 { v[n] = std.simd.i16x8.load_slice(levels, 8 * PLACE[from + n].to_u64()) }
+    for n in 0..8u64 { v[n] = std.simd.i16x8.load_slice(levels, 8 * (from + n)) }
     codec.webp.vp8.lanes.transpose_eight(mut v)
     v
 }

@@ -10,14 +10,18 @@ namespace codec.webp.vp8.transform
 @derive(Copy)
 pub struct Marks { pub squares: simd<i16, 8>, pub texture: simd<i16, 8> }
 
-/// The levels of eight blocks and the same without their signs: the eight numbers from 8 * i on belong to coefficient i, counted row by row.
+/// The levels of eight blocks and the same without their signs: the eight numbers from 8 * n on belong to the level that comes n-th in the file.
 pub struct Levels { pub signed: [i16; 128], pub sizes: [i16; 128] }
 pub fn Levels.new() -> Levels { Levels { signed: [0; 128], sizes: [0; 128] } }
 
+/// Which level of the file coefficient i is, counted row by row: `kZigzag` the other way round.
+priv const PLACE: [u8; 16] = [0, 1, 5, 6, 2, 4, 7, 12, 3, 8, 11, 13, 9, 10, 14, 15]
+
 @inline(always)
 priv fn keep(level: simd<i16, 8>, size: simd<i16, 8>, i: u64, mut levels: Levels) {
-    std.simd.i16x8.store_slice(level, mut levels.signed, 8 * i)
-    std.simd.i16x8.store_slice(size, mut levels.sizes, 8 * i)
+    let at = 8 * PLACE[i].to_u64()
+    std.simd.i16x8.store_slice(level, mut levels.signed, at)
+    std.simd.i16x8.store_slice(size, mut levels.sizes, at)
 }
 
 /// `FTransform`, the pass along row y. The differences are scaled by 64 and the factors by 2, so that `>> 9` becomes `>> 16`.
