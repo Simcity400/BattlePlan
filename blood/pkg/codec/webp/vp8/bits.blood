@@ -12,7 +12,6 @@ pub struct Weights {
 const Weights.FIXED: u32 = 1056
 /// A zero that is as likely as a one.
 const Weights.EVEN: i16 = 1056 + 128
-const Weights.ONE: i16 = std.i16.MIN
 
 pub fn Weights.new() -> Weights {
     let w = Weights { pairs: [0; 4096] }
@@ -46,8 +45,8 @@ pub struct Coder {
 /// So many tokens are coded between two looks at the room. A token makes seven bits at most.
 priv const Coder.BATCH: u64 = 4096
 
-/// Once at least one and at most seven bits of the range are used up they are pushed out: by how many places, and what it is then
-/// (`kNorm` and `kNewRange`).
+/// A range below 127 is doubled until it is not: how often, and what it is then (`kNorm` and `kNewRange`). Like every range here it is
+/// less one.
 priv const Coder.SHIFTS: [u8; 256] = shifts()
 priv const Coder.RANGES: [u8; 256] = ranges()
 
@@ -130,7 +129,7 @@ priv fn Coder.write_batch(mut c: Coder, tokens: [i16], pairs: [u16; 4096]) {
 
 /// Adds one to the number that the bytes written so far are.
 @cold
-priv fn Coder.carry(mut c: Coder) {
+fn Coder.carry(mut c: Coder) {
     let i = c.at
     while i > c.start {
         i -= 1
@@ -154,8 +153,8 @@ priv fn Coder.drain(mut c: Coder) {
     }
 }
 
-/// Ends the partition as `VP8BitWriterFinish` does; the next one begins behind it. Zeros push out everything that matters. The library
-/// holds back bytes of 255 until it knows that no carry comes, and forgets those at the end, because a decoder reads on in ones.
+/// Ends the partition as `VP8BitWriterFinish` does; the next one begins behind it. The zeros push out everything that matters, so the last
+/// byte is always 0, and nothing is left of the bytes of 255 that the library holds back until it knows that no carry comes.
 pub fn Coder.finish(mut c: Coder, weights: Weights) {
     c.reserve()
     c.drain()
@@ -163,7 +162,6 @@ pub fn Coder.finish(mut c: Coder, weights: Weights) {
     c.write(zeros[..(17 - c.pending).to_u64()], weights)
     c.drain()
     c.push(c.low >> 8)
-    while c.at > c.start && c.out[c.at - 1] == 255 { c.at -= 1 }
     c.start = c.at
     c.low = 0
     c.range = 254

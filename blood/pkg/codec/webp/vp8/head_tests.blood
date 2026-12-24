@@ -1,0 +1,42 @@
+namespace codec.webp.vp8
+
+/// The tree of the modes in RFC 6386, 11.2: where a zero and a one lead, a leaf as minus its mode.
+priv const MODE_TREE: [[i32; 2]; 9] = [[0, 1], [-1, 2], [-2, 3], [4, 6], [-3, 5], [-4, -5], [-6, 7], [-7, 8], [-8, -9]]
+
+test "the tokens of every mode lead to it, with the odds of its neighbours" {
+    let modes = Modes.new()
+    let state: u64 = 3
+    let block = Block.new()
+    block.by_fours = true
+    modes.begin(2)
+    let above: Vec<u64> = Vec.filled(8, 0u64)
+    for _ in 0..40 {
+        let left: [u64; 4] = [0; 4]
+        for x in 0u64..2 {
+            for i in 0u64..16 { block.luma_modes[i] = (shuffled(mut state) % 10).to_u8() }
+            let at = modes.tokens.len() + 1
+            modes.add(x, block)
+            for i in 0u64..16 {
+                let fork: i32 = 0
+                loop {
+                    let t = modes.tokens[at]
+                    assert t & std.i16.MAX == 1056 + Modes.ODDS[90 * above[4 * x + i % 4] + 9 * left[i / 4] + fork.to_u64()].to_i16()
+                    let one: u64 = if t < 0 { 1 } else { 0 }
+                    let from_root = fork == 0 && one == 0
+                    fork = MODE_TREE[fork.to_u64()][one]
+                    at += 1
+                    if fork < 0 || from_root { break }
+                }
+                assert fork == 0 - block.luma_modes[i].to_i32()
+                above[4 * x + i % 4] = block.luma_modes[i].to_u64()
+                left[i / 4] = block.luma_modes[i].to_u64()
+            }
+            assert at == modes.tokens.len() - 1
+        }
+    }
+}
+
+test "the frame header holds the size of the first partition, the picture's size and the profile" {
+    assert frame_header(16_383, 5, true, 300) == [0x90u8, 0x25, 0, 0x9d, 0x01, 0x2a, 0xff, 0x3f, 5, 0]
+    assert frame_header(1, 256, false, (1 << 19) - 1) == [0xf4u8, 0xff, 0xff, 0x9d, 0x01, 0x2a, 1, 0, 0, 1]
+}

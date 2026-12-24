@@ -8,7 +8,7 @@ pub fn Room.new() -> Room { Room { chooser: Chooser.new(), desk: Desk.new() } }
 /// The body of a `VP8 ` chunk, without the zero that makes its length even. With `frame_bytes` up to six passes look for a quality that
 /// comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes.
 pub fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, mut room: Room) -> Vec<u8> fails { codec.Refused } {
-    room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: false }, mut room.chooser)?
+    let _ = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: false }, mut room.chooser)?
     room.desk.coder.written().to_vec()
 }
 
@@ -37,6 +37,7 @@ impl Decider for Chooser {
     fn sharpest(d: Chooser) -> u32 { Chooser.sharpest(d) }
 }
 
+@derive(Copy)
 pub struct Wish { pub quality: f32, pub frame_bytes: Option<u64>, pub filter_strength: u32, pub keep: bool }
 
 /// Everything of a picture but the choice of its blocks, `VP8EncTokenLoop` and `VP8EncWrite`.
@@ -103,7 +104,8 @@ pub fn Desk.pack<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, wish: Wi
 priv fn Desk.pass<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, across: u64, down: u64, most_mode_bits: u32, mut decider: D) -> u64 {
     desk.tokens.begin(across)
     desk.modes.begin(across)
-    // The odds are worked out anew about eight times a pass: before macroblock `wait`, and then whenever `wait` more have gone by.
+    // The odds are worked out anew about eight times a pass: before macroblock `wait`, and then every `wait + 1`, because the library
+    // doesn't count the macroblock that it stops before.
     let wait = std.num.max(across * down / 8, 96)
     let left = wait
     let mode_bits: u64 = 0
@@ -142,7 +144,8 @@ priv fn Desk.write(mut desk: Desk, planes: codec.webp.Planes, quantiser: u32, fi
 }
 
 /// The search for the quality that gives a size, `PassStats` and `ComputeNextQ`, in the C library's mixture of f32 and f64.
-priv struct Search {
+@derive(Copy)
+struct Search {
     /// The wished size in bytes. None at all if it is 0: then all passes keep the quality.
     wanted: Option<f64>
     found: f64
@@ -153,16 +156,16 @@ priv struct Search {
     first: bool
 }
 
-priv fn Search.new(quality: f32, frame_bytes: Option<u64>) -> Search {
+fn Search.new(quality: f32, frame_bytes: Option<u64>) -> Search {
     let bytes = frame_bytes ?? 0
-    let quality = clamped(quality, 0.0f32, 100.0f32)
-    Search { wanted: if bytes > 0 { .Some(bytes.to_f64()) } else { .None }, found: 0.0, found_before: 0.0, quality, quality_before: quality, step: 10.0f32, first: true }
+    let start = clamped(quality, 0.0f32, 100.0f32)
+    Search { wanted: if bytes > 0 { .Some(bytes.to_f64()) } else { .None }, found: 0.0, found_before: 0.0, quality: start, quality_before: start, step: 10.0f32, first: true }
 }
 
 /// Whether another step is not worth a pass.
-priv fn Search.is_near(s: Search) -> bool { s.step.to_f64().abs() <= 0.4 }
+fn Search.is_near(s: Search) -> bool { s.step.to_f64().abs() <= 0.4 }
 
-priv fn Search.next(mut s: Search) {
+fn Search.next(mut s: Search) {
     let wanted = s.wanted ?? 0.0
     let step = if s.first {
         if s.found > wanted { -s.step } else { s.step }
