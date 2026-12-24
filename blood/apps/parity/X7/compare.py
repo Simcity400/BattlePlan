@@ -21,6 +21,7 @@ FULL = {"full screen", "full screen from maximised", "maximised again"}
 ALLOWED = [
     ("shapes, popout", "extended style 0x10", "SDL takes dropped files through OLE, winit through WM_DROPFILES, which needs this bit"),
     ("shapes, popout", "three steps around full screen", "winit leaves the first row empty and cuts the last, and covers only the free part of the screen when the window was maximised; ours covers the screen and comes back maximised"),
+    ("keys", "Alt and Space go up", "the window's own menu takes the keys, so SDL lets go of them when it opens; winit tells of Alt when the menu is shut and never of Space, which then counts as held"),
     ("overlay", "styles and both paints", "winit's set_visible takes the layered style away that the app has just given its window, so Windows refuses each of the app's paints (error 87); the Rust lines are read as what its source asks for"),
     ("tray", "one more line at the end", "ours takes the icon away; the Rust program of the comparison ends without doing so"),
     ("fetch", "a detour above the root", "the Rust library gives up; ours goes to the root, as the standard says and libcurl does"),
@@ -92,6 +93,13 @@ def counted(lines):
     return reader(out)
 
 
+def keys(lines):
+    """Without the moment in which the two keys go up that opened the window's own menu."""
+    start = next((at for at, line in enumerate(lines) if line == "## the window's own menu"), len(lines))
+    end = next((at for at, line in enumerate(lines) if at > start and line.startswith("key Space ") and "pressed=true" in line and "alt=false" in line), len(lines))
+    return [line for at, line in enumerate(lines) if not (start < at < end and re.match(r"key (Space|AltLeft) .* pressed=false ", line))]
+
+
 def fingers(lines):
     """Fingers numbered as they come, because every library counts from another number, and places to the hundredth."""
     seen, out = [], []
@@ -131,7 +139,7 @@ def cases(work):
         old.unlink()
     yield "system", [], ["system", of_windows, str(work / "settings-of-blood")], ["system", of_windows, str(work / "settings-of-rust")], None
     hidden = [*PYTHON, str(HERE / "apart.py")]
-    yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys"], ["keys"], None
+    yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys"], ["keys"], keys
     yield "fingers", [*PYTHON, str(HERE / "drive.py"), str(HERE / "fingers.txt")], ["keys", "fingers"], ["keys", "fingers"], fingers
     yield "shapes", hidden, ["shapes"], ["shapes"], shapes
     yield "popout", hidden, ["popout"], ["popout"], shapes

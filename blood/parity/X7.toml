@@ -7,6 +7,9 @@ crates/window-oracle in a checkout of the reference commit and build it there.
   python compare.py x7.exe window-oracle.exe WORK [CASE ..]       Windows; nothing appears and nothing of the user's is touched
   python3 linux.py x7 window-oracle WORK [CASE ..]                Linux: Xvfb with openbox, weston, sway, the cursors of Adwaita
 
+No program can play a finger or a pen without giving it to the whole computer. So on Windows both programs ask functions of ours what
+such a message means (oracle/src/touch.c), and on Wayland seat.py stands between the program and the compositor.
+
 A held pointer on Windows (`hold`) is never asked of the Rust program: Windows has one pointer for all desktops, so it would hold
 that of whoever sits at the computer. There, and where the Rust test program has no window (Wayland) or no such step (`methods`),
 the wanted lines follow from the app's or winit's source (wanted.py).
@@ -40,12 +43,17 @@ what = "948 settings of the environment: which proxy counts, with name, word and
 [[case]]
 name = "system"
 kind = "vectors"
-what = "Windows: 134 settings of ProxyEnable, ProxyServer and ProxyOverride in a registry file of the test's own, read by both"
+what = "Windows: 134 settings of ProxyEnable, ProxyServer and ProxyOverride and 6 of the taskbar's colour in a registry file of the test's own, read by both"
 
 [[case]]
 name = "keys"
 kind = "vectors"
-what = "every event of a script of keys, locks, pointer, buttons, wheel and clipboard commands; Alt; on Linux dead keys; on Windows the right Alt key, keys that went down without a message (as when a touchpad pinches), and the keyboard that goes and comes"
+what = "every event of a script of keys, locks, pointer, buttons, wheel and clipboard commands; Alt; on Linux dead keys; on Windows the right Alt key, keys that went down without a message (as when a touchpad pinches), the window's own menu by Alt with Space, and the keyboard that goes and comes"
+
+[[case]]
+name = "fingers"
+kind = "vectors"
+what = "fingers and a pen, alone and together, as the messages of Windows tell of them; on Linux under Wayland fingers alone, at two scales"
 
 [[case]]
 name = "theme"
@@ -80,7 +88,7 @@ what = "a held pointer, slowly and with moves a few milliseconds apart; on Windo
 [[case]]
 name = "methods"
 kind = "vectors"
-what = "which of two windows an input method may write in after each of 13 steps with text fields and the keyboard"
+what = "which of two windows an input method may write in, and where its caret is, after each of 15 steps with text fields and the keyboard"
 
 [[case]]
 name = "grab"
@@ -95,7 +103,7 @@ what = "Linux: the same under weston, and a wheel in four directions"
 [[case]]
 name = "scroll"
 kind = "vectors"
-what = "Linux: strokes of a touchpad and notches of a wheel under sway, at two scales"
+what = "Linux: strokes of a touchpad and notches of a wheel under sway, at two scales, also after a touch screen and the pointer itself went and came"
 
 [[case]]
 name = "names"
@@ -161,6 +169,11 @@ case = "reader"
 line = "class name, password as dots, a combo box that can be opened; how many a set has"
 reason = "SDL's window class and the newer AccessKit of its C library. The Rust app writes the size of a set at each entry, where AccessKit does not look; the lead wants it right in Blood."
 agreed = "2026-12-24"
+
+[[allowed]]
+case = "keys"
+line = "when Alt and Space go up that opened the window's own menu"
+reason = "The menu takes the keys. SDL lets go of them when it opens; winit tells of Alt when it is shut and never of Space, which then counts as held. For the lead to agree to."
 
 [[allowed]]
 case = "keys"

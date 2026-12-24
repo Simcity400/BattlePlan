@@ -59,9 +59,11 @@ METHODS = """a window opens: no -
 it is shown: no -
 a text field asks: at 10,12 2x20 -
 its caret moves: at 50,30 3x21 -
+what a method holds is thrown away: at 50,30 3x21 -
 it lets go: no -
 another window opens: no no
 and is shown: no no
+it wants to be looked at: no no
 a text field in it asks: no at 10,12 2x20
 the first one comes to the front: no at 10,12 2x20
 a text field in it asks too: at 10,12 2x20 at 10,12 2x20
