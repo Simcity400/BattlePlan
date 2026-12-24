@@ -392,7 +392,7 @@ fn reply(rng: &Random, app: &App, awaited: &Value) -> Value {
         }
         "Folders" => json!({ "FoldersChecked": { "token": token, "refused": if rng.chance(30) { json!(why) } else { Value::Null } } }),
         kind @ ("Layouts" | "Settings" | "Notes") => {
-            let event = if rng.chance(80) { json!({ "Written": token }) } else { json!({ "NotWritten": [token, why] }) };
+            let event = if rng.chance(65) { json!({ "Written": token }) } else { json!({ "NotWritten": [token, why] }) };
             json!({ format!("{kind}Write"): event })
         }
         "Export" => {
@@ -442,11 +442,15 @@ fn pages_event(rng: &Random, app: &App) -> Value {
     }
     let kind = pages.placements().first().map_or("wars".to_owned(), |placement| placement.view.kind.clone());
     let shift = rng.pick(&[json!("Up"), json!("Down"), json!({ "To": 2 })]).clone();
-    rng.pick(&[json!({ "Show": page }), json!({ "Show": page }), json!("AddPage"), json!({ "BeginRename": page }), json!({ "MovePage": [page, shift] }), json!({ "DeletePage": page }), json!("ResetPages"), json!({ "ResetOverrides": "top" }), json!("Edit"), json!("Edit"), json!("Edit"), json!("Picker"),
+    rng.pick(&[json!({ "Show": page }), json!({ "Show": page }), json!("AddPage"), json!({ "BeginRename": page }), json!({ "MovePage": [page, shift] }), json!({ "DeletePage": page }), json!("ResetPages"), json!({ "ResetOverrides": rng.pick(&["Top", "Highlight", "AlwaysShow", "RowHeight"]) }), json!("Edit"), json!("Edit"), json!("Edit"), json!("Picker"),
         json!({ "Add": view(rng, app, None) }), json!({ "AddRooted": { "source": placement, "root": ["r:x", "n:Under"] } }), json!({ "Collect": { "source": placement, "kind": "template-comparison", "option": "templates", "key": rng.pick(&["a", "b", "c"]) } }), json!({ "Collect": { "source": placement, "kind": kind, "option": "hidden", "key": "k" } })]).clone()
 }
 
-fn input_event(rng: &Random) -> Value {
+fn input_event(rng: &Random, app: &App) -> Value {
+    if matches!(app.map().state(), MapView::Ready { .. }) && rng.chance(20) {
+        let surface = if matches!(app.map_place(), Some(app_state::map::MapSurface::PopOut)) { json!({ "Map": 1 }) } else { json!({ "Map": 0 }) };
+        return if json!(app.input().focus()) == surface { json!({ "Grab": { "surface": surface, "on": rng.chance(80) } }) } else { json!({ "Focus": surface }) };
+    }
     let surface = rng.pick(&[json!("Chrome"), json!("Dashboard"), json!({ "Map": 0 }), json!({ "Map": 1 }), json!({ "Widget": 2 }), json!({ "Text": "Search" }), json!({ "Text": { "Other": 4 } }), json!({ "Detail": 1 })]).clone();
     let pointer = rng.below(2);
     let button = rng.pick(&[json!("Primary"), json!("Secondary"), json!({ "Other": 9 })]).clone();
@@ -478,14 +482,17 @@ fn details_event(rng: &Random, app: &App) -> Value {
     rng.pick(&[json!({ "Raise": id }), json!({ "Drag": { "id": id, "dx": rng.between(-400.0, 400.0), "dy": rng.between(-400.0, 400.0) } }), json!({ "Resize": { "id": id, "rect": area(rng) } }), json!({ "Home": id }), json!({ "Close": id }), json!("Escape"), json!({ "Viewport": area(rng) }), json!({ "Viewport": { "x": 0.0, "y": 0.0, "w": 1280.0, "h": 800.0 } })]).clone()
 }
 
-fn user_event(rng: &Random, app: &App) -> (String, Value) {
+fn user_event(rng: &Random, app: &App, focus: (i64, i64)) -> (String, Value) {
     let role = if rng.chance(90) { app.campaigns().shown_role().map_or(0, |role| role.0) } else { rng.below(3) as u16 };
     let path = *rng.pick(&PATHS);
     let placements = app.pages().placements();
     let placement = placements.get(rng.below(placements.len() as u64 + 1) as usize);
     let id = placement.map_or(json!(99), |placement| json!(placement.id));
     let position = f64::from(rng.between(-50.0, 4000.0));
-    let event = match rng.below(100) {
+    if app.frames().kind() == "undoable" && rng.chance(30) {
+        return ("Event".to_owned(), json!({ "Frames": "Undo" }));
+    }
+    let event = match if rng.chance(60) { rng.within(focus.0, focus.1) } else { rng.within(0, 99) } {
         0..=2 => json!({ "Go": rng.pick(&[json!("Map"), json!("Analytics"), json!("Analytics"), json!({ "Settings": "Folders" }), json!({ "Settings": { "Map": "Sound" } })]) }),
         3..=5 => json!({ "Load": path }),
         6 | 7 => json!({ "Open": path }),
@@ -498,7 +505,16 @@ fn user_event(rng: &Random, app: &App) -> (String, Value) {
         14 | 15 => json!({ "Header": [role, rng.pick(&[json!({ "Pick": { "tag": rng.pick(&TAGS), "slot": 5 } }), json!({ "Pick": { "tag": "SOV", "slot": 2 } }), json!("Follow")])] }),
         16 => json!({ "Map": ["Page", rng.pick(&[json!("Retry"), json!({ "Camera": { "mode": "Fly", "overlays": false, "aircraft": "fw190" } }), json!({ "Camera": { "mode": "Map", "overlays": true, "aircraft": null } }), json!({ "Mode": "supply" })])] }),
         17 => json!({ "PopOut": rng.pick(&["Open", "Close", "NextMonitor", "Retry"]) }),
-        18 => json!({ "MapHere": id }),
+        18 => {
+            let tiles: Vec<Value> = placements.iter().filter(|placement| placement.view.kind == "map").map(|placement| json!(placement.id)).collect();
+            if app.page() != app_state::app::Location::Analytics {
+                json!({ "Go": "Analytics" })
+            } else if tiles.len() < 2 && rng.chance(70) {
+                json!({ "Pages": { "Add": { "kind": "map", "view": "default" } } })
+            } else {
+                json!({ "MapHere": if tiles.is_empty() { id } else { rng.pick(&tiles).clone() } })
+            }
+        }
         19 => json!({ "Notice": app.notices().shown().first().filter(|_| rng.chance(70)).map_or(json!({ "Post": { "about": { "Fact": "f" }, "text": "t", "dismissal": rng.pick(&["ByUser", "BySender", "ByUserOrNext"]) } }), |notice| if rng.chance(70) { json!({ "Dismiss": notice.about }) } else { json!({ "End": notice.about }) }) }),
         20 | 21 => json!({ "Files": rng.pick(&[json!({ "Start": { "ImportTheme": { "from": "C:/t.json" } } }), json!({ "Start": { "ExportTheme": { "theme": theme(rng), "to": "C:/u.json" } } }), json!({ "Start": { "StoreImage": { "from": "C:/p/My Pic.png", "use_for": rng.pick(&[json!("Backdrop"), json!("MainBackdrop"), json!({ "SidebarIcon": "map" }), json!({ "WidgetIcon": "wars" })]) } } }), json!("Cancel"), json!("Retry"), json!("Dismiss")]) }),
         22 => json!({ "Library": rng.pick(&["Refresh", "Retry"]) }),
@@ -514,9 +530,12 @@ fn user_event(rng: &Random, app: &App) -> (String, Value) {
         64 | 65 => json!({ "ResetWidget": id }),
         66 | 67 => json!({ "ExportOf": rng.pick(&[json!("Map"), json!({ "Widget": [app.pages().shown(), id] }), json!({ "Page": app.pages().shown() }), json!({ "Page": "gone" })]) }),
         68..=75 => json!({ "Export": export_event(rng, app) }),
-        76 => json!({ "ExportToPage": id }),
+        76 => {
+            let tiles: Vec<Value> = if let Exporting::Configuring { job, .. } = app.export().state() { job.framed.board.tiles.iter().map(|tile| json!(tile.id())).collect() } else { Vec::new() };
+            json!({ "ExportToPage": if tiles.is_empty() { id } else { rng.pick(&tiles).clone() } })
+        }
         77 => json!({ "ExportPreset": rng.pick(&[json!({ "Use": "P" }), json!({ "Save": " P " }), json!({ "Save": "" }), json!({ "Delete": "P" })]) }),
-        78 | 79 => json!({ "Update": rng.pick(&[json!("Check"), json!("Download"), json!({ "Tick": 20.0 })]) }),
+        78 | 79 => if app.update().install_refusal().is_none() && rng.chance(60) { json!({ "Leave": "Restart" }) } else if app.update().kind() == "available" { json!({ "Update": "Download" }) } else { json!({ "Update": rng.pick(&[json!("Check"), json!("Download"), json!({ "Tick": 20.0 })]) }) },
         80 => json!({ "Leave": rng.pick(&["Close", "Restart"]) }),
         81..=84 => {
             let mut next = json!(app.settings().value());
@@ -531,7 +550,7 @@ fn user_event(rng: &Random, app: &App) -> (String, Value) {
             let half = *rng.pick(&["Dark", "Light"]);
             json!({ "Theme": rng.pick(&[json!({ "Begin": { "base": rng.pick(&[Value::Null, json!(app.settings().value().themes.first())]), "draft": theme(rng), "half": half } }), json!({ "Edit": theme(rng) }), json!({ "Half": half }), json!("Save"), json!("Cancel")]) })
         }
-        90..=93 => json!({ "Input": input_event(rng) }),
+        90..=93 => json!({ "Input": input_event(rng, app) }),
         94 => json!({ "RecordingKey": rng.chance(20) }),
         95 | 96 => json!({ "Details": details_event(rng, app) }),
         97 => rng.pick(&[json!({ "Visible": rng.chance(20) }), json!({ "Width": rng.within(100, 2600) }), json!({ "Room": [rng.within(600, 3000), rng.within(400, 2000)] }), json!("RetryArt")]).clone(),
@@ -725,18 +744,24 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
         };
         let mut text = j(&begin) + "\n";
         let (mut app, _) = start(&begin, &catalogue);
-        for _ in 0..160 {
+        let focus = *rng.pick(&[(3, 15), (16, 18), (16, 18), (20, 23), (24, 27), (29, 36), (37, 54), (55, 65), (66, 77), (66, 77), (66, 77), (78, 80), (81, 89), (90, 94), (95, 96), (97, 99)]);
+        for at in 0..160 {
+            if app.leaving().kind() == "going" && app.update().kind() != "installing" {
+                break;
+            }
             let awaited: Vec<Value> = json!(app.snapshot())["awaiting"].as_array().unwrap().clone();
             let leaving = app.leaving().kind() != "staying";
-            let (kind, mut value) = if leaving && rng.chance(35) {
-                ("Event".to_owned(), json!({ "Leaving": rng.pick(&["Stay", "Stay", "Discard", "Save"]) }))
-            } else if !awaited.is_empty() && rng.chance(45) {
+            let (kind, mut value) = if at == 1 {
+                ("Event".to_owned(), json!({ "Load": rng.pick(&PATHS) }))
+            } else if leaving && rng.chance(60) {
+                ("Event".to_owned(), json!({ "Leaving": rng.pick(&["Stay", "Discard", "Discard", "Save"]) }))
+            } else if !awaited.is_empty() && rng.chance(if at < 8 { 80 } else { 45 }) {
                 let mut asked = rng.pick(&awaited).clone();
                 let event = reply(&rng, &app, &asked);
                 asked["token"] = json!(0);
                 ("Event".to_owned(), if rng.chance(3) { serde_json::from_str(&event.to_string().replace("\"token\":", "\"token\":9")).unwrap_or(event) } else { event })
             } else {
-                user_event(&rng, &app)
+                user_event(&rng, &app, focus)
             };
             if kind == "Event" && rng.chance(4) {
                 damage(&rng, &mut value);
