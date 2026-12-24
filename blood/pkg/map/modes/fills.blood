@@ -1,13 +1,31 @@
-/// How the colours of countries and map modes are laid over the ground. Unit M6 writes it.
+/// How the colours of countries and map modes are laid over the ground. This part lies still: the rules of the game's files, the picture
+/// of all provinces on the card, the programs that work the colours out, and the bands of the seas, which never move.
 namespace map.modes
 
 /// What it holds of the game's files, and on the card.
-pub struct Fills {}
+pub struct Fills {
+    pub modes: Modes
+    pub seas: SeaRules
+    ids: ProvinceIds
+}
+
+/// Which province each pixel of the map belongs to, as a buffer that programs of the card read.
+@derive(Copy)
+pub struct ProvinceIds {
+    pub buffer: wgpu.Buffer
+    pub size: [u32; 2]
+    /// Whether a word holds two provinces, the western one in its lower half. A map of more than 65,536 provinces has a word for each.
+    pub is_packed: bool
+}
 
 pub fn Fills.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Fills needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// None of the game's shaders works here: the programs are our own.
 pub fn Fills.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
 pub fn Fills.release(part: Fills) needs { wgpu.Gpu } { sys.missing() }
+
+/// Lent to whoever works out something by province on the card, such as the fog of war.
+pub fn Fills.province_ids(fills: Fills) -> ProvinceIds { sys.missing() }

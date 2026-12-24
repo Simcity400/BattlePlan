@@ -30,6 +30,22 @@ const TOKENS: [str; 17] = [
 
 pub fn Stock.token(stock: Stock) -> str { TOKENS[std.arena.Ordinal.index(stock)].clone() }
 
+/// All of them in the order of the game. The place of a mode here is also the frame of its picture in the picker.
+pub const STOCKS: [Stock; 17] = [
+    .Default, .StrategicAir, .StrategicNavy, .Operatives, .States, .Supply, .Resistance, .Compliance, .Resources, .Diplomacy, .Factions
+    .Players, .Infrastructure, .Manpower, .Ideology, .Terrain, .Raids
+]
+
+/// The key of its tooltip in the game's texts, as `MAPMODE_DEFAULT`. `_NAME` and `_DESCRIPTION` behind it give the other two.
+pub fn Stock.key(stock: Stock) -> str { sys.missing() }
+
+/// Why nobody can choose the mode in a recording of this kind, in the app's words with the game's red around them, or none when he can.
+pub fn MapMode.unavailable_in(mode: MapMode, capture: record.file.CaptureMode) -> Option<str> { sys.missing() }
+
+/// Adds the columns that `Painting.build` reads for this mode besides those of `Territory.wants` and `Dominance.wants`. A scripted mode has
+/// none here: its scripts read a world of their own.
+pub fn MapMode.wants(mode: MapMode, mut wanted: map.hour.Wanted) { sys.missing() }
+
 @derive(Eq)
 pub enum MapMode {
     Stock(Stock)

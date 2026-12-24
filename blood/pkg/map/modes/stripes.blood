@@ -1,0 +1,40 @@
+/// Stripes over provinces: where chosen wings may fly, whose land an occupied state is, and where chosen fleets have their missions
+/// (crates/viewer-map-modes/src/air_assignment.rs, occupation_stripes.rs and naval_selection.rs).
+namespace map.modes
+
+pub struct Stripes {
+    /// By province, as long as the map's list. Red lies in the lowest byte, and 0 is no stripe.
+    pub colors: Vec<u32>
+    /// Whether any province has one. Without any the view needs no `StripesView`.
+    pub any: bool
+    /// Why something has no stripe, and how often, by the reason.
+    pub refused: Vec<(str, u64)>
+}
+
+pub fn Stripes.nothing() -> Stripes { sys.missing() }
+
+/// Adds the columns that the stripes of this mode read. Three modes have some: `.StrategicAir`, `.StrategicNavy`, and `.Resistance` with
+/// `.Compliance`. The columns of wings, their bases and ships are only wanted `with_choice`, when wings or fleets are chosen.
+pub fn Stripes.wants(mode: MapMode, with_choice: bool, mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// Takes every stripe away, for a mode without any.
+pub fn Stripes.clear(mut stripes: Stripes) { sys.missing() }
+
+/// For the air mode: the regions that one of the chosen `wings` reaches, or without wings the land of friends and enemies.
+pub fn Stripes.of_air(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, wings: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } { sys.missing() }
+
+/// For the resistance and compliance modes: the colour of the country whose land it was.
+pub fn Stripes.of_occupation(mut stripes: Stripes, hour: map.hour.Hour, viewer: map.reads.Viewer, modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } { sys.missing() }
+
+/// What chosen fleets and task forces change on the naval mode.
+pub struct FleetChoice {
+    pub stripes: Stripes
+    /// How single seas look instead, by their key (the region's number plus one), rising. `FillsView.prepare` takes them. Empty without a
+    /// choice.
+    pub seas: Vec<record.derive.StyleOf>
+}
+
+pub fn FleetChoice.nothing() -> FleetChoice { sys.missing() }
+
+/// `units` may hold others than task forces, which count for nothing here. With nothing chosen it reads nothing.
+pub fn FleetChoice.read(mut choice: FleetChoice, hour: map.hour.Hour, viewer: map.reads.Viewer, units: [map.base.Unit], fleets: [u64], modes: Modes, basis: map.world.Basis) fails { map.hour.Withheld } { sys.missing() }
