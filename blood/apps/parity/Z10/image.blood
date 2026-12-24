@@ -105,6 +105,36 @@ priv fn part_of(text: str, from: str, to: str) -> str {
     rest[..length].clone()
 }
 
+/// `Some(Fixed { units: 5000000, scale: 5`, a number as Rust prints it, without its end.
+priv fn fixed_of(text: str) -> Option<value.number.Fixed> {
+    let .Some(units) = (try std.num.parse_i64(part_of(text, "units: ", ", scale: "))).ok() else { return .None }
+    let .Some(scale) = (try std.num.parse_i64(part_of("$text;", ", scale: ", ";"))).ok() else { return .None }
+    (try value.number.Fixed.from_i64(units, scale.to_u8())).ok()
+}
+/// The items of a list as Rust prints it: what stands between the commas that are in no quotes and no brackets.
+priv fn items_of(list: str) -> Vec<str> {
+    let items: Vec<str> = []
+    let (from, depth, at) = (0u64, 0u64, 0u64)
+    let is_quoted = false
+    while at < list.len() {
+        let mark = list.byte(at)
+        if mark == '\\' {
+            at += 2
+            continue
+        }
+        if mark == '"' { is_quoted = !is_quoted }
+        if !is_quoted && (mark == '(' || mark == '{' || mark == '[') { depth += 1 }
+        if !is_quoted && (mark == ')' || mark == '}' || mark == ']') { depth -= 1 }
+        if !is_quoted && depth == 0 && mark == ',' {
+            items.push(list[from..at].clone())
+            from = at + 2
+        }
+        at += 1
+    }
+    if from < list.len() { items.push(list[from..].clone()) }
+    items
+}
+
 /// Questions without an answer in the image.
 pub shareable service Unanswered { fn told() -> Vec<str> }
 
@@ -214,7 +244,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
         missing.with { mut list => list.push(question.clone()) }
         .Err("")
     }
-    fn idea(token: str) -> Result<Option<facts.kit.Idea>, str> {
+    fn idea(token: str) -> Result<Option<facts.rules.Idea>, str> {
         let question = "idea(${game.text.quoted(token)},)"
         let .Some(answer) = image.answers.get_cloned(question) else {
             missing.with { mut list => list.push(question.clone()) }
@@ -224,7 +254,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
             .Err(why) => .Err(why)
             .Ok(held) => {
                 let .Some(idea) = inside(held, "Some(Idea ") else { return .Ok(.None) }
-                .Ok(.Some(facts.kit.Idea { name_key: option_text(part_of(idea, "name_key: ", ", law: ")), law: part_of(idea, ", law: ", ", slot: ") == "true", slot: unquoted(part_of(idea, ", slot: ", " }")) }))
+                .Ok(.Some(facts.rules.Idea { name_key: option_text(part_of(idea, "name_key: ", ", law: ")), law: part_of(idea, ", law: ", ", slot: ") == "true", slot: unquoted(part_of(idea, ", slot: ", " }")) }))
             }
         }
     }
@@ -234,7 +264,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
         missing.with { mut list => list.push(question.clone()) }
         .Ok(.None)
     }
-    fn decision(token: str) -> Result<Option<facts.kit.Decision>, str> {
+    fn decision(token: str) -> Result<Option<facts.rules.Decision>, str> {
         let question = "decision(${game.text.quoted(token)},)"
         let .Some(answer) = image.answers.get_cloned(question) else {
             missing.with { mut list => list.push(question.clone()) }
@@ -244,7 +274,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
             .Err(why) => .Err(why)
             .Ok(held) => {
                 let .Some(decision) = inside(held, "Some(Decision ") else { return .Ok(.None) }
-                .Ok(.Some(facts.kit.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true" }))
+                .Ok(.Some(facts.rules.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true", cost: fixed_of(part_of(decision, ", cost: ", " }")) }))
             }
         }
     }
@@ -259,7 +289,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
         missing.with { mut list => list.push(question.clone()) }
         .Err("")
     }
-    fn event(token: str) -> Result<Option<facts.kit.Event>, str> {
+    fn event(token: str) -> Result<Option<facts.rules.Event>, str> {
         let question = "event(${game.text.quoted(token)},)"
         let .Some(answer) = image.answers.get_cloned(question) else {
             missing.with { mut list => list.push(question.clone()) }
@@ -269,11 +299,103 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
             .Err(why) => .Err(why)
             .Ok(held) => {
                 let .Some(event) = inside(held, "Some(Event ") else { return .Ok(.None) }
-                let options = part_of(event, "option_keys: [", "], hidden: ")
-                .Ok(.Some(facts.kit.Event { options: if options.is_empty() { 0 } else { std.text.split(options, "Ok(").len().saturating_sub(1) }, is_hidden: event.contains("hidden: true") }))
+                let title_key = text_result(part_of(event, "title_key: ", ", description_key: "))
+                let description_key = text_result(part_of(event, "description_key: ", ", picture: "))
+                let picture = text_result(part_of(event, "picture: ", ", option_keys: "))
+                let option_keys: Vec<Result<Option<str>, str>> = [text_result(item) for item in items_of(part_of(event, "option_keys: [", "], hidden: "))]
+                .Ok(.Some(facts.rules.Event { title_key, description_key, picture, option_keys, hidden: event.contains("hidden: true") }))
             }
         }
     }
+
+    // The questions of F3. Each is one of that app's own (`crates/dataset/src/definitions.rs`), so its answer is read like those above.
+    fn declares_text(key: str) -> bool { sys.missing() }
+    fn text_filled(key: str, fills: [facts.rules.Fill]) -> facts.kit.Looked { sys.missing() }
+    fn withheld_filled(key: str, fills: [facts.rules.Fill]) -> Option<str> { sys.missing() }
+    fn scripted_filled(key: str, fills: [facts.rules.Fill]) -> Option<str> { sys.missing() }
+    fn elided_filled(key: str, fills: [facts.rules.Fill]) -> Option<str> { sys.missing() }
+    fn needs_fill(key: str, name: str, fills: [facts.rules.Fill]) -> bool { sys.missing() }
+    fn expand_for(scope: facts.rules.Scope, hour: i32, key: str, text: str) -> Result<str, str> { sys.missing() }
+    fn scripted_focus_icon(tag: str, hour: i32, token: str, continuous: bool) -> Result<str, str> { sys.missing() }
+    fn country(tag: str, slot: Option<u32>, hour: i32) -> facts.rules.Identity { sys.missing() }
+    fn countries_held(hour: i32) -> record.hour.Held { sys.missing() }
+    fn country_from(tag: str, slot: u32, first: i32, last: i32) -> Option<i32> { sys.missing() }
+    fn country_gone_after(tag: str, slot: u32, hour: i32, through: i32) -> Option<i32> { sys.missing() }
+    fn country_changed_after(tag: str, slot: u32, hour: i32, through: i32) -> Option<i32> { sys.missing() }
+    fn define_fixed5(group: str, name: str) -> Result<i64, str> { sys.missing() }
+    fn define_text(group: str, name: str) -> Result<str, str> { sys.missing() }
+    fn define_numbers(group: str, name: str) -> Result<Vec<f64>, str> { sys.missing() }
+    fn define_fixed5_list(group: str, name: str) -> Result<Vec<i64>, str> { sys.missing() }
+    fn idea_categories() -> Result<facts.rules.IdeaCategories, str> { sys.missing() }
+    fn idea_category_info(name: str) -> Result<Option<facts.rules.IdeaCategory>, str> { sys.missing() }
+    fn idea_name(query: facts.rules.IdeaQuery) -> Result<Option<facts.rules.IdeaName>, str> { sys.missing() }
+    fn idea_description_key(token: str) -> Result<Option<str>, str> { sys.missing() }
+    fn idea_icon(token: str, character: Option<str>, tag: Option<str>) -> Result<Option<facts.rules.IconAsset>, str> { sys.missing() }
+    fn decision_name_key(token: str, tag: str, cosmetic: str, ruling_group: str) -> Result<Option<str>, str> { sys.missing() }
+    fn decision_icon(token: str) -> Result<Option<str>, str> { sys.missing() }
+    fn focus(token: str) -> Result<Option<str>, str> { sys.missing() }
+    fn focus_details(token: str, continuous: bool, tag: Option<str>) -> Result<Option<facts.rules.FocusDetails>, str> { sys.missing() }
+    fn ace_event(token: str) -> Result<bool, str> { sys.missing() }
+    fn ideology(token: str) -> Result<Option<facts.rules.Ideology>, str> { sys.missing() }
+    fn autonomy_tiers() -> Result<Vec<str>, str> { sys.missing() }
+    fn occupation_law(token: str) -> Result<Option<facts.rules.Admission>, str> { sys.missing() }
+    fn power_balance(token: str) -> Result<Option<facts.rules.PowerBalance>, str> { sys.missing() }
+    fn ability_name_key(token: str) -> Result<Option<str>, str> { sys.missing() }
+    fn war_goal_name_prefix(goal: str) -> Result<str, str> { sys.missing() }
+    fn country_name_with(chain: [facts.rules.NamingLook], suffix: str) -> Result<str, str> { sys.missing() }
+    fn faction_template(template: str, words: game.values.lexicon.Spellings) -> Result<Option<str>, str> { sys.missing() }
+    fn faction_goal(goal: str, words: game.values.lexicon.Spellings) -> Result<Option<facts.rules.Goal>, str> { sys.missing() }
+    fn faction_goal_details(goal: str, words: game.values.lexicon.Spellings) -> Result<Option<facts.rules.GoalDetails>, str> { sys.missing() }
+    fn faction_goal_icon(goal: str) -> Result<Option<str>, str> { sys.missing() }
+    fn faction_upgrade_name_key(token: str) -> Result<Option<str>, str> { sys.missing() }
+    fn faction_upgrade_group_name_key(token: str) -> Result<Option<str>, str> { sys.missing() }
+    fn operation(token: str) -> Result<Option<facts.rules.Operation>, str> { sys.missing() }
+    fn agency_upgrades() -> Result<Vec<facts.rules.AgencyBranch>, str> { sys.missing() }
+    fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str> { sys.missing() }
+    fn strategic_area_empty(id: u32) -> Result<bool, str> { sys.missing() }
+    fn terrain_dominance(name: str) -> Result<Option<i64>, str> { sys.missing() }
+    fn state(id: u32) -> Result<Option<Result<str, str>>, str> { sys.missing() }
+    fn province_area(province: u32) -> Result<Option<u32>, str> { sys.missing() }
+    fn province_state(province: u32) -> Result<Option<u32>, str> { sys.missing() }
+    fn province_terrain(province: u32) -> Result<Option<str>, str> { sys.missing() }
+    fn temperature_content() -> Result<record.tables.domains.weather.temperature.Content, str> { sys.missing() }
+    fn building(token: str) -> Result<Option<facts.rules.Building>, str> { sys.missing() }
+    fn buildings() -> Result<Vec<(str, facts.rules.Building)>, str> { sys.missing() }
+    fn factory_buildings() -> Result<Vec<facts.rules.FactoryBuilding>, str> { sys.missing() }
+    fn sprite(name: str) -> Result<Option<facts.rules.Sprite>, str> { sys.missing() }
+    fn button_tooltip(window: str, button: str) -> Result<Option<str>, str> { sys.missing() }
+    fn window_icon(window: str, icon: str) -> Result<Option<str>, str> { sys.missing() }
+    fn window_icon_frame(window: str, containers: [str], icon: str) -> Result<(str, u32), str> { sys.missing() }
+    fn sub_unit(token: str) -> Result<Option<facts.rules.SubUnit>, str> { sys.missing() }
+    fn sub_unit_name(index: u32) -> Result<Option<str>, str> { sys.missing() }
+    fn unit_group(sub_unit: str) -> facts.rules.UnitGroup { sys.missing() }
+    fn unit_category_mask(name: str) -> Result<Option<u64>, str> { sys.missing() }
+    fn air_archetype_order(archetype: str) -> Result<Option<u32>, str> { sys.missing() }
+    fn equipment_logistics(archetype: str) -> Result<facts.rules.EquipmentLogistics, str> { sys.missing() }
+    fn archetypes_in_category(category: str) -> Result<Option<Vec<str>>, str> { sys.missing() }
+    fn equipment_stat(index: u32) -> Result<Option<facts.rules.EquipmentStat>, str> { sys.missing() }
+    fn equipment_rank(query: facts.rules.RankQuery) -> Result<Option<facts.rules.EquipmentRank>, str> { sys.missing() }
+    fn equipment_reworkable(token: str, target: game.values.equipment.ReworkTarget) -> Result<Option<bool>, str> { sys.missing() }
+    fn equipment_type_icon(archetype: str, tag: Option<str>) -> Result<Option<str>, str> { sys.missing() }
+    fn division_name_group(group: [u8], order: i32, ordered: bool) -> Result<str, str> { sys.missing() }
+    fn medal(ordinal: i32, token: str) -> Result<Option<facts.rules.Medal>, str> { sys.missing() }
+    fn character_info(token: str) -> Result<Option<facts.rules.CharacterInfo>, str> { sys.missing() }
+    fn advisor_character(idea: str) -> Result<Option<facts.rules.AdvisorRole>, str> { sys.missing() }
+    fn leader_trait(ordinal: u32) -> Result<Option<facts.rules.LeaderTrait>, str> { sys.missing() }
+    fn leader_trait_name_key(token: str, tag: str) -> Result<Option<str>, str> { sys.missing() }
+    fn leader_trait_required(token: str) -> Result<Option<i32>, str> { sys.missing() }
+    fn leader_trait_values() -> Result<Vec<facts.rules.LeaderTraitValues>, str> { sys.missing() }
+    fn leader_skill_values() -> Result<Vec<facts.rules.LeaderSkillValues>, str> { sys.missing() }
+    fn leader_skill_cost(skill: i32, category: i32) -> Result<Option<i32>, str> { sys.missing() }
+    fn research_folders() -> Result<Vec<facts.rules.ResearchFolder>, str> { sys.missing() }
+    fn technology_details(token: str, index: Option<u32>) -> Result<Option<facts.rules.TechnologyDetails>, str> { sys.missing() }
+    fn doctrine_folders() -> Result<Vec<str>, str> { sys.missing() }
+    fn doctrine_folder(token: str) -> Result<Option<facts.rules.DoctrineChoice>, str> { sys.missing() }
+    fn doctrine_grand(token: str) -> Result<Option<facts.rules.DoctrineChoice>, str> { sys.missing() }
+    fn doctrine_track_name_key(grand: str, track: u64) -> Result<Option<str>, str> { sys.missing() }
+    fn doctrine_sub(token: str) -> Result<Option<facts.rules.DoctrineSub>, str> { sys.missing() }
+    fn special_project(token: str, tag: Option<str>) -> Result<Option<facts.rules.SpecialProject>, str> { sys.missing() }
+
     fn told() -> Vec<str> {
         let all: Vec<str> = []
         missing.with { mut list => all = std.mem.replace(mut list, []) }

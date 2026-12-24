@@ -83,6 +83,16 @@ pub enum Dataset {
     WarGoals
     /// `wars.occupation-reserve`
     OccupationReserve
+    /// `land.army`
+    Army { count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts }
+    /// `world.countries`
+    Countries
+    /// `world.factories`
+    Factories
+    /// `world.holders`. `by_look`: also a new row where a country gets another name, colour or flag.
+    Holders { by_look: bool }
+    /// `production.stat-panels`
+    StatPanels
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
@@ -229,6 +239,11 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
         .Subjects => subjects_descriptor()
         .Volunteers => volunteers_descriptor()
         .WarGoals => war_goals_descriptor()
+        .Army { count, parts } => army_descriptor(count, parts)
+        .Countries => countries_descriptor()
+        .Factories => factories_descriptor()
+        .Holders { by_look } => holders_descriptor(by_look)
+        .StatPanels => stat_panels_descriptor()
     }
 }
 
@@ -260,6 +275,8 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
         // Two countries have a row together, or none has.
         .LendLease | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .Trade | .TradeTotals => .None
         .ResourceNames | .CampaignClock | .ClockChanges | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Subjects | .Volunteers => .None
+        .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
+        .StatPanels => .None
     }
 }
 
@@ -297,6 +314,10 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
         // Up to which hour rates are added up, and what the hour itself adds, is for the running totals to say, which nobody has yet.
         .LicenceTotals | .TradeTotals => sys.missing()
+        .Army { parts, .. } => facts.shared.army_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.factories_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -314,6 +335,10 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .FuelBranches | .FuelConsumers | .FuelDay | .LendLeaseBalance | .ResourceSeries | .Trade | .TradeTotals => []
         .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
         .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .Pacts | .Relations | .Subjects | .Volunteers => []
+        .Army { parts, .. } => facts.shared.army_name_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.countries_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -326,6 +351,8 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .MarketRequests | .ResourceNames | .ResourceSeries | .Resources | .Trade | .TradeTotals => []
         .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
         .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers => []
+        .Army { .. } | .Countries | .Factories => [field for field in facts.kit.HOLDING_READS]
+        .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -349,6 +376,7 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
         .LicenceTotals | .TradeTotals => sys.missing()
         // What the packets of orders tell, which no sweep over tables finds.
         .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => sys.missing()
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -410,6 +438,7 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
         .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketLedger => .Nothing
         .MarketRequests | .ResourceNames | .ResourceSeries | .Resources | .Trade | .PlayersApm { .. } | .PlayerApm { .. } => .Nothing
         .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => .Nothing
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .Nothing
     }
     Entry { brought: move brought, lost }
 }
@@ -425,6 +454,7 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
         .MarketLedger | .MarketRequests | .ResourceNames | .ResourceSeries | .Resources | .Trade | .TradeTotals => []
         .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
         .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => []
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
@@ -456,6 +486,7 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
         .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketRequests => .None
         .ResourceNames | .ResourceSeries | .Resources | .Trade | .PlayersApm { .. } | .PlayerApm { .. } => .None
         .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => .None
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
 }
 
@@ -470,7 +501,10 @@ pub enum OverTime {
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), CountryParts(Box<facts.economy.CountryParts>), Autonomy(Box<facts.diplomacy.AutonomyDrawing>) }
+pub enum AnyDrawing {
+    OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>)
+    CountryParts(Box<facts.economy.CountryParts>), Autonomy(Box<facts.diplomacy.AutonomyDrawing>)
+}
 pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => .Never
@@ -484,6 +518,9 @@ pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
         .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger => .Never
         .MarketRequests | .ResourceNames | .Resources | .Trade | .TradeTotals | .PlayerApm { .. } | .CampaignClock | .ClockChanges => .Never
         .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => .Never
+        .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
+        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing {})))
+        .Countries | .Holders { .. } | .StatPanels => .Never
     }
 }
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
