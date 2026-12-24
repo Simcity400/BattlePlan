@@ -106,10 +106,11 @@ test "a treated recording holds the same cells, and tables that save too little 
         let bare = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
         assert bare.plain * 5 < bare.before * 4 && bare.after <= bare.plain / 100 * (100 + MOST_GROWN)
         let room = bare.plain / 100 * (100 + MOST_GROWN) - bare.after
-        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [large_table(room / 10 * 11)?], [], SHARES, Stop.new())?
+        let (beyond, within) = (large_table(room / 10 * 11)?, large_table(room / 10 * 7)?)
+        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [beyond], [], SHARES, Stop.new())?
         // Its name still stands among the forms.
         assert third.left_out == 1 && third.after < bare.after + 64 && told("e")? == ""
-        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [large_table(room / 10 * 7)?], [], SHARES, Stop.new())?
+        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [within], [], SHARES, Stop.new())?
         assert fourth.left_out == 0 && fourth.after <= bare.plain / 100 * (100 + MOST_GROWN)
     }
 }
@@ -414,7 +415,8 @@ test "a table of this kind that somebody made in another way stays as it is" {
         }
         let container = record.file.Container.open("a", .Today)?
         defer container.close()
-        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [found_table("finding.one", false, 1)?], [], SHARES, Stop.new())?
+        let found = found_table("finding.one", false, 1)?
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [found], [], SHARES, Stop.new())?
         assert treated.left_out == 0 && same_after("a", "b")?
         let laid = record.file.Container.open("b", .Today)?
         defer laid.close()
