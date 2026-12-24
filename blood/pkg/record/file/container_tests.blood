@@ -210,3 +210,35 @@ test "formats 1 and 6 to 8 are read and the others refused" {
     assert (try format_of(b"BPRECO")) is .Err(.NoRevision)
     assert (try format_of(b"a text file")) is .Err(.NotARecording)
 }
+
+priv fn placed(offset: u64, stored: u32) -> Extent { Extent { offset, stored, raw: stored, codec: .Packed, check: 0 } }
+
+test "sections that lie near one another come in one stretch of the file" {
+    let sections = [placed(100, 50), placed(150, 10), placed(155, 2), placed(160 + 16_384, 300_000), placed(400_000, 7), placed(420_000, 9)]
+    let stretches = stretches_of(sections)
+    // A gap of just so many bytes is read over. The fourth makes the first stretch long enough, and the last two lie too far apart.
+    let told = [(one.first, one.last, one.from, one.until) for one in stretches]
+    assert told == [(0, 4, 100, 316_544), (4, 5, 400_000, 400_007), (5, 6, 420_000, 420_009)]
+    assert stretches_of([]).is_empty()
+}
+
+test "what was read ahead is believed only with its check" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("r", file)?
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let .Some(extent) = container.runs[0].directory else { assert false; return }
+        let whole = container.section(extent, mut unpacker)?
+        container.read_ahead(extent.offset - 5, extent.end(), mut unpacker)
+        assert unpacker.ahead.holds(extent) && container.section(extent, mut unpacker)? == whole
+        // One byte less, a stretch outside of the file, and bytes that changed meanwhile: the section comes from its own read.
+        container.read_ahead(extent.offset, extent.end() - 1, mut unpacker)
+        assert !unpacker.ahead.holds(extent) && container.section(extent, mut unpacker)? == whole
+        container.read_ahead(extent.offset, container.length + 1, mut unpacker)
+        assert !unpacker.ahead.holds(extent) && container.section(extent, mut unpacker)? == whole
+        assert !Ahead { from: extent.offset, bytes: std.bytes.Bytes.from_vec(Vec.zeroed_u8(extent.stored.to_u64())) }.holds(extent)
+    }
+}

@@ -92,6 +92,12 @@ priv fn decode(raw: [u8], directory: record.file.RunDirectory, rules: Rules) -> 
 @cold
 priv fn wrong(detail: str) -> record.file.Refused { record.file.damaged(WHAT, detail) }
 
+/// Cells are numbered in the order in which the rows and then their changes name them. Whoever lays a trace out relies on it.
+priv fn next_cell(next: u32, cell: u32) -> u32 fails { record.file.Refused } {
+    if cell > next { fail wrong("name their cells in another order than they come") }
+    if cell == next { next + 1 } else { next }
+}
+
 priv fn read_trace(raw: [u8], first: i32, through: i32, rows: u64) -> record.file.Trace fails { record.file.Refused } {
     let c = record.file.Cursor.over(raw)
     let trace = record.file.Trace.over(first, through)
@@ -103,10 +109,12 @@ priv fn read_trace(raw: [u8], first: i32, through: i32, rows: u64) -> record.fil
         if made.to_u64() != cell { fail wrong("hold a cell twice") }
     }
     if c.count()? != rows { fail wrong("have another number of rows than their table") }
+    let next: u32 = 1
     for _ in 0..rows {
         let cell = c.count32()?
         if cell.to_u64() >= trace.cells.len() { fail wrong("name a cell that is not there") }
         trace.start.push(cell)
+        next = next_cell(next, cell)?
     }
     trace.open()
     // Rows, hours and cells, each behind its length.
@@ -132,8 +140,10 @@ priv fn read_trace(raw: [u8], first: i32, through: i32, rows: u64) -> record.fil
             let cell = at_cells.count32()?
             if cell.to_u64() >= trace.cells.len() { fail wrong("name a cell that is not there") }
             trace.put(row, first + hour.to_i32(), cell)
+            next = next_cell(next, cell)?
         }
     }
+    if next.to_u64() != trace.cells.len() { fail wrong("have a cell that no row holds") }
     for part in [at_rows, at_hours, at_cells] { part.finish(WHAT)? }
     trace
 }

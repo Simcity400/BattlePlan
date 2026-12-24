@@ -113,7 +113,7 @@ priv fn BattleRows.read(on: record.file.Recording, run: u64) -> BattleRows needs
     rows
 }
 
-fn colours(on: record.file.Recording, run: u64, rules: Rules) -> Told needs { record.file.Reading, std.tasks.Tasks } {
+fn colours(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop) -> Told needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
     let inputs = Inputs.find(on, run, COLOUR_INPUTS)
     let marks = [Marks.find(on, run, table) for (_, table) in ALIVE_COLUMNS]
@@ -128,9 +128,9 @@ fn colours(on: record.file.Recording, run: u64, rules: Rules) -> Told needs { re
     }
     let looks: Vec<RowLook> = [RowLook.nothing() for _ in rows.details]
     for (from, to) in inputs.spans(directory.first, directory.through) {
-        let held = inputs.read(on.container, rules, from, to)
+        let held = inputs.read(on.container, rules, from, to, stop)?
         let span = Span { first: directory.first, from, to }
-        for i in 0..ALIVE_COLUMNS.len() { marks[i].show(on, run, rules, span, mut held[ALIVE_COLUMNS[i].0]) }
+        for i in 0..ALIVE_COLUMNS.len() { marks[i].show(on, run, rules, span, stop, mut held[ALIVE_COLUMNS[i].0])? }
         let ground = Ground { held, rows: move rows, rules }
         std.tasks.par_for_chunks_mut(mut looks, ROWS_AT_ONCE) { index, mut part => for i in 0..part.len() { part[i].follow_battle(ground, index * ROWS_AT_ONCE + i, span) } }
         rows = move ground.rows
@@ -150,26 +150,32 @@ priv fn Marks.find(on: record.file.Recording, run: u64, table: record.tables.Tab
 }
 
 /// Leaves of the rows that are there only the hours in which the table shows them.
-priv fn Marks.show(mut marks: Marks, on: record.file.Recording, run: u64, rules: Rules, span: Span, mut alive: Held) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Marks.show(mut marks: Marks, on: record.file.Recording, run: u64, rules: Rules, span: Span, stop: record.write.Stop, mut alive: Held) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     if marks.inputs.wanted.is_empty() { return }
     let .Some(own) = on.runs[run].directory.table(.Recorded(marks.table.id())) else { return }
-    let read = marks.inputs.read(on.container, rules, span.from, span.to)
+    let read = marks.inputs.read(on.container, rules, span.from, span.to, stop)?
     let trace = record.file.Trace.over(span.from, span.to)
     let start = record.file.Plane.with_capacity(.Number, own.rows())
     let moves: Vec<(u64, i32, bool)> = []
+    let begun = own.standings_by(0, span.from)
     for row in 0..own.rows() {
-        let (there, mark) = (alive.pen(row.to_u32(), span.from), read[0].pen(row.to_u32(), span.from))
-        let shown = own.shows_at(span.from, there, mark)
+        let (there, mark, stood) = (alive.pen(row.to_u32(), span.from), read[0].pen(row.to_u32(), span.from), begun)
+        let shown = own.shows(stood, there, mark)
         start.clear(row, if shown { .Value } else { .Absent }, 0)
         let hour = span.from
         loop {
-            let next = std.num.min(there.next, mark.next)
-            for stands in own.standings { if stands.from > hour { next = std.num.min(next, stands.from) } }
+            let next = there.next
+            // A row that is not there is not shown, however its table stands.
+            if there.is_there() {
+                next = std.num.min(next, mark.next)
+                if stood < own.standings.len() { next = std.num.min(next, own.standings[stood].from) }
+            }
             if next > span.to || next == std.i32.MAX { break }
             hour = next
             there.go(alive, hour)
             mark.go(read[0], hour)
-            let now = own.shows_at(hour, there, mark)
+            stood = own.standings_by(stood, hour)
+            let now = own.shows(stood, there, mark)
             if now != shown { moves.push((row, hour, now)) }
             shown = now
         }
@@ -187,9 +193,16 @@ priv fn Marks.show(mut marks: Marks, on: record.file.Recording, run: u64, rules:
     }
 }
 
-/// Whether a table shows a row, as `Planes.shows` says it of a read at this hour.
-priv fn record.file.TableDirectory.shows_at(table: record.file.TableDirectory, hour: i32, there: Pen, mark: Pen) -> bool {
-    match table.standing_at(hour) {
+/// How many standings have begun by `hour`, of which the first `known` are known to.
+priv fn record.file.TableDirectory.standings_by(table: record.file.TableDirectory, known: u64, hour: i32) -> u64 {
+    let count = known
+    while count < table.standings.len() && table.standings[count].from <= hour { count += 1 }
+    count
+}
+
+/// Whether a table shows a row once `stood` of its standings have begun, as `Planes.shows` says it of a read.
+priv fn record.file.TableDirectory.shows(table: record.file.TableDirectory, stood: u64, there: Pen, mark: Pen) -> bool {
+    match if stood == 0 { record.file.Standing.Complete } else { table.standings[stood - 1].standing } {
         .Complete => there.is_there()
         .Truncated { .. } => there.is_there() && (!table.truncatable || mark.is_there() && mark.cell.number != 0)
         _ => false

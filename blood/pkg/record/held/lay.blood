@@ -12,8 +12,8 @@ pub struct Origin {
 
 pub fn Origin.of(place: record.file.EpochPlace) -> Origin { Origin { first: place.entry.first, last: place.entry.last, changes: place.entry.changes, section: place.parts[0].section } }
 
-/// An epoch that is wanted. Its changes may weigh as much as `share` full states before the next one.
-pub struct Wanted { pub place: record.file.EpochPlace, pub share: u64 }
+/// An epoch that is wanted, of a table that has had `rows` rows. Its changes may weigh as much as `share` full states before the next one.
+pub struct Wanted { pub place: record.file.EpochPlace, pub rows: u64, pub share: u64 }
 
 /// The eras of every wanted epoch, in the order of the list, or why it cannot be read. Each section is unpacked once, and all threads help.
 pub fn eras_of(on: record.file.Recording, wanted: Vec<Wanted>) -> Vec<Result<Vec<Era>, record.file.Refused>> needs { record.file.Reading, std.tasks.Tasks } {
@@ -48,7 +48,7 @@ priv fn lay_jobs(container: record.file.Container, wanted: Vec<Wanted>, jobs: Ve
         largest = std.num.max(largest, weight)
         for at in jobs[job] {
             let one: view Wanted = wanted[at.to_u64()]
-            let walked = try walker.walk(container, one.place, record.file.EVERY_CHUNK)
+            let walked = try walker.walk(container, one.place, record.file.Chunks.for_rows(one.rows))
             made.push((at, match walked {
                 .Ok(_) => .Ok(press.eras(walker.trace, Origin.of(one.place), one.share))
                 .Err(refused) => .Err(refused.clone())

@@ -29,12 +29,12 @@ fn told(rows: [RowLook], kind: record.file.ColumnKind, first: i32, through: i32,
 @derive(Copy)
 struct Span { first: i32, from: i32, to: i32 }
 
-fn plain_look(on: record.file.Recording, run: u64, look: Look, rules: Rules) -> Told needs { record.file.Reading, std.tasks.Tasks } {
+fn plain_look(on: record.file.Recording, run: u64, look: Look, rules: Rules, stop: record.write.Stop) -> Told needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
     let inputs = Inputs.find(on, run, match look { .Crate => CRATE_INPUTS, .Attrition => ATTRITION_INPUTS, _ => COUNTRIES_INPUTS })
     let rows: Vec<RowLook> = [RowLook.nothing() for _ in 0..rows_of(on, run, look.table())]
     for (from, to) in inputs.spans(directory.first, directory.through) {
-        let held = inputs.read(on.container, rules, from, to)
+        let held = inputs.read(on.container, rules, from, to, stop)?
         let span = Span { first: directory.first, from, to }
         std.tasks.par_for_chunks_mut(mut rows, ROWS_AT_ONCE) { index, mut part =>
             for i in 0..part.len() {
