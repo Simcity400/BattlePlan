@@ -10,6 +10,7 @@ priv fn push_sites(state: u64, countries: engine.country.CountryReader, country:
     check_class(air.address, engine.world.StrategicAir.VTABLE_RVA, NO_TABLE)?
     let raw: u32 = asked(air, engine.world.StrategicAir.COUNTRY)?
     if slot_of(countries, raw)? != country.canonical_slot { return refused("fuel demand strategic-air owner mismatch")? }
+    let is_torn = false
     for list in 0u8..2 {
         let offset = if list == 0 { engine.world.StrategicAir.FIRST_AIR_SITES } else { engine.world.StrategicAir.SECOND_AIR_SITES }
         let count: i32 = asked(air, engine.memory.Field<engine.world.StrategicAir, i32> { offset: offset + engine.memory.List.COUNT.offset })?
@@ -32,10 +33,14 @@ priv fn push_sites(state: u64, countries: engine.country.CountryReader, country:
             out.sites.push(move site)
             if (ordinal + 1) % engine.memory.PAGE.to_u32() != 0 { continue }
             // Each base that cannot be read has a row of its own, but a torn count must not fill the memory with them.
-            if !is_there && ordinal + 1 < sites.count { return refused("fuel demand air bases end before their count")? }
+            if !is_there && ordinal + 1 < sites.count {
+                is_torn = true
+                break
+            }
             is_there = false
         }
     }
+    if is_torn { return refused("fuel demand air bases end before their count")? }
 }
 
 /// The place of a country in the game's list by its number. The game reads outside the list for a negative one.

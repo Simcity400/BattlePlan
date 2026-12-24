@@ -142,13 +142,13 @@ priv fn push_navy_inputs(state: u64, mut out: str) needs { engine.memory.Game } 
             .Err(refused) => say(mut out, "navy at", refused.why)
         }
     }
-    // More than the game has countries is a torn count. Whoever asks says how many places he wants to hear of.
-    reader.observe_navies_range(std.num.min(count, 600)) { slot, navy =>
+    let told = reader.observe_navies_range(count) { slot, navy =>
         match navy {
             .Ok(inputs) => push_navy(slot, inputs, mut out)
             .Err(refused) => say_two(mut out, "navy", slot, refused.why)
         }
     }
+    say(mut out, "navies told", told)
 }
 /// Where the list of registered missions keeps how many they are.
 priv const MISSION_COUNT: u64 = 12
@@ -431,6 +431,10 @@ priv fn is_long_staff(side: u64) -> bool needs { engine.memory.Game } {
 }
 priv fn push_result_side(pointer: u64, mut out: str) needs { engine.memory.Game } {
     if is_long_staff(pointer) {
+        // Ours is asked all the same, because `Hunger` watches how much memory that takes.
+        let _ = try engine.naval.NavalCombatResultSide.capture_details(pointer)
+        let unused = engine.ship.InfluenceBuffers { sources: [], terms: [] }
+        let _ = try engine.naval.NavalCombatResultSide.capture_influences(pointer, mut unused)
         say(mut out, "result side", "staff too long to ask Rust for it")
         return
     }
@@ -456,14 +460,21 @@ priv fn push_result_side(pointer: u64, mut out: str) needs { engine.memory.Game 
         let is_read = done.is_ok()
         say_two(mut out, "entries", air, done)
         if !is_read { continue }
+        let hits = engine.naval.HitBuffers {}
         for (ordinal, entry) in entries {
             say_two(mut out, "entry", ordinal, entry)
-            if air { push_air_entry(entry, mut out) } else { push_ship_entry(entry, mut out) }
+            let (air_hits, naval_hits) = (hits.air_hits.len(), hits.naval_hits.len())
+            let is_told = if air { push_air_entry(entry, mut hits, mut out) } else { push_ship_entry(entry, mut hits, mut out) }
+            if !is_told {
+                hits.air_hits.truncate(air_hits)
+                hits.naval_hits.truncate(naval_hits)
+            }
+            for i in air_hits..hits.air_hits.len() { say(mut out, "air hit", hits.air_hits[i]) }
+            for i in naval_hits..hits.naval_hits.len() { say(mut out, "naval hit", hits.naval_hits[i]) }
         }
     }
 }
-priv fn push_air_entry(entry: u64, mut out: str) needs { engine.memory.Game } {
-    let hits = engine.naval.HitBuffers {}
+priv fn push_air_entry(entry: u64, mut hits: engine.naval.HitBuffers, mut out: str) -> bool needs { engine.memory.Game } {
     match (try engine.naval.NavalCombatAirEntry.capture_details(entry, mut hits)) {
         .Ok(row) => {
             out.push("air entry ${row.variant}")
@@ -473,19 +484,21 @@ priv fn push_air_entry(entry: u64, mut out: str) needs { engine.memory.Game } {
             each(mut out, row.naval_hits)
             for own in row.air_hits { each(mut out, own) }
             out.push("\n")
-            push_hits(hits, mut out)
+            true
         }
-        .Err(refused) => say(mut out, "air entry", refused.why)
+        .Err(refused) => {
+            say(mut out, "air entry", refused.why)
+            false
+        }
     }
 }
-priv fn push_ship_entry(entry: u64, mut out: str) needs { engine.memory.Game } {
+priv fn push_ship_entry(entry: u64, mut hits: engine.naval.HitBuffers, mut out: str) -> bool needs { engine.memory.Game } {
     let handle = engine.memory.read<u64>(entry.wrapping_add(engine.naval.NavalCombatShipEntry.HANDLE.offset)) ?? 0
     let unused = engine.naval.HitBuffers {}
     match (try engine.naval.NavalCombatShipEntry.capture_details(entry, handle ^ 1, mut unused)) {
         .Ok(_) => out.push("other entry 0\n")
         .Err(refused) => say(mut out, "other entry", refused.why)
     }
-    let hits = engine.naval.HitBuffers {}
     match (try engine.naval.NavalCombatShipEntry.capture_details(entry, handle, mut hits)) {
         .Ok(row) => {
             out.push("ship entry ${row.member} ${row.owner} ${row.subunit_index} ${row.formation_type} ${row.build_cost_ic} ${row.strength_ratio} ${row.pride} ${row.is_convoy}")
@@ -497,14 +510,13 @@ priv fn push_ship_entry(entry: u64, mut out: str) needs { engine.memory.Game } {
             each(mut out, row.naval_hits)
             for own in row.air_hits { each(mut out, own) }
             out.push("\n")
-            push_hits(hits, mut out)
+            true
         }
-        .Err(refused) => say(mut out, "ship entry", refused.why)
+        .Err(refused) => {
+            say(mut out, "ship entry", refused.why)
+            false
+        }
     }
-}
-priv fn push_hits(hits: engine.naval.HitBuffers, mut out: str) {
-    for row in hits.air_hits { say(mut out, "air hit", row) }
-    for row in hits.naval_hits { say(mut out, "naval hit", row) }
 }
 
 priv fn push_wanted_trees(state: u64, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {

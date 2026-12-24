@@ -89,12 +89,16 @@ pub fn naval<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, found:
     line!(out, "navy slots", slots);
     let count = slots.unwrap_or(0);
     for slot in [0, 1, count / 2, count.saturating_sub(1), count] { line!(out, "navy at", reader.observe_navy(slot as u32).map(|navy| (navy.slot, navy.present, navy.ledger_navy()))) }
-    let mut whole = String::new();
-    reader.observe_navies_range(count.min(600), |slot, navy| match navy {
-        Err(why) => line!(&mut whole, "navy", slot, why),
-        Ok(mut navy) => navy_inputs(memory, base, slot, &mut navy, &mut whole),
+    let (mut whole, mut told, mut is_there) = (String::new(), None, false);
+    let navies = word(memory, state + engine_native::cgame_state::STRATEGIC_NAVY_MANAGER).and_then(|manager| word(memory, manager + 8)).unwrap_or(0);
+    reader.observe_navies_range(count, |slot, navy| {
+        if told.is_some() { return }
+        is_there |= read::<u64>(memory, navies + slot as usize * 8).is_some();
+        match navy { Err(why) => line!(&mut whole, "navy", slot, why), Ok(mut navy) => navy_inputs(memory, base, slot, &mut navy, &mut whole) }
+        if (slot + 1) % 64 == 0 { if !is_there && slot as usize + 1 < count { told = Some(slot as usize + 1) } is_there = false }
     });
     out.push_str(&whole);
+    line!(out, "navies told", told.unwrap_or(count));
 
     let (mut rows, mut text) = (Vec::new(), Vec::new());
     let walk = csunk_ship_info::walk(memory, base, state, hour, &mut rows, &mut text);
@@ -183,7 +187,7 @@ fn ledger<M: Memory>(memory: &M, regions: engine_native_memory::cpdx_array::Arra
     let mut text = String::new();
     let done = missions::ledger_regions_in(memory, regions, |region, list| {
         if list.count == 0 { return Ok(()) }
-        let mut own = vec![0; list.count.min(4096) as usize];
+        let mut own = vec![0; list.count as usize];
         line!(&mut text, "region missions", region, list.count);
         match missions::ledger(memory, list, &mut own) { Ok(count) => for mission in &own[..count.min(own.len())] { line!(&mut text, "region mission", mission) }, Err(why) => line!(&mut text, "region mission", why) }
         Ok(())
@@ -329,9 +333,10 @@ fn result_side<M: Memory>(memory: &M, base: usize, pointer: usize, out: &mut Str
         let done = side::visit_entries(memory, base, pointer, air, |ordinal, entry| { entries.push((ordinal, entry)); Ok(()) });
         line!(out, "entries", air, done);
         if done.is_err() { continue }
+        let (mut air_hits, mut naval_hits, mut lengths) = (Vec::new(), Vec::new(), [0; 2]);
         for (ordinal, entry) in entries {
-            let (mut air_hits, mut naval_hits) = (Vec::new(), Vec::new());
-            let mut buffers = ships::HitBuffers { air_hits: &mut air_hits, naval_hits: &mut naval_hits, lengths: [0; 2], required: [0; 2] };
+            let before = lengths;
+            let mut buffers = ships::HitBuffers { air_hits: &mut air_hits, naval_hits: &mut naval_hits, lengths, required: [0; 2] };
             line!(out, "entry", ordinal, entry);
             if air {
                 match cnaval_combat_air_entry::capture_details(memory, base, entry, &mut buffers) {
@@ -347,9 +352,9 @@ fn result_side<M: Memory>(memory: &M, base: usize, pointer: usize, out: &mut Str
                     Err(why) => { line!(out, "ship entry", why); continue }
                 }
             }
-            let lengths = buffers.lengths;
-            for row in &air_hits[..lengths[0]] { line!(out, "air hit", row) }
-            for row in &naval_hits[..lengths[1]] { line!(out, "naval hit", row) }
+            lengths = buffers.lengths;
+            for row in &air_hits[before[0]..lengths[0]] { line!(out, "air hit", row) }
+            for row in &naval_hits[before[1]..lengths[1]] { line!(out, "naval hit", row) }
         }
     }
 }

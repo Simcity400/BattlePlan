@@ -27,7 +27,7 @@ impl Random {
     fn pick<T: Copy>(&mut self, of: &[T]) -> T { of[self.below(of.len())] }
 }
 
-pub struct Grafted<'a, M> { pub inner: &'a M, pub objects: Vec<(usize, Vec<u8>)>, pub changed: BTreeMap<usize, u8> }
+pub struct Grafted<'a, M> { pub inner: &'a M, pub objects: Vec<(usize, Vec<u8>)>, pub changed: BTreeMap<usize, u8>, pub headers: BTreeMap<u32, Vec<usize>> }
 impl<M: Memory> Memory for Grafted<'_, M> {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
         if to.is_empty() { return true }
@@ -84,14 +84,20 @@ impl<M: Memory> Graft<'_, M> {
     fn table(&mut self, at: usize, rva: Rva) { let value = self.site(rva); self.u64(at, value) }
     fn object(&mut self, len: usize, rva: Rva) -> usize { let at = self.room(len); self.table(at, rva); at }
     fn global(&mut self, rva: Rva, value: u64) { let at = self.site(rva) as usize; self.u64(at, value) }
-    fn header(&mut self, at: usize, data: usize, count: usize) { self.u64(at, data as u64); self.u32(at + 8, count as u32 + 1); self.u32(at + 12, count as u32) }
+    #[track_caller]
+    fn header(&mut self, at: usize, data: usize, count: usize) {
+        if count > 0 { let own = self.memory.headers.entry(std::panic::Location::caller().line()).or_default(); if own.len() < 2 { own.push(at) } }
+        self.u64(at, data as u64); self.u32(at + 8, count as u32 + 1); self.u32(at + 12, count as u32) }
+    #[track_caller]
     fn list(&mut self, at: usize, count: usize, stride: usize) -> usize {
         if count == 0 && self.r.one_in(2) { self.header(at, 0, 0); return 0 }
         let data = self.room(count * stride + 1);
         self.header(at, data, count);
         data
     }
+    #[track_caller]
     fn longs(&mut self, at: usize, values: &[u64]) -> usize { let data = self.list(at, values.len(), 8); for (i, value) in values.iter().enumerate() { self.u64(data + i * 8, *value) } data }
+    #[track_caller]
     fn numbers(&mut self, at: usize, values: &[u32]) -> usize { let data = self.list(at, values.len(), 4); for (i, value) in values.iter().enumerate() { self.u32(data + i * 4, *value) } data }
     fn some<T>(&mut self, below: usize, mut each: impl FnMut(&mut Self) -> T) -> Vec<T> { (0..self.r.below(below)).map(|_| each(self)).collect() }
     fn text(&mut self, at: usize) {
@@ -101,7 +107,9 @@ impl<M: Memory> Graft<'_, M> {
         if len <= 15 { self.put(at, &bytes); self.u64(at + 24, 15) } else { let far = self.room(len + 1); self.put(far, &bytes); self.u64(at, far as u64); self.u64(at + 24, (len + len / 2) as u64) }
         self.u64(at + 16, len as u64);
     }
+    #[track_caller]
     fn modifiers(&mut self, at: usize) { self.modifiers_with(at, &[]) }
+    #[track_caller]
     fn modifiers_with(&mut self, at: usize, more: &[u32]) {
         let mut some: Vec<u32> = KEYS.into_iter().chain(more.iter().copied()).chain(engine_executable::native_values::naval_modifiers::KEYS).filter(|_| self.r.one_in(2)).collect();
         some.extend((0..self.r.below(4)).map(|_| 1 + self.r.below(0x700) as u32));
@@ -941,7 +949,7 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     let known: Vec<Country> = (1..=COUNTRIES as u32).filter_map(|slot| countries.at(slot).ok().flatten()).collect();
     let found = crate::Found::of(inner, base, state);
     let mut g = Graft {
-        memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, state, hour, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), next: 100_000, has_carriers: seed % 3 == 0,
+        memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new(), headers: BTreeMap::new() }, base, state, hour, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), next: 100_000, has_carriers: seed % 3 == 0,
         known, areas: Vec::new(), provinces: Vec::new(), states: Vec::new(), designs: Vec::new(), handles: BTreeMap::new(),
     };
     let wings: Vec<(usize, usize)> = found.wings.iter().filter(|wing| wing.row.owner_slot as usize <= COUNTRIES).map(|wing| (wing.pointer, wing.pool)).collect();
@@ -969,4 +977,7 @@ pub fn write(of: &Grafted<'_, impl Memory>, out: &mut Vec<u8>) {
     for (at, value) in &of.changed { match runs.last_mut() { Some((start, bytes)) if *start + bytes.len() == *at => bytes.push(*value), _ => runs.push((*at, vec![*value])) } }
     long(out, runs.len());
     for (at, bytes) in &runs { long(out, *at); long(out, bytes.len()); out.extend_from_slice(bytes) }
+    let headers: Vec<usize> = of.headers.values().flatten().copied().collect();
+    long(out, headers.len());
+    for at in headers { long(out, at) }
 }

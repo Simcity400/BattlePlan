@@ -64,7 +64,7 @@ pub fn pointers<M: Memory>(memory: &M, at: usize) -> Vec<usize> {
 }
 pub fn found<M: Memory>(memory: &M, base: usize, handle: u64) -> Result<Option<usize>, &'static str> { creference_registry::resolve(memory, base, handle) }
 
-struct Damaged<'a, M> { inner: &'a M, seed: u64, rate: u64, within: std::ops::Range<usize> }
+struct Damaged<'a, M> { inner: &'a M, seed: u64, rate: u64, within: std::ops::Range<usize>, torn: usize }
 
 pub fn mixed(word: u64, seed: u64) -> u64 {
     let mut h = word ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -78,6 +78,15 @@ impl<M: Memory> Memory for Damaged<'_, M> {
         if to.is_empty() { return true }
         let (from, end) = (address as u64, (address as u64).wrapping_add(to.len() as u64));
         if end < from { return false }
+        if self.torn != 0 {
+            if !self.inner.copy(address, to) { return false }
+            let mut count = [0; 4];
+            if from < self.torn as u64 + 16 && end > self.torn as u64 + 8 && self.inner.copy(self.torn + 12, &mut count) {
+                let word = (u64::from(u32::from_le_bytes(count) | 0x0010_0000) << 32 | 0x7fff_ffff).to_le_bytes();
+                for (at, byte) in to.iter_mut().enumerate() { if let Some(nth) = (address + at).checked_sub(self.torn + 8).filter(|nth| *nth < 8) { *byte = word[nth] } }
+            }
+            return true;
+        }
         if self.seed == 0 || !self.within.contains(&address) { return self.inner.copy(address, to) }
         let mut changes = Vec::new();
         for word in from / 8..=(end - 1) / 8 {
@@ -164,7 +173,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let found = Found::of(memory, base, state);
                 let mut text = format!("hour {at}\n");
                 fleets::places(base, &mut text);
-                hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX }, base, state, at, &found, is_last, &mut kept, &mut text);
+                hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX, torn: 0 }, base, state, at, &found, is_last, &mut kept, &mut text);
                 to.write_all(text.as_bytes())?;
                 let holes = std::mem::take(&mut memory.told.borrow_mut().holes);
                 let centres = found.centres(state);
@@ -172,7 +181,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let mut text = format!("seed {seed}\n");
                     let centre = centres[(mixed(seed, 77) % centres.len() as u64) as usize] & !7;
                     let (rate, within) = if seed % 2 == 0 { (12, centre - 64..centre + 0x600) } else { (rate, 0..usize::MAX) };
-                    hour(&Damaged { inner: memory, seed, rate, within }, base, state, at, &found, true, &mut kept, &mut text);
+                    hour(&Damaged { inner: memory, seed, rate, within, torn: 0 }, base, state, at, &found, true, &mut kept, &mut text);
                     to.write_all(text.as_bytes())?;
                 }
                 memory.told.borrow_mut().holes = holes;
@@ -184,18 +193,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (first, last) = count.split_once('-').ok_or("GRAFTS is FIRST-LAST")?;
             let (first, last): (u64, u64) = (first.parse()?, last.parse()?);
             let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
-            replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
+            replay(exe, trace, captures.parse()?, |memory, base, state, at_hour, is_last| {
                 let mut made = Vec::new();
                 let before = Found::of(memory, base, state);
                 for nth in first..=if is_last { last } else { 0 } {
-                    let graft = grafts::graft(memory, base, state, at, nth);
+                    let graft = grafts::graft(memory, base, state, at_hour, nth);
                     grafts::write(&graft, &mut made);
                     let mut kept = bases::Kept::default();
                     let mut found = Found::of(&graft, base, state);
                     if found.bases.is_empty() { found.bases = before.bases.iter().copied().step_by(grafts::BASES).collect() }
                     for seed in 0..=seeds {
                         let mut text = format!("graft {nth} seed {seed}\n");
-                        hour(&Damaged { inner: &graft, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate: if seed % 2 == 1 { rate * 5 } else { rate }, within: if seed % 2 == 1 { 0..usize::MAX } else { grafts::AREA } }, base, state, at, &found, true, &mut kept, &mut text);
+                        hour(&Damaged { inner: &graft, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate: if seed % 2 == 1 { rate * 5 } else { rate }, within: if seed % 2 == 1 { 0..usize::MAX } else { grafts::AREA }, torn: 0 }, base, state, at_hour, &found, true, &mut kept, &mut text);
+                        to.write_all(text.as_bytes())?;
+                    }
+                    for (n, at) in graft.headers.values().flatten().enumerate().filter(|_| nth == first) {
+                        let mut text = format!("graft {nth} seed {}\n", 1000 + n);
+                        hour(&Damaged { inner: &graft, seed: 0, rate, within: 0..usize::MAX, torn: *at }, base, state, at_hour, &found, true, &mut kept, &mut text);
                         to.write_all(text.as_bytes())?;
                     }
                 }
@@ -224,7 +238,7 @@ fn battles(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn E
             for seed in 0..=seeds {
                 line!(&mut text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
                 line!(&mut text, "updated", base.is_moved);
-                let mut read = || fleets::battles(&Damaged { inner: &base, seed, rate, within: 0..usize::MAX }, IMAGE, STATE, &Found::default(), &mut text);
+                let mut read = || fleets::battles(&Damaged { inner: &base, seed, rate, within: 0..usize::MAX, torn: 0 }, IMAGE, STATE, &Found::default(), &mut text);
                 if base.is_moved { engine_sites::with_postern_1_20_2(read) } else { read() }
             }
         }
