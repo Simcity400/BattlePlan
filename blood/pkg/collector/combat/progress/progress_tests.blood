@@ -7,7 +7,7 @@ priv const POOL_ITEMS: u64 = 0x30000
 priv const DESIGN: u64 = 0x40000
 priv const FIGHT: u64 = 0x7_0000_003e
 
-priv fn time_at(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
+priv fn time_at(hour: i32) -> collector.projection.At { collector.projection.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
 priv fn source_of(id: u64) -> engine.army.LandCombatSource { engine.army.LandCombatSource { pointer: 0x5000, id, sides: [SIDE_ONE, SIDE_TWO], attackers: engine.memory.List {}, defenders: engine.memory.List {}, provinces: engine.memory.List {} } }
 
 /// Two sides without lists but for one piece of equipment that the attackers have lost `amount` of.

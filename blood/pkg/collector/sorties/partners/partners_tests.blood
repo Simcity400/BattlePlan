@@ -19,7 +19,7 @@ priv fn world(lists: [[u32; 2]; 2]) -> collector.sorties.Made {
     made
 }
 priv fn hour(mut partners: Partners, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
-    let at = collector.observe.events.market.At { game: collector.sorties.GAME, world: 1, hour, look, is_forced: false }
+    let at = collector.projection.At { game: collector.sorties.GAME, world: 1, hour, look, is_forced: false }
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { partners.read(at) }
     let told = partners.tell(at, collector.sorties.since(26))
     if told is .Unavailable(_) { partners.forget() } else { partners.settled() }

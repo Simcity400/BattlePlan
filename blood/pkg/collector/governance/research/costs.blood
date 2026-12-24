@@ -51,7 +51,7 @@ priv const NO_ASSIGNMENTS: str = "research modifier assignments incomplete"
 priv const NO_SLOTS: str = "research slot fields unreadable"
 
 /// Behind the closed gate. False when a thread that helps has trapped. `sees_research`: the watch behind these tables isn't blind.
-fn Costs.read(mut own: Costs, at: collector.observe.events.market.At, countries: [engine.memory.Country], sees_research: bool, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+fn Costs.read(mut own: Costs, at: collector.projection.At, countries: [engine.memory.Country], sees_research: bool, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     own.begin(countries)
     own.context = withheld.reading(.ResearchInputs, { => settings_now() })
     own.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || own.is_lost)
@@ -107,7 +107,7 @@ priv fn Costs.begin(mut own: Costs, countries: [engine.memory.Country]) {
     own.owners = move now
 }
 /// The list of the countries couldn't be read.
-fn Costs.refuse(mut own: Costs, at: collector.observe.events.market.At, why: str) {
+fn Costs.refuse(mut own: Costs, at: collector.projection.At, why: str) {
     own.found.clear()
     own.carried.clear()
     own.selection = collector.workers.owners.Selection.staggered(at.hour, true)
@@ -217,7 +217,7 @@ struct CostsTold {
     modifiers: collector.projection.Told<record.tables.domains.politics.ResearchModifierRow>
 }
 /// The three tables, once the game goes on. The names go from what was read into the rows, and aren't copied.
-fn Costs.tell(mut own: Costs, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> CostsTold {
+fn Costs.tell(mut own: Costs, stretch: collector.projection.Stretch, at: collector.projection.At) -> CostsTold {
     let found = std.mem.take(mut own.found)
     let covers: Vec<u32> = []
     let inputs: Vec<record.tables.domains.politics.ResearchInputRow> = []
@@ -246,7 +246,7 @@ fn Costs.tell(mut own: Costs, stretch: collector.projection.Stretch, at: collect
     if !own.is_lost { own.gone.clear() }
     CostsTold { inputs: told_inputs, bonuses: told_bonuses, modifiers: told_modifiers }
 }
-priv fn Costs.tell_inputs(mut own: Costs, moment: collector.projection.Moment, at: collector.observe.events.market.At, owners: [u32], move rows: Vec<record.tables.domains.politics.ResearchInputRow>) -> collector.projection.Told<record.tables.domains.politics.ResearchInputRow> {
+priv fn Costs.tell_inputs(mut own: Costs, moment: collector.projection.Moment, at: collector.projection.At, owners: [u32], move rows: Vec<record.tables.domains.politics.ResearchInputRow>) -> collector.projection.Told<record.tables.domains.politics.ResearchInputRow> {
     let covers = ranges_of<record.tables.domains.politics.ResearchInputRow>(owners)
     for owner in own.carried {
         for row in own.drift.rows(owner) {

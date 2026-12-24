@@ -185,7 +185,7 @@ priv fn Play.reset(mut play: Play, yard: Yard, country: u32) needs { Tested } {
 priv fn Play.look(mut play: Play, yard: Yard, holes: [(u64, u64)]) -> Tables needs { Tested } {
     play.hour += 1
     provide { engine.memory.Memory.Recorded(yard.image(holes)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        let at = At { game: GAME, world: 1, hour: play.hour, look: collector.timing.Marking.look(), is_forced: false }
+        let at = collector.projection.At { game: GAME, world: 1, hour: play.hour, look: collector.timing.Marking.look(), is_forced: false }
         let tables = play.market.look(at, play.events, play.stretch, Hooks { market: .None, resets: true, variables: true }, WATCH)
         play.market.settled()
         play.events.clear()
@@ -386,13 +386,13 @@ test "without a market there is a reason, and without our hooks another" {
         let whole_yard = made()
         provide { engine.memory.Memory.Recorded(whole_yard.image([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
             let market = Market.new(.Some(9))?
-            let at = At { game: GAME, world: 1, hour: 100, look: 1, is_forced: false }
+            let at = collector.projection.At { game: GAME, world: 1, hour: 100, look: 1, is_forced: false }
             let none = market.look(at, [], collector.projection.Stretch.from_hour(1, 100), Hooks { market: .Some("a site is withheld"), resets: true, variables: true }, WATCH)
             assert none.countries == .Unavailable(NO_CENSUS) && none.events == .Unavailable("market writer coverage incomplete (see market_changes status)")
             // Politics' hooks don't stand: nobody can say that a country is as it was. The agreements are read anew each hour.
             market.settled()
             for hour in 101i32..103 {
-                let next = At { hour, ..at }
+                let next = collector.projection.At { hour, ..at }
                 let some = market.look(next, [], collector.projection.Stretch.from_hour(1, 100), Hooks { market: .None, resets: false, variables: true }, WATCH)
                 market.settled()
                 assert some.countries == .Unavailable("market writer certificate unavailable") && some.contracts == .Unavailable("market contract variable coverage unavailable")

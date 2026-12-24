@@ -80,7 +80,7 @@ pub fn Progress.new() -> Progress {
 priv const AMOUNTS_ARE_HOURLY: bool = false
 
 /// Behind the closed gate, before the first battle. If the last hour never came to `settled`, or the world is another one, no line keeps anything.
-pub fn Progress.begin(mut progress: Progress, at: collector.observe.events.market.At) {
+pub fn Progress.begin(mut progress: Progress, at: collector.projection.At) {
     if progress.is_open || progress.world != at.world {
         progress.before.clear()
         progress.told = .None
@@ -195,11 +195,11 @@ pub fn Progress.lost_reads(progress: Progress) -> u64 {
     }
 }
 
-pub fn Progress.tell(mut progress: Progress, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Tables {
+pub fn Progress.tell(mut progress: Progress, at: collector.projection.At, stretch: collector.projection.Stretch) -> Tables {
     let losses = progress.tell_losses(at, stretch.at(.LandCombatProgress, at.hour))
     Tables { progress: move losses, observers: progress.tell_lines(at, stretch.at(.CombatLogObservers, at.hour)) }
 }
-priv fn Progress.tell_losses(mut progress: Progress, at: collector.observe.events.market.At, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.LandCombatProgressRow> {
+priv fn Progress.tell_losses(mut progress: Progress, at: collector.projection.At, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.LandCombatProgressRow> {
     let refusal: Option<str> = if progress.outcome is .Unavailable(why) { .Some(why.clone()) } else { .None }
     if refusal is .Some(why) { return progress.held.missed(.LandCombatProgress, moment, at.is_forced, why) }
     let equipment = std.mem.take(mut progress.equipment)
@@ -230,7 +230,7 @@ priv fn losses_in(side: engine.land.LossSpan, equipment: [engine.land.LossEntry]
     Vec.from_fn(side.len) { i => record.tables.base.LandEquipmentLoss { variant: equipment[side.start + i].variant, amount_raw: equipment[side.start + i].amount_raw } }
 }
 
-priv fn Progress.tell_lines(mut progress: Progress, at: collector.observe.events.market.At, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow> {
+priv fn Progress.tell_lines(mut progress: Progress, at: collector.projection.At, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow> {
     let why: Option<str> = progress.line_failure.clone()
     if why.is_none() && progress.outcome is .Unavailable(reason) { why = .Some(reason.clone()) }
     if why.is_none() && progress.outcome is .Partial { .. } { why = .Some("combat log observer census incomplete") }

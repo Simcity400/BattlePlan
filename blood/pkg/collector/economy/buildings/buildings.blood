@@ -116,10 +116,10 @@ pub fn Buildings.new() -> Buildings {
 
 /// Behind the closed gate. **An hour in which nothing was touched** costs two reads, the heads of the lists of states and provinces, and both tables are `.Same`. Otherwise each touched status is read
 /// again, with the crew when they are many. All are read in the first hour, after `forget`, in a forced hour, and when nobody vouches.
-pub fn Buildings.read(mut buildings: Buildings, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Buildings.read(mut buildings: Buildings, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     times.timed(.StateBuildings) { mut _inner => buildings.look(at) }
 }
-priv fn Buildings.look(mut buildings: Buildings, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } {
+priv fn Buildings.look(mut buildings: Buildings, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     buildings.looked.begin(at)
     buildings.changed.clear()
     buildings.touched.clear()
@@ -193,7 +193,7 @@ fn read_part(job: u64) -> u32 {
 }
 
 /// Costs as much as was read, not as much as there is.
-pub fn Buildings.tell(mut buildings: Buildings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> BuildingTables needs { collector.economy.Afterwards } {
+pub fn Buildings.tell(mut buildings: Buildings, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> BuildingTables needs { collector.core.Afterwards } {
     let ends: [Option<engine.memory.Outcome>; 2] = if buildings.is_whole { [.Some(buildings.ends.states.clone()), .Some(buildings.ends.provinces.clone())] } else { [.None, .None] }
     BuildingTables {
         states: tell_places(mut buildings.held_states, .StateBuildings, stretch.at(.StateBuildings, at.hour), at.is_forced, false, ends[0], buildings.store, buildings.changed)

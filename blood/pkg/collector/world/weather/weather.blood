@@ -71,7 +71,7 @@ pub fn Weather.new() -> Weather {
 ///
 /// **Cost, counted and not measured.** An ordinary hour copies the stretches (as many provinces and regions as `PROVINCES_PER_UPDATE` and `REGIONS_PER_UPDATE` say), two bytes for every province and the edge of the display's grid.
 /// The first hour, one that is forced and one after a foreign write copy eight fields of every province and all modifiers, midnight every province's static modifiers.
-pub fn Weather.read(mut weather: Weather, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Weather.read(mut weather: Weather, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     weather.hour = at.hour
     let withheld = std.mem.replace(mut weather.withheld, collector.memory.Withheld.nothing())
     let start: Option<Start> = times.timed(REGION_TABLE) { mut _inner => withheld.reading(REGION_TABLE, { => weather.read_areas(at) }) }
@@ -85,7 +85,7 @@ pub fn Weather.read(mut weather: Weather, at: collector.observe.events.market.At
     }
     if is_whole { weather.counts.hours_whole += 1 } else { weather.counts.hours_in_part += 1 }
 }
-priv fn Weather.read_areas(mut weather: Weather, at: collector.observe.events.market.At) -> Option<Start> needs { collector.core.Reading } {
+priv fn Weather.read_areas(mut weather: Weather, at: collector.projection.At) -> Option<Start> needs { collector.core.Reading } {
     let reader = engine.world.WeatherManagerReader.new(at.game) catch { engine.memory.Refused { why } => {
         weather.areas_went = .Unavailable(why.clone())
         weather.provinces_went = .Unavailable(why.clone())
@@ -105,7 +105,7 @@ priv fn Weather.read_areas(mut weather: Weather, at: collector.observe.events.ma
     .Some(start)
 }
 /// Asks who vouches for what is held.
-priv fn Weather.begin(weather: Weather, reader: engine.world.WeatherManagerReader, at: collector.observe.events.market.At) -> Start needs { collector.core.Reading } {
+priv fn Weather.begin(weather: Weather, reader: engine.world.WeatherManagerReader, at: collector.projection.At) -> Start needs { collector.core.Reading } {
     let hands = read_hands(reader)
     let start = Start { reader, hands, is_vouched: false, runs: .None }
     let .Some(now) = hands else { return start }
@@ -118,7 +118,7 @@ priv fn Weather.begin(weather: Weather, reader: engine.world.WeatherManagerReade
     start.runs = .Some((provinces, areas))
     start
 }
-priv fn Weather.read_provinces(mut weather: Weather, at: collector.observe.events.market.At, begun: Option<Start>) needs { collector.core.Reading } {
+priv fn Weather.read_provinces(mut weather: Weather, at: collector.projection.At, begun: Option<Start>) needs { collector.core.Reading } {
     weather.words = .None
     weather.is_proved = false
     let .Some(start) = begun else { return }
@@ -146,7 +146,7 @@ priv fn Weather.read_provinces(mut weather: Weather, at: collector.observe.event
 /// The tables of the hour that was read last. Once for each `read`.
 ///
 /// **Cost:** the two display bytes of every province are compared eight at a time with those of the hour before, and the temperatures of all are summed up. A row is made for province 0 and for those of which something was read that differs.
-pub fn Weather.tell(mut weather: Weather, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Weather.tell(mut weather: Weather, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = weather.hour
     let regions = times.timed(REGION_TABLE) { mut _inner => weather.tell_areas(stretch.at(REGION_TABLE, hour)) }
     let provinces = times.timed(PROVINCE_TABLE) { mut _inner => weather.tell_provinces(stretch.at(PROVINCE_TABLE, hour)) }
@@ -167,7 +167,7 @@ priv fn Weather.tell_provinces(mut weather: Weather, at: collector.projection.Mo
     if weather.words is .Some(words) { begins = weather.passes.go_on(weather.hour, words, weather.is_proved, weather.provinces.rows) } else { weather.passes.forget() }
     weather.provinces.tell(mut weather.told_provinces, at, begins, weather.passes)
 }
-pub fn Weather.missed(mut weather: Weather, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+pub fn Weather.missed(mut weather: Weather, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
     Tables {
         regions: weather.told_areas.missed(REGION_TABLE, stretch.at(REGION_TABLE, at.hour), at.is_forced, why)
         provinces: weather.told_provinces.missed(PROVINCE_TABLE, stretch.at(PROVINCE_TABLE, at.hour), at.is_forced, why)

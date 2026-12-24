@@ -83,7 +83,7 @@ pub fn Construction.queue_outcomes(construction: Construction) -> Option<[engine
 /// shares. The readers read each object in one or two blocks, so running them here holds the game no longer than Rust's copy, which takes every field for itself.
 ///
 /// All of the time counts for `StateBaseResources`, as in Rust.
-pub fn Construction.read(mut construction: Construction, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Construction.read(mut construction: Construction, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     construction.walked = .None
     construction.lines.clear()
     construction.railways.clear()
@@ -150,7 +150,7 @@ priv fn read_occupations(game: u64) -> Occupations needs { engine.memory.Game } 
 
 priv const NOBODY: str = "construction capture not supplied"
 
-pub fn Construction.tell(mut construction: Construction, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ConstructionTables needs { collector.economy.Afterwards } {
+pub fn Construction.tell(mut construction: Construction, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ConstructionTables needs { collector.core.Afterwards } {
     // What was read is told once.
     let .Some(walked) = std.mem.replace(mut construction.walked, .None) else {
         return ConstructionTables { base_resources: .NotRead, buildings: .NotRead, railways: .NotRead, settings: .NotRead, laws: .NotRead, garrisons: .NotRead, assigned_manpower: .NotRead, reserve_manpower: .NotRead, collaboration: .NotRead }

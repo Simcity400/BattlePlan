@@ -111,7 +111,7 @@ test "a damage of nothing and numbers that don't rise refuse the table, and a re
 }
 
 priv const HOOKS: Hooks = Hooks { air_losses: true, bombing: true, strikes: true, engagements: true, others: collector.observe.changes.strikes.OtherFamilies { war_support: true, buildings: true, equipment: true } }
-priv fn at_hour(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced: false } }
+priv fn at_hour(hour: i32) -> collector.projection.At { collector.projection.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced: false } }
 /// The first number of an event says what it is: 1 is a loss, and this is one that couldn't be read. The second one is a text then.
 priv const LOST: u64 = 0xff
 priv fn loss(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.OwnAirLoss).to_u32(), thread: 1, fields, world: 1 } }

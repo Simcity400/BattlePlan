@@ -70,7 +70,7 @@ priv const SHARE: u64 = 64
 priv const BLIND: u32 = 16
 
 /// Behind the closed gate.
-pub fn Modifiers.read(mut modifiers: Modifiers, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Modifiers.read(mut modifiers: Modifiers, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     modifiers.found = .None
     if !DUE.should_walk(at.hour, at.is_forced) { return }
     let own = collector.memory.Withheld.nothing()
@@ -90,7 +90,7 @@ pub fn Modifiers.read(mut modifiers: Modifiers, at: collector.observe.events.mar
 }
 
 /// The gate is open again. Both tables stand or fall together. A modifier whose sources can't be read has the reason in its own tree.
-pub fn Modifiers.tell(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> ModifierTables {
+pub fn Modifiers.tell(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.projection.At) -> ModifierTables {
     let .Some(found) = std.mem.replace(mut modifiers.found, .None) else { return ModifierTables { countries: .NotRead, lines: .NotRead } }
     for part in found.parts { modifiers.withheld.add(part.withheld) }
     for part in found.parts { if part.refusal is .Some(why) { return modifiers.missed(stretch, at, why) } }
@@ -111,7 +111,7 @@ pub fn Modifiers.tell(mut modifiers: Modifiers, stretch: collector.projection.St
 }
 priv const NO_CONTEXT: engine.production.ProductionModifiersContext = engine.production.ProductionModifiersContext { start: 0, cap: 0, gain: 0, balance: 0, factory_speed: [0; 4], retention: [0; 4], conversion: 0, module_mask: 0, bonus_keys: [0; 7] }
 
-pub fn Modifiers.missed(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> ModifierTables {
+pub fn Modifiers.missed(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> ModifierTables {
     modifiers.found = .None
     ModifierTables {
         countries: modifiers.countries.missed(.CountryProductionModifiers, stretch.at(.CountryProductionModifiers, at.hour), at.is_forced, why)

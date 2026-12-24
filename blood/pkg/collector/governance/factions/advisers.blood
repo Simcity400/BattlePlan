@@ -14,7 +14,7 @@ struct Seats { status: Option<engine.politics.FactionUpgradeStatus>, list: engin
 impl std.Default for Seats { fn default() -> Seats { Seats { status: .None, list: engine.memory.List { data: 0, count: 0 }, all: [] } } }
 
 /// Behind the closed gate.
-fn Advisers.read(mut advisers: Advisers, known: [KnownFaction], at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+fn Advisers.read(mut advisers: Advisers, known: [KnownFaction], at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
     let touches = advisers.kept.touches(ADVISERS, at.is_forced)
     if !touches.is_vouched { advisers.unset = .None }
     withheld.reading(.FactionAdvisorModifiers, { =>
@@ -54,7 +54,7 @@ const SEAT: u32 = 0
 const SPYMASTER: u32 = 1
 const MODIFIER: u32 = 3
 
-fn Advisers.tell(mut advisers: Advisers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.wars.FactionAdvisorModifierRow> {
+fn Advisers.tell(mut advisers: Advisers, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.wars.FactionAdvisorModifierRow> {
     let moment = stretch.at(.FactionAdvisorModifiers, at.hour)
     let refusal = if why.is_some() { why.clone() } else { advisers.kept.why() }
     if refusal.is_none() && advisers.unset.is_none() && advisers.kept.all.any({ one => !one.value.all.is_empty() }) { refusal = .Some("faction advisor null-date operand unavailable") }

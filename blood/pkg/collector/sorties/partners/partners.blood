@@ -58,7 +58,7 @@ pub fn Partners.new() -> Partners {
         stands: .None, told: .None, found: Found.nothing(NOT_READ), withheld: collector.memory.Withheld.nothing()
     }
 }
-pub fn Partners.read(mut partners: Partners, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn Partners.read(mut partners: Partners, at: collector.projection.At) needs { collector.core.Reading } {
     let touched: Vec<u64> = []
     let is_vouched = if partners.stands is .Some(look) { LINKS.touched(look, mut touched) } else { false }
     touched.sort()
@@ -103,7 +103,7 @@ priv fn is_in(rising: [u64], number: u64) -> bool {
 }
 
 /// The rows of the countries of which something changed. The place in the list of countries is the owner.
-pub fn Partners.tell(mut partners: Partners, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> {
+pub fn Partners.tell(mut partners: Partners, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> {
     let moment = stretch.at(.AirCountryRelations, at.hour)
     partners.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
     let found = Found.nothing(NOT_READ)

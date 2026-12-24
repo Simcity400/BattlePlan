@@ -62,11 +62,11 @@ test "factions that can't be read refuse both tables, each with its reason" {
         let _ = tell(mut theatres, 1)
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
             let times = collector.timing.TableTimes.new()
-            theatres.read(collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour: 2, look: 1, is_forced: false }, mut times)
+            theatres.read(collector.projection.At { game: collector.world.GAME, world: 1, hour: 2, look: 1, is_forced: false }, mut times)
         }
         let told = tell(mut theatres, 2)
         assert told.theatres is .Unavailable(_) && told.advisers is .Unavailable(_)
-        let at = collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour: 3, look: 1, is_forced: false }
+        let at = collector.projection.At { game: collector.world.GAME, world: 1, hour: 3, look: 1, is_forced: false }
         let missed = theatres.missed(collector.projection.Stretch.from_hour(1, 0), at, "job failed")
         assert missed.theatres == .Unavailable("job failed") && missed.advisers == .Unavailable("job failed")
     }

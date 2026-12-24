@@ -157,7 +157,7 @@ priv const NOT_PREPARED: str = "variant change observer not prepared"
 
 /// Behind the closed gate. `events` are all that the core hands out, of any unit. `missing` says why the hooks of the family `design_changes` aren't there, if so
 /// (`collector.core.is_refused`): then what lives by them is unavailable in Rust's words, and the four tables are read whole once a day, at 22.
-pub fn Designs.read(mut designs: Designs, at: collector.observe.events.market.At, events: [collector.core.Event], missing: Option<str>) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Designs.read(mut designs: Designs, at: collector.projection.At, events: [collector.core.Event], missing: Option<str>) needs { collector.core.Reading, collector.workers.Crews } {
     if designs.is_open { designs.forget() }
     designs.is_open = true
     designs.look = at.look
@@ -204,7 +204,7 @@ priv fn fog_now() -> Option<u8> needs { engine.memory.Game } { engine.memory.rea
 
 /// How many designs a job reads when all are read.
 priv const DESIGNS_A_JOB: u64 = 128
-priv fn Designs.read_all(mut designs: Designs, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } {
+priv fn Designs.read_all(mut designs: Designs, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     designs.clear()
     designs.hour.is_whole = true
     designs.has_given_up = true
@@ -249,7 +249,7 @@ priv fn Designs.refuse_all(mut designs: Designs, why: str) {
 }
 
 /// The gate is open again. An hour in which nothing changed answers `.Same` or `.NotRead` for each table and makes no row.
-pub fn Designs.tell(mut designs: Designs, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> DesignTables needs { collector.slots.Native } {
+pub fn Designs.tell(mut designs: Designs, stretch: collector.projection.Stretch, at: collector.projection.At) -> DesignTables needs { collector.slots.Native } {
     let hour = std.mem.replace(mut designs.hour, Hour.nothing())
     if designs.are_uses_old && designs.is_known {
         designs.uses = Uses.of(designs.all)
@@ -429,7 +429,7 @@ pub fn Designs.settled(mut designs: Designs) {
     designs.heard = designs.hearing
     designs.is_open = false
 }
-pub fn Designs.missed(mut designs: Designs, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> DesignTables {
+pub fn Designs.missed(mut designs: Designs, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> DesignTables {
     designs.hour = Hour.nothing()
     designs.bonuses.told.forget()
     designs.observer_told.forget()

@@ -36,7 +36,7 @@ fn Book.put_all<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut book
 fn Book.row<R: std.Clone>(book: Book<R>, key: uint.U128) -> Option<R> { book.rows.lookup(key) }
 
 /// What the hour changed, or why there is no table in it.
-fn Book.tell<R: record.rows.Row + std.Clone + std.Storable>(mut book: Book<R>, table: record.tables.Table, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<R> {
+fn Book.tell<R: record.rows.Row + std.Clone + std.Storable>(mut book: Book<R>, table: record.tables.Table, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<R> {
     let moment = stretch.at(table, at.hour)
     if why is .Some(words) { return book.keys.missed(table, moment, at.is_forced, words) }
     let changed = std.mem.take(mut book.changed)
@@ -48,7 +48,7 @@ fn Book.tell<R: record.rows.Row + std.Clone + std.Storable>(mut book: Book<R>, t
     let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(key) for key in changed]
     book.keys.tell(moment, covers, move rows)
 }
-fn Book.missed<R>(mut book: Book<R>, table: record.tables.Table, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<R> { book.keys.missed(table, stretch.at(table, at.hour), at.is_forced, why) }
+fn Book.missed<R>(mut book: Book<R>, table: record.tables.Table, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<R> { book.keys.missed(table, stretch.at(table, at.hour), at.is_forced, why) }
 
 /// Whether the walk came across the same things in the same order as an hour ago, so that nobody has to be looked up. `next` is the one that most likely comes now.
 fn is_expected<T: std.Eq>(before: [T], mut next: u64, now: T) -> bool {

@@ -31,7 +31,7 @@ pub fn Players.new() -> Players {
     }
 }
 /// Behind the closed gate. It costs 49 bytes for each player with the text of the name, the list of countries, and a byte for each of those.
-pub fn Players.read(mut players: Players, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Players.read(mut players: Players, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     players.hour = at.hour
     times.timed(PLAYERS) { mut _inner =>
         let (people, names) = (std.mem.take(mut players.people), std.mem.take(mut players.names))
@@ -50,7 +50,7 @@ pub fn Players.read(mut players: Players, at: collector.observe.events.market.At
         players.counts = move counts
     }
 }
-pub fn Players.tell(mut players: Players, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlayerTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Players.tell(mut players: Players, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlayerTables needs { collector.core.Afterwards } {
     let hour = players.hour
     let told = times.timed(PLAYERS) { mut _inner =>
         let rows: Vec<record.tables.domains.world.PlayerRow> = [record.tables.domains.world.PlayerRow {
@@ -64,7 +64,7 @@ pub fn Players.tell(mut players: Players, stretch: collector.projection.Stretch,
     }
     PlayerTables { players: told, controllers }
 }
-pub fn Players.missed(mut players: Players, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> PlayerTables {
+pub fn Players.missed(mut players: Players, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> PlayerTables {
     PlayerTables {
         players: players.kept.missed(PLAYERS, stretch.at(PLAYERS, at.hour), at.is_forced, why)
         controllers: players.kept_counts.missed(CONTROLLERS, stretch.at(CONTROLLERS, at.hour), at.is_forced, why)
@@ -89,7 +89,7 @@ pub fn Icons.new() -> Icons { Icons { withheld: collector.memory.Withheld.nothin
 /// no read for a division whose other template is its own or none. When it is empty, six fields of each division are read. A shorter list is a fault of ours and refuses the table, as in Rust.
 ///
 ///     icons.read(at, divisions, .Rows(divisions.len()), seeds, mut times)
-pub fn Icons.read(mut icons: Icons, at: collector.observe.events.market.At, divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Icons.read(mut icons: Icons, at: collector.projection.At, divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     icons.hour = at.hour
     times.timed(ICONS) { mut _inner =>
         let rows = std.mem.take(mut icons.icons)
@@ -107,13 +107,13 @@ priv fn read_icons(divisions: [engine.equipment.DivisionSource], census: engine.
         rows.push(if seeds.is_empty() { engine.army.Army.read_icon_inputs(divisions[i], .None)? } else { engine.army.Army.read_icon_inputs(divisions[i], .Some(seeds[i]))? })
     }
 }
-pub fn Icons.tell(mut icons: Icons, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Icons.tell(mut icons: Icons, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> needs { collector.core.Afterwards } {
     times.timed(ICONS) { mut _inner =>
         let rows: Vec<record.tables.domains.presentation.ArmyIconInputRow> = [record.tables.domains.presentation.ArmyIconInputRow { division: one.division, separate_counter: one.separate_counter, alternate_template: one.alternate_template } for one in icons.icons]
         icons.kept.tell(stretch.at(ICONS, icons.hour), icons.went, move rows)
     }
 }
-pub fn Icons.missed(mut icons: Icons, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> { icons.kept.missed(ICONS, stretch.at(ICONS, at.hour), at.is_forced, why) }
+pub fn Icons.missed(mut icons: Icons, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> { icons.kept.missed(ICONS, stretch.at(ICONS, at.hour), at.is_forced, why) }
 pub fn Icons.forget(mut icons: Icons) { icons.kept.forget() }
 
 /// `ArmyOrders`, from the orders that `collector.production.orders` has walked. It reads nothing itself, so it has no `read` and no `withheld`: that stands with the orders.
@@ -130,7 +130,7 @@ priv fn is_within(start: u64, length: u64, all: u64) -> bool { start <= all && l
 ///     let told = army_orders.tell(stretch, at, orders.outcome(), orders.rows(), orders.geometry(), mut times)
 ///
 /// The path and the targets of an order are the record of its note, so an order as it was costs a comparison and only another one is copied.
-pub fn ArmyOrders.tell(mut held: ArmyOrders, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, outcome: engine.memory.Outcome, rows: [engine.equipment.OrderInstanceRow], geometry: [u32], mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.land.ArmyOrderRow> needs { std.sys.Clock } {
+pub fn ArmyOrders.tell(mut held: ArmyOrders, stretch: collector.projection.Stretch, at: collector.projection.At, outcome: engine.memory.Outcome, rows: [engine.equipment.OrderInstanceRow], geometry: [u32], mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.land.ArmyOrderRow> needs { std.sys.Clock } {
     times.timed(ORDERS) { mut _inner =>
         let is_odd = false
         for i in 0..std.num.min(outcome.count(), rows.len()) {
@@ -147,5 +147,5 @@ pub fn ArmyOrders.tell(mut held: ArmyOrders, stretch: collector.projection.Stret
         } })
     }
 }
-pub fn ArmyOrders.missed(mut held: ArmyOrders, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.land.ArmyOrderRow> { held.held.missed(ORDERS, stretch.at(ORDERS, at.hour), at.is_forced, why) }
+pub fn ArmyOrders.missed(mut held: ArmyOrders, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.land.ArmyOrderRow> { held.held.missed(ORDERS, stretch.at(ORDERS, at.hour), at.is_forced, why) }
 pub fn ArmyOrders.forget(mut held: ArmyOrders) { held.held.forget() }

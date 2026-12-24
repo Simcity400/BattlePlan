@@ -75,7 +75,7 @@ fn Ledgers.forget(mut ledgers: Ledgers) {
 /// Who is registered in the region of a row, in the game's order.
 fn Ledgers.registered(ledgers: Ledgers, row: LedgerRow) -> [u64] from { ledgers } { ledgers.navies[row.navy].entries[row.first..row.first + row.count] }
 
-fn Ledgers.read(mut ledgers: Ledgers, at: collector.observe.events.market.At, navies: [Navy], census: Census) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+fn Ledgers.read(mut ledgers: Ledgers, at: collector.projection.At, navies: [Navy], census: Census) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
     let read = try ledgers.renew(at, navies, census)
     if read is .Err(refusal) {
         ledgers.forget()
@@ -84,7 +84,7 @@ fn Ledgers.read(mut ledgers: Ledgers, at: collector.observe.events.market.At, na
     ledgers.world = at.world
     ledgers.looked = at.look
 }
-priv fn Ledgers.renew(mut ledgers: Ledgers, at: collector.observe.events.market.At, navies: [Navy], census: Census) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+priv fn Ledgers.renew(mut ledgers: Ledgers, at: collector.projection.At, navies: [Navy], census: Census) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
     let before = std.mem.take(mut ledgers.navies)
     let looked = ledgers.looked
     let is_vouched = looked != 0 && ledgers.world == at.world && !at.is_forced && before.len() == navies.len()
@@ -172,7 +172,7 @@ fn Mines.forget(mut mines: Mines) {
     mines.looked = 0
     mines.why = .None
 }
-fn Mines.read(mut mines: Mines, at: collector.observe.events.market.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
+fn Mines.read(mut mines: Mines, at: collector.projection.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
     let now = roster(navies)
     let touched: Vec<u64> = []
     let is_vouched = mines.looked != 0 && mines.world == at.world && !at.is_forced && mines.roster == now && collector.naval.changes.MINES.touched(mines.looked, mut touched)
@@ -239,8 +239,8 @@ priv fn Mines.read_part(mut mines: Mines, place: u64, part: u64) needs { engine.
         } else { mines.book.take_out(record.rows.Row.key(mine_row(country, area, 0))) }
     }
 }
-fn Mines.tell(mut mines: Mines, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow> { mines.book.tell(.NavalRegionalMines, stretch, at, if why.is_some() { why } else { mines.why }) }
-fn Mines.missed(mut mines: Mines, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow> { mines.book.missed(.NavalRegionalMines, stretch, at, why) }
+fn Mines.tell(mut mines: Mines, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow> { mines.book.tell(.NavalRegionalMines, stretch, at, if why.is_some() { why } else { mines.why }) }
+fn Mines.missed(mut mines: Mines, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow> { mines.book.missed(.NavalRegionalMines, stretch, at, why) }
 
 /// The accidents of each navy, and the ships of others that ran into its mines.
 struct Accidents {
@@ -259,7 +259,7 @@ fn Accidents.forget(mut accidents: Accidents) {
     accidents.looked = 0
     accidents.why = .None
 }
-fn Accidents.read(mut accidents: Accidents, at: collector.observe.events.market.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
+fn Accidents.read(mut accidents: Accidents, at: collector.projection.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
     let now = roster(navies)
     let touched: Vec<u64> = []
     let is_vouched = accidents.looked != 0 && accidents.world == at.world && !at.is_forced && accidents.roster == now && collector.naval.changes.ACCIDENTS.touched(accidents.looked, mut touched)
@@ -308,5 +308,5 @@ priv fn Accidents.read_touched(mut accidents: Accidents, touched: [u64]) needs {
     }
 }
 priv fn accident_key(country: u32, kind: u8, ordinal: u32) -> uint.U128 { uint.U128.from_u64(country.to_u64()).shl(33).bit_or(uint.U128.from_u64(kind.to_u64() << 32 | ordinal.to_u64())) }
-fn Accidents.tell(mut accidents: Accidents, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow> { accidents.book.tell(.NavalAccidentReports, stretch, at, if why.is_some() { why } else { accidents.why }) }
-fn Accidents.missed(mut accidents: Accidents, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow> { accidents.book.missed(.NavalAccidentReports, stretch, at, why) }
+fn Accidents.tell(mut accidents: Accidents, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow> { accidents.book.tell(.NavalAccidentReports, stretch, at, if why.is_some() { why } else { accidents.why }) }
+fn Accidents.missed(mut accidents: Accidents, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow> { accidents.book.missed(.NavalAccidentReports, stretch, at, why) }

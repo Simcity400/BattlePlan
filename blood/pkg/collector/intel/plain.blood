@@ -310,7 +310,7 @@ priv fn PlainTables.tell_missions(mut tables: PlainTables, moment: collector.pro
 }
 
 /// Fills in the tables of this part.
-fn PlainTables.tell(mut tables: PlainTables, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut told: Tables) {
+fn PlainTables.tell(mut tables: PlainTables, at: collector.projection.At, stretch: collector.projection.Stretch, mut told: Tables) {
     let reads = std.mem.replace(mut tables.reads, PlainReads {})
     let PlainReads { capitulation, surrender, subjects, autonomy, agencies, upgrades, buffers, operatives, captured, missions, effects, cryptology, operations, operation_parts, assignments, tokens: token_lists, actions } = move reads
     let hour = at.hour

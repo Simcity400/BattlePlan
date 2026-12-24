@@ -74,7 +74,7 @@ fn Sources.play(mut sources: Sources, events: [collector.core.Event], hour: coll
     let why: Option<str> = .None
     sources.texts.clear()
     for event in events {
-        if collector.timing.Hook.of(event.hook).family() != .NavalResultSources { continue }
+        if !event.is_of(HEARS) { continue }
         let is_refused = event.fields[0] & 0xff == collector.observe.changes.REFUSED
         if is_refused { sources.texts.push(event.fields[1]) }
         if sources.played is .Some(played) && event.number <= played { continue }

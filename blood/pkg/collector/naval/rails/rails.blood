@@ -66,12 +66,12 @@ pub fn Rails.new(mode: record.file.CaptureMode) -> Rails {
 ///
 /// **Cost,** while the game waits: in an hour without a touch five reads and the list of the provinces that wait. Otherwise about 100 bytes for each province that was touched, and 16 for each of its railways; of the 64 provinces
 /// around it the head. The first hour, and one in which nobody vouches, read every province with a railway, 64 at a time.
-pub fn Rails.read(mut rails: Rails, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Rails.read(mut rails: Rails, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let withheld = std.mem.replace(mut rails.withheld, collector.memory.Withheld.nothing())
     times.timed(.RailCooldowns, { mut _times => withheld.reading(.RailCooldowns, { => rails.look(at) }) })
     rails.withheld = move withheld
 }
-priv fn Rails.look(mut rails: Rails, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+priv fn Rails.look(mut rails: Rails, at: collector.projection.At) needs { collector.core.Reading } {
     let marked: Vec<u32> = []
     let is_vouched = rails.looked != 0 && rails.world == at.world && !at.is_forced
     let has_countdown = false
@@ -257,7 +257,7 @@ priv fn cooldown_row(one: Railway, hour: i32, kept: u64) -> record.tables.domain
 priv fn Railway.push_edges(one: Railway, mut rows: Vec<record.tables.domains.land.RailEdgeRow>) { for (to, level) in one.edges { rows.push(record.tables.domains.land.RailEdgeRow { r#from: one.place.province, to, level }) } }
 
 /// The gate is open again. Of the railways only the provinces that were read are looked at. The cooldowns are gone through, for all of them change in one column.
-pub fn Rails.tell(mut rails: Rails, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Rails.tell(mut rails: Rails, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let changed: Vec<u32> = []
     let no_cooldowns: Option<str> = .None
     let no_edges: Option<str> = .None
@@ -310,7 +310,7 @@ priv fn Rails.tell_edges(mut rails: Rails, moment: collector.projection.Moment, 
     rails.edges.tell(moment, covers, move rows)
 }
 
-pub fn Rails.missed(mut rails: Rails, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+pub fn Rails.missed(mut rails: Rails, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     rails.walk = .None
     rails.is_same = false
     let cooldowns = rails.cooldowns.missed(.RailCooldowns, stretch.at(.RailCooldowns, at.hour), at.is_forced, why)

@@ -49,10 +49,10 @@ pub fn Tension.new() -> Tension {
 /// Behind the closed gate. **An hour in which nothing was summed up** reads nothing, and all three tables are `.Same`. Otherwise every source is read with its words, and what each country adds.
 ///
 /// The time counts for `WorldTension` alone, as in Rust.
-pub fn Tension.read(mut tension: Tension, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Tension.read(mut tension: Tension, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     times.timed(.WorldTension) { mut _inner => tension.look(at) }
 }
-priv fn Tension.look(mut tension: Tension, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+priv fn Tension.look(mut tension: Tension, at: collector.projection.At) needs { collector.core.Reading } {
     if tension.looked.begins_quiet(collector.observe.changes.world_inputs.WORLD_TENSION, at) { return }
     let read = tension.withheld.reading(.WorldTension, { => try walk(at.game) })
     // Only a read that has everything stands for the hours to come.
@@ -71,11 +71,11 @@ priv fn walk(game: u64) -> Read needs { engine.memory.Game } fails { engine.memo
     Read { world: reader.manager(), sources, reasons, sources_end, countries, countries_end }
 }
 
-pub fn Tension.tell(mut tension: Tension, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> TensionTables needs { collector.economy.Afterwards } {
+pub fn Tension.tell(mut tension: Tension, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> TensionTables needs { collector.core.Afterwards } {
     let is_new = std.mem.replace(mut tension.is_new, false)
     tell_all(mut tension.held, tension.read, is_new, at, stretch)
 }
-priv fn tell_all(mut held: TensionHeld, read: Result<Read, engine.memory.Refused>, is_new: bool, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> TensionTables {
+priv fn tell_all(mut held: TensionHeld, read: Result<Read, engine.memory.Refused>, is_new: bool, at: collector.projection.At, stretch: collector.projection.Stretch) -> TensionTables {
     let world = stretch.at(.WorldTension, at.hour)
     let sources = stretch.at(.ThreatSources, at.hour)
     let countries = stretch.at(.ThreatCountryAggregates, at.hour)

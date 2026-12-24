@@ -4,7 +4,7 @@
 ///
 /// **What vouches for all nine tables:** the 68 hooks of `naval_management_changes`, which stand in every place where the game writes one of these settings (`callbacks.blood`). An object is read when it is new or was touched, and
 /// no other. One that no walk comes across any more, such as a ship that is being refitted, keeps its row until the game deletes it. If the hooks can't vouch for everything, all is read anew in that same hour. `is_followed` says
-/// whether the family stands (`!collector.core.is_refused(std.arena.Ordinal.index<collector.timing.Family>(.NavalManagementChanges).to_u32())`). If it doesn't, all nine are unavailable, as in Rust: nobody could say which of the
+/// whether the family stands (`collector.core.why_missing(.NavalManagementChanges).is_none()`). If it doesn't, all nine are unavailable, as in Rust: nobody could say which of the
 /// many thousand settings are old.
 ///
 /// **What can't be read costs one table one hour.** The object is looked at again in the next one. In Rust the table was gone until another world was loaded.
@@ -132,7 +132,7 @@ priv fn has_all(went: engine.memory.Outcome) -> bool { went is .Rows(_) }
 ///
 /// **Cost,** while the game waits: the lists of addresses are compared with those of the hour before, 24 bytes for each task force and fleet and 16 for each ship; Rust looks up each of them in a table. Then only what is new or was
 /// touched is read: eight reads for a country, three for a fleet, about thirty and two short lists for a task force, three for a ship, four for a line of production.
-pub fn FleetRepairs.read(mut repairs: FleetRepairs, at: collector.observe.events.market.At, met: [engine.ship.CensusVisit], ships: [u64], rows: [engine.ship.ShipRow], went: engine.ship.FleetCapture, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn FleetRepairs.read(mut repairs: FleetRepairs, at: collector.projection.At, met: [engine.ship.CensusVisit], ships: [u64], rows: [engine.ship.ShipRow], went: engine.ship.FleetCapture, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     if !repairs.is_recorded { return }
     let is_whole = has_all(went.fleets) && has_all(went.task_forces) && has_all(went.ships) && ships.len() == rows.len()
     let why: Option<str> = if !is_followed { .Some(UNFOLLOWED) } else if !is_whole { .Some(NOT_ALL) } else { .None }
@@ -169,7 +169,7 @@ priv fn FleetRepairs.clear(mut repairs: FleetRepairs) {
 }
 
 /// Takes out whoever was deleted, and reads again whoever was touched or couldn't be read an hour ago.
-priv fn FleetRepairs.renew(mut repairs: FleetRepairs, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+priv fn FleetRepairs.renew(mut repairs: FleetRepairs, at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     let touched: Vec<u64> = []
     let is_vouched = repairs.looked != 0 && repairs.world == at.world && !at.is_forced && FORCES.touched(repairs.looked, mut touched)
     if !is_vouched {
@@ -462,7 +462,7 @@ priv fn FleetRepairs.retire(mut repairs: FleetRepairs, at: u64) {
 }
 
 /// The gate is open again. Only the rows of what was read are looked at, so an hour in which nobody touched anything costs seven comparisons.
-pub fn FleetRepairs.tell(mut repairs: FleetRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FleetTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn FleetRepairs.tell(mut repairs: FleetRepairs, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FleetTables needs { collector.core.Afterwards } {
     if !repairs.is_recorded { return FleetTables { countries: .NotRead, fleets: .NotRead, task_forces: .NotRead, composition: .NotRead, refit_ships: .NotRead, refit_progress: .NotRead, children: .NotRead } }
     FleetTables {
         countries: times.timed(.NavalRepairCountries, { mut _times => repairs.countries.tell(.NavalRepairCountries, stretch, at, repairs.why[COUNTRIES]) })
@@ -474,7 +474,7 @@ pub fn FleetRepairs.tell(mut repairs: FleetRepairs, at: collector.observe.events
         children: times.timed(.NavalRepairChildren, { mut _times => repairs.children.tell(.NavalRepairChildren, stretch, at, repairs.why[DETACHMENTS]) })
     }
 }
-pub fn FleetRepairs.missed(mut repairs: FleetRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> FleetTables {
+pub fn FleetRepairs.missed(mut repairs: FleetRepairs, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> FleetTables {
     if !repairs.is_recorded { return FleetTables { countries: .NotRead, fleets: .NotRead, task_forces: .NotRead, composition: .NotRead, refit_ships: .NotRead, refit_progress: .NotRead, children: .NotRead } }
     FleetTables {
         countries: repairs.countries.missed(.NavalRepairCountries, stretch, at, why)

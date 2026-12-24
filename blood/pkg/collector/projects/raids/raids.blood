@@ -33,7 +33,7 @@ pub fn Raids.new() -> Raids {
         found: engine.air.RaidSystemRows {}, walk: .None, player: .None, refusals: [0; 8], withheld: collector.memory.Withheld.nothing()
     }
 }
-pub fn Raids.read(mut raids: Raids, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn Raids.read(mut raids: Raids, at: collector.projection.At) needs { collector.core.Reading } {
     raids.walk = .None
     raids.player = .None
     // The keywords of the kinds of raid, by their addresses.
@@ -47,7 +47,7 @@ pub fn Raids.read(mut raids: Raids, at: collector.observe.events.market.At) need
     let allowed: record.tables.Table = .RaidPlayerAllowedTypes
     if allowed.should_walk(at.hour, at.is_forced) { raids.player = .Some(raids.withheld.reading(allowed) { => try engine.projects.PlayerStatusCache.read(at.game, mut tokens) }) }
 }
-pub fn Raids.tell(mut raids: Raids, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidTables {
+pub fn Raids.tell(mut raids: Raids, at: collector.projection.At, stretch: collector.projection.Stretch) -> RaidTables {
     let tables = RaidTables { countries: .NotRead, raids: .NotRead, targets: .NotRead, cooldowns: .NotRead, allowed_types: .NotRead }
     let walk = std.mem.replace(mut raids.walk, .None)
     if walk is .Some(ended) {

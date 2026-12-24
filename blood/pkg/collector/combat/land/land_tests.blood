@@ -9,7 +9,7 @@ priv const THIRD_DIVISION: u64 = 0x8000_0001_0000_126b
 priv const ARMY: u64 = 0x8000_0004_0000_0010
 
 priv const ALL_STAND: Hooks = Hooks { events: .None, edges: .None, damage: .None }
-priv fn land_at(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
+priv fn land_at(hour: i32) -> collector.projection.At { collector.projection.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
 priv fn land_event(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.LandFinalize).to_u32(), thread: 9, fields, world: 1 } }
 priv fn numbered(first: u64, fields: [[u64; 6]]) -> Vec<collector.core.Event> { Vec.from_fn(fields.len()) { i => land_event(first + i, fields[i]) } }
 priv fn noted(words: [u64]) -> u64 needs { collector.memory.Keeping } {

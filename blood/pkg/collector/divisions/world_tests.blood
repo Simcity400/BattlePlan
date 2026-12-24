@@ -102,7 +102,7 @@ fn small_world() -> World {
     world
 }
 
-fn at_hour(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: GAME, world: 1, hour, look: (hour + 1).to_u32(), is_forced: false } }
+fn at_hour(hour: i32) -> collector.projection.At { collector.projection.At { game: GAME, world: 1, hour, look: (hour + 1).to_u32(), is_forced: false } }
 fn since_ten() -> collector.projection.Stretch { collector.projection.Stretch.from_hour(1, 10) }
 /// What a reader has at hand besides the memory.
 bundle Played = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }

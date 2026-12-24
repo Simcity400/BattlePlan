@@ -69,7 +69,7 @@ fn Ground.image(ground: Ground) -> engine.memory.Image {
     engine.memory.Image.new(move stretches)
 }
 
-fn at(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: WORLD, world: 1, hour, look: 1, is_forced: false } }
+fn at(hour: i32) -> collector.projection.At { collector.projection.At { game: WORLD, world: 1, hour, look: 1, is_forced: false } }
 const SITES: exe.sites.Synthetic = exe.sites.Synthetic {}
 
 test "work is shared out by its weight, the most first, and each thing once" {

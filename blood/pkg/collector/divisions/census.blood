@@ -88,7 +88,7 @@ priv struct Part {
 ///
 /// **Cost:** for each country the head of its list and one read of all its places; for each division one guarded pass over 47 pieces of it, 64 divisions at a time; for one that moves two
 /// words more. An army or a leader is read only when it is new or was touched. It is the only thing that all others wait for, so nothing else is done here.
-pub fn CensusReader.read(mut reader: CensusReader, at: collector.observe.events.market.At) -> Census needs { collector.core.Reading, collector.workers.Crews } {
+pub fn CensusReader.read(mut reader: CensusReader, at: collector.projection.At) -> Census needs { collector.core.Reading, collector.workers.Crews } {
     let errands = reader.errands(at)
     if errands.len() == 1 { return reader.join(at, read_all(move errands)) }
     match move collector.workers.Crew.Readers.map<Errand, Part>(collector.workers.Crews.census_part(), move errands) {
@@ -100,7 +100,7 @@ pub fn CensusReader.read(mut reader: CensusReader, at: collector.observe.events.
     }
 }
 /// The same on this thread alone. The crew reads the living game, so a test and a comparison with a recorded one take this.
-pub fn CensusReader.read_alone(mut reader: CensusReader, at: collector.observe.events.market.At) -> Census needs { collector.core.Reading } {
+pub fn CensusReader.read_alone(mut reader: CensusReader, at: collector.projection.At) -> Census needs { collector.core.Reading } {
     let errands = reader.errands(at)
     reader.join(at, read_all(move errands))
 }
@@ -124,7 +124,7 @@ priv fn read_all(move errands: Vec<Errand>) -> Vec<Part> needs { collector.core.
 }
 
 /// Lays the work out. What was kept goes along with it, and comes back with what was read.
-priv fn CensusReader.errands(mut reader: CensusReader, at: collector.observe.events.market.At) -> Vec<Errand> {
+priv fn CensusReader.errands(mut reader: CensusReader, at: collector.projection.At) -> Vec<Errand> {
     let since: u32 = if reader.world == at.world { reader.looked } else { 0 }
     reader.world = at.world
     // A look that fails leaves nothing that the next one could go on from.
@@ -142,7 +142,7 @@ priv fn CensusReader.errands(mut reader: CensusReader, at: collector.observe.eve
     errands
 }
 /// Joins the parts in their order. The first that couldn't be read says why there is no census.
-priv fn CensusReader.join(mut reader: CensusReader, at: collector.observe.events.market.At, move parts: Vec<Part>) -> Census {
+priv fn CensusReader.join(mut reader: CensusReader, at: collector.projection.At, move parts: Vec<Part>) -> Census {
     let census = Census { seeds: [], outcome: .Rows(0), viewers: [], viewers_outcome: .Rows(0) }
     let total: u64 = 0
     for part in parts { total += part.seeds.len() }

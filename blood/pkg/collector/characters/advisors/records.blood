@@ -41,7 +41,7 @@ fn Records.new() -> Records {
 }
 
 /// Behind the closed gate.
-fn Records.walk(mut records: Records, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+fn Records.walk(mut records: Records, at: collector.projection.At, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     times.timed(HIRED) { mut _times =>
         records.look(at, mut withheld)
         if !records.stands[0] { records.read_hired(at, mut withheld) }
@@ -49,7 +49,7 @@ fn Records.walk(mut records: Records, at: collector.observe.events.market.At, mu
     times.timed(SERVING) { mut _times => if !records.stands[1] { records.read_others(at, mut withheld) } }
 }
 /// Asks who vouches for what is known.
-priv fn Records.look(mut records: Records, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+priv fn Records.look(mut records: Records, at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     let lists = withheld.reading(HIRED, { => lists_of(at.game) })
     if lists != .Some(records.lists) { records.looked = [0, 0] }
     if lists is .Some(now) { records.lists = now }
@@ -66,7 +66,7 @@ priv fn lists_of(game: u64) -> Option<[engine.memory.List; 2]> needs { engine.me
     let countries = (try engine.country.CountryReader.new(game)).ok()?
     .Some(countries.arrays())
 }
-priv fn Records.read_hired(mut records: Records, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+priv fn Records.read_hired(mut records: Records, at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     records.hired.clear()
     records.texts.clear()
     let read = withheld.reading(HIRED, { => try engine.politics.CountryCharacters.walk(at.game, mut records.hired, mut records.texts) })
@@ -74,7 +74,7 @@ priv fn Records.read_hired(mut records: Records, at: collector.observe.events.ma
     records.outcomes[0] = engine.memory.Outcome.of(read, mut records.hired, 0)
 }
 /// The two lists of records lie side by side, so they are read together.
-priv fn Records.read_others(mut records: Records, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+priv fn Records.read_others(mut records: Records, at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     records.serving.clear()
     records.retired.clear()
     let ended = withheld.reading(SERVING, { => engine.politics.CountryCharacters.walk_records(at.game, mut records.serving, mut records.retired) })

@@ -26,7 +26,7 @@ struct ModifiersFound { country: u32, first: u64, last: u64, token: u64, value: 
 fn ModifiersRead.new() -> ModifiersRead { ModifiersRead { rows: [], tokens: [], values: [], found: [], gone: [], why: .None } }
 
 /// Behind the closed gate. `look` is the one whose values stand.
-fn Modifiers.read(mut own: Modifiers, at: collector.observe.events.market.At, countries: [engine.memory.Country], look: Option<u32>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+fn Modifiers.read(mut own: Modifiers, at: collector.projection.At, countries: [engine.memory.Country], look: Option<u32>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     own.read = ModifiersRead.new()
     let touched = collector.governance.Touches.since(collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS, look)
     let is_same_roster = std.slice.eq(own.known, countries)
@@ -57,7 +57,7 @@ fn Modifiers.refuse(mut own: Modifiers, why: str) {
 }
 
 /// The table, once the game goes on.
-fn Modifiers.tell(mut own: Modifiers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> collector.projection.Told<record.tables.domains.politics.DynamicModifierRow> {
+fn Modifiers.tell(mut own: Modifiers, stretch: collector.projection.Stretch, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.politics.DynamicModifierRow> {
     let read = std.mem.replace(mut own.read, ModifiersRead.new())
     own.rows.drop(read.gone)
     for one in read.found { own.rows.put(one.country, [modifier_row(row, read.tokens[one.token..], read.values[one.value..]) for row in read.rows[one.first..one.last]]) }

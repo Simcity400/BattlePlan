@@ -141,7 +141,7 @@ test "what a country sends stands until it is nothing, and is nobody's when the 
 
 priv fn hour(mut wars: Wars, hour: i32, is_hooked: bool) -> WarTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     let times = collector.timing.TableTimes.new()
-    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false }
+    let at = collector.projection.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false }
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         wars.read(at, [], collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked }, mut times)
         wars.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)

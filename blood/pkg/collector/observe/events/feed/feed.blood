@@ -54,7 +54,7 @@ pub fn Feed.look(mut feed: Feed, events: [collector.core.Event], world: u64, hou
     if is_lost { feed.pages.clear() }
     feed.is_open = true
     for event in events {
-        if !is_ours(event.hook) { continue }
+        if !event.is_of(HEARS) { continue }
         // Its pages are let go with this frame, also when it was played for the one that was lost.
         let heard = hear_any(event.fields, mut feed.pages, mut feed.note, mut feed.store.kept)
         if feed.played is .Some(last) { if event.number <= last { continue } }
@@ -122,4 +122,3 @@ priv fn hear_any(fields: [u64; 6], mut pages: Vec<u64>, mut note: collector.obse
 }
 /// The families whose events the feed plays. Whoever else sees something for it calls `fact` and the others, which tell by a hook of ours.
 pub const HEARS: [collector.timing.Family; 3] = [.EventFeed, .EventVerdicts, .EventWindows]
-priv fn is_ours(hook: u32) -> bool { HEARS.any({ family => family == collector.timing.Hook.of(hook).family() }) }

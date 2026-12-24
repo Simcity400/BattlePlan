@@ -75,7 +75,7 @@ priv fn Plans.clear(mut plans: Plans) {
 
 /// Behind the closed gate. `parts` are the plans that were read along with the parts of the walk; without any the plans of all orders are read here. Then each army once, each front that a plan names once, in parts that the crew shares, and what an
 /// invasion or a paradrop waits for.
-pub fn Plans.read(mut plans: Plans, at: collector.observe.events.market.At, orders: engine.land.OrderExecutionOrders, parts: [engine.equipment.PlanPart], mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Plans.read(mut plans: Plans, at: collector.projection.At, orders: engine.land.OrderExecutionOrders, parts: [engine.equipment.PlanPart], mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     plans.clear()
     if orders.source is .Unavailable(why) {
         plans.why = .Some(why.clone())
@@ -213,7 +213,7 @@ priv fn walk_fronts(handles: [u64]) -> FrontPart needs { engine.memory.Game } fa
 
 /// What each division brings that is to go by ship or by plane, by its handle and rising: for `DivisionMovement`. Behind the closed gate, after `read` with the same orders. `seeds` are all divisions, and `census` says whether they are.
 /// Reads only divisions that an invasion or a paradrop names; an hour without one costs a walk over the rows of the plans. A refusal is one of all divisions; one that can't be read alone has no `inputs`.
-pub fn Plans.transports(mut plans: Plans, at: collector.observe.events.market.At, orders: engine.land.OrderExecutionOrders, seeds: [engine.army.DivisionSeed], census: engine.memory.Outcome) -> Vec<engine.land.UnitRow> needs { collector.core.Reading } fails { engine.memory.Refused } {
+pub fn Plans.transports(mut plans: Plans, at: collector.projection.At, orders: engine.land.OrderExecutionOrders, seeds: [engine.army.DivisionSeed], census: engine.memory.Outcome) -> Vec<engine.land.UnitRow> needs { collector.core.Reading } fails { engine.memory.Refused } {
     if plans.why is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
     // Whoever lacks something is told what by the walk itself.
     if census == .Rows(seeds.len()) && has_all(plans.sources, orders) && !orders.rows.any({ row => row.order_type == engine.equipment.OrderInstance.TYPE_INVASION || row.order_type == engine.equipment.OrderInstance.TYPE_PARADROP }) { return [] }
@@ -254,7 +254,7 @@ priv struct PlanNote {
 }
 
 /// A plan, an army or a front whose bytes and lists are those of the hour before gets no new row.
-pub fn Plans.tell(mut plans: Plans, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlanTables needs { collector.economy.Afterwards } {
+pub fn Plans.tell(mut plans: Plans, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlanTables needs { collector.core.Afterwards } {
     let hour = at.hour
     if plans.why is .Some(why) {
         return PlanTables {

@@ -20,7 +20,7 @@ pub fn PlaceNames.new() -> PlaceNames {
 }
 
 /// Behind the closed gate. **An hour in which nobody was renamed** reads nothing, and the table is `.Same`. Otherwise all provinces are looked at.
-pub fn PlaceNames.read(mut names: PlaceNames, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn PlaceNames.read(mut names: PlaceNames, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let is_quiet = times.timed(.ProvinceNames) { mut _inner => names.looked.begins_quiet(collector.observe.changes.world_inputs.PROVINCE_NAMES, at) }
     if is_quiet { return }
     read_all(mut names.found, mut names.bytes, at.game, mut times, mut names.withheld)
@@ -35,7 +35,7 @@ priv fn read_all(mut found: collector.economy.Found<engine.world.NameRow>, mut b
 priv fn walk(game: u64, mut rows: Vec<engine.world.NameRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if engine.world.Province.walk_names(game, mut rows, mut bytes).outcome is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
 }
-pub fn PlaceNames.tell(mut names: PlaceNames, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ProvinceNameRow> needs { collector.economy.Afterwards } {
+pub fn PlaceNames.tell(mut names: PlaceNames, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ProvinceNameRow> needs { collector.core.Afterwards } {
     let is_new = std.mem.replace(mut names.is_new, false)
     tell_names(mut names.held, stretch.at(.ProvinceNames, at.hour), is_new, names.found, names.bytes)
 }

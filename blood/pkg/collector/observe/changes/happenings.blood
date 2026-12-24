@@ -19,7 +19,7 @@ pub fn tell_refusal(why: str) -> bool needs { collector.memory.Keeping, collecto
 }
 
 /// What a callback of these families answers.
-pub fn went_on(is_told: Option<bool>) -> bool needs { collector.core.Words } { is_told ?? false || collector.core.refuse("no memory for what a hook has to tell") }
+pub fn went_on(is_told: Option<bool>) -> bool needs { collector.core.Words } { (is_told ?? false) || collector.core.refuse("no memory for what a hook has to tell") }
 
 /// The hour whose events are read.
 @derive(Copy)
@@ -28,7 +28,7 @@ pub struct HourOfEvents {
     pub world: u64
     /// All events since the last capture belong to this hour (`Moment.unbroken_since` is an earlier hour).
     pub is_unbroken: bool
-    /// The family's hooks stand (`collector.core.is_refused`).
+    /// The family's hooks stand (`collector.core.why_missing`).
     pub is_hooked: bool
 }
 

@@ -40,7 +40,7 @@ pub fn Projects.new() -> Projects {
 }
 
 /// `variables` hears of every store of variables that a script writes, by its address (`collector.intel.variables.STORES`).
-pub fn Projects.read(mut projects: Projects, at: collector.observe.events.market.At, variables: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Projects.read(mut projects: Projects, at: collector.projection.At, variables: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
     let withheld = std.mem.replace(mut projects.withheld, collector.memory.Withheld.nothing())
     let read = try withheld.reading(.Projects) { => projects.find(at, variables)? }
     let found = match move read {
@@ -55,7 +55,7 @@ pub fn Projects.read(mut projects: Projects, at: collector.observe.events.market
 /// What was touched since the last frame that was staged: projects and stores of variables by their addresses, and countries that were made anew.
 priv struct Touched { projects: Set<u64>, stores: Set<u64>, resets: Set<u64> }
 
-priv fn Projects.find(mut projects: Projects, at: collector.observe.events.market.At, variables: collector.timing.Watch) -> Part needs { engine.memory.Game, collector.timing.Marking, collector.workers.Crews } fails { engine.memory.Refused } {
+priv fn Projects.find(mut projects: Projects, at: collector.projection.At, variables: collector.timing.Watch) -> Part needs { engine.memory.Game, collector.timing.Marking, collector.workers.Crews } fails { engine.memory.Refused } {
     let owners: Vec<u64> = []
     let touched = projects.look_at(variables, mut owners)
     projects.selection = collector.workers.owners.Selection.daily(at.hour, at.is_forced)
@@ -161,7 +161,7 @@ priv fn Projects.standing(projects: Projects, country: u32, touched: Option<Touc
 }
 
 /// The projects that differ, and what the countries have finished whose list differs. Either table may be unavailable while the other is told.
-pub fn Projects.tell(mut projects: Projects, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> ProjectTables {
+pub fn Projects.tell(mut projects: Projects, at: collector.projection.At, stretch: collector.projection.Stretch) -> ProjectTables {
     let moment = stretch.at(.Projects, at.hour)
     let past_moment = stretch.at(.ProjectHistory, at.hour)
     let found = std.mem.replace(mut projects.found, Part.refused(NOT_READ))

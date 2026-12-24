@@ -2,14 +2,14 @@
 namespace collector.air
 
 priv const HOOKS: Hooks = Hooks { places: true, preferences: true, crews: true }
-priv fn first_hour() -> collector.observe.events.market.At {
+priv fn first_hour() -> collector.projection.At {
     let at = collector.sorties.hour_of(5)
     at.is_forced = true
     at
 }
 
 /// What `Air.read` lays out for the crew, one after the other on this thread.
-priv fn read_alone(mut air: Air, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+priv fn read_alone(mut air: Air, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let asked = Asked { at, hooks: HOOKS, mode: air.mode, is_scored: air.is_scored }
     let withheld = collector.memory.Withheld.nothing()
     let parts: Vec<collector.air.wings.Part> = []

@@ -2,12 +2,12 @@
 /// missing, and nothing traps.
 namespace collector.sorties
 
-priv const MOMENT: collector.observe.events.market.At = collector.observe.events.market.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: true }
+priv const MOMENT: collector.projection.At = collector.projection.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: true }
 
 priv struct Told { is_first: bool, references: collector.projection.Told<record.tables.domains.air.AirReferenceWitnessRow>, sorties: SortieTables }
 
 /// What the air unit does: it has read the wings, the missions and the bases before.
-priv fn air_hour(mut references: References, mut sorties: Sorties, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Told needs { collector.core.Reading } {
+priv fn air_hour(mut references: References, mut sorties: Sorties, at: collector.projection.At, stretch: collector.projection.Stretch) -> Told needs { collector.core.Reading } {
     let wings: Vec<engine.air.WingIdentity> = [engine.air.WingIdentity { wing: 7, mission_pointer: 0x2000, air_base: 9, area: .Some(3) }]
     let witnesses: Vec<BaseWitness> = [BaseWitness { handle: 9, base: .Some(engine.raids.BaseReference { object: 0x3000, host: 0, kind: 0 }) }]
     let pass = engine.raids.MapAirBaseReferencePass.new()
@@ -18,7 +18,7 @@ priv fn air_hour(mut references: References, mut sorties: Sorties, at: collector
     Told { is_first: crews.is_empty(), references: references.tell(at, stretch, .Rows(witnesses.len()), witnesses, .Some(bases.view_of())), sorties: sorties.tell(at, stretch) }
 }
 /// What the capture does with each of the others: first all are read, then the gate is open and they are told.
-priv fn capture_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
+priv fn capture_hour(at: collector.projection.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
     let (references, sorties) = (References.new(), Sorties.new())
     let (combats, patrols, partners) = (collector.sorties.combats.Combats.new(), collector.sorties.patrols.Patrols.new(), collector.sorties.partners.Partners.new())
     combats.read(at)

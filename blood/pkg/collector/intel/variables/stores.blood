@@ -83,7 +83,7 @@ priv fn Touches.wrote(touches: Touches, store: u64) -> bool { !touches.has_write
 priv fn Touches.renamed(touches: Touches, store: u64) -> bool { !touches.has_writes || !touches.has_names || (try touches.names.binary_search(store)).is_ok() }
 
 /// False when a thread that helped has trapped.
-fn Variables.walk(mut variables: Variables, at: collector.observe.events.market.At) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+fn Variables.walk(mut variables: Variables, at: collector.projection.At) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     variables.failure = .None
     variables.news = News.none()
     let touches = Touches { writes: [], names: [], has_writes: false, has_names: false }

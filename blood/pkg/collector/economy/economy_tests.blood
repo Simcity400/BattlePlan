@@ -25,14 +25,14 @@ fn Subjects.new() -> Subjects {
 
 /// What other units have ready when this folder's turn comes: the events, which hold for all, and the orders and divisions, which `plans` asks for.
 struct Given {
-    at: collector.observe.events.market.At
+    at: collector.projection.At
     events: Vec<collector.core.Event>
     orders: engine.land.OrderExecutionOrders
     parts: Vec<engine.equipment.PlanPart>
     seeds: Vec<engine.army.DivisionSeed>
     census: engine.memory.Outcome
 }
-/// Whether the family of an event stands, as `collector.core.is_refused` tells the capture.
+/// Whether the family of an event stands, as `collector.core.why_missing` tells the capture.
 fn Given.hour(given: Given, is_hooked: bool) -> collector.observe.changes.HourOfEvents { collector.observe.changes.HourOfEvents { world: given.at.world, is_unbroken: true, is_hooked } }
 
 /// Behind the closed gate. Each subject may as well have a thread of its own.
@@ -52,7 +52,7 @@ fn Subjects.read(mut subjects: Subjects, given: Given, mut times: collector.timi
     subjects.plans.transports(given.at, given.orders, given.seeds, given.census)?
 }
 /// The game goes on. How many tables were looked at and are as they were.
-fn Subjects.tell(mut subjects: Subjects, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading } {
+fn Subjects.tell(mut subjects: Subjects, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading } {
     let same: u64 = 0
     let buildings = subjects.buildings.tell(at, stretch, mut times)
     if buildings.states is .Same { .. } { same += 1 }
@@ -149,7 +149,7 @@ test "each table of the economy is told by one folder" {
     }
     // It is compiled and not played: the tests of each folder play it.
     if all.is_empty() {
-        let given = Given { at: collector.observe.events.market.At { game: 0x10000, world: 1, hour: 17, look: 1, is_forced: true }, events: [], orders: no_orders(), parts: [], seeds: [], census: .Rows(0) }
+        let given = Given { at: collector.projection.At { game: 0x10000, world: 1, hour: 17, look: 1, is_forced: true }, events: [], orders: no_orders(), parts: [], seeds: [], census: .Rows(0) }
         let subjects = Subjects.new()
         provide {
             engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping

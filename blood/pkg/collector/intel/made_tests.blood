@@ -110,6 +110,6 @@ fn made_store(which: u64) -> u64 { MADE_STORES + which * 0x1000 }
 fn made_flags(which: u64) -> u64 { MADE_FLAGS + which * 0x1000 }
 
 /// Where the hour's reading stands in that game.
-fn made_at(hour: i32, look: u32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: MADE_GAME, world: 1, hour, look, is_forced: false } }
+fn made_at(hour: i32, look: u32) -> collector.projection.At { collector.projection.At { game: MADE_GAME, world: 1, hour, look, is_forced: false } }
 fn all_hooks() -> Hooks { Hooks { operation_outcomes: true, propaganda_changes: true, intel_sources: true, network_auxiliary: true } }
 fn event_of(number: u64, hook: collector.timing.Hook, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(hook).to_u32(), thread: 1, fields, world: 1 } }

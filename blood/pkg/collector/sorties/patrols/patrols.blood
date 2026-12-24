@@ -53,7 +53,7 @@ pub fn Patrols.new() -> Patrols {
     }
 }
 
-pub fn Patrols.read(mut patrols: Patrols, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Patrols.read(mut patrols: Patrols, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     let withheld = std.mem.replace(mut patrols.withheld, collector.memory.Withheld.nothing())
     let helpers = collector.memory.Withheld.nothing()
     let read = try withheld.reading(.AirNavalPatrolHistories) { => patrols.find(at.game, mut helpers)? }
@@ -257,7 +257,7 @@ priv fn read_some(addresses: [u64]) -> Vec<History> needs { engine.memory.Game }
 }
 
 /// The records that differ from what was told last. The place in the list of countries is the owner.
-pub fn Patrols.tell(mut patrols: Patrols, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow> {
+pub fn Patrols.tell(mut patrols: Patrols, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow> {
     let moment = stretch.at(.AirNavalPatrolHistories, at.hour)
     let is_whole = at.is_forced || !patrols.keys.stands(moment)
     let telling = Telling { is_idle: is_whole, covers: [], rows: [] }

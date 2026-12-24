@@ -8,7 +8,7 @@ priv const COUNTERS: collector.timing.Watch = collector.observe.changes.countrie
 priv struct Met { country: engine.memory.Country, words: Option<[u64; 3]>, stays: bool }
 
 /// Reads the countries whose counters may have changed, and of each country the name of its flagship. `cells` gets what the reserved country holds against each of them.
-fn read_counts(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, at: collector.observe.events.market.At, mut cells: Cells) needs { collector.core.Reading } {
+fn read_counts(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, at: collector.projection.At, mut cells: Cells) needs { collector.core.Reading } {
     let since = counts.begins()
     let made = try engine.country.CountryReader.new(at.game)
     let why: str = if made is .Err(refused) { refused.why.clone() } else { "" }
@@ -19,7 +19,7 @@ fn read_counts(mut counts: Kept<record.tables.domains.presentation.CountryCounte
         if (try walk_counts(mut counts, at, since, reader, countries, mut cells)) is .Err(refused) { counts.outcome = .Unavailable(refused.why.clone()) }
     } else { counts.outcome = .Unavailable(why) }
 }
-priv fn walk_counts(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, at: collector.observe.events.market.At, since: Option<u32>, reader: engine.country.CountryReader, countries: Option<engine.country.CountryReader>, mut cells: Cells) needs { collector.core.Reading } fails { engine.memory.Refused } {
+priv fn walk_counts(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, at: collector.projection.At, since: Option<u32>, reader: engine.country.CountryReader, countries: Option<engine.country.CountryReader>, mut cells: Cells) needs { collector.core.Reading } fails { engine.memory.Refused } {
     let arrays = reader.arrays()
     let context: [u64; 4] = [arrays[0].data, arrays[0].count.to_u64(), arrays[1].data, arrays[1].count.to_u64()]
     let may_stay = context == counts.context

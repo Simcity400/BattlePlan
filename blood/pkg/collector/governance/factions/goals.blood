@@ -11,7 +11,7 @@ struct Goals {
 fn Goals.new() -> Goals { Goals { kept: Kept.new(), named: [], states: collector.projection.Rows.new(), entries: collector.projection.Rows.new() } }
 
 /// Behind the closed gate.
-fn Goals.read(mut goals: Goals, known: [KnownFaction], at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+fn Goals.read(mut goals: Goals, known: [KnownFaction], at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
     let touches = goals.kept.touches(GOAL_STATES, at.is_forced)
     touches.add(goals.named)
     goals.named.clear()
@@ -42,7 +42,7 @@ const EXTRA_SLOTS: u8 = 3
 const TERM_DATE: u8 = 4
 
 /// Both tables stand or fall together.
-fn Goals.tell(mut goals: Goals, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> (collector.projection.Told<record.tables.domains.wars.FactionGoalStatusRow>, collector.projection.Told<record.tables.domains.wars.FactionGoalEntryRow>) {
+fn Goals.tell(mut goals: Goals, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> (collector.projection.Told<record.tables.domains.wars.FactionGoalStatusRow>, collector.projection.Told<record.tables.domains.wars.FactionGoalEntryRow>) {
     let refusal = if why.is_some() { why.clone() } else { goals.kept.why() }
     let is_changed = goals.kept.is_changed
     goals.kept.is_changed = false

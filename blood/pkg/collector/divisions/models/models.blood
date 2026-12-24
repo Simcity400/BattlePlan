@@ -15,7 +15,7 @@ pub fn Models.new() -> Models { Models { withheld: collector.memory.Withheld.not
 
 /// Behind the closed gate, and only when the recording keeps the table (`Table.is_recorded_in`). **Cost:** the climate comes from the census; the training of an army is read once for all its
 /// divisions, and only a division in training is looked at further.
-pub fn Models.read(mut models: Models, at: collector.observe.events.market.At, census: collector.divisions.Census) needs { collector.core.Reading } {
+pub fn Models.read(mut models: Models, at: collector.projection.At, census: collector.divisions.Census) needs { collector.core.Reading } {
     let found = std.mem.take(mut models.found)
     found.clear()
     let read = models.withheld.reading(TABLE, { => try engine.army.ModelInputsRow.capture(at.game, census.seeds, census.outcome, mut found) })
@@ -23,7 +23,7 @@ pub fn Models.read(mut models: Models, at: collector.observe.events.market.At, c
     models.found = move found
 }
 /// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before.
-pub fn Models.tell(mut models: Models, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.land.DivisionModelInputRow> {
+pub fn Models.tell(mut models: Models, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.land.DivisionModelInputRow> {
     let rows: Vec<record.tables.domains.land.DivisionModelInputRow> = [record.tables.domains.land.DivisionModelInputRow { division: one.division, model_number: one.model_number, camouflage: camouflage(one.camouflage), exercising: one.exercising } for one in models.found]
     models.rows.tell(stretch.at(TABLE, at.hour), models.outcome, move rows)
 }

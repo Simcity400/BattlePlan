@@ -37,12 +37,12 @@ pub fn GroundCrews.new() -> GroundCrews {
 /// Behind the closed gate, before the first question of a capture. What was kept of another world, or from before the maps were thrown away, is dropped.
 ///
 /// It costs two questions to the watches.
-pub fn GroundCrews.begin(mut crews: GroundCrews, at: collector.observe.events.market.At) needs { collector.timing.Marking } {
+pub fn GroundCrews.begin(mut crews: GroundCrews, at: collector.projection.At) needs { collector.timing.Marking } {
     let are_there = collector.observe.changes.raids.AIR_CLEARS.is_same(collector.observe.changes.ONLY, crews.look)
     crews.renew(at, are_there)
 }
 /// `are_there`: no country's maps were thrown away since the last look.
-fn GroundCrews.renew(mut crews: GroundCrews, at: collector.observe.events.market.At, are_there: bool) needs { collector.timing.Marking } {
+fn GroundCrews.renew(mut crews: GroundCrews, at: collector.projection.At, are_there: bool) needs { collector.timing.Marking } {
     if crews.world != at.world || !are_there {
         crews.forget()
         crews.quiet_since = at.look

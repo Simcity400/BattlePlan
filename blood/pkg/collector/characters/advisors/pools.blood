@@ -80,7 +80,7 @@ priv fn Carried.keep(mut carried: Carried, place: u64, rows: [engine.politics.Co
 }
 
 /// Whose turn it is this hour. When not all countries can be read, it is everybody's.
-fn Pools.select(mut pools: Pools, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) -> collector.workers.owners.Selection needs { collector.core.Reading } {
+fn Pools.select(mut pools: Pools, at: collector.projection.At, mut withheld: collector.memory.Withheld) -> collector.workers.owners.Selection needs { collector.core.Reading } {
     let selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
     let is_complete = withheld.reading(AVAILABLE, { => scan_countries(at.game, mut selection, mut pools.prints) })
     selection.finish(mut pools.prints, is_complete)
@@ -100,7 +100,7 @@ priv fn scan_countries(game: u64, mut selection: collector.workers.owners.Select
 }
 
 /// Behind the closed gate.
-fn Pools.walk(mut pools: Pools, at: collector.observe.events.market.At, selection: collector.workers.owners.Selection, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+fn Pools.walk(mut pools: Pools, at: collector.projection.At, selection: collector.workers.owners.Selection, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     pools.carried.begin(selection, at.look)
     pools.outcome = .Rows(0)
     if selection.reads_any() {

@@ -214,7 +214,7 @@ test "an hour with a refusal says why, and the next one is complete" {
 /// Whoever calls, what is told is the feed's.
 priv layer Counting(): collector.observe.events.notes.Telling {
     fn tell(_fields: [u64; 6]) { assert false }
-    fn tell_as(hook: u32, _fields: [u64; 6]) { assert is_ours(hook) }
+    fn tell_as(hook: u32, _fields: [u64; 6]) { assert HEARS.any({ family => family == collector.timing.Hook.of(hook).family() }) }
 }
 test "what hooks of other families tell for the feed is the feed's" {
     provide {

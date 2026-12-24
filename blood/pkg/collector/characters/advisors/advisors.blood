@@ -55,7 +55,7 @@ priv fn Advisors.are_recorded(advisors: Advisors) -> bool { record.tables.Table.
 priv fn nothing_recorded() -> AdvisorTables { AdvisorTables { hired_advisors: .NotRead, country_characters: .NotRead, country_retired_characters: .NotRead, advisor_tokens: .NotRead, available_advisors: .NotRead } }
 
 /// Behind the closed gate. A quiet hour reads the list of countries and a few heads of lists.
-pub fn Advisors.walk(mut advisors: Advisors, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Advisors.walk(mut advisors: Advisors, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     if !advisors.are_recorded() {
         advisors.selection = collector.workers.owners.Selection.staggered(at.hour, false)
         return
@@ -69,7 +69,7 @@ pub fn Advisors.walk(mut advisors: Advisors, at: collector.observe.events.market
 }
 
 /// Once the gate is open, after `walk` in the same hour. It has no way to the game's memory.
-pub fn Advisors.tell(mut advisors: Advisors, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> AdvisorTables needs { std.sys.Clock } {
+pub fn Advisors.tell(mut advisors: Advisors, stretch: collector.projection.Stretch, at: collector.projection.At, mut times: collector.timing.TableTimes) -> AdvisorTables needs { std.sys.Clock } {
     if !advisors.are_recorded() { return nothing_recorded() }
     AdvisorTables {
         hired_advisors: times.timed(.HiredAdvisors) { mut _times => advisors.records.tell_hired(stretch.at(.HiredAdvisors, at.hour)) }
@@ -84,7 +84,7 @@ pub fn Advisors.tell(mut advisors: Advisors, stretch: collector.projection.Stret
 pub fn Advisors.available(advisors: Advisors) -> view collector.workers.owners.Selection from { advisors } { advisors.selection }
 
 /// In place of `walk` and `tell` in an hour in which nobody could read. The tables that were due are told whole the next time.
-pub fn Advisors.missed(mut advisors: Advisors, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> AdvisorTables {
+pub fn Advisors.missed(mut advisors: Advisors, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> AdvisorTables {
     advisors.selection = collector.workers.owners.Selection.staggered(at.hour, false)
     if !advisors.are_recorded() { return nothing_recorded() }
     AdvisorTables {

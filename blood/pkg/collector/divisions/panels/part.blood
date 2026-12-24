@@ -9,7 +9,7 @@ priv const SHARE: u64 = 384
 
 /// What a job has to know of the hour. What was kept stands as of the look `since`, or not at all when that is 0.
 @derive(Copy)
-struct Hour { at: collector.observe.events.market.At, since: u32, variants: Variants, has_status: bool }
+struct Hour { at: collector.projection.At, since: u32, variants: Variants, has_status: bool }
 /// Once a day some values are read that move all the time, and which nobody watches from hour to hour.
 priv fn Hour.is_daily(hour: Hour) -> bool { hour.at.is_forced || game.number.rem_euclid_i32(hour.at.hour, 24).to_u32() == record.tables.DIVISION_STATUS_DAILY_HOUR }
 

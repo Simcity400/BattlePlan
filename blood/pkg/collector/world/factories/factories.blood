@@ -64,7 +64,7 @@ pub fn Factories.new() -> Factories {
 ///
 /// **Cost, counted and not measured:** at every hour the counts of three kinds of factories for each country, and for one with projects or building sites its tree of modifiers and its lines. At midnight every kind of equipment of every
 /// country, twice; at 14 nine modifiers for each state. A list that is needed once a day gives its room back afterwards.
-pub fn Factories.read(mut factories: Factories, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.balance.Balances } {
+pub fn Factories.read(mut factories: Factories, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.balance.Balances } {
     factories.hour = at.hour
     times.timed(FACTORIES) { mut _inner => factories.read_counts(at.game) }
     if INPUTS.should_walk(at.hour, at.is_forced) {
@@ -157,7 +157,7 @@ priv fn project_sources(country: u64) -> Vec<game.values.modifier_breakdown.Node
 }
 
 /// The tables of the hour that was read last. Once for each `read`.
-pub fn Factories.tell(mut factories: Factories, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Factories.tell(mut factories: Factories, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let counts = times.timed(FACTORIES) { mut _inner =>
         let rows: Vec<record.tables.domains.economy.CountryFactoriesRow> = Vec.with_capacity(factories.counts.len())
         for i in 0..factories.counts.len() {
@@ -247,7 +247,7 @@ priv fn availability_of(row: engine.land.LogisticsStatusAvailabilityRow) -> reco
     record.tables.domains.economy.EquipmentAvailabilityRow { country: row.country, archetype: row.archetype, token: row.token, state: row.state }
 }
 
-pub fn Factories.missed(mut factories: Factories, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+pub fn Factories.missed(mut factories: Factories, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
     factories.inputs = Daily.nothing()
     factories.logistics = Daily.nothing()
     factories.availability = Daily.nothing()

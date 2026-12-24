@@ -75,7 +75,7 @@ pub fn Wars.new() -> Wars { Wars { looked: collector.economy.Looked.never(), ove
 
 /// Behind the closed gate. `hour` is about the family `war_participation`. **An hour in which no war and no claim changed** reads the list of countries, the strength of those that are at war, and the ten scores of each ledger that a hook has
 /// touched. When a war begins or ends the relations of all countries are walked again, and the ledgers of the wars that are new are read as a whole.
-pub fn Wars.read(mut wars: Wars, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Wars.read(mut wars: Wars, at: collector.projection.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     wars.looked.begin(at)
     let since = wars.looked.since()
     if at.is_forced {
@@ -86,10 +86,10 @@ pub fn Wars.read(mut wars: Wars, at: collector.observe.events.market.At, events:
     wars.overview.rule = read_rule(mut wars.overview.prefix, wars.overview.cache, mut times, mut wars.withheld)
     read_done(mut wars.done, wars.overview, at, events, hour, since, mut times, mut wars.withheld)
 }
-priv fn read_overview(mut overview: Overview, mut claims: Claims, at: collector.observe.events.market.At, since: u32, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+priv fn read_overview(mut overview: Overview, mut claims: Claims, at: collector.projection.At, since: u32, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     times.timed(.WarOwnedRelations) { mut _inner => withheld.reading(.WarOwnedRelations, { => walk_overview(mut overview, mut claims, at, since) }) }
 }
-priv fn walk_overview(mut overview: Overview, mut claims: Claims, at: collector.observe.events.market.At, since: u32) needs { engine.memory.Game, collector.timing.Marking } {
+priv fn walk_overview(mut overview: Overview, mut claims: Claims, at: collector.projection.At, since: u32) needs { engine.memory.Game, collector.timing.Marking } {
     overview.owned.clear()
     overview.goals.clear()
     overview.countries.clear()
@@ -102,7 +102,7 @@ priv fn walk_overview(mut overview: Overview, mut claims: Claims, at: collector.
 }
 priv fn walk_wars(
     mut owned: Vec<engine.country.OwnedRow>, mut goals: Vec<engine.country.WarRelationGoalsRelationRow>, mut countries: Vec<engine.country.WarRelationOverviewCountryRow>, mut cache: engine.country.DiscoveryCache, mut claims: Claims
-    owners: [u32], at: collector.observe.events.market.At, since: u32
+    owners: [u32], at: collector.projection.At, since: u32
 ) -> [engine.memory.Outcome; 3] needs { engine.memory.Game, collector.timing.Marking } {
     engine.country.WarRelationOverview.walk_cached_with_owners(at.game, mut owned, mut goals, mut countries, mut cache, { country, diplomacy => claims.visit(country, diplomacy, at.look) }, { => are_wars_quiet(owners, since) })
 }
@@ -132,20 +132,20 @@ priv fn rule_of(mut prefix: Vec<u8>, cache: engine.country.DiscoveryCache) -> u3
 }
 
 priv fn read_done(
-    mut done: Done, overview: Overview, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, since: u32, mut times: collector.timing.TableTimes
+    mut done: Done, overview: Overview, at: collector.projection.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, since: u32, mut times: collector.timing.TableTimes
     mut withheld: collector.memory.Withheld
 ) needs { collector.core.Reading } {
     if !hour.is_hooked { return done.fail("war participation hooks unavailable") }
     if overview.ends[0] is .Unavailable(_) { return done.fail("war participation owned census incomplete") }
     let own: Vec<collector.core.Event> = []
-    for event in events { if event.world == hour.world && collector.timing.Hook.of(event.hook).family() == .WarParticipation { own.push(event) } }
+    for event in events { if event.world == hour.world && event.is_of(HEARS) { own.push(event) } }
     // An hour that doesn't follow the last one may lack events, so everything is read.
     times.timed(.WarParticipation) { mut _inner =>
         withheld.reading(.WarParticipation, { => done.read(at.game, overview.owned, overview.cache, overview.cache.carried(), at.is_forced || !hour.is_unbroken, since, own) })
     }
 }
 
-pub fn Wars.tell(mut wars: Wars, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> WarTables needs { collector.economy.Afterwards } {
+pub fn Wars.tell(mut wars: Wars, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> WarTables needs { collector.core.Afterwards } {
     tell_all(mut wars.held, wars.overview, wars.claims, wars.done, at.hour, at.is_forced, stretch)
 }
 priv fn tell_all(mut held: WarsHeld, overview: Overview, claims: Claims, done: Done, hour: i32, is_forced: bool, stretch: collector.projection.Stretch) -> WarTables {

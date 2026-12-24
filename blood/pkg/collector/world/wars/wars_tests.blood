@@ -66,7 +66,7 @@ priv fn row(first: u32, second: u32, losses: i64) -> record.tables.domains.world
 priv fn hour(mut wars: Wars, made: collector.world.Made, hour: i32, world: u64) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let times = collector.timing.TableTimes.new()
-        wars.read(collector.observe.events.market.At { game: collector.world.GAME, world, hour, look: collector.timing.Marking.look(), is_forced: false }, mut times)
+        wars.read(collector.projection.At { game: collector.world.GAME, world, hour, look: collector.timing.Marking.look(), is_forced: false }, mut times)
         wars.tell(collector.projection.Stretch.from_hour(1, 0), mut times)
     }
 }
@@ -134,7 +134,7 @@ test "an hour without a capture tells nothing, and what was walked before it sti
         let wars = Wars.new()
         let _ = hour(mut wars, peoples.made, 1, 1)
         wars.settled()
-        let at = collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour: 2, look: collector.timing.Marking.look(), is_forced: false }
+        let at = collector.projection.At { game: collector.world.GAME, world: 1, hour: 2, look: collector.timing.Marking.look(), is_forced: false }
         assert wars.missed(collector.projection.Stretch.from_hour(1, 0), at, "no capture") == .Unavailable("no capture")
         assert hour(mut wars, peoples.closed(), 3, 1) == .Whole([row(1, 2, 11), row(3, 1, 12)])
         collector.timing.Marking.close(table)

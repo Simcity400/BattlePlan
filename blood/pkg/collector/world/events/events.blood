@@ -20,7 +20,7 @@ pub const HEARS: [collector.timing.Family; 8] = [.MapFakeDivisions, .MapRailwayG
 /// The families of hooks.def in the order of `MapEventFamily`.
 ///
 ///     let stands: [bool; 8] = [false; 8]
-///     for i in 0u64..8 { stands[i] = !collector.core.is_refused(std.arena.Ordinal.index(families()[i]).to_u32()) }
+///     for i in 0u64..8 { stands[i] = collector.core.why_missing(families()[i]).is_none() }
 pub fn families() -> [collector.timing.Family; 8] { HEARS }
 priv fn kind_of(family: collector.timing.Family) -> Option<record.tables.domains.events.MapEventFamily> {
     match family {
@@ -76,10 +76,10 @@ pub fn MapEvents.new(epoch: u64, last_sequence: u64) -> MapEvents fails { engine
 /// The row of the hour. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again, and those of a world that is gone are passed over. `stands` says for each of `families` whether its hooks do.
 ///
 /// It costs a look at the family of each event, and for each of ours its note. The row is told at every hour, for it says that nothing happened.
-pub fn MapEvents.tell(mut held: MapEvents, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, events: [collector.core.Event], stands: [bool; 8], mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.events.MapEventsRow> needs { collector.memory.Keeping, std.sys.Clock } {
+pub fn MapEvents.tell(mut held: MapEvents, stretch: collector.projection.Stretch, at: collector.projection.At, events: [collector.core.Event], stands: [bool; 8], mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.events.MapEventsRow> needs { collector.memory.Keeping, std.sys.Clock } {
     times.timed(TABLE) { mut _inner => collector.projection.whole(.Rows(1), [held.row_of(stretch.at(TABLE, at.hour).unbroken_since < at.hour, at, events, stands)]) }
 }
-priv fn MapEvents.row_of(mut held: MapEvents, is_unbroken: bool, at: collector.observe.events.market.At, events: [collector.core.Event], stands: [bool; 8]) -> record.tables.domains.events.MapEventsRow needs { collector.memory.Keeping } {
+priv fn MapEvents.row_of(mut held: MapEvents, is_unbroken: bool, at: collector.projection.At, events: [collector.core.Event], stands: [bool; 8]) -> record.tables.domains.events.MapEventsRow needs { collector.memory.Keeping } {
     held.pages.clear()
     let begins = held.begins || !is_unbroken || held.is_first_of(at.world)
     let from_hour = at.hour.saturating_sub(1)
@@ -133,7 +133,7 @@ priv fn health_of(stands: bool, was_read: bool, begins: bool, was_lost: bool, mi
 }
 
 /// The capture couldn't begin. The events stay with the core, and the next row says that the watch began anew.
-pub fn MapEvents.missed(mut held: MapEvents, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.events.MapEventsRow> {
+pub fn MapEvents.missed(mut held: MapEvents, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.events.MapEventsRow> {
     let _ = stretch
     held.begins = true
     collector.projection.whole_missed(TABLE, at.hour, at.is_forced, why)

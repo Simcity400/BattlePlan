@@ -8,11 +8,11 @@ priv const NO_WORDS: [u64; 3] = [0; 3]
 priv struct Seen { country: engine.memory.Country, stays: bool }
 
 /// Reads the countries whose look may have changed.
-fn read_looks(mut looks: Kept<record.tables.domains.presentation.CountryAppearanceRow>, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+fn read_looks(mut looks: Kept<record.tables.domains.presentation.CountryAppearanceRow>, at: collector.projection.At) needs { collector.core.Reading } {
     let since = looks.begins()
     if (try walk_looks(mut looks, at, since)) is .Err(refused) { looks.outcome = .Unavailable(refused.why.clone()) }
 }
-priv fn walk_looks(mut looks: Kept<record.tables.domains.presentation.CountryAppearanceRow>, at: collector.observe.events.market.At, since: Option<u32>) needs { collector.core.Reading } fails { engine.memory.Refused } {
+priv fn walk_looks(mut looks: Kept<record.tables.domains.presentation.CountryAppearanceRow>, at: collector.projection.At, since: Option<u32>) needs { collector.core.Reading } fails { engine.memory.Refused } {
     let .Some(boundary) = engine.country.Country.dynamic_boundary() else { fail engine.memory.Refused { why: "country tag database unreadable" } }
     let rows: Vec<engine.country.AppearanceRow> = []
     let seen: Vec<Seen> = []

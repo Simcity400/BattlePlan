@@ -56,7 +56,7 @@ priv const BLIND: u32 = 16
 
 /// Behind the closed gate. `variables` and `flags` are K7's watches of whatever a script writes: a store of variables and one of flags, each by its address (Rust: `EmbeddedCertificates`). `Market.look`
 /// is given the first one as well. One that is blind vouches for nobody, and that part of every organisation is read.
-pub fn Organisations.read(mut organisations: Organisations, at: collector.observe.events.market.At, variables: collector.timing.Watch, flags: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Organisations.read(mut organisations: Organisations, at: collector.projection.At, variables: collector.timing.Watch, flags: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
     organisations.found = .None
     if !DUE.should_walk(at.hour, at.is_forced) { return }
     let known = std.mem.take(mut organisations.known)
@@ -92,7 +92,7 @@ pub fn Organisations.read(mut organisations: Organisations, at: collector.observ
 }
 
 /// The gate is open again.
-pub fn Organisations.tell(mut organisations: Organisations, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> OrganisationTables {
+pub fn Organisations.tell(mut organisations: Organisations, stretch: collector.projection.Stretch, at: collector.projection.At) -> OrganisationTables {
     let .Some(found) = std.mem.replace(mut organisations.found, .None) else { return OrganisationTables { organisations: .NotRead, history: .NotRead, details: .NotRead, policies: .NotRead } }
     organisations.withheld.add(found.withheld)
     let history = [record.tables.domains.economy.IndustrialOrganisationHistoryRow { organisation: row.organisation, variant: row.variant, units: row.units, design_hour: .Value(row.design_hour) } for row in found.history]
@@ -112,7 +112,7 @@ pub fn Organisations.tell(mut organisations: Organisations, stretch: collector.p
     }
     tables
 }
-pub fn Organisations.missed(mut organisations: Organisations, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> OrganisationTables {
+pub fn Organisations.missed(mut organisations: Organisations, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> OrganisationTables {
     organisations.found = .None
     OrganisationTables {
         organisations: organisations.organisations.missed(.IndustrialOrganisations, stretch.at(.IndustrialOrganisations, at.hour), at.is_forced, why)

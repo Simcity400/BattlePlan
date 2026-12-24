@@ -110,7 +110,7 @@ fn Pools.is_last_ranking(pools: Pools, faction: u64, number: u64, members: u32) 
 }
 
 /// Behind the closed gate, after the events of the hour were played.
-fn Pools.read(mut pools: Pools, known: [KnownFaction], at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+fn Pools.read(mut pools: Pools, known: [KnownFaction], at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
     pools.running.clear()
     let touches = collector.governance.Touches.since(POOLS, if at.is_forced { .None } else { pools.look })
     let is_anew = !touches.is_vouched

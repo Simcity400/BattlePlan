@@ -24,7 +24,7 @@ priv fn with_crews(flag: u8) -> engine.memory.Image {
     made.put_8(OBJECT + 0x38, flag)
     made.image()
 }
-priv fn capture(world: u64, look: u32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: 0x10000, world, hour: 5, look, is_forced: false } }
+priv fn capture(world: u64, look: u32) -> collector.projection.At { collector.projection.At { game: 0x10000, world, hour: 5, look, is_forced: false } }
 
 /// One hour: what is told, and how many were read.
 priv fn asked(mut crews: GroundCrews, move image: engine.memory.Image, world: u64, look: u32) -> (Option<u8>, u64) needs { collector.timing.Marking } {

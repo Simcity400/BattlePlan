@@ -50,7 +50,7 @@ priv const LINES_RESTARTED: str = "the production line observation restarted"
 priv const ROCKETS_RESTARTED: str = "rocket production stopped being followed in the game"
 
 /// The tables of the hour. `events` are all that the core hands out, of any unit. `hook`: why the family `line_output` doesn't stand, if it doesn't.
-pub fn Lines.tell(mut lines: Lines, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hook: Option<str>, queue: Census<QueuedLine>) -> LineTables needs { collector.memory.Keeping } {
+pub fn Lines.tell(mut lines: Lines, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hook: Option<str>, queue: Census<QueuedLine>) -> LineTables needs { collector.memory.Keeping } {
     let moments: [collector.projection.Moment; 3] = [stretch.at(.ProductionLineOutput, at.hour), stretch.at(.RocketProductionOutput, at.hour), stretch.at(.ProductionLineConversions, at.hour)]
     let unbroken_since = std.num.max(moments[0].unbroken_since, std.num.max(moments[1].unbroken_since, moments[2].unbroken_since))
     let unhooked: Option<str> = if hook.is_some() { .Some(NOT_INSTALLED) } else { .None }
@@ -101,9 +101,9 @@ pub fn Lines.settled(mut lines: Lines) needs { collector.memory.Keeping } { line
 pub fn Lines.status(lines: Lines) -> OutputStatus { lines.sums.status.clone() }
 
 /// `counts`: the ticks belong to the sums. Those from before the branch's first hour don't.
-priv fn Lines.hear(mut lines: Lines, at: collector.observe.events.market.At, events: [collector.core.Event], counts: bool) needs { collector.memory.Keeping } {
+priv fn Lines.hear(mut lines: Lines, at: collector.projection.At, events: [collector.core.Event], counts: bool) needs { collector.memory.Keeping } {
     for event in events {
-        if collector.timing.Hook.of(event.hook).family() != .LineOutput { continue }
+        if !event.is_of(LINE_HEARS) { continue }
         let kind = event.fields[0] & 0xff
         let words = if kind == REASON { lines.sums.kept_words(event.fields[1]) } else { "" }
         if !lines.sums.hears(event.number) { continue }

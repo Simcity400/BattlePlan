@@ -62,7 +62,7 @@ pub fn Countries.new() -> Countries {
 }
 
 /// Behind the closed gate.
-pub fn Countries.walk(mut countries: Countries, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn Countries.walk(mut countries: Countries, at: collector.projection.At) needs { collector.core.Reading } {
     countries.is_anew = countries.is_open || countries.world != at.world
     countries.is_open = true
     if countries.world != at.world {
@@ -89,7 +89,7 @@ priv fn Countries.read_wars(mut countries: Countries, game: u64) needs { engine.
 pub fn Countries.has_reserved_prefix(countries: Countries) -> bool { countries.nobody.outcome is .Rows(_) }
 
 /// The tables of the hour that `walk` was given last.
-pub fn Countries.tell(mut countries: Countries, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, neighbours: Neighbours) -> Tables {
+pub fn Countries.tell(mut countries: Countries, at: collector.projection.At, stretch: collector.projection.Stretch, neighbours: Neighbours) -> Tables {
     let is_anew = countries.is_anew
     let wars = std.mem.take(mut countries.wars)
     let civil_wars: collector.projection.Told<record.tables.domains.politics.CountryCivilWarRow> = .NotRead

@@ -36,7 +36,7 @@ const NO_DEFINITIONS: str = "resource descriptor census incomplete or inconsiste
 /// Behind the closed gate. **Every hour** the resources, those of each country, and all exchanges are read. **At 17 o'clock** the contracts of the market besides.
 ///
 /// Rust's walk over the countries also hands each to the observer of the market. Here `Market.look` reads the countries it needs itself.
-pub fn Resources.read(mut resources: Resources, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Resources.read(mut resources: Resources, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let game = at.game
     if record.tables.Table.CountryResources.should_walk(at.hour, at.is_forced) {
         read_definitions(mut resources.definitions, mut times, mut resources.withheld)
@@ -67,7 +67,7 @@ priv fn read_exchanges(mut found: collector.economy.Found<engine.production.Reso
     times.timed(.ResourceExchanges) { mut _inner => withheld.reading(.ResourceExchanges, { => let read = try engine.production.ResourceExchange.walk(game, definitions, mut found.rows); found.ends(read) }) }
 }
 
-pub fn Resources.tell(mut resources: Resources, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ResourceTables needs { collector.economy.Afterwards } {
+pub fn Resources.tell(mut resources: Resources, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ResourceTables needs { collector.core.Afterwards } {
     let tables = ResourceTables { definitions: .NotRead, countries: .NotRead, exchanges: .NotRead, purchases: .NotRead }
     if record.tables.Table.CountryResources.should_walk(at.hour, at.is_forced) {
         tables.definitions = collector.economy.tell_found(mut resources.held_definitions, stretch.at(.ResourceDefinitions, at.hour), resources.definitions) { one =>

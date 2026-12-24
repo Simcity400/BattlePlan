@@ -39,7 +39,7 @@ fn asked_of(maps: ScriptedMaps, id: u32) -> (bool, bool) {
 }
 
 /// Behind the closed gate.
-fn Census.read(mut census: Census, at: collector.observe.events.market.At, maps: ScriptedMaps) needs { collector.core.Reading } {
+fn Census.read(mut census: Census, at: collector.projection.At, maps: ScriptedMaps) needs { collector.core.Reading } {
     let header = engine.world.State.header(at.game)
     let globals = engine.world.State.globals()
     let marked: Vec<u64> = []

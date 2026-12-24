@@ -145,7 +145,7 @@ priv const COUNTRIES_A_JOB: u64 = 16
 
 /// Behind the closed gate, once the designs of the hour are known. `since`: the look at which everything here was right. `is_anew`: all designs were read, so all countries are looked at. `sees_templates`: the
 /// hooks stand that tell of the cheaper designs; without them the game may be writing to them right now.
-fn Context.read(mut context: Context, at: collector.observe.events.market.At, since: u32, is_anew: bool, sees_templates: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
+fn Context.read(mut context: Context, at: collector.projection.At, since: u32, is_anew: bool, sees_templates: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
     context.has_templates = sees_templates
     if !context.is_known { return }
     let reloads = collector.slots.Slot.DesignContentReloads.load()

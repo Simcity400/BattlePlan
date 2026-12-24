@@ -1,7 +1,7 @@
 namespace collector.air
 
 /// Whether a table is read in this hour. What the recording's mode leaves out never is.
-fn is_due(table: record.tables.Table, at: collector.observe.events.market.At, mode: record.file.CaptureMode) -> bool { table.is_recorded_in(mode) && table.should_walk(at.hour, at.is_forced) }
+fn is_due(table: record.tables.Table, at: collector.projection.At, mode: record.file.CaptureMode) -> bool { table.is_recorded_in(mode) && table.should_walk(at.hour, at.is_forced) }
 
 /// A number that may be missing, as the recording has it: the number, and beside it why there is none.
 fn read_or_none<T: std.Copy>(read: Result<T, engine.memory.Refused>) -> Option<T> {
@@ -19,7 +19,7 @@ struct Flights { wings: collector.air.wings.Wings, equipment: collector.air.wing
 fn Flights.new() -> Flights { Flights { wings: collector.air.wings.Wings.new(), equipment: collector.air.wings.Equipment.new(), missions: collector.air.missions.Missions.new() } }
 
 /// The wings of all parts are there. Answers whose aircraft have to be read.
-fn Flights.join(mut flights: Flights, at: collector.observe.events.market.At, move parts: Vec<collector.air.wings.Part>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> Vec<collector.air.wings.Wanted> needs { collector.core.Reading } {
+fn Flights.join(mut flights: Flights, at: collector.projection.At, move parts: Vec<collector.air.wings.Part>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> Vec<collector.air.wings.Wanted> needs { collector.core.Reading } {
     flights.wings.join(move parts, mut withheld, mut times)
     if flights.wings.end is .Unavailable(why) {
         flights.equipment.fail(why)
@@ -28,7 +28,7 @@ fn Flights.join(mut flights: Flights, at: collector.observe.events.market.At, mo
     times.timed(.WingEquipment, { mut _times => flights.equipment.begin(flights.wings.listed(), flights.wings.is_same_list, at.look) })
 }
 /// Takes the aircraft, and reads the missions and all that follows from them.
-fn Flights.finish(mut flights: Flights, at: collector.observe.events.market.At, wanted: [collector.air.wings.Wanted], mut read: Vec<collector.air.wings.Aircraft>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+fn Flights.finish(mut flights: Flights, at: collector.projection.At, wanted: [collector.air.wings.Wanted], mut read: Vec<collector.air.wings.Aircraft>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let identities: Option<Vec<engine.air.WingIdentity>> = .None
     if flights.wings.end is .Rows(_) {
         times.timed(.WingEquipment, { mut _times => flights.equipment.finish(wanted, mut read, mut withheld) })
@@ -75,7 +75,7 @@ priv fn asks_of(game: u64, wanted: [collector.air.bases.Place]) -> Vec<collector
     for places in shares(wanted, BASES_AT_HAND) { asks.push(collector.air.bases.Ask { game, places: places.clone() }) }
     asks
 }
-priv fn read_bases(mut bases: collector.air.bases.Bases, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+priv fn read_bases(mut bases: collector.air.bases.Bases, at: collector.projection.At, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let wanted = times.timed(.AirBases, { mut _times => withheld.reading(.AirBases, { => bases.begin(at) }) })
     let read: Vec<collector.air.bases.Read> = []
     if wanted.len() <= BASES_AT_HAND {
@@ -100,7 +100,7 @@ fn read_supply(game: u64) -> Supply needs { engine.memory.Game } {
 
 /// What every job of the hour is told.
 @derive(Copy)
-struct Asked { at: collector.observe.events.market.At, hooks: Hooks, mode: record.file.CaptureMode, is_scored: bool }
+struct Asked { at: collector.projection.At, hooks: Hooks, mode: record.file.CaptureMode, is_scored: bool }
 
 /// A job of the hour: what it keeps from hour to hour goes along and comes back. One of them is there, the others are empty.
 struct Errand {

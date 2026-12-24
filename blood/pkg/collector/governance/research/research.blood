@@ -32,7 +32,7 @@ pub struct Research {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
     /// The hour that was read last, and whether its tables were told.
-    priv at: collector.observe.events.market.At
+    priv at: collector.projection.At
     priv is_told: bool
     priv technologies: Technologies
     priv costs: Costs
@@ -51,7 +51,7 @@ priv const GROUPS: record.tables.Table = .TechSharingGroups
 
 pub fn Research.new() -> Research {
     Research {
-        withheld: collector.memory.Withheld.nothing(), at: collector.observe.events.market.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_told: true, technologies: Technologies.new(), costs: Costs.new()
+        withheld: collector.memory.Withheld.nothing(), at: collector.projection.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_told: true, technologies: Technologies.new(), costs: Costs.new()
         slots: collector.projection.Rows.new(), groups: collector.projection.Rows.new(), members: collector.projection.Rows.new(), found_slots: .None, found_groups: .None
     }
 }
@@ -64,7 +64,7 @@ pub fn Research.new() -> Research {
 /// **Cost, counted and not measured,** with 439 countries: in an hour in which nobody was touched 19 countries have their turn, and those with land take about 15 small reads each. With the
 /// list of countries that is some 2,000 reads, 5 microseconds. A country that was touched is read whole, with hundreds of technologies. The first hour and one that is forced read all countries so, which is shared among
 /// the readers' crew.
-pub fn Research.read(mut research: Research, at: collector.observe.events.market.At, sees_research: bool, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Research.read(mut research: Research, at: collector.projection.At, sees_research: bool, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     // What was read and never told is known to nobody.
     if !research.is_told { research.forget() }
     research.is_told = false
@@ -105,7 +105,7 @@ priv fn read_groups(game: u64, mut withheld: collector.memory.Withheld) -> Group
 /// The tables of the hour that was read last. Once for each `read`.
 ///
 /// **Cost:** rows are made for what was read and nothing else, and the keys of the others aren't looked at. The game waits for none of it.
-pub fn Research.tell(mut research: Research, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.governance.Afterwards } {
+pub fn Research.tell(mut research: Research, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let at = research.at
     research.is_told = true
     let (technologies, definitions) = times.timed(.ResearchTechnologies) { mut _times => research.technologies.tell(stretch, at) }
@@ -115,7 +115,7 @@ pub fn Research.tell(mut research: Research, stretch: collector.projection.Stret
     let (groups, members) = research.tell_groups(stretch, at)
     Tables { technologies, definitions, slots, inputs, bonuses, modifiers, groups, members }
 }
-priv fn Research.tell_slots(mut research: Research, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> collector.projection.Told<record.tables.domains.politics.ResearchSlotRow> {
+priv fn Research.tell_slots(mut research: Research, stretch: collector.projection.Stretch, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.politics.ResearchSlotRow> {
     let .Some(read) = std.mem.replace(mut research.found_slots, .None) else { return .NotRead }
     let rows: Vec<record.tables.domains.politics.ResearchSlotRow> = [record.tables.domains.politics.ResearchSlotRow {
         country: row.country, index: row.index, technology_handle: row.technology_handle, technology_present: row.technology_present, research_speed_raw: row.research_speed_raw, banked_days_raw: row.banked_days_raw
@@ -123,7 +123,7 @@ priv fn Research.tell_slots(mut research: Research, stretch: collector.projectio
     } for row in read.rows]
     collector.governance.whole_or_missed(mut research.slots, .ResearchSlots, stretch.at(.ResearchSlots, at.hour), at.is_forced, read.why, move rows)
 }
-priv fn Research.tell_groups(mut research: Research, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> (collector.projection.Told<record.tables.domains.politics.TechSharingGroupRow>, collector.projection.Told<record.tables.domains.politics.TechSharingMemberRow>) {
+priv fn Research.tell_groups(mut research: Research, stretch: collector.projection.Stretch, at: collector.projection.At) -> (collector.projection.Told<record.tables.domains.politics.TechSharingGroupRow>, collector.projection.Told<record.tables.domains.politics.TechSharingMemberRow>) {
     let .Some(read) = std.mem.replace(mut research.found_groups, .None) else { return (.NotRead, .NotRead) }
     let groups: Vec<record.tables.domains.politics.TechSharingGroupRow> = [record.tables.domains.politics.TechSharingGroupRow { id: row.id, base_bonus: row.base_bonus, member_count: row.member_count } for row in read.groups]
     let members: Vec<record.tables.domains.politics.TechSharingMemberRow> = [record.tables.domains.politics.TechSharingMemberRow { group: row.group, ordinal: row.ordinal, country: row.country, bonus: row.bonus } for row in read.members]

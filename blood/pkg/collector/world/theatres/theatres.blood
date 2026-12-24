@@ -43,7 +43,7 @@ pub fn Theatres.new() -> Theatres {
 }
 
 /// Behind the closed gate. It costs two lists for each faction, and for each theatre its plain fields, two texts and three lists.
-pub fn Theatres.read(mut theatres: Theatres, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Theatres.read(mut theatres: Theatres, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     theatres.hour = at.hour
     times.timed(THEATRES) { mut _inner =>
         let drawn = std.mem.replace(mut theatres.drawn, engine.world.FactionTheaterManagerStorage.new())
@@ -64,7 +64,7 @@ pub fn Theatres.read(mut theatres: Theatres, at: collector.observe.events.market
 }
 
 /// The tables of the hour that was read last. Once for each `read`.
-pub fn Theatres.tell(mut theatres: Theatres, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Theatres.tell(mut theatres: Theatres, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = theatres.hour
     let drawn = std.mem.replace(mut theatres.drawn, engine.world.FactionTheaterManagerStorage.new())
     let told = times.timed(THEATRES) { mut _inner =>
@@ -108,7 +108,7 @@ priv fn theatre_of(row: engine.world.FactionTheaterManagerRow, drawn: engine.wor
     }
 }
 
-pub fn Theatres.missed(mut theatres: Theatres, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+pub fn Theatres.missed(mut theatres: Theatres, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
     Tables {
         theatres: theatres.theatres.missed(THEATRES, stretch.at(THEATRES, at.hour), at.is_forced, why)
         advisers: theatres.advisers.missed(ADVISERS, stretch.at(ADVISERS, at.hour), at.is_forced, why)

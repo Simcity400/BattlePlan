@@ -16,7 +16,7 @@
 /// **What goes wrong costs its own table one hour.** A table that couldn't be read is `.Unavailable` with the reason, and is told whole as soon as it can be read again.
 namespace collector.intel
 
-/// Whether the hooks stand whose events this unit plays, by the names of their families: `!collector.core.is_refused(..)`. Without them "nothing was told"
+/// Whether the hooks stand whose events this unit plays, by the names of their families: `collector.core.why_missing(..).is_none()`. Without them "nothing was told"
 /// doesn't mean that nothing happened. The families that only touch (`variable_changes`, `flag_changes`) aren't here: their watches go blind by themselves.
 @derive(Copy)
 pub struct Hooks { pub operation_outcomes: bool, pub propaganda_changes: bool, pub intel_sources: bool, pub network_auxiliary: bool }
@@ -155,7 +155,7 @@ pub fn Intel.new(last: Option<u64>, mode: record.file.CaptureMode) -> Intel fail
 /// It is the only part that the game waits for. Every hour it reads the 11 tables that no hook tells of whole, a 24th of the relations, and
 /// of the others only the objects that a hook told of. At hour 0 of a day the networks and `CountryIntel` come on top: every country's knowledge of every other. The first
 /// hour, and one with `at.is_forced`, read everything.
-pub fn Intel.walk(mut intel: Intel, at: collector.observe.events.market.At, events: [collector.core.Event], hooks: Hooks, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Intel.walk(mut intel: Intel, at: collector.projection.At, events: [collector.core.Event], hooks: Hooks, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let given = Given { at, hooks, mode: intel.mode }
     intel.hooks = hooks
     intel.completions.walk(given, events)
@@ -217,7 +217,7 @@ priv fn Intel.take_back(mut intel: Intel, move part: Part, mut times: collector.
 
 /// Once the game goes on, after each `walk` that answered true, and before the next: what the hour changed. It doesn't look at the game any more. `at` is the one that `walk` was given.
 /// It costs a comparison for each row that was read; a table that was not read and that its watch vouches for costs nothing.
-pub fn Intel.tell(mut intel: Intel, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
+pub fn Intel.tell(mut intel: Intel, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
     let given = Given { at, hooks: intel.hooks, mode: intel.mode }
     let hour = at.hour
     let told = Tables.not_read()

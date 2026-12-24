@@ -39,13 +39,13 @@ priv const NOT_READ: str = "wars were not read"
 /// Behind the closed gate.
 ///
 /// **Cost, counted and not measured:** in a quiet hour the list of countries and 32 bytes for each war. Otherwise the kind of every relation that any country has, and each war from both ends.
-pub fn Wars.read(mut wars: Wars, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Wars.read(mut wars: Wars, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     times.timed(TABLE) { mut _inner =>
         wars.hour = at.hour
         wars.outcome = wars.look(at)
     }
 }
-priv fn Wars.look(mut wars: Wars, at: collector.observe.events.market.At) -> engine.memory.Outcome needs { collector.core.Reading } {
+priv fn Wars.look(mut wars: Wars, at: collector.projection.At) -> engine.memory.Outcome needs { collector.core.Reading } {
     wars.coming = .None
     let now = Seen { game: at.game, world: at.world, look: at.look }
     let countries = wars.withheld.reading(TABLE, { => try countries_of(at.game) })
@@ -84,7 +84,7 @@ priv fn countries_of(game: u64) -> Vec<engine.memory.Country> needs { engine.mem
 }
 
 /// The table of the hour that was read last. Once for each `read`. It costs a comparison for each war.
-pub fn Wars.tell(mut wars: Wars, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Wars.tell(mut wars: Wars, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> needs { collector.core.Afterwards } {
     times.timed(TABLE) { mut _inner =>
         let rows: Vec<record.tables.domains.world.WarRelationRow> = [row_of(war) for war in wars.rows]
         wars.kept.tell(stretch.at(TABLE, wars.hour), wars.outcome, move rows)
@@ -105,7 +105,7 @@ priv fn row_of(war: engine.country.WarRelationRow) -> record.tables.domains.worl
     }
 }
 /// What was walked before still stands: whoever was touched meanwhile is told at the next look.
-pub fn Wars.missed(mut wars: Wars, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> {
+pub fn Wars.missed(mut wars: Wars, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> {
     wars.coming = .None
     wars.kept.missed(TABLE, stretch.at(TABLE, at.hour), at.is_forced, why)
 }

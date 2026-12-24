@@ -20,7 +20,7 @@ pub fn RaidForces.new() -> RaidForces { RaidForces { speeds: collector.projects.
 /// `designs` says whether the game writes to a design just now. With `engine.equipment.NoWitness` the speeds are left out.
 ///
 ///     forces.read(at, collector.production.designs.Quiet.now())
-pub fn RaidForces.read<W: engine.equipment.StatWitness>(mut forces: RaidForces, at: collector.observe.events.market.At, designs: W) needs { collector.core.Reading } {
+pub fn RaidForces.read<W: engine.equipment.StatWitness>(mut forces: RaidForces, at: collector.projection.At, designs: W) needs { collector.core.Reading } {
     let transports: Vec<i64> = []
     forces.speeds.read(.RaidSpeedInputs, at, mut forces.withheld) { mut rows => try engine.air.RaidSpeedInputs.walk(at.game, engine.world.DefinitionMemo.try_with_capacity(16), mut rows, mut transports, designs) }
     forces.transports = move transports
@@ -28,7 +28,7 @@ pub fn RaidForces.read<W: engine.equipment.StatWitness>(mut forces: RaidForces, 
     forces.equipment.read(.RaidEquipment, at, mut forces.withheld) { mut rows => try engine.air.RaidEquipment.walk(at.game, mut rows, mut arenas) }
     forces.arenas = move arenas
 }
-pub fn RaidForces.tell(mut forces: RaidForces, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidForceTables {
+pub fn RaidForces.tell(mut forces: RaidForces, at: collector.projection.At, stretch: collector.projection.Stretch) -> RaidForceTables {
     let transports = std.mem.take(mut forces.transports)
     let arenas = std.mem.replace(mut forces.arenas, engine.air.RaidEquipmentArenas {})
     let speeds = forces.speeds.tell(.RaidSpeedInputs, at, stretch) { one => speed_row(one, transports) }
@@ -100,7 +100,7 @@ priv struct TargetNote { valid: u8, scope: engine.world.RaidTargetRow }
 pub fn RaidSights.new() -> RaidSights {
     RaidSights { statuses: collector.projection.Held.new(), targets: [], detected: [], outcome: .None, facilities: collector.projects.Listed.new(), tooltips: collector.projects.Listed.new(), withheld: collector.memory.Withheld.nothing() }
 }
-pub fn RaidSights.read(mut sights: RaidSights, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn RaidSights.read(mut sights: RaidSights, at: collector.projection.At) needs { collector.core.Reading } {
     let table: record.tables.Table = .RaidTargetStatuses
     sights.targets.clear()
     sights.detected.clear()
@@ -119,7 +119,7 @@ pub fn RaidSights.read(mut sights: RaidSights, at: collector.observe.events.mark
     sights.facilities.read(.RaidFacilities, at, mut sights.withheld) { mut rows => try engine.raids.RaidFacilities.walk(at.game, mut rows) }
     sights.tooltips.read(.RaidTooltipOperands, at, mut sights.withheld) { mut rows => try engine.air.RaidTooltipOperands.walk(at.game, mut rows) }
 }
-pub fn RaidSights.tell(mut sights: RaidSights, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidSightTables {
+pub fn RaidSights.tell(mut sights: RaidSights, at: collector.projection.At, stretch: collector.projection.Stretch) -> RaidSightTables {
     let statuses = sights.tell_statuses(at, stretch)
     let facilities = sights.facilities.tell(.RaidFacilities, at, stretch) { one =>
         record.tables.domains.projects.RaidFacilityRow { country: one.country, ordinal: one.ordinal, id: one.id, owner: one.owner, province: one.province, active_project: one.active_project, project_definition: one.project_definition }
@@ -127,7 +127,7 @@ pub fn RaidSights.tell(mut sights: RaidSights, at: collector.observe.events.mark
     let tooltips = sights.tooltips.tell(.RaidTooltipOperands, at, stretch) { one => record.tables.domains.projects.RaidTooltipOperandRow { raid: one.raid, ordinal: one.ordinal, kind: one.kind, key: one.key, raw: one.raw } }
     RaidSightTables { statuses: move statuses, facilities: move facilities, tooltips: move tooltips }
 }
-priv fn RaidSights.tell_statuses(mut sights: RaidSights, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidTargetStatusRow> {
+priv fn RaidSights.tell_statuses(mut sights: RaidSights, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidTargetStatusRow> {
     let moment = stretch.at(.RaidTargetStatuses, at.hour)
     let ended = std.mem.replace(mut sights.outcome, .None)
     let .Some(outcome) = ended else { return .NotRead }
@@ -174,7 +174,7 @@ pub struct RaidPaths {
     pub withheld: collector.memory.Withheld
 }
 pub fn RaidPaths.new() -> RaidPaths { RaidPaths { distances: collector.projects.Listed.new(), withheld: collector.memory.Withheld.nothing() } }
-pub fn RaidPaths.read(mut paths: RaidPaths, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn RaidPaths.read(mut paths: RaidPaths, at: collector.projection.At) needs { collector.core.Reading } {
     paths.distances.read(.RaidPathDistances, at, mut paths.withheld) { mut rows => try read_distances(at.game, mut rows) }
 }
 priv fn read_distances(game: u64, mut rows: Vec<(record.tables.domains.projects.RaidPathDispatcher, engine.raids.RaidPathMemoRow)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -186,7 +186,7 @@ priv fn read_distances(game: u64, mut rows: Vec<(record.tables.domains.projects.
     for row in land { rows.push((record.tables.domains.projects.RaidPathDispatcher.Land, row)) }
     for row in naval { rows.push((record.tables.domains.projects.RaidPathDispatcher.Naval, row)) }
 }
-pub fn RaidPaths.tell(mut paths: RaidPaths, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidPathDistanceRow> {
+pub fn RaidPaths.tell(mut paths: RaidPaths, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidPathDistanceRow> {
     paths.distances.tell(.RaidPathDistances, at, stretch) { one => record.tables.domains.projects.RaidPathDistanceRow { dispatcher: one.0, source: one.1.source, target: one.1.target, distance: one.1.distance, ok: one.1.ok } }
 }
 pub fn RaidPaths.settled(mut _paths: RaidPaths) { }

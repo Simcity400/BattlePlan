@@ -46,7 +46,7 @@ pub fn Combats.new() -> Combats {
     }
 }
 
-pub fn Combats.read(mut combats: Combats, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn Combats.read(mut combats: Combats, at: collector.projection.At) needs { collector.core.Reading } {
     combats.found.clear()
     combats.failure = .None
     combats.is_whole = false
@@ -98,7 +98,7 @@ priv fn Combats.read_all(mut combats: Combats, game: u64) needs { engine.memory.
 /// The key of the region's row.
 priv fn key_of(country: u32, area: u32) -> u64 { country.to_u64() << 32 | area.to_u64() }
 
-pub fn Combats.tell(mut combats: Combats, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirRegionCombatRow> {
+pub fn Combats.tell(mut combats: Combats, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirRegionCombatRow> {
     if combats.failure is .Some(why) {
         combats.drop_all()
         return combats.keys.missed(.AirRegionCombat, stretch.at(.AirRegionCombat, at.hour), at.is_forced, why)

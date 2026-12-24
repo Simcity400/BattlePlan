@@ -112,17 +112,10 @@ priv fn Designs.look_at(mut designs: Designs, marks: [Mark]) -> Vec<Found> needs
 const UNOBSERVED: str = "variant change interval has an unobserved or running writer"
 priv const LOST_PARENT: str = "variant parent identity has a consumed saved binding"
 
-/// Whether a hook of ours told it.
-priv fn hears(hook: u32) -> bool {
-    let family = collector.timing.Hook.of(hook).family()
-    for own in HEARS { if own == family { return true } }
-    false
-}
-
-fn Designs.play(mut designs: Designs, at: collector.observe.events.market.At, events: [collector.core.Event]) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
+fn Designs.play(mut designs: Designs, at: collector.projection.At, events: [collector.core.Event]) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
     let touched: Vec<u64> = []
     if !DESIGNS.touched(designs.since, mut touched) { fail engine.memory.Refused { why: UNOBSERVED } }
-    let told: Vec<collector.core.Event> = [event for event in events if event.number > designs.heard && event.world == at.world && hears(event.hook)]
+    let told: Vec<collector.core.Event> = [event for event in events if event.number > designs.heard && event.world == at.world && event.is_of(HEARS)]
     if touched.is_empty() && told.is_empty() { return }
     let lives = designs.lives(told)?
     let went: Set<u64> = Set.new()

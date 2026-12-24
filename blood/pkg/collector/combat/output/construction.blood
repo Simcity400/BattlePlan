@@ -46,7 +46,7 @@ pub fn Construction.withheld_caller() -> Option<str> needs { exe.sites.Sites } {
 }
 
 /// The table `ConstructionLineOutput` of the hour. `hook`: why the family `construction_ic` doesn't stand, if it doesn't. `queue` holds buildings and railways together, for they are read together.
-pub fn Construction.tell(mut construction: Construction, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hook: Option<str>, queue: Census<QueuedConstruction>) -> collector.projection.Told<record.tables.domains.economy.ConstructionLineOutputRow> needs { collector.memory.Keeping } {
+pub fn Construction.tell(mut construction: Construction, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hook: Option<str>, queue: Census<QueuedConstruction>) -> collector.projection.Told<record.tables.domains.economy.ConstructionLineOutputRow> needs { collector.memory.Keeping } {
     let moment = stretch.at(.ConstructionLineOutput, at.hour)
     let begun = construction.sums.begin(moment.branch, at.hour, moment.unbroken_since, hook)
     construction.hear(at, events, begun is .GoesOn)
@@ -86,9 +86,9 @@ priv fn identity_in(bytes: [u8], flags: u64) -> engine.production.ConstructionIc
 }
 
 /// `counts`: what was spent belongs to the sums. A refusal counts also in the branch's first hour, as in Rust, but not one from a world that is gone.
-priv fn Construction.hear(mut construction: Construction, at: collector.observe.events.market.At, events: [collector.core.Event], counts: bool) needs { collector.memory.Keeping } {
+priv fn Construction.hear(mut construction: Construction, at: collector.projection.At, events: [collector.core.Event], counts: bool) needs { collector.memory.Keeping } {
     for event in events {
-        if collector.timing.Hook.of(event.hook).family() != .ConstructionIc { continue }
+        if !event.is_of(CONSTRUCTION_HEARS) { continue }
         let kind = event.fields[0] & 0xff
         if kind == LOST {
             let words = construction.sums.kept_words(event.fields[1])

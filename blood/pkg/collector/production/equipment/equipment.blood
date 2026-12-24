@@ -112,7 +112,7 @@ priv const SHARE: u64 = 128
 
 /// Behind the closed gate. `sources` are all divisions as K5's census found them, by address, handle, template and country, or `census` says why they aren't all: then the five
 /// tables are unavailable with its words, and those of Rust for a census that is cut short ("source census incomplete"). It keeps nothing of the list.
-pub fn Equipment.read(mut equipment: Equipment, at: collector.observe.events.market.At, sources: [engine.equipment.DivisionSource], census: engine.memory.Outcome) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Equipment.read(mut equipment: Equipment, at: collector.projection.At, sources: [engine.equipment.DivisionSource], census: engine.memory.Outcome) needs { collector.core.Reading, collector.workers.Crews } {
     equipment.found = .None
     if !DUE.should_walk(at.hour, at.is_forced) { return }
     let found = Found.none(why_not(census, sources.len()))
@@ -131,7 +131,7 @@ priv fn why_not(census: engine.memory.Outcome, sources: u64) -> Option<str> {
 }
 
 /// The gate is open again.
-pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> EquipmentTables {
+pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.projection.At) -> EquipmentTables {
     let .Some(found) = std.mem.replace(mut equipment.found, .None) else { return EquipmentTables { divisions: .NotRead, groups: .NotRead, requests: .NotRead, deliveries: .NotRead, produced: .NotRead } }
     let Found { divisions, groups, requests, deliveries, produced, refusal, upgrades, withheld } = move found
     equipment.withheld.add(withheld)
@@ -149,7 +149,7 @@ pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.St
         produced: equipment.produced.tell(stretch.at(.ArmyUpgradeProduced, at.hour), upgrades.produced, move produced_rows)
     }
 }
-pub fn Equipment.missed(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> EquipmentTables {
+pub fn Equipment.missed(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> EquipmentTables {
     equipment.found = .None
     EquipmentTables {
         divisions: equipment.divisions.missed(.DivisionEquipment, stretch.at(.DivisionEquipment, at.hour), at.is_forced, why)

@@ -39,7 +39,7 @@ priv fn Others.meet(mut others: Others, forces: collector.world.map.Forces) {
 priv fn Others.finish(mut others: Others, went: engine.memory.Outcome) { if went is .Rows(_) { others.whole += 1 } }
 
 /// K17: the part of an hour behind the closed gate. False: give up the capture.
-priv fn behind_the_gate(mut kept: Kept, mut others: Others, at: collector.observe.events.market.At, events: [collector.core.Event], divisions: [engine.equipment.DivisionSource], seeds: [engine.army.DivisionSeed], mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews, collector.workers.balance.Balances } {
+priv fn behind_the_gate(mut kept: Kept, mut others: Others, at: collector.projection.At, events: [collector.core.Event], divisions: [engine.equipment.DivisionSource], seeds: [engine.army.DivisionSeed], mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews, collector.workers.balance.Balances } {
     if !kept.states.read(at, mut times) { return false }
     kept.weather.read(at, mut times)
     kept.wars.read(at, mut times)
@@ -66,7 +66,7 @@ priv fn behind_the_gate(mut kept: Kept, mut others: Others, at: collector.observ
 struct Walked { outcome: engine.memory.Outcome, rows: Vec<engine.equipment.OrderInstanceRow>, geometry: Vec<u32> }
 
 /// K17: once the gate is open. Answers how many tables were told as other ones, of one table from each part.
-priv fn with_the_gate_open(mut kept: Kept, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], orders: Walked, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading } {
+priv fn with_the_gate_open(mut kept: Kept, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], orders: Walked, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading } {
     let weather = kept.weather.tell(stretch, mut times)
     let states = kept.states.tell(stretch, mut times)
     let wars = kept.wars.tell(stretch, mut times)
@@ -132,7 +132,7 @@ priv fn forget_all(mut kept: Kept) {
     kept.map_events.forget()
 }
 /// K17: the capture couldn't begin.
-priv fn miss_all(mut kept: Kept, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) {
+priv fn miss_all(mut kept: Kept, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) {
     let _ = kept.weather.missed(stretch, at, why)
     let _ = kept.states.missed(stretch, at, why)
     let _ = kept.wars.missed(stretch, at, why)
@@ -161,7 +161,7 @@ priv fn conflicts(states: collector.world.states.States) -> u64 {
 
 test "the examples for the users of the world are compiled" {
     if std.u64.black_box(0) == 0 { return }
-    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
+    let at = collector.projection.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
     let stretch = collector.projection.Stretch.from_hour(1, 8)
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.balance.Balances, std.sys.Clock.Live } {
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {

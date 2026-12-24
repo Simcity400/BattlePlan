@@ -58,7 +58,7 @@ priv struct GuardNote { strategic_present: bool, country_defense: i64, crypto_st
 pub fn RaidIntel.new() -> RaidIntel {
     RaidIntel { held: collector.projection.Held.new(), kept: Kept { countries: [] }, stamps: 0, stands: .None, told: .None, guards: [], operatives: [], outcome: .None, withheld: collector.memory.Withheld.nothing() }
 }
-pub fn RaidIntel.read(mut intel: RaidIntel, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn RaidIntel.read(mut intel: RaidIntel, at: collector.projection.At) needs { collector.core.Reading } {
     let table: record.tables.Table = .RaidIntelInputs
     intel.guards.clear()
     intel.operatives.clear()
@@ -125,7 +125,7 @@ priv fn tree_of(country: u64, defense: i64) -> Option<Vec<game.values.modifier_b
 /// The columns of the agents and of the tree.
 priv const OPERATIVES: u64 = 1 << 3
 priv const TREE: u64 = 1 << 4
-pub fn RaidIntel.tell(mut intel: RaidIntel, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidIntelInputRow> {
+pub fn RaidIntel.tell(mut intel: RaidIntel, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidIntelInputRow> {
     let moment = stretch.at(.RaidIntelInputs, at.hour)
     let ended = std.mem.replace(mut intel.outcome, .None)
     let .Some(outcome) = ended else { return .NotRead }

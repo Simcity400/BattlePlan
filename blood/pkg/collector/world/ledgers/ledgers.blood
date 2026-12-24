@@ -24,7 +24,7 @@ pub const HEARS: [collector.timing.Family; 4] = [.AirLosses, .BuildingBombing, .
 @derive(Copy, Eq)
 pub struct Numbers { pub air_losses: Option<u64>, pub bombing: Option<u64>, pub strikes: Option<u64> }
 
-/// Which families of hooks stand (`!collector.core.is_refused(..)` with `.AirLosses`, `.BuildingBombing`, `.NuclearStrikes`, `.CombatEngagementRefreshes`), and for the parts of a strike those of three others.
+/// Which families of hooks stand (`collector.core.why_missing(..).is_none()` with `.AirLosses`, `.BuildingBombing`, `.NuclearStrikes`, `.CombatEngagementRefreshes`), and for the parts of a strike those of three others.
 @derive(Copy)
 pub struct Hooks { pub air_losses: bool, pub bombing: bool, pub strikes: bool, pub engagements: bool, pub others: collector.observe.changes.strikes.OtherFamilies }
 
@@ -69,7 +69,7 @@ priv fn behind(last: Option<u64>) -> u64 fails { engine.memory.Refused } {
 }
 
 /// Behind the closed gate. It costs the list of countries and the game's list of those that its daily update goes through.
-pub fn Ledgers.read(mut ledgers: Ledgers, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Ledgers.read(mut ledgers: Ledgers, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     ledgers.hour = at.hour
     times.timed(ROSTER) { mut _inner =>
         let countries = std.mem.take(mut ledgers.countries)
@@ -80,7 +80,7 @@ pub fn Ledgers.read(mut ledgers: Ledgers, at: collector.observe.events.market.At
 }
 
 /// What is true of the hour for a table. When the recording has refused what the last hour told of it, the events of the hour before are missing for this table alone.
-priv fn hour_of(stretch: collector.projection.Stretch, table: record.tables.Table, at: collector.observe.events.market.At, is_hooked: bool) -> collector.observe.changes.HourOfEvents {
+priv fn hour_of(stretch: collector.projection.Stretch, table: record.tables.Table, at: collector.projection.At, is_hooked: bool) -> collector.observe.changes.HourOfEvents {
     collector.observe.changes.HourOfEvents { world: at.world, is_unbroken: stretch.at(table, at.hour).unbroken_since < at.hour, is_hooked }
 }
 priv fn told_of<R: record.rows.Row>(move rows: Result<Vec<R>, str>) -> collector.projection.Told<R> {
@@ -96,7 +96,7 @@ priv fn told_of<R: record.rows.Row>(move rows: Result<Vec<R>, str>) -> collector
 /// Once for each `read`. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again and get the same numbers.
 ///
 /// It costs a look at the family of each event for each of the four tables, and a row for each of ours.
-pub fn Ledgers.tell(mut ledgers: Ledgers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, events: [collector.core.Event], hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Ledgers.tell(mut ledgers: Ledgers, stretch: collector.projection.Stretch, at: collector.projection.At, events: [collector.core.Event], hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     ledgers.texts.clear()
     collector.observe.changes.push_texts(events, mut ledgers.texts)
     let next = ledgers.next
@@ -190,7 +190,7 @@ priv fn merged(move rows: Vec<record.tables.domains.land.CombatEngagementRefresh
 }
 
 /// The capture couldn't begin. What the hooks told stays with the core, and the hour after this one isn't unbroken, so no part of an hour is ever told for all of it.
-pub fn Ledgers.missed(mut ledgers: Ledgers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+pub fn Ledgers.missed(mut ledgers: Ledgers, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
     Tables {
         air_losses: collector.projection.whole_missed(AIR_LOSSES, at.hour, at.is_forced, why)
         roster: ledgers.roster.missed(ROSTER, stretch.at(ROSTER, at.hour), at.is_forced, why)

@@ -45,7 +45,7 @@ pub fn Headquarters.new() -> Headquarters {
 }
 
 /// Behind the closed gate. Unless `source` is `.Rows`, both tables are unavailable in this hour, with its reason or as "HQ portrait orders census incomplete": a list that isn't whole never stands for an empty one.
-pub fn Headquarters.walk(mut headquarters: Headquarters, at: collector.observe.events.market.At, roots: [engine.army.OrdersGroupRoot], source: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Headquarters.walk(mut headquarters: Headquarters, at: collector.projection.At, roots: [engine.army.OrdersGroupRoot], source: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     headquarters.portraits.clear()
     headquarters.paths.clear()
     let leaders: Vec<(u64, u64)> = []
@@ -65,7 +65,7 @@ priv fn read_paths(game: u64, leaders: [(u64, u64)], mut rows: Vec<engine.army.P
 }
 
 /// Once the gate is open, after `walk` in the same hour. It has no way to the game's memory.
-pub fn Headquarters.tell(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> HeadquartersTables needs { std.sys.Clock } {
+pub fn Headquarters.tell(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.projection.At, mut times: collector.timing.TableTimes) -> HeadquartersTables needs { std.sys.Clock } {
     let outcomes = std.mem.replace(mut headquarters.outcomes, [.Unavailable(NOT_READ), .Unavailable(NOT_READ)])
     let leader_portraits = times.timed(PORTRAITS) { mut _times => tell_portraits(mut headquarters.told_portraits, stretch.at(PORTRAITS, at.hour), outcomes[0], headquarters.portraits) }
     let leader_portrait_paths = times.timed(PATHS) { mut _times => tell_paths(mut headquarters.told_paths, stretch.at(PATHS, at.hour), outcomes[1], headquarters.paths) }
@@ -87,7 +87,7 @@ priv fn tell_paths(mut held: collector.projection.Held<u64>, moment: collector.p
 }
 
 /// In place of `walk` and `tell` in an hour in which nobody could read.
-pub fn Headquarters.missed(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> HeadquartersTables {
+pub fn Headquarters.missed(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> HeadquartersTables {
     HeadquartersTables {
         leader_portraits: headquarters.told_portraits.missed(PORTRAITS, stretch.at(PORTRAITS, at.hour), at.is_forced, why)
         leader_portrait_paths: headquarters.told_paths.missed(PATHS, stretch.at(PATHS, at.hour), at.is_forced, why)

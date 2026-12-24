@@ -18,7 +18,7 @@ fn Kept.new() -> Kept {
 }
 
 /// K17: the part of an hour behind the closed gate.
-priv fn behind_the_gate(mut kept: Kept, at: collector.observe.events.market.At, events: [collector.core.Event], divisions: [engine.equipment.DivisionSource], variables: collector.timing.Watch, flags: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
+priv fn behind_the_gate(mut kept: Kept, at: collector.projection.At, events: [collector.core.Event], divisions: [engine.equipment.DivisionSource], variables: collector.timing.Watch, flags: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
     kept.orders.read_groups()
     kept.orders.read()
     kept.designs.read(at, events, .None)
@@ -28,7 +28,7 @@ priv fn behind_the_gate(mut kept: Kept, at: collector.observe.events.market.At, 
     kept.modifiers.read(at)
 }
 /// K17: once the gate is open. Answers how many of these tables were told as changed.
-priv fn with_the_gate_open(mut kept: Kept, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> u64 needs { exe.sites.Sites, engine.memory.Known, collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+priv fn with_the_gate_open(mut kept: Kept, at: collector.projection.At, stretch: collector.projection.Stretch) -> u64 needs { exe.sites.Sites, engine.memory.Known, collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
     let designs = kept.designs.tell(stretch, at)
     let industry = kept.industry.tell(stretch, at)
     let equipment = kept.equipment.tell(stretch, at)
@@ -92,7 +92,7 @@ priv fn rockets_of(line: u64) -> Option<engine.production.RocketTick> needs { en
 
 test "the examples for the users of production are compiled" {
     if std.u64.black_box(0) == 0 { return }
-    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
+    let at = collector.projection.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
     let stretch = collector.projection.Stretch.from_hour(1, 8)
     let watch = collector.production.designs.DESIGNS
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {

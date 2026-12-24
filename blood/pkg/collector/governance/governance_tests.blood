@@ -13,7 +13,7 @@ priv fn parts() -> Parts fails { engine.memory.Refused } {
 }
 
 /// `variables` stands for K7's watch.
-priv fn hour(mut all: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], words: collector.workers.words.Words, variables: collector.timing.Watch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+priv fn hour(mut all: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], words: collector.workers.words.Words, variables: collector.timing.Watch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     // Behind the closed gate.
     if !all.politics.read(at, true, mut times) || !all.research.read(at, true, mut times) { return false }
     let known: Vec<collector.governance.factions.KnownFaction> = []
@@ -42,7 +42,7 @@ priv fn hour(mut all: Parts, at: collector.observe.events.market.At, stretch: co
 priv fn play() -> bool needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
     let all = parts()?
     let times = collector.timing.TableTimes.new()
-    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 10, look: 1, is_forced: false }
+    let at = collector.projection.At { game: 0x10000, world: 1, hour: 10, look: 1, is_forced: false }
     let is_told = hour(mut all, at, collector.projection.Stretch.from_hour(1, 10), [], collector.workers.words.Words.new(), collector.timing.Watch.of(.CapitalMarks), mut times)
     all.politics.forget()
     all.research.forget()

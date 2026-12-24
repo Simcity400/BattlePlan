@@ -19,7 +19,7 @@ fn Parts.new(mode: record.file.CaptureMode) -> Parts fails { engine.memory.Refus
 }
 
 /// K14's part of the hour: its two walks, along with which the repairs go. Which ships there are is for the models of ships as well (K10).
-fn Parts.go_along(mut parts: Parts, at: collector.observe.events.market.At, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+fn Parts.go_along(mut parts: Parts, at: collector.projection.At, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let fleets: Vec<engine.ship.FleetRow> = []
     let forces: Vec<engine.ship.TaskForceRow> = []
     let rows: Vec<engine.ship.ShipRow> = []
@@ -37,7 +37,7 @@ fn Parts.go_along(mut parts: Parts, at: collector.observe.events.market.At, is_f
 }
 
 /// Behind the closed gate. Each part may as well have a thread of its own.
-fn Parts.read(mut parts: Parts, at: collector.observe.events.market.At, events: [collector.core.Event], roots: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
+fn Parts.read(mut parts: Parts, at: collector.projection.At, events: [collector.core.Event], roots: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
     let hour = collector.observe.changes.HourOfEvents { world: at.world, is_unbroken: true, is_hooked: true }
     parts.go_along(at, true, mut times)
     parts.battles.read(at, mut times)
@@ -50,7 +50,7 @@ fn Parts.read(mut parts: Parts, at: collector.observe.events.market.At, events: 
 }
 
 /// The game goes on. How many tables were looked at and are as they were, and what K15 wants to know.
-fn Parts.tell(mut parts: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, wings: Result<[engine.air.WingMembership], engine.memory.Refused>, mut times: collector.timing.TableTimes) -> (u64, Option<u32>) needs { collector.core.Reading } {
+fn Parts.tell(mut parts: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, wings: Result<[engine.air.WingMembership], engine.memory.Refused>, mut times: collector.timing.TableTimes) -> (u64, Option<u32>) needs { collector.core.Reading } {
     let same: u64 = 0
     let battles = parts.battles.tell(at, stretch, mut times)
     if battles.trees is .Same { .. } { same += 1 }
@@ -71,7 +71,7 @@ fn Parts.tell(mut parts: Parts, at: collector.observe.events.market.At, stretch:
     (same, theatres.reserved_count)
 }
 /// In place of both, when the capture couldn't begin.
-fn Parts.missed(mut parts: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> bool {
+fn Parts.missed(mut parts: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> bool {
     parts.battles.missed(at, stretch, why).details is .Unavailable(_) && parts.counters.missed(at, stretch, why).fleets is .Unavailable(_) && parts.history.missed(at, stretch, why).results is .Unavailable(_)
         && parts.missions.missed(at, stretch, why).mines is .Unavailable(_) && parts.rails.missed(at, stretch, why).cooldowns is .Unavailable(_) && parts.fleets.missed(at, stretch, why).fleets is .Unavailable(_)
         && parts.ports.missed(at, stretch, why).bases is .Unavailable(_) && parts.theatres.missed(at, stretch, why).land is .Unavailable(_)
@@ -101,7 +101,7 @@ fn Parts.forget(mut parts: Parts) {
 }
 
 /// K11's part: whether a country's missions stand, and where its ground crews are.
-fn in_the_air(mut crews: collector.naval.changes.GroundCrews, at: collector.observe.events.market.At, country: u64, area: u64, air: u64, since: u32) -> (bool, Option<u8>) needs { collector.core.Reading } {
+fn in_the_air(mut crews: collector.naval.changes.GroundCrews, at: collector.projection.At, country: u64, area: u64, air: u64, since: u32) -> (bool, Option<u8>) needs { collector.core.Reading } {
     crews.begin(at)
     crews.keep(country, area, .None)
     let flag = crews.at_work(country, area)
@@ -111,7 +111,7 @@ fn in_the_air(mut crews: collector.naval.changes.GroundCrews, at: collector.obse
 }
 
 /// One hour from the closed gate to the staged frame. How many tables are as they were.
-fn hour(mut parts: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> u64 needs { collector.core.Reading, engine.equipment.PreImages } {
+fn hour(mut parts: Parts, at: collector.projection.At, stretch: collector.projection.Stretch) -> u64 needs { collector.core.Reading, engine.equipment.PreImages } {
     let times = collector.timing.TableTimes.new()
     let wings: Vec<engine.air.WingMembership> = [engine.air.WingMembership { wing: 1, group: 2 }]
     let bases = collector.naval.launch_bases(at)
@@ -153,7 +153,7 @@ test "each table of the sea is told by one part" {
 }
 /// No table is as it was, for there has never been one, and none is told as empty.
 test "an hour of the whole sea without the game" {
-    let at = collector.observe.events.market.At { game: MADE_STATE, world: 1, hour: 13, look: 1, is_forced: true }
+    let at = collector.projection.At { game: MADE_STATE, world: 1, hour: 13, look: 1, is_forced: true }
     let stretch = collector.projection.Stretch.from_hour(1, 13)
     let crews = collector.naval.changes.GroundCrews.new()
     provide {

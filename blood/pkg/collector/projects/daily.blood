@@ -17,7 +17,7 @@ pub struct Programs {
     pub withheld: collector.memory.Withheld
 }
 pub fn Programs.new() -> Programs { Programs { programs: Listed.new(), parts: engine.projects.Programs.new(), breakthroughs: Listed.new(), withheld: collector.memory.Withheld.nothing() } }
-pub fn Programs.read(mut programs: Programs, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn Programs.read(mut programs: Programs, at: collector.projection.At) needs { collector.core.Reading } {
     let parts = std.mem.replace(mut programs.parts, engine.projects.Programs.new())
     parts.clear()
     programs.programs.read(.ProjectPrograms, at, mut programs.withheld) { mut rows => try read_programs(at.game, mut parts, mut rows) }
@@ -28,7 +28,7 @@ priv fn read_programs(game: u64, mut parts: engine.projects.Programs, mut rows: 
     engine.projects.Program.walk(game, mut parts)?
     rows.append_copy(parts.rows)
 }
-pub fn Programs.tell(mut programs: Programs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> ProgramTables {
+pub fn Programs.tell(mut programs: Programs, at: collector.projection.At, stretch: collector.projection.Stretch) -> ProgramTables {
     let parts = std.mem.replace(mut programs.parts, engine.projects.Programs.new())
     let facilities = programs.programs.tell(.ProjectPrograms, at, stretch) { row => program_row(row, parts) }
     programs.parts = move parts
@@ -92,7 +92,7 @@ pub fn Scientists.new() -> Scientists {
         is_read: false, is_daily: false, failure: .None, withheld: collector.memory.Withheld.nothing()
     }
 }
-pub fn Scientists.read(mut scientists: Scientists, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn Scientists.read(mut scientists: Scientists, at: collector.projection.At) needs { collector.core.Reading } {
     let table: record.tables.Table = .Scientists
     let daily: record.tables.Table = .ScientistDaily
     scientists.found.clear()
@@ -106,7 +106,7 @@ pub fn Scientists.read(mut scientists: Scientists, at: collector.observe.events.
     if read is .Err(refused) { scientists.failure = .Some(refused.why.clone()) }
     scientists.found = move found
 }
-pub fn Scientists.tell(mut scientists: Scientists, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> ScientistTables {
+pub fn Scientists.tell(mut scientists: Scientists, at: collector.projection.At, stretch: collector.projection.Stretch) -> ScientistTables {
     let (is_read, is_daily) = (scientists.is_read, scientists.is_daily)
     scientists.is_read = false
     scientists.is_daily = false
@@ -160,11 +160,11 @@ pub struct Arsenal {
     pub withheld: collector.memory.Withheld
 }
 pub fn Arsenal.new() -> Arsenal { Arsenal { nukes: Listed.new(), conferences: Listed.new(), withheld: collector.memory.Withheld.nothing() } }
-pub fn Arsenal.read(mut arsenal: Arsenal, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn Arsenal.read(mut arsenal: Arsenal, at: collector.projection.At) needs { collector.core.Reading } {
     arsenal.nukes.read(.Nukes, at, mut arsenal.withheld) { mut rows => try engine.events.Nuke.walk(at.game, mut rows) }
     arsenal.conferences.read(.PeaceConferences, at, mut arsenal.withheld) { mut rows => try engine.events.PeaceConference.walk(at.game, mut rows) }
 }
-pub fn Arsenal.tell(mut arsenal: Arsenal, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> ArsenalTables {
+pub fn Arsenal.tell(mut arsenal: Arsenal, at: collector.projection.At, stretch: collector.projection.Stretch) -> ArsenalTables {
     ArsenalTables {
         nukes: arsenal.nukes.tell(.Nukes, at, stretch) { row => record.tables.domains.projects.NukeRow { country: row.country, nuke_type: row.nuke_type, amount_raw: row.amount_raw, ready: row.ready } }
         conferences: arsenal.conferences.tell(.PeaceConferences, at, stretch) { row => record.tables.domains.politics.PeaceConferenceRow { id: row.id, ordinal: row.ordinal, current_turn: row.current_turn, finalized: row.finalized } }

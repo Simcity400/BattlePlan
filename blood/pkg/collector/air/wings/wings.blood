@@ -261,7 +261,7 @@ fn parts_of(weights: [(u32, u32)]) -> Vec<(u32, u32, u64)> {
 }
 
 /// How the hour's walk is divided, the longest part first.
-fn Wings.asks(mut wings: Wings, at: collector.observe.events.market.At, hooks: collector.air.Hooks, mode: record.file.CaptureMode, is_scored: bool) -> Vec<Ask> {
+fn Wings.asks(mut wings: Wings, at: collector.projection.At, hooks: collector.air.Hooks, mode: record.file.CaptureMode, is_scored: bool) -> Vec<Ask> {
     let wants_cumulative = collector.air.is_due(.WingCumulative, at, mode)
     let wants_members = collector.air.is_due(.AirTheatreMembers, at, mode)
     let is_scored = is_scored && collector.air.is_due(.AirWingGameScoreStats, at, mode)
@@ -395,7 +395,7 @@ struct Told {
 }
 
 /// `groups` are the army groups of the hour. `is_scored`: whether the recorder wants the game's score at all.
-fn Wings.tell(mut wings: Wings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, groups: [engine.army.OrdersGroupRoot]) -> Told {
+fn Wings.tell(mut wings: Wings, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, groups: [engine.army.OrdersGroupRoot]) -> Told {
     let sources: Vec<engine.air.AirWingSource> = []
     let names: Vec<u8> = []
     let cumulative: Vec<record.tables.domains.air.WingCumulativeRow> = []
@@ -419,12 +419,12 @@ fn Wings.tell(mut wings: Wings, at: collector.observe.events.market.At, stretch:
     }, { source => row_of(source.row, names, attached) })
     Told { wings: move rows, cumulative: wings.tell_cumulative(at, stretch, mode, no_cumulative, move cumulative), scores: wings.tell_scores(at, stretch, mode, is_scored, scores) }
 }
-priv fn Wings.tell_cumulative(mut wings: Wings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, failure: Option<str>, move rows: Vec<record.tables.domains.air.WingCumulativeRow>) -> collector.projection.Told<record.tables.domains.air.WingCumulativeRow> {
+priv fn Wings.tell_cumulative(mut wings: Wings, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, failure: Option<str>, move rows: Vec<record.tables.domains.air.WingCumulativeRow>) -> collector.projection.Told<record.tables.domains.air.WingCumulativeRow> {
     if !collector.air.is_due(.WingCumulative, at, mode) { return .NotRead }
     let end: engine.memory.Outcome = if wings.end is .Unavailable(why) { .Unavailable(why.clone()) } else if failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows.len()) }
     wings.cumulative.tell(stretch.at(.WingCumulative, at.hour), end, move rows)
 }
-priv fn Wings.tell_scores(mut wings: Wings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, scores: [engine.air.WingRow]) -> collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow> {
+priv fn Wings.tell_scores(mut wings: Wings, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, scores: [engine.air.WingRow]) -> collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow> {
     if !collector.air.is_due(.AirWingGameScoreStats, at, mode) { return .NotRead }
     let moment = stretch.at(.AirWingGameScoreStats, at.hour)
     if !is_scored { return wings.scores.missed(.AirWingGameScoreStats, moment, at.is_forced, record.tables.GAME_SCORE_DISABLED_REASON) }

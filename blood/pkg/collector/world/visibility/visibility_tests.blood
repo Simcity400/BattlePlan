@@ -1,8 +1,8 @@
 namespace collector.world.visibility
 
-priv fn at_look(hour: i32, look: u32, is_forced: bool) -> collector.observe.events.market.At { collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour, look, is_forced } }
+priv fn at_look(hour: i32, look: u32, is_forced: bool) -> collector.projection.At { collector.projection.At { game: collector.world.GAME, world: 1, hour, look, is_forced } }
 /// One hour over a game that is made up.
-priv fn hour(mut visibility: Visibility, move image: engine.memory.Image, at: collector.observe.events.market.At) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+priv fn hour(mut visibility: Visibility, move image: engine.memory.Image, at: collector.projection.At) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let times = collector.timing.TableTimes.new()
         visibility.read(at, mut times)

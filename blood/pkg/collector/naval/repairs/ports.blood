@@ -44,7 +44,7 @@ pub fn PortRepairs.visit(mut ports: PortRepairs, address: u64, base: engine.nava
 /// Behind the closed gate, in the same capture as the walk and after it. `went` is how the walk ended; if it hasn't seen all bases, there are no tables in this hour. `is_followed` as for `FleetRepairs.read`.
 ///
 /// **Cost,** while the game waits: a comparison of 16 bytes for each base, and five reads and the queue of one that is new or was touched.
-pub fn PortRepairs.read(mut ports: PortRepairs, at: collector.observe.events.market.At, went: engine.memory.Outcome, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn PortRepairs.read(mut ports: PortRepairs, at: collector.projection.At, went: engine.memory.Outcome, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     ports.why = if !is_followed { .Some(UNFOLLOWED) } else if !has_all(went) { .Some(NOT_ALL_BASES) } else { .None }
     if ports.why.is_some() {
         ports.met.clear()
@@ -67,7 +67,7 @@ priv fn PortRepairs.clear(mut ports: PortRepairs) {
     ports.looked = 0
 }
 
-priv fn PortRepairs.renew(mut ports: PortRepairs, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+priv fn PortRepairs.renew(mut ports: PortRepairs, at: collector.projection.At) needs { collector.core.Reading } {
     let touched: Vec<u64> = []
     let is_vouched = ports.looked != 0 && ports.world == at.world && !at.is_forced && BASES.touched(ports.looked, mut touched)
     let is_unsure = false
@@ -133,13 +133,13 @@ priv fn PortRepairs.retire(mut ports: PortRepairs, base: u64) {
 }
 
 /// The gate is open again. Only the bases that were read are looked at.
-pub fn PortRepairs.tell(mut ports: PortRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PortTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn PortRepairs.tell(mut ports: PortRepairs, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PortTables needs { collector.core.Afterwards } {
     PortTables {
         bases: times.timed(.NavalRepairBases, { mut _times => ports.bases.tell(.NavalRepairBases, stretch, at, ports.why) })
         queue: times.timed(.NavalRepairQueue, { mut _times => ports.queue.tell(.NavalRepairQueue, stretch, at, ports.why) })
     }
 }
-pub fn PortRepairs.missed(mut ports: PortRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> PortTables {
+pub fn PortRepairs.missed(mut ports: PortRepairs, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> PortTables {
     ports.met.clear()
     PortTables { bases: ports.bases.missed(.NavalRepairBases, stretch, at, why), queue: ports.queue.missed(.NavalRepairQueue, stretch, at, why) }
 }

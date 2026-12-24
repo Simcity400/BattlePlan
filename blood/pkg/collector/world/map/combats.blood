@@ -74,7 +74,7 @@ fn Phases.note(phases: Phases, mut withheld: collector.memory.Withheld) needs { 
 ///     progress.finish(land)
 ///
 /// **Cost, counted and not measured:** the plain fields of each battle and of its two sides, and for each division or ship in it a pointer and who that is. In peace two empty lists.
-pub fn Combats.read(mut combats: Combats, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes, goes_along: (engine.army.LandCombatSource) -> ()) -> engine.memory.Outcome needs { collector.core.Reading } {
+pub fn Combats.read(mut combats: Combats, at: collector.projection.At, mut times: collector.timing.TableTimes, goes_along: (engine.army.LandCombatSource) -> ()) -> engine.memory.Outcome needs { collector.core.Reading } {
     combats.hour = at.hour
     times.timed(LAND) { mut _inner =>
         let (battles, members, classes) = (std.mem.take(mut combats.battles), std.mem.take(mut combats.members), std.mem.take(mut combats.classes))
@@ -128,7 +128,7 @@ priv fn put_handles(mut record: collector.projection.Record, handles: [u64]) {
 }
 
 /// The tables of the hour that was read last. Once for each `read`. The members of a battle are a record of its note, so a battle as it was costs a comparison.
-pub fn Combats.tell(mut combats: Combats, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> CombatTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Combats.tell(mut combats: Combats, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> CombatTables needs { collector.core.Afterwards } {
     let hour = combats.hour
     let (battles, members, classes) = (std.mem.take(mut combats.battles), std.mem.take(mut combats.members), std.mem.take(mut combats.classes))
     let land = times.timed(LAND) { mut _inner =>
@@ -163,7 +163,7 @@ pub fn Combats.tell(mut combats: Combats, stretch: collector.projection.Stretch,
     }
     CombatTables { land, naval, participants }
 }
-pub fn Combats.missed(mut combats: Combats, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> CombatTables {
+pub fn Combats.missed(mut combats: Combats, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> CombatTables {
     CombatTables {
         land: combats.held.missed(LAND, stretch.at(LAND, at.hour), at.is_forced, why)
         naval: combats.kept_naval.missed(NAVAL, stretch.at(NAVAL, at.hour), at.is_forced, why)

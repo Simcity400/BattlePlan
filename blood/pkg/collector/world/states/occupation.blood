@@ -198,7 +198,7 @@ priv fn Occupations.refuse(mut held: Occupations, why: str) {
     held.is_lost = true
 }
 /// Behind the closed gate. `outcome` is that of the walk over the states, which `sources` come from. False when a thread that helped has trapped.
-fn Occupations.read(mut held: Occupations, at: collector.observe.events.market.At, sources: [engine.world.StateSource], outcome: engine.memory.Outcome) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+fn Occupations.read(mut held: Occupations, at: collector.projection.At, sources: [engine.world.StateSource], outcome: engine.memory.Outcome) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     held.found = []
     if outcome is .Unavailable(why) {
         held.refuse(why)

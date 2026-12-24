@@ -58,7 +58,7 @@ pub fn Sorties.new() -> Sorties {
 /// `seen` hears what each country has over each region that is looked at, by the addresses of both: whoever wants to know of ground crews needn't look for it again.
 ///
 ///     sorties.read(at, wings, on_duty, witnesses) { country, area, modifiers => crews.keep(country, area, modifiers) }
-pub fn Sorties.read(mut sorties: Sorties, at: collector.observe.events.market.At, wings: [engine.air.WingIdentity], registered: [u32], witnesses: [BaseWitness], seen: (u64, u64, Option<engine.raids.MapAirCountryRegionModifierRegion>) -> ()) needs { collector.core.Reading } {
+pub fn Sorties.read(mut sorties: Sorties, at: collector.projection.At, wings: [engine.air.WingIdentity], registered: [u32], witnesses: [BaseWitness], seen: (u64, u64, Option<engine.raids.MapAirCountryRegionModifierRegion>) -> ()) needs { collector.core.Reading } {
     let found = Found.nothing(NOT_READ)
     // The lists keep their room.
     std.mem.swap(mut found, mut sorties.found)
@@ -94,7 +94,7 @@ priv struct Demand {
     flights: Map<u64, u64>
 }
 
-priv fn Found.walk(mut found: Found, at: collector.observe.events.market.At, wings: [engine.air.WingIdentity], registered: [u32], witnesses: [BaseWitness], seen: (u64, u64, Option<engine.raids.MapAirCountryRegionModifierRegion>) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn Found.walk(mut found: Found, at: collector.projection.At, wings: [engine.air.WingIdentity], registered: [u32], witnesses: [BaseWitness], seen: (u64, u64, Option<engine.raids.MapAirCountryRegionModifierRegion>) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let metadata: record.tables.Table = .AirSortieModifierMetadata
     if metadata.should_walk(at.hour, at.is_forced) {
         let read = engine.raids.MapAirSortieInputs.read_modifier_metadata()?
@@ -432,7 +432,7 @@ priv fn MissionNote.row(note: MissionNote, wing: u64, reached: [u32]) -> record.
     }
 }
 
-pub fn Sorties.tell(mut sorties: Sorties, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> SortieTables {
+pub fn Sorties.tell(mut sorties: Sorties, at: collector.projection.At, stretch: collector.projection.Stretch) -> SortieTables {
     let found = Found.nothing(NOT_READ)
     std.mem.swap(mut found, mut sorties.found)
     let ended = [found.ended(found.missions.len()), found.ended(found.base_countries.len()), found.ended(found.modifiers.len()), found.ended(found.special_bases.len())]
@@ -450,7 +450,7 @@ pub fn Sorties.tell(mut sorties: Sorties, at: collector.observe.events.market.At
     told
 }
 priv fn Found.ended(found: Found, rows: u64) -> engine.memory.Outcome { if found.failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows) } }
-priv fn Found.tell_metadata(found: Found, at: collector.observe.events.market.At) -> collector.projection.Told<record.tables.domains.air.AirSortieModifierMetadataRow> {
+priv fn Found.tell_metadata(found: Found, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.air.AirSortieModifierMetadataRow> {
     if found.failure is .Some(why) { return collector.projection.whole_missed(.AirSortieModifierMetadata, at.hour, at.is_forced, why) }
     if found.metadata is .Some(row) { collector.projection.whole(.Rows(1), [row]) } else { .NotRead }
 }

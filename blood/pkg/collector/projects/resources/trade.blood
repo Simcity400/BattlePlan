@@ -59,7 +59,7 @@ pub fn Trade.new() -> Trade {
     }
 }
 /// `is_map_stable` is `collector.observe.changes.world_inputs.is_map_stable`.
-pub fn Trade.read(mut trade: Trade, at: collector.observe.events.market.At, is_map_stable: bool) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Trade.read(mut trade: Trade, at: collector.projection.At, is_map_stable: bool) needs { collector.core.Reading, collector.workers.Crews } {
     trade.selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced || trade.routes.wants_all())
     let withheld = std.mem.replace(mut trade.withheld, collector.memory.Withheld.nothing())
     let map = engine.production.ResourceMapOutputs.new()
@@ -83,7 +83,7 @@ pub fn Trade.read(mut trade: Trade, at: collector.observe.events.market.At, is_m
 fn ended(read: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows) } }
 
 /// What the states have for a time. The midnight of the game takes it from them, and no hook tells of that.
-priv fn Trade.read_timed(mut trade: Trade, at: collector.observe.events.market.At, is_map_stable: bool) -> engine.memory.Outcome needs { engine.memory.Game, collector.timing.Marking } {
+priv fn Trade.read_timed(mut trade: Trade, at: collector.projection.At, is_map_stable: bool) -> engine.memory.Outcome needs { engine.memory.Game, collector.timing.Marking } {
     let is_known = is_map_stable && !at.is_forced && trade.resources_of == .Some(at.world)
     if !is_known {
         trade.timed_since = .None
@@ -153,7 +153,7 @@ priv fn in_order<T>(mut rows: Vec<T>, outcome: engine.memory.Outcome, key: T -> 
     outcome.clone()
 }
 
-pub fn Trade.tell(mut trade: Trade, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> TradeTables {
+pub fn Trade.tell(mut trade: Trade, at: collector.projection.At, stretch: collector.projection.Stretch) -> TradeTables {
     let read = std.mem.replace(mut trade.found, .None)
     let .Some(found) = move read else {
         return TradeTables { origins: .NotRead, rights: .NotRead, oil: .NotRead, temporary: .NotRead, clients: .NotRead, routes: .NotRead, efficiency: .NotRead, weights: .NotRead }
@@ -183,7 +183,7 @@ pub fn Trade.tell(mut trade: Trade, at: collector.observe.events.market.At, stre
         weights: move weight_told
     }
 }
-priv fn Trade.tell_routes(mut trade: Trade, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, ways: Ways) -> collector.projection.Told<record.tables.domains.economy.TradeRouteRow> {
+priv fn Trade.tell_routes(mut trade: Trade, at: collector.projection.At, stretch: collector.projection.Stretch, ways: Ways) -> collector.projection.Told<record.tables.domains.economy.TradeRouteRow> {
     if ways.route_failure is .Some(why) { return trade.routes.missed(.TradeRoutes, at, stretch, why) }
     let rows: Vec<record.tables.domains.economy.TradeRouteRow> = []
     for some in ways.routes { for one in some.rows { rows.push(route_row(one, some.path)) } }

@@ -50,7 +50,7 @@ pub fn ProvinceUnits.new() -> ProvinceUnits {
 ///
 /// **Cost:** in an hour without a touch 16 bytes, and one read of the addresses of all provinces, which must be those of the hour before. After that only the touched provinces, with their
 /// lists and with those of their units that are no divisions.
-pub fn ProvinceUnits.read(mut units: ProvinceUnits, at: collector.observe.events.market.At, census: collector.divisions.Census) needs { collector.core.Reading } {
+pub fn ProvinceUnits.read(mut units: ProvinceUnits, at: collector.projection.At, census: collector.divisions.Census) needs { collector.core.Reading } {
     let touched: Vec<u64> = []
     let is_vouched = units.looked != 0 && units.world == at.world && PROVINCE_UNITS.touched(units.looked, mut touched)
     // A look that fails leaves nothing that the next one could go on from.
@@ -229,7 +229,7 @@ pub fn ProvinceUnits.land(units: ProvinceUnits) -> [(u32, u64)] from { units } f
 }
 
 /// Once the game goes on. **Cost:** the rows of the provinces that are other ones now, and nothing at all in an hour without one.
-pub fn ProvinceUnits.tell(mut units: ProvinceUnits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.presentation.ProvinceUnitOrderRow> {
+pub fn ProvinceUnits.tell(mut units: ProvinceUnits, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.presentation.ProvinceUnitOrderRow> {
     let moment = stretch.at(TABLE, at.hour)
     if units.refusal is .Some(why) {
         let outcome: engine.memory.Outcome = .Unavailable(why.clone())

@@ -54,7 +54,7 @@ pub struct Politics {
     /// The look whose values stand: that of the last frame that was staged.
     priv look: Option<u32>
     /// The hour that was read last, and whether its tables were told.
-    priv at: collector.observe.events.market.At
+    priv at: collector.projection.At
     priv is_told: bool
     priv focuses: Focuses
     priv status: Status
@@ -67,7 +67,7 @@ pub struct Politics {
 /// A map recording has only `politics` and `parties` of these tables. The others are then `.NotRead` at every hour, and nothing is read for them.
 pub fn Politics.new(mode: record.file.CaptureMode) -> Politics {
     Politics {
-        withheld: collector.memory.Withheld.nothing(), is_map: mode == .Map, look: .None, at: collector.observe.events.market.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_told: true
+        withheld: collector.memory.Withheld.nothing(), is_map: mode == .Map, look: .None, at: collector.projection.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_told: true
         focuses: Focuses.new(), status: Status.new(), modifiers: Modifiers.new(), timed: TimedIdeas.new(), daily: Daily.new(), balances: Balances.new()
     }
 }
@@ -80,7 +80,7 @@ pub fn Politics.new(mode: record.file.CaptureMode) -> Politics {
 /// **Cost, counted and not measured,** with 439 countries: an hour in which nobody was touched makes about 7,000 small reads for the list of countries, the timed ideas and
 /// the balances, some 17 microseconds. After the daily update 8 bytes more for each party, in one go. At 6 o'clock the decisions of all countries, at midnight the focuses of all that own land. The
 /// first hour and one that is forced read everything; the focuses, which are most of it, are shared among the readers' crew.
-pub fn Politics.read(mut politics: Politics, at: collector.observe.events.market.At, sees_elections: bool, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Politics.read(mut politics: Politics, at: collector.projection.At, sees_elections: bool, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     // What was read and never told is known to nobody.
     if !politics.is_told { politics.forget() }
     politics.is_told = false
@@ -121,7 +121,7 @@ priv fn Politics.read_without(mut politics: Politics, why: str, mut times: colle
 /// The tables of the hour that was read last. Once for each `read`.
 ///
 /// **Cost:** rows are made for what was read and nothing else. A table that nobody touched answers `.Same` without a look at its rows. The game waits for none of it.
-pub fn Politics.tell(mut politics: Politics, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.governance.Afterwards } {
+pub fn Politics.tell(mut politics: Politics, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let at = politics.at
     let hour = at.hour
     politics.is_told = true

@@ -75,7 +75,7 @@ pub fn CombatLog.new() -> CombatLog {
 }
 
 /// Behind the closed gate. `events` are all that the core hands out, of any unit. All that is read of the game is read here.
-pub fn CombatLog.walk(mut log: CombatLog, at: collector.observe.events.market.At, events: [collector.core.Event], hooks: Hooks) needs { collector.core.Reading } {
+pub fn CombatLog.walk(mut log: CombatLog, at: collector.projection.At, events: [collector.core.Event], hooks: Hooks) needs { collector.core.Reading } {
     // From now on a hook that sees a country's log pruned knows whether another one will see each army's log go.
     collector.slots.Slot.CombatLogWriters.store(if hooks.writers.is_none() { 1 } else { 0 })
     let is_new_world = log.world != at.world || (if log.hour is .Some(last) { at.hour < last } else { false })
@@ -108,8 +108,7 @@ priv fn CombatLog.plays(mut log: CombatLog, world: u64, events: [collector.core.
     // The events of a frame that was lost are handed out again, and their pages with them. One that is let go twice takes a page away from texts that somebody still needs.
     log.pages.clear()
     for event in events {
-        let family = collector.timing.Hook.of(event.hook).family()
-        if family != .CombatLogHistory && family != .CombatLogPrune { continue }
+        if !event.is_of(HEARS) { continue }
         let kind = event.fields[0] & 0xff
         let has_note = (kind == FACTS || kind == LAST_ROWS || kind == LOST) && event.fields[1] != 0
         let is_new = if log.heard is .Some(last) { event.number > last } else { true }
@@ -146,7 +145,7 @@ priv fn CombatLog.read_leases(mut log: CombatLog, game: u64) needs { engine.memo
 }
 
 /// The tables of the hour that `walk` was given last.
-pub fn CombatLog.tell(mut log: CombatLog, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Tables {
+pub fn CombatLog.tell(mut log: CombatLog, at: collector.projection.At, stretch: collector.projection.Stretch) -> Tables {
     let equipment = log.losses.tell(stretch.at(.CombatLogEquipment, at.hour))
     let moment = stretch.at(.CombatLogState, at.hour)
     let state: collector.projection.Told<record.tables.domains.economy.CombatLogStateRow> = .NotRead

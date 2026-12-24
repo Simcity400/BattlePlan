@@ -83,7 +83,7 @@ pub fn History.new(last: Option<u64>, mode: record.file.CaptureMode) -> History 
 ///
 /// **Cost,** while the game waits: at every hour the results that the game still keeps, each with 200 bytes, about 250 and four texts for each of its ships and planes, and up to four commanders. Once a day 96 bytes for each country in
 /// each region at sea, or 250 bytes and four texts for each ship that was sunk.
-pub fn History.read(mut history: History, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
+pub fn History.read(mut history: History, at: collector.projection.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
     let withheld = std.mem.replace(mut history.withheld, collector.memory.Withheld.nothing())
     history.clear()
     if record.tables.Table.NavalSupremacy.should_walk(at.hour, at.is_forced) {
@@ -120,7 +120,7 @@ pub fn History.read(mut history: History, at: collector.observe.events.market.At
 }
 
 /// The gate is open again. A result is made into a row only when something in it differs from the hour before.
-pub fn History.tell(mut history: History, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn History.tell(mut history: History, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = at.hour
     // Out of the way, so that what was read can be looked at while what was told changes.
     let held = std.mem.replace(mut history.held, TellHeld.new())
@@ -155,7 +155,7 @@ pub fn History.tell(mut history: History, at: collector.observe.events.market.At
     history.held = move held
     tables
 }
-priv fn tell_sources(at: collector.observe.events.market.At, move sourced: Option<Result<Vec<record.tables.domains.weather.NavalResultSourceRow>, engine.memory.Refused>>) -> collector.projection.Told<record.tables.domains.weather.NavalResultSourceRow> {
+priv fn tell_sources(at: collector.projection.At, move sourced: Option<Result<Vec<record.tables.domains.weather.NavalResultSourceRow>, engine.memory.Refused>>) -> collector.projection.Told<record.tables.domains.weather.NavalResultSourceRow> {
     match move sourced {
         .None => .NotRead
         .Some(heard) => match move heard {
@@ -188,7 +188,7 @@ priv fn History.ships_row(history: History) -> record.tables.domains.weather.Sun
     record.tables.domains.weather.SunkShipsRow { entries: move entries }
 }
 
-pub fn History.missed(mut history: History, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+pub fn History.missed(mut history: History, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     let hour = at.hour
     let is_full = history.is_full
     history.clear()

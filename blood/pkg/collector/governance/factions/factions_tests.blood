@@ -54,7 +54,7 @@ priv const WATCHES: [collector.timing.Watch; 2] = [ACCOUNTS, POOLS]
 priv bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
 /// An hour whose look has begun. The game stands like `world` when it is read.
 priv fn hour(mut factions: Factions, world: World, now: i32, look: u32, events: [collector.core.Event]) -> Tables needs { Playing } {
-    let at = collector.observe.events.market.At { game: GAME, world: 1, hour: now, look, is_forced: false }
+    let at = collector.projection.At { game: GAME, world: 1, hour: now, look, is_forced: false }
     let times = collector.timing.TableTimes.new()
     provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         factions.read(at, HERE, true, [], events, Hooks { goals: .None, companions: .None }, collector.timing.Watch.of(.CapitalMarks), mut times)

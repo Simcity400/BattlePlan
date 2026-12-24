@@ -121,7 +121,7 @@ priv fn sky() -> Made {
 priv fn wings() -> Vec<engine.air.WingIdentity> { [engine.air.WingIdentity { mission_pointer: MISSION + i * 0x200, pool: POOL + i * 0x100, wing: 100 + i, owner: 1, area: .Some(1), mission_mask: 16, air_base: 9 } for i in 0u64..3] }
 
 priv struct Heard { told: SortieTables, crews: Vec<(u64, u64)> }
-priv fn hour(mut sorties: Sorties, made: Made, at: collector.observe.events.market.At) -> Heard needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+priv fn hour(mut sorties: Sorties, made: Made, at: collector.projection.At) -> Heard needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     let crews: Vec<(u64, u64)> = []
     let bases: Vec<BaseWitness> = [BaseWitness { handle: 9, base: .Some(engine.raids.BaseReference { object: BASE, state: .Some(1), province: .Some(1), host: 0, kind: 0 }) }]
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {

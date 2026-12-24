@@ -37,7 +37,7 @@ struct FocusesFound {
 struct FocusedCountry { id: u32, has_row: bool, completed: Option<u64> }
 
 /// Behind the closed gate. False when a thread that helps has trapped.
-fn Focuses.read(mut own: Focuses, at: collector.observe.events.market.At, countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+fn Focuses.read(mut own: Focuses, at: collector.projection.At, countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     own.found.clear()
     own.why = .None
     own.selection = collector.workers.owners.Selection.daily(at.hour, at.is_forced)
@@ -63,7 +63,7 @@ fn Focuses.read(mut own: Focuses, at: collector.observe.events.market.At, countr
     true
 }
 /// The list of the countries couldn't be read.
-fn Focuses.refuse(mut own: Focuses, at: collector.observe.events.market.At, why: str) {
+fn Focuses.refuse(mut own: Focuses, at: collector.projection.At, why: str) {
     own.found.clear()
     own.selection = collector.workers.owners.Selection.daily(at.hour, at.is_forced)
     own.selection.finish(mut own.prints, false)
@@ -95,7 +95,7 @@ fn read_focuses(countries: [engine.memory.Country]) -> FocusesFound needs { engi
 }
 
 /// The two tables, once the game goes on.
-fn Focuses.tell(mut own: Focuses, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> (collector.projection.Told<record.tables.domains.politics.FocusRow>, collector.projection.Told<record.tables.domains.politics.CompletedFocusRow>) {
+fn Focuses.tell(mut own: Focuses, stretch: collector.projection.Stretch, at: collector.projection.At) -> (collector.projection.Told<record.tables.domains.politics.FocusRow>, collector.projection.Told<record.tables.domains.politics.CompletedFocusRow>) {
     let found = std.mem.take(mut own.found)
     let whys: [Option<str>; 2] = [own.why.clone(), own.why.clone()]
     if own.why is .None {

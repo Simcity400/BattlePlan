@@ -60,7 +60,7 @@ pub fn Stability.new() -> Stability {
 /// shares them when at least two countries need theirs.
 ///
 /// `sees_manpower` is `collector.core.is_watched(.CountryStability)`: how many are drafted, and what a government in exile has, may only be told while the hooks see it change. Without them the rows say that nobody knows.
-pub fn Stability.read(mut stability: Stability, at: collector.observe.events.market.At, sees_manpower: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Stability.read(mut stability: Stability, at: collector.projection.At, sees_manpower: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     stability.chosen = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
     stability.parts.clear()
     stability.end = .None
@@ -68,7 +68,7 @@ pub fn Stability.read(mut stability: Stability, at: collector.observe.events.mar
     let read = times.timed(.CountryStabilityInputs) { mut _inner => try stability.walk(at, sees_manpower) }
     stability.end = .Some(if read is .Err(refused) { engine.memory.Outcome.Unavailable(refused.why.clone()) } else { engine.memory.Outcome.Rows(0) })
 }
-priv fn Stability.walk(mut stability: Stability, at: collector.observe.events.market.At, sees_manpower: bool) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
+priv fn Stability.walk(mut stability: Stability, at: collector.projection.At, sees_manpower: bool) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
     let (countries, context) = read_shared(mut stability.keys, mut stability.withheld, at.game, sees_manpower)?
     let all: Vec<engine.memory.Country> = []
     for slot in 1..countries.count() {
@@ -186,7 +186,7 @@ priv fn walk_some(game: u64, context: engine.politics.CountryStabilityContext, w
 }
 
 /// Costs as much as was read. The rows of a country that is gone go with it.
-pub fn Stability.tell(mut stability: Stability, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> StabilityTables needs { collector.economy.Afterwards } {
+pub fn Stability.tell(mut stability: Stability, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> StabilityTables needs { collector.core.Afterwards } {
     let .Some(end) = stability.end else { return StabilityTables { inputs: .NotRead, lines: .NotRead } }
     let inputs_at = stretch.at(.CountryStabilityInputs, at.hour)
     let lines_at = stretch.at(.CountryStabilityLines, at.hour)

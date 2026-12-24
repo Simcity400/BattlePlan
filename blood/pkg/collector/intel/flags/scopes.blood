@@ -37,7 +37,7 @@ priv fn Flags.drop_scopes(mut flags: Flags) {
 }
 
 /// Behind the closed gate.
-fn Flags.walk(mut flags: Flags, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+fn Flags.walk(mut flags: Flags, at: collector.projection.At) needs { collector.core.Reading } {
     flags.failure = .None
     let touched: Vec<u64> = []
     let since: Option<u32> = if at.is_forced { .None } else { flags.sight.staged }

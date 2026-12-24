@@ -80,14 +80,14 @@ priv const SEQUENCE_STRIDE: u64 = 5
 /// then all but `coverage` are unavailable.
 ///
 /// **Cost, counted and not measured:** a few look-ups for each event, and a row of `coverage` for each country. Midnight has six events and more for each country, so over 2,500 with 439 of them. The game waits for none of it.
-pub fn Power.tell(mut power: Power, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], countries: [engine.country.CountryRow], is_whole: bool, words: collector.workers.words.Words, why: Option<str>, mut times: collector.timing.TableTimes) -> Tables needs { collector.governance.Afterwards, collector.memory.Keeping } {
+pub fn Power.tell(mut power: Power, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], countries: [engine.country.CountryRow], is_whole: bool, words: collector.workers.words.Words, why: Option<str>, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     times.timed(.CountryPowerChanges) { mut _times => power.play(at, stretch, events, countries, is_whole, words, why) }
 }
 
 /// The rows of an hour while they are made.
 struct Made { epoch: u64, changes: Vec<record.tables.domains.politics.CountryPowerChangeRow>, governments: Vec<record.tables.domains.politics.GovernmentChangeRow> }
 
-priv fn Power.play(mut power: Power, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], countries: [engine.country.CountryRow], is_whole: bool, words: collector.workers.words.Words, why: Option<str>) -> Tables needs { collector.governance.Afterwards, collector.memory.Keeping } {
+priv fn Power.play(mut power: Power, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], countries: [engine.country.CountryRow], is_whole: bool, words: collector.workers.words.Words, why: Option<str>) -> Tables needs { collector.core.Afterwards } {
     let branch = stretch.at(.CountryPowerChanges, at.hour).branch
     if power.interval.begin(at.world, branch, at.hour).is_some() { power.epoch = power.epoch.wrapping_add(1) }
     power.pages.clear()
@@ -151,7 +151,7 @@ priv fn Power.play(mut power: Power, at: collector.observe.events.market.At, str
 priv fn Power.new_ones(mut power: Power, events: [collector.core.Event]) -> Vec<collector.core.Event> needs { collector.memory.Keeping } {
     let own: Vec<collector.core.Event> = []
     for event in events {
-        if collector.timing.Hook.of(event.hook).family() != HEARS[0] { continue }
+        if !event.is_of(HEARS) { continue }
         if power.heard is .Some(last) {
             if event.number <= last {
                 power.keep_pages(event.fields)

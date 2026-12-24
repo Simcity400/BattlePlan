@@ -77,14 +77,14 @@ priv fn Family.clear(mut family: Family) {
     family.commanders_why = .None
 }
 /// There is no hour, or nobody knows the task forces. Then everybody is read as soon as there are some.
-fn Family.skip(mut family: Family, at: collector.observe.events.market.At) {
+fn Family.skip(mut family: Family, at: collector.projection.At) {
     family.clear()
     family.selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced)
     family.prints.forget()
 }
 
 /// Looks at every country that the task forces have named, and reads those that aren't as they were.
-fn Family.read_countries(mut family: Family, at: collector.observe.events.market.At, census: Census, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking, collector.slots.Native } {
+fn Family.read_countries(mut family: Family, at: collector.projection.At, census: Census, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking, collector.slots.Native } {
     family.clear()
     if family.world != at.world { family.looked = 0 }
     let forces = census.by_slot()
@@ -124,7 +124,7 @@ fn Family.read_commanders(mut family: Family, census: Census) needs { engine.mem
 }
 
 /// Who there is, and whether his part may have changed.
-priv fn Family.look_around(mut family: Family, at: collector.observe.events.market.At, census: Census, forces: [(u32, u64, u64)], navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking, collector.slots.Native } {
+priv fn Family.look_around(mut family: Family, at: collector.projection.At, census: Census, forces: [(u32, u64, u64)], navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking, collector.slots.Native } {
     let selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced)
     let before = std.mem.take(mut family.leaders)
     let around = Around { resolver: engine.equipment.ScopedResolver.new(), officers: Map.new(), last: (0, 0) }
@@ -313,8 +313,8 @@ priv fn holds(keys: [uint.U128], key: uint.U128) -> bool {
     at < keys.len() && keys[at] == key
 }
 /// `why`: nobody could be asked in this hour.
-fn Family.tell_countries(mut family: Family, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalMissionCountryRow> { family.countries.tell(.NavalMissionCountries, stretch, at, if why.is_some() { why } else { family.countries_why }) }
-fn Family.tell_commanders(mut family: Family, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalMissionCommanderRow> { family.commanders.tell(.NavalMissionCommanders, stretch, at, if why.is_some() { why } else { family.commanders_why }) }
+fn Family.tell_countries(mut family: Family, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalMissionCountryRow> { family.countries.tell(.NavalMissionCountries, stretch, at, if why.is_some() { why } else { family.countries_why }) }
+fn Family.tell_commanders(mut family: Family, stretch: collector.projection.Stretch, at: collector.projection.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalMissionCommanderRow> { family.commanders.tell(.NavalMissionCommanders, stretch, at, if why.is_some() { why } else { family.commanders_why }) }
 
 fn shown(value: engine.memory.ModifierValue) -> Option<i64> { if value.present { .Some(value.raw) } else { .None } }
 /// The numbers stand in the order of `COUNTRY_KEYS`.

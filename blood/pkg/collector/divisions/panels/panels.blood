@@ -96,7 +96,7 @@ priv enum Done { Divisions(Part), Shared { torn: Vec<Torn>, contents: Vec<Conten
 /// named: a province, a battle, an army, a leader. Only after a touch, or for a new division: its numbers (the one block in which its battalions are summed up), its name, the entries of its history from
 /// the first new one on, its pool of equipment, the attrition of a design, the modifiers of a country or a leader. Its supply, its experience and its officer's are read once a day, at
 /// `record.tables.DIVISION_STATUS_DAILY_HOUR`, and for a new division at once; until then its row says what it said, touched or not.
-pub fn Panels.read(mut panels: Panels, at: collector.observe.events.market.At, variants: Variants, has_status: bool) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Panels.read(mut panels: Panels, at: collector.projection.At, variants: Variants, has_status: bool) needs { collector.core.Reading, collector.workers.Crews } {
     let hour = panels.begin(at, variants, has_status)
     let is_done = collector.divisions.CENSUS.look { census =>
         // One part is read where one stands, for no thread could help.
@@ -122,7 +122,7 @@ pub fn Panels.read(mut panels: Panels, at: collector.observe.events.market.At, v
     panels.finish(hour)
 }
 /// The same on this thread alone, with a census of its own, for a test and a comparison.
-pub fn Panels.read_alone(mut panels: Panels, at: collector.observe.events.market.At, census: collector.divisions.Census, variants: Variants, has_status: bool) needs { collector.core.Reading } {
+pub fn Panels.read_alone(mut panels: Panels, at: collector.projection.At, census: collector.divisions.Census, variants: Variants, has_status: bool) needs { collector.core.Reading } {
     let hour = panels.begin(at, variants, has_status)
     if panels.lay(census) { panels.read_here(hour, census) }
 }
@@ -166,7 +166,7 @@ priv fn Part.read_from(mut part: Part, census: collector.divisions.Census, hour:
 }
 
 /// Begins a look. What it doesn't find is refused, and what was found before counts only as far as somebody vouches for it.
-priv fn Panels.begin(mut panels: Panels, at: collector.observe.events.market.At, variants: Variants, has_status: bool) -> Hour {
+priv fn Panels.begin(mut panels: Panels, at: collector.projection.At, variants: Variants, has_status: bool) -> Hour {
     if panels.world != at.world { panels.drop_kept() }
     let hour = Hour { at, since: panels.looked, variants, has_status }
     panels.world = at.world
@@ -385,7 +385,7 @@ pub fn Panels.refuse_status(mut panels: Panels, why: str) { if panels.refusals.s
 ///
 /// **Cost:** a note of a few hundred bytes for each division, compared where it stands. A row is made only where its note differs, and of a wide row only the columns that do. History and
 /// sources are told by their touched owners alone (`Keys`), so a quiet hour looks at none of their rows.
-pub fn Panels.tell(mut panels: Panels, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold {
+pub fn Panels.tell(mut panels: Panels, at: collector.projection.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold {
     panels.index()
     // Out of the way, so that each can change while the rest is looked at.
     let held = std.mem.replace(mut panels.held, TellHeld.new())
@@ -393,7 +393,7 @@ pub fn Panels.tell(mut panels: Panels, at: collector.observe.events.market.At, s
     panels.held = move held
     told
 }
-priv fn Panels.told(panels: Panels, mut held: TellHeld, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold {
+priv fn Panels.told(panels: Panels, mut held: TellHeld, at: collector.projection.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold {
     // What `DivisionPanelStats` says of a speed counts only if that table is whole.
     let has_speeds = panels.has_status && panels.refusals.census.is_none() && panels.refusals.status.is_none() && !panels.has_twice
     let movement = held.movement.tell_masked(stretch.at(.DivisionMovement, at.hour), panels.outcome(panels.refusals.movement), panels.rows, { row, mut record =>

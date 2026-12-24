@@ -39,7 +39,7 @@ pub fn RaidLaunch.new() -> RaidLaunch {
     }
 }
 /// `content` tells whether the kinds of equipment that the game knows were changed, with one key (`collector.designs.subunits.EQUIPMENT_CONTENT`). When it can't vouch for them they are looked at again.
-pub fn RaidLaunch.read(mut launch: RaidLaunch, at: collector.observe.events.market.At, content: collector.timing.Watch) needs { collector.core.Reading } {
+pub fn RaidLaunch.read(mut launch: RaidLaunch, at: collector.projection.At, content: collector.timing.Watch) needs { collector.core.Reading } {
     let table: record.tables.Table = .RaidCountryInputs
     launch.walk = .None
     launch.selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced || launch.air_sites.wants_all())
@@ -80,7 +80,7 @@ priv fn RaidLaunch.choose(mut launch: RaidLaunch, game: u64) needs { engine.memo
     launch.selection.finish(mut launch.prints, is_complete)
     if !is_certified { launch.selection.mark_changed(collector.workers.owners.Changed.of([], false)) }
 }
-pub fn RaidLaunch.tell(mut launch: RaidLaunch, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidLaunchTables {
+pub fn RaidLaunch.tell(mut launch: RaidLaunch, at: collector.projection.At, stretch: collector.projection.Stretch) -> RaidLaunchTables {
     let ended = std.mem.replace(mut launch.walk, .None)
     let .Some(walk) = ended else { return RaidLaunchTables { countries: .NotRead, stockpiles: .NotRead, air_sites: .NotRead, aces: .NotRead, command_power: .NotRead } }
     let found = std.mem.replace(mut launch.found, engine.air.RaidLaunchInputsRows {})
@@ -93,7 +93,7 @@ pub fn RaidLaunch.tell(mut launch: RaidLaunch, at: collector.observe.events.mark
         command_power: collector.projects.tell_each(mut launch.command_power, .CountryCommandPower, at, stretch, walk.command_power, found.command_power) { one => power_row(one) }
     }
 }
-priv fn RaidLaunch.tell_sites(mut launch: RaidLaunch, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, sites: [engine.air.SiteRow]) -> collector.projection.Told<record.tables.domains.projects.RaidAirSiteRow> {
+priv fn RaidLaunch.tell_sites(mut launch: RaidLaunch, at: collector.projection.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, sites: [engine.air.SiteRow]) -> collector.projection.Told<record.tables.domains.projects.RaidAirSiteRow> {
     if outcome is .Unavailable(why) { return launch.air_sites.missed(.RaidAirSites, at, stretch, why) }
     let rows: Vec<record.tables.domains.projects.RaidAirSiteRow> = Vec.with_capacity(sites.len())
     for one in sites { rows.push(record.tables.domains.projects.RaidAirSiteRow { canonical_slot: one.canonical_slot, ordinal: one.ordinal, list: one.list, base: one.base, container_capacity_raw: one.container_capacity_raw }) }

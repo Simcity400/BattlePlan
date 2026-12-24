@@ -3,7 +3,7 @@ namespace collector.intel
 
 /// Where the game stands, which hooks do, and what the recording keeps.
 @derive(Copy)
-struct Given { at: collector.observe.events.market.At, hooks: Hooks, mode: record.file.CaptureMode }
+struct Given { at: collector.projection.At, hooks: Hooks, mode: record.file.CaptureMode }
 
 /// Whether a recording of this kind has the table at all.
 fn Given.keeps(given: Given, table: record.tables.Table) -> bool { table.is_recorded_in(given.mode) }

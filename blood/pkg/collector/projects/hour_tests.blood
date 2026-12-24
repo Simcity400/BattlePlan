@@ -1,11 +1,11 @@
 /// An hour of the capture (K17) with the values of this folder and those below it: what is called when, and with what. It is played in a game of which nothing can be read, so every table says why it is missing, and nothing traps.
 namespace collector.projects
 
-priv const MOMENT: collector.observe.events.market.At = collector.observe.events.market.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: true }
+priv const MOMENT: collector.projection.At = collector.projection.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: true }
 /// In place of the watch of the kinds of equipment (K10).
 priv const CONTENT: collector.timing.Watch = collector.timing.Watch.of(.DesignOrganisations)
 
-priv fn projects_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
+priv fn projects_hour(at: collector.projection.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
     let (projects, programs, scientists, arsenal) = (Projects.new(), Programs.new(), Scientists.new(), Arsenal.new())
     projects.read(at, VARIABLES)
     programs.read(at)
@@ -32,7 +32,7 @@ priv fn projects_hour(at: collector.observe.events.market.At, stretch: collector
         collector.sorties.why_of(people.scientists), collector.sorties.why_of(people.skills), collector.sorties.why_of(people.daily), collector.sorties.why_of(bombs.nukes), collector.sorties.why_of(bombs.conferences)
     ]
 }
-priv fn raids_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading } {
+priv fn raids_hour(at: collector.projection.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading } {
     let (raids, forces, sights) = (collector.projects.raids.Raids.new(), collector.projects.raids.RaidForces.new(), collector.projects.raids.RaidSights.new())
     let (paths, intel, launch) = (collector.projects.raids.RaidPaths.new(), collector.projects.raids.RaidIntel.new(), collector.projects.raids.RaidLaunch.new())
     raids.read(at)
@@ -66,7 +66,7 @@ priv fn raids_hour(at: collector.observe.events.market.At, stretch: collector.pr
         collector.sorties.why_of(ways), collector.sorties.why_of(guards), collector.sorties.why_of(start.countries), collector.sorties.why_of(start.stockpiles), collector.sorties.why_of(start.air_sites), collector.sorties.why_of(start.aces), collector.sorties.why_of(start.command_power)
     ]
 }
-priv fn goods_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch, words: exe.keywords.KeywordTables) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
+priv fn goods_hour(at: collector.projection.At, stretch: collector.projection.Stretch, words: exe.keywords.KeywordTables) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
     let (states, trade) = (collector.projects.resources.States.new(), collector.projects.resources.Trade.new())
     let (guns, supply) = (collector.projects.guns.Guns.new(), collector.projects.supply.Supply.new())
     states.read(at)

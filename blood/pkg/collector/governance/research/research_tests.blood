@@ -1,6 +1,6 @@
 namespace collector.governance.research
 
-priv const AT: collector.observe.events.market.At = collector.observe.events.market.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: false }
+priv const AT: collector.projection.At = collector.projection.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: false }
 priv fn technology(country: u32, index: i32, progress: i64) -> engine.research.TechnologyRow {
     engine.research.TechnologyRow { country, technology_handle: 0x8000_0000 + index.to_u32(), database_index: index, applied_bonus_count: 0, classifier: 1, level: 0, researched: 0, progress_raw: progress, ahead_reduction_years_raw: 0 }
 }
@@ -35,7 +35,7 @@ test "at a country's turn only what runs on is told, and a country that is gone 
     let is_read = provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x9000, bytes[..].to_vec())) } { own.drift.read(5, [1, 2, 3, 4]) { mut row, _place, number => row.progress_raw = number }? }
     assert is_read
     own.carried.push(5)
-    let (later, _) = own.tell(stretch, collector.observe.events.market.At { hour: 11, ..AT })
+    let (later, _) = own.tell(stretch, collector.projection.At { hour: 11, ..AT })
     let .Changed { rows, gone, .. } = later else { return assert false }
     assert rows.len() == 1 && rows[0].database_index == 2 && rows[0].progress_raw == 31
     assert gone == [record.rows.Row.key(technology_row(technology(7, 1, 0)))]
@@ -76,7 +76,7 @@ test "the three tables of research stand and fall together" {
 
     own.whys = [.None, .Some("torn"), .None]
     own.selection = collector.workers.owners.Selection.staggered(11, false)
-    let later = own.tell(stretch, collector.observe.events.market.At { hour: 11, ..AT })
+    let later = own.tell(stretch, collector.projection.At { hour: 11, ..AT })
     assert later.inputs == .Same { on: 10 } && later.bonuses == .Unavailable("torn") && own.is_lost
 }
 

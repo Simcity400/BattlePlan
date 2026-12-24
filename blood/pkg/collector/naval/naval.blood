@@ -52,7 +52,7 @@ pub fn close() needs { collector.timing.Marking } {
 /// `.NativeNull`: the game has no such navy. `.Unavailable`: it couldn't be read.
 ///
 /// **Cost,** while the game waits: about six reads, and three for each base. Nothing is kept, in Rust neither.
-pub fn launch_bases(at: collector.observe.events.market.At) -> record.tables.domains.presentation.LaunchNavalBases needs { engine.memory.Game } {
+pub fn launch_bases(at: collector.projection.At) -> record.tables.domains.presentation.LaunchNavalBases needs { engine.memory.Game } {
     // The first place in the list belongs to nobody.
     let navy = engine.naval.CountryNavalMovementInputsReader.new(at.game).observe_navy(0) catch { engine.memory.Refused { .. } => return .Unavailable }
     let found: Vec<engine.country.LaunchNavalBase> = []

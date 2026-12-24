@@ -27,7 +27,7 @@ pub fn Definitions.new() -> Definitions { Definitions { withheld: collector.memo
 /// Behind the closed gate. In an ordinary hour it costs one read of 16 bytes. Otherwise the whole list, and three texts for each modifier in it.
 ///
 /// A list that couldn't be read is not tried again until its head changes, as in Rust.
-pub fn Definitions.read(mut definitions: Definitions, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Definitions.read(mut definitions: Definitions, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     definitions.outcome = .None
     let head = definitions.withheld.reading(TABLE, { => (try engine.world.ModifierDefinition.table()).ok() ?? LOST })
     let has_moved = head != definitions.head
@@ -43,7 +43,7 @@ pub fn Definitions.read(mut definitions: Definitions, at: collector.observe.even
     }
 }
 /// `.NotRead` in an hour in which the list was the same.
-pub fn Definitions.tell(mut definitions: Definitions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Definitions.tell(mut definitions: Definitions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> needs { collector.core.Afterwards } {
     let _ = stretch
     // The room is given back: years may go by until the next time.
     let rows = std.mem.take(mut definitions.rows)
@@ -68,7 +68,7 @@ priv fn row_of(row: engine.world.ModifierDefinitionRow, text: [u8]) -> record.ta
 priv fn bytes_of(text: [u8], span: engine.world.ModifierDefinitionSpan) -> Vec<u8> { text[span.start..span.start + span.len].to_vec() }
 
 /// Whether the head has changed can't be told without a look at it, so a capture that couldn't begin misses the table only when it was to read everything.
-pub fn Definitions.missed(mut definitions: Definitions, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> {
+pub fn Definitions.missed(mut definitions: Definitions, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> {
     let _ = stretch
     definitions.outcome = .None
     collector.projection.whole_missed(TABLE, at.hour, at.is_forced, why)

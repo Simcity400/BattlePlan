@@ -281,7 +281,7 @@ fn trade_day(game_path: str, trace_path: str, defs: str, out: str) needs {
                 let game = step.word(0) catch { halt => fail Failure { text: halt.text() } }
                 if stretch.is_none() { stretch = .Some(collector.projection.Stretch.from_hour(1, step.hour)) }
                 let .Some(whole) = stretch.clone() else { continue }
-                let at = collector.observe.events.market.At { game, world: 1, hour: step.hour, look: collector.timing.Marking.look(), is_forced: false }
+                let at = collector.projection.At { game, world: 1, hour: step.hour, look: collector.timing.Marking.look(), is_forced: false }
                 let tables = market.look(at, events, whole, collector.observe.events.market.Hooks { market: .None, resets: true, variables: true }, variables)
                 market.settled()
                 events.clear()

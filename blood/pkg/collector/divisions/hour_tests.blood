@@ -21,7 +21,7 @@ struct UnitsTold {
 }
 
 /// The gate is closed. `.None` when there is no memory for the census: then the hour is lost. The equipment of new divisions lies in the game too, so it is read here, and what it tells waits for the frame.
-fn read_hour(mut units: Units, at: collector.observe.events.market.At, variants: collector.divisions.panels.Variants, templates: collector.divisions.speeds.Templates, equipment: collector.workers.divisions.NewDivisions) -> Option<collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>> needs { collector.core.Reading, collector.workers.Crews } {
+fn read_hour(mut units: Units, at: collector.projection.At, variants: collector.divisions.panels.Variants, templates: collector.divisions.speeds.Templates, equipment: collector.workers.divisions.NewDivisions) -> Option<collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>> needs { collector.core.Reading, collector.workers.Crews } {
     CENSUS.close()
     if !CENSUS.open(units.census.read(at)) { return .None }
     let new = CENSUS.look { census =>
@@ -48,7 +48,7 @@ fn tell_battles(mut battles: collector.workers.battles.Battles, panels: collecto
 }
 
 /// The gate is open again.
-fn tell_hour(mut units: Units, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, transports: Option<[engine.land.UnitRow]>) -> UnitsTold needs { collector.slots.Native } {
+fn tell_hour(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, transports: Option<[engine.land.UnitRow]>) -> UnitsTold needs { collector.slots.Native } {
     let divisions = units.divisions.tell(at, stretch)
     let provinces = units.provinces.tell(at, stretch)
     let speeds = units.speeds.tell(at, stretch)
@@ -101,7 +101,7 @@ test "two hours of all units, of which the second is like the first" {
 test "the hour as K17 plays it is compiled" {
     // The crew reads the living game, so this is never played.
     if std.u64.black_box(0) == 0 { return }
-    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
+    let at = collector.projection.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
     let watch = collector.observe.changes.divisions.ARMY_STATS
     let units = Units.new()
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {

@@ -97,7 +97,7 @@ pub fn Peace.new() -> Peace {
 }
 
 /// Behind the closed gate. `hour` is about the family `peace_settlements`. **An hour without a conference** costs one read. One that runs is read every hour with everything that was asked for in it.
-pub fn Peace.read(mut peace: Peace, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Peace.read(mut peace: Peace, at: collector.projection.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     times.timed(.PeaceSettlements) { mut _inner => peace.take(hour) }
     peace.asked.clear()
     peace.asked_end = times.timed(.PeaceBids) { mut _inner => read_asked(mut peace.asked, mut peace.withheld, at) }
@@ -122,13 +122,13 @@ priv fn take_all(mut shelf: Shelf, mut empty: Shelf) {
     empty.next = shelf.next
     std.mem.swap(mut shelf, mut empty)
 }
-priv fn read_asked(mut asked: Shelf, mut withheld: collector.memory.Withheld, at: collector.observe.events.market.At) -> engine.memory.Outcome needs { collector.core.Reading } {
+priv fn read_asked(mut asked: Shelf, mut withheld: collector.memory.Withheld, at: collector.projection.At) -> engine.memory.Outcome needs { collector.core.Reading } {
     match withheld.reading(.PeaceBids, { => try ask_all(mut asked, at) }) {
         .Ok(_) => .Rows(asked.conferences.len())
         .Err(refused) => .Unavailable(refused.why.clone())
     }
 }
-priv fn ask_all(mut asked: Shelf, at: collector.observe.events.market.At) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn ask_all(mut asked: Shelf, at: collector.projection.At) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(roster) = engine.memory.List.read(at.game.wrapping_add(engine.world.GameState.PEACE_CONFERENCES_DATA.offset), 8) else { fail engine.memory.Refused { why: "peace bid roster unreadable or invalid" } }
     for index in 0..roster.count {
         let .Some(conference) = engine.memory.read<u64>(roster.element(index, 8) ?? 0) else { fail engine.memory.Refused { why: "peace bid roster pointer unreadable" } }
@@ -137,7 +137,7 @@ priv fn ask_all(mut asked: Shelf, at: collector.observe.events.market.At) needs 
 }
 
 /// Settlements out of an hour that isn't recorded are told as missing (`.Partial`), not left out.
-pub fn Peace.tell(mut peace: Peace, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PeaceTables needs { collector.economy.Afterwards } {
+pub fn Peace.tell(mut peace: Peace, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PeaceTables needs { collector.core.Afterwards } {
     PeaceTables {
         settlements: peace.held_settled.tell(stretch.at(.PeaceSettlements, at.hour), peace.settled_end, peace.settled.rows())
         bids: peace.held_asked.tell(stretch.at(.PeaceBids, at.hour), peace.asked_end, peace.asked.rows())

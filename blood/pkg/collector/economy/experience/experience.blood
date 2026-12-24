@@ -32,7 +32,7 @@ pub fn Experience.new() -> Experience {
 }
 
 /// Behind the closed gate. `hour` is about the family `experience_gains`. **Every hour** one number of each country is read, and the gains are added up. **At 17 o'clock** what each country has besides.
-pub fn Experience.read(mut experience: Experience, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Experience.read(mut experience: Experience, at: collector.projection.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let game = at.game
     experience.pages.begin(events, .ExperienceGains)
     read_gains(mut experience.gains, mut experience.census, game, events, hour, mut times, mut experience.withheld)
@@ -111,7 +111,7 @@ priv fn Census.walk(mut census: Census, game: u64, gains: Gains, mut rows: Vec<r
 }
 
 /// An hour without its events, or with one that couldn't be read, has no gains, and says why.
-pub fn Experience.tell(mut experience: Experience, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ExperienceTables needs { collector.economy.Afterwards } {
+pub fn Experience.tell(mut experience: Experience, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ExperienceTables needs { collector.core.Afterwards } {
     let gains = collector.economy.tell_found(mut experience.held_gains, stretch.at(.CountryExperienceGains, at.hour), experience.gains) { one => one }
     if !record.tables.Table.CountryExperience.should_walk(at.hour, at.is_forced) { return ExperienceTables { countries: .NotRead, gains } }
     let countries = collector.economy.tell_found(mut experience.held_countries, stretch.at(.CountryExperience, at.hour), experience.countries) { one =>

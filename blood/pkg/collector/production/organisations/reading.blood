@@ -17,7 +17,7 @@ struct Slots {
     known: Vec<Known>
     policies: Vec<KnownPolicies>
 }
-fn Slots.new(at: collector.observe.events.market.At, from: u32, to: u32, variables: collector.timing.Watch, flags: collector.timing.Watch) -> Slots { Slots { world: at.game, look: at.look, from, to, variables, flags, known: [], policies: [] } }
+fn Slots.new(at: collector.projection.At, from: u32, to: u32, variables: collector.timing.Watch, flags: collector.timing.Watch) -> Slots { Slots { world: at.game, look: at.look, from, to, variables, flags, known: [], policies: [] } }
 
 /// What came of it, or of several jobs together. The names and icons of `organisations` lie in `bytes`.
 struct Found {

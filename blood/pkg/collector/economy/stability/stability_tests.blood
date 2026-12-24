@@ -33,7 +33,7 @@ priv fn read(mut stability: Stability, hour: i32, is_whole: bool, there: [u32], 
     stability.parts = [move first, move second]
     stability.end = .Some(.Rows(0))
 }
-priv fn at_hour(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false } }
+priv fn at_hour(hour: i32) -> collector.projection.At { collector.projection.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false } }
 
 test "a country's lines stand when only its numbers were read, and go with the country" {
     provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {

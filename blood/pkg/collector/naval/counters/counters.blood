@@ -57,13 +57,13 @@ pub fn Counters.new() -> Counters {
 ///
 /// **Cost,** while the game waits: for each task force about 300 bytes, its name, its way, where its supply comes from and the regions of its mission, 64 task forces at a time; for each fleet 48 bytes and the regions of its missions
 /// when they were touched. The modifiers of a country or an admiral only when they were touched.
-pub fn Counters.read(mut counters: Counters, at: collector.observe.events.market.At, sees_map_edits: bool, eta_refusal: Option<str>, fleet_leaders: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Counters.read(mut counters: Counters, at: collector.projection.At, sees_map_edits: bool, eta_refusal: Option<str>, fleet_leaders: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let withheld = std.mem.replace(mut counters.withheld, collector.memory.Withheld.nothing())
     // One walk reads all four tables, and its time stands with the first.
     times.timed(.TaskForceCounterInputs, { mut _times => withheld.reading(.TaskForceCounterInputs, { => counters.walk(at, sees_map_edits, eta_refusal, fleet_leaders) }) })
     counters.withheld = move withheld
 }
-priv fn Counters.walk(mut counters: Counters, at: collector.observe.events.market.At, sees_map_edits: bool, eta_refusal: Option<str>, fleet_leaders: collector.timing.Watch) needs { collector.core.Reading } {
+priv fn Counters.walk(mut counters: Counters, at: collector.projection.At, sees_map_edits: bool, eta_refusal: Option<str>, fleet_leaders: collector.timing.Watch) needs { collector.core.Reading } {
     let world: Option<u64> = if collector.observe.changes.world_inputs.is_map_stable(sees_map_edits) { .Some(at.world) } else { .None }
     let guard: Result<(), engine.memory.Refused> = if eta_refusal is .Some(why) { .Err(engine.memory.Refused { why: why.clone() }) } else { .Ok(()) }
     if counters.world != at.world { counters.areas.clear() }
@@ -120,7 +120,7 @@ priv fn drop_gone(mut areas: Map<u64, FleetAreas>, fleets: [engine.ship.FleetCou
 }
 
 /// The gate is open again. A row is made only when something in it differs from the hour before.
-pub fn Counters.tell(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Counters.tell(mut counters: Counters, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = at.hour
     // Out of the way, so that what was read can be looked at while what was told changes.
     let held = std.mem.replace(mut counters.held, TellHeld.new())
@@ -152,7 +152,7 @@ priv fn single_forces(move told: collector.projection.Told<record.tables.domains
     told
 }
 
-pub fn Counters.missed(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+pub fn Counters.missed(mut counters: Counters, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     let hour = at.hour
     counters.clear()
     Tables {

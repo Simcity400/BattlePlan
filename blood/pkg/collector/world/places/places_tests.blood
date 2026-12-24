@@ -124,7 +124,7 @@ test "a game that can't be read refuses each of the five tables" {
         let met: u64 = 0
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
             let times = collector.timing.TableTimes.new()
-            assert places.read(collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour: 1, look: 1, is_forced: false }, mut times) { _address, _base => met += 1 } == .Unavailable("naval base map unreadable or null")
+            assert places.read(collector.projection.At { game: collector.world.GAME, world: 1, hour: 1, look: 1, is_forced: false }, mut times) { _address, _base => met += 1 } == .Unavailable("naval base map unreadable or null")
         }
         let told = tell(mut places, 1)
         assert met == 0 && told.bases is .Unavailable(_) && told.harbours is .Unavailable(_) && told.facilities is .Unavailable(_) && told.event_targets is .Unavailable(_) && told.battle_sounds is .Unavailable(_)

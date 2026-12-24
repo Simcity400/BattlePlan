@@ -63,7 +63,7 @@ fn StatusRead.new() -> StatusRead { StatusRead { rows: [], parties: [], party_te
 priv const NO_SHARES: str = "political popularity unreadable"
 
 /// Behind the closed gate. `look` is the one whose values stand. `sees_elections`: the hooks vouch for the politics of all countries, so that the forecast of an election may be recorded.
-fn Status.read(mut own: Status, at: collector.observe.events.market.At, countries: [engine.memory.Country], look: Option<u32>, is_map: bool, sees_elections: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+fn Status.read(mut own: Status, at: collector.projection.At, countries: [engine.memory.Country], look: Option<u32>, is_map: bool, sees_elections: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     own.read = StatusRead.new()
     let structure = collector.governance.Touches.since(collector.observe.changes.political_status.STRUCTURE, look)
     let shares = collector.governance.Touches.since(collector.observe.changes.political_status.POPULARITIES, look)

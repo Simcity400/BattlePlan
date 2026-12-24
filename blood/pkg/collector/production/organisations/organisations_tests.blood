@@ -45,7 +45,7 @@ priv const ROSTERS: collector.timing.Watch = collector.observe.changes.world_inp
 priv const POLICIES: collector.timing.Watch = collector.observe.changes.world_inputs.ORGANISATION_POLICIES
 
 priv fn hour(mut organisations: Organisations, ground: collector.production.Ground, hour: i32) -> OrganisationTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
-    let at = collector.observe.events.market.At { look: collector.timing.Marking.look(), ..collector.production.at(hour) }
+    let at = collector.projection.At { look: collector.timing.Marking.look(), ..collector.production.at(hour) }
     provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
         organisations.read(at, VARIABLES, FLAGS)
         organisations.tell(collector.projection.Stretch.from_hour(1, 0), at)

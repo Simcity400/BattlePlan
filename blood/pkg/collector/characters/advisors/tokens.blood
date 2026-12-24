@@ -25,7 +25,7 @@ fn Tokens.new() -> Tokens {
 }
 
 /// Behind the closed gate.
-fn Tokens.walk(mut tokens: Tokens, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+fn Tokens.walk(mut tokens: Tokens, at: collector.projection.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     let table = engine.projects.AdvisorTokenTable.new()
     let (since, manager, header) = (tokens.looked, tokens.manager, tokens.header)
     // Who has the table now. Nobody, when the game has no keywords.

@@ -15,7 +15,7 @@ priv fn Unit.new(mode: record.file.CaptureMode) -> Unit {
 priv fn is_there<R>(told: collector.projection.Told<R>) -> u64 { if told is .Unavailable(_) { 0 } else { 1 } }
 
 /// `is_read` says whether the world can be read at all. Answers how many tables have an answer.
-priv fn hour(mut unit: Unit, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, is_read: bool, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading, collector.workers.Crews, collector.workers.Observing } {
+priv fn hour(mut unit: Unit, stretch: collector.projection.Stretch, at: collector.projection.At, is_read: bool, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading, collector.workers.Crews, collector.workers.Observing } {
     if !is_read {
         let why = "clock game state unreadable"
         let characters = unit.characters.missed(stretch, at, why)
@@ -57,7 +57,7 @@ priv fn session() -> u64 needs { collector.core.Reading, collector.workers.Crews
     let times = collector.timing.TableTimes.new()
     let stretch = collector.projection.Stretch.from_hour(1, 10)
     let first = at_hour(0x10000, 10, 1, true)
-    let there = hour(mut unit, stretch, first, true, mut times) + hour(mut unit, stretch, collector.observe.events.market.At { hour: 11, look: 2, ..first }, false, mut times)
+    let there = hour(mut unit, stretch, first, true, mut times) + hour(mut unit, stretch, collector.projection.At { hour: 11, look: 2, ..first }, false, mut times)
     // Another world.
     unit.characters.forget()
     unit.advisors.forget()

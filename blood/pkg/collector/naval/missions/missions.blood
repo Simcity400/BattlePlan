@@ -70,7 +70,7 @@ pub fn Missions.new(mode: record.file.CaptureMode) -> Missions {
 ///
 /// **Cost,** while the game waits: the head of every task force, 80 bytes; about 700 bytes, its officers and the weather of its region for one on such a mission; and of every navy 60 bytes. Of ledgers, mines and accidents only what
 /// was touched. For every country with a task force its hubs and officers are compared, and its modifiers read when they differ or were touched. In a quiet hour the task forces make up nearly all of it.
-pub fn Missions.read(mut missions: Missions, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Missions.read(mut missions: Missions, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let withheld = std.mem.replace(mut missions.withheld, collector.memory.Withheld.nothing())
     missions.clear()
     let found = times.timed(.NavalMissionTaskForces, { mut _times => withheld.reading(.NavalMissionTaskForces, { => missions.walk(at.game) }) })
@@ -97,7 +97,7 @@ priv fn Missions.walk(mut missions: Missions, game: u64) -> Result<engine.countr
 }
 priv fn outcome_of(read: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if read is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(rows) } }
 
-priv fn Missions.read_rest(mut missions: Missions, at: collector.observe.events.market.At, countries: engine.country.CountryReader, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+priv fn Missions.read_rest(mut missions: Missions, at: collector.projection.At, countries: engine.country.CountryReader, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let listed = times.timed(.NavalMissionLedgers, { mut _times => withheld.reading(.NavalMissionLedgers, { => try navies_of(countries, at.game) }) })
     let navies: Vec<Navy> = []
     match move listed {
@@ -119,7 +119,7 @@ priv fn Missions.read_rest(mut missions: Missions, at: collector.observe.events.
         times.timed(.NavalMissionCommanders, { mut _times => withheld.reading(.NavalMissionCommanders, { => missions.family.read_commanders(missions.census) }) })
     } else { missions.family.skip(at) }
 }
-priv fn Missions.read_ledgers(mut missions: Missions, at: collector.observe.events.market.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
+priv fn Missions.read_ledgers(mut missions: Missions, at: collector.projection.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
     let missing: Option<str> = missions.went.navies.clone()
     if missing.is_none() && !missions.went.has_met_all { missing = .Some("naval mission ledger census truncated") }
     if missing is .Some(why) {
@@ -160,7 +160,7 @@ priv fn Missions.read_patrols(mut missions: Missions, game: u64, countries: engi
 }
 
 /// The gate is open again. A row is made only when something in it differs from the hour before; of mines, accidents, countries and commanders only those that were read are looked at. Rust makes all rows anew at every hour.
-pub fn Missions.tell(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Missions.tell(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = at.hour
     // Out of the way, so that what was read can be looked at while what was told changes.
     let held = std.mem.replace(mut missions.held, TellHeld.new())
@@ -197,7 +197,7 @@ pub fn Missions.tell(mut missions: Missions, at: collector.observe.events.market
 ///
 ///     for country in missions.selection().read_owners() { .. }
 pub fn Missions.selection(missions: Missions) -> view collector.workers.owners.Selection from { missions } { missions.family.selection }
-pub fn Missions.missed(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+pub fn Missions.missed(mut missions: Missions, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     let hour = at.hour
     missions.clear()
     missions.family.skip(at)

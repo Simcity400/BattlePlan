@@ -50,7 +50,7 @@ priv const NO_FIELDS: str = "technology fields unreadable"
 fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
 
 /// Behind the closed gate. False when a thread that helps has trapped.
-fn Technologies.read(mut own: Technologies, at: collector.observe.events.market.At, countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+fn Technologies.read(mut own: Technologies, at: collector.projection.At, countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     own.begin(countries)
     own.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || own.is_lost)
     let changed = own.certificate.look_at(collector.observe.changes.countries.TECHNOLOGIES, 0)
@@ -100,7 +100,7 @@ fn Technologies.begin(mut own: Technologies, countries: [engine.memory.Country])
     own.owners = move now
 }
 /// The list of the countries couldn't be read.
-fn Technologies.refuse(mut own: Technologies, at: collector.observe.events.market.At, why: str) {
+fn Technologies.refuse(mut own: Technologies, at: collector.projection.At, why: str) {
     own.found.clear()
     own.carried.clear()
     own.selection = collector.workers.owners.Selection.staggered(at.hour, true)
@@ -182,7 +182,7 @@ priv fn running_of(country: engine.memory.Country, rows: [engine.research.Techno
 }
 
 /// The two tables, once the game goes on.
-fn Technologies.tell(mut own: Technologies, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> (collector.projection.Told<record.tables.domains.politics.ResearchTechnologyRow>, collector.projection.Told<record.tables.domains.politics.TechnologyDefinitionRow>) {
+fn Technologies.tell(mut own: Technologies, stretch: collector.projection.Stretch, at: collector.projection.At) -> (collector.projection.Told<record.tables.domains.politics.ResearchTechnologyRow>, collector.projection.Told<record.tables.domains.politics.TechnologyDefinitionRow>) {
     let found = std.mem.take(mut own.found)
     let covers: Vec<collector.projection.Range> = []
     let rows: Vec<record.tables.domains.politics.ResearchTechnologyRow> = []
@@ -219,7 +219,7 @@ fn technology_row(row: engine.research.TechnologyRow) -> record.tables.domains.p
         technology_handle: row.technology_handle, applied_bonus_count: row.applied_bonus_count
     }
 }
-priv fn Technologies.tell_definitions(mut own: Technologies, at: collector.projection.Moment, hour: collector.observe.events.market.At) -> collector.projection.Told<record.tables.domains.politics.TechnologyDefinitionRow> {
+priv fn Technologies.tell_definitions(mut own: Technologies, at: collector.projection.Moment, hour: collector.projection.At) -> collector.projection.Told<record.tables.domains.politics.TechnologyDefinitionRow> {
     if own.definitions.carried(at, [own.version]) is .Some(on) { if own.why is .None { return .Same { on } } }
     match (try own.dictionary.rows()) {
         .Err(refusal) => {

@@ -77,7 +77,7 @@ pub fn Doctrines.new() -> Doctrines {
 ///
 /// **Cost, counted and not measured:** the tactics are a list for each country. Of the doctrines an ordinary hour reads what was touched and nothing else: after the daily update every track that gains, with its leaders.
 /// The first hour, one that is forced and one after a gap read everything.
-pub fn Doctrines.read(mut doctrines: Doctrines, at: collector.observe.events.market.At, events: [collector.core.Event], is_hooked: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Doctrines.read(mut doctrines: Doctrines, at: collector.projection.At, events: [collector.core.Event], is_hooked: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     doctrines.hour = at.hour
     let root: Option<engine.land.CountryTacticUnlocksRoot> = .None
     times.timed(TACTICS) { mut _inner =>
@@ -103,7 +103,7 @@ pub fn Doctrines.read(mut doctrines: Doctrines, at: collector.observe.events.mar
     }
 }
 /// The lists of the game that can't be read cost this hour and make the next one read everything.
-priv fn Doctrines.read_statuses(mut doctrines: Doctrines, root: engine.land.CountryTacticUnlocksRoot, at: collector.observe.events.market.At, events: [collector.core.Event]) -> Went needs { collector.core.Reading } {
+priv fn Doctrines.read_statuses(mut doctrines: Doctrines, root: engine.land.CountryTacticUnlocksRoot, at: collector.projection.At, events: [collector.core.Event]) -> Went needs { collector.core.Reading } {
     let is_whole = at.is_forced || doctrines.is_lost || doctrines.is_open || root != doctrines.statuses.root
     doctrines.touched.clear()
     if !is_whole { is_whole = !collector.observe.changes.doctrines.DOCTRINES.touched(doctrines.look, mut doctrines.touched) }
@@ -156,7 +156,7 @@ priv fn told_part<R: record.rows.Row>(mut keys: collector.projection.Keys, table
 /// The tables of the hour that was read last. Once for each `read`. A table of which nothing was read answers `.Same` without a look at its rows.
 ///
 /// When the recording has refused one of the seven, its last hour doesn't stand any more and a part of it can't be told: it is unavailable then, and the next hour reads everything.
-pub fn Doctrines.tell(mut doctrines: Doctrines, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Doctrines.tell(mut doctrines: Doctrines, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = doctrines.hour
     let tactics = times.timed(TACTICS) { mut _inner =>
         let rows: Vec<record.tables.domains.land.CountryTacticUnlockRow> = [record.tables.domains.land.CountryTacticUnlockRow {
@@ -187,7 +187,7 @@ priv fn Doctrines.tell_statuses(mut doctrines: Doctrines, stretch: collector.pro
     doctrines.is_lost = is_lost
     told
 }
-pub fn Doctrines.missed(mut doctrines: Doctrines, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+pub fn Doctrines.missed(mut doctrines: Doctrines, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
     doctrines.is_lost = true
     Tables {
         tactics: doctrines.kept_tactics.missed(TACTICS, stretch.at(TACTICS, at.hour), at.is_forced, why)

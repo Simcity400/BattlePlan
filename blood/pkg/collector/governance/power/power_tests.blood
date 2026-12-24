@@ -74,7 +74,7 @@ priv fn at_place(world: World, place: Place, notice: collector.core.Notice) need
 
 /// An hour of `Power`, with these balances at its end.
 priv fn hour(mut power: Power, branch: u64, now: i32, events: [collector.core.Event], political: i64, command: i64) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
-    let at = collector.observe.events.market.At { game: GAME, world: 1, hour: now, look: 1, is_forced: false }
+    let at = collector.projection.At { game: GAME, world: 1, hour: now, look: 1, is_forced: false }
     let row = engine.country.CountryRow {
         politics_witness: .Some((1, .None)), id: 5, canonical_slot: 5, tag: [], political_power_raw: .Some(political), command_power_raw: command, stability_raw: 0, war_support_raw: 0, convoys_raw: .None, peace_conference_participant: 0
         manpower_residual: 0, border_land_doctrine_level: .None

@@ -41,7 +41,7 @@ pub fn Supply.new() -> Supply {
 priv const PROVINCES: u32 = 1
 
 /// Behind the closed gate. **Every hour** the game's list of all provinces is copied in one piece, behind the few small reads that lead to it. **At 17 o'clock** the supply system of each country is read besides.
-pub fn Supply.read(mut supply: Supply, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Supply.read(mut supply: Supply, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let game = at.game
     copy_provinces(mut supply.log, game, mut times, mut supply.withheld)
     if !record.tables.Table.HubMotorization.should_walk(at.hour, at.is_forced) { return }
@@ -81,7 +81,7 @@ priv fn read_homebases(mut found: collector.economy.Found<engine.raids.ForeignHo
 }
 
 /// The provinces are read out of the copy. A row is made for each and told when it differs from the hour before.
-pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> SupplyTables needs { collector.economy.Afterwards } {
+pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> SupplyTables needs { collector.core.Afterwards } {
     supply.log.prepare()
     decode_provinces(mut supply.provinces, supply.log, at.game, mut supply.withheld)
     let provinces = collector.economy.tell_found(mut supply.held_provinces, stretch.at(.ProvinceSupply, at.hour), supply.provinces) { one =>
@@ -101,7 +101,7 @@ pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, s
         homebases: tell_homebases(mut supply.held_homebases, stretch.at(.ForeignHomebases, at.hour), supply.homebases, supply.sources)
     }
 }
-priv fn decode_provinces(mut found: collector.economy.Found<engine.production.ProvinceSupplyDataRow>, log: collector.raw.Log, game: u64, mut withheld: collector.memory.Withheld) needs { collector.economy.Afterwards } {
+priv fn decode_provinces(mut found: collector.economy.Found<engine.production.ProvinceSupplyDataRow>, log: collector.raw.Log, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Afterwards } {
     found.rows.clear()
     withheld.reading(.ProvinceSupply, { =>
         let read = provide { engine.memory.Memory.Kept(log) } { try engine.production.ProvinceSupplyData.walk(game, mut found.rows) }

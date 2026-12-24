@@ -82,7 +82,7 @@ priv fn hour(mut designs: Designs, ground: collector.production.Ground, number: 
             told += 1
             events.push(collector.core.Event { number: told, hook: teller(), thread: 1, fields, world: 1 })
         }
-        let at = collector.observe.events.market.At { look: collector.timing.Marking.look(), ..collector.production.at(number) }
+        let at = collector.projection.At { look: collector.timing.Marking.look(), ..collector.production.at(number) }
         designs.read(at, events, .None)
         let tables = designs.tell(collector.projection.Stretch.from_hour(1, 0), at)
         designs.settled()

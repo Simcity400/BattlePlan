@@ -42,7 +42,7 @@ priv fn Load.refused(is_trains: bool, why: str) -> Load {
 
 /// So many countries are read as one job. Fewer than two jobs are done at once.
 priv const TOGETHER: u64 = 8
-pub fn Supply.read(mut supply: Supply, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Supply.read(mut supply: Supply, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     let table: record.tables.Table = .SupplyNodes
     supply.found = .None
     supply.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || supply.nodes.wants_all() || supply.trains.wants_all())
@@ -127,7 +127,7 @@ priv fn read_nodes(errand: Errand, mut rows: Vec<engine.land.SupplyNodeRow>, mut
 }
 
 /// The rows of the countries whose turn it is. Either table can be unavailable by itself.
-pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> SupplyTables {
+pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: collector.projection.Stretch) -> SupplyTables {
     let read = std.mem.replace(mut supply.found, .None)
     let .Some(loads) = move read else { return SupplyTables { nodes: .NotRead, trains: .NotRead } }
     let nodes: Vec<record.tables.domains.land.SupplyNodeRow> = []

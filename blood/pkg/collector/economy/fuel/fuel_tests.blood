@@ -289,7 +289,7 @@ test "a country asks with all armies above its divisions, and each region over w
 
 priv fn hour(mut fuel: Fuel, move image: engine.memory.Image, hour: i32, stretch: collector.projection.Stretch) -> FuelTables needs { Tested, collector.timing.Marking, std.sys.Clock, collector.workers.Crews } {
     let times = collector.timing.TableTimes.new()
-    let at = collector.observe.events.market.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
+    let at = collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         fuel.read(at, [], about(true), mut times)
         let told = fuel.tell(at, stretch, mut times)

@@ -30,7 +30,7 @@ pub fn Abilities.new() -> Abilities {
 }
 
 /// Behind the closed gate.
-pub fn Abilities.walk(mut abilities: Abilities, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Abilities.walk(mut abilities: Abilities, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     abilities.rows.clear()
     abilities.names.clear()
     times.timed(TABLE) { mut _times => abilities.outcome = read_abilities(at.game, mut abilities.rows, mut abilities.names, mut abilities.withheld) }
@@ -49,7 +49,7 @@ priv fn walk_countries(game: u64, mut rows: Vec<engine.land.ActiveAbilityRecordR
 }
 
 /// Once the gate is open, after `walk` in the same hour. It has no way to the game's memory.
-pub fn Abilities.tell(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> needs { std.sys.Clock } {
+pub fn Abilities.tell(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.projection.At, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> needs { std.sys.Clock } {
     let moment = stretch.at(TABLE, at.hour)
     let outcome = std.mem.replace(mut abilities.outcome, .Unavailable(NOT_READ))
     times.timed(TABLE) { mut _times => tell_abilities(mut abilities.held, moment, outcome, abilities.rows, abilities.names) }
@@ -81,7 +81,7 @@ priv fn ability_row(row: engine.land.ActiveAbilityRecordRow, names: [u8]) -> rec
 }
 
 /// In place of `walk` and `tell` in an hour in which nobody could read.
-pub fn Abilities.missed(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> {
+pub fn Abilities.missed(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> {
     abilities.held.missed(TABLE, stretch.at(TABLE, at.hour), at.is_forced, why)
 }
 

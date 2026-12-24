@@ -35,7 +35,7 @@ pub fn map_is_edited() needs { collector.timing.Marking, collector.slots.Native 
     collector.slots.Slot.MapWasEdited.store(1)
 }
 /// Whether provinces, their terrain and their neighbours are those that the game was started with. `sees_buildings`: the family `building_changes` stands, whose hook tells of the
-/// editing (`collector.core.is_refused`).
+/// editing (`collector.core.why_missing(.BuildingChanges).is_none()`).
 pub fn is_map_stable(sees_buildings: bool) -> bool needs { collector.slots.Native } { sees_buildings && collector.slots.Slot.MapWasEdited.load() == 0 }
 
 pub fn rename_province_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { PROVINCE_NAMES.touch_also(ONLY); true }

@@ -10,7 +10,7 @@ priv const SECOND: u64 = 0x11_0000_0021
 priv const THIRD: u64 = 0x12_0000_0021
 priv const RAIL: u64 = 0x12_0000_1269
 
-priv fn hour_at(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
+priv fn hour_at(hour: i32) -> collector.projection.At { collector.projection.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
 priv fn output_event(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.OutputCredit).to_u32(), thread: 1, fields, world: 1 } }
 priv fn building_event(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.ConstructionSpeed).to_u32(), thread: 1, fields, world: 1 } }
 

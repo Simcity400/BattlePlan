@@ -29,10 +29,6 @@
 /// **A table that isn't due,** or that the recording's mode leaves out, is told as `.NotRead`. One that can't be told is told as `.Unavailable`, in Rust's words.
 namespace collector.governance
 
-/// What the telling half of a part may use, once the game goes on. Nothing in it reaches the game's memory: a row that wasn't read behind the gate can't be
-/// filled in from a game that has moved on since.
-pub bundle Afterwards = { exe.sites.Sites, engine.memory.Known, std.sys.Clock }
-
 /// Each grows by itself; the numbers are what a long campaign touches in an hour.
 priv fn watches() -> [(collector.timing.Watch, u64); 12] { [
     (collector.governance.politics.PARTY_NAMES, 1024)

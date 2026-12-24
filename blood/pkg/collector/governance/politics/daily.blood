@@ -30,7 +30,7 @@ struct DecisionsRead {
 struct TacticsRead { rows: Vec<engine.army.CombatTacticRow>, tokens: Vec<u8>, why: Option<str> }
 
 /// Behind the closed gate. `why`: the list of the countries couldn't be read.
-fn Daily.read(mut own: Daily, at: collector.observe.events.market.At, countries: [engine.memory.Country], why: Option<str>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+fn Daily.read(mut own: Daily, at: collector.projection.At, countries: [engine.memory.Country], why: Option<str>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     own.decided = .None
     own.preferred = .None
     if DECISIONS.should_walk(at.hour, at.is_forced) { own.decided = .Some(read_decisions(at.game, countries, why, mut withheld, mut times)) }
@@ -75,7 +75,7 @@ priv fn push_tactics(countries: [engine.memory.Country], mut read: TacticsRead, 
 }
 
 /// The three tables of decisions, once the game goes on.
-fn Daily.tell_decisions(mut own: Daily, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> (collector.projection.Told<record.tables.domains.politics.DecisionCountsRow>, collector.projection.Told<record.tables.domains.politics.DecisionRow>, collector.projection.Told<record.tables.domains.politics.DecisionRandomItemRow>) {
+fn Daily.tell_decisions(mut own: Daily, stretch: collector.projection.Stretch, at: collector.projection.At) -> (collector.projection.Told<record.tables.domains.politics.DecisionCountsRow>, collector.projection.Told<record.tables.domains.politics.DecisionRow>, collector.projection.Told<record.tables.domains.politics.DecisionRandomItemRow>) {
     let .Some(read) = std.mem.replace(mut own.decided, .None) else { return (.NotRead, .NotRead, .NotRead) }
     let counts: Vec<record.tables.domains.politics.DecisionCountsRow> = []
     for (country, lengths) in read.counts { counts.push(counts_row(country, lengths)) }
@@ -96,7 +96,7 @@ fn Daily.tell_decisions(mut own: Daily, stretch: collector.projection.Stretch, a
     let told_items = collector.governance.whole_or_missed(mut own.items, .DecisionRandomItems, stretch.at(.DecisionRandomItems, at.hour), at.is_forced, read.items_why, move items)
     (told_counts, told_decisions, told_items)
 }
-fn Daily.tell_tactics(mut own: Daily, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> collector.projection.Told<record.tables.domains.land.PreferredTacticRow> {
+fn Daily.tell_tactics(mut own: Daily, stretch: collector.projection.Stretch, at: collector.projection.At) -> collector.projection.Told<record.tables.domains.land.PreferredTacticRow> {
     let .Some(read) = std.mem.replace(mut own.preferred, .None) else { return .NotRead }
     let rows: Vec<record.tables.domains.land.PreferredTacticRow> = []
     let first: u64 = 0

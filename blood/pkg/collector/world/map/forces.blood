@@ -71,7 +71,7 @@ pub fn Forces.new() -> Forces {
 ///
 /// **Cost, counted and not measured:** the plain fields of every fleet, task force and ship, and the text of its name. It grows with the ships of the world, and nothing of it is left out in a quiet hour. The lists cost 8 bytes a ship and
 /// about 100 a task force; their room is kept.
-pub fn Forces.read(mut forces: Forces, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> engine.ship.FleetCapture needs { collector.core.Reading } {
+pub fn Forces.read(mut forces: Forces, at: collector.projection.At, mut times: collector.timing.TableTimes) -> engine.ship.FleetCapture needs { collector.core.Reading } {
     forces.hour = at.hour
     // The clock of the tables knows no parts of a walk, so what fleets and task forces took counts for the ships, by far the most of it.
     times.timed(SHIPS) { mut _inner => forces.walk(at.game) }
@@ -115,7 +115,7 @@ priv fn Forces.walk(mut forces: Forces, state: u64) needs { engine.memory.Game }
 
 priv fn text_at(bytes: [u8], span: engine.memory.Span) -> [u8] from { bytes } { bytes[span.start..span.start + span.length] }
 /// The tables of the hour that was read last. Once for each `read`. The names of a ship are a record of its note, so a ship as it was costs a comparison.
-pub fn Forces.tell(mut forces: Forces, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ForceTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Forces.tell(mut forces: Forces, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ForceTables needs { collector.core.Afterwards } {
     let hour = forces.hour
     let (rows, names) = (std.mem.take(mut forces.fleets), std.mem.take(mut forces.fleet_names))
     let fleets = times.timed(FLEETS) { mut _inner =>
@@ -190,7 +190,7 @@ priv fn ship_of(row: engine.ship.ShipRow, texts: engine.ship.FleetShipNaming) ->
         naming: .Value(move naming)
     }
 }
-pub fn Forces.missed(mut forces: Forces, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> ForceTables {
+pub fn Forces.missed(mut forces: Forces, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> ForceTables {
     ForceTables {
         fleets: forces.held_fleets.missed(FLEETS, stretch.at(FLEETS, at.hour), at.is_forced, why)
         task_forces: forces.kept_task_forces.missed(TASK_FORCES, stretch.at(TASK_FORCES, at.hour), at.is_forced, why)

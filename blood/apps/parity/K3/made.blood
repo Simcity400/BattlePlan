@@ -278,7 +278,7 @@ priv fn Playing.look(mut playing: Playing, hour: i32, is_forced: bool, is_lost: 
     playing.last = .Some((hour, branch))
     if !follows || playing.stretch.is_none() { playing.stretch = .Some(collector.projection.Stretch.from_hour(branch, hour)) }
     let stretch = playing.stretch.clone() ?? collector.projection.Stretch.from_hour(branch, hour)
-    let at = collector.observe.events.market.At { game, world: branch, hour, look: collector.timing.Marking.look(), is_forced }
+    let at = collector.projection.At { game, world: branch, hour, look: collector.timing.Marking.look(), is_forced }
     let hooks = collector.observe.events.market.Hooks { market: .None, resets: true, variables: true }
     let kind = if !follows { FIRST } else if playing.is_busy { BUSY } else { QUIET }
     let (began, allocations, bytes) = (std.sys.Clock.now(), std.perf.heap_allocs(), std.perf.heap_bytes())
@@ -302,7 +302,7 @@ priv fn Playing.look(mut playing: Playing, hour: i32, is_forced: bool, is_lost: 
 }
 
 /// Reads everything a second time, with a market that knows nothing.
-priv fn Playing.check(mut playing: Playing, at: collector.observe.events.market.At, tables: collector.observe.events.market.Tables, hooks: collector.observe.events.market.Hooks) needs { Played } {
+priv fn Playing.check(mut playing: Playing, at: collector.projection.At, tables: collector.observe.events.market.Tables, hooks: collector.observe.events.market.Hooks) needs { Played } {
     let fresh = collector.observe.events.market.Market.new(.None) ?? { return }
     let again = fresh.look(at, [], collector.projection.Stretch.from_hour(1, at.hour), hooks, VARIABLES)
     fresh.settled()

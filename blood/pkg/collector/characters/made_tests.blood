@@ -51,6 +51,6 @@ fn Made.image(made: Made) -> engine.memory.Image {
 }
 
 /// The hour of a test. `look` is the number of this capture.
-fn at_hour(game: u64, hour: i32, look: u32, is_forced: bool) -> collector.observe.events.market.At { collector.observe.events.market.At { game, world: 1, hour, look, is_forced } }
+fn at_hour(game: u64, hour: i32, look: u32, is_forced: bool) -> collector.projection.At { collector.projection.At { game, world: 1, hour, look, is_forced } }
 /// What everything that reads has at hand in a test, but for the memory and the sites.
 bundle Outfit = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }

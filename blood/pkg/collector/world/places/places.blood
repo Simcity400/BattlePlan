@@ -122,7 +122,7 @@ fn Tags.of(tags: Tags, countries: [u32]) -> Option<Vec<Vec<u8>>> {
 /// Behind the closed gate. `goes_along` is called for every naval base with its address, in the game's order and while the game stands: the repairs (K12) read theirs there. Answers how the walk over the bases went.
 ///
 /// **Cost, counted and not measured:** the plain fields of every base and four bytes for each country that may use it. The other four lists are as long as there are harbours, facilities, saved targets and battles.
-pub fn Places.read(mut places: Places, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes, goes_along: (u64, engine.naval.NavalBaseRow) -> ()) -> engine.memory.Outcome needs { collector.core.Reading } {
+pub fn Places.read(mut places: Places, at: collector.projection.At, mut times: collector.timing.TableTimes, goes_along: (u64, engine.naval.NavalBaseRow) -> ()) -> engine.memory.Outcome needs { collector.core.Reading } {
     places.hour = at.hour
     times.timed(BASES) { mut _inner => places.read_bases(at.game, goes_along) }
     times.timed(HARBOURS) { mut _inner =>
@@ -178,7 +178,7 @@ priv fn Places.read_bases(mut places: Places, state: u64, goes_along: (u64, engi
 }
 
 /// The tables of the hour that was read last. Once for each `read`.
-pub fn Places.tell(mut places: Places, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Places.tell(mut places: Places, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = places.hour
     let (bases, countries) = (std.mem.take(mut places.bases), std.mem.take(mut places.countries))
     let tags = std.mem.replace(mut places.tags, Tags.unknown())
@@ -240,7 +240,7 @@ priv fn first_flags(facilities: [engine.projects.SpecialFacilityFlagsRow]) -> Ve
     rows
 }
 
-pub fn Places.missed(mut places: Places, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+pub fn Places.missed(mut places: Places, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
     Tables {
         bases: places.held_bases.missed(BASES, stretch.at(BASES, at.hour), at.is_forced, why)
         harbours: places.kept_harbours.missed(HARBOURS, stretch.at(HARBOURS, at.hour), at.is_forced, why)

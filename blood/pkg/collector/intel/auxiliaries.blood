@@ -59,7 +59,7 @@ priv fn Auxiliaries.place(auxiliaries: Auxiliaries, address: u64) -> u64 {
 fn Auxiliaries.hear(mut auxiliaries: Auxiliaries, given: Given, events: [collector.core.Event]) -> bool {
     let has_changed = false
     for event in events {
-        if collector.timing.Hook.of(event.hook).family() != .NetworkAuxiliary { continue }
+        if !event.is_of([.NetworkAuxiliary]) { continue }
         if auxiliaries.heard is .Some(last) { if event.number <= last { continue } }
         auxiliaries.heard = .Some(event.number)
         if event.world != given.at.world { continue }

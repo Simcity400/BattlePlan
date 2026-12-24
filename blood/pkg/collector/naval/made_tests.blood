@@ -90,4 +90,4 @@ fn nothing_there() -> engine.memory.Image { engine.memory.Image.new([]) }
 
 const MADE_STATE: u64 = 0x10000
 /// An hour as a test plays it.
-fn made_hour(hour: i32, look: u32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: MADE_STATE, world: 1, hour, look, is_forced: false } }
+fn made_hour(hour: i32, look: u32) -> collector.projection.At { collector.projection.At { game: MADE_STATE, world: 1, hour, look, is_forced: false } }

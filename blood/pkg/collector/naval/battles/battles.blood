@@ -88,7 +88,7 @@ pub fn Battles.new() -> Battles {
 ///
 /// **Cost,** while the game waits: nothing but a few lists as long as no ship fights. For a battle about 600 bytes and two commanders; for a ship in it about 400 bytes, four texts, its hits, and each source of its modifiers; for a
 /// group of planes about 150 and its hits. A tree of modifiers is walked again only when it was touched, or belongs to a ship or a region.
-pub fn Battles.read(mut battles: Battles, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
+pub fn Battles.read(mut battles: Battles, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
     let withheld = std.mem.replace(mut battles.withheld, collector.memory.Withheld.nothing())
     battles.clear()
     // One walk reads both tables, and its time stands with the first.
@@ -133,7 +133,7 @@ priv fn base_handles(fought: [engine.ship.NavalCombatDetailsRow], ships: [engine
     handles
 }
 
-fn Places.read(mut places: Places, at: collector.observe.events.market.At) needs { engine.memory.Game, collector.timing.Marking } {
+fn Places.read(mut places: Places, at: collector.projection.At) needs { engine.memory.Game, collector.timing.Marking } {
     let listed: Vec<u32> = []
     let is_vouched = places.looked != 0 && places.world == at.world && !at.is_forced
     if is_vouched {
@@ -160,7 +160,7 @@ fn Places.read(mut places: Places, at: collector.observe.events.market.At) needs
 }
 
 /// The gate is open again. A row is made only when something in it differs from the hour before. Rust makes those of battles, trees and transfers anew at every hour.
-pub fn Battles.tell(mut battles: Battles, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn Battles.tell(mut battles: Battles, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = at.hour
     times.timed(.NavalModifierTrees, { mut _times => battles.trees.print(at.look) })
     // Out of the way, so that what was read can be looked at while what was told changes.
@@ -200,7 +200,7 @@ pub fn Battles.tell(mut battles: Battles, at: collector.observe.events.market.At
 /// One walk finds both the transports in the battles and the divisions on them.
 priv fn Battles.caught_outcome(battles: Battles, rows: u64) -> engine.memory.Outcome { if battles.caught_went is .Rows(_) { .Rows(rows) } else { battles.caught_went.clone() } }
 
-pub fn Battles.missed(mut battles: Battles, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+pub fn Battles.missed(mut battles: Battles, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     let hour = at.hour
     battles.clear()
     Tables {

@@ -30,7 +30,7 @@ pub fn Guns.new() -> Guns {
     Guns { guns: collector.projection.Rows.new(), transports: collector.projection.Rows.new(), speed_word: engine.production.SpeedWord.new(), found: engine.production.RailwayGuns.new(), speeds: [], ends: .None, withheld: collector.memory.Withheld.nothing() }
 }
 /// `words` are the game program's own (`exe.keywords.KeywordTables.decode`), read once a session.
-pub fn Guns.read(mut guns: Guns, at: collector.observe.events.market.At, words: exe.keywords.KeywordTables) needs { collector.core.Reading } {
+pub fn Guns.read(mut guns: Guns, at: collector.projection.At, words: exe.keywords.KeywordTables) needs { collector.core.Reading } {
     let table: record.tables.Table = .RailwayGunCounterInputs
     guns.found = engine.production.RailwayGuns.new()
     guns.speeds.clear()
@@ -103,7 +103,7 @@ priv fn read_transports(game: u64, guns: engine.production.RailwayGuns, mut spee
 }
 
 /// A gun that stands in two lists costs the table this hour. When the guns can't be read, the transports are unavailable for the same reason.
-pub fn Guns.tell(mut guns: Guns, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> GunTables {
+pub fn Guns.tell(mut guns: Guns, at: collector.projection.At, stretch: collector.projection.Stretch) -> GunTables {
     let ended = std.mem.replace(mut guns.ends, .None)
     let .Some((gun_end, sail_end)) = move ended else { return GunTables { guns: .NotRead, transports: .NotRead } }
     let found = std.mem.replace(mut guns.found, engine.production.RailwayGuns.new())

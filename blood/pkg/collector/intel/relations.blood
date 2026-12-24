@@ -71,7 +71,7 @@ fn Relations.walk(mut relations: Relations, given: Given) -> bool needs { collec
     relations.withheld = move withheld
     is_whole
 }
-priv fn Relations.read(mut relations: Relations, at: collector.observe.events.market.At, active: [bool; 2]) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+priv fn Relations.read(mut relations: Relations, at: collector.projection.At, active: [bool; 2]) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || relations.needs_all)
     relations.scan(at.game, mut selection)
     // Without the opinions nobody follows the touches, and then every country is read, as in Rust.
@@ -143,7 +143,7 @@ priv fn Relations.owner_of(relations: Relations, diplomacy: u64) -> Option<u32> 
 }
 
 /// The gate is open again.
-fn Relations.tell(mut relations: Relations, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut told: Tables) {
+fn Relations.tell(mut relations: Relations, at: collector.projection.At, stretch: collector.projection.Stretch, mut told: Tables) {
     let walked = std.mem.replace(mut relations.walked, .None)
     let .Some(walk) = move walked else { return }
     let selection = std.mem.replace(mut relations.selection, .None)
@@ -171,7 +171,7 @@ fn Relations.tell(mut relations: Relations, at: collector.observe.events.market.
 }
 
 /// The rows of the countries that were read. Those of `before` that aren't there any more have none.
-priv fn tell_owners<R: record.rows.Row>(mut keys: collector.projection.Keys, table: record.tables.Table, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, selection: collector.workers.owners.Selection, before: [u32], outcome: engine.memory.Outcome, move rows: Vec<R>) -> collector.projection.Told<R> {
+priv fn tell_owners<R: record.rows.Row>(mut keys: collector.projection.Keys, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, selection: collector.workers.owners.Selection, before: [u32], outcome: engine.memory.Outcome, move rows: Vec<R>) -> collector.projection.Told<R> {
     let moment = stretch.at(table, at.hour)
     if outcome is .Unavailable(why) { return keys.missed(table, moment, at.is_forced, why) }
     if selection.is_whole { return keys.tell_whole(moment, outcome, move rows) }

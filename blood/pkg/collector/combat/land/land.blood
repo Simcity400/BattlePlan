@@ -72,7 +72,7 @@ priv const EDGE_ELSEWHERE: str = "land combat edge timestamp outside observed in
 
 /// The tables of the hour. `events` are all that the core hands out, of any unit. `lost_reads` is how many battles couldn't be read for their losses in this hour: they count in
 /// `LandEventCoverage.lost_events`, which only ever grows.
-pub fn LandEvents.tell(mut land: LandEvents, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, lost_reads: u64) -> Tables needs { collector.memory.Keeping } {
+pub fn LandEvents.tell(mut land: LandEvents, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, lost_reads: u64) -> Tables needs { collector.memory.Keeping } {
     let own: Option<(u64, u64)> = .Some((at.world, stretch.at(.LandEventCoverage, at.hour).branch))
     let begins = land.last != own || land.is_open
     let from_hour = land.last_hour
@@ -87,8 +87,7 @@ pub fn LandEvents.tell(mut land: LandEvents, at: collector.observe.events.market
     let hours = (from_hour, at.hour)
     let found = Found.new()
     for event in events {
-        let family = collector.timing.Hook.of(event.hook).family()
-        if family != .LandEvents && family != .LandCombatEdges && family != .DivisionDamage { continue }
+        if !event.is_of(HEARS) { continue }
         let is_new = if land.heard is .Some(last) { event.number > last } else { true }
         if is_new { land.heard = .Some(event.number) }
         land.play(event, is_new, hours, mut found)

@@ -77,7 +77,7 @@ pub fn States.new(maps: ScriptedMaps) -> States {
 ///
 /// **Cost, counted and not measured.** For every state 32 bytes with its manpower, 14 with its marks, and what its infrastructure waits for; for one that was touched its owner, names and movement too; for one whose resistance was touched
 /// the inputs of its hover text and the trees of its modifiers, which states of the same country share. The daily update touches every state that has a resistance, so the readers' crew shares them then.
-pub fn States.read(mut states: States, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+pub fn States.read(mut states: States, at: collector.projection.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     states.hour = at.hour
     let withheld = std.mem.replace(mut states.withheld, collector.memory.Withheld.nothing())
     times.timed(STATES) { mut _inner => withheld.reading(STATES, { => states.census.read(at, states.maps) }) }
@@ -100,7 +100,7 @@ priv fn States.read_marks(mut states: States, game: u64, mut withheld: collector
 priv fn text_at(bytes: [u8], span: engine.world.NameSpan) -> [u8] from { bytes } { bytes[span.start..span.start + span.len] }
 priv fn railway_of(census: Census, place: u64) -> Option<i64> { if place < census.fractions.len() && census.fractions[place].fraction is .Ok(fraction) { .Some(fraction) } else { .None } }
 /// The tables of the hour that was read last. Once for each `read`. A state that wasn't read costs a comparison of its few plain columns and its names, one whose resistance wasn't touched nothing.
-pub fn States.tell(mut states: States, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+pub fn States.tell(mut states: States, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = states.hour
     let census = std.mem.replace(mut states.census, Census.new())
     let told_states = times.timed(STATES) { mut _inner =>
@@ -166,7 +166,7 @@ priv fn row_of(census: Census, place: u64) -> record.tables.domains.world.StateR
         marked_owners: .Value(move marked)
     }
 }
-pub fn States.missed(mut states: States, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+pub fn States.missed(mut states: States, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
     Tables {
         states: states.held.missed(STATES, stretch.at(STATES, at.hour), at.is_forced, why)
         flags: states.kept_marks.missed(FLAGS, stretch.at(FLAGS, at.hour), at.is_forced, why)

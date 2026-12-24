@@ -1,7 +1,7 @@
 namespace collector.world.events
 
 priv const ALL: [bool; 8] = [true; 8]
-priv fn at_hour(world: u64, hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: collector.world.GAME, world, hour, look: 1, is_forced: false } }
+priv fn at_hour(world: u64, hour: i32) -> collector.projection.At { collector.projection.At { game: collector.world.GAME, world, hour, look: 1, is_forced: false } }
 priv fn hook_of(kind: record.tables.domains.events.MapEventFamily) -> u32 {
     let hook: collector.timing.Hook = match kind {
         .FakeDivisionRevealed => .FakeDivisionRevealed
@@ -18,7 +18,7 @@ priv fn hook_of(kind: record.tables.domains.events.MapEventFamily) -> u32 {
 priv fn event(kind: record.tables.domains.events.MapEventFamily, world: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number: 1, hook: hook_of(kind), thread: 1, fields, world } }
 /// A province whose coast was bombarded at an hour.
 priv fn coast(world: u64, hour: i32, province: u32) -> collector.core.Event { event(.CriticalShoreBombardment, world, [TOLD | hour.to_u32().to_u64() << 32, province.to_u64(), 0, 0, 0, 0]) }
-priv fn row_at(mut held: MapEvents, since: i32, at: collector.observe.events.market.At, events: [collector.core.Event], stands: [bool; 8]) -> record.tables.domains.events.MapEventsRow needs { collector.memory.Keeping, std.sys.Clock } {
+priv fn row_at(mut held: MapEvents, since: i32, at: collector.projection.At, events: [collector.core.Event], stands: [bool; 8]) -> record.tables.domains.events.MapEventsRow needs { collector.memory.Keeping, std.sys.Clock } {
     let times = collector.timing.TableTimes.new()
     let told = held.tell(collector.projection.Stretch.from_hour(1, since), at, events, stands, mut times)
     if told is .Whole(rows) && rows.len() == 1 { rows[0].clone() } else {

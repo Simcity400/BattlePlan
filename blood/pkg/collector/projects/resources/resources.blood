@@ -47,7 +47,7 @@ pub fn States.new() -> States {
         prints: collector.workers.owners.Prints.new(), country_prints: collector.workers.owners.Prints.new(), stands: .None, told: .None, found: Found.nothing(), withheld: collector.memory.Withheld.nothing()
     }
 }
-pub fn States.read(mut states: States, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+pub fn States.read(mut states: States, at: collector.projection.At) needs { collector.core.Reading } {
     let table: record.tables.Table = .StateResourceInputs
     let wants_states = at.is_forced || states.inputs.wants_all() || states.resources.wants_all() || states.modifiers.wants_all() || states.cores.wants_all()
     states.scheduled = collector.workers.owners.Selection.hooked(at.hour, wants_states)
@@ -130,7 +130,7 @@ fn resolve(countries: engine.country.CountryReader, touched: [u64], mut owners: 
     is_resolved
 }
 
-pub fn States.tell(mut states: States, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> StateTables {
+pub fn States.tell(mut states: States, at: collector.projection.At, stretch: collector.projection.Stretch) -> StateTables {
     let found = std.mem.replace(mut states.found, Found.nothing())
     if !found.is_read { return StateTables { inputs: .NotRead, resources: .NotRead, modifiers: .NotRead, buildings: .NotRead, cores: .NotRead } }
     let cores = states.tell_cores(at, stretch, found)
@@ -167,7 +167,7 @@ pub fn States.tell(mut states: States, at: collector.observe.events.market.At, s
         cores: move cores
     }
 }
-priv fn States.tell_cores(mut states: States, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, found: Found) -> collector.projection.Told<record.tables.domains.politics.StateCoreRow> {
+priv fn States.tell_cores(mut states: States, at: collector.projection.At, stretch: collector.projection.Stretch, found: Found) -> collector.projection.Told<record.tables.domains.politics.StateCoreRow> {
     if found.core_failure is .Some(why) { return states.cores.missed(.StateCores, at, stretch, why) }
     let rows: Vec<record.tables.domains.politics.StateCoreRow> = Vec.with_capacity(found.cores.len())
     for one in found.cores { rows.push(core_row(one, found.links)) }

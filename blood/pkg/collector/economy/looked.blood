@@ -8,12 +8,12 @@ struct Looked { priv staged: u32, priv at_hand: u32, stands: bool }
 fn Looked.never() -> Looked { Looked { staged: 0, at_hand: 0, stands: false } }
 
 /// Begins the look of this hour. True when nothing is to be read. Otherwise the reader says in `stands` whether its read went well.
-fn Looked.begins_quiet(mut looked: Looked, watch: collector.timing.Watch, at: collector.observe.events.market.At) -> bool needs { collector.timing.Marking } {
+fn Looked.begins_quiet(mut looked: Looked, watch: collector.timing.Watch, at: collector.projection.At) -> bool needs { collector.timing.Marking } {
     looked.begin(at)
     looked.stands && !at.is_forced && watch.is_quiet(looked.staged)
 }
 /// The same for a reader that asks its watches itself, from `since` on.
-fn Looked.begin(mut looked: Looked, at: collector.observe.events.market.At) { looked.at_hand = at.look }
+fn Looked.begin(mut looked: Looked, at: collector.projection.At) { looked.at_hand = at.look }
 fn Looked.since(looked: Looked) -> u32 { looked.staged }
 fn Looked.settled(mut looked: Looked) { looked.staged = looked.at_hand }
 

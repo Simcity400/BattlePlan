@@ -66,7 +66,7 @@ priv const SHARE: u64 = 65_536
 priv const USUAL: u64 = 4096
 
 /// Behind the closed gate.
-pub fn Industry.read(mut industry: Industry, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Industry.read(mut industry: Industry, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
     industry.logs = .None
     industry.all_lines = []
     industry.went = .None
@@ -103,7 +103,7 @@ pub fn Industry.lines(industry: Industry) -> [record.tables.domains.economy.Prod
 pub fn Industry.lines_outcome(industry: Industry) -> Option<engine.memory.Outcome> { industry.went.clone() }
 
 /// The gate is open again: reads out of the copy alone. The deployment's four tables stand or fall together, each of the others by itself.
-pub fn Industry.tell(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> IndustryTables needs { exe.sites.Sites } {
+pub fn Industry.tell(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.projection.At) -> IndustryTables needs { exe.sites.Sites } {
     let .Some(logs) = std.mem.replace(mut industry.logs, .None) else {
         return IndustryTables { lines: .NotRead, stockpiles: .NotRead, licenses: .NotRead, license_records: .NotRead, conveyors: .NotRead, conveyor_lines: .NotRead, manpower: .NotRead, equipment: .NotRead }
     }
@@ -111,7 +111,7 @@ pub fn Industry.tell(mut industry: Industry, stretch: collector.projection.Stret
     if log.refusal() is .Some(why) { return industry.missed(stretch, at, why) }
     provide { engine.memory.Memory.Kept(log), engine.memory.Known.Nothing } { industry.tell_copy(stretch, at) }
 }
-priv fn Industry.tell_copy(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> IndustryTables needs { engine.memory.Game } {
+priv fn Industry.tell_copy(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.projection.At) -> IndustryTables needs { engine.memory.Game } {
     let world = at.game
     let lines: Vec<engine.equipment.ProductionStatusEquipmentLineRow> = []
     let read = industry.withheld.reading(.ProductionLines, { => try engine.equipment.ProductionStatus.walk_lines_buffer(world, mut lines) })
@@ -154,7 +154,7 @@ priv fn Industry.tell_copy(mut industry: Industry, stretch: collector.projection
     }
 }
 
-pub fn Industry.missed(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> IndustryTables {
+pub fn Industry.missed(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> IndustryTables {
     industry.logs = .None
     industry.all_lines = []
     industry.went = if DUE.should_walk(at.hour, at.is_forced) { .Some(.Unavailable(why.clone())) } else { .None }

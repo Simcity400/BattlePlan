@@ -28,7 +28,7 @@ priv const NOT_COUNTED: str = "division coverage census incomplete"
 ///
 /// **Cost:** each province, template and army that a division names is looked at once an hour, whoever else names it, and each country's list of theatres once. Of the divisions
 /// themselves nothing is read again: that lies in the census. Every hour, for nobody vouches for where a division stands.
-pub fn Divisions.read(mut divisions: Divisions, at: collector.observe.events.market.At, census: Census) needs { collector.core.Reading } {
+pub fn Divisions.read(mut divisions: Divisions, at: collector.projection.At, census: Census) needs { collector.core.Reading } {
     let rows = std.mem.take(mut divisions.rows)
     let sources = std.mem.take(mut divisions.sources)
     rows.clear()
@@ -52,7 +52,7 @@ pub fn Divisions.sources(divisions: Divisions) -> [engine.equipment.DivisionSour
 pub fn Divisions.outcome(divisions: Divisions) -> engine.memory.Outcome { divisions.outcome.clone() }
 
 /// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before; they have neither texts nor lists.
-pub fn Divisions.tell(mut divisions: Divisions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> DivisionsTold {
+pub fn Divisions.tell(mut divisions: Divisions, at: collector.projection.At, stretch: collector.projection.Stretch) -> DivisionsTold {
     let rows = std.mem.take(mut divisions.rows)
     let counts = std.mem.take(mut divisions.counts)
     DivisionsTold {

@@ -10,7 +10,7 @@ priv fn census(move seeds: Vec<engine.army.DivisionSeed>) -> collector.divisions
 }
 priv fn row(division: u64, model: i32) -> record.tables.domains.land.DivisionModelInputRow { record.tables.domains.land.DivisionModelInputRow { division, model_number: .Some(model), camouflage: .None, exercising: .Some(0) } }
 priv fn hour(mut models: Models, hour: i32, census: collector.divisions.Census) -> collector.projection.Told<record.tables.domains.land.DivisionModelInputRow> needs { collector.divisions.Played } {
-    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false }
+    let at = collector.projection.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false }
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { models.read(at, census) }
     models.tell(at, collector.projection.Stretch.from_hour(1, 10))
 }
@@ -28,5 +28,5 @@ test "only a figure that is another one is told again" {
         assert hour(mut models, 14, census([division(1, 7)])) == .Whole([row(1, 7)])
     }
     models.forget()
-    assert models.tell(collector.observe.events.market.At { game: 0x10000, world: 2, hour: 15, look: 2, is_forced: true }, collector.projection.Stretch.from_hour(1, 10)) is .Unavailable(_)
+    assert models.tell(collector.projection.At { game: 0x10000, world: 2, hour: 15, look: 2, is_forced: true }, collector.projection.Stretch.from_hour(1, 10)) is .Unavailable(_)
 }

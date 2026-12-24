@@ -13,7 +13,7 @@ struct Raids {
 fn Raids.new() -> Raids { Raids { scores: engine.raids.RaidAirScores.new(), end: .None, held: collector.projection.Held.new() } }
 
 /// It reads 136 bytes for each country in each region that the game has worked out in this hour, and the two lists behind them where somebody flies.
-fn Raids.read(mut raids: Raids, at: collector.observe.events.market.At, is_asked: bool) needs { collector.core.Reading } {
+fn Raids.read(mut raids: Raids, at: collector.projection.At, is_asked: bool) needs { collector.core.Reading } {
     raids.end = .None
     if !is_asked || at.is_forced { raids.scores.invalidate() }
     if !is_asked { return }
@@ -88,7 +88,7 @@ fn Countries.new() -> Countries {
 }
 
 /// It reads three counts and the fleets of each country, and six weights. The air sites are read only when a hook has told of any country's.
-fn Countries.read(mut countries: Countries, at: collector.observe.events.market.At, is_asked: bool, wants_multipliers: bool, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+fn Countries.read(mut countries: Countries, at: collector.projection.At, is_asked: bool, wants_multipliers: bool, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     countries.rows.clear()
     countries.fleets.clear()
     countries.end = .None
@@ -107,7 +107,7 @@ fn Countries.read(mut countries: Countries, at: collector.observe.events.market.
 /// Brings `sites` to this hour.
 ///
 /// **What vouches.** `AIR_SITES` for the sites of all countries together, as in Rust, and the address of each country's war in the air. One touch of anybody's sites makes all of them be read again: who may use a base is told of by the base's owner and not always by the country that gains or loses it.
-fn Countries.read_sites(mut countries: Countries, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+fn Countries.read_sites(mut countries: Countries, at: collector.projection.At) needs { collector.core.Reading } {
     let is_vouched = countries.since != 0 && collector.observe.changes.raids.AIR_SITES.is_quiet(countries.since)
     let listed = try air_wars(at.game)
     if listed is .Err(refused) {
@@ -175,7 +175,7 @@ struct Told {
     multipliers: collector.projection.Told<record.tables.domains.wars.GameScoreMultiplierRow>
 }
 /// `is_scored`: whether the recorder wants the score at all. If not, the tables say so.
-fn Countries.tell(mut countries: Countries, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool) -> Told {
+fn Countries.tell(mut countries: Countries, at: collector.projection.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool) -> Told {
     let (moment, other) = (stretch.at(.CountryGameScoreInputs, at.hour), stretch.at(.GameScoreMultipliers, at.hour))
     if !is_scored {
         let why = record.tables.GAME_SCORE_DISABLED_REASON

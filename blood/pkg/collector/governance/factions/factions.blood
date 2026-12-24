@@ -45,7 +45,7 @@ const ADVISERS: collector.timing.Watch = collector.timing.Watch.of(.FactionAdvis
 @derive(Copy, Eq)
 pub struct KnownFaction { pub address: u64, pub id: u64 }
 
-/// Why the hooks of a family don't stand, if so (`collector.core.is_refused` with `.FactionGoals` and `.FactionCompanions`). Then its tables are unavailable, as in Rust and as
+/// Why the hooks of a family don't stand, if so (`collector.core.why_missing` with `.FactionGoals` and `.FactionCompanions`). Then its tables are unavailable, as in Rust and as
 /// `collector.workers.content.lost_tables` says; `variables` and `research` rest on other hooks and stay.
 pub struct Hooks { pub goals: Option<str>, pub companions: Option<str> }
 
@@ -82,7 +82,7 @@ pub struct Factions {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
     /// The hour that was read last, whether the walk saw all factions, and whether the hooks of the two families stand.
-    priv at: collector.observe.events.market.At
+    priv at: collector.projection.At
     priv is_whole: bool
     priv has_goal_hooks: bool
     priv has_companion_hooks: bool
@@ -98,7 +98,7 @@ pub struct Factions {
 pub fn Factions.new() -> Factions { begun(collector.memory.Withheld.nothing(), .None, 0) }
 priv fn begun(move withheld: collector.memory.Withheld, heard: Option<u64>, refreshes: u64) -> Factions {
     Factions {
-        withheld: move withheld, at: collector.observe.events.market.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_whole: false, has_goal_hooks: false, has_companion_hooks: false, heard
+        withheld: move withheld, at: collector.projection.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_whole: false, has_goal_hooks: false, has_companion_hooks: false, heard
         goals: Goals.new(), lists: Lists.new(), advisers: Advisers.new(), accounts: Accounts.new(), pools: Pools.new(refreshes)
     }
 }
@@ -109,7 +109,7 @@ priv fn begun(move withheld: collector.memory.Withheld, heard: Option<u64>, refr
 ///
 /// **Cost, counted and not measured:** one question to each of 14 watches, and as long as nobody was touched no read of a faction. The definitions of two modifiers are read every hour. An event is a look-up and a few additions, and
 /// when the game works out a faction's shares and ranks anew it brings about 12 for each member. The first hour and one that is forced read all factions and all accounts, on this thread alone.
-pub fn Factions.read(mut factions: Factions, at: collector.observe.events.market.At, known: [KnownFaction], is_whole: bool, members: [engine.country.MemberRow], events: [collector.core.Event], hooks: Hooks, variables: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Factions.read(mut factions: Factions, at: collector.projection.At, known: [KnownFaction], is_whole: bool, members: [engine.country.MemberRow], events: [collector.core.Event], hooks: Hooks, variables: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     factions.at = at
     factions.is_whole = is_whole
     factions.has_goal_hooks = hooks.goals.is_none()
@@ -182,7 +182,7 @@ priv fn Factions.why(factions: Factions, has_hooks: bool, not_followed: str, not
     .None
 }
 /// The tables of the hour that was read last. Once for each `read`. An hour in which nothing was touched and nothing happened is fourteen times `.Same`.
-pub fn Factions.tell(mut factions: Factions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.governance.Afterwards } {
+pub fn Factions.tell(mut factions: Factions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let at = factions.at
     let has_hooks = factions.has_companion_hooks
     let goals_why = factions.why(factions.has_goal_hooks, "faction goals could not be followed in the game", "faction goal identity roster incomplete")

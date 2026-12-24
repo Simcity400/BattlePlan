@@ -78,7 +78,7 @@ test "a game that can't be read refuses each table in the hours in which it is d
         for (hour, is_forced, has_inputs, has_logistics) in [(0i32, false, false, true), (1, false, false, false), (14, false, true, false), (15, true, true, true)] {
             provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
                 let times = collector.timing.TableTimes.new()
-                factories.read(collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced }, mut times)
+                factories.read(collector.projection.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced }, mut times)
             }
             let told = tell(mut factories, hour)
             assert told.factories is .Unavailable(_)
