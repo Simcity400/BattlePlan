@@ -7,9 +7,12 @@
     python tools/boat.py build --release -p w5-reference --bin w5-reference --out OUT
     OUT/w5-reference.exe OUT [PART ..]
 
-Three faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. When a part that is opened is
+Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. When a part that is opened is
 gone at the next hour, the header names it for one more build while the body shows what is above it. The words of a body that has nothing to show keep their size when the widget is zoomed. And while something that fades out lies under
-the pointer the widget is built after every step, which shows all that moves at its goal for one frame; repaired it is built once, as ours is.
+the pointer the widget is built after every step, which shows all that moves at its goal for one frame; repaired it is built once, as ours is. Lanes are built after every
+move of the pointer over them, with the same effect; repaired only when it is on another hour. And what is lit under the pointer fades at the pace
+of other things once the widget is built again, as it stands in a group that is kept. A row that is
+held can be put down where a matrix has become too small to show all of its rows, though it could not be taken there.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -34,10 +37,36 @@ REPAIRED = [
         Self::list(&mut state.clone()).and_then(|list| list.hover.clone())
     }
 
+    fn is_other(model: &Self::Model, layout: &Self::Layout, before: &Self::State, after: &Self::State) -> bool {
+        let _ = (model, layout);
+        before != after
+    }
+
     fn settle(model: &Self::Model,"""),
+    ("widget-core/src/panel.rs", "            intents\n        };\n        if let Some(due) = scroll_due {\n", "            intents\n        };\n        let is_other = F::is_other(model, layout, &self.state, &state);\n        if let Some(due) = scroll_due {\n"),
+    ("widget-core/src/panel.rs", "        if state != self.state {\n            self.state = state;\n            self.dirty = true;\n        }\n        for drill in drills {\n",
+     "        self.dirty |= is_other;\n        self.state = state;\n        for drill in drills {\n"),
+    ("widget-heat/src/lanes/layout.rs", "fn hover_hour(", "pub(super) fn hover_hour("),
+    ("widget-heat/src/lanes/family.rs", "    fn drillable(model: &LanesModel)",
+     """    fn is_other(model: &LanesModel, layout: &LanesLayout, before: &LanesState, after: &LanesState) -> bool {
+        let is_held = |s: &LanesState| s.drag.as_ref().is_some_and(|d| d.moved);
+        before.list != after.list || before.order != after.order || before.legend_open != after.legend_open
+            || (is_held(before) || is_held(after)) && before.drag != after.drag || layout::hover_hour(model, &layout.geo, after) != layout.hover
+    }
+
+    fn drillable(model: &LanesModel)"""),
+    ("widget-heat/src/lanes/marks.rs", "    out.group(Key::of((\"heat-lanes\", \"under\")), l.overlay, |out| under(model, l, state, cx, out));\n", "    under(model, l, state, cx, out);\n"),
+    ("widget-heat/src/matrix/family.rs", "s.drag.take().filter(|d| d.drag.moved) {", "s.drag.take().filter(|d| d.drag.moved && layout.squared.is_none()) {"),
+    ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"under\")), l.overlay, |out| under(model, l, state, &c, cx, out));\n", "    under(model, l, state, &c, cx, out);\n"),
+    ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"over\")), l.overlay, |out| over(model, l, state, &c, cx, out));\n", "    over(model, l, state, &c, cx, out);\n"),
     ("widget-heat/src/matrix/family.rs", "    fn rest(_: &MatrixModel,",
      """    fn hovered(state: &MatrixState) -> Option<MatrixTarget> {
         if state.drill.is_some() { state.parts.list.hover.clone().map(MatrixTarget::Part) } else { state.list.hover.clone() }
+    }
+
+    fn is_other(_: &MatrixModel, _: &MatrixLayout, before: &MatrixState, after: &MatrixState) -> bool {
+        let seen = |s: &MatrixState| MatrixState { drag: s.drag.clone().filter(|d| d.drag.moved), ..s.clone() };
+        seen(before) != seen(after)
     }
 
     fn rest(_: &MatrixModel,"""),

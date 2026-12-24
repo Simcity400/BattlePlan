@@ -3,7 +3,7 @@ namespace widget.lanes
 
 /// Where everything is. `start` and `end`: the hours at both ends of the plot. `values`: the column of readings, and
 /// `now_band` the place of the word above it, if that is not on the axis. `is_stacked`: names stand above their tracks.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Geo {
     body: draw.marks.Rect
     legend: Option<(draw.marks.Rect, widget.core.LegendAt)>
@@ -65,6 +65,11 @@ priv struct PlacedLane {
     readout: Option<ReadoutPlaced> = .None
     spoken: (str, str, str)
     is_lifted: bool = false
+    /// The numbers of its two parts, `made_of` the lane and all of it that is over, and `reach` how far that goes.
+    done_number: u64 = 0u64
+    live_number: u64 = 0u64
+    made_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
+    reach: f32 = 0.0f32
 }
 priv struct AxisWord { x: f32, line: draw.text.Line }
 
@@ -99,6 +104,10 @@ pub struct LanesLayout {
     priv rooms: value.date.SlotWidths
     priv lanes: Vec<str>
     priv is_opened: bool
+    priv spec: LanesSpec
+    priv census: Census
+    /// How many parts have been numbered.
+    priv numbered: u64
     priv is_empty: bool
     /// What is pointed at and walked to.
     priv list: widget.core.ListState
@@ -437,6 +446,54 @@ priv fn motion_of(earlier: Option<LanesLayout>, visible: [PlacedLane], lanes: [s
     level
 }
 
+/// A lane and all of its runs that are over.
+priv fn lane_stamp(lane: Lane) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    feed_text(lane.name, mut d)
+    if lane.art is .Some(art) { draw.marks.Keyed.feed((art.handle.clone(), art.short.clone()), mut d) }
+    d.u8(if lane.is_section { 1 } else { 0 })
+    for run in lane.runs { if run.end is .Some(last) { draw.marks.Keyed.feed((run.start, last), mut d); feed_tile(run.tile, mut d) } }
+    d.stamp()
+}
+priv fn feed_text(text: value.Value<value.Text>, mut d: draw.marks.Digest) {
+    match text {
+        .Known(own) => { d.u8(0); d.text(own.text()) }
+        .Part { value: own, reason, bound } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); d.text(own.text()); d.text(reason.text()) }
+        .Absent { gap, reason } => { d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 }); d.text(reason.text()) }
+    }
+}
+priv fn feed_amount(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
+    match figure {
+        .Known(x) => { d.u8(0); d.text("$x") }
+        .Part { value: x, reason, bound } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); d.text("$x"); d.text(reason.text()) }
+        .Absent { gap, reason } => { d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 }); d.text(reason.text()) }
+    }
+}
+priv fn feed_tile(tile: Tile, mut d: draw.marks.Digest) {
+    match tile {
+        .Level(figure) => { d.u8(0); feed_amount(figure, mut d) }
+        .Category(key) => { d.u8(1); d.text(key) }
+        .Parts(parts) => { d.u8(2); d.u64(parts.len()); for part in parts { d.text(part.0); feed_amount(part.1, mut d) } }
+    }
+}
+/// How far to the right the runs that are over reach, if the playhead did not cut them off.
+priv fn reach_of(lane: Lane, g: Geo) -> f32 {
+    let far: f32 = g.plot.x0
+    for run in lane.runs { if run.end is .Some(last) { far = far.max(geo_x(g, last + 1)) } }
+    far
+}
+/// The numbers of both parts of a lane in the layout before, if they are still made of the same: the second is 0 if only the
+/// first is. `playhead`: where it is now. What eases is only put in its place when it is drawn, and a kept part is not.
+priv fn numbers_before(last: LanesLayout, lane: str, p: PlacedLane, playhead: f32) -> Option<(u64, u64)> {
+    for old in last.visible {
+        if last.lanes[old.at] != lane { continue }
+        if old.made_of != p.made_of || old.height != p.height || old.reach > last.playhead.from || old.reach > playhead { return .None }
+        let look = draw.marks.Digest.new()
+        return .Some((old.done_number, if live_stamp(old, look) == live_stamp(p, look) { old.live_number } else { 0 }))
+    }
+    .None
+}
+
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
 pub fn lay_lanes(given: LanesGiven, state: LanesState, room: widget.core.BodyGiven, move earlier: Option<LanesLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, LanesLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let l = lay_rows(given, state, room, earlier, cx)
@@ -465,8 +522,8 @@ priv fn lay_rows(given: LanesGiven, state: LanesState, room: widget.core.BodyGiv
     let base = shown_order(own, state)
     let tops = tops_of(own, base, g, cx)
     let starts = [tops[i].0 for i in base]
-    let (scroll, window): (f32, f32) = (0.0, 0.0)
-    if true { let track = widget.core.Track.of(starts, g.extent, g.viewport); scroll = track.held(room.list.scroll.at()); window = track.window(scroll) }
+    let scroll = (widget.core.Track.of(starts, g.extent, g.viewport)).held(room.list.scroll.at())
+    let window = (widget.core.Track.of(starts, g.extent, g.viewport)).window(scroll)
     let order = base.clone()
     let held = put_held(mut order, own, state, g.row_height + gap, g.rows_top, scroll)
     if held is .Some(_) { tops = tops_of(own, order, g, cx); starts = [tops[i].0 for i in order] }
@@ -499,7 +556,19 @@ priv fn lay_rows(given: LanesGiven, state: LanesState, room: widget.core.BodyGiv
     }
     if held is .Some(i) { if !shown.contains(i) { shown.push(i) } }
     let visible = [place_lane(given, i, tops[i], readings[i], g, census, dealt, cx) for i in shown]
-    for p in mut visible { p.is_lifted = held == .Some(p.at) }
+    let numbered: u64 = if earlier is .Some(last) { last.numbered } else { 0 }
+    let is_same = if earlier is .Some(last) { last.geo == g && last.census == census && last.spec == own.spec } else { false }
+    for p in mut visible {
+        p.is_lifted = held == .Some(p.at)
+        p.made_of = lane_stamp(own.lanes[p.at])
+        p.reach = reach_of(own.lanes[p.at], g)
+        let before: Option<(u64, u64)> = if is_same && earlier is .Some(last) { numbers_before(last, own.lanes[p.at].key.text, p, playhead) } else { .None }
+        let done: Option<u64> = if before is .Some(kept) { .Some(kept.0) } else { .None }
+        let live: Option<u64> = if before is .Some(kept) { if kept.1 > 0 { .Some(kept.1) } else { .None } } else { .None }
+        p.done_number = done ?? numbered + 1
+        p.live_number = live ?? numbered + 2
+        numbered += 2
+    }
     let lanes = [lane.key.text.clone() for lane in own.lanes]
     let level = motion_of(earlier, visible, lanes, is_opened, draw.marks.Rect.of(g.body.x0, g.rows_top, g.body.x1, g.axis.y0))
     let detail: Option<ScoreDetail> = .None
@@ -507,5 +576,5 @@ priv fn lay_rows(given: LanesGiven, state: LanesState, room: widget.core.BodyGiv
         detail = place_scores(given, g, draw.marks.Rect.of(g.body.x0, g.rows_top + g.extent + gap, g.body.x1, g.axis.y0), cx)
         for p in visible { if p.at == 0 { let y = g.rows_top + p.top - scroll; level.grow = .Some(g.body.with_y(y, y + p.height)) } }
     }
-    LanesLayout { scroll, window, tops, starts, base, order, ramp: census.span.ramp, legend, keys, ticks, grid, chip, now, hover, hover_chip, bridges: bridges_of(own, g, cx), is_empty: visible.is_empty() && own.spec.gaps.is_empty() && own.lanes.is_empty(), visible, detail, level, playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, lanes, is_opened, geo: g, list: room.list.clone() }
+    LanesLayout { scroll, window, tops, starts, base, order, ramp: census.span.ramp, spec: own.spec.clone(), numbered, legend, keys, ticks, grid, chip, now, hover, hover_chip, bridges: bridges_of(own, g, cx), is_empty: visible.is_empty() && own.spec.gaps.is_empty() && own.lanes.is_empty(), visible, detail, level, playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, lanes, is_opened, geo: g, list: room.list.clone(), census }
 }

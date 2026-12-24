@@ -127,7 +127,7 @@ priv fn feed_tiles(tiles: [PlacedTile], mut d: draw.marks.Digest) {
 priv fn done_stamp(p: PlacedLane, look: draw.marks.Digest) -> draw.marks.Stamp {
     let d = look
     draw.marks.Keyed.feed((p.height, p.is_section, p.is_lifted, (p.name_band, p.remove, p.track)), mut d)
-    draw.marks.Keyed.feed((p.name.x, p.name.band, p.name.ink), mut d)
+    draw.marks.Keyed.feed((p.name.x, p.name.band, p.name.ink, p.done_number), mut d)
     widget.family.feed_line(p.name.line, mut d)
     if p.is_section { d.text(p.spoken.0) }
     if p.art is .Some(art) { draw.marks.Keyed.feed((art.0, art.1.handle.clone(), art.1.short.clone()), mut d) }
@@ -143,6 +143,7 @@ priv fn live_stamp(p: PlacedLane, look: draw.marks.Digest) -> draw.marks.Stamp {
     feed_tiles(p.live, mut d)
     d.stamp()
 }
+priv fn numbered(stamp: draw.marks.Stamp, number: u64) -> draw.marks.Stamp { draw.marks.Stamp.of((stamp.bits, number)) }
 priv const UNSCALED: draw.marks.Point = draw.marks.Point { x: 1.0f32, y: 1.0f32 }
 priv fn draw_lane(l: LanesLayout, p: PlacedLane, state: LanesState, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let g = l.geo
@@ -160,7 +161,7 @@ priv fn draw_lane(l: LanesLayout, p: PlacedLane, state: LanesState, look: draw.m
     }
     if p.is_lifted { widget.core.draw_lift_plate(mut out, slot.child("lift"), draw.marks.Rect.of(g.body.x0, 0.0, g.body.x1, p.height), cx) }
     moves.part(mut out, draw.marks.Key.of(("heat-lanes", "done", lane.clone())), done_stamp(p, look)) { out, moves => draw_done(l, p, lane, mut out, mut moves, cx) }
-    moves.part(mut out, draw.marks.Key.of(("heat-lanes", "live", lane.clone())), live_stamp(p, look)) { out, moves => if !p.is_section { draw_live(l, p, lane, mut out, mut moves, cx) } }
+    moves.part(mut out, draw.marks.Key.of(("heat-lanes", "live", lane.clone())), numbered(live_stamp(p, look), p.live_number)) { out, moves => if !p.is_section { draw_live(l, p, lane, mut out, mut moves, cx) } }
 }
 priv fn lane_key(lane: str, part: str) -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", lane.clone(), part.clone())) }
 priv fn draw_done(l: LanesLayout, p: PlacedLane, lane: str, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
