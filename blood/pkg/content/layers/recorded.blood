@@ -329,7 +329,7 @@ priv fn portable_of(bytes: [u8]) -> [u8; 32] fails { content.Failure } {
 priv fn follow(mut layers: Vec<Layer>, loaded: Loaded, mut lines: Vec<str>) fails { content.Failure } {
     for role in [LayerRole.Dlc, LayerRole.Mod] {
         let is_dlc = role == .Dlc
-        let order: Vec<str> = if is_dlc { loaded.order.dlc.clone() } else { loaded.order.mods.clone() }
+        let order: view Vec<str> = if is_dlc { loaded.order.dlc } else { loaded.order.mods }
         if order.len() == 0 { continue }
         let slots: Vec<u64> = []
         for at in 0..layers.len() { if layers[at].role == role { slots.push(at) } }
