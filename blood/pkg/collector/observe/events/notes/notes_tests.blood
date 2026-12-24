@@ -1,0 +1,51 @@
+namespace collector.observe.events.notes
+
+/// A text of the game at 0x1000 whose bytes lie at 0x2000, `there` of them readable.
+priv fn text_of(length: u64, there: u64) -> engine.memory.Image {
+    let head = std.bytes.Bytes.new()
+    head.push_u64_le(0x2000)
+    head.push_u64_le(0)
+    head.push_u64_le(length)
+    head.push_u64_le(length + 16)
+    let bytes: Vec<u8> = Vec.from_fn(there) { i => (i * 7).to_u8() | 1 }
+    let stretches: Vec<engine.memory.Stretch> = [engine.memory.Stretch { address: 0x1000, bytes: head.into_vec() }, engine.memory.Stretch { address: 0x2000, bytes }]
+    stretches.push(engine.memory.Stretch { address: 0x2000 + length, bytes: [0] })
+    engine.memory.Image.new(move stretches)
+}
+
+test "a note of any length comes back as it was written, and its pages are all named" {
+    for length in [0u64, 1, 15, 200, 256, 257, 1000, 1024, 5000, 40_000] {
+        let expected: Vec<u8> = Vec.from_fn(length) { i => (i * 7).to_u8() | 1 }
+        provide { engine.memory.Memory.Recorded(text_of(length, length)), collector.memory.Keeping } {
+            let note = Note.new()
+            for i in 0u32..300 { note.word(i) }
+            note.game_text(engine.memory.TextAt.read(0x1000)?)
+            note.long(0x1122_3344_5566_7788)
+            note.maybe_int(.Some(-5))
+            note.maybe_word(.None)
+            note.words("why")
+            let kept = note.close() ?? 0
+            let pages: Vec<u64> = []
+            let written = Written.open(kept, mut pages)
+            for i in 0u32..300 { assert written.word() == i }
+            assert written.text()? == expected
+            assert written.long() == 0x1122_3344_5566_7788 && written.maybe_int() == .Some(-5) && written.maybe_word() == .None && written.words() == "why"
+            assert written.is_over() && pages.len() >= 2 + length / 1024
+            for page in pages { collector.memory.let_go(page) }
+        }
+    }
+}
+
+test "a text that breaks off says why, and what stands behind it is still there" {
+    provide { engine.memory.Memory.Recorded(text_of(900, 300)), collector.memory.Keeping } {
+        let note = Note.new()
+        note.game_text(engine.memory.TextAt.read(0x1000)?)
+        note.refusal("nothing there")
+        note.word(7)
+        let pages: Vec<u64> = []
+        let written = Written.open(note.close() ?? 0, mut pages)
+        assert (try written.text()) is .Err(engine.memory.Refused { why: "string bytes unreadable" })
+        assert (try written.granted()) is .Err(engine.memory.Refused { why: "nothing there" })
+        assert written.word() == 7 && written.is_over()
+    }
+}

@@ -1,0 +1,124 @@
+/// The events of an hour, numbered as the recording numbers them, and the rows that each says by itself. What was delivered comes from comparing totals
+/// (`books.blood`).
+namespace collector.observe.events.market
+
+/// `kind` of a row in the recording.
+const AMENDMENT: u8 = 0
+const SCHEDULE: u8 = 2
+const DELIVERED: u8 = 3
+const LOST: u8 = 4
+const FUEL: u8 = 5
+const REMOVED: u8 = 6
+const REQUEST_CREATED: u8 = 10
+const CONTRACT_CREATED: u8 = 11
+const CONTRACT_REMOVED: u8 = 12
+const CONTRACT_DELIVERED: u8 = 20
+const CONTRACT_PAYMENT: u8 = 21
+const DELIVERY_UNAVAILABLE: u8 = 34
+const REQUEST_TERMS: u8 = 35
+/// In `flags`: worked out from two totals.
+const DERIVED_TOTAL: u8 = 0x80
+
+/// Why the amount of a delivery isn't known (`MarketEventRow.delivery_unavailable_reason`).
+const NOT_READ: u32 = 1
+const NO_BASELINE: u32 = 2
+const NOT_ADMITTED: u32 = 4
+const ERASED: u32 = 5
+
+/// `number` is the first that the event takes; a contract that delivers takes two. What is paid carries the number of its delivery.
+struct Step { root: Root, number: u64, heard: Heard }
+
+/// Numbers events as they come in, over the hours. `deliveries` are the last of each thread and contract, for what is paid in them.
+struct Counter { next: u64, deliveries: Map<uint.U128, (Root, u64)> }
+/// `last` is the highest number of an event in the recording.
+fn Counter.new(last: Option<u64>) -> Counter fails { engine.memory.Refused } {
+    let next: u64 = 0
+    if last is .Some(before) {
+        if before == std.u64.MAX { return refused("market occurrence identity exhausted")? }
+        next = before + 1
+    }
+    Counter { next, deliveries: Map.new() }
+}
+fn Counter.step(mut counter: Counter, thread: u32, root: Root, move heard: Heard) -> Step {
+    let step = Step { root, number: counter.next, heard: move heard }
+    counter.next += step.heard.steps()
+    if step.heard is .Delivery { pointer, .. } { let _ = counter.deliveries.insert(uint.U128.from_halves(thread.to_u64(), pointer), (root, step.number)) }
+    if step.heard is .Paid { pointer, .. } {
+        match counter.deliveries.lookup(uint.U128.from_halves(thread.to_u64(), pointer)) {
+            .Some((of, number)) => {
+                step.root = of
+                step.number = number
+            }
+            .None => step.heard = .Refused("market payment has no native contract scope")
+        }
+    }
+    step
+}
+
+fn event_of(root: Root, number: u64, kind: u8) -> record.tables.domains.economy.MarketEventRow {
+    record.tables.domains.economy.MarketEventRow {
+        id: 0, occurrence: number, hour: root.hour, agreement: root.id, country: root.country, receiver: root.partner, kind, mode: 0, ordinal: 0, variant: 0
+        amount_raw: 0, auxiliary_raw: 0, date: 0, flags: 0, total_raw: 0, lost_total_raw: 0
+    }
+}
+
+/// The rows that say what happened, without any amount that has to be worked out.
+fn Step.push_rows(step: Step, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    match step.heard {
+        .Amended { flags, count, date, daily, share, items } => {
+            let row = event_of(step.root, step.number, AMENDMENT)
+            row.date = date
+            events.push(record.tables.domains.economy.MarketEventRow { amount_raw: daily, auxiliary_raw: share, flags, ordinal: count, ..row })
+            for item in items { events.push(record.tables.domains.economy.MarketEventRow { kind: SCHEDULE, mode: item.mode, ordinal: item.ordinal, variant: item.variant, amount_raw: item.amount_raw, ..row }) }
+        }
+        .AgreementGone => events.push(event_of(step.root, step.number, REMOVED))
+        .Fuel { amount, is_lost } => {
+            let row = event_of(step.root, step.number, FUEL)
+            if is_lost {
+                row.mode = 1
+                row.auxiliary_raw = amount
+            } else { row.amount_raw = amount }
+            events.push(row)
+        }
+        .Created { kind, .. } => events.push(event_of(step.root, step.number, if kind == 0 { REQUEST_CREATED } else { CONTRACT_CREATED }))
+        .RequestGone(items) => {
+            let row = event_of(step.root, step.number, CONTRACT_REMOVED)
+            for i in 0..items.len() { events.push(record.tables.domains.economy.MarketEventRow { kind: REQUEST_TERMS, ordinal: i.to_u32(), variant: items[i].variant, amount_raw: items[i].amount_raw, ..row }) }
+            events.push(row)
+        }
+        .ContractGone { .. } => {
+            let row = event_of(step.root, step.number, CONTRACT_REMOVED)
+            row.flags = 1
+            events.push(row)
+        }
+        .Paid { amount, .. } => {
+            let row = event_of(step.root, step.number, CONTRACT_PAYMENT)
+            row.amount_raw = amount
+            events.push(row)
+        }
+        _ => {}
+    }
+}
+
+/// For each amount that would have to be told and isn't known: a row that says so, and why.
+fn push_missing(event: record.tables.domains.economy.MarketEventRow, is_contract: bool, demand: u8, why: u32, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    let parts: [(bool, u8, u8); 3] = [(false, READ_DELIVERED, DELIVERED), (false, READ_SUNK, LOST), (true, READ_PURCHASE_TOTAL, CONTRACT_DELIVERED)]
+    for (of_contract, bit, kind) in parts {
+        if of_contract == is_contract && demand & bit != 0 { events.push(record.tables.domains.economy.MarketEventRow { kind: DELIVERY_UNAVAILABLE, mode: kind, ordinal: why, ..event }) }
+    }
+}
+/// The events of an hour before which nothing was known: what happened is told, and of each delivery that its amount isn't known.
+fn push_without_books(steps: [Step], mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    for step in steps { step.push_rows(mut events) }
+    for step in steps {
+        let event = event_of(step.root, step.number, 0)
+        match step.heard {
+            .AgreementMarked { demand, .. } => push_missing(event, false, demand, NO_BASELINE, mut events)
+            .Totals { .. } => push_missing(event, false, READ_DELIVERED | READ_SUNK, NO_BASELINE, mut events)
+            .ContractMarked { demand, .. } => push_missing(event, true, demand, NO_BASELINE, mut events)
+            .Delivery { demand, .. } => push_missing(event_of(step.root, step.number + 1, 0), true, demand, NO_BASELINE, mut events)
+            .ContractGone { progress, completed, .. } => if progress != 0 || completed != 0 { push_missing(event, true, READ_PURCHASE_TOTAL, NO_BASELINE, mut events) }
+            _ => {}
+        }
+    }
+}

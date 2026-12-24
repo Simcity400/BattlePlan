@@ -1,0 +1,57 @@
+/// Why the game does what it does on a thread: the hooks around wars, conferences and annexations (K4) say it when they go in, and every
+/// event that is told meanwhile names it. It lies in numbers of the thread, for a hook that asks is on the same one.
+namespace collector.observe.events.feed
+
+/// `within` is the route outside of `route`.
+@derive(Copy, Eq)
+pub struct Inside {
+    pub route: record.tables.domains.events.EventFeedRoute
+    pub within: record.tables.domains.events.EventFeedRoute
+    pub conference: Option<u64>
+    pub ally: Option<engine.events.CountryIdentity>
+    pub reason: Option<u32>
+    pub flags: u8
+}
+pub const Inside.NOTHING: Inside = Inside { route: .None, within: .None, conference: .None, ally: .None, reason: .None, flags: 0 }
+
+pub fn Inside.now() -> Inside needs { collector.slots.Native } {
+    let word = collector.slots.Local.EventFeedCause.load()
+    if word == 0 { return Inside.NOTHING }
+    let ally = collector.slots.Local.EventFeedAlly.load()
+    Inside {
+        route: std.arena.Ordinal.of(word & 0xff)
+        within: std.arena.Ordinal.of(word >> 8 & 0xff)
+        flags: (word >> 16 & 0xff).to_u8()
+        conference: if word >> 24 & 1 != 0 { .Some(collector.slots.Local.EventFeedConference.load()) } else { .None }
+        ally: if word >> 25 & 1 != 0 { .Some(engine.events.CountryIdentity { reference: ally.to_u32(), id: (ally >> 32).to_u32(), instance: collector.slots.Local.EventFeedAllyLife.load().to_u32() }) } else { .None }
+        reason: if word >> 26 & 1 != 0 { .Some((word >> 32).to_u32()) } else { .None }
+    }
+}
+
+/// From now on this thread is inside of it. Whoever goes in keeps what was there before and puts it back when the game's function is over.
+pub fn Inside.go(inside: Inside) needs { collector.slots.Native } {
+    let word = std.arena.Ordinal.index(inside.route) | std.arena.Ordinal.index(inside.within) << 8 | inside.flags.to_u64() << 16
+    if inside.conference is .Some(conference) {
+        word |= 1 << 24
+        collector.slots.Local.EventFeedConference.store(conference)
+    }
+    if inside.ally is .Some(ally) {
+        word |= 1 << 25
+        collector.slots.Local.EventFeedAlly.store(ally.reference.to_u64() | ally.id.to_u64() << 32)
+        collector.slots.Local.EventFeedAllyLife.store(ally.instance.to_u64())
+    }
+    if inside.reason is .Some(reason) { word |= 1 << 26 | reason.to_u64() << 32 }
+    collector.slots.Local.EventFeedCause.store(word)
+}
+/// As an event names it.
+pub fn Inside.cause(inside: Inside) -> record.tables.domains.events.EventFeedCause {
+    record.tables.domains.events.EventFeedCause {
+        route: inside.route, within: inside.within, conference: inside.conference, state: .None
+        ally: if inside.ally is .Some(ally) { .Some(named(ally)) } else { .None }
+        reason: inside.reason, flags: inside.flags
+    }
+}
+fn named(country: engine.events.CountryIdentity) -> record.tables.domains.events.EventFeedCountry {
+    record.tables.domains.events.EventFeedCountry { reference: country.reference, id: country.id, instance: country.instance }
+}
+priv const NO_CAUSE: record.tables.domains.events.EventFeedCause = record.tables.domains.events.EventFeedCause { route: .None, within: .None, conference: .None, state: .None, ally: .None, reason: .None, flags: 0 }

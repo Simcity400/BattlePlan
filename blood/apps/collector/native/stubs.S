@@ -121,9 +121,31 @@ core_pass_\name:
     jmp enter_\name
 .endm
 
+.macro SEEING name
+    .p2align 4
+    .globl core_pass_\name
+core_pass_\name:
+    mov eax, dword ptr [rip + _tls_index]
+    mov r11, qword ptr gs:[0x58]
+    mov r11, [r11 + 8 * rax]
+    lea r11, [r11 + core_seen@SECREL32]
+    .set slot, 0
+    .irp register, r15, r14, r13, r12
+    mov [r11 + slot], \register
+    .set slot, slot + 8
+    .endr
+    mov [r11 + 0x40], rdi
+    mov [r11 + 0x48], rsi
+    mov [r11 + 0x50], rbp
+    mov [r11 + 0x58], rbx
+    mov [r11 + 0x80], rsp
+    jmp enter_\name
+.endm
+
 #define COUNTED(name, ...) PASSING name, HOOK_##name;
 #define COUNTED_CALL(name, ...) PASSING name, HOOK_##name;
 #define PUSH_FRAME(name, ...) PASSING name, HOOK_##name;
+#define CALL_SEEN(name, ...) SEEING name;
 #define INDIRECT(name, family, marks, duty, asks, site, slot, ...) THROUGH_TABLE name, slot;
 #include "lines.h"
 
