@@ -441,6 +441,24 @@ test "no collaboration with the country that wins is 0, and what cannot be trust
     let unproven = surrender_in(world.made.with_32(owner + engine.country.Country.SURRENDER_TARGET.offset, 0), false)?
     assert (unproven.collaboration, unproven.held_core) == (.None, .None)
 }
+test "the key of a modifier counts only when the program's code has it too" {
+    let world = engine.country.World.new(1, 0x1400)
+    put_words(mut world.made, [(9, "surrender_limit")])
+    let table = world.made.alloc(2 * engine.world.ModifierDefinition.STRIDE)
+    let definition = table + engine.world.ModifierDefinition.STRIDE
+    world.made.put_32(definition + engine.world.ModifierDefinition.INDEX.offset, 1)
+    world.made.put_32(definition + engine.world.ModifierDefinition.TOKEN.offset, 9)
+    let header = engine.country.Made.new(0, 16)
+    header.put_list(0, table, 2)
+    world.made.more.push(engine.memory.Stretch { address: engine.world.ModifierDefinition.TABLE_RVA.at, bytes: header.bytes.clone() })
+    provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
+        assert engine.world.ModifierDefinition.keys_by_names_at([std.bytes.of_str("surrender_limit")])?.0 == [.Some(1u32)]
+        // Of a made-up program nobody knows the code.
+        let keys = ModifierKeys.new()
+        assert keys.resolve() == [.None; 3]
+    }
+}
+
 /// What the first country would surrender with. `is_proven` says whether the program was seen to use these numbers.
 priv fn surrender_in(made: engine.country.Made, is_proven: bool) -> SurrenderInputs fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
