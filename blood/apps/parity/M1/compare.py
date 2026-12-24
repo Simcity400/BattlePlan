@@ -1,7 +1,6 @@
 """Compares unit M1 with the Rust app's own code: what the map's load reads and makes, and the camera's arithmetic.
 
-    python blood/apps/parity/M1/reference.py CHECKOUT      lays oracle.rs into a checkout, as the example m1 of viewer-playback
-    python tools/boat.py build --release -p viewer-playback --example m1 --out OUT      (in that checkout)
+    python blood/apps/parity/M1/reference.py CHECKOUT OUT      builds the Rust side
     python blood/apps/parity/M1/compare.py --rust OUT/m1.exe --blood PROGRAM --game GAME --stacks DIR --work DIR [--dxc DLL] [KIND ...]
 
 KIND is `basis:STACK` or `relief:STACK:QUALITY`; STACK is a user folder below --stacks or one that is made below WORK/stacks.
@@ -20,7 +19,7 @@ import subprocess
 import sys
 import time
 
-KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "basis:pow2", "relief:pow2:0"]
+KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "basis:pow2", "relief:pow2:0", "relief:torn:0"]
 CAMERAS = 4000
 
 
@@ -64,8 +63,6 @@ def odd_stack(work, stacks, game):
         return
     mod = work / "mods/odd"
     (mod / "map/terrain").mkdir(parents=True)
-    terrain = game / "map/terrain"
-    dds = (terrain / "lean1.dds").read_bytes()
     draw = random.Random(7)
 
     def picture(name, width, height, fourcc, block, mips=1, faces=1, masks=None):
@@ -93,7 +90,7 @@ def odd_stack(work, stacks, game):
     picture("ice_diffuse.dds", 5, 9, None, 2, 1, masks=(0xF800, 0x7E0, 0x1F, 0))
     picture("snow_normal_rgb_diffuse_a.dds", 17, 3, None, 2, 1, masks=(0x7C00, 0x3E0, 0x1F, 0x8000))
     picture("fow_rgb_waterspec_a.dds", 6, 6, None, 4, 3, masks=(0xFF0000, 0xFF00, 0xFF, 0xFF000000))
-    (mod / "map/terrain/naval_dominance_fx.dds").write_bytes(dds[:100])
+    picture("naval_dominance_fx.dds", 11, 6, b"DXT5", 16, 3)
     header = game / "gfx/FX/defines_hlsl_dx11.fxh"
     if header.is_file():
         (mod / "gfx/FX").mkdir(parents=True)
@@ -102,12 +99,26 @@ def odd_stack(work, stacks, game):
     regions = sorted((game / "map/strategicregions").glob("*.txt"))[3]
     (mod / "map/strategicregions").mkdir()
     (mod / "map/strategicregions" / regions.name).write_bytes(regions.read_bytes().replace(b"provinces", b"provinces", 1) + b"\nstrategic_region = { id = 1 name = \"twice\" provinces = { 1 2 3 } }\n")
-    shutil.copytree(stacks / "vanilla", user)
-    (user / "mod").mkdir(exist_ok=True)
-    (user / "mod/odd.mod").write_text(f'name="Odd"\npath="{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
-    (user / "dlc_load.json").write_text('{"enabled_mods":["mod/odd.mod"],"disabled_dlcs":[]}', encoding="utf-8")
+    with_mod(user, stacks, mod)
     settings = (stacks / "vanilla/settings.txt").read_text(encoding="utf-8")
     (user / "settings.txt").write_text(re.sub(r"(?m)^camera_tilt=.*\n", "", settings) + "\ncamera_tilt=37.25\n", encoding="utf-8")
+
+
+def with_mod(user, stacks, mod):
+    """The plain game's user folder with one mod switched on."""
+    shutil.copytree(stacks / "vanilla", user)
+    (user / "mod").mkdir(exist_ok=True)
+    (user / f"mod/{mod.name}.mod").write_text(f'name="{mod.name}"\npath="{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
+    (user / "dlc_load.json").write_text(f'{{"enabled_mods":["mod/{mod.name}.mod"],"disabled_dlcs":[]}}', encoding="utf-8")
+
+
+def torn_stack(work, stacks, game):
+    """A mod with a picture that ends in its head: both sides refuse the map in the same words."""
+    if not (work / "stacks/torn").exists():
+        mod = work / "mods/torn"
+        (mod / "map/terrain").mkdir(parents=True)
+        (mod / "map/terrain/naval_dominance_fx.dds").write_bytes((game / "map/terrain/lean1.dds").read_bytes()[:100])
+        with_mod(work / "stacks/torn", stacks, mod)
 
 
 def pow2_stack(work, stacks):
@@ -153,6 +164,7 @@ def main():
     if not (args.work / "cases.bin").is_file():
         cases(args.work / "cases.bin")
     odd_stack(args.work, args.stacks, args.game)
+    torn_stack(args.work, args.stacks, args.game)
     pow2_stack(args.work, args.stacks)
     rust_id = hashlib.sha256(args.rust.read_bytes()).hexdigest()[:16]
     bad = total = count = 0
