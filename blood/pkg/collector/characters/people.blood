@@ -116,6 +116,8 @@ struct People {
     has_twin_leaders: bool
     /// Slots with something due, in no order and some perhaps twice.
     waiting: Vec<u32>
+    /// Slots of which nothing is due but what is read at noon, some perhaps twice. The game touches every commander at midnight, so these are many, and no hour before noon looks at them.
+    for_noon: Vec<u32>
     /// Goes up when what was read at a noon doesn't count any more: whoever is read next brings the experience he has then.
     noon: u32
     ledgers: Ledgers
@@ -124,7 +126,7 @@ struct People {
 fn People.new(wanted: u32) -> People {
     People {
         wanted, all: [], kept: [], free: [], order: [], operatives: [], historical: 0, is_known: false, counts: 0, by_pointer: Map.new(), by_id: Map.new(), by_unit: Map.new(), by_leader: Map.new()
-        has_twins: false, has_twin_leaders: false, waiting: [], noon: 1, ledgers: Ledgers.new()
+        has_twins: false, has_twin_leaders: false, waiting: [], for_noon: [], noon: 1, ledgers: Ledgers.new()
     }
 }
 
@@ -133,7 +135,7 @@ fn People.want(mut people: People, slot: u32, bits: u32) {
     let at = slot.to_u64()
     let more = bits & people.wanted
     if more == 0 { return }
-    if people.all[at].due == 0 { people.waiting.push(slot) }
+    if (people.all[at].due & ~NOON) == 0 { people.waiting.push(slot) }
     people.all[at].due |= more
 }
 /// Has them read of everybody to whom they apply.

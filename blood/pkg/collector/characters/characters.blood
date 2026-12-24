@@ -28,7 +28,8 @@
 /// | CharacterPortraits | the hooks of `portraits`, list by list |
 ///
 /// **A commander's experience is that of noon.** Rust reads it once a day with the traits that he is learning (`COMMANDER_PROGRESS_HOUR`), and at once for one it hasn't seen. Until the next noon it tells
-/// that number, also in a row that is told again for another reason. The recording says so, and so must this.
+/// that number, also in a row that is told again for another reason. The recording says so, and so must this. After an hour in which commanders couldn't be told, all of them are read again
+/// and bring the experience they have then, as in Rust.
 ///
 /// **What it costs.** An hour in which nobody was touched asks the watches and makes no row: it reads nothing of any character, but for the operatives without an object. Otherwise it reads those
 /// who were touched, and all roles (76 bytes a character, in one guarded pass) only when `CHARACTER_ROSTER` or `ROLE_CENSUS` moved. Noon reads the commanders again that were touched since the noon before.
@@ -225,6 +226,10 @@ priv fn People.ask_of(mut people: People, watch: collector.timing.Watch, since: 
 
 /// Lays out what is to be read now. What a commander learns waits for noon, and portraits for their hooks.
 priv fn People.errands(mut people: People, game: u64, is_noon: bool, has_portrait_hooks: bool) -> Vec<Errand> {
+    if is_noon {
+        let more = std.mem.take(mut people.for_noon)
+        people.waiting.append_move(move more)
+    }
     people.waiting.sort()
     people.waiting.dedup()
     let errands: Vec<Errand> = []
@@ -281,11 +286,13 @@ pub fn Characters.tell(mut characters: Characters, stretch: collector.projection
         character_portraits: move portraits
     }
 }
-/// Forgets whoever has nothing due any more.
+/// Forgets whoever has nothing due any more, and puts aside those who wait for noon alone.
 priv fn People.wait_no_more(mut people: People) {
     let waiting = std.mem.take(mut people.waiting)
-    waiting.retain { slot => people.all[slot.to_u64()].due != 0 }
-    people.waiting = move waiting
+    for slot in waiting {
+        let due = people.all[slot.to_u64()].due
+        if (due & ~NOON) != 0 { people.waiting.push(slot) } else if due != 0 { people.for_noon.push(slot) }
+    }
 }
 
 /// In place of `walk` and `tell` in an hour in which nobody could read. The tables that were due are told whole the next time. What was read before still stands.
