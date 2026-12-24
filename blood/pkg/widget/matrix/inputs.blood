@@ -8,7 +8,9 @@ pub struct Rows { pub given: view Given, pub laid: view Layout }
 pub fn Rows.target(rows: Rows, key: draw.marks.Key) -> Option<Target> { target_at(rows.given.now, rows.laid, key) }
 priv fn target_at(own: Matrix, l: Layout, key: draw.marks.Key) -> Option<Target> {
     if l.cell is .Some(open) { return if open.laid.piece(key) is .Some(piece) { .Some(.Part(piece)) } else { .None } }
-    for hit in l.keys.hits { if named_place(5, hit.id) == key { return .Some(.Legend(hit.id.clone())) } }
+    // An entry of the legend is known also while there is no room for it.
+    if named_place(5, widget.core.MORE_ID) == key { return .Some(.Legend(widget.core.MORE_ID.clone())) }
+    for category in own.spec.categories { if named_place(5, category.key) == key { return .Some(.Legend(category.key.clone())) } }
     // The cells that are seen come first: the pointer is on one of them.
     for p in l.visible {
         let row = cells_digest(own.rows[p.at].key)
