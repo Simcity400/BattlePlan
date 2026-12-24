@@ -12,7 +12,8 @@ COMPARED WITH RUST'S CODE, both programs on Boat (Wine 9), python3 compare.py RU
      5905153 values: Rust touched and read, Blood touched and read; 5640688: both carried; 79454: Rust read again though nothing touched it, Blood carried
   --spreads 400                               400 lines of spreads. Places that differ: 0
 ROWS are 17 tables as R1's Rust program wrote them from real recordings. "27 tables" are those in the ways of telling that suit them.
-In about a third of the hours of 14 of the 27 ours tells less than Rust. The recording holds the same after each. It was not looked into why Rust tells more there.
+In about a third of the hours of 11 of the 27 the two tell it in other words, and the recording holds the same after each: where a row comes or goes, Rust tells some tables
+whole and ours tells that row; told by owners, keys or ranges, ours counts the rows that are gone, and says "same" where Rust says that nothing changed in what was read.
 
 PLAYED IN Z4'S TEST GAME, on this computer, DLLs built on Boat
   python blood/parity/K1/run.py play HOST DLL OUT      86 scenarios: 1157 PASS, 0 FAIL      (the reader carries by two watches and takes names as kept texts)
@@ -22,7 +23,7 @@ PLAYED IN Z4'S TEST GAME, on this computer, DLLs built on Boat
   played), the variants generic, scrubbed and guarded of the scenarios, the stand-in for the game's script, and today's command line on our files
 
 WRONG VALUES, each in a program of its own
-  found by the comparison (18): timing: touches of some objects forgotten, a touch of the coming look ignored, touches lost when room is made, a wrong rank of a
+  found by the comparison (17): timing: touches of some objects forgotten, a touch of the coming look ignored, touches lost when room is made, a wrong rank of a
     percentile. projection: a changed text not seen, a gone row not told, columns called kept that changed, something carried over a gap, a doubled key, joined
     ranges cut short, gone keys kept, a first hour refused, a torn count believed. raw: the rest of an array behind a missing page lost, a fault not noted, the places of an added
     log (it doesn't end), an index that lacks lines
