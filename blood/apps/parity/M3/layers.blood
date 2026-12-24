@@ -1,0 +1,387 @@
+/// Holds what the layers of a view kept to what they would be if they were built from nothing. The layers are made-up ones that ask in
+/// every way a layer can ask, and the view is used in every way a map uses it.
+namespace parity_m3
+
+/// What a layer does every time it is built.
+priv struct Habit {
+    layer: map.layers.run.Layer
+    columns: Vec<record.file.Column>
+    asks_hour: bool
+    asks_day: bool
+    asks_moment: bool
+    reached: Vec<i64>
+    readings: Vec<record.tables.Table>
+    asks_camera: bool
+    asks_ground: bool
+    /// The parts of the options, by their place in `ask_for`.
+    choices: Vec<u64>
+    /// Goes on without a table that is refused.
+    is_lenient: bool
+}
+
+priv const CHOICES: u64 = 9
+
+/// A recording in the state in which it is shown, and the view of it.
+priv struct Stage {
+    history: map.hour.History
+    pair: map.hour.Pair
+    chosen: map.hour.Chosen
+    lines: Vec<record.hour.Line>
+    is_joined: bool
+}
+
+priv struct Met {
+    turns: u64
+    built: u64
+    kept: u64
+    refused: u64
+    gaps: u64
+    joined: u64
+    grown: u64
+    adopted: u64
+    changed: u64
+    wrong: Vec<str>
+}
+
+/// The answer to a question about one part of the options.
+priv fn ask_for(given: map.layers.run.LayerGiven, choice: u64) -> u64 {
+    match choice {
+        0 => hash_bytes(given.mode().token())
+        1 => if given.country() is .Tag(tag) { hash_bytes(tag) } else { 2 }
+        2 => if given.fog() { 1 } else { 2 }
+        3 => if given.graphics().trees { 1 } else { 2 }
+        4 => if given.sound() { 1 } else { 2 }
+        5 => given.audio().ambient.to_i64().to_u64()
+        6 => if given.overlay().labels { 1 } else { 2 }
+        7 => if given.player_counters() { 1 } else { 2 }
+        _ => (given.selected() ?? 0).to_u64()
+    }
+}
+
+priv fn change_option(mut options: map.layers.run.MapOptions, choice: u64, value: u64) {
+    match choice {
+        0 => { options.mode = map.modes.MapMode.parse(if value % 3 == 0 { "default" } else if value % 3 == 1 { "terrain" } else { "scripted:one" }) ?? .Stock(.Default) }
+        1 => { options.country = if value % 3 == 0 { .Recorded } else { .Tag(if value % 3 == 1 { "SPR" } else { "ENG" }) } }
+        2 => { options.fog = value % 2 == 0 }
+        3 => { options.graphics.trees = value % 2 == 0 }
+        4 => { options.sound = value % 2 == 0 }
+        5 => { options.audio.ambient = (value % 3).to_f32() }
+        6 => { options.overlay.labels = value % 2 == 0 }
+        7 => { options.player_counters = value % 2 == 0 }
+        _ => { options.selected = if value % 3 == 0 { .None } else { .Some((value % 3).to_u32()) } }
+    }
+}
+
+/// Everything that the layer can see of its hour in one number, which `made` gets for it.
+priv fn Habit.build(habit: Habit, given: map.layers.run.LayerGiven, mut made: Vec<u64>) fails { map.hour.Withheld } {
+    let digest = chained(1, habit.layer.index())
+    for needed in habit.layer.after() {
+        let .Some(one) = needed else { continue }
+        match one {
+            .Viewer => { let _ = given.viewer()? }
+            .Vision => { let _ = given.vision()? }
+            .Naval => { let _ = given.naval()? }
+            .Engagements => { let _ = given.engagements()? }
+            .Relations => { let _ = given.relations()? }
+            .Rails => { let _ = given.rails()? }
+            _ => fail map.hour.Withheld { why: "nobody asks for the ${one.name()} layer yet" }
+        }
+        digest = chained(digest, made[one.index()])
+    }
+    if habit.asks_hour { digest = chained(digest, (given.hour.hour() ?? 0).to_i64().to_u64()) }
+    if habit.asks_day { digest = chained(digest, (given.hour.day() ?? 0).to_i64().to_u64()) }
+    if habit.asks_moment && given.hour.moment() is .Some(moment) { digest = chained(chained(digest, moment.at.run.to_u64()), moment.at.hour.to_i64().to_u64()) }
+    for at in habit.reached { digest = chained(digest, if given.hour.reached(at) { 1u64 } else { 2u64 }) }
+    for table in habit.readings {
+        let told = try given.hour.last_read(table)
+        digest = match told {
+            .Ok(last) => chained(digest, if last is .Some(hour) { hour.to_i64().to_u64() } else { 3 })
+            .Err(why) => chained(digest, hash_bytes(why.why))
+        }
+    }
+    if habit.asks_camera { digest = chained(digest, given.camera().height.to_i64().to_u64()) }
+    if habit.asks_ground { digest = chained(digest, given.ground().west.to_i64().to_u64()) }
+    for choice in habit.choices { digest = chained(digest, ask_for(given, choice)) }
+    let room: Vec<u8> = []
+    for column in habit.columns {
+        let told = try cells_told(given.hour, column, mut room)
+        match told {
+            .Ok(cells) => { digest = chained(digest, cells) }
+            .Err(why) => {
+                if !habit.is_lenient { fail why }
+                digest = chained(digest, hash_bytes(why.why))
+            }
+        }
+    }
+    made[habit.layer.index()] = digest
+}
+
+/// Every row of a table that is there, with its cell in the column.
+priv fn cells_told(hour: map.hour.Hour, column: record.file.Column, mut room: Vec<u8>) -> u64 fails { map.hour.Withheld } {
+    let table = hour.table_of(column.table)?
+    let cells = table.cells(column)?
+    let texts = map.hour.Bytes.of(cells)
+    let digest = chained(3, table.missing.to_u64())
+    for row in 0..table.count {
+        if !table.holds(row) { continue }
+        // Its number as well: a layer may have that in its result, and it must not outlive it.
+        digest = chained(chained(chained(digest, row), table.key(row).high), table.key(row).low)
+        digest = if cells.value(row) is .Some(number) { chained(digest, number.to_u64()) } else { chained(digest, cells.reason(row).to_u64() ^ 77) }
+        if texts.value(row, mut room) is .Some(bytes) { digest = chained(digest, hash_bytes(bytes)) }
+    }
+    digest
+}
+
+/// A layer of every wave, and all whose result another one reads.
+priv const MANY: [map.layers.run.Layer; 14] = [.Viewer, .Political, .Vision, .Radar, .Weather, .Snow, .Strikes, .Intel, .Naval, .Engagements, .Relations, .Counters, .Rails, .Trains]
+
+priv fn habits_of(columns: [record.file.Column], tables: [record.tables.Table], first: i32, last: i32, mut random: Random) -> Vec<Habit> {
+    let habits: Vec<Habit> = []
+    for layer in MANY {
+        let mine: Vec<record.file.Column> = []
+        for _ in 0..random.below(4) {
+            let column = columns[random.below(columns.len())]
+            if !mine.contains(column) { mine.push(column) }
+        }
+        let reached: Vec<i64> = [first.to_i64() + random.below((last.to_i64() - first.to_i64() + 1).to_u64()).to_i64() for _ in 0..random.below(3)]
+        let readings: Vec<record.tables.Table> = if random.below(3) == 0 { [tables[random.below(tables.len())] for _ in 0..1 + random.below(3)] } else { [] }
+        let choices: Vec<u64> = [random.below(CHOICES) for _ in 0..random.below(3)]
+        habits.push(Habit {
+            layer, columns: mine, asks_hour: random.below(9) == 0, asks_day: random.below(5) == 0, asks_moment: random.below(12) == 0, reached, readings
+            asks_camera: random.below(6) == 0, asks_ground: random.below(6) == 0, choices, is_lenient: random.below(2) == 0
+        })
+    }
+    habits
+}
+
+/// The layers of some habits, with those that they need. `keeps` is out of three.
+priv fn set_from(habits: [Habit], keeps: u64, mut random: Random) -> map.layers.run.LayerSet {
+    let wanted = [random.below(3) < keeps for _ in habits]
+    for _ in 0..map.layers.run.WAVES {
+        for at in 0..habits.len() {
+            if !wanted[at] { continue }
+            for needed in habits[at].layer.after() { if needed is .Some(before) { for other in 0..habits.len() { if habits[other].layer == before { wanted[other] = true } } } }
+        }
+    }
+    let set = map.layers.run.LayerSet { layers: [], reads: [], refused: [] }
+    for at in 0..habits.len() {
+        if !wanted[at] { continue }
+        let reads = map.hour.Wanted.nothing()
+        for column in habits[at].columns { reads.add(column) }
+        set.layers.push(habits[at].layer)
+        set.reads.push(reads)
+        set.refused.push(.None)
+    }
+    set
+}
+
+/// Some columns of all tables that the runs of the recordings have, a log's among them.
+priv fn some_columns(tables: [map.hour.Wanted], logs: [map.hour.Wanted], most: u64, mut random: Random) -> Vec<record.file.Column> {
+    let picked: Vec<record.file.Column> = []
+    for i in 0..most {
+        let from = if i % 6 == 0 && !logs.is_empty() { logs[random.below(logs.len())].tables[0].clone() } else { tables[random.below(tables.len())].tables[0].clone() }
+        if from.fields.is_empty() { continue }
+        let one = record.file.Column { table: from.table, field: from.fields[random.below(from.fields.len())] }
+        if !picked.contains(one) { picked.push(one) }
+    }
+    picked
+}
+
+/// With every run it has, or as somebody who watches it being written opens it.
+priv fn opened(path: str, grows: bool, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    if grows { return record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failed { message: refused.text() } } }
+    record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+}
+
+fn lines_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> Vec<record.hour.Line> needs { record.file.Reading } fails { Failed } {
+    let histories = record.hour.Histories.of(on, mut unpacker)
+    let lines: Vec<record.hour.Line> = []
+    for branch in histories.branches([]) {
+        let line = histories.line(branch.id, []) catch { refused => fail Failed { message: refused.text() } }
+        if !line.stretches.is_empty() { lines.push(line) }
+    }
+    if lines.is_empty() { fail Failed { message: "the recording has no history" } }
+    lines
+}
+
+/// Half of the columns are held from the start. The others are read from the file until they join.
+priv fn Stage.of(on: record.file.Recording, columns: [record.file.Column], wanted: map.hour.Wanted, mut unpacker: record.file.Unpacker) -> Stage needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let (far, every) = (map.hour.Wanted.nothing(), map.hour.Wanted.nothing())
+    for at in 0..columns.len() {
+        every.add(columns[at])
+        if at % 2 == 0 { far.add(columns[at]) }
+    }
+    let history = map.hour.History.fill(on, far, every, map.hour.FAR_SHARE)
+    let pair = map.hour.Pair.of(history, wanted)
+    let chosen = pair.shown.choose(wanted)
+    Stage { history: move history, pair: move pair, chosen: move chosen, lines: lines_of(on, mut unpacker)?, is_joined: false }
+}
+
+/// What was left to the file joins the history.
+priv fn Stage.hold_all(mut stage: Stage, on: record.file.Recording, columns: [record.file.Column]) needs { record.file.Reading, std.tasks.Tasks } {
+    let every = map.hour.Wanted.nothing()
+    for column in columns { every.add(column) }
+    let beside = stage.history.beside(on, every, map.hour.NEAR_SHARE)
+    stage.is_joined = stage.history.join(beside)
+}
+
+priv fn Stage.go(mut stage: Stage, on: record.file.Recording, line: record.hour.Line, hour: i32) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
+    stage.pair.go(on, stage.history, map.hour.Near.nothing(), line, hour, stage.chosen)?
+}
+
+/// `other` is a second recording that takes the first one's place now and then, or nothing. `commits` are the lengths that the file had
+/// while it was written: with them it grows while it is shown, so it must be a copy of our own.
+fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> std.bytes.Bytes needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let random = Random { state: seed }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let whole: Vec<u8> = if commits.is_empty() { Vec<u8>.new() } else { std.sys.Fs.read(path) catch { _ => fail Failed { message: "$path cannot be read" } } }
+    let at_commit = commits.len() / 3
+    if !commits.is_empty() { grow_to(path, whole, commits[at_commit])? }
+    let one = opened(path, !commits.is_empty(), mut unpacker)?
+    defer one.close()
+    let two = opened(if other.is_empty() { path } else { other }, !commits.is_empty(), mut unpacker)?
+    defer two.close()
+    one.hold_epochs()
+    two.hold_epochs()
+    let (states, every) = (every_table(one, false), every_table(one, true))
+    states.append_move(every_table(two, false))
+    every.append_move(every_table(two, true))
+    let logs: Vec<map.hour.Wanted> = [table.clone() for table in every if !states.any({ state => state.tables[0].table == table.tables[0].table })]
+    let columns = some_columns(states, logs, 30, mut random)
+    let tables: Vec<record.tables.Table> = []
+    for table in states { if table.tables[0].table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { tables.push(known) } }
+    let habits = habits_of(columns, tables, one.runs[0].directory.first, one.runs[one.runs.len() - 1].directory.through, mut random)
+    let set = set_from(habits, 3, mut random)
+    let wanted = set.wanted(.Every)
+    let stages: Vec<Stage> = [Stage.of(one, columns, wanted, mut unpacker)?, Stage.of(two, columns, wanted, mut unpacker)?]
+    let at: u64 = 0
+    let layers = map.layers.run.Layers.nothing()
+    layers.adopt(set, stages[at].pair.shown)
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let camera = map.layers.run.Heights { height: 100.0f32, target: .None }
+    let ground = map.layers.run.Ground { west: 0.0f32, east: 9.0f32, south: 0.0f32, north: 1.0f32 }
+    let world = map.world.World {}
+    let made: Vec<u64> = Vec.filled(64, 0u64)
+    let met = Met { turns: 0, built: 0, kept: 0, refused: 0, gaps: 0, joined: 0, grown: 0, adopted: 0, changed: 0, wrong: [] }
+    let hour = one.runs[0].directory.through
+    for step in 0..steps {
+        let what = random.below(26)
+        match what {
+            0 => { camera.height = (100 + random.below(3)).to_f32() }
+            1 => { ground.west = random.below(3).to_f32() }
+            2 | 3 | 4 | 5 => {
+                change_option(mut options, random.below(CHOICES), random.below(6))
+                met.changed += 1
+            }
+            6 | 7 => {
+                // The camera went up or down, or another mode was chosen: the view is made anew for other layers.
+                set = set_from(habits, 2, mut random)
+                wanted = set.wanted(.Every)
+                for stage in mut stages {
+                    stage.pair = map.hour.Pair.of(stage.history, wanted)
+                    stage.chosen = stage.pair.shown.choose(wanted)
+                }
+                layers.adopt(set, stages[at].pair.shown)
+                met.adopted += 1
+            }
+            8 => if !stages[at].is_joined && step > steps / 3 {
+                if at == 0 { stages[at].hold_all(one, columns) } else { stages[at].hold_all(two, columns) }
+                if !stages[at].is_joined { fail Failed { message: "step $step: the join was refused" } }
+                met.joined += 1
+            }
+            9 | 10 | 11 => if !commits.is_empty() && at_commit + 1 < commits.len() {
+                at_commit = std.num.min(at_commit + 1 + random.below(6), commits.len() - 1)
+                grow_to(path, whole, commits[at_commit])?
+                let found = one.newer(mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+                if move found is .Some(newer) {
+                    let old = std.mem.replace(mut one, newer)
+                    old.close()
+                    let news = stages[0].history.follow(one)
+                    if !stages[0].history.take(news) { fail Failed { message: "step $step: the news did not fit" } }
+                    stages[0].lines = lines_of(one, mut unpacker)?
+                    met.grown += 1
+                }
+            }
+            12 => if !other.is_empty() {
+                at = 1 - at
+                layers.adopt(set, stages[at].pair.shown)
+            }
+            _ => ()
+        }
+        let line = stages[at].lines[random.below(stages[at].lines.len())].clone()
+        let (first, last) = (line.stretches[0].first.to_i64(), line.through().to_i64())
+        let reach: i64 = match random.below(4) {
+            0 => last - first + 3
+            1 => 200
+            2 => 12
+            _ => 1
+        }
+        hour = std.num.clamp(hour.to_i64() + random.below((2 * reach + 1).to_u64()).to_i64() - reach, first, last).to_i32()
+        // Often where one run ends and the next begins, or the same hour of another run.
+        if step % 5 == 0 {
+            let stretch = line.stretches[random.below(line.stretches.len())]
+            hour = std.num.clamp((if random.below(2) == 0 { stretch.first } else { stretch.last }).to_i64() + random.below(3).to_i64() - 1, first, last).to_i32()
+        }
+        let gone = if at == 0 { try stages[at].go(one, line, hour) } else { try stages[at].go(two, line, hour) }
+        if gone is .Err(_) { continue }
+        met.turns += 1
+        if stages[at].pair.shown.moment() is .None { met.gaps += 1 }
+        let scene = map.layers.run.Scene { hour: stages[at].pair.shown.look(stages[at].history), world, options, camera, ground }
+        let before = versions_of(layers, set)
+        let parts: Vec<map.layers.run.Part> = match random.below(4) {
+            0 => [.Front, .Beside]
+            // The second half first: what it needs of the first is not there yet, and then it is.
+            1 => [.Beside, .Front, .Beside]
+            _ => [.Every]
+        }
+        for part in parts { layers.build_with(scene, part) { given => build_one(habits, given, mut made) } }
+        met.count(before, versions_of(layers, set))
+        let anew = map.layers.run.Layers.nothing()
+        anew.adopt(set, stages[at].pair.shown)
+        let right: Vec<u64> = Vec.filled(64, 0u64)
+        anew.build_with(scene, .Every) { given => build_one(habits, given, mut right) }
+        for layer in set.layers {
+            let (.Some(held), .Some(fresh)) = (layers.slot(layer), anew.slot(layer)) else {
+                met.wrong.push("step $step hour $hour: the ${layer.name()} layer is gone")
+                continue
+            }
+            let (why, should) = (if held.fault is .Some(fault) { fault.why.clone() } else { "" }, if fresh.fault is .Some(fault) { fault.why.clone() } else { "" })
+            if !should.is_empty() { met.refused += 1 }
+            if why != should { met.wrong.push("step $step hour $hour after $what: the ${layer.name()} layer says '$why' and not '$should'") } else if should.is_empty() && made[layer.index()] != right[layer.index()] {
+                met.wrong.push("step $step hour $hour after $what: the ${layer.name()} layer kept a result that is not the one of this hour")
+            }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("${met.turns} turns, ${met.built} built, ${met.kept} kept, ${met.refused} refused; ${met.gaps} gaps, ${met.joined} joins, ${met.grown} times grown, ${met.adopted} other sets, ${met.changed} other options; ${met.wrong.len()} wrong\n")
+    for i in 0..std.num.min(met.wrong.len(), 40) { out.push_str("${met.wrong[i]}\n") }
+    if !met.wrong.is_empty() { fail Failed { message: out.to_str() ?? "wrong" } }
+    out
+}
+
+priv fn build_one(habits: [Habit], given: map.layers.run.LayerGiven, mut made: Vec<u64>) -> Result<(), map.hour.Withheld> {
+    let .Some(at) = habits.find_index({ habit => habit.layer == given.layer }) else { return .Err(map.hour.Withheld { why: "nobody knows this layer" }) }
+    try habits[at].build(given, mut made)
+}
+
+priv fn versions_of(layers: map.layers.run.Layers, set: map.layers.run.LayerSet) -> Vec<u64> { [if layers.slot(layer) is .Some(slot) { slot.version } else { 0 } for layer in set.layers] }
+
+priv fn Met.count(mut met: Met, before: [u64], after: [u64]) {
+    for at in 0..after.len() { if after[at] == before[at] { met.kept += 1 } else { met.built += after[at] - before[at] } }
+}
+
+/// Puts the first `length` bytes of the recording where the view reads it.
+priv fn grow_to(path: str, whole: [u8], length: u64) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.write(path, whole[0..length].to_vec()) catch { _ => fail Failed { message: "$path cannot be written" } } }
+
+/// The numbers of a file, one in each line.
+fn read_numbers(path: str) -> Vec<u64> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let numbers: Vec<u64> = []
+    for line in text.split("\n") { if !line.is_empty() { numbers.push(number(line)?) } }
+    numbers
+}
