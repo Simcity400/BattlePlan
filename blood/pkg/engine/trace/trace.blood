@@ -2,6 +2,8 @@
 ///
 /// File, little-endian: `MAGIC` u64, base of the game's program u64, then blocks: raw length u32, packed
 /// length u32, zstd. A block with both lengths 0 ends the file; without it the file is cut.
+/// A new kind of step that changes what is known needs a new `MAGIC`, here and in the Rust tool. A player from
+/// before it that takes the step for a place reads wrong bytes from there on, and no error says so.
 /// A block holds whole steps. Step: number u64, kind u32, what u32, thread u32, hour i32, body length u32,
 /// spans u32, refused u32, payload length u32; the body; for each span the gap to the end of the one before
 /// it u64; for each its length u32; for each refused read its address u64; for each its length u32; the
@@ -58,7 +60,7 @@ pub enum Kind {
     Late
 }
 
-priv fn kind_of(word: u32) -> Kind fails { Halt } {
+priv fn kind_of(word: u32, can_be_late: bool) -> Kind fails { Halt } {
     match word {
         1 => .Module
         2 => .Site
@@ -74,7 +76,7 @@ priv fn kind_of(word: u32) -> Kind fails { Halt } {
         100 => .More
         101 => .Loose
         102 => .Sites
-        103 => .Late
+        103 if can_be_late => .Late
         _ => fail .Damaged { why: "a step of an unknown kind" }
     }
 }
@@ -106,27 +108,33 @@ pub fn Step.word(step: Step, at: u64) -> u64 fails { Halt } {
 pub struct File {
     /// Where the game's program lay.
     pub base: u64
+    priv can_be_late: bool
     priv file: Vec<u8>
     priv at: u64
     priv block: Vec<u8>
     priv inside: u64
 }
 
-priv const MAGIC: u64 = 0x314b_4341_5254_5042
+/// "BPTRACK2"
+priv const MAGIC: u64 = 0x324b_4341_5254_5042
+/// "BPTRACK1", the mark of the files packed before there were steps of kind `Late`. They hold none.
+priv const MAGIC_BEFORE_LATE: u64 = 0x314b_4341_5254_5042
 priv const HEAD: u64 = 40
 /// No block of the recorder is larger; a damaged length must not ask for more memory.
 priv const LARGEST_BLOCK: u64 = 1 << 30
 
 pub fn File.open(move file: Vec<u8>) -> File fails { Halt } {
-    if file.len() < 16 || std.bytes.load_u64_le(file.view_of(), 0) != MAGIC { fail .Damaged { why: "not a trace" } }
+    if file.len() < 16 { fail .Damaged { why: "not a trace" } }
+    let mark = std.bytes.load_u64_le(file.view_of(), 0)
+    if mark != MAGIC && mark != MAGIC_BEFORE_LATE { fail .Damaged { why: "not a trace" } }
     let base = std.bytes.load_u64_le(file.view_of(), 8)
-    File { base, file: move file, at: 16, block: [], inside: 0 }
+    File { base, can_be_late: mark == MAGIC, file: move file, at: 16, block: [], inside: 0 }
 }
 
 /// The next step, or `.None` at the end of a whole file.
 pub fn File.next(mut trace: File) -> Option<Step> fails { Halt } {
     if trace.inside == trace.block.len() && !load_block(mut trace)? { return .None }
-    .Some(take_step(trace.block.view_of(), mut trace.inside)?)
+    .Some(take_step(trace.block.view_of(), mut trace.inside, trace.can_be_late)?)
 }
 
 /// False at the end of the file.
@@ -152,10 +160,10 @@ priv fn take(bytes: [u8], mut at: u64, length: u64) -> [u8] from { bytes } fails
     bytes[from..from + length]
 }
 
-priv fn take_step(block: [u8], mut at: u64) -> Step fails { Halt } {
+priv fn take_step(block: [u8], mut at: u64, can_be_late: bool) -> Step fails { Halt } {
     let head = take(block, mut at, HEAD)?
     let number = std.bytes.load_u64_le(head, 0)
-    let kind = kind_of(std.bytes.load_u32_le(head, 8))?
+    let kind = kind_of(std.bytes.load_u32_le(head, 8), can_be_late)?
     let what = std.bytes.load_u32_le(head, 12)
     let thread = std.bytes.load_u32_le(head, 16)
     let hour = std.bytes.load_u32_le(head, 20).to_i32()
