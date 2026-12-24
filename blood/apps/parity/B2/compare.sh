@@ -3,7 +3,6 @@ set -u
 out=$1 ours=$2 kind=$3; shift 3
 rust="$out/${kind/files/tables}"; [ -x "$rust" ] || rust="$rust.exe"
 failed=0 lines=0 files=; [ "$kind" = files ] && files=1
-# damaged.py holds two of its files while this script runs again.
 [ -n "$files" ] && [ -z "${HELD:-}" ] && HELD=1 exec python "$(dirname "$0")/damaged.py" "$out/damaged" "$1" "$BASH" "$0" "$out" "$ours" files "$1"
 if [ "$kind" = synthetic ]; then
     mkdir -p "$out/made-rust" "$out/made-ours"

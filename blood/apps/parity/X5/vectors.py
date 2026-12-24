@@ -1,7 +1,7 @@
 """Writes pkg/codec/vectors/small.tsv, the cases of the package's own tests: small made files and what Rust answers.
 
 usage: python vectors.py FOLDER OUT      after cases.py and compare.py have filled FOLDER
-A line is: kind, options, the file in hexadecimal, the answer. Nothing in it comes from the game.
+A line is: kind, options, the file in hexadecimal with a blank after every 64 bytes, the answer. Nothing in it comes from the game.
 """
 import sys
 from pathlib import Path
@@ -38,6 +38,6 @@ for source in ["lz4", "inflate", "png", "picture", "jpeg", "encode", "wave", "ma
         data = changed(Path(path).read_bytes(), recipe)
         if len(data) < 5: continue
         seen[sort] = refused
-        rows.append("\t".join([kind, options, data.hex(), answer]))
+        rows.append("\t".join([kind, options, data.hex(" ", 64), answer]))
 OUT.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
 print(len(rows), "cases,", OUT.stat().st_size, "bytes")
