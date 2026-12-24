@@ -115,21 +115,37 @@ class Agree(unittest.TestCase):
             ours[at] = value
             self.assertEqual(self.folders({"a.png": agree.png_of(ours)}, kept).differ, 1)
 
-
-    def test_only_what_chance_parts_is_kept_as_another_version(self):
+    def kept(self, shown, places=None):
+        """The versions that stay beside a grey picture when a second run shows these."""
         one = numpy.full((100, 100, 3), 100, numpy.uint8)
-        near, far = one.copy(), one.copy()
-        near[5, :9] = 90
-        far[5, :11] = 90
         with tempfile.TemporaryDirectory() as folder:
             kept, again = Path(folder) / "kept", Path(folder) / "again"
-            for place, shown in ((kept, (one, one, one)), (again, (one, near, far))):
+            for place in (kept, again):
                 place.mkdir()
-                for name, texels in zip(("same.png", "near.png", "far.png"), shown):
-                    (place / name).write_bytes(agree.png_of(texels))
-            agree.keep_versions(kept, again, 1)
-            self.assertEqual(sorted(agree.files(kept)), ["far.png", "near.png", "near.png.or1", "same.png"])
-            self.assertEqual(agree.folders(again, kept).differ, 11)
+            for name, texels in shown.items():
+                (kept / name).write_bytes(agree.png_of(one))
+                (again / name).write_bytes(agree.png_of(texels))
+            wrote = agree.keep_versions(kept, again, 1, places)
+            self.assertEqual(agree.unexplained(kept, places), [])
+            return sorted(path.name for path in wrote), agree.folders(again, kept).differ, agree.unexplained(kept)
+
+    def test_chance_is_a_step_or_two_in_a_few_texels(self):
+        few, many, far = (numpy.full((100, 100, 3), 100, numpy.uint8) for _ in range(3))
+        few[5, :9], many[5, :11], far[5, 5] = 102, 101, 103
+        self.assertEqual(self.kept({"same.png": numpy.full((100, 100, 3), 100, numpy.uint8), "few.png": few, "many.png": many, "far.png": far}), (["few.png.or1"], 12, []))
+
+    def test_a_missing_icon_is_no_chance_unless_its_place_is_named(self):
+        without = numpy.full((100, 100, 3), 100, numpy.uint8)
+        without[40:43, 20:23] = 0
+        self.assertEqual(self.kept({"a.png": without})[:2], ([], 9))
+        self.assertEqual(self.kept({"a.png": without}, {"a.png": [[20, 40, 23, 43]]}), (["a.png.or1"], 0, ["a.png.or1"]))
+        self.assertEqual(self.kept({"a.png": without}, {"b.png": [[20, 40, 23, 43]], "*": [[20, 40, 23, 42]]})[:2], ([], 9))
+
+    def test_a_text_has_the_same_bytes(self):
+        self.assertEqual(self.folders({"a.txt": b"1\r\n2\n"}, {"a.txt": b"1\n2\n"}).differ, 1)
+        found = self.folders({"a.txt": b"1\n2"}, {"a.txt": b"1\n2\n"})
+        self.assertEqual((found.differ, found.first), (1, "a.txt: only theirs ends its last line"))
+        self.assertEqual(self.folders({"a.txt": b"1\n2"}, {"a.txt": b"1\n2"}).differ, 0)
 
 
 if __name__ == "__main__":

@@ -1,46 +1,62 @@
 {
  "looks": {
   "dark@1": {
-   "01-open.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
-   "01-open.png": "1500x950 d8333f7bdb08ca682bc35c9d28ed5322565d9bd9d6c062334f7fa1af65699440",
-   "01-open.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
-   "02-allied-plans.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
-   "02-allied-plans.png": "1500x950 5e2c59df5699d340bf75fd8fb7424aa1a49d60606310fa0e764dda6b41e9ecad",
-   "02-allied-plans.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
-   "03-fog.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
-   "03-fog.png": "1500x950 fff7accdc71b7a18d86e8fe4e35560489e1b8a15254550131109bc196c64c86e",
-   "03-fog.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
-   "04-radars.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
-   "04-radars.png": "1500x950 e42eab61bef219b946852f30002420d524a3419a12a9d86685371dfef34c7d55",
-   "04-radars.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
-   "05-folded.nodes.json": "06337d35113db0e15cf6ccff2ff0b3e6979a32c7934af3cf44103ed0997d825b",
-   "05-folded.png": "1500x950 84a8b29d3e0127ac2b574b2eda5c81b5fd8b60d0ed78c260210bf882272c305e",
-   "05-folded.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
-   "replies.json": "350ab41c4083cd9baa384362f2c5dfcc3effffb787dc41aebc757d0a25a5b5a5"
+   "program": "f9dbc16b06",
+   "script": "not named then",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-24",
+   "files": {
+    "01-open.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "01-open.png": "1500x950 d8333f7bdb08ca682bc35c9d28ed5322565d9bd9d6c062334f7fa1af65699440",
+    "01-open.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
+    "02-allied-plans.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "02-allied-plans.png": "1500x950 5e2c59df5699d340bf75fd8fb7424aa1a49d60606310fa0e764dda6b41e9ecad",
+    "02-allied-plans.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
+    "03-fog.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "03-fog.png": "1500x950 fff7accdc71b7a18d86e8fe4e35560489e1b8a15254550131109bc196c64c86e",
+    "03-fog.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
+    "04-radars.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "04-radars.png": "1500x950 e42eab61bef219b946852f30002420d524a3419a12a9d86685371dfef34c7d55",
+    "04-radars.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
+    "05-folded.nodes.json": "06337d35113db0e15cf6ccff2ff0b3e6979a32c7934af3cf44103ed0997d825b",
+    "05-folded.png": "1500x950 84a8b29d3e0127ac2b574b2eda5c81b5fd8b60d0ed78c260210bf882272c305e",
+    "05-folded.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
+    "replies.json": "350ab41c4083cd9baa384362f2c5dfcc3effffb787dc41aebc757d0a25a5b5a5"
+   },
+   "shows": {}
   },
   "light@1.5": {
-   "01-open.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
-   "01-open.png": "2250x1425 8e505ce48dd3a73121aa8379fe4505f6559d60ceaa09ee1af18ca186ac2c9c81",
-   "01-open.state.json": "36c574155057083f2a720ccafcf29de476e499e43ca1f3128ccf2f7063085ea5",
-   "02-allied-plans.nodes.json": "b2d499cfcbec2c8e01e337df03e2093d3c727262521819f3d4e7a183c6219161",
-   "02-allied-plans.png": "2250x1425 143f856cb924717d8659f8fc0042a7650e7a76a642439fdd8ec4127ba81a0172",
-   "02-allied-plans.state.json": "3f5243bf1cc64839b187a3635d25db875535cfbb6e6b5bc7fe248b7d60facc64",
-   "03-fog.nodes.json": "b2d499cfcbec2c8e01e337df03e2093d3c727262521819f3d4e7a183c6219161",
-   "03-fog.png": "2250x1425 01c70e57453c0e867c82dc31c28fa765e24db754c07cb57df1d5a764cb5199fe",
-   "03-fog.state.json": "3f5243bf1cc64839b187a3635d25db875535cfbb6e6b5bc7fe248b7d60facc64",
-   "04-radars.nodes.json": "b2d499cfcbec2c8e01e337df03e2093d3c727262521819f3d4e7a183c6219161",
-   "04-radars.png": "2250x1425 1134c2b81a4efe701cdde421835652254a5ed3d5b4d852b51ec4961b8f6a6b81",
-   "04-radars.state.json": "3f5243bf1cc64839b187a3635d25db875535cfbb6e6b5bc7fe248b7d60facc64",
-   "05-folded.nodes.json": "1ab8e3af3a562c68d40c4931e112f444cd38be6d333dac4608e4211c75c097a4",
-   "05-folded.png": "2250x1425 413510d47c2c608cf42b162f70d122728b085e75e1bca973ff84684493e1289a",
-   "05-folded.state.json": "3f5243bf1cc64839b187a3635d25db875535cfbb6e6b5bc7fe248b7d60facc64",
-   "replies.json": "d1810754efd204d3361102fd197ddefd038f599ac9a447065af25f137f99b592"
+   "program": "f9dbc16b06",
+   "script": "not named then",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-24",
+   "files": {
+    "01-open.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "01-open.png": "2250x1425 8e505ce48dd3a73121aa8379fe4505f6559d60ceaa09ee1af18ca186ac2c9c81",
+    "01-open.state.json": "36c574155057083f2a720ccafcf29de476e499e43ca1f3128ccf2f7063085ea5",
+    "02-allied-plans.nodes.json": "b2d499cfcbec2c8e01e337df03e2093d3c727262521819f3d4e7a183c6219161",
+    "02-allied-plans.png": "2250x1425 143f856cb924717d8659f8fc0042a7650e7a76a642439fdd8ec4127ba81a0172",
+    "02-allied-plans.state.json": "3f5243bf1cc64839b187a3635d25db875535cfbb6e6b5bc7fe248b7d60facc64",
+    "03-fog.nodes.json": "b2d499cfcbec2c8e01e337df03e2093d3c727262521819f3d4e7a183c6219161",
+    "03-fog.png": "2250x1425 01c70e57453c0e867c82dc31c28fa765e24db754c07cb57df1d5a764cb5199fe",
+    "03-fog.state.json": "3f5243bf1cc64839b187a3635d25db875535cfbb6e6b5bc7fe248b7d60facc64",
+    "04-radars.nodes.json": "b2d499cfcbec2c8e01e337df03e2093d3c727262521819f3d4e7a183c6219161",
+    "04-radars.png": "2250x1425 1134c2b81a4efe701cdde421835652254a5ed3d5b4d852b51ec4961b8f6a6b81",
+    "04-radars.state.json": "3f5243bf1cc64839b187a3635d25db875535cfbb6e6b5bc7fe248b7d60facc64",
+    "05-folded.nodes.json": "1ab8e3af3a562c68d40c4931e112f444cd38be6d333dac4608e4211c75c097a4",
+    "05-folded.png": "2250x1425 413510d47c2c608cf42b162f70d122728b085e75e1bca973ff84684493e1289a",
+    "05-folded.state.json": "3f5243bf1cc64839b187a3635d25db875535cfbb6e6b5bc7fe248b7d60facc64",
+    "replies.json": "d1810754efd204d3361102fd197ddefd038f599ac9a447065af25f137f99b592"
+   },
+   "shows": {}
   }
- },
- "card": {
-  "adapter": "NVIDIA GeForce RTX 5090",
-  "backend": "vulkan",
-  "software": false
- },
- "program": "f9dbc16b06"
+ }
 }

@@ -2,7 +2,9 @@
 
     python tools/blood.py compare UNIT [CASE ...]     blood/parity/UNIT.toml, or some of its cases
         --rust-only       makes and keeps the Rust side's answers, runs nothing of ours
-        --again           makes them once more and compares them with the kept ones: for a new exporter
+        --again           makes them once more and compares them with the kept ones: for a new exporter. An answer that
+                          nobody kept before is no judge of it and fails
+        --open            the allowed differences of all units that nobody has agreed to yet
         --program FILE    a finished program of ours in place of building blood/apps/parity/UNIT
         --done            writes blood/parity/UNIT.done when every case passes on a committed tree
 
@@ -15,15 +17,19 @@ blood/parity/UNIT.toml:
     kind = "digests"                                  one of KINDS
     rust = ["reference", "digests", "{recording:long8}"]
     blood = ["digests", "{recording:long8}"]          a command of blood/apps/parity/UNIT
-    files = ["Clock.*"]                               only these files of the answer, if not all
+    files = ["Clock.*"]                               only these files of the answer, if not all; each pattern has to name some
+    minutes = 300                                     when a side counts as hanging and is ended (LONGEST, if not said)
     runs = 4                                          for pictures: so often the Rust side draws them, and every version it
                                                       showed is kept (agree.py, keep_versions); once, if not said
+    chance = { "a/b.png" = [[9, 9, 40, 40]] }         with `runs`: places in texels where versions may differ by more than a
+                                                      step or two; say in `why` what makes them
 
     [[allowed]]                                       a difference that is meant
     case = "digests-long8"
     line = 'run 0 .* reason .*'                       a line of either side that this matches whole is left out
+    lines = 4                                         how many, counted on both sides: any other number is a difference
     reason = "why it has to differ"
-    agreed = "2026-12-24"                             the day the lead said yes
+    agreed = "2026-12-24"                             the day the lead said yes, and nothing else counts as a yes
 
 Both commands get `--out DIR` behind their words and answer in files there; the names of the files are part of the answer.
 Words may hold {recording:NAME}, {hours:NAME}, {game:STACK}, {user:STACK}, {cache}, a folder that is empty at first, and
@@ -33,15 +39,18 @@ In one of kind `passes` the Rust side is the exporter's viewer, and `passes` nam
 labels: our side takes inputs/ of that answer and draws picture.png and scene.rgba16f, so `files` names those two.
 
 The Rust side's answers are kept outside the repository by the commits that gave them and by what was asked, so units that
-ask the same share one answer (tools/blood/reference.py).
+ask the same share one answer (tools/blood/reference.py). KIND-KEY.asked.json beside it says who made it, when and from
+which bytes, and an answer that has lost a file since is refused.
 """
 import argparse
+import contextlib
 import datetime
 import fnmatch
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -55,6 +64,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 import agree
 import blood
 import reference
+from started import Programs
 from tickets import Refused
 
 KINDS = {
@@ -74,6 +84,13 @@ KINDS = {
     "replies": "JSON of the command line",
 }
 HOURS = ROOT / "blood" / "parity" / "hours"
+LONGEST = 180
+AGREED = re.compile(r"(the lead, )?20\d\d-\d\d-\d\d(,.*)?")
+
+
+def is_agreed(entry):
+    """Whether the lead has said yes to an allowed difference: `agreed` begins with the day, and nothing says the opposite."""
+    return bool(AGREED.fullmatch(str(entry.get("agreed", "")))) and entry.get("approved", True) is True
 
 
 class Unit:
@@ -90,8 +107,10 @@ class Unit:
             if case["kind"] not in KINDS:
                 raise Refused(f"{case['name']}: {case['kind']} is no kind of comparison; they are {', '.join(KINDS)}")
         for entry in self.allowed:
-            if entry["case"] not in self.cases or not entry.get("reason") or not entry.get("agreed"):
-                raise Refused(f"an allowed difference names a case, its reason and the day the lead agreed: {entry}")
+            if entry.get("case") not in self.cases or not entry.get("line") or not entry.get("reason") or not isinstance(entry.get("lines"), int):
+                raise Refused(f"an allowed difference names a case, its line, how many lines it covers and its reason: {entry}")
+            if not is_agreed(entry):
+                raise Refused(f"the lead has not agreed to this difference; `agreed` holds the day of the yes and nothing else counts: {entry}")
 
     def put(self, word, cache):
         """A word of a command with its places filled in."""
@@ -124,46 +143,108 @@ class Unit:
             elif what in ("game", "user"):
                 inputs.append([reference.named()["stack"][name][part] for part in ("game", "mods")])
             elif what == "answer":
-                inputs.append(self.asked(self.cases[name]["rust"]))
-        by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1] if words[0] == "reference" else words[0])
+                inputs.append(self.key(name))
+        by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1:] if words[0] == "reference" else words)
         return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else []), *([f"{runs} runs"] if runs > 1 else [])]).encode()).hexdigest()[:16]
+
+    def key(self, name):
+        case = self.cases[name]
+        return self.asked(case["rust"], case.get("passes"), case.get("runs", 1))
+
+    def place(self, name):
+        """Where the Rust side's answer to a case is kept, or will be."""
+        return reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.key(name)}"
 
     def rust(self, name):
         """The folder of the Rust side's answer, made now if nobody asked this before."""
-        words = self.cases[name]["rust"]
-        kept = reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.asked(words, self.cases[name].get('passes'), self.cases[name].get('runs', 1))}"
-        if not kept.is_dir():
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
-                staged = Path(staged)
-                self.make(name, staged)
-                for run in range(1, self.cases[name].get("runs", 1)):
-                    with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as more:
-                        self.make(name, Path(more))
-                        agree.keep_versions(staged / "answer", Path(more) / "answer", run)
-                (staged / "asked.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
-                (staged / "answer").rename(kept)
-                shutil.copyfile(staged / "asked.json", kept.with_suffix(".asked.json"))
+        kept = self.place(name)
+        if kept.is_dir():
+            whole(kept)
+            return kept
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
+            staged = Path(staged)
+            self.make(name, staged)
+            for run in range(1, self.cases[name].get("runs", 1)):
+                with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as more:
+                    self.make(name, Path(more))
+                    agree.keep_versions(staged / "answer", Path(more) / "answer", run, self.cases[name].get("chance"))
+                    files = self.cases[name].get("files", ["*"])
+                    found = agree.folders(chosen(Path(more) / "answer", files, Path(more) / "again"), chosen(staged / "answer", files, staged / f"once{run}"))
+                    if found.differ:
+                        raise Refused(f"{name}: two runs of the Rust side differ by more than chance, so neither can judge ours: {found}")
+            (staged / "asked.json").write_text(json.dumps(self.made_by(name, staged / "answer"), indent=1), encoding="utf-8")
+            shutil.copyfile(staged / "asked.json", kept.with_suffix(".asked.json"))
+            (staged / "answer").rename(kept)
         return kept
 
+    def made_by(self, name, folder):
+        """Who made an answer from what, for whoever has to judge it later."""
+        words = self.cases[name]["rust"]
+        program = reference.program(words[0])
+        return {"words": words, "program": program.parent.name, "sha256": blood.sha256(program), "system": platform.platform(),
+                "day": datetime.datetime.now().isoformat(timespec="minutes"), **amount(folder)}
 
     def make(self, name, staged):
+        """Asks the Rust side. Its inputs are looked at again afterwards: what changed in the middle has no name."""
         words = self.cases[name]["rust"]
         answer(reference.program(words[0]), [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
+        for what, held in re.findall(r"\{(\w+):([\w.-]+)\}", " ".join(words)):
+            if what == "recording":
+                reference.recording(held)
+            elif what in ("game", "user"):
+                reference.sure(held)
 
     def again(self, name):
         """The Rust side's answer made once more, against the kept one."""
-        kept = self.rust(name)
+        kept = self.place(name)
+        if not kept.is_dir():
+            raise Refused(f"nobody kept an answer to this before ({kept.name} is not there), so nothing judges the new one: name the exporter that made the kept answers, make them, then come back")
+        whole(kept)
         with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
             self.make(name, Path(staged))
-            return agree.folders(Path(staged) / "answer", kept)
+            return agree.folders(Path(staged) / "answer", kept), maker(kept)
 
 
-def reply(program, words, folder):
+def amount(folder):
+    """How much an answer holds and which bytes. What was read before is known by size and time, so this costs little again."""
+    held = reference.hashes(folder)
+    return {"files": len(held), "bytes": sum(size for size, _ in reference.listed(folder).values()), "holds": reference.digest(held)}
+
+
+def maker(kept):
+    """The program that made a kept answer. Those from before 25 December 2026 don't say."""
+    try:
+        told = json.loads(kept.with_suffix(".asked.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        told = None
+    return f"{told['program']} on {told['system']}, {told['day']}" if isinstance(told, dict) else "a program it does not name"
+
+
+def whole(kept):
+    """Refuses a kept answer whose files are not those that were made, if it says which they were."""
+    path = kept.with_suffix(".asked.json")
+    told = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if isinstance(told, dict) and {**told, **(now := amount(kept))} != told:
+        raise Refused(f"{kept} is not as it was made: {now['files']} files with {now['bytes']} bytes, made were {told['files']} with {told['bytes']}. Delete it and ask again")
+
+
+def ran(program, words, environment, case, who):
+    """Runs one side to its end. A program that hangs is ended after a while, with all it started."""
+    minutes = (case or {}).get("minutes", LONGEST)
+    draws = (case or {}).get("kind") in ("pictures", "passes")
+    with blood.ticket(["card"], who) if draws else contextlib.nullcontext(), Programs() as programs:
+        try:
+            return programs.run([str(program), *words], minutes * 60, env=environment)
+        except subprocess.TimeoutExpired:
+            raise Refused(f"{who} had not ended after {minutes} minutes and was stopped") from None
+
+
+def reply(program, words, folder, who, case):
     """What the command line says and how it ends, without what differs between two right runs. A refusal is an answer."""
     (folder / "answer").mkdir()
     environment = {**reference.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent)}
-    done = subprocess.run([str(program), *words, "--data", str(folder / "data")], env=environment, stdin=subprocess.DEVNULL, capture_output=True)
+    done = ran(program, [*words, "--data", str(folder / "data")], environment, case, who)
     said = done.stdout.decode("utf-8", "replace")
     stand_ins = [(str(folder), "(run)"), (folder.as_posix(), "(run)"), (str(reference.home()), "(reference)"), (reference.home().as_posix(), "(reference)")]
     try:
@@ -174,30 +255,30 @@ def reply(program, words, folder):
     (folder / "answer" / "exit.txt").write_text(f"{done.returncode}\n", encoding="utf-8", newline="\n")
 
 
-def captured(program, words, folder, passes):
+def captured(program, words, folder, who, case):
     """One still of the map with what the named render passes read and drew: picture.png, the scene in half floats before the
     copy in scene.rgba16f, and each pass's buffers, textures, bindings and shaders below inputs/."""
     (folder / "answer").mkdir()
     out = folder / "answer"
     environment = {**reference.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "WGPU_BACKEND": "vulkan",
-                   "WGPU_CAPTURE_PASSES": passes, "WGPU_CAPTURE": str(out / "inputs"), "BATTLEPLAN_MAP_SCENE_RGBA16F": str(out / "scene.rgba16f")}
-    with blood.ticket(["card"], "a captured map scene"):
-        done = subprocess.run([str(program), *words, "--out", str(out / "picture.png")], env=environment, stdin=subprocess.DEVNULL, capture_output=True)
+                   "WGPU_CAPTURE_PASSES": case["passes"], "WGPU_CAPTURE": str(out / "inputs"), "BATTLEPLAN_MAP_SCENE_RGBA16F": str(out / "scene.rgba16f")}
+    done = ran(program, [*words, "--out", str(out / "picture.png")], environment, case, who)
     if done.returncode or not (out / "inputs").is_dir():
         raise Refused(f"the viewer ended with {done.returncode} and captured {'something' if (out / 'inputs').is_dir() else 'nothing'}: "
                       f"{done.stderr.decode('utf-8', 'replace')[-1500:]}")
 
 
 def answer(program, words, folder, who, case=None):
-    """Runs one side. It answers whole or not at all: a program that fails has no answer."""
+    """Runs one side. It answers whole or not at all: a program that fails has no answer. The app's command line gets a data
+    folder of its own here too: without one it looks up the game and the user folder of whoever sits at this computer."""
     (folder / "cache").mkdir(parents=True, exist_ok=True)
     kind = case and case["kind"]
     if kind == "replies":
-        return reply(program, words, folder)
+        return reply(program, words, folder, who, case)
     if kind == "passes" and program.stem == "viewer":
-        return captured(program, words, folder, case["passes"])
-    done = subprocess.run([str(program), *words, "--out", str(folder / "answer")], env=reference.private(folder / "private"),
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return captured(program, words, folder, who, case)
+    apart = ["--data", str(folder / "data")] if program.stem == "battleplan-cli" else []
+    done = ran(program, [*words, *apart, "--out", str(folder / "answer")], reference.private(folder / "private"), case, who)
     if done.returncode:
         said = (done.stderr or done.stdout).decode("utf-8", "replace").strip()
         raise Refused(f"{who} ended with {done.returncode}: {said[-1500:]}")
@@ -224,6 +305,7 @@ def ours(unit, kind):
 
 def chosen(folder, patterns, into):
     """The files of an answer that a case compares, as links in a folder of their own."""
+    into.mkdir(parents=True, exist_ok=True)
     for name, path in agree.files(folder).items():
         if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
             target = into / name
@@ -232,26 +314,42 @@ def chosen(folder, patterns, into):
                 os.link(path, target)
             except OSError:
                 shutil.copyfile(path, target)
-    into.mkdir(parents=True, exist_ok=True)
     return into
 
 
 def compare(unit, case, program, diffs):
-    """Compares one case and returns what was found, with a line for each allowance that nothing needed."""
+    """Compares one case and returns what was found. An allowed line covers as many lines as it says, no more and no fewer."""
     wanted = unit.rust(case["name"])
+    if strange := agree.unexplained(wanted, case.get("chance")):
+        raise Refused(f"{wanted} holds versions that chance does not explain: {', '.join(strange)}")
     allowed = agree.rules([entry for entry in unit.allowed if entry["case"] == case["name"]])
     with tempfile.TemporaryDirectory(prefix="parity-", ignore_cleanup_errors=True) as folder:
         folder = Path(folder)
         answer(program, [unit.put(word, folder / "cache") for word in case["blood"]], folder, f"{case['name']}: our side", case)
         found_here = folder / "answer"
         if "files" in case:
+            if idle := [pattern for pattern in case["files"] if not fnmatch.filter(agree.files(wanted), pattern)]:
+                raise Refused(f"no file of the Rust side's answer is called {' or '.join(idle)}")
             wanted, found_here = chosen(wanted, case["files"], folder / "theirs"), chosen(found_here, case["files"], folder / "ours")
         found = agree.folders(found_here, wanted, allowed, diffs / case["name"])
-    unused = [entry for _, used, entry in allowed if not used[0]]
-    for entry in unused:
-        found.part(1, f"nothing needs the allowed line {entry['line']!r} any more: take it out")
+    for _, used, entry in allowed:
+        if used[0] != entry["lines"]:
+            found.part(1, f"the allowed line {entry['line']!r} left out {used[0]} lines, but it was agreed for {entry['lines']}")
     left_out = sum(used[0] for _, used, _ in allowed)
     return found, f", {left_out} lines left out as allowed" if left_out else ""
+
+
+def undecided():
+    """Prints the allowed differences of every unit that carry no yes of the lead, and returns 1 if there are any. Units that
+    compare with scripts of their own say the same things in words of their own; the yes is spelled one way for all."""
+    left = 0
+    for path in sorted(reference.PARITY.glob("*.toml")):
+        for entry in tomllib.loads(path.read_text(encoding="utf-8")).get("allowed", ()):
+            if not is_agreed(entry):
+                left += 1
+                print(f"{path.name}: {agree.cut(json.dumps({name: held for name, held in entry.items() if name != 'reason'}, ensure_ascii=False))}")
+    print(f"{left} allowed differences without a yes of the lead")
+    return 1 if left else 0
 
 
 def git(*words):
@@ -260,13 +358,18 @@ def git(*words):
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="python tools/blood.py compare", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("unit")
+    parser.add_argument("unit", nargs="?")
     parser.add_argument("cases", nargs="*")
     parser.add_argument("--rust-only", action="store_true")
     parser.add_argument("--again", action="store_true")
+    parser.add_argument("--open", action="store_true")
     parser.add_argument("--program", type=Path)
     parser.add_argument("--done", action="store_true")
     asked = parser.parse_args(argv)
+    if asked.open:
+        return undecided()
+    if not asked.unit:
+        parser.error("name a unit")
     unit = Unit(asked.unit)
     if unknown := set(asked.cases) - unit.cases.keys():
         raise Refused(f"{unit.name} has no case {', '.join(sorted(unknown))}; it has {', '.join(unit.cases)}")
@@ -280,9 +383,13 @@ def main(argv):
     if asked.again:
         parted = 0
         for case in cases:
-            found = unit.again(case["name"])
-            parted += bool(found.differ)
-            print(f"{'FAIL' if found.differ else 'same'} {case['name']}: {found}", flush=True)
+            try:
+                found, by = unit.again(case["name"])
+                bad, said = bool(found.differ), f"{found}; the kept one is by {by}"
+            except Refused as refusal:
+                bad, said = True, str(refusal)
+            parted += bad
+            print(f"{'FAIL' if bad else 'same'} {case['name']}: {said}", flush=True)
         return 1 if parted else 0
     programs = {kind: asked.program or ours(unit, kind) for kind in ("replies", "others") if any((case["kind"] == "replies") == (kind == "replies") for case in cases)}
     diffs = blood.TREE / "build" / "parity" / f"{unit.name}-differs"

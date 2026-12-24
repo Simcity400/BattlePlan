@@ -1,0 +1,21 @@
+{
+ "about": "A raid on land that is being prepared",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60771500", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--mode", "raids", "--timeout", "120"],
+  ["app", "map", "--move", "4600,1340,250", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "as-spain"},
+  ["app", "click", "Header Country: Nationalist Spain (SPR)"],
+  ["app", "type", "Chinese Soviet Republic"],
+  ["app", "key", "Enter"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "wait", "--seconds", "5"],
+  {"keep": "land-raid"}
+ ]
+}

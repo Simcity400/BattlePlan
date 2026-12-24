@@ -8,14 +8,27 @@ exporter = "89239618fc"
 pictures = "f9dbc16b06"
 
 [reference.unchanged]
-rows = "008bba4279"
-content = "008bba4279"
-digests = "008bba4279"
-cells = "008bba4279"
-answers = "008bba4279"
-draw = "c8bd4612a6"
-texts = "c8bd4612a6"
-viewer = "c8bd4612a6"
+rows = { since = "008bba4279", with = [] }
+content = { since = "008bba4279", with = ["--game", "--user", "--cache", "--tables"] }
+digests = { since = "008bba4279", with = [] }
+cells = { since = "008bba4279", with = ["--hours"] }
+answers = { since = "008bba4279", with = ["--hours", "--game", "--user", "--cache", "--only", "--full"] }
+draw = { since = "c8bd4612a6", with = [] }
+texts = { since = "c8bd4612a6", with = ["--hours", "--game", "--user", "--cache", "--only"] }
+viewer = { since = "c8bd4612a6", with = ["--dump", "--hour", "--free-camera", "--width", "--height", "--layers", "--no-water", "--no-trees", "--no-shadows", "--postfx", "--fog", "--day-night", "--game-dir", "--user-dir"] }
+
+[program.19f46a0997]
+"battleplan.exe" = "6b7f02dc61d36e7db1b9de7037d2d7564d92e60e44141ff219eb3e8a38303bbd"
+"battleplan-cli.exe" = "bae1a0c5fb2d9aea1d7f90c864c52381d9142a37abddcaa6551a7b3e8a7e19ec"
+"battleplan-recorder.exe" = "a9329974e68bf3fdc228a026a83b29b72152c4cded10aefdb86cba17a40bea7d"
+
+[program.89239618fc]
+"reference.exe" = "c5728a069e146dcdef33d5a7864e62cf18c0249e5113994f72786de1f836c274"
+"viewer.exe" = "fc104f4b8986bffda08c332b9f0ea4c0b9a27b73048dd08b0f4d2f4b1366f27b"
+
+[program.f9dbc16b06]
+"battleplan.exe" = "3dae1c8a3551b24f57fd373c3375336e1e5fb89f80bd5343209e0948c9e9d394"
+"battleplan-cli.exe" = "289f69c92f9dfab6f0abc96d02b472395ecf679fa44d43b6fcc5626848c5e8f3"
 
 [recording.spain1]
 about = "the campaign in format 1, which the Rust app refuses; long6 answers for it"
@@ -111,17 +124,36 @@ about = "the game at build 1.20.2.1 with the one mod the campaign was recorded w
 game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
 mods = ["ugc_3747646769.mod 0d128c4dcaed04e56162e450f916b7573fd8c66b13271d74f24b48bde7c94eab"]
 
+[stack.campaign.bytes]
+game = "fcf8c5dce3dcae9180a50e9638fa1b71d30d30033d001b6db4faec5d70ee01be"
+user = "f4c75b58b625c9fa3ef7ba12afa30367fed31d833147f8c34d6cd156709d10d7"
+"ugc_3747646769.mod" = "0f10ed060c44d6972d5ea529d55d48420fe9c325bb9abf64f6869328812db708"
+
 [stack.vanilla]
 about = "the same game with no mod"
 game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
 mods = []
+
+[stack.vanilla.bytes]
+game = "fcf8c5dce3dcae9180a50e9638fa1b71d30d30033d001b6db4faec5d70ee01be"
+user = "adc2b2c075369278c32da6eff16d07ee10fd0deb235f0731e429c96331e4ca56"
 
 [stack.uk]
 about = "the same game with the small mod of uk8, which only adds a scripted effect"
 game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
 mods = ["bpnaval.mod 58b5edc6b1559df54ce307a98e8cda195a3ccc4cc4613b86a2e8193714111800"]
 
+[stack.uk.bytes]
+game = "fcf8c5dce3dcae9180a50e9638fa1b71d30d30033d001b6db4faec5d70ee01be"
+user = "da94c9470ad6f151a9dbf402ab7280d189514c613512e34219ee4464cf9fdad3"
+"bpnaval.mod" = "8ae5f71d1e01daab4152516ecb1555c7105596495a83f12ea368901f679cf8b6"
+
 [stack.modded]
 about = "the same game with a total conversion, Workshop item 1521695605 at version 1.7.2: 73 replaced folders, other countries, ideologies and buildings"
 game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
 mods = ["ugc_1521695605.mod 25203f0447e17afcf9c805ee12eff679a2915090f797f41b9f89a6909925f88e"]
+
+[stack.modded.bytes]
+game = "fcf8c5dce3dcae9180a50e9638fa1b71d30d30033d001b6db4faec5d70ee01be"
+user = "58fa64065fb8b9b4363a87bd607117e15c00445b90ada589dcc7712332c8bf02"
+"ugc_1521695605.mod" = "dc43200c1d03745a11722adb3126f97ba7cbe0e05c2b8f746bcb57a4d605f37a"

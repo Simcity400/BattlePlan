@@ -8,21 +8,31 @@
     python tools/blood.py reference build app|exporter|pictures CHECKOUT
                                                       builds those Rust programs from a clean checkout and keeps them
 
-blood/parity/inputs.toml names each input by size and SHA-256, and three commits: `app`, the commit of main whose programs
+blood/parity/inputs.toml names each input by its bytes (SHA-256), and three commits: `app`, the commit of main whose programs
 are the reference; `exporter`, the commit of the branch blood-reference, which starts at `app` and adds the program
 that writes the app's answers down; and `pictures`, a commit of the same branch, whose app the scripts of blood/e2e drive.
 The last two have names of their own so that a change for the pictures doesn't throw the answers away. A new exporter makes
 every kept answer stale, unless its command stands in [reference.unchanged] with the commit since which it answers the same,
-byte for byte: whoever names a new exporter first makes some answers of each command again (`compare --again`). Nothing here writes to a game folder, a user folder or a recording.
+byte for byte, and `with` names every option the question uses: whoever names a new exporter first makes some answers of each
+command again (`compare --again`). An option that is not named there makes the answer that of the present exporter alone.
+Nothing here writes to a game folder, a user folder or a recording.
+
+Whoever uses an input or a program gets it only if its bytes are those that are named. A file is read once and then known by
+its size and time (DIR/hashes); `check --hash` reads every file again. A stack's `game` and `mods` are the names it has in the
+keys of kept answers, and [stack.NAME.bytes] is what its files hold: the game without what it writes into its own folder
+(WRITTEN_BY_THE_GAME), each mod, and the user folder without the places its descriptors name.
 
     DIR/inputs/NAME.battleplan        the recordings
     DIR/stacks.json                   the content stacks of this computer
     DIR/programs/COMMIT/              the programs built from a commit, with the shader compiler
-    DIR/answers/APP/UNIT/CASE/        what the Rust side answered, made once
+    DIR/answers/APP/KIND-KEY/         what the Rust side answered, made once (tools/blood/compare.py)
+    DIR/hashes/                       the files read so far, with size, time and SHA-256
     DIR/pictures/APP/NAME/CASE/LOOK/  what the scripts of blood/e2e showed
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from functools import cache
 import hashlib
 import json
 import os
@@ -47,6 +57,9 @@ PROGRAMS = {"app": {"battleplan": "app-shell", "battleplan-cli": "battleplan-cli
                     **({"battleplan-recorder": "recorder-app"} if os.name == "nt" else {})},
             "exporter": {"reference": "reference", "viewer": "viewer-app"},
             "pictures": {"battleplan": "app-shell", "battleplan-cli": "battleplan-cli"}}
+WRITTEN_BY_THE_GAME = {"console_history.txt", "imgui.ini"}
+READERS = 16
+SHOWN = 5
 COMPILER = ("dxcompiler.dll", "dxil.dll") if os.name == "nt" else ("libdxcompiler.so", "libdxil.so")
 
 
@@ -59,9 +72,12 @@ def commit(part="app"):
     return named()["reference"][part][:10]
 
 
-def since(command):
-    """The exporter's commit that names the answers of one of its commands: the oldest that answered the same."""
-    return named()["reference"].get("unchanged", {}).get(command, commit("exporter"))
+def since(words):
+    """The exporter's commit that names its answer to a question: the oldest that answered it the same. Only the options that
+    somebody has compared count as the same, so a new one is never answered from an older exporter's folder."""
+    held = named()["reference"].get("unchanged", {}).get(words[0])
+    options = {word for word in words if word.startswith("--")}
+    return held["since"] if held and options <= set(held["with"]) else commit("exporter")
 
 
 def home():
@@ -71,8 +87,44 @@ def home():
     return Path(folder)
 
 
-def recording(name):
-    """The path of a named recording. Its size is looked at, its hash only by `add` and `check --hash`."""
+def listed(folder):
+    """Every file below a folder by its path in it, with its size and its time."""
+    found, left = {}, [""]
+    while left:
+        at = left.pop()
+        with os.scandir(folder / at) as entries:
+            for entry in entries:
+                name = f"{at}/{entry.name}" if at else entry.name
+                if entry.is_dir():
+                    left.append(name)
+                else:
+                    seen = entry.stat()
+                    found[name] = (seen.st_size, seen.st_mtime_ns)
+    return found
+
+
+def hashes(folder, names=None, again=False):
+    """The SHA-256 of every file below a folder, or of those named, by path. What was read before is known by its size and time,
+    unless it is to be read `again`."""
+    book = home() / "hashes" / f"{hashlib.sha256(os.path.normcase(folder).encode()).hexdigest()[:16]}.json"
+    try:
+        known = json.loads(book.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        known = {}
+    seen = listed(folder) if names is None else {name: ((held := (folder / name).stat()).st_size, held.st_mtime_ns) for name in names}
+    old = {} if again else known
+    new = [name for name, (size, time) in seen.items() if old.get(name, [None])[:2] != [size, time]]
+    with ThreadPoolExecutor(READERS) as readers:
+        read = dict(zip(new, readers.map(lambda name: blood.sha256(folder / name), new)))
+    found = {name: [*held, read[name] if name in read else old[name][2]] for name, held in seen.items()}
+    if new:
+        with contextlib.suppress(PermissionError):
+            write_json(book, {**known, **found} if names is not None else found)
+    return {name: held[2] for name, held in found.items()}
+
+
+def recording(name, again=False):
+    """The path of a named recording whose bytes are those that are named."""
     wanted = named()["recording"].get(name)
     if wanted is None:
         raise Refused(f"blood/parity/inputs.toml names no recording {name}; it has {', '.join(named()['recording'])}")
@@ -81,6 +133,8 @@ def recording(name):
         raise Refused(f"{path} is missing: python tools/blood.py reference add {name} FILE")
     if path.stat().st_size != wanted["bytes"]:
         raise Refused(f"{path} has {path.stat().st_size} bytes, but {name} has {wanted['bytes']}")
+    if hashes(path.parent, [path.name], again)[path.name] != wanted["sha256"]:
+        raise Refused(f"{path} does not hold the bytes that blood/parity/inputs.toml names")
     return path
 
 
@@ -91,13 +145,51 @@ def stacks():
         return {}
 
 
-def stack(name):
-    """The game and the user folder of a named content stack."""
+def placed(name):
+    """The game and the user folder of a named content stack, and the mods its user folder turns on, in their order."""
     if name not in named()["stack"]:
         raise Refused(f"blood/parity/inputs.toml names no stack {name}; it has {', '.join(named()['stack'])}")
     if name not in stacks():
         raise Refused(f"This computer has no folders for the stack {name}: python tools/blood.py reference stack {name} --game DIR --user DIR")
-    return {part: Path(folder) for part, folder in stacks()[name].items()}
+    folders = {part: Path(folder) for part, folder in stacks()[name].items()}
+    for folder in folders.values():
+        if not folder.is_dir():
+            raise Refused(f"{folder} is missing")
+    enabled = json.loads((folders["user"] / "dlc_load.json").read_text(encoding="utf-8"))["enabled_mods"]
+    places = {Path(mod).name: Path(re.search(r'^path="([^"]+)"', (folders["user"] / mod).read_text(encoding="utf-8-sig"), re.M)[1]) for mod in enabled}
+    return folders, places
+
+
+def digest(held):
+    return hashlib.sha256("".join(f"{name} {held[name]}\n" for name in sorted(held)).encode()).hexdigest()
+
+
+def stack_bytes(name, again=False):
+    """What the files of a stack hold: one digest for the game, one for the user folder, one for each mod."""
+    folders, places = placed(name)
+    game = {path: held for path, held in hashes(folders["game"], again=again).items() if path not in WRITTEN_BY_THE_GAME}
+    user = {path: hashlib.sha256(re.sub(rb'(?m)^path=.*$', b"", (folders["user"] / path).read_bytes())).hexdigest() for path in listed(folders["user"])}
+    return {"game": digest(game), "user": digest(user), **{mod: digest(hashes(place, again=again)) for mod, place in places.items()}}
+
+
+def sure(name, again=False):
+    """The folders of a stack, after a look at every file: whatever is made from other files than those that are named would be
+    kept and believed under the wrong name."""
+    folders, places = placed(name)
+    found, wanted = stack_bytes(name, again), named()["stack"][name]["bytes"]
+    if parted := [part for part in {**wanted, **found} if found.get(part) != wanted.get(part)]:
+        there = [(time, path) for part in parted if part in {**folders, **places}
+                 for path, (_, time) in listed({**folders, **places}[part]).items() if path not in WRITTEN_BY_THE_GAME]
+        raise Refused(f"the stack {name} is not the one that blood/parity/inputs.toml names. Other bytes: "
+                      f"{', '.join(f'{part} {found.get(part)}' for part in parted)}. The newest files there: "
+                      f"{', '.join(path for _, path in sorted(there, reverse=True)[:SHOWN])}")
+    return folders
+
+
+@cache
+def stack(name):
+    """The game and the user folder of a named content stack, looked at once by each tool that asks."""
+    return sure(name)
 
 
 def program(name, part=None):
@@ -106,26 +198,10 @@ def program(name, part=None):
     path = home() / "programs" / commit(part) / f"{name}{EXE}"
     if not path.is_file():
         raise Refused(f"{path} is missing: python tools/blood.py reference build {part} CHECKOUT, with {commit(part)} checked out")
+    wanted = named().get("program", {}).get(commit(part), {}).get(path.name)
+    if wanted and hashes(path.parent, [path.name])[path.name] != wanted:
+        raise Refused(f"{path} is not the program that blood/parity/inputs.toml names for {commit(part)}")
     return path
-
-
-def tree_hash(folder):
-    """A folder of a content stack by the path and size of every file, and by the bytes of its program and descriptors."""
-    digest = hashlib.sha256()
-    for path in sorted(path for path in folder.rglob("*") if path.is_file()):
-        line = f"{path.relative_to(folder).as_posix()} {path.stat().st_size}"
-        if path.name in ("hoi4.exe", "descriptor.mod", "hoi4_rev.txt", "dlc_load.json"):
-            line += f" {blood.sha256(path)}"
-        digest.update(f"{line}\n".encode())
-    return digest.hexdigest()
-
-
-def stack_hashes(name):
-    """The game of a stack, and the mods its user folder turns on, in their order. Where they lie does not count."""
-    folders = stack(name)
-    enabled = json.loads((folders["user"] / "dlc_load.json").read_text(encoding="utf-8"))["enabled_mods"]
-    places = [re.search(r'^path="([^"]+)"', (folders["user"] / mod).read_text(encoding="utf-8-sig"), re.M)[1] for mod in enabled]
-    return {"game": tree_hash(folders["game"]), "mods": [f"{Path(mod).name} {tree_hash(Path(place))}" for mod, place in zip(enabled, places)]}
 
 
 def add(name, source):
@@ -162,22 +238,10 @@ def check(whole):
         except Refused as refusal:
             return str(refusal)
 
-    def held(name, wanted):
-        path = recording(name)
-        return f"{path} does not have the hash that is named" if whole and blood.sha256(path) != wanted["sha256"] else None
-
-    def stands(name, wanted):
-        for folder in stack(name).values():
-            if not folder.is_dir():
-                return f"{folder} is missing"
-        found = stack_hashes(name) if whole else wanted
-        parts = [part for part in ("game", "mods") if found[part] != wanted[part]]
-        return f"its {' and '.join(parts)} are not those that are named: {found}" if parts else None
-
-    for name, wanted in named()["recording"].items():
-        line(f"recording {name}", trouble(lambda: held(name, wanted)))
-    for name, wanted in named()["stack"].items():
-        line(f"stack {name}", trouble(lambda: stands(name, wanted)))
+    for name in named()["recording"]:
+        line(f"recording {name}", trouble(lambda: recording(name, whole) and None))
+    for name in named()["stack"]:
+        line(f"stack {name}", trouble(lambda: sure(name, whole) and None))
     for part, programs in PROGRAMS.items():
         for name in programs:
             line(f"program {name} of {commit(part)}", trouble(lambda: program(name, part) and None))
@@ -206,6 +270,7 @@ def build(part, checkout):
         kept.mkdir(parents=True, exist_ok=True)
         for name in PROGRAMS[part]:
             shutil.copy2(next(Path(built).rglob(f"{name}{EXE}")), kept / f"{name}{EXE}")
+        print(f"for blood/parity/inputs.toml:\n[program.{wanted}]", *(f'"{name}{EXE}" = "{blood.sha256(kept / f"{name}{EXE}")}"' for name in PROGRAMS[part]), sep="\n")
     for name in COMPILER:
         shutil.copy2(shaders / name, kept / name)
     print(f"{', '.join(PROGRAMS[part])} of {wanted} in {kept}")

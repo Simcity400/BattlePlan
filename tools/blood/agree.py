@@ -1,8 +1,12 @@
 """Whether two answers are the same, how much was compared, and where they first part (Python 3.11+).
 
 Used by compare.py and e2e.py. An answer is a folder of files. Text (.txt, .tsv, .json, .jsonl, .csv) is compared line by
-line, a picture (.png) pixel by pixel, anything else byte by byte. A file that only one side has is a difference, and so
-is an answer that holds nothing.
+line and has to have the same bytes, a picture (.png) pixel by pixel, anything else byte by byte. A file that only one side
+has is a difference, and so is an answer that holds nothing.
+
+Two runs of the Rust program may differ by chance, and then ours may show either. STEPS and CHANCE say how much of that is
+believed without a word: up to one texel in a thousand, each by no more than two steps of 255. More is believed only
+inside a place that somebody has named with the reason (`keep_versions`).
 """
 from dataclasses import dataclass, field
 import json
@@ -17,6 +21,7 @@ TEXT = {".txt", ".tsv", ".json", ".jsonl", ".csv"}
 SHOWN = 400
 VERSION = re.compile(r"\.or\d*$")
 CHANCE = 0.001
+STEPS = 2
 
 
 @dataclass
@@ -45,7 +50,7 @@ class Found:
 
 
 def cut(line):
-    text = line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+    text = (line.decode("utf-8", "replace") if isinstance(line, bytes) else line).replace("\r", "\\r")
     return text if len(text) <= SHOWN else f"{text[:SHOWN]}... ({len(text)} characters)"
 
 
@@ -59,12 +64,13 @@ def around(ours, theirs):
 
 def text(ours, theirs, name, allowed=()):
     """`allowed` are (pattern, used) pairs: a line of either side that a pattern matches whole is left out on that side,
-    and `used` counts it."""
+    and `used` counts it. A last line without its end is one difference more."""
     found = Found()
-    sides = []
+    sides, ends = [], []
     for side in (ours, theirs):
-        lines = side.replace(b"\r\n", b"\n").split(b"\n")
-        if lines[-1] == b"":
+        lines = side.split(b"\n")
+        ends.append(lines[-1] == b"")
+        if ends[-1]:
             lines.pop()
         if allowed:
             kept = []
@@ -80,6 +86,7 @@ def text(ours, theirs, name, allowed=()):
     left, right = sides
     found.add("lines", max(len(left), len(right)))
     if left == right:
+        found.part(ends[0] != ends[1], f"{name}: only {'ours' if ends[0] else 'theirs'} ends its last line")
         return found
     parted = [at for at, (one, other) in enumerate(zip(left, right)) if one != other]
     if parted:
@@ -212,17 +219,47 @@ def settled(first, second, most):
     return None if apart.max() > 1 or numpy.count_nonzero(apart.any(axis=2)) > most else png_of(numpy.maximum(left, right))
 
 
-def keep_versions(kept, again, number, chance=CHANCE):
-    """Puts beside each picture in `kept` the one of a further run, if chance alone parts them: up to one texel in a thousand,
-    where the Rust program scales a portrait from one size or another, places a flag elsewhere in a texture or rounds the other
-    way. A picture that differs by more stays without, so that the comparison names it. `chance` is another share than that,
-    for a surface with many pictures."""
+def changed(one, other):
+    """Where two pictures of one size differ by more than the steps that chance explains."""
+    return numpy.abs(one.astype(numpy.int16) - other).max(axis=2) > STEPS
+
+
+def explained(one, other, places=()):
+    """Whether chance alone parts two pictures of the Rust program: up to one texel in a thousand by a step or two, which way it
+    rounds, and anything inside a named place, [left, top, right, bottom] in texels, where it scales a small picture from one
+    size or another."""
+    if one.shape != other.shape:
+        return False
+    parted, far = (one != other).any(axis=2), changed(one, other)
+    for left, top, right, bottom in places:
+        parted[top:bottom, left:right] = far[top:bottom, left:right] = False
+    return not far.any() and numpy.count_nonzero(parted) <= parted.size * CHANCE
+
+
+def keep_versions(kept, again, number, places=None):
+    """Puts beside each picture in `kept` the one of a further run, if chance alone parts them (`explained`; `places` names the
+    pictures' places by their file names, "*" those of all). A picture that differs by more stays without, so that the
+    comparison names it. Returns the files it wrote."""
+    places, wrote = places or {}, []
     for name, path in files(kept).items():
         other = Path(again) / name
         if path.suffix == ".png" and other.is_file():
-            one = picture(path.read_bytes(), other.read_bytes(), name)
-            if 0 < one.differ <= one.compared["pixels"] * chance:
-                path.with_name(f"{path.name}.or{number}").write_bytes(other.read_bytes())
+            one, two = pixels(path.read_bytes()), pixels(other.read_bytes())
+            if (one.shape != two.shape or (one != two).any()) and explained(one, two, [*places.get("*", ()), *places.get(name, ())]):
+                wrote.append(path.with_name(f"{path.name}.or{number}"))
+                wrote[-1].write_bytes(other.read_bytes())
+    return wrote
+
+
+def unexplained(kept, places=None):
+    """The other versions beside the pictures in `kept` that this rule would not have kept."""
+    places, found = places or {}, []
+    for name, path in files(kept).items():
+        if VERSION.search(name):
+            first = VERSION.sub("", name)
+            if not explained(pixels((Path(kept) / first).read_bytes()), pixels(path.read_bytes()), [*places.get("*", ()), *places.get(first, ())]):
+                found.append(name)
+    return found
 
 
 def files(folder):
@@ -230,7 +267,7 @@ def files(folder):
 
 
 def rules(entries):
-    """The lines a parity file allows to differ, as `text` takes them."""
+    """The lines a parity file allows to differ, as `text` takes them, with a count of how many were left out."""
     return [(re.compile(entry["line"]), [0], entry) for entry in entries]
 
 

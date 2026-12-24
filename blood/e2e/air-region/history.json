@@ -1,0 +1,30 @@
+{
+ "about": "An air region that is bombed: its history by days and by months, one channel drawn, and the enemy's missions",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1936.12.15", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--mode", "strategic_air", "--timeout", "120"],
+  ["app", "map", "--move", "2790,1310,400", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "mode"},
+  ["app", "click", "map:2790,1310"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "window"},
+  {"click": "Details"},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "days"},
+  {"click": "Channel 2"},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "channel"},
+  {"click": "Months"},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "months"},
+  {"click": "Our Missions"},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "our-missions"}
+ ]
+}

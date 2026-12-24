@@ -3,7 +3,8 @@
  "recording": "long8",
  "stack": "campaign",
  "runs": 5,
- "chance": 0.005,
+ "chance": {"why": "the small pictures of the companies in the table behind the window are scaled from one of two sizes, another choice in every run",
+  "dark@1": {"*": [[236, 188, 265, 676]]}, "light@1.5": {"*": [[354, 283, 397, 1144]]}},
  "steps": [
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],

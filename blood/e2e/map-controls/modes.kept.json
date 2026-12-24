@@ -1,28 +1,44 @@
 {
  "looks": {
   "dark@1": {
-   "01-all-modes.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
-   "01-all-modes.png": "1500x950 5548ff237294b6221775ba588e718661f16a85a1d7da1e43e591b5e0fec50e35",
-   "01-all-modes.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
-   "02-supply-hovered.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
-   "02-supply-hovered.png": "1500x950 cadd8740a8efda8d6cdbe3941fd83e4261f1f800ba439bf40d184713046adf8c",
-   "02-supply-hovered.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
-   "replies.json": "11254a3af5657a9e3d4cdf74224892a56e550b5c884e0fe443ecd0182e779e7b"
+   "program": "f9dbc16b06",
+   "script": "not named then",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-24",
+   "files": {
+    "01-all-modes.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
+    "01-all-modes.png": "1500x950 5548ff237294b6221775ba588e718661f16a85a1d7da1e43e591b5e0fec50e35",
+    "01-all-modes.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+    "02-supply-hovered.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
+    "02-supply-hovered.png": "1500x950 cadd8740a8efda8d6cdbe3941fd83e4261f1f800ba439bf40d184713046adf8c",
+    "02-supply-hovered.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+    "replies.json": "11254a3af5657a9e3d4cdf74224892a56e550b5c884e0fe443ecd0182e779e7b"
+   },
+   "shows": {}
   },
   "light@1.5": {
-   "01-all-modes.nodes.json": "46e6e39d6c2cd22802bb62327ef20d65f72943babf1c45729e6f62347412e6e9",
-   "01-all-modes.png": "2250x1425 a0dd902be28b644dbde540ca99eaeaf60a5de1efaebc1d4991b6fe20b72be85c",
-   "01-all-modes.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
-   "02-supply-hovered.nodes.json": "46e6e39d6c2cd22802bb62327ef20d65f72943babf1c45729e6f62347412e6e9",
-   "02-supply-hovered.png": "2250x1425 72736f584f749b26a4b5222e77e09ab768e7f709d92d2a1608ae420aa4d6aa2c",
-   "02-supply-hovered.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
-   "replies.json": "ec5c383cbf7c839fdbca6485a2ad4734ba910d52f90f1b388c4b76d50783a2e2"
+   "program": "f9dbc16b06",
+   "script": "not named then",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-24",
+   "files": {
+    "01-all-modes.nodes.json": "46e6e39d6c2cd22802bb62327ef20d65f72943babf1c45729e6f62347412e6e9",
+    "01-all-modes.png": "2250x1425 a0dd902be28b644dbde540ca99eaeaf60a5de1efaebc1d4991b6fe20b72be85c",
+    "01-all-modes.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
+    "02-supply-hovered.nodes.json": "46e6e39d6c2cd22802bb62327ef20d65f72943babf1c45729e6f62347412e6e9",
+    "02-supply-hovered.png": "2250x1425 72736f584f749b26a4b5222e77e09ab768e7f709d92d2a1608ae420aa4d6aa2c",
+    "02-supply-hovered.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
+    "replies.json": "ec5c383cbf7c839fdbca6485a2ad4734ba910d52f90f1b388c4b76d50783a2e2"
+   },
+   "shows": {}
   }
- },
- "card": {
-  "adapter": "NVIDIA GeForce RTX 5090",
-  "backend": "vulkan",
-  "software": false
- },
- "program": "f9dbc16b06"
+ }
 }
