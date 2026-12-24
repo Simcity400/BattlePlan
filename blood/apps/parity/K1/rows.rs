@@ -1,3 +1,4 @@
+mod cost;
 mod pages;
 mod spread;
 mod tell;
@@ -26,6 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["spread", seeds, case, out] => spread::run(seeds.parse()?, case, out),
         ["watch", seeds, looks, case, out] => watch::run(seeds.parse()?, looks.parse()?, case, out),
         ["words", game, out] => words::run(game, out),
-        _ => Err("rows tell ROWS OUT SEEDS HOURS | rows walk GAME TRACE CAPTURES SEEDS RATE OUT | rows watch SEEDS LOOKS CASE OUT | rows spread SEEDS CASE OUT | rows words GAME OUT".into()),
+        ["cost", out] => cost::run(out),
+        _ => Err("rows tell ROWS OUT SEEDS HOURS | rows walk GAME TRACE CAPTURES SEEDS RATE OUT | rows watch SEEDS LOOKS CASE OUT | rows spread SEEDS CASE OUT | rows words GAME OUT | rows cost OUT".into()),
     }
 }

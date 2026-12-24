@@ -398,7 +398,7 @@ static void files() {
     check(grows, "each line of `progress` is a time in milliseconds and a step");
     size_t place = 0;
     bool in_order = true;
-    for (const char *step : {" attach_started\n", " output_reserved\n", " history_loaded\n", " workers_started\n", " install worlds\n", " install hourly\n", " ready\n", " detach_requested\n", " hourly_restored 1\n", " final_hour_read 1\n", " acquisitions_quiet\n", " restored\n", " spool_finished\n", " released\n", " done\n"}) {
+    for (const char *step : {" attach_started\n", " output_reserved\n", " history_loaded\n", " install worlds\n", " install hourly\n", " workers_started\n", " ready\n", " detach_requested\n", " hourly_restored 1\n", " final_hour_read 1\n", " acquisitions_quiet\n", " restored\n", " spool_finished\n", " released\n", " done\n"}) {
         size_t found = progress.find(step, place);
         if (found == std::string::npos) { in_order = false; printf("INFO no %s", step); break; }
         place = found;

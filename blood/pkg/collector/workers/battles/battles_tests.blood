@@ -1,0 +1,126 @@
+namespace collector.workers.battles
+
+test "progress is the game's own sum, with its answer for what can't be divided" {
+    assert experience_ratio(1, 0) == NO_RATIO
+    assert experience_ratio(std.i64.MAX, 5) == NO_RATIO && experience_ratio(std.i64.MIN, 5) == NO_RATIO && experience_ratio(std.i64.MIN + 1, 5) == NO_RATIO
+    assert experience_ratio(250_000, 5) == 50_000
+    assert experience_ratio(-250_001, 5) == -50_000
+    assert experience_ratio(std.i64.MIN + 2, 1) == 2
+    let skill = engine.ship.SkillDefinition { present: 1, valid: 1, level: 0, required_experience: 5, category: 0 }
+    let gone = engine.ship.SkillDefinition { present: 1, valid: 0, level: 0, required_experience: 5, category: 0 }
+    assert skill_progress(250_000, .Some(skill), false) == 50_000
+    assert skill_progress(250_000, .Some(gone), false) == std.i64.MIN
+    assert skill_progress(250_000, .None, false) == std.i64.MIN
+    assert skill_progress(250_000, .None, true) == std.i64.MAX
+}
+
+priv const PLAIN: engine.land.ContextModifier = engine.land.ContextModifier { raw: 0, present: 0 }
+priv fn fighter(combat: u64, side: u8, ordinal: u32, division: u64) -> Fighter {
+    let naming = engine.army.NameGroupMemberInputs { kind: 1, order: 7, ordered: 1, programmatic: 0, custom: engine.memory.Span { start: 1, length: 2 }, group: engine.memory.Span { start: 0, length: 0 }, template: 0 }
+    let stats = engine.land.DivisionCombatInputsRow { division, naming, strength_combat_factor: 3, fuel_inputs: [1, 2], stat_values: [1, 2, 3, 4, 5], armour: 6, piercing: 7, air_attack: 8, reconnaissance: 9, initiative: 10, commander: 11, scales: [1, 2, 3, 4], direction_group: 12, categories: 13 }
+    let context = engine.land.DivisionCombatInputsContextRow { template: 1, leader_modifier_kind: 0, country_modifiers: [PLAIN, PLAIN, PLAIN], leader_modifiers: [PLAIN, PLAIN, PLAIN], modifier_metadata: [[0, 0], [0, 0], [0, 0]], feature_flags: 0, eligibility_callback: 0, base_speed: 14, width_term_count: 1, owner: 2, country_accumulator: 0x9000, leader_accumulator: 0 }
+    Fighter { combat, side, ordinal, province: 5, role: 2, stats, exile: .None, context, first_width: 1, speed: .Some(15), is_joined: false }
+}
+priv fn two_divisions() -> Battles {
+    let battles = Battles.new()
+    battles.names = std.bytes.of_str("xab")
+    battles.widths = [engine.land.WidthTerm { subunit: 1, count: 1, width: 1 }, engine.land.WidthTerm { subunit: 2, count: 3, width: 4 }]
+    battles.fighters.push(fighter(8, 0, 0, 100))
+    battles.fighters.push(fighter(8, 1, 0, 101))
+    battles.modifiers = [engine.land.DivisionCombatInputsModifier { id: 1, value_a: 2, value_b: 3 }, engine.land.DivisionCombatInputsModifier { id: 4, value_a: 5, value_b: 6 }]
+    battles.modified.push(Modified { combat: 8, side: 0, ordinal: 0, division: 100, first: 0, count: 0 })
+    battles.modified.push(Modified { combat: 8, side: 1, ordinal: 0, division: 101, first: 0, count: 2 })
+    battles.sets.push(engine.army.CountrySetsRow { combat: 8, indicator: 1, flags: [2, 3], start: 1, lens: [1, 0, 2, 1] })
+    battles.set_tags = [9, 10, 11, 12, 13]
+    battles
+}
+
+/// The rows of a table that is told whole.
+priv fn all<R: record.rows.Row + std.Clone>(told: collector.projection.Told<R>) -> Vec<R> { if told is .Whole(rows) { rows.clone() } else { [] } }
+priv fn why_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str { if told is .Unavailable(why) { why.clone() } else { "" } }
+priv fn since(hour: i32) -> collector.projection.Stretch { collector.projection.Stretch.from_hour(1, hour) }
+
+test "each table takes its own part of the lists, and a division whose own row tells its values leaves them out" {
+    let battles = two_divisions()
+    let told = battles.tell(since(5), 5) { one => one.stats.division == 101 && one.base_speed == 14 && one.custom == b"ab" }
+    let divisions = all(told.divisions)
+    assert divisions.len() == 2 && divisions[1].own.is_none() && all(told.trees).is_empty()
+    if divisions[0].own is .Some(own) { assert own.naming.custom == b"ab".to_vec() } else { assert false }
+    assert divisions[0].width_terms == [record.tables.domains.land.LandDivisionWidthTerm { subunit: 2, count: 3, width: 4 }]
+    assert divisions[0].reinforcement_speed == .Some(15)
+    let side = all(told.sides)[0].clone()
+    assert side.attacker_primary == [10] && side.attacker_secondary.is_empty() && side.defender_primary == [11, 12] && side.defender_secondary == [13]
+    let modifiers = all(told.division_modifiers)
+    assert modifiers[0].entries.is_empty() && modifiers[1].entries.len() == 2
+    assert modifiers[0].division.is_none() && modifiers[1].division.is_none()
+}
+
+test "only a row in which something differs is told again, and not when only its places in the lists do" {
+    let battles = two_divisions()
+    let stretch = since(5)
+    let _ = battles.tell(stretch, 5) { _ => false }
+    // The same names and battalions elsewhere, and another list of modifiers of the country.
+    battles.names = std.bytes.of_str("xxab")
+    battles.widths.push(engine.land.WidthTerm { subunit: 2, count: 3, width: 4 })
+    for i in 0u64..2 {
+        battles.fighters[i].stats.naming.custom.start = 2
+        battles.fighters[i].first_width = 2
+        battles.fighters[i].context.country_accumulator = 0x9100
+    }
+    let same = battles.tell(stretch, 6) { _ => false }
+    assert same.divisions is .Same { .. } && same.sides is .Same { .. } && same.division_modifiers is .Same { .. }
+    battles.fighters[1].stats.scales[2] = 99
+    battles.set_tags[4] = 14
+    let next = battles.tell(stretch, 7) { _ => false }
+    if next.divisions is .Changed { rows, .. } { assert rows.len() == 1 && rows[0].scales_2 == 99 } else { assert false }
+    assert next.sides is .Changed { .. } && next.division_modifiers is .Same { .. }
+    // Its own values are told elsewhere from now on, and may change without this row.
+    let joined = battles.tell(stretch, 8) { _ => true }
+    if joined.divisions is .Changed { rows, .. } { assert rows.len() == 2 && rows[0].own.is_none() } else { assert false }
+    battles.fighters[0].stats.armour = 1
+    battles.names = std.bytes.of_str("xxba")
+    assert (battles.tell(stretch, 9) { _ => true }).divisions is .Same { .. }
+}
+
+test "modifiers name their division when the table of the divisions can't say it" {
+    let failed = two_divisions()
+    failed.failures[DIVISIONS] = .Some("division unreadable")
+    let told = failed.tell(since(5), 5) { _ => false }
+    assert told.divisions == .Unavailable("division unreadable")
+    assert all(told.division_modifiers)[1].division == .Some(101)
+    let mixed = two_divisions()
+    mixed.fighters[0].combat = 9
+    assert all((mixed.tell(since(5), 5) { _ => false }).division_modifiers)[0].division == .Some(100)
+}
+
+test "a game whose battles can't be read has no rows and says why" {
+    let battles = two_divisions()
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { battles.read(0x1000, { _ => true }) }
+    let told = battles.tell(since(5), 5) { _ => true }
+    let whys = [why_of(told.details), why_of(told.divisions), why_of(told.modifiers), why_of(told.sides), why_of(told.division_modifiers), why_of(told.trees)]
+    for why in whys { assert why == "combat registry unreadable or invalid" }
+}
+
+priv fn renew(mut trees: ReserveTrees, sources: [ReserveSource], is_untouched: bool) {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { ReserveTrees.renew(mut trees, sources, { _ => is_untouched }) }
+}
+priv const COUNTRY_2: ReserveSource = ReserveSource { kind: COUNTRY, owner: 2, accumulator: 0x5000, holder: 0x4000 }
+/// The tree of country 2 as the hour before had it, and a game of which nothing can be read.
+priv fn held_tree() -> ReserveTrees {
+    let trees = ReserveTrees.new()
+    trees.held.push(HeldTree { source: COUNTRY_2, nodes: [game.values.modifier_breakdown.Node { children: 0, value: 700, name: [] }] })
+    trees
+}
+
+test "a tree is kept only while nobody touched its holder, and only for the same list" {
+    let other = ReserveSource { kind: COUNTRY, owner: 1, accumulator: 0x5100, holder: 0x4100 }
+    for (source, is_untouched, is_kept) in [(COUNTRY_2, true, true), (COUNTRY_2, false, false), (ReserveSource { kind: COUNTRY, owner: 2, accumulator: 0x5008, holder: 0x4000 }, true, false), (ReserveSource { kind: COUNTRY, owner: 2, accumulator: 0, holder: 0x4000 }, true, false), (ReserveSource { kind: COUNTRY, owner: 3, accumulator: 0x5000, holder: 0x4000 }, true, false)] {
+        let trees = held_tree()
+        renew(mut trees, [other, source], is_untouched)
+        assert trees.kept == (if is_kept { 1 } else { 0 }) && trees.kept + trees.read == 2
+        assert trees.rows.len() == 2 && trees.rows[0].nodes.is_none() && trees.rows[1].nodes.is_some() == is_kept
+        // What is kept stands for the next hour, and what couldn't be read doesn't.
+        renew(mut trees, [other, source], true)
+        assert trees.rows[1].nodes.is_some() == is_kept
+    }
+}

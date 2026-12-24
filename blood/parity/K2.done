@@ -1,0 +1,3 @@
+state      6a9253e500 on blood/K2 and what followed it in parity and apps/parity only; the joined branch (80c6e9989e), blood/K1 and blood/Z4 are merged in
+reference  blood/K2-reference: blood/Z6-recorder at 92e1b11778 with the example `workers` of trace-replay, laid in by blood/apps/parity/K2/reference.py, built on Boat
+reader     nobody has read it yet

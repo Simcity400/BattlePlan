@@ -45,8 +45,8 @@ pub fn run(seeds: u32, looks: u32, case: &str, out: &str) -> Result<(), Box<dyn 
         for _ in 0..looks {
             let most = if draws.below(40) == 0 { u64::from(universe) } else { FEW };
             let touches: Vec<u32> = (0..draws.below(most)).map(|_| draws.below(u64::from(universe)) as u32).collect();
-            let every = draws.below(25) == 0;
-            let lost = draws.below(30) == 0;
+            let every = draws.below(25) == 0 && seed % 4 != 3;
+            let lost = draws.below(30) == 0 && seed % 4 != 3;
             for &one in &touches {
                 if by_key { drop(registry.notify(address(one))) } else { drop(set.notify(one as usize)) }
                 touched_since.insert(one, true);

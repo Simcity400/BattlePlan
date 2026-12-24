@@ -1,0 +1,67 @@
+namespace parity_k2
+
+priv const RECORDS: u64 = 0x1_0000
+priv const VALUES: u64 = 0x2_0000
+priv const STACK: u64 = 0x3_0000
+priv const FIELDS: u64 = 4
+
+/// The amounts that stand beside the balances, after writes that begin and end in any order. `balance.rs` makes the games.
+fn balance(case: [u8]) -> str needs { collector.workers.balance.Balances } {
+    let cursor = Cursor { at: 0 }
+    let text = ""
+    let seeds = cursor.word(case)
+    for seed in 0..seeds {
+        text.push("seed $seed\n")
+        collector.workers.balance.close()
+        let world = World.new()
+        let countries = cursor.word(case).to_u64()
+        let steps = cursor.word(case)
+        // The first look tells which countries there are.
+        let _ = amounts(World.new(), countries, seed.to_u64() + 1)
+        let begun: [([u64; 2], u64, u32, i64); 3] = [([0, 0], 0, 0, 0); 3]
+        let moving: [u64; 2] = [0; 2]
+        for _ in 0..steps {
+            let step = cursor.word(case)
+            if step == 4 {
+                if cursor.word(case) == 0 { continue }
+                world.take(case, mut cursor)
+                text.push("${amounts(world, countries, seed.to_u64() + 1)}\n")
+                continue
+            }
+            let slot = cursor.word(case).to_u64()
+            if step == 2 || step == 3 {
+                let history = cursor.long(case)
+                if step == 2 { moving[slot] = history }
+                collector.workers.balance.note_history(moving[slot])
+                continue
+            }
+            world.take(case, mut cursor)
+            if step == 0 {
+                let record = cursor.long(case)
+                let archetype = cursor.word(case)
+                let amount = cursor.signed(case)
+                let ticket = provide { Made(world), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: MODULE }), engine.memory.Known.Nothing } { collector.workers.balance.begin_write(record, archetype) }
+                begun[slot] = (ticket, record, archetype, amount)
+            } else {
+                let (ticket, record, archetype, amount) = begun[slot]
+                provide { Made(world), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: MODULE }), engine.memory.Known.Nothing } { collector.workers.balance.end_write(ticket, record, amount, archetype, (STACK + slot * 0x100, 0x90)) }
+            }
+        }
+    }
+    collector.workers.balance.close()
+    text
+}
+priv fn amounts(world: World, countries: u64, number: u64) -> str needs { collector.workers.balance.Balances } {
+    let rows: Vec<engine.land.LogisticsStatusRow> = []
+    for country in 0..countries {
+        for field in 0..FIELDS {
+            let values = VALUES + country * 0x100
+            let bytes: [u8; 8] = [0; 8]
+            let _ = world.copy_to(values + field * 8, mut bytes)
+            rows.push(engine.land.LogisticsStatusRow { country: country.to_u32() + 1, archetype: field.to_u32(), token: 0, balance_raw: std.bytes.load_i64_le(bytes, 0), stock_raw: 0, balance_history: 0x5_0000 + country * 0x1000, balance_values: values, available_raw: .None })
+        }
+    }
+    collector.workers.balance.fill_available(mut rows, number)
+    let shown: Vec<str> = [if row.available_raw is .Some(raw) { "$raw" } else { "-" } for row in rows]
+    std.text.join(shown, " ")
+}

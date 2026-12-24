@@ -21,8 +21,12 @@ own form and says "no campaign journal found", which is all it may complain abou
 what somebody has to do in the game, and waits until the game's own clock shows that it happened. --limit MINUTES ends all of it
 in any case.
 
-The game gets the settings in `user/`: a window, no sound, no autosave, nothing for Steam's cloud. The user's own Paradox folder is
-neither read nor written. The game, the recorder and all that they start lie in one Windows job, which ends them when this script
+The computer plays every country from the first hour on: after every load the game's console gets the word `observe`, and the game's own
+memory has to say that it worked (`Observing`).
+
+The game gets the settings in `user/`: a window, no sound, no autosave, nothing for Steam's cloud. It loads no mod, and every DLC that
+the copy has (`PLAIN`). It opens a save only with exactly the DLC and mods that the save was made with, so new_saves.py makes the saves
+with the same line, and makes them again when the copy gets another DLC. The user's own Paradox folder is neither read nor written. The game, the recorder and all that they start lie in one Windows job, which ends them when this script
 ends, also if somebody kills it.
 
 What each step shows (collector-contract.md 10.3, collector-check.md 6.2):
@@ -71,11 +75,9 @@ FLAVOURS = {"few": "ship-few", "ship": "ship", "rehearsal": "ship-rehearsal"}
 STEPS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9")
 DAY = 24
 NO_JOURNAL = "no campaign journal found"
-SPACE, PLUS, MINUS, TOP_SPEED = 0x20, 0x6B, 0x6D, 4
+SPACE, PLUS, MINUS, CONSOLE, TOP_SPEED = 0x20, 0x6B, 0x6D, 0xC0, 4
 
 
-# What the game loads: no mod, and every DLC that the copy has. It opens a save only with exactly the DLC and mods that the save
-# was made with, so new_saves.py makes the saves with the same line, and makes them again when the copy gets another DLC.
 PLAIN = {"enabled_mods": [], "disabled_dlcs": []}
 
 
@@ -104,12 +106,46 @@ LONGEST_STOP_US = 46_875
 
 
 def stops(progress, what):
-    """What the collector says of its stops of the game: how many there were, their time in all and the longest, in microseconds, and
-    how many were let go unfinished. A stop may take two ticks of the clock, and one more passes before Windows notices that they are
-    over: that is LONGEST_STOP_US."""
-    found = re.findall(rf" {what} stops=(\d+) total_us=(\d+) longest_us=(\d+) let_go=(\d+)$", progress, re.M)
+    """What the collector says of its stops of the game: how many there were, their time in all and the longest of those that it
+    finished, in microseconds, how many it let go unfinished, and the longest of these. A finished stop took less than two ticks of
+    the clock, 31 ms, or else the thread that watches the time would have ended it; until Windows notices that two ticks are over a
+    third one may pass, and that is LONGEST_STOP_US. One that was let go lasted until that thread had its turn, and nothing was changed
+    in it: on a full computer 47 to 50 ms have been seen. That says that the computer is full, not that something is wrong."""
+    found = re.findall(rf" {what} stops=(\d+) total_us=(\d+) longest_us=(\d+) let_go=(\d+) longest_let_go_us=(\d+)$", progress, re.M)
     counts = [tuple(map(int, one)) for one in found]
-    return (sum(one[0] for one in counts), sum(one[1] for one in counts), max(one[2] for one in counts), sum(one[3] for one in counts)) if counts else None
+    return tuple(add(one[i] for one in counts) for i, add in enumerate((sum, sum, max, sum, max))) if counts else None
+
+
+class Observing:
+    """Who plays, in the words of `parity_z4 players`, which reads it from the game's memory (apps/parity/Z4/players.blood says what the
+    word `observe` sets there, and that a save doesn't keep it). `alone`: nobody plays here or elsewhere, and the computer plays
+    every country there is."""
+
+    def __init__(self, said):
+        found = re.fullmatch(r"played (\d+), viewed \d+, people play (nobody|[\d ]+), the computer (\d+) of (\d+) countries", said.strip())
+        if not found:
+            raise Stop(f"nobody can say who plays in the game: {said.strip()}")
+        self.said, self.alone = found[0], found[1] == "0" and found[2] == "nobody" and found[3] == found[4] != "0"
+
+
+def let_the_computer_play(who, type_it, press):
+    """Types `observe` until the game's memory says that the computer plays every country, and answers what it says last. The word
+    itself is no switch: said again it changes nothing. The key that opens the console and shuts it is one, and a key may get lost while
+    the game draws its first pictures. Whoever typed in vain doesn't know whether the console is open, so he presses the key once
+    alone before he tries again."""
+    for again in range(TRIES):
+        if (now := who()).alone:
+            break
+        if again:
+            press(CONSOLE)
+            time.sleep(0.5)
+        type_it("observe")
+        time.sleep(1.5)
+        now = who()
+    return now
+
+
+TRIES = 6
 
 
 class Module(c.Structure):
@@ -495,12 +531,27 @@ class Run:
         if not self.game.find_window():
             raise Stop("the game has no window")
         self.expect(self.present()["paused"], "the save is loaded and paused", stop=True)
+        self.observe()
         for _ in range(12):
             if self.present()["speed"] == TOP_SPEED:
                 break
             self.game.key(PLUS if self.present()["speed"] < TOP_SPEED else MINUS)
             time.sleep(0.3)
         self.code = self.game.code()
+
+    def who_plays(self):
+        base = next(base for name, base, _ in self.game.modules() if name.lower() == "hoi4.exe")
+        code, said, complained = self.ask_program(self.made / "parity_z4.exe", "players", self.asked.game, self.game.process, base)
+        return Observing(said if code == 0 else complained)
+
+    def observe(self):
+        """After every load, while the game is paused: the computer plays every country, or nothing more is done in this game."""
+        now = let_the_computer_play(self.who_plays, lambda word: self.powershell("smoke.ps1", "-Action", "Console", "-Text", word, "-GameExe", self.asked.game, "-UserDirectory", self.profile, "-GameId", self.game.process,
+                                                                                 "-CaptureRoot", self.out, "-BinaryDirectory", self.programs("ship")), self.game.key)
+        if not now.alone:
+            self.picture_of_trouble("players")
+            raise Stop(f"the computer doesn't play every country, so no hour is played: {now.said}")
+        self.say(f"PASS the computer plays every country: {now.said}")
 
     def is_ours(self, process):
         """Whether we started it, or something that we started. One that is gone meanwhile is nobody's."""
@@ -648,6 +699,7 @@ class Run:
         self.ask(name, words, lambda: self.is_loaded() and self.present()["play_session_started_at"] != before)
         time.sleep(3)
         self.pause(True)
+        self.observe()
 
     def to_menu(self):
         self.ask("menu", "leave the campaign for the main menu", lambda: not self.is_loaded())
@@ -739,8 +791,12 @@ class Run:
         if not (said := stops(self.told("progress"), what)):
             self.expect(False, f"the collector says how long the game stood {words}")
             return
-        count, total, longest, let_go = said
+        count, total, longest, let_go, longest_let_go = said
         self.expect(longest <= LONGEST_STOP_US, f"the game stood still {words} for {longest / 1000:.2f} ms at the longest, {total / 1000:.2f} ms in all, in {count} stops, {let_go} of them let go unfinished")
+        if longest_let_go > LONGEST_STOP_US:
+            self.misses(f"the game never stands longer than {LONGEST_STOP_US / 1000:.0f} ms: this computer is so full that a stop {words} was let go unfinished only after {longest_let_go / 1000:.2f} ms")
+        elif let_go:
+            self.say(f"INFO a stop that was let go unfinished took {longest_let_go / 1000:.2f} ms at the longest")
 
     def left(self, complains=False):
         """The recorder has ended, our DLL is gone, and the game has all of its own code back."""
@@ -932,6 +988,7 @@ class Run:
             self.wait(self.is_loaded, 300, "the campaign is there", may_hang=True)
             time.sleep(3)
             self.pause(True)
+            self.observe()
             self.play(DAY)
             self.detach()
             self.left()
@@ -992,7 +1049,7 @@ def build(asked):
         return False
     ok = True
     for name, flavour in FLAVOURS.items():
-        to = z4.WORK / flavour / "src"
+        to = z4.sources(f"game-{name}")
         z4.stage(flavour, to)
         folder, log = out / f"bin_{name}", z4.WORK / f"{flavour}.log"
         folder.mkdir(parents=True, exist_ok=True)
@@ -1070,7 +1127,8 @@ def check(_=None):
         ("a game that quit may leave it without its end", cut_off(*small_records(packed(frame(1), frame(2))), 2) == []),
         ("but with every hour until then", all(cut_off(*small_records(packed(*made)), 4) != [] for made in ((frame(1), frame(2), frame(3)), (frame(1), frame(3), frame(4)), (frame(1), frame(4, lost=2)), (frame(1), frame(1), frame(2), frame(3), frame(4)), ()))),
         ("a record that was cut off is no hour", len(small_records(good[:-60])[0]) < 4),
-        ("the stops of the game are added up", stops("5 hooks_placed stops=2 total_us=900 longest_us=700 let_go=1\n9 hooks_placed stops=1 total_us=300 longest_us=800 let_go=0\n", "hooks_placed") == (3, 1200, 800, 1) and stops("5 ready\n", "hooks_placed") is None),
+        ("the stops of the game are added up", stops("5 hooks_placed stops=2 total_us=900 longest_us=700 let_go=1 longest_let_go_us=200\n9 hooks_placed stops=1 total_us=300 longest_us=300 let_go=0 longest_let_go_us=0\n", "hooks_placed") == (3, 1200, 700, 1, 200) and stops("5 ready\n", "hooks_placed") is None),
+        ("who plays is read from what the game's memory says", [Observing(f"played {said} countries").alone for said in ("0, viewed 23, people play nobody, the computer 439 of 439", "23, viewed 0, people play 23, the computer 438 of 439", "0, viewed 23, people play 5, the computer 438 of 439", "0, viewed 23, people play nobody, the computer 438 of 439", "0, viewed 23, people play nobody, the computer 0 of 0")] == [True, False, False, False, False]),
         ("the date of an hour", date_of(60791051) == "1939.8.14.12" and date_of(60791076) == "1939.8.15.13"),
         ("changed code is found by its place", changes({4096: bytes(9000)}, {4096: bytes(5000) + b"\1\1\0\0\1" + bytes(3995)}) == [(9096, 5)] and changes({0: bytes(8)}, {0: bytes(8)}) == []),
     ]

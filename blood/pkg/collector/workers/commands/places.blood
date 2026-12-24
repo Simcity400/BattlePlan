@@ -1,0 +1,30 @@
+namespace collector.workers.commands
+
+/// The observer, while a recording runs. K17 opens it with `Commands.new` before the hooks are placed; what `new` refuses keeps the family out, by name. The reader takes from it with
+/// `COMMANDS.with { mut commands => commands.take(mut taken) }`, and whoever ends the recording closes it once no hook can come any more.
+pub const COMMANDS: collector.slots.Root<Commands> = collector.slots.Root.at(.PlayerCommands)
+
+/// The game's threads wait for each other here, as two commands have to be noted one behind the other. World and time are asked for inside, so that
+/// they never run backwards in the list.
+priv fn observe(seen: Seen) -> bool needs { collector.core.Hooked } {
+    let _ = COMMANDS.with { mut commands =>
+        let (world, time) = (collector.core.Words.world(), collector.workers.Observing.ticks().to_u64())
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { let _ = commands.observe(seen, world, time) } }
+    }
+    true
+}
+
+// Which register holds what at each place is that of `player_commands.rs`. At the places of the clock only the clock is looked at.
+pub fn session_works_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Session(notice.register(.Rcx))) }
+pub fn command_accepted_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    // A pointer that can't be read is a command that can't be read: one loss.
+    observe(.Command { session: notice.register(.R14), command: engine.memory.read<u64>(notice.register(.Rsi)) ?? 0 })
+}
+pub fn command_taken_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Command { session: notice.register(.Rsi), command: notice.register(.Rdi) }) }
+pub fn clock_a_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_b_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_c_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_d_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_e_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_f_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }
+pub fn clock_g_notice(mut _notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { observe(.Clock) }

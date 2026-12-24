@@ -3,10 +3,13 @@
 ///     parity_z4 sites HOI4.EXE HOOKS.DEF
 ///     parity_z4 capitals RECORDING HOUR
 ///     parity_z4 traced TRACE
+///     parity_z4 players HOI4.EXE PROCESS BASE         who plays in a game that runs, read from its memory
+///     parity_z4 players-traced HOI4.EXE TRACE         the same from a recorded run of the game
+///     parity_z4 players-recorded RECORDING HOUR       the same from a recording of today's app
 ///
-/// One line for each line of hooks.def that has a site: where it lies in this build, what the hook would change there, in how
-/// many pieces its function lies, and in which functions it ends. Then the same in numbers for every site the table knows, for
-/// the units whose hooks come later. It ends with 1 when a hook of ours can't be placed.
+/// `sites` writes one line for each line of hooks.def that has a site: where it lies in this build, what the hook would change
+/// there, in how many pieces its function lies, and in which functions it ends. Then the same in numbers for every site the table
+/// knows, for the units whose hooks come later. It ends with 1 when a hook of ours can't be placed.
 namespace parity_z4
 
 priv const BASE: u64 = 0x1_4000_0000
@@ -133,26 +136,38 @@ priv fn sites(path: str, table: str) -> bool needs { std.sys.Fs, std.sys.Stdio }
     all_good
 }
 
+priv fn whole_number(text: str) -> u64 fails { Problem } { std.num.parse_u64(text) ?? { fail Problem { why: "$text is no number" } } }
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let why = try {
             let arguments = std.os.args()
-            if arguments.len() == 2 && arguments[0] == "traced" {
-                traced(arguments[1])?
-                return 0
+            let verb = if arguments.is_empty() { "" } else { arguments[0].clone() }
+            let words: u64 = match verb {
+                "traced" => 2
+                "players" => 4
+                "sites" | "capitals" | "players-traced" | "players-recorded" => 3
+                _ => 0
             }
-            if arguments.len() != 3 || arguments[0] != "sites" && arguments[0] != "capitals" { fail Problem { why: "usage: parity_z4 sites HOI4.EXE HOOKS.DEF, parity_z4 capitals RECORDING HOUR, or parity_z4 traced TRACE" } }
-            if arguments[0] == "capitals" {
-                let at: u64 = 0
-                let hour = std.bytes.parse_u64(std.bytes.of_str(arguments[2]), 10, mut at)?.to_i32()
-                provide { std.tasks.PoolTasks, codec.zstd.Library } { capitals(arguments[1], hour)? }
-                ""
-            } else if sites(arguments[1], arguments[2])? { "" } else { "a hook of ours can't be placed in this build" }
+            if arguments.len() != words || words == 0 {
+                fail Problem { why: "parity_z4 takes sites HOI4.EXE HOOKS.DEF, capitals RECORDING HOUR, traced TRACE, players HOI4.EXE PROCESS BASE, players-traced HOI4.EXE TRACE or players-recorded RECORDING HOUR" }
+            }
+            let why = ""
+            match verb {
+                "traced" => traced(arguments[1])?
+                "players" => provide { Windows } { players_now(arguments[1], whole_number(arguments[2])?.to_u32(), whole_number(arguments[3])?)? }
+                "players-traced" => players_traced(arguments[1], arguments[2])?
+                "sites" => if !sites(arguments[1], arguments[2])? { why = "a hook of ours can't be placed in this build" }
+                _ => {
+                    let hour = whole_number(arguments[2])?.to_i32()
+                    provide { std.tasks.PoolTasks, codec.zstd.Library } { if verb == "capitals" { capitals(arguments[1], hour)? } else { recorded_players(arguments[1], hour)? } }
+                }
+            }
+            why
         } catch {
             Problem { why } => why.clone()
             std.sys.IoError { .. } => "a file could not be read"
-            std.Malformed { .. } => "hooks.def is no text, or the hour no number"
-            std.Overflow { .. } => "there is no such hour"
+            std.Malformed { .. } => "hooks.def is no text"
         }
         if why == "" { return 0 }
         std.sys.Stdio.eprintln(why)

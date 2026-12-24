@@ -61,6 +61,13 @@ pub layer Memory.Recorded(move image: Image): Memory {
         .Some(word)
     }
     fn copy(address: u64, mut to: [u8]) -> bool { image.fill(address, mut to) }
+    fn spans(spans: [Copied], mut to: [u8]) -> u64 {
+        for i in 0..spans.len() {
+            let from = spans[i].start.to_u64()
+            if !image.fill(spans[i].address, mut to[from..from + spans[i].length.to_u64()]) { return i }
+        }
+        spans.len()
+    }
     fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64 {
         for i in 0..objects.len() {
             let at = i * stride
