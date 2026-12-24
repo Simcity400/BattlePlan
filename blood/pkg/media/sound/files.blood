@@ -8,12 +8,12 @@ pub enum Load { Sound(u64), Track(u64) }
 struct Want { load: Load, path: str }
 struct Loaded { load: Load, made: Result<Made, Unread> }
 /// Why a file gives no sound, with its name.
-struct Unread { why: str }
+pub struct Unread { pub why: str }
 /// What came out of a file.
-enum Made {
+pub enum Made {
     /// A whole sound, as the mixer takes it: 44,100 Hz, left and right in turn.
     Sound(Vec<i16>)
-    Track(Box<codec.sound.Stream>)
+    Track(Box<Track>)
 }
 
 /// The end of the wires that `serve` holds.
@@ -52,12 +52,12 @@ pub fn Files.close(move files: Files) {
 }
 
 /// Reads and decodes one file. The refusal names it.
-fn read_file(layers: content.layers.Layers, filter: Filter, load: Load, path: str) -> Made needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } fails { Unread } {
+pub fn read_file(layers: content.layers.Layers, filter: Filter, load: Load, path: str) -> Made needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } fails { Unread } {
     let bytes = layers.read_uncovered(path) catch { content.Failure { why, .. } => fail Unread { why: "$path: $why" } }
     match load {
         .Track(_) => {
-            let stream = codec.sound.Stream.open(move bytes) catch { codec.Refused { why } => fail Unread { why: "$path: $why" } }
-            .Track(Box.new(move stream))
+            let track = Track.open(move bytes) catch { codec.Refused { why } => fail Unread { why: "$path: $why" } }
+            .Track(Box.new(move track))
         }
         .Sound(_) => {
             let pcm = codec.sound.decode_wave(bytes) catch { refusal => fail Unread { why: "$path: ${refusal.text()}" } }

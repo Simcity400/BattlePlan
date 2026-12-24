@@ -56,7 +56,7 @@ pub linear struct Line {
     /// The interface's sounds for the next picture: the number of the effect, and who made it.
     taps: Vec<(u32, Maker)>
     tapped: u64
-    /// The numbers of the effects of `Cues`: the distant battle first, then its layers.
+    /// The numbers of `Cues.battle_effects`.
     battle_effects: Vec<u32>
     /// When the last picture was drawn, 0 when none was or nothing was heard since.
     last: u64
@@ -209,34 +209,14 @@ priv fn Line.take_taps(mut line: Line, position: [f32; 3]) {
     line.taps.clear()
 }
 
-/// The battles that are large and near enough: each its distant rumble, and a layer for each kind of unit that fights in it.
 priv fn Line.add_battles(mut line: Line, cues: Cues, battles: Battles, listener: [f32; 3]) {
-    let .Some(battle) = cues.battle else { return }
-    let .Some(hearing) = cues.hearing else { return }
-    if line.battle_effects.is_empty() {
-        let distant = line.number(battle.effect)
-        line.battle_effects.push(distant)
-        for sound in cues.layers.sounds {
-            let layer = line.number(sound.effect)
-            line.battle_effects.push(layer)
+    if line.battle_effects.is_empty() && cues.has_battles() {
+        for effect in cues.battle_effects() {
+            let number = line.number(effect)
+            line.battle_effects.push(number)
         }
     }
-    let kinds = cues.kinds()
-    for at in 0..battles.rows.len() {
-        let row = battles.rows[at]
-        let (dx, dz) = (listener[0] - row.center[0], listener[2] - row.center[1])
-        let reach = hearing + row.radius
-        if reach * reach < dx * dx + dz * dz || std.num.min(row.divisions, std.i64.MAX.to_u64()).to_i64() < battle.min_unit_count.to_i64() { continue }
-        let position: [f32; 3] = [row.center[0], BATTLE_HEIGHT, row.center[1]]
-        line.events.push(Emitter { maker: .Battle { battle: row.key, kind: std.u32.MAX, sound: std.u32.MAX }, effect: line.battle_effects[0], position, age: 0.0, group: .Combat, restart: true })
-        for kind in 0..kinds {
-            let count = battles.counts[at * kinds + kind]
-            for sound in cues.layers.slots[kind].1 {
-                if !cues.layers.sounds[sound].sounds(count) { continue }
-                line.events.push(Emitter { maker: .Battle { battle: row.key, kind: kind.to_u32(), sound: sound.to_u32() }, effect: line.battle_effects[1 + sound], position, age: 0.0, group: .Combat, restart: true })
-            }
-        }
-    }
+    battles.heard(cues, listener, { effect, maker, position => line.events.push(Emitter { maker, effect: line.battle_effects[effect], position, age: 0.0, group: .Combat, restart: true }) })
 }
 
 /// The volumes changed, and no picture will be drawn for it.

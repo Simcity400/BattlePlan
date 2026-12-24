@@ -107,7 +107,7 @@ pub fn play(move player: Player) needs { window.sdl.Sdl, std.sys.Clock, std.sys.
 priv fn blocks_ns(blocks: u64) -> u64 { blocks * BLOCK * SECOND / RATE.to_u64() }
 
 /// Whether there is anything to mix.
-fn Strand.plays(strand: Strand) -> bool { strand.engine.sounds() || strand.engine.plays_song() || strand.engine.needs_time() }
+fn Strand.plays(strand: Strand) -> bool { strand.engine.sounds() || strand.engine.song().is_some() || strand.engine.needs_time() }
 
 /// For how long nothing has to be done. `.None`: until somebody tells something.
 fn Strand.sleeps(strand: Strand, now: u64) -> Option<u64> needs { window.sdl.Sdl } {
@@ -212,7 +212,7 @@ priv fn Strand.receive(mut strand: Strand, move one: Loaded) needs { sys.maths.C
     let Loaded { load, made } = move one
     match move made {
         .Ok(.Sound(words)) => if load is .Sound(at) { strand.engine.provide(at, .Some(move words)) }
-        .Ok(.Track(stream)) => if load is .Track(at) { strand.engine.provide_track(at, .Some(stream.take())) }
+        .Ok(.Track(track)) => if load is .Track(at) { strand.engine.provide_track(at, .Some(track.take())) }
         .Err(unread) => {
             strand.engine.note("Unreadable sample ${unread.why}")
             match load {

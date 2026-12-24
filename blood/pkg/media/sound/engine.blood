@@ -320,9 +320,9 @@ pub fn Engine.provide(mut engine: Engine, sound: u64, move words: Option<Vec<i16
     }
 }
 /// The opened file of a track, or that it can't be opened.
-pub fn Engine.provide_track(mut engine: Engine, track: u64, move stream: Option<codec.sound.Stream>) needs { sys.maths.C } {
+pub fn Engine.provide_track(mut engine: Engine, track: u64, move file: Option<Track>) needs { sys.maths.C } {
     let .Some(book) = engine.book else { return }
-    engine.run.songs.provide(book, track, move stream)
+    engine.run.songs.provide(book, track, move file)
 }
 /// Whether a song was drawn whose file is not there yet.
 pub fn Engine.waits_for_song(engine: Engine) -> bool { engine.run.songs.waits() }
@@ -396,7 +396,8 @@ pub fn Engine.needs_time(engine: Engine) -> bool {
 }
 /// Whether anything but music sounds.
 pub fn Engine.sounds(engine: Engine) -> bool { engine.run.voices.any({ voice => voice.used && voice.state != .Stopped }) }
-pub fn Engine.plays_song(engine: Engine) -> bool { engine.run.songs.plays }
+/// The track of the song that plays or waits for its file.
+pub fn Engine.song(engine: Engine) -> Option<u64> { if engine.run.songs.plays { .Some(engine.run.songs.track) } else { .None } }
 
 fn Run.is_live(run: Run, slot: Slot) -> bool { slot.voice != 0 && run.voices[slot.voice].used && run.voices[slot.voice].id == slot.id }
 

@@ -9,5 +9,7 @@ Package {
         Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec", allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "window", allow_ffi: true }
+        // Only the tests read defines of their own.
+        Dep { name: "lua", allow_ffi: true }
     ]
 }

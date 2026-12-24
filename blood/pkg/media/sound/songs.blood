@@ -7,15 +7,36 @@ priv const FIXED_POINT: f32 = 100000.0f32
 priv const LEAST_WEIGHT: f32 = 0.001f32
 priv const DISABLED_WEIGHT: i64 = -100000
 
+/// A song's file while it is decoded.
+pub struct Track { priv stream: codec.sound.Stream, priv ended: bool }
+
+pub fn Track.open(move bytes: Vec<u8>) -> Track needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } { Track { stream: codec.sound.Stream.open(move bytes)?, ended: false } }
+
+/// Puts the next quarter of a second into `piece`, left and right in turn. It stays empty at the end of the song. The file counts as one of
+/// 44,100 Hz with two channels, whatever it says of itself, as in the game's own songs.
+pub fn Track.next_piece(mut track: Track, mut piece: Vec<i16>) needs { sys.maths.C } fails { codec.Refused } {
+    piece.clear()
+    while !track.ended && piece.len() < PIECE {
+        let next = track.stream.next()?
+        let .Some(packet) = move next else {
+            track.ended = true
+            return
+        }
+        for sample in packet.samples { piece.push(rounded_word(sample)) }
+    }
+}
+priv fn rounded_word(sample: f32) -> i16 {
+    let value = (sample * 32768.0f32).round_ties_even()
+    if value < -32768.0 { -32768 } else if value > 32767.0 { 32767 } else { value.to_i16() }
+}
+
 struct Songs {
     /// Whether a song plays or waits for its file. What follows is about it.
     plays: bool
     track: u64
     volume: f32
     /// Its file: one once it was opened, none before.
-    stream: Vec<codec.sound.Stream>
-    /// Whether everything in the file was decoded.
-    ended: bool
+    file: Vec<Track>
     piece: Vec<i16>
     at: u64
     /// How loud the last block ended.
@@ -29,7 +50,7 @@ struct Songs {
 }
 
 fn Songs.new() -> Songs {
-    Songs { plays: false, track: 0, volume: 0.0, stream: [], ended: false, piece: [], at: 0, loudness: .None, history: [], wanted: .None, random: Random.new(0x4d55_5349), draws: 0, failures: [] }
+    Songs { plays: false, track: 0, volume: 0.0, file: [], piece: [], at: 0, loudness: .None, history: [], wanted: .None, random: Random.new(0x4d55_5349), draws: 0, failures: [] }
 }
 
 /// How likely a song is drawn, and whether that is above nothing. `place` is where it stands among those played lately.
@@ -53,12 +74,22 @@ priv fn weight_of(chance: Option<f64>, place: Option<u64>, recent: u64) -> (i64,
 fn Songs.draw(mut songs: Songs, book: Book, chances: Option<Vec<Option<f64>>>) -> Option<u64> {
     if songs.plays { return .None }
     let .Some(chances) = chances else { return .None }
+    let .Some(song) = songs.draw_from(book.songs, book.recent, chances) else { return .None }
+    songs.end()
+    songs.plays = true
+    songs.track = book.songs[song]
+    songs.volume = book.tracks[songs.track].volume
+    songs.wanted = .Some(songs.track)
+    .Some(songs.track)
+}
+/// One of the songs by its chance, and remembers it. `.None` when none has any.
+fn Songs.draw_from(mut songs: Songs, all: [u64], recent: u64, chances: [Option<f64>]) -> Option<u64> {
     let any = false
-    let weights: Vec<i64> = Vec.with_capacity(book.songs.len())
-    for song in 0..book.songs.len() {
+    let weights: Vec<i64> = Vec.with_capacity(all.len())
+    for song in 0..all.len() {
         let place = songs.history.find_index({ played => played == song })
         let chance: Option<f64> = if song < chances.len() { chances[song] } else { .None }
-        let (weight, positive) = weight_of(chance, place, book.recent)
+        let (weight, positive) = weight_of(chance, place, recent)
         if positive { any = true }
         weights.push(weight)
     }
@@ -68,21 +99,15 @@ fn Songs.draw(mut songs: Songs, book: Book, chances: Option<Vec<Option<f64>>>) -
     songs.draws += 1
     let history: Vec<u64> = [song]
     for played in songs.history { history.push(played) }
-    history.truncate(book.recent)
+    history.truncate(recent)
     songs.history = move history
-    songs.end()
-    songs.plays = true
-    songs.track = book.songs[song]
-    songs.volume = book.tracks[songs.track].volume
-    songs.wanted = .Some(songs.track)
-    .Some(songs.track)
+    .Some(song)
 }
 
 /// The song is over. Another may be drawn.
 fn Songs.end(mut songs: Songs) {
     songs.plays = false
-    songs.stream.clear()
-    songs.ended = false
+    songs.file.clear()
     songs.piece.clear()
     songs.at = 0
     songs.loudness = .None
@@ -93,7 +118,7 @@ fn Songs.stop(mut songs: Songs) {
 }
 
 /// Whether a song was drawn whose file is not there yet.
-fn Songs.waits(songs: Songs) -> bool { songs.plays && songs.stream.is_empty() }
+fn Songs.waits(songs: Songs) -> bool { songs.plays && songs.file.is_empty() }
 
 fn Songs.fail(mut songs: Songs, book: Book, why: str) {
     let line = "${book.tracks[songs.track].path}: $why"
@@ -102,37 +127,26 @@ fn Songs.fail(mut songs: Songs, book: Book, why: str) {
 }
 
 /// The file of a track was opened, or could not be: then its song is over.
-fn Songs.provide(mut songs: Songs, book: Book, track: u64, move stream: Option<codec.sound.Stream>) needs { sys.maths.C } {
+fn Songs.provide(mut songs: Songs, book: Book, track: u64, move file: Option<Track>) needs { sys.maths.C } {
     if !songs.waits() || songs.track != track { return }
-    let .Some(opened) = move stream else {
+    let .Some(opened) = move file else {
         songs.end()
         return
     }
-    songs.stream.push(move opened)
+    songs.file.push(move opened)
     let _ = songs.next_piece(book)
 }
 
 /// Decodes the next piece. False when there is none: then the song is over.
 fn Songs.next_piece(mut songs: Songs, book: Book) -> bool needs { sys.maths.C } {
-    songs.piece.clear()
     songs.at = 0
-    while !songs.ended && songs.piece.len() < PIECE {
-        let next = try songs.stream[0].next()
-        match next {
-            .Ok(.Some(packet)) => for sample in packet.samples { songs.piece.push(rounded_word(sample)) }
-            .Ok(.None) => songs.ended = true
-            .Err(refused) => {
-                songs.fail(book, refused.why)
-                return false
-            }
-        }
+    let read = try songs.file[0].next_piece(mut songs.piece)
+    if read is .Err(refused) {
+        songs.fail(book, refused.why)
+        return false
     }
     if songs.piece.is_empty() { songs.end() }
     songs.plays
-}
-priv fn rounded_word(sample: f32) -> i16 {
-    let value = (sample * 32768.0f32).round_ties_even()
-    if value < -32768.0 { -32768 } else if value > 32767.0 { 32767 } else { value.to_i16() }
 }
 
 /// Adds the song's next frames to the sums. At its end nothing plays any more.

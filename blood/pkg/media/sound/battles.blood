@@ -87,15 +87,47 @@ pub fn Battles.finish(mut battles: Battles) {
     if battles.unknown > 0 { battles.refusals.push("${battles.unknown} combat divisions have no recorded template composition or sub-unit name, so their sub-units do not count toward battle layers") }
 }
 
+/// The names of the effects that a battle plays: the distant rumble first, then a layer for each of the game's battle sounds.
+pub fn Cues.battle_effects(cues: Cues) -> Vec<str> {
+    let out: Vec<str> = []
+    if cues.battle is .Some(battle) {
+        out.push(battle.effect.clone())
+        for sound in cues.layers.sounds { out.push(sound.effect.clone()) }
+    }
+    out
+}
+
+/// Tells what is heard from this place of the battles that are large and near enough: each its distant rumble, and a layer for each kind of
+/// unit that fights in it in the right number. `each` gets the place of the effect in `battle_effects`.
+pub fn Battles.heard(battles: Battles, cues: Cues, listener: [f32; 3], each: (u64, Maker, [f32; 3]) -> ()) {
+    let .Some(battle) = cues.battle else { return }
+    let .Some(hearing) = cues.hearing else { return }
+    let kinds = cues.kinds()
+    for at in 0..battles.rows.len() {
+        let row = battles.rows[at]
+        let (dx, dz) = (listener[0] - row.center[0], listener[2] - row.center[1])
+        let reach = hearing + row.radius
+        if reach * reach < dx * dx + dz * dz || std.num.min(row.divisions, std.i64.MAX.to_u64()).to_i64() < battle.min_unit_count.to_i64() { continue }
+        let position: [f32; 3] = [row.center[0], BATTLE_HEIGHT, row.center[1]]
+        each(0, Maker.Battle { battle: row.key, kind: std.u32.MAX, sound: std.u32.MAX }, position)
+        for kind in 0..kinds {
+            let count = battles.counts[at * kinds + kind]
+            for sound in cues.layers.slots[kind].1 {
+                if cues.layers.sounds[sound].sounds(count) { each(1 + sound, Maker.Battle { battle: row.key, kind: kind.to_u32(), sound: sound.to_u32() }, position) }
+            }
+        }
+    }
+}
+
 /// The columns that `read_battles` needs, and those it needs besides when `has_battle_layers`.
 pub const BATTLE_READS: [record.derive.Reads; 2] = [
-    record.derive.Reads { table: .BattleSounds, columns: "ordinal center_x center_z radius provinces object" }
-    record.derive.Reads { table: .LandCombats, columns: "id province attackers defenders attacker_classes defender_classes" }
+    record.derive.Reads { table: .BattleSounds, columns: "center_x center_z radius provinces object" }
+    record.derive.Reads { table: .LandCombats, columns: "province attackers defenders attacker_classes defender_classes" }
 ]
 pub const BATTLE_LAYER_READS: [record.derive.Reads; 3] = [
-    record.derive.Reads { table: .Divisions, columns: "id template" }
-    record.derive.Reads { table: .DivisionTemplateIcons, columns: "template model_unreadable grids" }
-    record.derive.Reads { table: .LexicalTokens, columns: "token literal" }
+    record.derive.Reads { table: .Divisions, columns: "template" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "model_unreadable grids" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
 ]
 priv const BATTLE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BATTLE_READS)
 priv const BATTLE_LAYER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BATTLE_LAYER_READS)
