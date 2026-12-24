@@ -5,13 +5,270 @@ namespace oracle.state.relations
 /// FactionResearch, FactionProjection, FactionResources, FactionAdvisorModifiers, FactionAccounts, FactionVariables, FactionRules,
 /// FactionPrograms, FactionUnlocks, FactionManpower. Belongs into the group "map country context", between the divisions and the theatres
 /// of the factions.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt("war relations") { mut report => try compare_wars(captured, save, mut report) }
+    let _ = report.attempt_table(.RelationOpinions) { mut report => try compare_opinions(captured, save, mut report) }
+    let _ = report.attempt_table(.CountryIntel) { mut report => try compare_intel(captured, save, mut report) }
+    let _ = report.attempt("factions") { mut report => try compare_factions(captured, save, mut report) }
+    let _ = report.attempt("FactionGoals") { mut report => try compare_goals(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionMinimumUpgrades) { mut report => try compare_minimum_upgrades(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionDoctrine) { mut report => try compare_doctrine(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionResearch) { mut report => try compare_research(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionProjection) { mut report => try compare_projection(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionResources) { mut report => try compare_resources(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionAdvisorModifiers) { mut report => try compare_advisor_slots(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionAccounts) { mut report => try compare_accounts(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionVariables) { mut report => try compare_variables(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionRules) { mut report => try compare_rules(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionPrograms) { mut report => try compare_programmes(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionUnlocks) { mut report => try compare_unlocks(captured, save, mut report) }
+    let _ = report.attempt_table(.FactionManpower) { mut report => try compare_manpower(captured, save, mut report) }
+}
 
 /// Groups "reserved country intel sample" and "reserved reverse visibility": the country that the game keeps in reserve.
-pub fn compare_reserved(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+pub fn compare_reserved(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt("reserved country intel sample") { mut report => try compare_reserved_intel(captured, save, mut report) }
+    let _ = report.attempt("reserved reverse visibility") { mut report => try note_reverse_visibility(captured, mut report) }
+}
 
 /// Group RelationTuples.
-pub fn compare_relation_tuples(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+pub fn compare_relation_tuples(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt_table(.RelationTuples) { mut report => try compare_tuples(captured, save, mut report) } }
 
 /// The slot of a country that the save names. Refuses a tag that the save has no country for, and one that the recording lacks.
-pub fn saved_country_slot(tag: [u8], save: content.save.Save, countries: oracle.Countries) -> u32 fails { record.Invalid } { sys.missing() }
+pub fn saved_country_slot(tag: [u8], save: content.save.Save, countries: oracle.Countries) -> u32 fails { record.Invalid } {
+    if !save.countries.contains(tag.to_vec()) { fail oracle.invalid("unknown saved country ${std.text.from_utf8_lossy(tag)}") }
+    let .Some(country) = countries.of_tag(tag) else { fail oracle.invalid("saved country ${std.text.from_utf8_lossy(tag)} has no captured country link") }
+    country.canonical_slot
+}
+
+/// The game's words for a check that can't do without them. Refuses a dictionary that isn't whole in the words of its table.
+fn whole_words(captured: oracle.Captured, mut report: oracle.Report) -> view oracle.Tokens from { captured } fails { record.Invalid } {
+    captured.frame.check_complete(.LexicalTokens)?
+    captured.tokens(mut report)?
+}
+/// A word as a save has it, up to its first NUL. Refuses a number without a word, in the words of `why`.
+fn spelled(tokens: oracle.Tokens, number: u32, why: str) -> Vec<u8> fails { record.Invalid } {
+    let .Some(word) = tokens.word(number) else { fail oracle.invalid(why.clone()) }
+    content.parser.c_string(word.view_of()).to_vec()
+}
+/// Two countries in their order.
+fn pair_text(first: [u8], second: [u8]) -> str { "${std.text.from_utf8_lossy(first)} -> ${std.text.from_utf8_lossy(second)}" }
+
+/// How long a relation lasts, as the recording and the save have it.
+priv struct Hours { cancel: u8, start: i32, end: i32, saved_cancel: bool, start_date: Option<content.parser.GameDate>, end_date: Option<content.parser.GameDate> }
+priv fn compare_hours(hours: Hours, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    if (hours.cancel != 0) != hours.saved_cancel { report.difference("$label.cancel", hours.cancel, hours.saved_cancel) }
+    if hours.start_date is .Some(date) {
+        let start = oracle.told_by_content(try date.engine_hour())?
+        report.equal({ => "$label.start_hour" }, hours.start, start)
+    } else { report.limitation("cancelled relation serializer omits its raw start hour", label.clone()) }
+    let has_end = hours.start < hours.end
+    report.equal({ => "$label.end_date presence (start < end)" }, has_end, hours.end_date.is_some())
+    if hours.end_date is .Some(date) {
+        let end = oracle.told_by_content(try date.engine_hour())?
+        report.equal({ => "$label.end_hour" }, hours.end, end)
+    } else { report.limitation("omitted relation end_date proves end_hour <= start_hour, not one exact raw end hour; the inequality is checked", label.clone()) }
+}
+
+priv fn compare_wars(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.world.WarRelationRow> = captured.frame.complete()?
+    let relations: std.BTreeMap<(Vec<u8>, Vec<u8>), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let first = countries.required_tag(rows[at].first_country)?
+        let second = countries.required_tag(rows[at].second_country)?
+        let pair = (first.to_owned(), second.to_owned())
+        if first == second || relations.contains(pair) { fail oracle.invalid("self or duplicate resolved ordered war relation") }
+        relations.insert(pair, at)
+        if rows[at].cancel > 1 || rows[at].first_was_instigator > 1 { fail oracle.invalid("war relation has a raw flag outside 0/1; yes/no save fields cannot verify these bits") }
+    }
+    let seen: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for expected in save.war_relations {
+        let first = saved_country_slot(expected.first, save, countries)?
+        let second = saved_country_slot(expected.second, save, countries)?
+        let is_consistent = first != second && saved_country_slot(expected.roster_owner, save, countries)? == first && saved_country_slot(expected.target, save, countries)? == second
+        if !is_consistent { fail oracle.invalid("saved war relation endpoints disagree with their country/target envelope or resolve to one country") }
+        if !seen.insert((first, second)) { fail oracle.invalid("duplicate resolved ordered war relation in save") }
+        let label = "war relation ${pair_text(expected.first, expected.second)}"
+        let .Some(at) = relations.remove((expected.first.clone(), expected.second.clone())) else {
+            report.difference(label, "absent", "present")
+            continue
+        }
+        let actual = rows[at]
+        report.war_relations += 1
+        compare_hours(Hours { cancel: actual.cancel, start: actual.start_hour, end: actual.end_hour, saved_cancel: expected.cancel, start_date: expected.start_date, end_date: expected.end_date }, label, mut report)?
+        report.equal({ => "$label.first_casualties" }, actual.first_casualties, expected.first_casualties)
+        report.equal({ => "$label.second_casualties" }, actual.second_casualties, expected.second_casualties)
+        report.equal({ => "$label.first_unknown_casualties" }, actual.first_unknown_casualties, expected.first_unknown_casualties)
+        report.equal({ => "$label.second_unknown_casualties" }, actual.second_unknown_casualties, expected.second_unknown_casualties)
+        if (actual.first_was_instigator != 0) != expected.first_was_instigator { report.difference("$label.first_was_instigator", actual.first_was_instigator, expected.first_was_instigator) }
+    }
+    relations.for_each { pair, _ => report.difference("war relation ${pair_text(pair.0, pair.1)}", "present", "absent") }
+    report.limitation("war rows identify ordered country relations; grouped-war identity is an app continuity rule", "war relations")
+    report.limitation("capture includes only non-retired war relations; the save writes first-owned relations without their retirement flag, so extra saved relations still fail and are never silently filtered", "war relations")
+}
+
+/// The countries whose part of the table was read in the hour, by tag. Nothing when all of it was. A country without a row counts in the
+/// hour in which its turn comes. Not `Captured.current_slice_owners`, for which a table without a dated read is all of this hour.
+priv fn owners_read_now(captured: oracle.Captured, table: record.tables.Table, countries: oracle.Countries, report: oracle.Report) -> Option<std.BTreeSet<Vec<u8>>> fails { record.Invalid } {
+    if report.full_refresh() { return .None }
+    let reads: Vec<record.tables.domains.politics.SliceReadRow> = captured.frame.of_first(table.id().to_u32())?
+    let current: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for read in reads { if read.sample_hour == captured.frame.hour && countries.tag(read.owner)? is .Some(tag) { let _ = current.insert(tag.to_owned()) } }
+    let turn = game.number.rem_euclid_i32(captured.frame.hour, record.tables.STAGGER_PERIOD).to_u32()
+    for country in countries.rows {
+        if record.tables.slice_of(country.id) != turn { continue }
+        let at = reads.view_of().partition_point({ read => read.owner < country.id })
+        let has_read = at < reads.len() && reads[at].owner == country.id
+        if !has_read && countries.tag(country.id)? is .Some(tag) { let _ = current.insert(tag.to_owned()) }
+    }
+    .Some(current)
+}
+priv fn note_owners(captured: oracle.Captured, table: record.tables.Table, current: Option<std.BTreeSet<Vec<u8>>>, mut report: oracle.Report) {
+    let .Some(owners) = oracle.there(current) else { return }
+    let known = try captured.slices()
+    if known is .Ok(slices) && slices.oldest_before(table, captured.frame.hour) is .Some(oldest) { report.carried_owners(table, .Some(oldest)) }
+    report.limitation(
+        "relations are read once a day, one owner slice per hour; only the owners read at the oracle hour are compared, and the others hold earlier reads (their hours are in SliceReads)",
+        "${table.name()}: ${owners.len()} owners read at the oracle hour"
+    )
+}
+priv fn is_current(current: Option<std.BTreeSet<Vec<u8>>>, owner: Vec<u8>) -> bool { if oracle.there(current) is .Some(owners) { owners.contains(owner) } else { true } }
+
+priv fn compare_opinions(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let current = owners_read_now(captured, .RelationOpinions, countries, report)?
+    note_owners(captured, .RelationOpinions, current, mut report)
+    let rows: Vec<record.tables.domains.politics.RelationOpinionRow> = captured.frame.complete()?
+    let opinions: std.BTreeMap<(Vec<u8>, Vec<u8>), i32> = std.BTreeMap.new()
+    for row in rows {
+        let owner = countries.required_tag(row.owner_country)?
+        if !is_current(current, owner) { continue }
+        let target = countries.required_tag(row.target_country)?
+        if row.opinion == 0 { fail oracle.invalid("recorded relation opinion is zero; the native serializer omits a zero cached_sum") }
+        if opinions.replace((owner.to_owned(), target.to_owned()), row.opinion).is_some() { fail oracle.invalid("duplicate resolved relation opinion pair") }
+    }
+    let seen: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for expected in save.relation_opinions {
+        let owner = saved_country_slot(expected.owner, save, countries)?
+        let target = saved_country_slot(expected.target, save, countries)?
+        if !seen.insert((owner, target)) { fail oracle.invalid("saved relation opinion repeats a resolved pair") }
+        if !is_current(current, expected.owner) { continue }
+        if opinions.remove((expected.owner.clone(), expected.target.clone())) is .Some(actual) {
+            report.compared("RelationOpinions", 1)
+            report.equal({ => "relation opinion ${pair_text(expected.owner, expected.target)}.cached_sum" }, actual, expected.cached_sum)
+        } else { report.difference("relation opinion ${pair_text(expected.owner, expected.target)}", "absent", "present") }
+    }
+    opinions.for_each { pair, _ => report.difference("relation opinion ${pair_text(pair.0, pair.1)}", "present", "absent") }
+    report.limitation("cached opinion is the engine's summed cache; the per-modifier opinion list is not recorded, so an equal sum does not verify its contributing modifiers", "RelationOpinions")
+}
+
+priv fn compare_tuples(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let current = owners_read_now(captured, .RelationTuples, countries, report)?
+    note_owners(captured, .RelationTuples, current, mut report)
+    let rows: Vec<record.tables.domains.politics.RelationTupleRow> = captured.frame.complete()?
+    let tuples: std.BTreeMap<(Vec<u8>, Vec<u8>, u16), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let owner = countries.required_tag(rows[at].owner_country)?
+        if !is_current(current, owner) { continue }
+        let target = countries.required_tag(rows[at].target_country)?
+        if owner == target { fail oracle.invalid("recorded relation tuple endpoints resolve to one country") }
+        if tuples.replace((owner.to_owned(), target.to_owned(), rows[at].ordinal), at).is_some() { fail oracle.invalid("duplicate resolved relation tuple ordinal") }
+        if rows[at].cancel > 1 { fail oracle.invalid("relation tuple has a raw cancel byte outside 0/1; a yes/no save field cannot verify these bits") }
+    }
+    let unnamed: u64 = 0
+    for expected in save.relation_tuples {
+        let _ = saved_country_slot(expected.owner, save, countries)?
+        let _ = saved_country_slot(expected.target, save, countries)?
+        if !is_current(current, expected.owner) { continue }
+        if expected.ordinal > 0xffff { fail oracle.invalid("saved relation ordinal exceeds the recorded ordinal's wire width") }
+        let label = "relation ${std.text.from_utf8_lossy(expected.kind)} ${pair_text(expected.owner, expected.target)} ordinal ${expected.ordinal}"
+        let .Some(at) = tuples.remove((expected.owner.clone(), expected.target.clone(), expected.ordinal.to_u16())) else {
+            report.difference(label, "absent", "present")
+            continue
+        }
+        let actual = rows[at]
+        report.compared("RelationTuples", 1)
+        if tokens.word(actual.type_id) is .Some(kind) { if kind != expected.kind { report.difference("$label.kind", oracle.shown(kind), std.text.from_utf8_lossy(expected.kind)) } } else { unnamed += 1 }
+        let first = countries.required_tag(actual.first_country)?
+        let second = countries.required_tag(actual.second_country)?
+        if first != expected.first { report.difference("$label.first", oracle.shown(first), std.text.from_utf8_lossy(expected.first)) }
+        if second != expected.second { report.difference("$label.second", oracle.shown(second), std.text.from_utf8_lossy(expected.second)) }
+        compare_hours(Hours { cancel: actual.cancel, start: actual.start_hour, end: actual.end_hour, saved_cancel: expected.cancel, start_date: expected.start_date, end_date: expected.end_date }, label, mut report)?
+    }
+    tuples.for_each { key, at => report.difference("relation type ${rows[at].type_id} ${pair_text(key.0, key.1)} ordinal ${key.2}", "present", "absent") }
+    if unnamed != 0 {
+        report.limitation("the recorded lexical dictionary has no spelling for some relation type tokens, so those rows compare their endpoints, hours and flags but not their class name", "$unnamed relation tuples")
+    }
+    report.limitation("the retired byte is not serialized, and CWarRelation and CSubjectRelation rows belong to the WarRelations and Subjects tables while still occupying a native ordinal", "RelationTuples")
+}
+
+/// What a country knows of the others: how many the game keeps for it, and where they stand in the table. The parts are several when the
+/// country goes by several numbers.
+priv struct Known { count: u32, parts: Vec<(u64, u64)> }
+/// Where the knowledge of the country `index` stands, unless all four of its amounts are zero.
+priv fn place_of(rows: [record.tables.domains.intelligence.CountryIntelRow], parts: [(u64, u64)], index: u32) -> Option<u64> {
+    for (from, to) in parts {
+        let at = from + rows[from..to].partition_point({ row => row.target_index < index })
+        if at < to && rows[at].target_index == index { return .Some(at) }
+    }
+    .None
+}
+priv fn known_by_tag(rows: [record.tables.domains.intelligence.CountryIntelRow], countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Known> fails { record.Invalid } {
+    let recorded: std.BTreeMap<Vec<u8>, Known> = std.BTreeMap.new()
+    let from: u64 = 0
+    while from < rows.len() {
+        let number = rows[from].owner_country
+        let to = from + rows[from..].partition_point({ row => row.owner_country <= number })
+        if number != 0 {
+            let tag = countries.required_tag(number)?
+            // The rows rise by the other country, and the game's list ends behind the last of them.
+            let count = rows[to - 1].target_index.saturating_add(1)
+            let own = recorded.remove(tag) ?? Known { count, parts: [] }
+            if own.count != count { fail oracle.invalid("country intel owner aliases resolve to different record counts") }
+            if !own.parts.is_empty() { for at in from..to { if place_of(rows, own.parts, rows[at].target_index).is_some() { fail oracle.invalid("duplicate resolved country intel record index") } } }
+            own.parts.push((from, to))
+            recorded.insert(tag.to_owned(), own)
+        }
+        from = to
+    }
+    recorded
+}
+priv fn compare_intel(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.intelligence.CountryIntelRow> = captured.frame.complete()?
+    let recorded = known_by_tag(rows, countries)?
+    let reserved = serialized_reserved_tags(save)
+    save.country_intel.for_each { tag, records =>
+        if !reserved.contains(tag) {
+            let _ = saved_country_slot(tag, save, countries)?
+            let own = recorded.remove(tag) ?? Known { count: 0, parts: [] }
+            compare_known(rows, own, records, std.text.from_utf8_lossy(tag), mut report)
+        }
+    }
+    recorded.for_each { tag, own => report.difference("${std.text.from_utf8_lossy(tag)}.intel (${own.count} records)", "present", "absent") }
+    report.limitation("the native list writer emits nothing for a country whose record count is not positive, so an absent saved list means no records at all, which is a different fact from a list of all-zero records", "CountryIntel")
+}
+priv fn compare_known(rows: [record.tables.domains.intelligence.CountryIntelRow], own: Known, records: [content.save.CountryIntelRecord], owner: str, mut report: oracle.Report) {
+    let (saved, compared) = (records.len().to_u32(), 0u64)
+    for index in 0..saved {
+        if index >= own.count {
+            report.difference("$owner.intel[$index]", "absent", "present")
+            continue
+        }
+        compared += 1
+        compare_lanes(rows, place_of(rows, own.parts, index), records[index], { => "$owner.intel[$index]" }, mut report)
+    }
+    if compared != 0 { report.compared("CountryIntel", compared) }
+    if own.count > saved { report.difference("$owner.intel[$saved..${own.count}]", "present", "absent") }
+}
+/// The four amounts that a country knows of another. A country without a row has four zeros.
+fn compare_lanes(rows: [record.tables.domains.intelligence.CountryIntelRow], place: Option<u64>, saved: content.save.CountryIntelRecord, label: () -> str, mut report: oracle.Report) {
+    let (army, air, civilian, navy) = if place is .Some(at) { (rows[at].army, rows[at].air, rows[at].civilian, rows[at].navy) } else { (0i64, 0i64, 0i64, 0i64) }
+    report.equal({ => "${label()}.army" }, army, saved.army)
+    report.equal({ => "${label()}.airforce" }, air, saved.air)
+    report.equal({ => "${label()}.civilian" }, civilian, saved.civilian)
+    report.equal({ => "${label()}.navy" }, navy, saved.navy)
+}
