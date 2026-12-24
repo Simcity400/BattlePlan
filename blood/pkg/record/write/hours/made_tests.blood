@@ -1,0 +1,233 @@
+/// Hours of a made up campaign for the tests: what changes in an hour hangs only on the hour and on what the store holds, so a
+/// store that was put together again must go on in the same way.
+namespace record.write.hours
+
+@derive(Copy)
+struct Dice { state: u64 }
+
+@overflow(wrap)
+fn Dice.of(seed: u64, hour: i32) -> Dice {
+    let dice = Dice { state: seed * 0x9e37_79b9_7f4a_7c15 ^ (hour.to_u64() + 1) * 0xd1b5_4a32_d192_ed03 | 1 }
+    for _ in 0..4 { let _ = dice.next() }
+    dice
+}
+
+@overflow(wrap)
+fn Dice.next(mut dice: Dice) -> u64 {
+    dice.state = dice.state * 0x5851_f42d_4c95_7f2d + 0x1405_7b7e_f767_814f
+    let mixed = (dice.state ^ (dice.state >> 33)) * 0xff51_afd7_ed55_8ccd
+    mixed ^ (mixed >> 29)
+}
+
+fn Dice.below(mut dice: Dice, count: u64) -> u64 { (dice.next() >> 8) % std.num.max(count, 1) }
+
+fn Dice.one_in(mut dice: Dice, count: u64) -> bool { dice.below(count) == 0 }
+
+const HOURLY_ROWS: u64 = 0
+const DAILY_ROWS: u64 = 1
+const EVENTS: u64 = 2
+const SLICE_TIMES: u64 = 3
+const SLICED: u64 = 4
+const TABLES: u64 = 5
+
+priv fn kinds_of(table: u64) -> Vec<record.rows.Kind> {
+    match table {
+        HOURLY_ROWS => [.I32, .OptionalU32, .Bytes, .OptionalI64, .Opaque, .Bool, .U64]
+        DAILY_ROWS => [.U8, .Bytes, .U32List]
+        EVENTS => [.U32, .Bytes, .I16]
+        SLICE_TIMES => [.I32]
+        _ => [.U8]
+    }
+}
+
+fn made_recorded() -> Vec<Recorded> {
+    let slices: record.file.TableId = .Recorded(record.tables.Table.id(.SliceReads))
+    [
+        Recorded.of(HOURLY_ROWS, .Recorded(900), kinds_of(HOURLY_ROWS), false, .Hourly, .Full)
+        Recorded.of(DAILY_ROWS, .Recorded(901), kinds_of(DAILY_ROWS), false, .Daily { slot: 5 }, .Full)
+        Recorded.of(EVENTS, .Recorded(902), kinds_of(EVENTS), true, .Hourly, .Full)
+        Recorded.of(SLICE_TIMES, slices, kinds_of(SLICE_TIMES), false, .Hourly, .Full)
+        Recorded.of(SLICED, .Recorded(904), kinds_of(SLICED), false, .Sliced, .Full)
+    ]
+}
+
+fn made_store(first: i32) -> record.columnar.store.Store {
+    let shapes: Vec<record.columnar.store.TableShape> = []
+    for table in 0..TABLES { shapes.push(record.columnar.store.TableShape { name: "table $table", columns: [], kinds: kinds_of(table), is_log: table == EVENTS, keeps_last: table == HOURLY_ROWS, freezes: true }) }
+    let store = record.columnar.store.Store.new(shapes)
+    store.begin_run(first)
+    store
+}
+
+/// A cell of any kind. `texts` is how many texts the run has.
+priv fn made_value(mut dice: Dice, kind: record.rows.Kind, texts: u64, bytes: [u8]) -> record.columnar.table.Value from { bytes } {
+    if dice.one_in(12) || (kind == .Bytes && texts == 0) { return .Unrecorded }
+    match kind {
+        .Bytes => .Text(dice.below(texts).to_u32())
+        .Opaque => .List(bytes[..dice.below(9)])
+        .U32List => .List(bytes[..dice.below(4) * 4])
+        .OptionalU32 | .OptionalI64 => if dice.one_in(3) { .Missing } else { .Number(dice.below(5).to_i64()) }
+        .Bool => .Number(dice.below(2).to_i64())
+        .U64 => .Number(dice.next().to_i64())
+        .U8 => .Number(dice.below(200).to_i64())
+        _ => .Number(dice.below(9).to_i64() - 4)
+    }
+}
+
+/// The texts that an hour adds. Some say again what an earlier one says.
+priv fn new_texts(mut dice: Dice, is_first: bool) -> Vec<Vec<u8>> {
+    let texts: Vec<Vec<u8>> = []
+    for _ in 0..if is_first { 3 } else { dice.below(5).saturating_sub(3) } { texts.push(std.bytes.of_str("text ${dice.below(12)}")) }
+    texts
+}
+
+/// Fills the store with an hour.
+fn made_hour(mut store: record.columnar.store.Store, seed: u64, first: i32, hour: i32) needs { codec.zstd.Library } fails { record.Invalid } {
+    let dice = Dice.of(seed, hour)
+    let texts = new_texts(mut dice, hour == first)
+    let appends: Vec<[u8]> = [text.view_of() for text in texts]
+    store.begin_hour(hour, appends)?
+    let bytes: Vec<u8> = [dice.next().to_u8() for _ in 0..16]
+    let known = store.strings.next()
+    let is_daily = hour % 24 == 5
+    store.set_status(DAILY_ROWS, .Complete, is_daily, if is_daily || hour == first { .Some(hour) } else { store.tables[DAILY_ROWS].sampled }, is_daily)?
+    store.set_status(EVENTS, .Complete, true, .Some(hour), false)?
+    store.set_status(SLICE_TIMES, .Complete, true, .Some(hour), true)?
+    store.set_status(SLICED, .Complete, true, .Some(hour), true)?
+    let status: record.columnar.section.Status = match dice.below(12) {
+        0 | 1 | 2 => .Truncated { missing: dice.below(3).to_u32() }
+        3 => .NotRecorded
+        4 => .Unavailable { reason: dice.below(known).to_u32() }
+        _ => .Complete
+    }
+    let was_read = !dice.one_in(9)
+    store.set_status(HOURLY_ROWS, if hour == first { .Complete } else { status }, was_read, if was_read { .Some(hour) } else { store.tables[HOURLY_ROWS].sampled }, true)?
+    change_rows(mut store, mut dice, HOURLY_ROWS, 40, known, bytes)?
+    if hour == first || is_daily { change_rows(mut store, mut dice, DAILY_ROWS, 6, known, bytes)? }
+    if store.tables[HOURLY_ROWS].status.is_truncated() {
+        let seen: Vec<u32> = []
+        let slot = store.rows(HOURLY_ROWS).next(0)
+        while slot != record.columnar.table.NONE {
+            if !dice.one_in(3) { seen.push(slot.to_u32()) }
+            slot = store.rows(HOURLY_ROWS).next(slot + 1)
+        }
+        store.read_rows(HOURLY_ROWS, seen)?
+    }
+    let whole = hour == first || dice.one_in(9)
+    for owner in 0..30u32 {
+        if !whole && (owner % 24).to_i32() != hour % 24 { continue }
+        let key = uint.U128.from_u64(SLICED << 32 | owner.to_u64())
+        store.open(SLICE_TIMES)
+        let slot = store.rows(SLICE_TIMES).find(key)
+        if slot == record.columnar.table.NONE { slot = store.insert(SLICE_TIMES, key)?.to_u64() }
+        store.write(SLICE_TIMES, slot.to_u32(), 0, .Number(hour.to_i64()))?
+    }
+    for _ in 0..dice.below(3) {
+        store.open(EVENTS)
+        let cells: Vec<record.columnar.table.Value> = [.Number(dice.below(1_000).to_i64()), .Text(dice.below(known).to_u32()), .Number(hour.to_i64() % 100)]
+        let _ = store.append(EVENTS, uint.U128.from_halves(hour.to_u64(), dice.next()), cells)?
+    }
+    let oldest = store.tables[EVENTS].listed.next(0)
+    if oldest != record.columnar.table.NONE && dice.one_in(3) {
+        store.open(EVENTS)
+        store.forget(EVENTS, oldest, 1)?
+    }
+    store.tables[HOURLY_ROWS].note_last(true)
+    store.end_hour()?
+}
+
+/// Rows of a table go, change and come. It has `most` keys.
+priv fn change_rows(mut store: record.columnar.store.Store, mut dice: Dice, table: u64, most: u64, texts: u64, bytes: [u8]) needs { codec.zstd.Library } fails { record.Invalid } {
+    store.open(table)
+    let kinds = store.tables[table].shape.kinds.clone()
+    for number in 0..most {
+        let key = uint.U128.from_halves(number % 3, number * 7)
+        let slot = store.rows(table).find(key)
+        if slot != record.columnar.table.NONE {
+            if dice.one_in(14) { store.delete(table, slot.to_u32())? } else if dice.one_in(3) {
+                let column = dice.below(kinds.len())
+                store.write(table, slot.to_u32(), column, made_value(mut dice, kinds[column], texts, bytes))?
+            }
+        } else if dice.one_in(if store.is_first() { 2 } else { 6 }) {
+            let new = store.insert(table, key)?
+            for column in 0..kinds.len() { if !dice.one_in(8) { store.write(table, new, column, made_value(mut dice, kinds[column], texts, bytes))? } }
+        }
+    }
+}
+
+/// What a store says of a table: a line for each row, by key, and how it stands.
+fn told_by_store(store: record.columnar.store.Store, table: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let slot = store.rows(table).next(0)
+    while slot != record.columnar.table.NONE {
+        let key = file_key(store.rows(table).key(slot))
+        let line = std.bytes.Bytes.new()
+        line.push_str("${key.high} ${key.low}")
+        for column in 0..store.tables[table].shape.kinds.len() {
+            line.push_str(match store.rows(table).value(slot, column) {
+                .Unrecorded => " ?"
+                .Missing => " -"
+                .Number(number) => " $number"
+                .Text(id) => " '${std.text.from_utf8_lossy(store.strings.get(id) ?? b"")}'"
+                .List(bytes) => " ${told_bytes(bytes)}"
+            })
+        }
+        if store.tables[table].view() is .Some(view) && view.any({ held => held.to_u64() == slot }) { line.push_str(" read") }
+        lines.push(line.to_str() ?? "")
+        slot = store.rows(table).next(slot + 1)
+    }
+    lines.sort()
+    lines.push(match store.tables[table].status {
+        .Complete => "complete"
+        .Truncated { missing } => "without $missing"
+        .Unavailable { reason } => std.text.from_utf8_lossy(store.strings.get(reason) ?? b"")
+        .NotRecorded => "the collector did not read this table this hour"
+    })
+    lines
+}
+
+priv fn told_bytes(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for byte in bytes { out.push_str("$byte,") }
+    out.push_str("]")
+    out.to_str() ?? ""
+}
+
+/// What the recording says of the same table at an hour.
+fn told_by_file(container: record.file.Container, directory: record.file.RunDirectory, table: u64, hour: i32, mut unpacker: record.file.Unpacker) -> Vec<str> needs { record.file.Reading } fails { record.file.Refused } {
+    let declared = made_recorded()[table].declared.table
+    let .Some(at) = directory.tables.find_index({ held => held.table == declared }) else { return [] }
+    let held = directory.tables[at]
+    let sections = container.sections([block.section.extent for block in held.key_blocks], mut unpacker)
+    let keys = sections.keys(held.key_blocks)?
+    let alive = cells_at(container, directory, at, .Alive, hour, mut unpacker)?
+    let is_part = held.standing_at(hour) is .Truncated { .. }
+    let read = if is_part { cells_at(container, directory, at, .Read, hour, mut unpacker)? } else { record.file.Plane.with_capacity(.Number, 0) }
+    let planes: Vec<record.file.Plane> = []
+    let kinds = kinds_of(table)
+    for column in 0..kinds.len() { planes.push(cells_at(container, directory, at, .Value(column.to_u16()), hour, mut unpacker)?) }
+    let lines: Vec<str> = []
+    for row in 0..alive.len() {
+        if alive.state(row) != .Value { continue }
+        let line = std.bytes.Bytes.new()
+        line.push_str("${keys[row].high} ${keys[row].low}")
+        for column in 0..planes.len() {
+            line.push_str(match planes[column].state(row) {
+                .Unrecorded | .Absent => " ?"
+                .Missing => " -"
+                .Value => if planes[column].kind == .Number { " ${planes[column].numbers[row]}" } else if kinds[column] == .Bytes { " '${std.text.from_utf8_lossy(planes[column].bytes(row))}'" } else { " ${told_bytes(planes[column].bytes(row))}" }
+            })
+        }
+        if is_part && read.state(row) == .Value && read.numbers[row] == 1 { line.push_str(" read") }
+        lines.push(line.to_str() ?? "")
+    }
+    lines.sort()
+    let words = container.lexicon(directory, mut unpacker)?
+    lines.push(match held.standing_at(hour) {
+        .Complete => "complete"
+        .Truncated { missing } => "without $missing"
+        .Unavailable { reason } | .NotRecorded { reason } | .Withheld { reason } => words[reason.to_u64()].clone()
+    })
+    lines
+}
