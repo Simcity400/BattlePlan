@@ -44,6 +44,10 @@ pub struct Found {
     /// The log that goes on through the runs of a line. It is put together when a recording is opened and stands in no file.
     pub choice_log: Option<facts.politics.ChoiceLog> = .None
 }
+/// A finding, lent. `is .Some(own)` on the field itself copies all of it, also when it is only read.
+fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
+/// Where the findings of a run stand, or nothing when there are none.
+pub fn place_of_run(found: [Found], run: u32) -> Option<u64> { found.find_index({ held => held.run == run }) }
 pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }
 pub fn Found.has(found: Found, finding: Finding) -> bool {
     match finding {
@@ -91,29 +95,26 @@ priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first:
 /// Its table in the recording, or nothing when it was not found.
 priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<record.write.FoundTable> {
     match finding {
-        .EquipmentLosses => if found.equipment_losses is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .PowerSpending => if found.spending is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .EventChoices => if found.choices is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .Decisions => if found.decisions is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .Feed => if found.feed is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .Ideas => if found.ideas is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .IdeaNames => if found.idea_names is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .Focuses => if found.focuses is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .RulingParty => if found.ruling is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .GovernmentChanges => if found.governments is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .EquipmentLosses => stored_as(found.equipment_losses, found.run, nanoseconds)
+        .PowerSpending => stored_as(found.spending, found.run, nanoseconds)
+        .EventChoices => stored_as(found.choices, found.run, nanoseconds)
+        .Decisions => stored_as(found.decisions, found.run, nanoseconds)
+        .Feed => stored_as(found.feed, found.run, nanoseconds)
+        .Ideas => stored_as(found.ideas, found.run, nanoseconds)
+        .IdeaNames => stored_as(found.idea_names, found.run, nanoseconds)
+        .Focuses => stored_as(found.focuses, found.run, nanoseconds)
+        .RulingParty => stored_as(found.ruling, found.run, nanoseconds)
+        .GovernmentChanges => stored_as(found.governments, found.run, nanoseconds)
     }
 }
+priv fn stored_as<T: facts.sweep.Lasting + record.rows.Value>(held: Option<T>, run: u32, nanoseconds: u64) -> Option<record.write.FoundTable> {
+    let own = lent(held)?
+    (try facts.sweep.table_of<T>(own, run, nanoseconds)).ok()
+}
 /// The losses that were found in a run, if they were asked for.
-fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].equipment_losses is .Some(losses) { .Some(losses) } else { .None }
-}
-
+fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> { if place_of_run(found, run) is .Some(at) { lent(found[at].equipment_losses) } else { .None } }
 /// What was spent in a run, if it was asked for.
-fn spending_of(found: [Found], run: u32) -> Option<view facts.politics.Spending> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].spending is .Some(spending) { .Some(spending) } else { .None }
-}
+fn spending_of(found: [Found], run: u32) -> Option<view facts.politics.Spending> { if place_of_run(found, run) is .Some(at) { lent(found[at].spending) } else { .None } }
 
 /// A finding on its way through a run.
 @derive(facts.sweep.Sweep)

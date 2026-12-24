@@ -69,18 +69,9 @@ fn politics_findings(dataset: facts.politics.PoliticsDataset) -> Vec<Finding> {
 }
 
 /// The focuses that were found in a run, if they were asked for.
-priv fn focuses_of(found: [Found], run: u32) -> Option<view facts.politics.FocusFound> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].focuses is .Some(own) { .Some(own) } else { .None }
-}
-priv fn ideas_of(found: [Found], run: u32) -> Option<view facts.politics.IdeaFound> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].ideas is .Some(own) { .Some(own) } else { .None }
-}
-priv fn feed_of(found: [Found], run: u32) -> Option<view facts.politics.FoundFeed> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].feed is .Some(own) { .Some(own) } else { .None }
-}
+priv fn focuses_of(found: [Found], run: u32) -> Option<view facts.politics.FocusFound> { if place_of_run(found, run) is .Some(at) { lent(found[at].focuses) } else { .None } }
+priv fn ideas_of(found: [Found], run: u32) -> Option<view facts.politics.IdeaFound> { if place_of_run(found, run) is .Some(at) { lent(found[at].ideas) } else { .None } }
+priv fn feed_of(found: [Found], run: u32) -> Option<view facts.politics.FoundFeed> { if place_of_run(found, run) is .Some(at) { lent(found[at].feed) } else { .None } }
 
 /// What a line has in a run into which nothing goes, for the three datasets that take something along.
 fn politics_begins(dataset: facts.politics.PoliticsDataset, run: u32, from: i32, found: [Found]) -> Brought needs { facts.kit.Content } {
@@ -120,8 +111,8 @@ fn politics_over_time(dataset: facts.politics.PoliticsDataset) -> OverTime {
 /// The spans of the two histories. Those of ruling parties get the Rust app's numbers of parties here.
 fn politics_span_rows(dataset: facts.politics.PoliticsDataset, found: Found) -> Option<facts.kit.SpanRows> needs { facts.kit.Content } {
     match dataset {
-        .Ideas => if found.ideas is .Some(own) { .Some(own.spans.clone()) } else { .None }
-        .RulingParty => if found.ruling is .Some(own) { .Some(own.numbered()) } else { .None }
+        .Ideas => if lent(found.ideas) is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .RulingParty => if lent(found.ruling) is .Some(own) { .Some(own.numbered()) } else { .None }
         _ => .None
     }
 }
@@ -132,25 +123,27 @@ pub fn printed_line(dataset: Dataset, key: u64, rows: facts.kit.Answer) -> u64 {
     if facts.politics.party_row(rows, key) is .Some(row) { ((key >> 32) << 32) | rows.keys[row].low } else { key }
 }
 
+/// What a line brought into a run, lent. `let .Politics(held) = entry.brought` would copy it for each answer.
+priv fn ideas_in(brought: Brought) -> Option<view facts.politics.IdeaEntry> from { brought } { if brought is .Politics(held) && held.view() is .Ideas(own) { .Some(own.view()) } else { .None } }
+priv fn focus_in(brought: Brought) -> Option<view facts.politics.FocusEntry> from { brought } { if brought is .Politics(held) && held.view() is .Focus(own) { .Some(own.view()) } else { .None } }
+priv fn idea_names_in(brought: Brought) -> Option<view facts.politics.IdeaNamesEntry> from { brought } { if brought is .Politics(held) && held.view() is .IdeaNames(own) { .Some(own.view()) } else { .None } }
+
 /// The answer of a dataset for some rows at an hour.
 fn politics_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entry: Entry, ask: Ask, dataset: facts.politics.PoliticsDataset) -> facts.kit.Answer needs { facts.kit.Content } {
     match dataset {
         .ActiveIdeas => {
-            let .Politics(held) = entry.brought else { return not_ready(ask) }
-            let .Ideas(brought) = held.view() else { return not_ready(ask) }
+            let .Some(brought) = ideas_in(entry.brought) else { return not_ready(ask) }
             let .Some(own) = ideas_of(found, ask.at.run) else { return not_ready(ask) }
-            facts.politics.active_ideas(tables, desk, ask.at, own, brought.view(), ask.which)
+            facts.politics.active_ideas(tables, desk, ask.at, own, brought, ask.which)
         }
         .Focus => {
-            let .Politics(held) = entry.brought else { return not_ready(ask) }
-            let .Focus(brought) = held.view() else { return not_ready(ask) }
+            let .Some(brought) = focus_in(entry.brought) else { return not_ready(ask) }
             let .Some(own) = focuses_of(found, ask.at.run) else { return not_ready(ask) }
-            facts.politics.focus(tables, desk, ask.at, own, brought.view(), ask.which)
+            facts.politics.focus(tables, desk, ask.at, own, brought, ask.which)
         }
         .IdeaNames => {
-            let .Politics(held) = entry.brought else { return not_ready(ask) }
-            let .IdeaNames(brought) = held.view() else { return not_ready(ask) }
-            facts.politics.idea_names(ask.at, brought.view())
+            let .Some(brought) = idea_names_in(entry.brought) else { return not_ready(ask) }
+            facts.politics.idea_names(ask.at, brought)
         }
         .AdvisorModifiers => facts.politics.advisor_modifiers(tables, desk, ask.at, ask.which)
         .CommandPower => drawn_rows(tables, found, entry, ask)
@@ -214,19 +207,13 @@ fn choice_names(found: [Found], answer: facts.kit.Answer, rows: [u32]) -> facts.
     for row in rows { facts.politics.put_choice_names(answer, row.to_u64(), if facts.politics.choice_run(answer, row.to_u64()) is .Some(run) { choices_of(found, run) } else { .None }, mut names) }
     names
 }
-priv fn choices_of(found: [Found], run: u32) -> Option<view facts.politics.ChoiceEvents> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].choices is .Some(own) { .Some(own) } else { .None }
-}
+priv fn choices_of(found: [Found], run: u32) -> Option<view facts.politics.ChoiceEvents> { if place_of_run(found, run) is .Some(at) { lent(found[at].choices) } else { .None } }
 fn decision_names(found: [Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.of(5, 1)
     for row in rows { facts.politics.put_decision_names(answer, row.to_u64(), if facts.politics.decision_look(answer, row.to_u64()) is .Some((run, _)) { decisions_of(found, run) } else { .None }, mut names) }
     names
 }
-priv fn decisions_of(found: [Found], run: u32) -> Option<view facts.politics.FoundDecisions> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].decisions is .Some(own) { .Some(own) } else { .None }
-}
+priv fn decisions_of(found: [Found], run: u32) -> Option<view facts.politics.FoundDecisions> { if place_of_run(found, run) is .Some(at) { lent(found[at].decisions) } else { .None } }
 fn feed_names(desk: facts.shared.Desk, found: [Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.of(3, 1)
     for row in rows {
@@ -245,7 +232,7 @@ fn feed_marks(found: [Found], places: [u64], runs: [facts.kit.RunHours], chosen:
     // By the run's place and the row: where its last mark stands, one more than the place.
     let last: Map<(u32, u32), u64> = Map.new()
     for run in 0..runs.len() {
-        let .Some(own) = found[places[run]].feed else { continue }
+        let .Some(own) = lent(found[places[run]].feed) else { continue }
         for row in 0..own.rows.len() {
             let born = own.log.born[row].hour
             if born < runs[run].first || born > runs[run].last { continue }
@@ -281,7 +268,7 @@ priv fn feed_date(found: [Found], places: [u64], run: u64, own: facts.politics.F
     let told = own.guarantees[at.to_u64()]
     let tags: [Option<str>; 2] = [.None, .None]
     for place in 0..=run {
-        let .Some(known) = found[places[place]].feed else { continue }
+        let .Some(known) = lent(found[places[place]].feed) else { continue }
         if told.actor is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[0] = .Some(tag) }
         if told.target is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[1] = .Some(tag) }
     }
@@ -291,7 +278,7 @@ priv fn feed_date(found: [Found], places: [u64], run: u64, own: facts.politics.F
 priv fn chosen_since(found: [Found], places: [u64], runs: [facts.kit.RunHours], filter: facts.kit.Filter) -> Map<(u32, u32), i32> {
     let since: Map<(u32, u32), i32> = Map.new()
     for run in 0..runs.len() {
-        let .Some(own) = found[places[run]].feed else { continue }
+        let .Some(own) = lent(found[places[run]].feed) else { continue }
         for held in own.log.chosen { if held.column == filter.column.to_u32() && filter.holds(held.value) { note_since(mut since, (run.to_u32(), held.row), held.since) } }
         for held in own.log.chosen_before {
             if held.column != filter.column.to_u32() || !filter.holds(held.value) || held.since < runs[run].first || held.since > runs[run].last { continue }
@@ -319,7 +306,7 @@ pub fn feed_page_rows(found: [Found], places: [u64], runs: [facts.kit.RunHours],
         }
         kept = .Some(facts.politics.FeedMoments.of(marks, facts.politics.FeedKinds { bits: ask.moments ?? facts.politics.FeedKinds.usual().bits }))
     }
-    if kept is .Some(moments) { (moments.page(hour, ask.offset, ask.limit), moments.total(hour)) } else { ([], 0) }
+    if lent(kept) is .Some(moments) { (moments.page(hour, ask.offset, ask.limit), moments.total(hour)) } else { ([], 0) }
 }
 /// The rows of the feed at an hour that have what is looked for.
 priv fn feed_rows_with(found: [Found], places: [u64], runs: [facts.kit.RunHours], ask: facts.kit.PageAsk, hour: i32, words: facts.shared.Words) -> Set<(u32, u32)> needs { facts.kit.Content } {

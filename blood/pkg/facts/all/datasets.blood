@@ -415,7 +415,7 @@ pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit
         .EventChoices => if found.choice_log is .Some(log) { .Some(log.log) } else { .None }
         .Decisions => if found.decisions is .Some(own) { .Some(own.log) } else { .None }
         .Feed => if found.feed is .Some(own) { .Some(own.log) } else { .None }
-        .Politics(.GovernmentChanges) => if found.governments is .Some(own) { .Some(own.log) } else { .None }
+        .Politics(.GovernmentChanges) => if lent(found.governments) is .Some(own) { .Some(own.log) } else { .None }
         _ => .None
     }
 }
@@ -445,7 +445,7 @@ pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row:
             }
             facts.politics.put_feed(own, found[places[row.run]].run, row, tags, mut answer)
         }
-        .Politics(.GovernmentChanges) => if found[places[row.run]].governments is .Some(own) { facts.politics.put_government_change(own, found[places[row.run]].run, row, mut answer) } else { 0 }
+        .Politics(.GovernmentChanges) => if lent(found[places[row.run]].governments) is .Some(own) { facts.politics.put_government_change(own, found[places[row.run]].run, row, mut answer) } else { 0 }
         _ => 0
     }
 }
