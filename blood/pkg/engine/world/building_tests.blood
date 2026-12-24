@@ -110,19 +110,49 @@ priv fn many_buildings() -> Made {
 
 test "the first building with a fault names it, wherever the next one lies" {
     let seed = BuildingRow { location: 1, status_flags: 2, country: 0x8000_0001 }
-    let place = BuildingsAt { status: 0xdead_000, buildings: engine.memory.List { data: 0x1000, count: 65 }, indices: engine.memory.List { data: 0x1400, count: 65 }, active: engine.memory.List {}, seed, start: 0, length: 65 }
-    let rows = [BuildingRow {} for _ in 0..65]
+    let place = BuildingsAt { status: 0xdead_000, buildings: engine.memory.List { data: 0x1000, count: 65 }, indices: engine.memory.List { data: 0x1400, count: 65 }, active: engine.memory.List {}, seed }
+    let rows: Vec<BuildingRow> = []
     let made = many_buildings()
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        read_building_rows([place], mut rows)?
+        push_building_rows([place], mut rows)?
+        assert rows.len() == 65
         for i in 0..65u64 {
             assert rows[i] == BuildingRow { building_type: 42 + i.to_u32(), ordinal: i.to_u32(), level: -(i.to_i16()), healthy_level: std.i16.MIN + i.to_i16(), partial_health: std.i64.MIN + i.to_i64(), ..seed }
         }
     }
-    provide { engine.memory.Memory.Recorded(made.image_without(0xb000 + 32 * 0x300 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows([place], mut rows)) == "building template ordinal unreadable" }
-    provide { engine.memory.Memory.Recorded(made.image_without(0x1000 + 9 * 8 + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows([place], mut rows)) == "building instance pointer unreadable or null" }
+    provide { engine.memory.Memory.Recorded(made.image_without(0xb000 + 32 * 0x300 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try push_building_rows([place], mut rows)) == "building template ordinal unreadable" }
+    provide { engine.memory.Memory.Recorded(made.image_without(0x1000 + 9 * 8 + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try push_building_rows([place], mut rows)) == "building instance pointer unreadable or null" }
     made.put_i32(0x1400 + 2 * 4, -1)
-    provide { engine.memory.Memory.Recorded(made.image_without(0x1000 + 9 * 8 + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows([place], mut rows)) == "building index map differs from pointer vector" }
+    provide { engine.memory.Memory.Recorded(made.image_without(0x1000 + 9 * 8 + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try push_building_rows([place], mut rows)) == "building index map differs from pointer vector" }
+}
+
+test "a place that goes on behind the first 64 buildings keeps its rows, its working buildings and its kinds" {
+    let made = many_buildings()
+    for i in 0..65u64 { made.put_i32(0x1600 + i * 4, i.to_i32() - 40) }
+    let all = engine.memory.List { data: 0x1000, count: 65 }
+    let first = BuildingsAt { status: 0xdead_000, buildings: engine.memory.List { data: 0x1000, count: 40 }, indices: engine.memory.List { data: 0x1400, count: 65 }, active: engine.memory.List { data: 0x1000, count: 40 }, seed: BuildingRow { location: 1 } }
+    let second = BuildingsAt { buildings: engine.memory.List { data: 0x1000 + 40 * 8, count: 25 }, indices: engine.memory.List { data: 0x1600, count: 65 }, active: engine.memory.List { data: 0x1000 + 40 * 8, count: 25 }, seed: BuildingRow { location: 2 }, ..first }
+    let whole = BuildingsAt { buildings: all, active: all, ..first }
+    let rows: Vec<BuildingRow> = [BuildingRow { location: 9 }]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        push_building_rows([first, second], mut rows)?
+        assert rows.len() == 66 && rows[0] == BuildingRow { location: 9 }
+        for i in 0..65u64 {
+            let row = rows[i + 1]
+            assert row.active && row.building_type == 42 + i.to_u32()
+            assert (row.location, row.ordinal) == if i < 40 { (1u32, i.to_u32()) } else { (2u32, i.to_u32() - 40) }
+        }
+        rows.clear()
+        push_building_rows([whole], mut rows)?
+        assert rows.len() == 65 && [row for row in rows if !row.active].is_empty()
+    }
+    // The last building is of the kind of the first, 64 before it.
+    made.put_u32(0x2000 + 64 * 0x200 + Building.TYPE_ID.offset, 42)
+    made.put_u32(0xb000 + 64 * 0x300 + engine.parts.BuildingTemplate.TYPE_ID.offset, 42)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert why_of(try push_building_rows([whole], mut rows)) == "duplicate building type in location"
+        push_building_rows([first, second], mut rows)?
+    }
 }
 
 test "places keep their own order, active buildings and kinds" {
@@ -137,11 +167,12 @@ test "places keep their own order, active buildings and kinds" {
             made.put_u32(at + 0x200 + engine.parts.BuildingTemplate.TYPE_ID.offset, 7 + i.to_u32())
             made.put_u32(at + 0x200 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, i.to_u32())
         }
-        places.push(BuildingsAt { status: 0xd_0000 + p, buildings: engine.memory.List { data: 0x1000 + p * 0x100, count: 4 }, indices: engine.memory.List { data: 0x1800 + p * 0x100, count: 4 }, active: engine.memory.List {}, seed: BuildingRow { location: p.to_u32() + 1 }, start: p * 4, length: 4 })
+        places.push(BuildingsAt { status: 0xd_0000 + p, buildings: engine.memory.List { data: 0x1000 + p * 0x100, count: 4 }, indices: engine.memory.List { data: 0x1800 + p * 0x100, count: 4 }, active: engine.memory.List {}, seed: BuildingRow { location: p.to_u32() + 1 } })
     }
-    let rows = [BuildingRow {} for _ in 0..12]
+    let rows: Vec<BuildingRow> = []
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        read_building_rows(places, mut rows)?
+        push_building_rows(places, mut rows)?
+        assert rows.len() == 12
         for i in 0..12u64 { assert rows[i] == BuildingRow { location: (i / 4).to_u32() + 1, building_type: 7 + (i % 4).to_u32(), ordinal: (i % 4).to_u32(), level: (i / 4).to_i16() + 1 } }
     }
     let second = 0x2000u64 + 4 * 0x600
@@ -150,21 +181,22 @@ test "places keep their own order, active buildings and kinds" {
         made.put_u64(0x1f00, first)
         made.put_u64(0x1f08, last)
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-            let read = try read_building_rows(places, mut rows)
+            rows.clear()
+            let read = try push_building_rows(places, mut rows)
             assert why_of(read) == if is_listed { "" } else { NOT_LISTED }
             if is_listed { assert [i for i in 0..12u64 if rows[i].active] == [5, 7] }
         }
     }
     places[1].active = engine.memory.List { data: 0x1f00, count: 5 }
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows(places, mut rows)) == "active building vector exceeds building vector" }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try push_building_rows(places, mut rows)) == "active building vector exceeds building vector" }
     places[1].active = engine.memory.List {}
     made.put_u64(second + Building.BUILDING_STATUS.offset, 0xd_0000)
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows(places, mut rows)) == "building status backlink mismatch" }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try push_building_rows(places, mut rows)) == "building status backlink mismatch" }
     made.put_u64(second + Building.BUILDING_STATUS.offset, 0xd_0001)
     made.put_u32(second + 0x600 + Building.TYPE_ID.offset, 7)
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows(places, mut rows)) == "building and template type mismatch" }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try push_building_rows(places, mut rows)) == "building and template type mismatch" }
     made.put_u32(second + 0x800 + engine.parts.BuildingTemplate.TYPE_ID.offset, 7)
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows(places, mut rows)) == "duplicate building type in location" }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try push_building_rows(places, mut rows)) == "duplicate building type in location" }
 }
 
 /// Remembers the places, and carries the rows of those it is told to.
@@ -215,12 +247,14 @@ test "a place that changed is read again from its own buildings alone" {
 }
 
 test "rows of a place that is carried over stand at its own place" {
-    let carry = Remembering { places: [], carried: .Some(1), rows: [], heard: 0 }
-    let states: Vec<BuildingRow> = []
-    let provinces: Vec<BuildingRow> = []
-    provide { engine.memory.Memory.Recorded(built_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { let _ = ProvinceBuildings.walk_carried(0x1000, mut states, mut provinces, mut carry) }
-    assert [row.location for row in provinces] == [901, 2]
-    assert carry.heard == 2
+    for (carried, first, second) in [(1u64, 901u32, 2u32), (2, 1, 902)] {
+        let carry = Remembering { places: [], carried: .Some(carried), rows: [], heard: 0 }
+        let states: Vec<BuildingRow> = []
+        let provinces: Vec<BuildingRow> = []
+        provide { engine.memory.Memory.Recorded(built_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { let _ = ProvinceBuildings.walk_carried(0x1000, mut states, mut provinces, mut carry) }
+        assert [row.location for row in provinces] == [first, second]
+        assert carry.heard == 2 && [row.location for row in carry.rows] == [1, if carried == 1 { 2 } else { 1 }]
+    }
 }
 
 test "buildings lead back to their place and its state" {

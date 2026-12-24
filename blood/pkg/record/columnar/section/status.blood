@@ -1,0 +1,39 @@
+/// How much of a table the collector could read in an hour.
+namespace record.columnar.section
+
+@derive(Copy, Eq)
+pub enum Status {
+    NotRecorded
+    Complete
+    /// Some rows were read. `missing` others are known to exist.
+    Truncated { missing: u32 }
+    /// `reason` is a text of the run.
+    Unavailable { reason: u32 }
+}
+
+pub fn Status.is_truncated(status: Status) -> bool { status is .Truncated { .. } }
+
+fn put_status(mut out: std.bytes.Bytes, status: Status) {
+    match status {
+        .NotRecorded => out.push_byte(0)
+        .Complete => out.push_byte(1)
+        .Truncated { missing } => {
+            out.push_byte(2)
+            record.codec.push_varint_u64(mut out, missing.to_u64())
+        }
+        .Unavailable { reason } => {
+            out.push_byte(3)
+            record.codec.push_varint_u64(mut out, reason.to_u64())
+        }
+    }
+}
+
+priv fn take_status(bytes: [u8], mut at: u64) -> Status fails { record.Invalid } {
+    match record.columnar.leaf.take_byte(bytes, mut at)? {
+        0 => .NotRecorded
+        1 => .Complete
+        2 => .Truncated { missing: record.columnar.leaf.take_varint_u32(bytes, mut at)? }
+        3 => .Unavailable { reason: record.columnar.leaf.take_varint_u32(bytes, mut at)? }
+        other => fail record.Invalid { why: "Table status $other" }
+    }
+}

@@ -1,14 +1,29 @@
+/// Where the railway in a province changes, or the time until it can be repaired.
 namespace engine.events
 
 @derive(Copy)
 pub struct RailwayMutations {}
 
-pub fn RailwayMutations.mutations() -> [(AdvisorMutationsMutationSite, RailwayMutationsReceiver); 9] { sys.missing() }
-
+/// What the first argument of the function is. `Every`: the railway of any province can have changed.
 @derive(Copy, Eq)
 pub enum RailwayMutationsReceiver { Province, Info, CooldownList, Every }
 
-pub fn RailwayMutations.province(info: u64) -> Option<u32> needs { engine.memory.Game } { sys.missing() }
-pub fn RailwayMutationsReceiver.handle(receiver: RailwayMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn RailwayMutationsReceiver.own(receiver: RailwayMutationsReceiver) -> RailwayMutationsReceiver { sys.missing() }
-pub fn RailwayMutationsReceiver.renames(receiver: RailwayMutationsReceiver) -> bool { sys.missing() }
+pub fn RailwayMutations.mutations() -> [(MutationSite, RailwayMutationsReceiver); 9] { [
+    (change_at("set_province_on_cooldown", 0xf07810), .Province)
+    (change_at("update_cooldowns", 0xf06fc0), .CooldownList)
+    (change_at("set_railway", 0xf08540), .Info)
+    (change_at("construct_info", 0xf04f70), .Province)
+    (change_at("destroy_info", 0xf05420), .Info)
+    (change_at("read_info", 0xf07ed0), .Every)
+    (change_at("construct_manager", 0xf051e0), .Every)
+    (change_at("destroy_manager", 0xf054c0), .Every)
+    (change_at("read_manager", 0xf08180), .Every)
+] }
+
+/// The number of the province whose railway lies at an address. Nothing when that cannot be told.
+pub fn RailwayMutations.province(info: u64) -> Option<u32> needs { engine.memory.Memory } {
+    let definition = object<engine.parts.ProvinceRailwayInfo>(info).read(engine.parts.ProvinceRailwayInfo.PROVINCE_RECORD)?
+    if definition == 0 { return .None }
+    let id = object<engine.world.ProvinceDefinition>(definition).read(engine.world.ProvinceDefinition.ID)?
+    if id == 0 { .None } else { .Some(id) }
+}

@@ -1,0 +1,326 @@
+/// The comparison of a batch with the table, and the section that comes of it.
+namespace record.columnar.writer
+
+/// Stands for the value of the batch's fill.
+const THE_FILL: u32 = 4_294_967_295
+
+/// One cell of a row that was there before and now holds something else.
+@derive(Copy)
+struct Change {
+    slot: u32
+    /// The cell in its column of the batch.
+    entry: u32
+    op: u8
+    /// The difference of a number, or the number of a text.
+    by: i64
+    /// Where the changes of a list begin, and how many they are.
+    hunks: u64
+    hunk_count: u32
+}
+
+/// What changes in one column.
+struct Changes {
+    changes: Vec<Change>
+    hunks: Vec<record.columnar.section.Hunk>
+    /// Whether every change leads to the same value.
+    alike: bool
+    /// Slots whose cell is no longer known.
+    lost: Vec<u32>
+    /// The numbers of the texts of new rows, row by row.
+    new_texts: Vec<u32>
+    /// One value for all rows but these.
+    filled: bool
+    except: Vec<u32>
+}
+
+priv fn Changes.none() -> Changes { Changes { changes: [], hunks: [], alike: true, lost: [], new_texts: [], filled: false, except: [] } }
+
+/// The rows of a batch and where they stand.
+struct Rows {
+    /// The slot of each row, or `NEW`.
+    slots: Vec<u32>
+    /// The rows that are new, and the slots they get.
+    new_rows: Vec<u32>
+    new_slots: Vec<u32>
+    /// The new rows in the order of their keys, which is that of their slots.
+    by_key: Vec<u32>
+    /// The rows that were there before and that the batch names.
+    seen: record.columnar.table.Flags
+    deleted: Vec<u32>
+}
+
+fn TableWriter.compare(mut writer: TableWriter, texts: record.columnar.texts.Texts, mut fresh: record.columnar.texts.Texts, may_add: bool, coverage: Coverage, batch: Batch) -> Prepared fails { record.Invalid } {
+    writer.check_whole()?
+    writer.hours += 1
+    let same_kinds = batch.columns.len() == writer.kinds.len()
+    for i in 0..writer.kinds.len() { if same_kinds && batch.columns[i].kind != writer.kinds[i] { same_kinds = false } }
+    if !same_kinds { fail record.Invalid { why: "A batch's columns differ from its table's" } }
+    let partial = coverage is .Partial
+    if partial && batch.fill.is_some() { fail record.Invalid { why: "A partly read table cannot take a uniform fill" } }
+    let rows = writer.place(coverage, batch)?
+    let columns: Vec<Changes> = [Changes.none() for _ in writer.kinds]
+    writer.compare_texts(texts, mut fresh, may_add, rows, batch, mut columns)?
+    for column in 0..columns.len() {
+        if writer.kinds[column] != .Bytes && !fills(batch, column) { compare_column(writer.table.columns[column], batch.columns[column], rows, mut columns[column])? }
+    }
+    let live = writer.table.rows() - rows.deleted.len() + rows.new_rows.len()
+    if batch.fill is .Some(fill) { fill_column(writer.table, fill, rows, mut columns[fill.column]) }
+    for column in 0..columns.len() { columns[column].settle(writer.table, rows, live) }
+    if coverage is .Complete { writer.keep_order(rows) }
+    let hour = writer.hours
+    write_section(writer.kinds, batch, rows, columns, partial, hour)?
+}
+
+priv fn fills(batch: Batch, column: u64) -> bool { batch.fill is .Some(fill) && fill.column == column }
+
+/// Finds each row's slot. New rows get the lowest free ones in the order of their keys, also those of rows that go.
+priv fn TableWriter.place(writer: TableWriter, coverage: Coverage, batch: Batch) -> Rows fails { record.Invalid } {
+    let rows = Rows { slots: Vec.with_capacity(batch.keys.len()), new_rows: [], new_slots: [], by_key: [], seen: record.columnar.table.Flags.none(), deleted: [] }
+    let removed: Vec<uint.U128> = if coverage is .Changes { removed } { removed.clone() } else { [] }
+    removed.sort_unstable()
+    for i in 1..removed.len() { if removed[i] == removed[i - 1] { fail record.Invalid { why: "A removed row key is named twice" } } }
+    let next: u64 = 0
+    for row in 0..batch.keys.len() {
+        let key = batch.keys[row]
+        if !removed.is_empty() && finds(removed, key) { fail record.Invalid { why: "A row key is both changed and removed" } }
+        let hint = if row < writer.order.len() { writer.order[row].to_u64() } else { next }
+        let slot = if writer.table.holds(next) && writer.table.key(next) == key { next } else { writer.table.find_near(key, hint) }
+        if slot == record.columnar.table.NONE {
+            rows.new_rows.push(row.to_u32())
+            rows.slots.push(NEW)
+            continue
+        }
+        if rows.seen.get(slot) { fail record.Invalid { why: "An hour visits a row twice" } }
+        rows.seen.set(slot)
+        rows.slots.push(slot.to_u32())
+        next = slot + 1
+    }
+    if coverage is .Complete {
+        let slot = writer.table.next(0)
+        while slot != record.columnar.table.NONE {
+            if !rows.seen.get(slot) { rows.deleted.push(slot.to_u32()) }
+            slot = writer.table.next(slot + 1)
+        }
+    }
+    for key in removed {
+        let slot = writer.table.find(key)
+        if slot == record.columnar.table.NONE { fail record.Invalid { why: "A removed row key is not held" } }
+        rows.deleted.push(slot.to_u32())
+    }
+    rows.deleted.sort_unstable()
+    writer.place_new(batch, mut rows)?
+    rows
+}
+
+priv fn finds(keys: [uint.U128], key: uint.U128) -> bool {
+    let (low, high) = (0u64, keys.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if keys[middle].lt(key) { low = middle + 1 } else { high = middle }
+    }
+    low < keys.len() && keys[low] == key
+}
+
+priv fn TableWriter.place_new(writer: TableWriter, batch: Batch, mut rows: Rows) fails { record.Invalid } {
+    let count = rows.new_rows.len()
+    if count == 0 { return }
+    rows.by_key = Vec.from_fn(count) { i => i.to_u32() }
+    let rises = true
+    for i in 1..count { if !batch.keys[rows.new_rows[i - 1].to_u64()].lt(batch.keys[rows.new_rows[i].to_u64()]) { rises = false } }
+    if !rises {
+        let new_rows = rows.new_rows.view_of()
+        rows.by_key.sort_by { a, b => batch.keys[new_rows[a.to_u64()].to_u64()].cmp(batch.keys[new_rows[b.to_u64()].to_u64()]) }
+        for i in 1..count {
+            if batch.keys[rows.new_rows[rows.by_key[i - 1].to_u64()].to_u64()] == batch.keys[rows.new_rows[rows.by_key[i].to_u64()].to_u64()] { fail record.Invalid { why: "An hour inserts a row key twice" } }
+        }
+    }
+    rows.new_slots = Vec.filled(count, 0u32)
+    let free = writer.table.next_free(0)
+    let gone: u64 = 0
+    for index in rows.by_key {
+        let slot = free
+        if gone < rows.deleted.len() && rows.deleted[gone].to_u64() < free {
+            slot = rows.deleted[gone].to_u64()
+            gone += 1
+        } else { free = writer.table.next_free(free + 1) }
+        if slot >= record.columnar.table.SLOTS { fail record.Invalid { why: "Row slots exceed 32 bits" } }
+        rows.new_slots[index.to_u64()] = slot.to_u32()
+    }
+}
+
+/// Remembers where the rows of a whole table stand, unless they stand in their order anyway.
+priv fn TableWriter.keep_order(mut writer: TableWriter, rows: Rows) {
+    let order = rows.slots.clone()
+    for i in 0..rows.new_rows.len() { order[rows.new_rows[i].to_u64()] = rows.new_slots[i] }
+    let plain = true
+    for i in 0..order.len() { if order[i].to_u64() != i { plain = false } }
+    writer.order = if plain { [] } else { move order }
+}
+
+@cold
+fn unheld() -> record.Invalid { record.Invalid { why: "A kept cell's row is not held" } }
+
+/// Numbers the new texts row by row, or column by column where the batch says so.
+priv fn TableWriter.compare_texts(writer: TableWriter, texts: record.columnar.texts.Texts, mut fresh: record.columnar.texts.Texts, may_add: bool, rows: Rows, batch: Batch, mut columns: Vec<Changes>) fails { record.Invalid } {
+    let named = [column for column in 0..columns.len() if writer.kinds[column] == .Bytes]
+    if named.is_empty() || batch.len() == 0 { return }
+    if batch.by_columns {
+        for column in named {
+            for row in 0..batch.len() { writer.compare_text(texts, mut fresh, may_add, rows, batch, row, column, mut columns[column])? }
+        }
+        return
+    }
+    for row in 0..batch.len() {
+        for column in named { writer.compare_text(texts, mut fresh, may_add, rows, batch, row, column, mut columns[column])? }
+    }
+}
+
+priv fn TableWriter.compare_text(writer: TableWriter, texts: record.columnar.texts.Texts, mut fresh: record.columnar.texts.Texts, may_add: bool, rows: Rows, batch: Batch, row: u64, column: u64, mut changes: Changes) fails { record.Invalid } {
+    let given = batch.columns[column]
+    let entry = given.entry(row)
+    let slot = rows.slots[row]
+    if entry == record.columnar.table.NONE {
+        if slot == NEW { fail unheld() }
+        return
+    }
+    let recorded = given.state(entry) != .Unrecorded
+    if slot == NEW {
+        changes.new_texts.push(if recorded { number_text(texts, mut fresh, may_add, given.bytes(entry))? } else { 0 })
+        return
+    }
+    let held = writer.table.columns[column]
+    let was = held.is_recorded(slot.to_u64())
+    if !recorded {
+        if was { changes.lost.push(slot) }
+        return
+    }
+    if was && texts.at(held.number(slot.to_u64()).to_u64()) == given.bytes(entry) { return }
+    let id = number_text(texts, mut fresh, may_add, given.bytes(entry))?
+    changes.alike = changes.alike && (changes.changes.is_empty() || changes.changes[0].by == id.to_i64())
+    changes.changes.push(Change { slot, entry: entry.to_u32(), op: record.columnar.section.SET, by: id.to_i64(), hunks: 0, hunk_count: 0 })
+}
+
+/// The number of a text. New ones follow those of the run.
+priv fn number_text(texts: record.columnar.texts.Texts, mut fresh: record.columnar.texts.Texts, may_add: bool, text: [u8]) -> u32 fails { record.Invalid } {
+    if texts.look_up(text) is .Some(id) { return id }
+    if !may_add { fail record.Invalid { why: "A new string is interned in table order" } }
+    let id = texts.len() + fresh.intern(text)?.to_u64()
+    if id >= record.columnar.texts.LIMIT { fail record.Invalid { why: "Dictionary ids exceed 32 bits" } }
+    id.to_u32()
+}
+
+/// Compares every cell that a column of the batch gives for rows that were there before.
+priv fn compare_column(held: record.columnar.table.Column, given: Given, rows: Rows, mut changes: Changes) fails { record.Invalid } {
+    let number = given.kind.is_number()
+    let optional = record.columnar.table.is_optional(given.kind)
+    for entry in 0..given.count {
+        let place = rows.slots[given.row(entry)]
+        if place == NEW { continue }
+        let slot = place.to_u64()
+        let state = given.state(entry)
+        let was = held.is_recorded(slot)
+        if state == .Unrecorded {
+            if was { changes.lost.push(place) }
+            continue
+        }
+        if number {
+            let (new, old) = (given.numbers[entry], held.number(slot))
+            let was_there = !optional || held.is_there(slot)
+            if was && (state == .Value) == was_there && (new == old || state != .Value) { continue }
+            changes.push_number(given, place, entry, if was && was_there { .Some(old) } else { .None })
+        } else {
+            if was && held.list(slot) == given.bytes(entry) { continue }
+            changes.push_list(given, place, entry, if was { .Some(held.list(slot)) } else { .None })
+        }
+    }
+}
+
+/// `held` is the number the cell had, if it had one.
+priv fn Changes.push_number(mut changes: Changes, given: Given, slot: u32, entry: u64, held: Option<i64>) {
+    let new = given.numbers[entry]
+    let there = given.state(entry) == .Value
+    if !changes.changes.is_empty() && changes.alike {
+        let first = changes.changes[0].entry.to_u64()
+        changes.alike = (given.state(first) == .Value) == there && (!there || given.numbers[first] == new)
+    }
+    let change = Change { slot, entry: entry.to_u32(), op: record.columnar.section.SET, by: 0, hunks: 0, hunk_count: 0 }
+    if there && held is .Some(old) && !(given.kind is .U8 | .I8 | .Bool) {
+        let by = new.wrapping_sub(old)
+        if number_len(given.kind, by) <= number_len(given.kind, new) {
+            change.op = record.columnar.section.ADD
+            change.by = by
+        }
+    }
+    changes.changes.push(change)
+}
+
+priv fn Changes.push_list(mut changes: Changes, given: Given, slot: u32, entry: u64, held: Option<[u8]>) {
+    if !changes.changes.is_empty() && changes.alike { changes.alike = given.bytes(changes.changes[0].entry.to_u64()) == given.bytes(entry) }
+    let start = changes.hunks.len()
+    let patch = if held is .Some(old) { put_hunks(old, given.bytes(entry), record.columnar.section.item_width(given.kind), mut changes.hunks) } else { false }
+    if !patch { changes.hunks.truncate(start) }
+    let count = (changes.hunks.len() - start).to_u32()
+    changes.changes.push(Change { slot, entry: entry.to_u32(), op: if patch { record.columnar.section.PATCH } else { record.columnar.section.SET }, by: 0, hunks: start, hunk_count: count })
+}
+
+/// A number in the bits of its column, small when it is near zero in a column with signs.
+@inline
+fn wire_of(kind: record.rows.Kind, number: i64) -> u64 {
+    match kind {
+        .U16 => number.to_u64() & 0xffff
+        .I16 => record.codec.zigzag(number.to_i16().to_i64())
+        .U32 | .OptionalU32 | .Bytes => number.to_u64() & 0xffff_ffff
+        .I32 | .OptionalI32 => record.codec.zigzag(number.to_i32().to_i64())
+        .I64 | .OptionalI64 => record.codec.zigzag(number)
+        _ => number.to_u64()
+    }
+}
+
+@inline
+priv fn number_len(kind: record.rows.Kind, number: i64) -> u64 { record.columnar.leaf.varint_len(wire_of(kind, number)) }
+
+/// Finds the rows that the batch's fill changes. They all change to one value, so `settle` writes it once where they are many.
+priv fn fill_column(table: record.columnar.table.Table, fill: Fill, rows: Rows, mut changes: Changes) {
+    let held = table.columns[fill.column]
+    let value = (fill.value ?? 0).to_i64()
+    let gone: u64 = 0
+    let slot = table.next(0)
+    while slot != record.columnar.table.NONE {
+        while gone < rows.deleted.len() && rows.deleted[gone].to_u64() < slot { gone += 1 }
+        if gone == rows.deleted.len() || rows.deleted[gone].to_u64() != slot {
+            let (was, there) = (held.is_recorded(slot), held.is_there(slot))
+            if !(was && there == fill.value.is_some() && (!there || held.number(slot) == value)) {
+                let by = value.wrapping_sub(held.number(slot))
+                let nearer = was && there && fill.value.is_some() && number_len(.OptionalI32, by) <= number_len(.OptionalI32, value)
+                changes.changes.push(Change { slot: slot.to_u32(), entry: THE_FILL, op: if nearer { record.columnar.section.ADD } else { record.columnar.section.SET }, by, hunks: 0, hunk_count: 0 })
+            }
+        }
+        slot = table.next(slot + 1)
+    }
+}
+
+/// Brings the changes into the order of the slots and decides whether one value for all rows is shorter.
+priv fn Changes.settle(mut changes: Changes, table: record.columnar.table.Table, rows: Rows, live: u64) {
+    let rises = true
+    for i in 1..changes.changes.len() { if changes.changes[i].slot < changes.changes[i - 1].slot { rises = false } }
+    if !rises { changes.changes.sort_by { a, b => a.slot.cmp(b.slot) } }
+    if !changes.alike || changes.changes.len() < 2 { return }
+    if changes.changes.len() < FILL_FROM || changes.changes.len() * 2 < live {
+        for change in mut changes.changes { change.op = record.columnar.section.SET }
+        return
+    }
+    changes.filled = true
+    changes.except.reserve(live - changes.changes.len())
+    let (next, gone) = (0u64, 0u64)
+    let slot = table.next(0)
+    while slot != record.columnar.table.NONE {
+        while gone < rows.deleted.len() && rows.deleted[gone].to_u64() < slot { gone += 1 }
+        while next < changes.changes.len() && changes.changes[next].slot.to_u64() < slot { next += 1 }
+        let goes = gone < rows.deleted.len() && rows.deleted[gone].to_u64() == slot
+        let changed = next < changes.changes.len() && changes.changes[next].slot.to_u64() == slot
+        if !goes && !changed { changes.except.push(slot.to_u32()) }
+        slot = table.next(slot + 1)
+    }
+    changes.except.append_copy(rows.new_slots)
+    changes.except.sort_unstable()
+}

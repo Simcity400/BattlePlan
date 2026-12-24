@@ -1,16 +1,28 @@
+/// Where the politics of a country change.
 namespace engine.events
 
 @derive(Copy)
 pub struct PoliticalStatusMutations {}
 
-pub fn PoliticalStatusMutations.mutations() -> [(AdvisorMutationsMutationSite, PoliticalStatusMutationsPatch, PoliticalStatusMutationsDomain); 9] { sys.missing() }
 pub const PoliticalStatusMutations.SET_POPULARITY_RVA: exe.Rva = exe.Rva { at: 0x1233110 }
-
-@derive(Copy, Eq)
-pub enum PoliticalStatusMutationsDomain { Structure, Popularity, Both }
 
 @derive(Copy, Eq)
 pub enum PoliticalStatusMutationsPatch { Entry, Call }
 
-pub fn PoliticalStatusMutationsDomain.structure(domain: PoliticalStatusMutationsDomain) -> bool { sys.missing() }
-pub fn PoliticalStatusMutationsDomain.popularity(domain: PoliticalStatusMutationsDomain) -> bool { sys.missing() }
+/// Whether the ruling party, the capital and the laws change, or how popular the parties are.
+@derive(Copy, Eq)
+pub enum PoliticalStatusMutationsDomain { Structure, Popularity, Both }
+pub fn PoliticalStatusMutationsDomain.structure(domain: PoliticalStatusMutationsDomain) -> bool { domain != .Popularity }
+pub fn PoliticalStatusMutationsDomain.popularity(domain: PoliticalStatusMutationsDomain) -> bool { domain != .Structure }
+
+pub fn PoliticalStatusMutations.mutations() -> [(MutationSite, PoliticalStatusMutationsPatch, PoliticalStatusMutationsDomain); 9] { [
+    (change_at("set_capital", 0x758f50), .Entry, .Structure)
+    (change_at("set_politics", 0xbfb120), .Entry, .Structure)
+    (change_at("force_ruling_party", 0xc00af0), .Entry, .Both)
+    (change_at("set_ruling_party", 0xc01a30), .Entry, .Structure)
+    (change_at("set_ideas", 0xc023f0), .Entry, .Structure)
+    (change_at("add_popularity", 0x1230770), .Entry, .Popularity)
+    (change_at("set_popularity_redistributing", 0x1232fe0), .Entry, .Popularity)
+    (change_at("set_political_party_popularity", 0x37c50d), .Call, .Popularity)
+    (change_at("set_popularities", 0x37c847), .Call, .Popularity)
+] }

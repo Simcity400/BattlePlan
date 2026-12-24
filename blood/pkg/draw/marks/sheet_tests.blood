@@ -278,3 +278,70 @@ test "after its first turns a sheet takes no more memory" {
         }
     }
 }
+
+test "a place that went out of use and came back with the same mark is told, though the mark is not" {
+    let sheet = Sheet.new()
+    let changes = Changes {}
+    let was: Vec<u32> = []
+    for turn in 0u64..3 {
+        if turn != 1 { put_box(mut sheet.out, 10, box_at(0.0, 0.0)) }
+        sheet.settle(Fades.NONE)
+        assert !sheet.is_told()
+        sheet.take_changes(mut changes)
+        let areas: Vec<Rect> = []
+        sheet.take_areas(mut areas) { _ => Rect {} }
+        assert sheet.is_told()
+        if turn == 0 { was = changes.turned.clone() } else { assert changes.turned == was && changes.marks.is_empty() }
+        for place in changes.turned { assert sheet.is_in_use(place) == (turn != 1) }
+    }
+    assert was.len() == 1
+}
+
+test "a part is drawn from the stretch its marks lie in, and what leaves has one of its own" {
+    let sheet = Sheet.new()
+    let areas: Vec<Rect> = []
+    let stretches: Vec<Stretch> = []
+    for turn in 0u64..2 {
+        for row in [1u64, 2, 3] {
+            if turn == 1 && row == 2 { continue }
+            let _ = sheet.out.slot(key(row), Transform.IDENTITY)
+            sheet.out.part(key(10 + row), stamp(1)) { out =>
+                let _ = out.select_slot(key(row))
+                for i in 0u64..row { put_box(mut out, 100 * row + i, box_at(50.0 * i.to_f32(), 50.0 * row.to_f32())) }
+            }
+        }
+        sheet.settle(Fades { enter: 0.0, exit: 1.0 })
+        sheet.take_areas(mut areas) { _ => Rect {} }
+        sheet.put_stretches(mut stretches)
+        assert stretches.len() == 3
+        for stretch in stretches {
+            // One soft pixel around boxes of 20, 50 apart: as many boxes as the row's number.
+            let row = ((stretch.box.y0 + 1.0) / 50.0).to_u64()
+            assert (stretch.end - stretch.first).to_u64() == row && !stretch.ticking
+            for i in stretch.first..stretch.end { assert sheet.marks()[sheet.order()[i.to_u64()].to_u64()].a[1] == 50.0 * row.to_f32() }
+        }
+    }
+}
+
+test "the glasses of a sheet are told in their order, with where their slot rides" {
+    let sheet = Sheet.new()
+    let panes: Vec<Pane> = []
+    let glass = Glass { tint: RED, flat_tint: RED, highlight: RED, edge: RED, edge_width: 1.0, blur: 7.0, source: .Live }
+    let _ = sheet.out.slot(key(1), Transform.moving(100.0, 0.0))
+    let _ = sheet.out.ride(key(2), key(1), Transform.moving(0.0, 30.0))
+    put_box(mut sheet.out, 10, box_at(0.0, 0.0))
+    sheet.out.glass(key(20), box_at(0.0, 0.0), 3.0, Glass { source: .Backdrop, ..glass })
+    let _ = sheet.out.select_slot(key(2))
+    let clip = sheet.out.clip(Rect.of(0.0, 0.0, 9.0, 9.0))
+    sheet.out.set_clip(clip)
+    sheet.out.glass(key(21), box_at(5.0, 5.0), 3.0, glass)
+    sheet.settle(Fades.NONE)
+    sheet.put_panes(mut panes)
+    assert panes.len() == 2 && !panes[0].is_live && panes[1].is_live && panes[1].blur == 7.0
+    assert panes[0].clip is .None && panes[1].clip == .Some(Rect.of(0.0, 0.0, 9.0, 9.0))
+    assert panes[1].slot.translate[0] == 100.0 && panes[1].slot.translate[1] == 30.0 && panes[1].corners[0] == 5.0
+    put_box(mut sheet.out, 10, box_at(0.0, 0.0))
+    sheet.settle(Fades.NONE)
+    sheet.put_panes(mut panes)
+    assert panes.is_empty()
+}

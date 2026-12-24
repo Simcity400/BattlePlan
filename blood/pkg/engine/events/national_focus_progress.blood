@@ -1,27 +1,94 @@
+/// How far a country is with its focuses, `CNationalFocusProgress`: the one it works on, and those it has completed.
 namespace engine.events
 
 @derive(Copy)
 pub struct NationalFocusProgress {}
 
+/// The names lie in the bytes that the reader fills.
 @derive(Copy, Eq)
-pub struct CompletedRow { pub country: u32, pub ordinal: u32, pub token: TokenSpan }
-
-@derive(Eq)
-pub struct FocusWalk { pub outcome: engine.memory.Outcome, pub completed_outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
-
-@derive(Eq)
 pub struct NationalFocusProgressRow {
     pub country: u32
-    pub tree: Option<TokenSpan>
-    pub current: Option<TokenSpan>
-    pub continuous: Option<TokenSpan>
+    pub tree: Option<engine.memory.Span>
+    pub current: Option<engine.memory.Span>
+    pub continuous: Option<engine.memory.Span>
     pub progress: i64
     pub paused: u8
     pub completed_count: i32
 }
-
 @derive(Copy, Eq)
-pub struct TokenSpan { pub start: u64, pub len: u64 }
+pub struct CompletedRow { pub country: u32, pub ordinal: u32, pub token: engine.memory.Span }
 
-pub fn NationalFocusProgress.count(country: u64, country_id: u32) -> FocusWalk needs { engine.memory.Game } { sys.missing() }
-pub fn NationalFocusProgress.walk_buffer(country: u64, country_id: u32, mut rows: Vec<NationalFocusProgressRow>, mut completed: Vec<CompletedRow>, mut tokens: Vec<u8>) -> FocusWalk needs { engine.memory.Game } { sys.missing() }
+priv const FOCUS_BEHIND: str = "focus address overflow"
+priv const FOCUS_UNENDED: str = "focus token terminator unreadable or invalid"
+priv const FOCUS_TOKEN: TextWords = TextWords { lost: "focus token header unreadable", invalid: "focus token header invalid", null: FOCUS_UNENDED, behind: FOCUS_BEHIND, unended: FOCUS_UNENDED }
+priv const FOCUS_BYTES: str = "focus token bytes unreadable"
+
+/// Reads the progress of the country at `country`, whose number is `id`, and then what it has completed. Each of the two
+/// can fail by itself, and then it leaves nothing behind.
+pub fn NationalFocusProgress.walk(country: u64, id: u32, mut rows: Vec<NationalFocusProgressRow>, mut completed: Vec<CompletedRow>, mut tokens: Vec<u8>) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } {
+    let found = try focus_progress(country)
+    let progress = match found {
+        .Ok(pointer) => pointer
+        .Err(refusal) => return (.Unavailable(refusal.why.clone()), .Unavailable(refusal.why.clone()))
+    }
+    let row_count = rows.len()
+    let byte_count = tokens.len()
+    let read = try push_focus(country, id, progress, mut rows, mut tokens)
+    if read.is_err() { tokens.truncate(byte_count) }
+    let first = engine.memory.Outcome.of(read, mut rows, row_count)
+    let completed_count = completed.len()
+    byte_count = tokens.len()
+    let others = try push_completed(id, progress, mut completed, mut tokens)
+    if others.is_err() { tokens.truncate(byte_count) }
+    let second = engine.memory.Outcome.of(others, mut completed, completed_count)
+    (move first, move second)
+}
+
+priv fn focus_progress(country: u64) -> engine.memory.Object<engine.parts.NationalFocusProgress> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let progress = object<engine.country.Country>(country).read(engine.country.Country.FOCUS_PROGRESS) ?? 0
+    if progress == 0 { return refused("focus status pointer unreadable or null")? }
+    let other = "focus status vtable mismatch"
+    check_class(progress, engine.parts.NationalFocusProgress.VTABLE_RVA, other, other)?
+    object(progress)
+}
+
+priv fn push_focus(country: u64, id: u32, progress: engine.memory.Object<engine.parts.NationalFocusProgress>, mut rows: Vec<NationalFocusProgressRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tree = object<engine.country.Country>(country).expect(engine.country.Country.FOCUS_TREE, "focus tree pointer unreadable")?
+    let unread = "focus summary fields unreadable"
+    let current = progress.expect(engine.parts.NationalFocusProgress.CURRENT, unread)?
+    let continuous = progress.expect(engine.parts.NationalFocusProgress.CONTINUOUS, unread)?
+    let amount = progress.expect(engine.parts.NationalFocusProgress.PROGRESS, unread)?
+    let paused = progress.expect(engine.parts.NationalFocusProgress.PAUSED, unread)?
+    let completed_count = progress.expect(engine.parts.NationalFocusProgress.COMPLETED_COUNT, unread)?
+    if completed_count < 0 { return refused("completed focus count is negative")? }
+    let tree_name = find_focus_name(tree, NationalFocusTree.TOKEN.offset)?
+    let current_name = find_focus_name(current, NationalFocus.TOKEN.offset)?
+    let continuous_name = find_focus_name(continuous, NationalFocus.TOKEN.offset)?
+    let row = NationalFocusProgressRow {
+        country: id
+        tree: push_name(tree_name, mut tokens)?
+        current: push_name(current_name, mut tokens)?
+        continuous: push_name(continuous_name, mut tokens)?
+        progress: amount
+        paused
+        completed_count
+    }
+    rows.push(row)
+}
+/// Nothing for a definition that is not there.
+priv fn find_focus_name(definition: u64, offset: u64) -> Option<engine.memory.Part> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if definition == 0 { return .None }
+    .Some(find_text(plus(definition, offset, FOCUS_BEHIND)?, FOCUS_TOKEN)?)
+}
+priv fn push_name(name: Option<engine.memory.Part>, mut tokens: Vec<u8>) -> Option<engine.memory.Span> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(place) = name else { return .None }
+    .Some(push_place(place, mut tokens, FOCUS_BYTES)?)
+}
+
+priv fn push_completed(id: u32, progress: engine.memory.Object<engine.parts.NationalFocusProgress>, mut rows: Vec<CompletedRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let focuses = need(progress.list(engine.parts.NationalFocusProgress.COMPLETED_DATA, engine.parts.NationalFocusProgress.COMPLETED_STRIDE), "completed focus roster unreadable or invalid")?
+    focuses.pointers("completed focus pointer unreadable") { ordinal, focus =>
+        let name = need(find_focus_name(focus, NationalFocus.TOKEN.offset)?, "completed focus pointer is null")?
+        rows.push(CompletedRow { country: id, ordinal, token: push_place(name, mut tokens, FOCUS_BYTES)? })
+    }?
+}

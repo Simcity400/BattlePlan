@@ -1,0 +1,547 @@
+/// One picture that is kept on the card, a window's or a film's, and of which only what changed is drawn again.
+///
+/// Whoever draws names everything that lies on it, from the lowest to the highest, as a list of `Step`s. The picture works out
+/// where it looks different from the last time: from what the sheets tell, from what lies elsewhere, and from the news of the
+/// others who draw into it. Glass that shows what lies below it is drawn again when that changed within the reach of its blur.
+namespace draw.card
+
+/// What the glass of a sheet shows: the blurred ground of the page, or everything below the last line.
+@derive(Copy, Eq)
+pub enum Behind { Ground, Line }
+
+@derive(Copy, Eq)
+pub enum Step {
+    /// A sheet, cut to `cut`. A sheet is in one picture, and there once.
+    Sheet { id: SheetId, cut: draw.Area, behind: Behind }
+    /// The live glass of the sheets from here to the next line shows what lies below this one.
+    Line
+    /// Something that others draw, in this box: the map, the pictures of a game window. `Picture.draw` calls back with the
+    /// number when it is its turn.
+    Other { number: u32, area: draw.Area }
+}
+/// A place where the thing with this number looks different from the last time.
+@derive(Copy, Eq)
+pub struct News { pub number: u32, pub area: draw.Area }
+
+/// The blurred ground of a picture, for the glass of another one to show. The card can put a new one where the one before it
+/// lay, so its address does not tell them apart: the number does, among all grounds of one store.
+@derive(Copy, Eq)
+pub struct GlassGround { priv view: wgpu.TextureView, priv number: u64 }
+
+/// What a picture is drawn with beside its steps. Keep one for each picture and change what is new in it: the ground has all
+/// texels of its images in it, which nobody should copy in every turn.
+pub struct Drawing {
+    pub ground: GroundLook
+    /// Whether glass shows what lies behind it. Else it is solid.
+    pub glass: bool
+    /// The app's own time in seconds, for what dims and turns.
+    pub clock: f64
+    /// What glass shows as the ground instead of this picture's own: another picture's `behind_glass`.
+    pub behind: Option<GlassGround> = .None
+}
+
+/// A step as it was drawn last, where it showed, and how many lines lay below it.
+@derive(Copy)
+priv struct Shown { step: Step, box: draw.Area = draw.Area {}, line: u64 = 0 }
+/// A place that looks different, and the lowest step it comes from.
+@derive(Copy)
+priv struct Change { step: u64, area: draw.Area }
+
+/// One blurred copy of what lies below a line.
+priv struct Copied { spot: Region, shape: BlurShape, source: wgpu.Texture, view: wgpu.TextureView, blur: Blur, bag: Bag, is_stale: bool }
+priv struct Line { copies: Vec<Copied>, numbers: wgpu.Buffer, band: Band, sent: Option<Band>, group: Option<wgpu.BindGroup>, group_bag: Bag, own: Bag }
+
+pub linear struct Picture {
+    target: draw.Target
+    priv own: Bag
+    priv look_buffer: wgpu.Buffer
+    priv look: Option<Look>
+    priv group: Option<wgpu.BindGroup>
+    priv group_bag: Bag
+    /// The store's, when the group was made and when the picture was drawn.
+    priv version: u64
+    priv looks: u64
+    priv ground: Ground
+    /// For the sheets whose glass shows the ground.
+    priv ground_line: Line
+    priv behind: Option<GlassGround>
+    priv lines: Vec<Line>
+    priv shown: Vec<Shown>
+    priv clock: f64
+    priv is_drawn: bool
+    priv desk: PictureDesk
+}
+priv struct PictureDesk { shown: Vec<Shown> = [], changes: Vec<Change> = [], areas: Vec<draw.Area> = [], cut: Vec<draw.Area> = [], panes: Vec<Seen> = [], clusters: Vec<Cluster> = [], regions: Vec<Region> = [], boxes: Vec<draw.Area> = [], rows: Vec<SheetRow> = [] }
+
+priv fn new_line(card: wgpu.Card) -> Line needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let own = Bag {}
+    let numbers = own.uniform(card, "glass", 112)?
+    Line { copies: [], numbers, band: Band {}, sent: .None, group: .None, group_bag: Bag {}, own: move own }
+}
+priv fn Line.release(mut line: Line) needs { wgpu.Gpu } {
+    for copy in mut line.copies { copy.bag.empty() }
+    line.group_bag.empty()
+    line.own.empty()
+}
+priv fn Line.bytes(line: Line) -> u64 {
+    let sum = line.own.bytes
+    for copy in line.copies { sum += copy.bag.bytes }
+    sum
+}
+
+pub fn Picture.open(card: wgpu.Card, store: Store, width: u32, height: u32) -> Picture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let own = Bag {}
+    let format = store.tools.format
+    let (texture, view) = own.picture(card, "picture", width, height, format, wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.COPY_DST)?
+    let look_buffer = own.uniform(card, "look", 32)?
+    let (ground, ground_line) = (new_ground(card)?, new_line(card)?)
+    Picture {
+        target: draw.Target { texture, view, format, width, height }, own: move own, look_buffer, look: .None, group: .None, group_bag: Bag {}, version: 0, looks: 0, ground: move ground, ground_line: move ground_line, behind: .None
+        lines: [], shown: [], clock: 0.0, is_drawn: false, desk: PictureDesk {}
+    }
+}
+pub fn Picture.close(move picture: Picture) needs { wgpu.Gpu } {
+    let Picture { own, group_bag, ground, ground_line, lines, .. } = move picture
+    for line in mut lines { line.release() }
+    ground_line.release()
+    ground.release()
+    group_bag.empty()
+    own.empty()
+}
+/// The finished picture, once a frame that drew it was sent.
+pub fn Picture.target(picture: Picture) -> draw.Target { picture.target }
+/// Bytes on the card.
+pub fn Picture.bytes(picture: Picture) -> u64 {
+    let sum = picture.own.bytes + picture.ground.bytes() + picture.ground_line.bytes()
+    for line in picture.lines { sum += line.bytes() }
+    sum
+}
+/// The blurred ground, for the glass of another picture to show: its `Drawing.behind`. Where no glass here has asked for it, it is
+/// blurred now. Ask after each `draw` of this picture and draw the other after it, because a new ground ends the one before.
+/// `.None` as long as this picture has not been drawn: the other then shows its own. When this one's store ends while the other
+/// lives on in a store of its own, the other has to `forget`, because a new store counts its grounds anew.
+pub fn Picture.behind_glass(mut picture: Picture, card: wgpu.Card, mut frame: draw.Frame, mut store: Store) -> Option<GlassGround> needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if picture.ground.sharp is .None { return .None }
+    // Glass that comes into this picture later has to find it too.
+    if picture.ground.blur_for_glass(card, mut frame, store.tools, mut store.grounds)? { picture.show_other_ground() }
+    .Some(GlassGround { view: picture.ground.blurred(store.tools), number: picture.ground.number })
+}
+/// What the last `draw` drew again: boxes of which no two share a pixel.
+pub fn Picture.areas(picture: Picture) -> [draw.Area] { picture.desk.areas }
+/// The next `draw` draws all of it, as if it had never been drawn.
+pub fn Picture.forget(mut picture: Picture) {
+    picture.is_drawn = false
+    picture.show_other_ground()
+}
+/// The groups that name the ground are made anew.
+priv fn Picture.show_other_ground(mut picture: Picture) {
+    picture.ground_line.group = .None
+    for line in mut picture.lines { line.group = .None }
+}
+
+/// Draws what changed since the last time into the picture and answers whether anything did. `others` draws the steps that
+/// are not sheets, into `Frame.areas` of `Frame.target`. All sheets have been told to the store before.
+pub fn Picture.draw(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: Store, with: Drawing, steps: [Step], news: [News], others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
+    // A window that is folded away has no pixel.
+    if picture.target.whole().is_empty() { return false }
+    let desk = std.mem.replace(mut picture.desk, PictureDesk {})
+    let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, mut store.grounds, with.ground, with.glass && with.behind is .None && shows_ground(store, steps), picture.target.width, picture.target.height)?
+    let look = picture.new_look(store, with, steps)
+    let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || with.behind != picture.behind || picture.looks_other(look)
+    if ground_changed || with.behind != picture.behind {
+        picture.behind = with.behind
+        picture.show_other_ground()
+    }
+    let same_steps = picture.find_changes(store, steps, news, with.clock, mut desk)
+    picture.plan_glass(card, store, with.glass, steps, is_whole, same_steps, mut desk)?
+    picture.join_changes(is_whole, mut desk)
+    std.mem.swap(mut picture.shown, mut desk.shown)
+    settle_sheets(mut store, desk.shown, steps)
+    picture.clock = with.clock
+    picture.looks = store.looks
+    picture.is_drawn = true
+    if desk.areas.is_empty() {
+        picture.desk = move desk
+        return false
+    }
+    store.write_rows(card, mut ring, mut frame, steps, mut desk.rows)?
+    if picture.has_other_look(look) {
+        frame.write(card, mut ring, picture.look_buffer, 0, [look])?
+        picture.look = .Some(look)
+    }
+    picture.make_groups(card, mut ring, mut frame, store)?
+    frame.turn_to(picture.target, desk.areas)
+    frame.paint(card) { mut pass => picture.ground.draw(store.tools, mut pass, desk.areas) }
+    picture.draw_steps(card, mut ring, mut frame, store, steps, mut desk, others)?
+    picture.desk = move desk
+    true
+}
+priv fn Picture.draw_steps(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, store: Store, steps: [Step], mut desk: PictureDesk, others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) needs { wgpu.Gpu } fails E {
+    let (i, line): (u64, Option<u64>) = (0, .None)
+    while i < steps.len() {
+        let end = i + 1
+        if steps[i] == .Line {
+            let at: u64 = if line is .Some(last) { last + 1 } else { 0 }
+            line = .Some(at)
+            picture.copy_below(card, mut frame, store.tools, at)
+        } else if steps[i] is .Other { number, area } {
+            desk.cut.clear()
+            for a in desk.areas { if a.meets(area) { desk.cut.push(a.cut(area)) } }
+            if !desk.cut.is_empty() {
+                frame.turn_to(picture.target, desk.cut)
+                others(number, card, mut ring, mut frame)?
+            }
+        } else {
+            while end < steps.len() && steps[end] is .Sheet { .. } { end += 1 }
+            frame.paint(card) { mut pass => picture.draw_sheets(store, steps, i, end, line, mut pass, mut desk) }
+        }
+        i = end
+    }
+}
+
+priv fn Picture.has_other_look(picture: Picture, look: Look) -> bool { if picture.look is .Some(held) { held != look } else { true } }
+/// The same but for the clock, which changes only what ticks.
+priv fn Picture.looks_other(picture: Picture, look: Look) -> bool { if picture.look is .Some(held) { held != Look { clock: held.clock, ..look } } else { true } }
+priv fn Picture.new_look(picture: Picture, store: Store, with: Drawing, steps: [Step]) -> Look {
+    let is_ticking = false
+    for step in steps { if step is .Sheet { id, .. } && store.find(id) is .Some(h) && store.held[h].has_ticking { is_ticking = true } }
+    // The clock counts only for what it changes, so that nothing is written while nothing moves.
+    Look { page: [picture.target.width.to_f32(), picture.target.height.to_f32()], tier: if with.glass { 0 } else { 3 }, saturation: with.ground.saturation, clock: if is_ticking { with.clock.to_f32() } else { 0.0 } }
+}
+/// Whether any glass shows the blurred ground.
+priv fn shows_ground(store: Store, steps: [Step]) -> bool {
+    for step in steps {
+        if step is .Sheet { id, behind, .. } && store.find(id) is .Some(h) { for pane in store.held[h].panes { if behind == .Ground || !pane.is_live { return true } } }
+    }
+    false
+}
+
+// What changed.
+
+/// Every pixel that a box of a sheet at `org` touches, where the sheet shows and inside `cut`.
+priv fn pixels_of(box: draw.marks.Rect, placement: Placement, cut: draw.Area) -> draw.Area {
+    let org = placement.rect
+    draw.Area.touched(box.moved(org.x0, org.y0).clipped(.Some(placement.shown()))).cut(cut)
+}
+/// Where any part of a sheet shows.
+priv fn Held.pixels(held: Held, cut: draw.Area) -> draw.Area {
+    let all = draw.Area {}
+    if held.opacity * held.placement.fade <= 0.0 { return all }
+    for stretch in held.stretches {
+        let one = pixels_of(stretch.box, held.placement, cut)
+        if !one.is_empty() { all = if all.is_empty() { one } else { all.around(one) } }
+    }
+    all
+}
+priv fn tell_change(mut desk: PictureDesk, step: u64, area: draw.Area) { if !area.is_empty() { desk.changes.push(Change { step, area }) } }
+
+/// Lists in `desk.changes` where the picture looks different, and in `desk.shown` what it shows now. Answers whether the steps
+/// are the ones of the last time.
+priv fn Picture.find_changes(picture: Picture, store: Store, steps: [Step], news: [News], clock: f64, mut desk: PictureDesk) -> bool {
+    desk.changes.clear()
+    desk.shown.clear()
+    let whole = picture.target.whole()
+    let same = steps.len() == picture.shown.len()
+    if same { for i in 0..steps.len() { if steps[i] != picture.shown[i].step { same = false; break } } }
+    let has_time_passed = clock.to_bits() != picture.clock.to_bits()
+    // How high the last thing lay that kept its place among the others.
+    let (highest, line): (u64, u64) = (0, 0)
+    for i in 0..steps.len() {
+        let was = if same { Option<u64>.Some(i) } else { picture.last_place(steps[i]) }
+        let is_kept = if was is .Some(at) { at + 1 > highest } else { false }
+        if is_kept && was is .Some(at) { highest = at + 1 }
+        let before: draw.Area = if was is .Some(at) { picture.shown[at].box } else { draw.Area {} }
+        match steps[i] {
+            .Line => {
+                desk.shown.push(Shown { step: steps[i] })
+                line += 1
+            }
+            .Other { number, area } => {
+                let box = area.cut(whole)
+                desk.shown.push(Shown { step: steps[i], box })
+                if !is_kept || box != before {
+                    tell_change(mut desk, i, before)
+                    tell_change(mut desk, i, box)
+                } else { for one in news { if one.number == number { tell_change(mut desk, i, one.area.cut(box)) } } }
+            }
+            .Sheet { id, cut, .. } => {
+                let .Some(h) = store.find(id) else {
+                    desk.shown.push(Shown { step: steps[i] })
+                    tell_change(mut desk, i, before)
+                    continue
+                }
+                let inside = cut.cut(whole)
+                let box = store.held[h].pixels(inside)
+                desk.shown.push(Shown { step: steps[i], box, line })
+                let is_same = if was is .Some(at) { picture.shown[at].step == steps[i] && picture.shown[at].line == line } else { false }
+                if !is_kept || !is_same || store.held[h].is_moved || !store.held[h].is_shown {
+                    tell_change(mut desk, i, before)
+                    tell_change(mut desk, i, box)
+                } else {
+                    for one in store.held[h].changed { tell_change(mut desk, i, pixels_of(one, store.held[h].placement, inside)) }
+                    if has_time_passed && store.held[h].has_ticking { for stretch in store.held[h].stretches { if stretch.ticking { tell_change(mut desk, i, pixels_of(stretch.box, store.held[h].placement, inside)) } } }
+                }
+            }
+        }
+    }
+    // What is not there any more uncovers what lay below it, whoever that was.
+    if !same { for old in picture.shown { if !is_among(old.step, steps) { tell_change(mut desk, 0, old.box) } } }
+    same
+}
+/// Whether two steps are of the same thing.
+priv fn is_same_thing(a: Step, b: Step) -> bool {
+    match a {
+        .Sheet { id, .. } => { let mine = id; if b is .Sheet { id, .. } { mine == id } else { false } }
+        .Other { number, .. } => { let mine = number; if b is .Other { number, .. } { mine == number } else { false } }
+        .Line => false
+    }
+}
+priv fn is_among(step: Step, steps: [Step]) -> bool {
+    for other in steps { if is_same_thing(step, other) { return true } }
+    false
+}
+priv fn Picture.last_place(picture: Picture, step: Step) -> Option<u64> { picture.shown.find_index { old => is_same_thing(old.step, step) } }
+/// The sheets of the picture have told what they had to tell. `old` is what it showed before.
+priv fn settle_sheets(mut store: Store, old: [Shown], steps: [Step]) {
+    for one in old { if one.step is .Sheet { id, .. } && store.find(id) is .Some(h) { store.held[h].is_shown = false } }
+    for step in steps {
+        if step is .Sheet { id, .. } && store.find(id) is .Some(h) {
+            store.held[h].changed.clear()
+            store.held[h].is_moved = false
+            store.held[h].is_shown = true
+        }
+    }
+}
+/// Makes `desk.areas` of the changes: boxes of which no two share a pixel. Two that touch become the box around both.
+priv fn Picture.join_changes(picture: Picture, is_whole: bool, mut desk: PictureDesk) {
+    desk.areas.clear()
+    if is_whole { desk.areas.push(picture.target.whole()); return }
+    for change in desk.changes {
+        let all = change.area
+        let i: u64 = 0
+        while i < desk.areas.len() {
+            let other = desk.areas[i]
+            if other.x0 <= all.x1 && all.x0 <= other.x1 && other.y0 <= all.y1 && all.y0 <= other.y1 {
+                let _ = desk.areas.swap_remove(i) ?? other
+                all = all.around(other)
+                i = 0
+            } else { i += 1 }
+        }
+        desk.areas.push(all)
+    }
+}
+
+// Glass.
+
+/// Finds out for each line what its glass needs a blurred copy of, and which copies no longer hold. Where one has to be made
+/// anew the picture is drawn again from the ground, because the copy must not show the glass itself.
+priv fn Picture.plan_glass(mut picture: Picture, card: wgpu.Card, store: Store, has_glass: bool, steps: [Step], is_whole: bool, same_steps: bool, mut desk: PictureDesk) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let (width, height) = (picture.target.width, picture.target.height)
+    let n: u64 = 0
+    for i in 0..steps.len() {
+        if steps[i] != .Line { continue }
+        if n == picture.lines.len() { picture.lines.push(new_line(card)?) }
+        desk.panes.clear()
+        for s in i + 1..steps.len() {
+            if steps[s] == .Line { break }
+            if !has_glass { break }
+            if steps[s] is .Sheet { id, behind, .. } && behind == .Line && store.find(id) is .Some(h) {
+                if !(store.held[h].opacity * store.held[h].placement.fade > 0.0) { continue }
+                let (org, shown) = (store.held[h].placement.rect, store.held[h].placement.shown())
+                for pane in store.held[h].panes { if seen_pane(pane, org, shown, width, height) is .Some(seen) { desk.panes.push(seen) } }
+            }
+        }
+        plan_regions(desk.panes, width, height, mut desk.clusters, mut desk.regions)
+        // Other glass may have looked into a region that is not there any more.
+        for copy in picture.lines[n].copies { if !desk.regions.contains(copy.spot) { tell_change(mut desk, i, copy.spot.area) } }
+        fit_copies(card, store.tools, mut picture.lines[n], picture.ground.lights, desk.regions)?
+        for r in 0..desk.regions.len() {
+            let spot = desk.regions[r]
+            if is_whole || !same_steps || is_changed_below(desk.changes, i, spot.area) { picture.lines[n].copies[r].is_stale = true }
+            if picture.lines[n].copies[r].is_stale { tell_change(mut desk, i, spot.area) }
+        }
+        picture.lines[n].band = band_of(desk.regions)
+        n += 1
+    }
+    while picture.lines.len() > n {
+        let line = picture.lines.try_pop() ?? { break }
+        for copy in line.copies { tell_change(mut desk, 0, copy.spot.area) }
+        line.release()
+    }
+}
+priv fn is_changed_below(changes: [Change], step: u64, area: draw.Area) -> bool {
+    for change in changes { if change.step < step && change.area.meets(area) { return true } }
+    false
+}
+/// One copy for each region, those of before where they fit. One that lies elsewhere now is stale.
+priv fn fit_copies(card: wgpu.Card, tools: Tools, mut line: Line, lights: wgpu.Buffer, regions: [Region]) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let fits = line.copies.len() == regions.len()
+    if fits { for r in 0..regions.len() { if !line.copies[r].fits(regions[r]) { fits = false; break } } }
+    if !fits {
+        line.group = .None
+        let old = std.mem.take(mut line.copies)
+        for wanted in regions {
+            // The very same place first, so that its copy may still hold.
+            let at = old.find_index { copy => copy.fits(wanted) && copy.spot.area == wanted.area }
+            if at is .None { at = old.find_index { copy => copy.fits(wanted) } }
+            if at is .Some(found) && old.try_remove(found) is .Some(copy) { line.copies.push(move copy) } else { line.copies.push(new_copy(card, tools, lights, wanted)?) }
+        }
+        for copy in mut old { copy.bag.empty() }
+    }
+    for r in 0..regions.len() {
+        if line.copies[r].spot.area != regions[r].area { line.copies[r].is_stale = true }
+        line.copies[r].spot = regions[r]
+    }
+}
+priv fn Copied.fits(copy: Copied, wanted: Region) -> bool needs { sys.maths.C } {
+    copy.spot.area.width() == wanted.area.width() && copy.spot.area.height() == wanted.area.height() && copy.shape == BlurShape.of(wanted.most, 1.0)
+}
+priv fn new_copy(card: wgpu.Card, tools: Tools, lights: wgpu.Buffer, spot: Region) -> Copied needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let bag = Bag {}
+    errdefer bag.empty()
+    let (width, height) = (spot.area.width(), spot.area.height())
+    let (source, view) = bag.picture(card, "below glass", width, height, tools.format, wgpu.TextureUsage.COPY_DST)?
+    let shape = BlurShape.of(spot.most, 1.0)
+    let blur = new_blur(card, tools, mut bag, lights, view, width, height, shape)?
+    Copied { spot, shape, source, view, blur: move blur, bag: move bag, is_stale: true }
+}
+/// Copies and blurs what lies below line `at`, where that changed. Everything below has been drawn, and nothing above.
+priv fn Picture.copy_below(mut picture: Picture, card: wgpu.Card, mut frame: draw.Frame, tools: Tools, at: u64) needs { wgpu.Gpu } {
+    let from = picture.target.texture
+    for c in 0..picture.lines[at].copies.len() {
+        if !picture.lines[at].copies[c].is_stale { continue }
+        picture.lines[at].copies[c].is_stale = false
+        let (area, source) = (picture.lines[at].copies[c].spot.area, picture.lines[at].copies[c].source)
+        frame.record(card) { mut encoder =>
+            encoder.copy_texture(wgpu.Texels { texture: from, x: area.x0, y: area.y0 }, wgpu.Texels.of(source), wgpu.Extent { width: area.width(), height: area.height() })
+            picture.lines[at].copies[c].blur.run(tools, mut encoder)
+        }
+    }
+}
+
+// Drawing.
+
+/// Writes the rows of the sheets that are drawn, where they are not what the card has.
+priv fn Store.write_rows(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, steps: [Step], mut rows: Vec<SheetRow>) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    if store.rows.fit(card, mut frame, store.held.len() * 64)? { store.version += 1 }
+    for step in steps {
+        let .Sheet { id, behind, .. } = step else { continue }
+        let .Some(h) = store.find(id) else { continue }
+        let row = store.held[h].new_row(behind)
+        if store.held[h].row == row { continue }
+        store.held[h].row = row
+        rows.clear()
+        rows.push(row)
+        frame.write(card, mut ring, store.rows.buffer, h * 64, rows)?
+    }
+}
+priv fn Held.new_row(held: Held, behind: Behind) -> SheetRow {
+    SheetRow {
+        rect: held.placement.rect.to_list(), shown: held.placement.shown().to_list(), fraction: held.fraction, opacity: held.opacity * held.placement.fade
+        slot_base: held.slots.first, clip_base: held.clips.first, clip_count: held.clip_len, slot_count: held.slot_len, overlay: if behind == .Line { 1 } else { 0 }
+    }
+}
+
+/// Makes the groups that are missing, and writes where the copies of each line lie.
+priv fn Picture.make_groups(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, store: Store) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    if picture.group is .None || picture.version != store.version {
+        picture.group_bag.empty()
+        picture.group = .Some(picture.group_bag.group(card, store.tools.sheets_group, [
+            wgpu.Entry { binding: 0, bound: .Buffer(picture.look_buffer.whole()) }, wgpu.Entry { binding: 1, bound: .Buffer(store.marks.buffer.whole()) }, wgpu.Entry { binding: 2, bound: .Buffer(store.order.buffer.whole()) }
+            wgpu.Entry { binding: 3, bound: .Buffer(store.rows.buffer.whole()) }, wgpu.Entry { binding: 4, bound: .Buffer(store.slots.buffer.whole()) }, wgpu.Entry { binding: 5, bound: .Buffer(store.clips.buffer.whole()) }
+            wgpu.Entry { binding: 6, bound: .Buffer(store.letter_table.buffer.whole()) }, wgpu.Entry { binding: 7, bound: .Buffer(store.art_table.buffer.whole()) }, wgpu.Entry { binding: 8, bound: .Buffer(store.ramps.whole()) }
+            wgpu.Entry { binding: 9, bound: .View(store.letter_pages.view) }, wgpu.Entry { binding: 10, bound: .View(store.art_pages.view) }, wgpu.Entry { binding: 11, bound: .Buffer(store.lenses.whole()) }, wgpu.Entry { binding: 13, bound: .Sampler(store.tools.sampler) }
+        ])?)
+        picture.version = store.version
+    }
+    let ground = if picture.behind is .Some(other) { other.view } else { picture.ground.blurred(store.tools) }
+    make_line_group(card, mut ring, mut frame, store.tools, mut picture.ground_line, ground)?
+    for line in mut picture.lines { make_line_group(card, mut ring, mut frame, store.tools, mut line, ground)? }
+}
+priv fn make_line_group(card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, mut line: Line, ground: wgpu.TextureView) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    if line.sent != .Some(line.band) {
+        frame.write(card, mut ring, line.numbers, 0, [line.band])?
+        line.sent = .Some(line.band)
+    }
+    if line.group is .Some(_) { return }
+    line.group_bag.empty()
+    let entries = [wgpu.Entry { binding: 0, bound: .Buffer(line.numbers.whole()) }, wgpu.Entry { binding: 5, bound: .View(ground) }]
+    let list: Vec<wgpu.Entry> = [entries[0], entries[1]]
+    for r in 0..MOST_REGIONS { list.push(wgpu.Entry { binding: r.to_u32() + 1, bound: .View(if r < line.copies.len() { line.copies[r].blur.out } else { tools.blank }) }) }
+    line.group = .Some(line.group_bag.group(card, tools.band_group, list)?)
+}
+
+/// Draws the sheets of steps `from` up to `to`, one above the other, in every area that is drawn again.
+priv fn Picture.draw_sheets(picture: Picture, store: Store, steps: [Step], from: u64, to: u64, line: Option<u64>, mut pass: wgpu.RenderPass, mut desk: PictureDesk) needs { wgpu.Gpu } {
+    let .Some(group) = picture.group else { return }
+    pass.set_pipeline(store.tools.marks)
+    pass.set_group(0, group, [])
+    let bound: Option<Behind> = .None
+    for s in from..to {
+        let .Sheet { id, cut, behind } = steps[s] else { continue }
+        let .Some(h) = store.find(id) else { continue }
+        let held: view Held = store.held[h]
+        if picture.shown[s].box.is_empty() { continue }
+        if bound != .Some(behind) {
+            let of = if behind == .Line && line is .Some(at) { picture.lines[at].group } else { picture.ground_line.group }
+            if of is .Some(own) { pass.set_group(1, own, []) }
+            bound = .Some(behind)
+        }
+        let inside = cut.cut(picture.target.whole())
+        desk.boxes.clear()
+        for stretch in held.stretches { desk.boxes.push(pixels_of(stretch.box, held.placement, inside)) }
+        for area in desk.areas {
+            let part = area.cut(picture.shown[s].box)
+            if part.is_empty() { continue }
+            // Everything between the first and the last part that shows here: what lies between them is cut by the box.
+            let (first, end) = (std.u32.MAX, 0u32)
+            for k in 0..desk.boxes.len() {
+                if !desk.boxes[k].meets(part) { continue }
+                first = std.num.min(first, held.stretches[k].first)
+                end = std.num.max(end, held.stretches[k].end)
+            }
+            if first >= end { continue }
+            pass.set_scissor(part.x0, part.y0, part.width(), part.height())
+            pass.draw(4, end - first, 0, held.order.first + first)
+        }
+    }
+}
+
+/// Copies the picture to a window's own, which has the same size and can be copied to.
+pub fn Picture.show(picture: Picture, card: wgpu.Card, mut frame: draw.Frame, window: wgpu.Texture) needs { wgpu.Gpu } {
+    let (from, size) = (picture.target.texture, wgpu.Extent { width: picture.target.width, height: picture.target.height })
+    frame.record(card) { mut encoder => encoder.copy_texture(wgpu.Texels.of(from), wgpu.Texels.of(window), size) }
+}
+
+// Checking.
+
+/// How a picture differs from one that was drawn from nothing: in how many pixels, the first of them, and by how much at most.
+@derive(Copy, Eq)
+pub struct Wrong { pub pixels: u64, pub first: [u32; 2], pub most: u8 }
+/// Draws everything once more into a new picture and compares the two. For test runs: it waits for the card twice. The frame
+/// that drew the picture has been sent.
+pub fn Picture.check(picture: Picture, mut card: wgpu.Card, mut ring: wgpu.Ring, mut store: Store, with: Drawing, steps: [Step], others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) -> Option<Wrong> needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
+    let target = picture.target
+    let anew = Picture.open(card, store, target.width, target.height)?
+    defer Picture.close(move anew)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let _ = anew.draw(card, mut ring, mut frame, mut store, with, steps, [], others)?
+    let _ = frame.send(mut card, mut ring)?
+    let kept = card.read_texture(target.texture, target.format, target.width, target.height)?
+    let fresh = card.read_texture(anew.target.texture, target.format, target.width, target.height)?
+    difference(kept, fresh, target.width)
+}
+/// Compares two pictures of four bytes a pixel.
+pub fn difference(a: [u8], b: [u8], width: u32) -> Option<Wrong> {
+    let wrong = Wrong { pixels: 0, first: [0, 0], most: 0 }
+    for i in 0..a.len() / 4 {
+        let most: u8 = 0
+        for c in i * 4..i * 4 + 4 { most = std.num.max(most, if a[c] > b[c] { a[c] - b[c] } else { b[c] - a[c] }) }
+        if most == 0 { continue }
+        if wrong.pixels == 0 { wrong.first = [(i % width.to_u64()).to_u32(), (i / width.to_u64()).to_u32()] }
+        wrong.pixels += 1
+        wrong.most = std.num.max(wrong.most, most)
+    }
+    if wrong.pixels == 0 { .None } else { .Some(wrong) }
+}

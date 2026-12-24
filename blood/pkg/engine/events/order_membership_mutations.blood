@@ -1,13 +1,31 @@
+/// Where the orders of an army change, or which divisions carry one out.
 namespace engine.events
 
 @derive(Copy)
 pub struct OrderMembershipMutations {}
 
-pub fn OrderMembershipMutations.mutations() -> [(AdvisorMutationsMutationSite, OrderMembershipMutationsReceiver); 19] { sys.missing() }
-
-@derive(Copy)
+/// What the first argument of the function is. `Every`: any group can have changed.
+@derive(Copy, Eq)
 pub enum OrderMembershipMutationsReceiver { Group, Order, AssignedMembersCall, Every }
 
-pub fn OrderMembershipMutationsReceiver.handle(receiver: OrderMembershipMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn OrderMembershipMutationsReceiver.own(receiver: OrderMembershipMutationsReceiver) -> OrderMembershipMutationsReceiver { sys.missing() }
-pub fn OrderMembershipMutationsReceiver.renames(receiver: OrderMembershipMutationsReceiver) -> bool { sys.missing() }
+pub fn OrderMembershipMutations.mutations() -> [(MutationSite, OrderMembershipMutationsReceiver); 19] { [
+    (change_at("invalidate_member_orders", 0xc47630), .Group)
+    (change_at("add_primary_order", 0xc40500), .Group)
+    (change_at("remove_primary_order", 0xc49f20), .Group)
+    (change_at("remove_fallback_order", 0xc41f20), .Group)
+    (change_at("create_fallback_order", 0xc416c0), .Group)
+    (change_at("repair_order_roots", 0xc47340), .Group)
+    (change_at("set_parent_group", 0xc4b310), .Group)
+    (change_at("dissolve_army_group", 0xc497b0), .Group)
+    (change_at("delete_order_connections", 0x18d14d0), .Group)
+    (change_at("add_assigned_member", 0x10b0c10), .Order)
+    (change_at("remove_assigned_member", 0x10cbeb0), .Order)
+    (change_at("remove_member_keep_branch", 0x10cc020), .Order)
+    (change_at("remove_member_subtree", 0x10c1e20), .Order)
+    (change_at("append_assigned_member", 0x10c3d0a), .AssignedMembersCall)
+    (change_at("clear_assigned_members", 0x10cb710), .Order)
+    (change_at("destroy_order", 0x10ae220), .Order)
+    (change_at("load_order_members", 0x10c40a0), .Every)
+    (change_at("load_group_orders", 0xc48ae0), .Every)
+    (change_at("remove_deleted_group_member", 0xc48410), .Group)
+] }

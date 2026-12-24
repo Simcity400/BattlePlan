@@ -1,26 +1,177 @@
+/// The balances of power of this game: which side each one leans to, the countries in it and its ranges.
 namespace engine.events
 
 @derive(Copy)
 pub struct PowerBalanceManager {}
+priv const PowerBalanceManager.RECORDS: engine.memory.Field<PowerBalanceManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
 
-pub const PowerBalanceManager.RECORDS: engine.memory.Field<PowerBalanceManager, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-
-pub struct PowerBalanceManagerBuffers {
+/// Everything of them, each row with the number of its balance. The names lie in `text`.
+pub struct PowerBalanceTables {
     pub records: Vec<PowerBalanceRecordRow>
-    pub members: Vec<MemberRow>
+    pub members: Vec<PowerBalanceMemberRow>
     pub ranges: Vec<PowerBalanceRangeRow>
     pub overrides: Vec<PowerBalanceGfxOverrideRow>
     pub text: Vec<u8>
 }
+pub fn PowerBalanceTables.new() -> PowerBalanceTables { PowerBalanceTables { records: [], members: [], ranges: [], overrides: [], text: [] } }
 
-@derive(Eq)
-pub struct PowerBalanceManagerCensus {
-    pub records: engine.memory.Outcome
-    pub members: engine.memory.Outcome
-    pub ranges: engine.memory.Outcome
-    pub overrides: engine.memory.Outcome
-    pub text_len: u64
-    pub required_text: u64
+@derive(Copy, Eq)
+pub struct PowerBalanceRecordRow {
+    pub ordinal: u32
+    pub value_raw: i64
+    pub balance: engine.memory.Span
+    pub left: engine.memory.Span
+    pub right: engine.memory.Span
+    pub trending: engine.memory.Span
+    pub active_range: engine.memory.Span
+}
+/// What a country's modifiers add to the balance. The flags are those of the two modifiers' definitions.
+@derive(Copy, Eq)
+pub struct PowerBalanceMemberRow {
+    pub record: u32
+    pub ordinal: u32
+    pub country: u32
+    pub daily_raw: i64
+    pub weekly_raw: i64
+    pub daily_present: bool
+    pub weekly_present: bool
+    pub daily_flags: u32
+    pub weekly_flags: u32
+}
+@derive(Copy, Eq)
+pub struct PowerBalanceRangeRow { pub record: u32, pub ordinal: u32, pub identity: engine.memory.Span }
+/// Another picture for a side.
+@derive(Copy, Eq)
+pub struct PowerBalanceGfxOverrideRow { pub record: u32, pub ordinal: u32, pub side: engine.memory.Span, pub gfx: engine.memory.Span }
+
+@derive(Copy)
+priv struct PowerBalanceRecord {}
+priv const PowerBalanceRecord.STRIDE: u64 = 0x190
+priv const PowerBalanceRecord.VALID: engine.memory.Field<PowerBalanceRecord, u8> = engine.memory.Field { offset: 0x8 }
+priv const PowerBalanceRecord.DEFINITION: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x10 }
+priv const PowerBalanceRecord.LEFT_SIDE: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x18 }
+priv const PowerBalanceRecord.RIGHT_SIDE: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x20 }
+priv const PowerBalanceRecord.TRENDING_SIDE: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x28 }
+priv const PowerBalanceRecord.VALUE: engine.memory.Field<PowerBalanceRecord, i64> = engine.memory.Field { offset: 0x30 }
+priv const PowerBalanceRecord.MEMBERS: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x38 }
+priv const PowerBalanceRecord.MEMBER_COUNT: engine.memory.Field<PowerBalanceRecord, i32> = engine.memory.Field { offset: 0x44 }
+priv const PowerBalanceRecord.RANGES: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x68 }
+priv const PowerBalanceRecord.RANGE_COUNT: engine.memory.Field<PowerBalanceRecord, i32> = engine.memory.Field { offset: 0x74 }
+priv const PowerBalanceRecord.ACTIVE_RANGE: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0xb0 }
+priv const PowerBalanceRecord.OVERRIDES: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x178 }
+priv const PowerBalanceRecord.OVERRIDE_CAPACITY: engine.memory.Field<PowerBalanceRecord, i32> = engine.memory.Field { offset: 0x180 }
+priv const PowerBalanceRecord.OVERRIDE_COUNT: engine.memory.Field<PowerBalanceRecord, i32> = engine.memory.Field { offset: 0x184 }
+/// Where the definition of a balance or of a side keeps its name.
+priv const SIDE_NAME_AT: u64 = 0x10
+priv const RANGE_NAME_AT: u64 = 0x718
+priv const OVERRIDE_STRIDE: u64 = 0x50
+priv const OVERRIDE_SIDE_AT: u64 = 0x8
+priv const OVERRIDE_GFX_AT: u64 = 0x30
+
+priv const BALANCE_UNENDED: str = "power balance string terminator unreadable or invalid"
+priv const BALANCE_TEXT: TextWords = TextWords { lost: "power balance string header unreadable", invalid: "power balance string header invalid", null: "power balance string source is null", behind: BALANCE_UNENDED, unended: BALANCE_UNENDED }
+
+/// Reads all balances. After a failure the caller drops what is new in every table.
+pub fn PowerBalanceManager.walk(game_state: u64, mut output: PowerBalanceTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = object<PowerBalanceManager>(object<engine.world.GameState>(game_state).read(engine.world.GameState.POWER_BALANCE_MANAGER) ?? 0)
+    if manager.address == 0 { return refused("power balance manager unreadable or null")? }
+    let records = need(manager.list(PowerBalanceManager.RECORDS, PowerBalanceRecord.STRIDE), "power balance record array unreadable or invalid")?
+    let table = exe.sites.at(engine.world.ModifierDefinition.TABLE_RVA)
+    let definitions: u64 = 0
+    if table is .Some(place) { definitions = engine.memory.read<u64>(place) ?? 0 }
+    if definitions == 0 { return refused("power balance modifier definitions unreadable or null")? }
+    let daily_flags = balance_modifier_flags(definitions, game.values.modifier_keys.POWER_BALANCE_DAILY)?
+    let weekly_flags = balance_modifier_flags(definitions, game.values.modifier_keys.POWER_BALANCE_WEEKLY)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let bytes: [u8; 0x190] = [0; 0x190]
+    for record in 0..records.count {
+        fill(records.data + record.to_u64() * PowerBalanceRecord.STRIDE, mut bytes, "power balance record unreadable")?
+        if held(bytes, PowerBalanceRecord.VALID) == 0 { return refused("power balance record validity byte is zero")? }
+        push_balance(bytes, record, mut output)?
+        let members = balance_list(bytes, PowerBalanceRecord.MEMBERS, PowerBalanceRecord.MEMBER_COUNT, 4)?
+        for ordinal in 0..members.count {
+            let country = need(engine.memory.read<u32>(members.data + ordinal.to_u64() * 4), "power balance member reference unreadable")?
+            let values = [engine.memory.ModifierValue { raw: 0, present: false }, engine.memory.ModifierValue { raw: 0, present: false }]
+            engine.world.ModifierAccumulator.lookup_many(countries.resolve(country)?.pointer, [game.values.modifier_keys.POWER_BALANCE_DAILY, game.values.modifier_keys.POWER_BALANCE_WEEKLY], mut values)?
+            output.members.push(PowerBalanceMemberRow {
+                record
+                ordinal
+                country
+                daily_raw: values[0].raw
+                weekly_raw: values[1].raw
+                daily_present: values[0].present
+                weekly_present: values[1].present
+                daily_flags
+                weekly_flags
+            })
+        }
+        push_balance_ranges(bytes, record, mut output)?
+        push_balance_overrides(bytes, record, mut output)?
+    }
 }
 
-pub fn PowerBalanceManager.walk(game_state: u64, mut output: PowerBalanceManagerBuffers) -> PowerBalanceManagerCensus needs { engine.memory.Game } { sys.missing() }
+/// The flags of a modifier's definition. A modifier that belongs to a feature of the game would ask the game itself.
+priv fn balance_modifier_flags(definitions: u64, key: u32) -> u32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let behind = "power balance modifier definition address overflow"
+    let definition = object<engine.world.ModifierDefinition>(plus(definitions, key.to_u64() * engine.world.ModifierDefinition.STRIDE, behind)?)
+    if definition.expect(engine.world.ModifierDefinition.FEATURE_SELECTOR, "power balance modifier feature unreadable")? != 0 { return refused("power balance modifier feature requires an engine callback")? }
+    definition.expect(engine.world.ModifierDefinition.FLAGS, "power balance modifier flags unreadable")?
+}
+/// A list inside a balance's record. Its capacity is not looked at.
+priv fn balance_list(record: [u8], data: engine.memory.Field<PowerBalanceRecord, u64>, count: engine.memory.Field<PowerBalanceRecord, i32>, stride: u64) -> engine.memory.List fails { engine.memory.Refused } {
+    let first = held(record, data)
+    let many = held(record, count)
+    if many < 0 || (many != 0 && first == 0) { return refused("power balance child array invalid")? }
+    let _ = plus(first, many.to_u64() * stride, "power balance child array address overflow")?
+    engine.memory.List { data: first, count: many.to_u32() }
+}
+
+priv fn push_balance(bytes: [u8], record: u32, mut output: PowerBalanceTables) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let balance = find_balance_name(held(bytes, PowerBalanceRecord.DEFINITION), SIDE_NAME_AT)?
+    let left = find_balance_name(held(bytes, PowerBalanceRecord.LEFT_SIDE), SIDE_NAME_AT)?
+    let right = find_balance_name(held(bytes, PowerBalanceRecord.RIGHT_SIDE), SIDE_NAME_AT)?
+    let trending = find_balance_name(held(bytes, PowerBalanceRecord.TRENDING_SIDE), SIDE_NAME_AT)?
+    let active_range = find_balance_name(held(bytes, PowerBalanceRecord.ACTIVE_RANGE), RANGE_NAME_AT)?
+    let row = PowerBalanceRecordRow {
+        ordinal: record
+        value_raw: held(bytes, PowerBalanceRecord.VALUE)
+        balance: push_balance_name(balance, mut output.text)?
+        left: push_balance_name(left, mut output.text)?
+        right: push_balance_name(right, mut output.text)?
+        trending: push_balance_name(trending, mut output.text)?
+        active_range: push_balance_name(active_range, mut output.text)?
+    }
+    output.records.push(row)
+}
+/// The name inside a definition.
+priv fn find_balance_name(definition: u64, offset: u64) -> engine.memory.Part needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if definition == 0 { return refused("power balance definition pointer is null")? }
+    find_text(plus(definition, offset, "power balance identity address overflow")?, BALANCE_TEXT)?
+}
+priv fn push_balance_name(name: engine.memory.Part, mut text: Vec<u8>) -> engine.memory.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    push_place(name, mut text, "power balance string bytes unreadable")?
+}
+
+priv fn push_balance_ranges(bytes: [u8], record: u32, mut output: PowerBalanceTables) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let ranges = balance_list(bytes, PowerBalanceRecord.RANGES, PowerBalanceRecord.RANGE_COUNT, 8)?
+    for ordinal in 0..ranges.count {
+        let range = engine.memory.read<u64>(ranges.data + ordinal.to_u64() * 8) ?? 0
+        if range == 0 { return refused("power balance range pointer unreadable or null")? }
+        let name = find_text(plus(range, RANGE_NAME_AT, "power balance range identity address overflow")?, BALANCE_TEXT)?
+        let identity = push_balance_name(name, mut output.text)?
+        output.ranges.push(PowerBalanceRangeRow { record, ordinal, identity })
+    }
+}
+priv fn push_balance_overrides(bytes: [u8], record: u32, mut output: PowerBalanceTables) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let overrides = balance_list(bytes, PowerBalanceRecord.OVERRIDES, PowerBalanceRecord.OVERRIDE_COUNT, OVERRIDE_STRIDE)?
+    let capacity = held(bytes, PowerBalanceRecord.OVERRIDE_CAPACITY)
+    if capacity < 0 || overrides.count > capacity.to_u32() { return refused("power balance override capacity invalid")? }
+    for ordinal in 0..overrides.count {
+        let at = overrides.data + ordinal.to_u64() * OVERRIDE_STRIDE
+        let side_name = find_text(at + OVERRIDE_SIDE_AT, BALANCE_TEXT)?
+        let gfx_name = find_text(at + OVERRIDE_GFX_AT, BALANCE_TEXT)?
+        let side = push_balance_name(side_name, mut output.text)?
+        let gfx = push_balance_name(gfx_name, mut output.text)?
+        output.overrides.push(PowerBalanceGfxOverrideRow { record, ordinal, side, gfx })
+    }
+}

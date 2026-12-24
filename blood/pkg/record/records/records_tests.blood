@@ -1,0 +1,150 @@
+namespace record.records
+
+priv fn sample_identity() -> record.identity.Identity {
+    let hash = [7u8; 32]
+    let launcher = record.identity.Roster { dlc: ["dlc001"], mods: ["ugc_12", "ugc_9"] }
+    let loaded = record.identity.Loaded.nothing()
+    loaded.unproven.mods.push("ugc_9")
+    let mods: Vec<record.identity.Mod> = [
+        record.identity.Mod { id: "ugc_12", display_name: "Better Mechanics", declared_version: "", hash }
+        record.identity.Mod { id: "ugc_9", display_name: "Map", declared_version: "2.1", hash }
+    ]
+    record.identity.Identity {
+        game_version: "1.17.2", exe_hash: hash, exe_size: 55, vanilla_hash: hash, dlc: [record.identity.Dlc { id: "dlc001", hash, declared_checksum: .Some("ab12") }], mods, coverage_policy: 1
+        language: "english", recorder_version: "20261224.1", collector_hash: hash, verification: .Partial { reason: "one mod changed", launcher: launcher.clone(), memory: launcher, loaded }
+    }
+}
+
+priv fn sample_batch() -> Batch {
+    let batch = Batch.none()
+    batch.kinds.push(CommandKind { id: 1, token: 900, name: "CPostHotJoinCommand", category: .Session })
+    batch.actors.push(Actor { id: 5, player: -2, country: 7, since_qpc: 10, at_qpc: 20, name: b"Ann".to_vec(), tag: b"GER".to_vec() })
+    batch.departures.push(Departure { actor: 5, qpc: 90 })
+    for i in 0..300u64 {
+        batch.events.push(Command {
+            qpc: 100 + i * 3, hour: (i / 7).to_i32(), actor: if i % 4 == 0 { std.u64.MAX } else { 5 }, player: std.i32.MIN + i.to_i32(), kind: (i % 5).to_u32(), country: if i % 3 == 0 { .None } else { .Some(i.to_u32()) }
+            origin: if i % 2 == 0 { .PlayerOrder } else { .AutonomousCountry }, sequence: i.to_u32() * 7, paused: i % 11 == 0
+        })
+    }
+    batch.spans.push(Span { from_qpc: 100, to_qpc: 400, complete: true, hour: 44, paused: false, speed: .Some(4) })
+    batch.spans.push(Span { from_qpc: 390, to_qpc: 1_000, complete: false, hour: 43, paused: true, speed: .Some(0) })
+    batch.clock.push(ClockAction { qpc: 101, control: .Speed, actor: 5, player: 5, kind: 2 })
+    batch
+}
+
+const HEAD: PacketHead = PacketHead { branch: 3, capture: 1, world: 2, ordinal: 4, from_qpc: 100, to_qpc: 1_000, lost: 0 }
+
+test "commands come back from a packet, which packs long batches" {
+    provide { codec.zstd.Library } {
+        let batch = sample_batch()
+        let packet = Packet.pack(HEAD, batch)?
+        assert packet.packed && packet.bytes() < 2_500
+        let out = std.bytes.Bytes.new()
+        packet.put(mut out)?
+        let at: u64 = 0
+        let again = Packet.take(out, mut at, .Clock)?
+        assert at == out.len() && again == packet
+        let unpacker = codec.zstd.Unpacker.open()
+        defer unpacker.close()
+        assert again.unpack(mut unpacker)? == batch
+        assert batch.kinds[0].is_hotjoin() && !batch.kinds[0].category.is_counted()
+        let none = Packet.pack(HEAD, Batch.none())?
+        assert !none.packed && none.unpack(mut unpacker)? == Batch.none()
+    }
+}
+
+test "a packet of the first layout is written without the names of the players' platform" {
+    provide { codec.zstd.Library } {
+        let raw = std.bytes.Bytes.new()
+        raw.push_u32_le(0)
+        raw.push_u32_le(2)
+        for actor in 1u8..3 {
+            for number in [actor, 0u8, 0, 0, 0] { raw.push_byte(number) }
+            put_text(mut raw, "Steam$actor")?
+            put_text(mut raw, if actor == 1 { "Steam1" } else { "Bo" })?
+            put_text(mut raw, "GER")?
+        }
+        for _ in 0u64..3 { raw.push_u32_le(0) }
+        let old = Packet.stored(HEAD, .None, .Earlier, raw)?
+        let control: Control = .PlayerCommands { session: 9, packet: old }
+        let out = std.bytes.Bytes.new()
+        control.put(mut out)?
+        assert out.view_of()[0] == EARLIER_COMMANDS
+        assert !std.text.from_utf8_lossy(out).contains("Steam")
+        let at: u64 = 0
+        let .PlayerCommands { session, packet } = Control.take(out, mut at)? else { assert false }
+        let unpacker = codec.zstd.Unpacker.open()
+        defer unpacker.close()
+        let batch = packet.unpack(mut unpacker)?
+        assert session == 9 && batch.actors[0].name.is_empty() && batch.actors[1].name == b"Bo"
+    }
+}
+
+test "all records come back, and none of their beginnings is taken for whole" {
+    provide { codec.zstd.Library } {
+        let records = CampaignRecords.none()
+        assert records.is_empty()
+        records.sessions.push(Session { id: 8, process_id: 4, process_start_time: 6, qpc_frequency: 10_000_000, sample_boundary: .EndOfHour, capture_mode: .Map, identity: sample_identity() })
+        records.branches.push(BranchStart { id: 2, session: 8, loaded_hour: .Some(-4), first_hour: -4, parent: .Probable { branch: 1, hour: -4 }, reason: .LoadSignal })
+        records.gaps.push(Gap { branch: 2, first_hour: 5, last_hour: 6, reason: "the disk was full" })
+        let packet = Packet.pack(HEAD, sample_batch())?
+        records.controls.push(.PlayerCommands { session: 8, packet })
+        records.controls.push(.Detach { session: 8, last_hour: .Some(7) })
+        records.controls.push(.ClockWitness { session: 8, qpc: 3, hour: 7, load_signal: .Some(-1) })
+        records.controls.push(.GapSummary { session: 8, dropped_frames: 2, reason: "slow disk" })
+        records.controls.push(.Partial { session: 8, reason: "no map", failed_hour: .None })
+        records.controls.push(.EventLoss { session: 8, branch: 2, after_hour: 1, hour: 2 })
+        for control in records.controls { assert control.session() == 8 }
+        records.notes.push(RecoveryNote { session: .None, segment: 1, valid_bytes: 2, reason: "cut short" })
+        records.cursors.push(JournalCursor { source: "j", capture: 1, session: 8, segments: 3, finished: true })
+        records.stops.push(CaptureStop { spool: "s", capture: 1, branch: 2, last_hour: .Some(9), reason: "the game closed" })
+        let out = std.bytes.Bytes.new()
+        records.put(mut out)?
+        let again = CampaignRecords.none()
+        again.add_from(out)?
+        assert again == records
+        for length in 0..out.len() {
+            let part = CampaignRecords.none()
+            assert (try part.add_from(out.view_of()[..length])) is .Err(_)
+        }
+        let blank: Control = .Partial { session: 8, reason: " ", failed_hour: .None }
+        assert (try blank.put(mut out)) is .Err(record.Invalid { why }) && why == "partial capture needs a reason"
+    }
+}
+
+test "hours that follow each other stay on a branch, and a load or a jump begins one" {
+    let tracker = BranchTracker.new()
+    tracker.begin_session(1)?
+    let first = tracker.observe(.None, 10, .Some(5), [])?
+    assert first.branch == 1 && first.start is .Some(start) && start.reason == .SessionStart
+    assert tracker.observe(.None, 11, .Some(5), [])? == Observation { branch: 1, start: .None }
+    tracker.record_hour(1, 10)?
+    tracker.queue_hour(1, 11)?
+    let gap = Gap { branch: 1, first_hour: 12, last_hour: 13, reason: "lost" }
+    assert tracker.observe(.None, 14, .Some(5), [gap])?.branch == 1
+    // The queued hour counts for the loaded game's parent until it is lost.
+    let loaded = tracker.observe(.Some(11), 11, .Some(6), [])?
+    assert loaded.start is .Some(start) && start.parent == .Probable { branch: 1, hour: 11 } && start.reason == .LoadSignal
+    tracker.lose_hour(1, 11)?
+    assert tracker.start_of(2) is .Some(start) && start.parent == .Unknown
+    assert tracker.observe(.None, 30, .None, [])?.start is .Some(start) && start.reason == .HourDiscontinuity
+    assert tracker.recorded_hours(1) == .Some([10i32])
+    assert (try tracker.record_hour(1, 10)) is .Err(record.Invalid { why }) && why == "hour was not observed, was already recorded, or was declared missing"
+}
+
+test "a session is taken up where it was left" {
+    let earlier = BranchTracker.new()
+    earlier.begin_session(4)?
+    let start = earlier.observe(.None, 20, .Some(1), [])?.start
+    let .Some(start) = start else { assert false }
+    let tracker = BranchTracker.new()
+    tracker.seed(start, [22i32, 20, 21])?
+    assert tracker.first_recorded_hour() == .Some(20)
+    assert (try tracker.resume(4, 1, 21, .Some(1), .Recorded)) is .Err(_)
+    tracker.resume(4, 1, 22, .Some(1), .Recorded)?
+    assert tracker.last_seen() == .Some((1u64, 22i32)) && tracker.last_load_signal() == .Some(1)
+    assert tracker.observe(.None, 23, .Some(1), [])?.branch == 1
+    tracker.note_other_world()
+    assert tracker.observe_commands(23, .Some(1))?.branch == 2
+    assert tracker.past_commands(5)? == 3
+}
