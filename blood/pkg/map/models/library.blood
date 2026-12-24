@@ -650,6 +650,8 @@ priv fn Library.node(mut library: Library, from_: From, name: str, entity: Optio
         has_mesh: entity is .Some(_), skeleton: file.skeleton.clone(), binds: [bind_of(joint.inverse_bind) for joint in file.skeleton], entity_places: places, mesh_places: file.places.clone(), clips: move clips
         default: IDLE, follows_parent: true, attached: .None, scale, mesh_scale, entity_scale, frozen, game_data: .None
     }
+    let count = node.skeleton.len()
+    if std.slice.find_index(node.skeleton, { joint => joint.parent != 255 && joint.parent.to_u64() >= count }) is .Some(at) { node.loose_joint = .Some(at.to_u32()) }
     if inherited is .Some(own) {
         node.default = library.intern(if own.default_state is .Some(state) { state.to_owned() } else { content.map.mesh.descriptors.DEFAULT_STATE })
         node.follows_parent = own.get_state_from_parent ?? true

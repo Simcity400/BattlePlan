@@ -627,17 +627,12 @@ priv fn Player.event_place(mut player: Player, rig: Rig, movements: Vec<Movement
     let node: view Node = rig.nodes[at]
     let binding = node.clips[event.clip.to_u64()].places[event.ordinal.to_u64()]
     let local = IDENTITY
-    if binding is .Some(own) {
-        if player.played(node, at) is .Some(_) && node.needs_joints(own) {
-            player.bend_part(rig, movements, at)
-            local = player.pose.place(node, at, own)?
-        } else {
-            local = node.place(own, .None)?
-        }
-    }
+    player.begin_pose(rig, movements)
+    let moment = Moment { rig, movements, samples: player.samples }
+    if binding is .Some(own) { local = if player.played(node, at) is .Some(_) { player.pose.reach(moment, at, own)? } else { node.place(own, .None)? } }
     // The entity itself stands where the figure does, whatever it plays.
     if at == 0 { return multiply(multiply(IDENTITY, scaling(node.entity_scale)), local) }
-    player.stand(rig, movements, at)
+    player.pose.stand(moment, at, true)
     multiply(player.pose.world(at)?, local)
 }
 
@@ -666,7 +661,7 @@ priv fn Player.begin_pose(mut player: Player, rig: Rig, movements: Vec<Movement>
 /// Works out where a part of it stands now.
 pub fn Player.stand(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
     player.begin_pose(rig, movements)
-    player.pose.stand(Moment { rig, movements, samples: player.samples }, node)
+    player.pose.stand(Moment { rig, movements, samples: player.samples }, node, false)
 }
 /// Works out the joints of a part of it as they are now.
 pub fn Player.bend_part(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
