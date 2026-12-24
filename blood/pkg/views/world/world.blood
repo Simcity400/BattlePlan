@@ -14,7 +14,7 @@ pub enum WorldView {
     ScoreLines
     /// `game-score/race`: the same at the hour, with army, navy and air as parts of the total. Asks `GameScores` and `GameScoreMultipliers`.
     ScoreRace
-    /// `game-score/table`: all six scores, by faction if wanted. Asks `GameScores`, `GameScoreMultipliers`, and `Countries` for the factions.
+    /// `game-score/table`: all six scores, by faction if wanted. Asks `GameScores`, `GameScoreMultipliers` and `Factions` (F9).
     ScoreTable
     /// `air-force-size/lines`: aircraft, wings, manpower or worth over time, by type if wanted. Asks the lines of `AirForceParts`, and its rows for
     /// what the types are called.
@@ -112,5 +112,5 @@ pub fn WorldView.make(view: WorldView, options: views.shared.Options, on: views.
 
 /// The word and the colour of every condition of the weather, by its number, for the lanes and for the window of a battle.
 ///
-///     let tile = views.world.condition_tiles()[condition.ordinal()]      // tile.category
+///     let tile = views.world.condition_tiles()[std.arena.Ordinal.index(condition)]      // tile.category
 pub fn condition_tiles() -> Vec<views.shared.TileCode> { sys.missing() }

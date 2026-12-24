@@ -45,7 +45,8 @@ pub fn sides_reads() -> Vec<facts.kit.Field> { sys.missing() }
 pub fn sides_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
 /// Also when a country at war or in a faction cannot be told, or one stands in two factions.
 pub fn sides_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
-/// A row for each side in each region where something flies, or one that says why the region's sides cannot be told.
+/// A row for each side in each region where something flies, or one that says why the region's sides cannot be told. In the key stands the
+/// region above and the side (`side_part`) below.
 /// In a frame: who fights whom is worked out from the factions and wars of the hour, then one pass over `RaidAirScores`. It ends to hold
 /// when a truce runs out, also if no table moves.
 pub fn sides(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }

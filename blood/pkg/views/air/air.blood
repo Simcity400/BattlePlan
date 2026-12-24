@@ -33,8 +33,8 @@ pub enum AirView {
     /// `air-superiority/timeline`: a lane for each region, as one country sees it. Asks the lines of `AirSuperiority`, its rows for that
     /// country, `AirStrategicRegions`, `AirTheatres` and `AirTheatreRegions`. Only the hours after the last whole step are put together anew.
     SuperiorityTimeline
-    /// `air-superiority/timeline-sides`: the same between the sides of the wars. Asks the lines of `AirSuperioritySides`, its rows, and the
-    /// three lists. Sides are named by the rows of the hour; one that is gone by then by its key and the desk of its last hour.
+    /// `air-superiority/timeline-sides`: the same between the sides of the wars. Asks the lines of `AirSuperioritySides`, its rows, the three
+    /// lists, and `FactionNames` and `Factions` (F9) for the sides that are gone by the page's hour. The others are named by the rows.
     SuperiorityTimelineSides
     /// `air-statistics/default`: one of the game's twelve yearly statistics by region, a country's own beside its enemies'. Asks
     /// `AirStatistics` for that country, `AirStatisticChannels` for the menu, and the three lists of regions and theatres. Without a choice it
