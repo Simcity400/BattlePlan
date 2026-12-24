@@ -243,8 +243,8 @@ test "what is noted while something stirs is looked at again, and what cannot be
     assert shut != .Names(.None) && shut == listing_witness(.Err(std.sys.io(.Denied, "x")))
     assert listing_witness(.Err(std.sys.io(.NotFound, "x"))) == .Names(.None)
     // A name that is no text belongs to the folder all the same.
-    let odd = listing_witness(.Ok(std.os.DirListing { entries: [], invalid: [[255u8]] }))
-    assert odd != .Names(.None) && odd != listing_witness(.Ok(std.os.DirListing { entries: [], invalid: [] }))
+    let odd = listing_witness(.Ok(sys.files.Listing.made([(.Nameless, [255u8])])))
+    assert odd != .Names(.None) && odd != listing_witness(.Ok(sys.files.Listing.made([]))) && odd != listing_witness(.Ok(sys.files.Listing.made([(.File, [255u8])])))
 }
 
 test "a path that is looked at in several ways is known by each of them" {
@@ -305,6 +305,160 @@ test "a file that was read otherwise than its stamp said is read again" {
         let _ = fresh.close()
         assert reads == [1, 1, 0]
     }
+}
+
+/// What a mount answers, in one digest, and how much of the content it had to walk anew.
+fn answers_of(mount: Mount) -> [u8; 32] needs { content.Reading } {
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(mount.layers().context_digest())
+    all.push_bytes(mount.layers().facts_key() ?? [0u8; 32])
+    for (path, layer) in (try mount.layers().effective_paths()).ok() ?? [] {
+        all.push_bytes(path)
+        all.push_u64_le(layer)
+        match (try mount.layers().read(path)) { .Ok(bytes) => all.push_bytes(bytes), .Err(failure) => all.push_str(failure.why) }
+    }
+    for path in mount.layers().art_paths() { all.push_bytes(path) }
+    std.hash.blake3(all)
+}
+fn kept_layers(mount: Mount) -> u64 { [at for at in 0..mount.layers.len() if mount.layers[at].inventory.is_kept && !mount.layers[at].inventory.members.is_empty()].len() }
+test "a later mount takes what was kept, and never what is no longer so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (game, item) = ("$root/steamapps/common/Game", "$root/steamapps/workshop/content/394360/111")
+        // Each changes one layer of the four; the first changes none.
+        let steps: Vec<(str, str, str)> = [
+            ("nothing", "", ""), ("another content of the same length", "$game/common/ideas/a.txt", "ideas = { a = 2 }"), ("a file more", "$game/common/ideas/b.txt", "more"), ("a file in a new folder", "$item/common/deep/er/c.txt", "deep")
+            ("a new top folder", "$item/events/e.txt", "event"), ("a file of a DLC", "$game/dlc/dlc001_one/files/gfx/flags/ONE.tga", "two"), ("outside of the identity", "$game/gfx/x/y.dds", "picture"), ("the program", "$game/hoi4.exe", "exf")
+        ]
+        let last: [u8; 32] = [0u8; 32]
+        let faults: Vec<str> = []
+        for (what, path, text) in steps {
+            if path != "" { put(path, text)? }
+            let (mount, found) = gather(options_of(root))?
+            let (answers, kept, read) = (answers_of(mount), kept_layers(mount), mount.hashed.files_read)
+            let _ = mount.close()
+            // Without a cache folder everything is made anew.
+            let (fresh, fresh_found) = gather(GatherOptions { cache_dir: "", ..options_of(root) })?
+            let (wanted, none) = (answers_of(fresh), kept_layers(fresh))
+            let _ = fresh.close()
+            if answers != wanted || found != fresh_found || none != 0 { faults.push("$what: a kept answer differs") }
+            if kept != (if what == "nothing" { 0 } else if what == "the program" { 4 } else { 3 }) { faults.push("$what: $kept layers were taken as they were kept") }
+            if read != (if what == "nothing" { 8 } else if what is "outside of the identity" | "the program" { 0 } else { 1 }) { faults.push("$what: $read files were read") }
+            if (answers == last) != (what is "the program" | "outside of the identity") { faults.push("$what: the answers did not follow") }
+            last = answers
+        }
+        // All as it was: nothing is walked and nothing read, and the list of digests is not opened.
+        std.sys.Fs.remove("$root/cache/content-hashes-v4.bin")?
+        let (same, _) = gather(options_of(root))?
+        let (answers, kept, read, known, valid) = (answers_of(same), kept_layers(same), same.hashed.files_read, same.hashed.known, try same.validate())
+        let _ = same.close()
+        valid?
+        if answers != last || kept != 4 || read != 0 || known != 11 { faults.push("all as it was: ${answers == last}, $kept layers kept, $read files read, $known known") }
+        assert !std.sys.Fs.exists("$root/cache/content-hashes-v4.bin")?
+        // A file of ours that is damaged or cut anywhere is as good as none.
+        for one in std.sys.Fs.list("$root/cache/layers")? {
+            let path = "$root/cache/layers/${one.name}"
+            let whole = std.sys.Fs.read(path)?
+            for at in [0u64, 9, 45, 50, 60, whole.len() / 2, whole.len() - 1] {
+                let bent = whole.clone()
+                bent[at] = bent[at] ^ 4
+                std.sys.Fs.write(path, bent)?
+                let (mount, _) = gather(options_of(root))?
+                let again = answers_of(mount)
+                let _ = mount.close()
+                if again != last { faults.push("${one.name} bent at $at") }
+            }
+            std.sys.Fs.write(path, whole[..whole.len() - 1].to_vec())?
+            let (mount, _) = gather(options_of(root))?
+            let again = answers_of(mount)
+            let _ = mount.close()
+            if again != last { faults.push("${one.name} cut") }
+        }
+        if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+        // A mod that is gone takes its file along.
+        let before = std.sys.Fs.list("$root/cache/layers")?.len()
+        std.sys.Fs.remove_tree(item)?
+        put("$root/player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")?
+        let (without, _) = gather(options_of(root))?
+        let _ = without.close()
+        // One list more, one layer less.
+        assert std.sys.Fs.list("$root/cache/layers")?.len() == before
+    }
+}
+test "a recording's mount takes what was kept, with and without the recording's files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-recorded")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let seen: Vec<([u8; 32], u64, u64)> = []
+        for text in ["", "", "ideas = { b = 7 }", ""] {
+            if text != "" { put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", text)? }
+            let mount = mounted_again(root, identity, bytes)?
+            seen.push((answers_of(mount), kept_layers(mount), mount.changed.len()))
+            let _ = mount.close()
+        }
+        assert seen[0].1 == 0 && seen[1] == (seen[0].0, 4, 0) && seen[2].1 == 3 && seen[2].2 == 1 && seen[3] == (seen[2].0, 4, 1) && seen[0].0 != seen[2].0
+        // A file with a second name may be changed through it without its own folder hearing of it.
+        let linked = "$root/steamapps/common/Game/common/ideas/a.txt"
+        let other_name = "$root/other-name.txt"
+        std.sys.Fs.write(other_name, [])?
+        for text in ["ideas = { a = 1 }", "ideas = { a = 3 }"] {
+            std.sys.Fs.remove(other_name)?
+            std.sys.Fs.link_os(std.path.OsPath.from_str(linked), std.path.OsPath.from_str(other_name))?
+            let file = std.sys.Fs.open(other_name, .ReadWrite)?
+            let written = try std.sys.Fs.write_at(file, 0, std.bytes.of_str(text))
+            std.sys.Fs.close_quiet(move file)
+            written?
+            let first = mounted_again(root, identity, bytes)?
+            let one = answers_of(first)
+            let _ = first.close()
+            let second = mounted_again(root, identity, bytes)?
+            let (other, said) = (answers_of(second), try second.layers().read("common/ideas/a.txt"))
+            let _ = second.close()
+            assert one == other && said? == std.bytes.of_str(text)
+        }
+    }
+}
+test "layers stand over each other as the game mounts them" {
+    // Names in runs of any lengths, joined and in one piece.
+    let layers: Vec<Layer> = []
+    let wanted: Vec<(str, u32, u32)> = []
+    for (rank, names) in [(0u32, "common/a common/b events/x gfx/f/1.dds map/z"), (1, "common/b"), (2, ""), (3, "common/B common/c events/x"), (4, "aa map/z")] {
+        let layer = new_layer(.Mod, "$rank", .Folder("layer"))
+        let walked = Walked {}
+        for name in names.split(" ") {
+            if name == "" { continue }
+            walked.files.push(Member { from: walked.names.len(), length: name.len().to_u32() })
+            walked.names.push_bytes(name)
+        }
+        layer.inventory = arranged(walked.names, walked.files)
+        for at in 0..layer.inventory.members.len() { wanted.push((std.text.from_utf8_lossy(layer.inventory.lower(at)), rank, at.to_u32())) }
+        layers.push(layer)
+    }
+    wanted.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for at in 0..layers.len() { for one in mut layers[at].inventory.members { one.covered = true } }
+    let at = all_of(layers)
+    let runs = [[Claim { rank: rank.to_u32(), member: place } for place in layers[rank].inventory.by_lower] for rank in 0..layers.len()]
+    let found = merged(layers, at, runs)
+    assert [(std.text.from_utf8_lossy(claim_lower(layers, at, own)), own.rank, own.member) for own in found] == wanted
+    let stack = stacked(layers, at.clone(), .Look)?
+    assert [std.text.from_utf8_lossy(topmost_path(layers, own)) for own in stack.effective] == ["aa", "common/a", "common/B", "common/c", "events/x", "gfx/f/1.dds", "map/z"]
+    assert [own.layer for own in stack.effective] == [4, 0, 3, 3, 3, 0, 4]
+    // A replaced folder hides what lies directly in it, below the layer that replaces it.
+    layers[3].replace_paths = [std.bytes.of_str("common"), std.bytes.of_str("gfx")]
+    let over = stacked(layers, at.clone(), .Look)?
+    assert [std.text.from_utf8_lossy(topmost_path(layers, own)) for own in over.effective] == ["aa", "common/B", "common/c", "events/x", "gfx/f/1.dds", "map/z"]
+    // An archive and a folder that spell one name differently do not go together.
+    layers[3].replace_paths = []
+    layers[1].source = .Archive("layer.zip")
+    assert (try stacked(layers, at.clone(), .Look)) is .Err(refused) && refused.why.contains("common/B")
+    layers[3].replace_paths = [std.bytes.of_str("common")]
+    assert (try stacked(layers, at, .Look)) is .Ok(_)
 }
 
 test "a scan that is asked to stop stops, and a pack that was written opens again" {

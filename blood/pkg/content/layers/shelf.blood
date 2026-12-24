@@ -1,0 +1,384 @@
+/// What was found in the folders and archives of layers, kept in the app's cache folder for the next mount: the files with their sizes, dates
+/// and digests. A later mount lists the folders again. Where every name, size and date is as it was, nothing is walked, sorted or read a second
+/// time; where anything differs, the layer is made anew. It tells of the installation only, never of a recording.
+///
+/// `mount-*.bin` names the layers of one stack, so that a mount can look at all of them at once before it asks for the first. It is a hint and
+/// no more: a layer that it lacks is looked up by itself. `layer-*.bin` holds one layer.
+namespace content.layers
+
+/// Raised with every change of what a layer's file holds or of the rules by which a layer is walked.
+priv const LAYER_FORM: str = "content layer 1"
+priv const LIST_FORM: str = "content mount 1"
+
+struct Shelf {
+    /// Empty where nothing is kept.
+    folder: str = ""
+    /// As for `take_inventory`.
+    shown: bool = false
+    /// The file that names the layers, and its key and content.
+    list: str = ""
+    list_key: [u8; 32] = [0u8; 32]
+    listed: Vec<u8> = []
+    /// Layers that are as they were, by their folders and archives.
+    ready: Map<str, Inventory> = Map.new()
+    /// The files outside of the layers whose digests are known.
+    rows: Map<str, Known> = Map.new()
+    /// The layers that this mount asked for.
+    used: Vec<LayerSource> = []
+}
+
+/// What was kept of the layers of `stack`, as far as it still holds. Without a cache folder there is nothing; nor may anybody believe dates
+/// while `memory` knows of files that were read otherwise than their dates said.
+priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Bytes>, memory: Memory) -> Shelf needs { content.Reading } {
+    let shelf = Shelf { shown }
+    if cache_dir == "" || memory.doubted.len() > 0 { return shelf }
+    shelf.folder = joined(cache_dir, "layers")
+    let .Some(own) = stack else { return shelf }
+    let key = std.hash.Blake3.new()
+    key.update(LIST_FORM)
+    key.update(if shown { b"+" } else { b"-" })
+    key.update(own.view_of())
+    shelf.list_key = key.finish()
+    shelf.list = joined(shelf.folder, "mount-${content.kept.tag(shelf.list_key)}.bin")
+    if content.kept.read(shelf.list, shelf.list_key) is .Some(bytes) && (try take_list(bytes)) is .Ok((sources, rows)) {
+        shelf.listed = bytes[content.kept.HEAD..].to_vec()
+        for (name, known) in rows { shelf.rows.insert(name.clone(), known) }
+        let found = still_so(shelf.folder, shown, sources)
+        let at: u64 = 0
+        for one in move found {
+            if move one is .Some(inventory) { shelf.ready.insert(path_of(sources[at]), inventory) }
+            at += 1
+        }
+    }
+    shelf
+}
+/// The layer as it was kept, if it still is so.
+fn Shelf.take(mut shelf: Shelf, source: LayerSource) -> Option<Inventory> needs { content.Reading } {
+    if shelf.folder == "" { return .None }
+    shelf.used.push(source.clone())
+    if shelf.ready.remove(path_of(source)) is .Some(inventory) { return .Some(inventory) }
+    for one in move still_so(shelf.folder, shelf.shown, [source.clone()]) { return one }
+    .None
+}
+/// Keeps those of the layers that are not kept as they are now.
+fn Shelf.keep(shelf: Shelf, layers: [Layer]) needs { content.Reading } {
+    if shelf.folder == "" { return }
+    let places = [at for at in 0..layers.len() if is_fresh(layers[at].inventory)]
+    if places.is_empty() { return }
+    let _ = try std.sys.Fs.make_dir_all(shelf.folder)
+    // What cannot be written is made anew the next time.
+    let _ = std.tasks.par_map_dynamic(places, 1) { at => (try write_layer(shelf.folder, shelf.shown, layers[at])).is_ok() }
+}
+fn Shelf.keep_one(shelf: Shelf, layer: Layer) needs { std.sys.Fs } {
+    if shelf.folder == "" || !is_fresh(layer.inventory) { return }
+    let _ = try std.sys.Fs.make_dir_all(shelf.folder)
+    let _ = try write_layer(shelf.folder, shelf.shown, layer)
+}
+/// Whether something of it is not kept yet that may be.
+priv fn is_fresh(own: Inventory) -> bool { !own.is_kept && own.tops is .Some(_) && !own.members.is_empty() }
+priv fn write_layer(folder: str, shown: bool, layer: Layer) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key = layer_key(layer.source, shown)
+    content.kept.write(layer_file(folder, key), key, push_layer(layer.source, layer.inventory))?
+}
+/// Names the layers of this mount for the next one, with the digests of the files that it asked for beside them. Layers that are installed no
+/// longer lose their files.
+fn Shelf.close(move shelf: Shelf, asked: [(str, Known)]) needs { content.Files } {
+    if shelf.list == "" { return }
+    let list = push_list(shelf.used, asked)
+    if list[content.kept.HEAD..] == shelf.listed.view_of() { return }
+    let _ = try std.sys.Fs.make_dir_all(shelf.folder)
+    let _ = try content.kept.write(shelf.list, shelf.list_key, list)
+    let entries = sys.files.listing(shelf.folder) catch { std.sys.IoError { .. } => return }
+    for at in 0..entries.len() {
+        let name = std.text.from_utf8_lossy(entries.name(at))
+        if name.starts_with("layer-") && name.ends_with(".bin") { drop_uninstalled(joined(shelf.folder, name)) }
+    }
+}
+/// Removes the file of a layer whose folder or archive is gone, unless its whole drive is.
+priv fn drop_uninstalled(file: str) needs { std.sys.Fs } {
+    let head = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(file, .Read) catch { std.sys.IoError { .. } => return }
+    let read = try std.sys.Fs.read_at(fd, content.kept.HEAD, 4096, mut head)
+    std.sys.Fs.close_quiet(move fd)
+    if read is .Err(_) { return }
+    let at: u64 = 0
+    let .Ok(path) = (try take_text(head, mut at)) else { return }
+    // On another computer's drive nobody can say.
+    let on_windows = std.os.target() is .Windows
+    if on_windows && !(path.len() >= 3 && path.byte(1) == ':') { return }
+    let drive = if on_windows { cut(path, 0, 3) } else { "/" }
+    if !(std.sys.Fs.exists(path) ?? true) && (std.sys.Fs.exists(drive) ?? false) { let _ = try std.sys.Fs.remove(file) }
+}
+
+priv fn layer_key(source: LayerSource, shown: bool) -> [u8; 32] {
+    let key = std.hash.Blake3.new()
+    key.update(LAYER_FORM)
+    key.update(if source is .Archive(_) { b"a" } else { b"f" })
+    key.update(if shown { b"+" } else { b"-" })
+    key.update(path_of(source))
+    key.finish()
+}
+priv fn layer_file(folder: str, key: [u8; 32]) -> str { joined(folder, "layer-${content.kept.tag(key)}.bin") }
+
+/// The kept layers of these sources, each if nothing has changed below it. All folders of all layers are asked side by side.
+priv fn still_so(folder: str, shown: bool, sources: [LayerSource]) -> Vec<Option<Inventory>> needs { content.Reading } {
+    let found = std.tasks.par_map_dynamic(sources, 1) { source => read_layer(folder, shown, source) }
+    let asked: Vec<(u64, u64)> = []
+    for at in 0..found.len() { if found[at] is .Some(own) { for place in 0..own.folders.len() { asked.push((at, place)) } } }
+    let same = std.tasks.par_map_dynamic(asked, 4) { one => is_as_kept(found[one.0], one.1) }
+    let sound: Vec<bool> = Vec.filled(found.len(), true)
+    for at in 0..asked.len() { if !same[at] { sound[asked[at].0] = false } }
+    let out: Vec<Option<Inventory>> = []
+    let at: u64 = 0
+    for one in move found {
+        out.push(if sound[at] { one } else { .None })
+        at += 1
+    }
+    out
+}
+priv fn is_as_kept(kept: Option<Inventory>, place: u64) -> bool needs { content.Files } {
+    let .Some(own) = kept else { return false }
+    (try folder_digests(own.folders[place].0)) is .Ok((names, stamps)) && names == own.folders[place].1 && stamps == own.folders[place].2
+}
+/// A layer from its file, if the layer's top still has the same folders and what its folders cannot vouch for is as it was.
+priv fn read_layer(folder: str, shown: bool, source: LayerSource) -> Option<Inventory> needs { content.Files } {
+    let key = layer_key(source, shown)
+    let bytes = content.kept.read(layer_file(folder, key), key)?
+    let taken = try take_layer(bytes)
+    let .Ok((path, inventory)) = move taken else { return .None }
+    if path != path_of(source) || !has_same_top(source, inventory) { return .None }
+    .Some(inventory)
+}
+priv fn has_same_top(source: LayerSource, inventory: Inventory) -> bool needs { content.Files } {
+    match source {
+        .Archive(path) => inventory.stamp is .Some(_) && (try stamp_of(path)).ok() == inventory.stamp
+        .Folder(root) => {
+            let (tops, refused) = tops_of(root)
+            if refused is .Some(_) || inventory.tops != .Some(tops.clone()) { return false }
+            // A link in the place of a folder leads elsewhere.
+            for name in tops { if is_link(joined(root, name)) { return false } }
+            for at in 0..inventory.members.len() {
+                if !inventory.members[at].several || !inventory.members[at].covered { continue }
+                let .Ok(name) = (try text_of(inventory.path(at))) else { return false }
+                if (try stamp_of(joined(root, name))).ok() != inventory.members[at].stamp { return false }
+            }
+            true
+        }
+    }
+}
+
+priv fn cut_off(at: u64) -> std.Malformed { std.Malformed { at } }
+priv fn take_piece(bytes: [u8], mut at: u64, length: u64) -> [u8] from { bytes } fails { std.Malformed } {
+    if at > bytes.len() || length > bytes.len() - at { fail cut_off(at) }
+    let from = at
+    at += length
+    bytes[from..from + length]
+}
+priv fn take_word(bytes: [u8], mut at: u64) -> u64 fails { std.Malformed } { std.bytes.load_u64_le(take_piece(bytes, mut at, 8)?, 0) }
+/// How many things of at least `least` bytes each follow.
+priv fn take_count(bytes: [u8], mut at: u64, least: u64) -> u64 fails { std.Malformed } {
+    let count = take_word(bytes, mut at)?
+    if count > (bytes.len() - at) / least { fail cut_off(at) }
+    count
+}
+priv fn take_bytes(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { std.Malformed } {
+    let length = take_word(bytes, mut at)?
+    take_piece(bytes, mut at, length)?
+}
+priv fn take_text(bytes: [u8], mut at: u64) -> str fails { std.Malformed } {
+    let piece = take_bytes(bytes, mut at)?
+    let text = std.text.from_utf8_slice(piece)?
+    text.clone()
+}
+priv fn digest_in(bytes: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for part in 0u64..4 { std.bytes.store_u64_le_slice(mut out, part * 8, std.bytes.load_u64_le(bytes, at + part * 8)) }
+    out
+}
+priv fn take_digest(bytes: [u8], mut at: u64) -> [u8; 32] fails { std.Malformed } { digest_in(take_piece(bytes, mut at, 32)?, 0) }
+priv fn stamp_at(bytes: [u8], at: u64) -> FileStamp { FileStamp { length: std.bytes.load_u64_le(bytes, at), volume: std.bytes.load_u64_le(bytes, at + 8), identity: std.bytes.load_u64_le(bytes, at + 16), modified: std.bytes.load_u64_le(bytes, at + 24), changed: std.bytes.load_u64_le(bytes, at + 32) } }
+
+priv fn push_word(mut out: Vec<u8>, word: u64) {
+    let left = word
+    for _ in 0u64..8 {
+        out.push(left.to_u8())
+        left >>= 8
+    }
+}
+priv fn push_counted(mut out: Vec<u8>, bytes: [u8]) {
+    push_word(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+priv fn push_dates(mut out: Vec<u8>, stamp: FileStamp) { for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { push_word(mut out, word) } }
+
+/// One file: its flags and the length of its name, its size, its record, its stamp and its digest.
+priv const ROW: u64 = 96
+priv fn flags_of(own: Member) -> u64 { (if own.covered { 1u64 } else { 0 }) | (if own.link { 2u64 } else { 0 }) | (if own.linked { 4u64 } else { 0 }) | (if own.several { 8u64 } else { 0 }) | (if own.stamp is .Some(_) { 16u64 } else { 0 }) }
+
+priv fn push_layer(source: LayerSource, own: Inventory) -> Vec<u8> {
+    let out = content.kept.begin(own.names.len() * 2 + own.members.len() * 100 + own.folders.len() * 200 + 1024)
+    push_counted(mut out, path_of(source))
+    let tops = own.tops.clone() ?? []
+    push_word(mut out, tops.len())
+    for name in tops { push_counted(mut out, name) }
+    push_word(mut out, own.folders.len())
+    for (path, names, stamps) in own.folders {
+        push_counted(mut out, path)
+        out.push_bytes(names)
+        out.push_bytes(stamps)
+    }
+    for word in [own.covers, own.covered_bytes] { push_word(mut out, word) }
+    out.push_bytes(own.dated)
+    push_word(mut out, if own.digested is .Some(_) { 1 } else { 0 })
+    out.push_bytes(own.digested ?? [0u8; 32])
+    push_word(mut out, own.sums.len())
+    for (beside, digest) in own.sums {
+        out.push_bytes(beside)
+        out.push_bytes(digest)
+    }
+    push_word(mut out, if own.stamp is .Some(_) { 1 } else { 0 })
+    push_dates(mut out, own.stamp ?? FileStamp { length: 0, volume: 0, identity: 0, modified: 0, changed: 0 })
+    push_word(mut out, if own.archive is .Some(_) { 1 } else { 0 })
+    if own.archive is .Some(contents) { push_contents(mut out, contents) }
+    push_counted(mut out, own.names)
+    out.push_bytes(own.lowers)
+    push_word(mut out, own.members.len())
+    for one in own.members {
+        push_word(mut out, one.length.to_u64() << 8 | flags_of(one))
+        push_word(mut out, one.size)
+        push_word(mut out, one.record)
+        push_dates(mut out, one.stamp ?? FileStamp { length: 0, volume: 0, identity: 0, modified: 0, changed: 0 })
+        out.push_bytes(one.digest)
+    }
+    for place in own.by_lower { for part in 0u32..4 { out.push((place >> (part * 8)).to_u8()) } }
+    out
+}
+priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
+    let at = content.kept.HEAD
+    let path = take_text(bytes, mut at)?
+    let own = Inventory { is_kept: true }
+    let tops: Vec<str> = []
+    for _ in 0..take_count(bytes, mut at, 8)? { tops.push(take_text(bytes, mut at)?) }
+    own.tops = .Some(tops)
+    let folders = take_count(bytes, mut at, 72)?
+    own.folders = Vec.with_capacity(folders)
+    for _ in 0..folders {
+        let folder = take_text(bytes, mut at)?
+        let names = take_digest(bytes, mut at)?
+        let stamps = take_digest(bytes, mut at)?
+        own.folders.push((folder, names, stamps))
+    }
+    own.covers = take_word(bytes, mut at)?
+    own.covered_bytes = take_word(bytes, mut at)?
+    own.dated = take_digest(bytes, mut at)?
+    let is_digested = take_word(bytes, mut at)? != 0
+    let digested = take_digest(bytes, mut at)?
+    if is_digested { own.digested = .Some(digested) }
+    for _ in 0..take_count(bytes, mut at, 64)? {
+        let beside = take_digest(bytes, mut at)?
+        let digest = take_digest(bytes, mut at)?
+        own.sums.push((beside, digest))
+    }
+    let has_stamp = take_word(bytes, mut at)? != 0
+    let stamp = stamp_at(take_piece(bytes, mut at, 40)?, 0)
+    if has_stamp { own.stamp = .Some(stamp) }
+    if take_word(bytes, mut at)? != 0 { own.archive = .Some(take_contents(bytes, mut at)?) }
+    own.names = take_bytes(bytes, mut at)?.to_vec()
+    own.lowers = take_piece(bytes, mut at, own.names.len())?.to_vec()
+    let count = take_count(bytes, mut at, ROW + 4)?
+    let rows = take_piece(bytes, mut at, count * ROW)?
+    own.members = Vec.with_capacity(count)
+    let from: u64 = 0
+    for place in 0..count {
+        let row = place * ROW
+        let head = std.bytes.load_u64_le(rows, row)
+        let length = head >> 8
+        if length > own.names.len() - from || length > std.u32.MAX.to_u64() { fail cut_off(at) }
+        own.members.push(Member {
+            from, length: length.to_u32(), covered: head & 1 != 0, link: head & 2 != 0, linked: head & 4 != 0, several: head & 8 != 0
+            size: std.bytes.load_u64_le(rows, row + 8), record: std.bytes.load_u64_le(rows, row + 16), stamp: if head & 16 != 0 { .Some(stamp_at(rows, row + 24)) } else { .None }, digest: digest_in(rows, row + 64)
+        })
+        from += length
+    }
+    own.by_lower = Vec.with_capacity(count)
+    let places = take_piece(bytes, mut at, count * 4)?
+    for place in 0..count {
+        let member = std.bytes.load_u32_le(places, place * 4)
+        if member.to_u64() >= count { fail cut_off(at) }
+        own.by_lower.push(member)
+    }
+    if own.archive is .Some(contents) { for one in own.members { if one.record >= contents.records.len() { fail cut_off(at) } } }
+    if at != bytes.len() { fail cut_off(at) }
+    (path, own)
+}
+
+priv fn push_contents(mut out: Vec<u8>, contents: Contents) {
+    push_word(mut out, if contents.crypto { 1 } else { 0 })
+    push_word(mut out, contents.records.len())
+    for one in contents.records {
+        push_counted(mut out, one.name)
+        push_word(mut out, (if one.directory { 1u64 } else { 0 }) | (if one.symlink { 2u64 } else { 0 }) | (if one.opens { 4u64 } else { 0 }))
+        for word in [one.size, one.time.to_u64(), one.local, one.version_needed.to_u64(), one.flags.to_u64(), one.method.to_u64(), one.crc.to_u64(), one.compressed] { push_word(mut out, word) }
+    }
+    push_word(mut out, contents.at.len())
+    contents.at.for_each { name, index =>
+        push_counted(mut out, name)
+        push_word(mut out, if index is .Some(own) { own + 1 } else { 0 })
+    }
+}
+priv fn take_contents(bytes: [u8], mut at: u64) -> Contents fails { std.Malformed } {
+    let crypto = take_word(bytes, mut at)? != 0
+    let records: Vec<Record> = []
+    for _ in 0..take_count(bytes, mut at, 80)? {
+        let name = take_bytes(bytes, mut at)?.to_vec()
+        let flags = take_word(bytes, mut at)?
+        let words = take_piece(bytes, mut at, 64)?
+        records.push(Record {
+            name, directory: flags & 1 != 0, symlink: flags & 2 != 0, opens: flags & 4 != 0, size: std.bytes.load_u64_le(words, 0), time: std.bytes.load_u64_le(words, 8).to_u32(), local: std.bytes.load_u64_le(words, 16)
+            version_needed: std.bytes.load_u64_le(words, 24).to_u16(), flags: std.bytes.load_u64_le(words, 32).to_u16(), method: std.bytes.load_u64_le(words, 40).to_u16(), crc: std.bytes.load_u64_le(words, 48).to_u32(), compressed: std.bytes.load_u64_le(words, 56)
+        })
+    }
+    let names: Map<Vec<u8>, Option<u64>> = Map.new()
+    for _ in 0..take_count(bytes, mut at, 16)? {
+        let name = take_bytes(bytes, mut at)?.to_vec()
+        let index = take_word(bytes, mut at)?
+        if index > records.len() { fail cut_off(at) }
+        names.insert(name, if index == 0 { .None } else { .Some(index - 1) })
+    }
+    Contents { records, at: names, crypto }
+}
+
+priv fn push_list(sources: [LayerSource], rows: [(str, Known)]) -> Vec<u8> {
+    let out = content.kept.begin(4096)
+    push_word(mut out, sources.len())
+    for source in sources {
+        push_word(mut out, if source is .Archive(_) { 1 } else { 0 })
+        push_counted(mut out, path_of(source))
+    }
+    push_word(mut out, rows.len())
+    for (key, known) in rows {
+        push_counted(mut out, key)
+        push_dates(mut out, known.stamp)
+        push_word(mut out, if known.one_name { 1 } else { 0 })
+        out.push_bytes(known.digest)
+    }
+    out
+}
+priv fn take_list(bytes: [u8]) -> (Vec<LayerSource>, Vec<(str, Known)>) fails { std.Malformed } {
+    let at = content.kept.HEAD
+    let sources: Vec<LayerSource> = []
+    for _ in 0..take_count(bytes, mut at, 16)? {
+        let is_archive = take_word(bytes, mut at)? != 0
+        let path = take_text(bytes, mut at)?
+        sources.push(if is_archive { .Archive(path) } else { .Folder(path) })
+    }
+    let rows: Vec<(str, Known)> = []
+    for _ in 0..take_count(bytes, mut at, 88)? {
+        let key = take_text(bytes, mut at)?
+        let stamp = stamp_at(take_piece(bytes, mut at, 40)?, 0)
+        let one_name = take_word(bytes, mut at)? != 0
+        rows.push((key, Known { stamp, one_name, digest: take_digest(bytes, mut at)? }))
+    }
+    if at != bytes.len() { fail cut_off(at) }
+    (sources, rows)
+}

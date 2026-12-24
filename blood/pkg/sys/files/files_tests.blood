@@ -41,6 +41,70 @@ test "a path longer than 260 characters works everywhere" {
     }
 }
 
+/// The state as the library tells it, which opens the file for it.
+fn asked_alone(path: str) -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    let own = std.sys.Fs.stat(path)?
+    State { length: own.len, volume: if std.os.target() is .Windows { own.dev & 0xffff_ffff } else { own.dev }, identity: own.inode, modified: date(own.modified), changed: date(own.changed) }
+}
+fn date(at: std.time.Timestamp) -> u64 { if std.os.target() is .Windows { (at.ns / 100 + 116_444_736_000_000_000).to_u64() } else { at.ns.to_u64() } }
+test "a folder tells of its files what each of them would tell by itself" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        std.sys.Fs.make_dir_all(folder.join("a")?)?
+        std.sys.Fs.write_atomic(folder.join("b.txt")?, SAMPLE)?
+        std.sys.Fs.write_atomic(folder.join("Łódź 日本.txt")?, b"")?
+        // More than fits at first.
+        for at in 0u64..300 { std.sys.Fs.write_atomic(folder.join("a rather long name of a file, number ${1000 + at}")?, std.bytes.of_str("$at"))? }
+        let found = listing(folder.path())?
+        let names = [std.text.from_utf8_lossy(found.name(at)) for at in 0..found.len()]
+        let known = [own.name.clone() for own in std.sys.Fs.list(folder.path())?]
+        assert names == known && names.len() == 303 && names[0] == "a" && names[301] == "b.txt"
+        assert found.kind(0) == .Folder && found.state(0) is .None && found.kind(301) == .File
+        for at in 1..found.len() {
+            let path = folder.join(names[at])?
+            assert found.state(at) == .Some(asked_alone(path)?)
+            let (state, bytes) = read_dated(path)?
+            assert found.state(at) == .Some(state) && bytes == std.sys.Fs.read(path)?
+            let opened = open_dated(path)?
+            let (digest, names_of, same) = (try opened.digest(), opened.names, opened.is_same())
+            opened.shut()
+            assert digest?.0 == std.crypto.sha256(bytes) && names_of == 1 && same
+        }
+        assert (try listing(folder.join("none")?)) is .Err(gone) && gone.kind is .NotFound
+        assert (try listing(folder.join("b.txt")?)) is .Err(_)
+        assert (try read_dated(folder.join("none")?)) is .Err(missing) && missing.kind is .NotFound
+    }
+}
+test "a large file has the same digest in pieces, and one that changes is noticed" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("large")?
+        for length in [PIECE - 1, PIECE, PIECE * 2 + 77] {
+            let bytes = [(at * 7 % 251).to_u8() for at in 0..length]
+            std.sys.Fs.write(path, bytes)?
+            let opened = open_dated(path)?
+            let digest = try opened.digest()
+            opened.shut()
+            assert digest? == (std.crypto.sha256(bytes), length)
+        }
+        let opened = open_dated(path)?
+        let before = opened.is_same()
+        let changed = try add_byte(path)
+        let after = opened.is_same()
+        opened.shut()
+        changed?
+        assert before && !after
+    }
+}
+fn add_byte(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Append)?
+    let written = try std.sys.Fs.write_all(file, b"x")
+    std.sys.Fs.close_quiet(move file)
+    written?
+}
+
 test "a file that can't be read has the system's own reason" {
     provide { std.sys.Host, Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?

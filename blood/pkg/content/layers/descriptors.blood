@@ -71,7 +71,7 @@ priv fn windows_parts(value: str) -> Vec<str> {
 }
 
 /// The number that an installed mod's own descriptor gives it.
-priv fn installed_mod_id(folder: str) -> Option<str> needs { std.sys.Fs } fails { content.Failure } {
+priv fn installed_mod_id(folder: str) -> Option<str> needs { content.Files } fails { content.Failure } {
     let names = folded(folder, "descriptor.mod", false)?
     if names.len() == 0 { return .None }
     let id = try installed_id_of(names[0])
@@ -114,7 +114,7 @@ priv fn place_here(value: str, root: str, parts: Vec<str>, from: u64, folder: bo
     if rest.len() == 0 || rest.contains("..") { fail no_mod_here(value) }
     located(root, std.text.join(rest, "/"), folder, mut seen) catch { content.Failure { cause, why } => fail if cause == .NotFound { no_mod_here(value) } else { not_here(value, "and $why") } }
 }
-priv fn claimed_here(value: str, folder: str, own: str) needs { std.sys.Fs } fails { content.Failure } {
+priv fn claimed_here(value: str, folder: str, own: str) needs { content.Files } fails { content.Failure } {
     let installed = installed_mod_id(folder) catch { content.Failure { why, .. } => fail not_here(value, "and $why") }
     if installed is .Some(id) && !same_mod_id(id, own) { fail not_here(value, "whose installed descriptor names mod $id, not $own") }
 }
@@ -208,14 +208,15 @@ priv fn push_items(mut out: std.bytes.Bytes, items: [content.parser.Item]) {
 }
 
 /// The descriptors (`.dlc`) below a folder. Every folder that is searched is noted: one may come there.
-priv fn find_descriptors(folder: str, mut seen: Seen, mut out: Vec<str>) needs { std.sys.Fs } fails { content.Failure } {
-    let listed = try std.sys.Fs.list_lossless(folder)
+priv fn find_descriptors(folder: str, mut seen: Seen, mut out: Vec<str>) needs { content.Files } fails { content.Failure } {
+    let listed = try sys.files.listing(folder)
     let _ = seen.note(folder, listing_witness(listed))
     let listing = listed? catch { std.sys.IoError { kind, .. } => fail system(kind) }
-    for entry in listing.entries {
-        if entry.kind is .Symlink { fail content.Failure.invalid("DLC directory contains a symbolic link") }
-        if entry.kind is .Dir { find_descriptors(joined(folder, entry.name), mut seen, mut out)? }
-        if entry.kind is .File && entry.name.ends_with(".dlc") && entry.name != ".dlc" { out.push(joined(folder, entry.name)) }
+    for at in 0..listing.len() {
+        let (kind, name) = (listing.kind(at), std.text.from_utf8_lossy(listing.name(at)))
+        if kind == .Link { fail content.Failure.invalid("DLC directory contains a symbolic link") }
+        if kind == .Folder { find_descriptors(joined(folder, name), mut seen, mut out)? }
+        if kind == .File && name.ends_with(".dlc") && name != ".dlc" { out.push(joined(folder, name)) }
     }
 }
 priv fn sorted_descriptors(folder: str, mut seen: Seen) -> Vec<str> needs { content.Files } fails { content.Failure } {

@@ -172,6 +172,10 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     for one in identity.mods { claimed.push(one.id.clone()) }
     let mods = if has_mods { installed_here(game_dir, user_dir, mut seen) } else { Installed { mods: [], homes: Seen.new() } }
     for path in descriptors { seen.file(path) }
+    let stack = std.bytes.Bytes.new()
+    for text in [game_dir.clone(), user_dir.clone(), if install_backed { "installed" } else { "carried" }] { push_framed(mut stack, text) }
+    push_ids(mut stack, identity)
+    let shelf = open_shelf(options.cache_dir, true, .Some(stack), memory)
 
     let layers: Vec<Layer> = []
     let unshown: Vec<str> = []
@@ -198,8 +202,12 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         match place {
             .Ok((source, descriptor)) => {
                 layer.source = source.clone()
-                let taken = try inventory_layer(mut layer, true, mut seen)
-                if taken is .Err(failure) { problem = .Some(failure.why.clone()) } else { layer.descriptor = descriptor.clone() }
+                let taken = try inventory_layer(mut layer, true, mut seen, mut shelf)
+                if taken is .Err(failure) { problem = .Some(failure.why.clone()) } else {
+                    layer.descriptor = descriptor.clone()
+                    // Before what the recording carries comes into it.
+                    if !install_backed { shelf.keep_one(layer) }
+                }
             }
             .Err(refused) => problem = .Some(refused.why.clone())
         }
@@ -221,11 +229,16 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
 
     let changed: Vec<ChangedLayer> = []
     let uncompared = false
+    let asked: Vec<(str, Known)> = []
     if install_backed {
         let book = open_book(options.cache_dir, mut memory)
+        book.kept = std.mem.replace(mut shelf.rows, Map.new())
         uncompared = !compare_installed(mut layers, identity, game_dir, mut changed, mut lines, mut book, mut seen)
+        asked = std.mem.replace(mut book.asked, [])
         hashed = close_book(move book, game_dir, user_dir, mut memory)
+        shelf.keep(layers)
     }
+    shelf.close(asked)
     let failed = try follow(mut layers, identity.loaded, mut lines)
     let stacks = if failed is .Err(failure) { Result<Stack, content.Failure>.Err(failure.clone()) } else { try stacked(layers, all_of(layers), .Look) }
     let recorded = match move stacks {
@@ -254,21 +267,23 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.
 priv fn with_carried(installed: Inventory, carried: Vec<(Vec<u8>, u32, bool)>) -> Inventory {
-    let members: Vec<Member> = []
-    for member in installed.members { if !(member.covered && !is_art(content.parser.lower(member.path))) { members.push(member.clone()) } }
-    for (path, file, beaten) in carried { members.push(Member { path: path.clone(), covered: covered(path), size: 0, digest: [0u8; 32], record: 0, fact: .Some(file), beaten }) }
-    members.sort_by { a, b => std.slice.cmp(a.path, b.path) }
-    let at: Map<Vec<u8>, u64> = Map.new()
-    let covers: u64 = 0
-    for covered_ones in [true, false] {
-        for index in 0..members.len() {
-            let lower = content.parser.lower(members[index].path)
-            if members[index].covered != covered_ones || at.contains(lower) { continue }
-            at.insert(lower, index)
-        }
+    let both = Walked {}
+    for at in 0..installed.members.len() {
+        if installed.members[at].covered && !is_art(installed.lower(at)) { continue }
+        let own = installed.members[at]
+        own.from = both.names.len()
+        both.names.push_bytes(installed.path(at))
+        both.files.push(own)
     }
-    for member in members { if member.covered { covers += 1 } }
-    Inventory { members, at, archive: installed.archive.clone(), covers, stamp: installed.stamp }
+    for (path, file, beaten) in carried {
+        let from = both.names.len()
+        both.names.push_bytes(path)
+        both.files.push(Member { from, length: path.len().to_u32(), fact: .Some(file), beaten })
+    }
+    let out = arranged(both.names, both.files)
+    out.archive = installed.archive.clone()
+    out.stamp = installed.stamp
+    out
 }
 
 /// Compares every installed file with the recording's hashes. False if the base game could not be compared.
@@ -281,8 +296,10 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             compared = true
         }
     }
-    let own_files = std.BTreeMap.new<Vec<u8>, [u8; 32]>()
-    let (whole, broken) = (false, false)
+    let home: Option<u64> = .None
+    let builtin: Vec<(str, u64)> = []
+    let own_descriptors: Vec<(Vec<u8>, [u8; 32])> = []
+    let broken = false
     for index in 0..layers.len() {
         let of_game = layers[index].role is .Vanilla | .Builtin | .AboveMods
         if layers[index].art_unmounted is .Some(_) {
@@ -300,14 +317,11 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
         let digested = try digest_layer(mut layers[index], mut book, .None)
         match digested {
             .Ok(digest) => match layers[index].role {
-                .Vanilla => {
-                    whole = true
-                    for member in layers[index].inventory.members { if member.covered { own_files.insert(member.path.clone(), member.digest) } }
-                }
+                .Vanilla => home = .Some(index)
                 .Builtin | .AboveMods => {
                     let prefix = layers[index].id.clone()
-                    for member in layers[index].inventory.members { if member.covered { own_files.insert(below_name(prefix, member.path), member.digest) } }
-                    if descriptor is .Some((name, digest)) { own_files.insert(below_name(prefix, name), digest) }
+                    if descriptor is .Some((name, digest)) { own_descriptors.push((below_name(prefix, name), digest)) }
+                    builtin.push((prefix, index))
                 }
                 .Dlc => for dlc in identity.dlc { if dlc.id == layers[index].id { check_hash(mut changed, "DLC", layers[index].id, digest, dlc.hash) } }
                 .Mod => for one in identity.mods { if same_mod_id(one.id, layers[index].id) { check_hash(mut changed, "Mod", layers[index].id, digest, one.hash) } }
@@ -320,7 +334,7 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             }
         }
     }
-    if whole && !broken { check_hash(mut changed, "Game", "vanilla", layer_hash(own_files), identity.vanilla_hash) } else { compared = false }
+    if home is .Some(at) && !broken { check_hash(mut changed, "Game", "vanilla", game_hash(mut layers, at, builtin, own_descriptors), identity.vanilla_hash) } else { compared = false }
     compared
 }
 priv fn below_name(folder: str, path: [u8]) -> Vec<u8> {

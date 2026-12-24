@@ -1,0 +1,41 @@
+/// Files in the app's cache folder with what was worked out from the game's own files, so that the next start need not do it again. Whoever keeps
+/// something names it by a key: a digest of all that it rests on, and of the form that it is written in. A file with another key, a cut one and
+/// a damaged one count as none. Nothing that comes from a recording may be kept.
+namespace content.kept
+
+/// Before the content: these letters, the key, the content's length and a checksum of it.
+priv const MARK: str = "BPKEPT01"
+/// Where the content of a kept file begins.
+pub const HEAD: u64 = 56
+
+/// The whole file if it is whole and has this key. Its content begins at `HEAD`.
+pub fn read(path: str, key: [u8; 32]) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let read = try std.sys.Fs.read(path)
+    let .Ok(bytes) = read else { return .None }
+    if bytes.len() < HEAD || bytes[..8] != std.bytes.of_str(MARK) || bytes[8..40] != key || std.bytes.load_u64_le(bytes, 40) != bytes.len() - HEAD { return .None }
+    if std.hash.xxh64(bytes[HEAD..], 0) != std.bytes.load_u64_le(bytes, 48) { return .None }
+    .Some(bytes)
+}
+
+/// Bytes with room for the head, for `write`.
+pub fn begin(room: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(HEAD + room)
+    for _ in 0..HEAD { out.push(0) }
+    out
+}
+/// Puts the file in the place of an earlier one, in one step. `bytes` come from `begin`.
+pub fn write(path: str, key: [u8; 32], move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (length, sum) = (bytes.len() - HEAD, std.hash.xxh64(bytes[HEAD..], 0))
+    for at in 0u64..8 { bytes[at] = MARK.byte(at) }
+    for at in 0u64..32 { bytes[8 + at] = key[at] }
+    std.bytes.store_u64_le_slice(mut bytes, 40, length)
+    std.bytes.store_u64_le_slice(mut bytes, 48, sum)
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+/// The first eight bytes of a digest as letters, for the name of a file.
+pub fn tag(digest: [u8; 32]) -> str {
+    let out = ""
+    for byte in digest[..8] { content.push_hex_byte(mut out, byte) }
+    out
+}

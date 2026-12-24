@@ -171,21 +171,21 @@ priv fn same_place(path: str, real: str) -> bool {
 
 priv fn file_witness(path: str) -> Witness needs { std.sys.Fs } { .File((try stamp_of(path)).ok()) }
 /// A folder that is there and can't be listed counts by why it can't.
-priv fn names_witness(folder: str) -> Witness needs { std.sys.Fs } { listing_witness(try std.sys.Fs.list_lossless(folder)) }
-priv fn listing_witness(listed: Result<std.os.DirListing, std.sys.IoError>) -> Witness {
+priv fn names_witness(folder: str) -> Witness needs { content.Files } { listing_witness(try sys.files.listing(folder)) }
+priv fn listing_witness(listed: Result<sys.files.Listing, std.sys.IoError>) -> Witness {
     match listed {
-        .Ok(listing) => .Names(.Some(names_digest(listing.entries, listing.invalid)))
+        .Ok(listing) => .Names(.Some(names_in(listing)))
         .Err(error) => .Names(if error.kind is .NotFound { .None } else { .Some(std.hash.blake3(std.bytes.of_str(error.kind.message()))) })
     }
 }
 priv fn root_witness(path: str, real: Result<str, content.Failure>) -> Witness needs { std.sys.Fs } {
     if real is .Ok(name) && (try stamp_of(path)) is .Ok(stamp) { .Root(.Some((name.clone(), (stamp.volume, stamp.identity)))) } else { .Root(.None) }
 }
-priv fn files_witness(folder: str) -> Witness needs { std.sys.Fs } {
-    let entries = (try entries_in(folder)).ok() ?? return .Files(.None)
-    let stamps: Vec<FileStamp> = []
-    for entry in entries { if entry.kind is .File { stamps.push((try own_stamp(joined(folder, entry.name))).ok() ?? return .Files(.None)) } }
-    .Files(.Some((names_digest(entries, []), stamps_digest(stamps))))
+priv fn files_witness(folder: str) -> Witness needs { content.Files } { .Files((try folder_digests(folder)).ok()) }
+/// Of a folder's names, and of its files' stamps.
+priv fn folder_digests(folder: str) -> ([u8; 32], [u8; 32]) needs { content.Files } fails { content.Failure } {
+    let entries = entries_in(folder)?
+    (names_in(entries), stamps_digest(stamps_in(folder, entries)?))
 }
 /// Whether the path still is as it was seen.
 priv fn still(path: str, witness: Witness) -> bool needs { content.Files } {
@@ -193,28 +193,19 @@ priv fn still(path: str, witness: Witness) -> bool needs { content.Files } {
     now == witness
 }
 
-/// `odd` are the names that are no text.
-priv fn names_digest(entries: Vec<std.sys.DirEntry>, odd: Vec<Vec<u8>>) -> [u8; 32] {
-    let order: Vec<u64> = []
-    for at in 0..entries.len() { order.push(at) }
-    order.sort_by { a, b => entries[a].name.cmp(entries[b].name) }
-    let hash = std.hash.Blake3.new()
-    for at in order {
-        push_field(mut hash, entries[at].name)
-        hash.update(match entries[at].kind { .File => "f", .Dir => "d", .Symlink => "l", .Other => "o" })
+priv fn names_in(entries: sys.files.Listing) -> [u8; 32] {
+    let all = std.bytes.Bytes.with_capacity(entries.len() * 40)
+    for at in 0..entries.len() {
+        all.push_u64_le(entries.name(at).len())
+        all.push_bytes(entries.name(at))
+        all.push_byte(match entries.kind(at) { .File => 'f', .Folder => 'd', .Link => 'l', .Other => 'o', .Nameless => '?' })
     }
-    let rest = odd.clone()
-    rest.sort_by { a, b => std.slice.cmp(a, b) }
-    for name in rest {
-        push_field(mut hash, name)
-        hash.update("?")
-    }
-    hash.finish()
+    std.hash.blake3(all)
 }
 priv fn stamps_digest(stamps: Vec<FileStamp>) -> [u8; 32] {
-    let hash = std.hash.Blake3.new()
-    for stamp in stamps { push_stamp(mut hash, stamp) }
-    hash.finish()
+    let all = std.bytes.Bytes.with_capacity(stamps.len() * 40)
+    for stamp in stamps { for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { all.push_u64_le(word) } }
+    std.hash.blake3(all)
 }
 priv fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
     let words = std.bytes.Bytes.new()

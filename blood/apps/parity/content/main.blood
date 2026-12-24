@@ -1,0 +1,116 @@
+/// `parity_content whole GAME USER CACHE OUT`   the mount and the map's basis as the app opens a campaign, and what is kept for the next start.
+/// `parity_content apart GAME USER CACHE OUT`   the same, each reader by itself, one after the other.
+/// `parity_content mount GAME USER CACHE OUT N` the mount N times in one process.
+/// Lines `name|ticks|cycles of all threads|allocations`, times of the processor's counter; `ticks|N|us|0` says how fast that runs.
+namespace parity_content
+
+pub shareable extern service Cycles {
+    @target(os = "windows") fn of_process(process: u64, mut cycles: [u64]) -> i32 = "QueryProcessCycleTime"
+}
+/// Cycles of all threads of this program so far; the system's coarser count where it has no other.
+fn spent() -> u64 needs { Cycles, sys.process.Native } {
+    if !(std.os.target() is .Windows) { return sys.process.Native.process_ns() }
+    let told: [u64; 1] = [0]
+    let _ = Cycles.of_process(0xffff_ffff_ffff_ffff, mut told)
+    told[0]
+}
+
+pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env, std.sys.Clock, Cycles }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("usage: whole|apart|mount GAME USER CACHE OUT [ROUNDS]")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe, Cycles } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        let lines: Vec<str> = []
+        let (from, begun) = (sys.process.Native.cycle_counter(), std.sys.Clock.now())
+        let done = try run(args, mut lines)
+        lines.push("ticks|${sys.process.Native.cycle_counter() - from}|${(std.sys.Clock.now() - begun) / 1000}|0")
+        if done is .Err(failure) {
+            std.sys.Stdio.eprintln(failure.why)
+            return 1
+        }
+        let text = std.text.join(lines, "\n")
+        if (try std.sys.Fs.write(args[4], std.bytes.of_str(text))) is .Err(_) { return 1 }
+        0
+    } } }
+}
+
+/// Where a piece of work began, on three counters.
+priv struct Begun { ticks: u64, spent: u64, pieces: u64 }
+
+priv fn begun() -> Begun needs { Cycles, sys.process.Native } {
+    Begun { ticks: sys.process.Native.cycle_counter(), spent: spent(), pieces: std.perf.heap_allocs() }
+}
+/// What was taken since `from`, as a line.
+priv fn told(mut lines: Vec<str>, name: str, from: Begun) needs { Cycles, sys.process.Native } {
+    lines.push("$name|${sys.process.Native.cycle_counter() - from.ticks}|${spent() - from.spent}|${std.perf.heap_allocs() - from.pieces}")
+}
+
+priv fn run(args: Vec<str>, mut lines: Vec<str>) needs { All } fails { content.Failure } {
+    let stop = content.layers.Stop.new()
+    let ask = map.world.LoadAsk {
+        user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: if args[3] == "-" { .None } else { .Some("${args[3]}/map") }
+        opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
+    }
+    if args[0] == "mount" {
+        let rounds = if args.len() > 5 { std.num.parse_u32(args[5]) ?? 3 } else { 3 }
+        for round in 0..rounds {
+            let from = begun()
+            let mount = mounted(args)?
+            told(mut lines, "mount $round", from)
+            let _ = mount.close()
+        }
+        return
+    }
+    let shaders = shade.Store.open("", .Some("${args[3]}/shaders"))
+    let done = try loaded(args, ask, shaders, stop, mut lines)
+    shaders.close()
+    done?
+}
+priv fn loaded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, mut lines: Vec<str>) needs { All } fails { content.Failure } {
+    if args[0] == "apart" {
+        let from = begun()
+        let mount = mounted(args)?
+        told(mut lines, "mount", from)
+        let costs = try map.world.costs_apart(mount.layers(), ask, shaders, true)
+        let _ = mount.close()
+        for own in costs? { lines.push("${own.what}|${own.ticks}|${own.spent}|0") }
+        return
+    }
+    let from = begun()
+    let mount = mounted(args)?
+    told(mut lines, "mount", from)
+    let basis = map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { cause, why } => fail content.Failure { cause, why }
+        map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
+    }
+    told(mut lines, "mount and basis", from)
+    for own in basis.costs { lines.push("  ${own.what}, own thread|${own.cycles}|${own.cycles}|0") }
+    let after = begun()
+    let faults = basis.keep(false)
+    told(mut lines, "kept for the next start", after)
+    basis.close()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+}
+
+/// The game's files as the user folder has them, with the words of the game's program.
+priv fn mounted(args: Vec<str>) -> content.layers.Mount needs { All } fails { content.Failure } {
+    let options = content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: if args[3] == "-" { "" } else { args[3].clone() }, dlc_order: .None }
+    let (mount, _) = content.layers.gather(options)?
+    mount.words = content.script.Vocabulary.installed(args[1], options.cache_dir, "parity") catch { content.Failure { cause, why } => {
+        let _ = mount.close()
+        fail content.Failure { cause, why }
+    } }
+    mount
+}
+
+priv fn every_option() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}

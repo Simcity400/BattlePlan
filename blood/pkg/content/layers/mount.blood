@@ -54,7 +54,7 @@ pub fn Layer.path(layer: Layer) -> str { match layer.source { .Folder(path) => p
 /// The files that belong to the recording's identity, sorted by path.
 pub fn Layer.covered_files(layer: Layer) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
-    for member in layer.inventory.members { if member.covered { out.push(member.path.clone()) } }
+    for at in 0..layer.inventory.members.len() { if layer.inventory.members[at].covered { out.push(layer.inventory.path(at).to_vec()) } }
     out
 }
 pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
@@ -64,8 +64,8 @@ fn Layer.verifies(layer: Layer) -> bool { layer.facts == .Own && (!layer.is_over
 /// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
 pub struct Stack {
     pub at: Vec<u64>
-    /// Every file that can be seen, by its path in small letters: the place in `at` that answers, and the
-    /// path as that layer writes it.
+    /// Every file that can be seen, sorted by its path in small letters: the layer that answers, by its place in the mount, and the
+    /// file's place there.
     priv effective: Vec<Topmost>
     priv scope: Scope
     /// A digest for each layer, of all that it can answer.
@@ -74,7 +74,8 @@ pub struct Stack {
 /// What visual mods may show: how things look, or that and one kind of facts.
 @derive(Copy, Eq)
 priv enum Scope { Look, LookAndDefines, LookAndAircraft }
-priv struct Topmost { lower: Vec<u8>, layer: u64, member: u64 }
+@derive(Copy)
+priv struct Topmost { layer: u32, member: u32 }
 
 pub linear struct Mount {
     pub layers: Vec<Layer>

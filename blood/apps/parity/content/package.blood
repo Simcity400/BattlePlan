@@ -1,0 +1,12 @@
+/// What opening a campaign costs in the game's content: the mount, each reader of the map's basis, and all of it as the app does it.
+Package {
+    name: "parity_content"
+    entry: "parity_content.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler, .Clock]
+    ffi: Ffi { symbols: ["QueryProcessCycleTime"] }
+    deps: [
+        Dep { name: "map", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}
