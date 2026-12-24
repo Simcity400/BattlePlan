@@ -1,0 +1,73 @@
+/// A figure with its label and its words, and a part of a whole: what rows, cells and hover cards say of the same thing.
+namespace widget.family
+
+/// How much of a fact a widget shows: all, that it is missing, or that it is held back.
+@derive(Copy, Eq, Ord)
+pub enum Shown { Exact, Missing, Withheld }
+pub fn Shown.of(look: value.format.Look) -> Shown {
+    match look {
+        .Figure | .Zero => .Exact
+        .NotApplicable => .Withheld
+        .NotRecorded | .Pending => .Missing
+    }
+}
+/// What a body shows, for scripts, in this order: the row it belongs to, or nothing for one of the whole body, and which fact.
+@derive(Eq, Ord)
+pub struct Drawn { pub subject: str, pub fact: str, pub shown: Shown }
+
+@derive(Eq)
+pub struct Fact { pub label: str, pub figure: value.Value<value.number.Fixed>, pub format: value.format.Format, pub text: value.format.Formatted }
+pub fn Fact.of(label: str, figure: value.Value<value.number.Fixed>, format: value.format.Format) -> Fact needs { value.missing.Met } {
+    Fact { label: label.clone(), text: value.format.printed(figure, format), figure: figure.clone(), format: format.clone() }
+}
+/// With places only for figures below 10.
+pub fn Fact.scaled(label: str, figure: value.Value<value.number.Fixed>, format: value.format.Format) -> Fact needs { value.missing.Met } {
+    Fact { label: label.clone(), text: value.format.printed_to_magnitude(figure, format), figure: figure.clone(), format: format.clone() }
+}
+/// Its length in a bar; nothing where it cannot be written either.
+pub fn Fact.amount(fact: Fact) -> Option<f64> {
+    if fact.text.look.is_missing() { return .None }
+    if fact.figure.figure() is .Some(x) { .Some(x.approx_f64()) } else { .None }
+}
+pub fn Fact.spoken(fact: Fact) -> str { "${fact.label} ${fact.text.spoken}" }
+
+@derive(Eq)
+pub struct Share { pub share: value.Value<value.number.Ratio>, pub text: value.format.Formatted }
+pub fn Share.of(part: value.Value<value.number.Fixed>, whole: value.Value<value.number.Fixed>) -> Share needs { value.missing.Met } {
+    let share = value.format.share_of(part, whole)
+    Share { text: value.format.printed_share(share), share }
+}
+pub fn Share.fraction(own: Share) -> Option<f64> { if own.text.look.is_missing() { .None } else { value.format.fraction_of(own.share) } }
+pub fn Share.prints_whole(own: Share) -> bool { !own.text.look.is_missing() && value.format.prints_whole(own.share) }
+
+/// Moves the letters of a line, for one that stands beside something that moves.
+pub fn shifted(move line: draw.text.Line, dx: f32) -> draw.text.Line {
+    let by = dx.round().to_i32()
+    for own in mut line.glyphs { own.x += by }
+    line
+}
+/// The places of the longest few, the earlier of two that are equally long.
+pub fn longest(lengths: [u64], sample: u64) -> Vec<u64> {
+    let order = [i for i in 0..lengths.len()]
+    order.sort_by({ a, b => if lengths[a] != lengths[b] { if lengths[a] > lengths[b] { .Less } else { .Greater } } else { std.Ord.cmp(a, b) } })
+    order.truncate(sample)
+    order
+}
+pub fn letter_count(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+/// A text cut anywhere, with three dots behind it: for what no word of fits.
+pub fn clip_label(text: str, role: draw.style.TypeRole, width: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if text.is_empty() || width <= 0.0 { cx.shape("", role, .Some(0.0)) } else { cx.shape(text, role, .Some(width)) } }
+/// All that can be seen of a line of letters, for the stamp of the part that draws it.
+pub fn feed_line(line: draw.text.Line, mut d: draw.marks.Digest) {
+    d.u64(line.glyphs.len())
+    for own in line.glyphs {
+        d.u32(own.id.number)
+        d.u64(own.x.to_u32().to_u64() << 32 | own.y.to_u32().to_u64())
+    }
+    d.f32(line.width)
+    d.u8(if line.is_number { 1 } else { 0 })
+    for pill in line.pills { draw.marks.Keyed.feed((pill.first, pill.lead, pill.width), mut d) }
+}

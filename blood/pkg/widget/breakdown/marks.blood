@@ -1,0 +1,114 @@
+/// What a layout draws, as a list: so that it can be told whether anything of it changed before a single mark is made.
+namespace widget.breakdown
+
+/// `Own`: whatever follows is a place of this piece, by its shape. `Area`: a box that is. `Said`: what a screen reader says of
+/// a row, and the amount in it that is seen. `Toggle`: a box that hides something. `Whether`: what scripts are told of a part.
+priv enum Mark {
+    Fill { key: draw.marks.Key, rect: draw.marks.Rect, colour: draw.marks.Rgba, radius: f32, corners: draw.marks.Corners }
+    Hatch { key: draw.marks.Key, rect: draw.marks.Rect, radius: f32 }
+    Sector { key: draw.marks.Key, centre: draw.marks.Point, radii: (f32, f32), angles: (f32, f32), gap: f32, colour: draw.marks.Rgba }
+    /// The place of a sector, a little wider than what is seen.
+    Touch { key: draw.marks.Key, centre: draw.marks.Point, radii: (f32, f32), angles: (f32, f32) }
+    Words { key: draw.marks.Key, at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
+    Line { key: draw.marks.Key, from: draw.marks.Point, to: draw.marks.Point, colour: draw.marks.Rgba }
+    Picture { key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art }
+    Band { key: draw.marks.Key, rect: draw.marks.Rect, colour: draw.marks.Rgba, radius: f32 }
+    Outline { key: draw.marks.Key, rect: draw.marks.Rect, colour: draw.marks.Rgba, radius: f32 }
+    Own(Option<Piece>)
+    Area { piece: Piece, rect: draw.marks.Rect }
+    Said { key: draw.marks.Key, rect: draw.marks.Rect, name: str, spoken: str, amount: str }
+    Toggle { key: draw.marks.Key, rect: draw.marks.Rect, name: str, id: str, hidden: bool }
+    Whether { subject: str, is_missing: bool }
+}
+/// Words at `x` in a row from `top`, `height` high.
+priv fn words_mark(key: draw.marks.Key, x: f32, top: f32, height: f32, move line: draw.text.Line, ink: draw.marks.Rgba) -> Mark {
+    let y = widget.core.baseline(top, height, line)
+    .Words { key, at: draw.marks.Point { x: x.round(), y }, line, ink }
+}
+priv fn list_key() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "list")) }
+
+priv fn feed_corners(corners: draw.marks.Corners, mut d: draw.marks.Digest) { d.u8(match corners { .Round => 0, .Square => 1, .RoundRight => 2, .RoundLeft => 3, .RoundTop => 4 }) }
+priv fn feed_piece(piece: Piece, mut d: draw.marks.Digest) { d.text(piece.id()) }
+/// All that can be seen of a mark, clicked or heard, for the stamp of its part.
+priv fn feed_mark(mark: Mark, mut d: draw.marks.Digest) {
+    match mark {
+        .Fill { key, rect, colour, radius, corners } => { draw.marks.Keyed.feed((0u8, key, rect, (colour, radius)), mut d); feed_corners(corners, mut d) }
+        .Hatch { key, rect, radius } => draw.marks.Keyed.feed((1u8, key, rect, radius), mut d)
+        .Sector { key, centre, radii, angles, gap, colour } => { draw.marks.Keyed.feed((2u8, key, (centre.x, centre.y), radii), mut d); draw.marks.Keyed.feed((angles, gap, colour), mut d) }
+        .Touch { key, centre, radii, angles } => { draw.marks.Keyed.feed((3u8, key, (centre.x, centre.y), radii), mut d); draw.marks.Keyed.feed(angles, mut d) }
+        .Words { key, at, line, ink } => { draw.marks.Keyed.feed((4u8, key, (at.x, at.y), ink), mut d); widget.family.feed_line(line, mut d) }
+        .Line { key, from, to, colour } => { draw.marks.Keyed.feed((5u8, key, (from.x, from.y), (to.x, to.y)), mut d); draw.marks.Keyed.feed(colour, mut d) }
+        .Picture { key, rect, art } => draw.marks.Keyed.feed((6u8, key, rect, (art.handle.clone(), art.short.clone())), mut d)
+        .Band { key, rect, colour, radius } => draw.marks.Keyed.feed((7u8, key, rect, (colour, radius)), mut d)
+        .Outline { key, rect, colour, radius } => draw.marks.Keyed.feed((8u8, key, rect, (colour, radius)), mut d)
+        .Own(piece) => { d.u8(9); if piece is .Some(own) { feed_piece(own, mut d) } }
+        .Area { piece, rect } => { draw.marks.Keyed.feed((10u8, rect), mut d); feed_piece(piece, mut d) }
+        .Said { key, rect, name, spoken, .. } => draw.marks.Keyed.feed((11u8, key, rect, (name.clone(), spoken.clone())), mut d)
+        .Toggle { key, rect, name, id, hidden } => { draw.marks.Keyed.feed((12u8, key, rect, (name.clone(), id.clone())), mut d); draw.marks.Keyed.feed(hidden, mut d) }
+        .Whether { .. } => {}
+    }
+}
+/// The stamp of marks that are drawn with this look.
+priv fn marks_stamp(marks: [Mark], is_cell: bool, cx: widget.core.Cx) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, (cx.hairline(), is_cell)), mut d)
+    for mark in marks { feed_mark(mark, mut d) }
+    d.stamp()
+}
+
+/// Draws marks on the slot `within`, on which bars and sectors go to their new shape by themselves.
+priv fn draw_marks(marks: [Mark], within: draw.marks.Key, is_cell: bool, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let owner: Option<draw.marks.Key> = .None
+    for mark in marks {
+        match mark {
+            .Own(piece) => { owner = if piece is .Some(own) { .Some(own.place(is_cell)) } else { .None }; continue }
+            .Area { piece, rect } => { out.hit(piece.place(is_cell), rect, .Named); continue }
+            .Whether { .. } => continue
+            _ => {}
+        }
+        let is_aside = mark is .Said { .. } | .Band { .. } | .Toggle { .. }
+        if owner is .Some(key) && !is_aside {
+            let before = out.own(.Some(draw.marks.Owner { key }))
+            draw_mark(mark, within, mut out, mut moves, cx)
+            let _ = out.own(before)
+        } else { draw_mark(mark, within, mut out, mut moves, cx) }
+    }
+}
+priv fn draw_mark(mark: Mark, within: draw.marks.Key, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    match mark {
+        .Fill { key, rect, colour, radius, corners } => {
+            let _ = moves.ease(mut out, widget.core.Eased.rect(key.child("eased"), within, draw.marks.still(rect)))
+            out.rect(key, rect, draw.marks.RectStyle.filled(colour).with_radius(radius).with_corners(corners))
+            let _ = out.select_slot(within)
+        }
+        .Hatch { key, rect, radius } => {
+            let _ = moves.ease(mut out, widget.core.Eased.rect(key.child("eased"), within, draw.marks.still(rect)))
+            out.hatch(key, rect, cx.missing_hatch(radius))
+            let _ = out.select_slot(within)
+        }
+        .Sector { key, centre, radii, angles, gap, colour } => {
+            // A new one grows out of the middle of its band.
+            let inset = cx.styles.breakdown.ring_lift.min((radii.1 - radii.0) * 0.5)
+            let eased = widget.core.Eased.sector(key.child("eased"), within, radii, draw.marks.still(angles))
+            eased.enter = .Some([radii.0 + inset, radii.1 - inset, angles.0, angles.1])
+            eased.shade = draw.marks.still(colour.a().to_f32() / 255.0)
+            let _ = moves.ease(mut out, eased)
+            out.sector(key, centre, radii, angles, gap, colour)
+            let _ = out.select_slot(within)
+        }
+        .Touch { key, centre, radii, angles } => out.sector(key, centre, radii, angles, 0.0, draw.marks.Rgba.TRANSPARENT)
+        .Words { key, at, line, ink } => out.text(key, at, line, ink)
+        .Line { key, from, to, colour } => out.line(key, from, to, cx.hairline(), colour)
+        .Picture { key, rect, art } => if art.is_flag() || !widget.core.draw_trimmed(mut out, key, rect, art, 1.0, cx) { widget.core.draw_flag(mut out, key, rect, art, cx) }
+        .Band { key, rect, colour, radius } => out.rect(key, rect, draw.marks.RectStyle.filled(colour).with_radius(radius))
+        .Outline { key, rect, colour, radius } => out.rect(key, rect, cx.outline(colour, radius))
+        .Said { key, rect, name, spoken, .. } => { let _ = out.say_in(draw.acts.Said { key, role: .ListItem, bounds: rect, name: name.clone(), value: .Some(draw.acts.SpokenValue { printed: spoken.clone(), spoken: spoken.clone() }) }, list_key()) }
+        .Toggle { key, rect, name, id, hidden } => {
+            let is_more = id == widget.core.MORE_ID
+            let state = if is_more { if hidden { "Collapsed" } else { "Expanded" } } else if hidden { "Hidden" } else { "Shown" }
+            let pressed: Option<bool> = if is_more { .None } else { .Some(!hidden) }
+            let _ = out.say_in(draw.acts.Said { key, role: .Button, bounds: rect, name: name.clone(), value: .Some(draw.acts.SpokenValue { printed: state.clone(), spoken: state }), pressed }, widget.core.region_key())
+        }
+        .Own(_) | .Area { .. } | .Whether { .. } => {}
+    }
+}

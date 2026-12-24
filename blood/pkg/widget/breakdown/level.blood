@@ -1,0 +1,495 @@
+/// One level of a breakdown: the parts of what is opened, the largest first, those that have no room of their own together as
+/// others, and the colours of all of them.
+namespace widget.breakdown
+
+/// Which parts are below which.
+priv struct Tree { at: Map<str, u64>, parent: Vec<Option<u64>>, kids: Vec<Vec<u64>>, tops: Vec<u64> }
+priv fn tree_of(own: Breakdown) -> Tree {
+    let tree = Tree { at: Map.new(), parent: [], kids: [], tops: [] }
+    for i in 0..own.parts.len() { tree.at.insert(own.parts[i].key.text.clone(), i); tree.kids.push([]) }
+    for i in 0..own.parts.len() {
+        let above: Option<u64> = if own.parts[i].parent is .Some(key) { tree.at.lookup(key.text) } else { .None }
+        tree.parent.push(above)
+        if above is .Some(p) { tree.kids[p].push(i) } else { tree.tops.push(i) }
+    }
+    tree
+}
+priv fn tree_place(tree: Tree, key: value.RowKey) -> Option<u64> { tree.at.lookup(key.text) }
+priv fn tree_under(tree: Tree, parent: Option<u64>) -> [u64] from { tree } { if parent is .Some(p) { tree.kids[p] } else { tree.tops } }
+
+/// How parts are chosen. `colours`: as many as can be told apart. `named`: no more than these have a name of their own. `opens`
+/// and `closes`: from which share a part is split in place, and below which it is put together again.
+@derive(Copy)
+priv struct Rules { colours: u64, named: u64, opens: f32, closes: f32, small: u64, split: u64, is_all: bool, is_whole: bool }
+priv fn rules_of(cx: widget.core.Cx) -> Rules needs { sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    Rules { colours: widget.core.SeriesColours.room(cx.tokens), named: std.u64.MAX, opens: st.opens_ratio, closes: st.closes_ratio, small: st.small_level_count.to_u64(), split: st.open_parts_count.to_u64(), is_all: false, is_whole: false }
+}
+priv fn rules_top(rules: Rules) -> u64 { if rules.is_all { std.u64.MAX } else { std.num.min(rules.colours, rules.named) } }
+
+pub const OTHER: str = "Other"
+pub const UNACCOUNTED: str = "Not Accounted For"
+pub const UNSUMMED: str = "The figures left after hiding parts could not be summed."
+priv const NOT_ADDED: str = "The parts could not be added."
+
+/// Whose shades the parts of a part have.
+@derive(Copy, Eq)
+priv enum Hue { Recorded(draw.marks.Rgba), Slot(u8), Other, Hatch }
+/// The shades of each hue that was asked for, worked out once.
+priv struct Shades { held: Vec<(Hue, Vec<draw.marks.Rgba>)> }
+priv fn hue_colour(hue: Hue, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    match hue {
+        .Recorded(own) => widget.core.Paint.Recorded(own).colour(cx.tokens)
+        .Slot(slot) => widget.core.Paint.Series(slot).colour(cx.tokens)
+        .Other => cx.ink(cx.styles.breakdown.other_mark)
+        .Hatch => cx.ink(cx.styles.missing.hatch_ground)
+    }
+}
+priv fn shades_of(mut shades: Shades, hue: Hue, cx: widget.core.Cx) -> Vec<draw.marks.Rgba> needs { sys.maths.C64 } {
+    if hue is .Hatch { return [] }
+    for own in shades.held { if own.0 == hue { return own.1.clone() } }
+    let c = hue_colour(hue, cx)
+    let steps = [draw.marks.Rgba.of(step.r, step.g, step.b, 255) for step in cx.tokens.marks.steps_beside(draw.style.Srgb8 { r: c.r(), g: c.g(), b: c.b() })]
+    shades.held.push((hue, steps.clone()))
+    steps
+}
+
+/// A part as it is shown. `full`: its name with all that qualifies it. `row`: its number, nothing for others and the rest.
+/// `amount`: its length, if it has one. `share`: of the whole, and `within` of the part it belongs to. `own`: the parts it is
+/// split into. `is_split`: in place, `is_listed`: in the list below it.
+priv struct Shown {
+    piece: Piece
+    name: str
+    full: str
+    row: Option<u64>
+    figure: value.Value<value.number.Fixed>
+    amount: Option<f64>
+    share: Option<f64> = .None
+    within: Option<f64> = .None
+    hue: Hue
+    shade: Option<(Hue, u8)> = .None
+    colour: draw.marks.Rgba = draw.marks.Rgba.TRANSPARENT
+    opens: bool = false
+    own: Vec<Shown> = []
+    is_split: bool = false
+    is_listed: bool = false
+}
+priv fn is_missing(s: Shown) -> bool { s.amount is .None && !s.figure.is_zero() }
+
+/// What is opened with its parts. `other`: these are the others of `parent`, from a place on. `skipped`: parts that were the
+/// only one of theirs and so are passed over. `base`: what shares are of, where the parts are not more than the whole.
+/// `hidden`: parts that a legend hides.
+priv struct Level {
+    parent: Option<u64>
+    other: Option<(Option<value.RowKey>, u16)>
+    skipped: Vec<u64>
+    whole: value.Value<value.number.Fixed>
+    base: Option<f64>
+    parts: Vec<Shown>
+    hidden: Vec<Shown>
+    depth: u64
+    dealt: Vec<(str, u8)>
+    split: Vec<str>
+}
+/// The whole of the widget, without the parts that are hidden at its first level.
+priv fn level_total(level: Level, own: Breakdown) -> view value.Value<value.number.Fixed> from { level, own } { if level.depth == 0 && !level.hidden.is_empty() { level.whole } else { own.spec.whole } }
+
+priv fn amount_of(figure: value.Value<value.number.Fixed>) -> Option<f64> { if figure.figure() is .Some(x) { .Some(x.approx_f64()) } else { .None } }
+priv fn positive(figure: value.Value<value.number.Fixed>) -> Option<f64> { if amount_of(figure) is .Some(a) { if a > 0.0 { return .Some(a) } }; .None }
+priv fn plain_name(own: Breakdown, i: u64) -> str needs { value.missing.Met } { widget.family.name_text(own.parts[i].name).drawn }
+
+priv fn has_contents(own: Breakdown, tree: Tree, i: u64) -> bool { !tree.kids[i].is_empty() || has_detail(own, own.parts[i].key.text) }
+/// The only part below another one, if it is as much as that.
+priv fn sole(own: Breakdown, tree: Tree, i: u64) -> Option<u64> {
+    if tree.kids[i].len() != 1 { return .None }
+    let k = tree.kids[i][0]
+    if own.parts[i].is_rest || own.parts[k].is_rest || own.parts[k].figure != own.parts[i].figure { .None } else { .Some(k) }
+}
+priv fn lone(own: Breakdown, tree: Tree, i: u64) -> Option<u64> { if has_detail(own, own.parts[i].key.text) { .None } else { sole(own, tree, i) } }
+priv fn chain_end(own: Breakdown, tree: Tree, from: u64) -> u64 {
+    let i = from
+    while lone(own, tree, i) is .Some(k) { i = k }
+    i
+}
+priv fn can_open(own: Breakdown, tree: Tree, i: u64) -> bool { has_contents(own, tree, chain_end(own, tree, i)) }
+priv fn skips_into(own: Breakdown, tree: Tree, parent: Option<u64>) -> Option<u64> {
+    let under = tree_under(tree, parent)
+    if under.len() != 1 { return .None }
+    let only = under[0]
+    if !has_contents(own, tree, only) { return .None }
+    if parent is .Some(p) { return lone(own, tree, p) }
+    if !own.parts[only].is_rest && !tree.kids[only].is_empty() && own.parts[only].figure == own.spec.whole { .Some(only) } else { .None }
+}
+/// Goes on through parts that are the only one, unless the next step names one of them.
+priv fn skip(own: Breakdown, tree: Tree, from: Option<u64>, next: Option<Step>) -> (Option<u64>, Vec<u64>) {
+    let parent = from
+    let skipped: Vec<u64> = []
+    while skips_into(own, tree, parent) is .Some(only) {
+        if next == .Some(Step.Part(own.parts[only].key.clone())) { break }
+        skipped.push(only)
+        parent = .Some(only)
+    }
+    (parent, skipped)
+}
+/// The steps from what is opened to a part below it.
+priv fn chain(own: Breakdown, tree: Tree, i: u64, current: Option<u64>) -> Option<Vec<Step>> {
+    let rows: Vec<u64> = [i]
+    let x = i
+    while tree.parent[x] != current {
+        let .Some(above) = tree.parent[x] else { return .None }
+        x = above
+        rows.push(x)
+    }
+    rows.reverse()
+    let steps: Vec<Step> = []
+    for r in rows {
+        let is_skipped = if tree.parent[r] is .Some(p) { skips_into(own, tree, .Some(p)) == .Some(r) } else { false }
+        if !is_skipped { steps.push(.Part(own.parts[r].key.clone())) }
+    }
+    .Some(steps)
+}
+
+/// The largest first, those without a figure behind them and what is left last.
+priv fn ranked(own: Breakdown, rows: [u64]) -> Vec<u64> {
+    let out = rows.to_vec()
+    out.sort_by({ a, b =>
+        let (x, y) = (own.parts[a].is_rest, own.parts[b].is_rest)
+        if x != y { if x { .Greater } else { .Less } } else { compare_amounts(amount_of(own.parts[a].figure), amount_of(own.parts[b].figure)) }
+    })
+    out
+}
+priv fn compare_amounts(a: Option<f64>, b: Option<f64>) -> Ordering {
+    if a is .Some(x) { return if b is .Some(y) { game.number.total_cmp(y, x) } else { .Less } }
+    if b is .Some(_) { .Greater } else { .Equal }
+}
+priv struct Split { shown: Vec<u64>, other: Vec<u64>, rest: Vec<u64> }
+/// The first `keep` for themselves and the others together. One alone is never called others.
+priv fn split_rows(own: Breakdown, rows: [u64], keep: u64) -> Split {
+    let out = Split { shown: [], other: [], rest: [] }
+    let plain: Vec<u64> = []
+    for i in ranked(own, rows) { if own.parts[i].is_rest { out.rest.push(i) } else { plain.push(i) } }
+    let cut = if plain.len() <= keep.saturating_add(1) { plain.len() } else { keep }
+    for n in 0..plain.len() { if n < cut { out.shown.push(plain[n]) } else { out.other.push(plain[n]) } }
+    out
+}
+priv fn others_from(own: Breakdown, rows: [u64], from: u64) -> Vec<u64> {
+    let plain = [i for i in ranked(own, rows) if !own.parts[i].is_rest]
+    [plain[n] for n in from..std.num.max(plain.len(), from)]
+}
+/// Which of `steps` shades each of so many parts has, as far from each other as can be.
+priv fn spread(named: u64, steps: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if steps == 0 { return out }
+    for i in 0..named {
+        let step = if named < 2 { i } else if named >= steps { i % steps } else { ((i * (steps - 1)).to_f64() / (named - 1).to_f64()).round().to_u64() }
+        if step > 255 { break }
+        out.push(step.to_u8())
+    }
+    out
+}
+/// As many parts as it takes for the others together to be no more than the smallest of them.
+priv fn named_past_other(own: Breakdown, rows: [u64], keep: u64) -> u64 {
+    let sizes: Vec<Option<f64>> = []
+    for i in ranked(own, rows) { if !own.parts[i].is_rest { sizes.push(positive(own.parts[i].figure)) } }
+    let tail: f64 = 0.0
+    let smallest: Option<f64> = .None
+    for i in 0..sizes.len() { if sizes[i] is .Some(size) { if i < keep { smallest = .Some(size) } else { tail += size } } }
+    let named = keep
+    while named + 1 < sizes.len() {
+        let .Some(least) = smallest else { break }
+        if !(tail > least) { break }
+        if sizes[named] is .Some(size) { tail -= size; smallest = .Some(size) }
+        named += 1
+    }
+    named
+}
+priv fn summed(figures: [value.Value<value.number.Fixed>]) -> value.Value<value.number.Fixed> { value.sum(figures) catch { std.Overflow {} => value.not_recorded(value.Reason.of(NOT_ADDED)) } }
+priv fn summed_parts(own: Breakdown, rows: [u64]) -> value.Value<value.number.Fixed> { let figures = [own.parts[i].figure.clone() for i in rows]; summed(figures) }
+priv fn without(total: value.Value<value.number.Fixed>, gone: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { value.difference(total, gone) catch { std.Overflow {} => value.not_recorded(value.Reason.of(UNSUMMED)) } }
+
+/// How far a path leads: a step whose part is gone ends it.
+priv struct Reached { parent: Option<u64>, other: Option<(Option<value.RowKey>, u16)>, depth: u64 }
+priv fn reach(own: Breakdown, tree: Tree, path: [Step]) -> Reached {
+    let at = Reached { parent: .None, other: .None, depth: 0 }
+    for step in path {
+        let here = if at.other is .Some(_) { at.parent } else { skip(own, tree, at.parent, .Some(step.clone())).0 }
+        match step {
+            .Part(key) => {
+                let .Some(i) = tree_place(tree, key) else { break }
+                let is_there = if at.other is .Some(other) { others_from(own, tree_under(tree, here), other.1.to_u64()).contains(i) } else { tree_under(tree, here).to_vec().contains(i) }
+                if !is_there || !has_contents(own, tree, i) { break }
+                at.parent = .Some(i)
+                at.other = .None
+            }
+            .Other { parent, from } => {
+                let above: Option<u64> = if parent is .Some(key) { tree_place(tree, key) } else { .None }
+                let is_deeper = if at.other is .Some(other) { from > other.1 } else { true }
+                if above != here || !is_deeper || from.to_u64() >= tree_under(tree, here).len() { break }
+                at.parent = here
+                at.other = .Some((parent.clone(), from))
+            }
+        }
+        at.depth += 1
+    }
+    at
+}
+/// The whole, if these are parts of it: none is below zero, and together they are no more.
+priv fn base_of(whole: value.Value<value.number.Fixed>, parts: [value.Value<value.number.Fixed>]) -> Option<f64> {
+    let .Some(most) = whole.figure() else { return .None }
+    if !(most > value.number.Fixed.ZERO) { return .None }
+    let total = value.number.Fixed.ZERO
+    for part in parts {
+        let .Some(x) = part.figure() else { continue }
+        if x.is_negative() { return .None }
+        total = total.checked_add(x) catch { std.Overflow {} => return .None }
+    }
+    if total <= most { .Some(most.approx_f64()) } else { .None }
+}
+priv fn share_in(a: Option<f64>, base: Option<f64>) -> Option<f64> {
+    let .Some(x) = a else { return .None }
+    let .Some(b) = base else { return .None }
+    if b > 0.0 && x >= 0.0 { .Some((x / b).min(1.0)) } else { .None }
+}
+
+/// The colours that were dealt out: slots for parts that asked for one, and for those without a colour.
+priv struct Hues { series: widget.core.Dealt<str>, dealt: Vec<(str, u8)> }
+priv fn is_unpainted(part: Part) -> bool { if part.paint is .Some(paint) { paint is .Role(_) } else { true } }
+priv fn slot_in(held: [(str, u8)], key: str) -> Option<u8> { for own in held { if own.0 == key { return .Some(own.1) } }; .None }
+priv fn deal_hues(own: Breakdown, rows: [u64], kept: [(str, u8)], cx: widget.core.Cx) -> Hues needs { sys.maths.C64 } {
+    let book = widget.core.SeriesColours.new()
+    let wanted: Vec<(str, widget.core.Paint)> = []
+    for i in rows { if own.parts[i].paint is .Some(paint) { if !(paint is .Role(_)) { wanted.push((own.parts[i].key.text.clone(), paint)) } } }
+    let hues = Hues { series: book.deal(wanted, cx.tokens), dealt: [] }
+    // A part keeps the colour it had, and the others get what is left.
+    let (left, wishes): (Vec<u64>, Vec<u8>) = ([], [])
+    for i in rows {
+        if !is_unpainted(own.parts[i]) { continue }
+        let key = own.parts[i].key.text
+        let slot: Option<u8> = .None
+        if slot_in(kept, key) is .Some(held) { slot = book.hold(held, cx.tokens) }
+        if slot is .Some(held) { hues.dealt.push((key.clone(), held)) } else { left.push(i); wishes.push(widget.core.slot_named(key)) }
+    }
+    for given in book.deal_ranked(wishes, cx.tokens) { hues.dealt.push((own.parts[left[given.0]].key.text.clone(), given.1)) }
+    hues
+}
+priv fn hue_of(part: Part, hues: Hues) -> Hue {
+    if part.is_rest { return .Other }
+    if part.paint is .Some(paint) {
+        if paint is .Recorded(own) { return .Recorded(own) }
+        if paint is .Series(_) { return if hues.series.slot(part.key.text) is .Some(given) { if given is .Some(slot) { .Slot(slot) } else { .Other } } else { .Other } }
+    }
+    if slot_in(hues.dealt, part.key.text) is .Some(slot) { .Slot(slot) } else { .Other }
+}
+
+priv fn shown_part(own: Breakdown, tree: Tree, i: u64, base: Option<f64>, hue: Hue) -> Shown needs { value.missing.Met } {
+    let part = own.parts[i]
+    let name = plain_name(own, i)
+    Shown { piece: .Part(part.key.clone()), full: name.clone(), name, row: .Some(i), figure: part.figure.clone(), amount: positive(part.figure), share: share_in(amount_of(part.figure), base), hue, opens: can_open(own, tree, i) }
+}
+priv fn shown_others(own: Breakdown, rows: [u64], base: Option<f64>, parent: Option<value.RowKey>, from: u64) -> Shown {
+    let figure = summed_parts(own, rows)
+    let name = "$OTHER (${rows.len()})"
+    Shown { piece: .Other { parent: parent.clone(), from: std.num.min(from, 65535).to_u16() }, full: name.clone(), name, row: .None, amount: positive(figure), share: share_in(amount_of(figure), base), figure, hue: .Other, opens: true }
+}
+/// What the parts leave of a whole that is known to the last bit.
+priv fn unaccounted(whole: value.Value<value.number.Fixed>, parts: [value.Value<value.number.Fixed>], base: Option<f64>, parent: Option<value.RowKey>) -> Option<Shown> {
+    if !(whole is .Known(_)) { return .None }
+    for part in parts { if part.is_absent() { return .None } }
+    let left = value.difference(whole, summed(parts)) catch { std.Overflow {} => return .None }
+    let amount = positive(left)
+    if amount is .None { return .None }
+    .Some(Shown { piece: .Unaccounted(parent.clone()), name: UNACCOUNTED.clone(), full: UNACCOUNTED.clone(), row: .None, amount, share: share_in(amount, base), figure: left, hue: .Hatch })
+}
+/// The parts of the part `i`, for the shown part `of`.
+priv fn own_parts(own: Breakdown, tree: Tree, i: u64, of: Shown, level_base: Option<f64>, cut: Split, steps: u64) -> Vec<Shown> needs { value.missing.Met } {
+    let out: Vec<Shown> = []
+    if tree.kids[i].is_empty() { return out }
+    let parent = positive(of.figure)
+    let base = if level_base is .Some(_) { level_base } else { parent }
+    let picks = spread(cut.shown.len() + (if cut.other.is_empty() { 0u64 } else { 1u64 }), steps)
+    for k in cut.shown { out.push(shown_part(own, tree, k, base, of.hue)) }
+    if !cut.other.is_empty() { out.push(shown_others(own, cut.other, base, .Some(own.parts[i].key.clone()), cut.shown.len())) }
+    for n in 0..out.len() { if n < picks.len() { out[n].shade = .Some((of.hue, picks[n])) } else { out[n].hue = .Other } }
+    for k in cut.rest { out.push(shown_part(own, tree, k, base, .Other)) }
+    for s in mut out { s.within = share_in(amount_of(s.figure), parent) }
+    out
+}
+
+/// What was kept from the hour before: colours, and which parts were split in place.
+@derive(Copy)
+priv struct Memory { colours: [(str, u8)], split: [str] }
+/// How much room a level has. `rows`: as many parts of a part can be listed. `is_small`: small levels list the parts of all.
+@derive(Copy)
+priv struct Ask { rows: u64, is_small: bool, rules: Rules }
+
+priv fn level_of(own: Breakdown, tree: Tree, path: [Step], memory: Memory, ask: Ask, mut shades: Shades, cx: widget.core.Cx) -> Level needs { value.missing.Met, sys.maths.C64 } {
+    let at = reach(own, tree, path)
+    let (parent, skipped): (Option<u64>, Vec<u64>) = (at.parent, [])
+    if at.other is .None { let below = skip(own, tree, at.parent, .None); parent = below.0; skipped = below.1.clone() }
+    let from: u64 = if at.other is .Some(other) { other.1.to_u64() } else { 0 }
+    let rows = if at.other is .Some(_) { others_from(own, tree_under(tree, parent), from) } else { tree_under(tree, parent).to_vec() }
+    let figures = [own.parts[i].figure.clone() for i in rows]
+    let whole = if at.other is .Some(_) { summed(figures) } else if parent is .Some(p) { own.parts[p].figure.clone() } else { own.spec.whole.clone() }
+    let base = base_of(whole, figures)
+    let rules = ask.rules
+    let cut = split_rows(own, rows, rules_top(rules))
+    let parent_key: Option<value.RowKey> = if parent is .Some(p) { .Some(own.parts[p].key.clone()) } else { .None }
+    let is_detail = if parent is .Some(p) { rows.is_empty() && has_detail(own, own.parts[p].key.text) } else { false }
+    let missing: Option<Shown> = .None
+    if at.other is .None && !is_detail { missing = unaccounted(whole, figures, base, parent_key) }
+    let count = cut.shown.len() + (if cut.other.is_empty() { 0u64 } else { 1u64 }) + cut.rest.len() + (if missing is .Some(_) { 1u64 } else { 0u64 })
+
+    let palette = if rules.is_all { cut.shown.clone() } else { split_rows(own, rows, rules.colours).shown }
+    let hues = deal_hues(own, palette, memory.colours, cx)
+    // The part that is split in place: the first that is large enough. One that was split already stays so for longer.
+    let split: Option<u64> = .None
+    for list in [cut.shown.view_of(), cut.rest.view_of()] { for i in list {
+        if split is .Some(_) || tree.kids[i].len() < rules.split || sole(own, tree, i) is .Some(_) { continue }
+        let .Some(share) = share_in(amount_of(own.parts[i].figure), base) else { continue }
+        let was = memory.split.to_vec().contains(own.parts[i].key.text)
+        if !(share.to_f32() >= rules.opens || was && share.to_f32() >= rules.closes) { continue }
+        if shades_of(mut shades, hue_of(own.parts[i], hues), cx).len() >= rules.split { split = .Some(i) }
+    } }
+
+    let parts = [shown_part(own, tree, i, base, hue_of(own.parts[i], hues)) for i in cut.shown]
+    let grey: Vec<u64> = [n for n in 0..parts.len() if parts[n].hue is .Other]
+    let picks = spread(grey.len(), shades_of(mut shades, .Other, cx).len())
+    for n in 0..std.num.min(grey.len(), picks.len()) { parts[grey[n]].shade = .Some((.Other, picks[n])) }
+    if !cut.other.is_empty() { parts.push(shown_others(own, cut.other, base, parent_key, from + cut.shown.len())) }
+    for i in cut.rest { parts.push(shown_part(own, tree, i, base, .Other)) }
+    if std.mem.replace(mut missing, .None) is .Some(left) { parts.push(left) }
+    let level = Level { parent, other: at.other.clone(), skipped, whole, base, parts: [], hidden: [], depth: at.depth, dealt: hues.dealt.clone(), split: [] }
+    for s in mut parts {
+        let .Some(i) = s.row else { continue }
+        if split == .Some(i) {
+            let kids = tree.kids[i].clone()
+            let keep = if rules.is_whole { kids.len() } else { named_past_other(own, kids, std.num.max(ask.rows.saturating_sub(count), rules.split)) }
+            s.own = own_parts(own, tree, i, s, base, split_rows(own, kids, keep), shades_of(mut shades, s.hue, cx).len())
+            s.is_split = true
+            s.is_listed = true
+            level.split.push(own.parts[i].key.text.clone())
+            continue
+        }
+        let end = chain_end(own, tree, i)
+        let kids: Vec<u64> = if sole(own, tree, end) is .Some(_) { [] } else { tree.kids[end].clone() }
+        let steps = if kids.is_empty() { 0 } else { shades_of(mut shades, s.hue, cx).len() }
+        let keep = if rules.is_whole { kids.len() } else { named_past_other(own, kids, steps) }
+        s.own = own_parts(own, tree, end, s, base, split_rows(own, kids, keep), steps)
+        s.is_listed = ask.is_small && count <= rules.small && !s.own.is_empty()
+    }
+    distinguish(own, mut parts)
+    for s in mut parts { distinguish(own, mut s.own) }
+    level.parts = parts
+    if own.spec.form is .Ring {
+        if !own.spec.hidden.is_empty() { hide_parts(mut level, own.spec.hidden) }
+        share_ring(mut level)
+    }
+    for s in mut level.parts { s.colour = shown_colour(s, mut shades, cx); for o in mut s.own { o.colour = shown_colour(o, mut shades, cx) } }
+    for s in mut level.hidden { s.colour = shown_colour(s, mut shades, cx) }
+    level
+}
+priv fn shown_colour(s: Shown, mut shades: Shades, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
+    let .Some(shade) = s.shade else { return hue_colour(s.hue, cx) }
+    let steps = shades_of(mut shades, shade.0, cx)
+    if shade.1.to_u64() < steps.len() { steps[shade.1.to_u64()] } else { hue_colour(.Other, cx) }
+}
+
+/// Takes the hidden parts out of a ring and out of its whole.
+priv fn hide_parts(mut level: Level, hidden: [str]) {
+    let gone = hidden.to_vec()
+    for part in std.mem.replace(mut level.parts, []) {
+        if gone.contains(part.piece.id()) {
+            level.whole = without(level.whole, part.figure)
+            level.hidden.push(part.clone())
+            continue
+        }
+        let kept = part.clone()
+        kept.own = []
+        for child in part.own {
+            if gone.contains(child.piece.id()) {
+                kept.figure = without(kept.figure, child.figure)
+                level.whole = without(level.whole, child.figure)
+                level.hidden.push(child.clone())
+            } else { kept.own.push(child.clone()) }
+        }
+        if kept.own.len() != part.own.len() {
+            kept.amount = positive(kept.figure)
+            if kept.own.is_empty() && kept.figure.is_nothing() { continue }
+        }
+        level.parts.push(kept)
+    }
+}
+/// What the shares of a ring are of where some parts are below zero: all that are above. They have to add up to the whole.
+priv fn signed_base(whole: value.Value<value.number.Fixed>, parts: [Shown]) -> Option<f64> {
+    if !parts.any({ part => part.figure.is_below_zero() }) { return .None }
+    let .Some(net) = whole.figure() else { return .None }
+    if !(net > value.number.Fixed.ZERO) { return .None }
+    let (total, above) = (value.number.Fixed.ZERO, value.number.Fixed.ZERO)
+    for part in parts {
+        let .Some(x) = part.figure.figure() else { return .None }
+        total = total.checked_add(x) catch { std.Overflow {} => return .None }
+        if x > value.number.Fixed.ZERO { above = above.checked_add(x) catch { std.Overflow {} => return .None } }
+    }
+    if total == net { .Some(above.approx_f64()) } else { .None }
+}
+priv fn share_ring(mut level: Level) {
+    let is_other = !level.hidden.is_empty() || level.base is .None
+    if is_other {
+        level.base = signed_base(level.whole, level.parts)
+        if level.base is .None { let figures = [part.figure.clone() for part in level.parts]; level.base = base_of(level.whole, figures) }
+    }
+    let base = level.base
+    for part in mut level.parts {
+        let own = signed_base(part.figure, part.own)
+        if !is_other && own is .None { continue }
+        part.share = share_in(amount_of(part.figure), base)
+        let (share, amount) = (part.share, part.amount)
+        for child in mut part.own {
+            let a = amount_of(child.figure)
+            child.within = share_in(a, if own is .Some(_) { own } else { amount })
+            if own is .Some(_) { child.share = if child.within is .Some(within) && share is .Some(above) { .Some(within * above) } else { child.within } } else { child.share = share_in(a, if base is .Some(_) { base } else { amount }) }
+        }
+    }
+}
+
+/// Adds to names that are the same what tells them apart, as little as is needed.
+priv fn distinguish(own: Breakdown, mut parts: Vec<Shown>) {
+    let words: Vec<Vec<str>> = [if s.row is .Some(i) { own.parts[i].qualifiers.clone() } else { [] } for s in parts]
+    let most: u64 = 0
+    for i in 0..parts.len() {
+        most = std.num.max(most, words[i].len())
+        if !words[i].is_empty() { parts[i].full = "${parts[i].name} · ${std.text.join(words[i], " · ")}" }
+    }
+    for depth in 0..most {
+        let count: Map<str, u64> = Map.new()
+        for s in parts { let n = count.lookup(s.name) ?? 0; count.insert(s.name.clone(), n + 1) }
+        let clashes = [i for i in 0..parts.len() if (count.lookup(parts[i].name) ?? 0) > 1]
+        if clashes.is_empty() { return }
+        for i in clashes { if depth < words[i].len() { parts[i].name = "${parts[i].name} · ${words[i][depth]}" } }
+    }
+}
+
+/// The names on the way to what is opened. `depth`: after how many steps it is reached.
+priv struct Crumb { name: str, row: Option<u64>, depth: u64 }
+priv fn crumbs(own: Breakdown, tree: Tree, path: [Step]) -> Vec<Crumb> needs { value.missing.Met } {
+    let out: Vec<Crumb> = []
+    let parent: Option<u64> = .None
+    for depth in 0..path.len() {
+        let here = skip(own, tree, parent, .Some(path[depth].clone()))
+        for i in here.1 { out.push(Crumb { name: plain_name(own, i), row: .Some(i), depth }) }
+        match path[depth] {
+            .Part(key) => {
+                let .Some(i) = tree_place(tree, key) else { break }
+                if !tree_under(tree, here.0).to_vec().contains(i) { break }
+                out.push(Crumb { name: plain_name(own, i), row: .Some(i), depth: depth + 1 })
+                parent = .Some(i)
+            }
+            .Other { .. } => {
+                out.push(Crumb { name: OTHER.clone(), row: .None, depth: depth + 1 })
+                return out
+            }
+        }
+    }
+    if parent is .Some(_) { for i in skip(own, tree, parent, .None).1 { out.push(Crumb { name: plain_name(own, i), row: .Some(i), depth: path.len() }) } }
+    out
+}
