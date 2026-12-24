@@ -182,12 +182,17 @@ pub fn ResistanceHover.read_inputs(game_state: u64, source: engine.world.StateSo
     let controller = country_or_reserved(countries, result.controller)?
     let occupied = country_or_reserved(countries, row.country)?
     let other = "occupation hover diplomacy identity mismatch"
-    let diplomacy = hover_diplomacy(controller.pointer, other)?
-    let occupied_diplomacy = hover_diplomacy(occupied.pointer, other)?
+    let controller_at = diplomacy_of(controller.pointer)?
+    let occupied_at = diplomacy_of(occupied.pointer)?
+    let diplomacy = hover_diplomacy(controller_at, controller.pointer, other)?
+    let occupied_diplomacy = hover_diplomacy(occupied_at, occupied.pointer, other)?
     result.exile_host = hover(occupied_diplomacy, EXILE_HOST)?
     result.legitimacy = hover(occupied_diplomacy, LEGITIMACY)?
     let host_diplomacy: u64 = 0
-    if result.exile_host > 0 { host_diplomacy = hover_diplomacy(country_or_reserved(countries, result.exile_host.to_u32())?.pointer, "occupation exile host diplomacy identity mismatch")?.address }
+    if result.exile_host > 0 {
+        let host = country_or_reserved(countries, result.exile_host.to_u32())?.pointer
+        host_diplomacy = hover_diplomacy(diplomacy_of(host)?, host, "occupation exile host diplomacy identity mismatch")?.address
+    }
     result.flow = hover(own, RESISTANCE_FLOW)?
     result.gain_ratio = hover(own, RESISTANCE_GAIN_RATIO)?
     if result.flow > 0 {
@@ -215,9 +220,11 @@ pub fn ResistanceHover.read_inputs(game_state: u64, source: engine.world.StateSo
     result
 }
 
-/// The diplomacy of the country at `country`, which must name that country as its own.
-priv fn hover_diplomacy(country: u64, other: str) -> engine.memory.Object<engine.parts.DiplomacyStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let diplomacy = object<engine.parts.DiplomacyStatus>(hover(object<engine.country.Country>(country), engine.country.Country.DIPLOMACY_STATUS)?)
+/// Where the diplomacy of the country at `country` lies.
+priv fn diplomacy_of(country: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { hover(object<engine.country.Country>(country), engine.country.Country.DIPLOMACY_STATUS)? }
+/// The diplomacy at an address, which must name the country at `country` as its own.
+priv fn hover_diplomacy(address: u64, country: u64, other: str) -> engine.memory.Object<engine.parts.DiplomacyStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = object<engine.parts.DiplomacyStatus>(address)
     if engine.memory.read<u64>(diplomacy.address) != .Some(site(engine.parts.DiplomacyStatus.VTABLE_RVA, other)?) { return refused(other)? }
     if hover(diplomacy, engine.parts.DiplomacyStatus.COUNTRY)? != country { return refused(other)? }
     diplomacy

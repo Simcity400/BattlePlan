@@ -6,7 +6,8 @@ over a recorded run of the game, over the same memory with changed and missing w
     python blood/apps/parity/E13/compare.py OUT GAME_FILE TRACE CAPTURES --rust DIR/research.exe [--seeds N] [--rate N] [--games N] [--ship]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
-its hours are compared. OUT gets both sides' answers. `--built PROGRAM` is the Blood side when it is built already, `--ship`
+its hours are compared. OUT gets both sides' answers. A rate of 0 aims, in made games only: each seed changes a few words that only some of the readers
+take, a different step of theirs each time, so that also the fields that are seldom read are found missing or wrong. `--built PROGRAM` is the Blood side when it is built already, `--ship`
 builds it as it is shipped, `--only rust|blood` runs one side.
 """
 import argparse

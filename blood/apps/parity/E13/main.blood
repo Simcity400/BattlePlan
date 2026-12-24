@@ -1,5 +1,6 @@
 /// usage: parity_e13 GAME_FILE TRACE CAPTURES SEEDS RATE OUT GAMES
-/// `research.rs` says what is written. The reads that its side could not do lie in `holes.rust` beside OUT. With GAMES, only the
+/// `research.rs` says what is written. A RATE of 0 changes in each seed the words that its line in `aims.N` beside OUT names, which
+/// `aimed.rs` has chosen. The reads that its side could not do lie in `holes.rust` beside OUT. With GAMES, only the
 /// last capture counts, once for each file `edits.N` beside OUT, which `made.rs` has made: it changes that capture's memory.
 namespace parity_e13
 
@@ -55,6 +56,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks 
     let words = exe.sites.FixedWords.Unknown
     let out = ""
     let done: u64 = 0
+    let unaimed: Vec<u64> = []
     provide { engine.trace.Replayed(move trace) } {
         while done < captures {
             let next = engine.trace.Replay.next() catch {
@@ -69,7 +71,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks 
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
             if games == 0 {
                 out.push("hour ${step.hour}\n")
-                provide { Damaged(0, rate, holes[done]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { push_hour(state, mut out) }
+                provide { Damaged(0, rate, unaimed, holes[done]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { push_hour(state, mut out) }
             }
             done += 1
             if done < captures { continue }
@@ -81,18 +83,39 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks 
             }
             for game in 1..=games {
                 let edits = Edits.parse(read_file(std.path.join(beside, "edits.$game"))?.into_str() ?? "")
+                let aims = if rate == 0 { aims_of(read_file(std.path.join(beside, "aims.$game"))?) } else { [] }
                 for seed in 0..=seeds {
                     out.push("seed ${game * 1_000 + seed}\n")
-                    provide { Edited(edits) } { provide { Damaged(seed, rate, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { push_hour(state, mut out) } }
+                    let own = if rate == 0 && seed != 0 { aims[seed - 1].clone() } else { [] }
+                    provide { Edited(edits) } { provide { Damaged(seed, rate, own, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { push_hour(state, mut out) } }
                 }
             }
             if games != 0 { continue }
             for seed in 1..=seeds {
                 out.push("seed $seed\n")
-                provide { Damaged(seed, rate, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { push_hour(state, mut out) }
+                provide { Damaged(seed, rate, unaimed, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { push_hour(state, mut out) }
             }
         }
     }
     write_all(args[5], out)?
+}
+/// The words that each seed changes: a line for each.
+priv fn aims_of(text: [u8]) -> Vec<Vec<u64>> {
+    let all: Vec<Vec<u64>> = []
+    let words: Vec<u64> = []
+    let number: Option<u64> = .None
+    for letter in text {
+        if letter >= 0x30 {
+            number = .Some((number ?? 0) * 10 + (letter - 0x30).to_u64())
+            continue
+        }
+        if number is .Some(word) { words.push(word) }
+        number = .None
+        if letter == 0x0a {
+            all.push(words.clone())
+            words.clear()
+        }
+    }
+    all
 }
 priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }
