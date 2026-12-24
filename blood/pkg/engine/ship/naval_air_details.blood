@@ -43,7 +43,7 @@ priv const PLANE_DURATION: engine.memory.Field<engine.army.FexAir, i32> = engine
 priv const PLANE_NAVAL_HITS: u64 = 0x100
 priv const PLANE_AIR_HITS: [u64; 2] = [0x118, 0x130]
 priv const PLANE_LENGTH: u64 = 0x148
-priv const SUBUNIT_NUMBER: engine.memory.Moved<engine.army.SubUnitDefinition, u32> = engine.memory.Moved { original: engine.army.SubUnitDefinition.DATABASE_INDEX.offset }
+priv const SUBUNIT_NUMBER: engine.memory.Moved<engine.army.SubUnitDefinition, u32> = engine.memory.Moved { original: engine.army.SubUnitDefinition.DATABASE_INDEX.original }
 /// The kind of a wing that is gone.
 priv const NO_WING: u32 = 0xffff_ffff
 

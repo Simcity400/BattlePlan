@@ -2,20 +2,20 @@
 namespace parity_e5
 
 /// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
-trait ShipCells { fn ship_cells(value: Self, mut out: str) }
-impl ShipCells for u8 { fn ship_cells(value: u8, mut out: str) { out.push(" $value") } }
-impl ShipCells for u16 { fn ship_cells(value: u16, mut out: str) { out.push(" $value") } }
-impl ShipCells for i16 { fn ship_cells(value: i16, mut out: str) { out.push(" $value") } }
-impl ShipCells for u32 { fn ship_cells(value: u32, mut out: str) { out.push(" $value") } }
-impl ShipCells for i32 { fn ship_cells(value: i32, mut out: str) { out.push(" $value") } }
-impl ShipCells for u64 { fn ship_cells(value: u64, mut out: str) { out.push(" $value") } }
-impl ShipCells for i64 { fn ship_cells(value: i64, mut out: str) { out.push(" $value") } }
-impl ShipCells for bool { fn ship_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
-impl<T: ShipCells> ShipCells for Option<T> { fn ship_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.ship_cells(mut out) } else { out.push(" -") } } }
-impl<T: ShipCells> ShipCells for Result<T, engine.memory.Refused> {
-    fn ship_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+trait E5Cells { fn e5_cells(value: Self, mut out: str) }
+impl E5Cells for u8 { fn e5_cells(value: u8, mut out: str) { out.push(" $value") } }
+impl E5Cells for u16 { fn e5_cells(value: u16, mut out: str) { out.push(" $value") } }
+impl E5Cells for i16 { fn e5_cells(value: i16, mut out: str) { out.push(" $value") } }
+impl E5Cells for u32 { fn e5_cells(value: u32, mut out: str) { out.push(" $value") } }
+impl E5Cells for i32 { fn e5_cells(value: i32, mut out: str) { out.push(" $value") } }
+impl E5Cells for u64 { fn e5_cells(value: u64, mut out: str) { out.push(" $value") } }
+impl E5Cells for i64 { fn e5_cells(value: i64, mut out: str) { out.push(" $value") } }
+impl E5Cells for bool { fn e5_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+impl<T: E5Cells> E5Cells for Option<T> { fn e5_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e5_cells(mut out) } else { out.push(" -") } } }
+impl<T: E5Cells> E5Cells for Result<T, engine.memory.Refused> {
+    fn e5_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
         match value {
-            .Ok(inner) => inner.ship_cells(mut out)
+            .Ok(inner) => inner.e5_cells(mut out)
             .Err(refused) => {
                 out.push(" !")
                 out.push(refused.why)
@@ -23,29 +23,29 @@ impl<T: ShipCells> ShipCells for Result<T, engine.memory.Refused> {
         }
     }
 }
-impl<A: ShipCells, B: ShipCells> ShipCells for (A, B) {
-    fn ship_cells(value: (A, B), mut out: str) {
-        value.0.ship_cells(mut out)
-        value.1.ship_cells(mut out)
+impl<A: E5Cells, B: E5Cells> E5Cells for (A, B) {
+    fn e5_cells(value: (A, B), mut out: str) {
+        value.0.e5_cells(mut out)
+        value.1.e5_cells(mut out)
     }
 }
-impl<A: ShipCells, B: ShipCells, C: ShipCells> ShipCells for (A, B, C) {
-    fn ship_cells(value: (A, B, C), mut out: str) {
-        value.0.ship_cells(mut out)
-        value.1.ship_cells(mut out)
-        value.2.ship_cells(mut out)
+impl<A: E5Cells, B: E5Cells, C: E5Cells> E5Cells for (A, B, C) {
+    fn e5_cells(value: (A, B, C), mut out: str) {
+        value.0.e5_cells(mut out)
+        value.1.e5_cells(mut out)
+        value.2.e5_cells(mut out)
     }
 }
-impl ShipCells for engine.memory.List { fn ship_cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
-impl ShipCells for engine.memory.Country { fn ship_cells(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
-impl ShipCells for engine.memory.ModifierValue {
-    fn ship_cells(value: engine.memory.ModifierValue, mut out: str) {
-        value.raw.ship_cells(mut out)
-        value.present.ship_cells(mut out)
+impl E5Cells for engine.memory.List { fn e5_cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E5Cells for engine.memory.Country { fn e5_cells(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl E5Cells for engine.memory.ModifierValue {
+    fn e5_cells(value: engine.memory.ModifierValue, mut out: str) {
+        value.raw.e5_cells(mut out)
+        value.present.e5_cells(mut out)
     }
 }
-impl ShipCells for engine.memory.Outcome {
-    fn ship_cells(value: engine.memory.Outcome, mut out: str) {
+impl E5Cells for engine.memory.Outcome {
+    fn e5_cells(value: engine.memory.Outcome, mut out: str) {
         match value {
             .Rows(rows) => out.push(" $rows")
             .Partial { rows, unread } => out.push(" $rows without $unread")
@@ -56,29 +56,29 @@ impl ShipCells for engine.memory.Outcome {
         }
     }
 }
-impl ShipCells for engine.ship.NavalCombatSummaryInputsModifier { fn ship_cells(value: engine.ship.NavalCombatSummaryInputsModifier, mut out: str) { out.push(" ${value.raw} ${value.present}") } }
-impl ShipCells for engine.ship.NavalAirEfficiencyInputsModifier { fn ship_cells(value: engine.ship.NavalAirEfficiencyInputsModifier, mut out: str) { out.push(" ${value.raw} ${value.present}") } }
-impl ShipCells for engine.ship.SkillDefinition {
-    fn ship_cells(value: engine.ship.SkillDefinition, mut out: str) { out.push(" ${value.present} ${value.valid} ${value.level} ${value.required_experience} ${value.category}") }
+impl E5Cells for engine.ship.NavalCombatSummaryInputsModifier { fn e5_cells(value: engine.ship.NavalCombatSummaryInputsModifier, mut out: str) { out.push(" ${value.raw} ${value.present}") } }
+impl E5Cells for engine.ship.NavalAirEfficiencyInputsModifier { fn e5_cells(value: engine.ship.NavalAirEfficiencyInputsModifier, mut out: str) { out.push(" ${value.raw} ${value.present}") } }
+impl E5Cells for engine.ship.SkillDefinition {
+    fn e5_cells(value: engine.ship.SkillDefinition, mut out: str) { out.push(" ${value.present} ${value.valid} ${value.level} ${value.required_experience} ${value.category}") }
 }
-impl ShipCells for engine.ship.TaskForceFields {
-    fn ship_cells(value: engine.ship.TaskForceFields, mut out: str) {
+impl E5Cells for engine.ship.TaskForceFields {
+    fn e5_cells(value: engine.ship.TaskForceFields, mut out: str) {
         out.push(" ${value.pointer} ${value.vtable} ${value.handle} ${value.roster_owner} ${value.location} ${value.fleet} ${value.mine_exposure} ${value.modifiers}")
-        value.influences_count.ship_cells(mut out)
+        value.influences_count.e5_cells(mut out)
     }
 }
-impl ShipCells for engine.ship.HullVariantInputs {
-    fn ship_cells(value: engine.ship.HullVariantInputs, mut out: str) {
-        value.definition_index.ship_cells(mut out)
-        value.module_count.ship_cells(mut out)
-        value.upgrade_level_sum.ship_cells(mut out)
-        value.module_priority_sum.ship_cells(mut out)
-        value.version.ship_cells(mut out)
-        value.organisation_marker.ship_cells(mut out)
+impl E5Cells for engine.ship.HullVariantInputs {
+    fn e5_cells(value: engine.ship.HullVariantInputs, mut out: str) {
+        value.definition_index.e5_cells(mut out)
+        value.module_count.e5_cells(mut out)
+        value.upgrade_level_sum.e5_cells(mut out)
+        value.module_priority_sum.e5_cells(mut out)
+        value.version.e5_cells(mut out)
+        value.organisation_marker.e5_cells(mut out)
     }
 }
-impl ShipCells for engine.army.UnitSupplyInputsFailure {
-    fn ship_cells(value: engine.army.UnitSupplyInputsFailure, mut out: str) {
+impl E5Cells for engine.army.UnitSupplyInputsFailure {
+    fn e5_cells(value: engine.army.UnitSupplyInputsFailure, mut out: str) {
         out.push(match value {
             .Unreadable => " unreadable"
             .InvalidOrigins => " invalid"
@@ -86,40 +86,40 @@ impl ShipCells for engine.army.UnitSupplyInputsFailure {
         })
     }
 }
-impl ShipCells for engine.army.UnitSupplyInputs {
-    fn ship_cells(value: engine.army.UnitSupplyInputs, mut out: str) {
+impl E5Cells for engine.army.UnitSupplyInputs {
+    fn e5_cells(value: engine.army.UnitSupplyInputs, mut out: str) {
         out.push(" ${value.asked} ${value.received} ${value.from_state} ${value.air_drops} ${value.disruption}")
         for demand in [value.division_demand, value.airplane_demand, value.ship_demand] { out.push(" ${demand.count} ${demand.value}") }
         match value.origins_len {
-            .Ok(count) => count.ship_cells(mut out)
-            .Err(failure) => failure.ship_cells(mut out)
+            .Ok(count) => count.e5_cells(mut out)
+            .Err(failure) => failure.e5_cells(mut out)
         }
     }
 }
-impl ShipCells for engine.ship.FreshEtaInputs {
-    fn ship_cells(value: engine.ship.FreshEtaInputs, mut out: str) {
-        value.sample_hour.ship_cells(mut out)
-        value.base_speed.ship_cells(mut out)
-        value.speed_modifier.ship_cells(mut out)
-        value.terrain_class.ship_cells(mut out)
-        value.modified_range.ship_cells(mut out)
-        value.exiled.ship_cells(mut out)
-        value.strategic_redeployment.ship_cells(mut out)
+impl E5Cells for engine.ship.FreshEtaInputs {
+    fn e5_cells(value: engine.ship.FreshEtaInputs, mut out: str) {
+        value.sample_hour.e5_cells(mut out)
+        value.base_speed.e5_cells(mut out)
+        value.speed_modifier.e5_cells(mut out)
+        value.terrain_class.e5_cells(mut out)
+        value.modified_range.e5_cells(mut out)
+        value.exiled.e5_cells(mut out)
+        value.strategic_redeployment.e5_cells(mut out)
     }
 }
 
-fn all<T: ShipCells>(mut out: str, values: [T]) { for value in values { value.ship_cells(mut out) } }
+fn all<T: E5Cells>(mut out: str, values: [T]) { for value in values { value.e5_cells(mut out) } }
 
 /// A line of one value.
-fn say<T: ShipCells>(mut out: str, tag: str, value: T) {
+fn say<T: E5Cells>(mut out: str, tag: str, value: T) {
     out.push(tag)
-    value.ship_cells(mut out)
+    value.e5_cells(mut out)
     out.push("\n")
 }
-fn say_two<A: ShipCells, B: ShipCells>(mut out: str, tag: str, one: A, two: B) {
+fn say_two<A: E5Cells, B: E5Cells>(mut out: str, tag: str, one: A, two: B) {
     out.push(tag)
-    one.ship_cells(mut out)
-    two.ship_cells(mut out)
+    one.e5_cells(mut out)
+    two.e5_cells(mut out)
     out.push("\n")
 }
 
