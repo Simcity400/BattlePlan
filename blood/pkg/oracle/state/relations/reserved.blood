@@ -89,7 +89,7 @@ fn compare_reserved_intel(captured: oracle.Captured, save: content.save.Save, mu
     for emission in emissions.view_of() { if emission.identity.actual == .Reserved { saved_zero += 1 } }
     report.equal({ => "reserved country intel actual0 country emission count" }, expected_zero, saved_zero)
     for ordinal in 0..std.num.min(places.len(), emissions.len()) { compare_emission(places[ordinal], ordinal, emissions[ordinal], naming.tag, actual, save, mut report) }
-    let _ = report.attempt("reserved country intel positive emission joins") { mut report => try compare_positive(captured, places, emissions, naming.tag, mut report) }
+    let _ = report.attempt("reserved country intel positive emission joins") { mut report => try compare_positive(captured, places, emissions.view_of(), naming.tag, mut report) }
     if expected_zero == 0 {
         report.limitation(
             "the game state save writer skips only physical slot0 and writes every other pointer; this authenticated physical array has no actual Country0 occurrence after slot0, so its admitted intel vector count and all four lanes have no country-save counterpart and require a matched same-hour native witness",
