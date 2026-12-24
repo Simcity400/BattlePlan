@@ -382,17 +382,8 @@ static void files() {
     std::string status = r.status();
     check(has(status, "{\"state\":\"recording\",\"session\":") && has(status, "\"build\":{\"recognised\":true,\"warning\":null,\"withheld\":[]}") && has(status, "\"sample_boundary\":\"after_hourly_update\"") && has(status, "\"worker_panic\":null"), "the status has the fields of the Rust collector");
     for (int i = 0; i < 30; i++) { play_hour(); r.settle(); }
-    Sleep(1200);
-    status = r.status();
-    bool counts = has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"kind\":\"detour\",\"calls\":30,\"escaped\":0,");
-    if (!counts) {
-        size_t hours = status.find("\"hours\":"), calls = status.find("\"hourly\":");
-        printf("INFO the status says %s and %s\n", hours == std::string::npos ? "no hours" : status.substr(hours, 60).c_str(), calls == std::string::npos ? "no calls" : status.substr(calls, 60).c_str());
-        Sleep(3000);
-        status = r.status(), hours = status.find("\"hours\":");
-        printf("INFO three seconds later it says %s\n", hours == std::string::npos ? "no hours" : status.substr(hours, 60).c_str());
-    }
-    check(counts, "it counts the hours in the recording, and the calls of each family");
+    wait_until([&] { status = r.status(); return has(status, "\"hours\":30,"); }, 10000);
+    check(has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"kind\":\"detour\",\"calls\":30,\"escaped\":0,"), "it counts the hours in the recording, and the calls of each family");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     std::string progress = r.file(L"progress");
