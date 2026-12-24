@@ -30,7 +30,19 @@ pub shareable service Content {
     /// The hour at which a new game starts.
     fn first_hour() -> Option<i32>
     fn define(group: str, name: str) -> Result<i32, str>
+    fn idea(token: str) -> Result<Option<Idea>, str>
+    /// The category of ideas that a slot belongs to.
+    fn idea_category(slot: str) -> Result<Option<str>, str>
+    fn decision(token: str) -> Result<Option<Decision>, str>
+    /// An effect of one of the game's own modifiers, in hundred thousandths.
+    fn static_modifier(name: str, effect: str) -> Result<i64, str>
 }
+/// An idea of the game's files: the key of its name if it has one of its own, whether it is a law, and where it stands.
+@derive(Eq)
+pub struct Idea { pub name_key: Option<str>, pub law: bool, pub slot: str }
+/// A decision: its category, and whether a state can stand in its title.
+@derive(Eq)
+pub struct Decision { pub category: str, pub state_in_title: bool }
 
 @derive(Eq)
 pub enum Picture { Sprite(str), Path(str) }

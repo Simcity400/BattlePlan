@@ -207,11 +207,11 @@ test "a count that could not be told in the hour of the join is taken from the l
         let opened = Campaign.open("made.battleplan", [], mut unpacker)?
         defer opened.close()
         let lines = facts.all.Dataset.ProductionLines
-        let before = lines.begins(0, false)
+        let before = lines.begins(3, 0, false, [])
         // The recording has none of the tables, so nothing is counted at any hour, and the directory says where to look.
         for parent in [with_tables(90, 60), directory(0, 0, 90)] {
             let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
-            assert opened.handed_on(lines, over, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
+            assert opened.handed_on(lines, over, 4, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
             let hours: Vec<i32> = [held.0.hour for held in leaving.read]
             assert hours == (if parent.tables.is_empty() { [90] } else { [90, 60] })
         }
@@ -221,7 +221,7 @@ test "a count that could not be told in the hour of the join is taken from the l
         made.joins[0] = record.hour.Join { hour: run.first + 1, parent: run.run, child: run.run, carried: true, rereads: false }
         opened.lines = [made.clone()]
         for lost in [false, true] {
-            opened.entries.push(lines.begins(0, lost))
+            opened.entries.push(lines.begins(3, 0, lost, []))
             opened.places.insert(EntryKey { line: made.id, stretch: 0, dataset: lines }, opened.entries.len() - 1)
             let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
             assert opened.entry_made(0, 1, lines, mut leaving)?.lost == lost
@@ -352,14 +352,14 @@ test "a count is taken over from the last hour in which its own table is whole, 
         let opened = opened_with(facts.kit.PRODUCTION_LINE_OUTPUT.field("units"), mut unpacker)?
         defer opened.close()
         let lines = facts.all.Dataset.ProductionLines
-        let nothing = lines.begins(0, false).brought
+        let nothing = lines.begins(3, 0, false, []).brought
         // The table is not there from hour 7,000 to 7,009, and the first hour of the new run is not whole either. In no hour of the run is any other that the lines need. The parent
         // went on to 10,050 before the save of the last hour was loaded; its parts are damaged the second time.
         for (hour, last, is_damaged, hours, said) in [(7_005i32, 7_005i32, false, [7_005i32, 6_999], "7 hours"), (10_000, 10_050, true, [10_000, 9_999], "2 hours")] {
             if is_damaged { write_over(damaged(opened, facts.kit.PRODUCTION_LINE_OUTPUT.id, file))? }
             let over = facts.kit.Handover { at: record.file.RunHour { run: 1, hour }, from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last, first: hour + 1, handed: hour }) }
             let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
-            let brought = opened.handed_on(lines, over, opened.recording.runs[0].directory, nothing, mut leaving)?
+            let brought = opened.handed_on(lines, over, 4, opened.recording.runs[0].directory, nothing, mut leaving)?
             assert [held.0.hour for held in leaving.read] == hours.to_vec() && leaving.unsure.is_empty() == !is_damaged
             assert brought is .Some(.Lines(totals)) && totals.view().not_counted() is .Some(why) && why.starts_with(said)
         }

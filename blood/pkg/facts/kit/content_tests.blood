@@ -16,4 +16,9 @@ pub layer Plain(months: Result<i32, str>): Content {
     fn declares_sprite(name: str) -> Result<bool, str> { let _ = name; .Ok(false) }
     fn first_hour() -> Option<i32> { .None }
     fn define(group: str, name: str) -> Result<i32, str> { let _ = group.len() + name.len(); months.clone() }
+    /// A law when its name says so.
+    fn idea(token: str) -> Result<Option<Idea>, str> { if token.starts_with("no_") { .Ok(.None) } else { .Ok(.Some(Idea { name_key: .None, law: token.starts_with("law_"), slot: "slot_$token" })) } }
+    fn idea_category(slot: str) -> Result<Option<str>, str> { if slot.starts_with("slot_") { .Ok(.Some("group_$slot")) } else { .Ok(.None) } }
+    fn decision(token: str) -> Result<Option<Decision>, str> { if token.starts_with("no_") { .Ok(.None) } else { .Ok(.Some(Decision { category: "of_$token", state_in_title: false })) } }
+    fn static_modifier(name: str, effect: str) -> Result<i64, str> { let _ = name.len() + effect.len(); .Ok(100_000) }
 }

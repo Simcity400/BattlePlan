@@ -1,0 +1,585 @@
+/// The finding behind the spending of political and command power: what every country was charged for, when, and what nobody could tell.
+///
+/// Everything here is what the recorder wrote. What an item is called, under which heading it stands and which part of a daily cost a
+/// running focus takes is the game's content, and is asked when somebody looks (`spending.blood`).
+namespace facts.politics
+
+/// What a country pays for, by the number it has among its items in a run. Its names are those of `hour`, in which it was charged first.
+@derive(Eq, record.rows.Value)
+pub struct FoundItem {
+    pub payer: u32
+    pub currency: u8
+    pub hour: i32
+    /// 0: as the recorder has it. 1: it is not among the items. 2: the items could not be told, and `token` says why.
+    pub state: u8
+    pub kind: u8
+    pub cause: u16
+    pub component: Option<u32>
+    pub charged: bool
+    /// The game's word for it: 0 there is none, 1 `token` is it, 2 `token` says why it is not known. A place in `texts`.
+    pub worded: u8
+    pub token: u32
+    pub item_token: Option<u32>
+    /// The advisor's seat, a place in `texts`.
+    pub seat: Option<u32>
+    pub character: Option<u32>
+    pub object_kind: u8
+    pub object: Option<u64>
+    pub target: Option<u32>
+}
+/// The same charge on days that follow each other, or once. `lag`: how many hours before it the day began that it is for.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCharge { pub item: u32, pub first: i32, pub days: u32, pub amount: i64, pub flags: u8, pub lag: i32 }
+/// The amount was recorded; some of it was not; payments may be missing.
+pub const KNOWN: u8 = 1
+pub const UNKNOWN: u8 = 2
+pub const UNCOVERED: u8 = 4
+/// Power gained and lost at the cap, the same on days that follow each other.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundGain { pub payer: u32, pub currency: u8, pub first: i32, pub days: u32, pub gained: Option<i64>, pub capped: Option<i64>, pub exact: bool }
+/// From an hour on: 0 nobody knows of the country, 1 its spending is recorded whole, 2 it is not, 3 not all of it is read yet. `why` a place
+/// in `texts`. 4: in this hour something was charged while it was not recorded whole.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCover { pub payer: u32, pub currency: u8, pub hour: i32, pub state: u8, pub why: u32 }
+/// Hours in which one of the tables could not be told, and why: for the coverage, for what was charged, and for what was gained.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundDark { pub first: i32, pub last: i32, pub coverage: Option<u32>, pub charges: Option<u32>, pub gains: Option<u32> }
+/// A focus that was picked, or one whose price came back (`item` is `REFUND`, `focus` its word). In the order in which they happened.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundFocus { pub payer: u32, pub hour: i32, pub sequence: i64, pub item: u32, pub focus: u32, pub amount: i64, pub flags: u8 }
+pub const REFUND: u32 = std.u32.MAX
+/// A focus was running when these days began, from the first to the last.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundRunning { pub payer: u32, pub first: i32, pub last: i32 }
+
+/// Lists of one country stand together: by payer, currency and hour. `charges`: by item and hour.
+@derive(Eq, record.rows.Value)
+pub struct Spending {
+    pub items: Vec<FoundItem>
+    pub charges: Vec<FoundCharge>
+    pub gains: Vec<FoundGain>
+    pub covers: Vec<FoundCover>
+    pub dark: Vec<FoundDark>
+    pub focuses: Vec<FoundFocus>
+    pub running: Vec<FoundRunning>
+    /// Every country that was charged or gained something in the run and that the coverage does not name in that hour.
+    pub strays: Vec<FoundStray>
+    pub texts: Vec<Vec<u8>>
+}
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundStray { pub hour: i32, pub payer: u32, pub currency: u8 }
+
+impl facts.sweep.Lasting for Spending {
+    fn name() -> str { "power-spending" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Spending, first: i32, through: i32) -> bool {
+        let (items, texts) = (found.items.len(), found.texts.len())
+        found.items.all({ item => (item.hour >= first && item.hour <= through) && is_text(item.token, texts) && (item.seat is .None || is_text(item.seat ?? 0, texts)) })
+            && found.charges.all({ one => one.item.to_u64() < items && (one.first >= first && one.first <= through) && one.days > 0 && last_day(one.first, one.days) <= through.to_i64() })
+            && found.gains.all({ one => (one.first >= first && one.first <= through) && one.days > 0 && last_day(one.first, one.days) <= through.to_i64() })
+            && found.covers.all({ one => (one.hour >= first && one.hour <= through) && is_text(one.why, texts) })
+            && found.dark.all({ one => (one.first >= first && one.first <= through) && one.last >= one.first && one.last <= through && are_texts([one.coverage, one.charges, one.gains], texts) })
+            && found.focuses.all({ one => (one.hour >= first && one.hour <= through) && is_text(one.focus, texts) && (one.item == REFUND || one.item.to_u64() < items) })
+            && found.running.all({ one => one.last >= one.first }) && is_in_order(found)
+    }
+}
+priv fn last_day(first: i32, days: u32) -> i64 { first.to_i64() + (days.to_i64() - 1) * 24 }
+priv fn is_text(place: u32, texts: u64) -> bool { place.to_u64() < texts }
+priv fn are_texts(places: [Option<u32>], texts: u64) -> bool { places.all({ place => if place is .Some(at) { is_text(at, texts) } else { true } }) }
+/// Whether each country's rows can be looked up by halving.
+priv fn is_in_order(found: Spending) -> bool {
+    for at in 1..std.num.max(found.items.len(), 1) { if (found.items[at].payer, found.items[at].currency) < (found.items[at - 1].payer, found.items[at - 1].currency) { return false } }
+    for at in 1..std.num.max(found.charges.len(), 1) { if (found.charges[at].item, found.charges[at].first) < (found.charges[at - 1].item, found.charges[at - 1].first) { return false } }
+    for at in 1..std.num.max(found.gains.len(), 1) { if (found.gains[at].payer, found.gains[at].currency, found.gains[at].first) < (found.gains[at - 1].payer, found.gains[at - 1].currency, found.gains[at - 1].first) { return false } }
+    for at in 1..std.num.max(found.covers.len(), 1) { if (found.covers[at].payer, found.covers[at].currency, found.covers[at].hour) < (found.covers[at - 1].payer, found.covers[at - 1].currency, found.covers[at - 1].hour) { return false } }
+    for at in 1..std.num.max(found.focuses.len(), 1) { if (found.focuses[at].payer, found.focuses[at].hour) < (found.focuses[at - 1].payer, found.focuses[at - 1].hour) { return false } }
+    for at in 1..std.num.max(found.running.len(), 1) { if (found.running[at].payer, found.running[at].first) < (found.running[at - 1].payer, found.running[at - 1].first) { return false } }
+    for at in 1..std.num.max(found.dark.len(), 1) { if found.dark[at].first <= found.dark[at - 1].last { return false } }
+    for at in 1..std.num.max(found.strays.len(), 1) { if found.strays[at].hour < found.strays[at - 1].hour { return false } }
+    true
+}
+
+const POLITICAL: facts.kit.Field = facts.kit.POWER_SPEND_COVERAGE.field("political")
+const COMMAND: facts.kit.Field = facts.kit.POWER_SPEND_COVERAGE.field("command")
+const COVER_REASON: facts.kit.Field = facts.kit.POWER_SPEND_COVERAGE.field("reason")
+const COVER_INPUT: facts.kit.Field = facts.kit.POWER_SPEND_COVERAGE.field("input_reason")
+/// What the coverage says of a country at an hour, for an answer too.
+pub const COVER_READS: [facts.kit.Field; 4] = [POLITICAL, COMMAND, COVER_REASON, COVER_INPUT]
+priv const PAID_ORDINAL: facts.kit.Field = facts.kit.POWER_SPEND_PAYMENTS.field("ordinal")
+priv const PAID: facts.kit.Field = facts.kit.POWER_SPEND_PAYMENTS.field("known")
+priv const PAYMENTS: facts.kit.Field = facts.kit.POWER_SPEND_PAYMENTS.field("payments")
+priv const PAID_UNKNOWN: facts.kit.Field = facts.kit.POWER_SPEND_PAYMENTS.field("unknown")
+priv const PAID_UNCOVERED: facts.kit.Field = facts.kit.POWER_SPEND_PAYMENTS.field("uncovered")
+priv const PAID_SEQUENCE: facts.kit.Field = facts.kit.POWER_SPEND_PAYMENTS.field("latest_sequence")
+priv const DAY_ORDINAL: facts.kit.Field = facts.kit.POWER_SPEND_DAYS.field("ordinal")
+priv const DAY: facts.kit.Field = facts.kit.POWER_SPEND_DAYS.field("day")
+priv const DAYS: facts.kit.Field = facts.kit.POWER_SPEND_DAYS.field("days")
+priv const DAY_PAYMENTS: facts.kit.Field = facts.kit.POWER_SPEND_DAYS.field("payments")
+priv const DAY_CHARGE: facts.kit.Field = facts.kit.POWER_SPEND_DAYS.field("charge")
+priv const DAY_UNKNOWN: facts.kit.Field = facts.kit.POWER_SPEND_DAYS.field("unknown")
+priv const DAY_UNCOVERED: facts.kit.Field = facts.kit.POWER_SPEND_DAYS.field("uncovered")
+priv const DAY_CREDITS: facts.kit.Field = facts.kit.POWER_SPEND_DAYS.field("credits")
+priv const GAINED: facts.kit.Field = facts.kit.POWER_SPEND_GAINS.field("gained")
+priv const CAPPED: facts.kit.Field = facts.kit.POWER_SPEND_GAINS.field("capped")
+priv const GAIN_DAYS: facts.kit.Field = facts.kit.POWER_SPEND_GAINS.field("days")
+priv const GAIN_UNKNOWN: facts.kit.Field = facts.kit.POWER_SPEND_GAINS.field("unknown_days")
+priv const GAIN_UNMATCHED: facts.kit.Field = facts.kit.POWER_SPEND_GAINS.field("unmatched")
+priv const ITEM_KIND: facts.kit.Field = facts.kit.POWER_ITEMS.field("kind")
+priv const ITEM_CAUSE: facts.kit.Field = facts.kit.POWER_ITEMS.field("cause")
+priv const ITEM_COMPONENT: facts.kit.Field = facts.kit.POWER_ITEMS.field("component")
+priv const ITEM_CHARGED: facts.kit.Field = facts.kit.POWER_ITEMS.field("charged")
+priv const ITEM_TOKEN: facts.kit.Field = facts.kit.POWER_ITEMS.field("item_token")
+priv const ITEM_KEY: facts.kit.Field = facts.kit.POWER_ITEMS.field("item_key")
+priv const ITEM_SEAT: facts.kit.Field = facts.kit.POWER_ITEMS.field("slot_key")
+priv const ITEM_CHARACTER: facts.kit.Field = facts.kit.POWER_ITEMS.field("character")
+priv const ITEM_OBJECT_KIND: facts.kit.Field = facts.kit.POWER_ITEMS.field("object_kind")
+priv const ITEM_OBJECT: facts.kit.Field = facts.kit.POWER_ITEMS.field("object_reference")
+priv const ITEM_TARGET: facts.kit.Field = facts.kit.POWER_ITEMS.field("target_country")
+priv const LITERAL: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+priv const LEADER_CHARACTER: facts.kit.Field = facts.kit.UNIT_LEADERS.field("character_id")
+priv const FOCUS_CURRENT: facts.kit.Field = facts.kit.FOCUS.field("current")
+priv const FOCUS_CONTINUOUS: facts.kit.Field = facts.kit.FOCUS.field("continuous")
+priv const CHANGE_CURRENCY: facts.kit.Field = facts.kit.COUNTRY_POWER_CHANGES.field("currency")
+priv const CHANGE_OPERATION: facts.kit.Field = facts.kit.COUNTRY_POWER_CHANGES.field("operation")
+priv const CHANGE_AMOUNT: facts.kit.Field = facts.kit.COUNTRY_POWER_CHANGES.field("requested_delta_raw")
+priv const CHANGE_CAUSE: facts.kit.Field = facts.kit.COUNTRY_POWER_CHANGES.field("cause")
+priv const CHANGE_IDENTITY: facts.kit.Field = facts.kit.COUNTRY_POWER_CHANGES.field("identity")
+priv const CHANGE_EPOCH: facts.kit.Field = facts.kit.COUNTRY_POWER_CHANGES.field("epoch")
+priv const SWEPT: [facts.kit.Field; 41] = [
+    POLITICAL, COMMAND, COVER_REASON, COVER_INPUT, PAID_ORDINAL, PAID, PAYMENTS, PAID_UNKNOWN, PAID_UNCOVERED, PAID_SEQUENCE
+    DAY_ORDINAL, DAY, DAYS, DAY_PAYMENTS, DAY_CHARGE, DAY_UNKNOWN, DAY_UNCOVERED, DAY_CREDITS, GAINED, CAPPED, GAIN_DAYS, GAIN_UNKNOWN, GAIN_UNMATCHED
+    ITEM_KIND, ITEM_CAUSE, ITEM_COMPONENT, ITEM_CHARGED, ITEM_TOKEN, ITEM_KEY, ITEM_SEAT, ITEM_CHARACTER, ITEM_OBJECT_KIND, ITEM_OBJECT, ITEM_TARGET, LITERAL, LEADER_CHARACTER
+    FOCUS_CURRENT, FOCUS_CONTINUOUS, CHANGE_CURRENCY, CHANGE_OPERATION, CHANGE_CAUSE
+]
+
+const NOT_KNOWN: str = "Whether all political power spending was recorded is not known"
+const NOT_WHOLE: str = "Spending was not recorded whole"
+const NOT_AMONG: str = "Its item was not among the power items read when it was charged"
+const DAY_HOURS: i32 = 24
+/// The numbers that the recorder gives causes, operations and kinds.
+const FOCUS_CAUSE: u16 = 11
+priv const FOCUS_REFUND: i64 = 12
+priv const REFUND_OPERATION: i64 = 7
+priv const LEADER_OBJECT: u8 = 1
+
+/// Whether a country had a focus running: now, when this day began and when the day before it began. Nothing where nobody can say.
+@derive(Copy, Eq)
+priv struct Watched { now: Option<bool>, today: Option<bool>, yesterday: Option<bool> }
+
+pub struct SpendingSweep {
+    found: Spending
+    /// By payer, currency and number among its items.
+    items: Map<(u32, u32), u32>
+    /// By place of an item: its last charge, one more than its place in `charges`, or 0.
+    charged_last: Vec<u32>
+    gained_last: Map<(u32, u32), u32>
+    /// By payer and currency: how it stands, and whether it was charged since then while it did not stand whole.
+    stands: Map<(u32, u32), (u8, u32)>
+    pending: Vec<(u32, u32)>
+    watched: Map<u32, Watched>
+    updated: Option<i32>
+    running_last: Map<u32, u32>
+    refunds: Map<u32, (u64, u64)>
+    /// Slots that countries hold, by the hour in which that was looked up last, and the numbers of the countries in them.
+    standing: Vec<u32>
+    ids: Map<u32, Vec<u32>>
+    is_ready: bool
+    wake: i32
+}
+pub fn SpendingSweep.new() -> SpendingSweep {
+    SpendingSweep {
+        found: Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], texts: [std.bytes.of_str("")] }
+        items: Map.new(), charged_last: [], gained_last: Map.new(), stands: Map.new(), pending: [], watched: Map.new(), updated: .None, running_last: Map.new()
+        refunds: Map.new(), standing: [], ids: Map.new(), is_ready: false, wake: std.i32.MAX
+    }
+}
+pub fn SpendingSweep.found(mut sweep: SpendingSweep) -> Spending {
+    let empty = SpendingSweep.new().found
+    let found = std.mem.replace(mut sweep.found, empty)
+    in_order(mut found)
+    found
+}
+
+/// Puts the lists in their order. Items of one country keep the order in which they were charged first.
+priv fn in_order(mut found: Spending) {
+    let order: Vec<u32> = [at.to_u32() for at in 0..found.items.len()]
+    order.sort_by_key { at => (found.items[at.to_u64()].payer, found.items[at.to_u64()].currency, at) }
+    let places: Vec<u32> = [0u32 for _ in found.items]
+    for at in 0..order.len() { places[order[at].to_u64()] = at.to_u32() }
+    found.items = [found.items[at.to_u64()].clone() for at in order]
+    for one in mut found.charges { one.item = places[one.item.to_u64()] }
+    for one in mut found.focuses { if one.item != REFUND { one.item = places[one.item.to_u64()] } }
+    found.charges.sort_by_key { one => (one.item, one.first) }
+    found.gains.sort_by_key { one => (one.payer, one.currency, one.first) }
+    found.covers.sort_by_key { one => (one.payer, one.currency, one.hour) }
+    found.focuses.sort_by_key { one => (one.payer, one.hour, one.sequence) }
+    found.running.sort_by_key { one => (one.payer, one.first) }
+}
+
+impl facts.sweep.Sweep for SpendingSweep {
+    fn reads(sweep: SpendingSweep) -> Vec<facts.kit.Field> {
+        let _ = sweep.wake
+        let fields: Vec<facts.kit.Field> = [field for field in SWEPT]
+        for field in [CHANGE_AMOUNT, CHANGE_IDENTITY, CHANGE_EPOCH] { fields.push(field) }
+        for field in facts.kit.HOLDING_READS { fields.push(field) }
+        for field in facts.kit.COUNTRY_READS { fields.push(field) }
+        fields
+    }
+    fn hour(mut sweep: SpendingSweep, mut past: facts.sweep.Past) {
+        let hour = past.hour
+        let moved = past.whole || sweep.look_at_holders(past)
+        sweep.follow_focuses(past)
+        // The next day's beginning is looked at even when nothing happens in it.
+        sweep.wake = hour.saturating_add(DAY_HOURS - game.number.rem_euclid_i32(hour, DAY_HOURS))
+        let dark = sweep.look_at_tables(past.tables)
+        if !past.at(facts.kit.POWER_SPEND_COVERAGE).complete() { sweep.is_ready = false; return }
+        let cover = past.moves(facts.kit.POWER_SPEND_COVERAGE)
+        let is_news = past.whole || moved || dark || !sweep.is_ready || cover.stood || !cover.touched.is_empty() || !cover.died.is_empty()
+        if is_news && past.at(facts.kit.POWER_SPEND_PAYMENTS).complete() && past.at(facts.kit.POWER_SPEND_DAYS).complete() { sweep.look_at_cover(past.tables) }
+        sweep.is_ready = !dark
+        sweep.take_refunds(past)
+        sweep.take_payments(past)
+        sweep.take_days(past)
+        sweep.take_gains(past)
+    }
+    fn wake(sweep: SpendingSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: SpendingSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: SpendingSweep, through: i32) {
+        let count = sweep.found.dark.len()
+        if count > 0 && sweep.found.dark[count - 1].last == std.i32.MAX { sweep.found.dark[count - 1].last = through }
+        // The day that is running when the run ends: the next one goes on with it.
+        if sweep.updated is .Some(day) { sweep.note_running(day, { state => state.today == .Some(true) }) }
+    }
+}
+
+priv fn SpendingSweep.say(mut sweep: SpendingSweep, text: str) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    if sweep.found.texts.find_index({ held => held == bytes }) is .Some(at) { return at.to_u32() }
+    sweep.found.texts.push(bytes)
+    sweep.found.texts.len().to_u32() - 1
+}
+
+/// Looks up who holds which slot when that may have changed. True when it did.
+priv fn SpendingSweep.look_at_holders(mut sweep: SpendingSweep, past: facts.sweep.Past) -> bool {
+    let tables = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING]
+    if !past.whole && !tables.any({ table => past.moved(table) || past.moves(table).stood }) { return false }
+    let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+    let standing = if holders.complete() { facts.kit.standing_slots(past.tables) } else { [] }
+    let ids: Map<u32, Vec<u32>> = Map.new()
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let (slot, id) = ((key.low >> 32).to_u32(), key.low.to_u32())
+        let own = ids.remove(slot) ?? []
+        if !own.contains(id) { own.push(id) }
+        ids.insert(slot, own)
+    }
+    let is_other = standing != sweep.standing || past.whole
+    sweep.standing = standing
+    sweep.ids = ids
+    is_other
+}
+
+/// Follows which countries have a focus running, as the app does to tell its daily cost apart.
+priv fn SpendingSweep.follow_focuses(mut sweep: SpendingSweep, past: facts.sweep.Past) {
+    let hour = past.hour
+    let is_day = game.number.rem_euclid_i32(hour, DAY_HOURS) == 0
+    if is_day && sweep.updated != .Some(hour) {
+        let follows = sweep.updated == .Some(hour - DAY_HOURS)
+        for id in ids_of(sweep.watched) {
+            let was = sweep.watched.get_cloned(id) ?? Watched { now: .None, today: .None, yesterday: .None }
+            sweep.watched.insert(id, Watched { now: was.now, today: was.now, yesterday: if follows { was.today } else { .None } })
+        }
+        sweep.updated = .Some(hour)
+        if follows { sweep.note_running(hour - DAY_HOURS, { state => state.yesterday == .Some(true) }) }
+    }
+    let focus: view facts.kit.TableAt = past.at(facts.kit.FOCUS)
+    if !focus.complete() {
+        for id in ids_of(sweep.watched) { if sweep.watched.get_cloned(id) is .Some(was) { sweep.watched.insert(id, Watched { now: .None, ..was }) } }
+        return
+    }
+    if past.whole || past.moves(facts.kit.FOCUS).stood {
+        let rows = focus.rows()
+        let there: Set<u32> = Set.new()
+        for row in rows { let _ = there.insert(focus.key(row).low.to_u32()) }
+        for id in ids_of(sweep.watched) { if !there.contains(id) && sweep.watched.get_cloned(id) is .Some(was) { sweep.watched.insert(id, Watched { now: .Some(false), ..was }) } }
+        for row in rows { sweep.watch(focus.key(row).low.to_u32(), is_running(focus, row)) }
+    } else {
+        for row in past.moves(facts.kit.FOCUS).died { sweep.watch(focus.key(row).low.to_u32(), .Some(false)) }
+        for row in past.moves(facts.kit.FOCUS).touched { sweep.watch(focus.key(row).low.to_u32(), is_running(focus, row)) }
+    }
+    if sweep.updated == .Some(hour) {
+        for id in ids_of(sweep.watched) { if sweep.watched.get_cloned(id) is .Some(was) && was.now == .Some(true) && was.today != was.now { sweep.watched.insert(id, Watched { today: was.now, ..was }) } }
+    }
+}
+priv fn ids_of(watched: Map<u32, Watched>) -> Vec<u32> { [id for id in watched.keys_view()] }
+priv fn SpendingSweep.watch(mut sweep: SpendingSweep, id: u32, now: Option<bool>) {
+    let was = sweep.watched.get_cloned(id) ?? Watched { now: .None, today: .None, yesterday: .None }
+    if was.now != now { sweep.watched.insert(id, Watched { now, ..was }) }
+}
+/// Whether a country's focus or a continuous one is running, or nothing when that was not read.
+priv fn is_running(focus: facts.kit.TableAt, row: u32) -> Option<bool> { .Some(is_there(focus, FOCUS_CURRENT, row)? || is_there(focus, FOCUS_CONTINUOUS, row)?) }
+priv fn is_there(focus: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<bool> {
+    let bytes = focus.bytes(field, row)?
+    let at: u64 = 0
+    let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if read is .Ok(held) { .Some(if held is .Some(text) { !text.is_empty() } else { false }) } else { .None }
+}
+/// Notes in which slots a focus was running when a day began.
+priv fn SpendingSweep.note_running(mut sweep: SpendingSweep, day: i32, runs: Watched -> bool) {
+    let slots: Vec<u32> = [slot for slot in sweep.ids.keys_view()]
+    for slot in slots {
+        let is_on = false
+        for id in sweep.ids.get_cloned(slot) ?? [] { if sweep.watched.get_cloned(id) is .Some(state) && runs(state) { is_on = true } }
+        if !is_on { continue }
+        if sweep.running_last.get_cloned(slot) is .Some(place) {
+            let last = sweep.found.running[place.to_u64()].last
+            if last == day { continue }
+            if last == day - DAY_HOURS { sweep.found.running[place.to_u64()].last = day; continue }
+        }
+        sweep.running_last.insert(slot, sweep.found.running.len().to_u32())
+        sweep.found.running.push(FoundRunning { payer: slot, first: day, last: day })
+    }
+}
+
+priv fn refusal_of(tables: facts.kit.Tables, table: facts.kit.Table) -> Option<str> { if tables.at(table).complete() { .None } else { .Some(tables.at(table).refusal().why) } }
+/// Notes which of the tables cannot be told in this hour. True when one cannot.
+priv fn SpendingSweep.look_at_tables(mut sweep: SpendingSweep, tables: facts.kit.Tables) -> bool {
+    let cover: view facts.kit.TableAt = tables.at(facts.kit.POWER_SPEND_COVERAGE)
+    let covering: Option<str> = if cover.complete() { .None } else { .Some(cover.stand.refused("Political power spending is").why) }
+    let paying = refusal_of(tables, facts.kit.POWER_SPEND_PAYMENTS)
+    let charging = if paying is .Some(_) { paying } else { refusal_of(tables, facts.kit.POWER_SPEND_DAYS) }
+    let gaining = refusal_of(tables, facts.kit.POWER_SPEND_GAINS)
+    let coverage: Option<u32> = if covering is .Some(why) { .Some(sweep.say(why)) } else { .None }
+    let charges: Option<u32> = if charging is .Some(why) { .Some(sweep.say(why)) } else { .None }
+    let gains: Option<u32> = if gaining is .Some(why) { .Some(sweep.say(why)) } else { .None }
+    let is_dark = coverage is .Some(_) || charges is .Some(_) || gains is .Some(_)
+    let count = sweep.found.dark.len()
+    let is_open = count > 0 && sweep.found.dark[count - 1].last == std.i32.MAX
+    if is_open {
+        let held = sweep.found.dark[count - 1]
+        if is_dark && held.coverage == coverage && held.charges == charges && held.gains == gains { return true }
+        sweep.found.dark[count - 1].last = tables.hour - 1
+    }
+    if is_dark { sweep.found.dark.push(FoundDark { first: tables.hour, last: std.i32.MAX, coverage, charges, gains }) }
+    is_dark
+}
+
+/// Notes for every country how its spending stands, where that is another than before.
+priv fn SpendingSweep.look_at_cover(mut sweep: SpendingSweep, tables: facts.kit.Tables) {
+    let cover: view facts.kit.TableAt = tables.at(facts.kit.POWER_SPEND_COVERAGE)
+    let slots: std.BTreeSet<u32> = std.BTreeSet.new()
+    for slot in sweep.standing { let _ = slots.insert(slot) }
+    for row in cover.rows() { let _ = slots.insert(cover.key(row).low.to_u32()) }
+    for key in sweep.stands.keys_view() { let _ = slots.insert(key.0) }
+    let all: Vec<u32> = []
+    slots.for_each { slot => all.push(slot) }
+    let pending = std.mem.replace(mut sweep.pending, [])
+    for slot in all {
+        let row = cover.find(0, slot.to_u64())
+        for currency in 0..2u32 {
+            let (state, why): (u8, str) = if row is .Some(at) {
+                if cover.number(if currency == 0 { POLITICAL } else { COMMAND }, at) == .Some(1) { (1, "") } else {
+                    let code = cover.number(COVER_REASON, at)
+                    (if code == .Some(record.tables.derived.PowerSpendCoverageRow.BACKLOG.to_i64()) { 3 } else { 2 }, reason_of(code, cover.bytes(COVER_INPUT, at)))
+                }
+            } else if sweep.standing.view_of().partition_point({ held => held < slot }) < sweep.standing.len() && sweep.standing.contains(slot) { (2, NOT_KNOWN) } else { (0, "") }
+            let place = sweep.say(why)
+            let key = (slot, currency)
+            let is_again = pending.any({ one => one == key })
+            if sweep.stands.get_cloned(key) == .Some((state, place)) && !is_again { continue }
+            if state == 0 && !sweep.stands.contains(key) { continue }
+            sweep.stands.insert(key, (state, place))
+            sweep.found.covers.push(FoundCover { payer: slot, currency: currency.to_u8(), hour: tables.hour, state, why: place })
+        }
+    }
+}
+priv fn reason_of(code: Option<i64>, input: Option<[u8]>) -> str {
+    let named: str = if code is .Some(number) && number >= 0 && number.to_u64() < record.tables.derived.PowerSpendCoverageRow.REASONS.len() { record.tables.derived.PowerSpendCoverageRow.REASONS[number.to_u64()].clone() } else { "" }
+    let extra: str = if input is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+    if !named.is_empty() && !extra.is_empty() { return "$named ($extra)" }
+    if !named.is_empty() { named } else if !extra.is_empty() { extra } else { NOT_WHOLE }
+}
+/// Whether all that a country was charged is recorded in this hour. If not, that something was charged is noted.
+priv fn SpendingSweep.is_covered(mut sweep: SpendingSweep, slot: u32, currency: u32, hour: i32) -> bool {
+    let state: u8 = if sweep.stands.get_cloned((slot, currency)) is .Some(held) { held.0 } else { 0 }
+    if state == 1 { return true }
+    let why = sweep.say(NOT_KNOWN)
+    sweep.found.covers.push(FoundCover { payer: slot, currency: currency.to_u8(), hour, state: 4, why })
+    sweep.pending.push((slot, currency))
+    false
+}
+priv fn SpendingSweep.note_stray(mut sweep: SpendingSweep, tables: facts.kit.Tables, payer: u32, currency: u32) {
+    if tables.at(facts.kit.POWER_SPEND_COVERAGE).find(0, payer.to_u64()) is .Some(_) { return }
+    let stray = FoundStray { hour: tables.hour, payer, currency: currency.to_u8() }
+    if !sweep.found.strays.any({ held => held == stray }) { sweep.found.strays.push(stray) }
+}
+
+/// Who paid, in which hour and with what, by the key of a row of the three logs.
+priv fn payer_of(key: record.file.Key) -> (u32, i32, u32) { ((key.high >> 8).to_u32(), ((key.high << 24) | (key.low >> 40)).to_u32().to_i32(), ((key.low >> 32) & 0xff).to_u32()) }
+
+priv fn SpendingSweep.take_payments(mut sweep: SpendingSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.POWER_SPEND_PAYMENTS)
+    if !table.complete() { return }
+    for row in past.moves(facts.kit.POWER_SPEND_PAYMENTS).touched {
+        let (payer, hour, currency) = payer_of(table.key(row))
+        if hour != past.hour || currency > 1 || (table.number(PAYMENTS, row) ?? 0) <= 0 { continue }
+        sweep.note_stray(past.tables, payer, currency)
+        if !sweep.is_covered(payer, currency, hour) { continue }
+        let .Some(ordinal) = table.number(PAID_ORDINAL, row) else { continue }
+        let charge = table.number(PAID, row)
+        let item = sweep.item_of(past.tables, payer, currency, ordinal.to_u32())
+        let flags = flags_of(charge, (table.number(PAID_UNKNOWN, row) ?? 0) > 0, (table.number(PAID_UNCOVERED, row) ?? 0) > 0)
+        if sweep.found.items[item.to_u64()].state == 0 && sweep.found.items[item.to_u64()].cause == FOCUS_CAUSE {
+            sweep.found.focuses.push(FoundFocus { payer, hour, sequence: table.number(PAID_SEQUENCE, row) ?? 0, item, focus: 0, amount: charge ?? 0, flags: flags | (currency.to_u8() << 7) })
+        } else { sweep.charge(FoundCharge { item, first: hour, days: 1, amount: charge ?? 0, flags, lag: 0 }) }
+    }
+}
+priv fn flags_of(charge: Option<i64>, unknown: bool, uncovered: bool) -> u8 { (if charge is .Some(_) { KNOWN } else { 0 }) | (if unknown { UNKNOWN } else { 0 }) | (if uncovered { UNCOVERED } else { 0 }) }
+
+priv fn SpendingSweep.take_days(mut sweep: SpendingSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.POWER_SPEND_DAYS)
+    if !table.complete() { return }
+    for row in past.moves(facts.kit.POWER_SPEND_DAYS).touched {
+        let (payer, hour, currency) = payer_of(table.key(row))
+        if hour != past.hour || currency > 1 { continue }
+        let (days, payments, credits) = (table.number(DAYS, row) ?? 0, table.number(DAY_PAYMENTS, row) ?? 0, table.number(DAY_CREDITS, row) ?? 0)
+        if (days <= 0 && payments <= 0 && credits <= 0) || (payments <= 0 && credits > 0) { continue }
+        sweep.note_stray(past.tables, payer, currency)
+        if !sweep.is_covered(payer, currency, hour) { continue }
+        let .Some(ordinal) = table.number(DAY_ORDINAL, row) else { continue }
+        let charge = table.number(DAY_CHARGE, row)
+        let item = sweep.item_of(past.tables, payer, currency, ordinal.to_u32())
+        // Only a cost of this day or of the one before it can be told apart from what a running focus takes.
+        let day = table.small_number(DAY, row)
+        let lag: i32 = if day is .Some(began) && sweep.updated is .Some(now) && (began == now || began == now - DAY_HOURS) { hour - began } else { -1 }
+        sweep.charge(FoundCharge { item, first: hour, days: 1, amount: charge ?? 0, flags: flags_of(charge, (table.number(DAY_UNKNOWN, row) ?? 0) > 0, (table.number(DAY_UNCOVERED, row) ?? 0) > 0), lag })
+    }
+}
+/// Adds a charge, to the one of the day before if it is the same.
+priv fn SpendingSweep.charge(mut sweep: SpendingSweep, charge: FoundCharge) {
+    let last = sweep.charged_last[charge.item.to_u64()]
+    if last > 0 {
+        let held = sweep.found.charges[last.to_u64() - 1]
+        let is_next = held.first.to_i64() + held.days.to_i64() * DAY_HOURS.to_i64() == charge.first.to_i64()
+        if is_next && held.amount == charge.amount && held.flags == charge.flags && held.lag == charge.lag { sweep.found.charges[last.to_u64() - 1].days += 1; return }
+    }
+    sweep.found.charges.push(charge)
+    sweep.charged_last[charge.item.to_u64()] = sweep.found.charges.len().to_u32()
+}
+
+priv fn SpendingSweep.take_gains(mut sweep: SpendingSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.POWER_SPEND_GAINS)
+    if !table.complete() { return }
+    for row in past.moves(facts.kit.POWER_SPEND_GAINS).touched {
+        let (payer, hour, currency) = payer_of(table.key(row))
+        if hour != past.hour || currency > 1 { continue }
+        let (gained, capped) = (table.number(GAINED, row), table.number(CAPPED, row))
+        let (days, unknown, unmatched) = (table.number(GAIN_DAYS, row) ?? 0, table.number(GAIN_UNKNOWN, row) ?? 0, table.number(GAIN_UNMATCHED, row) ?? 0)
+        if days <= 0 && unknown <= 0 && unmatched <= 0 && gained == .Some(0) && capped == .Some(0) { continue }
+        sweep.note_stray(past.tables, payer, currency)
+        let gain = FoundGain { payer, currency: currency.to_u8(), first: hour, days: 1, gained, capped, exact: unknown <= 0 && unmatched <= 0 }
+        if sweep.gained_last.get_cloned((payer, currency)) is .Some(place) {
+            let held = sweep.found.gains[place.to_u64()]
+            let is_next = held.first.to_i64() + held.days.to_i64() * DAY_HOURS.to_i64() == hour.to_i64()
+            if is_next && held.gained == gained && held.capped == capped && held.exact == gain.exact { sweep.found.gains[place.to_u64()].days += 1; continue }
+        }
+        sweep.gained_last.insert((payer, currency), sweep.found.gains.len().to_u32())
+        sweep.found.gains.push(gain)
+    }
+}
+
+/// Prices of focuses that came back. They stand in the changes of the hour, some of them in more than one.
+priv fn SpendingSweep.take_refunds(mut sweep: SpendingSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_POWER_CHANGES)
+    if !table.complete() || (!past.whole && !past.moved(facts.kit.COUNTRY_POWER_CHANGES) && !past.moves(facts.kit.COUNTRY_POWER_CHANGES).stood) { return }
+    let rows = if past.whole || past.moves(facts.kit.COUNTRY_POWER_CHANGES).stood { table.rows() } else { past.moves(facts.kit.COUNTRY_POWER_CHANGES).touched.clone() }
+    for row in rows {
+        if table.number(CHANGE_CAUSE, row) != .Some(FOCUS_REFUND) || table.number(CHANGE_CURRENCY, row) != .Some(0) || table.number(CHANGE_OPERATION, row) != .Some(REFUND_OPERATION) { continue }
+        let key = table.key(row)
+        let country = key.high.to_u32()
+        let .Some(epoch) = table.number(CHANGE_EPOCH, row) else { continue }
+        let mark = (epoch.to_u64(), key.low)
+        if sweep.refunds.get_cloned(country) is .Some(seen) && !(seen < mark) { continue }
+        sweep.refunds.insert(country, mark)
+        let amount = table.number(CHANGE_AMOUNT, row) ?? 0
+        if amount <= 0 { continue }
+        let .Some(payer) = facts.kit.slot_of(past.at(facts.kit.COUNTRY_LINKS), country) else { continue }
+        if (sweep.stands.get_cloned((payer, 0)) ?? (0u8, 0u32)).0 != 1 { continue }
+        let at: u64 = 0
+        let read: Result<record.tables.domains.politics.PowerIdentity, record.Invalid> = try record.rows.Value.take(table.bytes(CHANGE_IDENTITY, row) ?? [], mut at)
+        let .Ok(identity) = read else { continue }
+        let word: Option<str> = if !identity.item_key.is_empty() { (try std.text.from_utf8_slice(identity.item_key)).ok() } else if identity.item_token is .Some(token) { (literal_of(past.tables, token)).ok() ?? .None } else { .None }
+        let .Some(focus) = word else { continue }
+        let place = sweep.say(focus)
+        sweep.found.focuses.push(FoundFocus { payer, hour: past.hour, sequence: key.low.to_i64(), item: REFUND, focus: place, amount, flags: KNOWN })
+    }
+}
+
+/// The game's word behind a number, or why it is not known.
+priv fn literal_of(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, str> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !table.complete() { return .Err(table.refusal().why) }
+    let .Some(row) = table.find(0, token.to_u64()) else { return .Ok(.None) }
+    text_in(table.bytes(LITERAL, row) ?? [])
+}
+priv fn text_in(bytes: [u8]) -> Result<Option<str>, str> {
+    if bytes.is_empty() { return .Ok(.None) }
+    let read = try std.text.from_utf8_slice(bytes)
+    if read is .Ok(text) { .Ok(.Some(text.clone())) } else { .Err("Recorded text is not valid UTF-8") }
+}
+
+/// The place of an item. It is described as it is in the hour in which it is charged first. One that cannot be found is looked for again
+/// the next time.
+priv fn SpendingSweep.item_of(mut sweep: SpendingSweep, tables: facts.kit.Tables, payer: u32, currency: u32, ordinal: u32) -> u32 {
+    if sweep.items.get_cloned((payer, ordinal)) is .Some(place) { return place }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.POWER_ITEMS)
+    let nothing = FoundItem {
+        payer, currency: currency.to_u8(), hour: tables.hour, state: 1, kind: 0, cause: 0, component: .None, charged: false, worded: 0, token: 0
+        item_token: .None, seat: .None, character: .None, object_kind: 0, object: .None, target: .None
+    }
+    if !table.complete() {
+        let why = sweep.say(table.refusal().why)
+        return sweep.unplaced(FoundItem { state: 2, token: why, ..nothing })
+    }
+    let .Some(row) = table.find(0, (payer.to_u64() << 32) | ordinal.to_u64()) else { return sweep.unplaced(nothing) }
+    let item_token: Option<u32> = if table.number(ITEM_TOKEN, row) is .Some(number) { .Some(number.to_u32()) } else { .None }
+    let object: Option<u64> = if table.number(ITEM_OBJECT, row) is .Some(number) { .Some(number.to_u64()) } else { .None }
+    let object_kind = (table.number(ITEM_OBJECT_KIND, row) ?? 0).to_u8()
+    let word: Result<Option<str>, str> = match text_in(table.bytes(ITEM_KEY, row) ?? []) {
+        .Ok(.Some(text)) => .Ok(.Some(text))
+        .Err(why) => .Err(why)
+        .Ok(.None) => if item_token is .Some(token) { literal_of(tables, token) } else { .Ok(.None) }
+    }
+    let (worded, said): (u8, str) = match word {
+        .Ok(.Some(text)) => (1, text)
+        .Ok(.None) => (0, "")
+        .Err(why) => (2, why)
+    }
+    let token = sweep.say(said)
+    let seat: Option<u32> = if text_in(table.bytes(ITEM_SEAT, row) ?? []) is .Ok(.Some(text)) { .Some(sweep.say(text)) } else { .None }
+    let character: Option<u32> = if table.number(ITEM_CHARACTER, row) is .Some(number) { .Some(number.to_u32()) } else if object_kind == LEADER_OBJECT { leader_of(tables, object) } else { .None }
+    let place = sweep.found.items.len().to_u32()
+    sweep.found.items.push(FoundItem {
+        state: 0, kind: (table.number(ITEM_KIND, row) ?? 0).to_u8(), cause: (table.number(ITEM_CAUSE, row) ?? 0).to_u16()
+        component: if table.number(ITEM_COMPONENT, row) is .Some(number) { .Some(number.to_u32()) } else { .None }
+        charged: table.number(ITEM_CHARGED, row) == .Some(1), worded, token, item_token, seat, character, object_kind, object
+        target: if table.number(ITEM_TARGET, row) is .Some(number) { .Some(number.to_u32()) } else { .None }
+        ..nothing
+    })
+    sweep.charged_last.push(0)
+    sweep.items.insert((payer, ordinal), place)
+    place
+}
+/// The place of what is charged without an item, one for each reason.
+priv fn SpendingSweep.unplaced(mut sweep: SpendingSweep, move item: FoundItem) -> u32 {
+    if sweep.found.items.find_index({ held => held.payer == item.payer && held.currency == item.currency && held.state == item.state && held.token == item.token && held.state != 0 }) is .Some(at) { return at.to_u32() }
+    sweep.found.items.push(item)
+    sweep.charged_last.push(0)
+    sweep.found.items.len().to_u32() - 1
+}
+priv fn leader_of(tables: facts.kit.Tables, object: Option<u64>) -> Option<u32> {
+    let leaders: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    if !leaders.complete() { return .None }
+    let row = leaders.find(0, object?)?
+    .Some((leaders.number(LEADER_CHARACTER, row)?).to_u32())
+}

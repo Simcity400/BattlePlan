@@ -15,6 +15,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         provide { std.tasks.PoolTasks, codec.zstd.Library } {
             match args[0] {
                 "counts" => counts(args[1], args.view_of()[2..])?
+                "log" => list_log(args[1], args[2], args[3], args[4])?
                 "findings" => list_findings(args[1])?
                 "store" => store(args[1], args[2])?
                 "same" => check_same(args[1], args[2])?
@@ -51,6 +52,29 @@ priv fn counts(path: str, tables: [str]) needs { std.sys.Stdio, record.file.Read
             for block in table.log_blocks { rows += block.rows.to_u64() }
             for block in table.amendments { let later = on.container.log_amendments(table, block, mut unpacker) catch { why => fail Failed { message: why.text() } }; amended += later.rows.len() }
             say("$name run ${run.directory.run} ${run.directory.first}..${run.directory.through}: ${table.keys} keys, $changes changes, $rows log rows in ${table.log_blocks.len()} blocks, $amended changed later, ${table.standings.len()} standings")?
+        }
+    }
+}
+
+priv fn number_of(text: str) -> i64 fails { Failed } { std.num.parse_i64(text) catch { _ => fail Failed { message: "$text is no number" } } }
+priv fn list_log(path: str, name: str, from: str, to: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let (table, first, last) = (number_of(name)?, number_of(from)?, number_of(to)?)
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    for run in on.runs {
+        let .Some(directory) = run.directory.table(.Recorded(table.to_u16())) else { continue }
+        for block in directory.log_blocks {
+            if block.last.to_i64() < first || block.first.to_i64() > last { continue }
+            let rows = on.container.log_rows(directory, block, mut unpacker) catch { why => fail Failed { message: why.text() } }
+            for row in 0..rows.keys.len() {
+                if rows.born[row].to_i64() < first || rows.born[row].to_i64() > last { continue }
+                let key = rows.keys[row]
+                let out: str = "${run.directory.run} ${rows.born[row]} payer ${(key.high >> 8).to_u32()} hour ${((key.high << 24) | (key.low >> 40)).to_u32()} currency ${(key.low >> 32) & 255} entry ${key.low & 0xffff_ffff}:"
+                for column in rows.columns { out.push(if column.state(row) == .Value { " ${column.numbers[row]}" } else { " -" }) }
+                say(out)?
+            }
         }
     }
 }

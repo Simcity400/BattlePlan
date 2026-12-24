@@ -91,6 +91,11 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
+        .PowerSpending { currency } => {
+            let .Spending(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = spending_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
+        }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
     }
     answer.held = answer.held.and(tables.held(fields))
@@ -138,6 +143,8 @@ priv fn name_rows(on: record.file.Recording, kept: record.hour.Kept, mut out: An
     let names = match out.of[place].dataset {
         .ProductionLines => facts.production.line_names(out.hours[hour], answer, rows)
         .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, rows, stack)
+        // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
+        .PowerSpending { .. } => sys.missing()
         .PoliticalPower | .Score | .Fuel => facts.kit.Names.of(0, 0)
     }
     out.of[place].book.take_in(move names, rows.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
@@ -154,6 +161,10 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
+        .PowerSpending { .. } => {
+            let holding = facts.kit.Holding.at(out.hours[hour])
+            [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
+        }
         .PoliticalPower | .Score | .Fuel => [slot_key(answer, row.to_u64()) for row in rows]
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
