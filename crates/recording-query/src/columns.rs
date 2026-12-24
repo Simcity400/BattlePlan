@@ -1,4 +1,3 @@
-
 use replay_data::{
     BranchId, Hour,
     rows::{Field, List, Opaque, TableId, TableRows},
@@ -111,6 +110,18 @@ pub fn cells_view(
     mode: CaptureMode,
     format: u16,
 ) -> io::Result<frame::TableView> {
+    cells_view_fields(id, table, status, read, mode, format, id.full_mask())
+}
+
+pub(crate) fn cells_view_fields(
+    id: TableId,
+    table: &TableView<'_>,
+    status: Status,
+    read: Option<&[u32]>,
+    mode: CaptureMode,
+    format: u16,
+    fields: u64,
+) -> io::Result<frame::TableView> {
     let mut keyed = engine_allocation::vec(0)?;
     let mut keep = |slot: u32| -> io::Result<()> {
         let key = table
@@ -126,7 +137,7 @@ pub fn cells_view(
         _ => {}
     }
     keyed.sort_unstable();
-    let rows = || cells_rows(id, table, &keyed, format);
+    let rows = || cells_rows_of(id, table, &keyed, format, fields);
     Ok(match status {
         Status::NotRecorded => frame::TableView::NotRecorded { mode },
         Status::Complete => frame::TableView::Complete(rows()?),
@@ -140,15 +151,6 @@ pub fn cells_view(
             )?,
         },
     })
-}
-
-pub(crate) fn cells_rows(
-    id: TableId,
-    table: &TableView<'_>,
-    keyed: &[(u128, u32)],
-    format: u16,
-) -> io::Result<TableRows> {
-    cells_rows_of(id, table, keyed, format, id.full_mask())
 }
 
 pub(crate) fn cells_rows_of(

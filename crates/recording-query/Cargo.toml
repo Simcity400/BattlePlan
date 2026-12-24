@@ -14,7 +14,7 @@ bench = false
 [dependencies]
 engine-allocation.workspace = true
 job-priority.workspace = true
-rayon.workspace = true
+read-threads.workspace = true
 recording-index.workspace = true
 recording-line.workspace = true
 replay-columnar.workspace = true

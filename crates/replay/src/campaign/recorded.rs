@@ -217,12 +217,12 @@ impl Recorded {
             Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
         };
         let (primary, known_saved) = if recording.revision() == revision && file.len().ok() == Some(revision.length) {
-            let primary = Reader::source_from_file(recording).map_err(|refused| refusal(refused.into()))?;
+            let primary = Reader::source_from_file(recording, threads).map_err(|refused| refusal(refused.into()))?;
             (primary, Some(newest.saved))
         } else {
             drop(recording);
             let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-            let primary = Reader::open_source(held).map_err(|refused| refusal(refused.into()))?;
+            let primary = Reader::open_source(held, threads).map_err(|refused| refusal(refused.into()))?;
             (primary, None)
         };
         let mut recorded = Self::read_in(primary, newest.campaign.clone().unwrap_or_default(), threads, newest.damaged_roots, known_saved, overlays)?;
@@ -284,7 +284,7 @@ impl Recorded {
     }
 
     pub fn from_source(file: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        let primary = Reader::open_source(file).map_err(|refused| refusal(refused.into()))?;
+        let primary = Reader::open_source(file, Threads::Global).map_err(|refused| refusal(refused.into()))?;
         Self::read_in(primary, campaign_id, Threads::Global, 0, None, |_| Vec::new())
     }
 

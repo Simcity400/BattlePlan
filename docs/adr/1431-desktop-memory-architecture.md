@@ -44,7 +44,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 
 ### 2. Bounded recording reader and compact directory
 
-- `recording::Limits::ASSIGNED` is `{ epoch_cache: 12 MiB, materialised: 6 MiB }`, per-lane `own_cap = cap.min(4 MiB)`, and `set_spare_cap(1 MiB)`.
+- `recording::Limits::ASSIGNED` is `{ epoch_cache: 12 MiB, materialised: 6 MiB }`, per-lane `own_cap = cap.min(4 MiB)`, and `set_spare_cap(1 MiB)`. The caps hold only what no page or map declares: a declared column's planes and runs stay while it is declared, and a run of changes is bounded by its epoch. A run of lists stops growing once it outweighs its plane, but always holds at least a day.
 - `recording::facts::FactSlice` streams `SESSION_FACTS` directly from the recording file or temp-backed `SpilledFact` without materialising full fact packs in RAM (`facts = 0` during idle, playback, map, and post-map).
 - `recording_format::directory::EpochParts` stores the common single-part epoch inline (`Empty | One(EpochPart) | Many(Vec<EpochPart>)`), eliminating tens of thousands of tiny `Vec` allocations during `RunDir::decode`.
 - `Reader::release_inactive_caches()` clears unkept lanes, trims the epoch/keys cache to `1 MiB`, releases deferred facts, and frees reader scratch buffers.

@@ -60,6 +60,92 @@ fn epochs_of(file: &RecordingFile, dir: &RunDir, table: usize, column: usize) ->
     entries
 }
 
+#[derive(Default)]
+struct Windowed {
+    opening: Vec<OwnedCell>,
+    within: bool,
+    skips: bool,
+    changes: Vec<(Hour, u32, OwnedCell)>,
+}
+
+impl crate::EpochSink for Windowed {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _ordinal: u32, cell: Cell<'_>) -> Result<(), Refused> {
+        self.opening.push(cell.owned());
+        Ok(())
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn opens(&self) -> bool {
+        !self.skips
+    }
+
+    fn window(&mut self) -> Result<(), Refused> {
+        self.within = true;
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: u32, cell: Cell<'_>) -> Result<(), Refused> {
+        if self.within {
+            self.changes.push((hour, ordinal, cell.owned()));
+        } else {
+            self.opening.resize(self.opening.len().max(ordinal as usize + 1), OwnedCell::Absent);
+            self.opening[ordinal as usize] = cell.owned();
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
+fn windows_agree_with_the_whole_epoch(file: &RecordingFile, entry: &EpochEntry, hours: &[Hour]) {
+    let whole = file.epoch(entry, crate::epoch::ALL_CHUNKS).expect("whole epoch");
+    let inside: Vec<Hour> = hours.iter().copied().filter(|hour| (entry.first..=entry.last).contains(hour)).collect();
+    let backwards = crate::Window { chunks: None, only: None, after: entry.first + 1, through: entry.first };
+    for refused in [file.window_into(entry, &backwards, &mut Windowed::default()), file.window_bundle_into(&[entry], &backwards, &mut [Windowed::default()]).map(drop)] {
+        assert!(refused.is_err_and(|refused| matches!(&refused, Refused::Io { detail, .. } if detail.contains("before it starts"))), "a stretch that ends before it starts");
+    }
+    for (at, &after) in inside.iter().enumerate() {
+        let column = whole.column_at(after);
+        let mut opening: Vec<OwnedCell> = (0..column.len() as u32).map(|ordinal| column.get(ordinal, &whole).owned()).collect();
+        while opening.last() == Some(&OwnedCell::Absent) {
+            opening.pop();
+        }
+        for &through in &inside[at..] {
+            let changes: Vec<(Hour, u32, OwnedCell)> = whole.slice(after, through).map(|at| whole.change(at)).map(|(hour, ordinal, cell)| (hour, ordinal, cell.owned())).collect();
+            let some = crate::RowSet::new(changes.iter().rev().map(|&(_, ordinal, _)| ordinal).filter(|ordinal| ordinal % 3 == 1).collect());
+            for only in [None, Some(&some)] {
+                let mut got = Windowed::default();
+                file.window_into(entry, &crate::Window { chunks: None, only, after, through }, &mut got).expect("window");
+                let wanted = |ordinal: u32| only.is_none_or(|only| only.contains(&ordinal));
+                let expected: Vec<_> = changes.iter().filter(|&&(_, ordinal, _)| wanted(ordinal)).cloned().collect();
+                assert_eq!(got.changes, expected, "changes after hour {after} up to {through}");
+                let mut walked = Windowed { skips: true, ..Windowed::default() };
+                file.window_into(entry, &crate::Window { chunks: None, only, after, through }, &mut walked).expect("window without its opening values");
+                assert_eq!(walked.changes, expected, "changes after hour {after} up to {through}, read without the values before them");
+                while got.opening.last() == Some(&OwnedCell::Absent) {
+                    got.opening.pop();
+                }
+                match only {
+                    None => assert_eq!(got.opening, opening, "values at hour {after}"),
+                    Some(only) => {
+                        let row = |held: &[OwnedCell], ordinal: u32| held.get(ordinal as usize).cloned().unwrap_or(OwnedCell::Absent);
+                        only.iter().for_each(|&ordinal| assert_eq!(row(&got.opening, ordinal), row(&opening, ordinal), "row {ordinal} at hour {after}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_development_build_recording_is_refused_by_name() {
     for format in [12_u32, 18, 19] {
@@ -507,6 +593,12 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
     let any_truncated = history.standings.iter().take(history.rows.len()).any(|s| matches!(s, Standing::Truncated { .. }));
     if committed.is_some() || any_truncated {
         prop_assert!(read.is_some(), "Read column must be present on open or truncated runs");
+    }
+    for column in 0..dir.tables[table].columns.len() {
+        for entry in epochs_of(&file, &dir, table, column) {
+            let middle = entry.first + (entry.last - entry.first) / 2;
+            windows_agree_with_the_whole_epoch(&file, &entry, &[entry.first, middle, entry.last]);
+        }
     }
     let staggered = table_at(&dir, STAGGERED);
     let staggered_keys = file.keys(&dir.tables[staggered]).expect("the keys read");
@@ -2673,6 +2765,7 @@ fn seek_epoch_into_matches_column_at_for_bundled_packed_and_bytes() {
         for ci in 0..dir.tables[ti].columns.len() {
             let epochs = epochs_of(&file, &dir, ti, ci);
             for entry in &epochs {
+                windows_agree_with_the_whole_epoch(&file, entry, &[0, 1, 5, 11, 16, 29, 30, 35, 47]);
                 for hour in [0, 1, 5, 11, 16, 29, 30, 35, 47] {
                     if hour < entry.first || hour > entry.last {
                         continue;
@@ -2791,6 +2884,7 @@ fn seek_epoch_into_parallel_chunks_matches_column_at() {
         for ci in 0..dir.tables[ti].columns.len() {
             let epochs = epochs_of(&file, &dir, ti, ci);
             for entry in &epochs {
+                windows_agree_with_the_whole_epoch(&file, entry, &[0, 2, 3, 4, 5]);
                 for hour in [0, 2, 3, 4, 5] {
                     if hour < entry.first || hour > entry.last {
                         continue;
@@ -2936,8 +3030,7 @@ fn seek_bundle_epochs_and_unmarked_hour_delta_and_parallel_bytes_match_column_at
                 let exp0 = crate::scan::column_at(&file, &dir, ti, 0, hour).expect("col0").expect("present");
                 let exp1 = crate::scan::column_at(&file, &dir, ti, 1, hour).expect("col1").expect("present");
                 let mut sinks = vec![Collect(Vec::new()), Collect(Vec::new())];
-                let reqs = [(a, crate::epoch::ALL_CHUNKS, hour), (b, crate::epoch::ALL_CHUNKS, hour)];
-                let handled = file.seek_bundle_epochs_into(&reqs, &mut sinks).expect("seek_bundle_epochs_into");
+                let handled = file.window_bundle_into(&[a, b], &crate::Window::at(None, hour), &mut sinks).expect("window_bundle_into");
                 assert!(handled, "bundled columns should use multi-slot bundle seek");
                 assert_eq!(sinks[0].0, exp0, "bundle col 0 mismatch at hour {hour}");
                 assert_eq!(sinks[1].0, exp1, "bundle col 1 mismatch at hour {hour}");
@@ -2949,6 +3042,7 @@ fn seek_bundle_epochs_and_unmarked_hour_delta_and_parallel_bytes_match_column_at
         let ti = table_at(&dir, tid);
         let epochs = epochs_of(&file, &dir, ti, 0);
         for entry in &epochs {
+            windows_agree_with_the_whole_epoch(&file, entry, &[100, 101, 102, 103, 104, 105]);
             for hour in [100, 101, 102, 103, 104, 105] {
                 if hour < entry.first || hour > entry.last {
                     continue;
@@ -2960,6 +3054,207 @@ fn seek_bundle_epochs_and_unmarked_hour_delta_and_parallel_bytes_match_column_at
             }
         }
     }
+}
+
+struct Misshapen {
+    keys: Vec<(u32, Vec<Hour>)>,
+    masks: Vec<u64>,
+    tails: [usize; 4],
+}
+
+impl Misshapen {
+    fn sound(keys: &[(u32, &[Hour])]) -> Self {
+        Self { keys: keys.iter().map(|&(step, hours)| (step, hours.to_vec())).collect(), masks: Vec::new(), tails: [0; 4] }
+    }
+
+    fn changes(&self) -> usize {
+        self.keys.iter().map(|(_, hours)| hours.len()).sum()
+    }
+
+    fn head(&self, out: &mut crate::bits::Out) {
+        out.varint(self.keys.len() as u64);
+        for (step, hours) in &self.keys {
+            out.varint(u64::from(*step));
+            out.varint(hours.len() as u64);
+        }
+    }
+
+    fn hours(&self, out: &mut crate::bits::Out) {
+        for (_, hours) in &self.keys {
+            let (mut before, mut step) = (0i64, 1i64);
+            for &hour in hours {
+                let next = i64::from(hour) - before;
+                out.zigzag(next - step);
+                (before, step) = (i64::from(hour), next);
+            }
+        }
+    }
+
+    fn epoch(&self, kind: ColumnKind, last: Hour) -> Vec<u8> {
+        let mut chunk = crate::bits::Out::new();
+        self.head(&mut chunk);
+        chunk.u8(0);
+        self.hours(&mut chunk);
+        for value in 0..self.changes() {
+            match kind {
+                ColumnKind::Number => chunk.zigzag(value as i64 + 1),
+                ColumnKind::Bytes => {
+                    chunk.varint(0);
+                    chunk.varint(0);
+                    chunk.blob(&[value as u8 + 1]);
+                }
+            }
+        }
+        chunk.raw(&vec![0; self.tails[0]]);
+        let mut out = crate::bits::Out::new();
+        out.u8(kind.tag());
+        out.zigzag(0);
+        [last as u64, 2, self.changes() as u64, 3].into_iter().for_each(|number| out.varint(number));
+        out.raw(&[1, 1, 2]);
+        out.raw(if kind == ColumnKind::Number { &[1] } else { &[3, 0] });
+        [1, self.changes() as u64, chunk.len() as u64].into_iter().for_each(|number| out.varint(number));
+        out.raw(&chunk.bytes);
+        out.raw(&vec![0; self.tails[1]]);
+        crate::envelope::section(crate::envelope::SectionKind::Epoch, &out.bytes)
+    }
+
+    fn bundle(&self, keys: u32, ends: [Hour; 2], counts: [usize; 2]) -> Vec<u8> {
+        let mut chunk = crate::bits::Out::new();
+        self.head(&mut chunk);
+        self.hours(&mut chunk);
+        self.masks.iter().for_each(|&mask| chunk.varint(mask));
+        let planes: Vec<(Vec<u8>, Vec<u8>)> = [1u64, 2]
+            .into_iter()
+            .filter(|bit| self.masks.iter().any(|mask| mask & bit != 0))
+            .map(|bit| {
+                let mut values = crate::bits::Out::new();
+                self.masks.iter().filter(|&mask| mask & bit != 0).for_each(|_| values.zigzag(4));
+                values.raw(&vec![0; self.tails[2]]);
+                (vec![0; 1 + self.tails[3]], values.bytes)
+            })
+            .collect();
+        planes.iter().for_each(|(states, values)| [states.len(), values.len()].into_iter().for_each(|length| chunk.varint(length as u64)));
+        planes.iter().for_each(|(states, values)| [states, values].into_iter().for_each(|plane| chunk.raw(plane)));
+        chunk.raw(&vec![0; self.tails[0]]);
+        let mut out = crate::bits::Out::new();
+        out.zigzag(0);
+        [10, u64::from(keys), 2].into_iter().for_each(|number| out.varint(number));
+        for (end, count) in ends.into_iter().zip(counts) {
+            [end as u64, count as u64, 3].into_iter().for_each(|number| out.varint(number));
+            out.u8(0);
+        }
+        [1, self.changes() as u64, chunk.len() as u64].into_iter().for_each(|number| out.varint(number));
+        out.raw(&[1, 1, 2, 1, 1, 2]);
+        out.raw(&chunk.bytes);
+        out.raw(&vec![0; self.tails[1]]);
+        crate::envelope::section(crate::envelope::SectionKind::Bundle, &out.bytes)
+    }
+}
+
+fn entry_of(keys: u32) -> EpochEntry {
+    EpochEntry { first: 0, last: 10, closed: true, keys, changes: 0, parts: Default::default() }
+}
+
+fn window_of(raw: &[u8], after: Hour, through: Hour) -> Result<Vec<(Hour, u32, OwnedCell)>, String> {
+    let mut got = Windowed::default();
+    crate::epoch::window_part0(raw, &entry_of(2), &crate::Window { chunks: None, only: None, after, through }, false, &mut got).map(|_| got.changes).map_err(|refused| refused.to_string())
+}
+
+fn columns_of(raw: &[u8], slots: &[u16], only: Option<&crate::RowSet>, (after, through): (Hour, Hour)) -> Result<Vec<usize>, String> {
+    let mut got: Vec<Windowed> = slots.iter().map(|_| Windowed::default()).collect();
+    let (entry, window) = (entry_of(2), crate::Window { chunks: None, only, after, through });
+    let read = crate::bundle::window_slots_part0(raw, slots, &vec![&entry; slots.len()], &window, &vec![false; slots.len()], &mut got);
+    read.map_err(|refused| refused.to_string())?.expect("a bundle");
+    Ok(got.iter().map(|column| column.changes.len()).collect())
+}
+
+fn windows_of(raw: &[u8]) -> Result<Vec<usize>, String> {
+    columns_of(raw, &[0, 1], None, (0, 10))
+}
+
+fn whole_of(raw: &[u8]) -> Result<(), String> {
+    [0, 1].into_iter().try_for_each(|slot| {
+        let mut out = Vec::new();
+        crate::bundle::extract_epoch(raw, slot, &mut out)?;
+        crate::epoch::Epoch::decode(&out).map(drop)
+    })
+    .map_err(|refused: Refused| refused.to_string())
+}
+
+#[test]
+fn a_stretch_of_a_misshapen_epoch_is_refused_as_the_whole_epoch_is() {
+    let refused = |got: Result<(), String>, reason: &str| assert!(got.as_ref().is_err_and(|why| why.contains(reason)), "expected {reason:?}, got {got:?}");
+    for kind in [ColumnKind::Number, ColumnKind::Bytes] {
+        let sound = Misshapen::sound(&[(0, &[3, 5]), (1, &[4])]);
+        assert_eq!(window_of(&sound.epoch(kind, 9), 0, 9).map(|changes| changes.iter().map(|&(hour, ordinal, _)| (hour, ordinal)).collect()), Ok(vec![(3, 0), (4, 1), (5, 0)]));
+        refused(window_of(&Misshapen::sound(&[(0, &[3]), (0, &[5])]).epoch(kind, 9), 0, 9).map(drop), "names duplicate keys in a chunk");
+        for tail in 0..2 {
+            let mut long = Misshapen::sound(&[(0, &[3, 5]), (1, &[4])]);
+            long.tails[tail] = 2;
+            let raw = long.epoch(kind, 9);
+            refused(window_of(&raw, 0, 9).map(drop), "has 2 bytes after its end");
+            refused(crate::epoch::Epoch::decode(&raw).map(drop).map_err(|refused| refused.to_string()), "has 2 bytes after its end");
+        }
+    }
+    let shape = || Misshapen { masks: vec![3, 1], ..Misshapen::sound(&[(0, &[5]), (1, &[9])]) };
+    let both = |raw: &[u8], reason: &str| {
+        refused(windows_of(raw).map(drop), reason);
+        refused(whole_of(raw), reason);
+    };
+    assert_eq!(windows_of(&shape().bundle(2, [10, 6], [2, 1])), Ok(vec![2, 1]));
+    assert_eq!(whole_of(&shape().bundle(2, [10, 6], [2, 1])), Ok(()));
+    both(&Misshapen { masks: vec![3, 1], ..Misshapen::sound(&[(0, &[5]), (0, &[9])]) }.bundle(2, [10, 10], [2, 1]), "names duplicate keys in a chunk");
+    both(&shape().bundle(2, [7, 10], [2, 1]), "holds an event past its column span");
+    both(&shape().bundle(2, [10, 10], [2, 2]), "extracted a different change count than declared");
+    both(&shape().bundle(2, [10, 10], [2, 0]), "extracted a different change count than declared");
+    refused(windows_of(&shape().bundle(u32::MAX, [10, 10], [2, 1])).map(drop), "differs from its directory entry");
+    let some = crate::RowSet::new(vec![0]);
+    for (after, through) in [(0, 1), (0, 6), (3, 5), (6, 8), (6, 6), (10, 10)] {
+        for only in [None, Some(&some)] {
+            refused(columns_of(&shape().bundle(2, [7, 10], [2, 1]), &[0], only, (after, through)).map(drop), "holds an event past its column span");
+            refused(columns_of(&shape().bundle(2, [10, 10], [2, 0]), &[1], only, (after, through)).map(drop), "extracted a different change count than declared");
+            assert!(columns_of(&shape().bundle(2, [10, 6], [2, 1]), &[0, 1], only, (after, through)).is_ok(), "a sound bundle from hour {after} to {through}");
+        }
+    }
+    for tail in 0..4 {
+        let mut long = shape();
+        long.tails[tail] = 1;
+        both(&long.bundle(2, [10, 10], [2, 1]), "has 1 bytes after its end");
+    }
+}
+
+#[test]
+fn values_many_rows_share_stay_shared_and_places_past_4_gib_are_refused() {
+    use crate::bits::Out;
+    const ROWS: usize = 40;
+    let shared = vec![b'x'; 100 << 10];
+    let mut chunk = Out::new();
+    chunk.u8(64);
+    chunk.pack_signed(&vec![0i64; ROWS]);
+    [1, 0, shared.len() as u64].into_iter().for_each(|number| chunk.varint(number));
+    chunk.raw(&shared);
+    let mut snapshot = Out::new();
+    snapshot.varint(1);
+    snapshot.varint(chunk.len() as u64);
+    snapshot.raw(&chunk.bytes);
+    let mut prior = crate::epoch::decode_snapshot_into(ColumnKind::Bytes, &snapshot.bytes, ROWS, &crate::Window::at(None, 0), None, &mut Windowed::default()).expect("snapshot");
+    for row in 0..ROWS as u32 - 1 {
+        prior.set_bytes(row, crate::State::Value as u8, 0, Cell::Value(crate::Value::Bytes(&[row as u8]))).expect("a value");
+        for held in 0..ROWS as u32 {
+            let own = [held as u8];
+            assert!(prior.bytes(held) == if held <= row { &own[..] } else { &shared[..] }, "row {held} after row {row} changed");
+        }
+        assert!(prior.weight() < 4 * shared.len(), "{} bytes held for one value of {}", prior.weight(), shared.len());
+    }
+    assert_eq!(crate::epoch::span_after(u32::MAX as usize - 5, 5).ok(), Some((u32::MAX - 5, 5)));
+    assert!(crate::epoch::span_after(u32::MAX as usize - 5, 6).is_err_and(|refused| refused.to_string().contains("holds more than 4 GiB of values")));
+}
+
+#[test]
+fn changes_far_apart_are_read_without_room_for_the_hours_between() {
+    const LATE: Hour = 2_000_000_000;
+    let raw = Misshapen::sound(&[(0, &[1, LATE]), (1, &[2])]).epoch(ColumnKind::Number, LATE);
+    assert_eq!(window_of(&raw, 0, LATE), Ok(vec![(1, 0, OwnedCell::Number(1)), (2, 1, OwnedCell::Number(3)), (LATE, 0, OwnedCell::Number(3))]));
 }
 
 #[test]
@@ -3008,164 +3303,6 @@ fn every_format_since_6_opens() {
 }
 
 #[test]
-fn compact_epoch_matches_column_at_forward_and_backward() {
-    use crate::{Ordinal, State};
-    let mut writer = FileWriter::create(Vec::new()).expect("create");
-    let t_bundle = TableId::Recorded(620);
-    let t_single = TableId::Recorded(621);
-    let (idx_b, idx_s) = {
-        let run = writer.begin_run(RUN, start(200)).expect("open run");
-        let b = run.declare(TableSpec::state(
-            t_bundle,
-            Refresh::Hourly,
-            false,
-            &[
-                (ColumnKind::Number, Class::Hourly),
-                (ColumnKind::Number, Class::Hourly),
-                (ColumnKind::Number, Class::Hourly),
-            ],
-        ));
-        let s = run.declare(TableSpec::state(
-            t_single,
-            Refresh::Hourly,
-            false,
-            &[(ColumnKind::Number, Class::Hourly)],
-        ));
-        (b, s)
-    };
-    let n_keys = 1_300usize;
-    for hour in 200..216i32 {
-        {
-            let run = writer.run(RUN).expect("open");
-            let tb = run.state(idx_b).expect("tb");
-            for k in 0..n_keys {
-                let ord = if hour == 200 { tb.born(k as u128) } else { k as Ordinal };
-                let v0 = i64::from(hour) * 3 + (k as i64 % 17);
-                let v1 = i64::from(hour) + (k as i64 * 5);
-                tb.set(ord, 0, Cell::number(v0));
-                tb.set(ord, 1, Cell::number(v1));
-                if (k + hour as usize) % 7 == 0 {
-                    tb.set(ord, 2, Cell::Absent);
-                } else {
-                    tb.set(ord, 2, Cell::number((i64::from(hour) + k as i64) * 100));
-                }
-            }
-            let ts = run.state(idx_s).expect("ts");
-            for k in 0..n_keys {
-                let ord = if hour == 200 { ts.born(k as u128) } else { k as Ordinal };
-                if (k + hour as usize) % 11 == 0 {
-                    ts.set(ord, 0, Cell::Unrecorded);
-                } else {
-                    ts.set(ord, 0, Cell::number(i64::from(hour) * 7 - k as i64));
-                }
-            }
-        }
-        writer.end_hour(RUN, hour).expect("end");
-    }
-    writer.finish_run(RUN).expect("finish");
-    let settled = writer.settled().expect("settled");
-    let input = open(writer.sink().clone());
-    let image = crate::writer::cycle::layout_settled(
-        &input,
-        settled.from(true),
-        &crate::writer::cycle::Layout {
-            codec: Codec::Zstd,
-            budget: 8 << 20,
-            threads: 2,
-            chains: &[],
-            pace: &|| true,
-            spent: None,
-        },
-    )
-    .expect("layout_settled");
-    writer.install(image).expect("install");
-    let _ = writer.settle(&[], 0).expect("settle");
-    let file = open(writer.into_sink());
-    let dir = file.run_dir(RUN).expect("dir");
-
-    let eval_raw = |ce: &crate::RawCompactEpoch, target: usize, cur_vals: &mut Vec<u64>, cur_states: &mut Vec<u8>, cur_idx: &mut usize| {
-        if *cur_idx == usize::MAX {
-            cur_vals.clear();
-            match &ce.snap_vals {
-                crate::CompactVals::Eight(v) => cur_vals.extend_from_slice(v),
-                _ => panic!("expected Eight"),
-            }
-            cur_states.clear();
-            match &ce.snap_states {
-                Some(s) => cur_states.extend_from_slice(s),
-                None => cur_states.resize(ce.keys_count, State::Value as u8),
-            }
-            *cur_idx = 0;
-        }
-        let crate::CompactVals::Eight(xvs) = &ce.xor_vals else { panic!("expected Eight") };
-        if target > *cur_idx {
-            for i in *cur_idx..target {
-                let k = ce.keys[i] as usize;
-                cur_vals[k] ^= xvs[i];
-                if let Some(xs) = &ce.xor_states {
-                    cur_states[k] ^= xs[i];
-                }
-            }
-        } else if target < *cur_idx {
-            for i in (target..*cur_idx).rev() {
-                let k = ce.keys[i] as usize;
-                cur_vals[k] ^= xvs[i];
-                if let Some(xs) = &ce.xor_states {
-                    cur_states[k] ^= xs[i];
-                }
-            }
-        }
-        *cur_idx = target;
-    };
-
-    let check_ce = |ce: &crate::RawCompactEpoch, ti: usize, col: usize| {
-        let mut vals = Vec::new();
-        let mut states = Vec::new();
-        let mut idx = usize::MAX;
-        for hour in [200, 203, 207, 215, 212, 205, 200, 214, 201, 209, 202] {
-            let off = if hour <= ce.first {
-                0
-            } else {
-                let d = ((i64::from(hour) - i64::from(ce.first)) as usize).min(ce.hour_offsets.len() - 2);
-                ce.hour_offsets[d + 1] as usize
-            };
-            eval_raw(ce, off, &mut vals, &mut states, &mut idx);
-            let expected = crate::scan::column_at(&file, &dir, ti, col, hour).expect("column_at").expect("present");
-            for k in 0..ce.keys_count {
-                let got = match State::from_bits(states[k]) {
-                    State::Value => OwnedCell::Number(vals[k] as i64),
-                    State::Unrecorded => OwnedCell::Unrecorded,
-                    State::Absent => OwnedCell::Absent,
-                    State::Missing => panic!("unexpected missing"),
-                };
-                assert_eq!(got, expected[k], "mismatch table={ti} col={col} hour={hour} key={k}");
-            }
-        }
-    };
-
-    let ti_b = table_at(&dir, t_bundle);
-    let e0 = epochs_of(&file, &dir, ti_b, 1).pop().expect("col0");
-    let e1 = epochs_of(&file, &dir, ti_b, 2).pop().expect("col1");
-    let e2 = epochs_of(&file, &dir, ti_b, 3).pop().expect("col2");
-    let bundle_ces = file
-        .build_bundle_compact_epochs(&[
-            (&e0, crate::CompactMap::Plain(8)),
-            (&e1, crate::CompactMap::Plain(8)),
-            (&e2, crate::CompactMap::Plain(8)),
-        ])
-        .expect("bundle build")
-        .expect("bundle some");
-    check_ce(bundle_ces[0].as_ref().expect("ce0"), ti_b, 1);
-    check_ce(bundle_ces[1].as_ref().expect("ce1"), ti_b, 2);
-    check_ce(bundle_ces[2].as_ref().expect("ce2"), ti_b, 3);
-
-    let ti_s = table_at(&dir, t_single);
-    let es = epochs_of(&file, &dir, ti_s, 1).pop().expect("single");
-    let single_ce = file.build_compact_epoch(&es, crate::CompactMap::Plain(8)).expect("single build").expect("single some");
-    check_ce(&single_ce, ti_s, 1);
-}
-
-#[test]
 fn swar_bits_and_key_major_seeks_match_full_decode() {
     use crate::{State, Value};
     use crate::bits::{Bytes, Out, plane_all_zero, plane_count_carries};
@@ -3211,7 +3348,7 @@ fn swar_bits_and_key_major_seeks_match_full_decode() {
         expected_d2 = expected_d2.wrapping_add(prev_d1);
     }
     let mut b2 = Bytes::new(&out.bytes);
-    assert_eq!(b2.sum_d2_zigzags(deltas.len()).expect("sum_d2_zigzags"), expected_d2);
+    assert_eq!(b2.sum_d2_zigzags(deltas.len()).expect("sum_d2_zigzags"), (expected_d2, prev_d1));
     assert_eq!(b2.remaining(), 0);
 
     let hours: Vec<i64> = vec![
@@ -3232,6 +3369,20 @@ fn swar_bits_and_key_major_seeks_match_full_decode() {
         let want = hours.iter().filter(|&&h| h <= upto).count() as u32;
         assert_eq!(got, want, "count_hours_le upto={upto}");
         assert_eq!(bh.remaining(), 0);
+    }
+    let edges = [100, 101, 105, 108, 112, 145, 155, 299, 300, 304, 308, 400];
+    for (at, &after) in edges.iter().enumerate() {
+        for &through in &edges[at..] {
+            for from in [100, after] {
+                let mut bytes = Bytes::new(&h_out.bytes);
+                let mut named = Vec::new();
+                let got = bytes.split_hours(hours.len(), 100, 400, after, from, through, &mut named, "test", "order").expect("split_hours");
+                let within = |low: i32, high: i32| hours.iter().filter(|&&hour| i64::from(low) < hour && hour <= i64::from(high)).map(|&hour| hour as i32).collect::<Vec<i32>>();
+                assert_eq!(got, (within(100, after).len() as u32, within(after, through).len() as u32), "split_hours after={after} through={through}");
+                assert_eq!(named, within(from, through), "hours named from={from} through={through}");
+                assert_eq!(bytes.remaining(), 0);
+            }
+        }
     }
 
     let mut writer = FileWriter::create(Vec::new()).expect("writer");
@@ -3353,14 +3504,14 @@ fn swar_bits_and_key_major_seeks_match_full_decode() {
     assert_eq!(got_d1, want_d1);
 
     let mut b2 = Bytes::new(&out.bytes);
-    let got_d2 = b2.sum_d2_zigzags_scaled(deltas.len(), scale, "test", "overflow").expect("scaled d2");
+    let (got_d2, got_step) = b2.sum_d2_zigzags_scaled(deltas.len(), scale, "test", "overflow").expect("scaled d2");
     let mut prev = 0i64;
     let mut want_d2 = 0i64;
     for &d in &deltas {
         prev += d;
         want_d2 += prev * 10_000;
     }
-    assert_eq!(got_d2, want_d2);
+    assert_eq!((got_d2, got_step), (want_d2, prev));
 
     let mut bad_out = Out::new();
     bad_out.zigzag(1_000_000_000_000_000i64);

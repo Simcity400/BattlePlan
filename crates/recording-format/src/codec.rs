@@ -219,6 +219,7 @@ pub fn release_encoder() {
 }
 
 pub fn release_thread_scratch() {
+    crate::epoch::release_spares();
     release_encoder();
     let _ = ZSTD.try_with(|held| {
         if let Ok(mut held) = held.try_borrow_mut() {

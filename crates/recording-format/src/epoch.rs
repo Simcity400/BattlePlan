@@ -1,13 +1,17 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::bits::{Bytes, Out, plane_all_zero, plane_bytes, plane_count_carries};
+use read_threads::Threads;
+
+use crate::bits::{Bytes, Out, plane_bytes};
 use crate::cell::{Cell, ColumnKind, State, Value, reason_of, reason_slot};
 use crate::envelope::{SectionKind, open_section};
 use crate::ids::{HOURS_A_DAY, Hour, Ordinal};
 use crate::refused::Refused;
+use crate::window::{Bounds, ByteChunk, ChunkCells, Edits, RUN, Steps, Window, Words, byte_chunk, column_chunk, give, give_bytes};
 
 pub use recording_index::{ALL_CHUNKS, CHUNK, ChunkRange, chunks_of};
+use recording_index::EpochEntry;
 
 const BATCH: usize = 4 * CHUNK;
 
@@ -338,8 +342,8 @@ const NUM_VARINT_D2: u8 = 2;
 const EDITS_INLINE: u8 = 0;
 const EDITS_DICT: u8 = 1;
 
-const MAX_TXOR_LEN: usize = 256;
-const MAX_VDICT_BYTES: usize = 128 << 20;
+pub(crate) const MAX_TXOR_LEN: usize = 256;
+pub(crate) const MAX_VDICT_BYTES: usize = 128 << 20;
 
 fn snapshot_delta_size(dense: &[i64]) -> usize {
     if dense.len() < 4 {
@@ -709,27 +713,35 @@ pub trait EpochSink {
     }
 
     fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), Refused> {
-        states.iter().zip(numbers).enumerate().try_for_each(|(ordinal, (&state, &number))| self.snapshot(ordinal as Ordinal, number_cell(state, number)))
+        self.snapshot_run(0, states, numbers)
+    }
+
+    fn snapshot_run(&mut self, from: Ordinal, states: &[u8], numbers: &[i64]) -> Result<(), Refused> {
+        (from..).zip(states.iter().zip(numbers)).try_for_each(|(ordinal, (&state, &number))| self.snapshot(ordinal, number_cell(state, number)))
+    }
+
+    fn opens(&self) -> bool {
+        true
     }
 
     fn snapshot_bytes(&mut self, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), Refused> {
+        self.snapshot_bytes_run(0, states, indices, heap, spans)
+    }
+
+    fn snapshot_bytes_run(&mut self, from: Ordinal, states: &[u8], indices: &[i64], heap: &[u8], spans: &[(u32, u32)]) -> Result<(), Refused> {
         let keys = states.len();
         let mut ordinal = 0;
         while ordinal < keys {
             let absent = states[ordinal..].iter().take_while(|&&state| state == ABSENT).count();
             if absent > 0 {
-                self.snapshot_absent(ordinal as Ordinal, absent)?;
+                self.snapshot_absent(from + ordinal as Ordinal, absent)?;
                 ordinal += absent;
             } else {
-                self.snapshot(ordinal as Ordinal, cell_of(ColumnKind::Bytes, states[ordinal], indices[ordinal], heap, spans))?;
+                self.snapshot(from + ordinal as Ordinal, cell_of(ColumnKind::Bytes, states[ordinal], indices[ordinal], heap, spans))?;
                 ordinal += 1;
             }
         }
         Ok(())
-    }
-
-    fn snapshot_bytes_owned(&mut self, states: Vec<u8>, indices: &[i64], heap: Vec<u8>, spans: &[(u32, u32)]) -> Result<(), Refused> {
-        self.snapshot_bytes(&states, indices, &heap, spans)
     }
 
     fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {
@@ -745,42 +757,8 @@ pub trait EpochSink {
         Ok(())
     }
 
-    fn number_deltas(&mut self, groups: &[(Hour, usize)], ordinals: &[Ordinal], states: &[u8], deltas: &[i64]) -> Result<(), Refused> {
-        let mut at = 0;
-        let mut delta = deltas.iter();
-        let mut values = Vec::new();
-        for &(hour, held) in groups {
-            values.clear();
-            let mut last: Option<(Ordinal, u8, i64)> = None;
-            for (&ordinal, &state) in ordinals[at..at + held].iter().zip(&states[at..at + held]) {
-                let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
-                let previous = match last {
-                    Some((key, status, value)) if key == ordinal => (status == VALUE).then_some(value),
-                    _ => self.prior_number(ordinal),
-                };
-                let number = match (state == VALUE, previous) {
-                    (true, Some(previous)) => previous.wrapping_add(raw),
-                    _ => raw,
-                };
-                last = Some((ordinal, state, number));
-                values.push(number);
-            }
-            self.numbers(hour, &ordinals[at..at + held], &states[at..at + held], &values)?;
-            at += held;
-        }
+    fn window(&mut self) -> Result<(), Refused> {
         Ok(())
-    }
-
-    fn provides_prior(&self) -> bool {
-        false
-    }
-
-    fn prior_number(&self, _ordinal: Ordinal) -> Option<i64> {
-        None
-    }
-
-    fn prior_bytes(&self, _ordinal: Ordinal) -> Option<&[u8]> {
-        None
     }
 
     fn end(&mut self, last: Hour) -> Result<(), Refused>;
@@ -813,34 +791,158 @@ pub(crate) struct Prior {
     heap: Vec<u8>,
     spans: Vec<(u32, u32)>,
     dead: usize,
+    kept: usize,
     dense: Vec<i64>,
+    placed: Vec<u32>,
+}
+
+const UNPLACED: u32 = u32::MAX;
+
+pub(crate) fn span_after(held: usize, length: usize) -> Result<(u32, u32), Refused> {
+    let end = held.checked_add(length).and_then(|end| u32::try_from(end).ok());
+    end.map(|end| (end - length as u32, length as u32)).ok_or_else(|| Refused::damaged("an epoch", "holds more than 4 GiB of values"))
+}
+
+fn hold(heap: &mut Vec<u8>, spans: &mut Vec<(u32, u32)>, bytes: &[u8]) -> Result<i64, Refused> {
+    spans.push(span_after(heap.len(), bytes.len())?);
+    heap.extend_from_slice(bytes);
+    Ok(spans.len() as i64 - 1)
+}
+
+thread_local! {
+    static SPARE_PRIORS: std::cell::RefCell<Vec<Prior>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn release_spares() {
+    let _ = SPARE_PRIORS.try_with(|spares| spares.take());
 }
 
 impl Prior {
+    pub(crate) fn number(&self, ordinal: Ordinal) -> (u8, i64) {
+        self.place(ordinal).and_then(|at| Some((*self.states.get(at)?, self.numbers[at]))).unwrap_or((ABSENT, 0))
+    }
+
+    fn place(&self, ordinal: Ordinal) -> Option<usize> {
+        match self.placed.get(ordinal as usize / CHUNK) {
+            Some(&UNPLACED) => None,
+            Some(&place) => Some(place as usize * CHUNK + ordinal as usize % CHUNK),
+            None => Some(ordinal as usize),
+        }
+    }
+
+    pub(crate) fn of(kind: ColumnKind) -> Self {
+        Self { kind, ..Self::new() }
+    }
+
+    pub(crate) fn weight(&self) -> usize {
+        self.numbers.capacity() * 8 + self.states.capacity() + self.heap.capacity() + self.spans.capacity() * 8 + self.dense.capacity() * 8 + self.placed.capacity() * 4
+    }
+
+    fn reused(kind: ColumnKind) -> Self {
+        let Some(mut prior) = SPARE_PRIORS.with_borrow_mut(Vec::pop) else { return Self::of(kind) };
+        prior.kind = kind;
+        prior.clear();
+        prior
+    }
+
+    fn clear(&mut self) {
+        self.numbers.clear();
+        self.states.clear();
+        self.heap.clear();
+        self.spans.clear();
+        self.dense.clear();
+        self.placed.clear();
+        (self.dead, self.kept) = (0, 0);
+    }
+
+    fn append(&mut self, chunk: &Self) -> Result<(), Refused> {
+        let spans = self.spans.len() as i64;
+        let (base, _) = span_after(self.heap.len(), chunk.heap.len())?;
+        self.heap.extend_from_slice(&chunk.heap);
+        self.spans.extend(chunk.spans.iter().map(|&(start, length)| (base + start, length)));
+        self.states.extend_from_slice(&chunk.states);
+        self.numbers.extend(chunk.states.iter().zip(&chunk.numbers).map(|(&state, &number)| if state == VALUE { spans + number } else { number }));
+        Ok(())
+    }
+
+    pub(crate) fn spare(self) {
+        const MOST: usize = 1 << 20;
+        SPARE_PRIORS.with_borrow_mut(|spares| {
+            if spares.iter().map(Self::weight).sum::<usize>() + self.weight() <= MOST {
+                spares.push(self);
+            }
+        });
+    }
+
+    pub(crate) fn bytes(&self, ordinal: Ordinal) -> &[u8] {
+        let Some(at) = self.place(ordinal).filter(|&at| self.states.get(at) == Some(&VALUE)) else { return &[] };
+        match self.cell(at) {
+            Cell::Value(Value::Bytes(bytes)) => bytes,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn set_bytes(&mut self, ordinal: Ordinal, state: u8, reason: i64, cell: Cell<'_>) -> Result<(), Refused> {
+        self.put(ordinal as usize, state, reason, if let Cell::Value(Value::Bytes(bytes)) = cell { bytes } else { &[] })
+    }
+
+    fn put(&mut self, at: usize, state: u8, reason: i64, bytes: &[u8]) -> Result<(), Refused> {
+        if at >= self.states.len() {
+            self.states.resize(at + 1, ABSENT);
+            self.numbers.resize(at + 1, 0);
+        }
+        if self.states[at] == VALUE {
+            let held = self.spans.get(self.numbers[at] as usize).map_or(0, |&(_, length)| length);
+            self.dead = self.dead.saturating_add(held as usize);
+        }
+        self.numbers[at] = if state == VALUE { hold(&mut self.heap, &mut self.spans, bytes)? } else { reason };
+        self.states[at] = state;
+        if self.dead >= 64 * 1024 && self.dead.saturating_mul(2) > self.heap.len() && self.heap.len() / 2 >= self.kept {
+            self.compact()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_numbers(&mut self, ordinals: &[Ordinal], states: &[u8], values: &[i64]) {
+        if let Some(&top) = ordinals.iter().max()
+            && top as usize >= self.states.len()
+        {
+            self.states.resize(top as usize + 1, ABSENT);
+            self.numbers.resize(top as usize + 1, 0);
+        }
+        for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            (self.states[ordinal as usize], self.numbers[ordinal as usize]) = (state, value);
+        }
+    }
+
     fn new() -> Self {
-        Self { kind: ColumnKind::Number, numbers: Vec::new(), states: Vec::new(), heap: Vec::new(), spans: Vec::new(), dead: 0, dense: Vec::new() }
+        Self { kind: ColumnKind::Number, numbers: Vec::new(), states: Vec::new(), heap: Vec::new(), spans: Vec::new(), dead: 0, kept: 0, dense: Vec::new(), placed: Vec::new() }
     }
 
     fn cell(&self, at: usize) -> Cell<'_> {
         cell_of(self.kind, self.states[at], self.numbers[at], &self.heap, &self.spans)
     }
 
-    fn compact(&mut self) {
-        let live = self.heap.len().saturating_sub(self.dead);
-        let mut next_heap = Vec::with_capacity(live);
-        let mut next_spans = Vec::with_capacity(self.states.len());
-        for (ord, &st) in self.states.iter().enumerate() {
-            if st == VALUE {
-                let (start, length) = self.spans.get(self.numbers[ord] as usize).copied().unwrap_or((0, 0));
-                let begin = next_heap.len() as u32;
-                next_heap.extend_from_slice(&self.heap[start as usize..(start + length) as usize]);
-                self.numbers[ord] = next_spans.len() as i64;
-                next_spans.push((begin, length));
-            }
+    fn compact(&mut self) -> Result<(), Refused> {
+        let mut moved: Vec<Option<i64>> = vec![None; self.spans.len()];
+        let (mut heap, mut spans) = (Vec::with_capacity(self.heap.len().saturating_sub(self.dead)), Vec::new());
+        for (_, number) in self.states.iter().zip(&mut self.numbers).filter(|&(&state, _)| state == VALUE) {
+            let held = *number as usize;
+            *number = match moved.get(held).copied().flatten() {
+                Some(place) => place,
+                None => {
+                    let (start, length) = self.spans.get(held).copied().unwrap_or((0, 0));
+                    let place = hold(&mut heap, &mut spans, &self.heap[start as usize..(start + length) as usize])?;
+                    if let Some(moved) = moved.get_mut(held) {
+                        *moved = Some(place);
+                    }
+                    place
+                }
+            };
         }
-        self.heap = next_heap;
-        self.spans = next_spans;
-        self.dead = 0;
+        (self.dead, self.kept) = (0, heap.len());
+        (self.heap, self.spans) = (heap, spans);
+        Ok(())
     }
 
     fn emit_snapshot<S: EpochSink + ?Sized>(&self, keys: usize, sink: &mut S) -> Result<(), Refused> {
@@ -850,19 +952,11 @@ impl Prior {
         }
     }
 
-    fn emit_snapshot_owned<S: EpochSink + ?Sized>(&mut self, keys: usize, sink: &mut S) -> Result<(), Refused> {
-        match self.kind {
-            ColumnKind::Number => sink.snapshot_numbers(&self.states[..keys], &self.numbers[..keys]),
-            ColumnKind::Bytes => {
-                self.states.truncate(keys);
-                let states = std::mem::take(&mut self.states);
-                let heap = std::mem::take(&mut self.heap);
-                sink.snapshot_bytes_owned(states, &self.numbers[..keys], heap, &self.spans)
-            }
-        }
+    fn decode_snapshot_chunks(&mut self, bytes: &mut Bytes<'_>, keys: usize, filter: Option<&ChunkRange>) -> Result<(), Refused> {
+        self.decode_wanted_chunks(bytes, keys, &|chunk| filter.is_none_or(|range| (range.start as usize..range.end as usize).contains(&chunk)))
     }
 
-    fn decode_snapshot_chunks(&mut self, bytes: &mut Bytes<'_>, keys: usize, filter: Option<&ChunkRange>) -> Result<(), Refused> {
+    fn decode_wanted_chunks(&mut self, bytes: &mut Bytes<'_>, keys: usize, wanted: &dyn Fn(usize) -> bool) -> Result<(), Refused> {
         let chunks = bytes.count()?;
         if chunks != keys.div_ceil(CHUNK) {
             return Err(Refused::damaged("an epoch's snapshot", "holds another number of chunks than its keys need"));
@@ -883,9 +977,7 @@ impl Prior {
             let length = lengths.count()?;
             let held = CHUNK.min(keys - chunk * CHUNK);
             let raw_chunk = bytes.raw(length)?;
-            if let Some(range) = filter
-                && !(range.start as usize..range.end as usize).contains(&chunk)
-            {
+            if !wanted(chunk) {
                 let start = self.numbers.len();
                 if !planes {
                     self.states.resize(start, VALUE);
@@ -895,219 +987,272 @@ impl Prior {
                 self.numbers.resize(start + held, 0);
                 continue;
             }
-            let mut part = Bytes::new(raw_chunk);
-            let flags = part.u8()?;
-            if flags & DELTA_NUMS != 0 && flags & VARINT_NUMS == 0 {
-                return Err(Refused::damaged("an epoch's snapshot", "uses delta flag without varint"));
-            }
-            if flags & SCALED_NUMS != 0 && self.kind == ColumnKind::Bytes {
-                return Err(Refused::damaged("an epoch's snapshot", "uses scaled flag on a bytes column"));
-            }
-            let start = self.numbers.len();
-            if flags & (PLANE | ALL_ABSENT) != 0 && !planes {
-                self.states.resize(start, VALUE);
-                planes = true;
-            }
-            if flags & ALL_ABSENT != 0 {
-                self.states.resize(start + held, ABSENT);
-                self.numbers.resize(start + held, 0);
-                part.finish("a snapshot chunk")?;
-                continue;
-            }
-            if flags & PLANE != 0 {
-                part.plane(held, &mut self.states)?;
-                let affine = if flags & SCALED_NUMS != 0 {
-                    let base = part.zigzag()?;
-                    let scale = part.varint()?;
-                    if scale <= 1 {
-                        return Err(Refused::damaged("an epoch's snapshot", "holds an invalid affine scale"));
-                    }
-                    Some((i128::from(base), i128::from(scale)))
-                } else {
-                    None
-                };
-                let numbered = self.states[start..start + held].iter().filter(|&&state| carries(state)).count();
-                self.dense.clear();
-                if flags & VARINT_NUMS != 0 {
-                    part.unpack_zigzag_varint(numbered, &mut self.dense)?;
-                    if flags & DELTA_NUMS != 0 {
-                        let mut acc = 0i64;
-                        for v in &mut self.dense {
-                            acc = acc.wrapping_add(*v);
-                            *v = acc;
-                        }
-                    }
-                } else {
-                    part.unpack_signed(numbered, &mut self.dense)?;
+            self.decode_chunk(raw_chunk, held, &mut planes)?;
+        }
+        if !planes {
+            self.states.resize(self.numbers.len(), VALUE);
+        }
+        Ok(())
+    }
+
+    fn decode_chunk(&mut self, raw_chunk: &[u8], held: usize, planes: &mut bool) -> Result<(), Refused> {
+        let mut part = Bytes::new(raw_chunk);
+        let flags = part.u8()?;
+        if flags & DELTA_NUMS != 0 && flags & VARINT_NUMS == 0 {
+            return Err(Refused::damaged("an epoch's snapshot", "uses delta flag without varint"));
+        }
+        if flags & SCALED_NUMS != 0 && self.kind == ColumnKind::Bytes {
+            return Err(Refused::damaged("an epoch's snapshot", "uses scaled flag on a bytes column"));
+        }
+        let start = self.numbers.len();
+        if flags & (PLANE | ALL_ABSENT) != 0 && !*planes {
+            self.states.resize(start, VALUE);
+            *planes = true;
+        }
+        if flags & ALL_ABSENT != 0 {
+            self.states.resize(start + held, ABSENT);
+            self.numbers.resize(start + held, 0);
+            return part.finish("a snapshot chunk");
+        }
+        if flags & PLANE != 0 {
+            part.plane(held, &mut self.states)?;
+            let affine = if flags & SCALED_NUMS != 0 {
+                let base = part.zigzag()?;
+                let scale = part.varint()?;
+                if scale <= 1 {
+                    return Err(Refused::damaged("an epoch's snapshot", "holds an invalid affine scale"));
                 }
-                if let Some((base, scale)) = affine {
+                Some((i128::from(base), i128::from(scale)))
+            } else {
+                None
+            };
+            let numbered = self.states[start..start + held].iter().filter(|&&state| carries(state)).count();
+            self.dense.clear();
+            if flags & VARINT_NUMS != 0 {
+                part.unpack_zigzag_varint(numbered, &mut self.dense)?;
+                if flags & DELTA_NUMS != 0 {
+                    let mut acc = 0i64;
                     for v in &mut self.dense {
-                        let raw = i128::from(*v)
-                            .checked_mul(scale)
-                            .and_then(|p| base.checked_add(p))
-                            .and_then(|r| i64::try_from(r).ok())
-                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "scaled number overflows i64"))?;
-                        *v = raw;
+                        acc = acc.wrapping_add(*v);
+                        *v = acc;
                     }
-                }
-                let mut dense = self.dense.iter();
-                for &state in &self.states[start..start + held] {
-                    self.numbers.push(if carries(state) { dense.next().copied().unwrap_or(0) } else { 0 });
                 }
             } else {
-                if planes {
-                    self.states.resize(start + held, VALUE);
-                }
-                let affine = if flags & SCALED_NUMS != 0 {
-                    let base = part.zigzag()?;
-                    let scale = part.varint()?;
-                    if scale <= 1 {
-                        return Err(Refused::damaged("an epoch's snapshot", "holds an invalid affine scale"));
-                    }
-                    Some((i128::from(base), i128::from(scale)))
-                } else {
-                    None
-                };
-                if flags & VARINT_NUMS != 0 {
-                    part.unpack_zigzag_varint(held, &mut self.numbers)?;
-                    if flags & DELTA_NUMS != 0 {
-                        let mut acc = 0i64;
-                        for v in &mut self.numbers[start..start + held] {
-                            acc = acc.wrapping_add(*v);
-                            *v = acc;
-                        }
-                    }
-                } else {
-                    part.unpack_signed(held, &mut self.numbers)?;
-                }
-                if let Some((base, scale)) = affine {
-                    for v in &mut self.numbers[start..start + held] {
-                        let raw = i128::from(*v)
-                            .checked_mul(scale)
-                            .and_then(|p| base.checked_add(p))
-                            .and_then(|r| i64::try_from(r).ok())
-                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "scaled number overflows i64"))?;
-                        *v = raw;
-                    }
+                part.unpack_signed(numbered, &mut self.dense)?;
+            }
+            if let Some((base, scale)) = affine {
+                for v in &mut self.dense {
+                    let raw = i128::from(*v)
+                        .checked_mul(scale)
+                        .and_then(|p| base.checked_add(p))
+                        .and_then(|r| i64::try_from(r).ok())
+                        .ok_or_else(|| Refused::damaged("an epoch's snapshot", "scaled number overflows i64"))?;
+                    *v = raw;
                 }
             }
-            if self.kind == ColumnKind::Bytes {
-                if flags & BYTES_SNAP_VDICT != 0 {
-                    if flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8) != 0 {
-                        return Err(Refused::damaged("an epoch's snapshot", "combines bytes split and vdict"));
+            let mut dense = self.dense.iter();
+            for &state in &self.states[start..start + held] {
+                self.numbers.push(if carries(state) { dense.next().copied().unwrap_or(0) } else { 0 });
+            }
+        } else {
+            if *planes {
+                self.states.resize(start + held, VALUE);
+            }
+            let affine = if flags & SCALED_NUMS != 0 {
+                let base = part.zigzag()?;
+                let scale = part.varint()?;
+                if scale <= 1 {
+                    return Err(Refused::damaged("an epoch's snapshot", "holds an invalid affine scale"));
+                }
+                Some((i128::from(base), i128::from(scale)))
+            } else {
+                None
+            };
+            if flags & VARINT_NUMS != 0 {
+                part.unpack_zigzag_varint(held, &mut self.numbers)?;
+                if flags & DELTA_NUMS != 0 {
+                    let mut acc = 0i64;
+                    for v in &mut self.numbers[start..start + held] {
+                        acc = acc.wrapping_add(*v);
+                        *v = acc;
                     }
-                    let dict_count = part.count()?;
-                    if dict_count > held {
-                        return Err(Refused::damaged("an epoch's snapshot", "vdict exceeds chunk key count"));
+                }
+            } else {
+                part.unpack_signed(held, &mut self.numbers)?;
+            }
+            if let Some((base, scale)) = affine {
+                for v in &mut self.numbers[start..start + held] {
+                    let raw = i128::from(*v)
+                        .checked_mul(scale)
+                        .and_then(|p| base.checked_add(p))
+                        .and_then(|r| i64::try_from(r).ok())
+                        .ok_or_else(|| Refused::damaged("an epoch's snapshot", "scaled number overflows i64"))?;
+                    *v = raw;
+                }
+            }
+        }
+        if self.kind == ColumnKind::Bytes {
+            if flags & BYTES_SNAP_VDICT != 0 {
+                if flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8) != 0 {
+                    return Err(Refused::damaged("an epoch's snapshot", "combines bytes split and vdict"));
+                }
+                let dict_count = part.count()?;
+                if dict_count > held {
+                    return Err(Refused::damaged("an epoch's snapshot", "vdict exceeds chunk key count"));
+                }
+                let span_base = self.spans.len();
+                self.spans.reserve(dict_count);
+                let mut prev_span = (0u32, 0u32);
+                let mut dict_expanded = 0usize;
+                for _ in 0..dict_count {
+                    let shared = part.count()?;
+                    let suffix_len = part.count()?;
+                    if shared > prev_span.1 as usize {
+                        return Err(Refused::damaged("an epoch's snapshot", "vdict prefix exceeds prior entry"));
                     }
-                    let span_base = self.spans.len();
-                    self.spans.reserve(dict_count);
-                    let mut prev_span = (0u32, 0u32);
-                    let mut dict_expanded = 0usize;
-                    for _ in 0..dict_count {
-                        let shared = part.count()?;
-                        let suffix_len = part.count()?;
-                        if shared > prev_span.1 as usize {
-                            return Err(Refused::damaged("an epoch's snapshot", "vdict prefix exceeds prior entry"));
-                        }
-                        let suffix = part.raw(suffix_len)?;
-                        let entry_len = shared
-                            .checked_add(suffix_len)
-                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "vdict entry length overflow"))?;
-                        dict_expanded = dict_expanded
-                            .checked_add(entry_len)
-                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "vdict decoded size overflow"))?;
-                        if dict_expanded > MAX_VDICT_BYTES {
-                            return Err(Refused::damaged("an epoch's snapshot", "vdict exceeds decoded size budget"));
-                        }
-                        let next_heap = self
-                            .heap
-                            .len()
-                            .checked_add(entry_len)
-                            .ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes heap overflow"))?;
-                        if next_heap > u32::MAX as usize {
-                            return Err(Refused::damaged("an epoch's snapshot", "bytes heap exceeds 4 GiB"));
-                        }
-                        let heap_start = self.heap.len() as u32;
-                        if shared > 0 {
-                            let ps = prev_span.0 as usize;
-                            self.heap.extend_from_within(ps..ps + shared);
-                        }
-                        self.heap.extend_from_slice(suffix);
-                        let entry_u32 = entry_len as u32;
-                        self.spans.push((heap_start, entry_u32));
-                        prev_span = (heap_start, entry_u32);
+                    let suffix = part.raw(suffix_len)?;
+                    let entry_len = shared
+                        .checked_add(suffix_len)
+                        .ok_or_else(|| Refused::damaged("an epoch's snapshot", "vdict entry length overflow"))?;
+                    dict_expanded = dict_expanded
+                        .checked_add(entry_len)
+                        .ok_or_else(|| Refused::damaged("an epoch's snapshot", "vdict decoded size overflow"))?;
+                    if dict_expanded > MAX_VDICT_BYTES {
+                        return Err(Refused::damaged("an epoch's snapshot", "vdict exceeds decoded size budget"));
                     }
-                    for at in start..start + held {
-                        if !planes || self.states[at] == VALUE {
-                            let idx = usize::try_from(self.numbers[at])
-                                .map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative vdict index"))?;
-                            if idx >= dict_count {
-                                return Err(Refused::damaged("an epoch's snapshot", "vdict index out of range"));
-                            }
-                            self.numbers[at] = (span_base + idx) as i64;
-                        }
+                    let next_heap = self
+                        .heap
+                        .len()
+                        .checked_add(entry_len)
+                        .ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes heap overflow"))?;
+                    if next_heap > u32::MAX as usize {
+                        return Err(Refused::damaged("an epoch's snapshot", "bytes heap exceeds 4 GiB"));
                     }
-                } else if !planes {
-                    let mut total_bytes = 0usize;
-                    for at in start..start + held {
+                    let heap_start = self.heap.len() as u32;
+                    if shared > 0 {
+                        let ps = prev_span.0 as usize;
+                        self.heap.extend_from_within(ps..ps + shared);
+                    }
+                    self.heap.extend_from_slice(suffix);
+                    let entry_u32 = entry_len as u32;
+                    self.spans.push((heap_start, entry_u32));
+                    prev_span = (heap_start, entry_u32);
+                }
+                for at in start..start + held {
+                    if !*planes || self.states[at] == VALUE {
+                        let idx = usize::try_from(self.numbers[at])
+                            .map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative vdict index"))?;
+                        if idx >= dict_count {
+                            return Err(Refused::damaged("an epoch's snapshot", "vdict index out of range"));
+                        }
+                        self.numbers[at] = (span_base + idx) as i64;
+                    }
+                }
+            } else if !*planes {
+                let mut total_bytes = 0usize;
+                for at in start..start + held {
+                    let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
+                    total_bytes = total_bytes.checked_add(length).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes length overflow"))?;
+                }
+                let heap_base = if flags & BYTES_TRANS_LIST == BYTES_TRANS_LIST {
+                    let enc_len = part.count()?;
+                    let enc = part.raw(enc_len)?;
+                    append_snapshot_bytes_list(&mut self.heap, enc, total_bytes)?
+                } else {
+                    let chunk_bytes = part.raw(total_bytes)?;
+                    append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?
+                };
+                self.spans.reserve(held);
+                let mut cursor = heap_base;
+                for at in start..start + held {
+                    let length = self.numbers[at] as u32;
+                    let span_idx = self.spans.len() as i64;
+                    self.spans.push((cursor, length));
+                    self.numbers[at] = span_idx;
+                    cursor += length;
+                }
+            } else {
+                let mut total_bytes = 0usize;
+                let mut value_count = 0usize;
+                for at in start..start + held {
+                    if self.states[at] == VALUE {
                         let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
                         total_bytes = total_bytes.checked_add(length).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes length overflow"))?;
+                        value_count += 1;
                     }
-                    let heap_base = if flags & BYTES_TRANS_LIST == BYTES_TRANS_LIST {
-                        let enc_len = part.count()?;
-                        let enc = part.raw(enc_len)?;
-                        append_snapshot_bytes_list(&mut self.heap, enc, total_bytes)?
-                    } else {
-                        let chunk_bytes = part.raw(total_bytes)?;
-                        append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?
-                    };
-                    self.spans.reserve(held);
-                    let mut cursor = heap_base;
-                    for at in start..start + held {
+                }
+                let heap_base = if flags & BYTES_TRANS_LIST == BYTES_TRANS_LIST {
+                    let enc_len = part.count()?;
+                    let enc = part.raw(enc_len)?;
+                    append_snapshot_bytes_list(&mut self.heap, enc, total_bytes)?
+                } else {
+                    let chunk_bytes = part.raw(total_bytes)?;
+                    append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?
+                };
+                self.spans.reserve(value_count);
+                let mut cursor = heap_base;
+                for at in start..start + held {
+                    if self.states[at] == VALUE {
                         let length = self.numbers[at] as u32;
                         let span_idx = self.spans.len() as i64;
                         self.spans.push((cursor, length));
                         self.numbers[at] = span_idx;
                         cursor += length;
                     }
-                } else {
-                    let mut total_bytes = 0usize;
-                    let mut value_count = 0usize;
-                    for at in start..start + held {
-                        if self.states[at] == VALUE {
-                            let length = usize::try_from(self.numbers[at]).map_err(|_| Refused::damaged("an epoch's snapshot", "holds a negative length"))?;
-                            total_bytes = total_bytes.checked_add(length).ok_or_else(|| Refused::damaged("an epoch's snapshot", "bytes length overflow"))?;
-                            value_count += 1;
-                        }
-                    }
-                    let heap_base = if flags & BYTES_TRANS_LIST == BYTES_TRANS_LIST {
-                        let enc_len = part.count()?;
-                        let enc = part.raw(enc_len)?;
-                        append_snapshot_bytes_list(&mut self.heap, enc, total_bytes)?
-                    } else {
-                        let chunk_bytes = part.raw(total_bytes)?;
-                        append_snapshot_bytes(&mut self.heap, chunk_bytes, flags)?
-                    };
-                    self.spans.reserve(value_count);
-                    let mut cursor = heap_base;
-                    for at in start..start + held {
-                        if self.states[at] == VALUE {
-                            let length = self.numbers[at] as u32;
-                            let span_idx = self.spans.len() as i64;
-                            self.spans.push((cursor, length));
-                            self.numbers[at] = span_idx;
-                            cursor += length;
-                        }
-                    }
                 }
-            } else if flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8 | BYTES_SNAP_VDICT) != 0 {
-                return Err(Refused::damaged("an epoch's snapshot", "uses bytes flags on a number column"));
             }
-            part.finish("a snapshot chunk")?;
+        } else if flags & (BYTES_SPLIT_4 | BYTES_SPLIT_8 | BYTES_SNAP_VDICT) != 0 {
+            return Err(Refused::damaged("an epoch's snapshot", "uses bytes flags on a number column"));
         }
-        if !planes {
-            self.states.resize(self.numbers.len(), VALUE);
+        part.finish("a snapshot chunk")
+    }
+
+    fn stream<S: EpochSink + ?Sized>(&mut self, bytes: &mut Bytes<'_>, keys: usize, window: &Window<'_>, named: &[bool], sink: &mut S) -> Result<(), Refused> {
+        let chunks = bytes.count()?;
+        if chunks != keys.div_ceil(CHUNK) {
+            return Err(Refused::damaged("an epoch's snapshot", "holds another number of chunks than its keys need"));
+        }
+        let mut lengths = *bytes;
+        for _ in 0..chunks {
+            bytes.count()?;
+        }
+        let opens = sink.opens();
+        let mut planes = true;
+        let mut fresh = (self.kind == ColumnKind::Bytes).then(|| Self::reused(self.kind));
+        for chunk in 0..chunks {
+            let raw_chunk = bytes.raw(lengths.count()?)?;
+            let (from, start) = ((chunk * CHUNK) as Ordinal, self.numbers.len());
+            let held = CHUNK.min(keys - chunk * CHUNK);
+            let (wanted, kept) = (window.wants_chunk(chunk), named.get(chunk) == Some(&true));
+            self.placed.push(if wanted && kept { (start / CHUNK) as u32 } else { UNPLACED });
+            if !wanted && opens {
+                sink.snapshot_absent(from, held)?;
+            }
+            if !wanted || !(kept || opens) {
+                continue;
+            }
+            if let Some(fresh) = &mut fresh {
+                fresh.clear();
+                fresh.decode_chunk(raw_chunk, held, &mut planes)?;
+                if opens {
+                    sink.snapshot_bytes_run(from, &fresh.states, &fresh.numbers, &fresh.heap, &fresh.spans)?;
+                }
+                if kept {
+                    self.append(fresh)?;
+                }
+                continue;
+            }
+            self.decode_chunk(raw_chunk, held, &mut planes)?;
+            if opens {
+                sink.snapshot_run(from, &self.states[start..], &self.numbers[start..])?;
+            }
+            if !kept {
+                self.states.truncate(start);
+                self.numbers.truncate(start);
+            }
+        }
+        if let Some(fresh) = fresh {
+            fresh.spare();
         }
         Ok(())
     }
@@ -2031,16 +2176,11 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         prior.states.clear();
         prior.heap.clear();
         prior.spans.clear();
-        prior.dead = 0;
+        (prior.dead, prior.kept) = (0, 0);
         let mut snapshot = Bytes::new(&raw[self.snapshot.clone()]);
         prior.decode_snapshot_chunks(&mut snapshot, keys, self.chunks.as_ref())?;
         snapshot.finish("an epoch's snapshot")?;
-        if sink.provides_prior() {
-            prior.emit_snapshot_owned(keys, sink)?;
-            *prior = Prior { kind: prior.kind, ..Prior::new() };
-        } else {
-            prior.emit_snapshot(keys, sink)?;
-        }
+        prior.emit_snapshot(keys, sink)?;
         self.part = 0;
         self.through = self.first;
         self.run.parse(raw, self.prior.kind, head, self.chunks.as_ref())?;
@@ -2080,10 +2220,12 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
     }
 
     fn group<S: EpochSink + ?Sized>(&mut self, upto: Hour, sink: &mut S) -> Result<(), Refused> {
-        let ord_range = self.chunks.as_ref().map(|range| ((range.start as usize).saturating_mul(CHUNK), (range.end as usize).saturating_mul(CHUNK)));
+        let chunks = self.chunks.clone();
+        let outside = move |ordinal: Ordinal| chunks.as_ref().is_some_and(|range| !range.contains(&(ordinal / CHUNK as u32)));
+        let skips: Option<&dyn Fn(Ordinal) -> bool> = if self.chunks.is_some() { Some(&outside) } else { None };
         CURSOR_SCRATCH.with(|buffer| {
             let mut scratch = buffer.take();
-            let result = decode_group(self.part, &mut self.run, &mut self.prior, &mut scratch, &mut self.decoded, upto, ord_range, sink);
+            let result = decode_group(self.part, &mut self.run, &mut self.prior, &mut scratch, &mut self.decoded, upto, skips, sink);
             buffer.set(scratch);
             result
         })
@@ -2336,13 +2478,12 @@ fn decode_group<S: EpochSink + ?Sized>(
     scratch: &mut Scratch,
     decoded: &mut u64,
     upto: Hour,
-    ord_range: Option<(usize, usize)>,
+    skips: Option<&dyn Fn(Ordinal) -> bool>,
     sink: &mut S,
 ) -> Result<(), Refused> {
     let (_, mut held) = run.groups[run.group];
     let start = run.at;
     let mut end = run.group + 1;
-    let sink_prior = sink.provides_prior();
     while let Some(&(at, more)) = run.groups.get(end) {
         if at > upto || held >= BATCH {
             break;
@@ -2355,9 +2496,8 @@ fn decode_group<S: EpochSink + ?Sized>(
         ColumnKind::Number => {
             let Scratch { groups: kept_groups, ordinals: kept_ords, states, deltas: kept_deltas, values, .. } = scratch;
             let raw_ordinals = &run.ordinals[start..start + held];
-            let needs_filter = ord_range.is_some_and(|(lo, hi)| raw_ordinals.iter().any(|&ord| (ord as usize) < lo || (ord as usize) >= hi));
-            let (groups_slice, ordinals_slice, states_slice, deltas_slice) = if needs_filter {
-                let (lo, hi) = ord_range.expect("checked");
+            let filter = skips.filter(|skips| raw_ordinals.iter().any(|&ordinal| skips(ordinal)));
+            let (groups_slice, ordinals_slice, states_slice, deltas_slice) = if let Some(skips) = filter {
                 kept_groups.clear();
                 kept_ords.clear();
                 states.clear();
@@ -2378,8 +2518,7 @@ fn decode_group<S: EpochSink + ?Sized>(
                         } else {
                             0
                         };
-                        let ord_usize = ord as usize;
-                        if ord_usize >= lo && ord_usize < hi {
+                        if !skips(ord) {
                             kept_ords.push(ord);
                             states.push(st);
                             if has_num {
@@ -2407,39 +2546,22 @@ fn decode_group<S: EpochSink + ?Sized>(
                 run.numbers_read += numbered;
                 (&run.groups[run.group..end], raw_ordinals, st_slice, num_slice)
             };
-            if !ordinals_slice.is_empty() {
-                if !sink_prior {
-                    let top = ordinals_slice.iter().copied().max().unwrap_or(0) as usize;
-                    if top >= prior.numbers.len() {
-                        prior.numbers.resize(top + 1, 0);
-                        prior.states.resize(top + 1, ABSENT);
-                    }
+            if let Some(&top) = ordinals_slice.iter().max() {
+                if top as usize >= prior.numbers.len() {
+                    prior.numbers.resize(top as usize + 1, 0);
+                    prior.states.resize(top as usize + 1, ABSENT);
                 }
-                if sink_prior {
-                    sink.number_deltas(groups_slice, ordinals_slice, states_slice, deltas_slice)?;
-                } else {
-                    values.clear();
-                    if planed {
-                        let mut delta = deltas_slice.iter();
-                        for (&ordinal, &state) in ordinals_slice.iter().zip(states_slice.iter()) {
-                            let ordinal = ordinal as usize;
-                            let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
-                            let number = if state == VALUE && prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
-                            prior.numbers[ordinal] = number;
-                            prior.states[ordinal] = state;
-                            values.push(number);
-                        }
-                    } else {
-                        for (&ordinal, &raw) in ordinals_slice.iter().zip(deltas_slice.iter()) {
-                            let ordinal = ordinal as usize;
-                            let number = if prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
-                            prior.numbers[ordinal] = number;
-                            prior.states[ordinal] = VALUE;
-                            values.push(number);
-                        }
-                    }
-                    sink.number_run(groups_slice, ordinals_slice, states_slice, values)?;
+                values.clear();
+                let mut delta = deltas_slice.iter();
+                for (&ordinal, &state) in ordinals_slice.iter().zip(states_slice) {
+                    let ordinal = ordinal as usize;
+                    let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
+                    let number = if state == VALUE && prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
+                    prior.numbers[ordinal] = number;
+                    prior.states[ordinal] = state;
+                    values.push(number);
                 }
+                sink.number_run(groups_slice, ordinals_slice, states_slice, values)?;
             }
         }
         ColumnKind::Bytes => {
@@ -2459,57 +2581,17 @@ fn decode_group<S: EpochSink + ?Sized>(
                     } else {
                         0
                     };
-                    if let Some((lo, hi)) = ord_range
-                        && (key < lo || key >= hi)
-                    {
+                    if skips.is_some_and(|skips| skips(key as Ordinal)) {
                         if state == VALUE {
                             skip_bytes_value(mode, run)?;
                         }
                         continue;
                     }
-                    if sink_prior {
-                        let ordinal = key as Ordinal;
-                        let cell = match State::from_bits(state) {
-                            State::Value => {
-                                let prev = sink.prior_bytes(ordinal).unwrap_or(&[]);
-                                apply_bytes_value(mode, run, prev, bytes_buf)?;
-                                Cell::Value(Value::Bytes(bytes_buf))
-                            }
-                            State::Missing => Cell::Missing(reason_of(raw)),
-                            State::Unrecorded => Cell::Unrecorded,
-                            State::Absent => Cell::Absent,
-                        };
-                        sink.change(hour, ordinal, cell)?;
-                        continue;
+                    if state == VALUE {
+                        apply_bytes_value(mode, run, prior.bytes(key as Ordinal), bytes_buf)?;
                     }
-                    if key >= prior.numbers.len() {
-                        prior.numbers.resize(key + 1, 0);
-                        prior.states.resize(key + 1, ABSENT);
-                    }
-                    let (old_start, old_len) = if prior.states[key] == VALUE {
-                        prior.spans.get(prior.numbers[key] as usize).copied().unwrap_or((0, 0))
-                    } else {
-                        (0, 0)
-                    };
-                    let number = if state != VALUE {
-                        raw
-                    } else {
-                        let prev = &prior.heap[old_start as usize..(old_start + old_len) as usize];
-                        apply_bytes_value(mode, run, prev, bytes_buf)?;
-                        let begin = prior.heap.len();
-                        prior.heap.extend_from_slice(bytes_buf);
-                        prior.spans.push((begin as u32, bytes_buf.len() as u32));
-                        (prior.spans.len() - 1) as i64
-                    };
-                    if prior.states[key] == VALUE {
-                        prior.dead = prior.dead.saturating_add(old_len as usize);
-                    }
-                    prior.numbers[key] = number;
-                    prior.states[key] = state;
+                    prior.put(key, state, raw, bytes_buf)?;
                     sink.change(hour, key as Ordinal, prior.cell(key))?;
-                    if prior.dead >= 64 * 1024 && prior.dead.saturating_mul(2) > prior.heap.len() {
-                        prior.compact();
-                    }
                 }
                 offset += count;
             }
@@ -2613,114 +2695,44 @@ impl EpochCursor<Vec<u8>> {
     }
 }
 
-pub(crate) fn decode_snapshot_into<S: EpochSink + ?Sized>(
-    kind: ColumnKind,
-    snapshot_raw: &[u8],
-    keys: usize,
-    filter: Option<&ChunkRange>,
-    sink: &mut S,
-) -> Result<Option<Prior>, Refused> {
-    let mut prior = Prior { kind, ..Prior::new() };
+pub(crate) fn decode_snapshot_into<S: EpochSink + ?Sized>(kind: ColumnKind, snapshot_raw: &[u8], keys: usize, window: &Window<'_>, named: Option<&[bool]>, sink: &mut S) -> Result<Prior, Refused> {
+    let mut prior = Prior::reused(kind);
     let mut snapshot = Bytes::new(snapshot_raw);
-    prior.decode_snapshot_chunks(&mut snapshot, keys, filter)?;
+    if let Some(named) = named {
+        prior.stream(&mut snapshot, keys, window, named, sink)?;
+        snapshot.finish("an epoch's snapshot")?;
+        return Ok(prior);
+    }
+    prior.decode_wanted_chunks(&mut snapshot, keys, &|chunk| window.wants_chunk(chunk))?;
     snapshot.finish("an epoch's snapshot")?;
-    if sink.provides_prior() {
-        prior.emit_snapshot_owned(keys, sink)?;
-        Ok(None)
-    } else {
+    if sink.opens() {
         prior.emit_snapshot(keys, sink)?;
-        Ok(Some(prior))
     }
+    Ok(prior)
 }
 
-pub(crate) fn prior_number_from<S: EpochSink + ?Sized>(prior: Option<&Prior>, sink: &S, ord: Ordinal) -> Option<i64> {
-    match prior {
-        Some(p) => {
-            let at = ord as usize;
-            (at < p.states.len() && p.states[at] == VALUE).then(|| p.numbers[at])
+fn named_chunks(run: &[u8], count: usize) -> Option<Vec<bool>> {
+    let mut bytes = Bytes::new(run);
+    match bytes.u8().ok()? {
+        RUN_KEY_MAJOR_D1 | RUN_KEY_MAJOR_D2 | RUN_KEY_MAJOR_HOUR_DELTA => {}
+        RUN_KEY_MAJOR_D1_SCALED | RUN_KEY_MAJOR_D2_SCALED => {
+            bytes.varint().ok()?;
         }
-        None => sink.prior_number(ord),
-    }
-}
-
-pub(crate) fn update_prior_numbers(prior: &mut Option<Prior>, ordinals: &[Ordinal], states: &[u8], values: &[i64]) {
-    let Some(p) = prior.as_mut() else { return };
-    for ((&ord, &st), &val) in ordinals.iter().zip(states).zip(values) {
-        let at = ord as usize;
-        if at >= p.numbers.len() {
-            p.numbers.resize(at + 1, 0);
-            p.states.resize(at + 1, ABSENT);
-        }
-        p.states[at] = st;
-        p.numbers[at] = val;
-    }
-}
-
-fn prior_bytes_from<'a, S: EpochSink + ?Sized>(prior: Option<&'a Prior>, sink: &'a S, ord: Ordinal) -> &'a [u8] {
-    match prior {
-        Some(p) => {
-            let at = ord as usize;
-            if at < p.states.len() && p.states[at] == VALUE {
-                let (s, l) = p.spans.get(p.numbers[at] as usize).copied().unwrap_or((0, 0));
-                &p.heap[s as usize..(s + l) as usize]
-            } else {
-                &[]
+        RUN_KEY_MAJOR_BYTES => {
+            if bytes.u8().ok()? == BYTES_KM_VDICT {
+                for _ in 0..bytes.count().ok()? {
+                    bytes.count().ok()?;
+                    bytes.blob().ok()?;
+                }
             }
         }
-        None => sink.prior_bytes(ord).unwrap_or(&[]),
+        _ => return None,
     }
+    let chunks = bytes.count().ok().filter(|&chunks| chunks <= count)?;
+    (0..chunks).map(|_| Some((bytes.count().ok()?, bytes.count().ok()?).0 > 0)).collect()
 }
 
-fn update_prior_bytes(prior: &mut Option<Prior>, ord: Ordinal, st: u8, num: i64, bytes: Option<&[u8]>) {
-    let Some(p) = prior.as_mut() else { return };
-    let at = ord as usize;
-    if at >= p.numbers.len() {
-        p.numbers.resize(at + 1, 0);
-        p.states.resize(at + 1, ABSENT);
-    }
-    if p.states[at] == VALUE {
-        let (_, old_len) = p.spans.get(p.numbers[at] as usize).copied().unwrap_or((0, 0));
-        p.dead = p.dead.saturating_add(old_len as usize);
-    }
-    if let Some(data) = bytes {
-        let begin = p.heap.len() as u32;
-        p.heap.extend_from_slice(data);
-        p.spans.push((begin, data.len() as u32));
-        p.numbers[at] = (p.spans.len() - 1) as i64;
-        p.states[at] = VALUE;
-    } else {
-        p.numbers[at] = num;
-        p.states[at] = st;
-    }
-    if p.dead >= 64 * 1024 && p.dead.saturating_mul(2) > p.heap.len() {
-        p.compact();
-    }
-}
-
-#[derive(Default)]
-struct SeekScratch {
-    key_counts: Vec<(Ordinal, usize)>,
-    states_out: Vec<u8>,
-    reasons_out: Vec<i64>,
-    dict_blob: Vec<u8>,
-    dict_spans: Vec<(u32, u32)>,
-    cur_buf: Vec<u8>,
-    next_buf: Vec<u8>,
-    xor_lens: Vec<usize>,
-}
-
-thread_local! {
-    static SEEK_SCRATCH: std::cell::Cell<SeekScratch> = std::cell::Cell::new(SeekScratch::default());
-}
-
-fn skip_fbm_edit(cb: &mut Bytes<'_>) -> Result<(), Refused> {
-    let _ = cb.count()?;
-    let _ = cb.count()?;
-    let _ = cb.blob()?;
-    Ok(())
-}
-
-fn apply_sparse_patch_in_place(
+pub(crate) fn apply_sparse_patch_in_place(
     cb: &mut Bytes<'_>,
     cur: &mut Vec<u8>,
     scratch: &mut Vec<u8>,
@@ -2798,7 +2810,7 @@ fn apply_sparse_patch_in_place(
     Ok(())
 }
 
-fn skip_sparse_patch(cb: &mut Bytes<'_>, bad: impl Fn(&'static str) -> Refused) -> Result<(), Refused> {
+pub(crate) fn skip_sparse_patch(cb: &mut Bytes<'_>, bad: impl Fn(&'static str) -> Refused) -> Result<(), Refused> {
     let tag = cb.u8()?;
     match tag {
         0 => {
@@ -2830,1388 +2842,126 @@ fn skip_sparse_patch(cb: &mut Bytes<'_>, bad: impl Fn(&'static str) -> Refused) 
     Ok(())
 }
 
-fn seek_run_into<S: EpochSink + Sync + ?Sized>(
-    raw: &[u8],
-    kind: ColumnKind,
-    head: PartHead,
-    filter: Option<&ChunkRange>,
-    upto: Hour,
-    prior: &mut Option<Prior>,
-    sink: &mut S,
-) -> Result<(), Refused> {
-    let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
-    if head.count == 0 || upto <= head.after {
+fn step_run_into<S: EpochSink + ?Sized>(raw: &[u8], kind: ColumnKind, head: PartHead, window: &Window<'_>, prior: &mut Prior, sink: &mut S) -> Result<(), Refused> {
+    let mut run = Run::default();
+    run.parse(raw, kind, head, window.chunks.as_ref())?;
+    let outside = |ordinal: Ordinal| !window.wants(ordinal);
+    let skips: Option<&dyn Fn(Ordinal) -> bool> = if window.chunks.is_some() || window.only.is_some() { Some(&outside) } else { None };
+    let mut scratch = CURSOR_SCRATCH.take();
+    let mut decoded = 0u64;
+    let result = [window.after, window.through].into_iter().enumerate().try_for_each(|(at, upto)| {
+        if at == 1 && run.groups.get(run.group).is_some_and(|&(hour, _)| hour <= upto) {
+            sink.window()?;
+        }
+        while run.groups.get(run.group).is_some_and(|&(hour, _)| hour <= upto) {
+            decode_group(0, &mut run, prior, &mut scratch, &mut decoded, upto, skips, sink)?;
+        }
+        Ok(())
+    });
+    CURSOR_SCRATCH.set(scratch);
+    result
+}
+
+fn window_run_into<S: EpochSink + Sync + ?Sized>(raw: &[u8], kind: ColumnKind, head: PartHead, window: &Window<'_>, more: bool, prior: &mut Prior, sink: &mut S) -> Result<(), Refused> {
+    const WHAT: &str = RUN.what;
+    let bad = |detail: &'static str| Refused::damaged(WHAT, detail);
+    if head.count == 0 || window.through <= head.after {
         return Ok(());
     }
     let mut bytes = Bytes::new(&raw[head.start..]);
     let mode = bytes.u8()?;
     match mode {
-        RUN_HOUR_MAJOR => {
-            let mut run = Run::default();
-            run.parse(raw, kind, head, filter)?;
-            let ord_range = filter.map(|r| (r.start as usize * CHUNK, r.end.saturating_mul(CHUNK as u32) as usize));
-            let mut scratch = CURSOR_SCRATCH.take();
-            let mut local_prior = prior.take().unwrap_or_else(|| Prior { kind, ..Prior::new() });
-            let mut decoded = 0u64;
-            let mut result = Ok(());
-            while run.groups.get(run.group).is_some_and(|&(hour, _)| hour <= upto) {
-                result = decode_group(0, &mut run, &mut local_prior, &mut scratch, &mut decoded, upto, ord_range, sink);
-                if result.is_err() {
-                    break;
-                }
-            }
-            CURSOR_SCRATCH.set(scratch);
-            if !sink.provides_prior() {
-                *prior = Some(local_prior);
-            }
-            result
-        }
+        RUN_HOUR_MAJOR => step_run_into(raw, kind, head, window, prior, sink),
         RUN_KEY_MAJOR_D1 | RUN_KEY_MAJOR_D2 | RUN_KEY_MAJOR_HOUR_DELTA | RUN_KEY_MAJOR_D1_SCALED | RUN_KEY_MAJOR_D2_SCALED => {
             if kind != ColumnKind::Number {
                 return Err(bad("uses key-major layout on a non-number column"));
             }
-            let use_d2 = mode == RUN_KEY_MAJOR_D2 || mode == RUN_KEY_MAJOR_D2_SCALED;
-            let use_hour_delta = mode == RUN_KEY_MAJOR_HOUR_DELTA;
-            let scale = if mode == RUN_KEY_MAJOR_D1_SCALED || mode == RUN_KEY_MAJOR_D2_SCALED {
-                let s = bytes.varint()?;
-                if s <= 1 {
-                    return Err(bad("holds an invalid key-major value scale"));
-                }
-                Some(i128::from(s))
+            let scaled = matches!(mode, RUN_KEY_MAJOR_D1_SCALED | RUN_KEY_MAJOR_D2_SCALED);
+            let scale = if scaled { Some(bytes.varint()?) } else { None };
+            if scale.is_some_and(|scale| scale <= 1) {
+                return Err(bad("holds an invalid key-major value scale"));
+            }
+            let steps = Steps { second: matches!(mode, RUN_KEY_MAJOR_D2 | RUN_KEY_MAJOR_D2_SCALED), hours: mode == RUN_KEY_MAJOR_HOUR_DELTA, scale: scale.map(i128::from) };
+            let wanted = wanted_chunks(&mut bytes, head.count, window, WHAT)?;
+            let bounds = Bounds { after: head.after, through: head.through };
+            let held = &*prior;
+            let read = |&(chunk, count, slice): &(usize, usize, &[u8])| column_chunk(slice, chunk, count, bounds, window, steps)?.read(steps, held, &RUN);
+            let cells: Vec<ChunkCells> = if spread(&wanted) {
+                Threads::Global.map(&wanted, 1, read).into_iter().collect::<Result<_, Refused>>()?
             } else {
-                None
+                wanted.iter().map(read).collect::<Result<_, Refused>>()?
             };
-            let num_chunks = bytes.count()?;
-            let mut meta = Vec::with_capacity(num_chunks.min(bytes.remaining()));
-            let mut total = 0usize;
-            for _ in 0..num_chunks {
-                let c_count = bytes.count()?;
-                let c_len = bytes.count()?;
-                total = total.checked_add(c_count).ok_or_else(|| bad("overflows change count"))?;
-                meta.push((c_count, c_len));
-            }
-            if total != head.count {
-                return Err(bad("holds another number of changes than its entry"));
-            }
-            let mut chunks_to_decode: Vec<(usize, usize, &[u8])> = Vec::with_capacity(num_chunks);
-            for (chunk_idx, &(c_count, c_len)) in meta.iter().enumerate() {
-                let slice = bytes.raw(c_len)?;
-                if c_count == 0 {
-                    if !slice.is_empty() {
-                        return Err(bad("has bytes in an empty chunk"));
-                    }
-                    continue;
-                }
-                if let Some(range) = filter
-                    && !(range.start as usize..range.end as usize).contains(&chunk_idx)
-                {
-                    continue;
-                }
-                chunks_to_decode.push((chunk_idx, c_count, slice));
-            }
-            type ParChunkOut = (Vec<Ordinal>, Vec<u8>, Vec<i64>, Vec<bool>);
-            let decode_chunk = |chunk_idx: usize, c_count: usize, slice: &[u8]| -> Result<ParChunkOut, Refused> {
-                let mut cb = Bytes::new(slice);
-                let active_keys = cb.count()?;
-                let base_ord = chunk_idx
-                    .checked_mul(CHUNK)
-                    .and_then(|v| Ordinal::try_from(v).ok())
-                    .ok_or_else(|| bad("names a chunk out of range"))?;
-                let mut key_counts = Vec::with_capacity(active_keys.min(c_count).min(cb.remaining()));
-                let mut ord = base_ord;
-                let mut key_total = 0usize;
-                for j in 0..active_keys {
-                    let delta = cb.varint_u32()?;
-                    ord = if j == 0 {
-                        base_ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
-                    } else {
-                        ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
-                    };
-                    if (ord - base_ord) as usize >= CHUNK {
-                        return Err(bad("names a key outside its chunk"));
-                    }
-                    let kcnt = cb.count()?;
-                    if kcnt == 0 {
-                        return Err(bad("names an active key with no changes"));
-                    }
-                    key_total = key_total.checked_add(kcnt).ok_or_else(|| bad("overflows chunk count"))?;
-                    key_counts.push((ord, kcnt));
-                }
-                if key_total != c_count {
-                    return Err(bad("holds another number of chunk changes than its header"));
-                }
-                let c_marked = cb.u8()? != 0;
-                let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
-                if !c_marked && !use_hour_delta {
-                    let after_i64 = i64::from(head.after);
-                    let through_i64 = i64::from(head.through);
-                    let upto_i64 = i64::from(upto);
-                    let mut apply_counts = Vec::with_capacity(key_counts.len());
-                    let mut last_applied_key = 0usize;
-                    let mut any_applied = false;
-                    for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
-                        let apply_cnt = cb.count_hours_le(
-                            kcnt,
-                            after_i64,
-                            through_i64,
-                            upto_i64,
-                            "an epoch",
-                            "holds a change outside its part or out of hour order",
-                        )? as usize;
-                        if apply_cnt > 0 {
-                            any_applied = true;
-                            last_applied_key = ki;
-                        }
-                        apply_counts.push(apply_cnt);
-                    }
-                    if !any_applied {
-                        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
-                    }
-                    let mut out_ords = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_states = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_vals = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_is_delta = Vec::with_capacity(last_applied_key + 1);
-                    if !use_d2 && scale.is_none() {
-                        for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                            if apply_cnt > 0 {
-                                let cur_val = cb.sum_zigzags(apply_cnt)?;
-                                if kcnt > apply_cnt {
-                                    cb.skip_varints(kcnt - apply_cnt)?;
-                                }
-                                out_ords.push(kord);
-                                out_states.push(VALUE);
-                                out_vals.push(cur_val);
-                                out_is_delta.push(true);
-                            } else {
-                                cb.skip_varints(kcnt)?;
-                            }
-                        }
-                    } else if use_d2 && scale.is_none() {
-                        for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                            if apply_cnt > 0 {
-                                let cur_val = cb.sum_d2_zigzags(apply_cnt)?;
-                                if kcnt > apply_cnt {
-                                    cb.skip_varints(kcnt - apply_cnt)?;
-                                }
-                                out_ords.push(kord);
-                                out_states.push(VALUE);
-                                out_vals.push(cur_val);
-                                out_is_delta.push(true);
-                            } else {
-                                cb.skip_varints(kcnt)?;
-                            }
-                        }
-                    } else if let Some(s) = scale {
-                        for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                            if apply_cnt > 0 {
-                                let cur_val = if use_d2 {
-                                    cb.sum_d2_zigzags_scaled(apply_cnt, s, "an epoch's change run", "scaled key-major delta overflows i64")?
-                                } else {
-                                    cb.sum_zigzags_scaled(apply_cnt, s, "an epoch's change run", "scaled key-major delta overflows i64")?
-                                };
-                                if kcnt > apply_cnt {
-                                    cb.skip_varints(kcnt - apply_cnt)?;
-                                }
-                                out_ords.push(kord);
-                                out_states.push(VALUE);
-                                out_vals.push(cur_val);
-                                out_is_delta.push(true);
-                            } else {
-                                cb.skip_varints(kcnt)?;
-                            }
-                        }
-                    }
-                    return Ok((out_ords, out_states, out_vals, out_is_delta));
-                }
-                if c_marked && !use_hour_delta {
-                    let after_i64 = i64::from(head.after);
-                    let through_i64 = i64::from(head.through);
-                    let upto_i64 = i64::from(upto);
-                    let mut apply_counts = Vec::with_capacity(key_counts.len());
-                    let mut last_applied_key = 0usize;
-                    let mut any_applied = false;
-                    for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
-                        let apply_cnt = cb.count_hours_le(
-                            kcnt,
-                            after_i64,
-                            through_i64,
-                            upto_i64,
-                            "an epoch",
-                            "holds a change outside its part or out of hour order",
-                        )? as usize;
-                        if apply_cnt > 0 {
-                            any_applied = true;
-                            last_applied_key = ki;
-                        }
-                        apply_counts.push(apply_cnt);
-                    }
-                    if !any_applied {
-                        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
-                    }
-                    let mut out_ords = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_states = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_vals = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_is_delta = Vec::with_capacity(last_applied_key + 1);
-                    let mut pos = 0usize;
-                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                        if apply_cnt == 0 {
-                            let to_skip = plane_count_carries(c_plane, pos, kcnt);
-                            if to_skip > 0 {
-                                cb.skip_varints(to_skip)?;
-                            }
-                            pos += kcnt;
-                            continue;
-                        }
-                        if plane_all_zero(c_plane, pos, apply_cnt) {
-                            let cur_val = match (use_d2, scale) {
-                                (false, None) => cb.sum_zigzags(apply_cnt)?,
-                                (true, None) => cb.sum_d2_zigzags(apply_cnt)?,
-                                (false, Some(s)) => cb.sum_zigzags_scaled(apply_cnt, s, "an epoch's change run", "scaled key-major delta overflows i64")?,
-                                (true, Some(s)) => cb.sum_d2_zigzags_scaled(apply_cnt, s, "an epoch's change run", "scaled key-major delta overflows i64")?,
-                            };
-                            if kcnt > apply_cnt {
-                                let to_skip = plane_count_carries(c_plane, pos + apply_cnt, kcnt - apply_cnt);
-                                if to_skip > 0 {
-                                    cb.skip_varints(to_skip)?;
-                                }
-                            }
-                            out_ords.push(kord);
-                            out_states.push(VALUE);
-                            out_vals.push(cur_val);
-                            out_is_delta.push(true);
-                            pos += kcnt;
-                            continue;
-                        }
-                        let mut cur_st = VALUE;
-                        let mut cur_val = 0i64;
-                        let mut is_delta = true;
-                        let mut prev_d1 = 0i64;
-                        for j in 0..apply_cnt {
-                            let st = (c_plane[(pos + j) / 4] >> (((pos + j) % 4) * 2)) & 3;
-                            let val = if carries(st) {
-                                let raw_v = cb.zigzag()?;
-                                if st == VALUE {
-                                    let d1_unscaled = if use_d2 {
-                                        let d1 = prev_d1.wrapping_add(raw_v);
-                                        prev_d1 = d1;
-                                        d1
-                                    } else {
-                                        raw_v
-                                    };
-                                    if let Some(s) = scale {
-                                        i128::from(d1_unscaled)
-                                            .checked_mul(s)
-                                            .and_then(|v| i64::try_from(v).ok())
-                                            .ok_or_else(|| bad("scaled key-major delta overflows i64"))?
-                                    } else {
-                                        d1_unscaled
-                                    }
-                                } else {
-                                    prev_d1 = 0;
-                                    raw_v
-                                }
-                            } else {
-                                prev_d1 = 0;
-                                0
-                            };
-                            if st == VALUE && cur_st == VALUE {
-                                cur_val = cur_val.wrapping_add(val);
-                            } else {
-                                cur_val = val;
-                                cur_st = st;
-                                is_delta = false;
-                            }
-                        }
-                        if kcnt > apply_cnt {
-                            let to_skip = plane_count_carries(c_plane, pos + apply_cnt, kcnt - apply_cnt);
-                            if to_skip > 0 {
-                                cb.skip_varints(to_skip)?;
-                            }
-                        }
-                        out_ords.push(kord);
-                        out_states.push(cur_st);
-                        out_vals.push(cur_val);
-                        out_is_delta.push(is_delta);
-                        pos += kcnt;
-                    }
-                    return Ok((out_ords, out_states, out_vals, out_is_delta));
-                }
-                if !c_marked && use_hour_delta {
-                    let mut spans: Vec<Option<i64>> = Vec::with_capacity(key_counts.len());
-                    let mut last_applied_key = 0usize;
-                    let mut any_applied = false;
-                    for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
-                        let mut prev_h = i64::from(head.after);
-                        let mut prev_hd = 1i64;
-                        let mut first_h = 0i64;
-                        let mut last_h: Option<i64> = None;
-                        for j in 0..kcnt {
-                            let hdd = cb.zigzag()?;
-                            let hd = prev_hd.checked_add(hdd).ok_or_else(|| bad("names an hour out of range"))?;
-                            let h_i64 = prev_h.checked_add(hd).ok_or_else(|| bad("names an hour out of range"))?;
-                            let h = Hour::try_from(h_i64).map_err(|_| bad("names an hour out of range"))?;
-                            if h <= head.after || h > head.through || h_i64 <= prev_h {
-                                return Err(bad("holds a change outside its part or out of hour order"));
-                            }
-                            prev_h = h_i64;
-                            prev_hd = hd;
-                            if j == 0 {
-                                first_h = h_i64;
-                            }
-                            if h <= upto {
-                                last_h = Some(h_i64);
-                            }
-                        }
-                        if let Some(lh) = last_h {
-                            any_applied = true;
-                            last_applied_key = ki;
-                            spans.push(Some(lh - first_h));
-                        } else {
-                            spans.push(None);
-                        }
-                    }
-                    if !any_applied {
-                        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
-                    }
-                    let mut out_ords = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_states = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_vals = Vec::with_capacity(last_applied_key + 1);
-                    let mut out_is_delta = Vec::with_capacity(last_applied_key + 1);
-                    for (&(kord, _), &span) in key_counts[..=last_applied_key].iter().zip(&spans[..=last_applied_key]) {
-                        if let Some(dh) = span {
-                            let v0 = cb.zigzag()?;
-                            out_ords.push(kord);
-                            out_states.push(VALUE);
-                            out_vals.push(v0.wrapping_add(dh));
-                            out_is_delta.push(true);
-                        } else {
-                            cb.skip_varint()?;
-                        }
-                    }
-                    return Ok((out_ords, out_states, out_vals, out_is_delta));
-                }
-                let mut hours_out = Vec::with_capacity(c_count.min(cb.remaining()));
-                let mut states_out = Vec::with_capacity(c_count.min(cb.remaining()));
-                let mut ci = 0usize;
-                let mut last_applied_key = 0usize;
-                let mut any_applied = false;
-                for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
-                    let mut prev_h = i64::from(head.after);
-                    let mut prev_hd = 1i64;
-                    for _ in 0..kcnt {
-                        let hdd = cb.zigzag()?;
-                        let hd = prev_hd.checked_add(hdd).ok_or_else(|| bad("names an hour out of range"))?;
-                        let h_i64 = prev_h.checked_add(hd).ok_or_else(|| bad("names an hour out of range"))?;
-                        let h = Hour::try_from(h_i64).map_err(|_| bad("names an hour out of range"))?;
-                        if h <= head.after || h > head.through || h_i64 <= prev_h {
-                            return Err(bad("holds a change outside its part or out of hour order"));
-                        }
-                        prev_h = h_i64;
-                        prev_hd = hd;
-                        hours_out.push(h);
-                        if h <= upto {
-                            any_applied = true;
-                            last_applied_key = ki;
-                        }
-                        let st = if c_marked { (c_plane[ci / 4] >> ((ci % 4) * 2)) & 3 } else { VALUE };
-                        states_out.push(st);
-                        ci += 1;
-                    }
-                }
-                if !any_applied {
-                    return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
-                }
-                let mut out_ords = Vec::with_capacity(last_applied_key + 1);
-                let mut out_states = Vec::with_capacity(last_applied_key + 1);
-                let mut out_vals = Vec::with_capacity(last_applied_key + 1);
-                let mut out_is_delta = Vec::with_capacity(last_applied_key + 1);
-                let mut pos = 0usize;
-                for &(kord, kcnt) in &key_counts[..=last_applied_key] {
-                    let key_hours = &hours_out[pos..pos + kcnt];
-                    let apply_cnt = key_hours.partition_point(|&h| h <= upto);
-                    let mut cur_st = VALUE;
-                    let mut cur_val = 0i64;
-                    let mut is_delta = true;
-                    let mut prev_d1 = 0i64;
-                    let mut prev_val_h: Option<i64> = None;
-                    for j in 0..kcnt {
-                        let st = states_out[pos + j];
-                        if j < apply_cnt {
-                            let val = if use_hour_delta {
-                                if st == VALUE {
-                                    let h_i64 = i64::from(key_hours[j]);
-                                    let v = match prev_val_h {
-                                        Some(ph) => h_i64 - ph,
-                                        None => cb.zigzag()?,
-                                    };
-                                    prev_val_h = Some(h_i64);
-                                    v
-                                } else if carries(st) {
-                                    prev_val_h = None;
-                                    cb.zigzag()?
-                                } else {
-                                    prev_val_h = None;
-                                    0
-                                }
-                            } else if carries(st) {
-                                let raw_v = cb.zigzag()?;
-                                if st == VALUE {
-                                    let d1_unscaled = if use_d2 {
-                                        let d1 = prev_d1.wrapping_add(raw_v);
-                                        prev_d1 = d1;
-                                        d1
-                                    } else {
-                                        raw_v
-                                    };
-                                    if let Some(s) = scale {
-                                        i128::from(d1_unscaled)
-                                            .checked_mul(s)
-                                            .and_then(|v| i64::try_from(v).ok())
-                                            .ok_or_else(|| bad("scaled key-major delta overflows i64"))?
-                                    } else {
-                                        d1_unscaled
-                                    }
-                                } else {
-                                    prev_d1 = 0;
-                                    raw_v
-                                }
-                            } else {
-                                prev_d1 = 0;
-                                0
-                            };
-                            if st == VALUE && cur_st == VALUE {
-                                cur_val = cur_val.wrapping_add(val);
-                            } else {
-                                cur_val = val;
-                                cur_st = st;
-                                is_delta = false;
-                            }
-                        } else if use_hour_delta {
-                            if st == VALUE {
-                                if prev_val_h.is_none() {
-                                    cb.skip_varint()?;
-                                }
-                                prev_val_h = Some(i64::from(key_hours[j]));
-                            } else if carries(st) {
-                                prev_val_h = None;
-                                cb.skip_varint()?;
-                            } else {
-                                prev_val_h = None;
-                            }
-                        } else if carries(st) {
-                            cb.skip_varint()?;
-                        }
-                    }
-                    if apply_cnt > 0 {
-                        out_ords.push(kord);
-                        out_states.push(cur_st);
-                        out_vals.push(cur_val);
-                        out_is_delta.push(is_delta);
-                    }
-                    pos += kcnt;
-                }
-                Ok((out_ords, out_states, out_vals, out_is_delta))
-            };
-            let results: Result<Vec<ParChunkOut>, Refused> = if chunks_to_decode.len() >= 2 && head.count >= 8_192 && crate::allow_inner_par(head.count, 200_000) {
-                use rayon::prelude::*;
-                chunks_to_decode
-                    .par_iter()
-                    .map(|&(chunk_idx, c_count, slice)| decode_chunk(chunk_idx, c_count, slice))
-                    .collect()
-            } else {
-                chunks_to_decode
-                    .iter()
-                    .map(|&(chunk_idx, c_count, slice)| decode_chunk(chunk_idx, c_count, slice))
-                    .collect()
-            };
-            for (ords, states, mut vals, is_delta) in results? {
-                if ords.is_empty() {
-                    continue;
-                }
-                for i in 0..ords.len() {
-                    if is_delta[i]
-                        && let Some(p) = prior_number_from(prior.as_ref(), sink, ords[i])
-                    {
-                        vals[i] = p.wrapping_add(vals[i]);
-                    }
-                }
-                update_prior_numbers(prior, &ords, &states, &vals);
-                sink.numbers(upto, &ords, &states, &vals)?;
-            }
-            Ok(())
+            give(cells, window, more, prior, sink)
         }
         RUN_KEY_MAJOR_BYTES => {
             if kind != ColumnKind::Bytes {
                 return Err(bad("uses key-major bytes layout on a non-bytes column"));
             }
-            let sub = bytes.u8()?;
-            let bytes_mode = match sub {
-                BYTES_KM_FBM => BytesEditMode::KmFbm,
-                BYTES_KM_VDICT => BytesEditMode::KmVdict,
-                BYTES_KM_TXOR => BytesEditMode::KmTxor,
-                BYTES_KM_SPARSE => BytesEditMode::KmSparse,
+            let edits = match bytes.u8()? {
+                BYTES_KM_FBM => Edits::Ends,
+                BYTES_KM_VDICT => Edits::Words,
+                BYTES_KM_TXOR => Edits::Bits,
+                BYTES_KM_SPARSE => Edits::Pieces,
                 _ => return Err(bad("names an unknown key-major bytes codec")),
             };
-            let mut sc = SEEK_SCRATCH.take();
-            let result = (|| -> Result<(), Refused> {
-                sc.dict_blob.clear();
-                sc.dict_spans.clear();
-                if bytes_mode == BytesEditMode::KmVdict {
-                    let dict_len = bytes.count()?;
-                    sc.dict_spans.reserve(dict_len.min(bytes.remaining()));
-                    let mut prev_span: (u32, u32) = (0, 0);
-                    for _ in 0..dict_len {
-                        let lcp = bytes.count()?;
-                        let suffix = bytes.blob()?;
-                        if lcp > prev_span.1 as usize {
-                            return Err(bad("front-codes past previous dictionary entry"));
-                        }
-                        let entry_len = lcp.checked_add(suffix.len()).ok_or_else(|| bad("dictionary entry exceeds 4 GiB"))?;
-                        if sc.dict_blob.len().checked_add(entry_len).is_none_or(|n| n > MAX_VDICT_BYTES) {
-                            return Err(bad("dictionary exceeds size limit"));
-                        }
-                        let start = u32::try_from(sc.dict_blob.len()).map_err(|_| bad("dictionary exceeds 4 GiB"))?;
-                        if lcp > 0 {
-                            let ps = prev_span.0 as usize;
-                            sc.dict_blob.extend_from_within(ps..ps + lcp);
-                        }
-                        sc.dict_blob.extend_from_slice(suffix);
-                        let len = u32::try_from(entry_len).map_err(|_| bad("dictionary entry exceeds 4 GiB"))?;
-                        prev_span = (start, len);
-                        sc.dict_spans.push(prev_span);
-                    }
-                }
-                let num_chunks = bytes.count()?;
-                let mut meta = Vec::with_capacity(num_chunks.min(bytes.remaining()));
-                let mut total = 0usize;
-                for _ in 0..num_chunks {
-                    let c_count = bytes.count()?;
-                    let c_len = bytes.count()?;
-                    total = total.checked_add(c_count).ok_or_else(|| bad("overflows change count"))?;
-                    meta.push((c_count, c_len));
-                }
-                if total != head.count {
-                    return Err(bad("holds another number of changes than its entry"));
-                }
-                let mut chunks_to_decode: Vec<(usize, usize, &[u8])> = Vec::with_capacity(num_chunks);
-                for (chunk_idx, &(c_count, c_len)) in meta.iter().enumerate() {
-                    let slice = bytes.raw(c_len)?;
-                    if c_count == 0 {
-                        if !slice.is_empty() {
-                            return Err(bad("has bytes in an empty chunk"));
-                        }
-                        continue;
-                    }
-                    if let Some(range) = filter
-                        && !(range.start as usize..range.end as usize).contains(&chunk_idx)
-                    {
-                        continue;
-                    }
-                    chunks_to_decode.push((chunk_idx, c_count, slice));
-                }
-                if chunks_to_decode.len() >= 2 && head.count >= 8_192 && crate::allow_inner_par(head.count, 200_000) {
-                    use rayon::prelude::*;
-                    let dict_spans = &sc.dict_spans;
-                    let prior_ref = prior.as_ref();
-                    let sink_ref: &S = &*sink;
-                    type ChunkBytesOut = (Vec<(Ordinal, u8, i64, usize, usize)>, Vec<u8>);
-                    let results: Result<Vec<ChunkBytesOut>, Refused> = chunks_to_decode
-                        .par_iter()
-                        .map(|&(chunk_idx, c_count, slice)| {
-                            let mut cb = Bytes::new(slice);
-                            let active_keys = cb.count()?;
-                            let base_ord = chunk_idx
-                                .checked_mul(CHUNK)
-                                .and_then(|v| Ordinal::try_from(v).ok())
-                                .ok_or_else(|| bad("names a chunk out of range"))?;
-                            let mut key_counts = Vec::with_capacity(active_keys.min(c_count).min(cb.remaining()));
-                            let mut ord = base_ord;
-                            let mut key_total = 0usize;
-                            for j in 0..active_keys {
-                                let delta = cb.varint_u32()?;
-                                if j > 0 && delta == 0 {
-                                    return Err(bad("names duplicate keys in a chunk"));
-                                }
-                                ord = if j == 0 {
-                                    base_ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
-                                } else {
-                                    ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
-                                };
-                                if (ord - base_ord) as usize >= CHUNK {
-                                    return Err(bad("names a key outside its chunk"));
-                                }
-                                let kcnt = cb.count()?;
-                                if kcnt == 0 {
-                                    return Err(bad("names an active key with no changes"));
-                                }
-                                key_total = key_total.checked_add(kcnt).ok_or_else(|| bad("overflows chunk count"))?;
-                                key_counts.push((ord, kcnt));
-                            }
-                            if key_total != c_count {
-                                return Err(bad("holds another number of chunk changes than its header"));
-                            }
-                            let c_marked = cb.u8()? != 0;
-                            let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
-                            if c_count > cb.remaining() {
-                                return Err(bad("counts more chunk changes than its bytes can hold"));
-                            }
-                            let mut states_out = Vec::with_capacity(c_count);
-                            let mut reasons_out = Vec::new();
-                            let mut value_events = 0usize;
-                            for ci in 0..c_count {
-                                let st = if c_marked { (c_plane[ci / 4] >> ((ci % 4) * 2)) & 3 } else { VALUE };
-                                states_out.push(st);
-                                if st == VALUE {
-                                    value_events += 1;
-                                } else if st == State::Missing as u8 {
-                                    reasons_out.push(cb.zigzag()?);
-                                }
-                            }
-                            let after_i64 = i64::from(head.after);
-                            let through_i64 = i64::from(head.through);
-                            let upto_i64 = i64::from(upto);
-                            let mut apply_counts = Vec::with_capacity(key_counts.len());
-                            let mut last_applied_key = 0usize;
-                            let mut any_applied = false;
-                            for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
-                                let apply_cnt = cb.count_hours_le(
-                                    kcnt,
-                                    after_i64,
-                                    through_i64,
-                                    upto_i64,
-                                    "an epoch",
-                                    "holds a change outside its part or out of hour order",
-                                )? as usize;
-                                if apply_cnt > 0 {
-                                    any_applied = true;
-                                    last_applied_key = ki;
-                                }
-                                apply_counts.push(apply_cnt);
-                            }
-                            if !any_applied {
-                                return Ok((Vec::new(), Vec::new()));
-                            }
-                            let mut entries = Vec::with_capacity(last_applied_key + 1);
-                            let mut blob = Vec::new();
-                            let mut cur_buf = Vec::new();
-                            let mut next_buf = Vec::new();
-                            match bytes_mode {
-                                BytesEditMode::KmVdict => {
-                                    let dict_len = dict_spans.len();
-                                    let mut pos = 0usize;
-                                    let mut ri = 0usize;
-                                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                                        if !c_marked {
-                                            if apply_cnt > 0 {
-                                                let mut prev_id = 0i64;
-                                                let mut final_dict = 0usize;
-                                                for _ in 0..apply_cnt {
-                                                    let delta = cb.zigzag()?;
-                                                    let did = prev_id.checked_add(delta).ok_or_else(|| bad("dictionary id overflow"))?;
-                                                    let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
-                                                    prev_id = did;
-                                                    final_dict = idx;
-                                                }
-                                                if kcnt > apply_cnt {
-                                                    cb.skip_varints(kcnt - apply_cnt)?;
-                                                }
-                                                let (ds, dl) = dict_spans[final_dict];
-                                                entries.push((kord, VALUE, 0, ds as usize, dl as usize));
-                                            } else {
-                                                cb.skip_varints(kcnt)?;
-                                            }
-                                            pos += kcnt;
-                                            continue;
-                                        }
-                                        let mut prev_id = 0i64;
-                                        let mut final_st = ABSENT;
-                                        let mut final_dict = 0usize;
-                                        let mut final_reason = 0i64;
-                                        for j in 0..kcnt {
-                                            let st = states_out[pos + j];
-                                            if st == VALUE {
-                                                if j < apply_cnt {
-                                                    let delta = cb.zigzag()?;
-                                                    let did = prev_id.checked_add(delta).ok_or_else(|| bad("dictionary id overflow"))?;
-                                                    let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
-                                                    prev_id = did;
-                                                    final_st = VALUE;
-                                                    final_dict = idx;
-                                                } else {
-                                                    cb.skip_varint()?;
-                                                }
-                                            } else if st == State::Missing as u8 {
-                                                let r = reasons_out[ri];
-                                                ri += 1;
-                                                if j < apply_cnt {
-                                                    final_st = st;
-                                                    final_reason = r;
-                                                }
-                                            } else if j < apply_cnt {
-                                                final_st = st;
-                                            }
-                                        }
-                                        if apply_cnt > 0 {
-                                            if final_st == VALUE {
-                                                let (ds, dl) = dict_spans[final_dict];
-                                                entries.push((kord, VALUE, 0, ds as usize, dl as usize));
-                                            } else {
-                                                entries.push((kord, final_st, final_reason, 0, 0));
-                                            }
-                                        }
-                                        pos += kcnt;
-                                    }
-                                }
-                                BytesEditMode::KmFbm => {
-                                    let mut pos = 0usize;
-                                    let mut ri = 0usize;
-                                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                                        let mut final_st = ABSENT;
-                                        let mut final_reason = 0i64;
-                                        if apply_cnt > 0 {
-                                            cur_buf.clear();
-                                            cur_buf.extend_from_slice(prior_bytes_from(prior_ref, sink_ref, kord));
-                                        }
-                                        for j in 0..kcnt {
-                                            let st = states_out[pos + j];
-                                            if st == VALUE {
-                                                if j < apply_cnt {
-                                                    let keep_front = cb.count()?;
-                                                    let keep_back = cb.count()?;
-                                                    let middle = cb.blob()?;
-                                                    let old_len = cur_buf.len();
-                                                    if keep_front.checked_add(keep_back).is_none_or(|sum| sum > old_len) {
-                                                        return Err(bad("keeps more of a value than it held"));
-                                                    }
-                                                    if keep_front == 0 && keep_back == 0 {
-                                                        cur_buf.clear();
-                                                        cur_buf.extend_from_slice(middle);
-                                                    } else if keep_front == 0 && middle.is_empty() {
-                                                        cur_buf.copy_within(old_len - keep_back..old_len, 0);
-                                                        cur_buf.truncate(keep_back);
-                                                    } else if keep_back == 0 {
-                                                        cur_buf.truncate(keep_front);
-                                                        cur_buf.extend_from_slice(middle);
-                                                    } else if keep_front + middle.len() + keep_back == old_len {
-                                                        cur_buf[keep_front..keep_front + middle.len()].copy_from_slice(middle);
-                                                    } else {
-                                                        next_buf.clear();
-                                                        next_buf.extend_from_slice(&cur_buf[..keep_front]);
-                                                        next_buf.extend_from_slice(middle);
-                                                        next_buf.extend_from_slice(&cur_buf[old_len - keep_back..]);
-                                                        std::mem::swap(&mut cur_buf, &mut next_buf);
-                                                    }
-                                                    final_st = VALUE;
-                                                } else {
-                                                    skip_fbm_edit(&mut cb)?;
-                                                }
-                                            } else if st == State::Missing as u8 {
-                                                let r = reasons_out[ri];
-                                                ri += 1;
-                                                if j < apply_cnt {
-                                                    cur_buf.clear();
-                                                    final_st = st;
-                                                    final_reason = r;
-                                                }
-                                            } else if j < apply_cnt {
-                                                cur_buf.clear();
-                                                final_st = st;
-                                            }
-                                        }
-                                        if apply_cnt > 0 {
-                                            if final_st == VALUE {
-                                                let s = blob.len();
-                                                blob.extend_from_slice(&cur_buf);
-                                                entries.push((kord, VALUE, 0, s, cur_buf.len()));
-                                            } else {
-                                                entries.push((kord, final_st, final_reason, 0, 0));
-                                            }
-                                        }
-                                        pos += kcnt;
-                                    }
-                                }
-                                BytesEditMode::KmSparse => {
-                                    let mut pos = 0usize;
-                                    let mut ri = 0usize;
-                                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                                        let mut final_st = ABSENT;
-                                        let mut final_reason = 0i64;
-                                        if apply_cnt > 0 {
-                                            cur_buf.clear();
-                                            cur_buf.extend_from_slice(prior_bytes_from(prior_ref, sink_ref, kord));
-                                        }
-                                        for j in 0..kcnt {
-                                            let st = states_out[pos + j];
-                                            if st == VALUE {
-                                                if j < apply_cnt {
-                                                    apply_sparse_patch_in_place(&mut cb, &mut cur_buf, &mut next_buf, bad)?;
-                                                    final_st = VALUE;
-                                                } else {
-                                                    skip_sparse_patch(&mut cb, bad)?;
-                                                }
-                                            } else if st == State::Missing as u8 {
-                                                let r = reasons_out[ri];
-                                                ri += 1;
-                                                if j < apply_cnt {
-                                                    cur_buf.clear();
-                                                    final_st = st;
-                                                    final_reason = r;
-                                                }
-                                            } else if j < apply_cnt {
-                                                cur_buf.clear();
-                                                final_st = st;
-                                            }
-                                        }
-                                        if apply_cnt > 0 {
-                                            if final_st == VALUE {
-                                                let s = blob.len();
-                                                blob.extend_from_slice(&cur_buf);
-                                                entries.push((kord, VALUE, 0, s, cur_buf.len()));
-                                            } else {
-                                                entries.push((kord, final_st, final_reason, 0, 0));
-                                            }
-                                        }
-                                        pos += kcnt;
-                                    }
-                                }
-                                BytesEditMode::KmTxor => {
-                                    let tags = cb.raw(value_events)?;
-                                    let mut xor_lens = Vec::new();
-                                    let mut len_counts = [0usize; MAX_TXOR_LEN + 1];
-                                    for &t in tags {
-                                        match t {
-                                            0 => {
-                                                let ln = cb.count()?;
-                                                if ln == 0 || ln > MAX_TXOR_LEN {
-                                                    return Err(bad("names an invalid txor length"));
-                                                }
-                                                xor_lens.push(ln);
-                                                len_counts[ln] += 1;
-                                            }
-                                            1 => {}
-                                            _ => return Err(bad("names an unknown txor tag")),
-                                        }
-                                    }
-                                    let mut plane_slices: [&[u8]; MAX_TXOR_LEN + 1] = [&[]; MAX_TXOR_LEN + 1];
-                                    for (ln, &cnt) in len_counts.iter().enumerate() {
-                                        if cnt > 0 {
-                                            let bytes_need = ln.checked_mul(cnt).ok_or_else(|| bad("txor plane overflow"))?;
-                                            plane_slices[ln] = cb.raw(bytes_need)?;
-                                        }
-                                    }
-                                    let mut len_cursor = [0usize; MAX_TXOR_LEN + 1];
-                                    let mut xi = 0usize;
-                                    let mut ti = 0usize;
-                                    let mut pos = 0usize;
-                                    let mut ri = 0usize;
-                                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                                        let mut final_st = ABSENT;
-                                        let mut final_reason = 0i64;
-                                        if apply_cnt > 0 {
-                                            cur_buf.clear();
-                                            cur_buf.extend_from_slice(prior_bytes_from(prior_ref, sink_ref, kord));
-                                        }
-                                        for j in 0..kcnt {
-                                            let st = states_out[pos + j];
-                                            if st == VALUE {
-                                                let t = tags[ti];
-                                                ti += 1;
-                                                if t == 0 {
-                                                    let ln = xor_lens[xi];
-                                                    xi += 1;
-                                                    let item_idx = len_cursor[ln];
-                                                    len_cursor[ln] = item_idx + 1;
-                                                    if j < apply_cnt {
-                                                        if ln != cur_buf.len() {
-                                                            return Err(bad("xor length differs from prior value"));
-                                                        }
-                                                        let cnt = len_counts[ln];
-                                                        let planes = plane_slices[ln];
-                                                        for b in 0..ln {
-                                                            cur_buf[b] ^= planes[b * cnt + item_idx];
-                                                        }
-                                                        final_st = VALUE;
-                                                    }
-                                                } else {
-                                                    let lit = cb.blob()?;
-                                                    if j < apply_cnt {
-                                                        cur_buf.clear();
-                                                        cur_buf.extend_from_slice(lit);
-                                                        final_st = VALUE;
-                                                    }
-                                                }
-                                            } else if st == State::Missing as u8 {
-                                                let r = reasons_out[ri];
-                                                ri += 1;
-                                                if j < apply_cnt {
-                                                    cur_buf.clear();
-                                                    final_st = st;
-                                                    final_reason = r;
-                                                }
-                                            } else if j < apply_cnt {
-                                                cur_buf.clear();
-                                                final_st = st;
-                                            }
-                                        }
-                                        if apply_cnt > 0 {
-                                            if final_st == VALUE {
-                                                let s = blob.len();
-                                                blob.extend_from_slice(&cur_buf);
-                                                entries.push((kord, VALUE, 0, s, cur_buf.len()));
-                                            } else {
-                                                entries.push((kord, final_st, final_reason, 0, 0));
-                                            }
-                                        }
-                                        pos += kcnt;
-                                    }
-                                }
-                                BytesEditMode::Inline | BytesEditMode::Dict => unreachable!(),
-                            }
-                            Ok((entries, blob))
-                        })
-                        .collect();
-                    let is_vdict = bytes_mode == BytesEditMode::KmVdict;
-                    for (entries, blob) in results? {
-                        let src: &[u8] = if is_vdict { &sc.dict_blob } else { &blob };
-                        for (kord, final_st, final_reason, s, len) in entries {
-                            match State::from_bits(final_st) {
-                                State::Value => {
-                                    let data = &src[s..s + len];
-                                    update_prior_bytes(prior, kord, VALUE, 0, Some(data));
-                                    sink.change(upto, kord, Cell::Value(Value::Bytes(data)))?;
-                                }
-                                State::Missing => {
-                                    update_prior_bytes(prior, kord, final_st, final_reason, None);
-                                    sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
-                                }
-                                State::Unrecorded => {
-                                    update_prior_bytes(prior, kord, final_st, 0, None);
-                                    sink.change(upto, kord, Cell::Unrecorded)?;
-                                }
-                                State::Absent => {
-                                    update_prior_bytes(prior, kord, final_st, 0, None);
-                                    sink.change(upto, kord, Cell::Absent)?;
-                                }
-                            }
-                        }
-                    }
-                    return Ok(());
-                }
-                for &(chunk_idx, c_count, slice) in &chunks_to_decode {
-                    let mut cb = Bytes::new(slice);
-                    let active_keys = cb.count()?;
-                    let base_ord = chunk_idx
-                        .checked_mul(CHUNK)
-                        .and_then(|v| Ordinal::try_from(v).ok())
-                        .ok_or_else(|| bad("names a chunk out of range"))?;
-                    sc.key_counts.clear();
-                    sc.key_counts.reserve(active_keys.min(c_count).min(cb.remaining()));
-                    let mut ord = base_ord;
-                    let mut key_total = 0usize;
-                    for j in 0..active_keys {
-                        let delta = cb.varint_u32()?;
-                        if j > 0 && delta == 0 {
-                            return Err(bad("names duplicate keys in a chunk"));
-                        }
-                        ord = if j == 0 {
-                            base_ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
-                        } else {
-                            ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
-                        };
-                        if (ord - base_ord) as usize >= CHUNK {
-                            return Err(bad("names a key outside its chunk"));
-                        }
-                        let kcnt = cb.count()?;
-                        if kcnt == 0 {
-                            return Err(bad("names an active key with no changes"));
-                        }
-                        key_total = key_total.checked_add(kcnt).ok_or_else(|| bad("overflows chunk count"))?;
-                        sc.key_counts.push((ord, kcnt));
-                    }
-                    if key_total != c_count {
-                        return Err(bad("holds another number of chunk changes than its header"));
-                    }
-                    let c_marked = cb.u8()? != 0;
-                    let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
-                    if c_count > cb.remaining() {
-                        return Err(bad("counts more chunk changes than its bytes can hold"));
-                    }
-                    sc.states_out.clear();
-                    sc.reasons_out.clear();
-                    let mut value_events = 0usize;
-                    if c_marked {
-                        sc.states_out.reserve(c_count);
-                        for ci in 0..c_count {
-                            let st = (c_plane[ci / 4] >> ((ci % 4) * 2)) & 3;
-                            sc.states_out.push(st);
-                            if st == VALUE {
-                                value_events += 1;
-                            } else if st == State::Missing as u8 {
-                                sc.reasons_out.push(cb.zigzag()?);
-                            }
-                        }
-                    } else {
-                        value_events = c_count;
-                    }
-                    let after_i64 = i64::from(head.after);
-                    let through_i64 = i64::from(head.through);
-                    let upto_i64 = i64::from(upto);
-                    let mut apply_counts = Vec::with_capacity(sc.key_counts.len());
-                    let mut last_applied_key = 0usize;
-                    let mut any_applied = false;
-                    for (ki, &(_, kcnt)) in sc.key_counts.iter().enumerate() {
-                        let apply_cnt = cb.count_hours_le(
-                            kcnt,
-                            after_i64,
-                            through_i64,
-                            upto_i64,
-                            "an epoch",
-                            "holds a change outside its part or out of hour order",
-                        )? as usize;
-                        if apply_cnt > 0 {
-                            any_applied = true;
-                            last_applied_key = ki;
-                        }
-                        apply_counts.push(apply_cnt);
-                    }
-                    if !any_applied {
-                        continue;
-                    }
-                    match bytes_mode {
-                        BytesEditMode::KmVdict => {
-                            let dict_len = sc.dict_spans.len();
-                            let mut pos = 0usize;
-                            let mut ri = 0usize;
-                            for (&(kord, kcnt), &apply_cnt) in sc.key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                                let mut prev_id = 0i64;
-                                let mut final_st = ABSENT;
-                                let mut final_dict = 0usize;
-                                let mut final_reason = 0i64;
-                                if !c_marked {
-                                    for _ in 0..apply_cnt {
-                                        let delta = cb.zigzag()?;
-                                        let did = prev_id.checked_add(delta).ok_or_else(|| bad("dictionary id overflow"))?;
-                                        let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
-                                        prev_id = did;
-                                        final_st = VALUE;
-                                        final_dict = idx;
-                                    }
-                                    if kcnt > apply_cnt {
-                                        cb.skip_varints(kcnt - apply_cnt)?;
-                                    }
-                                } else {
-                                    for j in 0..apply_cnt {
-                                        let st = sc.states_out[pos + j];
-                                        if st == VALUE {
-                                            let delta = cb.zigzag()?;
-                                            let did = prev_id.checked_add(delta).ok_or_else(|| bad("dictionary id overflow"))?;
-                                            let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
-                                            prev_id = did;
-                                            final_st = VALUE;
-                                            final_dict = idx;
-                                        } else if st == State::Missing as u8 {
-                                            let r = sc.reasons_out[ri];
-                                            ri += 1;
-                                            final_st = st;
-                                            final_reason = r;
-                                        } else {
-                                            final_st = st;
-                                        }
-                                    }
-                                    if kcnt > apply_cnt {
-                                        let mut val_skip = 0usize;
-                                        for j in apply_cnt..kcnt {
-                                            let st = sc.states_out[pos + j];
-                                            if st == VALUE {
-                                                val_skip += 1;
-                                            } else if st == State::Missing as u8 {
-                                                ri += 1;
-                                            }
-                                        }
-                                        if val_skip > 0 {
-                                            cb.skip_varints(val_skip)?;
-                                        }
-                                    }
-                                }
-                                if apply_cnt > 0 {
-                                    match State::from_bits(final_st) {
-                                        State::Value => {
-                                            let (ds, dl) = sc.dict_spans[final_dict];
-                                            let data = &sc.dict_blob[ds as usize..(ds + dl) as usize];
-                                            update_prior_bytes(prior, kord, VALUE, 0, Some(data));
-                                            sink.change(upto, kord, Cell::Value(Value::Bytes(data)))?;
-                                        }
-                                        State::Missing => {
-                                            update_prior_bytes(prior, kord, final_st, final_reason, None);
-                                            sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
-                                        }
-                                        State::Unrecorded => {
-                                            update_prior_bytes(prior, kord, final_st, 0, None);
-                                            sink.change(upto, kord, Cell::Unrecorded)?;
-                                        }
-                                        State::Absent => {
-                                            update_prior_bytes(prior, kord, final_st, 0, None);
-                                            sink.change(upto, kord, Cell::Absent)?;
-                                        }
-                                    }
-                                }
-                                pos += kcnt;
-                            }
-                        }
-                        BytesEditMode::KmFbm => {
-                            let mut pos = 0usize;
-                            let mut ri = 0usize;
-                            for (&(kord, kcnt), &apply_cnt) in sc.key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                                let mut final_st = ABSENT;
-                                let mut final_reason = 0i64;
-                                if apply_cnt > 0 {
-                                    sc.cur_buf.clear();
-                                    sc.cur_buf.extend_from_slice(prior_bytes_from(prior.as_ref(), sink, kord));
-                                }
-                                for j in 0..kcnt {
-                                    let st = if c_marked { sc.states_out[pos + j] } else { VALUE };
-                                    if st == VALUE {
-                                        if j < apply_cnt {
-                                            let keep_front = cb.count()?;
-                                            let keep_back = cb.count()?;
-                                            let middle = cb.blob()?;
-                                            let old_len = sc.cur_buf.len();
-                                            if keep_front.checked_add(keep_back).is_none_or(|sum| sum > old_len) {
-                                                return Err(bad("keeps more of a value than it held"));
-                                            }
-                                            if keep_front == 0 && keep_back == 0 {
-                                                sc.cur_buf.clear();
-                                                sc.cur_buf.extend_from_slice(middle);
-                                            } else if keep_front == 0 && middle.is_empty() {
-                                                sc.cur_buf.copy_within(old_len - keep_back..old_len, 0);
-                                                sc.cur_buf.truncate(keep_back);
-                                            } else if keep_back == 0 {
-                                                sc.cur_buf.truncate(keep_front);
-                                                sc.cur_buf.extend_from_slice(middle);
-                                            } else if keep_front + middle.len() + keep_back == old_len {
-                                                sc.cur_buf[keep_front..keep_front + middle.len()].copy_from_slice(middle);
-                                            } else {
-                                                sc.next_buf.clear();
-                                                sc.next_buf.extend_from_slice(&sc.cur_buf[..keep_front]);
-                                                sc.next_buf.extend_from_slice(middle);
-                                                sc.next_buf.extend_from_slice(&sc.cur_buf[old_len - keep_back..]);
-                                                std::mem::swap(&mut sc.cur_buf, &mut sc.next_buf);
-                                            }
-                                            final_st = VALUE;
-                                        } else {
-                                            skip_fbm_edit(&mut cb)?;
-                                        }
-                                    } else if st == State::Missing as u8 {
-                                        let r = sc.reasons_out[ri];
-                                        ri += 1;
-                                        if j < apply_cnt {
-                                            sc.cur_buf.clear();
-                                            final_st = st;
-                                            final_reason = r;
-                                        }
-                                    } else if j < apply_cnt {
-                                        sc.cur_buf.clear();
-                                        final_st = st;
-                                    }
-                                }
-                                if apply_cnt > 0 {
-                                    match State::from_bits(final_st) {
-                                        State::Value => {
-                                            update_prior_bytes(prior, kord, VALUE, 0, Some(&sc.cur_buf));
-                                            sink.change(upto, kord, Cell::Value(Value::Bytes(&sc.cur_buf)))?;
-                                        }
-                                        State::Missing => {
-                                            update_prior_bytes(prior, kord, final_st, final_reason, None);
-                                            sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
-                                        }
-                                        State::Unrecorded => {
-                                            update_prior_bytes(prior, kord, final_st, 0, None);
-                                            sink.change(upto, kord, Cell::Unrecorded)?;
-                                        }
-                                        State::Absent => {
-                                            update_prior_bytes(prior, kord, final_st, 0, None);
-                                            sink.change(upto, kord, Cell::Absent)?;
-                                        }
-                                    }
-                                }
-                                pos += kcnt;
-                            }
-                        }
-                        BytesEditMode::KmSparse => {
-                            let mut pos = 0usize;
-                            let mut ri = 0usize;
-                            for (&(kord, kcnt), &apply_cnt) in sc.key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                                let mut final_st = ABSENT;
-                                let mut final_reason = 0i64;
-                                if apply_cnt > 0 {
-                                    sc.cur_buf.clear();
-                                    sc.cur_buf.extend_from_slice(prior_bytes_from(prior.as_ref(), sink, kord));
-                                }
-                                for j in 0..kcnt {
-                                    let st = if c_marked { sc.states_out[pos + j] } else { VALUE };
-                                    if st == VALUE {
-                                        if j < apply_cnt {
-                                            apply_sparse_patch_in_place(&mut cb, &mut sc.cur_buf, &mut sc.next_buf, bad)?;
-                                            final_st = VALUE;
-                                        } else {
-                                            skip_sparse_patch(&mut cb, bad)?;
-                                        }
-                                    } else if st == State::Missing as u8 {
-                                        let r = sc.reasons_out[ri];
-                                        ri += 1;
-                                        if j < apply_cnt {
-                                            sc.cur_buf.clear();
-                                            final_st = st;
-                                            final_reason = r;
-                                        }
-                                    } else if j < apply_cnt {
-                                        sc.cur_buf.clear();
-                                        final_st = st;
-                                    }
-                                }
-                                if apply_cnt > 0 {
-                                    match State::from_bits(final_st) {
-                                        State::Value => {
-                                            update_prior_bytes(prior, kord, VALUE, 0, Some(&sc.cur_buf));
-                                            sink.change(upto, kord, Cell::Value(Value::Bytes(&sc.cur_buf)))?;
-                                        }
-                                        State::Missing => {
-                                            update_prior_bytes(prior, kord, final_st, final_reason, None);
-                                            sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
-                                        }
-                                        State::Unrecorded => {
-                                            update_prior_bytes(prior, kord, final_st, 0, None);
-                                            sink.change(upto, kord, Cell::Unrecorded)?;
-                                        }
-                                        State::Absent => {
-                                            update_prior_bytes(prior, kord, final_st, 0, None);
-                                            sink.change(upto, kord, Cell::Absent)?;
-                                        }
-                                    }
-                                }
-                                pos += kcnt;
-                            }
-                        }
-                        BytesEditMode::KmTxor => {
-                            let tags = cb.raw(value_events)?;
-                            sc.xor_lens.clear();
-                            let mut len_counts = [0usize; MAX_TXOR_LEN + 1];
-                            for &t in tags {
-                                match t {
-                                    0 => {
-                                        let ln = cb.count()?;
-                                        if ln == 0 || ln > MAX_TXOR_LEN {
-                                            return Err(bad("names an invalid txor length"));
-                                        }
-                                        sc.xor_lens.push(ln);
-                                        len_counts[ln] += 1;
-                                    }
-                                    1 => {}
-                                    _ => return Err(bad("names an unknown txor tag")),
-                                }
-                            }
-                            let mut plane_slices: [&[u8]; MAX_TXOR_LEN + 1] = [&[]; MAX_TXOR_LEN + 1];
-                            for (ln, &cnt) in len_counts.iter().enumerate() {
-                                if cnt > 0 {
-                                    let bytes_need = ln.checked_mul(cnt).ok_or_else(|| bad("txor plane overflow"))?;
-                                    plane_slices[ln] = cb.raw(bytes_need)?;
-                                }
-                            }
-                            let mut len_cursor = [0usize; MAX_TXOR_LEN + 1];
-                            let mut xi = 0usize;
-                            let mut ti = 0usize;
-                            let mut pos = 0usize;
-                            let mut ri = 0usize;
-                            for (&(kord, kcnt), &apply_cnt) in sc.key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
-                                let mut final_st = ABSENT;
-                                let mut final_reason = 0i64;
-                                if apply_cnt > 0 {
-                                    sc.cur_buf.clear();
-                                    sc.cur_buf.extend_from_slice(prior_bytes_from(prior.as_ref(), sink, kord));
-                                }
-                                for j in 0..kcnt {
-                                    let st = if c_marked { sc.states_out[pos + j] } else { VALUE };
-                                    if st == VALUE {
-                                        let t = tags[ti];
-                                        ti += 1;
-                                        if t == 0 {
-                                            let ln = sc.xor_lens[xi];
-                                            xi += 1;
-                                            let item_idx = len_cursor[ln];
-                                            len_cursor[ln] = item_idx + 1;
-                                            if j < apply_cnt {
-                                                if ln != sc.cur_buf.len() {
-                                                    return Err(bad("xor length differs from prior value"));
-                                                }
-                                                let cnt = len_counts[ln];
-                                                let planes = plane_slices[ln];
-                                                for b in 0..ln {
-                                                    sc.cur_buf[b] ^= planes[b * cnt + item_idx];
-                                                }
-                                                final_st = VALUE;
-                                            }
-                                        } else {
-                                            let lit = cb.blob()?;
-                                            if j < apply_cnt {
-                                                sc.cur_buf.clear();
-                                                sc.cur_buf.extend_from_slice(lit);
-                                                final_st = VALUE;
-                                            }
-                                        }
-                                    } else if st == State::Missing as u8 {
-                                        let r = sc.reasons_out[ri];
-                                        ri += 1;
-                                        if j < apply_cnt {
-                                            sc.cur_buf.clear();
-                                            final_st = st;
-                                            final_reason = r;
-                                        }
-                                    } else if j < apply_cnt {
-                                        sc.cur_buf.clear();
-                                        final_st = st;
-                                    }
-                                }
-                                if apply_cnt > 0 {
-                                    match State::from_bits(final_st) {
-                                        State::Value => {
-                                            update_prior_bytes(prior, kord, VALUE, 0, Some(&sc.cur_buf));
-                                            sink.change(upto, kord, Cell::Value(Value::Bytes(&sc.cur_buf)))?;
-                                        }
-                                        State::Missing => {
-                                            update_prior_bytes(prior, kord, final_st, final_reason, None);
-                                            sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
-                                        }
-                                        State::Unrecorded => {
-                                            update_prior_bytes(prior, kord, final_st, 0, None);
-                                            sink.change(upto, kord, Cell::Unrecorded)?;
-                                        }
-                                        State::Absent => {
-                                            update_prior_bytes(prior, kord, final_st, 0, None);
-                                            sink.change(upto, kord, Cell::Absent)?;
-                                        }
-                                    }
-                                }
-                                pos += kcnt;
-                            }
-                        }
-                        BytesEditMode::Inline | BytesEditMode::Dict => unreachable!(),
-                    }
-                }
-                Ok(())
-            })();
-            SEEK_SCRATCH.set(sc);
-            result
+            let mut words = matches!(edits, Edits::Words).then(|| Words::open(&mut bytes, WHAT)).transpose()?;
+            let wanted = wanted_chunks(&mut bytes, head.count, window, WHAT)?;
+            let bounds = Bounds { after: head.after, through: head.through };
+            let held = &*prior;
+            let read = |&(chunk, count, slice): &(usize, usize, &[u8])| byte_chunk(slice, chunk, count, bounds, window, edits, words.as_ref(), held);
+            let chunks: Vec<ByteChunk> = if spread(&wanted) {
+                Threads::Global.map(&wanted, 1, read).into_iter().collect::<Result<_, Refused>>()?
+            } else {
+                wanted.iter().map(read).collect::<Result<_, Refused>>()?
+            };
+            if let Some(words) = &mut words {
+                words.spell(&chunks);
+            }
+            give_bytes(&chunks, words.as_ref(), window, more, prior, sink)
         }
-        _ => Err(bad("names an unknown change run mode")),
+        _ => Err(bad("names an unknown run encoding")),
     }
 }
 
-pub(crate) fn seek_epoch_part0<S: EpochSink + Sync + ?Sized>(
+fn spread(chunks: &[(usize, usize, &[u8])]) -> bool {
+    let changes: usize = chunks.iter().map(|&(_, count, _)| count).sum();
+    chunks.len() >= 2 && changes >= 8_192 && Threads::Global.spread_within(changes, 200_000)
+}
+
+fn wanted_chunks<'b>(bytes: &mut Bytes<'b>, changes: usize, window: &Window<'_>, what: &'static str) -> Result<Vec<(usize, usize, &'b [u8])>, Refused> {
+    let bad = |detail: &'static str| Refused::damaged(what, detail);
+    let chunks = bytes.count()?;
+    let mut lengths = Vec::with_capacity(chunks.min(bytes.remaining()));
+    let mut total = 0usize;
+    for _ in 0..chunks {
+        let (count, length) = (bytes.count()?, bytes.count()?);
+        total = total.checked_add(count).ok_or_else(|| bad("overflows change count"))?;
+        lengths.push((count, length));
+    }
+    if total != changes {
+        return Err(bad("holds another number of changes than its entry"));
+    }
+    let mut wanted = Vec::with_capacity(chunks);
+    for (chunk, (count, length)) in lengths.into_iter().enumerate() {
+        let slice = bytes.raw(length)?;
+        if count == 0 && !slice.is_empty() {
+            return Err(bad("has bytes in an empty chunk"));
+        }
+        if count > 0 && window.wants_chunk(chunk) {
+            wanted.push((chunk, count, slice));
+        }
+    }
+    bytes.finish(what)?;
+    Ok(wanted)
+}
+
+pub(crate) fn window_part0<S: EpochSink + Sync + ?Sized>(
     raw: &[u8],
-    filter: Option<&ChunkRange>,
-    upto: Hour,
+    entry: &EpochEntry,
+    window: &Window<'_>,
+    more: bool,
     sink: &mut S,
-) -> Result<(ColumnKind, Hour, Hour, usize, usize, Option<Prior>), Refused> {
+) -> Result<(ColumnKind, Hour, Hour, usize, usize, Prior), Refused> {
     let mut bytes = open_section(SectionKind::Epoch, raw)?;
     let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
     let first = bytes.hour()?;
@@ -4223,21 +2973,31 @@ pub(crate) fn seek_epoch_part0<S: EpochSink + Sync + ?Sized>(
     if keys > snapshot_bytes.saturating_mul(CHUNK).saturating_add(CHUNK) || count > bytes.remaining().saturating_mul(8) {
         return Err(Refused::damaged("an epoch", "counts more keys or changes than its bytes can hold"));
     }
+    if first != entry.first || keys != entry.keys as usize {
+        return Err(crate::file::differs(entry));
+    }
     let snapshot_raw = bytes.raw(snapshot_bytes)?;
     let head = PartHead { start: bytes.at(), after: first, through, count };
     sink.begin(kind, first, through, keys, count)?;
-    let mut prior = decode_snapshot_into(kind, snapshot_raw, keys, filter, sink)?;
-    seek_run_into(raw, kind, head, filter, upto, &mut prior, sink)?;
+    let named = if more {
+        None
+    } else if count == 0 || window.through <= first {
+        Some(Vec::new())
+    } else {
+        named_chunks(&raw[head.start..], count)
+    };
+    let mut prior = decode_snapshot_into(kind, snapshot_raw, keys, window, named.as_deref(), sink)?;
+    window_run_into(raw, kind, head, window, more, &mut prior, sink)?;
     Ok((kind, first, through, keys, count, prior))
 }
 
-pub(crate) fn seek_epoch_part_n<S: EpochSink + Sync + ?Sized>(
+pub(crate) fn window_part_n<S: EpochSink + Sync + ?Sized>(
     raw: &[u8],
     expected_kind: ColumnKind,
     prev_through: Hour,
-    filter: Option<&ChunkRange>,
-    upto: Hour,
-    prior: &mut Option<Prior>,
+    window: &Window<'_>,
+    more: bool,
+    prior: &mut Prior,
     sink: &mut S,
 ) -> Result<(Hour, usize), Refused> {
     let mut bytes = open_section(SectionKind::EpochPart, raw)?;
@@ -4251,7 +3011,7 @@ pub(crate) fn seek_epoch_part_n<S: EpochSink + Sync + ?Sized>(
     }
     let head = PartHead { start: bytes.at(), after, through, count };
     sink.part(after, through, count)?;
-    seek_run_into(raw, expected_kind, head, filter, upto, prior, sink)?;
+    window_run_into(raw, expected_kind, head, window, more, prior, sink)?;
     Ok((through, count))
 }
 
@@ -6052,40 +4812,16 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
             for i in 0..count {
                 let k = keys[i] as usize;
                 let st = marked.as_ref().map_or(VALUE, |states| states[i]);
-                if k >= prior.numbers.len() {
-                    prior.numbers.resize(k + 1, 0);
-                    prior.states.resize(k + 1, ABSENT);
-                }
-                let (old_start, old_len) = if prior.states[k] == VALUE {
-                    prior.spans.get(prior.numbers[k] as usize).copied().unwrap_or((0, 0))
-                } else {
-                    (0, 0)
-                };
                 if st == VALUE {
-                    let prev = &prior.heap[old_start as usize..(old_start + old_len) as usize];
+                    let prev = prior.bytes(keys[i]);
                     apply_bytes_value(mode, &mut parsed, prev, &mut next_buf)?;
                     let front = next_buf.iter().zip(prev).take_while(|(a, b)| a == b).count();
                     let back = next_buf[front..].iter().rev().zip(prev[front..].iter().rev()).take_while(|(a, b)| a == b).count();
                     expanded.varint(front as u64);
                     expanded.varint(back as u64);
                     expanded.blob(&next_buf[front..next_buf.len() - back]);
-                    if prior.states[k] == VALUE {
-                        prior.dead = prior.dead.saturating_add(old_len as usize);
-                    }
-                    let begin = prior.heap.len();
-                    prior.heap.extend_from_slice(&next_buf);
-                    prior.spans.push((begin as u32, next_buf.len() as u32));
-                    prior.numbers[k] = (prior.spans.len() - 1) as i64;
-                    prior.states[k] = VALUE;
-                    if prior.dead >= 64 * 1024 && prior.dead.saturating_mul(2) > prior.heap.len() {
-                        prior.compact();
-                    }
-                } else {
-                    if prior.states[k] == VALUE {
-                        prior.dead = prior.dead.saturating_add(old_len as usize);
-                    }
-                    prior.states[k] = st;
                 }
+                prior.put(k, st, 0, &next_buf)?;
             }
             expanded
         }
@@ -6136,34 +4872,3 @@ impl ChangeRun {
     }
 }
 
-pub(crate) struct ParsedNumberPart {
-    pub through: Hour,
-    pub count: usize,
-    pub groups: Vec<(Hour, usize)>,
-    pub ordinals: Vec<Ordinal>,
-    pub states: Option<Vec<u8>>,
-    pub numbers: Vec<i64>,
-}
-
-pub(crate) fn parse_number_part_n(raw: &[u8], prev_through: Hour) -> Result<ParsedNumberPart, Refused> {
-    let mut bytes = open_section(SectionKind::EpochPart, raw)?;
-    let part_kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
-    let after = bytes.hour()?;
-    let span = bytes.varint_u32()?;
-    let through = Hour::try_from(i64::from(after) + i64::from(span)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
-    let count = bytes.count()?;
-    if part_kind != ColumnKind::Number || after != prev_through || count > bytes.remaining().saturating_mul(8) {
-        return Err(Refused::damaged("an epoch's part", format!("does not continue from hour {prev_through}")));
-    }
-    let head = PartHead { start: bytes.at(), after, through, count };
-    let mut run = Run::default();
-    run.parse(raw, ColumnKind::Number, head, None)?;
-    Ok(ParsedNumberPart {
-        through,
-        count,
-        groups: run.groups,
-        ordinals: run.ordinals,
-        states: run.planed.then_some(run.states),
-        numbers: run.numbers,
-    })
-}

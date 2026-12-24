@@ -1,357 +1,197 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering::Relaxed;
 
 use crate::interest::Interests;
-use crate::plane::{CompactEpoch, Plane, Undo};
-use crate::reader::unreadable;
-use crate::source::{Chunks, Cursor, Epoch};
+use crate::plane::{Changes, Plane, Undo, Width, width};
+use crate::source::{Chunks, Epoch, EpochEntry, Start};
 use crate::{ColumnId, Hour, Kind, Refusal, RunId};
 
 pub type LaneKey = (RunId, ColumnId, Chunks);
 
 #[derive(Debug)]
-pub struct Buffer {
-    pub plane: Arc<Plane>,
+struct Run {
+    epoch: Hour,
+    first: Hour,
+    last: Hour,
+    changes: Changes,
+}
+
+impl Run {
+    fn new(epoch: Hour, first: Hour, last: Hour, changes: Changes) -> Arc<Self> {
+        Arc::new(Self { epoch, first, last, changes })
+    }
+
+    fn covers(&self, epoch: Hour, low: Hour, high: Hour) -> bool {
+        self.epoch == epoch && self.first <= low && high <= self.last
+    }
+
+    fn bytes(&self) -> u64 {
+        self.changes.held() as u64
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stay {
+    first: Hour,
+    last: Hour,
+    keys: u32,
+    changes: u32,
+    beside: u32,
+    long: bool,
+}
+
+const DAY: Hour = 24;
+const LOOKS_TO_KEEP: i64 = 16;
+
+impl Stay {
+    pub fn of(entry: &EpochEntry, kind: Kind) -> Self {
+        Self { first: entry.first, last: entry.last, keys: entry.keys, changes: entry.changes, beside: entry.changes, long: matches!(width(kind), Width::Var) }
+    }
+
+    pub fn beside(self, busiest: u32) -> Self {
+        Self { beside: busiest.max(self.changes), ..self }
+    }
+
+    fn rows(&self) -> u32 {
+        self.keys.max(crate::CHUNK)
+    }
+
+    fn reach(&self) -> i64 {
+        const SHARE_OF_JUMP: i64 = 64;
+        let span = i64::from(self.last) - i64::from(self.first);
+        let looks = i64::from(self.rows()) + i64::from(self.beside);
+        let kept = looks / (LOOKS_TO_KEEP * SHARE_OF_JUMP);
+        if kept >= i64::from(self.beside) { span } else { span * kept / i64::from(self.beside) }
+    }
+
+    fn walks(&self, from: Hour, to: Hour) -> bool {
+        let span = i64::from(self.last.abs_diff(self.first)).max(1);
+        from < to && i64::from(self.beside) * i64::from(to.abs_diff(from)) / span * LOOKS_TO_KEEP <= i64::from(self.keys)
+    }
+
+    fn side(&self) -> i64 {
+        if self.whole() {
+            self.reach()
+        } else if self.long {
+            0
+        } else {
+            (self.reach() + 1) / 2
+        }
+    }
+
+    fn whole(&self) -> bool {
+        self.reach() >= i64::from(self.last) - i64::from(self.first)
+    }
+
+    pub(crate) fn is_glimpse(&self, after: Hour, through: Hour) -> bool {
+        i64::from(through.abs_diff(after)) * 2 < i64::from(self.last.abs_diff(self.first))
+    }
+
+    pub fn around(&self, after: Hour, through: Hour, kept: Option<&Epoch>) -> (Hour, Hour) {
+        let beside = kept.and_then(|kept| {
+            let held = i64::from(kept.last.abs_diff(kept.first));
+            let near = i64::from(kept.first) - held <= i64::from(through) && i64::from(after) <= i64::from(kept.last) + held;
+            near.then_some(if self.outgrown(kept.changes.held(), kept.snapshot.held()) { held / 2 } else { held })
+        });
+        let side = beside.unwrap_or(0).max(self.reach());
+        (self.clip(i64::from(after) - side), self.clip(i64::from(through) + side))
+    }
+
+    fn outgrown(&self, run: usize, plane: usize) -> bool {
+        self.long && run > plane
+    }
+
+    fn clip(&self, hour: i64) -> Hour {
+        hour.clamp(i64::from(self.first), i64::from(self.last)) as Hour
+    }
+}
+
+#[derive(Debug)]
+struct Buffer {
+    plane: Arc<Plane>,
     epoch: Option<Hour>,
-    epoch_last: Hour,
-    epoch_changed: bool,
-    held: Option<Arc<Epoch>>,
-    cursor: usize,
-    compact: Option<Arc<CompactEpoch>>,
-    compact_cursor: usize,
-    decoder: Option<Box<dyn Cursor>>,
-    decoder_valid: bool,
-    decoding: bool,
-    finished: bool,
     hour: Hour,
-    forward_streak: u8,
     used: u64,
     followed: Option<Follow>,
     undo: Undo,
-}
-
-fn refusal(error: std::io::Error) -> Refusal {
-    unreadable(&error).into()
+    undo_from: Hour,
+    ahead: i64,
 }
 
 impl Buffer {
     fn fresh(kind: Kind) -> Self {
-        Self { plane: Arc::new(Plane::new(kind)), epoch: None, epoch_last: Hour::MIN, epoch_changed: false, held: None, cursor: 0, compact: None, compact_cursor: 0, decoder: None, decoder_valid: false, decoding: false, finished: false, hour: Hour::MIN, forward_streak: 0, used: 0, followed: None, undo: Undo::new(kind) }
-    }
-
-    fn constant(&self, first: Hour, hour: Hour) -> bool {
-        self.epoch == Some(first) && self.finished && !self.epoch_changed && hour >= first && hour <= self.epoch_last
-    }
-
-    fn decoder_bytes(&self) -> u64 {
-        self.decoder.as_ref().map_or(0, |decoder| decoder.held() as u64)
+        Self { plane: Arc::new(Plane::new(kind)), epoch: None, hour: Hour::MIN, used: 0, followed: None, undo: Undo::new(kind), undo_from: Hour::MIN, ahead: 0 }
     }
 
     fn free(&self) -> bool {
         Arc::strong_count(&self.plane) == 1 && Arc::weak_count(&self.plane) == 0
     }
 
-    fn meets(&self, epoch: Hour) -> bool {
-        self.epoch.is_some_and(|held| held < epoch) && self.hour == epoch
-    }
-
-    fn cost(&self, epoch: Hour, hour: Hour) -> u64 {
-        if self.epoch == Some(epoch) && (self.hour == hour || self.constant(epoch, hour)) {
-            0
-        } else if self.epoch == Some(epoch) && self.compact.is_some() {
-            1 + u64::try_from((i64::from(hour) - i64::from(self.hour)).abs()).unwrap_or(u64::MAX - 1)
-        } else if (self.epoch == Some(epoch) || self.meets(epoch)) && self.hour < hour {
-            1 + u64::try_from(i64::from(hour) - i64::from(self.hour)).unwrap_or(u64::MAX - 1)
-        } else if self.epoch == Some(epoch) && self.undo.valid && hour < self.hour {
-            1 + u64::try_from(i64::from(self.hour) - i64::from(hour)).unwrap_or(u64::MAX - 1)
-        } else {
-            u64::MAX
+    fn cost(&self, stay: &Stay, hour: Hour) -> u64 {
+        match self.epoch {
+            Some(epoch) if epoch == stay.first => if self.hour == hour || stay.changes == 0 { 0 } else { 1 + u64::from(self.hour.abs_diff(hour)) },
+            Some(epoch) if epoch < stay.first && self.hour <= stay.first => 2 + u64::from(self.hour.abs_diff(hour)),
+            _ => u64::MAX,
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "epoch bounds, optional decoded epoch, target hour, event and crossing flags, the reader's work counters, direct point-seek and cursor opener are one buffer move")]
-    fn move_to(
-        &mut self,
-        first: Hour,
-        last: Hour,
-        entry_keys: u32,
-        entry_changes: u32,
-        bundled: bool,
-        epoch: Option<&Arc<Epoch>>,
-        compact: Option<&Arc<CompactEpoch>>,
-        hour: Hour,
-        events: bool,
-        continued: bool,
-        work: &Work,
-        seek: impl FnOnce(&mut Plane) -> Result<bool, Refusal>,
-        open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>, bool) -> Result<Box<dyn Cursor>, Refusal>,
-    ) -> Result<(), Refusal> {
-        const FOLLOW_UNDO_CAP: usize = 64 * 1024;
-        let constant = self.constant(first, hour);
-        let meets = !constant && self.meets(first) && self.hour <= hour;
-        let forward = self.epoch == Some(first) && self.hour <= hour;
-        let (mut rebuilt, mut applied) = (false, None);
+    fn plane(&mut self) -> &mut Plane {
+        Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it")
+    }
+
+    fn forget(&mut self) {
+        self.epoch = None;
+        self.undo.clear();
+    }
+
+    fn track(&mut self, from: Hour, to: Hour, events: bool) {
+        let plane = self.plane();
+        plane.track(Some((from, to)));
+        plane.track_events(events.then_some((from, to)));
+    }
+
+    fn forward(&mut self, run: &Run, hour: Hour, rows: usize) {
+        let range = run.changes.through(self.hour)..run.changes.through(hour);
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
-        let from = Some((self.hour, hour));
-        let keep_undo = self.followed.is_none() || self.undo.held() <= FOLLOW_UNDO_CAP;
-        if !keep_undo {
-            self.undo.invalidate();
+        plane.apply_with_undo(&run.changes, range, &mut self.undo);
+        if let Some(from) = self.undo.forget_beyond(rows) {
+            self.undo_from = from;
         }
-        let moved = if constant {
-            let span = Some((first, self.epoch_last));
-            plane.track(span);
-            plane.track_events(events.then_some((first, self.epoch_last)));
-            Ok(())
-        } else if self.epoch == Some(first) && self.hour == hour {
-            plane.track(from);
-            plane.track_events(events.then_some((self.hour, hour)));
-            Ok(())
-        } else if forward && self.decoding && self.finished {
-            plane.track(from);
-            plane.track_events(events.then_some((self.hour, hour)));
-            Ok(())
-        } else if let Some(ce) = compact.filter(|_| !events) {
-            let target = ce.through(hour);
-            if self.epoch == Some(first) && self.compact.as_ref().is_some_and(|held| Arc::ptr_eq(held, ce)) {
-                plane.track(from);
-                plane.track_events(None);
-                ce.step(plane, self.compact_cursor, target);
-                applied = Some(target.abs_diff(self.compact_cursor));
-            } else {
-                rebuilt = true;
-                plane.track(None);
-                plane.track_events(None);
-                ce.reset(plane, target);
-                applied = Some(target);
-            }
-            self.compact = Some(Arc::clone(ce));
-            self.compact_cursor = target;
-            self.held = None;
-            self.decoder = None;
-            self.decoder_valid = false;
-            self.decoding = false;
-            self.epoch_last = last;
-            self.epoch_changed = ce.has_changes();
-            self.finished = !ce.has_changes();
-            self.undo.invalidate();
-            Ok(())
-        } else if let (true, Some(decoder)) = (
-            forward && self.decoding && self.decoder_valid && (events || i64::from(hour) - i64::from(self.hour) <= 48 || entry_changes < 8_192),
-            self.decoder.as_mut(),
-        ) {
-            plane.track(from);
-            plane.track_events(events.then_some((self.hour, hour)));
-            let undo = keep_undo.then_some(&mut self.undo);
-            decoder.advance(plane, undo, hour).map_err(refusal)
-        } else if let Some(epoch) = epoch {
-            let target = epoch.changes.through(hour);
-            if meets {
-                plane.track_on(self.hour, hour);
-                if events && continued {
-                    plane.track_events_on(self.hour, hour);
-                } else {
-                    plane.track_events(events.then_some((first, hour)));
-                }
-                if keep_undo {
-                    self.undo.clear();
-                    plane.apply_with_undo(&epoch.changes, 0..target, &mut self.undo);
-                } else {
-                    plane.apply(&epoch.changes, 0..target);
-                }
-                applied = Some(target);
-            } else if forward && !self.decoding && self.held.as_ref().is_some_and(|held| Arc::ptr_eq(held, epoch)) && self.cursor <= target {
-                plane.track(from);
-                plane.track_events(events.then_some((self.hour, hour)));
-                if self.cursor < target {
-                    if keep_undo {
-                        if self.undo.valid && self.undo.len() != self.cursor {
-                            self.undo.invalidate();
-                        }
-                        plane.apply_with_undo(&epoch.changes, self.cursor..target, &mut self.undo);
-                    } else {
-                        plane.apply(&epoch.changes, self.cursor..target);
-                    }
-                }
-                applied = Some(target - self.cursor);
-            } else if self.epoch == Some(first) && !self.decoding && self.held.as_ref().is_some_and(|held| Arc::ptr_eq(held, epoch)) && target <= self.cursor && self.undo.valid && self.undo.len() == self.cursor {
-                plane.track(from);
-                plane.track_events(None);
-                plane.revert(&mut self.undo, target);
-                applied = Some(self.cursor - target);
-            } else {
-                rebuilt = true;
-                plane.assign(&epoch.snapshot);
-                plane.track(Some((first, hour)));
-                plane.track_events(events.then_some((first, hour)));
-                if keep_undo {
-                    self.undo.clear();
-                    plane.apply_with_undo(&epoch.changes, 0..target, &mut self.undo);
-                } else {
-                    plane.apply(&epoch.changes, 0..target);
-                }
-                applied = Some(target);
-            }
-            self.held = Some(Arc::clone(epoch));
-            self.compact = None;
-            self.compact_cursor = 0;
-            self.decoder_valid = false;
-            self.decoding = false;
-            self.epoch_last = last;
-            self.epoch_changed = !epoch.changes.is_empty();
-            self.finished = epoch.changes.is_empty();
-            self.cursor = target;
-            Ok(())
-        } else if self.epoch == Some(first) && self.decoding && hour < self.hour && self.undo.valid {
-            plane.track(from);
-            plane.track_events(None);
-            let undone = plane.revert_to_hour(&mut self.undo, hour);
-            if undone > 0 {
-                self.decoder_valid = false;
-                self.finished = false;
-            }
-            applied = Some(undone);
-            Ok(())
-        } else if meets && self.decoding && (self.decoder_valid || self.finished) && (events || i64::from(hour) - i64::from(self.hour) <= 48) {
-            if keep_undo {
-                self.undo.clear();
-            }
-            self.finished = false;
-            self.epoch_changed = false;
-            self.epoch_last = last;
-            self.held = None;
-            let reuse = self.decoder.take();
-            open(plane, reuse, true).and_then(|held| {
-                self.decoding = true;
-                self.decoder_valid = true;
-                plane.track_on(self.hour, hour);
-                if events && continued {
-                    plane.track_events_on(self.hour, hour);
-                } else {
-                    plane.track_events(events.then_some((first, hour)));
-                }
-                let undo = keep_undo.then_some(&mut self.undo);
-                self.decoder.insert(held).advance(plane, undo, hour).map_err(refusal)
-            })
-        } else {
-            if keep_undo {
-                self.undo.clear();
-            }
-            plane.track(None);
-            plane.track_events(None);
-            self.finished = false;
-            self.decoder_valid = false;
-            self.epoch_changed = false;
-            self.epoch_last = last;
-            self.held = None;
-            self.compact = None;
-            self.compact_cursor = 0;
-            rebuilt = true;
-            let step_hours = i64::from(hour) - i64::from(self.hour);
-            let sparse_cursor = !bundled
-                && entry_changes > 0
-                && entry_changes <= 8_192
-                && u64::from(entry_changes).saturating_mul(4) <= u64::from(entry_keys);
-            let sequential_forward = forward && self.hour < hour && self.forward_streak >= 2 && step_hours <= 48;
-            let direct = if !events && !sparse_cursor && !sequential_forward {
-                seek(plane)
-            } else {
-                Ok(false)
-            };
-            match direct {
-                Ok(true) => {
-                    self.undo.invalidate();
-                    self.decoding = false;
-                    self.decoder = None;
-                    self.decoder_valid = false;
-                    self.epoch_changed = entry_changes > 0;
-                    self.finished = entry_changes == 0;
-                    if entry_changes == 0 {
-                        plane.track(Some((first, last)));
-                    }
-                    Ok(())
-                }
-                Ok(false) => {
-                    let opened = match self.decoder.take() {
-                        Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(refusal),
-                        reuse => open(plane, reuse, false),
-                    };
-                    opened.and_then(|held| {
-                        self.decoding = true;
-                        self.decoder_valid = true;
-                        plane.track(Some((first, hour)));
-                        plane.track_events(events.then_some((first, hour)));
-                        let undo = keep_undo.then_some(&mut self.undo);
-                        self.decoder.insert(held).advance(plane, undo, hour).map_err(refusal)
-                    })
-                }
-                Err(error) => Err(error),
-            }
-        };
-        if self.followed.is_some() && self.undo.held() > FOLLOW_UNDO_CAP {
-            self.undo.invalidate();
-        }
-        work.count(rebuilt, applied.unwrap_or_else(|| plane.touched()), plane);
-        plane.compact_if_bloated();
-        match moved {
-            Ok(()) => {
-                if self.decoding {
-                    if !plane.touched_empty() {
-                        self.epoch_changed = true;
-                    }
-                    if self.decoder.as_ref().is_some_and(|decoder| decoder.done()) {
-                        self.decoder = None;
-                        self.finished = true;
-                    }
-                }
-                self.forward_streak = if self.epoch == Some(first) && hour > self.hour && i64::from(hour) - i64::from(self.hour) <= 48 {
-                    self.forward_streak.saturating_add(1)
-                } else if self.epoch == Some(first) && hour == self.hour {
-                    self.forward_streak
-                } else {
-                    0
-                };
-                self.epoch = Some(first);
-                self.hour = hour;
-                Ok(())
-            }
-            Err(refusal) => {
-                self.epoch = None;
-                self.epoch_last = Hour::MIN;
-                self.epoch_changed = false;
-                self.held = None;
-                self.compact = None;
-                self.compact_cursor = 0;
-                self.decoder = None;
-                self.decoder_valid = false;
-                self.decoding = false;
-                self.finished = false;
-                self.undo.invalidate();
-                Err(refusal)
-            }
-        }
+        self.hour = hour;
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Work {
-    moves: AtomicU64,
-    rebuilt: AtomicU64,
-    copied: AtomicU64,
-    applied: AtomicU64,
+#[derive(Debug)]
+enum Way {
+    Here,
+    Step,
+    Ahead,
+    Over { closing: Hour },
+    Back,
+    Jump,
+    After,
 }
 
-impl Work {
-    fn count(&self, rebuilt: bool, applied: usize, plane: &Plane) {
-        self.moves.fetch_add(1, Relaxed);
-        self.applied.fetch_add(applied as u64, Relaxed);
-        if rebuilt {
-            self.rebuilt.fetch_add(1, Relaxed);
-            self.copied.fetch_add(plane.len() as u64, Relaxed);
-        }
-    }
+#[derive(Debug)]
+struct Plan {
+    buffer: usize,
+    stay: Stay,
+    hour: Hour,
+    events: bool,
+    way: Way,
+    read: Option<Result<Epoch, Refusal>>,
+    closing: Option<Result<Epoch, Refusal>>,
+}
 
+#[derive(Debug)]
+pub struct Want {
+    pub plan: usize,
+    pub closing: bool,
+    pub low: Hour,
+    pub high: Hour,
+    pub after: Hour,
+    pub through: Hour,
+    pub start: Start,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -372,16 +212,15 @@ impl Follow {
 #[derive(Debug, Default)]
 pub struct Lane {
     pub served: Vec<Result<Arc<Plane>, Refusal>>,
+    plans: Vec<Plan>,
     buffers: Vec<Buffer>,
+    runs: Vec<Arc<Run>>,
     moves: u64,
     kept_when_taken: bool,
     taken_follow: Option<Follow>,
     followed: [u64; 2],
     bytes: u64,
     own: u64,
-    decoders: u64,
-    pub direction: i8,
-    last: Option<Hour>,
 }
 
 impl Lane {
@@ -389,30 +228,7 @@ impl Lane {
         self.buffers.is_empty()
     }
 
-    pub fn crossing(&self, first: Hour, follow: Option<Follow>) -> bool {
-        follow.is_some() && self.buffers.iter().any(|buffer| buffer.free() && buffer.followed == follow && buffer.epoch.is_some_and(|held| held < first) && buffer.hour < first)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the plane's kind, the epoch, its last hour, change count and target hour, whether its events are kept, the epoch that closes where it opens, which follower asks it, the reader's work counters, direct seek and decoder opener")]
-    pub fn serve(
-        &mut self,
-        kind: Kind,
-        first: Hour,
-        last: Hour,
-        entry_keys: u32,
-        entry_changes: u32,
-        bundled: bool,
-        epoch: Option<&Arc<Epoch>>,
-        compact: Option<&Arc<CompactEpoch>>,
-        via: Option<&Arc<Epoch>>,
-        via_cursor: Option<Hour>,
-        hour: Hour,
-        events: bool,
-        follow: Option<Follow>,
-        work: &Work,
-        seek: impl FnOnce(&mut Plane) -> Result<bool, Refusal>,
-        open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>, bool) -> Result<Box<dyn Cursor>, Refusal>,
-    ) -> Result<Arc<Plane>, Refusal> {
+    pub fn plan(&mut self, kind: Kind, stay: Stay, hour: Hour, events: bool, follow: Option<Follow>, wants: &mut Vec<Want>, closing: impl FnOnce() -> Option<Stay>) {
         let moves = self.moves;
         if let Some(follow) = follow
             && self.followed[follow.at()] != moves
@@ -422,211 +238,206 @@ impl Lane {
                 buffer.followed = None;
             }
         }
-        let best = self
-            .buffers
-            .iter()
-            .enumerate()
-            .filter(|(_, buffer)| buffer.used != moves && buffer.free() && (buffer.followed.is_none() || buffer.followed == follow))
-            .min_by_key(|(_, buffer)| {
-                let crossing = via.is_some_and(|via| buffer.epoch == Some(via.first) && buffer.hour <= first)
-                    || via_cursor.is_some_and(|via_first| buffer.epoch == Some(via_first) && buffer.hour <= first && buffer.decoding && (buffer.decoder_valid || buffer.finished));
-                let cost = if crossing { 1 + u64::try_from(i64::from(hour) - i64::from(buffer.hour)).unwrap_or(u64::MAX - 1) } else { buffer.cost(first, hour) };
-                (cost, buffer.used)
+        let best = (0..self.buffers.len())
+            .filter(|&at| {
+                let buffer = &self.buffers[at];
+                buffer.used != moves && buffer.free() && (buffer.followed.is_none() || buffer.followed == follow)
             })
-            .map(|(at, _)| at);
-        let at = match best {
-            Some(at) => at,
-            None => {
-                self.buffers.push(Buffer::fresh(kind));
-                self.buffers.len() - 1
-            }
-        };
+            .min_by_key(|&at| (self.buffers[at].cost(&stay, hour), self.buffers[at].used));
+        let at = best.unwrap_or_else(|| {
+            self.buffers.push(Buffer::fresh(kind));
+            self.buffers.len() - 1
+        });
         let buffer = &mut self.buffers[at];
         buffer.used = moves;
         buffer.followed = follow.or(buffer.followed);
-        let (crossed, continued) = if let Some(via) = via.filter(|via| buffer.epoch == Some(via.first) && buffer.hour < first && via.last == first) {
-            (buffer.move_to(via.first, via.last, via.snapshot.len() as u32, via.changes.len() as u32, false, Some(via), None, first, events, false, work, |_| Ok(false), |_, _, _| Err(Refusal::Late)), true)
-        } else if let Some(via_first) = via_cursor.filter(|&via_first| buffer.epoch == Some(via_first) && buffer.hour < first && buffer.decoding && (buffer.decoder_valid || buffer.finished)) {
-            (buffer.move_to(via_first, first, 0, 1, false, None, None, first, events, false, work, |_| Ok(false), |_, _, _| Err(Refusal::Late)), true)
-        } else {
-            (Ok(()), false)
-        };
-        let moved = crossed.and_then(|()| buffer.move_to(first, last, entry_keys, entry_changes, bundled, epoch, compact, hour, events, continued, work, seek, open));
-        self.direction = match self.last.map(|last| hour.cmp(&last)) {
-            Some(std::cmp::Ordering::Greater) => 1,
-            Some(std::cmp::Ordering::Less) => -1,
-            _ => self.direction,
-        };
-        self.last = Some(hour);
-        moved.map(|()| Arc::clone(&buffer.plane))
-    }
-
-    pub(crate) fn can_bundle_seek(&self, first: Hour, entry_changes: u32, hour: Hour, follow: Option<Follow>) -> bool {
-        if entry_changes == 0 {
-            return false;
-        }
-        let moves = self.moves;
-        let followed_reset = follow.is_some_and(|f| self.followed[f.at()] != moves);
-        let best = self
-            .buffers
-            .iter()
-            .filter(|buffer| {
-                buffer.used != moves
-                    && buffer.free()
-                    && (buffer.followed.is_none() || buffer.followed == follow || (followed_reset && buffer.followed == follow))
-            })
-            .min_by_key(|buffer| (buffer.cost(first, hour), buffer.used));
-        let Some(buffer) = best else {
-            return true;
-        };
-        if buffer.constant(first, hour) {
-            return false;
-        }
-        if buffer.epoch == Some(first) && (buffer.hour == hour || buffer.compact.is_some()) {
-            return false;
-        }
-        let step_hours = i64::from(hour) - i64::from(buffer.hour);
-        let forward = buffer.epoch == Some(first) && buffer.hour <= hour;
-        if forward && buffer.decoding && (buffer.finished || (buffer.decoder_valid && buffer.decoder.is_some() && step_hours <= 48)) {
-            return false;
-        }
-        if buffer.epoch == Some(first) && buffer.decoding && hour < buffer.hour && buffer.undo.valid {
-            return false;
-        }
-        if buffer.meets(first) && buffer.hour <= hour && buffer.decoding && (buffer.decoder_valid || buffer.finished) && step_hours <= 48 {
-            return false;
-        }
-        let sequential_forward = forward && buffer.hour < hour && buffer.forward_streak >= 2 && step_hours <= 48;
-        !sequential_forward
-    }
-
-    pub(crate) fn begin_bundle_seek(&mut self, kind: Kind, first: Hour, hour: Hour, follow: Option<Follow>) -> usize {
-        let moves = self.moves;
-        if let Some(follow) = follow
-            && self.followed[follow.at()] != moves
+        let plan = self.plans.len();
+        let mut want = |closing: bool, low: Hour, high: Hour, after: Hour, through: Hour| wants.push(Want { plan, closing, low, high, after, through, start: Start::Skipped });
+        let here = buffer.hour;
+        let further = buffer.ahead.max(stay.reach()).max(i64::from(DAY));
+        let near = |far: Hour| i64::from(far.abs_diff(hour)) <= further;
+        let way = if buffer.epoch == Some(stay.first) && (here == hour || stay.changes == 0) {
+            Way::Here
+        } else if buffer.epoch == Some(stay.first) && (if here < hour { self.runs.iter().any(|run| run.covers(stay.first, here, hour)) } else { buffer.undo_from <= hour }) {
+            Way::Step
+        } else if let Some(before) = self.plans.last().filter(|before| before.stay.first == stay.first && !matches!(before.way, Way::Here | Way::Step) && near(before.hour)) {
+            debug_assert!(before.hour <= hour, "a batch asks a lane's hours in rising order");
+            if let Some(held) = wants.iter_mut().rev().find(|want| !want.closing) {
+                (held.high, held.through) = (held.high.max(hour), held.through.max(hour));
+            }
+            Way::After
+        } else if buffer.epoch == Some(stay.first) && near(here) {
+            buffer.ahead = further;
+            if here < hour {
+                want(false, here, hour, here, stay.clip(i64::from(hour) + further));
+                Way::Ahead
+            } else {
+                want(false, hour, here, stay.clip(i64::from(hour) - further), here);
+                Way::Back
+            }
+        } else if buffer.epoch == Some(stay.first) && stay.walks(here, hour) {
+            buffer.ahead = 0;
+            want(false, here, hour, here, stay.clip(i64::from(hour) + stay.side()));
+            Way::Ahead
+        } else if let Some(end) = (buffer.epoch.is_some_and(|epoch| epoch < stay.first) && here <= stay.first && near(here))
+            .then(|| if here == stay.first { buffer.epoch.map(|first| Stay { first, last: here, keys: 0, changes: 0, beside: 0, long: false }) } else { follow.and_then(|_| closing()) })
+            .flatten()
+            .filter(|end| buffer.epoch == Some(end.first) && end.last == stay.first)
         {
-            self.followed[follow.at()] = moves;
-            for buffer in self.buffers.iter_mut().filter(|buffer| buffer.followed == Some(follow)) {
-                buffer.followed = None;
+            if here < stay.first && !self.runs.iter().any(|run| run.covers(end.first, here, stay.first)) {
+                want(true, here, stay.first, here, stay.first);
             }
-        }
-        let best = self
-            .buffers
-            .iter()
-            .enumerate()
-            .filter(|(_, buffer)| buffer.used != moves && buffer.free() && (buffer.followed.is_none() || buffer.followed == follow))
-            .min_by_key(|(_, buffer)| (buffer.cost(first, hour), buffer.used))
-            .map(|(at, _)| at);
-        let at = match best {
-            Some(at) => at,
-            None => {
-                self.buffers.push(Buffer::fresh(kind));
-                self.buffers.len() - 1
-            }
-        };
-        let buffer = &mut self.buffers[at];
-        buffer.used = moves;
-        buffer.followed = follow.or(buffer.followed);
-        at
-    }
-
-    pub(crate) fn bundle_plane_mut(&mut self, idx: usize) -> &mut Plane {
-        Arc::get_mut(&mut self.buffers[idx].plane).expect("a buffer is moved only while no answer holds it")
-    }
-
-    pub(crate) fn cancel_bundle_seek(&mut self, idx: usize) {
-        self.buffers[idx].used = 0;
-    }
-
-    pub(crate) fn finish_bundle_seek(&mut self, idx: usize, first: Hour, last: Hour, entry_changes: u32, hour: Hour, work: &Work) {
-        let buffer = &mut self.buffers[idx];
-        buffer.finished = entry_changes == 0;
-        buffer.decoder = None;
-        buffer.decoder_valid = false;
-        buffer.decoding = false;
-        buffer.epoch_changed = entry_changes > 0;
-        buffer.epoch_last = last;
-        buffer.held = None;
-        buffer.compact = None;
-        buffer.compact_cursor = 0;
-        buffer.undo.invalidate();
-        let plane = Arc::get_mut(&mut buffer.plane).expect("a buffer is moved only while no answer holds it");
-        plane.track(None);
-        plane.track_events(None);
-        if entry_changes == 0 {
-            plane.track(Some((first, last)));
-        }
-        work.count(true, plane.touched(), plane);
-        plane.compact_if_bloated();
-        buffer.forward_streak = if buffer.epoch == Some(first) && hour > buffer.hour && i64::from(hour) - i64::from(buffer.hour) <= 48 {
-            buffer.forward_streak.saturating_add(1)
-        } else if buffer.epoch == Some(first) && hour == buffer.hour {
-            buffer.forward_streak
+            buffer.ahead = further;
+            want(false, stay.first, hour, stay.first, stay.clip(i64::from(hour) + further));
+            Way::Over { closing: end.first }
         } else {
-            0
+            buffer.ahead = 0;
+            let side = stay.side();
+            want(false, hour, hour, stay.clip(i64::from(hour) - side), stay.clip(i64::from(hour) + side));
+            Way::Jump
         };
-        buffer.epoch = Some(first);
-        buffer.hour = hour;
-        self.direction = match self.last.map(|last| hour.cmp(&last)) {
-            Some(std::cmp::Ordering::Greater) => 1,
-            Some(std::cmp::Ordering::Less) => -1,
-            _ => self.direction,
-        };
-        self.last = Some(hour);
-        self.served.clear();
-        self.served.push(Ok(Arc::clone(&buffer.plane)));
+        if matches!(way, Way::Jump | Way::Back)
+            && let Some(want) = wants.last_mut()
+        {
+            want.start = Arc::into_inner(std::mem::replace(&mut buffer.plane, Arc::new(Plane::new(kind)))).map_or(Start::Fresh, Start::Into);
+        }
+        self.plans.push(Plan { buffer: at, stay, hour, events, way, read: None, closing: None });
     }
 
-    pub(crate) fn finish_bundle_compact(&mut self, idx: usize, ce: Arc<CompactEpoch>, first: Hour, last: Hour, hour: Hour, work: &Work) {
-        let target = ce.through(hour);
-        let buffer = &mut self.buffers[idx];
-        let plane = Arc::get_mut(&mut buffer.plane).expect("a buffer is moved only while no answer holds it");
-        plane.track(None);
-        plane.track_events(None);
-        ce.reset(plane, target);
-        buffer.compact = Some(Arc::clone(&ce));
-        buffer.compact_cursor = target;
-        buffer.finished = !ce.has_changes();
-        buffer.decoder = None;
-        buffer.decoder_valid = false;
-        buffer.decoding = false;
-        buffer.epoch_changed = ce.has_changes();
-        buffer.epoch_last = last;
-        buffer.held = None;
-        buffer.undo.invalidate();
-        work.count(true, target, plane);
-        plane.compact_if_bloated();
-        buffer.forward_streak = 0;
-        buffer.epoch = Some(first);
-        buffer.hour = hour;
-        self.direction = match self.last.map(|last| hour.cmp(&last)) {
-            Some(std::cmp::Ordering::Greater) => 1,
-            Some(std::cmp::Ordering::Less) => -1,
-            _ => self.direction,
-        };
-        self.last = Some(hour);
-        self.served.clear();
-        self.served.push(Ok(Arc::clone(&buffer.plane)));
+    pub fn give(&mut self, want: &Want, read: Result<Epoch, Refusal>) {
+        let plan = &mut self.plans[want.plan];
+        *if want.closing { &mut plan.closing } else { &mut plan.read } = Some(read);
     }
 
-    pub(crate) fn fail_bundle_seek(&mut self, idx: usize, refusal: Refusal) {
-        let buffer = &mut self.buffers[idx];
-        buffer.epoch = None;
-        buffer.epoch_last = Hour::MIN;
-        buffer.epoch_changed = false;
-        buffer.held = None;
-        buffer.compact = None;
-        buffer.compact_cursor = 0;
-        buffer.decoder = None;
-        buffer.decoder_valid = false;
-        buffer.decoding = false;
-        buffer.finished = false;
-        buffer.undo.invalidate();
-        let plane = Arc::get_mut(&mut buffer.plane).expect("a buffer is moved only while no answer holds it");
-        plane.track(None);
-        plane.track_events(None);
-        self.served.clear();
-        self.served.push(Err(refusal));
+    pub fn land(&mut self) {
+        let mut before: Result<usize, Refusal> = Err(Refusal::Late);
+        for plan in std::mem::take(&mut self.plans) {
+            let at = plan.buffer;
+            let done = self.arrive(plan, &before);
+            let buffer = &mut self.buffers[at];
+            if done.is_err() {
+                buffer.forget();
+            }
+            before = done.clone().map(|()| at);
+            self.served.push(done.map(|()| Arc::clone(&buffer.plane)));
+        }
+    }
+
+    fn prune(&mut self) {
+        let buffers = &self.buffers;
+        let mut covered = vec![false; buffers.len()];
+        self.runs.sort_by_key(|run| std::cmp::Reverse(run.last));
+        self.runs.retain(|run| {
+            let mut wanted = false;
+            for (buffer, covered) in buffers.iter().zip(&mut covered) {
+                if !*covered && buffer.epoch == Some(run.epoch) && run.first <= buffer.hour && buffer.hour < run.last {
+                    (wanted, *covered) = (true, true);
+                }
+            }
+            wanted
+        });
+    }
+
+    fn arrive(&mut self, plan: Plan, before: &Result<usize, Refusal>) -> Result<(), Refusal> {
+        let Plan { buffer: at, stay, hour, events, way, read, closing } = plan;
+        let rows = (stay.rows() as usize).saturating_mul(2);
+        let late = || Err(Refusal::Late);
+        let here = self.buffers[at].hour;
+        let walked = matches!(way, Way::Ahead | Way::Back | Way::Over { .. });
+        match way {
+            Way::Here => {
+                let buffer = &mut self.buffers[at];
+                let (from, to) = if stay.changes == 0 { (stay.first, stay.last) } else { (here, hour) };
+                buffer.track(from, to, events);
+                buffer.hour = hour;
+                if stay.changes == 0 {
+                    buffer.undo.clear();
+                    buffer.undo_from = stay.first;
+                }
+            }
+            Way::Step if hour < here => {
+                let buffer = &mut self.buffers[at];
+                buffer.track(here, hour, false);
+                let plane = Arc::get_mut(&mut buffer.plane).expect("a buffer is moved only while no answer holds it");
+                plane.revert_to_hour(&mut buffer.undo, hour);
+                buffer.hour = hour;
+            }
+            Way::Step | Way::Ahead => {
+                if let Some(read) = read {
+                    let Epoch { first, last, changes, .. } = read?;
+                    self.runs.push(Run::new(stay.first, first, last, changes));
+                }
+                let Some(run) = self.runs.iter().find(|run| run.covers(stay.first, here, hour)).cloned() else { return late() };
+                let buffer = &mut self.buffers[at];
+                buffer.track(here, hour, events);
+                buffer.forward(&run, hour, rows);
+            }
+            Way::Over { closing: end } => {
+                if let Some(closing) = closing {
+                    let Epoch { first, last, changes, .. } = closing?;
+                    self.runs.push(Run::new(end, first, last, changes));
+                }
+                if here < stay.first {
+                    let Some(run) = self.runs.iter().find(|run| run.covers(end, here, stay.first)).cloned() else { return late() };
+                    let buffer = &mut self.buffers[at];
+                    buffer.track(here, stay.first, events);
+                    buffer.forward(&run, stay.first, rows);
+                }
+                let Some(read) = read else { return late() };
+                let Epoch { first, last, changes, .. } = read?;
+                let run = Run::new(stay.first, first, last, changes);
+                self.runs.push(Arc::clone(&run));
+                let buffer = &mut self.buffers[at];
+                buffer.undo.clear();
+                buffer.undo_from = stay.first;
+                let plane = buffer.plane();
+                plane.track_on(stay.first, hour);
+                if events {
+                    plane.track_events_on(stay.first, hour);
+                } else {
+                    plane.track_events(None);
+                }
+                buffer.forward(&run, hour, rows);
+            }
+            Way::Jump | Way::Back => {
+                let Some(read) = read else { return late() };
+                let Epoch { first, last, snapshot, changes } = read?;
+                let run = Run::new(stay.first, first, last, changes);
+                self.runs.push(Arc::clone(&run));
+                let buffer = &mut self.buffers[at];
+                *buffer.plane() = snapshot;
+                buffer.undo.clear();
+                (buffer.undo_from, buffer.hour) = (first, first);
+                let (from, to) = if stay.changes == 0 { (stay.first, stay.last) } else { (first, hour) };
+                buffer.track(from, to, events);
+                buffer.forward(&run, hour, usize::MAX);
+                if matches!(way, Way::Back) {
+                    buffer.track(here, hour, false);
+                    let undone = run.changes.through(hour)..run.changes.through(here);
+                    buffer.plane().touch(&run.changes.ordinals[undone]);
+                }
+            }
+            Way::After => {
+                let before = before.clone()?;
+                let source = Arc::clone(&self.buffers[before].plane);
+                let from = self.buffers[before].hour;
+                let Some(run) = self.runs.iter().find(|run| run.covers(stay.first, from, hour)).cloned() else { return late() };
+                let buffer = &mut self.buffers[at];
+                buffer.plane().assign(&source);
+                buffer.undo.clear();
+                (buffer.undo_from, buffer.hour) = (from, from);
+                buffer.track(from, hour, events);
+                buffer.forward(&run, hour, rows);
+            }
+        }
+        let buffer = &mut self.buffers[at];
+        if walked {
+            let run = self.runs.last().map_or(0, |run| run.changes.held());
+            buffer.ahead = if stay.outgrown(run, buffer.plane.held()) { (buffer.ahead / 2).max(1) } else { (buffer.ahead * 2).min(i64::from(Hour::MAX)) };
+        }
+        buffer.epoch = Some(stay.first);
+        buffer.plane().compact_if_bloated();
+        Ok(())
     }
 
     fn keep(&mut self, keep: fn(Option<Follow>) -> bool) {
@@ -641,40 +452,33 @@ impl Lane {
         } else {
             self.buffers.retain(|buffer| buffer.used + 1 >= moves || buffer.followed.is_some());
         }
+        self.prune();
         self.recount_sizes();
     }
 
     fn recount_sizes(&mut self) {
-        let held = |own: bool| {
-            self.buffers
-                .iter()
-                .filter(|buffer| (buffer.followed == Some(Follow::Own)) == own)
-                .map(|buffer| buffer.plane.held() as u64 + buffer.undo.held() as u64)
-                .sum()
+        if self.buffers.is_empty() {
+            self.runs.clear();
+        }
+        let held = |own: bool| -> u64 {
+            self.buffers.iter().filter(|buffer| (buffer.followed == Some(Follow::Own)) == own).map(|buffer| buffer.plane.held() as u64 + buffer.undo.held() as u64).sum()
         };
-        (self.bytes, self.own) = (held(false), held(true));
-        self.decoders = self.buffers.iter().map(Buffer::decoder_bytes).sum();
+        let runs: u64 = self.runs.iter().map(|run| run.bytes()).sum();
+        let (shared, own) = (held(false), held(true));
+        (self.bytes, self.own) = if shared == 0 { (0, own + runs) } else { (shared + runs, own) };
     }
 
-    fn sizes(&self) -> [u64; 3] {
-        [self.bytes, self.own, self.decoders]
+    fn sizes(&self) -> [u64; 2] {
+        [self.bytes, self.own]
     }
 
-    fn drop_undo(&mut self) {
+    fn drop_runs(&mut self) {
+        self.runs.clear();
         for buffer in &mut self.buffers {
-            buffer.undo.invalidate();
+            buffer.undo = Undo::new(buffer.plane.kind);
+            buffer.undo_from = buffer.hour;
         }
-        self.settle();
-    }
-
-    fn drop_decoders(&mut self) {
-        for buffer in &mut self.buffers {
-            buffer.decoder = None;
-            buffer.decoder_valid = false;
-            buffer.compact = None;
-            buffer.compact_cursor = 0;
-        }
-        self.decoders = 0;
+        self.recount_sizes();
     }
 }
 
@@ -687,8 +491,6 @@ pub struct Lanes {
     kept: u64,
     own: u64,
     kept_own: u64,
-    decoders: u64,
-    kept_decoders: u64,
 }
 
 impl Lanes {
@@ -720,28 +522,22 @@ impl Lanes {
     }
 
     fn recount(&mut self) {
-        let (mut bytes, mut kept, mut own, mut kept_own, mut decoders, mut kept_decoders) = (0, 0, 0, 0, 0, 0);
+        let (mut bytes, mut kept, mut own, mut kept_own) = (0, 0, 0, 0);
         for (key, (lane, _)) in &self.held {
             if self.interest.kept(&key.1) {
                 kept += lane.bytes;
                 kept_own += lane.own;
-                kept_decoders += lane.decoders;
             } else {
                 bytes += lane.bytes;
                 own += lane.own;
-                decoders += lane.decoders;
             }
         }
-        (self.bytes, self.kept, self.own, self.kept_own, self.decoders, self.kept_decoders) = (bytes, kept, own, kept_own, decoders, kept_decoders);
+        (self.bytes, self.kept, self.own, self.kept_own) = (bytes, kept, own, kept_own);
     }
 
-    fn count(&mut self, key: &LaneKey, [bytes, own, decoders]: [u64; 3], more: bool) {
-        let (held, held_own, held_decoders) = if self.interest.kept(&key.1) {
-            (&mut self.kept, &mut self.kept_own, &mut self.kept_decoders)
-        } else {
-            (&mut self.bytes, &mut self.own, &mut self.decoders)
-        };
-        for (account, size) in [(held, bytes), (held_own, own), (held_decoders, decoders)] {
+    fn count(&mut self, key: &LaneKey, [bytes, own]: [u64; 2], more: bool) {
+        let (held, held_own) = if self.interest.kept(&key.1) { (&mut self.kept, &mut self.kept_own) } else { (&mut self.bytes, &mut self.own) };
+        for (account, size) in [(held, bytes), (held_own, own)] {
             *account = if more { *account + size } else { account.saturating_sub(size) };
         }
     }
@@ -779,7 +575,7 @@ impl Lanes {
             }
             Some(_) => extracted.iter().map(|buffer| buffer.used).max().unwrap_or(0) + 1,
         };
-        let (direction, last) = (slot.direction, slot.last);
+        let runs = slot.runs.clone();
         let mut served = std::mem::take(&mut slot.served);
         served.clear();
         slot.recount_sizes();
@@ -788,16 +584,15 @@ impl Lanes {
         self.count(&key, after, true);
         Lane {
             served,
+            plans: Vec::new(),
             buffers: extracted,
+            runs,
             moves,
             kept_when_taken,
             taken_follow: follow,
             followed: [0; 2],
             bytes: 0,
             own: 0,
-            decoders: 0,
-            direction,
-            last,
         }
     }
 
@@ -833,9 +628,10 @@ impl Lanes {
                     } else {
                         slot.buffers.append(&mut lane.buffers);
                     }
-                    slot.direction = lane.direction;
-                    if lane.last.is_some() {
-                        slot.last = lane.last;
+                    for run in lane.runs.drain(..) {
+                        if !slot.runs.iter().any(|held| Arc::ptr_eq(held, &run)) {
+                            slot.runs.push(run);
+                        }
                     }
                     slot.settle();
                 }
@@ -845,7 +641,7 @@ impl Lanes {
             None => {
                 let now = lane.sizes();
                 self.held.insert(key, (lane, tick));
-                ([0; 3], now)
+                ([0; 2], now)
             }
         };
         self.count(&key, before, false);
@@ -856,34 +652,12 @@ impl Lanes {
         self.bytes
     }
 
-    pub fn kept(&self) -> (u64, u64) {
-        let mut epochs: Vec<*const Epoch> = Vec::new();
-        let mut epoch_bytes = 0;
-        for (key, (lane, _)) in &self.held {
-            if !self.interest.kept(&key.1) {
-                continue;
-            }
-            for epoch in lane.buffers.iter().filter_map(|buffer| buffer.held.as_ref()) {
-                if !epochs.contains(&Arc::as_ptr(epoch)) {
-                    epochs.push(Arc::as_ptr(epoch));
-                    epoch_bytes += epoch.held() as u64;
-                }
-            }
-        }
-        (self.kept, epoch_bytes + self.kept_decoders)
-    }
-
-    pub fn epoch(&self, key: LaneKey, first: Hour) -> Option<Arc<Epoch>> {
-        let (lane, _) = self.held.get(&key)?;
-        lane.buffers.iter().filter(|buffer| buffer.epoch == Some(first)).find_map(|buffer| buffer.held.clone())
+    pub fn kept(&self) -> u64 {
+        self.kept
     }
 
     pub fn own(&self) -> u64 {
         self.own + self.kept_own
-    }
-
-    pub(crate) fn decoders(&self) -> u64 {
-        self.decoders
     }
 
     fn order(&self, wanted: impl Fn(&Lane) -> bool) -> Vec<(bool, u64, LaneKey)> {
@@ -929,16 +703,22 @@ impl Lanes {
         }
     }
 
-    pub fn trim(&mut self, cap: u64, decoders: u64) {
+    pub fn trim(&mut self, cap: u64) {
         self.shed(cap, |followed| followed.is_some());
         if self.bytes > cap {
-            for (.., key) in self.order(|lane| lane.buffers.iter().any(|buffer| buffer.undo.held() > 0)) {
+            for (.., key) in self.order(|lane| !lane.runs.is_empty() || lane.buffers.iter().any(|buffer| buffer.undo.held() > 0)) {
                 if self.bytes <= cap {
                     break;
                 }
-                let Some((lane, _)) = self.held.get_mut(&key) else { continue };
+                if self.interest.kept(&key.1) {
+                    continue;
+                }
+                let Some((lane, used)) = self.held.get_mut(&key) else { continue };
+                if *used == self.tick {
+                    continue;
+                }
                 let before = lane.sizes();
-                lane.drop_undo();
+                lane.drop_runs();
                 let now = lane.sizes();
                 self.count(&key, before, false);
                 self.count(&key, now, true);
@@ -967,20 +747,6 @@ impl Lanes {
                 }
                 self.count(&key, before, false);
                 self.count(&key, now, true);
-            }
-        }
-        if self.decoders > decoders {
-            for (.., key) in self.order(|lane| lane.decoders > 0) {
-                if self.decoders <= decoders {
-                    break;
-                }
-                if self.interest.kept(&key.1) {
-                    continue;
-                }
-                if let Some((lane, _)) = self.held.get_mut(&key) {
-                    self.decoders = self.decoders.saturating_sub(lane.decoders);
-                    lane.drop_decoders();
-                }
             }
         }
     }

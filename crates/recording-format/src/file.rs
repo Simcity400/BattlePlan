@@ -1,10 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use read_threads::Threads;
+
 use crate::cell::{Cell, ColumnKind};
 use crate::directory::{
-    AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
+    AmendEntry, DirectoryPage, EpochEntry, EpochPart, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
 };
 use crate::envelope::{Extent, FOOTER_BYTES, ReadExtent, SectionKind, open_section, read_footer, recover_root, verified_root};
 use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_streaming};
@@ -15,6 +17,7 @@ use crate::lexicon::Lexicon;
 use crate::log::{Amendments, LogRows};
 use crate::read_at::ReadAt;
 use crate::refused::Refused;
+use crate::window::Window;
 
 pub type FactLoader = Arc<dyn Fn() -> std::io::Result<Vec<u8>> + Send + Sync>;
 
@@ -96,7 +99,6 @@ pub struct RecordingFile {
     runs: Vec<RunRef>,
     superseded: AtomicBool,
     bundles: RwLock<BundleCache>,
-    verified: [RwLock<HashSet<(u64, u32)>>; 16],
 }
 
 impl RecordingFile {
@@ -119,7 +121,6 @@ impl RecordingFile {
             runs: Vec::new(),
             superseded: AtomicBool::new(false),
             bundles: RwLock::new(BundleCache::default()),
-            verified: std::array::from_fn(|_| RwLock::new(HashSet::new())),
         };
         let mut runs = match file.root.finished {
             Some(extent) => decode_run_list(&file.section(&extent)?)?,
@@ -148,7 +149,6 @@ impl RecordingFile {
             runs: Vec::new(),
             superseded: AtomicBool::new(false),
             bundles: RwLock::new(BundleCache::default()),
-            verified: std::array::from_fn(|_| RwLock::new(HashSet::new())),
         }
     }
 
@@ -181,27 +181,11 @@ impl RecordingFile {
     }
 
     pub fn section(&self, extent: &Extent) -> Result<Vec<u8>, Refused> {
-        let immutable = self.root.open.is_empty() && self.revision.number != 0;
-        let key = (extent.offset, extent.stored);
-        let shard = &self.verified[((extent.offset >> 6) as usize) & 15];
-        let skip = immutable && shard.read().unwrap_or_else(PoisonError::into_inner).contains(&key);
-        let out = self.held(extent.read_from_checked(&*self.read, self.revision.length, skip))?;
-        if immutable && !skip {
-            shard.write().unwrap_or_else(PoisonError::into_inner).insert(key);
-        }
-        Ok(out)
+        self.held(extent.read_from(&*self.read, self.revision.length))
     }
 
     pub(crate) fn read_extent_into(&self, extent: &Extent, raw: &mut Vec<u8>) -> Result<(), Refused> {
-        let immutable = self.root.open.is_empty() && self.revision.number != 0;
-        let key = (extent.offset, extent.stored);
-        let shard = &self.verified[((extent.offset >> 6) as usize) & 15];
-        let skip = immutable && shard.read().unwrap_or_else(PoisonError::into_inner).contains(&key);
-        self.held(extent.read_into_checked(&*self.read, self.revision.length, skip, raw))?;
-        if immutable && !skip {
-            shard.write().unwrap_or_else(PoisonError::into_inner).insert(key);
-        }
-        Ok(())
+        self.held(extent.read_into(&*self.read, self.revision.length, raw))
     }
 
     fn held<T>(&self, read: Result<T, Refused>) -> Result<T, Refused> {
@@ -492,301 +476,87 @@ impl RecordingFile {
     }
 
     pub fn seek_epoch_into<S: EpochSink + Send + Sync>(&self, entry: &EpochEntry, chunks: ChunkRange, upto: Hour, sink: &mut S) -> Result<(), Refused> {
-        let _last_part = Self::check_parts(entry)?;
-        let part0 = entry.parts.first().ok_or_else(|| differs(entry))?;
-        let filter = (chunks != crate::epoch::ALL_CHUNKS).then_some(chunks);
-        let (kind, first, through, keys, count, mut prior) = match part0.slot {
-            Some(slot) => {
-                let bundle = self.read_bundle(&part0.extent)?;
-                crate::bundle::seek_slot_part0(&bundle, slot, filter.as_ref(), upto, sink)?
-            }
-            None if (4_096..=(4 << 20)).contains(&(part0.extent.raw as usize)) => {
-                let raw = self.read_bundle(&part0.extent)?;
-                crate::epoch::seek_epoch_part0(&raw, filter.as_ref(), upto, sink)?
-            }
-            None => {
-                let mut raw = Vec::new();
-                self.read_extent_into(&part0.extent, &mut raw)?;
-                crate::epoch::seek_epoch_part0(&raw, filter.as_ref(), upto, sink)?
-            }
-        };
-        if first != entry.first || keys != entry.keys as usize || through != part0.through || count != part0.changes as usize {
-            return Err(differs(entry));
-        }
-        let mut prev_through = through;
-        if upto > prev_through && entry.parts.len() > 1 {
-            let mut raw = Vec::new();
-            for part in &entry.parts[1..] {
-                if part.after >= upto {
-                    break;
-                }
-                let (part_through, part_count) = match part.slot {
-                    Some(slot) => {
-                        let bundle = self.read_bundle(&part.extent)?;
-                        let item = crate::bundle::slice_pack(&bundle, slot)?;
-                        crate::epoch::seek_epoch_part_n(item, kind, prev_through, filter.as_ref(), upto, &mut prior, sink)?
-                    }
-                    None if (4_096..=(4 << 20)).contains(&(part.extent.raw as usize)) => {
-                        let cached = self.read_bundle(&part.extent)?;
-                        crate::epoch::seek_epoch_part_n(&cached, kind, prev_through, filter.as_ref(), upto, &mut prior, sink)?
-                    }
-                    None => {
-                        self.read_extent_into(&part.extent, &mut raw)?;
-                        crate::epoch::seek_epoch_part_n(&raw, kind, prev_through, filter.as_ref(), upto, &mut prior, sink)?
-                    }
-                };
-                if part_through != part.through || part_count != part.changes as usize {
-                    return Err(differs(entry));
-                }
-                prev_through = part_through;
-            }
-        }
-        sink.end(upto.min(entry.last))
+        self.window_into(entry, &Window::at((chunks != crate::epoch::ALL_CHUNKS).then_some(chunks), upto), sink)
     }
 
-    pub fn seek_bundle_epochs_into<S: EpochSink + Send + Sync>(
-        &self,
-        requests: &[(&EpochEntry, ChunkRange, Hour)],
-        sinks: &mut [S],
-    ) -> Result<bool, Refused> {
-        debug_assert_eq!(requests.len(), sinks.len());
-        if requests.len() < 2 {
-            return Ok(false);
+    pub fn window_into<S: EpochSink + Send + Sync>(&self, entry: &EpochEntry, window: &Window<'_>, sink: &mut S) -> Result<(), Refused> {
+        window.check()?;
+        Self::check_parts(entry)?;
+        let part = entry.parts.first().ok_or_else(|| differs(entry))?;
+        let more = Self::reads_past(entry, 0, window);
+        let meta = self.with_part(part, window, |raw| match part.slot {
+            Some(slot) => crate::bundle::window_slot_part0(raw, slot, entry, window, more, sink),
+            None => crate::epoch::window_part0(raw, entry, window, more, sink),
+        })?;
+        self.window_rest(entry, window, meta, sink)
+    }
+
+    pub fn window_bundle_into<S: EpochSink + Send + Sync>(&self, entries: &[&EpochEntry], window: &Window<'_>, sinks: &mut [S]) -> Result<bool, Refused> {
+        debug_assert_eq!(entries.len(), sinks.len());
+        window.check()?;
+        let Some(shared) = entries.first().and_then(|entry| entry.parts.first()).map(|part| part.extent) else { return Ok(false) };
+        let mut slots = Vec::with_capacity(entries.len());
+        for entry in entries {
+            Self::check_parts(entry)?;
+            match entry.parts.first() {
+                Some(part) if part.extent == shared && part.slot.is_some() => slots.extend(part.slot),
+                _ => return Ok(false),
+            }
         }
-        let first_part0 = requests[0].0.parts.first().ok_or_else(|| differs(requests[0].0))?;
-        let shared_extent = first_part0.extent;
-        let mut targets: Vec<(u16, Option<ChunkRange>, Hour)> = Vec::with_capacity(requests.len());
-        for &(entry, ref chunks, upto) in requests {
-            let _last_part = Self::check_parts(entry)?;
-            let part0 = entry.parts.first().ok_or_else(|| differs(entry))?;
-            if part0.extent != shared_extent {
-                return Ok(false);
-            }
-            let Some(slot) = part0.slot else {
-                return Ok(false);
-            };
-            let filter = (*chunks != crate::epoch::ALL_CHUNKS).then(|| chunks.clone());
-            targets.push((slot, filter, upto));
-        }
-        let bundle = self.read_bundle(&shared_extent)?;
-        let Some(metas) = crate::bundle::seek_bundle_slots_part0(&bundle, &targets, sinks)? else {
-            return Ok(false);
-        };
-        let extra_parts = requests
-            .iter()
-            .zip(&metas)
-            .filter(|((entry, _, upto), (_, _, through, ..))| *upto > *through && entry.parts.len() > 1)
-            .count();
-        let finish_one = |entry: &EpochEntry,
-                          upto: Hour,
-                          filter: Option<&ChunkRange>,
-                          (kind, first, through, keys, count, mut prior): (ColumnKind, Hour, Hour, usize, usize, Option<crate::epoch::Prior>),
-                          sink: &mut S,
-                          raw: &mut Vec<u8>|
-         -> Result<(), Refused> {
-            let part0 = &entry.parts[0];
-            if first != entry.first || keys != entry.keys as usize || through != part0.through || count != part0.changes as usize {
-                return Err(differs(entry));
-            }
-            let mut prev_through = through;
-            if upto > prev_through && entry.parts.len() > 1 {
-                for part in &entry.parts[1..] {
-                    if part.after >= upto {
-                        break;
-                    }
-                    let (part_through, part_count) = match part.slot {
-                        Some(slot) => {
-                            let bundle = self.read_bundle(&part.extent)?;
-                            let item = crate::bundle::slice_pack(&bundle, slot)?;
-                            crate::epoch::seek_epoch_part_n(item, kind, prev_through, filter, upto, &mut prior, sink)?
-                        }
-                        None if (4_096..=(4 << 20)).contains(&(part.extent.raw as usize)) => {
-                            let cached = self.read_bundle(&part.extent)?;
-                            crate::epoch::seek_epoch_part_n(&cached, kind, prev_through, filter, upto, &mut prior, sink)?
-                        }
-                        None => {
-                            self.read_extent_into(&part.extent, raw)?;
-                            crate::epoch::seek_epoch_part_n(raw, kind, prev_through, filter, upto, &mut prior, sink)?
-                        }
-                    };
-                    if part_through != part.through || part_count != part.changes as usize {
-                        return Err(differs(entry));
-                    }
-                    prev_through = part_through;
-                }
-            }
-            sink.end(upto.min(entry.last))
-        };
-        if extra_parts >= 2 && crate::allow_inner_par(extra_parts * 10_000, 200_000) {
-            use rayon::prelude::*;
-            requests
-                .par_iter()
-                .zip(metas.into_par_iter())
-                .zip(sinks.par_iter_mut())
-                .zip(targets.par_iter())
-                .try_for_each(|((((entry, _, upto), meta), sink), target)| {
-                    let mut raw = Vec::new();
-                    finish_one(entry, *upto, target.1.as_ref(), meta, sink, &mut raw)
-                })?;
+        let bundle = self.read_bundle(&shared)?;
+        let more: Vec<bool> = entries.iter().map(|entry| Self::reads_past(entry, 0, window)).collect();
+        let Some(metas) = crate::bundle::window_slots_part0(&bundle, &slots, entries, window, &more, sinks)? else { return Ok(false) };
+        let later = more.iter().filter(|&&more| more).count();
+        let rest = entries.iter().zip(metas).zip(sinks);
+        let read = |((entry, meta), sink): ((&&EpochEntry, crate::bundle::BundlePart0Meta), &mut S)| self.window_rest(entry, window, meta, sink);
+        if later >= 2 && Threads::Global.spread_within(later * 10_000, 200_000) {
+            Threads::Global.map(rest.collect::<Vec<_>>(), 1, read).into_iter().collect::<Result<(), Refused>>()?;
         } else {
-            let mut raw = Vec::new();
-            for (i, ((entry, _, upto), meta)) in requests.iter().zip(metas).enumerate() {
-                finish_one(entry, *upto, targets[i].1.as_ref(), meta, &mut sinks[i], &mut raw)?;
-            }
+            rest.map(read).collect::<Result<(), Refused>>()?;
         }
         Ok(true)
     }
 
-    fn finish_compact_builder(
-        &self,
-        entry: &EpochEntry,
-        mut builder: crate::compact::CompactBuilder,
-        raw_scratch: &mut Vec<u8>,
-    ) -> Result<Option<crate::compact::RawCompactEpoch>, Refused> {
-        let part0 = &entry.parts[0];
-        if builder.first != entry.first
-            || builder.snap_keys != entry.keys as usize
-            || builder.through != part0.through
-            || builder.part0_changes != part0.changes as usize
-        {
-            return Err(differs(entry));
-        }
-        for part in &entry.parts[1..] {
-            let ok = match part.slot {
-                Some(slot) => {
-                    let bundle = self.read_bundle(&part.extent)?;
-                    let item = crate::bundle::slice_pack(&bundle, slot)?;
-                    builder.append_part_n(item, part.through, part.changes as usize)?
-                }
-                None if (4_096..=(4 << 20)).contains(&(part.extent.raw as usize)) => {
-                    let cached = self.read_bundle(&part.extent)?;
-                    builder.append_part_n(&cached, part.through, part.changes as usize)?
-                }
-                None => {
-                    self.read_extent_into(&part.extent, raw_scratch)?;
-                    builder.append_part_n(raw_scratch, part.through, part.changes as usize)?
-                }
-            };
-            if !ok {
-                return Ok(None);
-            }
-        }
-        if builder.total_changes != entry.changes as usize {
-            return Err(differs(entry));
-        }
-        Ok(Some(builder.finish(entry.last)?))
+    fn reads_past(entry: &EpochEntry, part: usize, window: &Window<'_>) -> bool {
+        entry.parts.get(part + 1).is_some_and(|next| next.after < window.through)
     }
 
-    pub fn build_compact_epoch(&self, entry: &EpochEntry, map: crate::compact::CompactMap) -> Result<Option<crate::compact::RawCompactEpoch>, Refused> {
-        let _last_part = Self::check_parts(entry)?;
-        if entry.parts.is_empty()
-            || entry.keys > u32::from(u16::MAX)
-            || entry.last <= entry.first
-            || (i64::from(entry.last) - i64::from(entry.first)) > i64::from(u16::MAX)
-        {
-            return Ok(None);
+    fn with_part<R>(&self, part: &EpochPart, window: &Window<'_>, read: impl FnOnce(&[u8]) -> Result<R, Refused>) -> Result<R, Refused> {
+        let scanned = window.only.is_none() && window.after <= part.after && part.through <= window.through;
+        if part.slot.is_some() || (!scanned && (4_096..=(4 << 20)).contains(&(part.extent.raw as usize))) {
+            return read(&self.read_bundle(&part.extent)?);
         }
-        let need_end = entry.parts.len() > 1;
-        let part0 = &entry.parts[0];
-        let built = match part0.slot {
-            Some(slot) => {
-                let bundle = self.read_bundle(&part0.extent)?;
-                if bundle.first().copied() == Some(SectionKind::Pack.tag()) {
-                    let item = crate::bundle::slice_pack(&bundle, slot)?;
-                    crate::compact::build_epoch_compact_part0(item, map, need_end)?
-                } else {
-                    match crate::compact::build_bundle_compact_part0(&bundle, &[(slot, map, need_end)])? {
-                        Some(mut list) => list.pop().flatten(),
-                        None => None,
-                    }
-                }
-            }
-            None if (4_096..=(4 << 20)).contains(&(part0.extent.raw as usize)) => {
-                let raw = self.read_bundle(&part0.extent)?;
-                crate::compact::build_epoch_compact_part0(&raw, map, need_end)?
-            }
-            None => {
-                let mut raw = Vec::new();
-                self.read_extent_into(&part0.extent, &mut raw)?;
-                crate::compact::build_epoch_compact_part0(&raw, map, need_end)?
-            }
-        };
-        let Some(builder) = built else {
-            return Ok(None);
-        };
-        let mut raw_scratch = Vec::new();
-        self.finish_compact_builder(entry, builder, &mut raw_scratch)
+        let held = self.bundles.read().unwrap_or_else(PoisonError::into_inner).get_ro(part.extent);
+        if let Some(held) = held {
+            return read(&held);
+        }
+        let mut raw = Vec::new();
+        self.read_extent_into(&part.extent, &mut raw)?;
+        read(&raw)
     }
 
-    pub fn build_bundle_compact_epochs(&self, requests: &[(&EpochEntry, crate::compact::CompactMap)]) -> Result<Option<Vec<Option<crate::compact::RawCompactEpoch>>>, Refused> {
-        if requests.len() < 2 {
-            return Ok(None);
+    fn window_rest<S: EpochSink + Sync>(&self, entry: &EpochEntry, window: &Window<'_>, meta: crate::bundle::BundlePart0Meta, sink: &mut S) -> Result<(), Refused> {
+        let (kind, first, mut through, keys, count, mut prior) = meta;
+        let part = &entry.parts[0];
+        if first != entry.first || keys != entry.keys as usize || through != part.through || count != part.changes as usize {
+            return Err(differs(entry));
         }
-        let first_part0 = requests[0].0.parts.first().ok_or_else(|| differs(requests[0].0))?;
-        let shared_extent = first_part0.extent;
-        let mut targets: Vec<(u16, crate::compact::CompactMap, bool)> = Vec::with_capacity(requests.len());
-        let mut extra_parts = 0usize;
-        for &(entry, map) in requests {
-            let _last_part = Self::check_parts(entry)?;
-            if entry.parts.is_empty()
-                || entry.keys > u32::from(u16::MAX)
-                || entry.last <= entry.first
-                || (i64::from(entry.last) - i64::from(entry.first)) > i64::from(u16::MAX)
-            {
-                return Ok(None);
+        for (at, part) in entry.parts.iter().enumerate().skip(1).take_while(|(_, part)| part.after < window.through) {
+            let more = Self::reads_past(entry, at, window);
+            let held = self.with_part(part, window, |raw| {
+                let raw = match part.slot {
+                    Some(slot) => crate::bundle::slice_pack(raw, slot)?,
+                    None => raw,
+                };
+                crate::epoch::window_part_n(raw, kind, through, window, more, &mut prior, sink)
+            })?;
+            if held != (part.through, part.changes as usize) {
+                return Err(differs(entry));
             }
-            let part0 = &entry.parts[0];
-            if part0.extent != shared_extent {
-                return Ok(None);
-            }
-            let Some(slot) = part0.slot else {
-                return Ok(None);
-            };
-            let need_end = entry.parts.len() > 1;
-            if need_end {
-                extra_parts += 1;
-            }
-            targets.push((slot, map, need_end));
+            through = part.through;
         }
-        let bundle = self.read_bundle(&shared_extent)?;
-        let builders = if bundle.first().copied() == Some(SectionKind::Pack.tag()) {
-            let mut out = Vec::with_capacity(targets.len());
-            for &(slot, map, need_end) in &targets {
-                let item = crate::bundle::slice_pack(&bundle, slot)?;
-                out.push(crate::compact::build_epoch_compact_part0(item, map, need_end)?);
-            }
-            out
-        } else {
-            let Some(built) = crate::compact::build_bundle_compact_part0(&bundle, &targets)? else {
-                return Ok(None);
-            };
-            built
-        };
-        let out: Vec<Option<crate::compact::RawCompactEpoch>> = if extra_parts >= 2 && crate::allow_inner_par(extra_parts * 10_000, 200_000) {
-            use rayon::prelude::*;
-            requests
-                .par_iter()
-                .zip(builders.into_par_iter())
-                .map(|(&(entry, _), b_opt)| match b_opt {
-                    Some(builder) => {
-                        let mut scratch = Vec::new();
-                        self.finish_compact_builder(entry, builder, &mut scratch)
-                    }
-                    None => Ok(None),
-                })
-                .collect::<Result<Vec<_>, Refused>>()?
-        } else {
-            let mut scratch = Vec::new();
-            let mut out = Vec::with_capacity(builders.len());
-            for (&(entry, _), b_opt) in requests.iter().zip(builders) {
-                out.push(match b_opt {
-                    Some(builder) => self.finish_compact_builder(entry, builder, &mut scratch)?,
-                    None => None,
-                });
-            }
-            out
-        };
-        Ok(Some(out))
+        prior.spare();
+        sink.end(window.through.min(entry.last))
     }
 
     pub fn epoch_into<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
@@ -855,7 +625,7 @@ impl RecordingFile {
     }
 }
 
-fn differs(entry: &EpochEntry) -> Refused {
+pub(crate) fn differs(entry: &EpochEntry) -> Refused {
     Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first))
 }
 
@@ -896,6 +666,10 @@ impl<S: EpochSink + ?Sized> EpochSink for Checked<'_, S> {
 
     fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), Refused> {
         self.sink.snapshot_numbers(states, numbers)
+    }
+
+    fn snapshot_run(&mut self, from: Ordinal, states: &[u8], numbers: &[i64]) -> Result<(), Refused> {
+        self.sink.snapshot_run(from, states, numbers)
     }
 
     fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {

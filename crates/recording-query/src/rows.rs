@@ -1,7 +1,6 @@
 use std::io;
 use std::sync::Arc;
 
-use rayon::prelude::*;
 use replay_columnar::store::Value;
 use replay_frame::frame::{DecodedFrame, Metrics, OperandStatus, Rowset, SharedView, TableView, Tables, not_selected};
 use crate::columns::{Unsayable, check_table_field, rows_of_fields, value_field};
@@ -260,13 +259,7 @@ pub(crate) fn answer(
         Ok((planned.recorded.index(), Some((shared, failed))))
     };
     let built: Vec<Result<(usize, Option<(SharedView, bool)>), Refusal>> = if ctx.inner.threads.spread(tables.len(), 6) {
-        ctx.inner.threads.run(|| {
-            tables
-                .par_iter()
-                .with_max_len(1)
-                .map(build_one)
-                .collect()
-        })
+        ctx.inner.threads.map(&tables, 1, build_one)
     } else {
         tables.iter().map(build_one).collect()
     };
