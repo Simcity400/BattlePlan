@@ -18,7 +18,7 @@ reaches it as the messages Windows itself would send, so both programs of the co
     method key NAME              a key that it takes
     menu                         prints whether the window's own menu is open, and shuts it
     message NUMBER WPARAM LPARAM
-    say TEXT                     prints a line between the program's own
+    say TEXT                     prints a line between the program's own, once it has told of everything before
 """
 import ctypes
 from ctypes import wintypes
@@ -133,7 +133,20 @@ def place(x, y):
     return (int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF
 
 
-def play(window, script, folder, say):
+def told_everything(window, out):
+    """The program prints in a thread of its own, some time after its window took a message. So a turn of the wheel that no wheel makes
+    goes behind the messages, and when the program has told of it, it has told of them. That line is taken out again."""
+    ours = lambda line: line.startswith("wheel Line 0.0 0.0083")
+    user32.PostMessageW(window, 0x20A, 1 << 16, 0)
+    until = time.monotonic() + 30
+    while not any(map(ours, out)):
+        if time.monotonic() > until:
+            raise SystemExit("Traceback: the program no longer tells what it hears")
+        time.sleep(0.005)
+    out[:] = [line for line in out if not ours(line)]
+
+
+def play(window, script, folder, out, tells):
     keyboard, held, pen = Keyboard(window), 0, None
     other = user32.CreateWindowExW(0, "Static", "another", 0x80000000, 0, 0, 10, 10, None, None, None, None)
     keyboard.set()
@@ -198,15 +211,19 @@ def play(window, script, folder, say):
             else:
                 user32.PostMessageW(window, 0x10D if rest[0] == "begins" else 0x10E, 0, 0)
         elif what == "menu":
-            say(f"the window's own menu is {'open' if menu_open(window) else 'SHUT'}")
+            opened = menu_open(window)
             user32.SendMessageTimeoutW(window, 0x1F, 0, 0, 0, 5000, None)
+            told_everything(window, out)
+            out.append(f"the window's own menu is {'open' if opened else 'SHUT'}")
         elif what == "leave":
             user32.PostMessageW(window, 0x2A3, 0, 0)
         elif what == "message":
             user32.PostMessageW(window, *(int(word, 0) for word in rest))
         elif what == "say":
             settle(window)
-            say("## " + " ".join(rest))
+            if tells:
+                told_everything(window, out)
+            out.append("## " + " ".join(rest))
         else:
             raise SystemExit(f"drive.py: {line!r} is no input")
         settle(window)
@@ -244,7 +261,7 @@ def main(arguments):
         # What it says about being shown differs with how much of it the system tells here.
         out[:] = [line for line in out if not line.startswith(("focused ", "mods "))]
         try:
-            play(window, script, folder, out.append)
+            play(window, script, folder, out, command[1] == "keys")
         finally:
             user32.PostMessageW(window, 0x10, 0, 0)
     code = apart.wait(process, 20)
