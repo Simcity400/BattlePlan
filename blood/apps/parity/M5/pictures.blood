@@ -486,6 +486,11 @@ priv fn snow_on_the_card(bench: Bench, mut card: wgpu.Card, mut ring: wgpu.Ring,
                 let interval = input.u().to_i32().to_i64()
                 hour.refresh = .Some(map.ground.SnowRefresh { interval, identity: input.u().to_u64() })
             }
+            for _ in 0..input.u() {
+                let box_ = input.words(4)
+                if hour.unknown.is_empty() { hour.unknown = Vec.filled(part.grid[0].to_u64() * part.grid[1].to_u64(), 0u8) }
+                for z in box_[1]..box_[1] + box_[3] { for x in box_[0]..box_[0] + box_[2] { hour.unknown[z.to_u64() * part.grid[0].to_u64() + x.to_u64()] = 1 } }
+            }
             shown.take(hour, jumps)
         }
         shown.advance(clock)
@@ -504,6 +509,8 @@ priv fn snow_on_the_card(bench: Bench, mut card: wgpu.Card, mut ring: wgpu.Ring,
         shown.run(part, mut encoder)
         let _ = send(mut card, mut ring, move piece, move encoder)?
         out.put("snow on the card $turn", card.read_texture(shown.picture.texture, .Rgba8Unorm, part.grid[0], part.grid[1])?)
+        out.put("unknown on the card $turn", card.read_texture(shown.unknown.texture, .R8Unorm, part.grid[0], part.grid[1])?)
+        words.push(if shown.coverage.is_empty() { 0 } else { 1 })
     }
     out.words("snow fades", words)
     shown.release()
