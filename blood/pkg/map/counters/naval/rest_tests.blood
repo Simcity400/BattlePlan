@@ -24,13 +24,13 @@ test "a base in which no ship waits" {
 
 test "which fault of the relations is told first" {
     let links = record.derive.Links.of([(1u32, 10u32), (2u32, 20u32)])
-    let refusal = fn_refusal([false, false, false], [], links)
+    let refusal = refusal_of([false, false, false], [], links)
     assert refusal == "FactionMembers"
     // A country that nobody knows comes before the next table.
-    assert fn_refusal([true, false, false], [(7u32, 4u64)], links) == "FactionMembers country" && fn_refusal([true, false, false], [(1u32, 4u64)], links) == "WarRelations"
-    assert fn_refusal([true, true, false], [(1u32, 4u64)], links) == "Subjects" && fn_refusal([true, true, true], [(1u32, 4u64)], links) == ""
+    assert refusal_of([true, false, false], [(7u32, 4u64)], links) == "FactionMembers country" && refusal_of([true, false, false], [(1u32, 4u64)], links) == "WarRelations"
+    assert refusal_of([true, true, false], [(1u32, 4u64)], links) == "Subjects" && refusal_of([true, true, true], [(1u32, 4u64)], links) == ""
 }
-priv fn fn_refusal(are_whole: [bool; 3], factions: [(u32, u64)], links: record.derive.Links) -> str {
+priv fn refusal_of(are_whole: [bool; 3], factions: [(u32, u64)], links: record.derive.Links) -> str {
     let read = try relations_from(are_whole, factions, [], [], links)
     if read is .Err(refused) { refused.why.clone() } else { "" }
 }
@@ -199,13 +199,13 @@ test "which results of battles are shown" {
 
 test "the picture of past battles" {
     let (won, lost) = (made_result([.Some(true), .Some(false), .Some(true)]), made_result([.Some(false), .Some(true), .Some(true)]))
-    assert result_look([won], 1) ?? ("", 9) == ("GFX_naval_combat_result", 1u32) && result_look([lost], 1) ?? ("", 9) == ("GFX_naval_combat_result", 0u32)
-    assert result_look([won, lost], 2) ?? ("", 9) == ("GFX_naval_combat_result", 2u32)
+    assert (result_look([won], 1) ?? ("", 9)) == ("GFX_naval_combat_result", 1u32) && (result_look([lost], 1) ?? ("", 9)) == ("GFX_naval_combat_result", 0u32)
+    assert (result_look([won, lost], 2) ?? ("", 9)) == ("GFX_naval_combat_result", 2u32)
     won.is_about_convoys = true
-    assert result_look([won], 1) ?? ("", 9) == ("GFX_naval_combat_result_convoys", 1u32) && result_look([won], 2) ?? ("", 9) == ("GFX_naval_combat_result", 1u32)
+    assert (result_look([won], 1) ?? ("", 9)) == ("GFX_naval_combat_result_convoys", 1u32) && (result_look([won], 2) ?? ("", 9)) == ("GFX_naval_combat_result", 1u32)
     won.is_air_strike = true
     won.is_ready = true
-    assert result_look([won], 1) ?? ("", 9) == ("GFX_naval_combat_result_navalstrikes", 2u32)
+    assert (result_look([won], 1) ?? ("", 9)) == ("GFX_naval_combat_result_navalstrikes", 2u32)
     let unknown = try result_look([made_result([.None, .Some(true), .Some(true)])], 1)
     assert unknown is .Err(refused) && refused.why == "a retained naval result's country is unresolved"
 }
@@ -213,10 +213,11 @@ test "the picture of past battles" {
 priv fn made_fighter(id: u64, owner: u32, byte: u16, fleet: u64) -> BattleForce { BattleForce { id, owner, byte, ships: 1, fleet, mission: 1, avoids: .Some(false) } }
 
 test "the plates of a battle" {
-    let forces = [made_fighter(1, 5, 150, 1), made_fighter(2, 5, 255, 1), made_fighter(3, 1, 255, 9), made_fighter(4, 1, 255, 2)]
+    let forces: Vec<BattleForce> = [made_fighter(1, 5, 150, 1), made_fighter(2, 5, 255, 1), made_fighter(3, 1, 255, 9), made_fighter(4, 1, 255, 2)]
     forces[2].avoids = .Some(true)
     // Ours first, those that avoid battle before all, then others by how well they are seen.
-    assert order_fighters(forces, 1) == [2u64, 3, 1, 0]
+    let order: Vec<u64> = [2, 3, 1, 0]
+    assert order_fighters(forces, 1) == order
     let made = SeaBattles.nothing()
     for own in forces { made.fighters.push(own) }
     made.fighters[0].owner = 1

@@ -49,10 +49,10 @@ pub struct WingGrids {
     priv rows: Vec<u32>
     priv bytes: Vec<u8>
     priv links: Bonds
-    /// What was looked up in the files already, and for which recording: a country has few kinds of planes.
+    /// What was looked up in the files already, and for which recording and version of the world: a country has few kinds of planes.
     priv kinds: Vec<WingKind>
     priv units: Vec<PoolUnit>
-    priv read_for: Option<u64>
+    priv read_for: Option<(u64, u64)>
 }
 pub fn WingGrids.nothing() -> WingGrids { WingGrids { bases: [], wings: [], facts: [], refused: [], reasons: [], colours: [], withheld: .None, rows: [], bytes: [], links: Bonds.nothing(), kinds: [], units: [], read_for: .None } }
 
@@ -101,6 +101,12 @@ pub fn WingGrids.build(mut out: WingGrids, given: map.layers.run.LayerGiven) nee
     out.withheld = .None
     if !given.mode().is(.StrategicAir) { return }
     let (hour, ours) = (given.hour, given.vision()?.seen.ours)
+    let read_for = (hour.recording(), given.world.version())
+    if out.read_for != .Some(read_for) {
+        out.read_for = .Some(read_for)
+        out.kinds.clear()
+        out.units.clear()
+    }
     // Without these two nobody can say of any base who is there.
     let (parts, lists) = (try hour.whole(.WingEquipment), try hour.whole(.AirBaseRegistrations))
     if parts is .Err(refused) {
@@ -133,11 +139,6 @@ pub fn WingGrids.build(mut out: WingGrids, given: map.layers.run.LayerGiven) nee
 
 /// Works out all wings. A fault in one of them refuses its base; it fails for what no base can do without.
 priv fn WingGrids.read_wings(mut out: WingGrids, hour: map.hour.Hour, still: map.counters.base.Counters, equipment: content.names.equipment.Database, stations: [(u64, u32)], rosters: map.hour.Bytes) fails { map.hour.Withheld } {
-    if out.read_for != .Some(hour.recording()) {
-        out.read_for = .Some(hour.recording())
-        out.kinds.clear()
-        out.units.clear()
-    }
     let (wings, variants) = (hour.whole(.AirWings)?, hour.whole(.VariantDefinitions)?)
     out.links.read_links(hour)?
     let (parts, words) = (hour.whole(.WingEquipment)?, recorded(hour, .LexicalTokens)?)
@@ -377,7 +378,7 @@ priv fn WingGrids.unit_of(mut out: WingGrids, index: u32, still: map.counters.ba
         if named is .Ok(name) {
             let categories = try units.category(name)
             made.is_launched = if categories is .Ok(mask) { .Ok(mask & LAUNCHED != 0) } else if categories is .Err(refused) { .Err(refused.why.clone()) } else { .Ok(false) }
-            let sizes = try content.names.sub_units.air_wing_sizes(units, name, equipment)
+            let sizes = try content.names.unit_leader.sub_units.air_wing_sizes(units, name, equipment)
             made.sizes = if sizes is .Ok(own) { .Ok(own) } else if sizes is .Err(refused) { .Err(refused.why.clone()) } else { .Err("") }
         }
     }

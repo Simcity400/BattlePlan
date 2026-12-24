@@ -140,8 +140,9 @@ priv fn BuildingPlaces.find_records(mut places: BuildingPlaces, buildings: conte
         let .Some(spawn) = buildings.spawn_points.get_view(bucket) else { continue }
         let province = province_at(position.x, position.z)
         let .Some(own) = province else { continue }
-        if !admitted(spawn, position, province) || places.records.contains((own, bucket)) { continue }
-        places.records.insert((own, bucket), [position.x, position.y, position.z])
+        let key = (own, bucket)
+        if !admitted(spawn, position, province) || places.records.contains(key) { continue }
+        places.records.insert(key, [position.x, position.y, position.z])
     }
 }
 

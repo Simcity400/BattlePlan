@@ -45,10 +45,12 @@ pub struct Installations {
     priv buildings: BuildingRoom
     priv places: LocationRoom
     priv volunteers: VolunteerRoom
+    /// The version of the world that tokens and places were looked up with.
+    priv world_of: Option<u64>
 }
 pub fn Installations.nothing() -> Installations {
     Installations {
-        naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), refused_tokens: [], gaps: [], bonds: Bonds.nothing(), harbors: HarborRoom.nothing(), buildings: BuildingRoom.nothing()
+        naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), refused_tokens: [], gaps: [], bonds: Bonds.nothing(), harbors: HarborRoom.nothing(), buildings: BuildingRoom.nothing(), world_of: .None
         places: LocationRoom { made_of: .None, gaps: [], rows: [], bytes: [], found: [], later: [] }, volunteers: VolunteerRoom.nothing()
     }
 }
@@ -93,6 +95,11 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
     out.headquarters.clear()
     out.facilities.clear()
     out.gaps.clear()
+    if out.world_of != .Some(given.world.version()) {
+        out.world_of = .Some(given.world.version())
+        out.buildings.tokens_of = .None
+        out.places.made_of = .None
+    }
     out.bonds.read_links(hour)?
     out.bonds.read_numbers(hour)?
     out.bonds.read_relations(hour)?
