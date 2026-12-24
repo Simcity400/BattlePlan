@@ -13,6 +13,29 @@ pub fn wars(mut r: Draws, mut o: str) {
         measured(mut r, mut o, round)
         transitions(mut r, mut o)
     }
+    for _ in 0..3000 { torn(mut r, mut o) }
+}
+
+/// Wars that don't fit together: some have no relation, some blobs lack a country. Rust's `representative` panics there.
+priv fn torn(mut r: Draws, mut o: str) {
+    let count = 3 + r.below(6).to_u32()
+    let world = world_of(mut r, count)
+    for a in 0..count { for b in a + 1..count { if r.one_in(6) { let _ = world.relations.remove((a, b)) } } }
+    for view in 0..std.num.min(count, 4) {
+        let group = world.grouping(view)
+        for one in group.blobs {
+            let blob = one.blob.clone()
+            match r.below(6) {
+                0 => { blob.first = blob.first.view_of()[1..].to_vec() }
+                1 => { let _ = (try blob.second.pop()).ok() }
+                _ => ()
+            }
+            let orders: Vec<game.model.war_overview.ScoreOrder> = []
+            let named = try world.representative(blob, one.pairs, mut orders)
+            if named is .Err(game.Refused { why }) && (why.starts_with("Not recorded: war overview relation of ") || why.starts_with("Not recorded: war overview side of ")) { named = .Err(game.Refused { why: "stops" }) }
+            o.push("torn ${p(blob.first)} ${p(blob.second)} ${p(one.pairs)} ${p(named)} ${p([(order.first, order.second, order_number(order.order)) for order in orders])}\n")
+        }
+    }
 }
 
 priv fn world_of(mut r: Draws, count: u32) -> game.model.war_overview.World {
