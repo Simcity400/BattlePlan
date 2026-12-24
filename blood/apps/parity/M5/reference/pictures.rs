@@ -210,25 +210,25 @@ impl Stage {
                 let prepared = quality.terrain.prepare(arena, Mode::Lit(quality.high), Inputs { retained: Some(&retained), frames: one, offsets: &offsets[view..view + 1], cover, matrix: [[0.; 4]; 4], light_grid: tiles.grid, textures: [
                     own("atlas0"), own("HeightNormal (world_normal.bmp)"), own("TerrainColorTint"), own("SnowTexture"), own("atlas_normal0"), own("TerrainIDMap"), secondary, snow_mud, own("CityLightsAndSnowNoise"), own("MudNormalSpec"), &light_maps.indices.view, &light_maps.data.view, shadows.lit_texture(), own("MudDiffuseGloss"), gradient1, gradient2] })?;
                 quality.terrain.draw(&mut shader_scene::surface_pass(&mut encoder, targets, "map world", Default::default()), &prepared);
-                shot(&mut shots, &mut encoder, arena, targets, &format!("land {view}"), view == 0)?;
+                shot(shots, &mut encoder, arena, targets, &format!("land {view}"), view == 0)?;
             }
             if wanted & HATCH != 0 {
                 quality.hatch.begin_frame();
                 hatch(quality, device, queue, &mut encoder, targets, cover, coverage, *grid, own("own heights"), unknown_cells, &frames[view], offsets[view], Surface::Ground)?;
-                shot(&mut shots, &mut encoder, arena, targets, &format!("hatch {view}"), view == 0 && wanted & LAND == 0)?;
+                shot(shots, &mut encoder, arena, targets, &format!("hatch {view}"), view == 0 && wanted & LAND == 0)?;
             }
             if wanted & TREES != 0 {
                 quality.trees.draw(arena, &mut encoder, targets, tree_frame, LitInputs { fog, pulses: false, retained: Some(&retained), view, frames: &bytes, retained_pixel_b2: b2, high: quality.high, textures: [
                     (4, own("TerrainColorTint")), (6, snow_mud), (8, shadows.lit_texture()), (9, own("ReflectionCubeMap")), (10, &light_maps.indices.view), (11, &light_maps.data.view), (12, gradient1), (13, gradient2), (15, secondary)] })?;
-                shot(&mut shots, &mut encoder, arena, targets, &format!("trees {view}"), view == 0 && wanted & (LAND | HATCH) == 0)?;
+                shot(shots, &mut encoder, arena, targets, &format!("trees {view}"), view == 0 && wanted & (LAND | HATCH) == 0)?;
             }
             if wanted & WATER != 0 {
                 quality.water.draw(arena, &mut encoder, targets, water_shader::Inputs { fog, animated_sea_bed: false, retained: Some(&retained), frames: one, time: map_time, size, retained_pixel_b2: b2, textures: [
                     own("heightmap"), own("LeanTexture1"), own("LeanTexture2"), secondary, own("SpecularMap"), if wanted & SEA_BED != 0 { &targets.refraction_view } else { null }, own("IceDiffuse"), own("IceNoise"), own("ReflectionCubeMap"), snow_mud, &light_maps.indices.view, &light_maps.data.view, gradient1, gradient2, own("naval dominance colors"), shadows.lit_texture()] }, quality.high, quality.reflections)?;
-                shot(&mut shots, &mut encoder, arena, targets, &format!("water {view}"), view == 0 && wanted & (LAND | HATCH | TREES) == 0)?;
+                shot(shots, &mut encoder, arena, targets, &format!("water {view}"), view == 0 && wanted & (LAND | HATCH | TREES) == 0)?;
                 if wanted & HATCH != 0 && quality.water.shows_snow_mud() {
                     hatch(quality, device, queue, &mut encoder, targets, cover, coverage, *grid, own("own heights"), unknown_cells, &frames[view], offsets[view], Surface::Water)?;
-                    shot(&mut shots, &mut encoder, arena, targets, &format!("hatch on water {view}"), false)?;
+                    shot(shots, &mut encoder, arena, targets, &format!("hatch on water {view}"), false)?;
                 }
             }
         }
@@ -239,11 +239,11 @@ impl Stage {
                 quality.weather.draw_view(arena, &mut encoder, targets, *camera, view, weather_effects::NativeInputs { frame: bytemuck::bytes_of(&actors[view]), grid: bytemuck::bytes_of(&tiles.grid), retained: &mut state, textures: [
                     snow_mud, intel, own("FOWNoise"), own("ReflectionCubeMap"), &light_maps.indices.view, &light_maps.data.view, gradient1, gradient2, secondary, own("SpecularMap")] }, packets)?;
             }
-            shot(&mut shots, &mut encoder, arena, targets, "particles", wanted & (LAND | HATCH | TREES | WATER) == 0)?;
+            shot(shots, &mut encoder, arena, targets, "particles", wanted & (LAND | HATCH | TREES | WATER) == 0)?;
         }
         if wanted & SKY != 0 {
             quality.sky.draw(arena, &mut encoder, targets, bytemuck::bytes_of(globals), own("ReflectionCubeMap"))?;
-            shot(&mut shots, &mut encoder, arena, targets, "sky", wanted & (LAND | HATCH | TREES | WATER | PARTICLES) == 0)?;
+            shot(shots, &mut encoder, arena, targets, "sky", wanted & (LAND | HATCH | TREES | WATER | PARTICLES) == 0)?;
         }
         if kept { quality.terrain.submitted() }
         Ok(encoder)
