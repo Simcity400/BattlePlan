@@ -126,6 +126,7 @@ fn read_link(raw: [u8]) -> (Option<record.file.Extent>, u64) fails { record.file
 /// Hangs bytes onto the chain of that name, which the root names by its newest link.
 pub fn Writer.chain(mut writer: Writer, name: str, chunk: [u8]) needs { Writing } fails { NotWritten } {
     let previous = writer.named_extent(name)
-    let extent = writer.put(.Live, encode_link(previous, chunk))?
+    let done = try writer.put(.Live, encode_link(previous, chunk))
+    let extent = writer.or_shut(move done)?
     writer.name(name, extent)
 }

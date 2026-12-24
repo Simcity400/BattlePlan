@@ -100,18 +100,18 @@ priv fn parse(words: content.script.Vocabulary, input: [u8], names: Option<view 
     let seen = Seen { entries: 0, holds: false, untraced: .None }
     let shaper = content.script.trigger_grammar.Shaper.new(words, names)
     let read = content.script.native.read(words, input, .KeepMark, .File(Node.Top), names, { node, field => shape(node, field, mut seen, mut shaper, skim) })
-    let known = read.items.len()
+    let content.script.native.Read { items, item_spans, has_variables, misreads, unsettled, .. } = move read
+    let known = items.len()
     let unknown: Option<content.script.native.Misread> = .None
-    let misreads = read.misreads.clone()
     if seen.untraced is .Some((entry, what)) {
         known = entry
         misreads.retain { own => own.line < what.line }
         unknown = .Some(what.clone())
-    } else if read.unsettled is .Some(cause) {
+    } else if unsettled is .Some(cause) {
         known = known.saturating_sub(1)
         unknown = .Some(cause.clone())
     }
-    Parsed { items: read.items.clone(), spans: read.item_spans.clone(), has_variables: read.has_variables, known, misreads, unknown }
+    Parsed { items, spans: item_spans, has_variables, known, misreads, unknown }
 }
 priv fn read_file(words: content.script.Vocabulary, input: [u8], names: Option<view content.script.key_names.KeyNames>) -> File {
     let parsed = parse(words, input, names, false)
@@ -120,16 +120,17 @@ priv fn read_file(words: content.script.Vocabulary, input: [u8], names: Option<v
     File { entries, misreads: parsed.misreads, unknown: parsed.unknown }
 }
 
-priv fn items_of(item: content.parser.Item) -> Vec<content.parser.Item> { if item.value.items() is .Some(items) { items.to_vec() } else { [] } }
 priv fn bytes_of(item: content.parser.Item) -> Vec<u8> { if item.value.scalar() is .Some(text) { text.to_vec() } else { [] } }
 priv fn name_of(item: content.parser.Item) -> Vec<u8> {
+    let nothing: Vec<content.parser.Item> = []
     let name: Vec<u8> = []
-    for field in items_of(item) { if field.keyword_is("name") { name = field.value.read_string() ?? [] } }
+    for field in content.map.items_of(item, nothing) { if field.keyword_is("name") { name = field.value.read_string() ?? [] } }
     name
 }
 priv fn random_list(item: content.parser.Item) -> RandomList {
+    let nothing: Vec<content.parser.Item> = []
     let list = RandomList { seed: [], members: [] }
-    for field in items_of(item) {
+    for field in content.map.items_of(item, nothing) {
         if field.keyword_is("seed") {
             list.seed.push(field.clone())
             continue
@@ -137,28 +138,29 @@ priv fn random_list(item: content.parser.Item) -> RandomList {
         let .Some(weight) = field.key else { continue }
         if field.key_quoted || !content.parser.number_token(weight, false) { continue }
         let member = RandomMember { weight: content.parser.decimal_i32(weight).to_i64() * 100_000, modifiers: [], key: [] }
-        for own in items_of(field) {
-            if own.keyword_is("modifier") { member.modifiers.push(content.script.triggers.Body.of(items_of(own))) } else if own.keyword_is("localization_key") { member.key = bytes_of(own) }
+        for own in content.map.items_of(field, nothing) {
+            if own.keyword_is("modifier") { member.modifiers.push(content.script.triggers.Body.of(content.map.items_of(own, nothing).to_vec())) } else if own.keyword_is("localization_key") { member.key = bytes_of(own) }
         }
         list.members.push(member)
     }
     list
 }
 priv fn entry_of(item: content.parser.Item) -> Entry {
+    let nothing: Vec<content.parser.Item> = []
     let texts: Vec<Text> = []
-    for text in items_of(item) {
+    for text in content.map.items_of(item, nothing) {
         if !text.keyword_is("text") { continue }
         let value: Option<TextValue> = .None
         let trigger: Vec<content.parser.Item> = []
         let present = false
-        for field in items_of(text) {
+        for field in content.map.items_of(text, nothing) {
             if field.keyword_is("localization_key") && value is .None {
                 value = .Some(TextValue.Key(bytes_of(field)))
             } else if field.keyword_is("random_list") && value is .None {
                 value = .Some(TextValue.RandomList(random_list(field)))
             } else if field.keyword_is("trigger") {
                 present = true
-                trigger = items_of(field)
+                trigger = content.map.items_of(field, nothing).to_vec()
             }
         }
         texts.push(Text { value, trigger: content.script.triggers.Body.of(trigger), trigger_present: present })

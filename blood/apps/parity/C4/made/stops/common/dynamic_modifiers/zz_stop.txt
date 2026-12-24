@@ -1,0 +1,2 @@
+zz_dynamic = { stability_factor = 0.1 }
+zz_bytes = { stability_factor = "é" "zzé" = 0.3 }

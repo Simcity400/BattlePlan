@@ -25,13 +25,13 @@ pub fn CompactionEnd.text(ended: CompactionEnd) -> str {
 pub fn Writer.is_compaction_due(writer: Writer, hours: u64) -> bool needs { Writing } fails { NotWritten } {
     if !writer.is_at_rest() { return false }
     let settled = writer.settled()?
-    settled.revision != writer.revision && writer.hours().saturating_sub(settled.hours) >= hours
+    settled.revision != writer.newest.number && writer.hours().saturating_sub(settled.hours) >= hours
 }
 
 /// Whether everything lies as the last compaction of a session leaves it.
 priv fn Writer.is_laid_out(writer: Writer) -> bool needs { Writing } fails { NotWritten } {
     let settled = writer.settled()?
-    settled.moving is .None && settled.revision == writer.revision && settled.hours == writer.hours()
+    settled.moving is .None && settled.revision == writer.newest.number && settled.hours == writer.hours()
 }
 
 /// Lays out what `begun` names while everybody waits. `path` is the recording's own file.

@@ -17,7 +17,7 @@ pub fn Writer.resume(move fd: std.os.Fd, container: record.file.Container, rules
                 for fact in root.facts { facts_end = std.num.max(facts_end, fact.extent.end()) }
             }
             Writer {
-                file: move file, presses: Presses.new(), rules, revision: root.revision, facts: root.facts.clone(), forms: root.forms.clone(), named: root.named.clone()
+                file: move file, presses: Presses.new(), rules, newest: container.revision(), facts: root.facts.clone(), forms: root.forms.clone(), named: root.named.clone()
                 finished, finished_list: root.finished, is_list_old: false, runs, facts_end
             }
         }
@@ -94,6 +94,7 @@ priv fn resume_state(container: record.file.Container, directory: record.file.Ru
     table.keys.rest()
     table.flushed = table.keys.len()
     table.standing = last_standing(held)
+    table.is_new = true
     if directory.through < directory.first { return table }
     table.ended = .Some(directory.through)
     table.is_dirty = false

@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::io;
 use std::sync::Arc;
 
-use recording_format::{Capture, Class, CloseRule, CloseRules, Codec, ColumnKind, ReadAt, RecordingFile, Refresh, RunId, RunStart, StartReason, TableId, TableSpec};
+use recording_format::{Capture, Class, CloseRule, CloseRules, Codec, ColumnKind, ReadAt, RecordingFile, Refresh, Revision, RunId, RunStart, StartReason, TableId, TableSpec};
 use recording_writer::cycle::Cycles;
 use recording_writer::{Cadence, FormTables, Forms, HourIn, HourWriter, Rebuilt, Recorded, RunBegin, Settings};
 use replay_columnar::manifest::Status;
@@ -201,6 +201,40 @@ fn fresh(asked: &Asked) -> Res<Store> {
     Ok(store)
 }
 
+fn state(saves: bool, saved: Option<Revision>, more: &[u8]) -> Vec<u8> {
+    let mut out = vec![1, 0, 0, 0, 0];
+    let num = |out: &mut Vec<u8>, mut value: u64| {
+        while value >= 0x80 {
+            out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    };
+    match (saves, saved) {
+        (true, _) => out.push(1),
+        (false, None) => out.push(0),
+        (false, Some(revision)) => {
+            out.push(2);
+            num(&mut out, revision.number);
+            num(&mut out, revision.length);
+            out.extend_from_slice(&revision.root);
+        }
+    }
+    out.extend_from_slice(&[0, 0]);
+    num(&mut out, more.len() as u64);
+    out.extend_from_slice(more);
+    out.extend_from_slice(&[0, 0, 0]);
+    out
+}
+
+fn floor(writer: &HourWriter<Out>, kept: u64, saved: Option<Revision>, revision: Revision) -> u64 {
+    [kept, writer.facts_floor(), saved.filter(|held| *held != revision).map_or(0, |held| held.length)].into_iter().max().unwrap_or(0)
+}
+
+fn newest(sink: &Out) -> Res<Revision> {
+    Ok(RecordingFile::open(Arc::new(sink.clone()) as Arc<dyn ReadAt + Send + Sync>)?.revision())
+}
+
 fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, String)> {
     let mut read = Read { bytes: script, at: 0 };
     let asked = asked(&mut read);
@@ -212,14 +246,18 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
     let mut store = fresh(&asked)?;
     let mut hour = 0;
     let mut pins: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut saved: Option<Revision> = None;
+    let mut stays = 0u64;
     while read.at < script.len() {
         match read.u8() {
             1 => {
                 let (run, branch) = (RunId(read.num() as u32), read.num());
                 hour = read.int() as i32;
                 writer.begin_run(run, branch, RunStart { first: hour, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(branch), loaded: None }, None)?;
-                store.begin_run(hour);
-                pins.clear();
+                if read.u8() == 0 {
+                    store.begin_run(hour);
+                    pins.clear();
+                }
             }
             2 => {
                 let appends: Vec<&[u8]> = (0..read.num()).map(|_| read.blob()).collect();
@@ -303,14 +341,26 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                 let _ = writeln!(trace, "hour {hour} due {}", u8::from(writer.due()));
                 hour += 1;
             }
-            11 => {
-                writer.commit(Some(&store), read.blob())?;
-                beside.at_commit(&mut writer, &reader)?;
-                tell(&mut beside, &mut trace);
-            }
-            12 => {
-                writer.finish_run(read.blob())?;
-                beside.end(&mut writer, &reader)?;
+            11 | 12 => {
+                let ends = script[read.at - 1] == 12;
+                let saves = read.u8() == 1;
+                let caller = state(saves, saved, read.blob());
+                let revision = if ends { writer.finish_run(&caller)? } else { writer.commit(Some(&store), &caller)? };
+                if saves {
+                    saved = Some(revision);
+                }
+                beside.floor(floor(&writer, stays, saved, revision));
+                let _ = writeln!(trace, "length {}", writer.sink().len());
+                let before = beside.newest();
+                if ends {
+                    beside.end(&mut writer, &reader)?;
+                } else {
+                    beside.at_commit(&mut writer, &reader)?;
+                }
+                if beside.newest() != before && saved == Some(revision) {
+                    saved = beside.newest();
+                }
+                let _ = writeln!(trace, "saved {} length {}", saved.map_or(0, |held| held.length), writer.sink().len());
                 tell(&mut beside, &mut trace);
             }
             13 => {
@@ -330,7 +380,15 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                 again.set_parallel_compression(false);
                 let _ = writeln!(trace, "file {digest:x}\ntaken up {} caller {}", file.revision().number, caller.len());
                 beside = cycles(&asked);
+                if how == 3 {
+                    stays = file.revision().length;
+                }
+                let revision = file.revision();
+                beside.floor(floor(&again, stays, saved, revision));
                 beside.taken_up(&mut again)?;
+                if beside.newest().is_some() && saved == Some(revision) {
+                    saved = beside.newest();
+                }
                 tell(&mut beside, &mut trace);
                 if again.open_run().is_some() {
                     let file = RecordingFile::open(Arc::new(again.sink().clone()) as Arc<dyn ReadAt + Send + Sync>)?;
@@ -338,7 +396,13 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                     match again.rebuild(&file, &mut store, &mut |store| pins.iter().try_for_each(|(id, text)| store.pin_string(*id, text)))? {
                         Rebuilt::Continues => {
                             dump(&store, &asked, false, &mut trace);
+                            let revision = newest(again.sink())?;
+                            beside.floor(floor(&again, stays, saved, revision));
+                            let before = beside.newest();
                             beside.at_commit(&mut again, &reader)?;
+                            if beside.newest() != before && saved == Some(revision) {
+                                saved = beside.newest();
+                            }
                             tell(&mut beside, &mut trace);
                         }
                         Rebuilt::Retires(_) => trace.push_str("retires\n"),
@@ -496,6 +560,7 @@ pub fn made(seed: u64, hours: i32) -> Vec<u8> {
         tables.push(table);
     }
     let mut foreign = dice.one_in(3);
+    let save_every = [0, 3, 6][dice.below(3) as usize];
     if foreign {
         out.u8(15);
     }
@@ -505,26 +570,31 @@ pub fn made(seed: u64, hours: i32) -> Vec<u8> {
     let mut goes_on = false;
     let ends = 1 + dice.below(3);
     let mut left = ends;
+    let mut texts: Vec<Vec<u8>> = Vec::new();
+    let mut pins: Vec<(u32, Vec<u8>)> = Vec::new();
     while left > 0 {
-        if !goes_on {
+        let continues = goes_on;
+        goes_on = false;
+        if !continues {
             branch += 1;
         }
-        goes_on = false;
-        out.u8(1).num(run).num(branch).int(i64::from(hour));
+        out.u8(1).num(run).num(branch).int(i64::from(hour)).u8(u8::from(continues));
         run += 1;
-        let mut texts: Vec<Vec<u8>> = Vec::new();
-        let mut pins: Vec<(u32, Vec<u8>)> = Vec::new();
-        for at in 0..dice.below(3) {
-            let text = format!("pinned {at}").into_bytes();
-            out.u8(14).num(4_000_000_000 + at).blob(&text);
-            pins.push((4_000_000_000 + at as u32, text));
-        }
-        for table in &mut tables {
-            table.rows.clear();
-            table.listed.clear();
-            table.count = 0;
-            table.given = 0;
-            table.status = (1, 0);
+        if !continues {
+            texts.clear();
+            pins.clear();
+            for at in 0..dice.below(3) {
+                let text = format!("pinned {at}").into_bytes();
+                out.u8(14).num(4_000_000_000 + at).blob(&text);
+                pins.push((4_000_000_000 + at as u32, text));
+            }
+            for table in &mut tables {
+                table.rows.clear();
+                table.listed.clear();
+                table.count = 0;
+                table.given = 0;
+                table.status = (1, 0);
+            }
         }
         let first = hour;
         let long = 1 + dice.below(hours as u64) as i32;
@@ -543,7 +613,7 @@ pub fn made(seed: u64, hours: i32) -> Vec<u8> {
             out.u8(10);
             hour += 1;
             if (hour - first) % commit_every == 0 {
-                out.u8(11).blob(&vec![9; dice.below(60) as usize]);
+                out.u8(11).u8(u8::from(save_every > 0 && dice.one_in(save_every))).blob(&vec![9; dice.below(60) as usize]);
                 if foreign && dice.one_in(3) {
                     foreign = false;
                     goes_on = true;
@@ -551,7 +621,7 @@ pub fn made(seed: u64, hours: i32) -> Vec<u8> {
                     break;
                 }
                 if !foreign && dice.one_in(5) {
-                    out.u8(13).u8(1);
+                    out.u8(13).u8(if dice.one_in(4) { 3 } else { 1 });
                 }
             }
         }
@@ -559,7 +629,7 @@ pub fn made(seed: u64, hours: i32) -> Vec<u8> {
             continue;
         }
         goes_on = false;
-        out.u8(12).blob(b"the end");
+        out.u8(12).u8(u8::from(save_every > 0 && dice.one_in(3))).blob(b"the end");
         if !foreign && dice.one_in(3) {
             out.u8(13).u8(1);
         }
@@ -734,7 +804,7 @@ pub fn take_up(path: &str, prefix: &str) -> Res<()> {
         Rebuilt::Retires(_) => trace.push_str("retires\n"),
     }
     dump(&store, &asked, false, &mut trace);
-    again.finish_run(b"")?;
+    again.finish_run(&state(false, None, b""))?;
     std::fs::write(format!("{prefix}.rust"), again.into_sink())?;
     std::fs::write(format!("{prefix}.trace"), &trace)?;
     Ok(())

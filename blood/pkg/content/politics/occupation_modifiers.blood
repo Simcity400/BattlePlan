@@ -32,7 +32,99 @@ pub enum Kind {
     Invalid
 }
 
-pub fn read(layers: content.layers.Layers) -> Definitions needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Definitions.read(layers: content.layers.Layers) -> Definitions needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Definitions.find(definitions: Definitions, token: str) -> Option<view Definition> from { definitions, token } fails { content.Refused } { sys.missing() }
-pub fn Kind.is_core(move kind: Kind) -> bool { sys.missing() }
+pub fn Kind.is_core(move kind: Kind) -> bool { kind is .CoreResistance | .CoreCompliance }
+priv fn Kind.read(value: [u8]) -> Option<Kind> {
+    match content.script.native.fold_word(value) {
+        "core_resistance_modifier" => .Some(.CoreResistance)
+        "state_resistance_modifier" => .Some(.StateResistance)
+        "core_compliance_modifier" => .Some(.CoreCompliance)
+        "state_compliance_modifier" => .Some(.StateCompliance)
+        _ => .None
+    }
+}
+pub fn Definitions.find(definitions: Definitions, token: str) -> Option<view Definition> from { definitions } fails { content.Refused } {
+    if definitions.definitions.get_view(token) is .Some(found) { return .Some(found) }
+    if definitions.refusals.len() > 0 { fail content.Refused { why: "occupation modifier $token: ${definitions.refusals.len()} refused files: ${std.text.join(definitions.refusals, "; ")}" } }
+    .None
+}
+
+@derive(Copy)
+priv enum Node { File, Definition, Modifier(content.script.modifiers.Node) }
+
+priv fn definition_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "type" | "tooltip" | "icon" | "small_icon" | "threshold" | "margin" | "is_dynamic" | "alert_level" | "alert_margin" => .One
+        "visible" | "enabled" => .Trigger
+        "on_enable" | "on_disable" => .EffectIn(content.script.scopes.ScopeKind.Country.bit() | content.script.scopes.ScopeKind.State.bit())
+        "state_modifier" => .Object(Node.Modifier(.Modifier))
+        _ => .Skip
+    }
+}
+priv fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> (Vec<Definition>, Vec<str>) fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.File), .Some(names), { node, field =>
+        match node {
+            .File => .Object(Node.Definition)
+            .Definition => definition_field(field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("occupation modifiers: ${cause.text()}") }
+    if undecided.len() > 0 { fail content.Failure.content("occupation modifiers: ${undecided.len()} unsupported forms: ${std.text.join(content.politics.undecided_texts(undecided), "; ")}") }
+    let notes = content.politics.texts(read.misreads)
+    let definitions: Vec<Definition> = []
+    for entry in read.items {
+        let found = definition_of(entry)?
+        if found.kind == .Invalid { notes.push("occupation modifier ${found.token} has invalid type and is not registered (1 definition)") } else { definitions.push(found) }
+    }
+    (definitions, notes)
+}
+priv fn definition_of(entry: content.parser.Item) -> Definition fails { content.Failure } {
+    let token = content.politics.kept_text(content.parser.c_string(content.politics.key_of(entry)), "occupation modifier name: ")?
+    let found = Definition { token, kind: .Invalid, threshold: 0, margin: 0, sprite: "GFX_occupation_modifier_strip", frame: 1, tooltip: "", state_modifier: [], on_enable: [], on_disable: [], visible: [], enabled: [] }
+    if entry.value.items() is .Some(fields) {
+        for field in fields {
+            let word = content.politics.word(field)
+            match word {
+                "type" => { if field.kind == .Bare && Kind.read(content.politics.written(field.value)) is .Some(kind) { found.kind = kind } }
+                "threshold" => { if content.script.modifiers.read_fixed5(field) is .Some(value) { found.threshold = value } }
+                "margin" => { if content.script.modifiers.read_fixed5(field) is .Some(value) { found.margin = value } }
+                "tooltip" => { found.tooltip = content.politics.kept_text(content.parser.read_string(content.politics.written(field.value)), "${found.token} tooltip: ")? }
+                "icon" => {
+                    let icon = content.politics.icon_of(content.politics.written(field.value), { bytes => content.politics.kept_text(bytes, "${found.token} icon: ")? })?
+                    if icon.0 is .Some(sprite) { found.sprite = sprite.clone() }
+                    if icon.1 is .Some(frame) { found.frame = frame }
+                }
+                "state_modifier" => content.politics.append(mut found.state_modifier, field.value)
+                "on_enable" => content.politics.append(mut found.on_enable, field.value)
+                "on_disable" => content.politics.append(mut found.on_disable, field.value)
+                "visible" => content.politics.append(mut found.visible, field.value)
+                "enabled" => content.politics.append(mut found.enabled, field.value)
+                _ => ()
+            }
+        }
+    }
+    found
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Definitions needs { content.Reading } fails { content.Failure } {
+    let out = Definitions { definitions: std.BTreeMap.new(), notes: [], refusals: [] }
+    for path in layers.directory_files("common/resistance_compliance_modifiers", ".txt")? {
+        let shown = content.politics.shown(path)
+        let bytes = layers.read(path)?
+        let parsed = try parse(layers.words(), bytes, names)
+        match move parsed {
+            .Ok(found) => {
+                for why in found.1 { out.notes.push("$shown: $why") }
+                for definition in found.0 {
+                    if out.definitions.contains(definition.token) { out.notes.push("$shown: duplicate occupation modifier ${definition.token} replaced (1 definition)") }
+                    out.definitions.insert(definition.token.clone(), definition.clone())
+                }
+            }
+            .Err(failure) => {
+                out.definitions.clear()
+                out.refusals.push("$shown: ${failure.why} (1 refused file)")
+            }
+        }
+    }
+    out
+}

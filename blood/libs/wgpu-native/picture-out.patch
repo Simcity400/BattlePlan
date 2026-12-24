@@ -12,7 +12,7 @@ index adc0e63..a5805be 100644
                  },
                  noop: Default::default(),
 diff --git a/src/lib.rs b/src/lib.rs
-index 4982bce..7ecc8f1 100644
+index 4982bce..25858c9 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -375,8 +375,9 @@ pub struct WGPUSurfaceImpl {
@@ -77,8 +77,8 @@ index 4982bce..7ecc8f1 100644
 +    Kept(id::TextureId, native::WGPUSurfaceGetCurrentTextureStatus),
 +    /// The driver counts one as taken that nobody has. There is none until the window is set up again.
 +    Gone,
- }
- 
++}
++
 +type Out = Arc<Mutex<Picture>>;
 +
 +/// Direct3D 12 gives a window as many turns as pictures may wait for the screen. Whoever draws waits for one, and it comes back
@@ -95,8 +95,8 @@ index 4982bce..7ecc8f1 100644
 +    if let Some(handle) = handle {
 +        unsafe { WaitForSingleObject(handle.0, 1000) };
 +    }
-+}
-+
+ }
+ 
 +#[cfg(not(all(windows, feature = "dx12")))]
 +fn take_turn(_context: &Context, _surface: id::SurfaceId) {}
 +
@@ -191,7 +191,7 @@ index 4982bce..7ecc8f1 100644
          }
      };
  }
-@@ -4618,50 +4688,76 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+@@ -4618,74 +4688,112 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
          }
      };
  
@@ -267,7 +267,7 @@ index 4982bce..7ecc8f1 100644
 +                }
 +            }
 +        }
-     };
++    };
 +
 +    surface_texture.status = status;
 +    surface_texture.texture = match id {
@@ -282,9 +282,9 @@ index 4982bce..7ecc8f1 100644
 +            })
 +        }
 +        None => Handle::NULL,
-+    };
-+}
-+
+     };
+ }
+ 
 +fn to_native_status(status: wgt::SurfaceStatus) -> native::WGPUSurfaceGetCurrentTextureStatus {
 +    match status {
 +        wgt::SurfaceStatus::Good => native::WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal,
@@ -300,22 +300,60 @@ index 4982bce..7ecc8f1 100644
 +            native::WGPUSurfaceGetCurrentTextureStatus_Error
 +        }
 +    }
- }
- 
++}
++
  #[no_mangle]
-@@ -4681,9 +4777,8 @@ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> nat
-         }
-     };
+ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> native::WGPUStatus {
+     let surface = surface.as_ref().expect("invalid surface");
+     let context = &surface.context;
  
+-    let quiet = surface.quiet();
+-    let _sending = quiet.as_ref().map(|quiet| quiet.read());
+-    let _status = match context.surface_present(surface.id) {
+-        Ok(status) => status,
++    let data = surface.data.lock();
++    // A surface without a configuration belongs to no device that could be told.
++    let Some(data) = data.as_ref() else {
++        return native::WGPUStatus_Error;
++    };
++    let mut out = surface.out.lock();
++    let shown = match *out {
++        Picture::Held(..) => {
++            let _sending = data.quiet.read();
++            context.surface_present(surface.id)
++        }
++        // wgpu-core has one that is kept, and would show it.
++        _ => Err(wgc::present::SurfaceError::NothingToPresent),
++    };
++    match shown {
++        Ok(_status) => {
++            *out = Picture::None;
++            surface.turn.store(false, atomic::Ordering::Relaxed);
++            native::WGPUStatus_Success
++        }
+         Err(cause) => {
+-            if let Some(data) = surface.data.lock().as_ref() {
+-                handle_error(&data.error_sink, cause, None, "wgpuSurfacePresent");
++            if let Picture::Held(..) = *out {
++                // It cannot be shown later either.
++                let _ = surface.put_back(mem::replace(&mut *out, Picture::Gone));
+             }
+-            return native::WGPUStatus_Error;
++            handle_error(&data.error_sink, cause, None, "wgpuSurfacePresent");
++            native::WGPUStatus_Error
+         }
+-    };
+-
 -    surface
 -        .has_surface_presented
 -        .store(true, atomic::Ordering::SeqCst);
-+    *surface.out.lock() = Picture::None;
-+    surface.turn.store(false, atomic::Ordering::Relaxed);
- 
-     native::WGPUStatus_Success
+-
+-    native::WGPUStatus_Success
++    }
  }
-@@ -4693,9 +4788,6 @@ pub unsafe extern "C" fn wgpuSurfaceUnconfigure(surface: native::WGPUSurface) {
+ 
+ #[no_mangle]
+@@ -4693,9 +4801,6 @@ pub unsafe extern "C" fn wgpuSurfaceUnconfigure(surface: native::WGPUSurface) {
      let surface = surface.as_ref().expect("invalid surface");
      let mut surface_data_guard = surface.data.lock();
      let _ = surface_data_guard.take(); // drop SurfaceData

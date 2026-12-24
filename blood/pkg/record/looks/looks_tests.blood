@@ -175,9 +175,9 @@ test "a crate stands below its threshold" {
 
 test "the spans of a run hold every hour once" {
     assert spans_of([], 10, 90) == [(10, 90)]
-    // By their ends: the hours at which about three million changes have gathered, and what is left goes with the last span.
+    // By their ends: the hours at which about so many changes have gathered, and what is left goes with the last span.
     let spans = spans_of([(40, 2_900_000), (25, 200_000), (60, 2_000_000), (80, 1_900_000), (90, 4_000_000), (90, 1)], 10, 90)
-    assert spans == [(10, 40), (41, 80), (81, 90)]
+    assert spans == [(10, 40), (41, 60), (61, 80), (81, 90)]
     // Many epochs that end in one hour make no empty span.
     assert spans_of([(40, 3_000_000), (40, 3_000_000), (89, 3_000_000), (90, 3_000_000)], 10, 90) == [(10, 40), (41, 89), (90, 90)]
 }

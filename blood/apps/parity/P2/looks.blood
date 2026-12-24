@@ -167,12 +167,17 @@ pub fn cost_of_looks(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.f
     for run in 0..on.runs.len() { all.push(record.looks.of_run(on, run, RULES, mut unpacker)) }
     let (ended, work) = (std.perf.now_ns(), sys.process.process_ns() - worked)
     let after = sys.process.memory()
-    let (changes, bytes): (u64, u64) = (0, 0)
+    let (changes, bytes, held): (u64, u64, u64) = (0, 0, 0)
+    let press = record.held.Press.new()
+    let nowhere = record.held.Origin { first: 0, last: 0, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 }, slot: .None } }
     for looks in all {
-        for look in record.looks.LOOKS { changes += looks.trace(look).changes().len() }
+        for look in record.looks.LOOKS {
+            changes += looks.trace(look).changes().len()
+            for era in press.eras(looks.trace(look), nowhere, 4) { held += era.memory() }
+        }
         bytes += looks.encode(RULES).len()
     }
-    out.push_str("${all.len()} runs, $changes changes, $bytes bytes when written: ${(ended - begun) / 1_000_000} ms on ${std.tasks.Tasks.width()} threads, ${work / 1_000_000} ms of processor time; ")
+    out.push_str("${all.len()} runs, $changes changes, $bytes bytes when written, $held held for every hour: ${(ended - begun) / 1_000_000} ms on ${std.tasks.Tasks.width()} threads, ${work / 1_000_000} ms of processor time; ")
     out.push_str("private memory ${mib(before.private)} MiB before, ${mib(after.private)} after, ${mib(after.peak_private)} at most (${mib(before.peak_private)} before)\n")
     0
 }

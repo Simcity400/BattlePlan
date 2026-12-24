@@ -91,7 +91,7 @@ fn table_name(table: record.file.TableId) -> str { if table is .Recorded(id) && 
 
 /// About so many changes are held at a time. A longer run is worked through in several spans of hours, so that what this takes for a moment
 /// does not grow with the campaign.
-priv const CHANGES_AT_ONCE: u64 = 3_000_000
+priv const CHANGES_AT_ONCE: u64 = 1_500_000
 
 /// The spans of a run, one behind the other. An epoch that reaches from one into the next is read for both.
 fn Inputs.spans(found: Inputs, first: i32, through: i32) -> Vec<(i32, i32)> { spans_of([(epoch.place.entry.last, epoch.place.entry.changes) for epoch in found.epochs], first, through) }
@@ -111,9 +111,6 @@ fn spans_of(move ends: Vec<(i32, u32)>, first: i32, through: i32) -> Vec<(i32, i
     spans
 }
 
-/// Each reader takes about ten million bytes for a moment, and more of them than this are hardly quicker.
-priv const READERS: u64 = 6
-
 /// The columns over the hours `from..=to`, the parts of an input that is divided one after the other. What cannot be read is refused.
 fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
     let held: Vec<Held> = []
@@ -128,7 +125,7 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
     }
     let jobs = record.file.by_section(places)
     let next = std.sync.Atomic.new(0u64)
-    let read = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), READERS)) { _worker => read_jobs(container, found, rules, due, jobs, next) }
+    let read = std.tasks.run_workers(record.file.readers_for(record.file.raw_bytes_of([place.parts[0].section.extent for place in places]), jobs.len())) { _worker => read_jobs(container, found, rules, due, jobs, next) }
     let _ = std.sync.Atomic.into_inner(move next)
     let all: Vec<Read> = []
     for own in move read { for one in move own { all.push(one) } }

@@ -188,14 +188,12 @@ priv fn Output.finish(out: Output) -> str fails { Cause } {
     if out.cause is .Some(cause) { fail cause.clone() }
     if std.bytes.is_valid_utf8(out.bytes) { return std.text.from_utf8_lossy(out.bytes) }
     // Of the first bytes that are no text: were they cut off, or never one?
-    let start = std.bytes.utf8_safe_prefix_len(out.bytes, out.bytes.len())
-    let at: u64 = 0
-    while at < out.bytes.len() {
-        let step = std.bytes.utf8_step(out.bytes, at) catch { std.Malformed {} => 0 }
+    let start: u64 = 0
+    while start < out.bytes.len() {
+        let step = std.bytes.utf8_step(out.bytes, start) catch { std.Malformed {} => 0 }
         if step == 0 { break }
-        at += step
+        start += step
     }
-    start = at
     for cut in out.cuts { if cut > start && begins_character(out.bytes.view_of()[start..cut]) { fail .CutInsideCharacter } }
     fail .NotText
 }

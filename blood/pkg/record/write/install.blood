@@ -47,7 +47,7 @@ pub fn Writer.is_at_rest(writer: Writer) -> bool { !writer.is_list_old && !write
 
 /// Whether an image still fits: every run that it holds goes on, or ended after the image was begun.
 priv fn Writer.fits(writer: Writer, image: Image) -> bool needs { Writing } fails { NotWritten } {
-    if !writer.is_at_rest() || writer.len() < image.begun.length || writer.revision < image.revision { return false }
+    if !writer.is_at_rest() || writer.len() < image.begun.length || writer.newest.number < image.revision { return false }
     for laid in image.open {
         if writer.runs.any({ run => run.number() == laid.run }) { continue }
         let .Some(at) = writer.finished.find_index({ held => held.run == laid.run }) else { return false }
@@ -66,11 +66,12 @@ priv fn Writer.fits(writer: Writer, image: Image) -> bool needs { Writing } fail
 
 /// Installs an image and commits. False when the recording has changed so much meanwhile that the image is of no use.
 pub fn Writer.install(mut writer: Writer, move image: Image) -> bool needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
     if !writer.fits(image)? { return false }
     let unpacker = record.file.Unpacker.open()
     let done = try writer.put_in(image, mut unpacker)
     unpacker.close()
-    (move done)?
+    writer.or_shut(move done)?
     true
 }
 
@@ -112,7 +113,7 @@ priv fn Writer.put_in(mut writer: Writer, move image: Image, mut unpacker: recor
     writer.forget_begun()
     writer.check_empty(placed)?
     let moving = Moving { from: placed.from, dead: placed.dead, image: begins, finals, pieces }
-    writer.put_named(SETTLED_NAME, SettledTo { settled: placed.from, pieces: placed.from, hours: image.hours, revision: writer.revision + 1, moving: .Some(moving) }.encode())?
+    writer.put_named(SETTLED_NAME, SettledTo { settled: placed.from, pieces: placed.from, hours: image.hours, revision: writer.newest.number + 1, moving: .Some(moving) }.encode())?
     let open: Vec<record.file.RunRef> = []
     for at in 0..writer.runs.len() {
         let raw = encode_run_directory(writer.runs[at].directory)

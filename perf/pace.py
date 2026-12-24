@@ -1,7 +1,7 @@
 """Times the Rust app and the Blood app against each other on a computer that is never quiet (Python 3.11+).
 
     python perf/pace.py run --row NAME --rust COMMAND --blood COMMAND [options] --out RAW.jsonl
-    python perf/pace.py run --rust COMMAND --blood COMMAND --operation N [--input N] [options] --out RAW.jsonl
+    python perf/pace.py run --rust COMMAND --blood COMMAND --operation N [--input N] [--inputs N] [options] --out RAW.jsonl
     python perf/pace.py chain --program COMMAND [--row NAME] [--operation N] [--input N] [--cores 4] [--wall] [--out RAW.jsonl]
     python perf/pace.py judge RAW.jsonl ..
     python perf/pace.py tell RAW.jsonl ..
@@ -29,10 +29,17 @@ the work of the frame's own thread, at each wait that the program tells of (`wai
 worked longest for it, or all of it divided by the cores, or the time that the program asked a timer for, and then the time that
 the card took by its own clock for everything that was sent. Work that nobody waits for is no part of it; what all threads did
 is told beside it and may not be more than Rust's. A turn of the app that works on one thread and ends its clock at the last
-send is a chain of one stage and needs no marks. A mark behind a wait costs about a microsecond. Waking threads and uneven work
-come on top of the chain on a free computer. It can come out too long and never too short: where the thread works on beside its
-helpers and does not say so (`hand`), where a helper does something else during a wait and does not say so (`aside`), and where a
-wait keeps both threads of every core busy. That can cost Blood a pass; how much of Rust's chain rests on it is printed.
+send is a chain of one stage and needs no marks. Of a mark about a microsecond is left in a stage; the counting of the threads
+behind a wait, 45 us for 18 of them, lies between the stages. While nobody times, a wait that is told of costs at most 0.1 us and
+work that is said to be aside 0.5.
+
+The chain comes out too long where the thread works on beside its helpers and does not say so (`hand`), where a helper does
+something else during a wait and does not say so (`aside`), and where a wait keeps both threads of every core busy. That can cost
+Blood a pass; how much of Rust's chain rests on it is printed. It comes out too short by what a wait takes longer than the longest
+helper worked: threads that have to be woken, helpers that wait for each other, for a lock, for a driver or for the disk. So Blood
+is held against its row twice, by the chain and by the chain with all that passed beyond it. Of that the start counts in which
+least passed, for each place of a turn, because neighbours hold up some starts and a program all. A row that holds only without it
+stays open.
 
 Each start gives one figure: the mean of the ratios of its pairs (of their logarithms) without the lowest and the highest fifth.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
@@ -54,35 +61,43 @@ Otherwise it says so and ends with 3. A row with a goal in milliseconds is judge
 what was added to Rust are only told.
 
 With `--row` the run is held against that row of operations.toml: on four cores with two threads each, by the chain, at the
-row's percentile, a cold row without a round to warm up. It ends with 4 when the row does not hold in it, that is unless
+row's percentile, a cold row without a round to warm up. Every start does each of the row's `inputs` as often as every other, in
+turns of 5 to 20 rounds that go on where the one before ended; `--count` and `--pairs` are only for other turns than these. It ends
+with 4 when the row does not hold in it, that is unless
     the upper end of Blood against Rust is at most a tenth, and the upper end of Blood's own length at most a tenth of the
-    committed baseline. A row with a goal of the user's own (goal_ms) has that in place of both, for all rounds and for the
-    first turns after the start alone. Where the baseline timed a map that stood still, only the comparison with Rust counts.
+    committed baseline. A row with a goal of the user's own (goal_ms) has that in place of both: for all rounds, for the first
+    turns after the start alone, and for the very first round after each start, of which the slowest counts: a percentile of many
+    rounds would leave out the one opening that a user waits for. Where the baseline timed a map that stood still, only the
+    comparison with Rust counts.
     Neither the very first round after the start nor the slowest is worse than Rust's,
     Blood holds no more memory than Rust in the same turns, nor than the baseline: of its own and committed, now and at most,
     and of the card. The baseline's own 5 percent are allowed,
     all threads of Blood together do no more than Rust's, in the clock and behind it, until the next round or for 50 ms.
 It ends with 3, and the row stays open, neither met nor missed, when it cannot tell, that is unless
     both programs said for every round how often they sent work to the card, and how long the card took for each send,
-    there were 100 rounds of Blood or more,
-    no wait stayed untold: in no place of a turn did more time pass, in the best of the starts, than the program accounts for.
-    On a full computer that can fail without a fault: `chain` on a free machine settles it,
+    there were 100 rounds of Blood or more, and each start did all inputs of the row equally often,
+    what holds by the chain holds with all that passed beyond it too,
+    no wait stayed untold. The system says whether a thread gave up the processor by itself, however full the computer is. Where
+    the frame's thread did so without telling of it, and 10 us and more passed, at the same place in every start or in more than one
+    round of twenty, the row is open, and nothing else that is measured makes up for it,
     it was the row's own operation, on a recording that the table names, and the programs were held to four cores.
 Without `--row` nothing is called met.
 
 `judge` puts the runs of a row together. An interval says how sure a figure is for the hour it was taken in: the same two
 programs came out 7 percent apart within minutes, because other work beside them presses on the caches in another way. So it
 takes three runs at different times, and the worst of them counts. One of them has to be made with `--empty-cache`, which fills
-the processor's cache with something else before every round, so that nothing passes because this computer has a large one. A
-figure also belongs to one program and not to its source: a change elsewhere in the program made untouched Blood code 1.46
-times as fast, most likely because the compiler decides by the whole program what it optimizes together. So the runs have to be
-of the same two programs, and the rows are judged on the finished app. A run that counts for nothing keeps its row open until it
-is left out.
+the processor's cache with something else before every round, so that nothing passes because this computer has a large one. How
+much longer waits took than they should is what the best start of all these runs says; where that still leaves a row open, more
+starts help and a free machine doesn't: it has no card, so it cannot show a wait for one or for its driver. A figure also belongs
+to one program and not to its source: a change elsewhere in the program made untouched Blood code 1.46 times as fast, because the
+compiler decides by the whole program what it optimizes together. So the runs have to be of the same two programs, and the rows
+are judged on the finished app as it is released (`python tools/blood.py build ENTRY --final`). A run that counts for nothing
+keeps its row open until it is left out.
 
 `chain` prints the chain of one program and with `--wall` the time that passed, the very first turn after the start among it, for
 a machine that does nothing else (perf/alone.py). A goal in milliseconds needs three such runs as well, one with
-`--empty-cache`: what passed there, where there is no card, and what the card took here have to stay below the goal together,
-and every picture has to be the exact one. The command finds out by itself whether two threads of the machine share a core, holds
+`--empty-cache`: what passed there, where there is no card, and what the card took here have to stay below the goal together, in all
+rounds, in the first turns after the start and in the very first rounds, and every picture has to be the exact one. The command finds out by itself whether two threads of the machine share a core, holds
 the program to four cores, and looks whether the machine is free while the program waits; `judge` takes no run that was made in
 another way, in fewer than 100 rounds or 3 starts, or in which a round has no answer.
 
@@ -101,19 +116,21 @@ import ctypes
 from functools import cache
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import sys
 import time
 
-from pace_judge import ADDED_US, CLOCKS, CORES, FORM, Failed, Run, goal_ms, judge, median, operations, quantile, row_named, shown, tell, untold_places
+from pace_judge import ADDED_US, CLOCKS, CORES, FORM, Failed, Run, goal_ms, judge, median, operations, quantile, least_of, row_named, shown, tell, waits_of
 from pace_program import Program, lengths, orders, started_with, threads_a_core
 from pace_prove import prove
 
 ADDED_SHARE = 0.1
 REST_S = 1.0
 LONG_US = 500.0
+SHORTEST_TURN, LONGEST_TURN = 5, 20
 
 
 def identity(command):
@@ -138,17 +155,34 @@ def now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def for_the_row(options):
-    """What a row settles by itself."""
+def for_the_row(options, pairs):
+    """What a row settles by itself, and turns that do each of its inputs equally often, in at least so many pairs a start."""
     if options.row:
         row = row_named(options.row)
         options.operation = row["number"] if options.operation is None else options.operation
         options.name, options.clock, options.at, options.cores = options.row, "chain", row.get("at", 0), options.cores or CORES
-        options.warm = row.get("warm", options.warm)
+        options.warm, options.inputs = row.get("warm", options.warm), row["inputs"]
     if options.operation is None:
         raise Failed("--operation or --row is missing")
-    if options.kind == "run" and options.rust_count and (options.walk or not options.row or not row.get("goal_ms")):
+    if options.kind == "run" and options.rust_count and (options.inputs > 1 or not options.row or not row.get("goal_ms")):
         raise Failed("--rust-count is for a row that is not judged by Rust's length (goal_ms), and for one input")
+    if not options.count:
+        turns = math.ceil(options.inputs / LONGEST_TURN)
+        options.count = math.ceil(options.inputs / turns) if turns > 1 else options.inputs * math.ceil(SHORTEST_TURN / options.inputs)
+    if not options.pairs:
+        options.pairs = math.ceil(pairs / parts(options)) * parts(options)
+
+
+def parts(options):
+    """How many turns it takes to do every input once, or as often as one turn does them all."""
+    return max(1, math.ceil(options.inputs / options.count))
+
+
+def part_of(options, pair):
+    """The first input of a turn and how many rounds it has: a start goes through all inputs again and again, so that each is done as
+    often as every other, and its last turn is shorter where they do not come out even."""
+    begins = pair % parts(options) * options.count
+    return options.input + begins, min(options.count, options.inputs - begins) if parts(options) > 1 else options.count
 
 
 def card_floors(program):
@@ -157,7 +191,7 @@ def card_floors(program):
 
 
 def run(options, begin):
-    for_the_row(options)
+    for_the_row(options, 24)
     commands = {"rust": options.rust, "blood": options.blood or options.rust, "control": options.rust}
     turns = orders([*commands] if options.no_added else [*commands, *(side + "_added" for side in commands)], options.seed)
     began, cores = time.monotonic(), options.cores or CORES
@@ -166,18 +200,18 @@ def run(options, begin):
     def told(rounds, memory):
         return {"rounds": [lengths(one, cores) for one in rounds], "answers": [one["answer"] for one in rounds], "memory": memory}
 
-    def rounds_of(side):
-        return options.count if side == "blood" else options.rust_count or options.count
+    def rounds_of(side, count):
+        return count if side == "blood" else options.rust_count or count
 
-    def turn(side, at, extra=0.0):
-        return told(*programs[side].turn(options.operation, at, options.warm, rounds_of(side), extra, **how))
+    def turn(side, at, count, extra=0.0):
+        return told(*programs[side].turn(options.operation, at, options.warm, rounds_of(side, count), extra, **how))
 
     with open(options.out, "w", encoding="utf-8") as raw:
         def write(line):
             raw.write(json.dumps(line) + "\n")
 
         write({"kind": "pairs", "form": FORM, "operation": options.operation, "input": options.input, "clock": options.clock, "at": options.at, "name": options.name, "row": options.row, "began": now(),
-               "processors": os.cpu_count(), "cores": options.cores, "threads": options.threads, "warm": options.warm, "count": options.count, "walk": options.walk, "emptied": options.empty_cache, "after": options.after,
+               "processors": os.cpu_count(), "cores": options.cores, "threads": options.threads, "warm": options.warm, "count": options.count, "inputs": options.inputs, "emptied": options.empty_cache, "after": options.after,
                "blood": options.blood is not None, "commands": commands, "programs": {side: identity(command) for side, command in commands.items()},
                "recordings": {side: recording_of(commands[side]) for side in ("rust", "blood")}})
         for start in range(options.starts):
@@ -193,7 +227,7 @@ def run(options, begin):
                 line = {"start": start, "rates": rates, "given": {side: programs[side].processors for side in programs}, "probes": {side: programs[side].probe() for side in programs}}
                 empty = {side: programs[side].turn(0, 0, 1, 40, what="known", marks=how["marks"])[0] for side in ("rust", "blood")}
                 line["floor"] = {side: median([lengths(one, cores).get(options.clock, 0) for one in empty[side]]) for side in empty}
-                line["first"] = first = {side: told(*programs[side].turn(options.operation, options.input, 0, options.warm + rounds_of(side), **how)) for side in programs}
+                line["first"] = first = {side: told(*programs[side].turn(options.operation, options.input, 0, options.warm + rounds_of(side, part_of(options, 0)[1]), **how)) for side in programs}
                 if options.floors:
                     line["card_floors"] = {side: card_floors(programs[side]) for side in ("rust", "blood")}
                 line["added_ns"] = {}
@@ -204,19 +238,19 @@ def run(options, begin):
                         line["added_ns"][side] = more / options.input * length if options.input else 0
                 line["added_ns"]["control"] = line["added_ns"]["rust"]
                 write(line)
-                late = set()
+                late = {}
                 for pair in range(options.pairs):
-                    at, held = options.input + (pair * (options.warm + options.count) if options.walk else 0), {}
+                    (at, count), held = part_of(options, pair), {}
                     for side in next(turns):
                         plain = side.removesuffix("_added")
                         extra = line["added_ns"][plain] if side != plain else 0
-                        held[side] = turn(plain, at + more) if extra and options.clock == "card" else turn(plain, at, extra)
+                        held[side] = turn(plain, at + more, count) if extra and options.clock == "card" else turn(plain, at, count, extra)
                     if any(one["behind"] for one in held["rust"]["rounds"]):
-                        late.add(at)
+                        late[at] = rounds_of("rust", count)
                     write({"start": start, "pair": pair, "at": at, "sides": held})
-                asked = [(at, at, options.warm, rounds_of("rust")) for at in sorted(late)]
+                asked = [(at, at, options.warm, count) for at, count in sorted(late.items())]
                 if any(one["behind"] for one in first["rust"]["rounds"]):
-                    asked.append(("first", options.input, 0, options.warm + rounds_of("rust")))
+                    asked.append(("first", options.input, 0, options.warm + rounds_of("rust", part_of(options, 0)[1])))
                 for name, at, warm, count in asked:
                     rounds, _ = programs["control"].turn(options.operation, at, warm, count, settled=True)
                     if any(one["behind"] for one in rounds):
@@ -245,7 +279,7 @@ def machine_ticks():
 def chain(options, begin):
     """What must run one after another, and on a free machine the time that passed. The run says how many threads of the machine do
     share a core, and not how many somebody asked for."""
-    for_the_row(options)
+    for_the_row(options, 10)
     a_core = threads_a_core() if options.wall else options.threads or 2
     threads = options.threads or a_core
     print(f"{options.program}\n  operation {options.operation}, input {options.input}, for {options.cores} cores with {threads} threads each")
@@ -261,7 +295,7 @@ def chain(options, begin):
         def write(line):
             raw.write(json.dumps(line) + "\n")
 
-        write({"kind": "free", "form": FORM, "row": options.row, "operation": options.operation, "input": options.input, "walk": options.walk, "command": options.program, "program": identity(options.program),
+        write({"kind": "free", "form": FORM, "row": options.row, "operation": options.operation, "input": options.input, "inputs": options.inputs, "command": options.program, "program": identity(options.program),
                "recordings": {"blood": recording_of(options.program)}, "cores": options.cores, "threads": a_core, "warm": options.warm, "count": options.count, "emptied": options.empty_cache, "began": now()})
         for start in range(options.starts):
             program = begin(options.program, options.cores * threads).ready()
@@ -270,10 +304,10 @@ def chain(options, begin):
             write({"start": start, "resting": resting[-1], "given": program.processors})
             try:
                 for at in range(options.pairs):
-                    asked = options.input + (at * options.count if options.walk else 0)
+                    asked, many = part_of(options, at)
                     for marked in ((0, 1) if options.wall else (1,)):
                         first = not at and marked == int(not options.wall)
-                        warm, count = (0, options.warm + options.count) if first else (options.warm, options.count)
+                        warm, count = (0, options.warm + many) if first else (options.warm, many)
                         idle, whole = machine_ticks()
                         rounds, memory = program.turn(options.operation, asked, warm, count, marks=marked, empty=options.empty_cache)
                         idle2, whole2 = machine_ticks()
@@ -298,9 +332,11 @@ def chain(options, begin):
     long, cards = [one["chain"] for one in counted], [one["card"] for one in counted]
     print(f"  one after another{', the card with it' if any(cards) else ''}: median {shown(median(long))}, 95th {shown(quantile(long, 0.95))}, "
           f"of {shown(median([one['process'] for one in counted]))} work in all threads" + (f" and {shown(median(cards))} of the card" if any(cards) else ""))
-    places, waits, most = untold_places(starts)
+    least = least_of(starts)
+    waits, more = waits_of(least), [longer for _, longer in least.values()]
     if waits:
-        print(f"  TIME THAT NOTHING ACCOUNTS FOR passes in {waits} of the {places} rounds of a start, {shown(most)} at most, in the best of {len(starts)} starts")
+        print(f"  A WAIT THAT NOBODY TOLD OF in {len(waits)} of the {len(least)} rounds of a start, {shown(max(waits))} at most, in the best of {len(starts)} starts")
+    print(f"  the waits it told of took {shown(median(more))} longer than what they were for, {shown(max(more))} at most, in the best of {len(starts)} starts")
     late = sum(bool(one["behind"]) for one in (*counted, *plain))
     if late:
         print(f"  NOT THE EXACT PICTURE in {late} of {len(counted) + len(plain)} rounds")
@@ -323,7 +359,7 @@ def table(options, _):
     for one in rows:
         goal = goal_ms(one)
         goal = f"goal {goal:.4g} ms" if goal else "goal a tenth of what Rust takes in the same run"
-        print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}")
+        print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}, {one['inputs']} input{'s' * (one['inputs'] > 1)}")
         for key in ("times", "fault", "beside", "needs", "now", "provides"):
             if one.get(key):
                 print(f"  {key}: {', '.join(one[key]) if isinstance(one[key], list) else one[key]}")
@@ -362,16 +398,16 @@ def main(words=None, begin=Program):
     two.add_argument("--program", required=True)
     two.add_argument("--wall", action="store_true")
     two.add_argument("--out", help="for judge")
-    for each, starts, pairs, cores, threads in ((one, 20, 24, 0, 2), (two, 6, 10, CORES, 0)):
+    for each, starts, cores, threads in ((one, 20, 0, 2), (two, 6, CORES, 0)):
         each.add_argument("--row", help="hold the run against this row of operations.toml")
         each.add_argument("--operation", type=int, help="the row's number if left out")
         each.add_argument("--input", type=int, default=0)
         each.add_argument("--starts", type=int, default=starts)
-        each.add_argument("--pairs", type=int, default=pairs)
+        each.add_argument("--pairs", type=int, default=0, help="turns of a start; if left out, enough to do all inputs equally often")
         each.add_argument("--warm", type=int, default=1)
-        each.add_argument("--count", type=int, default=5)
+        each.add_argument("--count", type=int, default=0, help="rounds in a turn; if left out, by the number of inputs")
         each.add_argument("--cores", type=int, default=cores)
-        each.add_argument("--walk", action="store_true", help="each pair goes on with the next inputs")
+        each.add_argument("--inputs", type=int, default=1, help="how many different inputs follow each other from --input on; a row knows its own")
         each.add_argument("--threads", type=int, default=threads, choices=(0, 1, 2), help="of a core; `chain --wall` finds out by itself")
         each.add_argument("--empty-cache", action="store_true", help="fill the processor's cache with something else before every round")
     three = kinds.add_parser("prove")

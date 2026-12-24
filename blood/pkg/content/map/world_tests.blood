@@ -1,7 +1,7 @@
 /// What the readers of the map make of a whole small map, and how each says that a file is missing or wrong.
 namespace content.map
 
-const DEFINES: str = "NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 15 } }"
+const DEFINES: str = "NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 15 }, NMilitary = { AMPHIBIOUS_INVADE_MOVEMENT_COST = 24.0, LAND_SPEED_MODIFIER = 0.05, RIVER_CROSSING_SPEED_PENALTY = -0.25, RIVER_CROSSING_SPEED_PENALTY_LARGE = -0.5 }, NNavy = { NAVAL_SPEED_MODIFIER = 0.1, AMPHIBIOUS_INVADE_SPEED_BASE = 0.5 } }"
 priv fn defines() -> content.defines_values.Defines needs { lua.Native } fails { content.Failure } { content.defines_values.Defines.load([("made.lua", std.bytes.of_str(DEFINES))])? }
 
 priv fn states_of(folder: str, resources: str, state: str) -> (content.map.states.States, Vec<content.map.states.Diagnostic>) needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
@@ -61,6 +61,33 @@ test "a file that is missing says so once and stays missing; one that is wrong i
         assert cities_of(folder.join("empty")?, [("map/cities.txt", "pixel_step_x = 2")])? == "Content: map/cities.txt: cities types_source is absent or empty"
         assert cities_of(folder.join("odd")?, [("map/cities.txt", "types_source = a odd = 1")])? == "Content: map/cities.txt: line 1: key odd is reported: city settings contain a reader error; no city sprawl is built"
     }
+}
+/// The definition of province 5, or what the game makes up for it, and what the game knows of its ground.
+priv fn fifth_of(folder: str, definitions: str) -> (content.map.ProvinceDefinition, Option<content.map.movement.ProvinceTerrain>) needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
+    let mount = made_mount(folder, [("map/definition.csv", definitions.clone())])?
+    defer content.script.close_sample(move mount)
+    let known = load_definitions(mount.layers())?
+    let .Some(own) = known.get_cloned(5) else { fail content.Failure.content("no province 5") }
+    (own, content.map.movement.MovementMap.read(mount.layers(), defines()?)?.terrain(5))
+}
+test "a lake is on the coast if its line says so, and a colour that no line names becomes a province of its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-map")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (lake, inland) = fifth_of(folder.join("inland")?, MADE_DEFINITIONS)?
+        assert lake.kind == .Lake && lake.continent == 2 && inland is .Some(ground) && ground.flags == 2
+        let (_, coast) = fifth_of(folder.join("coast")?, MADE_DEFINITIONS.replace("lake;false", "lake;true"))?
+        assert coast is .Some(ground) && ground.flags == 10
+        let (made_up, _) = fifth_of(folder.join("unnamed")?, MADE_DEFINITIONS.replace("5;5;100;50;lake;false;lakes;2\n", ""))?
+        assert made_up.id == 5 && made_up.rgb == [5, 100, 50] && made_up.kind == .Land && made_up.continent == 0
+    }
+}
+test "the queue of the shortest ways: which of those that are equally far comes first" {
+    let heap: Vec<(i64, u32)> = []
+    for entry in [(5i64, 1u32), (3, 2), (3, 3), (9, 4), (3, 5)] { content.map.province_graph.heap_push(mut heap, entry) }
+    let order: Vec<u32> = []
+    while heap.len() > 0 { order.push(content.map.province_graph.heap_pop(mut heap)) }
+    assert order == [5, 2, 3, 1, 4]
 }
 priv fn graph_of(folder: str, changed: [(str, str)]) -> (content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
     let mount = made_mount(folder, changed)?
