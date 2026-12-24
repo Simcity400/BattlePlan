@@ -61,11 +61,8 @@ pub fn take_box(candidates: [Candidate], area: [f32; 4], order: [Sort], shift: b
         first = at
     }
     for sort in order[first..order.len()] {
-        let members: Vec<u64> = []
-        for candidate in candidates {
-            if candidate.sort != sort || !candidate.ours || !do_meet(candidate.rect, area) { continue }
-            for member in candidate.members { if !(is_fixed && is_held(member)) && !members.contains(member) { members.push(member) } }
-        }
+        let members = members_in(candidates, sort, area)
+        if is_fixed { members.retain({ member => !is_held(member) }) }
         if members.is_empty() {
             if is_fixed { return Taken.nothing() }
             continue
@@ -80,6 +77,16 @@ pub fn take_box(candidates: [Candidate], area: [f32; 4], order: [Sort], shift: b
         }
     }
     Taken.nothing()
+}
+
+/// What of a sort is ours and lies in the box, each once.
+priv fn members_in(candidates: [Candidate], sort: Sort, area: [f32; 4]) -> Vec<u64> {
+    let members: Vec<u64> = []
+    for candidate in candidates {
+        if candidate.sort != sort || !candidate.ours || !do_meet(candidate.rect, area) { continue }
+        for member in candidate.members { if !members.contains(member) { members.push(member) } }
+    }
+    members
 }
 
 /// Those that are of the leader's theatre. It fails when the theatre of one of them is not known: then none is taken.

@@ -107,7 +107,7 @@ fn eight_bytes(numbers: [u64]) -> Vec<u8> {
     for number in numbers { for at in 0..8u64 { out.push((number >> (8 * at)).to_u8()) } }
     out
 }
-fn word(text: str) -> Vec<u8> { std.bytes.of_str(text).to_vec() }
+fn word(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 /// A nested value as it is recorded.
 fn laid<T: record.rows.Value>(value: T) -> Vec<u8> fails { record.Invalid } {
     let out = std.bytes.Bytes.new()

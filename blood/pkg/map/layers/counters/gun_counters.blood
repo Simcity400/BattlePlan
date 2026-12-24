@@ -73,6 +73,8 @@ pub struct GunCounters {
     rows: Vec<u32>
     lanes: Lanes
     list: Vec<u8>
+    /// The units of a province, eight bytes each.
+    listed: Vec<u8>
 }
 
 /// A gun that lacks one of these is not told of.
@@ -114,7 +116,7 @@ priv const RAIL_READ: map.hour.NumberColumn = map.hour.number(.RailCooldowns, "s
 priv const RAIL_NEIGHBOURS: map.hour.ByteColumn = map.hour.bytes(.RailCooldowns, "selection")
 
 pub fn GunCounters.nothing() -> GunCounters {
-    GunCounters { guns: [], is_complete: false, recorded: 0, unnamed: 0, ways: [], kinds: [], names: [], names_of: .None, asked: [], rows: [], lanes: Lanes.nothing(), list: [] }
+    GunCounters { guns: [], is_complete: false, recorded: 0, unnamed: 0, ways: [], kinds: [], names: [], names_of: .None, asked: [], rows: [], lanes: Lanes.nothing(), list: [], listed: [] }
 }
 
 /// Built when a gun, its province's list or a railway under it changes, and at every hour in which one stands on a railway: how many ways that has
@@ -139,7 +141,7 @@ fn movement_of(basis: map.world.Basis) -> Option<view map.world.Movement> from {
 pub fn GunCounters.reads() -> Vec<record.file.Column> {
     let columns: Vec<record.file.Column> = [
         map.hour.column(.CountryLinks, "canonical_slot"), COUNTRY_SLOT.column, LISTED_UNITS.column, LITERAL.column, HOLDER.column, GUN_RAILWAY.column, GUN_ORDINARY.column, GUN_ALTERNATE.column
-, GUN_ETA.column, RAIL_BLOCKED.column, RAIL_READ.column, RAIL_NEIGHBOURS.column
+        GUN_ETA.column, RAIL_BLOCKED.column, RAIL_READ.column, RAIL_NEIGHBOURS.column
     ]
     add_columns(mut columns, GUN_COLUMNS)
     columns
@@ -187,8 +189,8 @@ fn GunCounters.read(mut out: GunCounters, hour: map.hour.Hour, relations: Relati
         if province == 0 || owner == map.reads.NO_SLOT { continue }
         let ordinal: u32 = 0
         if lent(lists) is .Some(own) {
-            let listed = units_of(own, province, mut out.list)? ?? []
-            let .Some(place) = place_in(listed, id) else { continue }
+            list_units(own, province, mut out.list, mut out.listed)?
+            let .Some(place) = place_in(out.listed, id) else { continue }
             ordinal = place
         }
         let sight = vision.seen.sees_land(id, owner, province)

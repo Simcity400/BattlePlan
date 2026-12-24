@@ -258,7 +258,7 @@ pub fn AirSelection.click(mut selection: AirSelection, wings: [u64], shift: bool
 /// With `shift` wings that are all selected already go, else they come.
 priv fn AirSelection.toggle(mut selection: AirSelection, wings: [u64], shift: bool) {
     if shift && !selection.wings.is_empty() && wings.all({ wing => selection.wings.contains(wing) }) {
-        selection.wings.retain({ own => !wings.contains(own) })
+        selection.wings.retain({ own => !wings.any({ wing => wing == own }) })
         return
     }
     if !shift { selection.wings.clear() }

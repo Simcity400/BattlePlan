@@ -147,7 +147,7 @@ pub fn Relations.reads() -> Vec<record.file.Column> {
 }
 
 /// Without the country that looks nobody stands anywhere.
-priv fn Relations.decide_nothing(mut out: Relations, why: str) {
+fn Relations.decide_nothing(mut out: Relations, why: str) {
     out.forget()
     out.gap = .Some(why.clone())
 }

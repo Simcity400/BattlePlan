@@ -143,6 +143,8 @@ pub struct Counters {
     panels: Partner
     icons: Partner
     list: Vec<u8>
+    /// The units of a province, eight bytes each.
+    listed: Vec<u8>
     countries: Vec<u32>
     orders: map.reads.counters.OrderRoom
     /// What only some signs ask for, made when the first one does. None while nobody has asked.
@@ -240,7 +242,7 @@ pub fn Counters.nothing() -> Counters {
         stacks: [], looks: map.counters.land.StackLooks.nothing(), members: [], signs: [], routes: [], ways: [], providers: [], providers_of: .None, groups: []
         rows: [], provinces: [], shown: [], places: [], looked: [], units: [], seen: [], standing: [], named: []
         divisions: Lanes.nothing(), movement: Partner.nothing(), status: Partner.nothing(), panels: Partner.nothing(), icons: Partner.nothing()
-        list: [], countries: [], orders: map.reads.counters.OrderRoom.new(), rails: .None, shipped: [], shipped_whole: .None, fights: [], fights_whole: .None
+        list: [], listed: [], countries: [], orders: map.reads.counters.OrderRoom.new(), rails: .None, shipped: [], shipped_whole: .None, fights: [], fights_whole: .None
     }
 }
 
@@ -261,12 +263,11 @@ fn ways_of(basis: map.world.Basis) -> Option<view content.map.movement.MovementM
 }
 
 /// The names of the modifiers that the game's program numbers itself. Empty when it is not known what they are.
-fn fixed_modifiers(basis: map.world.Basis) -> Option<[str]> from { basis } {
-    let words = basis.layers().words()
-    let .Ok(tables) = words.keywords else { return .None }
-    let names = try tables.fixed_modifiers()
-    let .Ok(own) = names else { return .None }
-    .Some(own)
+fn fixed_modifiers(basis: map.world.Basis) -> Option<[str]> from { basis } { modifiers_in(basis.mount.words.keywords) }
+priv fn modifiers_in(keywords: Result<exe.keywords.KeywordTables, exe.Withheld>) -> Option<[str]> from { keywords } {
+    let .Ok(tables) = keywords else { return .None }
+    let names = tables.fixed_modifiers() catch { _ => return .None }
+    .Some(names)
 }
 
 /// Its own columns and those of `looks`, for `Layer.columns`.
@@ -322,7 +323,7 @@ fn Counters.read(mut out: Counters, hour: map.hour.Hour, relations: Relations, v
 
     // Before the recorder read how divisions stand, only the models knew who exercised.
     let is_unrecorded = hour.seen(.DivisionStatus)? is .NotRecorded { .. }
-    let models = if is_unrecorded { rows_there(hour, .DivisionModelInputs)? } else { .None }
+    let models: Option<map.hour.TableAt> = if is_unrecorded { rows_there(hour, .DivisionModelInputs)? } else { .None }
     let tables = map.reads.counters.OrderTables.of(hour)?
     let orders = map.reads.counters.Orders.of(tables)?
     let not_ours: map.reads.counters.ActionGap = if hour.seen(.DivisionMovement)? == .Complete { .NoDivision } else { .NoMovement }
@@ -400,7 +401,7 @@ priv fn Counters.list_seen(mut out: Counters, hour: map.hour.Hour, divisions: ma
         let province = (out.places[first] >> 32).to_u32()
         let end = first + 1
         while end < out.places.len() && (out.places[end] >> 32).to_u32() == province { end += 1 }
-        let listed: [u8] = if lent(lists) is .Some(own) { units_of(own, province, mut out.list)? ?? [] } else { [] }
+        if lent(lists) is .Some(own) { list_units(own, province, mut out.list, mut out.listed)? }
         for at in first..end {
             if out.divisions.lacks(DIVISION_COLUMNS.len(), at) { continue }
             let row = out.looked[at]
@@ -409,7 +410,7 @@ priv fn Counters.list_seen(mut out: Counters, hour: map.hour.Hour, divisions: ma
             if owner == map.reads.NO_SLOT { continue }
             let ordinal: u32 = 0
             if is_ordered {
-                let .Some(place) = place_in(listed, id) else { continue }
+                let .Some(place) = place_in(out.listed, id) else { continue }
                 ordinal = place
             }
             let sight = vision.land_sight(row.to_u64(), id, owner, province)
@@ -421,10 +422,12 @@ priv fn Counters.list_seen(mut out: Counters, hour: map.hour.Hour, divisions: ma
     }
 }
 
-/// The list of a province's units, eight bytes each.
-fn units_of(lists: map.hour.TableAt, province: u32, mut room: Vec<u8>) -> Option<[u8]> from { lists, room } fails { map.hour.Withheld } {
-    let .Some(row) = row_with(lists, province.to_u64()) else { return .None }
-    lists.bytes(LISTED_UNITS)?.value(row, mut room)
+/// The list of a province's units, eight bytes each. Empty for a province without one.
+fn list_units(lists: map.hour.TableAt, province: u32, mut room: Vec<u8>, mut out: Vec<u8>) fails { map.hour.Withheld } {
+    out.clear()
+    let .Some(row) = row_with(lists, province.to_u64()) else { return }
+    let cells = lists.bytes(LISTED_UNITS)?
+    if cells.value(row, mut room) is .Some(bytes) { out.push_bytes(bytes) }
 }
 
 /// The ways of all that are seen and that DivisionMovement has.

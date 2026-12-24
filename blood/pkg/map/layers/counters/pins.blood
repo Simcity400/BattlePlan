@@ -161,7 +161,10 @@ priv fn Pins.list_theatres(mut out: Pins, theatres: map.hour.TableAt, faction: u
 /// How many theatres have a region.
 priv fn Pins.claims(out: Pins, area: u32) -> u64 {
     let claims: u64 = 0
-    for own in out.theatres { if out.regions.view_of()[own.first.to_u64()..own.first.to_u64() + own.count.to_u64()].contains(area) { claims += 1 } }
+    for own in out.theatres {
+        let regions = out.regions.view_of()[own.first.to_u64()..own.first.to_u64() + own.count.to_u64()]
+        if regions.any({ one => one == area }) { claims += 1 }
+    }
     claims
 }
 

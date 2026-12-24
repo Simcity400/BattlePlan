@@ -154,10 +154,11 @@ priv fn copy_sorted(mut to: Vec<u64>, from_: [u64]) {
 
 /// The pictures, and the flags of the hour's countries. None while the map has no pictures at all: then nothing is drawn.
 priv fn art_of(picture: CounterPicture) -> Option<map.gui.sprites.WindowArt> from { picture } {
-    let read = try picture.world.sprites()
-    let .Ok(sprites) = read else { return .None }
-    let flags: Option<view map.gui.sprites.CountryFlags> = if picture.made.countries is .Some(countries) { .Some(countries.flags) } else { .None }
-    .Some(sprites.window_art(flags, .Some([picture.viewport[0].to_i32(), picture.viewport[1].to_i32()])))
+    let sprites = picture.world.sprites() catch { _ => return .None }
+    .Some(map.gui.sprites.WindowArt {
+        art: sprites.art, flags: if picture.made.countries is .Some(countries) { .Some(map.gui.sprites.WindowFlags { small: sprites.small_flags, large: sprites.large_flags, countries: countries.flags }) } else { .None }
+        physical_viewport: .Some([picture.viewport[0].to_i32(), picture.viewport[1].to_i32()])
+    })
 }
 priv fn picture_for(given: CounterPicture, art: map.gui.sprites.WindowArt, picked: map.counters.naval.Picked, lit: Lit) -> map.counters.naval.Picture from { given, art, picked, lit } needs { sys.maths.C } {
     map.counters.naval.Picture {

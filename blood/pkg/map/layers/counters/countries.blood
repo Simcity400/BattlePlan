@@ -447,7 +447,7 @@ priv fn Countries.find_sources(mut out: Countries, hour: map.hour.Hour, viewer: 
 }
 
 /// The end of the chain of overlords, or `NO_SOURCE` when it goes round.
-priv fn Countries.last_source(out: Countries, slot: u32, count: u64) -> u32 {
+fn Countries.last_source(out: Countries, slot: u32, count: u64) -> u32 {
     let source = slot
     for _ in 0..count + 1 {
         let next = out.sources[source.to_u64()]

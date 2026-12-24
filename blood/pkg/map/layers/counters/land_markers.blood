@@ -289,7 +289,8 @@ priv fn LandMarkers.first_attacker(mut out: LandMarkers, tables: BattleTables, w
 priv fn number_in(movement: map.hour.TableAt, lane: u64, row: u64) -> i64 fails { NoMarker } { numbers_of(movement, MOVEMENT_COLUMNS[lane].column)?.value(row) ?? 0 }
 
 /// The attackers' share of the organisation that is left, or the division of which nobody knows it.
-priv fn LandMarkers.attackers_share(mut out: LandMarkers, tables: BattleTables, conditions: ConditionCells) -> Result<i64, u64> { record.derive.combat.land_progress(out.attackers, out.defenders, { division => organisation_of(division, tables, conditions, mut out.of_divisions) }) }
+priv fn LandMarkers.attackers_share(mut out: LandMarkers, tables: BattleTables, conditions: ConditionCells) -> Result<i64, u64> { share_of(out.attackers, out.defenders, tables, conditions, mut out.of_divisions) }
+priv fn share_of(attackers: [u64], defenders: [u64], tables: BattleTables, conditions: ConditionCells, mut of_divisions: RowMemo) -> Result<i64, u64> { record.derive.combat.land_progress(attackers, defenders, { division => organisation_of(division, tables, conditions, mut of_divisions) }) }
 
 priv fn organisation_of(division: u64, tables: BattleTables, conditions: ConditionCells, mut of_divisions: RowMemo) -> Option<i64> {
     let .Some(organisation) = conditions.organisation else { return .None }
@@ -310,11 +311,15 @@ priv fn LandMarkers.scores(mut out: LandMarkers, battle: u64, tables: BattleTabl
         map.reads.combat.ScoreSide { committed: sides[0].committed, organisation_loss_sum: sides[0].organisation_loss_sum, organisation_loss_count: sides[0].organisation_loss_count, bonus: bonuses[0] }
         map.reads.combat.ScoreSide { committed: sides[1].committed, organisation_loss_sum: sides[1].organisation_loss_sum, organisation_loss_count: sides[1].organisation_loss_count, bonus: bonuses[1] }
     ]
-    let made = try map.reads.combat.side_scores(rated, [out.attackers.view_of(), out.defenders.view_of()], rules, { side, division => fighter_of(side, division, tables, mut out.fighters, mut out.of_values, mut out.of_status, mut out.of_movement, mut out.room) }, { division => condition_of(division, tables, conditions, mut out.of_divisions, mut out.of_panels) })
+    let made = try rated_by(rated, out.attackers, out.defenders, rules, tables, conditions, mut out.fighters, mut out.of_values, mut out.of_status, mut out.of_movement, mut out.room, mut out.of_divisions, mut out.of_panels)
     match made {
         .Ok(pair) => pair
         .Err(gap) => fail .Missing(.Score(gap))
     }
+}
+/// The rooms come one by one, because the two questions change some of them while the lists of divisions are lent.
+priv fn rated_by(sides: [map.reads.combat.ScoreSide; 2], attackers: [u64], defenders: [u64], rules: map.reads.combat.ScoreDefines, tables: BattleTables, conditions: ConditionCells, mut fighters: Vec<FighterRow>, mut of_values: RowMemo, mut of_status: RowMemo, mut of_movement: RowMemo, mut room: Vec<u8>, mut of_divisions: RowMemo, mut of_panels: RowMemo) -> [i64; 2] fails { map.reads.combat.ScoreGap } {
+    map.reads.combat.side_scores(sides, [attackers, defenders], rules, { side, division => fighter_of(side, division, tables, mut fighters, mut of_values, mut of_status, mut of_movement, mut room) }, { division => condition_of(division, tables, conditions, mut of_divisions, mut of_panels) })?
 }
 
 /// The rows that a battle's divisions have there, in their order.

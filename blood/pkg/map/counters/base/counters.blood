@@ -95,11 +95,11 @@ fn Areas.of(regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, def
     }
     areas
 }
-priv fn Areas.place(areas: Areas, area: u32) -> Option<u64> {
+fn Areas.place(areas: Areas, area: u32) -> Option<u64> {
     let at = areas.numbers.view_of().partition_point({ number => number < area })
     if at < areas.numbers.len() && areas.numbers[at] == area { .Some(at) } else { .None }
 }
-priv fn Areas.provinces_at(areas: Areas, at: u64) -> [u32] from { areas } { areas.list.view_of()[areas.first[at].to_u64()..areas.first[at + 1].to_u64()] }
+fn Areas.provinces_at(areas: Areas, at: u64) -> [u32] from { areas } { areas.list.view_of()[areas.first[at].to_u64()..areas.first[at + 1].to_u64()] }
 
 /// A province number is two bytes in the game. A file that names higher ones gets no room for them.
 priv const MOST_PROVINCES: u64 = 65_536
@@ -174,7 +174,7 @@ priv fn ports_of(positions: [content.map.positions.BuildingPosition], buildings:
     let names: std.BTreeSet<str> = std.BTreeSet.new()
     buildings.types.for_each { _, building => if building.is_port {
         let _ = names.insert(building.name.clone())
-        let _ = names.insert(building.slot_name().clone())
+        let _ = names.insert(building.slot_name().to_owned())
     } }
     let ports: Vec<Option<[f32; 3]>> = Vec.filled(count, Option<[f32; 3]>.None)
     // The list has the same few names thousands of times.
