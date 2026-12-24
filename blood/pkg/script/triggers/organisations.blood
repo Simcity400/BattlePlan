@@ -1,0 +1,260 @@
+/// Industrial organisations: what their triggers ask, and whether they and their traits show and can be taken.
+namespace script.triggers
+
+/// What an organisation or trait asks before it can be taken, or before it shows.
+@derive(Copy, Eq)
+pub enum OrganisationCondition { Available, Visible }
+priv fn OrganisationCondition.name(condition: OrganisationCondition) -> str { if condition == .Available { "available" } else { "visible" } }
+
+/// Why nobody can say it. `Diverged`: the game would never return from the question.
+@derive(Eq)
+pub enum Undecided { Unknown(str), Diverged(str) }
+pub fn Undecided.why(undecided: Undecided) -> str { match undecided { .Unknown(why) => why.clone(), .Diverged(why) => "the game never returns: $why" } }
+
+/// A condition and its triggers.
+@derive(Copy)
+priv struct Condition { kind: OrganisationCondition, body: [content.parser.Item] }
+
+/// The operand as a token. A quoted one loads as another kind of token.
+priv fn Evaluator.token_text(mut e: Evaluator, given: Given, place: Place, name: str) -> Vec<u8> fails { Failure } {
+    if given.quoted(place) { fail e.notes.refuse_token("$name's quoted operand loads as a generic string token, whose identity is not reproduced") }
+    if given.scalar(place) is .None { fail e.notes.refuse("$name needs a scalar operand") }
+    content.parser.c_string(given.bytes(place)).to_vec()
+}
+/// The trait that a trigger names, alone or in a block. `toggles`: whether the block may say what else is checked.
+priv fn Evaluator.trait_operand(mut e: Evaluator, given: Given, place: Place, name: str, toggles: bool) -> Option<Vec<u8>> fails { Failure } {
+    let .Some(block) = given.block(place) else { return .Some(e.token_text(given, place, name)?) }
+    let wanted: Option<Vec<u8>> = .None
+    for at in 0..block.len.to_u64() {
+        let field = block.place(at)
+        if given.is_word(field, "trait") {
+            if wanted is .Some(_) { fail e.notes.refuse_token("$name names `trait` more than once, and which one the reader keeps is not reproduced") }
+            wanted = .Some(e.token_text(given, field, name)?)
+        } else if !(given.is_word(field, "show_modifiers") || (toggles && (given.is_word(field, PARENTS) || given.is_word(field, EXCLUSIVE)))) {
+            fail e.notes.refuse_token("$name field ${given.key_text(field)} takes the reader's error path, whose recovery is not reproduced")
+        }
+    }
+    wanted
+}
+priv const PARENTS: str = "check_mio_parent_completed"
+priv const EXCLUSIVE: str = "check_mio_mutually_exclusive"
+
+fn Evaluator.organisation_trigger(mut e: Evaluator, given: Given, name: str, place: Place, reference: u64, scopes: Scopes) -> Option<Eval> fails { Failure } {
+    let world = given.world
+    let answer: Eval = match name {
+        "has_mio_size" => {
+            if given.kind(place) == .Open { fail e.notes.refuse_token("has_mio_size takes a block's opening brace as its operand, and how the reader recovers is not reproduced") }
+            let actual = world.organisation_details(mut e.notes, reference)?.state_size
+            let wanted = if given.selected(place) is .Some(_) { 0 } else { e.required_at(given, place, false, scopes)? }
+            Eval.of(compare(actual.to_i64() * ONE, wanted, given.operator(place), false))
+        }
+        "has_mio_number_of_completed_traits" => Eval.of(e.completed_traits(given, place, reference, scopes)?)
+        "has_mio_policy" | "has_mio_policy_active" => {
+            let text = e.token_text(given, place, name)?
+            let token = world.token_of(mut e.notes, text)?
+            let row = world.organisation_details(mut e.notes, reference)?
+            Eval.of(if token is .Some(own) { if name == "has_mio_policy" { row.allowed_policies.contains(own) } else { row.state_policy == own } } else { false })
+        }
+        "is_military_industrial_organization" => {
+            let text = e.token_text(given, place, name)?
+            let token = world.token_of(mut e.notes, text)?
+            Eval.of(token == .Some(world.organisation(mut e.notes, reference)?.token))
+        }
+        "is_mio_assigned_to_task" => {
+            let assigned = !world.organisation_details(mut e.notes, reference)?.tasks.is_empty()
+            Eval.of(assigned == given.said(place))
+        }
+        "has_mio_trait" => {
+            let wanted = e.trait_operand(given, place, name, false)?
+            let template = e.organisation_template(given, reference)?
+            Eval.of(if wanted is .Some(own) { e.ordinary_trait(given, template, own)? is .Some(_) } else { false })
+        }
+        "is_mio_trait_completed" => {
+            let .Some(wanted) = e.trait_operand(given, place, name, false)? else { return .Some(.False) }
+            let template = e.organisation_template(given, reference)?
+            if e.ordinary_trait(given, template, wanted)? is .None { return .Some(.False) }
+            Eval.of(e.unlocked(given, reference, wanted)?)
+        }
+        "is_mio_trait_available" => {
+            let .Some(wanted) = e.trait_operand(given, place, name, true)? else { return .Some(.False) }
+            e.trait_availability(given, reference, wanted, given.said_in(place, PARENTS), given.said_in(place, EXCLUSIVE))?
+        }
+        "has_mio_equipment_type" | "has_mio_research_category" => {
+            if given.scalar(place) is .None { fail e.notes.refuse("$name needs a scalar operand") }
+            let wanted = content.parser.c_string(given.bytes(place))
+            Eval.of(e.organisation_lists(given, reference, wanted, name == "has_mio_equipment_type")?)
+        }
+        "has_mio_flag" => e.organisation_flag(given, place, reference, scopes)?
+        "is_mio_available" | "is_mio_visible" => {
+            let value = e.organisation_shows(given, reference, name == "is_mio_available")?
+            if given.said(place) { value } else { e.opposite(value) }
+        }
+        _ => return .None
+    }
+    .Some(answer)
+}
+/// Whether the organisation makes this kind of equipment, or researches this category.
+priv fn Evaluator.organisation_lists(mut e: Evaluator, given: Given, reference: u64, wanted: [u8], equipment: bool) -> bool fails { Failure } {
+    let listed = e.organisation_list(given, reference, equipment)?
+    if !equipment { return listed.any({ own => content.parser.same_word(own, wanted) }) }
+    let groups = given.facts.groups.of(mut e.notes)?
+    let members = groups.expand_inclusive(listed) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    members.any({ own => content.parser.same_word(own, wanted) })
+}
+priv fn Evaluator.organisation_list(mut e: Evaluator, given: Given, reference: u64, equipment: bool) -> Vec<Vec<u8>> fails { Failure } {
+    let template = e.organisation_template(given, reference)?
+    let tree = e.organisation_tree(given, template)?
+    if equipment { [own.clone() for own in tree.equipment_types] } else { [own.clone() for own in tree.research_categories] }
+}
+/// Whether the organisation shows, and with `available` also whether it can be taken.
+priv fn Evaluator.organisation_shows(mut e: Evaluator, given: Given, reference: u64, available: bool) -> Eval fails { Failure } {
+    let template = e.organisation_template(given, reference)?
+    let tree = e.organisation_tree(given, template)?
+    let parts: Vec<Condition> = []
+    if available { parts.push(Condition { kind: .Available, body: tree.available }) }
+    parts.push(Condition { kind: .Visible, body: tree.visible })
+    e.conditions(given, reference, "", parts)
+}
+/// Yes or no, where a scope selector counts as no.
+priv fn Given.said(given: Given, place: Place) -> bool { given.selected(place) is .None && said_yes(given, place) }
+/// Whether the block of the trigger says yes to `key`. It does unless it says no.
+priv fn Given.said_in(given: Given, place: Place, key: str) -> bool {
+    let state = true
+    let block = given.inner(place)
+    for at in 0..block.len.to_u64() { if given.is_word(block.place(at), key) && given.scalar(block.place(at)) is .Some(text) && content.parser.read_bool(text) is .Some(said) { state = said } }
+    state
+}
+
+/// The name under which the content defines the organisation.
+priv fn Evaluator.organisation_template(mut e: Evaluator, given: Given, reference: u64) -> str fails { Failure } {
+    let token = given.world.organisation(mut e.notes, reference)?.token
+    let .Some(literal) = given.world.token(mut e.notes, token)? else { fail e.notes.refuse("lexical tokens lacks industrial organisation definition token $token") }
+    let name = std.text.from_utf8_slice(literal) catch { std.Malformed {} => fail e.notes.refuse("the industrial organisation's definition token is not UTF-8") }
+    let _ = given.facts.organisations.of(mut e.notes)?
+    name
+}
+priv fn Evaluator.organisation_tree(mut e: Evaluator, given: Given, template: str) -> content.military.mio_traits.Tree from { given } fails { Failure } {
+    let catalog = given.facts.organisations.of(mut e.notes)?
+    let found = catalog.tree(template) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    if found is .Some(tree) { tree } else { fail e.notes.refuse("industrial organisation $template is not defined in the recorded content stack") }
+}
+priv fn Evaluator.ordinary_trait(mut e: Evaluator, given: Given, template: str, wanted: [u8]) -> Option<view content.military.mio_traits.TraitName> from { given } fails { Failure } {
+    let _ = e.organisation_tree(given, template)?
+    let name = std.text.from_utf8_slice(wanted) catch { std.Malformed {} => fail e.notes.refuse("the trait operand is not UTF-8") }
+    let catalog = given.facts.organisations.of(mut e.notes)?
+    catalog.trait_definition(template, name) catch { content.Refused { why } => fail e.notes.refuse(why) }
+}
+/// Whether the organisation has the trait.
+priv fn Evaluator.unlocked(mut e: Evaluator, given: Given, reference: u64, wanted: [u8]) -> bool fails { Failure } {
+    let row = given.world.organisation_details(mut e.notes, reference)?
+    if given.world.token_of(mut e.notes, wanted)? is .Some(token) { row.unlocked.contains(token) } else { false }
+}
+priv fn Evaluator.completed_traits(mut e: Evaluator, given: Given, place: Place, reference: u64, scopes: Scopes) -> bool fails { Failure } {
+    let unlocked = given.world.organisation_details(mut e.notes, reference)?.unlocked.view_of()
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    for token in unlocked { if !seen.insert(token) { fail e.notes.refuse_token("the recorded completed traits repeat a trait, which the game's set of completed traits cannot hold") } }
+    let operand: Option<Place> = .Some(place)
+    if given.operator(place) == .Equals {
+        operand = .None
+        let block = given.inner(place)
+        for at in 0..block.len.to_u64() {
+            if !given.is_word(block.place(at), "value") { continue }
+            if operand is .Some(_) { fail e.notes.refuse_token("has_mio_number_of_completed_traits assigns `value` more than once, and what the reused operand keeps is not reproduced") }
+            operand = .Some(block.place(at))
+        }
+    }
+    let count = unlocked.len().to_i32().to_i64() * ONE
+    let .Some(own) = operand else { return compare(count, 0, .Equals, false) }
+    compare(count, if given.selected(own) is .Some(_) { 0 } else { e.required_at(given, own, false, scopes)? }, given.operator(own), false)
+}
+
+/// Whether the trait can be taken, or shows.
+pub fn Evaluator.trait_condition(mut e: Evaluator, given: Given, reference: u64, token: str, condition: OrganisationCondition) -> bool fails { Undecided } {
+    let outermost = e.begin()
+    let value = if condition == .Available { try e.trait_availability(given, reference, token, true, true) } else { try e.trait_visible(given, reference, token) }
+    let answer = e.told(value)
+    e.concluded(outermost, answer)?
+}
+/// The answer of a question that was begun here.
+priv fn Evaluator.concluded(mut e: Evaluator, outermost: bool, move answer: Eval) -> bool fails { Undecided } {
+    let decided = try e.decide(answer)
+    let diverged = e.divergence()
+    e.end(outermost)
+    if diverged is .Some(why) { fail .Diverged(why.message.clone()) }
+    match move decided { .Ok(held) => held, .Err(why) => fail .Unknown(why.message.clone()) }
+}
+priv fn Evaluator.trait_visible(mut e: Evaluator, given: Given, reference: u64, token: str) -> Eval fails { Failure } {
+    let template = e.organisation_template(given, reference)?
+    let .Some(definition) = e.ordinary_trait(given, template, token)? else { return .False }
+    e.conditions(given, reference, definition.token, [Condition { kind: .Visible, body: definition.visible() }])
+}
+
+/// `parents`, `exclusive`: whether the traits before it have to be taken, and those that exclude it must not be.
+priv fn Evaluator.trait_availability(mut e: Evaluator, given: Given, reference: u64, wanted: [u8], parents: bool, exclusive: bool) -> Eval fails { Failure } {
+    let template = e.organisation_template(given, reference)?
+    let .Some(definition) = e.ordinary_trait(given, template, wanted)? else { return .False }
+    if parents && !e.parents_completed(given, definition, reference)? { return .False }
+    if exclusive { for other in definition.mutually_exclusive { if e.unlocked(given, reference, other)? { return .False } } }
+    e.conditions(given, reference, definition.token, [Condition { kind: .Visible, body: definition.visible() }, Condition { kind: .Available, body: definition.available() }])
+}
+priv fn Evaluator.parents_completed(mut e: Evaluator, given: Given, definition: content.military.mio_traits.TraitName, reference: u64) -> bool fails { Failure } {
+    for group in definition.parents {
+        let count: i32 = 0
+        let met = false
+        for parent in group.traits {
+            if met { continue }
+            if e.unlocked(given, reference, parent)? { count = count.wrapping_add(1) }
+            if count == group.required { met = true }
+        }
+        if !met && count != group.required { return false }
+    }
+    true
+}
+
+/// Whether the organisation can be taken or shows, by the conditions in the order in which the game asks them.
+pub fn Evaluator.organisation_conditions(mut e: Evaluator, given: Given, reference: u64, order: [(OrganisationCondition, [content.parser.Item])]) -> bool fails { Undecided } {
+    let outermost = e.begin()
+    let answer = e.organisation_conditions_value(given, reference, order)
+    e.concluded(outermost, answer)?
+}
+priv fn Evaluator.organisation_conditions_value(mut e: Evaluator, given: Given, reference: u64, order: [(OrganisationCondition, [content.parser.Item])]) -> Eval {
+    let parts = [Condition { kind: own.0, body: own.1 } for own in order]
+    e.conditions(given, reference, "", parts)
+}
+/// `own_trait`: whose conditions they are, if not the organisation's.
+priv fn Evaluator.conditions(mut e: Evaluator, given: Given, reference: u64, own_trait: str, parts: [Condition]) -> Eval {
+    let outermost = e.begin()
+    let result: Eval = .True
+    for part in parts {
+        if result == .False { continue }
+        let organisation = "industrial organisation ${hexed(reference)}'s ${part.kind.name()}"
+        let what = if own_trait.is_empty() { organisation } else { "trait $own_trait of $organisation" }
+        let value = e.organisation_condition(given, reference, part, what)
+        if e.divergence() is .Some(why) {
+            let _ = e.opposite(result)
+            e.end(outermost)
+            return e.unknown(why)
+        }
+        result = e.both(result, value)
+    }
+    e.end(outermost)
+    result
+}
+priv fn Evaluator.organisation_condition(mut e: Evaluator, given: Given, reference: u64, part: Condition, what: str) -> Eval {
+    if part.body.len() == 0 { return .True }
+    match (try e.condition_holds(given, reference, part, what)) { .Ok(value) => value, .Err(why) => e.unknown(why.within(what)) }
+}
+priv fn Evaluator.condition_holds(mut e: Evaluator, given: Given, reference: u64, part: Condition, what: str) -> Eval fails { Failure } {
+    let raw = given.world.organisation(mut e.notes, reference)?.owner
+    let owner = given.world.slot(mut e.notes, raw)
+    if e.enter_name(std.bytes.of_str(what)) is .Some(why) {
+        let refused = e.notes.refuse_token(why)
+        e.diverge(refused)
+        return e.unknown(refused)
+    }
+    let before = e.bind(EventScopes.organisation(reference, owner))
+    let value: Result<Eval, Failure> = match (try e.event_scopes(0)) { .Ok(scopes) => .Ok(e.evaluate(given, part.body, scopes)), .Err(why) => .Err(why.clone()) }
+    e.leave_name()
+    let _ = e.unbind(before)
+    match move value { .Ok(answer) => answer, .Err(why) => fail why }
+}

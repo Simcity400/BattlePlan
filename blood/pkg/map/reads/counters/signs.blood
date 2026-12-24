@@ -1,0 +1,96 @@
+/// The signs of single divisions out of the rows of an hour, for a window or a hover. A layer that shows many asks `division_action` with
+/// its columns.
+namespace map.reads.counters
+
+/// What `Signs` looks at, besides `record.derive.wars.READS` and `record.derive.modifiers.READS`.
+pub const SIGN_READS: [record.derive.Reads; 9] = [
+    record.derive.Reads { table: .Provinces, columns: "controller" }
+    record.derive.Reads { table: .Divisions, columns: "logical_owner" }
+    record.derive.Reads { table: .DivisionMovement, columns: "*" }
+    record.derive.Reads { table: .LandCombats, columns: "attackers defenders" }
+    record.derive.Reads { table: .LandCombatSides, columns: "*" }
+    record.derive.Reads { table: .NavalCombatDetails, columns: "*" }
+    record.derive.Reads { table: .NavalCombatTransfers, columns: "*" }
+    record.derive.Reads { table: .NavalTransferUnits, columns: "*" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+]
+const SIGN_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(SIGN_READS)
+
+pub struct Signs {
+    frame: view record.derive.Frame
+    links: view record.derive.Links
+    owners: Result<record.derive.wars.Owners, record.Invalid>
+    /// The units on ships that fight, rising, and whether all are known.
+    shipped: Vec<u64>
+    shipped_whole: bool
+    rails_known: bool
+}
+
+pub fn Signs.read(frame: record.derive.Frame, links: record.derive.Links, names: record.derive.modifiers.ModifierNames) -> Signs from { frame, links } fails { record.Invalid } {
+    frame.check_reads(SIGN_NEEDS)?
+    let battles: record.derive.Available<record.tables.domains.weather.NavalCombatTransferRow> = frame.available()?
+    let ships: record.derive.Available<record.tables.domains.weather.NavalTransferUnitRow> = frame.available()?
+    let named: Vec<u64> = []
+    for battle in battles.rows { for transfer in battle.transfers { if transfer != 0 { named.push(transfer) } } }
+    named.sort()
+    let shipped: Vec<u64> = []
+    for ship in ships.rows {
+        let at = named.view_of().partition_point({ own => own < ship.transfer })
+        if at < named.len() && named[at] == ship.transfer { for unit in ship.units { shipped.push(unit) } }
+    }
+    shipped.sort()
+    Signs { frame, links, owners: try record.derive.wars.Owners.read(frame), shipped, shipped_whole: battles.complete && ships.complete, rails_known: is_rail_layout_known(frame, names) }
+}
+
+/// What a division does.
+pub fn Signs.of_division(signs: Signs, division: u64) -> Result<u8, ActionGap> {
+    let found: Option<record.tables.domains.land.DivisionMovementRow> = (try signs.frame.find_available<record.tables.domains.land.DivisionMovementRow>(division)).ok() ?? .None
+    let .Some(row) = found else { return .Err(if signs.frame.is_complete(.DivisionMovement) { .NoDivision } else { .NoMovement }) }
+    let own: Option<record.tables.domains.land.DivisionRow> = (try signs.frame.find_available<record.tables.domains.land.DivisionRow>(division)).ok() ?? .None
+    let owner: Option<u32> = if own is .Some(held) { .Some(held.logical_owner) } else { .None }
+    let attacks: Option<bool> = if row.path_total.to_i32() <= 0 && row.combat_count.to_i32() > 0 { signs.attacks(row, owner) } else { .None }
+    let at = signs.shipped.view_of().partition_point({ unit => unit < division })
+    let in_battle: Option<bool> = if at < signs.shipped.len() && signs.shipped[at] == division { .Some(true) } else if signs.shipped_whole { .Some(false) } else { .None }
+    try division_action(Moving.of(row), attacks, in_battle, signs.rails_known, { => try is_destination_enemy(row.path, row.path_total, owner, { province => signs.controller(province) }, { controller, its => signs.fights(controller, its) }) })
+}
+/// Whether the end of a way is an enemy's, for units of other kinds.
+pub fn Signs.is_enemy_ahead(signs: Signs, path: [u32], total: u32, owner: Option<u32>) -> Result<bool, ActionGap> { try is_destination_enemy(path, total, owner, { province => signs.controller(province) }, { controller, its => signs.fights(controller, its) }) }
+
+priv fn Signs.controller(signs: Signs, province: u32) -> Option<u32> {
+    let row: Option<record.tables.domains.world.ProvinceRow> = (try signs.frame.find_available<record.tables.domains.world.ProvinceRow>(province.to_u64())).ok() ?? .None
+    if row is .Some(own) { .Some(own.controller) } else { .None }
+}
+priv fn Signs.fights(signs: Signs, controller: u32, owner: u32) -> Result<bool, ActionGap> {
+    let .Ok(owners) = signs.owners else { return .Err(.Receiver) }
+    let read = try owners.owner(signs.frame, controller)
+    let .Ok(receiver) = read else { return .Err(.Receiver) }
+    let told = try owners.at_war(receiver, owner)
+    if told is .Ok(yes) { .Ok(yes) } else { .Err(.Wars) }
+}
+
+priv fn Signs.attacks(signs: Signs, row: record.tables.domains.land.DivisionMovementRow, owner: Option<u32>) -> Option<bool> {
+    if row.combat_references is .NotRecorded { return signs.attacks_by_lists(row, owner) }
+    let .Value(.Some(packet)) = row.combat_references else { return .None }
+    if !packet.valid_at(signs.frame.hour, row.combat_count) { return .None }
+    let .Some(own) = owner else { return .None }
+    attacks_in_references(packet.entries, { kind, battle => signs.attacks_in(kind == 2, battle, own, true) })
+}
+/// Whether the owner is on the first side of a battle.
+priv fn Signs.attacks_in(signs: Signs, at_sea: bool, battle: u64, owner: u32, stops: bool) -> Option<bool> {
+    if at_sea {
+        let read: Option<record.tables.domains.land.NavalCombatDetailsRow> = (try signs.frame.find_available<record.tables.domains.land.NavalCombatDetailsRow>(battle)).ok() ?? .None
+        let .Some(row) = read else { return .None }
+        return is_among(row.sides[0].summary.countries, owner, stops, { raw => signs.links.slot(raw) })
+    }
+    let read: Option<record.tables.domains.land.LandCombatSideRow> = (try signs.frame.find_available<record.tables.domains.land.LandCombatSideRow>(battle)).ok() ?? .None
+    let .Some(row) = read else { return .None }
+    is_among(row.attacker_primary, owner, stops, { raw => signs.links.slot(raw) })
+}
+priv fn Signs.attacks_by_lists(signs: Signs, row: record.tables.domains.land.DivisionMovementRow, owner: Option<u32>) -> Option<bool> {
+    let .Some(own) = owner else { return .None }
+    let read: Option<record.derive.Available<record.tables.domains.land.LandCombatRow>> = try signs.frame.available<record.tables.domains.land.LandCombatRow>()
+    let .Some(battles) = read else { return .None }
+    let named = [battle.id for battle in battles.rows if battle.attackers.any({ unit => unit == row.division }) || battle.defenders.any({ unit => unit == row.division })]
+    if named.is_empty() { return .None }
+    attacks_in_battles(named, battles.complete, row.combat_count, { battle => signs.attacks_in(false, battle, own, false) })
+}

@@ -8,6 +8,7 @@ pub struct Parts {
     pub trees: Vec<map.ground.Trees>
     pub snow: Vec<map.ground.Snow>
     pub weather: Vec<map.ground.Weather>
+    pub unit_rules: Vec<map.reads.UnitRules>
     pub fills: Vec<map.modes.Fills>
     pub borders: Vec<map.lines.Borders>
     pub rivers: Vec<map.lines.Rivers>
@@ -51,6 +52,7 @@ pub fn Parts.nothing() -> Parts {
         trees: []
         snow: []
         weather: []
+        unit_rules: []
         fills: []
         borders: []
         rivers: []
@@ -91,6 +93,7 @@ pub fn Parts.holds(parts: Parts, step: Step) -> bool {
         .Trees => !parts.trees.is_empty()
         .Snow => !parts.snow.is_empty()
         .Weather => !parts.weather.is_empty()
+        .UnitRules => !parts.unit_rules.is_empty()
         .Fills => !parts.fills.is_empty()
         .Borders => !parts.borders.is_empty()
         .Rivers => !parts.rivers.is_empty()
@@ -131,6 +134,7 @@ fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads, mut no
         .Trees => out.trees.push(map.ground.Trees.load(given, mut uploads, mut notes)?)
         .Snow => out.snow.push(map.ground.Snow.load(given, mut uploads, mut notes)?)
         .Weather => out.weather.push(map.ground.Weather.load(given, mut uploads, mut notes)?)
+        .UnitRules => out.unit_rules.push(map.reads.UnitRules.load(given, mut uploads, mut notes)?)
         .Fills => out.fills.push(map.modes.Fills.load(given, mut uploads, mut notes)?)
         .Borders => out.borders.push(map.lines.Borders.load(given, mut uploads, mut notes)?)
         .Rivers => out.rivers.push(map.lines.Rivers.load(given, mut uploads, mut notes)?)
@@ -171,6 +175,7 @@ fn Step.programs(step: Step, given: LoadGiven) -> Vec<ProgramAsk> needs { Loadin
         .Trees => map.ground.Trees.programs(given)?
         .Snow => map.ground.Snow.programs(given)?
         .Weather => map.ground.Weather.programs(given)?
+        .UnitRules => map.reads.UnitRules.programs(given)?
         .Fills => map.modes.Fills.programs(given)?
         .Borders => map.lines.Borders.programs(given)?
         .Rivers => map.lines.Rivers.programs(given)?
@@ -210,6 +215,7 @@ fn Parts.take(mut parts: Parts, step: Step, move made: Parts) {
         .Trees => parts.trees = move made.trees
         .Snow => parts.snow = move made.snow
         .Weather => parts.weather = move made.weather
+        .UnitRules => parts.unit_rules = move made.unit_rules
         .Fills => parts.fills = move made.fills
         .Borders => parts.borders = move made.borders
         .Rivers => parts.rivers = move made.rivers
@@ -248,6 +254,7 @@ pub fn Parts.release(parts: Parts) needs { wgpu.Gpu } {
     for part in parts.trees { part.release() }
     for part in parts.snow { part.release() }
     for part in parts.weather { part.release() }
+    for part in parts.unit_rules { part.release() }
     for part in parts.fills { part.release() }
     for part in parts.borders { part.release() }
     for part in parts.rivers { part.release() }
@@ -301,6 +308,11 @@ pub fn World.snow(world: World) -> view map.ground.Snow from { world } fails { m
 pub fn World.weather(world: World) -> view map.ground.Weather from { world } fails { map.hour.Withheld } {
     if world.parts.weather.is_empty() { fail world.missing(.Weather) }
     world.parts.weather[0]
+}
+
+pub fn World.unit_rules(world: World) -> view map.reads.UnitRules from { world } fails { map.hour.Withheld } {
+    if world.parts.unit_rules.is_empty() { fail world.missing(.UnitRules) }
+    world.parts.unit_rules[0]
 }
 
 pub fn World.fills(world: World) -> view map.modes.Fills from { world } fails { map.hour.Withheld } {

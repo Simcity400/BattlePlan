@@ -1,0 +1,515 @@
+/// The scopes of an event or a description and how they hang together. Unlike `Scopes` it knows the links of every scope, so a
+/// script can go FROM.FROM.PREV as the game does.
+namespace script.triggers
+
+/// Where a link of a scope leads.
+@derive(Copy, Eq)
+pub enum Link { Itself, Scope(u64), Unknown }
+
+/// What a scope of the game holds. A country's scope can hold a state besides.
+@derive(Copy, Eq)
+pub enum EventObject {
+    Country(u32)
+    Combat
+    CountryState { country: u32, state: u32 }
+    State(u32)
+    Province(u32)
+    UnitLeader(u64)
+    CountryUnitLeader { country: u32, leader: u64 }
+    Character(u32)
+    IndustrialOrganisation(u64)
+    Project { owner: u32, id: u32 }
+    Raid(u64)
+    Unit(u64)
+}
+
+@derive(Eq)
+pub struct EventScope {
+    pub this: EventObject
+    pub root: Link
+    pub r#from: Link
+    pub prev: Link
+    pub random_seed: u32
+    pub random_counter: u32
+    /// Why the seed is not known.
+    pub random_seed_refusal: Option<str>
+}
+pub fn EventScope.of(this: EventObject) -> EventScope { EventScope { this, root: .Itself, r#from: .Itself, prev: .Itself, random_seed: 1, random_counter: 0x5ea6_ba9e, random_seed_refusal: .None } }
+pub fn EventScope.require_random_seed(scope: EventScope) -> u32 fails { content.Refused } { if scope.random_seed_refusal is .Some(why) { fail content.Refused { why: why.clone() } } else { scope.random_seed } }
+pub fn EventScope.random_draw(scope: EventScope) -> u32 fails { content.Refused } { scoped_draw(scope.require_random_seed()?, scope.random_counter).to_u32() }
+
+/// Targets that were saved under a name.
+priv struct Saved { name: Vec<u8>, object: EventObject }
+
+@derive(Eq)
+pub enum ScopeName { Hour, Recorded([Vec<u8>; 3]), Unproven(str) }
+
+pub struct EventScopes {
+    pub scopes: Vec<EventScope>
+    pub target_state: Option<u32>
+    pub target_province: Option<u32>
+    pub target_leader: Option<u64>
+    /// By the scope whose targets they are.
+    priv tooltip_targets: Map<u64, Vec<Saved>>
+    priv saved_targets: Map<u64, Vec<Saved>>
+    priv global_targets: Vec<Saved>
+    /// How the names of an event that took place were at that time.
+    pub occurrence: Option<Vec<ScopeName>>
+}
+pub fn EventScopes.new(move scopes: Vec<EventScope>) -> EventScopes {
+    EventScopes { scopes, target_state: .None, target_province: .None, target_leader: .None, tooltip_targets: Map.new(), saved_targets: Map.new(), global_targets: [], occurrence: .None }
+}
+pub fn EventScopes.empty() -> EventScopes { EventScopes.new([EventScope.of(.State(NULL_STATE))]) }
+/// An organisation and its country, as the conditions of its traits see them. Without a country nobody knows what FROM is.
+pub fn EventScopes.organisation(organisation: u64, owner: Option<u32>) -> EventScopes {
+    let this = EventScope.of(.IndustrialOrganisation(organisation))
+    let .Some(country) = owner else {
+        this.r#from = .Unknown
+        return EventScopes.new([move this])
+    }
+    this.r#from = .Scope(1)
+    EventScopes.new([move this, EventScope.of(.Country(country))])
+}
+pub fn EventScopes.save_target(mut graph: EventScopes, scope: u64, name: [u8], object: EventObject) { graph.saved_targets.push_entry(scope, Saved { name: name.to_vec(), object }) }
+
+fn object_scope(object: EventObject) -> Scope {
+    match object {
+        .Country(id) => .Country(id)
+        .CountryState { country, .. } => .Country(country)
+        .Combat => .Combat
+        .State(id) => .State(id)
+        .Province(id) => .Province(id)
+        .UnitLeader(id) => .Leader(id)
+        .CountryUnitLeader { country, leader } => .CountryLeader { country, leader }
+        .Character(id) => .Character(id)
+        .IndustrialOrganisation(id) => .IndustrialOrganisation(id)
+        .Project { owner, id } => .Project { owner, id }
+        .Raid(id) => .Raid(id)
+        .Unit(id) => .Unit(id)
+    }
+}
+fn scope_object(scope: Scope) -> EventObject {
+    match scope {
+        .Country(id) => .Country(id)
+        .State(id) => .State(id)
+        .Province(id) => .Province(id)
+        .Leader(id) => .UnitLeader(id)
+        .CountryLeader { country, leader } => .CountryUnitLeader { country, leader }
+        .Character(id) => .Character(id)
+        .IndustrialOrganisation(id) => .IndustrialOrganisation(id)
+        .Project { owner, id } => .Project { owner, id }
+        .Raid(id) => .Raid(id)
+        .Unit(id) => .Unit(id)
+        .Combat => .Combat
+    }
+}
+
+/// The scope that a link of the scope at `at` leads to.
+pub fn EventScopes.linked(graph: EventScopes, at: u64, link: Link) -> u64 fails { content.Refused } {
+    match link {
+        .Itself => if at < graph.scopes.len() { return at }
+        .Scope(to) => if to < graph.scopes.len() { return to }
+        .Unknown => fail content.Refused { why: "event scope link is not known here" }
+    }
+    fail content.Refused { why: "event scope link is outside the caller graph" }
+}
+/// The end of a chain of FROM or ROOT links: whose saved targets count.
+priv fn EventScopes.terminal(graph: EventScopes, start: u64, root: bool) -> u64 fails { content.Refused } {
+    let at = start
+    for _ in 0..101 {
+        if at >= graph.scopes.len() { fail content.Refused { why: "event scope is not given" } }
+        let next = graph.linked(at, if root { graph.scopes[at].root } else { graph.scopes[at].r#from })?
+        if next == at { return at }
+        at = next
+    }
+    fail content.Refused { why: "event target storage chain exceeds native 101-link walk" }
+}
+priv fn target_named(rows: [Saved], name: [u8]) -> Option<EventObject> {
+    for row in rows { if row.name.view_of() == name && row.object != .State(NULL_STATE) { return .Some(row.object) } }
+    .None
+}
+priv fn target_of(targets: Map<u64, Vec<Saved>>, owner: u64, name: [u8]) -> Option<EventObject> { if targets.get_view(owner) is .Some(rows) { target_named(rows.view_of(), name) } else { .None } }
+/// The target that a tooltip means: one it saved itself, then one of the event, then one saved for all.
+pub fn EventScopes.tooltip_target(graph: EventScopes, at: u64, name: [u8]) -> Option<EventObject> fails { content.Refused } {
+    let owner = graph.terminal(at, false)?
+    if target_of(graph.tooltip_targets, owner, name) is .Some(own) { return .Some(own) }
+    if target_of(graph.saved_targets, owner, name) is .Some(own) { return .Some(own) }
+    target_named(graph.global_targets, name)
+}
+priv fn EventScopes.saved_target(graph: EventScopes, at: u64, name: [u8]) -> Option<EventObject> fails { content.Refused } {
+    let owner = graph.terminal(at, false)?
+    target_of(graph.saved_targets, owner, name)
+}
+/// Forgets what a finished description saved.
+pub fn EventScopes.clean_up(mut graph: EventScopes, at: u64) fails { content.Refused } {
+    if !graph.tooltip_targets.is_empty() {
+        let owner = graph.terminal(at, false)?
+        let _ = graph.tooltip_targets.remove(owner)
+    }
+    graph.global_targets.clear()
+}
+
+/// What the scopes say without the graph.
+pub fn EventScopes.project(graph: EventScopes, at: u64) -> Scopes fails { content.Refused } {
+    if at >= graph.scopes.len() { fail content.Refused { why: "event scope is not given" } }
+    let scope = graph.scopes[at]
+    let root = graph.beyond(at, scope.root)
+    let r#from = graph.beyond(at, scope.r#from)
+    let prev = graph.beyond(at, scope.prev)
+    Scopes {
+        this: object_scope(scope.this), root: root ?? object_scope(scope.this), r#from, prev, unknown: UnknownLinks { root: root is .None, r#from: r#from is .None, prev: prev is .None }
+        target_state: graph.target_state, target_province: graph.target_province, target_leader: graph.target_leader, bare: scope.this is .Country(_) | .State(_) | .Combat, cursor: .Some(at)
+    }
+}
+priv fn EventScopes.beyond(graph: EventScopes, at: u64, link: Link) -> Option<Scope> { if (try graph.linked(at, link)) is .Ok(to) { .Some(object_scope(graph.scopes[to].this)) } else { .None } }
+
+/// The same link, said so that it still holds when the scope is copied to another place.
+priv fn absolute(link: Link, source: u64) -> Link { if link == .Itself { .Scope(source) } else { link } }
+/// The FROM of the scope behind ROOT.
+priv fn EventScopes.from_of_root(graph: EventScopes, caller: u64) -> Link { if (try graph.linked(caller, graph.scopes[caller].root)) is .Ok(root) { absolute(graph.scopes[root].r#from, root) } else { .Unknown } }
+/// Adds the scope that a script enters from `caller`: like the one at `source`, but about something else.
+priv fn EventScopes.enter(mut graph: EventScopes, caller: u64, source: u64, this: Scope) -> u64 {
+    let copied = graph.scopes[source].clone()
+    copied.r#from = absolute(copied.r#from, source)
+    copied.root = absolute(graph.scopes[caller].root, caller)
+    copied.prev = .Scope(caller)
+    copied.this = scope_object(this)
+    graph.scopes.push(copied)
+    graph.scopes.len() - 1
+}
+priv fn EventScopes.copy_targets(mut graph: EventScopes, source: u64, to: u64) {
+    if graph.tooltip_targets.get_view(source) is .Some(rows) {
+        let own = [Saved { name: row.name.clone(), object: row.object } for row in rows.view_of()]
+        graph.tooltip_targets.insert(to, own)
+    }
+    if graph.saved_targets.get_view(source) is .Some(rows) {
+        let own = [Saved { name: row.name.clone(), object: row.object } for row in rows.view_of()]
+        graph.saved_targets.insert(to, own)
+    }
+}
+
+/// Follows a scope that a description enters, for whoever keeps a graph of his own beside it.
+pub fn EventScopes.step(mut graph: EventScopes, caller: u64, parsed: content.script.scopes.Scope, this: Scope) -> u64 fails { content.Refused } {
+    if caller >= graph.scopes.len() { fail content.Refused { why: "scope graph cursor is outside the caller graph" } }
+    // Each part of a dotted name is a scope of its own; the last one remembers who entered the first.
+    let at = caller
+    let (heads, last) = parts_of(parsed)
+    let dotted = false
+    for head in heads {
+        let link: Link = match head { .This => .Itself, .Root => graph.scopes[at].root, .From => graph.scopes[at].r#from, .Prev => graph.scopes[at].prev, _ => .Unknown }
+        let .Ok(middle) = (try graph.linked(at, link)) else { break }
+        let target = object_scope(graph.scopes[middle].this)
+        at = graph.step_to(at, .Some(head), target)?
+        dotted = true
+    }
+    let index = graph.step_to(at, if last is .Keyword(keyword) { .Some(keyword) } else { .None }, this)?
+    if dotted { graph.scopes[index].prev = .Scope(caller) }
+    index
+}
+priv fn EventScopes.step_to(mut graph: EventScopes, caller: u64, keyword: Option<content.script.scopes.Keyword>, this: Scope) -> u64 fails { content.Refused } {
+    let own = graph.scopes[caller].clone()
+    let source = match keyword {
+        .Some(.Root) => graph.linked(caller, own.root)?
+        .Some(.From) => graph.linked(caller, own.r#from)?
+        .Some(.Prev) => graph.linked(caller, own.prev)?
+        _ => caller
+    }
+    let index = graph.enter(caller, source, this)
+    if keyword is .Some(.Root) | .Some(.Prev) { graph.scopes[index].r#from = graph.from_of_root(caller) }
+    index
+}
+
+/// Gives the evaluator a graph of scopes; `Scopes.cursor` then says where in it a script stands. Hands back the one it had.
+pub fn Evaluator.bind(mut e: Evaluator, move graph: EventScopes) -> Bound {
+    let before = Bound { graph: std.mem.replace(mut e.graph, .Some(graph)), id: e.graph_id }
+    e.graphs += 1
+    e.graph_id = e.graphs
+    before
+}
+/// Goes back to the graph from before, and hands out the one that was bound.
+pub fn Evaluator.unbind(mut e: Evaluator, move before: Bound) -> Option<EventScopes> {
+    let Bound { graph, id } = move before
+    e.graph_id = id
+    std.mem.replace(mut e.graph, graph)
+}
+pub struct Bound { priv graph: Option<EventScopes>, priv id: u64 }
+
+priv const NO_GRAPH: str = "scope graph is missing"
+
+/// Takes the graph out to change it. Whoever takes it puts it back.
+priv fn Evaluator.take_graph(mut e: Evaluator, missing: str) -> EventScopes fails { Failure } {
+    let held = std.mem.replace(mut e.graph, .None)
+    match move held { .Some(graph) => graph, .None => fail e.notes.refuse(missing) }
+}
+
+/// The scopes at a place of the graph.
+pub fn Evaluator.event_scopes(mut e: Evaluator, at: u64) -> Scopes fails { Failure } {
+    let .Some(graph) = e.graph else { fail e.notes.refuse("no caller event scope graph") }
+    graph.project(at) catch { content.Refused { why } => fail e.notes.refuse(why) }
+}
+
+/// The scope that a selector of a flag's name means.
+fn Evaluator.flag_scope(mut e: Evaluator, given: Given, keyword: content.script.scopes.Keyword, scopes: Scopes) -> Option<EventObject> fails { Failure } {
+    let .Some(at) = scopes.cursor else {
+        let scope: Option<Scope> = if keyword == .This { .Some(scopes.this) } else { scopes.link(keyword, mut e.notes)? }
+        return if scope is .Some(own) { .Some(scope_object(own)) } else { .None }
+    }
+    let .Some(graph) = e.graph else { fail e.notes.refuse("dynamic flag scope graph is missing") }
+    if at >= graph.scopes.len() { fail e.notes.refuse("dynamic flag scope is missing") }
+    let link: Link = match keyword { .Root => graph.scopes[at].root, .Prev => graph.scopes[at].prev, .From => graph.scopes[at].r#from, _ => .Itself }
+    let to = graph.linked(at, link) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    .Some(graph.scopes[to].this)
+}
+/// The country's number and the state behind a saved target.
+fn Evaluator.saved_flag_scope(mut e: Evaluator, given: Given, name: [u8], scopes: Scopes) -> (Option<u32>, u32) fails { Failure } {
+    if scopes.cursor is .Some(at) {
+        let found = e.graph_target(at, name, false, "dynamic flag scope graph is missing")?
+        if found is .Some(target) { return e.flag_raw_members(given, .Some(target))? }
+    }
+    let .Some(target) = given.world.saved_target(mut e.notes, name)? else { return (.None, NULL_STATE) }
+    if !is_valid_target(target) { return (.None, NULL_STATE) }
+    (if target.country > 0 { .Some(target.country.to_u32()) } else { .None }, target.state.to_u32())
+}
+/// A target of the graph; with `tooltip` also those that a description saved.
+priv fn Evaluator.graph_target(mut e: Evaluator, at: u64, name: [u8], tooltip: bool, missing: str) -> Option<EventObject> fails { Failure } {
+    let .Some(graph) = e.graph else { fail e.notes.refuse(missing) }
+    let found = if tooltip { try graph.tooltip_target(at, name) } else { try graph.saved_target(at, name) }
+    match found { .Ok(target) => target, .Err(refused) => fail e.notes.refuse(refused.why) }
+}
+
+/// The temporary variables and targets of a description start here and end with `end_description`.
+pub fn Evaluator.begin_description(mut e: Evaluator, given: Given, scopes: Scopes) {
+    let outer = e.describing == 0 && e.checking == 0
+    if outer {
+        e.values.clear()
+        e.forget_writer()
+    }
+    e.describing += 1
+    if outer { e.begin_random(given, scopes) }
+}
+pub fn Evaluator.end_description(mut e: Evaluator, scopes: Scopes) fails { Failure } {
+    if e.describing == 0 { fail e.notes.refuse("description session was not opened") }
+    e.describing -= 1
+    if e.describing > 0 { return }
+    let .Some(at) = scopes.cursor else { return }
+    if e.graph is .None { return }
+    let graph = e.take_graph(NO_GRAPH)?
+    let cleaned = try graph.clean_up(at)
+    e.graph = .Some(graph)
+    if cleaned is .Err(refused) { fail e.notes.refuse(refused.why) }
+}
+
+/// Saves the scope under a name, for the rest of a description.
+pub fn Evaluator.save_tooltip_target(mut e: Evaluator, given: Given, name: [u8], scopes: Scopes) fails { Failure } {
+    let .Some(at) = scopes.cursor else { fail e.notes.refuse("description target needs caller scope graph") }
+    let .Some(graph) = e.graph else { fail e.notes.refuse("description target needs caller scope graph") }
+    let owner = graph.terminal(at, true) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    let this = graph.scopes[at].this
+    let target: EventObject = match this {
+        .Project { .. } => .State(NULL_STATE)
+        .CountryUnitLeader { country, leader } => {
+            if e.has_country(given, country)? { .Country(country) } else { .Character(given.world.character_of_leader(mut e.notes, leader, "tooltip target unit leader is not recorded")?) }
+        }
+        _ => this
+    }
+    e.put_target(.Some(owner), name, target)?
+}
+pub fn Evaluator.save_global_tooltip_target(mut e: Evaluator, given: Given, name: [u8], scopes: Scopes) fails { Failure } {
+    let .Some(at) = scopes.cursor else { fail e.notes.refuse("global description target needs caller scope graph") }
+    let .Some(graph) = e.graph else { fail e.notes.refuse("global description target needs caller scope graph") }
+    if at >= graph.scopes.len() { fail e.notes.refuse("global target scope is absent") }
+    let this = graph.scopes[at].this
+    let target: EventObject = match this {
+        .CountryState { country, state } => if state != NULL_STATE { .State(state) } else { .Country(country) }
+        .CountryUnitLeader { country, leader } => if e.has_country(given, country)? { .Country(country) } else { .UnitLeader(leader) }
+        .IndustrialOrganisation(_) => return
+        .State(state) => {
+            if state == NULL_STATE { return }
+            this
+        }
+        .Province(_) => fail e.notes.refuse("global target's province scope is not an event scope")
+        _ => this
+    }
+    e.put_target(.None, name, target)?
+}
+/// `owner`: whose target it is, or everybody's.
+priv fn Evaluator.put_target(mut e: Evaluator, owner: Option<u64>, name: [u8], object: EventObject) fails { Failure } {
+    let graph = e.take_graph(NO_GRAPH)?
+    let rows: Vec<Saved> = if owner is .Some(own) { graph.tooltip_targets.remove(own) ?? [] } else { std.mem.replace(mut graph.global_targets, []) }
+    if rows.find_index({ row => row.name.view_of() == name }) is .Some(place) { rows[place].object = object } else { rows.push(Saved { name: name.to_vec(), object }) }
+    if owner is .Some(own) { graph.tooltip_targets.insert(own, rows) } else { graph.global_targets = rows }
+    e.graph = .Some(graph)
+}
+
+/// The target that an event saved itself; nothing without a graph.
+fn Evaluator.graph_saved(mut e: Evaluator, name: [u8], reader: Reader, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    let .Some(at) = scopes.cursor else { return .None }
+    if e.graph is .None { return .None }
+    let .Some(target) = e.graph_target(at, name, reader != .CountrySelector, NO_GRAPH)? else { return .None }
+    if (reader is .Context | .Text && target is .Raid(_)) || (reader == .Text && target is .Unit(_)) { return .Some(scopes.this) }
+    .Some(object_scope(target))
+}
+/// Whether an event saved the target and it names something.
+fn Evaluator.local_saved_exists(mut e: Evaluator, name: [u8], scopes: Scopes) -> bool fails { Failure } {
+    let .Some(at) = scopes.cursor else { return false }
+    if e.graph is .None { return false }
+    match e.graph_target(at, name, false, NO_GRAPH)? {
+        .None => false
+        .Some(.Country(_)) | .Some(.CountryState { .. }) | .Some(.CountryUnitLeader { .. }) | .Some(.Combat) => true
+        .Some(.State(id)) => id > 0
+        .Some(.Province(id)) => id > 0
+        .Some(.Character(id)) => id > 0
+        .Some(.UnitLeader(id)) => id != 0
+        .Some(.IndustrialOrganisation(id)) => id != 0
+        .Some(.Raid(id)) => id != 0
+        .Some(.Unit(id)) => id != 0
+        .Some(.Project { id, .. }) => id != 0
+    }
+}
+
+/// Enters a scope in the graph. Each part of a dotted name is a scope of its own; the last one remembers who entered the first.
+fn Evaluator.enter_graph(mut e: Evaluator, given: Given, parsed: content.script.scopes.Scope, scopes: Scopes) -> Option<Scopes> fails { Failure } {
+    let .Some(start) = scopes.cursor else { fail e.notes.refuse("scope graph cursor is missing") }
+    let own = scopes
+    let dotted = false
+    let part: view content.script.scopes.Scope = parsed
+    loop () {
+        let (heads, last) = parts_of(part)
+        for head in heads {
+            let .Some(entered) = e.enter_link(given, own, .Some(head), .Keyword(head))? else { return .None }
+            own = entered
+            dotted = true
+        }
+        let .Some(entered) = e.enter_last(given, last, own)? else { return .None }
+        own = entered
+        let .Some(rest) = beyond(part) else { break }
+        dotted = true
+        part = rest
+    }
+    if !dotted { return .Some(own) }
+    let index = own.cursor ?? 0
+    let graph = e.take_graph(NO_GRAPH)?
+    graph.scopes[index].prev = .Scope(start)
+    e.graph = .Some(graph)
+    .Some(e.event_scopes(index)?)
+}
+priv fn Evaluator.enter_last(mut e: Evaluator, given: Given, last: content.script.scopes.Scope, scopes: Scopes) -> Option<Scopes> fails { Failure } {
+    match last {
+        .EventTarget { name, .. } => e.enter_target(given, scopes, name)?
+        .Keyword(keyword) => e.enter_link(given, scopes, .Some(keyword), last)?
+        _ => e.enter_link(given, scopes, .None, last)?
+    }
+}
+priv fn Evaluator.enter_target(mut e: Evaluator, given: Given, scopes: Scopes, name: str) -> Option<Scopes> fails { Failure } {
+    let .Some(saved) = e.saved_scope(given, name, .Context, scopes)? else { return .None }
+    let at = scopes.cursor ?? 0
+    .Some(e.copy_scope(scopes, at, saved.this, .None)?)
+}
+/// Enters a scope named by a keyword or by itself.
+priv fn Evaluator.enter_link(mut e: Evaluator, given: Given, scopes: Scopes, keyword: Option<content.script.scopes.Keyword>, parsed: content.script.scopes.Scope) -> Option<Scopes> fails { Failure } {
+    let at = scopes.cursor ?? 0
+    let .Some(graph) = e.graph else { fail e.notes.refuse(NO_GRAPH) }
+    if at >= graph.scopes.len() { fail e.notes.refuse("scope graph cursor is outside the caller graph") }
+    let link: Option<(str, Link)> = match keyword {
+        .Some(.This) => .Some(("THIS", .Itself))
+        .Some(.Root) => .Some(("ROOT", graph.scopes[at].root))
+        .Some(.From) => .Some(("FROM", graph.scopes[at].r#from))
+        .Some(.Prev) => .Some(("PREV", graph.scopes[at].prev))
+        _ => .None
+    }
+    if link is .Some(own) {
+        let to = graph.linked(at, own.1) catch { content.Refused { why } => fail e.notes.refuse(why).within("${own.0} is not known here") }
+        let this = object_scope(graph.scopes[to].this)
+        return .Some(e.copy_scope(scopes, to, this, keyword)?)
+    }
+    let found = if keyword is .Some(own) { e.enter_flat(given, .Keyword(own), scopes)? } else { e.enter_flat(given, parsed, scopes)? }
+    let .Some(this) = found else { return .None }
+    .Some(e.copy_scope(scopes, at, this, .None)?)
+}
+priv fn Evaluator.copy_scope(mut e: Evaluator, scopes: Scopes, source: u64, this: Scope, keyword: Option<content.script.scopes.Keyword>) -> Scopes fails { Failure } {
+    let .Some(caller) = scopes.cursor else { fail e.notes.refuse("scope graph cursor is missing") }
+    let graph = e.take_graph(NO_GRAPH)?
+    let fits = source < graph.scopes.len() && caller < graph.scopes.len()
+    let index: u64 = 0
+    if fits {
+        index = graph.enter(caller, source, this)
+        graph.copy_targets(source, index)
+        if keyword is .Some(.Root) | .Some(.Prev) { graph.scopes[index].r#from = graph.from_of_root(caller) }
+    }
+    e.graph = .Some(graph)
+    if !fits { fail e.notes.refuse("source scope is missing") }
+    e.event_scopes(index)?
+}
+
+/// A country's scope with nothing before it, or with `source` as its FROM.
+pub fn Evaluator.fresh_country_scope(mut e: Evaluator, country: Option<u32>, source: Option<Scopes>) -> Scopes fails { Failure } {
+    let slot = country ?? 0
+    if e.graph is .None {
+        let this = Scope.Country(slot)
+        let fresh = Scopes.of(this)
+        fresh.r#from = if source is .Some(other) { .Some(other.this) } else { .Some(this) }
+        fresh.prev = .Some(this)
+        return fresh
+    }
+    let graph = e.take_graph(NO_GRAPH)?
+    let index = try graph.add_fresh(slot, source)
+    e.graph = .Some(graph)
+    match index { .Ok(at) => e.event_scopes(at)?, .Err(refused) => fail e.notes.refuse(refused.why) }
+}
+priv fn EventScopes.add_fresh(mut graph: EventScopes, country: u32, source: Option<Scopes>) -> u64 fails { content.Refused } {
+    let fresh = EventScope.of(.Country(country))
+    if source is .Some(other) {
+        let .Some(place) = other.cursor else { fail content.Refused { why: "scorer FROM copy needs its graph cursor" } }
+        if place >= graph.scopes.len() { fail content.Refused { why: "scorer FROM scope is absent" } }
+        let copied = graph.scopes[place].clone()
+        copied.root = absolute(copied.root, place)
+        copied.r#from = absolute(copied.r#from, place)
+        copied.prev = absolute(copied.prev, place)
+        graph.scopes.push(copied)
+        let at = graph.scopes.len() - 1
+        graph.copy_targets(place, at)
+        fresh.r#from = .Scope(at)
+    }
+    graph.scopes.push(fresh)
+    graph.scopes.len() - 1
+}
+/// The same scope about something else.
+pub fn Evaluator.repoint_this(mut e: Evaluator, scopes: Scopes, this: Scope) -> Scopes fails { Failure } {
+    let .Some(at) = scopes.cursor else { return scopes.with_this(this) }
+    let graph = e.take_graph(NO_GRAPH)?
+    let fits = at < graph.scopes.len()
+    if fits { graph.scopes[at].this = scope_object(this) }
+    e.graph = .Some(graph)
+    if !fits { fail e.notes.refuse("scope cursor is absent") }
+    let own = e.event_scopes(at)?
+    own.bare = true
+    own
+}
+/// The scopes of a trigger inside, about something else.
+pub fn Evaluator.with_this(mut e: Evaluator, scopes: Scopes, this: Scope) -> Scopes fails { Failure } {
+    let .Some(at) = scopes.cursor else { return scopes.with_this(this) }
+    let own = e.copy_scope(scopes, at, this, .None)?
+    own.bare = true
+    own
+}
+/// A scope for one member of a collection. `terminal`: its links come from the scope behind ROOT.
+fn Evaluator.collection_scope(mut e: Evaluator, scopes: Scopes, this: Scope, terminal: bool) -> Scopes fails { Failure } {
+    let .Some(caller) = scopes.cursor else { fail e.notes.refuse("collection description needs its event graph") }
+    let graph = e.take_graph(NO_GRAPH)?
+    let index = try graph.add_member(caller, this, terminal)
+    e.graph = .Some(graph)
+    let at = match index { .Ok(at) => at, .Err(refused) => fail e.notes.refuse(refused.why) }
+    let own = e.event_scopes(at)?
+    own.bare = true
+    own
+}
+priv fn EventScopes.add_member(mut graph: EventScopes, caller: u64, this: Scope, terminal: bool) -> u64 fails { content.Refused } {
+    if caller >= graph.scopes.len() { fail content.Refused { why: "collection caller is absent" } }
+    let source = if terminal { graph.linked(caller, graph.scopes[caller].root)? } else { caller }
+    let fresh = EventScope.of(scope_object(this))
+    fresh.root = absolute(graph.scopes[source].root, source)
+    fresh.r#from = absolute(graph.scopes[source].r#from, source)
+    fresh.prev = .Scope(source)
+    graph.scopes.push(fresh)
+    graph.scopes.len() - 1
+}
