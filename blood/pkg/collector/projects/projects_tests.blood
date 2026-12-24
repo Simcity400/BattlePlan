@@ -167,6 +167,24 @@ test "a country that is gone takes its rows along, and a table that fails doesn'
     }
 }
 
+test "a number that has become another country's loses its rows when that country is read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        open_watches()
+        let projects = Projects.new()
+        assert hour(mut projects, world(), 25).projects is .Whole(_)
+        // The place of country 2 holds country 1, and its number leads there.
+        let joined = world()
+        joined.u64(collector.sorties.GAME + 0x8000 + 16, collector.sorties.country_at(1))
+        joined.u32(collector.sorties.GAME + 0x9000 + 8, 1)
+        assert hour(mut projects, joined, 26).projects == .Same { on: 25 }
+        collector.observe.changes.countries.PROJECTS.touch_also(1)
+        let read = hour(mut projects, joined, 27)
+        assert read.projects is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 2
+        assert projects.selection().read_owners() == [1u32, 2]
+        close_watches()
+    }
+}
+
 test "a reward or variables that can't be read are unknown, and are asked for again" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         open_watches()
