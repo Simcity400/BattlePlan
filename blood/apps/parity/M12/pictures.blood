@@ -1,0 +1,261 @@
+/// The pictures of reference/pictures.rs, drawn on the card. With `drag`, ours alone: what a frame of a drag over them takes of the memory.
+namespace parity_m12
+
+fn opened_card() -> wgpu.Card needs { All } fails { Broken } { wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
+
+fn faulted(fault: wgpu.CardFault) -> Broken { Broken { why: fault.why.clone() } }
+
+fn pictures(given: map.gui.sprites.ArtGiven, lines: Vec<str>, folder: Option<str>, drags: Option<map.base.Camera>, mut out: Vec<str>) needs { All } fails { Broken } {
+    let card = opened_card()?
+    let passes = shade.Passes.open()
+    let begins: Vec<u64> = []
+    for at in 0..lines.len() { if lines[at] == "group" { begins.push(at) } }
+    begins.push(lines.len())
+    let failed: Option<str> = .None
+    for one in 0..begins.len() - 1 {
+        let done = try group(mut card, passes, given, lines.view_of()[begins[one]..begins[one + 1]], folder, drags, mut out)
+        if done is .Err(broken) {
+            failed = .Some(broken.why.clone())
+            break
+        }
+    }
+    passes.close()
+    card.close()
+    if failed is .Some(why) { fail Broken { why } }
+}
+
+/// The pictures that share what was loaded.
+priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.ArtGiven, lines: [str], folder: Option<str>, drags: Option<map.base.Camera>, mut out: Vec<str>) needs { All } fails { Broken } {
+    let wanted = map.gui.sprites.Wanted.nothing()
+    for line in lines {
+        let words = Words.of(line)
+        if words.text() != "want" { continue }
+        let kind = words.text()
+        let _ = match kind { "s" => wanted.sprites.insert(words.name()), "f" => wanted.fonts.insert(words.name()), _ => wanted.textures.insert(words.name()) }
+    }
+    let art = lit(mut card, given, wanted)?
+    defer art.release()
+    let painter = map.gui.sprites.Painter.open(card, passes, art, .Rgba8Unorm) catch { fault => fail faulted(fault) }
+    let done = try scenes(mut card, passes, art, mut painter, lines, folder, drags, mut out)
+    painter.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// The art of a group, on the card.
+fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted) -> map.gui.sprites.Art needs { All } fails { Broken } {
+    let uploads = map.base.Uploads.new(card)
+    let made = try lit_with(card, given, wanted, mut uploads)
+    match move made {
+        .Ok(art) => {
+            uploads.send(mut card) catch { fault => fail faulted(fault) }
+            art
+        }
+        .Err(broken) => {
+            uploads.discard()
+            fail Broken { why: broken.why.clone() }
+        }
+    }
+}
+priv fn lit_with(card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, mut uploads: map.base.Uploads) -> map.gui.sprites.Art needs { All } fails { Broken } {
+    let art = map.gui.sprites.Art.begin(given)
+    put_on(mut art, card, given, wanted, mut uploads) catch {
+        content.Failure { why, .. } => {
+            art.release()
+            fail Broken { why }
+        }
+        wgpu.CardFault { why, .. } => {
+            art.release()
+            fail Broken { why }
+        }
+    }
+    art
+}
+priv fn put_on(mut art: map.gui.sprites.Art, card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, mut uploads: map.base.Uploads) needs { All } fails { content.Failure, wgpu.CardFault } {
+    art.light(card, mut uploads)?
+    let read = art.read(given, wanted, true)?
+    read.light(card, mut uploads)?
+    art.take(move read)
+}
+
+priv struct Shot { drags: Option<map.base.Camera>, name: str, size: [u32; 2], scale: f32, mode: u64, shown: [u32; 2] }
+
+priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, lines: [str], folder: Option<str>, drags: Option<map.base.Camera>, mut out: Vec<str>) needs { All } fails { Broken } {
+    let names = Names.new()
+    let layout = map.gui.files.Layout.new()
+    let shot = Shot { drags, name: "", size: [1, 1], scale: 1.0, mode: 0, shown: [1, 1] }
+    let origin: [i32; 2] = [0, 0]
+    for line in lines {
+        let words = Words.of(line)
+        let what = words.text()
+        if !(what is "" | "pixels" | "told" | "refused") { out.push(line.clone()) }
+        match what {
+            "picture" => {
+                let name = words.text()
+                let size: [u32; 2] = [words.u().to_u32(), words.u().to_u32()]
+                let scale = words.f()
+                let mode = words.u()
+                shot = Shot { drags, name, size, scale, mode, shown: [words.u().to_u32(), words.u().to_u32()] }
+                layout.clear()
+                names.paths.clear()
+                names.texts.clear()
+                painter.batch.clear()
+            }
+            "layer" => {
+                painter.batch.at_layer(words.u())
+                // For a drag every icon stands somewhere on the map.
+                if drags is .Some(camera) { painter.batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: [camera.center[0] + painter.batch.now.anchors.len().to_f32() * 3.0f32, 12.0, camera.center[1]], cutoff: 3000.0, family: .Pins })) }
+            }
+            "origin" => origin = [words.i(), words.i()]
+            "part" => {
+                part_in(mut words, art, mut names, mut layout) catch { Broken { why } => {
+                    out.push("broken ${word(std.bytes.of_str(why))}")
+                    continue
+                } }
+                map.gui.sprites.emit(layout, layout.parts[layout.parts.len() - 1], origin, art, mut painter.batch) catch { map.gui.sprites.Lacking { .. } => out.push("refused") }
+            }
+            "quad" => {
+                let picture = picture_in(mut words, art)?
+                let rect = words.four()
+                let uv = words.four()
+                let color = words.four()
+                let turned = Words { line: words.line.clone(), at: words.at }
+                let rotation: Option<f32> = .None
+                if turned.is("-") { let _ = words.next() } else { rotation = .Some(words.f()) }
+                painter.batch.at_layer(words.u())
+                painter.batch.push(map.gui.sprites.Quad { picture, rect, uv, color, rotation, shade: words.f() })
+            }
+            "present" => {
+                let from = words.u()
+                let present = map.gui.sprites.Present { pivot: words.two(), scale: words.f(), alpha: words.f(), rank: words.u().to_u32() }
+                let anchor = anchored(mut painter, from)
+                painter.batch.look_as(anchor, map.gui.sprites.Look { present, distance: 0.0, shown: true })
+            }
+            "zoom" => {
+                let from = words.u()
+                let zoom = map.gui.sprites.Zoom { pivot: words.two(), scale: words.f(), shift: words.two() }
+                for at in from..painter.batch.now.quads.len() { painter.batch.now.quads[at].zoom = .Some(zoom) }
+            }
+            "shift" => {
+                let from = words.u()
+                let step: [i32; 2] = [words.i(), words.i()]
+                let anchor = anchored(mut painter, from)
+                // Worked out where they were first, so that they are moved.
+                painter.is_layer = shot.mode != 0
+                painter.fill(card, passes, art, shot.size, shot.scale) catch { fault => fail faulted(fault) }
+                painter.batch.push_to(anchor, step)
+            }
+            "pixels" => if drags is .Some(camera) {
+                let took = dragged(mut card, passes, art, mut painter, shot, camera)?
+                out.push("took move ${took[0]} fill ${took[1]} write ${took[2]} send ${took[3]} quads ${painter.batch.now.quads.len()}")
+            } else {
+                let pixels = drawn(mut card, passes, art, mut painter, shot)?
+                // The next picture is the same one, for which nothing is worked out or sent again.
+                if drawn(mut card, passes, art, mut painter, shot)? != pixels { out.push("differs when it is drawn again") }
+                out.push("pixels ${hex_of(std.crypto.sha256(pixels))}")
+                let paths: view Vec<Vec<u8>> = names.paths
+                painter.notes({ spot => std.text.from_utf8_lossy(paths[spot.at.to_u64()]) }).for_each { why, count => out.push("told $count ${word(std.bytes.of_str(why))}") }
+                if folder is .Some(own) { std.sys.Fs.write("$own/${std.text.replace(std.text.replace(shot.name, "/", "_"), ":", "_")}.raw", pixels) catch { std.sys.IoError { .. } => fail Broken { why: "cannot write into $own" } } }
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Gives all sprites from one on an anchor of their own.
+priv fn anchored(mut painter: map.gui.sprites.Painter, from: u64) -> u32 {
+    let own = painter.batch.now.anchors.len().to_u32()
+    painter.batch.now.anchors.push(map.gui.sprites.IconAnchor { world: [own.to_f32(), 0.0, 0.0], cutoff: 3000.0, family: .Pins })
+    for at in from..painter.batch.now.quads.len() { painter.batch.now.quads[at].anchor = own }
+    own
+}
+
+priv fn drawn(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, shot: Shot) -> Vec<u8> needs { All } fails { Broken } {
+    let ring = wgpu.Ring.new()
+    let made = try drawn_with(mut card, mut ring, passes, art, mut painter, shot)
+    ring.close()
+    match move made { .Ok(pixels) => pixels, .Err(broken) => fail Broken { why: broken.why.clone() } }
+}
+
+priv fn drawn_with(mut card: wgpu.Card, mut ring: wgpu.Ring, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, shot: Shot) -> Vec<u8> needs { All } fails { Broken } {
+    painter.is_layer = shot.mode != 0
+    painter.fill(card, passes, art, shot.size, shot.scale) catch { fault => fail faulted(fault) }
+    let usage = wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC
+    let texture = card.new_texture(wgpu.TextureAsk { label: "picture", size: wgpu.Extent { width: shot.shown[0], height: shot.shown[1] }, format: .Rgba8Unorm, usage }) catch { fault => fail faulted(fault) }
+    defer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm }) catch { fault => fail faulted(fault) }
+    defer view_.release()
+    let encoder = card.encoder()
+    let pieces = Vec.new_linear<wgpu.Piece>()
+    let written = try painter.write(card, mut ring, mut pieces, mut encoder)
+    if shot.mode != 1 {
+        let pass = encoder.render("clear", [wgpu.ColorAttachment { view: view_, load: .Clear, clear: wgpu.Color { r: 0.2, g: 0.4, b: 0.6, a: 1.0 } }], .None)
+        pass.end()
+    }
+    let refused: Option<str> = .None
+    if shot.mode == 0 { painter.draw(mut encoder, view_, shot.size) } else {
+        let own = if shot.mode == 1 { try painter.draw_layer(mut encoder, view_, shot.size) } else { try painter.draw_placed(mut encoder, view_, map.gui.sprites.Placed { origin: [-13, 21], size: shot.size, clip: [5, 9, shot.size[0] - 60, shot.size[1] - 33], target: shot.shown }) }
+        if own is .Err(why) { refused = .Some(why.why.clone()) }
+    }
+    let commands = encoder.finish() catch { fault => {
+        pieces.drain_with { move piece => ring.give_back(move piece) }
+        fail faulted(fault)
+    } }
+    let work = Vec.new_linear<wgpu.CommandBuffer>()
+    work.push_linear(move commands)
+    let sent = try ring.send(mut card, mut pieces, mut work)
+    pieces.drain_with { move piece => ring.give_back(move piece) }
+    work.drain_with { move left => left.discard() }
+    if written is .Err(fault) { fail faulted(fault) }
+    if sent is .Err(fault) { fail faulted(fault) }
+    if refused is .Some(why) { fail Broken { why } }
+    card.read_texture(texture, .Rgba8Unorm, shot.shown[0], shot.shown[1]) catch { fault => fail faulted(fault) }
+}
+
+/// Ten frames of a drag over one picture. How often the last one asked for memory: to move the icons, to work the picture out, to write it, and
+/// in what the card's library does to send it.
+priv fn dragged(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, shot: Shot, placed: map.base.Camera) -> [u64; 4] needs { All } fails { Broken } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: "picture", size: wgpu.Extent { width: shot.size[0], height: shot.size[1] }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT }) catch { fault => fail faulted(fault) }
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm }) catch { fault => fail faulted(fault) }
+    let ring = wgpu.Ring.new()
+    painter.is_layer = false
+    let shifts = map.gui.sprites.Shifts.new()
+    let camera = placed
+    let took: [u64; 4] = [0, 0, 0, 0]
+    let failed: Option<str> = .None
+    for frame in 0u64..10 {
+        let pieces = Vec.new_linear<wgpu.Piece>()
+        let work = Vec.new_linear<wgpu.CommandBuffer>()
+        camera.center[0] += 0.05f32
+        let begin = std.perf.heap_allocs()
+        let moved = try shifts.move_to(mut painter.batch, map.gui.sprites.CameraMove { placed, camera, viewport: shot.size, extent: map.gui.sprites.extent_of(shot.size, shot.scale), head: map.gui.sprites.Head { hour: 0, fraction: 0.0 }, allow_zoom: false })
+        let after_move = std.perf.heap_allocs()
+        let filled = try painter.fill(card, passes, art, shot.size, shot.scale)
+        let after_fill = std.perf.heap_allocs()
+        let encoder = card.encoder()
+        let written = try painter.write(card, mut ring, mut pieces, mut encoder)
+        let after_write = std.perf.heap_allocs()
+        painter.draw(mut encoder, view_, shot.size)
+        match move (try encoder.finish()) {
+            .Ok(commands) => work.push_linear(move commands)
+            .Err(fault) => failed = .Some(fault.why.clone())
+        }
+        let sent = try ring.send(mut card, mut pieces, mut work)
+        let end = std.perf.heap_allocs()
+        took = [after_move - begin, after_fill - after_move, after_write - after_fill, end - after_write]
+        pieces.drain_with { move piece => ring.give_back(move piece) }
+        work.drain_with { move left => left.discard() }
+        match sent {
+            .Ok(own) => card.wait(own) catch { fault => failed = .Some(fault.why.clone()) }
+            .Err(fault) => failed = .Some(fault.why.clone())
+        }
+        if moved is .Err(why) { failed = .Some(why.why()) }
+        if filled is .Err(fault) { failed = .Some(fault.why.clone()) }
+        if written is .Err(fault) { failed = .Some(fault.why.clone()) }
+        if failed is .Some(_) { break }
+    }
+    ring.close()
+    view_.release()
+    texture.release()
+    if failed is .Some(why) { fail Broken { why } }
+    took
+}

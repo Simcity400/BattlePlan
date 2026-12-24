@@ -264,7 +264,7 @@ def made_up_vertices(path, count=4000):
         if not plain:
             inputs.append((chance.choice(names), chance.randint(1, 4), chance.choice("fiu")))
         stride, number = [20, 28, 24, 8][kind] + chance.choice([0, 0, 4]), chance.randint(1, 5)
-        size = stride * number + (0 if not plain or chance.random() < 0.7 else -chance.randint(1, stride))
+        size = stride * number + (0 if not plain or chance.random() < 0.7 else -4 * chance.randint(1, stride // 4))
         lines.append(f"windows|{kind}|{stride}|{number}|{chance.randbytes(size).hex()}|" + ",".join(":".join(map(str, one)) for one in inputs))
         layouts, buffers = [], []
         for slot in range(chance.randint(1, 3)):

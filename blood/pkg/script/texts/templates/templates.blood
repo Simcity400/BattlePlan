@@ -1,0 +1,247 @@
+/// The lines about a division template, a country's garrisons and an army group's headquarters, as the map's cards show them.
+namespace script.texts.templates
+
+pub const READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .DivisionTemplates, columns: "name name_key" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "country foreign_country display_name settings layout model_category model_entity excluded_variants model_unreadable" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .CountryTemplateState, columns: "selected_staff lock_all garrisons next_hq_order garrison_priority" }
+    record.derive.Reads { table: .OrdersGroupCounterInputs, columns: "hq_nearest_front template_context" }
+]
+const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
+
+priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+/// Rust's `{:?}` of a value that may be missing.
+priv fn some_or_none(text: Option<str>) -> str { if text is .Some(own) { "Some($own)" } else { "None" } }
+
+/// Lines, and what could not be said: which line, and why.
+@derive(Eq, Default)
+pub struct Rendered { pub text: str, pub refused: Vec<(str, str)> }
+priv fn Rendered.line(mut out: Rendered, label: str, value: Result<str, str>) {
+    match value {
+        .Ok(own) => out.text.push("$label: $own\n")
+        .Err(why) => out.lack(label, why)
+    }
+}
+priv fn Rendered.lack(mut out: Rendered, label: str, why: str) {
+    out.text.push("$label: Unavailable\n")
+    out.refused.push((label.clone(), why.clone()))
+}
+priv fn Rendered.spelling(mut out: Rendered, field: str, value: Result<str, str>) -> str {
+    match value {
+        .Ok(own) => own.clone()
+        .Err(why) => {
+            out.refused.push((field.clone(), why.clone()))
+            "Unavailable"
+        }
+    }
+}
+/// The line about another template.
+priv fn Rendered.template_line(mut out: Rendered, frame: record.derive.Frame, label: str, template: u64, localisation: content.texts.localisation.Localisation, objection: str -> Option<str>) {
+    if template == 0 { return out.line(label, checked(.Ok("None"), objection)) }
+    let own: Result<str, str> = match (try reference(frame, template, localisation)) { .Ok(text) => .Ok(text), .Err(why) => .Err(why.why.clone()) }
+    match checked(own, objection) {
+        .Ok(text) => out.line(label, .Ok(text))
+        .Err(why) => {
+            out.refused.push(("$label name", why))
+            out.line(label, .Ok("$template (name unavailable)"))
+        }
+    }
+}
+priv fn checked(move value: Result<str, str>, objection: str -> Option<str>) -> Result<str, str> {
+    if value is .Ok(text) && objection(text) is .Some(why) { return .Err(why) }
+    value
+}
+priv fn whole<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Vec<T> from {} fails { content.Refused } {
+    frame.check_reads(NEEDS) catch { why => fail script.texts.from_rows(why) }
+    frame.complete() catch { why => fail script.texts.from_rows(why) }
+}
+priv fn row_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, number: u64) -> Option<T> from {} fails { content.Refused } {
+    frame.check_reads(NEEDS) catch { why => fail script.texts.from_rows(why) }
+    frame.find_by(number) catch { why => fail script.texts.from_rows(why) }
+}
+priv fn reference(frame: record.derive.Frame, template: u64, localisation: content.texts.localisation.Localisation) -> str fails { content.Refused } {
+    let held: Option<record.tables.base.DivisionTemplateRow> = row_of(frame, template)?
+    if held is .None { return "$template (unresolved template)" }
+    "$template (${display_name(frame, template, localisation)?})"
+}
+
+/// The name of a template.
+pub fn display_name(frame: record.derive.Frame, template: u64, localisation: content.texts.localisation.Localisation) -> str fails { content.Refused } {
+    let held: Option<record.tables.base.DivisionTemplateRow> = row_of(frame, template)?
+    let .Some(row) = held else { fail refused("template $template dictionary missing") }
+    let shown: Option<record.tables.domains.presentation.DivisionTemplateIconRow> = row_of(frame, template)?
+    let .Some(icon) = shown else { fail refused("template $template naming operands missing") }
+    let parts = icon.display_name_inputs(frame.hour, .Some(row.clone())) catch { game.Refused { why } => fail refused(why) }
+    match script.texts.units.template_name(parts, icon.country)? {
+        .Text(name) => name
+        .Key { country, key } => {
+            let tag = country_tag(frame, country)?
+            let own = std.text.from_utf8_slice(key) catch { std.Malformed { .. } => fail refused("template name key is not UTF-8") }
+            let chosen = game.values.country_keys.chosen(tag, own, { qualified => localisation.defines(qualified) })
+            localisation.localise(chosen) catch { why => fail refused(why.why()) }
+        }
+    }
+}
+/// The tag of the country with this number, or of the one that it stands for now.
+priv fn country_tag(frame: record.derive.Frame, raw: i32) -> str fails { content.Refused } {
+    let missing = "template country $raw missing"
+    let own: Option<record.tables.domains.world.CountryRow> = row_of(frame, raw.to_u32().to_u64())?
+    let found = own
+    if found is .None {
+        if raw <= 0 { fail refused(missing) }
+        let link: Option<record.tables.domains.world.CountryLinkRow> = row_of(frame, raw.to_u64())?
+        let .Some(held) = link else { fail refused(missing) }
+        let countries: Vec<record.tables.domains.world.CountryRow> = whole(frame)?
+        for row in countries {
+            if row.canonical_slot != held.canonical_slot { continue }
+            if found is .Some(_) { fail refused("Countries duplicates canonical slot ${held.canonical_slot}") }
+            found = .Some(row.clone())
+        }
+    }
+    let .Some(country) = found else { fail refused(missing) }
+    std.text.from_utf8_slice(country.tag) catch { std.Malformed { .. } => fail refused("template country tag is not UTF-8") }
+}
+
+/// How a token of the content is written.
+priv fn definition(frame: record.derive.Frame, token: u32) -> Result<str, str> {
+    if token == 0 { return .Ok("Null definition") }
+    let found: Result<Option<record.tables.domains.politics.LexicalTokenRow>, record.Invalid> = try frame.find_available(token.to_u64())
+    match found {
+        .Err(why) => .Err(why.why.clone())
+        .Ok(.None) => .Err(if frame.is_complete(.LexicalTokens) { "definition token $token is not in lexical tokens" } else { "definition token $token is among lexical tokens' missing rows" })
+        .Ok(.Some(row)) => {
+            let name = std.text.from_utf8_slice(row.literal) catch { std.Malformed { .. } => return .Err("definition token $token is not text") }
+            if name.contains("\u{0}") { return .Err("definition token $token contains a null") }
+            .Ok(name)
+        }
+    }
+}
+/// What the recording has under this name, or why not.
+priv fn held<T: std.Clone>(value: record.rows.Recorded<Option<T>>, field: str, unreadable: str) -> Result<T, str> {
+    match value {
+        .NotRecorded => .Err("$field not recorded")
+        .Value(.None) => .Err(unreadable.clone())
+        .Value(.Some(own)) => .Ok(own.clone())
+    }
+}
+
+/// A template's settings and what it consists of. `objection` may refuse a text for the font that shows it.
+pub fn template(frame: record.derive.Frame, id: u64, localisation: content.texts.localisation.Localisation, objection: str -> Option<str>) -> Rendered fails { content.Refused } {
+    let found: Option<record.tables.domains.presentation.DivisionTemplateIconRow> = row_of(frame, id)?
+    let .Some(row) = found else { fail refused("template $id settings missing") }
+    let out = Rendered { text: "\nTemplate settings and layout\nTemplate $id\n", refused: [] }
+    let name: Result<str, str> = match (try display_name(frame, id, localisation)) { .Ok(own) => .Ok(own), .Err(why) => .Err(why.why.clone()) }
+    out.line("Name", checked(name, objection))
+    match held(row.settings, "template settings", "template settings acquisition refused") {
+        .Ok(settings) => out.settings(frame, settings, localisation, objection)
+        .Err(why) => out.lack("Template settings", why)
+    }
+    let readable = row.model_unreadable == 0
+    out.line("Excluded variants", if readable { .Ok("[${std.text.join(["$own" for own in row.excluded_variants], ", ")}]") } else { .Err("template excluded variants unreadable") })
+    out.line("Model choice", if readable { checked(text_or(row.model_entity, "template model choice is not UTF-8"), objection) } else { .Err("template model choice unreadable") })
+    out.text.push("Model category: ${some_or_none(if row.model_category is .Some(own) { .Some("$own") } else { .None })}\nComposition country: ${row.country}\nForeign country: ${row.foreign_country}\n")
+    match held(row.layout, "template layout", "template layout unreadable") {
+        .Ok(layout) => {
+            out.grid(frame, "Regiments", layout.regiments, objection)
+            out.grid(frame, "Support", layout.support, objection)
+            out.grid(frame, "Regimental support", layout.regimental_support, objection)
+        }
+        .Err(why) => out.lack("Template layout", why)
+    }
+    out
+}
+priv fn text_or(bytes: [u8], why: str) -> Result<str, str> { if (try std.text.from_utf8_slice(bytes)) is .Ok(own) { .Ok(own) } else { .Err(why.clone()) } }
+priv fn Rendered.settings(mut out: Rendered, frame: record.derive.Frame, own: record.tables.base.TemplateSettings, localisation: content.texts.localisation.Localisation, objection: str -> Option<str>) {
+    out.text.push("Priority: ${own.priority}\nHQ template: ${own.is_army_hq != 0}\nLocked: ${own.locked != 0}\nObsolete: ${own.obsolete != 0} (changed ${own.obsolete_change_date})\nForce recruitment: ${own.force_allow_recruiting != 0}\n")
+    out.text.push("New equipment: ${own.allow_new_equipment != 0}\nForeign equipment: ${own.allow_foreign_equipment != 0}\nRoster position: ${own.roster_ordinal}\n")
+    let group: Result<str, str> = .Ok("None")
+    if own.names_group is .Some(bytes) { group = if text_or(bytes, "") is .Ok(key) { .Ok("\"$key\"") } else { .Err("template naming group is not UTF-8") } }
+    out.line("Historical naming group", checked(group, objection))
+    out.template_line(frame, "Parent template", own.parent, localisation, objection)
+    out.text.push("Creator country: ${own.creator_country}\nOrigin: ${own.origin_type}\nIntelligence decoy: ${own.fake_intel != 0}\nDivision cap: ${some_or_none(if own.division_cap is .Some(cap) { .Some("$cap") } else { .None })}\nEquipment niche: ${own.equipment_niche.to_i8()}\n")
+    let roles: [(str, Option<u32>); 3] = [("Role", own.role), ("AI role", own.ai_role), ("AI fallback role", .Some(own.ai_role_fallback))]
+    for (label, role) in roles { out.line(label, checked(if role is .Some(token) { definition(frame, token) } else { .Ok("None") }, objection)) }
+    out.text.push("Cached manpower: ${own.total_manpower}\nHQ command power: ${game.values.fixed5.fixed5_to_string(own.command_power_cost, -1)}\nTraining time: ${own.training_time}\n")
+    let .Some(forbidden) = own.forbidden_equipment else { return out.lack("Forbidden equipment", "template equipment restrictions unreadable") }
+    let names: Vec<str> = []
+    for at in 0..forbidden.len() { names.push(out.spelling("Forbidden equipment $at", checked(definition(frame, forbidden[at]), objection))) }
+    out.line("Forbidden equipment", .Ok(if names.is_empty() { "None" } else { std.text.join(names, ", ") }))
+}
+priv fn Rendered.grid(mut out: Rendered, frame: record.derive.Frame, label: str, grid: record.tables.base.TemplateGrid, objection: str -> Option<str>) {
+    out.text.push("$label: ${grid.columns} columns \u{d7} ${grid.rows} rows\n")
+    if grid.cells.is_empty() { return }
+    if grid.rows == 0 { return out.lack("$label cells", "nonempty template grid has zero rows") }
+    for at in 0..grid.cells.len() {
+        let place = "(${at / grid.rows.to_u64()}, ${at % grid.rows.to_u64()})"
+        let cell = grid.cells[at]
+        let name = if cell.occupied { out.spelling("$label $place", checked(definition(frame, cell.token), objection)) } else { "Empty" }
+        out.text.push("$place: $name${if cell.local != 0 { " (country local)" } else { "" }}\n")
+    }
+}
+
+/// Which templates a country's garrisons and staffs use.
+pub fn country(frame: record.derive.Frame, links: record.derive.Links, slot: u32, localisation: content.texts.localisation.Localisation, objection: str -> Option<str>) -> Rendered fails { content.Refused } {
+    let rows: Vec<record.tables.domains.land.CountryTemplateStateRow> = whole(frame)?
+    let selected: Option<u64> = .None
+    for at in 0..rows.len() {
+        let own = links.slot(rows[at].country)
+        let canonical = own ?? { fail refused("country ${rows[at].country} has no country links row") }
+        if canonical == slot {
+            selected = .Some(at)
+            break
+        }
+    }
+    let .Some(place) = selected else { fail refused("country template configuration missing") }
+    let row = rows[place]
+    let out = Rendered { text: "\nGarrison and staff templates\n", refused: [] }
+    out.template_line(frame, "Military-staff template", row.selected_staff, localisation, objection)
+    out.text.push("All templates locked: ${row.lock_all != 0}\nNext HQ deployment order: ${row.next_hq_order}\n")
+    let priority: Result<str, str> = match held(row.garrison_priority, "garrison reinforcement priority", "garrison reinforcement priority unreadable") { .Ok(own) => .Ok("$own"), .Err(why) => .Err(why) }
+    out.line("Garrison reinforcement priority", priority)
+    let garrisons = match held(row.garrisons, "garrison templates", "garrison templates unreadable") {
+        .Ok(own) => own
+        .Err(why) => {
+            out.lack("Garrison templates", why)
+            return out
+        }
+    }
+    for own in garrisons {
+        let where_ = if own.occupied is .Some(country) {
+            if own.state is .Some(state) { "Occupied country $country, state $state" } else { "Occupied country $country" }
+        } else if own.state is .Some(state) { "State $state" } else { "Country default" }
+        if own.template is .Some(template) { out.template_line(frame, where_, template, localisation, objection) } else { out.line(where_, .Ok("Inherit")) }
+    }
+    out
+}
+
+/// How far an army group's headquarters is with its deployment.
+pub fn headquarters(frame: record.derive.Frame, group: u64, localisation: content.texts.localisation.Localisation, objection: str -> Option<str>) -> Rendered fails { content.Refused } {
+    let found: Option<record.tables.domains.presentation.OrdersGroupCounterInputRow> = row_of(frame, group)?
+    let .Some(row) = found else { fail refused("HQ group inputs missing") }
+    let context = held(row.template_context, "HQ template context", "HQ template context unreadable")
+    if context is .Ok(own) && own.target == 0 && own.deployment is .None && own.deployed == 0 && own.queued == 0 { return Rendered.default() }
+    let out = Rendered { text: "\nHQ deployment\nHQ group: $group\n", refused: [] }
+    let front: Result<str, str> = match held(row.hq_nearest_front, "HQ nearest front", "HQ nearest front unreadable") { .Ok(own) => .Ok("$own"), .Err(why) => .Err(why) }
+    out.line("Nearest front province", front)
+    let own = match move context {
+        .Ok(held) => held
+        .Err(why) => {
+            out.lack("HQ template context", why)
+            return out
+        }
+    }
+    out.template_line(frame, "HQ target template", own.target, localisation, objection)
+    out.text.push("Deployed: ${own.deployed != 0}\nQueued: ${own.queued != 0}\n")
+    if own.deployment is .Some(now) {
+        out.text.push("Deployment country: ${now.country}\nPriority: ${now.priority}\nAllow zero equipment: ${now.allow_zero != 0}\nManpower: ${now.assembled_manpower} / ${now.requested_manpower}\nOrder: ${now.order}\nRequisitioned: ${now.requisitioned != 0}\n")
+    } else { out.text.push("No deployment holder\n") }
+    for equipment in own.equipment { out.text.push("Assembled variant ${equipment.variant}: ${game.values.fixed5.fixed5_to_string(equipment.amount, -1)}\n") }
+    for at in 0..own.required.len() {
+        let name = out.spelling("HQ requirement $at", checked(definition(frame, own.required[at].token), objection))
+        out.text.push("Required $name: ${game.values.fixed5.fixed5_to_string(own.required[at].amount, -1)}\n")
+    }
+    out
+}

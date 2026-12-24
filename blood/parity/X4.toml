@@ -144,4 +144,7 @@ agreed = "the lead, 2026-12-25, 01:49: the radar shaders by name, and only at pi
 reason = """
 Pictures of four radar shaders of one mod (radar.shader, radar5/2.shader, 3.shader, 4.shader) differ on the AMD chip from one run of the Rust
 app to the next. compare.py draws them twenty times more with the Rust app and lets a pixel of ours differ only where those runs differ
-among themselves. UNSTEADY names them; every other picture has to be equal."""
+among themselves. UNSTEADY names them; every other picture has to be equal.
+The agreement speaks of four shaders; three had differed until then (radar, 3, 4), and 2 was named as the fourth when it did.
+Not in the entry and open: radar5/1.shader, which moves in the same way (18 runs of the Rust app gave 4 pictures, 16 of ours the same 4), and
+the game's own progress.shader, of which one picture differed once. compare.py says FAIL when either happens."""

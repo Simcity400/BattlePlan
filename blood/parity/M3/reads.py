@@ -15,6 +15,7 @@ CORE = "viewer-layer-core/src/"
 
 # For each layer the functions that declare its columns, and the lists of tables whose rows it reads with every column.
 LAYERS = {
+    "Viewer": ([(CORE + "vision.rs", "declare")], []),  # and TIES, which many layers of the app read each for itself
     "Political": ([(POLITICAL + "political.rs", "inputs")], []),
     "ModeFills": ([], [(POLITICAL + "mode_fills.rs", "TABLES"), ("viewer-foundation/src/perspective.rs", "VISION_TABLES"), "Campaign", "NavalSupremacy", "RelationTuples"]),
     "Vision": ([(CORE + "vision.rs", "inputs")], []),
@@ -33,7 +34,7 @@ LAYERS = {
     "Orders": ([], [("viewer-counter-products/src/map/orders.rs", "TABLES")]),
     "Buildings": ([(INFRA + "buildings.rs", "inputs")], []),
     "Naval": ([(POLITICAL + "naval/reads.rs", "declare")], []),
-    "Engagements": ([(CORE + "engagements.rs", "inputs")], [(CORE + "engagements.rs", "REBUILT_FROM")]),
+    "Engagements": ([], []),  # ENGAGEMENTS: the marks need no whole rows
     "IntelIcons": ([], [(FORCES + "intel_icons.rs", "CORE")]),
     "ResourceIcons": ([(POLITICAL + "resource_icons.rs", "inputs")], []),
     "OccupationMarks": ([(POLITICAL + "occupation_marks.rs", "inputs")], []),
@@ -130,6 +131,14 @@ def declared(path, name, columns):
                 add(columns, table, None)
 
 
+TIES = {"FactionMembers": ["faction"], "WarRelations": [], "Subjects": []}
+# What unit M4's layer reads: map/reads/engagements.blood, `HOUR_READS`.
+ENGAGEMENTS = {
+    "LandCombats": ["attackers", "defenders"], "LandCombatSides": "*", "NavalCombats": [], "NavalCombatDetails": ["sides"], "CountryLinks": ["canonical_slot"], "LocalPlayer": "*", **TIES,
+    "CountryCounterInputs": ["zero_war", "zero_subject", "forward_visibility"], "ReservedCountryNaming": ["faction", "reverse_visibility"],
+}
+
+
 def layers():
     for layer, (functions, whole) in LAYERS.items():
         columns = {}
@@ -138,6 +147,10 @@ def layers():
         for listed in whole:
             for table in [listed] if isinstance(listed, str) else constant(*listed):
                 columns[table] = "*"
+        if layer == "Viewer":
+            columns.update(TIES)
+        if layer == "Engagements":
+            columns.update(ENGAGEMENTS)
         yield layer, columns
 
 

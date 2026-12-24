@@ -1,0 +1,34 @@
+unit = "S2"
+folders = ["pkg/script/texts", "pkg/script/texts/variants", "pkg/script/texts/units", "pkg/script/texts/countries", "pkg/script/texts/templates", "pkg/script/texts/organisations", "pkg/script/texts/rules", "pkg/script/texts/sub_units"]
+compare = "python blood/apps/parity/S2/compare.py run --rust OUT/reference.exe --blood PROGRAM --work DIR"
+reference = "a checkout of the branch blood-reference (7270d3776a) into which blood/apps/parity/S1/reference.py and then blood/apps/parity/S2/reference.py lay the command `gametexts`; it calls the app's own functions for every answer. compare.py says how it is built"
+
+[[case]]
+kind = "campaign"
+inputs = "ten hours of long8 with the scripts that it holds itself, in English. Every text of the language that has a bracket (17,553), each word that the game's program answers behind 46 ways to say whom it is about, 64 numbers with their formats, and every name that scripts define behind six ways (9,372); each asked for countries, for a country that another one looks at, in an event with FROM, PREV and saved targets, in a state, for a character, a commander, a province, an organisation or a battle, for a faction, for an event with the names of its time, without a random seed, and in a script that has set variables; which of these nine depends on the hour. Texts and pictures for whoever shows them outside the game's windows. Every block of conditions of decisions, focuses, ideas and occupation laws, told in the game's words. Every country, state, faction, party, organisation, design, division template, division, task force, headquarters, flag and ruling group of the hour with its names, the provinces with victory points and a fortieth of the others, a seventh of the divisions' histories, every cost of a policy and occupation law; and 25,000 made-up numbers for the rules that need no hour"
+compares = "every text word for word, or the reason why there is none; which of both it is"
+
+[[case]]
+kind = "campaign-german"
+inputs = "the same with the German texts of the same content"
+compares = "the same; names that the recording keeps in English are refused with the reason"
+
+[[case]]
+kind = "uk, uk-russian"
+inputs = "the same with uk8, a campaign from 1939 to 1943 with a mod of its own, in English and in Russian"
+compares = "the same"
+
+[[case]]
+kind = "modded, modded-french"
+inputs = "the texts and scripts of a large mod (Workshop item 1521695605) at the ten hours of long8, in English and in French"
+compares = "the same; much of what the mod names is not in the recording, so many answers are refusals"
+
+[[case]]
+kind = "vanilla"
+inputs = "the texts and scripts of the game without mods at the ten hours of long8"
+compares = "the same"
+
+[[case]]
+kind = "fixture8, fixture6, open8"
+inputs = "one hour each of three short recordings, one of them in format 6 and one that is still being written, each read with the scripts it holds itself"
+compares = "the same"

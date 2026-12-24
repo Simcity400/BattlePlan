@@ -1,0 +1,50 @@
+/// Ways of units. The whole rules are compared with the Rust app's in apps/parity/M4.
+namespace map.reads.routes
+
+test "the picture of a unit that stands, fights or goes" {
+    let plain = StackKindInputs.plain(.Division, 0)
+    assert stack_kind(plain) == 0
+    plain.display_moving = true
+    plain.terrain_flags = 1
+    plain.direction = .Some(3)
+    assert stack_kind(plain) == 4
+    plain.direction = .Some(9)
+    assert stack_kind(plain) == 1
+    plain.naval_transfer = true
+    assert stack_kind(plain) == 20
+    assert stack_kind(StackKindInputs.plain(.Division, 2)) == map.base.DEFENDING && stack_kind(StackKindInputs.plain(.TaskForce, 1)) == map.base.ATTACKING
+    let port = StackKindInputs.plain(.TaskForce, 0)
+    port.terrain_flags = 1
+    assert stack_kind(port) == map.base.SHIP_IN_PORT
+}
+
+test "a unit in battle stands at the place of its picture" { assert stands_in_battle(.Division, 9, 0, 0) && !stands_in_battle(.RailwayGun, 9, 0, 0) && stands_in_battle(.Division, 3, 1, 1) && !stands_in_battle(.Division, 3, 1, 0) }
+
+test "a curve goes through its points and never back" {
+    let samples: Vec<Sample> = []
+    spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
+    assert samples.len() == 9 && samples[0].at == [10.0, 0.0, 0.0] && samples[4].at == [20.0, 0.0, 0.0] && samples[8].at == [30.0, 0.0, 0.0]
+    for at in 1..samples.len() { assert samples[at].arc >= samples[at - 1].arc }
+    spline([[0.0, 0.0, 0.0], [3.0, 4.0, 0.0]], 4, mut samples)
+    assert samples.len() == 2 && samples[1].arc == 5.0f32
+}
+
+test "the seam of the map is no way around the world" { assert unwrapped(100.0, [98.0, 0.0, 0.0], [1.0, 0.0, 0.0])[0] == -2.0f32 && unwrapped(100.0, [3.0, 0.0, 0.0], [99.0, 0.0, 0.0])[0] == 103.0f32 }
+
+test "between the places of two hours" {
+    let track = Track.of([Place { hour: 10, at: [98.0, 0.0, 0.0] }, Place { hour: 12, at: [2.0, 0.0, 4.0] }], 100.0)
+    assert track.moves() && track.at(Head { hour: 9, fraction: 0.0 }) == [98.0, 0.0, 0.0] && track.at(Head { hour: 11, fraction: 0.0 }) == [0.0, 0.0, 2.0] && track.at(Head { hour: 13, fraction: 0.0 }) == [2.0, 0.0, 4.0]
+    assert !Track.of([Place { hour: 1, at: [1.0, 0.0, 0.0] }], 100.0).moves()
+}
+
+test "a still picture has no unit between two places" {
+    let glides = Glides.new()
+    let frame = GlideFrame { time: 1.0, head: Head { hour: 11, fraction: 0.5 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    glides.begin(frame)
+    glides.note_place(.Division(4), Place { hour: 11, at: [0.0, 0.0, 0.0] }, 100.0)
+    assert glides.between_hours(.Division(4)) is .None
+    glides.note_place(.Division(4), Place { hour: 12, at: [4.0, 0.0, 0.0] }, 100.0)
+    assert glides.between_hours(.Division(4)) == .Some([2.0, 0.0, 0.0])
+    glides.begin(GlideFrame { still: true, ..frame })
+    assert glides.between_hours(.Division(4)) is .None && !glides.are_running()
+}

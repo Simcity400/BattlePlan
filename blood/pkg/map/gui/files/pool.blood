@@ -1,0 +1,279 @@
+/// A fixed number of windows of one kind that the icons of the map take turns in, as the game has them. An icon that finds none free asks again
+/// in the next picture, for which the pool grows.
+namespace map.gui.files
+
+/// Which icons share a pool. The game makes so many windows for each at once.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum MapIconPool { AirBase, AirMission, RocketSite, GunEmplacement, Radar, StrategicLocation, Base, Combat, CombatResults, Mission, Label, Capital, Raid, Ping, Facility, Headquarter, LandCombat, AdjacencyRule, Resource, Occupation }
+pub fn MapIconPool.name(kind: MapIconPool) -> str {
+    match kind {
+        .AirBase => "air base", .AirMission => "air mission", .RocketSite => "rocket site", .GunEmplacement => "gun emplacement", .Radar => "radar", .StrategicLocation => "strategic location", .Base => "naval base", .Combat => "naval combat"
+        .CombatResults => "naval combat results", .Mission => "naval mission", .Label => "map label", .Capital => "capital", .Raid => "raid", .Ping => "faction ping", .Facility => "facility", .Headquarter => "headquarter", .LandCombat => "land combat"
+        .AdjacencyRule => "adjacency rule", .Resource => "resource", .Occupation => "occupation"
+    }
+}
+pub fn MapIconPool.initial(kind: MapIconPool) -> u64 {
+    match kind {
+        .Label => 0xa0, .Occupation => 0x60, .Combat => 0x20
+        .AirBase | .AirMission | .Base | .Capital | .Resource => 0xc0
+        .CombatResults | .Mission | .Headquarter | .Radar | .StrategicLocation | .AdjacencyRule => 0x40
+        .Raid | .Ping | .Facility | .LandCombat | .RocketSite | .GunEmplacement => 0x80
+    }
+}
+/// The game's builds for which these numbers were looked up: version and tag.
+priv const VERIFIED_BUILDS: [(str, str); 9] = [("1.20.2.1", "0f3f"), ("1.20.2.0", "25c1"), ("1.20.1.0", "0fd1"), ("1.19.5.0", "7c6c"), ("1.19.5.0", "c184"), ("1.19.4.2", "2da5"), ("1.19.4.2", "0bdb"), ("1.19.4.1", "99a5"), ("1.19.4.1", "f584")]
+/// The number of windows if it is known for a build of the game, or why it isn't.
+pub fn MapIconPool.initial_for_build(kind: MapIconPool, build: Option<str>) -> u64 fails { Unmade } {
+    let given = build ?? ""
+    let asked: view str = game.text.trim(given)
+    if asked.is_empty() { fail Unmade { why: "${kind.name()} map icon pool initial capacity is unknown: game build is unverified" } }
+    // `Title v1.20.2.1.0f3f`, or only what stands behind the last ` v`.
+    let start: u64 = 0
+    for at in 0..asked.len() { if asked[at..].starts_with(" v") { start = at + 2 } }
+    let bare: view str = game.text.trim(asked[start..])
+    let from: u64 = if bare.starts_with("v") { 1 } else { 0 }
+    for (version, tag) in VERIFIED_BUILDS { if std.text.eq_ignore_ascii_case(bare[from..], "$version.$tag") { return kind.initial() } }
+    fail Unmade { why: "${kind.name()} map icon pool initial capacity is unknown for game build '$asked'" }
+}
+
+/// One of the pool's windows.
+@derive(Copy, Eq, Hash)
+pub struct SlotId { pub at: u32 }
+@derive(Copy)
+struct Slot { live: u32, registration: Registration }
+
+/// What becomes of an icon in this picture: it is gone, it lies outside the screen, or it lies there.
+@derive(Copy, Eq)
+pub enum Admission { Empty, Outside, Inside([i32; 2]) }
+/// An icon that has lost its window.
+pub struct Erased<K> { pub owner: K, pub slot: SlotId, pub held: Vec<Held> }
+/// What `update` has done. Its lists are kept.
+pub struct Pass<K> { pub updated: Vec<(K, SlotId)>, pub erased: Vec<Erased<K>> }
+pub fn Pass.new<K: std.Storable>() -> Pass<K> { Pass { updated: [], erased: [] } }
+
+/// An icon whose window is not all known: until it is written anew, a part of it, or for ever.
+@derive(Eq)
+pub enum Unknown { Update, Part(str), UntilRebuilt }
+struct Withheld { slot: SlotId, why: str, unknown: Vec<Unknown> }
+
+/// How many requests went ungranted, so that a picture that has to be whole is drawn again.
+pub struct Retry { pub name: str, pub requests: u64, pub rounds: u64 }
+
+pub struct Pool<K> {
+    path: str
+    prototype: Instance
+    slots: Vec<Slot>
+    /// The windows of the slots that an icon had already. The slots are given out in their order, so these are the first.
+    instances: Vec<Instance>
+    cursor: u64
+    live: Vec<(SlotId, K)>
+    owners: Map<K, SlotId>
+    /// The owners as they were when an update began.
+    before: Vec<(SlotId, K)>
+    growing: bool
+    missed: u64
+    retrying: u64
+    grown: Vec<u64>
+    withheld: Vec<Withheld>
+    registered: u64
+}
+priv const GROWTH: u64 = 16
+
+/// `first` is a window as every icon gets it: hidden, and with all set that no icon changes. `count` is `kind.initial()`. The registrations
+/// count on from `registered`, so that of several pools each window has a number of its own.
+pub fn Pool.new<K: std.Storable + Eq + Hash>(window: Window, move first: Instance, count: u64, registered: u64) -> Pool<K> {
+    let _ = first.take_held()
+    let pool = Pool { path: window.elements[0].path.clone(), prototype: first, slots: Vec.with_capacity(count), instances: [], cursor: 0, live: [], owners: Map.new(), before: [], growing: false, missed: 0, retrying: 0, grown: [], withheld: [], registered }
+    pool.add(count)
+    pool
+}
+priv fn Pool.add<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, count: u64) {
+    for _ in 0..count {
+        pool.slots.push(Slot { live: NOTHING, registration: Registration { at: pool.registered } })
+        pool.registered += 1
+    }
+}
+
+pub fn Pool.len<K: std.Storable + Eq + Hash>(pool: Pool<K>) -> u64 { pool.slots.len() }
+pub fn Pool.slot_of<K: std.Storable + Eq + Hash>(pool: Pool<K>, owner: K) -> Option<SlotId> { pool.owners.get_cloned(owner) }
+/// A window for an icon: the one it has, or the next free one. None if all are taken.
+pub fn Pool.request<K: std.Copy + std.Storable + Eq + Hash>(mut pool: Pool<K>, owner: K) -> Option<SlotId> {
+    if pool.slot_of(owner) is .Some(slot) { return .Some(slot) }
+    let count = pool.slots.len()
+    let at = pool.cursor
+    for _ in 0..count {
+        if pool.slots[at].live == NOTHING {
+            if at == pool.instances.len() { pool.instances.push(pool.prototype.clone()) }
+            pool.slots[at].live = pool.live.len().to_u32()
+            pool.cursor = if at + 1 >= count { 0 } else { at + 1 }
+            let slot = SlotId { at: at.to_u32() }
+            pool.owners.insert(owner.clone(), slot)
+            pool.live.push((slot, owner.clone()))
+            return .Some(slot)
+        }
+        at = if at + 1 < count { at + 1 } else { 0 }
+    }
+    pool.growing = true
+    pool.missed += 1
+    .None
+}
+priv fn Pool.free<K: std.Copy + std.Storable + Eq + Hash>(mut pool: Pool<K>, window: Window, slot: SlotId) -> Vec<Held> {
+    let index = slot.at.to_u64()
+    let live = std.mem.replace(mut pool.slots[index].live, NOTHING)
+    if live != NOTHING {
+        let (_, owner) = pool.live[live.to_u64()]
+        let _ = pool.owners.remove(owner)
+        let last = pool.live.len() - 1
+        // The last one takes its place.
+        if live.to_u64() < last {
+            let (moved, its) = pool.live[last]
+            pool.live[live.to_u64()] = (moved, its.clone())
+            pool.slots[moved.at.to_u64()].live = live
+        }
+        pool.live.truncate(last)
+    }
+    if index >= pool.instances.len() { return [] }
+    if pool.instances[index].drawn() { pool.instances[index].hide(window, window.root()) }
+    pool.instances[index].take_held()
+}
+/// Takes an icon's window away.
+pub fn Pool.erase<K: std.Copy + std.Storable + Eq + Hash>(mut pool: Pool<K>, window: Window, owner: K) -> Vec<Held> { if pool.slot_of(owner) is .Some(slot) { pool.free(window, slot) } else { [] } }
+
+/// Asks for every icon that has a window where it lies now, moves the windows there and shows them, and takes them from those that are gone.
+pub fn Pool.update<K: std.Copy + std.Storable + Eq + Hash>(mut pool: Pool<K>, window: Window, mut pass: Pass<K>, where_: (K, Instance) -> Admission) {
+    pass.updated.clear()
+    pass.erased.clear()
+    pool.before.clear()
+    for (slot, owner) in pool.live { pool.before.push((slot, owner.clone())) }
+    for index in 0..pool.before.len() {
+        let (slot, held) = pool.before[index]
+        let owner = held.clone()
+        let at = slot.at.to_u64()
+        match where_(owner, pool.instances[at]) {
+            .Empty | .Outside => {
+                // As in the game, the last of the living takes the place of the one that goes, also in the list that is walked through.
+                let live = pool.live.len()
+                if pool.slots[at].live != NOTHING {
+                    let (last, its) = pool.before[live - 1]
+                    pool.before[pool.slots[at].live.to_u64()] = (last, its.clone())
+                }
+                pass.erased.push(Erased { owner, slot, held: pool.free(window, slot) })
+            }
+            .Inside(point) => {
+                if pool.instances[at].position() != point { pool.instances[at].set_position(window, window.root(), point) }
+                if !pool.instances[at].drawn() { pool.instances[at].gui_show(window, window.root()) }
+                pass.updated.push((owner, slot))
+            }
+        }
+    }
+}
+
+/// The window of a slot, once an icon had it.
+pub fn Pool.instance<K: std.Storable + Eq + Hash>(pool: Pool<K>, slot: SlotId) -> Option<view Instance> from { pool } { pool.instances.get_view(slot.at.to_u64()) }
+/// Writes to the window of a slot that an icon has now. Answers whether one has.
+pub fn Pool.with<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, slot: SlotId, change: (mut Instance) -> ()) -> bool {
+    let at = slot.at.to_u64()
+    if at >= pool.slots.len() || pool.slots[at].live == NOTHING { return false }
+    change(mut pool.instances[at])
+    true
+}
+/// The icons that have windows, in the order in which they are drawn.
+pub fn Pool.live<K: std.Storable + Eq + Hash>(pool: Pool<K>) -> [(SlotId, K)] from { pool } { pool.live }
+/// Whether the window of a slot is shown.
+pub fn Pool.is_visible<K: std.Storable + Eq + Hash>(pool: Pool<K>, slot: SlotId) -> bool { pool.instance(slot) is .Some(own) && own.drawn() }
+
+priv fn Pool.grow<K: std.Storable + Eq + Hash>(mut pool: Pool<K>) -> bool {
+    pool.retrying = std.mem.replace(mut pool.missed, 0)
+    if !std.mem.replace(mut pool.growing, false) { return false }
+    let built = std.num.max(GROWTH, pool.retrying)
+    pool.add(built)
+    pool.grown.push(built)
+    true
+}
+/// Lets the clocks of all windows run, those no icon has among them.
+pub fn Pool.tick<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, tick: Tick, mut walk: Walk) needs { sys.maths.C, sys.maths.C64 } {
+    let _ = pool.grow()
+    for own in mut pool.instances { own.tick_clocks(given, window, tick) }
+    for at in 0..pool.instances.len() { pool.instances[pool.instances.len() - 1 - at].tick_transitions(window) }
+    for own in mut pool.instances { own.tick_draws(given, window, mut walk) }
+}
+/// The same for some windows, sorted by their slots. Those that the pool grows by are put behind them.
+pub fn Pool.tick_slots<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, tick: Tick, mut slots: Vec<SlotId>, mut walk: Walk) needs { sys.maths.C, sys.maths.C64 } {
+    let from = pool.slots.len()
+    if pool.grow() { for at in from..pool.slots.len() { slots.push(SlotId { at: at.to_u32() }) } }
+    for slot in slots { if slot.at.to_u64() < pool.instances.len() { pool.instances[slot.at.to_u64()].tick_clocks(given, window, tick) } }
+    for at in 0..slots.len() { pool.tick_transitions_of(window, slots[slots.len() - 1 - at]) }
+    for slot in slots { if slot.at.to_u64() < pool.instances.len() { pool.instances[slot.at.to_u64()].tick_draws(given, window, mut walk) } }
+}
+/// Where several pools move their windows in one order, each window is moved by itself between `tick_clocks_all` and `tick_draws_all`.
+pub fn Pool.tick_clocks_all<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, tick: Tick) {
+    let _ = pool.grow()
+    for own in mut pool.instances { own.tick_clocks(given, window, tick) }
+}
+pub fn Pool.tick_transitions_of<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, window: Window, slot: SlotId) needs { sys.maths.C, sys.maths.C64 } {
+    if slot.at.to_u64() < pool.instances.len() { pool.instances[slot.at.to_u64()].tick_transitions(window) }
+}
+pub fn Pool.tick_draws_all<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, mut walk: Walk) { for own in mut pool.instances { own.tick_draws(given, window, mut walk) } }
+/// Each window's place in the order of movements.
+pub fn Pool.registration<K: std.Storable + Eq + Hash>(pool: Pool<K>, slot: SlotId) -> Registration { pool.slots[slot.at.to_u64()].registration }
+
+/// Lays the window of a slot out, unless its last layout still holds. Answers whether it was laid anew.
+pub fn Pool.lay<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, slot: SlotId, for_: LayFor, mut walk: Walk) -> bool needs { sys.maths.C } {
+    slot.at.to_u64() < pool.instances.len() && pool.instances[slot.at.to_u64()].lay(given, window, for_, mut walk)
+}
+
+/// The slots whose windows change by themselves, in their order.
+pub fn Pool.active_slots<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, window: Window, mut out: Vec<SlotId>) {
+    for at in 0..pool.instances.len() {
+        pool.instances[at].know_active(window)
+        if pool.instances[at].active(window) { out.push(SlotId { at: at.to_u32() }) }
+    }
+}
+pub fn Pool.active<K: std.Storable + Eq + Hash>(pool: Pool<K>, window: Window) -> bool {
+    if pool.growing { return true }
+    for own in pool.instances { if own.active(window) { return true } }
+    false
+}
+/// Whether the next tick changes something.
+pub fn Pool.tick_due<K: std.Storable + Eq + Hash>(pool: Pool<K>, window: Window) -> bool {
+    if pool.growing { return true }
+    for own in pool.instances { if !own.idle(window) { return true } }
+    false
+}
+pub fn Pool.requests_pending<K: std.Storable + Eq + Hash>(pool: Pool<K>) -> bool { pool.growing || pool.missed > 0 }
+pub fn Pool.retry<K: std.Storable + Eq + Hash>(pool: Pool<K>) -> Option<Retry> { if pool.retrying != 0 || pool.missed != 0 { .Some(Retry { name: pool.path.clone(), requests: std.num.max(pool.retrying, pool.missed), rounds: 1 }) } else { .None } }
+/// Tells each time that the pool has grown.
+pub fn Pool.take_diagnostics<K: std.Storable + Eq + Hash>(mut pool: Pool<K>) -> Vec<Diagnostic> {
+    let path = pool.path.clone()
+    [Diagnostic { path: path.clone(), kind: .PoolGrowth, detail: "the pool of $path was exhausted and grew by $built windows on a worker task, whose completion frame the recording does not hold: taken as the next frame" } for built in std.mem.replace(mut pool.grown, [])]
+}
+
+/// The icon of a slot is not drawn, because something of it is not known.
+pub fn Pool.refuse<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, slot: SlotId, move unknown: Unknown, move why: str) {
+    for own in mut pool.withheld {
+        if own.slot != slot { continue }
+        own.why = why
+        if !own.unknown.contains(unknown) { own.unknown.push(unknown) }
+        return
+    }
+    pool.withheld.push(Withheld { slot, why, unknown: [unknown] })
+}
+/// A part is known now.
+pub fn Pool.known<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, slot: SlotId, part: str) { pool.settle(slot, { own => own is .Part(name) && name == part }) }
+/// The icon was written anew: all of it, or only a part.
+pub fn Pool.rewrote<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, slot: SlotId, part: Option<str>) { pool.settle(slot, { own => own is .Update || own is .Part(name) && part is .Some(only) && only == name }) }
+priv fn Pool.settle<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, slot: SlotId, is_settled: (Unknown) -> bool) {
+    if pool.withheld.is_empty() { return }
+    for own in mut pool.withheld {
+        if own.slot != slot { continue }
+        let kept: Vec<Unknown> = []
+        for held in std.mem.replace(mut own.unknown, []) { if !is_settled(held) { kept.push(held.clone()) } }
+        own.unknown = kept
+    }
+    pool.withheld.retain({ own => !own.unknown.is_empty() })
+}
+/// Why the icon of a slot is not drawn.
+pub fn Pool.withheld<K: std.Storable + Eq + Hash>(pool: Pool<K>, slot: SlotId) -> Option<view str> from { pool } {
+    for at in 0..pool.withheld.len() { if pool.withheld[at].slot == slot { return .Some(pool.withheld[at].why) } }
+    .None
+}

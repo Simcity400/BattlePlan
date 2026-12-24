@@ -185,5 +185,15 @@ pub struct Screen {
     pub rate: f64
 }
 
+/// How often the screen that the window is on shows a picture, a second: what a map's or a page's beat follows (`map.view.Refresh.screen`).
+/// `screens` is the list of the last `Told.Screens`. None when the system names no screen, or 0 or 1 for it, which on Windows means that it does
+/// not say.
+pub fn Shape.rate(shape: Shape, screens: [Screen]) -> Option<f64> {
+    let .Some(at) = shape.screen else { return .None }
+    if at.to_u64() >= screens.len() { return .None }
+    let rate = screens[at.to_u64()].rate
+    if rate.is_finite() && rate > 1.0 { .Some(rate) } else { .None }
+}
+
 /// Why the desktop cannot be used.
 pub struct Failed { pub why: str }

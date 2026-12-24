@@ -1,7 +1,7 @@
 /// What the rows say about countries.
 namespace script.triggers
 
-fn World.faction(world: World, mut notes: Notes, slot: u32) -> Option<u64> fails { Failure } {
+pub fn World.faction(world: World, mut notes: Notes, slot: u32) -> Option<u64> fails { Failure } {
     if slot == 0 {
         world.whole(mut notes, .ReservedCountryNaming)?
         if world.rows.reserved_country_naming.len() != 1 { fail notes.refuse("reserved country naming does not hold one reserved country") }
@@ -23,7 +23,7 @@ fn World.same_faction(world: World, mut notes: Notes, a: u32, b: u32) -> bool fa
     let second = world.faction(mut notes, b)?
     first is .Some(own) && second == .Some(own)
 }
-fn World.at_war(world: World, mut notes: Notes, a: u32, b: u32) -> bool fails { Failure } {
+pub fn World.at_war(world: World, mut notes: Notes, a: u32, b: u32) -> bool fails { Failure } {
     world.whole(mut notes, .WarRelations)?
     let found: Option<()> = if world.fights(a, b) || world.fights(b, a) { .Some(()) } else { .None }
     world.found_in(mut notes, .WarRelations, found)? is .Some(_)
@@ -34,7 +34,7 @@ priv fn World.fights(world: World, first: u32, second: u32) -> bool {
     for one in world.numbers_of(first) { for other in world.numbers_of(second) { if at_key(rows, pair(one, other)) is .Some(at) && content.tables.ongoing(rows[at].start_hour, rows[at].end_hour, world.hour()) { return true } } }
     false
 }
-fn World.overlord(world: World, mut notes: Notes, subject: u32) -> Option<u32> fails { Failure } {
+pub fn World.overlord(world: World, mut notes: Notes, subject: u32) -> Option<u32> fails { Failure } {
     world.whole(mut notes, .Subjects)?
     let numbers = world.numbers_of(subject)
     let found: Option<u32> = .None

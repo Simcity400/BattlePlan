@@ -225,7 +225,8 @@ priv fn ask_alone(given: script.triggers.Given, texts: content.texts.localisatio
 }
 priv fn lines(given: script.triggers.Given, mut e: script.triggers.Evaluator, texts: content.texts.localisation.Localisation, own: Asking, scopes: script.triggers.Scopes, what: str, mut said: str) {
     let host = Made {}
-    let told = if own.question is .Some(question) { e.ask_lines(given, question, mut host, texts, scopes, 0, 1) } else { e.describe_lines(given, own.items, mut host, texts, scopes, 0, 1) }
+    let nothing: u64 = 0
+    let told = if own.question is .Some(question) { e.ask_lines(given, question, host, mut nothing, texts, scopes, 0, 1) } else { e.describe_lines(given, own.items, host, mut nothing, texts, scopes, 0, 1) }
     for line in told {
         match line.text { .Ok(text) => said.push("  $what${line.key}: ${game.text.quoted(text)}\n"), .Err(why) => said.push("  $what${line.key} refused: $why\n") }
     }
@@ -293,20 +294,20 @@ fn sixteen(value: u64) -> str { std.text.fmt_hex_u64(value, 16) }
 @derive(Copy)
 struct Made {}
 priv const NO_TEXT: str = "no scripted text here"
-impl script.triggers.Host for Made {
-    fn country_name(mut _host: Self, country: u32) -> str fails { content.Refused } { if country % 7 == 3 { fail content.Refused { why: "country $country has no name" } } else { "C$country" } }
-    fn country_tag(mut _host: Self, country: u32) -> str fails { content.Refused } { "T$country" }
-    fn state_name(mut _host: Self, state: u32) -> str fails { content.Refused } { if state % 7 == 3 { fail content.Refused { why: "state $state has no name" } } else { "S$state" } }
-    fn marked_name(mut _host: Self, _country: u32) -> str fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
-    fn viewing_tag(mut _host: Self) -> str fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
-    fn expand(mut _host: Self, mut e: script.triggers.Evaluator, given: script.triggers.Given, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+impl script.triggers.Host<u64> for Made {
+    fn country_name(_host: Self, mut _s: u64, country: u32) -> str fails { content.Refused } { if country % 7 == 3 { fail content.Refused { why: "country $country has no name" } } else { "C$country" } }
+    fn country_tag(_host: Self, mut _s: u64, country: u32) -> str fails { content.Refused } { "T$country" }
+    fn state_name(_host: Self, mut _s: u64, state: u32) -> str fails { content.Refused } { if state % 7 == 3 { fail content.Refused { why: "state $state has no name" } } else { "S$state" } }
+    fn marked_name(_host: Self, mut _s: u64, _country: u32) -> str fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
+    fn viewing_tag(_host: Self, mut _s: u64) -> str fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
+    fn expand(_host: Self, mut _s: u64, mut e: script.triggers.Evaluator, given: script.triggers.Given, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
         // Inside an event the Rust app fills texts in with the scripts' texts, which its host does not have here.
         if scopes.cursor is .Some(_) { fail content.Refused { why: NO_TEXT } }
         "$text<${e.describe(given, scopes.this)}>"
     }
-    fn terrain_name(mut _host: Self, _operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
-    fn project_name(mut _host: Self, name: str, country: u32) -> str fails { content.Refused } { "P$name/$country" }
-    fn tactic_name(mut _host: Self, stored: [u8]) -> Vec<u8> fails { content.Refused } {
+    fn terrain_name(_host: Self, mut _s: u64, _operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
+    fn project_name(_host: Self, mut _s: u64, name: str, country: u32) -> str fails { content.Refused } { "P$name/$country" }
+    fn tactic_name(_host: Self, mut _s: u64, stored: [u8]) -> Vec<u8> fails { content.Refused } {
         let own = stored.to_vec()
         own.push_str("_made")
         own

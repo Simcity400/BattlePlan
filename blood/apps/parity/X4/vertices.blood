@@ -41,9 +41,13 @@ priv fn windows(words: Vec<str>) -> str fails { shade.ShaderFault } {
         let parts = one.split(":")
         inputs.push(shade.VertexInput { location: inputs.len().to_u32(), semantic: parts[0].clone(), components: number(parts[1]).to_u32(), kind: if parts[2] == "f" { .Real } else if parts[2] == "i" { .Signed } else { .Unsigned } })
     }
-    let out: Vec<u8> = []
-    shade.Packing.of(declaration, inputs)?.put(bytes_of(words[4]), number(words[2]), number(words[3]), mut out)?
-    hex_of(out)
+    let out: Vec<u32> = []
+    let bytes = bytes_of(words[4])
+    let given = [std.bytes.load_u32_le(bytes, at * 4) for at in 0..bytes.len() / 4]
+    shade.Packing.of(declaration, inputs)?.put(given, number(words[2]) / 4, number(words[3]), .None, mut out)?
+    let packed: Vec<u8> = []
+    for word in out { packed.push_u32_le(word) }
+    hex_of(packed)
 }
 
 /// `streams|VERTICES|INSTANCES|(v or i)STRIDE:FORMAT@OFFSET@LOCATION,..;..|SLOT[:SIZE:OFFSET:BYTES:FROM-TO,..];..`

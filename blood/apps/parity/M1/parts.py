@@ -10,6 +10,7 @@ PARTS = [
  ("Trees", "map.ground.Trees", "M5", False, "trees", "Trees and where they stand."),
  ("Snow", "map.ground.Snow", "M5", True, "snow", "Where snow and mud may lie."),
  ("Weather", "map.ground.Weather", "M5", False, "weather effects", "Rain, storms and the regions they fall on."),
+ ("UnitRules", "map.reads.UnitRules", "M4", True, "rules of sight and units", "What decides how far a country sees, and the numbers behind counters and movement."),
  ("Fills", "map.modes.Fills", "M6", True, "map modes", "How the colours of countries and map modes are laid over the ground."),
  ("Borders", "map.lines.Borders", "M7", True, "borders", "The strips of all borders and straits."),
  ("Rivers", "map.lines.Rivers", "M7", True, "rivers", "The rivers."),

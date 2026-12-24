@@ -1,0 +1,216 @@
+/// Fills in the texts that the Rust side wrote down, at the same hours and for the same countries, states and events, and writes the same lines.
+namespace parity_s2
+
+struct Asked { game: str, user: str, cache: str, recording: str, hours: str, rust: str, out: str, language: str, pack: str, groups: str, only: Vec<str> }
+
+/// RUST is the folder with the answers of the Rust side: its texts, the language of the recording and the made-up numbers are read there,
+/// never an answer. PACK holds the scripts that the recording was made with; `-` takes the installed ones. LANGUAGE `-`: the recording's.
+/// usage: GAME USER CACHE RECORDING HOURS RUST OUT LANGUAGE PACK GROUPS [ONLY,..]
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 10 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE RECORDING HOURS RUST OUT LANGUAGE PACK GROUPS [ONLY,..]")
+        return 2
+    }
+    let only: Vec<str> = if args.get_cloned(10) is .Some(list) { list.split(",") } else { [] }
+    let asked = Asked { game: args[0].clone(), user: args[1].clone(), cache: args[2].clone(), recording: args[3].clone(), hours: args[4].clone(), rust: args[5].clone(), out: args[6].clone(), language: args[7].clone(), pack: args[8].clone(), groups: args[9].clone(), only }
+    let told = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native, sys.process.Native } { try answer(asked) }
+    match told {
+        .Ok(_) => 0
+        .Err(failed) => {
+            std.sys.Stdio.eprintln(failed.why)
+            1
+        }
+    }
+}
+struct Failed { why: str }
+
+priv fn answer(asked: Asked) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let installed = exe.tables.Tables.from_game(asked.game) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot read $path" } }
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try installed.tables.auxiliary.get_view()) {
+        .Ok(own) => match (try own.rules.get_view()) { .Ok(list) => .Ok(list.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
+        .Err(withheld) => .Err(content.Refused { why: "$withheld" })
+    }
+    let numeric: Result<exe.numeric.Tables, content.Refused> = match (try installed.tables.numeric.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
+    let mount = mounted(asked) catch { failure => fail Failed { why: failure.why.clone() } }
+    mount.words = content.script.Vocabulary.of(installed.tables)
+    let told = try answers(asked, mount.layers(), rules, numeric)
+    let _ = mount.close()
+    told?
+}
+
+/// The game with the mods of the user folder, or the scripts that the recording holds.
+priv fn mounted(asked: Asked) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    if asked.pack == "-" {
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone(), dlc_order: .None })?
+        return mount
+    }
+    let length = (std.sys.Fs.read(asked.pack) catch { _ => fail content.Failure.invalid("no ${asked.pack}") }).len()
+    let pack = content.layers.Pack.open(.At { path: asked.pack.clone(), offset: 0 }, length)?
+    let nothing = content.layers.Roster { dlc: [], mods: [] }
+    let loaded = content.layers.Loaded { unproven: nothing.clone(), absent: nothing.clone(), order: nothing.clone(), shadowed: nothing.clone() }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "", declared_version: "", hash: layer.hash }) }
+    }
+    content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone() })?
+}
+
+/// Everything that is read once.
+struct Read {
+    facts: script.triggers.Facts
+    content: script.texts.Content
+    localisation: content.texts.localisation.Localisation
+    stored: content.texts.localisation.Localisation
+    key_names: content.script.key_names.KeyNames
+    /// The language of the recording.
+    recorded: str
+    defines: content.defines_values.Defines
+    beside: Beside
+    texts: Vec<Vec<Named>>
+    blocks: Vec<Block>
+}
+/// What is read for the names, each part with the reason when it could not be read.
+struct Beside {
+    units: Result<script.texts.sub_units.Content, str>
+    keys: Result<std.BTreeSet<str>, str>
+    traits: Result<content.military.mio_traits.Catalog, str>
+    organisations: Result<content.military.industrial_organisations.Database, str>
+    laws: Result<content.politics.occupation_laws.Laws, str>
+    names: Option<content.texts.division_names.Database>
+}
+fn Beside.lists(beside: Beside) -> Option<view content.texts.division_names.Database> from { beside } { if beside.names is .Some(own) { .Some(own) } else { .None } }
+
+priv fn told_result<T: std.Clone>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) } }
+
+priv fn read_all(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, numeric: Result<exe.numeric.Tables, content.Refused>) -> Read needs { content.Reading, lua.Native, std.sys.Stdio } fails { content.Failure } {
+    let recorded = std.sys.Fs.read_text("${asked.rust}/language.txt") catch { _ => fail content.Failure.invalid("no ${asked.rust}/language.txt") }
+    let language = if asked.language == "-" { recorded.clone() } else { asked.language.clone() }
+    let defines = content.defines.read(layers)?
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone()))?
+    let provinces = content.map.load_definitions(layers)?
+    let (states, _) = content.map.states.read(layers, defines, provinces, products.names)?
+    let facts = script.triggers.Facts.read(layers, script.triggers.ReadBefore { defines: .Some(defines), names: .Some(products), states: .Some(states) }, rules)?
+    let own = script.texts.Content.read(layers, script.texts.ReadBefore { defines, names: products.names, states: .Some(states) }, recorded, numeric, rules)?
+    let localisation = content.texts.localisation.read(layers, language)?
+    // What triggers read of the texts is in the language of the recording.
+    let stored = content.texts.localisation.read(layers, recorded)?
+    let names: Result<(content.texts.division_names.Database, Vec<content.parser.Diagnostic>), content.Failure> = try content.texts.division_names.read(layers, products.names)
+    let beside = Beside {
+        units: told_result(try script.texts.sub_units.Content.read(layers, products.equipment))
+        keys: told_result(try script.texts.sub_units.unit_keys(layers))
+        traits: told_result(try content.military.mio_traits.read(layers, products.names))
+        organisations: told_result(try content.military.industrial_organisations.read(layers, products.names))
+        laws: told_result(try content.politics.occupation_laws.read(layers, products.names))
+        names: match move names { .Ok(both) => .Some(both.0), .Err(_) => .None }
+    }
+    let bytes = std.sys.Fs.read("${asked.rust}/texts.bin") catch { _ => fail content.Failure.invalid("no ${asked.rust}/texts.bin") }
+    let (texts, blocks) = written(bytes)
+    Read { facts, content: own, localisation, stored, key_names: products.names.clone(), recorded, defines, beside, texts, blocks }
+}
+
+priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, numeric: Result<exe.numeric.Tables, content.Refused>) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let read = read_all(asked, layers, rules, numeric) catch { failure => fail Failed { why: failure.why.clone() } }
+    std.sys.Stdio.eprintln("the content is read")
+    std.sys.Fs.make_dir_all(asked.out) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot make $path" } }
+    if asked.groups.contains("v") {
+        let made = std.sys.Fs.read_text("${asked.rust}/vectors.txt") catch { _ => fail Failed { why: "no ${asked.rust}/vectors.txt" } }
+        std.sys.Fs.write("${asked.out}/vectors.txt", std.bytes.of_str(vectors_told(read, made))) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
+    }
+    let hours = std.sys.Fs.read_text(asked.hours) catch { _ => fail Failed { why: "the hours can't be read" } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(asked.recording, mut unpacker) catch { refused => fail Failed { why: refused.text() } }
+    defer recording.close()
+    let histories = record.hour.Histories.of(recording, mut unpacker)
+    let kept = record.hour.Kept.nothing()
+    if asked.groups.contains("$$") {
+        costs_told(asked, read, layers, recording, kept, histories, (rules.clone(), numeric.clone()))?
+        return
+    }
+    let done: std.BTreeSet<i32> = std.BTreeSet.new()
+    let reads = reads_of_names()
+    for line in hours.split("\n") {
+        let parts = line.split(" ")
+        if parts.len() != 2 { continue }
+        let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
+        if !done.insert(at.hour) { continue }
+        let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
+        world.learn(layers)
+        let names = script.texts.Names.read(layers, read.key_names, read.content, world)
+        let (frame, _) = record.derive.read_frame(recording, kept, reads, at)
+        let own_texts: Vec<OfHour> = if asked.groups.contains("y") { asked_of(std.sys.Fs.read_text("${asked.rust}/asked-${at.hour}.tsv") catch { _ => fail Failed { why: "no texts of hour ${at.hour}" } }) } else { [] }
+        let text = hour_told(asked, read, world, names, frame, layers.words(), own_texts)
+        std.sys.Fs.write("${asked.out}/${at.hour}.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
+        std.sys.Stdio.eprintln("hour ${at.hour}")
+    }
+}
+/// The first hour whose values the run read, on a line that asks it for this hour.
+fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i32 {
+    for branch in histories.branches([]) {
+        let line = histories.line(branch.id, []) catch { record.hour.NoLine { .. } => continue }
+        if line.stretch_at(at.hour) is .Some(place) && line.stretches[place].run == at.run { return line.stretches[place].read_from }
+    }
+    at.hour
+}
+
+/// What the questions of an hour are asked with.
+@derive(Copy)
+struct Ask { texts: script.texts.Texts, read: view Read, hour: view Hour, only: [str] }
+fn wanted(only: [str], id: str) -> bool { only.len() == 0 || std.slice.any(only, { own => own == id }) }
+/// One line for each thing that was asked: how it ended, and its words as one number, or in full when only some are asked.
+fn line(only: [str], id: str, marks: str, name: str, said: str) -> str {
+    let ends = if marks.is_empty() { "-" } else { marks.clone() }
+    if only.len() > 0 { "$id $ends $name\n$said\n" } else { "$id $ends ${std.text.fmt_hex_u64(hash(said), 16)}\n" }
+}
+fn told(mut said: str, answer: Result<str, content.Refused>) -> str {
+    match answer {
+        .Ok(words) => {
+            said.push("  S ${game.text.quoted(words)}\n")
+            "S"
+        }
+        .Err(refusal) => {
+            said.push("  R ${game.text.quoted(refusal.why)}\n")
+            "R"
+        }
+    }
+}
+@overflow(wrap)
+priv fn hash(words: str) -> u64 {
+    let held: u64 = 0xcbf2_9ce4_8422_2325
+    let bytes: [u8] = words
+    for byte in bytes { held = (held ^ byte.to_u64()) * 0x100_0000_01b3 }
+    held
+}
+
+/// A part of what an hour is asked.
+priv enum Part { Texts { group: u64, first: u64, last: u64 }, Names, Outside, Conditions { first: u64, last: u64 }, OfHour { first: u64, last: u64 }, Laws }
+priv fn hour_told(asked: Asked, read: Read, world: script.triggers.World, names: script.texts.Names, frame: record.derive.Frame, words: content.script.Vocabulary, own_texts: [OfHour]) -> str needs { std.tasks.Tasks } {
+    let code = script.triggers.Code.new(.Caller)
+    let given = script.triggers.Given { world, facts: read.facts, words, battle: .None, code, texts: .Some(read.stored) }
+    let hour = Hour.of(world)
+    let own = script.texts.Texts { given, content: read.content, names, key_names: read.key_names, localisation: read.localisation, country: 0, viewer: .None }
+    let ask = Ask { texts: own, read, hour, only: asked.only }
+    let parts: Vec<Part> = []
+    for group in 0..3u64 { if asked.groups.contains(GROUPS[group]) { for (first, last) in cut(read.texts[group].len()) { parts.push(.Texts { group, first, last }) } } }
+    if asked.groups.contains("n") { parts.push(.Names) }
+    if asked.groups.contains("o") { parts.push(.Outside) }
+    if asked.groups.contains("c") { for (first, last) in cut(read.blocks.len()) { parts.push(.Conditions { first, last }) } }
+    if asked.groups.contains("y") {
+        for (first, last) in cut(own_texts.len()) { parts.push(.OfHour { first, last }) }
+        parts.push(.Laws)
+    }
+    let told = std.tasks.par_map(parts) { part =>
+        match part {
+            .Texts { group, first, last } => texts_told(ask, group, first, last)
+            .Names => names_told(ask, frame)
+            .Outside => outside_told(ask)
+            .Conditions { first, last } => conditions_told(ask, first, last)
+            .OfHour { first, last } => of_hour_told(ask, own_texts, first, last)
+            .Laws => laws_told(ask)
+        }
+    }
+    std.text.join(told, "")
+}
+priv fn cut(count: u64) -> Vec<(u64, u64)> { [(at * 256, std.num.min(at * 256 + 256, count)) for at in 0..(count + 255) / 256] }

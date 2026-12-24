@@ -91,8 +91,9 @@ fn map.layers.run.Layer.steps(layer: map.layers.run.Layer, options: map.layers.r
         .Trains => [Step.Rails, Step.Trains]
         .Names => [Step.Letters]
         .Sounds => [Step.Sounds]
+        .Vision => [Step.UnitRules]
         // They work for others, or lay colours over the ground.
-        .Viewer | .Political | .ModeFills | .Vision | .Intel | .Snow | .Naval | .Engagements | .Relations => []
+        .Viewer | .Political | .ModeFills | .Intel | .Snow | .Naval | .Engagements | .Relations => []
     }
 }
 

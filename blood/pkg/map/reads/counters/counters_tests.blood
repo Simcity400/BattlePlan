@@ -1,0 +1,107 @@
+/// Signs and bars of counters. The whole rules are compared with the Rust app's in apps/parity/M4.
+namespace map.reads.counters
+
+fn standing() -> Moving { Moving { path_total: 0, combat_count: 0, target: 0, retreat: false, strategic_redeployment: false, naval_transfer: false, strategic_action: .None } }
+
+test "the sign of a division, and what is asked for it" {
+    let still = standing()
+    assert (try division_action(still, .None, .None, true, { => .Err(.Hostility) })) == .Ok(1)
+    let fighting = standing()
+    fighting.combat_count = 1
+    assert (try division_action(fighting, .Some(true), .None, true, { => .Err(.Hostility) })) == .Ok(5) && (try division_action(fighting, .None, .None, true, { => .Ok(true) })) == .Err(.Attackers)
+    let going = standing()
+    going.path_total = 2
+    assert (try division_action(going, .None, .None, true, { => .Ok(false) })) == .Ok(4) && (try division_action(going, .None, .None, true, { => .Ok(true) })) == .Ok(5) && (try division_action(going, .None, .None, true, { => .Err(.Wars) })) == .Err(.Wars)
+    going.naval_transfer = true
+    assert (try division_action(going, .None, .Some(true), true, { => .Err(.Wars) })) == .Ok(9) && (try division_action(going, .None, .Some(false), true, { => .Ok(true) })) == .Ok(8) && (try division_action(going, .None, .None, true, { => .Ok(true) })) == .Err(.TransferInBattle)
+    let by_rail = standing()
+    by_rail.path_total = 1
+    by_rail.strategic_redeployment = true
+    assert (try division_action(by_rail, .None, .None, true, { => .Ok(true) })) == .Err(.StrategicNotRecorded)
+    by_rail.strategic_action = .Some(.Available(game.values.strategic_action.StrategicRedeploymentInputs { country_modifier: 0, state_modifier: .None, friendly_state_modifier: .None }))
+    assert (try division_action(by_rail, .None, .None, true, { => .Ok(true) })) == .Ok(6) && (try division_action(by_rail, .None, .None, false, { => .Ok(true) })) == .Err(.StrategicLayout)
+}
+
+test "a stack whose members do different things has the sign for nothing" {
+    let same = StackAction.of(.Ok(4))
+    same.add(.Ok(4))
+    assert (try same.result()) == .Ok(4)
+    same.add(.Ok(5))
+    same.add(.Err(.Wars))
+    assert (try same.result()) == .Ok(0)
+    let unknown = StackAction.of(.Ok(4))
+    unknown.add(.Err(.Wars))
+    assert (try unknown.result()) == .Err(.Wars)
+    // Whatever the unknown one does by rail, the other one does not.
+    let railed = StackAction.of(.Ok(4))
+    railed.add(.Err(.RailModifiers))
+    assert (try railed.result()) == .Ok(0)
+    let both = StackAction.of(.Ok(6))
+    both.add(.Err(.RailModifiers))
+    assert (try both.result()) == .Err(.RailModifiers)
+}
+
+test "whether the owner is on a side, with a country that nobody knows" {
+    assert is_among([5, 7], 7, true, { raw => if raw == 7 { .Some(1) } else { .None } }) is .None
+    assert is_among([5, 7], 7, false, { raw => if raw == 7 { .Some(1) } else { .None } }) == .Some(true)
+    assert is_among([8], 7, true, { _ => .Some(3) }) == .Some(true) && is_among([0], 7, true, { _ => .None }) == .Some(false)
+    assert attacks_in_battles([1, 2], true, 2, { battle => .Some(battle == 9) }) == .Some(false) && attacks_in_battles([1, 2], true, 3, { _ => .Some(false) }) is .None
+}
+
+test "the end of a way" {
+    assert (try is_destination_enemy([3, 4], 2, .Some(1), { province => .Some(province) }, { controller, _ => .Ok(controller == 4) })) == .Ok(true)
+    assert (try is_destination_enemy([3], 2, .Some(1), { _ => .Some(2) }, { _, _ => .Ok(true) })) == .Err(.Hostility)
+    assert (try is_destination_enemy([3], 1, .None, { _ => .Some(2) }, { _, _ => .Ok(true) })) == .Err(.Owner) && (try is_destination_enemy([], 0, .None, { _ => .None }, { _, _ => .Ok(true) })) == .Ok(false)
+}
+
+test "supply signs of a stack" {
+    let limits = SupplyThresholds { very_low: 10_000, low: 50_000, show: 90_000 }
+    assert supply_frame_for(.Exact(5_000), limits) == .Frame(2) && supply_frame_for(.Exact(95_000), limits) == .Hidden && supply_frame_for(.Interval([40_000, 60_000]), limits) == .Uncertain && supply_frame_for(.Missing, limits) == .Uncertain
+    let (hungry, sailing) = (Member.plain(), Member.plain())
+    hungry.supply_ratio = .Exact(20_000)
+    sailing.naval_transfer = .Some(true)
+    assert stack_supply_frame([hungry, sailing], limits) == .Frame(1) && stack_supply_frame([sailing], limits) == .Hidden
+    let lost = Member.plain()
+    lost.grouped = true
+    lost.own = true
+    lost.has_order = .Some(false)
+    assert glyphs([lost], .None).no_orders == .Some(true)
+    lost.has_order = .None
+    assert glyphs([lost], .None).no_orders is .None && glyphs([lost], .None).invalid_orders == .Some(false)
+}
+
+test "bars" {
+    assert share_left(50, 200) == 25_000 && share_left(50, 0) == 50_000 && share_left(std.i64.MAX, 5) == 100_000
+    assert bar_pixels(1.0, 40.0) == 41.0f32 && bar_pixels(0.0, 40.0) == 2.0f32
+    let (strength, organisation) = (StrengthSum.default(), OrganisationSum.default())
+    assert strength.ratio() == 0 && organisation.ratio() == 0
+    strength.add(50, 100)
+    strength.add(100, 300)
+    organisation.add(1, 2)
+    organisation.add(1, 1)
+    assert strength.ratio() == 37_500 && organisation.ratio() == 75_000
+}
+
+test "a guess of ships is the same for the same force" {
+    let defines = CountDefines { low_percent: 50, low_ships: 5, low_capitals: 2, medium_percent: 20, medium_ships: 2, medium_capitals: 1, port_detail: .Some([0, 10, 20, 30, 40]) }
+    assert shown_count(12, 7 << 32, 50, false, 20, defines).text() == "?" && shown_count(12, 7 << 32, 250, false, 20, defines).text() == "12"
+    let (low, high) = count_range(12, 50, 5, 7)
+    assert low <= 12 && high >= 12 && low < high && count_range(12, 50, 5, 7) == (low, high) && count_range(9, 0, 0, 7) == (9, 9)
+    assert defines.port_detail_level(25) == .Some(2) && defines.port_detail_level(-1) == .Some(0)
+}
+
+test "the aircraft of several forces in one port" {
+    // The game shows planes in port only when neither an air base nor a rocket site was found empty, and a port without rockets counts as one
+    // that has them empty. Nothing is known when one force is not.
+    assert carrier_icon(2) is .Some(full) && !full.rockets && full.frame == 1 && carrier_icon(0) is .None
+    let own = port_carrier([1u32 << 1, 1u32 << 2])
+    assert own.icons.len() == 1 && own.icons[0].frame == 0 && !own.may_have_none && port_carrier([1u32 << 4, 1u32 << 2]).icons[0].frame == 1
+    assert port_carrier([NO_SIGN]).may_have_none && port_carrier([NO_SIGN, 0]).icons.is_empty() && counter_carrier([1u32 << 1, 1u32 << 4]) == 1u32 << 4 && counter_carrier([1, 0]) == 0
+}
+
+test "a railway gun without a railway" {
+    let gun = GunInputs { path: 0, combat_count: 0, reference_entry_count: 1, attacking: 0, target: 0, retreat: 0, strategic_redeployment: 0, naval_transfer: 0, transfer_action_status: 0, exiled: 0, railway_building_level: .None }
+    assert gun.stacking_sign() == 12 && gun.is_misplaced(true, .None) == .Some(true) && gun.is_misplaced(false, .None) == .Some(false)
+    gun.railway_building_level = .Some(2)
+    assert gun.is_misplaced(true, .None) is .None && gun.is_misplaced(true, .Some(RailStatus { neighbours: 1, cooldown_ticks: 0 })) == .Some(false) && gun.is_misplaced(true, .Some(RailStatus { neighbours: 0, cooldown_ticks: 0 })) == .Some(true)
+}

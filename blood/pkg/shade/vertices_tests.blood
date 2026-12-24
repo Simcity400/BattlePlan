@@ -3,26 +3,25 @@ namespace shade
 
 priv fn input(semantic: str, components: u32, kind: NumberKind) -> VertexInput { VertexInput { location: 0, semantic: semantic.clone(), components, kind } }
 
-priv fn words_in(bytes: Vec<u8>) -> Vec<u32> { [std.bytes.load_u32_le(bytes, at * 4) for at in 0..bytes.len() / 4] }
-
 test "a window's vertex goes into the inputs in their order, with what it lacks" {
-    let vertex: Vec<u8> = []
-    for value in [1.0f32, 2.0, 3.0, 4.0, 5.0] { vertex.push_u32_le(value.to_bits()) }
-    // Blue, green, red, opacity.
-    for byte in [255u8, 51, 0, 255, 0, 0, 0, 0] { vertex.push(byte) }
-    let out: Vec<u8> = []
-    Packing.of(.Text, [input("TEXCOORD0", 2, .Real), input("Position", 4, .Real), input("COLOR", 3, .Real)])?.put(vertex, 28, 1, mut out)?
-    assert words_in(out) == [(4.0f32).to_bits(), (5.0f32).to_bits(), (1.0f32).to_bits(), (2.0f32).to_bits(), (3.0f32).to_bits(), (1.0f32).to_bits(), 0, (0.2f32).to_bits(), (1.0f32).to_bits()]
+    let vertex: Vec<u32> = []
+    for value in [1.0f32, 2.0, 3.0, 4.0, 5.0] { vertex.push(value.to_bits()) }
+    // Opacity, red, green, blue.
+    vertex.push(0xff00_33ff)
+    vertex.push(0)
+    let out: Vec<u32> = []
+    Packing.of(.Text, [input("TEXCOORD0", 2, .Real), input("Position", 4, .Real), input("COLOR", 3, .Real)])?.put(vertex, 7, 1, .Some(9), mut out)?
+    assert out == [(4.0f32).to_bits(), (5.0f32).to_bits(), (1.0f32).to_bits(), (2.0f32).to_bits(), (3.0f32).to_bits(), (1.0f32).to_bits(), 0, (0.2f32).to_bits(), (1.0f32).to_bits(), 9]
     let packing = Packing.of(.Sprite, [input("POSITION", 3, .Real)])?
-    assert (try packing.put(vertex, 28, 2, mut out)) is .Err(fault) && fault.why.contains("at vertex 1 reads beyond supplied buffer (28 bytes)")
+    assert (try packing.put(vertex, 7, 2, .None, mut out)) is .Err(fault) && fault.why.contains("at vertex 1 reads beyond supplied buffer (28 bytes)")
     assert (try Packing.of(.Sprite, [input("COLOR", 4, .Real)])) is .Err(_) && (try Packing.of(.Text, [input("POSITION", 3, .Signed)])) is .Err(_)
 }
 
 test "a line's whole numbers stay whole for a stage that takes them so" {
-    let out: Vec<u8> = []
-    let vertex = [0xffu8, 0xff, 2, 0, 3, 0, 4, 0]
-    Packing.of(.LineChart, [input("POSITION", 2, .Signed), input("POSITION", 1, .Real)])?.put(vertex, 8, 1, mut out)?
-    assert words_in(out) == [0xffff_ffffu32, 2, (-1.0f32).to_bits()]
+    let out: Vec<u32> = []
+    let vertex = [0x0002_ffffu32, 0x0004_0003]
+    Packing.of(.LineChart, [input("POSITION", 2, .Signed), input("POSITION", 1, .Real)])?.put(vertex, 2, 1, .None, mut out)?
+    assert out == [0xffff_ffffu32, 2, (-1.0f32).to_bits()]
 }
 
 /// Moves one vertex out of a large buffer. A copy of the buffer would be one more, however large it is.
