@@ -83,6 +83,37 @@ priv fn places(run: record.file.Run) -> Vec<u64> {
 }
 
 test "a sweep and a read of a single hour say the same, whichever part of the tables is damaged" {
+    // While a recording grows its sections lean on earlier ones, so damage goes on to the end. Laid anew, each stands alone.
+    for name in ["following", "rewritten"] {
+        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            let whole = parted(on, 211, mut unpacker)?
+            assert whole.0 == 0 && whole.1 > 50 && whole.2 > 0
+            let hidden: u64 = 0
+            let damaged = places(on.runs[0])
+            assert damaged.len() >= 8
+            for place in damaged {
+                let bytes = file.clone()
+                bytes[place] = bytes[place] ^ 1
+                write_over(bytes)?
+                let found = parted(on, 613, mut unpacker)?
+                assert found.0 == 0
+                if found.3 > whole.3 || found.2 * whole.1 > whole.2 * found.1 { hidden += 1 }
+            }
+            // Nearly every one of them hides some hours; the rest are parts whose hours another table's gap hides already.
+            assert hidden * 10 > damaged.len() * 8
+            write_over(file)?
+            assert parted(on, 211, mut unpacker)? == whole
+        }
+    }
+}
+
+test "of a part that breaks off in the middle nothing is kept, and everything of the parts before it" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         std.sys.Fs.write("r", file)?
@@ -90,23 +121,35 @@ test "a sweep and a read of a single hour say the same, whichever part of the ta
         defer unpacker.close()
         let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
         defer on.close()
-        let whole = parted(on, 211, mut unpacker)?
-        assert whole.0 == 0 && whole.1 > 50 && whole.2 > 0
-        let hidden: u64 = 0
-        let damaged = places(on.runs[0])
-        assert damaged.len() > 20
-        for place in damaged {
-            let bytes = file.clone()
-            bytes[place] = bytes[place] ^ 1
-            write_over(bytes)?
-            let found = parted(on, 613, mut unpacker)?
-            assert found.0 == 0
-            if found.3 > whole.3 || found.2 * whole.1 > whole.2 * found.1 { hidden += 1 }
+        let run = on.runs[0].directory
+        let .Some(table) = run.table(.Recorded(STOCK.table)) else { assert false; return }
+        let tried: u64 = 0
+        for column in table.columns {
+            if column.kind != .Number || column.field == .Read { continue }
+            let list = on.container.epochs_of_year(column, run.first, 0, mut unpacker)?
+            let extents: Vec<record.file.Extent> = []
+            for entry in list.entries { for part in list.parts_of(entry) { extents.push(part.section.extent) } }
+            let offsets: Vec<u64> = [extent.offset for extent in extents]
+            offsets.sort()
+            offsets.dedup()
+            for at in 0..list.entries.len() {
+                let entry = list.entries[at]
+                let parts = list.parts_of(entry)
+                if parts.len() < 2 || parts[1].changes < 4 || parts[1].section.slot is .Some(_) { continue }
+                let sections = on.container.sections(extents.clone(), mut unpacker)
+                let good = hear(sections, column.kind, list, std.u32.MAX.to_u64(), record.file.Plane.with_capacity(.Number, 0))?
+                let .Some(place) = offsets.find_index({ offset => offset == parts[1].section.extent.offset }) else { assert false; return }
+                let raw = sections.replace(place, []) ?? []
+                let _ = sections.replace(place, raw.slice(0, raw.len() - 1))
+                let broken = hear(sections, column.kind, list, std.u32.MAX.to_u64(), record.file.Plane.with_capacity(.Number, 0))?
+                let after = parts[1].after
+                assert broken.spans[at].1 == after
+                assert [change.number for change in broken.changes.list if change.hour <= after] == [change.number for change in good.changes.list if change.hour <= after]
+                assert !broken.changes.list.any({ change => change.hour > after && change.hour < entry.last })
+                tried += 1
+            }
         }
-        // Nearly every one of them hides some hours; the rest are parts whose hours another table's gap hides already.
-        assert hidden * 10 > damaged.len() * 8
-        write_over(file)?
-        assert parted(on, 211, mut unpacker)? == whole
+        assert tried > 3
     }
 }
 
