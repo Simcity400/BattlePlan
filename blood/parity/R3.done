@@ -3,6 +3,7 @@ commit     b858ee2f80 on blood/R3, with t3/rewrite-repo-in-blood-1 at Z6 and B2 
 reference  19f46a0997, answers of the exporter c485a2bd52; lines.rs, following.rs and saving.rs were built from the same commit
 compiler   the pin of blood/toolchain/pin.toml. Our patched one of 2026-12-24, 03:41 accepts pkg/record, parity_r3 and
            battleplan_cli at this commit, and 22 of the 53 tests pass in its interpreter; the other 31 it did not run
+           The Windows programs that were compared were built on Boat
 reader     nobody yet
 
 COMPARED
