@@ -2,7 +2,7 @@ use crate::{cases::new_store, form::{DEFINE, END, HOUR, Held, In, Out, RESUME, R
 use recorder_derive_framework::framework::{Definitions, Writers, definitions::Definition};
 use replay_columnar::{manifest::Status, store::{Store, StringSource, Value}, unit::Discard};
 use replay_data::rows::TableId;
-use std::{collections::HashMap, fmt::Write as _, io};
+use std::{collections::{BTreeMap, HashMap}, fmt::Write as _, io};
 
 struct Texts(HashMap<u32, Vec<u8>>);
 
@@ -137,6 +137,47 @@ fn told(store: &Store, table: TableId, hour: i32, whole: bool, show: bool, out: 
     out.push_str(&lines);
 }
 
+fn written(store: &Store, table: TableId, column: usize, value: Value<'_>) -> String {
+    let name = table.field_name(column).unwrap();
+    let cell = match Held::of(value, store) {
+        Held::Unrecorded => "?".to_owned(),
+        Held::Missing => "-".to_owned(),
+        Held::Number(bits) => (bits as i64).to_string(),
+        Held::Text(text) => format!("\"{}\"", String::from_utf8_lossy(&text)),
+        Held::List(bytes) => format!("[{}]", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(" ")),
+    };
+    format!(" {name}={cell}")
+}
+
+fn told_in_words(store: &Store, table: TableId, hour: i32, out: &mut String) {
+    let view = store.view(table.index());
+    let log = &store.log().tables[table.index()];
+    let columns = view.kinds().len();
+    writeln!(out, "{hour} {table:?} {}", status(store, table)).unwrap();
+    let mut new: Vec<(u128, u32)> = if log.whole || view.is_log() { view.rows().collect() } else { log.inserted.clone() }.into_iter().map(|slot| (view.key(slot).unwrap(), slot)).collect();
+    new.sort_unstable();
+    for (key, slot) in new {
+        writeln!(out, "  + {key:x}{}", (0..columns).map(|column| written(store, table, column, view.value(column, slot))).collect::<String>()).unwrap();
+    }
+    let mut changed: BTreeMap<u128, String> = BTreeMap::new();
+    for (column, slots) in log.written_columns().filter(|_| !log.whole) {
+        for &slot in slots {
+            *changed.entry(view.key(slot).unwrap()).or_default() += &written(store, table, usize::from(column), view.value(usize::from(column), slot));
+        }
+    }
+    for (key, cells) in changed {
+        writeln!(out, "  ~ {key:x}{cells}").unwrap();
+    }
+    let mut gone: Vec<u128> = log.deleted.iter().map(|&(_, key)| key).collect();
+    gone.sort_unstable();
+    for key in gone {
+        writeln!(out, "  - {key:x}").unwrap();
+    }
+    for run in &log.forgotten {
+        writeln!(out, "  x {} {}", run.start, run.end).unwrap();
+    }
+}
+
 fn resumed(store: &Store, texts: &mut HashMap<u32, Vec<u8>>) -> Store {
     let mut named = |id: u32| {
         if let Some(text) = store.strings().get(id) {
@@ -164,7 +205,7 @@ fn resumed(store: &Store, texts: &mut HashMap<u32, Vec<u8>>) -> Store {
     new
 }
 
-pub fn write(case: &str, path: &str, show: Option<&str>, times: Option<&str>, known: Option<Definitions>) -> io::Result<()> {
+pub fn write(case: &str, path: &str, show: Option<&str>, times: Option<&str>, words: bool, known: Option<Definitions>) -> io::Result<()> {
     let show = show.map(|asked| {
         let words: Vec<&str> = asked.split(':').collect();
         Show { table: TableId::ALL.into_iter().find(|table| format!("{table:?}") == words[0]), from: words[1].parse().unwrap(), to: words[2].parse().unwrap() }
@@ -231,6 +272,13 @@ pub fn write(case: &str, path: &str, show: Option<&str>, times: Option<&str>, kn
                     let log = &store.log().tables[table.index()];
                     let view = store.view(table.index());
                     let stands = format!("{} {:?}", status(&store, table), view.sampled_at().map(|sampled| hour - sampled));
+                    if words {
+                        if log.present || last.get(&table) != Some(&status(&store, table)) {
+                            told_in_words(&store, table, hour, &mut out);
+                        }
+                        last.insert(table, status(&store, table));
+                        continue;
+                    }
                     if log.present || last.get(&table) != Some(&stands) {
                         told(&store, table, hour, false, shown, &mut out);
                     }
@@ -239,7 +287,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>, times: Option<&str>, kn
                         told(&store, table, hour, true, shown, &mut out);
                     }
                 }
-                if hours % 100 == 0 || show.as_ref().is_some_and(|show| show.table.is_none() && show.from <= hour && hour <= show.to) {
+                if !words && hours % 100 == 0 || show.as_ref().is_some_and(|show| show.table.is_none() && show.from <= hour && hour <= show.to) {
                     saved(&writers, hour, &mut out)?;
                 }
                 store.end_hour(&mut Discard)?;
@@ -247,8 +295,12 @@ pub fn write(case: &str, path: &str, show: Option<&str>, times: Option<&str>, kn
             HOUR => {}
             RESUME if !failed => {
                 let bytes = writers.save()?;
-                saved(&writers, store.hour(), &mut out)?;
-                damaged(&|| make(packed), &bytes, store.hour(), &mut out);
+                if words {
+                    writeln!(out, "{} saved {} {:016x}", store.hour(), bytes.len(), Out(bytes.clone()).digest()).unwrap();
+                } else {
+                    saved(&writers, store.hour(), &mut out)?;
+                    damaged(&|| make(packed), &bytes, store.hour(), &mut out);
+                }
                 let hour = store.hour();
                 store.thaw_all();
                 store = resumed(&store, &mut texts);

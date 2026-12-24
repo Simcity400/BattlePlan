@@ -10,10 +10,10 @@ pub struct Rows {
     fault: Option<str>
     /// A rule of its tables that the writer broke: its work ends for the rest of the run.
     refused: Option<str>
-    /// The kinds of the columns of each lent table, then of each log.
-    kinds: Vec<Vec<record.rows.Kind>>
+    /// The cells of the row that is given, and the numbers of its texts. Every row uses the same room.
     cells: record.rows.Cells
     stood: Vec<Stood>
+    texts: Vec<u32>
 }
 
 /// How one of the writer's own tables stood before the hour.
@@ -49,8 +49,8 @@ struct Names {
 fn Names.new() -> Names { Names { ids: Map.new(), next: FIRST_NAME, fresh: [] } }
 
 fn Names.id(mut names: Names, text: [u8]) -> u32 fails { record.Invalid } {
+    if names.ids.index_of_slice_opt(text) is .Some(at) { return names.ids.values_view()[at] }
     let key = text.to_vec()
-    if names.ids.lookup(key) is .Some(id) { return id }
     let id = names.next
     if id == std.u32.MAX { fail record.Invalid { why: "Derived strings pass the last string id" } }
     names.next = id + 1
@@ -73,9 +73,7 @@ fn Names.forget(mut names: Names) {
 }
 
 fn Rows.new(move lent: Vec<record.columnar.store.Lent>, move logs: Vec<Appends>, move names: Names, move stood: Vec<Stood>) -> Rows {
-    let kinds = [one.kinds() for one in lent]
-    for log in logs { kinds.push(log.rows.kinds()) }
-    Rows { lent, logs, names, statuses: [], fault: .None, refused: .None, kinds, cells: record.rows.Cells.new(), stood }
+    Rows { lent, logs, names, statuses: [], fault: .None, refused: .None, cells: record.rows.Cells.new(), texts: [], stood }
 }
 
 priv fn Rows.has_failed(out: Rows) -> bool { out.fault.is_some() || out.refused.is_some() }
@@ -141,41 +139,43 @@ pub fn Rows.put<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, r
 
 /// The same for a row of which the columns of `lacking` are not known, though its type can't say so.
 pub fn Rows.put_lacking<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T, lacking: u64) {
-    let cells = std.mem.replace(mut out.cells, record.rows.Cells.new())
-    let texts = out.take_row(table, row, mut cells)
+    let (cells, texts) = out.take_row(table, row)
     if lacking != 0 { for column in 0..cells.len() { if lacking >> column & 1 == 1 { cells.states[column] = .Unrecorded } } }
     let values = values_of(cells, texts)
     out.set(table, record.rows.Row.key(row), values)
     out.cells = move cells
+    out.texts = move texts
 }
 
 /// Appends a row to a log.
 pub fn Rows.append<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) {
-    let cells = std.mem.replace(mut out.cells, record.rows.Cells.new())
-    let texts = out.take_row(table, row, mut cells)
+    let (cells, texts) = out.take_row(table, row)
     let values = values_of(cells, texts)
     out.append_row(table, record.rows.Row.key(row), values)
     out.cells = move cells
+    out.texts = move texts
 }
 
 /// What stands for a column that holds no text.
 priv const NUMBER: u32 = 0xffff_ffff
 priv const LIST: u32 = 0xffff_fffe
 
-/// Takes the cells of a row and gives its texts their numbers: for each column the number, `NUMBER` or `LIST`.
-priv fn Rows.take_row<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T, mut cells: record.rows.Cells) -> Vec<u32> {
+/// Takes the cells of a row and gives its texts their numbers: for each column the number, `NUMBER` or `LIST`. There are none
+/// when the row is not of the table.
+priv fn Rows.take_row<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) -> (record.rows.Cells, Vec<u32>) {
+    let (cells, texts) = (std.mem.replace(mut out.cells, record.rows.Cells.new()), std.mem.replace(mut out.texts, []))
     cells.clear()
-    record.rows.put_row_cells(row, record.rows.all_columns<T>(), mut cells) catch { record.Invalid { why } => { if out.fault.is_none() { out.fault = .Some(why) } } }
-    let texts: Vec<u32> = Vec.with_capacity(cells.len())
-    let place = if out.lent_at(table) is .Some(at) { at } else if out.log_at(table) is .Some(at) { out.lent.len() + at } else { NONE }
-    if place == NONE || cells.len() != out.kinds[place].len() { return texts }
+    texts.clear()
+    record.rows.put_row_cells(row, EVERY_COLUMN, mut cells) catch { record.Invalid { why } => { if out.fault.is_none() { out.fault = .Some(why) } } }
+    let (lent, log) = (out.lent_at(table), out.log_at(table))
     for column in 0..cells.len() {
-        let kind = out.kinds[place][column]
+        let kind: record.rows.Kind = .U8
+        if lent is .Some(at) && cells.len() == out.lent[at].rows().columns.len() { kind = out.lent[at].rows().columns[column].kind } else if log is .Some(at) && cells.len() == out.logs[at].rows.columns.len() { kind = out.logs[at].rows.columns[column].kind } else { break }
         let number = if kind.is_number() { NUMBER } else { LIST }
         if kind == .Bytes && cells.states[column] == .Value && out.text(cells.bytes(column)) is .Text(id) { number = id }
         texts.push(number)
     }
-    texts
+    (cells, texts)
 }
 
 /// The cells as the store takes them. There are none when the row is not of the table.

@@ -1,0 +1,183 @@
+/// RGBA to the luma and chroma that VP8 packs, as libwebp's `picture_csp_enc.c` rounds it.
+namespace codec.webp
+
+/// Chroma is averaged in linear light: `kGammaToLinearTab`, (v / 255) ^ 0.8 * 4095.
+priv const LINEAR: [u32; 256] = [
+    0, 49, 85, 117, 147, 176, 204, 231, 257, 282, 307, 331, 355, 379, 402, 425, 447, 469, 491, 513, 534, 556, 577, 598, 618, 639, 659, 679, 699, 719, 739, 759,
+    778, 798, 817, 836, 855, 874, 893, 912, 930, 949, 967, 986, 1004, 1022, 1040, 1059, 1077, 1094, 1112, 1130, 1148, 1165, 1183, 1200, 1218, 1235, 1252, 1270, 1287, 1304, 1321, 1338,
+    1355, 1372, 1389, 1406, 1422, 1439, 1456, 1472, 1489, 1505, 1522, 1538, 1555, 1571, 1587, 1604, 1620, 1636, 1652, 1668, 1684, 1700, 1716, 1732, 1748, 1764, 1780, 1796, 1812, 1827, 1843, 1859,
+    1874, 1890, 1905, 1921, 1937, 1952, 1967, 1983, 1998, 2014, 2029, 2044, 2059, 2075, 2090, 2105, 2120, 2135, 2151, 2166, 2181, 2196, 2211, 2226, 2241, 2256, 2270, 2285, 2300, 2315, 2330, 2345,
+    2359, 2374, 2389, 2403, 2418, 2433, 2447, 2462, 2477, 2491, 2506, 2520, 2535, 2549, 2564, 2578, 2592, 2607, 2621, 2636, 2650, 2664, 2679, 2693, 2707, 2721, 2736, 2750, 2764, 2778, 2792, 2806,
+    2820, 2835, 2849, 2863, 2877, 2891, 2905, 2919, 2933, 2947, 2961, 2975, 2988, 3002, 3016, 3030, 3044, 3058, 3072, 3085, 3099, 3113, 3127, 3140, 3154, 3168, 3182, 3195, 3209, 3222, 3236, 3250,
+    3263, 3277, 3291, 3304, 3318, 3331, 3345, 3358, 3372, 3385, 3399, 3412, 3426, 3439, 3452, 3466, 3479, 3493, 3506, 3519, 3533, 3546, 3559, 3573, 3586, 3599, 3612, 3626, 3639, 3652, 3665, 3678,
+    3692, 3705, 3718, 3731, 3744, 3757, 3771, 3784, 3797, 3810, 3823, 3836, 3849, 3862, 3875, 3888, 3901, 3914, 3927, 3940, 3953, 3966, 3979, 3992, 4005, 4018, 4031, 4044, 4056, 4069, 4082, 4095
+]
+
+/// The way back, `kLinearToGammaTab`: 255 * (128 v / 4095) ^ 1.25. libwebp draws straight lines between these 33 values.
+priv const GAMMA: [i32; 33] = [0, 3, 8, 13, 19, 25, 31, 38, 45, 52, 60, 67, 75, 83, 91, 99, 107, 116, 124, 133, 142, 151, 160, 169, 178, 187, 197, 206, 216, 226, 235, 245, 255]
+
+/// Those lines, for `gamma_of`: how steep each is, and where it would begin, with the rounding in it.
+priv const SLOPE: [i32; 32] = slopes()
+priv const START: [i32; 32] = starts()
+
+priv fn slopes() -> [i32; 32] {
+    let out: [i32; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = GAMMA[i + 1] - GAMMA[i] }
+    out
+}
+
+priv fn starts() -> [i32; 32] {
+    let out: [i32; 32] = [0; 32]
+    for i in 0..32u64 { out[i] = 512 * (GAMMA[i] - i.to_i32() * (GAMMA[i + 1] - GAMMA[i])) + 64 }
+    out
+}
+
+/// `LinearToGamma`: the sum of four linear values, at most 16,380, to four times a colour.
+@inline(always) @overflow(wrap)
+priv fn gamma_of(sum: u32) -> u32 {
+    let i = (sum >> 9 & 31).to_u64()
+    ((START[i] + SLOPE[i] * sum.to_i32()) >> 7).to_u32()
+}
+
+@inline(always) @overflow(wrap)
+priv fn luma_of(rgba: u32) -> u8 { ((16_839 * (rgba & 255) + 33_059 * (rgba >> 8 & 255) + 6_420 * (rgba >> 16 & 255) + 1_081_344) >> 16).to_u8() }
+
+/// What one colour adds to U (in the low half) and V. The bias makes both sums positive, so that the low half never borrows from the
+/// high one.
+priv const RED: u64 = 28_800u64 * 0x1_0000_0000 - 9_719
+priv const GREEN: u64 = 0xffff_a1cc_0000_0000 - 19_081
+priv const BLUE: u64 = 0xffff_edb4_0000_0000 + 28_800
+priv const BIAS: u64 = 33_685_504u64 * 0x1_0000_0001
+
+/// U in the low byte and V in the second, of four times red, green and blue. Both stay within 16 to 240, so nothing is clipped.
+@inline(always) @overflow(wrap)
+priv fn chroma_of(red: u32, green: u32, blue: u32) -> u32 {
+    let both = red.to_u64() * RED + green.to_u64() * GREEN + blue.to_u64() * BLUE + BIAS
+    ((both >> 18) & 0xff).to_u32() | ((both >> 42) & 0xff00).to_u32()
+}
+
+/// U and V of a place of one colour.
+@overflow(wrap)
+priv fn chroma_alone(rgba: u32) -> u32 { chroma_of(gamma_of(4 * linear(rgba)), gamma_of(4 * linear(rgba >> 8)), gamma_of(4 * linear(rgba >> 16))) }
+
+@inline(always)
+priv fn linear(colour: u32) -> u32 { LINEAR[(colour & 255).to_u64()] }
+
+/// U and V of two by two pixels that aren't equally opaque: what shows more counts more (`AccumulateRGBA`).
+@overflow(wrap)
+priv fn chroma_weighed(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let alphas = (a >> 24) + (b >> 24) + (c >> 24) + (d >> 24)
+    let of: [u32; 3] = [0; 3]
+    for k in 0..3u64 {
+        let shift = (k * 8).to_u32()
+        let (e, f, g, h) = (linear(a >> shift), linear(b >> shift), linear(c >> shift), linear(d >> shift))
+        let sum = if alphas == 4 * 255 || alphas == 0 { e + f + g + h } else {
+            ((a >> 24) * e + (b >> 24) * f + (c >> 24) * g + (d >> 24) * h) * ((1u32 << 19) / alphas) >> 17
+        }
+        of[k] = gamma_of(sum)
+    }
+    chroma_of(of[0], of[1], of[2])
+}
+
+/// The factors of red and blue, and of green. The second one of green meets an alpha of 255, which `ROUND` takes out again: with a zero in
+/// its place LLVM doesn't make one multiplication (`pmaddwd`) of it.
+priv const RED_BLUE: [i16; 8] = [16_839, 6_420, 16_839, 6_420, 16_839, 6_420, 16_839, 6_420]
+priv const GREEN_ALPHA: [i16; 8] = [291, 4_096, 291, 4_096, 291, 4_096, 291, 4_096]
+priv const ROUND: i32 = 1_081_344 - 255 * 4_096
+
+/// Four pixels. 33,059 is too large for a signed factor: it is 291 and a shift by 15.
+@inline(always) @overflow(wrap)
+priv fn luma4(rgba: [u8], at: u64) -> simd<i32, 4> {
+    let pixels = std.simd.i16x8.load(rgba, at)
+    let low: simd<i16, 8> = std.simd.i16x8.splat(255)
+    let green = (std.simd.i32x4.load(rgba, at) & std.simd.i32x4.splat(0xff00)) << 7
+    let sum = std.simd.i16x8.madd(pixels & low, std.simd.i16x8.from_array(RED_BLUE)) + std.simd.i16x8.madd((pixels >> 8) & low, std.simd.i16x8.from_array(GREEN_ALPHA)) + green + std.simd.i32x4.splat(ROUND)
+    sum >> 16
+}
+
+/// The luma of a row of opaque pixels, `out.len()` of them.
+@inline(never) @overflow(wrap)
+fn luma_row(rgba: [u8], mut out: [u8]) {
+    let n = out.len()
+    assert rgba.len() >= n * 4
+    let i: u64 = 0
+    while i + 16 <= n {
+        // A piece of a length that is known: the loads below then need no checks of their own.
+        let pixels = rgba[i * 4..i * 4 + 64]
+        let a = luma4(pixels, 0).to_array()
+        let b = luma4(pixels, 16).to_array()
+        let c = luma4(pixels, 32).to_array()
+        let d = luma4(pixels, 48).to_array()
+        let bytes = std.simd.u8x16.from_array([
+            a[0].to_u8(), a[1].to_u8(), a[2].to_u8(), a[3].to_u8(), b[0].to_u8(), b[1].to_u8(), b[2].to_u8(), b[3].to_u8()
+            c[0].to_u8(), c[1].to_u8(), c[2].to_u8(), c[3].to_u8(), d[0].to_u8(), d[1].to_u8(), d[2].to_u8(), d[3].to_u8()
+        ])
+        bytes.store(mut out, i)
+        i += 16
+    }
+    while i < n {
+        out[i] = luma_of(std.bytes.load_u32_le(rgba, i * 4))
+        i += 1
+    }
+}
+
+/// U and V of two rows of `width` opaque pixels. The last pixel counts twice when `width` is odd; the last row of an odd height comes with
+/// itself. Eight by two pixels of one colour are done at once: that halves the time for a page and costs a map a tenth.
+@inline(never) @overflow(wrap)
+fn chroma_rows(top: [u8], low: [u8], width: u64, mut u: [u8], mut v: [u8]) {
+    let half = (width + 1) / 2
+    assert top.len() / 4 >= width && low.len() / 4 >= width && u.len() >= half && v.len() >= half
+    let n = std.num.min(std.num.min(top.len(), low.len()), width * 4)
+    let none: simd<u8, 16> = std.simd.u8x16.splat(0)
+    let at: u64 = 0
+    // No opaque pixel is 0.
+    let last: u32 = 0
+    let chroma_of_last: u32 = 0
+    while at + 32 <= n {
+        // Pieces of a known length, as in `luma_row`.
+        let t = top[at..at + 32]
+        let l = low[at..at + 32]
+        let a = std.simd.u8x16.load(t, 0)
+        let b = std.simd.u8x16.load(t, 16)
+        let apart = (a ^ std.simd.u8x16.load(t, 4)) | (b ^ std.simd.u8x16.load(t, 12)) | (a ^ std.simd.u8x16.load(l, 0)) | (b ^ std.simd.u8x16.load(l, 16))
+        let four_u: u32 = 0
+        let four_v: u32 = 0
+        if (apart == none).all() {
+            let one = std.bytes.load_u32_le(t, 0)
+            if one != last {
+                last = one
+                chroma_of_last = chroma_of_four(t, l, 0, 0)
+            }
+            four_u = (chroma_of_last & 255) * 0x0101_0101
+            four_v = (chroma_of_last >> 8) * 0x0101_0101
+        } else {
+            let a = chroma_of_four(t, l, 0, 4)
+            let b = chroma_of_four(t, l, 8, 12)
+            let c = chroma_of_four(t, l, 16, 20)
+            let d = chroma_of_four(t, l, 24, 28)
+            four_u = (a & 255) | (b & 255) << 8 | (c & 255) << 16 | d << 24
+            four_v = a >> 8 | (b & 0xff00) | (c & 0xff00) << 8 | (d & 0xff00) << 16
+        }
+        std.bytes.store_u32_le_slice(mut u, at / 8, four_u)
+        std.bytes.store_u32_le_slice(mut v, at / 8, four_v)
+        at += 32
+    }
+    for i in at / 8..half {
+        let both = chroma_of_four(top, low, i * 8, std.num.min(i * 8 + 4, width * 4 - 4))
+        u[i] = both.to_u8()
+        v[i] = (both >> 8).to_u8()
+    }
+}
+
+/// U and V of two by two opaque pixels, whose columns begin at `at` and `beside`.
+@inline(always) @overflow(wrap)
+priv fn chroma_of_four(top: [u8], low: [u8], at: u64, beside: u64) -> u32 {
+    let a = top[at..at + 3]
+    let b = top[beside..beside + 3]
+    let c = low[at..at + 3]
+    let d = low[beside..beside + 3]
+    let red = LINEAR[a[0].to_u64()] + LINEAR[b[0].to_u64()] + LINEAR[c[0].to_u64()] + LINEAR[d[0].to_u64()]
+    let green = LINEAR[a[1].to_u64()] + LINEAR[b[1].to_u64()] + LINEAR[c[1].to_u64()] + LINEAR[d[1].to_u64()]
+    let blue = LINEAR[a[2].to_u64()] + LINEAR[b[2].to_u64()] + LINEAR[c[2].to_u64()] + LINEAR[d[2].to_u64()]
+    chroma_of(gamma_of(red), gamma_of(green), gamma_of(blue))
+}

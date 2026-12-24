@@ -228,13 +228,21 @@ fn tell(recorded: &mut Recorded, told: &mut [BTreeMap<u32, Told>], store: &mut S
     Ok(())
 }
 
-struct Exporter {
+pub struct Exporter {
     told: BTreeMap<TableId, BTreeSet<u128>>,
     texts: HashMap<Vec<u8>, u32>,
     fresh: Vec<Vec<u8>>,
 }
 
 impl Exporter {
+    pub fn new() -> Exporter {
+        Exporter { told: BTreeMap::new(), texts: HashMap::new(), fresh: Vec::new() }
+    }
+
+    pub fn take_fresh(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.fresh)
+    }
+
     fn text(&mut self, text: &[u8]) -> u32 {
         if let Some(&id) = self.texts.get(text) {
             return id;
@@ -255,7 +263,7 @@ impl Exporter {
         }
     }
 
-    fn table(&mut self, out: &mut Out, store: &Store, table: TableId, hour: i32) {
+    pub fn table(&mut self, out: &mut Out, store: &Store, table: TableId, hour: i32) {
         let view = store.view(table.index());
         let log = &store.log().tables[table.index()];
         let columns = view.kinds().len();
@@ -442,7 +450,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     steps.put(0, &head)?;
     let mut noise = Noise { random: Random::new(seed), on: seed != 0, wild: (WILD..EXTREME).contains(&seed), extreme: seed >= EXTREME, conferences: BTreeMap::new(), stands: BTreeMap::new() };
     let mut store = new_store();
-    let mut exporter = Exporter { told: BTreeMap::new(), texts: HashMap::new(), fresh: Vec::new() };
+    let mut exporter = Exporter::new();
     let mut told: Vec<BTreeMap<u32, Told>> = Vec::new();
     let mut begins = true;
     let (mut runs, mut resumes, mut branch) = (0, 0, u64::from(run) + 1);
@@ -463,7 +471,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
             }
             store.begin_run(hour);
             before.start_run();
-            exporter = Exporter { told: BTreeMap::new(), texts: HashMap::new(), fresh: Vec::new() };
+            exporter = Exporter::new();
             told = tables.iter().map(|_| BTreeMap::new()).collect();
             noise.conferences.clear();
             let mut out = Out::default();
@@ -492,7 +500,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
         store.end_hour(&mut Discard)?;
         let mut out = Out::default();
         out.i32(hour);
-        let fresh = std::mem::take(&mut exporter.fresh);
+        let fresh = exporter.take_fresh();
         out.u32(fresh.len() as u32);
         fresh.iter().for_each(|text| out.framed(text));
         out.u32(chosen.inputs.len() as u32);
