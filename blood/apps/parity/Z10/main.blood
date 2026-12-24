@@ -1,0 +1,218 @@
+/// `answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on] [--after DATASET] [--steps on]`: what
+/// `reference answers` writes, from our side. DATASET[CHOICES]@BRANCH.txt has a line for each hour: the hour, the length of the reply and
+/// its SHA-256; with `--full on` the replies themselves stand in DATASET[CHOICES]@BRANCH/HOUR.json. `--after`: the recording
+/// was opened for a page with that dataset, and the asked one is on the second page. `--steps`: one hour after another, as the
+/// app steps: its page is shown, so its sections are kept, and what an answer, its names or its keys say that they hold is not
+/// asked again.
+namespace parity_z10
+
+struct Failed { message: str }
+
+const USAGE: str = "answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on] [--after DATASET] [--steps on]
+exact RECORDING --hours FILE --image DIR\n    the losses of each month from every single hour of the longest history, without the finding, against both splits
+undeclared RECORDING --image DIR\n    whether a table stands without a column that the recording does not know yet
+held RECORDING --hours FILE --only DATASET --image DIR\n    whether an answer is the same at both ends of the hours that it says it holds for
+weigh RECORDING --hours FILE --only DATASET --image DIR\n    the bytes that opening the recording and one question touch
+sections RECORDING --only NUMBER --image DIR\n    where the keys and the epochs of a recorded table lie in the file, for damaged.py
+spend RECORDING --only DATASET --image DIR --line BRANCH --from HOUR [--stride N] [--count N] [--prepare off]\n    opens a page with a dataset and asks it for one hour after another with the names of 40 rows, for cost.py to time"
+
+struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool, after: str, steps: bool, line: u64 = 0, from: i32 = 0, stride: i32 = 1, count: i32 = 0, prepare: bool = true }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 2 || !["answers", "exact", "undeclared", "held", "weigh", "sections", "spend"].any({ word => word == args[0] }) { fail Failed { message: USAGE } }
+        let asked = asked_of(args)?
+        let image = std.sys.Fs.read_text("${asked.image}/image.txt") catch { _ => fail Failed { message: "${asked.image} holds no image.txt" } }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, Pictured(move Image.read(image)) } {
+            match args[0] {
+                "exact" => check_exact(asked)?
+                "undeclared" => check_undeclared(asked)?
+                "held" => check_held(asked)?
+                "weigh" => weigh(asked)?
+                "sections" => list_sections(asked)?
+                "spend" => spend(asked)?
+                _ => answers(asked)?
+            }
+        }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
+    let asked = Asked { recording: args[1].clone(), hours: "", only: "", image: "", out: "", full: false, after: "", steps: false }
+    let at: u64 = 2
+    while at + 1 < args.len() {
+        let word = args[at + 1].clone()
+        match args[at] {
+            "--hours" => asked.hours = word
+            "--only" => asked.only = word
+            "--image" => asked.image = word
+            "--out" => asked.out = word
+            "--full" => asked.full = word == "on"
+            "--after" => asked.after = word
+            "--steps" => asked.steps = word == "on"
+            "--line" => asked.line = std.num.parse_u64(word) catch { _ => fail Failed { message: "$word is no history" } }
+            "--from" => asked.from = std.num.parse_i32(word) catch { _ => fail Failed { message: "$word is no hour" } }
+            "--stride" => asked.stride = std.num.parse_i32(word) catch { _ => fail Failed { message: "$word is no number" } }
+            "--count" => asked.count = std.num.parse_i32(word) catch { _ => fail Failed { message: "$word is no number" } }
+            "--prepare" => asked.prepare = word == "on"
+            _ => fail Failed { message: "${args[at]} is no option" }
+        }
+        at += 2
+    }
+    asked
+}
+
+/// The datasets of a name: with every choice, or the one that `NAME[CHOICE=..,CHOICE=..]` means.
+fn datasets_of(name: str) -> Vec<facts.all.Dataset> {
+    let every = every_choice(name[..std.bytes.find_byte(name, 0, name.len(), '[')])
+    if name.ends_with("]") { [dataset for dataset in every if asked_as(dataset) == name] } else { every }
+}
+priv fn every_choice(name: str) -> Vec<facts.all.Dataset> {
+    if name == "production.lines" { return [.ProductionLines] }
+    let datasets: Vec<facts.all.Dataset> = []
+    if name == "land.equipment-losses-months" {
+        for ledger in [facts.land.Ledger.Combat, facts.land.Ledger.Attrition, facts.land.Ledger.Recovered, facts.land.Ledger.Enemy] {
+            for stack in [facts.land.Stack.Type, facts.land.Stack.ArmyGroup] { datasets.push(.EquipmentLossesMonths { ledger, stack }) }
+        }
+    }
+    datasets
+}
+priv fn asked_as(dataset: facts.all.Dataset) -> str {
+    let descriptor = dataset.descriptor()
+    if descriptor.choices.is_empty() { descriptor.name } else { "${descriptor.name}[${descriptor.choices.replace("&", ",")}]" }
+}
+priv fn title(dataset: facts.all.Dataset, branch: u64) -> str { "${asked_as(dataset)}@$branch" }
+
+/// Hours of runs, `run hour` a line.
+priv fn read_hours(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let hours: Vec<(u32, i32)> = []
+    for line in game.text.lines(text) {
+        let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if blank == line.len() { fail Failed { message: "$path: a line is no run and hour" } }
+        let run: Option<u32> = try std.num.parse_u32(line[..blank])
+        let hour: Option<i32> = try std.num.parse_i32(line[blank + 1..])
+        if run is .Some(own) && hour is .Some(at) { hours.push((own, at)) } else { fail Failed { message: "$path: a line is no run and hour" } }
+    }
+    if hours.is_empty() { fail Failed { message: "$path names no hour" } }
+    hours
+}
+
+/// One reply to make.
+@derive(Copy)
+priv struct Job { line: u64, dataset: u64, hour: i32 }
+
+priv fn answers(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content, Unanswered } fails { Failed } {
+    let datasets = datasets_of(asked.only)
+    if datasets.is_empty() { fail Failed { message: "no dataset is called ${asked.only}" } }
+    let hours = read_hours(asked.hours)?
+    std.sys.Fs.make_dir_all(asked.out) catch { _ => fail Failed { message: "${asked.out} cannot be made" } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let first: Vec<facts.all.Dataset> = if asked.after.is_empty() { datasets.clone() } else { datasets_of(asked.after) }
+    let opened = campaign.open.Campaign.open(asked.recording, first, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    if !asked.after.is_empty() || asked.steps {
+        // The image holds what the asked dataset rests on, not what the first page asked.
+        let _ = Unanswered.told()
+        opened.show(datasets) catch { why => fail Failed { message: why.text() } }
+    }
+    write_all(opened, asked, datasets, hours)?
+    let open = Unanswered.told()
+    if !open.is_empty() {
+        for question in open { std.sys.Stdio.eprintln(question) }
+        fail Failed { message: "${open.len()} questions are not in the image" }
+    }
+}
+
+priv fn write_all(campaign: campaign.open.Campaign, asked: Asked, datasets: [facts.all.Dataset], hours: [(u32, i32)]) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let named: str = ""
+    for dataset in datasets {
+        for line in campaign.lines { named.push("${title(dataset, line.branch.id)}\n") }
+    }
+    write(asked, "asked.txt", std.bytes.of_str(named))?
+    for at in 0..campaign.lines.len() {
+        let wanted: Vec<i32> = []
+        for (run, hour) in hours {
+            if campaign.lines[at].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { wanted.push(hour) }
+        }
+        wanted.sort()
+        wanted.dedup()
+        for dataset in 0..datasets.len() {
+            let jobs: Vec<Job> = [Job { line: at, dataset, hour } for hour in wanted]
+            let replies = if asked.steps { stepped(campaign, datasets[dataset], jobs) } else { std.tasks.par_map(jobs) { job => reply_to(campaign, datasets[job.dataset], job) } }
+            let name = title(datasets[dataset], campaign.lines[at].branch.id)
+            let lines: str = ""
+            for place in 0..jobs.len() {
+                lines.push("${jobs[place].hour}\t${replies[place].len()}\t${hex(std.crypto.sha256(replies[place]))}\n")
+                if asked.full {
+                    std.sys.Fs.make_dir_all("${asked.out}/$name") catch { _ => fail Failed { message: "$name cannot be made" } }
+                    write(asked, "$name/${jobs[place].hour}.json", replies[place])?
+                }
+            }
+            write(asked, "$name.txt", std.bytes.of_str(lines))?
+        }
+    }
+}
+priv fn hex(digest: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in digest { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+priv fn write(asked: Asked, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.write("${asked.out}/$name", bytes) catch { _ => fail Failed { message: "$name cannot be written" } }
+}
+
+/// Every so many rows one is asked for its names alone.
+const ONE_ROW_IN: u64 = 16
+
+/// The replies to jobs of one line and dataset in the order of their hours, each going on from the one before.
+///
+/// One name that depends on the state of the world makes all names that were asked with it last an hour. So some rows are asked
+/// alone too, like a page that shows few, and what they say that lasts is what stands in the reply.
+priv fn stepped(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, jobs: [Job]) -> Vec<Vec<u8>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let replies: Vec<Vec<u8>> = []
+    let given = facts.all.Answers.nothing()
+    let names = facts.kit.Names.of(0, 0)
+    let alone: Vec<facts.kit.Names> = []
+    let keys = facts.kit.Keys { spelled: [], held: record.hour.Held.EVER }
+    let named: u64 = 0
+    for job in jobs {
+        let refused: Option<str> = .None
+        campaign.answers(job.line, job.hour, [dataset], mut given) catch { why => refused = .Some(why.text()) }
+        if refused is .Some(why) { replies.push(std.bytes.of_str(why)); continue }
+        if named != given.of[0].answer.version || !names.held.holds(job.hour) {
+            let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
+            names = campaign.names(job.line, given.of[0], rows) catch { why => return told_for(jobs, why) }
+        }
+        if named != given.of[0].answer.version { alone.clear() }
+        for place in 0..(given.of[0].answer.keys.len() + ONE_ROW_IN - 1) / ONE_ROW_IN {
+            if place < alone.len() && alone[place].held.holds(job.hour) { continue }
+            let one = campaign.names(job.line, given.of[0], [(place * ONE_ROW_IN).to_u32()]) catch { why => return told_for(jobs, why) }
+            if place < alone.len() { alone[place] = move one } else { alone.push(move one) }
+        }
+        for place in 0..alone.len() {
+            for text in 0..names.texts.len() { names.texts[text][place * ONE_ROW_IN] = alone[place].texts[text][0].clone() }
+            for art in 0..names.arts.len() { names.arts[art][place * ONE_ROW_IN] = alone[place].arts[art][0].clone() }
+        }
+        if named != given.of[0].answer.version || !keys.held.holds(job.hour) { keys = campaign.keys(job.line, given.of[0]) catch { why => return told_for(jobs, why) } }
+        named = given.of[0].answer.version
+        replies.push(reply(dataset, campaign.lines[job.line].branch.id, job.hour, Keyed { answer: given.of[0].answer.clone(), names: names.clone(), keys: keys.spelled.clone() }).into_vec())
+    }
+    replies
+}
+priv fn told_for(jobs: [Job], why: record.file.Refused) -> Vec<Vec<u8>> { [std.bytes.of_str(why.text()) for _ in jobs] }
+priv fn reply_to(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, job: Job) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let branch = campaign.lines[job.line].branch.id
+    let given = facts.all.Answers.nothing()
+    campaign.answers(job.line, job.hour, [dataset], mut given) catch { why => return std.bytes.of_str(why.text()) }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
+    let names = campaign.names(job.line, given.of[0], rows) catch { why => return std.bytes.of_str(why.text()) }
+    let keys = campaign.keys(job.line, given.of[0]) catch { why => return std.bytes.of_str(why.text()) }
+    reply(dataset, branch, job.hour, Keyed { answer: given.of[0].answer.clone(), names, keys: keys.spelled }).into_vec()
+}

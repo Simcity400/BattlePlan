@@ -1,0 +1,219 @@
+/// What a card says: its words as they are drawn, for a screen reader and for hover cards.
+namespace widget.card
+
+// The facts that are also written on the card.
+pub const FACT_DATE: str = "date"
+pub const FACT_PLACE: str = "place"
+pub const FACT_FIGURE: str = "row figure"
+pub const FACT_STATE: str = "state"
+pub const FACT_HERO_FIGURE: str = "figure"
+pub const FACT_CHANGE: str = "change"
+pub const CHANGE_PARTIAL: str = "The change is not shown as a figure, because a reading it compares is only partly recorded:"
+pub const CHANGE_TOO_LARGE: str = "The change is too large to work out exactly."
+priv const SUB_JOIN: str = " · "
+
+priv fn said_of(text: value.Value<value.Text>, about: str) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(text, value.format.Options { about: about.clone() }) }
+priv fn measured_words(text: value.Value<value.Text>) -> Option<str> { if text.measured() is .Some(own) { .Some("${own.text()}") } else { .None } }
+priv fn join_said(parts: [str]) -> str {
+    let out: Vec<str> = []
+    for part in parts { if !part.is_empty() { out.push(part.clone()) } }
+    std.text.join(out, ", ")
+}
+/// Words that were recorded as they are; else why there are none.
+priv fn words_tip(text: value.Value<value.Text>, about: str) -> widget.core.TipValue needs { value.missing.Met } { if text is .Known(own) { .Text("${own.text()}") } else { widget.core.TipValue.of(said_of(text, about)) } }
+priv fn fact_rows(facts: [Fact]) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    for own in facts {
+        let label = said_of(own.label, "Label").drawn.clone()
+        let tip = words_tip(own.words, label)
+        rows.push(widget.core.TipRow { label, tip, tone: own.tone })
+    }
+    rows
+}
+
+// The figures of the head.
+
+/// The difference between two readings. One that is only partly known has none.
+pub fn change_of(now: value.Value<value.number.Fixed>, then: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    let left = value.difference(now, then) catch { std.Overflow {} => return value.not_applicable(value.Reason.of(CHANGE_TOO_LARGE)) }
+    if !(left is .Part { .. }) { return left }
+    let why = if now is .Part { reason, .. } { "${reason.text()}" } else if then is .Part { reason, .. } { "${reason.text()}" } else { "" }
+    value.not_applicable(value.Reason.of("$CHANGE_PARTIAL $why"))
+}
+priv struct HeroSaid { figure: widget.family.Fact, change: Option<widget.family.Fact> }
+priv fn hero_said(hero: Hero, spec: Spec) -> HeroSaid needs { value.missing.Met } {
+    let change: Option<widget.family.Fact> = .None
+    if hero.earlier is .Some(own) { change = .Some(widget.family.Fact.of(spec.change, change_of(hero.figure, own.then), own.format)) }
+    HeroSaid { figure: widget.family.Fact.of(hero.label, hero.figure, hero.format), change }
+}
+priv fn hero_speech(said: HeroSaid) -> str {
+    let out = "${said.figure.label}: ${said.figure.text.spoken}"
+    if said.change is .Some(own) { out = "$out, ${if own.text.look.is_missing() { "Change ${own.label}: ${own.text.spoken}" } else { "${own.text.spoken} ${own.label}" }}" }
+    out
+}
+priv fn is_plain_hero(hero: Hero) -> bool { hero.look is .Figure | .Reading(_) }
+priv fn hero_tip_rows(hero: Hero, said: HeroSaid) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    let own = widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_HERO_FIGURE)), ..widget.core.TipRow.of(hero.label, said.figure.text) }
+    if !is_plain_hero(hero) {
+        if said.figure.text.look.is_missing() { rows.push(own) }
+        return rows
+    }
+    rows.push(own)
+    if hero.earlier is .Some(earlier) { rows.push(widget.core.TipRow.of("Earlier reading", value.format.printed(earlier.then, hero.format))) }
+    if said.change is .Some(change) { rows.push(widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_CHANGE)), ..widget.core.TipRow.of("Change ${change.label}", change.text) }) }
+    rows
+}
+priv fn profile_speech(own: Profile) -> str needs { value.missing.Met } {
+    let said: Vec<str> = [said_of(own.name, "Name").spoken.clone()]
+    if own.sub is .Some(text) { said.push(said_of(text, "Detail").spoken.clone()) }
+    if own.state is .Some(state) { said.push(said_of(state.1, "State").spoken.clone()) }
+    if own.line is .Some(text) { said.push(said_of(text, "Detail").spoken.clone()) }
+    join_said(said)
+}
+
+// Items.
+
+priv fn date_text(date: ItemDate) -> value.format.Formatted needs { value.missing.Met } {
+    match date {
+        .Hour(hour) => day_words(value.date.format_day(hour))
+        .Missing(why) => said_of(why, "Date")
+    }
+}
+priv fn day_words(day: str) -> value.format.Formatted { value.format.Formatted { look: .Figure, drawn: day.clone(), unabbreviated: day.clone(), exact: day.clone(), spoken: day.clone() } }
+/// Only the month and the year.
+priv fn date_short(date: ItemDate) -> value.format.Formatted needs { value.missing.Met } {
+    let whole = date_text(date)
+    if date is .Hour(hour) { if game.time.game_date(hour) is .Some(day) { return value.format.Formatted { drawn: "${game.time.month_abbreviation(day.month)} ${value.date.short_year(day.year)}", ..whole } } }
+    whole
+}
+priv fn led_by(text: value.format.Formatted, label: str) -> value.format.Formatted {
+    if text.look.is_missing() { text.clone() } else { value.format.Formatted { look: text.look, drawn: "$label ${text.drawn}", unabbreviated: "$label ${text.unabbreviated}", exact: "$label ${text.exact}", spoken: "$label ${text.spoken}" } }
+}
+/// `is_headed`: the heading of the section has the label.
+priv fn figure_text(figure: ItemFigure, is_headed: bool) -> value.format.Formatted needs { value.missing.Met } {
+    let own = said_of(figure.words, figure.label)
+    if figure.is_led && !is_headed { led_by(own, figure.label) } else { own }
+}
+priv fn item_speech(item: Item, meter: Option<widget.meter.Facts>, row: Option<widget.meter.Row>, spec: widget.meter.Spec) -> str needs { value.missing.Met } {
+    let said: Vec<str> = [said_of(item.title, "Name").spoken.clone()]
+    if item.date is .Some(date) { said.push(date_text(date).spoken.clone()) }
+    if item.sub is .Some(text) { said.push(said_of(text, "Detail").spoken.clone()) }
+    if item.place is .Some(text) { said.push(said_of(text, "Place").spoken.clone()) }
+    if meter is .Some(facts) { if row is .Some(own) {
+        said.push(widget.meter.meter_printed(facts, own, spec).spoken.clone())
+        if widget.meter.fill_text(facts) is .Some(text) { said.push(text.spoken.clone()) }
+    } }
+    if item.figure is .Some(figure) { said.push(figure_text(figure, false).spoken.clone()) }
+    if item.state is .Some(state) { said.push(said_of(state.1, "State").spoken.clone()) }
+    join_said(said)
+}
+priv fn item_tip_rows(item: Item) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    let name = said_of(item.title, "Name")
+    if name.look.is_missing() { rows.push(widget.core.TipRow { of: .Some(widget.core.Of.name()), ..widget.core.TipRow.of("Name", name) }) }
+    if item.date is .Some(date) { rows.push(widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_DATE)), ..widget.core.TipRow.of("Date", date_text(date)) }) }
+    if item.place is .Some(text) { rows.push(widget.core.TipRow { label: "Place", tip: words_tip(text, "Place"), of: .Some(widget.core.Of.field(FACT_PLACE)) }) }
+    rows
+}
+priv fn item_tip_end(item: Item) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    if item.figure is .Some(figure) { rows.push(widget.core.TipRow { label: figure.label.clone(), tip: words_tip(figure.words, figure.label), of: .Some(widget.core.Of.field(FACT_FIGURE)) }) }
+    if item.state is .Some(state) { rows.push(widget.core.TipRow { label: "State", tip: words_tip(state.1, "State"), of: .Some(widget.core.Of.field(FACT_STATE)) }) }
+    rows
+}
+
+// Lists.
+
+priv fn list_label(row: Row) -> str { if row.gutter is .Some(text) { measured_words(text) ?? "List" } else { "List" } }
+priv fn list_missing(row: Row, none: value.Value<value.Text>) -> Option<value.format.Formatted> needs { value.missing.Met } {
+    let text = said_of(none, list_label(row))
+    if text.look.is_missing() { .Some(text) } else { .None }
+}
+/// The first few items, and how many more there are.
+priv fn items_text(items: [value.Value<value.Text>], shown: u64) -> str needs { value.missing.Met } {
+    let names = [said_of(items[i], "Item").drawn.clone() for i in 0..std.num.min(shown, items.len())]
+    let out = std.text.join(names, ", ")
+    if shown < items.len() { "$out +${items.len() - shown} more" } else { out }
+}
+priv fn list_speech(row: Row, items: [value.Value<value.Text>], none: value.Value<value.Text>) -> str needs { value.missing.Met } {
+    let said: Vec<str> = []
+    if row.gutter is .Some(text) { said.push(said_of(text, "Label").spoken.clone()) }
+    for own in items { said.push(said_of(own, "Item").spoken.clone()) }
+    if list_missing(row, none) is .Some(why) { said.push(why.spoken.clone()) } else if items.is_empty() { said.push(said_of(none, "None").spoken.clone()) }
+    join_said(said)
+}
+priv fn list_tip_rows(row: Row, items: [value.Value<value.Text>], none: value.Value<value.Text>) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let label = list_label(row)
+    let rows: Vec<widget.core.TipRow> = []
+    for own in items { rows.push(if own is .Known(text) { widget.core.TipRow { label: "${text.text()}", tip: .Text("") } } else { widget.core.TipRow.of(label, said_of(own, "Item")) }) }
+    if list_missing(row, none) is .Some(why) { rows.push(widget.core.TipRow.of(label, why)) } else if items.is_empty() { rows.push(widget.core.TipRow { label: label.clone(), tip: words_tip(none, "None") }) }
+    rows
+}
+priv fn row_name(card: Card, i: u64) -> str needs { value.missing.Met } {
+    let row = card.rows[i]
+    match row.of {
+        .Section { title, .. } => said_of(title, "Title").spoken.clone()
+        .Item(item) => said_of(item.title, "Name").spoken.clone()
+        .List { .. } => list_label(row)
+        .Meter(own) => {
+            let who = widget.meter.meter_identity(own)
+            if who.is_empty() && row.gutter is .Some(text) { said_of(text, "Label").spoken.clone() } else { who }
+        }
+    }
+}
+
+// What a heading says for all items below it.
+
+/// `figures`: the label of the figures that every item of the section leads with. `said`: a date or a figure that all of them
+/// have. `is_undated` and `is_unfigured`: whether each row leaves it to the heading.
+priv struct Shared { figures: Vec<Option<str>> = [], said: Vec<Option<str>> = [], is_undated: Vec<bool> = [], is_unfigured: Vec<bool> = [] }
+/// Whether both leave the same to the headings at these places.
+priv fn is_shared_alike(a: Shared, i: u64, b: Shared, j: u64) -> bool { a.is_undated[i] == b.is_undated[j] && a.is_unfigured[i] == b.is_unfigured[j] && a.figures[i] == b.figures[j] && a.said[i] == b.said[j] }
+/// What all of them say, if there are several and they agree.
+priv fn agreed(said: [Option<str>]) -> Option<str> {
+    if said.len() < 2 { return .None }
+    for own in said { if own is .None || own != said[0] { return .None } }
+    said[0].clone()
+}
+priv fn shared_of(card: Card) -> Shared needs { value.missing.Met } {
+    let n = card.rows.len()
+    let out = Shared { figures: Vec.filled(n, .None), said: Vec.filled(n, .None), is_undated: Vec.filled(n, false), is_unfigured: Vec.filled(n, false) }
+    let start: u64 = 0
+    while start < n {
+        let end = start + 1
+        while end < n && !is_section(card.rows[end]) { end += 1 }
+        if is_section(card.rows[start]) { share_section(card, start, end, mut out) }
+        start = end
+    }
+    out
+}
+priv fn share_section(card: Card, start: u64, end: u64, mut out: Shared) needs { value.missing.Met } {
+    let label: Option<str> = .None
+    let (is_alike, has_words) = (true, false)
+    let days: Vec<Option<str>> = []
+    let figures: Vec<Option<str>> = []
+    for i in start + 1..end {
+        let .Item(item) = card.rows[i].of else { continue }
+        days.push(if item.date is .Some(.Hour(hour)) { .Some(value.date.format_day(hour)) } else { .None })
+        figures.push(if item.figure is .Some(figure) { .Some(figure_text(figure, false).drawn.clone()) } else { .None })
+        if !(item.look is .Row) { continue }
+        let .Some(figure) = item.figure else { continue }
+        if label is .None { label = .Some(figure.label.clone()) }
+        if label != .Some(figure.label.clone()) || !figure.is_led { is_alike = false }
+        if figure.words.measured() is .Some(_) { has_words = true }
+    }
+    let is_headed = label is .Some(_) && is_alike && has_words
+    if is_headed {
+        out.figures[start] = label.clone()
+        for i in start + 1..end { if card.rows[i].of is .Item(item) { if item.look is .Row && item.figure is .Some(_) { out.figures[i] = label.clone() } } }
+    }
+    if agreed(days) is .Some(day) {
+        out.said[start] = .Some("Date $day")
+        for i in start + 1..end { if look_of(card.rows[i]) is .Some(_) { out.is_undated[i] = true } }
+    }
+    if is_headed { if agreed(figures) is .Some(figure) {
+        out.said[start] = .Some(figure)
+        for i in start + 1..end { if look_of(card.rows[i]) is .Some(_) { out.is_unfigured[i] = true } }
+    } }
+}
