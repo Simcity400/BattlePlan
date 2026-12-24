@@ -76,7 +76,7 @@ pub fn graft<M: Memory>(inner: &M, base: usize, state: usize, seed: u64) -> Graf
     let holders: Vec<Country> = (0..6).map(|_| g.r.pick(&owners)).collect();
     for &place in &places { let holder = if g.r.one_in(9) { 0 } else { g.r.pick(&holders).id }; g.u32(place + cprovince::CONTROLLER, holder) }
     g.countries(state, &owners, &holders);
-    let classes: Vec<u32> = ships.iter().map(|ship| g.read(ship + cship::CLASS_DATABASE_ID) as u32).collect::<BTreeSet<_>>().into_iter().collect();
+    let classes: Vec<u32> = ships.iter().map(|ship| g.number(ship + cship::CLASS_DATABASE_ID)).collect::<BTreeSet<_>>().into_iter().collect();
     g.terrains(&places, &classes);
     for &task in &tasks { g.task(task, &places, &owners, &characters, &handles) }
     g.words();
@@ -138,6 +138,7 @@ impl<M: Memory> Graft<'_, M> {
         self.u64(at + 16, bytes.len() as u64); self.u64(at + 24, bytes.len().max(15) as u64);
     }
     fn read(&self, at: usize) -> usize { engine_native_memory::read::<u64>(&self.memory, at).unwrap_or(0) as usize }
+    fn number(&self, at: usize) -> u32 { engine_native_memory::read::<u32>(&self.memory, at).expect("a number of the recorded run") }
     fn read_list(&self, at: usize) -> Vec<usize> {
         let Some(list) = Array::read(&self.memory, at, 8) else { return Vec::new() };
         (0..list.count).filter_map(|i| list.element(i, 8)).map(|at| self.read(at)).filter(|&object| object != 0).collect()
@@ -450,13 +451,13 @@ impl<M: Memory> Graft<'_, M> {
         let (areas, provinces) = (self.read(manager + 0x40), self.read(manager + 0x370));
         for &place in places {
             let area = self.read(place + cprovince::STRATEGIC_REGION);
-            if area != 0 && !self.r.one_in(3) { let number = self.read(area + cstrategic_region::ID) as u32 as usize; self.modifiers(areas + number * 0x160 + 0x58) }
-            if self.r.one_in(2) { let number = self.read(place + cprovince::ID) as u32 as usize; self.modifiers(provinces + number * 0x330 + 0x280) }
+            if area != 0 && !self.r.one_in(3) { let number = self.number(area + cstrategic_region::ID) as usize; self.modifiers(areas + number * 0x160 + 0x58) }
+            if self.r.one_in(2) { let number = self.number(place + cprovince::ID) as usize; self.modifiers(provinces + number * 0x330 + 0x280) }
         }
     }
 
     fn kinds_of(&mut self, admirals: &[(u64, usize)], ships: &[usize]) {
-        let kinds: BTreeSet<u32> = ships.iter().map(|ship| self.read(ship + after_strength(cship::SUBUNIT_INDEX)) as u32).collect();
+        let kinds: BTreeSet<u32> = ships.iter().map(|ship| self.number(ship + after_strength(cship::SUBUNIT_INDEX))).collect();
         for &(_, leader) in admirals {
             let some: Vec<u32> = kinds.iter().copied().filter(|_| !self.r.one_in(3)).collect();
             let rows = self.list(leader + 0x148, some.len(), 0xd0);

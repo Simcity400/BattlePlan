@@ -7,7 +7,7 @@ with their subjects, members of a faction, countries that may use the land of an
 between them. A table then reads some hundred words instead of some ten thousand, so that a few thousand seeds of damage hit every
 word of it. Into this world it puts, each with its own values:
 - troops and volunteers sent, hosts of volunteers with a modifier, civil wars, advisors of a faction, deliveries, naval bases, a
-  modifier on rivers, a government in exile, a capitulation;
+  modifier on rivers, a government in exile, a capitulation, a justification of a war goal, a goal that frees countries;
 - a war of the player's country that is over, and a war that his former enemy goes on with, so that what the war window shows of
   a country's strength depends on it;
 - states that the reserved country owns, and numbers that mean another country's slot.
@@ -37,7 +37,7 @@ DIPLOMACY = 0xf88
 FIRST, SECOND, RETIRED = 0x10, 0x14, 0x49
 TARGET, SUBRELATIONS, SERIALIZABLE, OWNER, WAR = 0x50, 0xd0, 0xe8, 0x1f0, 0x2e8
 MODIFIERS, SUBJECT, ACCESS, OPINION = 0x140, 0x288, 0x2a0, 0x300
-OWNED, ENEMIES, ALLIES, GOALS_UNUSED, GOALS = 0x20, 0x98, 0xb0, 0x68, 0x80
+OWNED, ENEMIES, ALLIES, GOALS = 0x20, 0x98, 0xb0, 0x80
 VOLUNTEER_CAPACITY, RIVER_CROSSING = 0xf5, 0x16d
 STAY = [1, 2, 5, 77, 85, 33, 48, 52, 113, 343, 38, 17, 47]
 
@@ -284,6 +284,18 @@ class World:
                         memory.set(status + offset, value, width)
         for raw, other, sent in ((1, 77, (1, -2, 3, 4)), (2, 33, (0, 0, 0, 9)), (5, 0, (2 ** 40, 0, 0, 0))):
             memory.put(self.status(raw, other) + 0x240, struct.pack("<4q", *sent))
+        goal = next(goal for diplomacy in self.diplomacies for goal in memory.list(diplomacy + GOALS) if goal)
+        memory.set_list(goal + 0x60, [2, 77, 2 ** 32 - 1], 4)
+        other, activity = memory.new(0xa0), memory.new(0xa0)
+        memory.set(activity, self.sites[0x29c1d40])
+        memory.put(activity + 0x10, struct.pack("<IIqqq", 2, 38, 9_000_000, 100_000, -1_700_000))
+        memory.set(activity + 0x38, 43_800_024, 4)
+        memory.set(activity + 0x50, 43_802_160, 4)
+        memory.set(activity + 0x60, 1, 1)
+        memory.set_list(activity + 0x68, [9, 3, 2 ** 32 - 1], 4)
+        memory.set(activity + 0x80, memory.number(goal + 0x40))
+        memory.set(activity + 0x88, 76_543)
+        memory.set_list(memory.number(self.country(2) + 0xf90) + 8, [other, activity])
         navy = memory.new(0x40)
         bases = []
         for province in (3838, 0, 11_401):

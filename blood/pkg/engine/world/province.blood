@@ -91,7 +91,7 @@ pub fn Province.walk_unit_order(state: u64, listed: Option<[u32]>, mut output: V
     UnitOrderWalk { outcome: engine.memory.Outcome.of(read, mut output, rows_before), len: length, required: length }
 }
 priv fn push_unit_order(state: u64, listed: Option<[u32]>, mut output: Vec<UnitOrderRow>, mut handles: Vec<u64>, known: (u64) -> Option<KnownUnit>, land: (u32, u64) -> Result<(), engine.memory.Refused>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let list = province_list(state, "province order census invalid")?
+    let list = ordered_provinces(some(Province.unit_order_header(state), "province order root unreadable")?)?
     let own_table = site(Province.VTABLE_RVA, NO_TABLE)?
     let registry = engine.equipment.HeaderResolver {}
     let units: Vec<u64> = []
@@ -137,6 +137,11 @@ priv fn push_unit_order(state: u64, listed: Option<[u32]>, mut output: Vec<UnitO
     }?
 }
 
+priv fn ordered_provinces(header: [u8; 16]) -> engine.memory.List fails { engine.memory.Refused } {
+    let list = engine.memory.List.from_header(header, 8) ?? engine.memory.List {}
+    if list.count < 2 { fail engine.memory.Refused { why: "province order census invalid" } }
+    list
+}
 /// The header of the list of provinces, and what it lists: while both stay, no province was made anew.
 pub fn Province.unit_order_header(state: u64) -> Option<[u8; 16]> needs { engine.memory.Game } {
     let header: [u8; 16] = [0; 16]
@@ -144,8 +149,7 @@ pub fn Province.unit_order_header(state: u64) -> Option<[u8; 16]> needs { engine
 }
 pub fn Province.unit_order_slots(header: [u8; 16], mut slots: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     slots.clear()
-    let list = engine.memory.List.from_header(header, 8) ?? engine.memory.List {}
-    if list.count < 2 { fail engine.memory.Refused { why: "province order census invalid" } }
+    let list = ordered_provinces(header)?
     if !push_pointers(list.window(1, list.count - 1, 8)?, mut slots) { fail engine.memory.Refused { why: "province order slot unreadable" } }
 }
 
