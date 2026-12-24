@@ -14,7 +14,7 @@
 ///     }
 /// }
 /// // in the pass of the window's picture
-/// view_.paint(mut pass, [0, 0], [0, 0, width, height])
+/// view_.paint(mut pass, [0, 0], [0, 0, width, height], [width, height])
 /// painter.paint(mut pass, ..)
 /// // behind it
 /// view_.sent(sent)                                                 // or `view_.lost()` when nothing reached the card
@@ -102,12 +102,12 @@ pub fn View.draw<T>(mut view_: View, given: MapGiven, source: Source, card: wgpu
 /// Puts what has to be sent behind these lists, for `Ring.send` or for the frame of the window. They go before the commands that paint.
 pub fn View.hand_over(mut view_: View, mut pieces: Vec<wgpu.Piece>, mut work: Vec<wgpu.CommandBuffer>) { sys.missing() }
 
-/// Draws the ground into a picture that somebody has open: its top left corner at `at`, and only what lies within `cut` (left, top, right, bottom).
-/// While the hour moves the colours are finished right here, which saves the card a whole picture; otherwise it copies the finished
-/// one. One draw. It leaves the pass with a pipeline, groups and a cut of its own: set yours anew.
+/// Draws the ground into a picture that somebody has open, `whole` large: its top left corner at `at`, and only what lies within `cut` (left, top,
+/// right, bottom). The colours are finished right here, which saves the card a whole picture. One draw. It leaves the pass with a pipeline, groups
+/// and a cut of its own: set yours anew. The viewport is that of the whole picture again.
 ///
 /// `at` and the window's picture have no part in what the pixels are: the same view has the same ones everywhere.
-pub fn View.paint(view_: View, mut pass: wgpu.RenderPass, at: [u32; 2], cut: [u32; 4]) needs { wgpu.Gpu } { sys.missing() }
+pub fn View.paint(view_: View, mut pass: wgpu.RenderPass, at: [u32; 2], cut: [u32; 4], whole: [u32; 2]) needs { wgpu.Gpu } { sys.missing() }
 
 /// The picture was sent. Nothing.
 pub fn View.sent(mut view_: View, sent: wgpu.Sent) { sys.missing() }

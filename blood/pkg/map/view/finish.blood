@@ -1,20 +1,122 @@
-/// What is done to the finished picture: glow, colours and the blur of shadows.
+/// What is done to the finished picture: glow, colours and the blur of shadows (Rust: `viewer-scene-base/src/post.rs`, `PostAssets`, and
+/// `viewer-gpu/src/shadow_blur.rs`).
 namespace map.view
 
 /// A part of the still map: the tables of colours, where on the map and from which height each holds, and the shaders of the finish.
 pub struct Finish {
     /// The boxes of the map whose colours follow the snow around the eye. The layer of snow asks `winter.factor` for each of them.
     pub winter: map.ground.Winter
-    heights: Vec<map.ground.HeightVolume>
-    boxes: Vec<map.ground.BoxVolume>
-    /// The tables of colours, one layer each.
-    tables: map.base.CardPicture
+    rules: FinishRules
+    /// The tables of colours by their numbers. The first one changes nothing.
+    tables: Vec<map.base.CardPicture>
+    /// By place in `FINISH_FILES`.
+    effects: Vec<shade.Effect>
+    /// The corners of a triangle over the whole picture, and behind them those of a square.
+    corners: wgpu.Buffer
 }
 
-pub fn Finish.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Finish needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// A file of shaders for the finish, with what a person reads before the reason when it is refused.
+struct FinishFile { file: str, techniques: Vec<str>, defines: Vec<str>, refusal: str }
+
+/// The places of the files among `Finish.effects`.
+const TABLES_FILE: u64 = 0
+const GLOW_FILE: u64 = 1
+const BRIGHT_FILE: u64 = 2
+const DARKER_FILE: u64 = 3
+const DARKER_FIRST_FILE: u64 = 4
+const COLORS_FILE: u64 = 5
+const SHADOW_FILE: u64 = 6
+
+fn finish_files() -> Vec<FinishFile> {
+    [
+        FinishFile { file: "gfx/FX/lut_blender.shader", techniques: ["LutBlend1", "LutBlend2"], defines: [], refusal: "Map shader LUT blend: 1 refused pass: " }
+        FinishFile { file: "gfx/FX/bloom.shader", techniques: ["bloom"], defines: [], refusal: "Map shader bloom: 2 refused passes (horizontal, vertical): " }
+        FinishFile { file: "gfx/FX/downsample.shader", techniques: ["downsample"], defines: [], refusal: "Map shader bloom seed: 1 refused pass: " }
+        FinishFile { file: "gfx/FX/downsample_luminance.shader", techniques: ["LuminanceDownsample", "LuminanceGather"], defines: [], refusal: "Map shader luminance reductions: 1 refused pass: " }
+        // The first step takes the brightness from where the picture before it keeps it.
+        FinishFile { file: "gfx/FX/downsample_luminance.shader", techniques: ["LuminanceDownsample"], defines: ["LUMINANCE_SAMPLE_ALPHA"], refusal: "Map shader luminance reductions: 1 refused pass: " }
+        FinishFile { file: "gfx/FX/restorescene.shader", techniques: ["RestoreBloom"], defines: ["HDR", "COLOR_LUT"], refusal: "Map shader scene restore: 1 refused pass: " }
+        FinishFile { file: "gfx/FX/shadowblur.shader", techniques: ["ShadowBlurHorizontal", "ShadowBlurVertical"], defines: [], refusal: "Map shader shadow blur: 1 refused pass: " }
+    ]
+}
+
+/// What the files say, before anything goes to the card.
+priv struct ReadFinish {
+    winter: map.ground.Winter
+    rules: FinishRules
+    tables: Vec<Vec<u8>>
+}
+
+/// Reads with the files of the visual mods or, where that is asked, only with the recording's.
+priv fn read_finish(basis: map.world.Basis, layers: content.layers.Layers) -> ReadFinish needs { map.world.Loading } fails { content.Failure } {
+    let own: view content.defines_values.Defines = basis.rules_for(layers)
+    let defines = FinishDefines.read(own)?
+    let document = map.ground.read_post_effects(layers)?
+    let files: Vec<str> = []
+    let (rules, boxes) = FinishRules.read(document, defines, mut files)?
+    let winter = map.ground.Winter.of(basis, own, boxes)?
+    let tables: Vec<Vec<u8>> = []
+    let reads = std.tasks.par_map(files) { file => try read_table(layers, file, basis.decode) }
+    for read in reads {
+        match read {
+            .Ok(texels) => tables.push(texels.clone())
+            .Err(failure) => fail failure.clone()
+        }
+    }
+    ReadFinish { winter, rules, tables }
+}
+
+priv fn read_table(layers: content.layers.Layers, file: str, decode: content.image.Decode) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    if file.is_empty() { return plain_table() }
+    let picture = map.base.read_plain_picture(layers, file, decode)?
+    if picture.width != TABLE_SIZE[0] || picture.height != TABLE_SIZE[1] { fail content.Failure.invalid("a post-effect colour cube is ${picture.width}x${picture.height}, not 1024x32") }
+    picture.pixels
+}
+
+/// Three corners of four small whole numbers each, and four of eight numbers: a place, and where in the picture.
+priv fn finish_corners() -> Vec<u8> {
+    let out: Vec<u8> = []
+    let triangle: [i16; 12] = [3, -1, 0, 0, -1, -1, 1, 0, -1, 3, 2, 0]
+    for number in triangle { out.push_u16_le(number.to_u16()) }
+    for corner in 0..4u64 {
+        let (x, y) = (if corner < 2 { 0.0f32 } else { 1.0f32 }, if corner % 2 == 0 { 0.0f32 } else { 1.0f32 })
+        for number in [x * 2.0f32 - 1.0f32, y * 2.0f32 - 1.0f32, 0.0f32, 1.0f32, x, y, 0.0f32, 0.0f32] { out.push_u32_le(number.to_bits()) }
+    }
+    out
+}
+/// Where the square begins, in bytes, and how long both are.
+const TRIANGLE_BYTES: u64 = 24
+const SQUARE_BYTES: u64 = 128
+
+pub fn Finish.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Finish needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let effects: Vec<shade.Effect> = []
+    for own in finish_files() {
+        let read = try given.effect(map.world.ProgramAsk { file: own.file.clone(), techniques: [], defines: own.defines.clone() })
+        match move read {
+            .Ok(effect) => effects.push(effect)
+            .Err(fault) => fail shade.ShaderFault { why: "${own.refusal}${fault.why}" }
+        }
+    }
+    let made = basis.layers().artwork("post-processing") { stack => try read_finish(basis, stack) }
+    let read: ReadFinish = match move made {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    let corners = uploads.buffer(given.card, "native post triangle", finish_corners(), wgpu.BufferUsage.VERTEX)?
+    let out = Finish { winter: read.winter.clone(), rules: read.rules.clone(), tables: [], effects, corners }
+    errdefer out.release()
+    for texels in read.tables { out.tables.push(uploads.texels(given.card, "post source colour cube", TABLE_SIZE, .Rgba8Unorm, 0, texels)?) }
+    out
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Finish.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Finish.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    [map.world.ProgramAsk { file: own.file.clone(), techniques: own.techniques.clone(), defines: own.defines.clone() } for own in finish_files()]
+}
 
 /// Gives back what it holds on the card.
-pub fn Finish.release(part: Finish) needs { wgpu.Gpu } { sys.missing() }
+pub fn Finish.release(part: Finish) needs { wgpu.Gpu } {
+    for table in part.tables { table.release() }
+    part.corners.release()
+}

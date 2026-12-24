@@ -1,0 +1,100 @@
+/// Which planes fly at an hour (Rust: `AircraftPlan::make` up to where it lays out ways).
+namespace map.aircraft
+
+/// A plane or three of a wing in a scene, and where they start.
+@derive(Copy, Eq)
+pub struct Actor {
+    pub entity: map.units.EntityId
+    pub wing: u64
+    pub start: [f32; 3]
+}
+
+/// A scene over a region: planes come from their bases, do what the scene's movement says, and go home. It comes again and again.
+@derive(Copy, Eq)
+pub struct Sortie {
+    /// The scene and how it ends, by its place among those of the files.
+    pub scene: u32
+    pub mission: content.settings.map_display.AirMission
+    /// The strategic region.
+    pub area: u32
+    pub province: u32
+    pub yaw: f32
+    /// How far into its round it is at the beginning.
+    pub phase: f32
+    pub start: [f32; 3]
+    /// Who attacks and who defends.
+    pub actors: [Option<Actor>; 2]
+    /// Where a missile comes down.
+    pub impact: Option<map.models.Impact>
+}
+
+/// A missile that leaves its site again and again.
+@derive(Copy, Eq)
+pub struct Launch {
+    pub entity: map.units.EntityId
+    pub wing: u64
+    pub position: [f32; 3]
+    /// Seconds from the beginning of a round until it leaves. How long a round is follows from its model's movement, which the view has.
+    pub leaves_after: f32
+    /// Decides which way it turns and where it comes down, round by round.
+    pub seed: u32
+    /// Where it may come down: a stretch of `Flights.targets`. None for one that is not seen to come down.
+    pub targets: Option<map.units.Span>
+}
+
+pub struct Flights {
+    pub sorties: Vec<Sortie> = []
+    pub launches: Vec<Launch> = []
+    /// None for a province in which nothing can be placed: it takes its turn and nothing is seen.
+    pub targets: Vec<Option<map.models.Impact>> = []
+    /// What the app says of wings that do not fly, in its order.
+    pub told: Vec<str> = []
+}
+
+/// Works out an hour from the start. Which wings fly, against whom and over which region is asked with `routes`, `air.Targets` and
+/// `record.derive.air`; nothing is laid out. `choices` is a memory of the layer's own, `figures` is none while that part is missing.
+/// `impact_place` is where impacts stand in a province with the ground around it. Limit: 1 ms for 3,000 wings. Rust keeps ways, regions and
+/// models from hour to hour; here the ways are kept by the views and the models by `choices`, and the regions stand in `rooms`.
+///
+/// Columns: those of the aircraft layer and `map.units.PLANE_CHOICE_READS`.
+pub fn Flights.read(mut flights: Flights, hour: map.hour.Hour, viewer: map.reads.Viewer, aircraft: Aircraft, figures: Option<view map.units.Figures>, basis: map.world.Basis, place: (u32, u32) -> Option<[f32; 3]>, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The memory in which an hour of flights is worked out. It lies in the layer's result.
+pub struct FlightRooms {}
+pub fn FlightRooms.new() -> FlightRooms { sys.missing() }
+
+/// The entities of all planes, for `Stock.missing`. `out` is added to.
+pub fn Flights.entities(flights: Flights, mut out: Vec<map.units.EntityId>) { sys.missing() }
+
+/// The app's report of an hour (`AircraftPlan::report`), for the comparison and the list of limitations. It lays out every way: 10 ms.
+pub fn Flights.report(flights: Flights, aircraft: Aircraft, figures: map.units.Figures, stock: map.units.Stock, heights: map.base.HeightField) -> Vec<str> needs { sys.maths.C } { sys.missing() }
+
+/// The planes as one view shows them.
+pub struct FlightsShown {
+    /// For `ModelsView.add`, with the library and the art of the planes' stock.
+    pub crowd: map.models.Crowd = map.models.Crowd {}
+    pub clocks: map.models.Clocks = map.models.Clocks {}
+}
+pub fn FlightsShown.new() -> FlightsShown { sys.missing() }
+
+/// Takes another hour. A scene that is the same as before flies on where it is (Rust: `carry_presentation`). `jumps` = true for every step of
+/// a drag, seek and single picture: then all begin at the moment that `advance` names. No way is laid out here: under 50 us.
+pub fn FlightsShown.take(mut shown: FlightsShown, flights: Flights, stock: map.units.Stock, jumps: bool) { sys.missing() }
+
+/// Moves the planes on to `time`, the clock of the pictures, and places those in view in `crowd`; it calls `Crowd.animate` itself. The way of a
+/// scene is laid out when the camera first sees its ground, 15 us for each plane, and stays as long as the scene. `graphics` says which
+/// missions a person wants to see. Limit: 0.2 ms for 100 planes in view.
+pub fn FlightsShown.advance(mut shown: FlightsShown, flights: Flights, aircraft: Aircraft, stock: map.units.Stock, camera: map.base.Camera, size: [u32; 2], copies: [f32], time: f32, graphics: content.settings.map_display.MapGraphics, heights: map.base.HeightField) needs { sys.maths.C } { sys.missing() }
+
+/// Missiles that came down since the last call, for `StrikesShown.explode`. Called once a picture behind `advance`, also when nobody sees them:
+/// each comes down once.
+pub fn FlightsShown.explosions(mut shown: FlightsShown, flights: Flights, time: f32, mut out: Vec<map.models.Impact>) { sys.missing() }
+
+/// In how many seconds a plane first comes into a picture that shows none now, or infinity.
+pub fn FlightsShown.next_arrival(shown: FlightsShown, flights: Flights, aircraft: Aircraft, stock: map.units.Stock, passing: map.models.Passing, time: f32, graphics: content.settings.map_display.MapGraphics) -> f32 { sys.missing() }
+
+/// In how many seconds the next missile comes down on ground that `is_seen`, or infinity.
+pub fn FlightsShown.next_impact(shown: FlightsShown, flights: Flights, time: f32, is_seen: [f32; 4] -> bool) -> f32 { sys.missing() }
+
+/// Everything begins anew: another recording, or a jump back.
+pub fn FlightsShown.restart(mut shown: FlightsShown) { sys.missing() }

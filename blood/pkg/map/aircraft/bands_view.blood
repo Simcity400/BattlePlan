@@ -1,0 +1,55 @@
+/// The ribbons of all layers as one view draws them: battle plans, raids, trade, missions of planes (Rust: order_pass.rs, arrow_shader.rs).
+///
+/// Their order is that of the game: by the place of the type in the file, then the wider first, then as they were added, list after list.
+/// While the air map mode is shown, its own lines take the place of all other lines of that mode. Corners are laid for ribbons in view alone and
+/// stay as long as the ribbon is equal.
+namespace map.aircraft
+
+/// Which figures of a picture the ribbons are drawn among.
+@derive(Copy, Eq)
+pub enum BandMode {
+    /// What the light sees.
+    Shadow
+    /// Before the models, and behind them those whose type says so.
+    Main
+    Late
+    /// Once more, faintly, over what hides them.
+    Seethrough
+}
+
+/// The lists of ribbons of a picture, in this order. None for a layer that is not shown.
+@derive(Copy)
+pub struct BandsGiven {
+    pub plans: Option<view map.view.ribbons.Ribbons>
+    pub raids: Option<view map.view.ribbons.Ribbons>
+    pub trade: Option<view map.view.ribbons.Ribbons>
+    /// Missions and transfers of the air map mode. When they are there, ribbons with `is_air` of the lists above are left out.
+    pub air: [Option<view map.view.ribbons.Ribbons>; 2]
+}
+
+pub struct BandsView {
+    /// Why types of arrows are not drawn.
+    pub refusals: Vec<str> = []
+}
+
+/// Compiles and makes the pipelines, those of one technique once: on the pool.
+pub fn BandsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows) -> BandsView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+
+/// Takes the ribbons of an hour. Equal ones keep their corners. 20 ns a ribbon that stayed.
+pub fn BandsView.take(mut view_: BandsView, given: BandsGiven, arrows: map.view.Arrows) { sys.missing() }
+
+/// Lays the corners of those in view and puts their constants among the others. `shown` says whether a person wants to see a kind of plan.
+/// True means: commands finished ahead no longer fit.
+pub fn BandsView.prepare(mut view_: BandsView, arrows: map.view.Arrows, heights: map.base.HeightField, seen: map.ground.Seen, time: f32, shown: (map.view.ribbons.Ribbon) -> bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn BandsView.bind(mut view_: BandsView, relief: map.world.Relief, passes: shade.Passes, pictures: map.ground.ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Draws those of a copy of the map. Behind each group that shares ground the marks in the stencil are cleared by a draw of its own.
+pub fn BandsView.draw(view_: BandsView, mode: BandMode, copy: u32, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+
+/// Whether some ribbon casts a shadow in this picture.
+pub fn BandsView.casts(view_: BandsView) -> bool { sys.missing() }
+/// Whether some of them move while the hour stands.
+pub fn BandsView.motion(view_: BandsView) -> map.base.Motion { sys.missing() }
+pub fn BandsView.lost(mut view_: BandsView) { sys.missing() }
+pub fn BandsView.release(mut view_: BandsView) needs { wgpu.Gpu } { sys.missing() }

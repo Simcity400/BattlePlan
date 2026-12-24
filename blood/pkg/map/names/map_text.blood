@@ -1,9 +1,60 @@
-/// The map_text layer. Unit M8 writes it.
+/// The map_text layer: what happened in the hour that the game writes over the place where it happened, as far as the country that looks
+/// may know of it.
 namespace map.names
 
-/// What it makes of an hour.
-pub struct MapText {}
+/// Which of the two kinds of floating text the game uses.
+@derive(Copy, Eq)
+enum TextStyle { CombatLoss, Siege }
 
-pub fn MapText.nothing() -> MapText { MapText {} }
+pub struct MapText {
+    /// The slot of the country that looks. Another one begins anew.
+    ours: u32
+    /// The stretch of the recording that the events are from, or why there is none.
+    interval: Result<EventInterval, str>
+    events: Vec<FloatingEvent>
+    /// What was not watched, in the app's words.
+    gaps: Vec<str>
+    /// Goes up whenever anything in here is another than before.
+    pub version: u64
+}
 
+@derive(Copy, Eq)
+struct EventInterval {
+    run: u32
+    epoch: u64
+    from_hour: i32
+    to_hour: i32
+    first: u64
+    next: u64
+    /// Whether some events of it were still on their way when it was recorded.
+    in_flight: bool
+}
+
+struct FloatingEvent {
+    sequence: u64
+    family: record.tables.domains.events.MapEventFamily
+    /// None for an event that the country does not see, or that shows no words.
+    text: Result<Option<FloatingWords>, str>
+    explosion: Option<Result<map.models.Impact, str>>
+}
+
+struct FloatingWords {
+    province: u32
+    style: TextStyle
+    bytes: Vec<u8>
+}
+
+pub fn MapText.nothing() -> MapText { MapText { ours: 0, interval: .Err(""), events: [], gaps: [], version: 0 } }
+
+/// In an hour without events, which nearly all are, it reads one row and no vision.
 pub fn MapText.build(mut out: MapText, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// Whether anything happened in the hour that may be written over the map. Whoever plays faster than an hour a picture asks this for each hour
+/// that no picture shows, and hands those with a yes to `FloatingTexts.receive` as well, in their order:
+///
+///     for passed in last + 1..shown { columns.show(passed); if map.names.has_events(columns.look(history))? { .. } }
+///
+/// It looks at one cell, `MapEvents.events`, which `events_wanted` names.
+pub fn has_events(hour: map.hour.Hour) -> bool fails { map.hour.Withheld } { sys.missing() }
+
+pub fn events_wanted(mut wanted: map.hour.Wanted) { sys.missing() }

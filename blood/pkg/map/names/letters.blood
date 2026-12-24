@@ -1,13 +1,243 @@
-/// The letters of names over the ground, and which provinces lie side by side. Unit M8 writes it.
+/// What names over the ground and floating texts need of the game's files: which provinces lie side by side, how large each is, the shaders
+/// of the letters, and how the two kinds of floating text look.
 namespace map.names
 
-/// What it holds of the game's files, and on the card.
-pub struct Letters {}
+/// It never changes once it is read. The pages of the letters are the interface's (`map.gui.sprites.Sprites.fonts`).
+pub struct Letters {
+    /// By province where its neighbours begin in `beside`, one more than there are provinces. Straits and canals count as neighbours.
+    first: Vec<u32>
+    beside: Vec<u32>
+    /// By province the sums of its pixels, out of which the line of a name is fitted.
+    shapes: Vec<ProvinceShape>
+    /// By province whether the game's files declare it. Others have no name.
+    defined: map.base.BitMask
+    /// By province `WATER` where a name may cross it although it belongs to nobody, else `OUTSIDE`.
+    kinds: Vec<u8>
+    names: Result<shade.Effect, str>
+    /// How texts float over the map, or why none does.
+    floating: FloatingStyles
+}
 
-pub fn Letters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Letters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// What a pixel under the line of a name is: somebody else's land, the land that is named, or a sea or lake.
+const OUTSIDE: u8 = 0
+const INSIDE: u8 = 1
+const WATER: u8 = 2
+
+/// A province's pixels, counted from the south: how many, their sums, and the box around them.
+@derive(Copy, Eq)
+struct ProvinceShape {
+    n: u32
+    sx: u64
+    sy: u64
+    sxy: u64
+    sxx: u64
+    syy: u64
+    low: [u32; 2]
+    high: [u32; 2]
+}
+
+priv const NO_SHAPE: ProvinceShape = ProvinceShape { n: 0, sx: 0, sy: 0, sxy: 0, sxx: 0, syy: 0, low: [0xffff_ffffu32, 0xffff_ffffu32], high: [0u32, 0u32] }
+
+/// The two kinds of floating text that the game's files declare, each with the reason if it cannot be drawn.
+struct FloatingStyles {
+    combat_loss: Result<FloatingStyle, str>
+    siege: Result<FloatingStyle, str>
+    effect: Result<shade.Effect, str>
+    /// From this height on none is shown.
+    cutoff: Result<f32, str>
+}
+
+struct FloatingStyle {
+    /// Its place among all that are declared, which is the order in which they are drawn.
+    order: u32
+    scale: f32
+    text: content.gui.native.sprites.AnimatedMapTextDefinition
+}
+
+priv const NAMES_FILE: str = "gfx/FX/mapname.shader"
+priv const FLOATING_FILE: str = "gfx/FX/text.lua"
+
+/// The numbers of the game's provinces end here.
+priv const MOST_PROVINCES: u32 = 65_536
+
+/// What a floating text lacks is told when one should be shown, as in the Rust app, so `notes` gets nothing.
+pub fn Letters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Letters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis = given.basis
+    let land = map.base.ProvinceMap.of(basis.provinces)
+    land.validate()?
+    let count = basis.geometry.end()
+    basis.provinces.definitions.for_each { province, _ => if province < MOST_PROVINCES { count = std.num.max(count, province + 1) } }
+    let near = Near.read(land, basis.geometry.borders, basis.adjacencies, count.to_u64())
+    let defined = map.base.BitMask.of(count.to_u64())
+    let kinds: Vec<u8> = Vec.filled(count.to_u64(), OUTSIDE)
+    basis.provinces.definitions.for_each { province, own =>
+        if province < count {
+            defined.set(province.to_u64(), true)
+            if own.kind != .Land { kinds[province.to_u64()] = WATER }
+        }
+    }
+    let Near { first, beside, shapes } = move near
+    Letters { first, beside, shapes, defined, kinds, names: effect_or_why(given, NAMES_FILE), floating: FloatingStyles.read(given) }
+}
+
+priv fn effect_or_why(given: map.world.LoadGiven, file: str) -> Result<shade.Effect, str> needs { map.world.Loading } {
+    match move (try given.effect(map.world.ProgramAsk { file, techniques: [] })) {
+        .Ok(effect) => .Ok(effect)
+        .Err(fault) => .Err(fault.why.clone())
+    }
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Letters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Letters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    [map.world.ProgramAsk { file: NAMES_FILE, techniques: ["mapname"] }, map.world.ProgramAsk { file: FLOATING_FILE, techniques: ["Text3D"] }]
+}
 
-/// Gives back what it holds on the card.
-pub fn Letters.release(part: Letters) needs { wgpu.Gpu } { sys.missing() }
+/// It holds nothing on the card.
+pub fn Letters.release(part: Letters) needs { wgpu.Gpu } {}
+
+/// The provinces beside a province, rising.
+@inline
+fn Letters.near(letters: Letters, province: u32) -> [u32] from { letters } { letters.beside[letters.first[province.to_u64()].to_u64()..letters.first[province.to_u64() + 1].to_u64()] }
+
+/// Whether the game's files declare a province. The number may be any.
+@inline
+fn Letters.is_defined(letters: Letters, province: u64) -> bool { letters.defined.get(province) == .Some(true) }
+
+/// Whether nobody lies beside a province: it is a piece of land by itself, and comes before all others.
+fn Letters.is_alone(letters: Letters, province: u32) -> bool { letters.first[province.to_u64()] == letters.first[province.to_u64() + 1] }
+
+/// Which provinces lie side by side, and the pixels of each.
+struct Near {
+    first: Vec<u32>
+    beside: Vec<u32>
+    shapes: Vec<ProvinceShape>
+}
+
+/// Two provinces lie side by side when two of their pixels do; the map's east end lies beside its west end. Where four different ones meet in
+/// a corner, the south-western and the north-eastern one do so too. `borders` are those of the same map.
+fn Near.read(land: map.base.ProvinceMap, borders: map.base.BorderPixels, adjacencies: [content.map.adjacencies.Adjacency], count: u64) -> Near {
+    let shapes = Vec.filled(count, NO_SHAPE)
+    let pairs: Vec<u64> = []
+    for at in 0..borders.len() {
+        let (one, other, _) = borders.nth(at)
+        if one != 0 && other != 0 { pairs.push(pair_of(one, other)) }
+    }
+    let (above, row): (Vec<map.base.RowRun>, Vec<map.base.RowRun>) = ([], [])
+    for y in 0..land.height.to_u64() {
+        std.mem.swap(mut above, mut row)
+        row.clear()
+        let start: u64 = 0
+        while start < land.width.to_u64() {
+            let run = land.run_at(y, start)
+            row.push(run)
+            shapes[run.id.to_u64()] = shapes[run.id.to_u64()].with_run(run, land.height - 1 - y.to_u32())
+            start = run.end
+        }
+        add_corners(above, row, mut pairs)
+    }
+    for own in adjacencies {
+        if own.r#from == own.to || own.r#from.to_u64() >= count || own.to.to_u64() >= count { continue }
+        pairs.push(pair_of(own.r#from, own.to))
+        pairs.push(pair_of(own.to, own.r#from))
+    }
+    pairs.sort()
+    let first: Vec<u32> = Vec.filled(count + 1, 0u32)
+    let beside: Vec<u32> = Vec.with_capacity(pairs.len())
+    for at in 0..pairs.len() {
+        if at > 0 && pairs[at] == pairs[at - 1] { continue }
+        beside.push((pairs[at] & 0xffff_ffff).to_u32())
+        let province = pairs[at] >> 32
+        first[province + 1] = first[province + 1] + 1
+    }
+    for province in 0..count { first[province + 1] = first[province + 1] + first[province] }
+    Near { first, beside, shapes }
+}
+
+@inline
+priv fn pair_of(from_: u32, to: u32) -> u64 { from_.to_u64() << 32 | to.to_u64() }
+
+/// Goes over the ends that a row's runs have in common with those of the row above it.
+priv fn add_corners(above: Vec<map.base.RowRun>, row: Vec<map.base.RowRun>, mut pairs: Vec<u64>) {
+    let (over, under): (u64, u64) = (0, 0)
+    while over < above.len() && under < row.len() {
+        let (upper, lower) = (above[over], row[under])
+        if upper.end == lower.end {
+            let (beside_lower, beside_upper) = (row[(under + 1) % row.len()].id, above[(over + 1) % above.len()].id)
+            let four: [u32; 4] = [lower.id, beside_lower, upper.id, beside_upper]
+            if are_different(four) {
+                pairs.push(pair_of(lower.id, beside_upper))
+                pairs.push(pair_of(beside_upper, lower.id))
+            }
+        }
+        if upper.end <= lower.end { over += 1 }
+        if lower.end <= upper.end { under += 1 }
+    }
+}
+
+/// Whether all four are provinces, and no two the same.
+priv fn are_different(four: [u32; 4]) -> bool {
+    for one in 0u64..4 {
+        if four[one] == 0 { return false }
+        for other in one + 1..4 { if four[one] == four[other] { return false } }
+    }
+    true
+}
+
+/// The sum of all whole numbers below `x`, and that of their squares.
+priv fn sum_below(x: u64) -> u64 { x * x.saturating_sub(1) / 2 }
+priv fn squares_below(x: u64) -> u64 { x * x.saturating_sub(1) * (2 * x).saturating_sub(1) / 6 }
+
+/// With pixels side by side in the row `y`, counted from the south.
+priv fn ProvinceShape.with_run(shape: ProvinceShape, run: map.base.RowRun, y: u32) -> ProvinceShape {
+    let n = run.end - run.start
+    let sx = sum_below(run.end) - sum_below(run.start)
+    let height = y.to_u64()
+    ProvinceShape {
+        n: shape.n + n.to_u32(), sx: shape.sx + sx, sy: shape.sy + n * height, sxy: shape.sxy + sx * height
+        sxx: shape.sxx + squares_below(run.end) - squares_below(run.start), syy: shape.syy + n * height * height
+        low: [std.num.min(shape.low[0], run.start.to_u32()), std.num.min(shape.low[1], y)]
+        high: [std.num.max(shape.high[0], run.end.to_u32() - 1), std.num.max(shape.high[1], y)]
+    }
+}
+
+fn FloatingStyles.read(given: map.world.LoadGiven) -> FloatingStyles needs { map.world.Loading } {
+    let basis = given.basis
+    let (objects, refusals) = basis.interface.registry.objects_and_refusals()
+    let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
+    let read = basis.layers().graphics_define("floating map text", shown, basis.rules, { rules => try rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF") })
+    let cutoff: Result<f32, str> = match move read {
+        .Ok(value) => .Ok(value.to_f32() / 100_000.0f32)
+        .Err(failure) => .Err("NGraphics.PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF: ${failure.why}")
+    }
+    let effect: Result<shade.Effect, str> = match move effect_or_why(given, FLOATING_FILE) { .Ok(own) => .Ok(own), .Err(why) => .Err("$FLOATING_FILE: $why") }
+    FloatingStyles { combat_loss: style_named(objects, refusals, "CombatLoss"), siege: style_named(objects, refusals, "siegeinfo"), effect, cutoff }
+}
+
+/// The object with this name that was declared last. `refusals` are those of the files as a whole: with any of them nobody knows what else
+/// was declared.
+fn style_named(objects: Vec<view content.gui.native.sprites.ObjectFacts>, refusals: Vec<str>, name: str) -> Result<FloatingStyle, str> {
+    match move (try style_among(objects, refusals, name)) {
+        .Ok(style) => .Ok(style)
+        .Err(content.Refused { why }) => .Err("object ${game.text.quoted(name)}: $why")
+    }
+}
+
+priv fn style_among(objects: Vec<view content.gui.native.sprites.ObjectFacts>, refusals: Vec<str>, name: str) -> FloatingStyle fails { content.Refused } {
+    if !refusals.is_empty() { fail content.Refused { why: std.text.join(refusals, "; ") } }
+    let wanted: [u8] = name
+    let last: Option<u64> = .None
+    for at in 0..objects.len() {
+        let own: [u8] = objects[at].name
+        if own == wanted { last = .Some(at) }
+    }
+    let .Some(found) = last else { fail content.Refused { why: "object ${game.text.quoted(name)} is not registered" } }
+    let own: view content.gui.native.sprites.ObjectFacts = objects[found]
+    if !own.refusals.is_empty() { fail content.Refused { why: std.text.join([refusal.text() for refusal in own.refusals], "; ") } }
+    let .AnimatedMapText(held) = own.kind else { fail content.Refused { why: "latest object declaration is not animatedmaptext" } }
+    let text = held.view()
+    let order: u32 = 0
+    for at in 0..found { if objects[at].kind is .AnimatedMapText(_) { order += 1 } }
+    if order > 32_767 { fail content.Refused { why: "animated-map-text bucket exceeds its native signed-i16 identity" } }
+    if !own.scale.is_finite() || !text.speed.is_finite() { fail content.Refused { why: "animated-map-text scale or speed is not finite" } }
+    FloatingStyle { order, scale: own.scale, text: text.clone() }
+}

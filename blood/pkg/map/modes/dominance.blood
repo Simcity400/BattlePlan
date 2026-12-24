@@ -1,0 +1,33 @@
+/// Who rules each sea, and who is about to (crates/viewer-map-modes/src/naval_dominance.rs).
+namespace map.modes
+
+/// What the game's files say of each strategic region at sea: how much it takes to rule it, and whether it has any sea.
+pub struct SeaRules {
+    /// The numbers of the strategic regions, rising. A place here is the place of the region everywhere in this namespace.
+    pub regions: Vec<u32>
+}
+
+/// A rule that cannot be read costs the seas that need it, never the map: `Dominance.refused` has the reason then.
+pub fn SeaRules.of(basis: map.world.Basis) -> SeaRules { sys.missing() }
+
+/// By strategic region what is laid over its sea.
+pub struct Dominance {
+    /// By the place in `SeaRules.regions`. Nobody rules a region whose reason stands in `refused`.
+    pub attributes: Vec<record.derive.Attributes>
+    /// `region 12 (STRATEGICREGION_12): ..` for each region that is withheld, by its number.
+    pub refused: Vec<str>
+}
+
+pub fn Dominance.nothing() -> Dominance { sys.missing() }
+
+/// Adds the columns that `Dominance.read` reads.
+pub fn Dominance.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// Works out the hour from the start. Values that were not read on the hour's own day count for nothing, as in the game: it asks
+/// `Hour.last_read(.NavalSupremacy)` and `Hour.day`. Where a country's own list of wars has to be of this very hour it asks for the hour
+/// itself, and then the layer is built at every hour. It fails only when a column was not named; a table that is not there withholds the
+/// seas instead.
+pub fn Dominance.read(mut dominance: Dominance, hour: map.hour.Hour, viewer: map.reads.Viewer, seas: SeaRules) fails { map.hour.Withheld } { sys.missing() }
+
+/// The app's one line about all that is withheld.
+pub fn Dominance.warning(dominance: Dominance) -> Option<str> { sys.missing() }

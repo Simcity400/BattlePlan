@@ -1,9 +1,62 @@
-/// The rails layer. Unit M14 writes it.
+/// The rails layer: which provinces railways join at the hour, and their strips and bridges.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Rails {}
+pub struct Rails {
+    /// The trains read it too, also when no railway is shown.
+    pub network: map.lines.RailNetwork
+    /// For `map.lines.LinesHour.strips`. Empty when neither railways nor bridges are switched on.
+    pub strips: map.lines.RailStrips
+    priv rows: Vec<u32> = []
+    priv keys: Vec<u64> = []
+    priv values: Vec<i64> = []
+    priv is_source: Vec<bool> = []
+}
 
-pub fn Rails.nothing() -> Rails { Rails {} }
+priv const RAIL_LEVEL: map.hour.NumberColumn = map.hour.number(.RailEdges, "level")
+priv const SUPPLY_NODE: map.hour.NumberColumn = map.hour.number(.ProvinceSupply, "supply_node_level")
+priv const SUPPLY_PORT: map.hour.NumberColumn = map.hour.number(.ProvinceSupply, "naval_base_level")
+priv const SUPPLY_CAPITAL: map.hour.NumberColumn = map.hour.number(.ProvinceSupply, "capital_country_index")
+priv const SUPPLY_FLAGS: map.hour.NumberColumn = map.hour.number(.ProvinceSupply, "flags")
 
-pub fn Rails.build(mut out: Rails, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn Rails.nothing() -> Rails { Rails { network: map.lines.RailNetwork.nothing(), strips: map.lines.RailStrips.nothing() } }
+
+/// Refused only when the still part is missing. Tables that are missing leave the network without what they say, and without a whole
+/// NavalBases it is empty, as in the Rust app.
+///
+/// A frame: nothing while no named column of the three tables changed. Else their rows once, and the curves of those provinces for which
+/// something is another way.
+pub fn Rails.build(mut out: Rails, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.network.begin()
+    if complete(given.hour, .NavalBases)? is .Some(bases) {
+        if readable(given.hour, .RailEdges)? is .Some(edges) { out.add_edges(edges)? }
+        if readable(given.hour, .ProvinceSupply)? is .Some(supply) { out.add_sources(supply)? }
+        low_keys(bases, bases.there(mut out.rows), mut out.keys)
+        for province in out.keys { out.network.port(province.to_u32()) }
+    }
+    out.network.finish()
+    let graphics = given.graphics()
+    if graphics.rails() || graphics.railway_bridges() { out.strips.make(given.world.rails()?, given.world.basis().heights(), out.network) } else { out.strips = map.lines.RailStrips.nothing() }
+}
+
+priv fn Rails.add_edges(mut out: Rails, edges: map.hour.TableAt) fails { map.hour.Withheld } {
+    let rows = edges.there(mut out.rows)
+    low_keys(edges, rows, mut out.keys)
+    let levels = edges.numbers(RAIL_LEVEL)?.of_rows(rows, 0, mut out.values)
+    for at in 0..rows.len() {
+        let (one, other) = ((out.keys[at] >> 32).to_u32(), out.keys[at].to_u32())
+        if levels[at] > 0 && one != other { out.network.edge(one, other, levels[at].to_i32()) }
+    }
+}
+
+/// Names the provinces where a railway may end.
+priv fn Rails.add_sources(mut out: Rails, supply: map.hour.TableAt) fails { map.hour.Withheld } {
+    let rows = supply.there(mut out.rows)
+    map.reads.fill(mut out.is_source, rows.len(), false)
+    for column in [SUPPLY_NODE, SUPPLY_PORT, SUPPLY_CAPITAL] { mark_set(supply.numbers(column)?.of_rows(rows, 0, mut out.values), -1, mut out.is_source) }
+    mark_set(supply.numbers(SUPPLY_FLAGS)?.of_rows(rows, 0, mut out.values), 1, mut out.is_source)
+    for at in 0..rows.len() { if out.is_source[at] { out.network.source(supply.key(rows[at].to_u64()).low.to_u32()) } }
+}
+
+/// Marks where a number has one of these bits.
+priv fn mark_set(numbers: [i64], bits: i64, mut marks: Vec<bool>) { for at in 0..numbers.len() { if numbers[at] & bits != 0 { marks[at] = true } } }

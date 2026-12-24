@@ -1,0 +1,581 @@
+/// The finish as one view does it: the blur of shadows, how bright the eye sees, the glow, and the colours at last
+/// (Rust: `viewer-scene-base/src/post*.rs`, `PostPass`).
+///
+/// The colours are put on right where the picture is shown (`paint`), so nothing is copied from picture to picture. Whoever wants the pixels asks
+/// for them (`finish_ground`).
+namespace map.view
+
+/// Every one draws a triangle over its whole picture.
+@derive(Copy, Eq, std.arena.Ordinal)
+priv enum FinishPass {
+    /// Blends two tables of colours, or four.
+    TwoTables
+    FourTables
+    /// What is bright in the scene, and in its fourth number how bright that is.
+    Bright
+    /// Half as large each time: the first one reads the fourth number, the others the only one.
+    FirstDarker
+    Darker
+    Adapt
+    Glow
+    Colors
+    ColorsShown
+}
+
+pub struct FinishView {
+    /// By `FinishPass`. None when one of them was refused: then the scene is shown as it is.
+    passes: Vec<map.base.Tied> = []
+    /// The blur of shadows across and down. None when it was refused.
+    blurs: Vec<map.base.Tied> = []
+    copier: Copier
+    /// Three tables that pictures blend for themselves.
+    blended: Vec<map.base.CardPicture> = []
+    /// One texel of nothing, for registers that a shader does not read.
+    nothing: map.base.CardPicture
+    pub refusals: Vec<map.base.Refusal> = []
+    /// What the picture is finished with. None while the finish is switched off.
+    now: Option<Grading> = .None
+    /// What the blended tables hold on the card. None when nobody knows.
+    held: Option<TableBlends> = .None
+    glows: bool = false
+    casts: bool = false
+    /// How the scene gets smaller, for a scene of this size.
+    darker: Reductions
+    scene: [u32; 2]
+    /// Which of the two pictures of what the eye is used to this picture writes, and whether the other one holds anything.
+    writes: u64 = 0
+    is_fresh: bool = true
+    places: FinishPlaces = FinishPlaces {}
+}
+
+/// Where the constants of a picture stand.
+priv struct FinishPlaces {
+    tables: [u32; 3] = [0, 0, 0]
+    /// The one block of the bright parts and of the colours.
+    colors: u32 = 0
+    darker: Vec<u32> = []
+    adapt: u32 = 0
+    glow: [u32; 2] = [0, 0]
+    blurs: [u32; 2] = [0, 0]
+}
+
+/// What a picture asks of the finish.
+@derive(Copy)
+struct FinishGiven {
+    camera: map.base.Camera
+    light: DayNight
+    /// For each box of the map how wintry it is there (`SnowHour`), or none where nobody knows.
+    snow: [Option<f32>]
+    /// The seconds since the picture before. None when this one is by itself, as in a drag: then the eye is used to it at once, and the tables are blended
+    /// for exactly this hour.
+    since: Option<f32>
+    /// Whether the player has the finish switched on (`MapGraphics.postfx`).
+    shows: bool
+    /// Whether something casts shadows, which are blurred then.
+    casts: bool
+    shape: ViewShape
+}
+
+/// Makes the pipelines. What is refused is named in `refusals`: without the finish the scene is shown as it is, without the blur shadows have
+/// hard edges. `format` is that of the pictures that `paint` draws into.
+fn FinishView.open(part: Finish, opening: map.ground.Opening, format: wgpu.TextureFormat) -> FinishView needs { map.world.Loading } fails { wgpu.CardFault } {
+    let copier = Copier.open(opening.card, format)?
+    let nothing = small_picture(opening.card, "native null LUT texture", [1, 1], .Rgba8Unorm, wgpu.TextureUsage.TEXTURE_BINDING) catch {
+        wgpu.CardFault { why, lost } => {
+            copier.release()
+            fail wgpu.CardFault { why, lost }
+        }
+    }
+    let out = FinishView { copier, nothing, darker: Reductions.of([2, 2]), scene: [0, 0] }
+    errdefer out.release()
+    for _ in 0..3 { out.blended.push(small_picture(opening.card, "post blended colour cube", TABLE_SIZE, BLENDED_FORMAT, wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.RENDER_ATTACHMENT)?) }
+    match move (try open_finish(part, opening, format)) {
+        .Ok(own) => out.passes = own
+        .Err(fault) => out.refusals.push(map.base.Refusal { pass: "finish", why: fault.why.clone() })
+    }
+    let words = finish_files()[SHADOW_FILE].refusal.clone()
+    match move (try opening.shaders.with_fall_back(part.effects[SHADOW_FILE], opening.basis.layers(), { effect => try open_blurs(opening, effect) })) {
+        .Ok(own) => out.blurs = own
+        .Err(fault) => out.refusals.push(map.base.Refusal { pass: "shadow blur", why: "$words${fault.why}" })
+    }
+    out
+}
+
+priv const BLENDED_FORMAT: wgpu.TextureFormat = .Bgra8Unorm
+
+priv fn small_picture(card: wgpu.Card, label: str, size: [u32; 2], format: wgpu.TextureFormat, usage: u64) -> map.base.CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let extent = wgpu.Extent { width: size[0], height: size[1] }
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size: extent, format, usage })?
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format })?
+    map.base.CardPicture { texture, view_, size: extent, mips: 1, format }
+}
+
+/// Both stages of a technique and how its file has it draw.
+priv fn finish_stages(opening: map.ground.Opening, effect: shade.Effect, name: str) -> (shade.Compiled, shade.State) needs { map.world.Loading } fails { shade.ShaderFault } {
+    if effect.place(name) is .None { fail shade.ShaderFault { why: "missing $name technique" } }
+    let compiled = opening.shaders.compiled(effect, name)?
+    let state = effect.state(name)?
+    (compiled, state)
+}
+
+/// The one block of a pass: its register, how many bytes of it are given, and which of them if not all.
+@derive(Copy)
+priv struct PassBlock { register: u32, held: u32, ranges: [shade.ByteRange] }
+
+/// A pass over a whole picture that reads pictures at the registers in `filled`: one of the first format at register 0, of the second behind it.
+priv fn full_screen(opening: map.ground.Opening, compiled: shade.Compiled, state: shade.State, faces: (wgpu.FrontFace, wgpu.CullMode), format: wgpu.TextureFormat, filled: u32, block: PassBlock, seen: [wgpu.TextureFormat; 2]) -> map.base.Tied needs { map.world.Loading } fails { shade.ShaderFault } {
+    let attributes: Vec<wgpu.VertexAttribute> = []
+    for input in compiled.vertex.facts.inputs {
+        if !(std.text.eq_ignore_ascii_case(input.semantic, "POSITION") || std.text.eq_ignore_ascii_case(input.semantic, "POSITION0")) { fail shade.ShaderFault { why: "native fullscreen declaration has no ${input.semantic}" } }
+        attributes.push(wgpu.VertexAttribute { format: .Sint16x4, offset: 0, location: input.location })
+    }
+    let ask = shade.PassAsk { streams: [wgpu.VertexStream { stride: 8, attributes }], front_face: faces.0, cull: faces.1, targets: [map.base.target_of(state, format)] }
+    let formats = [seen[1]; 16]
+    formats[0] = seen[0]
+    map.base.Tied.open(opening.passes, opening.card, compiled, state.clone(), ask, filled, 0, [map.base.Known { register: block.register, held: block.held, ranges: block.ranges }], formats)?
+}
+
+priv const OVER_ALL: (wgpu.FrontFace, wgpu.CullMode) = (.Cw, .Back)
+
+/// All passes of the finish, in the order of `FinishPass`. A file of a visual mod that does not run is replaced by the recording's own.
+priv fn open_finish(part: Finish, opening: map.ground.Opening, format: wgpu.TextureFormat) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let layers = opening.basis.layers()
+    let words = [own.refusal.clone() for own in finish_files()]
+    let out: Vec<map.base.Tied> = []
+    let tables = try opening.shaders.with_fall_back(part.effects[TABLES_FILE], layers, { effect => try open_tables(opening, effect) })
+    add_passes(mut out, tables, words[TABLES_FILE])?
+    let bright = try opening.shaders.with_fall_back(part.effects[BRIGHT_FILE], layers, { effect => try open_plain(opening, effect, "downsample", PassBlock { register: 1, held: 68, ranges: [] }) })
+    add_passes(mut out, bright, words[BRIGHT_FILE])?
+    let darker = try open_darker(part, opening)
+    add_passes(mut out, darker, words[DARKER_FILE])?
+    let adapt = try open_adapt(part, opening)
+    add_passes(mut out, adapt, "Map shader luminance gather: 1 refused pass: ")?
+    let glow = try opening.shaders.with_fall_back(part.effects[GLOW_FILE], layers, { effect => try open_plain(opening, effect, "bloom", PassBlock { register: 2, held: 48, ranges: [] }) })
+    add_passes(mut out, glow, words[GLOW_FILE])?
+    let colors = try opening.shaders.with_fall_back(part.effects[COLORS_FILE], layers, { effect => try open_colors(opening, effect, format) })
+    add_passes(mut out, colors, words[COLORS_FILE])?
+    out
+}
+
+priv fn add_passes(mut out: Vec<map.base.Tied>, made: Result<Vec<map.base.Tied>, shade.ShaderFault>, words: str) fails { shade.ShaderFault } {
+    match made {
+        .Ok(own) => { for tied in own { out.push(tied.clone()) } }
+        .Err(fault) => fail shade.ShaderFault { why: "$words${fault.why}" }
+    }
+}
+
+priv fn open_tables(opening: map.ground.Opening, effect: shade.Effect) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let out: Vec<map.base.Tied> = []
+    for name in ["LutBlend1", "LutBlend2"] {
+        let (compiled, state) = finish_stages(opening, effect, name)?
+        let place = effect.place(name) ?? 0
+        // Here the file itself says which side of the triangle is drawn.
+        let faces = shade.faces_of(effect.program.rasterizer(effect.program.techniques[place]))?
+        out.push(full_screen(opening, compiled, state, faces, BLENDED_FORMAT, 15, PassBlock { register: 0, held: 16, ranges: [] }, [.Rgba8Unorm, .Rgba8Unorm])?)
+    }
+    out
+}
+
+/// A pass that reads one picture and keeps its file's state.
+priv fn open_plain(opening: map.ground.Opening, effect: shade.Effect, name: str, block: PassBlock) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let (compiled, state) = finish_stages(opening, effect, name)?
+    let made = full_screen(opening, compiled, state, OVER_ALL, map.base.SCENE_FORMAT, 1, block, [map.base.SCENE_FORMAT, map.base.SCENE_FORMAT])?
+    [made]
+}
+
+/// The same pass for the ground's own picture and for the one that is shown.
+priv fn open_colors(opening: map.ground.Opening, effect: shade.Effect, format: wgpu.TextureFormat) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let (compiled, state) = finish_stages(opening, effect, "RestoreBloom")?
+    let out: Vec<map.base.Tied> = []
+    for own in [GROUND_FORMAT, format] { out.push(full_screen(opening, compiled, state, OVER_ALL, own, 15, PassBlock { register: 1, held: 68, ranges: [] }, [map.base.SCENE_FORMAT, map.base.SCENE_FORMAT])?) }
+    out
+}
+
+/// The state of the pass before it stays set in the game while these draw; only their own samplers take the places of its.
+priv fn left_state(opening: map.ground.Opening, before: shade.Effect, own: shade.State, registers: u32) -> shade.State needs { map.world.Loading } fails { shade.ShaderFault } {
+    if before.place("downsample") is .None { fail shade.ShaderFault { why: "missing downsample technique" } }
+    let out = before.state("downsample")?
+    out.samplers = [fact.clone() for fact in out.samplers if fact.binding == map.base.pixel_slot(0)]
+    for register in 0u32..registers {
+        let slot = map.base.pixel_slot(register)
+        let .Some(at) = std.slice.find_index(own.samplers, { fact => fact.binding == slot }) else { continue }
+        out.samplers = [fact.clone() for fact in out.samplers if fact.binding != slot]
+        out.samplers.push(own.samplers[at].clone())
+    }
+    out.samplers.sort_by { a, b => a.binding.cmp(b.binding) }
+    out
+}
+
+/// Builds from several files at once. When that is refused, each of them that has another form to fall back to takes it.
+priv fn fallen(opening: map.ground.Opening, mut effects: Vec<shade.Effect>, why: str) -> bool {
+    let any = false
+    for at in 0..effects.len() {
+        if opening.shaders.fall_back(effects[at], opening.basis.layers(), why) is .Some(other) {
+            effects[at] = other.clone()
+            any = true
+        }
+    }
+    any
+}
+
+priv fn open_darker(part: Finish, opening: map.ground.Opening) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let effects = [part.effects[BRIGHT_FILE].clone(), part.effects[DARKER_FIRST_FILE].clone(), part.effects[DARKER_FILE].clone()].to_vec()
+    loop {
+        let made = try darker_from(opening, effects)
+        match move made {
+            .Ok(own) => return own
+            .Err(fault) => if !fallen(opening, mut effects, fault.why) { fail fault }
+        }
+    }
+}
+
+priv fn darker_from(opening: map.ground.Opening, effects: Vec<shade.Effect>) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let (first, _) = finish_stages(opening, effects[1], "LuminanceDownsample")?
+    let (next, own) = finish_stages(opening, effects[2], "LuminanceDownsample")?
+    let state = left_state(opening, effects[0], own, 1)?
+    let one = full_screen(opening, first, state, OVER_ALL, LUMINANCE_FORMAT, 1, PassBlock { register: 2, held: 40, ranges: [] }, [map.base.SCENE_FORMAT, map.base.SCENE_FORMAT])?
+    let two = full_screen(opening, next, state, OVER_ALL, LUMINANCE_FORMAT, 1, PassBlock { register: 2, held: 40, ranges: [] }, [LUMINANCE_FORMAT, LUMINANCE_FORMAT])?
+    [one, two]
+}
+
+priv fn open_adapt(part: Finish, opening: map.ground.Opening) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let effects = [part.effects[BRIGHT_FILE].clone(), part.effects[DARKER_FILE].clone()].to_vec()
+    loop {
+        let made = try adapt_from(opening, effects)
+        match move made {
+            .Ok(own) => return own
+            .Err(fault) => if !fallen(opening, mut effects, fault.why) { fail fault }
+        }
+    }
+}
+
+priv fn adapt_from(opening: map.ground.Opening, effects: Vec<shade.Effect>) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let (compiled, own) = finish_stages(opening, effects[1], "LuminanceGather")?
+    let state = left_state(opening, effects[0], own, 2)?
+    let made = full_screen(opening, compiled, state, OVER_ALL, LUMINANCE_FORMAT, 3, PassBlock { register: 2, held: 48, ranges: [shade.ByteRange { start: 0, end: 12 }, shade.ByteRange { start: 16, end: 48 }] }, [LUMINANCE_FORMAT, LUMINANCE_FORMAT])?
+    [made]
+}
+
+/// The blur of shadows, over the four corners of a square.
+priv fn open_blurs(opening: map.ground.Opening, effect: shade.Effect) -> Vec<map.base.Tied> needs { map.world.Loading } fails { shade.ShaderFault } {
+    let out: Vec<map.base.Tied> = []
+    for name in ["ShadowBlurHorizontal", "ShadowBlurVertical"] {
+        let (compiled, state) = finish_stages(opening, effect, name)?
+        let attributes: Vec<wgpu.VertexAttribute> = []
+        for input in compiled.vertex.facts.inputs {
+            let word: view str = input.semantic
+            if std.text.eq_ignore_ascii_case(word, "POSITION") || std.text.eq_ignore_ascii_case(word, "POSITION0") {
+                attributes.push(wgpu.VertexAttribute { format: .Float32x4, offset: 0, location: input.location })
+            } else if std.text.eq_ignore_ascii_case(word, "TEXCOORD") || std.text.eq_ignore_ascii_case(word, "TEXCOORD0") {
+                attributes.push(wgpu.VertexAttribute { format: .Float32x2, offset: 16, location: input.location })
+            } else {
+                fail shade.ShaderFault { why: "native shadow blur declaration has no $word" }
+            }
+        }
+        let ask = shade.PassAsk { streams: [wgpu.VertexStream { stride: 32, attributes }], topology: .TriangleStrip, front_face: .Cw, cull: .Back, targets: [map.base.target_of(state, map.base.SHADOW_FORMAT)] }
+        out.push(map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, 1, 0, [map.base.Known { register: 0, held: 32, ranges: [] }], [map.base.SHADOW_FORMAT; 16])?)
+    }
+    out
+}
+
+/// Works out what the picture is finished with and adds the constants for it. Behind it `glows` and the blended tables may be others, so call it
+/// before `bind`. 2 us, no memory.
+fn FinishView.prepare(mut own: FinishView, part: Finish, given: FinishGiven, mut constants: map.base.Constants) needs { sys.maths.C } {
+    let size = given.shape.size
+    own.casts = given.casts && !own.blurs.is_empty()
+    if own.casts {
+        for axis in 0..2 { own.places.blurs[axis] = constants.add_floats(shadow_blur_block(size[axis], given.camera.height)) }
+        for tied in own.blurs { constants.keep_behind(tied.widest_block()) }
+    }
+    let scene = given.shape.world_size()
+    if own.scene != scene {
+        own.scene = scene
+        own.darker = Reductions.of(scene)
+        own.is_fresh = true
+    }
+    if !given.shows || own.passes.is_empty() {
+        own.now = .None
+        return
+    }
+    let chosen = part.rules.select(given.camera, given.light, given.snow)
+    let grading = if given.since is .Some(_) { chosen.settled(own.now) } else { chosen }
+    own.now = .Some(grading)
+    // What the picture before wrote is read now, and the other one written.
+    if !own.is_fresh { own.writes = 1 - own.writes }
+    let defines = part.rules.defines
+    let used = if own.is_fresh { USED_AT_ONCE } else if given.since is .Some(seconds) { defines.speed * seconds } else { USED_AT_ONCE }
+    let (bright, look) = (own.darker.bright, grading.look)
+    own.places.colors = constants.add_floats([
+        -0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, defines.emissive, 1.0f32 / bright[0].to_f32(), 1.0f32 / bright[1].to_f32(), 1.0f32 / size[0].to_f32(), 1.0f32 / size[1].to_f32()
+        1.0f32, 1.0f32, look.bloom[2], look.middle_grey, defines.white_squared
+    ])
+    own.places.darker.clear()
+    for step in own.darker.steps { own.places.darker.push(constants.add_floats([1.0f32 / step.size[0].to_f32(), 1.0f32 / step.size[1].to_f32(), 0.0f32, 0.0f32, step.uv_scale[0], step.uv_scale[1], 0.0f32, 0.0f32, 0.0f32, 0.0f32])) }
+    let (last, backing) = (own.darker.last, own.darker.backing)
+    own.places.adapt = constants.add_floats([1.0f32, 1.0f32, used, 0.0f32, last[0].to_f32(), last[1].to_f32(), 1.0f32 / backing[0].to_f32(), 1.0f32 / backing[1].to_f32(), look.hdr[0], look.hdr[1], 0.0f32, 0.0f32])
+    let weights = glow_weights(look.bloom[0], look.bloom[1])
+    own.glows = weights is .Some(_)
+    let of = weights ?? [0.0f32; 9]
+    for at in 0..2 { own.places.glow[at] = constants.add_floats(glow_block(bright, of, if at == 0 { 1.0f32 } else { 0.0f32 })) }
+    for at in 0..3 {
+        let blend = grading.blends.list[at]
+        own.places.tables[at] = constants.add_floats([1.0f32 / 1024.0f32, 1.0f32 / 1024.0f32, if blend.is_double { blend.shares[0] } else { 0.0f32 }, blend.shares[1]])
+    }
+    for tied in own.passes { constants.keep_behind(tied.widest_block()) }
+}
+
+/// The eye is used to a picture that stands by itself at once.
+priv const USED_AT_ONCE: f32 = 100.0f32
+
+priv fn FinishView.table(own: FinishView, part: Finish, table: ColorTable) -> wgpu.TextureView { match table { .Read(at) => part.tables[at.to_u64()].view_, .Blended(at) => own.blended[at.to_u64()].view_ } }
+
+/// The picture that holds how bright the scene is in its last stretch.
+priv fn FinishView.gathered(own: FinishView, targets: Targets) -> wgpu.TextureView {
+    let steps = own.darker.steps.len()
+    targets.picture(if steps == 0 { .Bright } else { reduced(steps - 1) }).view_
+}
+priv fn reduced(step: u64) -> Canvas { if step % 2 == 0 { .Reduced } else { .ReducedNext } }
+priv fn adapted(at: u64) -> Canvas { if at == 0 { .Adapted } else { .AdaptedNext } }
+
+/// Ties pictures and constants to the passes, as far as they are others than before. Call it behind `Constants.settle`.
+fn FinishView.bind(mut own: FinishView, part: Finish, targets: Targets, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    let no_cube = passes.empty_cube(card)?
+    let none = [own.nothing.view_; 16]
+    if own.casts {
+        let buffer = constants.at_card()
+        for axis in 0..2 {
+            let _ = own.blurs[axis].bind_constants(card, buffer, .None)?
+            let views = none
+            views[0] = targets.picture(if axis == 0 { .Shadow } else { .ShadowBetween }).view_
+            let _ = own.blurs[axis].bind_pictures(card, 0, views, no_cube)?
+        }
+    }
+    let .Some(grading) = own.now else { return }
+    let buffer = constants.at_card()
+    for tied in mut own.passes { let _ = tied.bind_constants(card, buffer, .None)? }
+    let counts: [u64; 2] = [0, 0]
+    for at in 0..grading.blends.count {
+        let blend = grading.blends.list[at]
+        let which: u64 = if blend.is_double { 1 } else { 0 }
+        let views = none
+        for register in 0..4 { if blend.is_double || register % 2 == 0 { views[register] = own.table(part, blend.of[register]) } }
+        let _ = own.passes[which].bind_pictures(card, counts[which], views, no_cube)?
+        counts[which] = counts[which] + 1
+    }
+    let one = none
+    one[0] = targets.picture(.Scene).view_
+    own.tie(.Bright, card, 0, one, no_cube)?
+    one[0] = targets.picture(.Bright).view_
+    own.tie(.FirstDarker, card, 0, one, no_cube)?
+    own.tie(.Glow, card, 0, one, no_cube)?
+    one[0] = targets.picture(.GlowAcross).view_
+    own.tie(.Glow, card, 1, one, no_cube)?
+    for at in 0..2u64 {
+        one[0] = targets.picture(reduced(at)).view_
+        own.tie(.Darker, card, at, one, no_cube)?
+    }
+    for at in 0..2u64 {
+        let views = none
+        views[0] = own.gathered(targets)
+        views[1] = targets.picture(adapted(1 - at)).view_
+        own.tie(.Adapt, card, at, views, no_cube)?
+        views[0] = targets.picture(.Scene).view_
+        views[1] = targets.picture(if own.glows { .Glow } else { .NoGlow }).view_
+        views[2] = own.table(part, grading.look.table)
+        views[3] = targets.picture(adapted(at)).view_
+        own.tie(.Colors, card, at, views, no_cube)?
+        own.tie(.ColorsShown, card, at, views, no_cube)?
+    }
+}
+
+priv fn FinishView.tie(mut own: FinishView, which: FinishPass, card: wgpu.Card, set: u64, views: [wgpu.TextureView; 16], no_cube: wgpu.TextureView) needs { wgpu.Gpu } fails { wgpu.CardFault } { let _ = own.passes[std.arena.Ordinal.index(which)].bind_pictures(card, set, views, no_cube)? }
+
+/// Sets a pass and draws its triangle.
+priv fn FinishView.over(own: FinishView, part: Finish, which: u64, set: u64, block: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let tied: view map.base.Tied = own.passes[which]
+    tied.begin(mut pass)
+    tied.set_pictures(mut pass, set)
+    // Each pass has one block, wherever its file has it.
+    tied.set_constants(mut pass, [block, block, block, block], 0)
+    pass.set_vertex(0, wgpu.Span { buffer: part.corners, at: 0, len: TRIANGLE_BYTES })
+    pass.draw(3, 1, 0, 0)
+}
+
+/// Blurs what lies in shadow, across and then down. Right behind the pass that draws it.
+fn FinishView.blur_shadows(own: FinishView, part: Finish, targets: Targets, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if !own.casts { return }
+    for axis in 0..2 {
+        let onto = targets.picture(if axis == 0 { .ShadowBetween } else { .Shadow }).view_
+        let pass = encoder.render(if axis == 0 { "shadow_blur_horizontal" } else { "shadow_blur_vertical" }, [wgpu.ColorAttachment { view: onto, load: .Clear, clear: wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }], .None)
+        own.blurs[axis].begin(mut pass)
+        own.blurs[axis].set_pictures(mut pass, 0)
+        own.blurs[axis].set_constants(mut pass, [own.places.blurs[axis], 0, 0, 0], 0)
+        pass.set_vertex(0, wgpu.Span { buffer: part.corners, at: TRIANGLE_BYTES, len: SQUARE_BYTES })
+        pass.draw(4, 1, 0, 0)
+        pass.end()
+    }
+}
+
+/// Everything of the finish but the colours themselves, behind the last pass of the scene.
+fn FinishView.draw(mut own: FinishView, part: Finish, targets: Targets, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    let .Some(grading) = own.now else { return }
+    if own.held != .Some(grading.blends) {
+        let counts: [u64; 2] = [0, 0]
+        for at in 0..grading.blends.count {
+            let which: u64 = if grading.blends.list[at].is_double { 1 } else { 0 }
+            own.onto(part, which, counts[which], own.places.tables[at], own.blended[at].view_, .None, .Clear, mut encoder)
+            counts[which] = counts[which] + 1
+        }
+        own.held = .Some(grading.blends)
+    }
+    own.onto(part, std.arena.Ordinal.index(FinishPass.Bright), 0, own.places.colors, targets.picture(.Bright).view_, .None, .Clear, mut encoder)
+    for at in 0..own.darker.steps.len() {
+        let (which, set) = if at == 0 { (std.arena.Ordinal.index(FinishPass.FirstDarker), 0u64) } else { (std.arena.Ordinal.index(FinishPass.Darker), (at - 1) % 2) }
+        // Beside the stretch stands what a larger one left there, and the next step reads a little of it.
+        own.onto(part, which, set, own.places.darker[at], targets.picture(reduced(at)).view_, .Some(own.darker.steps[at].size), .Load, mut encoder)
+    }
+    own.onto(part, std.arena.Ordinal.index(FinishPass.Adapt), own.writes, own.places.adapt, targets.picture(adapted(own.writes)).view_, .None, .Clear, mut encoder)
+    if own.glows {
+        let which = std.arena.Ordinal.index(FinishPass.Glow)
+        own.onto(part, which, 0, own.places.glow[0], targets.picture(.GlowAcross).view_, .None, .Clear, mut encoder)
+        own.onto(part, which, 1, own.places.glow[1], targets.picture(.Glow).view_, .None, .Clear, mut encoder)
+    }
+    own.is_fresh = false
+}
+
+priv fn FinishView.onto(own: FinishView, part: Finish, which: u64, set: u64, block: u32, onto: wgpu.TextureView, stretch: Option<[u32; 2]>, load: wgpu.LoadOp, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    let pass = encoder.render("compiled post triangle", [wgpu.ColorAttachment { view: onto, load }], .None)
+    if stretch is .Some(size) { pass.set_viewport(0.0f32, 0.0f32, size[0].to_f32(), size[1].to_f32(), 0.0f32, 1.0f32) }
+    own.over(part, which, set, block, mut pass)
+    pass.end()
+}
+
+/// Puts the finished picture into a pass that somebody has open, its corner at `at`, only within `cut` (left, top, right, bottom). Behind it the pass
+/// draws into the whole of its picture again, which is `whole` large; the cut stays.
+fn FinishView.paint(own: FinishView, part: Finish, targets: Targets, mut pass: wgpu.RenderPass, at: [u32; 2], cut: [u32; 4], whole: [u32; 2]) needs { wgpu.Gpu } {
+    if cut[2] <= cut[0] || cut[3] <= cut[1] { return }
+    let size = targets.shape.size
+    pass.set_viewport(at[0].to_f32(), at[1].to_f32(), size[0].to_f32(), size[1].to_f32(), 0.0f32, 1.0f32)
+    pass.set_scissor(cut[0], cut[1], cut[2] - cut[0], cut[3] - cut[1])
+    if own.now is .None { own.copier.draw(true, mut pass) } else { own.over(part, std.arena.Ordinal.index(FinishPass.ColorsShown), own.writes, own.places.colors, mut pass) }
+    pass.set_viewport(0.0f32, 0.0f32, whole[0].to_f32(), whole[1].to_f32(), 0.0f32, 1.0f32)
+}
+
+/// Draws the finished picture into `Canvas.Ground`, for whoever wants its pixels.
+fn FinishView.finish_ground(own: FinishView, part: Finish, targets: Targets, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    let pass = encoder.render("post grade", [wgpu.ColorAttachment { view: targets.picture(.Ground).view_, load: .Clear, clear: wgpu.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }], .None)
+    if own.now is .None { own.copier.draw(false, mut pass) } else { own.over(part, std.arena.Ordinal.index(FinishPass.Colors), own.writes, own.places.colors, mut pass) }
+    pass.end()
+}
+
+/// What was recorded never reached the card, or the targets are new ones.
+fn FinishView.lost(mut own: FinishView) {
+    own.held = .None
+    own.is_fresh = true
+}
+
+/// Lets go of the targets, whose memory the card keeps for as long as a pass is tied to them. Before they are released: a picture that is made later may get
+/// the number of one that is gone, and `bind` could not tell the two apart.
+fn FinishView.untie(mut own: FinishView) needs { wgpu.Gpu } {
+    for tied in mut own.passes { tied.release() }
+    for tied in mut own.blurs { tied.release() }
+    own.copier.untie()
+    own.is_fresh = true
+}
+
+/// Ties the copier to the scene of these targets.
+fn FinishView.see(mut own: FinishView, card: wgpu.Card, targets: Targets) needs { wgpu.Gpu } fails { wgpu.CardFault } { own.copier.see(card, targets.picture(.Scene).view_)? }
+
+fn FinishView.release(mut own: FinishView) needs { wgpu.Gpu } {
+    for tied in mut own.passes { tied.release() }
+    for tied in mut own.blurs { tied.release() }
+    for picture in own.blended { picture.release() }
+    own.nothing.release()
+    own.copier.release()
+}
+
+/// Shows a picture as it is, in any size (viewer-scene-base/src/post_copy.wgsl).
+struct Copier {
+    slots: wgpu.BindGroupLayout
+    layout: wgpu.PipelineLayout
+    sampler: wgpu.Sampler
+    /// For the ground's own picture, and for the one that is shown.
+    pipelines: [wgpu.RenderPipeline; 2]
+    /// The picture that is copied, and how it is tied.
+    seen: Vec<(wgpu.TextureView, wgpu.BindGroup)> = []
+}
+
+priv const COPY: str = "@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var linear_clamp: sampler;
+
+struct FullScreen {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vertex_main(@builtin(vertex_index) index: u32) -> FullScreen {
+    var out: FullScreen;
+    let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(index & 2u) * 2.0 - 1.0;
+    out.position = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+    return out;
+}
+
+@fragment
+fn copy_main(input: FullScreen) -> @location(0) vec4<f32> {
+    return textureSampleLevel(scene, linear_clamp, input.uv, 0.0);
+}
+"
+
+fn Copier.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Copier needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let slots = card.new_group_layout([
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Texture { sample: .Float, dimension: .D2, multisampled: false } }
+        wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Sampler(.Filtering) }
+    ])?
+    errdefer slots.release()
+    let layout = card.new_layout([slots])?
+    errdefer layout.release()
+    let sampler = card.new_sampler(wgpu.SamplerAsk {})?
+    errdefer sampler.release()
+    let module = card.new_wgsl("post", COPY)?
+    defer module.release()
+    let first = copy_pipeline(card, layout, module, GROUND_FORMAT)?
+    errdefer first.release()
+    let second = copy_pipeline(card, layout, module, format)?
+    Copier { slots, layout, sampler, pipelines: [first, second] }
+}
+
+priv fn copy_pipeline(card: wgpu.Card, layout: wgpu.PipelineLayout, module: wgpu.ShaderModule, format: wgpu.TextureFormat) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_render_pipeline(wgpu.RenderAsk { label: "post copy", layout, vertex: wgpu.Stage { module, entry: "vertex_main" }, fragment: .Some(wgpu.Stage { module, entry: "copy_main" }), targets: [wgpu.ColorTarget { format }] })?
+}
+
+fn Copier.see(mut copier: Copier, card: wgpu.Card, picture: wgpu.TextureView) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if copier.seen.len() == 1 && copier.seen[0].0 == picture { return }
+    let group = card.new_group(copier.slots, [wgpu.Entry { binding: 0, bound: .View(picture) }, wgpu.Entry { binding: 1, bound: .Sampler(copier.sampler) }])?
+    for own in copier.seen { own.1.release() }
+    copier.seen.clear()
+    copier.seen.push((picture, group))
+}
+
+fn Copier.draw(copier: Copier, is_shown: bool, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if copier.seen.is_empty() { return }
+    pass.set_pipeline(copier.pipelines[if is_shown { 1u64 } else { 0u64 }])
+    pass.set_group(0, copier.seen[0].1, [])
+    pass.draw(3, 1, 0, 0)
+}
+
+fn Copier.untie(mut copier: Copier) needs { wgpu.Gpu } {
+    for own in copier.seen { own.1.release() }
+    copier.seen.clear()
+}
+
+fn Copier.release(mut copier: Copier) needs { wgpu.Gpu } {
+    copier.untie()
+    for pipeline in copier.pipelines { pipeline.release() }
+    copier.sampler.release()
+    copier.layout.release()
+    copier.slots.release()
+}

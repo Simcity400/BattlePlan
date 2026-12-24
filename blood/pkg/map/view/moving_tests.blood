@@ -1,0 +1,81 @@
+namespace map.view
+
+priv fn flat_ground() -> Vec<u8> { Vec.filled(4096, 100u8) }
+
+test "the corners of an arrow along a straight way" {
+    let values = flat_ground()
+    let heights = map.base.HeightField { width: 64, height: 64, values }
+    let points: [[f32; 3]; 5] = [[8.0f32, 10.0f32, 32.0f32], [10.0f32, 10.0f32, 32.0f32], [20.0f32, 10.0f32, 32.0f32], [30.0f32, 10.0f32, 32.0f32], [32.0f32, 10.0f32, 32.0f32]]
+    let strip = ArrowStrip.along(points, 0.5f32, heights)?
+    // Twenty steps for each of the two stretches and one behind the last, two corners each.
+    assert strip.corners.len() == 41 * 2 * CORNER_WORDS && strip.low == [8.0f32, 10.0f32, 32.0f32] && strip.high == [32.0f32, 10.0f32, 32.0f32]
+    let ground = heights.native_height(10.0f32, 31.0f32)
+    assert strip.corners[0..CORNER_WORDS] == [10.0f32, ground, 31.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    assert strip.corners[CORNER_WORDS..CORNER_WORDS * 2] == [10.0f32, ground, 33.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    // The whole of the picture is as wide as the arrow: a way of 20 is twice as many of its halves.
+    assert is_near(strip.length, 40.0f32, 0.001f32) && is_near(strip.corners[strip.corners.len() - CORNER_WORDS], 30.0f32, 0.0001f32)
+    // Too few points are no arrow, and a number that is none is refused by name.
+    assert ArrowStrip.along(points[0..3], 0.5f32, heights)?.corners.is_empty()
+    assert (try ArrowStrip.along(points, 0.0f32, heights)) is .Err(size) && size.why == "movement arrow size must be finite and positive"
+    let broken = points
+    broken[2] = [std.f32.NAN, 0.0f32, 0.0f32]
+    assert (try ArrowStrip.along(broken, 0.5f32, heights)) is .Err(place) && place.why == "movement arrow controls contain a non-finite coordinate"
+}
+
+test "an arrow grows and fills, and a drag shows where that ends" {
+    let phase = ArrowPhase {}
+    let rate: Option<f32> = .None
+    phase.step(0.1f32, 100.0f32, 40.0f32, 2.0f32, mut rate, true)
+    // The first arrow in view settles how fast all of them fill: five times ten.
+    assert rate == .Some(50.0f32) && phase.grown == 20.0f32 && phase.filled == 5.0f32 && phase.pace == 1.0f32
+    phase.step(1.0f32, 100.0f32, 40.0f32, 2.0f32, mut rate, true)
+    assert phase.grown == 100.0f32 && phase.filled == 40.0f32
+    // Out of view it begins to grow anew and keeps what is filled.
+    phase.step(1.0f32, 100.0f32, 40.0f32, 2.0f32, mut rate, false)
+    assert phase.grown == 0.0f32 && phase.filled == 40.0f32
+    let dragged = ArrowPhase {}
+    dragged.end(100.0f32, 40.0f32)
+    assert dragged.grown == 100.0f32 && dragged.filled == 40.0f32
+}
+
+test "an arrow's numbers count along its picture" {
+    let way = map.cards.WayArrow { unit: .Division(1), province: 5, style: .Move, start: 0, end: 4, length: 20.0f32, filled: 10.0f32, free: 4.0f32 }
+    let matrix: [[f32; 4]; 4] = [[1.0f32, 2.0f32, 3.0f32, 4.0f32], [5.0f32; 4], [6.0f32; 4], [7.0f32; 4]]
+    let block = arrow_block(matrix, ArrowPhase { grown: 20.0f32, filled: 10.0f32 }, way, 40.0f32, -5632.0f32)
+    assert block[3] == 4.0f32 && block[4] == 5.0f32 && block[16] == 30.0f32 && block[17] == 15.0f32 && block[18] == 6.0f32 && block[19] == -100.0f32 && block[20] == -1.0f32 && block[24] == -5632.0f32
+    assert arrow_block(matrix, ArrowPhase { grown: 20.0f32 }, way, 0.0f32, 0.0f32)[16] == 20.0f32
+}
+
+test "which arrows stay from hour to hour" {
+    let values = flat_ground()
+    let heights = map.base.HeightField { width: 64, height: 64, values }
+    let style = MovingStyle { order: 3, size: 0.5f32, effect: .None, pictures: [] }
+    let looks = MovingLooks { styles: [], speed: 1.0f32, cutoff: 800.0f32, held: [] }
+    for at in 0..WAY_STYLES { looks.styles.push(if at == 0 { .Err("no picture") } else { .Ok(MovingStyle { order: 10 - at.to_u32(), ..style.clone() }) }) }
+    let own = MovingArrows {}
+    for at in 0..WAY_STYLES { own.passes.push(MovingPass { tied: [], stencil: 0, order: 10 - at.to_u32() }) }
+    let ways = map.cards.WayArrows.new()
+    for x in [8.0f32, 10.0f32, 20.0f32, 30.0f32] { ways.points.push([x, 10.0f32, 32.0f32]) }
+    let way = map.cards.WayArrow { unit: .Division(1), province: 5, style: .Attack, start: 0, end: 4, length: 20.0f32, filled: 10.0f32, free: 4.0f32 }
+    ways.arrows = [way, map.cards.WayArrow { unit: .Division(2), style: .Move, ..way }, map.cards.WayArrow { unit: .Division(3), style: .Retreat, ..way }]
+    own.take(looks, ways, ShownHour { line: 1, hour: 10, viewer: .Some(4) }, heights, 64.0f32)
+    // Kind after kind as the files have them, and what cannot be drawn is told.
+    assert own.arrows.len() == 2 && own.arrows[0].way.unit == .Division(2) && own.is_due && own.notes == ["selected movement arrow Division(3) (retreatArrow): no picture"].to_vec()
+    own.arrows[1].phase.grown = 7.0f32
+    own.is_due = false
+    // The same way an hour later goes on, with another length of what is filled.
+    ways.arrows = [map.cards.WayArrow { filled: 12.0f32, ..way }]
+    own.take(looks, ways, ShownHour { line: 1, hour: 11, viewer: .Some(4) }, heights, 64.0f32)
+    assert own.arrows.len() == 1 && own.arrows[0].phase.grown == 7.0f32 && own.arrows[0].way.filled == 12.0f32 && own.is_due
+    // Another kind of arrow over the same way goes on growing, another way does not.
+    ways.arrows = [map.cards.WayArrow { style: .Support, ..way }]
+    own.take(looks, ways, ShownHour { line: 1, hour: 12, viewer: .Some(4) }, heights, 64.0f32)
+    assert own.arrows[0].phase.grown == 7.0f32 && own.arrows[0].serial == 3
+    ways.points[2] = [22.0f32, 10.0f32, 32.0f32]
+    own.take(looks, ways, ShownHour { line: 1, hour: 13, viewer: .Some(4) }, heights, 64.0f32)
+    assert own.arrows[0].phase.grown == 0.0f32
+    // An hour back everything begins anew.
+    own.arrows[0].phase.grown = 7.0f32
+    own.take(looks, ways, ShownHour { line: 1, hour: 12, viewer: .Some(4) }, heights, 64.0f32)
+    assert own.arrows[0].phase.grown == 0.0f32
+}

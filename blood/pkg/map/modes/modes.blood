@@ -1,0 +1,69 @@
+/// What the game's files say of the map modes, and what others ask of them: names over areas, the picker, a hover
+/// (crates/viewer-map-modes/src/map_mode.rs).
+namespace map.modes
+
+/// Never changes once it is read, so all threads and hours share one: `given.world.fills()?.modes`.
+pub struct Modes {
+    /// The modes that mods declare, in the order of the picker.
+    pub scripted: content.map.scripted_map_modes.MapModes
+    /// The opinions above which a country counts as good, and below which as bad.
+    pub opinion_thresholds: [i32; 2]
+    /// The first and the last button of the picker that the player may give another mode, as the game's settings have them. Nobody has
+    /// checked them against the number of buttons.
+    pub configurable_slots: [i32; 2]
+}
+
+/// `notes` gets `Scripted map modes: 3 unread entries mine.top.type = odd` for whatever a mod declares that the game does not know. Terrain,
+/// infrastructure or stripes that cannot be read cost that one mode and say so when it is painted; colours that every mode needs fail.
+pub fn Modes.read(basis: map.world.Basis, mut notes: Vec<str>) -> Modes needs { map.world.Loading } fails { content.Failure } { sys.missing() }
+
+/// Whether there is such a mode. All of the game's own are there.
+pub fn Modes.knows(modes: Modes, mode: MapMode) -> bool { sys.missing() }
+
+/// What the names over the map stand for: far from the ground, and near it.
+@derive(Copy, Eq)
+pub struct NameLayers {
+    pub far: NameLayer
+    pub near: NameLayer
+}
+
+@derive(Copy, Eq)
+pub enum NameLayer { Countries, Factions, Nothing, StrategicRegions, States, Players }
+
+/// A scripted mode that is not declared has no names: ask `knows` first.
+pub fn Modes.name_layers(modes: Modes, mode: MapMode) -> NameLayers { sys.missing() }
+
+/// Names over the land of several countries together: a faction, or the player who leads a country.
+pub struct GroupLabels {
+    /// By slot, rising.
+    pub groups: Vec<GroupLabel>
+    /// Whether countries of no group keep their own names.
+    pub others_named: bool
+}
+
+@derive(Eq)
+pub struct GroupLabel {
+    pub slot: u32
+    /// Countries with equal numbers have one name together.
+    pub group: u64
+    /// Or why nobody can say it.
+    pub name: Result<str, str>
+}
+
+/// Adds the columns that the names of a layer read here. Only `.Factions` and `.Players` have any.
+pub fn NameLayer.wants(layer: NameLayer, mut wanted: map.hour.Wanted) { sys.missing() }
+
+pub fn GroupLabels.of_factions(hour: map.hour.Hour, viewer: map.reads.Viewer, modes: Modes, words: content.texts.localisation.Localisation) -> GroupLabels fails { map.hour.Withheld } { sys.missing() }
+
+pub fn GroupLabels.of_players(hour: map.hour.Hour, viewer: map.reads.Viewer) -> GroupLabels fails { map.hour.Withheld } { sys.missing() }
+
+/// How far the infrastructure of the state around a province is built, for its hover. 0 for a province without a state.
+pub fn Modes.infrastructure_level(modes: Modes, hour: map.hour.Hour, province: u32) -> i32 fails { map.hour.Withheld } { sys.missing() }
+
+/// Runs the scripts of a scripted mode for every country or state that they choose. `given` is the world of the scripts at the same hour.
+/// The answer still has to be laid over what the mode had painted before, which is nothing for a single picture. It fails when no mod
+/// declares the mode.
+///
+///     let program = fills.modes.script("my_mode", scripts, hour, viewer)?
+///     painting.take_script(program.apply(.None), given)
+pub fn Modes.script(modes: Modes, name: str, given: script.triggers.Given, hour: map.hour.Hour, viewer: map.reads.Viewer) -> record.derive.ScriptedProjection fails { map.hour.Withheld } { sys.missing() }

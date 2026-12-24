@@ -1,0 +1,585 @@
+/// The connected pieces of land of countries, groups, states or strategic regions, and which of them still have the name that they had.
+namespace map.names
+
+pub struct NamedLand {
+    /// The letters, in the order in which they are drawn. What nobody shows any more stays among the letters until there is much of it.
+    pub writing: GroundTexts
+    /// Each connected piece of land of a country, a group, a state or a strategic region.
+    pub areas: Vec<NamedArea>
+    /// By province the place of its area in `areas` plus one, or 0.
+    pub area_of: Vec<u32>
+    /// What the list of limitations says about these names.
+    pub warnings: Vec<str>
+    /// Everybody who may have land, in the order in which their names are drawn.
+    priv owners: Vec<Owner>
+    /// By province the place of its owner in `owners` plus one, or 0; now and at the hour before.
+    priv marks: Vec<u32>
+    priv marks_before: Vec<u32>
+    /// By number of an owner whether his pieces have to be looked for again.
+    priv touched: Vec<bool>
+    /// Of each area whose it is and where its provinces begin in `provinces`. The other half is of the hour before.
+    places: Vec<AreaPlace>
+    priv provinces: Vec<u32>
+    priv areas_before: Vec<NamedArea>
+    priv area_before: Vec<u32>
+    priv places_before: Vec<AreaPlace>
+    priv provinces_before: Vec<u32>
+    priv texts_before: Vec<GroundText>
+    /// The pieces that were looked for, with their provinces in `looked`, and their order: by owner, first those that lie beside nobody,
+    /// then by their lowest province.
+    priv pieces: Vec<AreaPlace>
+    priv looked: Vec<u32>
+    priv sorted: Vec<u64>
+    priv seen: Vec<bool>
+    /// By slot or by state the number of the owner.
+    priv numbers: Vec<u32>
+    /// Since when the names of states hold.
+    priv named_from: Option<map.hour.LastChange>
+    /// Why no group has a name.
+    priv refusal: Option<str>
+    /// What `warnings` was made of: the numbers of owners with a note, and of areas without a name.
+    priv told: Vec<u64>
+    priv told_before: Vec<u64>
+    /// Whether anything is another than before, and whether somebody's name is.
+    is_changed: bool
+    priv is_renamed: bool
+}
+
+pub struct NamedArea {
+    /// Whose it is: a country's tag, or as `group 7`, `state 64`, `strategic region 12`.
+    pub key: str
+    pub text: str
+    /// How many provinces it has.
+    pub provinces: u32
+    /// The place of its name in `writing.texts`. None where the game's own way finds no line to write on.
+    pub name: Option<u32>
+    pub font_size: f32
+    /// How many blanks stand between two letters.
+    pub spaces: u32
+}
+
+/// Somebody whose land has a name.
+priv struct Owner {
+    /// Its slot, group, state or strategic region.
+    id: u64
+    key: str
+    shown: str
+    /// What is wrong with its name. It shows its key then, or nothing if `is_withheld`.
+    note: Option<str>
+    is_withheld: bool
+    /// What the text was taken from; 0 before the first time.
+    version: u64
+    facts: Vec<u8>
+    /// How many provinces it has.
+    count: u32
+}
+
+/// `owner` is the number of the owner, which is its place plus one.
+@derive(Copy)
+struct AreaPlace { owner: u32, first: u32, count: u32, is_new: bool }
+
+@inline
+priv fn AreaPlace.end(place: AreaPlace) -> u64 { (place.first + place.count).to_u64() }
+
+/// What the names of a land are read from.
+@derive(Copy)
+struct NameSource {
+    hour: map.hour.Hour
+    viewer: view map.reads.Viewer
+    modes: view map.modes.Modes
+    letters: view Letters
+    basis: view map.world.Basis
+}
+
+/// Slots and states have small numbers. One behind these has no name.
+priv const SMALL_NUMBERS: u64 = 65_536
+/// Groups and countries are counted apart.
+priv const GROUPS: u64 = 1u64 << 63
+
+priv const STATE_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+priv const CUSTOM_NAME: map.hour.ByteColumn = map.hour.bytes(.States, "custom_name")
+priv const OWNER_NAME: map.hour.ByteColumn = map.hour.bytes(.States, "owner_name")
+
+fn NamedLand.nothing() -> NamedLand {
+    NamedLand {
+        writing: GroundTexts.new(), areas: [], area_of: [], warnings: [], owners: [], marks: [], marks_before: [], touched: [], places: [], provinces: [], areas_before: [], area_before: [], places_before: []
+        provinces_before: [], texts_before: [], pieces: [], looked: [], sorted: [], seen: [], numbers: [], named_from: .None, refusal: .None, told: [], told_before: [], is_changed: false, is_renamed: false
+    }
+}
+
+/// Forgets every name, so that all of them are fitted anew.
+fn NamedLand.forget(mut land: NamedLand) {
+    land.writing.clear()
+    land.areas.clear()
+    land.places.clear()
+    land.provinces.clear()
+    land.owners.clear()
+    land.marks.clear()
+    land.marks_before.clear()
+    land.area_of.clear()
+    land.warnings.clear()
+    land.told_before.clear()
+    land.named_from = .None
+    land.refusal = .None
+}
+
+/// Whose land is where, and which of it has a name already. The others wait for `Names.fit_new`.
+fn NamedLand.read(mut land: NamedLand, layer: map.modes.NameLayer, source: NameSource, mut countries: CountryNames, slot_of: Vec<u32>) fails { map.hour.Withheld } {
+    land.is_changed = false
+    land.is_renamed = false
+    if layer == .Nothing { return }
+    if layer == .StrategicRegions {
+        // They come from the game's files alone.
+        if land.marks.is_empty() { land.read_regions(source) }
+        return
+    }
+    std.mem.swap(mut land.marks, mut land.marks_before)
+    if layer == .States { land.read_states(source)? } else if layer == .Countries { land.read_countries(source, mut countries, slot_of, .None) } else {
+        let read = if layer == .Factions { try map.modes.GroupLabels.of_factions(source.hour, source.viewer, source.modes, source.basis.texts) } else { try map.modes.GroupLabels.of_players(source.hour, source.viewer) }
+        match move read {
+            .Ok(groups) => {
+                land.refusal = .None
+                land.read_countries(source, mut countries, slot_of, .Some(groups))
+            }
+            .Err(refused) => {
+                let why = "The map mode's group names are refused: ${refused.why}"
+                if land.refusal is .Some(before) && before == why { return }
+                land.forget()
+                land.refusal = .Some(why)
+                land.is_changed = true
+                return
+            }
+        }
+    }
+    land.find_pieces(source.letters)
+}
+
+/// Makes `owners[at]` the place of somebody. What stood there for another one is forgotten.
+priv fn NamedLand.seat(mut land: NamedLand, at: u64, id: u64) {
+    if at < land.owners.len() && land.owners[at].id == id { return }
+    let nobody = Owner { id, key: "", shown: "", note: .None, is_withheld: false, version: 0, facts: [], count: 0 }
+    if at < land.owners.len() { land.owners[at] = nobody } else { land.owners.push(nobody) }
+    // The numbers of the marks and pieces mean somebody else now.
+    land.marks_before.clear()
+    land.is_renamed = true
+}
+
+/// What an owner is called, or why that is not known. A country without a name shows its tag, a group without one nothing.
+priv fn NamedLand.call(mut land: NamedLand, at: u64, key: str, text: Result<str, str>, is_country: bool, version: u64) {
+    let shown = key.clone()
+    let note: Option<str> = .None
+    match text {
+        .Err(reason) => { note = .Some("$key: $reason") }
+        .Ok(own) => { if map.gui.sprites.unsupported_control(own) is .Some(control) { note = .Some("$key: its name holds $control, which map text does not draw") } else { shown = own.clone() } }
+    }
+    land.owners[at].is_withheld = !is_country && text is .Err(_)
+    land.owners[at].key = key.clone()
+    land.owners[at].shown = shown
+    land.owners[at].note = note
+    land.owners[at].version = version
+    land.touched[at + 1] = true
+    land.is_renamed = true
+}
+
+/// Notes the number of the owner of a slot or a state.
+priv fn NamedLand.number(mut land: NamedLand, id: u64, number: u32) {
+    if id >= SMALL_NUMBERS { return }
+    while land.numbers.len() <= id { land.numbers.push(0) }
+    land.numbers[id] = number
+}
+
+priv fn NamedLand.count_marks(mut land: NamedLand) {
+    for at in 0..land.owners.len() { land.owners[at].count = 0 }
+    for number in land.marks { if number != 0 { land.owners[number.to_u64() - 1].count = land.owners[number.to_u64() - 1].count + 1 } }
+}
+
+/// The land of countries, or of the groups that they form. Countries come first, by slot, then the groups by their number.
+priv fn NamedLand.read_countries(mut land: NamedLand, source: NameSource, mut countries: CountryNames, slot_of: Vec<u32>, groups: Option<map.modes.GroupLabels>) {
+    let own = countries.countries.len()
+    let others_named = if groups is .Some(labels) { labels.others_named } else { true }
+    land.numbers.clear()
+    for at in 0..own {
+        land.seat(at, countries.countries[at].slot.to_u64())
+        if others_named { land.number(countries.countries[at].slot.to_u64(), at.to_u32() + 1) }
+    }
+    // Each group with the place of its first label.
+    let named: Vec<(u64, u64)> = []
+    if groups is .Some(labels) {
+        for at in 0..labels.groups.len() { named.push((labels.groups[at].group, at)) }
+        named.sort()
+        named.dedup_by { a, b => a.0 == b.0 }
+        for at in 0..named.len() { land.seat(own + at, GROUPS | named[at].0) }
+        for label in labels.groups {
+            let place = std.slice.partition_point(named, { one => one.0 < label.group })
+            land.number(label.slot.to_u64(), (own + place).to_u32() + 1)
+        }
+    }
+    land.owners.truncate(own + named.len())
+    land.marks.clear()
+    land.marks.reserve(slot_of.len())
+    for slot in slot_of { land.marks.push(if slot.to_u64() < land.numbers.len() { land.numbers[slot.to_u64()] } else { 0 }) }
+    land.count_marks()
+    blank(mut land.touched, land.owners.len() + 1, false)
+    for at in 0..own {
+        if land.owners[at].count == 0 { continue }
+        countries.settle(at, source.basis.texts)
+        if land.owners[at].version != countries.countries[at].version { land.call(at, countries.countries[at].tag, countries.countries[at].text, true, countries.countries[at].version) }
+    }
+    if groups is .Some(labels) {
+        for at in 0..named.len() {
+            let text: Result<str, str> = labels.groups[named[at].1].name.clone()
+            let facts = facts_of(text)
+            if land.owners[own + at].version != 0 && land.owners[own + at].facts == facts { continue }
+            land.call(own + at, "group ${named[at].0}", text, false, 1)
+            land.owners[own + at].facts = facts
+        }
+    }
+}
+
+priv fn facts_of(text: Result<str, str>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match text {
+        .Ok(own) => {
+            out.push(1)
+            out.push_str(own)
+        }
+        .Err(why) => {
+            out.push(0)
+            out.push_str(why)
+        }
+    }
+    out
+}
+
+/// The land of each state, by its number.
+priv fn NamedLand.read_states(mut land: NamedLand, source: NameSource) fails { map.hour.Withheld } {
+    let provinces = core_table(source.hour, .Provinces)?
+    let states = core_table(source.hour, .States)?
+    let (room, values): (Vec<u32>, Vec<i64>) = ([], [])
+    let there: Vec<(u64, u32)> = []
+    for row in states.there(mut room) { there.push((states.key(row.to_u64()).low, row)) }
+    there.sort()
+    land.numbers.clear()
+    for at in 0..there.len() {
+        land.seat(at, there[at].0)
+        land.number(there[at].0, at.to_u32() + 1)
+    }
+    land.owners.truncate(there.len())
+    blank(mut land.marks, source.letters.kinds.len(), 0u32)
+    let rows = provinces.there(mut room)
+    let state_of = provinces.numbers(STATE_OF)?.of_rows(rows, 0, mut values)
+    for at in 0..rows.len() {
+        let (province, state) = (provinces.key(rows[at].to_u64()).low, state_of[at].to_u32().to_u64())
+        if state != 0 && state < land.numbers.len() && source.letters.is_defined(province) { land.marks[province] = land.numbers[state] }
+    }
+    land.count_marks()
+    blank(mut land.touched, land.owners.len() + 1, false)
+    let since = states.last_change([CUSTOM_NAME.column, OWNER_NAME.column])?
+    let are_known = since is .Some(_) && since == land.named_from
+    let (customs, given) = (states.bytes(CUSTOM_NAME)?, states.bytes(OWNER_NAME)?)
+    let (one, other): (Vec<u8>, Vec<u8>) = ([], [])
+    for at in 0..there.len() {
+        if land.owners[at].count == 0 {
+            land.owners[at].version = 0
+            continue
+        }
+        if are_known && land.owners[at].version != 0 { continue }
+        let custom = customs.value(there[at].1.to_u64(), mut one) ?? []
+        let owner = given.value(there[at].1.to_u64(), mut other) ?? []
+        let facts = custom.to_vec()
+        facts.push(0)
+        facts.push_bytes(owner)
+        if land.owners[at].version != 0 && land.owners[at].facts == facts { continue }
+        land.call(at, "state ${there[at].0}", state_text(source.basis, there[at].0.to_u32(), custom, owner), false, 1)
+        land.owners[at].facts = facts
+    }
+    land.named_from = since
+}
+
+priv fn state_text(basis: map.world.Basis, id: u32, custom: [u8], owner: [u8]) -> Result<str, str> {
+    let made = try map.base.state_name(basis.texts, basis.language, id, custom, owner, { => key_text(basis, id)? })
+    match move made {
+        .Ok(text) => .Ok(text)
+        .Err(content.Refused { why }) => .Err(why.clone())
+    }
+}
+
+/// The name that the game's files give a state.
+priv fn key_text(basis: map.world.Basis, id: u32) -> str fails { content.Refused } {
+    let .Some(definition) = basis.states.get(id) else { fail content.Refused { why: "state content name absent" } }
+    match definition.name_key {
+        .Ok(key) => map.base.localised(basis.texts, key, [])?
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+
+/// The strategic regions of the game's files. A province may lie in several of them, so each is looked at by itself.
+priv fn NamedLand.read_regions(mut land: NamedLand, source: NameSource) {
+    let letters = source.letters
+    land.is_changed = true
+    let count = letters.kinds.len()
+    blank(mut land.marks, count, 0u32)
+    blank(mut land.area_of, count, 0u32)
+    blank(mut land.touched, source.basis.regions.len() + 1, false)
+    // By province the last owner who came to it.
+    let reached: Vec<u32> = Vec.filled(count, 0u32)
+    source.basis.regions.for_each { _, own => land.add_region(own, source, mut reached) }
+}
+
+priv fn NamedLand.add_region(mut land: NamedLand, own: content.map.regions.StrategicRegion, source: NameSource, mut reached: Vec<u32>) {
+    let letters = source.letters
+    let at = land.owners.len()
+    let number = at.to_u32() + 1
+    land.seat(at, own.id.to_u64())
+    let made = try map.base.localised(source.basis.texts, own.name_key, [])
+    let text: Result<str, str> = match move made {
+        .Ok(name) => .Ok(name)
+        .Err(content.Refused { why }) => .Err(why.clone())
+    }
+    land.call(at, "strategic region ${own.id}", text, false, 1)
+    let members: Vec<u32> = []
+    for province in own.provinces { if letters.is_defined(province.to_u64()) { members.push(province) } }
+    members.sort()
+    // The name of a region is told of also when none of its provinces is there.
+    land.owners[at].count = std.num.max(members.len(), 1).to_u32()
+    if land.owners[at].is_withheld { return }
+    for province in members { land.marks[province.to_u64()] = number }
+    for alone in [true, false] {
+        for province in members {
+            if letters.is_alone(province) != alone || reached[province.to_u64()] == number { continue }
+            let first = land.provinces.len()
+            grow(letters, land.marks, number, province, mut reached, mut land.provinces)
+            let size = land.provinces.len() - first
+            land.add_area(AreaPlace { owner: number, first: first.to_u32(), count: size.to_u32(), is_new: true })
+        }
+    }
+}
+
+/// Adds the provinces of an owner that hang together with one of them. `reached` tells by province who came to it last.
+priv fn grow(letters: Letters, marks: Vec<u32>, number: u32, province: u32, mut reached: Vec<u32>, mut provinces: Vec<u32>) {
+    let at = provinces.len()
+    provinces.push(province)
+    reached[province.to_u64()] = number
+    while at < provinces.len() {
+        for next in letters.near(provinces[at]) {
+            if marks[next.to_u64()] != number || reached[next.to_u64()] == number { continue }
+            reached[next.to_u64()] = number
+            provinces.push(next)
+        }
+        at += 1
+    }
+}
+
+/// Adds an area without a name yet, whose provinces stand at the end of `provinces`.
+priv fn NamedLand.add_area(mut land: NamedLand, place: AreaPlace) {
+    let owner = place.owner.to_u64() - 1
+    let own = NamedArea { key: land.owners[owner].key.clone(), text: land.owners[owner].shown.clone(), provinces: place.count, name: .None, font_size: 0.0f32, spaces: 0 }
+    land.put_area(own, place)
+}
+
+priv fn NamedLand.put_area(mut land: NamedLand, move own: NamedArea, place: AreaPlace) {
+    land.areas.push(own)
+    land.places.push(place)
+    let number = land.areas.len().to_u32()
+    for at in place.first.to_u64()..place.end() { land.area_of[land.provinces[at].to_u64()] = number }
+}
+
+/// Puts the areas of the hour together out of `marks`. Whoever holds the same land as before under the same name keeps his areas; of the
+/// others each piece keeps its name that is the same.
+priv fn NamedLand.find_pieces(mut land: NamedLand, letters: Letters) {
+    let is_known = land.marks_before.len() == land.marks.len()
+    let is_same = is_known
+    if is_known {
+        for province in 0..land.marks.len() {
+            let (now, before) = (land.marks[province], land.marks_before[province])
+            if now == before { continue }
+            is_same = false
+            land.touched[now.to_u64()] = true
+            if before.to_u64() < land.touched.len() { land.touched[before.to_u64()] = true }
+        }
+    } else { blank(mut land.touched, land.owners.len() + 1, true) }
+    if is_same && !land.is_renamed { return }
+    land.is_changed = true
+    land.look_for_pieces(letters)
+    std.mem.swap(mut land.areas, mut land.areas_before)
+    std.mem.swap(mut land.area_of, mut land.area_before)
+    std.mem.swap(mut land.places, mut land.places_before)
+    std.mem.swap(mut land.provinces, mut land.provinces_before)
+    std.mem.swap(mut land.writing.texts, mut land.texts_before)
+    land.areas.clear()
+    land.places.clear()
+    land.provinces.clear()
+    blank(mut land.area_of, land.marks.len(), 0u32)
+    let (old, next): (u64, u64) = (0, 0)
+    for number in 1u32..land.owners.len().to_u32() + 1 {
+        if is_known && !land.touched[number.to_u64()] {
+            while old < land.places_before.len() && land.places_before[old].owner < number { old += 1 }
+            while old < land.places_before.len() && land.places_before[old].owner == number {
+                land.keep_area(old)
+                old += 1
+            }
+            continue
+        }
+        while next < land.sorted.len() && land.sorted[next] >> 33 == number.to_u64() {
+            let piece = land.pieces[land.sorted[next] & 0xffff_ffff]
+            if !land.owners[number.to_u64() - 1].is_withheld { land.take_piece(piece) }
+            next += 1
+        }
+    }
+}
+
+/// Looks for the pieces of all owners that were touched.
+priv fn NamedLand.look_for_pieces(mut land: NamedLand, letters: Letters) {
+    land.pieces.clear()
+    land.sorted.clear()
+    land.looked.clear()
+    blank(mut land.seen, land.marks.len(), false)
+    for province in 0..land.marks.len() {
+        let number = land.marks[province]
+        if number == 0 || land.seen[province] || !land.touched[number.to_u64()] { continue }
+        let first = land.looked.len()
+        land.looked.push(province.to_u32())
+        land.seen[province] = true
+        let at = first
+        while at < land.looked.len() {
+            for next in letters.near(land.looked[at]) {
+                if land.marks[next.to_u64()] != number || land.seen[next.to_u64()] { continue }
+                land.seen[next.to_u64()] = true
+                land.looked.push(next)
+            }
+            at += 1
+        }
+        let order: u64 = if letters.is_alone(province.to_u32()) { 0 } else { 1 }
+        let size = land.looked.len() - first
+        let own = number.to_u64() << 33 | order << 32 | land.pieces.len()
+        land.sorted.push(own)
+        land.pieces.push(AreaPlace { owner: number, first: first.to_u32(), count: size.to_u32(), is_new: true })
+    }
+    land.sorted.sort()
+}
+
+/// Takes over an area of somebody who was not touched.
+priv fn NamedLand.keep_area(mut land: NamedLand, before: u64) {
+    let place = land.places_before[before]
+    let first = land.provinces.len()
+    map.gui.sprites.append_items(mut land.provinces, land.provinces_before[place.first.to_u64()..place.end()])
+    land.move_area(before, AreaPlace { owner: place.owner, first: first.to_u32(), count: place.count, is_new: false })
+}
+
+/// Moves an area with its name over from the hour before.
+priv fn NamedLand.move_area(mut land: NamedLand, before: u64, place: AreaPlace) {
+    let own = std.mem.replace(mut land.areas_before[before], NamedArea { key: "", text: "", provinces: 0, name: .None, font_size: 0.0f32, spaces: 0 })
+    land.put_area(own, place)
+}
+
+/// Takes a piece that was looked for. It keeps its name when all of it was one area with this text.
+priv fn NamedLand.take_piece(mut land: NamedLand, piece: AreaPlace) {
+    let first = land.provinces.len()
+    map.gui.sprites.append_items(mut land.provinces, land.looked[piece.first.to_u64()..piece.end()])
+    let place = AreaPlace { owner: piece.owner, first: first.to_u32(), count: piece.count, is_new: true }
+    let lowest = land.provinces[first].to_u64()
+    let before = if lowest < land.area_before.len() { land.area_before[lowest] } else { 0u32 }
+    if before == 0 || !land.is_same_area(before, place) {
+        land.add_area(place)
+        return
+    }
+    land.move_area(before.to_u64() - 1, AreaPlace { owner: place.owner, first: place.first, count: place.count, is_new: false })
+}
+
+/// Whether an area of the hour before had just these provinces, and the name that they have now.
+priv fn NamedLand.is_same_area(land: NamedLand, before: u32, place: AreaPlace) -> bool {
+    let was = before.to_u64() - 1
+    let owner = place.owner.to_u64() - 1
+    if land.areas_before[was].provinces != place.count || land.areas_before[was].text != land.owners[owner].shown || land.areas_before[was].key != land.owners[owner].key { return false }
+    for at in place.first.to_u64()..place.end() { if land.area_before[land.provinces[at].to_u64()] != before { return false } }
+    true
+}
+
+fn NamedLand.provinces_in(land: NamedLand, area: u32) -> u32 { land.places[area.to_u64()].count }
+
+/// Whether an area has this province. Strategic regions may share one, so `area_of` does not say it of all of them.
+fn NamedLand.has_province(land: NamedLand, area: u64, province: u32) -> bool {
+    let place = land.places[area]
+    for at in place.first.to_u64()..place.end() { if land.provinces[at] == province { return true } }
+    false
+}
+
+/// Whether the areas are strategic regions, whose names a pointer may choose.
+fn NamedLand.are_regions(land: NamedLand) -> bool { !land.areas.is_empty() && land.areas[0].key.starts_with("strategic region ") }
+
+fn NamedLand.fit_area(land: NamedLand, given: FitGiven, area: u64, job: u32, mut room: FitRoom) {
+    let place = land.places[area]
+    room.fit(given, land.provinces[place.first.to_u64()..place.end()], land.areas[area].text, job)
+}
+
+/// Takes the letters out of the rooms. `job` is the number of the land's first name among all that were fitted; the answer is the next one.
+fn NamedLand.place_names(mut land: NamedLand, rooms: Vec<FitRoom>, found: Vec<Option<(u32, u32)>>, first_job: u64) -> u64 {
+    if !land.is_changed { return first_job }
+    let job = first_job
+    land.writing.texts.clear()
+    for at in 0..land.areas.len() {
+        if !land.places[at].is_new {
+            if land.areas[at].name is .Some(before) {
+                let own = land.texts_before[before.to_u64()]
+                let place = land.writing.again(own)
+                land.areas[at].name = .Some(place)
+            }
+            continue
+        }
+        if found[job] is .Some((room, place)) {
+            let own = rooms[room.to_u64()].fitted[place.to_u64()]
+            land.writing.add(rooms[room.to_u64()].letters[own.first.to_u64()..(own.first + own.count).to_u64()])
+            let name = land.writing.end_with(1.0f32, own.wrapped)
+            land.areas[at].name = name
+            land.areas[at].font_size = own.font_size
+            land.areas[at].spaces = own.spaces
+        }
+        land.places[at].is_new = false
+        job += 1
+    }
+    land.writing.tidy()
+    job
+}
+
+/// Writes down what a person should hear of the names. That takes memory only when it is something else than before.
+fn NamedLand.tell(mut land: NamedLand) {
+    if !land.is_changed { return }
+    land.told.clear()
+    for at in 0..land.owners.len() { if land.owners[at].count > 0 && land.owners[at].note is .Some(_) { land.told.push(at << 32 | 0xffff_ffff) } }
+    for at in 0..land.areas.len() { if land.areas[at].name is .None { land.told.push(land.places[at].owner.to_u64() << 32 | land.places[at].count.to_u64()) } }
+    if !land.is_renamed && land.refusal is .None && land.told == land.told_before { return }
+    std.mem.swap(mut land.told, mut land.told_before)
+    let (unnamed, withheld, unplaced): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for own in land.owners { if own.count > 0 && own.note is .Some(note) { if own.is_withheld { withheld.push(note.clone()) } else { unnamed.push(note.clone()) } } }
+    for own in land.areas { if own.name is .None { unplaced.push("${own.key} (${own.provinces} provinces)") } }
+    land.warnings = placement_warnings(unnamed, withheld, move unplaced)
+    if land.refusal is .Some(why) { land.warnings.push(why.clone()) }
+}
+
+/// `unnamed` show their tag, `withheld` nothing, and into `unplaced` no name fits.
+fn placement_warnings(unnamed: Vec<str>, withheld: Vec<str>, move unplaced: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if !unnamed.is_empty() { out.push("${unnamed.len()} country names show their tag (${first_eight(unnamed, "; ")})") }
+    if !withheld.is_empty() { out.push("${withheld.len()} group names are not drawn (${std.text.join(withheld, "; ")})") }
+    if !unplaced.is_empty() {
+        unplaced.sort()
+        out.push("${unplaced.len()} country areas carry no name because the engine's placement has no line to fit (${first_eight(unplaced, ", ")})")
+    }
+    out
+}
+
+priv fn first_eight(lines: Vec<str>, between: str) -> str {
+    let shown: Vec<str> = []
+    for at in 0..std.num.min(lines.len(), 8) { shown.push(lines[at].clone()) }
+    if lines.len() > 8 { shown.push("\u{2026}") }
+    std.text.join(shown, between)
+}
+
+/// The name at a place of `areas` in one line, for the tools: `GER: "GERMAN REICH" font size 12.31, 4 spaces between characters, ..`.
+pub fn NamedLand.summary(land: NamedLand, at: u64) -> str {
+    let own: view NamedArea = land.areas[at]
+    let .Some(name) = own.name else { return "${own.key}: ${game.text.quoted(own.text)} has no line to stand on" }
+    let text = land.writing.texts[name.to_u64()]
+    let (west, east, south, north) = (game.text.fixed_f32(text.low[0], 0), game.text.fixed_f32(text.high[0], 0), game.text.fixed_f32(text.low[2], 0), game.text.fixed_f32(text.high[2], 0))
+    "${own.key}: ${game.text.quoted(own.text)} font size ${game.text.fixed_f32(own.font_size, 2)}, ${own.spaces} spaces between characters, ${text.count} glyphs,              world x $west..$east z $south..$north"
+}

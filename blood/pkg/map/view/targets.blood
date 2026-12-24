@@ -1,4 +1,4 @@
-/// What a view draws into (crates/viewer-gpu/src/gpu_contract.rs).
+/// What a view draws into (crates/viewer-gpu/src/gpu_contract.rs, with the pictures of shadow.rs and of viewer-scene-base/src/post.rs).
 namespace map.view
 
 /// How large a view is and how finely it draws. Another one needs other targets, and with another `quality` other pipelines too.
@@ -12,32 +12,284 @@ pub struct ViewShape {
 }
 
 /// What the settings ask for. `counts` is `sample_counts` of the card: the samples go down to what it can.
-pub fn ViewShape.of(size: [u32; 2], graphics: content.settings.map_display.MapGraphics, counts: [u32]) -> ViewShape { sys.missing() }
+pub fn ViewShape.of(size: [u32; 2], graphics: content.settings.map_display.MapGraphics, counts: [u32]) -> ViewShape {
+    let samples: u32 = 1
+    for count in counts { if count <= graphics.samples { samples = std.num.max(samples, count) } }
+    ViewShape { size, full_resolution: graphics.full_resolution, quality: map.ground.Quality { samples, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections } }
+}
 
 /// The size in which the world is drawn.
-pub fn ViewShape.world_size(shape: ViewShape) -> [u32; 2] { sys.missing() }
+pub fn ViewShape.world_size(shape: ViewShape) -> [u32; 2] { if shape.full_resolution { shape.size } else { [shape.size[0] / 2, shape.size[1] / 2] } }
 
 /// What the targets of this shape take on the card, for a list of what a view costs.
-pub fn ViewShape.bytes(shape: ViewShape) -> u64 { sys.missing() }
+pub fn ViewShape.bytes(shape: ViewShape) -> u64 {
+    let sum: u64 = 0
+    for at in 0..CANVASES {
+        let canvas: Canvas = std.arena.Ordinal.of(at)
+        // The app has never counted the two pictures of a single texel.
+        if !canvas.is_there(shape) || canvas is .Unshadowed | .NoGlow { continue }
+        sum += pixels(canvas.size(shape)) * canvas.samples(shape).to_u64() * texel_bytes(canvas.format())
+    }
+    sum
+}
+
+priv fn pixels(size: [u32; 2]) -> u64 { size[0].to_u64() * size[1].to_u64() }
+
+/// A depth with a stencil takes a word and a byte, whatever a card makes of it.
+priv fn texel_bytes(format: wgpu.TextureFormat) -> u64 { if format is .Depth24PlusStencil8 | .Depth32FloatStencil8 { 5 } else { (format.block() ?? (16, 1)).0.to_u64() } }
 
 /// Refuses a picture of no size or a larger one than the card draws, in the app's words.
-pub fn ViewShape.check(shape: ViewShape, most: u32) fails { content.Refused } { sys.missing() }
+pub fn ViewShape.check(shape: ViewShape, most: u32) fails { content.Refused } {
+    check_side(shape.size, most)?
+    let world = shape.world_size()
+    check_side(world, most)?
+    check_side([world[0] / 2, world[1] / 2], most) catch { content.Refused { why } => fail content.Refused { why: "Map post seed: $why" } }
+}
+
+priv fn check_side(size: [u32; 2], most: u32) fails { content.Refused } {
+    if size[0] == 0 || size[1] == 0 || size[0] > most || size[1] > most { fail content.Refused { why: "render dimensions ${size[0]}x${size[1]} must be nonzero and no larger than the GPU limit $most" } }
+}
 
 /// How many samples a pixel the card can draw the map with, rising. 1 is always among them. Once for a card.
-pub fn sample_counts(card: wgpu.Card) -> Vec<u32> needs { wgpu.Gpu } { sys.missing() }
+pub fn sample_counts(card: wgpu.Card) -> Vec<u32> needs { wgpu.Gpu } {
+    let counts = card.sample_counts([map.base.SCENE_FORMAT, map.base.DEPTH_FORMAT])
+    if counts.contains(1) { counts } else { [1] }
+}
+
+/// The pictures of a view, by what lies in them.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Canvas {
+    /// The scene with several samples a pixel. Without them the scene is drawn into `Scene` itself.
+    Samples
+    Depth
+    Scene
+    /// The finished ground.
+    Ground
+    SeaBed
+    SeaBedDepth
+    /// What lies in shadow with its depth, and the step between when it is blurred.
+    Shadow
+    ShadowDepth
+    ShadowBetween
+    /// One texel of a place in full light.
+    Unshadowed
+    /// What the light sees. Only made for a picture in which something casts a shadow or fog lies over the map.
+    Light
+    LightDepth
+    /// Half as large as the scene: what is bright in it, and that blurred across and down.
+    Bright
+    GlowAcross
+    Glow
+    /// How bright the scene is, smaller and smaller.
+    Reduced
+    ReducedNext
+    /// How far the eye has got used to it: this picture's and the one's before.
+    Adapted
+    AdaptedNext
+    /// One texel without any glow.
+    NoGlow
+}
+priv const CANVASES: u64 = 20
+
+/// How large the picture of what the light sees is.
+priv const LIGHT_SIDE: u32 = 2048
+pub const LUMINANCE_FORMAT: wgpu.TextureFormat = .R16Float
+pub const GROUND_FORMAT: wgpu.TextureFormat = .Rgba8Unorm
+
+/// How a scene of this size gets smaller, from picture to picture.
+@derive(Eq)
+struct Reductions {
+    /// The size of `Bright`, and that of `Reduced`.
+    bright: [u32; 2]
+    backing: [u32; 2]
+    steps: Vec<Reduction> = []
+    /// The stretch that is left at the end.
+    last: [u32; 2]
+}
+@derive(Copy, Eq)
+struct Reduction { size: [u32; 2], uv_scale: [f32; 2] }
+
+fn Reductions.of(scene: [u32; 2]) -> Reductions {
+    let bright: [u32; 2] = [scene[0] / 2, scene[1] / 2]
+    let out = Reductions { bright, backing: [half_up(bright[0]), half_up(bright[1])], last: bright }
+    let source = bright
+    loop {
+        let own = out.last
+        let next: [u32; 2] = [half_up(own[0]), half_up(own[1])]
+        if next[0] <= 3 && next[1] <= 3 { break }
+        out.steps.push(Reduction { size: next, uv_scale: [scale_of(next[0], own[0], source[0]), scale_of(next[1], own[1], source[1])] })
+        out.last = next
+        source = out.backing
+    }
+    out
+}
+
+priv fn half_up(side: u32) -> u32 { side / 2 + side % 2 }
+priv fn scale_of(next: u32, own: u32, source: u32) -> f32 { (next * 2).to_f32() / own.to_f32() * (own.to_f32() / source.to_f32()) }
+
+priv fn Canvas.size(canvas: Canvas, shape: ViewShape) -> [u32; 2] {
+    let world = shape.world_size()
+    let bright: [u32; 2] = [world[0] / 2, world[1] / 2]
+    match canvas {
+        .Samples | .Depth | .Scene => world
+        .Ground | .SeaBed | .SeaBedDepth | .Shadow | .ShadowDepth | .ShadowBetween => shape.size
+        .Light | .LightDepth => [LIGHT_SIDE, LIGHT_SIDE]
+        .Bright | .GlowAcross | .Glow => bright
+        .Reduced | .ReducedNext => [half_up(bright[0]), half_up(bright[1])]
+        .Unshadowed | .Adapted | .AdaptedNext | .NoGlow => [1, 1]
+    }
+}
+
+fn Canvas.format(canvas: Canvas) -> wgpu.TextureFormat {
+    match canvas {
+        .Samples | .Scene | .Bright | .GlowAcross | .Glow | .NoGlow => map.base.SCENE_FORMAT
+        .Depth | .SeaBedDepth | .LightDepth => map.base.DEPTH_FORMAT
+        .ShadowDepth => map.base.SHADOW_DEPTH_FORMAT
+        .Ground => GROUND_FORMAT
+        .SeaBed => map.base.SEA_BED_FORMAT
+        .Shadow | .ShadowBetween | .Unshadowed => map.base.SHADOW_FORMAT
+        .Light => map.base.LIGHT_DEPTH_FORMAT
+        .Reduced | .ReducedNext | .Adapted | .AdaptedNext => LUMINANCE_FORMAT
+    }
+}
+
+priv fn Canvas.samples(canvas: Canvas, shape: ViewShape) -> u32 { if canvas is .Samples | .Depth { shape.quality.samples } else { 1 } }
+
+priv fn Canvas.is_there(canvas: Canvas, shape: ViewShape) -> bool { canvas != .Samples || shape.quality.samples > 1 }
+
+/// Whether something reads it as a picture, besides that it is drawn into.
+fn Canvas.usage(canvas: Canvas) -> u64 {
+    match canvas {
+        .Samples | .Depth | .SeaBedDepth | .ShadowDepth | .LightDepth => wgpu.TextureUsage.RENDER_ATTACHMENT
+        .Scene | .Ground => wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC
+        _ => wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING
+    }
+}
+
+fn Canvas.name(canvas: Canvas) -> str {
+    match canvas {
+        .Samples => "map scene (multisampled float)"
+        .Depth => "map depth (multisampled)"
+        .Scene => "map scene (float)"
+        .Ground => "map output"
+        .SeaBed => "water refraction"
+        .SeaBedDepth => "water refraction depth"
+        .Shadow => "shadow buffer"
+        .ShadowDepth => "shadow buffer (z)"
+        .ShadowBetween => "shadow buffer (blur)"
+        .Unshadowed => "shadow buffer (clear value)"
+        .Light => "shadow depth map"
+        .LightDepth => "shadow depth map (z)"
+        .Bright => "post bright/log seed"
+        .GlowAcross => "post bloom blur"
+        .Glow => "post bloom blurred"
+        .Reduced => "post reduction 0"
+        .ReducedNext => "post reduction 1"
+        .Adapted => "post adapted 0"
+        .AdaptedNext => "post adapted 1"
+        .NoGlow => "post bloom zero"
+    }
+}
 
 /// The pictures that a view draws into: the scene with its depth, the sea bed, what the light sees, what lies in shadow, the steps of the
 /// finish and the finished ground. 20 to 200 MB of the card, so a view that nobody sees gives them away (`View.leave`).
 pub linear struct Targets {
     pub shape: ViewShape
-    held: Vec<map.base.CardPicture>
+    /// By `Canvas`. None for what this shape does not need, or no picture has needed yet.
+    held: Vec<Option<map.base.CardPicture>>
+    /// Another number for each set of targets: what was tied to those before has to be tied anew.
+    version: u64 = 0
 }
 
 /// Makes them all at once, on any thread. Under 1 ms of the processor. The first picture that uses them pays for the card's memory, so open
-/// them beside the pictures.
-pub fn Targets.open(card: wgpu.Card, shape: ViewShape) -> Targets needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+/// them beside the pictures. The two pictures of what the light sees wait for the first camera near enough to the ground, that of the finished ground
+/// for somebody who reads it.
+pub fn Targets.open(card: wgpu.Card, shape: ViewShape) -> Targets needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    shape.check(card.limits.texture_side) catch { content.Refused { why } => fail wgpu.CardFault { why } }
+    let held: Vec<Option<map.base.CardPicture>> = []
+    for at in 0..CANVASES {
+        let canvas: Canvas = std.arena.Ordinal.of(at)
+        if canvas is .Light | .LightDepth | .Ground || !canvas.is_there(shape) {
+            held.push(.None)
+            continue
+        }
+        let made = try new_canvas(card, canvas, shape)
+        match move made {
+            .Ok(own) => held.push(.Some(own))
+            .Err(fault) => {
+                for own in held { if own is .Some(picture) { picture.release() } }
+                fail wgpu.CardFault { why: "The graphics device could not allocate this map's ${shape.size[0]}x${shape.size[1]} targets: ${fault.why}", lost: fault.lost }
+            }
+        }
+    }
+    Targets { shape, held }
+}
+
+priv fn new_canvas(card: wgpu.Card, canvas: Canvas, shape: ViewShape) -> map.base.CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let side = canvas.size(shape)
+    let (size, format) = (wgpu.Extent { width: side[0], height: side[1] }, canvas.format())
+    let texture = card.new_texture(wgpu.TextureAsk { label: canvas.name(), size, format, samples: canvas.samples(shape), usage: canvas.usage() })?
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format })?
+    map.base.CardPicture { texture, view_, size, mips: 1, format }
+}
+
+/// Makes what the light sees, once a picture needs it: with a depth where something casts a shadow. Whether anything is new.
+fn Targets.light_up(mut targets: Targets, card: wgpu.Card, casts: bool) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let made = false
+    for canvas in [Canvas.Light, Canvas.LightDepth] {
+        let at = std.arena.Ordinal.index(canvas)
+        if targets.held[at] is .Some(_) || canvas == .LightDepth && !casts { continue }
+        targets.held[at] = .Some(new_canvas(card, canvas, targets.shape)?)
+        made = true
+    }
+    made
+}
+
+/// Makes the picture of the finished ground, once somebody wants its pixels. On the screen it is finished right where it is shown.
+fn Targets.ground_up(mut targets: Targets, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let at = std.arena.Ordinal.index(Canvas.Ground)
+    if targets.held[at] is .None { targets.held[at] = .Some(new_canvas(card, .Ground, targets.shape)?) }
+}
+
+/// One that is there. Asking for another one is a fault of ours.
+fn Targets.picture(targets: Targets, canvas: Canvas) -> map.base.CardPicture {
+    let .Some(own) = targets.held[std.arena.Ordinal.index(canvas)] else {
+        assert false
+        return targets.picture(.Scene)
+    }
+    own
+}
+
+fn Targets.has(targets: Targets, canvas: Canvas) -> bool { targets.held[std.arena.Ordinal.index(canvas)] is .Some(_) }
+
+/// Where the scene is drawn: the samples, or the picture itself.
+fn Targets.scene_drawn(targets: Targets) -> wgpu.TextureView { targets.picture(if targets.has(.Samples) { .Samples } else { .Scene }).view_ }
+
+/// Opens the pass of the scene. The first one of a picture clears it.
+fn Targets.scene_pass(targets: Targets, label: str, load: wgpu.LoadOp, mut encoder: wgpu.Encoder) -> wgpu.RenderPass needs { wgpu.Gpu } {
+    let color = wgpu.ColorAttachment { view: targets.scene_drawn(), load, clear: wgpu.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+    encoder.render(label, [color], .Some(wgpu.DepthAttachment { view: targets.picture(.Depth).view_, depth: .Some(wgpu.DepthOps { load }), stencil: .Some(wgpu.StencilOps { load }) }))
+}
+
+/// Joins the samples of the scene. Without samples there is nothing to join.
+fn Targets.resolve(targets: Targets, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if !targets.has(.Samples) { return }
+    let pass = encoder.render("map scene resolve", [wgpu.ColorAttachment { view: targets.picture(.Samples).view_, resolve: .Some(targets.picture(.Scene).view_) }], .None)
+    pass.end()
+}
+
+/// What it takes on the card.
+fn Targets.bytes(targets: Targets) -> u64 {
+    let sum: u64 = 0
+    for at in 0..CANVASES {
+        let canvas: Canvas = std.arena.Ordinal.of(at)
+        if targets.has(canvas) { sum += pixels(canvas.size(targets.shape)) * canvas.samples(targets.shape).to_u64() * texel_bytes(canvas.format()) }
+    }
+    sum
+}
 
 pub fn Targets.release(move targets: Targets) needs { wgpu.Gpu } {
-    let Targets { .. } = move targets
-    sys.missing()
+    let Targets { held, .. } = move targets
+    for own in held { if own is .Some(picture) { picture.release() } }
 }

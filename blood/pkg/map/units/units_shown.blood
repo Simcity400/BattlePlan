@@ -1,0 +1,40 @@
+/// Which figures stand in a picture: which unit stands for its province, how figures grow and shrink, how the ships of a task force keep their
+/// places, and battles at sea with their hits and wrecks (Rust: the crate viewer-unit-history, without its schedule, its budget of time and its
+/// checks for rest).
+namespace map.units
+
+/// What decides about a picture.
+@derive(Copy)
+pub struct UnitsSeen {
+    pub camera: map.base.Camera
+    pub size: [u32; 2]
+    /// Which provinces the camera sees.
+    pub admission: view map.base.Admission
+    /// The clock of the pictures.
+    pub time: f32
+    pub graphics: content.settings.map_display.MapGraphics
+    /// The units that are chosen: they stand for their provinces.
+    pub selected: [map.base.Unit]
+    /// Whether everything stands whole at once: in a drag, a still picture, or after a jump.
+    pub jumps: bool
+}
+
+pub struct UnitsShown {
+    /// For `Crowd.place`, by province.
+    pub placed: Vec<map.models.Placed> = []
+    pub clocks: map.models.Clocks = map.models.Clocks {}
+}
+pub fn UnitsShown.new() -> UnitsShown { sys.missing() }
+
+/// Takes another hour. `fleet` is none while no ship is shown.
+pub fn UnitsShown.take(mut shown: UnitsShown, figures: Figures, standings: [Standing], places: [UnitPlace], fleet: Option<view Fleet>, jumps: bool) { sys.missing() }
+
+/// Works out a picture. `before` runs before the units of each province, in rising order, with how many new figures may still come, and once
+/// more at the end with `std.u32.MAX`: buildings take theirs first (M7). In a drag 0.1 ms for 200 figures, and no memory.
+pub fn UnitsShown.advance(mut shown: UnitsShown, stock: Stock, figures: Figures, seen: UnitsSeen, mut glides: map.reads.routes.Glides, before: |u32, mut u32| -> ()) needs { sys.maths.C } { sys.missing() }
+
+/// What the report says of figures that are not shown.
+pub fn UnitsShown.told(shown: UnitsShown) -> Vec<str> { sys.missing() }
+
+/// Whether some figure still grows, shrinks or sinks, so that another picture is due.
+pub fn UnitsShown.is_growing(shown: UnitsShown) -> bool { sys.missing() }
