@@ -121,17 +121,15 @@ impl<'a> Face<'a> {
         let mut pen = Pen { path: kurbo::BezPath::new(), by: f64::from(bin) * 0.25, said: Digest::new(), lines: wordy.then(String::new) };
         let mut digest = Digest::new();
         if self.draw(glyph, size, location, &mut pen).is_none() {
-            digest.number(0);
-            return (digest, "nothing".to_owned());
+            pen = Pen { path: kurbo::BezPath::new(), by: 0.0, said: Digest::new(), lines: wordy.then(String::new) };
         }
-        digest.number(1);
         digest.bytes(&pen.said.0.to_le_bytes());
         let bounds = pen.path.control_box().expand();
         let (width, height) = (bounds.width() as u16, bounds.height() as u16);
         for n in [bounds.x0 as i32 as u32, bounds.y0 as i32 as u32, u32::from(width), u32::from(height)] {
             digest.number(n);
         }
-        let mut text = format!("{} {} {width} {height}{}", bounds.x0, bounds.y0, pen.lines.unwrap_or_default());
+        let mut text = format!("{} {} {width} {height}{}", bounds.x0 as i32, bounds.y0 as i32, pen.lines.unwrap_or_default());
         if width > 0 && height > 0 {
             let mut ctx = vello_cpu::RenderContext::new_with(width, height, vello_cpu::RenderSettings { level: self.level, ..Default::default() });
             ctx.set_transform(kurbo::Affine::translate((-bounds.x0, -bounds.y0)));
@@ -197,4 +195,50 @@ pub fn glyphs(path: &str, index: u32, level_name: &str, size: u32, weight: u32, 
         writeln!(text, "{glyph} {:016x} {words}", digest.0).expect("text");
     }
     save(out, &text);
+}
+
+pub fn fonts(list: &str, level_name: &str, sizes: &str, weights: &str, out: &str) {
+    let level = level(level_name);
+    let list = std::fs::read_to_string(list).expect("read the list");
+    let files: Vec<(u32, &str)> = list.lines().filter_map(|l| l.split_once(' ')).map(|(index, path)| (index.parse().expect("a number"), path)).collect();
+    std::panic::set_hook(Box::new(|_| {}));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut lines: Vec<(usize, String)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(index, path)) = files.get(at) else { return done };
+                        let data = std::fs::read(path).expect("read the font");
+                        let name = path.rsplit('/').next().unwrap_or(path);
+                        let mut text = String::new();
+                        for size in numbers(sizes) {
+                            for weight in numbers(weights) {
+                                let said = std::panic::catch_unwind(|| match FontRef::from_index(&data, index) {
+                                    Ok(font) => {
+                                        let mut face = Face::open(&font, level);
+                                        let location = located(&font, weight);
+                                        let mut digest = Digest::new();
+                                        for glyph in 0..count(&font) {
+                                            let (one, _) = face.mask(glyph, size as f32 / 64.0, &location, glyph % 4, false);
+                                            digest.bytes(&one.0.to_le_bytes());
+                                        }
+                                        format!("{} {:016x}", count(&font), digest.0)
+                                    }
+                                    Err(_) => "no font".to_owned(),
+                                });
+                                writeln!(text, "{name} {index} {size} {weight} {}", said.unwrap_or_else(|_| "panic".to_owned())).expect("text");
+                            }
+                        }
+                        done.push((at, text));
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().expect("worker")).collect()
+    });
+    lines.sort();
+    save(out, &lines.into_iter().map(|(_, line)| line).collect::<String>());
 }

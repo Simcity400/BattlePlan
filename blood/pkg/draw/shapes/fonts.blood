@@ -1,0 +1,289 @@
+/// The fonts that egui's library draws running texts with, and the letters it has drawn so far. Its lists differ from those of
+/// glyph.Text: for each family one font after another is asked for a letter, and a letter that none has becomes a box.
+namespace draw.shapes
+
+/// One face of a font file.
+pub struct FontFile { pub file: Vec<u8>, pub index: u32 = 0 }
+
+/// A theme's own fonts, or those a user chose. `.None` means the app's.
+pub struct OwnFonts { pub interface: Option<FontFile> = .None, pub display: Option<FontFile> = .None, pub tables: Option<FontFile> = .None, pub diagnostics: Option<FontFile> = .None, pub figures: Option<FontFile> = .None }
+
+/// What a face says of itself. Sizes are in its own units.
+struct Face {
+    file: Vec<u8>
+    index: u32
+    units: f32
+    ascent: f32
+    descent: f32
+    gap: f32
+    /// Two of the library's own fonts have signs that are too large.
+    share: f32
+    /// Some characters of the library's own fonts are not used.
+    own: bool
+    hinter: glyph.hint.Hinter
+    /// The weights met so far, by their bits or `PLAIN`, and the place of each on the font's axes. Many weights may be one place.
+    weights: Vec<(u32, u16)>
+    places: Vec<Place>
+}
+/// Without numbers it is the font as it is.
+struct Place { place: Vec<i16>, shaper: Option<glyph.shape.Shaper> }
+/// No number: the font as it is.
+const PLAIN: u32 = 0xffff_ffff
+fn weight_bits(weight: Option<f32>) -> u32 { if weight is .Some(w) { w.to_bits() } else { PLAIN } }
+
+/// The faces that a family asks, in order, and which stood in for a character so far.
+struct List { faces: Vec<u16>, box: (u16, u32), found: Map<u32, u16> }
+const NO_FACE: u16 = 0xffff
+
+/// A drawn letter: the glyph, the pixels of a point and of a unit of the font as bits, a quarter of a pixel, the place on the axes.
+@derive(Copy, Eq, Hash)
+struct Drawing { face: u16, bin: u8, glyph: u32, scale: u32, unit: u32, place: u16 }
+
+/// A text that was laid out, and the last frame that asked for it.
+struct Known { text: Text, scale: u32, laid: Laid, used: u64 }
+
+pub struct Letters {
+    priv faces: Vec<Face>
+    priv lists: Vec<List>
+    pub atlas: Atlas
+    priv drawn: Map<Drawing, Sign>
+    priv known: Map<u64, Known>
+    priv frame: u64
+    /// Whether the processor multiplies and adds in one step.
+    priv fused: bool
+}
+
+fn face_of(move font: FontFile, share: f32, own: bool) -> Option<Face> {
+    let FontFile { file, index } = move font
+    let read = glyph.outline.Font.read(file, index) catch { glyph.outline.Broken {} => return .None }
+    let (ascent, descent) = read.line()
+    let (units, gap) = (read.units_per_em.to_f32(), read.line_gap())
+    let hinter = glyph.hint.Hinter.open(file, index)
+    .Some(Face { file, index, units, ascent, descent: -descent, gap, share, own, hinter, weights: [], places: [] })
+}
+
+/// The app's fonts. `resort` are the computer's fonts for Chinese, Japanese and Korean, asked last. `side` is how wide a texture
+/// may be: 2048 for the window, what the card allows for the map.
+pub fn Letters.of_app(move own: OwnFonts, resort: [FontFile], side: u32) -> Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz } {
+    let faces: Vec<Face> = []
+    let inter = add_inter(mut faces)
+    // For signs that Inter lacks.
+    if face_of(FontFile { file: glyph.fonts.theme_face(9) }, 1.0, false) is .Some(face) {
+        inter.push(faces.len().to_u16())
+        faces.push(move face)
+    }
+    let OwnFonts { interface, display, tables, diagnostics, figures } = move own
+    let interface = add_chosen(mut faces, move interface)
+    let display = add_chosen(mut faces, move display)
+    let tables = add_chosen(mut faces, move tables)
+    let diagnostics = add_chosen(mut faces, move diagnostics)
+    let figures = add_chosen(mut faces, move figures)
+    let level: Vec<u16> = if glyph.fonts.tabular_inter() is .Some(file) { add_chosen(mut faces, .Some(FontFile { file })) } else { [] }
+    let last = add_own(mut faces)
+    let resort = add_resort(mut faces, resort)
+    let plain = chained([inter, [last[1], last[2], last[3]], resort])
+    let mono = chained([level, inter, last, resort])
+    let lists: Vec<Vec<u16>> = [chained([interface, plain]), chained([interface, mono]), chained([display, plain]), chained([tables, plain]), chained([diagnostics, mono]), chained([figures, mono])]
+    letters_of(faces, lists, side)
+}
+/// The recorder's own window has Inter alone, and one list for all.
+pub fn Letters.of_recorder(resort: [FontFile], side: u32) -> Letters needs { glyph.fill.Processor } {
+    let faces: Vec<Face> = []
+    let inter = add_inter(mut faces)
+    let last = add_own(mut faces)
+    let resort = add_resort(mut faces, resort)
+    letters_of(faces, [chained([inter, [last[1], last[2], last[3]], resort]), chained([inter, last, resort])], side)
+}
+fn add_inter(mut faces: Vec<Face>) -> Vec<u16> {
+    let found: Vec<u16> = []
+    for part in 0..glyph.fonts.INTER_PARTS {
+        if face_of(FontFile { file: glyph.fonts.inter(part) }, 1.0, false) is .Some(face) {
+            found.push(faces.len().to_u16())
+            faces.push(move face)
+        }
+    }
+    found
+}
+/// Hack for digits and code only, then the three for all.
+fn add_own(mut faces: Vec<Face>) -> Vec<u16> {
+    let first = faces.len().to_u16()
+    for i in 0..4u32 {
+        // As a list the largest would be too much for Blood ("inconsistent instance input").
+        let file: Vec<u8> = match i { 0 => HACK, 1 => UBUNTU_LIGHT, 2 => NOTO_EMOJI.to_vec(), _ => EMOJI_ICONS }
+        if face_of(FontFile { file }, if i == 2 { 0.81 } else if i == 3 { 0.9 } else { 1.0 }, true) is .Some(face) { faces.push(move face) }
+    }
+    [first, first + 1, first + 2, first + 3]
+}
+fn add_chosen(mut faces: Vec<Face>, move font: Option<FontFile>) -> Vec<u16> {
+    let .Some(font) = move font else { return [] }
+    let .Some(face) = face_of(move font, 1.0, false) else { return [] }
+    faces.push(move face)
+    [(faces.len() - 1).to_u16()]
+}
+fn add_resort(mut faces: Vec<Face>, fonts: [FontFile]) -> Vec<u16> {
+    let found: Vec<u16> = []
+    for font in fonts { for at in add_chosen(mut faces, .Some(FontFile { file: font.file.clone(), index: font.index })) { found.push(at) } }
+    found
+}
+fn chained(parts: [[u16]]) -> Vec<u16> {
+    let all: Vec<u16> = []
+    for part in parts { for at in part { all.push(at) } }
+    all
+}
+fn letters_of(move faces: Vec<Face>, lists: Vec<Vec<u16>>, side: u32) -> Letters needs { glyph.fill.Processor } {
+    let letters = Letters { faces, lists: [], atlas: Atlas.new(std.num.min(side, 16384)), drawn: Map.new(), known: Map.new(), frame: 0, fused: glyph.fill.Processor.fuses() != 0 }
+    for faces in lists {
+        // What stands for a letter that no font has.
+        let box: (u16, u32) = (NO_FACE, 0x25fb)
+        for sign in [0x25fbu32, 0x3f] {
+            if box.0 != NO_FACE { continue }
+            for at in faces {
+                if letters.faces[at.to_u64()].sign_for(sign) is .Some(_) {
+                    box = (at, sign)
+                    break
+                }
+            }
+        }
+        letters.lists.push(List { faces: faces.clone(), box, found: Map.new() })
+    }
+    letters
+}
+/// The shapers read the fonts where they lie, so they go first.
+pub fn Letters.close(move letters: Letters) needs { glyph.shape.HarfBuzz } {
+    let Letters { faces, .. } = move letters
+    Vec.drain_with(move faces) { move face => {
+        let Face { file, places, .. } = move face
+        for one in places { if one.shaper is .Some(shaper) { shaper.close() } }
+        let _ = file.len()
+    } }
+}
+
+/// At the start of a frame: a texture that is nearly full is begun anew, and texts that the last frame did not show are forgotten.
+pub fn Letters.next_frame(mut letters: Letters) {
+    if letters.atlas.is_full() {
+        letters.atlas = Atlas.new(letters.atlas.width)
+        letters.drawn.clear()
+        letters.known.clear()
+    }
+    let frame = letters.frame
+    letters.frame += 1
+    letters.known.retain { _, one => one.used == frame }
+}
+
+/// A glyph for a character: `.Some(0)` for one that is never seen, `.None` when the face lacks it.
+fn Face.sign_for(face: Face, character: u32) -> Option<u32> {
+    if face.own && (character == 0x534d || character == 0x5350 || character == 0xe0ff || character == 0xeffd || character == 0xf0ff || character == 0xf200) { return .None }
+    let asked: u32 = if is_narrow(character) || character == '\t' { ' ' } else { character }
+    if is_invisible(asked) { return .Some(0) }
+    let font = glyph.outline.Font.read(face.file, face.index) catch { glyph.outline.Broken {} => return .None }
+    let one = font.glyph(asked) ?? 0
+    if one == 0 { .None } else { .Some(one) }
+}
+/// Two spaces that are drawn half as wide as a usual one.
+fn is_narrow(c: u32) -> bool { c == 0x2009 || c == 0x202f }
+fn is_invisible(c: u32) -> bool { c == '\r' || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f && c != 0x2065) || c == 0xfeff }
+
+/// The face that draws a character in a family.
+fn Letters.face_for(mut letters: Letters, family: Family, character: u32) -> u16 {
+    let list = letters.list_of(family)
+    if (try letters.lists[list].found.get(character)).ok() is .Some(at) { return at }
+    let found = letters.lists[list].box.0
+    for at in letters.lists[list].faces {
+        if letters.faces[at.to_u64()].sign_for(character) is .Some(_) {
+            found = at
+            break
+        }
+    }
+    let _ = letters.lists[list].found.insert(character, found)
+    found
+}
+fn Letters.list_of(letters: Letters, family: Family) -> u64 {
+    let at: u64 = match family { .Proportional => 0, .Monospace => 1, .Display => 2, .Tables => 3, .Diagnostics => 4, .Figures => 5 }
+    if at < letters.lists.len() { at } else { 0 }
+}
+
+/// A face at a size: pixels for each unit of the font, and how high a line is, in points.
+@derive(Copy)
+struct Measure { unit: f32, size: f32, ascent: f32, height: f32 }
+const NO_MEASURE: Measure = Measure { unit: 0.0, size: 0.0, ascent: 0.0, height: 0.0 }
+fn Letters.measure(letters: Letters, face: u16, size: f32, scale: f32) -> Measure {
+    if face == NO_FACE { return NO_MEASURE }
+    let one = letters.faces[face.to_u64()]
+    let point = size * one.share / one.units
+    let ascent = to_32nd(one.ascent * point)
+    let pixels = size * one.share * scale
+    Measure { unit: pixels / one.units, size: pixels, ascent, height: ascent - to_32nd(one.descent * point) + to_32nd(one.gap * point) }
+}
+
+/// How far the next letter stands, in units of the font, and its glyph: that of the character, else that of the box.
+fn Letters.sign_and_advance(mut letters: Letters, family: Family, face: u16, character: u32, weight: Option<f32>) -> (u32, f32) {
+    if face == NO_FACE { return (0, 0.0) }
+    let place = letters.place_for(face, weight).to_u64()
+    let one = letters.faces[face.to_u64()]
+    let shown = character
+    let sign = one.sign_for(character)
+    if sign is .None {
+        shown = letters.lists[letters.list_of(family)].box.1
+        sign = one.sign_for(shown)
+    }
+    let found = sign ?? 0
+    let font = glyph.outline.Font.read(one.file, one.index) catch { glyph.outline.Broken {} => return (0, 0.0) }
+    if found == 0 { return (0, 0.0) }
+    let advance = (font.units_to_next(found, one.places[place].place) ?? 0).to_f32()
+    (found, if shown == '\t' { 4.0 * advance } else if is_narrow(shown) { 0.5 * advance } else { advance })
+}
+/// The number of the place that a weight has on a face's axes.
+fn Letters.place_for(mut letters: Letters, face: u16, weight: Option<f32>) -> u16 {
+    let one = face.to_u64()
+    let bits = weight_bits(weight)
+    for (known, at) in letters.faces[one].weights { if known == bits { return at } }
+    let place: Vec<i16> = []
+    if weight is .Some(weight) && (try glyph.outline.Font.read(letters.faces[one].file, letters.faces[one].index)).ok() is .Some(font) { place = font.place(weight) }
+    let moved = false
+    for along in place { if along != 0 { moved = true } }
+    if !moved { place = [] }
+    let at: u64 = 0
+    while at < letters.faces[one].places.len() && !std.slice.eq(letters.faces[one].places[at].place, place) { at += 1 }
+    if at == letters.faces[one].places.len() { letters.faces[one].places.push(Place { place, shaper: .None }) }
+    letters.faces[one].weights.push((bits, at.to_u16()))
+    at.to_u16()
+}
+
+fn is_chinese(c: u32) -> bool { (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x2_b740 && c <= 0x2_b81f) }
+/// Letters that fill a square, between which a row may end.
+fn is_square(c: u32) -> bool { is_chinese(c) || (c >= 0x3040 && c <= 0x30ff) }
+
+/// The whole pixel at or left of a place, and how many quarters of one are left.
+fn quarters(x: f32) -> (i32, u8) {
+    let whole = x.to_i32()
+    let rest = x - whole.to_f32()
+    if x.to_bits() >> 31 != 0 {
+        if rest > -0.125 { (whole, 0) } else if rest > -0.375 { (whole - 1, 3) } else if rest > -0.625 { (whole - 1, 2) } else if rest > -0.875 { (whole - 1, 1) } else { (whole - 1, 0) }
+    } else if rest < 0.125 { (whole, 0) } else if rest < 0.375 { (whole, 1) } else if rest < 0.625 { (whole, 2) } else if rest < 0.875 { (whole, 3) } else { (whole + 1, 0) }
+}
+
+/// The picture of a glyph that starts at `x` pixels, and the whole pixel it is drawn from. It is drawn when it is asked for the
+/// first time.
+fn Letters.sign(mut letters: Letters, face: u16, one: u32, x: f32, square: bool, m: Measure, scale: f32, weight: Option<f32>) -> (Sign, i32) {
+    if one == 0 || face == NO_FACE { return (NO_SIGN, x.round().to_i32()) }
+    let (at, bin): (i32, u8) = if square { (x.round().to_i32(), 0) } else { quarters(x) }
+    let place = letters.place_for(face, weight)
+    let key = Drawing { face, bin, glyph: one, scale: scale.to_bits(), unit: m.unit.to_bits(), place }
+    if (try letters.drawn.get(key)).ok() is .Some(sign) { return (sign, at) }
+    let sign = letters.draw(face, one, bin, m, scale, place)
+    let _ = letters.drawn.insert(key, sign)
+    (sign, at)
+}
+fn Letters.draw(mut letters: Letters, face: u16, one: u32, bin: u8, m: Measure, scale: f32, place: u16) -> Sign {
+    let i = face.to_u64()
+    let path = glyph.outline.Path.new()
+    if !letters.faces[i].hinter.outline(letters.faces[i].file, letters.faces[i].index, one, m.size, letters.faces[i].places[place.to_u64()].place, mut path) { return NO_SIGN }
+    let mask = glyph.fill.filled(path, bin.to_f64() * 0.25, letters.fused)
+    if mask.width == 0 || mask.height == 0 { return NO_SIGN }
+    let (x, y) = letters.atlas.place(mask.width, mask.height)
+    for i in 0..mask.coverage.len() {
+        let covered = mask.coverage[i].to_f32() / 255.0
+        letters.atlas.set(x + (i % mask.width.to_u64()).to_u32(), y + (i / mask.width.to_u64()).to_u32(), heavier(covered))
+    }
+    Sign { x: mask.left.to_f32() / scale, y: mask.top.to_f32() / scale, width: mask.width.to_f32() / scale, height: mask.height.to_f32() / scale, from: (x, y), to: (x + mask.width, y + mask.height) }
+}

@@ -1,0 +1,156 @@
+/// Plain shapes and running texts, drawn exactly as egui draws them in the Rust app: text fields, status boxes, focus rings, the
+/// first page, outlines and the recorder's panel. Everything else is a mark (draw.marks).
+///
+/// Places are in points, `scale` pixels to each, with `y` down. A shape becomes triangles whose outermost corners are clear, one
+/// pixel wide, which makes its edges smooth.
+namespace draw.shapes
+
+/// A colour whose parts are multiplied with how much it covers: red in the lowest byte, the cover in the highest. A cover of 0 with
+/// other parts adds light.
+@derive(Copy, Eq, Hash)
+pub struct Ink { pub bits: u32 = 0 }
+pub const Ink.CLEAR: Ink = Ink { bits: 0 }
+/// Stands in a text for the colour that is known only when it is drawn.
+pub const Ink.LATER: Ink = Ink { bits: 0x8000_fe40 }
+pub fn Ink.of(r: u8, g: u8, b: u8, a: u8) -> Ink { Ink { bits: r.to_u32() | g.to_u32() << 8 | b.to_u32() << 16 | a.to_u32() << 24 } }
+/// From parts that aren't multiplied yet.
+pub fn Ink.from_rgba(c: draw.marks.Rgba) -> Ink {
+    let a = c.a()
+    if a == 255 { return Ink { bits: c.bits } }
+    if a == 0 { return Ink.CLEAR }
+    Ink.of(share(c.r(), a), share(c.g(), a), share(c.b(), a), a)
+}
+/// `a * b / 255`, to the nearest.
+fn share(a: u8, b: u8) -> u8 {
+    let p = a.to_u32() * b.to_u32() + 128
+    ((p + (p >> 8)) >> 8).to_u8()
+}
+pub fn Ink.parts(ink: Ink) -> [u8; 4] { [ink.bits.to_u8(), (ink.bits >> 8).to_u8(), (ink.bits >> 16).to_u8(), (ink.bits >> 24).to_u8()] }
+/// All four parts times `by`.
+pub fn Ink.faded(ink: Ink, by: f32) -> Ink {
+    let p = ink.parts()
+    Ink.of(round_up(p[0].to_f32() * by), round_up(p[1].to_f32() * by), round_up(p[2].to_f32() * by), round_up(p[3].to_f32() * by))
+}
+@inline fn round_up(x: f32) -> u8 { (x + 0.5).to_u8() }
+
+@derive(Copy, Eq)
+pub struct Line { pub width: f32 = 0.0, pub ink: Ink = Ink.CLEAR }
+pub const Line.NONE: Line = Line { width: 0.0, ink: Ink.CLEAR }
+pub fn Line.is_empty(line: Line) -> bool { line.width <= 0.0 || line.ink == Ink.CLEAR }
+
+/// On which side of an edge its line lies.
+@derive(Copy, Eq)
+pub enum Side { Inside, Middle, Outside }
+
+/// How round each corner is, in points.
+@derive(Copy, Eq)
+pub struct Corners { pub nw: u8 = 0, pub ne: u8 = 0, pub sw: u8 = 0, pub se: u8 = 0 }
+pub fn Corners.all(radius: u8) -> Corners { Corners { nw: radius, ne: radius, sw: radius, se: radius } }
+
+@derive(Copy)
+pub struct Circle { pub centre: draw.marks.Point, pub radius: f32, pub fill: Ink = Ink.CLEAR, pub line: Line = Line.NONE }
+/// The part of a picture that fills a box, from 0 to 1.
+@derive(Copy)
+pub struct Picture { pub texture: u64, pub part: draw.marks.Rect }
+@derive(Copy)
+pub struct Box {
+    pub rect: draw.marks.Rect
+    pub corners: Corners = Corners {}
+    pub fill: Ink = Ink.CLEAR
+    pub line: Line = Line.NONE
+    pub side: Side = .Outside
+    /// How wide its edge fades out, as shadows do.
+    pub blur: f32 = 0.0
+    pub picture: Option<Picture> = .None
+}
+/// Only a closed one is filled.
+pub struct Path { pub points: Vec<draw.marks.Point>, pub closed: bool, pub fill: Ink = Ink.CLEAR, pub line: Line = Line.NONE }
+/// A text that is laid out already. `ink` colours what was left open, `fade` fades everything, `underline` runs below every row.
+pub struct Words { pub at: draw.marks.Point, pub laid: Laid, pub ink: Ink, pub fade: f32 = 1.0, pub underline: Line = Line.NONE }
+
+pub enum Shape {
+    Circle(Circle)
+    Line(draw.marks.Point, draw.marks.Point, Line)
+    Path(Path)
+    Box(Box)
+    Mesh(Mesh)
+    Words(Words)
+}
+
+/// What the card gets for each corner of a triangle. `u` and `v` say where in the texture, 0 and 0 is its white pixel.
+@repr(C) @derive(Copy, Eq)
+pub struct Corner { pub x: f32, pub y: f32, pub u: f32, pub v: f32, pub ink: Ink }
+
+/// Triangles, three numbers of corners each. Texture 0 holds the letters.
+pub struct Mesh { pub texture: u64 = 0, pub corners: Vec<Corner> = [], pub order: Vec<u32> = [] }
+pub fn Mesh.is_empty(mesh: Mesh) -> bool { mesh.order.is_empty() && mesh.corners.is_empty() }
+@inline fn Mesh.corner(mut mesh: Mesh, x: f32, y: f32, ink: Ink) { mesh.corners.push(Corner { x, y, u: 0.0, v: 0.0, ink }) }
+@inline fn Mesh.triangle(mut mesh: Mesh, a: u32, b: u32, c: u32) {
+    mesh.order.push(a)
+    mesh.order.push(b)
+    mesh.order.push(c)
+}
+fn Mesh.rect(mut mesh: Mesh, r: draw.marks.Rect, uv: draw.marks.Rect, ink: Ink) {
+    let at = mesh.corners.len().to_u32()
+    mesh.triangle(at, at + 1, at + 2)
+    mesh.triangle(at + 2, at + 1, at + 3)
+    mesh.corners.push(Corner { x: r.x0, y: r.y0, u: uv.x0, v: uv.y0, ink })
+    mesh.corners.push(Corner { x: r.x1, y: r.y0, u: uv.x1, v: uv.y0, ink })
+    mesh.corners.push(Corner { x: r.x0, y: r.y1, u: uv.x0, v: uv.y1, ink })
+    mesh.corners.push(Corner { x: r.x1, y: r.y1, u: uv.x1, v: uv.y1, ink })
+}
+fn Mesh.bounds(mesh: Mesh) -> draw.marks.Rect {
+    let bounds = NOWHERE
+    for c in mesh.corners { bounds = around(bounds, draw.marks.Point { x: c.x, y: c.y }) }
+    bounds
+}
+fn Mesh.add(mut mesh: Mesh, other: Mesh) {
+    if mesh.is_empty() { mesh.texture = other.texture }
+    let by = mesh.corners.len().to_u32()
+    for i in other.order { mesh.order.push(i + by) }
+    for c in other.corners { mesh.corners.push(c) }
+}
+
+const INFINITE: f32 = 1.0f32 / 0.0f32
+/// Holds nothing; the first point makes a box of it.
+const NOWHERE: draw.marks.Rect = draw.marks.Rect { x0: INFINITE, y0: INFINITE, x1: -INFINITE, y1: -INFINITE }
+
+/// Rust's `min` and `max` of numbers of which one may be none: the other counts.
+@inline fn less(a: f32, b: f32) -> f32 { if a < b || b != b { a } else { b } }
+@inline fn more(a: f32, b: f32) -> f32 { if a > b || b != b { a } else { b } }
+fn around(r: draw.marks.Rect, p: draw.marks.Point) -> draw.marks.Rect { draw.marks.Rect { x0: less(r.x0, p.x), y0: less(r.y0, p.y), x1: more(r.x1, p.x), y1: more(r.y1, p.y) } }
+fn joined(r: draw.marks.Rect, o: draw.marks.Rect) -> draw.marks.Rect { draw.marks.Rect { x0: less(r.x0, o.x0), y0: less(r.y0, o.y0), x1: more(r.x1, o.x1), y1: more(r.y1, o.y1) } }
+fn grown(r: draw.marks.Rect, by: f32) -> draw.marks.Rect { draw.marks.Rect { x0: r.x0 - by, y0: r.y0 - by, x1: r.x1 + by, y1: r.y1 + by } }
+/// Moved by its first corner; the size is worked out and added again.
+fn moved(r: draw.marks.Rect, x: f32, y: f32) -> draw.marks.Rect {
+    let (x0, y0) = (r.x0 + x, r.y0 + y)
+    draw.marks.Rect { x0, y0, x1: x0 + (r.x1 - r.x0), y1: y0 + (r.y1 - r.y0) }
+}
+/// Two boxes that only touch count as well.
+fn touch(r: draw.marks.Rect, o: draw.marks.Rect) -> bool { r.x0 <= o.x1 && o.x0 <= r.x1 && r.y0 <= o.y1 && o.y0 <= r.y1 }
+fn holds(r: draw.marks.Rect, p: draw.marks.Point) -> bool { r.x0 <= p.x && p.x <= r.x1 && r.y0 <= p.y && p.y <= r.y1 }
+fn is_positive(r: draw.marks.Rect) -> bool { r.x0 < r.x1 && r.y0 < r.y1 }
+
+/// To the nearest whole pixel, or the nearest middle of one.
+@inline fn to_pixel(x: f32, scale: f32) -> f32 { (x * scale).round() / scale }
+@inline fn to_pixel_centre(x: f32, scale: f32) -> f32 { ((x * scale - 0.5).round() + 0.5) / scale }
+/// To the nearest 1/32 of a point, and to the one below.
+@inline fn to_32nd(x: f32) -> f32 { (x / 0.03125).round() * 0.03125 }
+@inline fn down_to_32nd(x: f32) -> f32 { (x / 0.03125).floor() * 0.03125 }
+fn sharp(x: f32, scale: f32, centre: bool) -> f32 { if centre { to_pixel_centre(x, scale) } else { to_pixel(x, scale) } }
+
+/// A line as wide as an odd number of pixels is sharp when its middle lies in the middle of one.
+fn Line.takes_centre(line: Line, scale: f32) -> bool {
+    let half = scale * line.width * 0.5 + 0.25
+    line.width <= 1.0 / scale || half - half.trunc() > 0.5
+}
+
+/// What a box with these properties casts below itself.
+@derive(Copy, Eq)
+pub struct Shadow { pub x: i8 = 0, pub y: i8 = 0, pub blur: u8 = 0, pub spread: u8 = 0, pub ink: Ink = Ink.CLEAR }
+pub fn Shadow.below(shadow: Shadow, rect: draw.marks.Rect, corners: Corners) -> Box {
+    let r = grown(moved(rect, shadow.x.to_f32(), shadow.y.to_f32()), shadow.spread.to_f32())
+    let by = shadow.spread
+    let wide = Corners { nw: corners.nw.saturating_add(by), ne: corners.ne.saturating_add(by), sw: corners.sw.saturating_add(by), se: corners.se.saturating_add(by) }
+    Box { rect: r, corners: wide, fill: shadow.ink, blur: shadow.blur.to_f32() }
+}

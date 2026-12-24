@@ -23,6 +23,8 @@ fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyp
     let command: str = if words.len() > 0 { words[0].clone() } else { "" }
     match command {
         "hinted" if words.len() == 7 => hinted(words[1], number(words[2])?, words[3], words[4], words[5], words[6])?
+        "fonts" if words.len() == 6 => fonts(words[1], words[2], words[3], words[4], words[5])?
+        "scenes" if words.len() == 3 => scenes(words[1], words[2])?
         "glyphs" if words.len() == 8 => glyphs(words[1], number(words[2])?, words[3], number(words[4])?, number(words[5])?, number(words[6])?, words[7])?
         _ => fail Fault { why: "unknown command $command" }
     }

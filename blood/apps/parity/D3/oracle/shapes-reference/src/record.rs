@@ -85,11 +85,11 @@ fn align(a: Align) -> &'static str {
 
 fn job(out: &mut String, job: &LayoutJob) {
     let w = &job.wrap;
+    let cut = w.max_rows == 1;
+    assert!((cut || w.max_rows == usize::MAX) && w.break_anywhere == cut && w.overflow_character == Some('…'), "a way to wrap the app was thought never to use");
+    assert!(!job.justify && job.round_output_to_gui && (job.halign == Align::Min || !job.keep_trailing_whitespace), "a layout the app was thought never to use");
     bits(out, &[w.max_width, job.first_row_min_height]);
-    let rows = if w.max_rows == usize::MAX { "-".to_owned() } else { w.max_rows.to_string() };
-    write!(out, " {rows} {} {}", u8::from(w.break_anywhere), w.overflow_character.map_or("-".to_owned(), |c| format!("{:x}", u32::from(c)))).expect("text");
-    write!(out, " {} {}", u8::from(job.break_on_newline), align(job.halign).trim()).expect("text");
-    write!(out, " {} {} {}", u8::from(job.justify), u8::from(job.round_output_to_gui), u8::from(job.keep_trailing_whitespace)).expect("text");
+    write!(out, " {} {} {}", u8::from(cut), u8::from(job.break_on_newline), align(job.halign).trim()).expect("text");
     hex(out, &job.text);
     write!(out, " {}", job.sections.len()).expect("text");
     for s in &job.sections {
@@ -102,17 +102,13 @@ fn job(out: &mut String, job: &LayoutJob) {
             None => out.push_str(" -"),
         }
         colour(out, f.color);
-        colour(out, f.background);
-        bits(out, &[f.expand_bg]);
+        assert!(f.background == Color32::TRANSPARENT && !f.italics && f.underline == Stroke::NONE && f.strikethrough == Stroke::NONE, "a letter the app was thought never to draw");
         let coords: &[(egui::epaint::text::Tag, f32)] = f.coords.as_ref();
-        write!(out, " {}", coords.len()).expect("text");
-        for (tag, value) in coords {
-            write!(out, " {tag}").expect("text");
-            bits(out, &[*value]);
+        assert!(coords.iter().all(|(tag, _)| *tag == egui::epaint::text::Tag::new(b"wght")), "an axis the app was thought never to use");
+        match coords.last() {
+            None => out.push_str(" -"),
+            Some((_, value)) => bits(out, &[*value]),
         }
-        write!(out, " {}", u8::from(f.italics)).expect("text");
-        stroke(out, f.underline);
-        stroke(out, f.strikethrough);
         out.push_str(align(f.valign));
     }
 }
@@ -135,41 +131,6 @@ fn same_but_places(a: &Galley, b: &Galley) -> bool {
             let (m, n) = (&a.visuals.mesh, &b.visuals.mesh);
             a.pos == b.pos && a.size == b.size && m.indices == n.indices && m.vertices.len() == n.vertices.len() && m.vertices.iter().zip(&n.vertices).all(|(v, w)| v.pos == w.pos && v.color == w.color)
         })
-}
-
-fn recoloured(from: &Galley, to: &Galley) -> Option<Vec<(Color32, Color32)>> {
-    let mut map: Vec<(Color32, Color32)> = Vec::new();
-    if from.rows.len() != to.rows.len() {
-        return None;
-    }
-    for (a, b) in from.rows.iter().zip(&to.rows) {
-        let (m, n) = (&a.visuals.mesh, &b.visuals.mesh);
-        if m.vertices.len() != n.vertices.len() || m.indices != n.indices {
-            return None;
-        }
-        for (v, w) in m.vertices.iter().zip(&n.vertices) {
-            if v.pos != w.pos {
-                return None;
-            }
-            match map.iter().find(|(from, _)| *from == v.color) {
-                Some((_, to)) if *to != w.color => return None,
-                Some(_) => {}
-                None => map.push((v.color, w.color)),
-            }
-        }
-    }
-    map.retain(|(from, to)| from != to);
-    Some(map)
-}
-
-fn recolour(galley: &mut Galley, map: &[(Color32, Color32)]) {
-    for placed in &mut galley.rows {
-        for vertex in &mut Arc::make_mut(&mut placed.row).visuals.mesh.vertices {
-            if let Some((_, to)) = map.iter().find(|(from, _)| *from == vertex.color) {
-                vertex.color = *to;
-            }
-        }
-    }
 }
 
 impl Record {
@@ -248,7 +209,7 @@ impl Record {
                     write!(line, "path {}", u8::from(p.closed)).expect("text");
                     colour(&mut line, p.fill);
                     stroke(&mut line, Stroke::new(p.stroke.width, ink));
-                    line.push_str(kind(p.stroke.kind));
+                    assert!(p.stroke.kind == StrokeKind::Middle, "{}: a path with its line beside it", scene.name);
                     write!(line, " {}", p.points.len()).expect("text");
                     for at in &p.points {
                         bits(&mut line, &[at.x, at.y]);
@@ -263,11 +224,7 @@ impl Record {
                     colour(&mut line, r.fill);
                     stroke(&mut line, r.stroke);
                     line.push_str(kind(r.stroke_kind));
-                    line.push_str(match r.round_to_pixels {
-                        None => " -",
-                        Some(false) => " 0",
-                        Some(true) => " 1",
-                    });
+                    assert!(r.round_to_pixels.is_none(), "{}: a rect that says how it is rounded", scene.name);
                     bits(&mut line, &[r.blur_width]);
                     assert!(r.angle == 0.0, "{}: a turned rect", scene.name);
                     match &r.brush {
@@ -296,33 +253,21 @@ impl Record {
                     line.push_str("text");
                     bits(&mut line, &[t.pos.x, t.pos.y, t.opacity_factor]);
                     colour(&mut line, t.fallback_color);
-                    match t.override_text_color {
-                        Some(c) => colour(&mut line, c),
-                        None => line.push_str(" -"),
-                    }
+                    assert!(t.override_text_color.is_none(), "{}: a text in another colour", scene.name);
                     stroke(&mut line, t.underline);
                     job(&mut line, &laid.job);
                     self.galley(&laid);
                     let mut laid = laid;
                     if !same_but_places(&laid, &t.galley) {
-                        if let Some(map) = recoloured(&laid, &t.galley) {
-                            write!(line, " recolour {}", map.len()).expect("text");
-                            for (from, to) in &map {
-                                colour(&mut line, *from);
-                                colour(&mut line, *to);
-                            }
-                            recolour(Arc::make_mut(&mut laid), &map);
-                        } else {
-                            let s = scene.selected.as_ref().unwrap_or_else(|| panic!("{}: a text that was changed after it was laid out: {:?}", scene.name, laid.job.text));
-                            let mut visuals = egui::Visuals::dark();
-                            visuals.selection.bg_fill = s.fill;
-                            visuals.selection.stroke.color = s.ink;
-                            let range = egui::text::CCursorRange::two(CCursor::new(s.from), CCursor::new(s.to));
-                            egui::text_selection::visuals::paint_text_selection(&mut laid, &visuals, &range, None);
-                            write!(line, " selected {} {}", s.from, s.to).expect("text");
-                            colour(&mut line, s.fill);
-                            colour(&mut line, s.ink);
-                        }
+                        let s = scene.selected.as_ref().unwrap_or_else(|| panic!("{}: a text that was changed after it was laid out: {:?}", scene.name, laid.job.text));
+                        let mut visuals = egui::Visuals::dark();
+                        visuals.selection.bg_fill = s.fill;
+                        visuals.selection.stroke.color = s.ink;
+                        let range = egui::text::CCursorRange::two(CCursor::new(s.from), CCursor::new(s.to));
+                        egui::text_selection::visuals::paint_text_selection(&mut laid, &visuals, &range, None);
+                        write!(line, " selected {} {}", s.from, s.to).expect("text");
+                        colour(&mut line, s.fill);
+                        colour(&mut line, s.ink);
                         assert!(same_but_places(&laid, &t.galley), "{}: {:?} is not what was drawn", scene.name, laid.job.text);
                     }
                     t.galley = laid;

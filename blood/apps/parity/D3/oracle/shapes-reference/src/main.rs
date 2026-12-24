@@ -42,6 +42,7 @@ fn main() {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["hinted", font, index, level, sizes, weights, out] => hinted::digests(font, number(index), level, sizes, weights, out),
+        ["fonts", list, level, sizes, weights, out] => hinted::fonts(list, level, sizes, weights, out),
         ["glyphs", font, index, level, size, weight, bin, out] => hinted::glyphs(font, number(index), level, number(size), number(weight), number(bin), out),
         ["surfaces", part, shapes, answers] => {
             let mut to = record::Record::default();

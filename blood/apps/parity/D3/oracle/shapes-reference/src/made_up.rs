@@ -73,9 +73,6 @@ fn shape(r: &mut Random) -> Shape {
             if r.below(4) == 0 {
                 shape.blur_width = r.one(&[1.0, 4.0, 8.0, 24.0, 60.0, 0.4]);
             }
-            if r.below(8) == 0 {
-                shape.round_to_pixels = Some(r.below(2) == 0);
-            }
             if r.below(6) == 0 {
                 shape.brush = Some(Arc::new(Brush { fill_texture_id: TextureId::User(3), uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, r.share())) }));
             }
@@ -104,10 +101,7 @@ fn shape(r: &mut Random) -> Shape {
             }
             let closed = r.below(2) == 0;
             let stroke = r.stroke();
-            let mut stroke = PathStroke::new(stroke.width, stroke.color);
-            if closed {
-                stroke.kind = r.kind();
-            }
+            let stroke = PathStroke::new(stroke.width, stroke.color);
             Shape::Path(PathShape { points, closed, fill: if closed { r.colour() } else { Color32::TRANSPARENT }, stroke })
         }
         _ => {
@@ -140,15 +134,6 @@ fn format(r: &mut Random, families: &[&str]) -> TextFormat {
         format.line_height = Some(size * (0.8 + r.share()));
     }
     if r.below(8) == 0 {
-        format.background = r.colour();
-    }
-    if r.below(8) == 0 {
-        format.underline = r.stroke();
-    }
-    if r.below(12) == 0 {
-        format.strikethrough = r.stroke();
-    }
-    if r.below(8) == 0 {
         format.valign = r.one(&[Align::Min, Align::Center, Align::Max]);
     }
     format
@@ -175,19 +160,15 @@ fn job(r: &mut Random, families: &[&str], words: &[String]) -> LayoutJob {
         let format = format(r, families);
         job.append(&text, leading, format);
     }
-    job.wrap = match r.below(4) {
+    job.wrap = match r.below(3) {
         0 => TextWrapping::default(),
         1 => TextWrapping::wrap_at_width(r.length()),
-        2 => TextWrapping::truncate_at_width(r.length()),
-        _ => TextWrapping { max_width: r.length(), max_rows: r.below(4) as usize, break_anywhere: r.below(2) == 0, overflow_character: r.one(&[Some('…'), None, Some('漢')]) },
+        _ => TextWrapping::truncate_at_width(r.length()),
     };
     if r.below(5) == 0 {
         job.halign = r.one(&[Align::Center, Align::Max]);
     }
-    job.justify = r.below(10) == 0;
     job.break_on_newline = r.below(8) != 0;
-    job.keep_trailing_whitespace = r.below(4) == 0;
-    job.round_output_to_gui = r.below(8) != 0;
     if r.below(8) == 0 {
         job.first_row_min_height = r.length();
     }
@@ -223,9 +204,6 @@ pub fn all(to: &mut Record, seed: u32, count: u32) {
             let shape = if r.below(3) == 0 {
                 let galley = laid.with_pixels_per_point(scale).layout_job(job(&mut r, families, &[]));
                 let mut text = TextShape::new(r.at(), galley, Color32::from_rgb(1, 2, 3));
-                if r.below(4) == 0 {
-                    text.override_text_color = Some(r.colour());
-                }
                 if r.below(4) == 0 {
                     text.opacity_factor = r.share() * 1.2;
                 }

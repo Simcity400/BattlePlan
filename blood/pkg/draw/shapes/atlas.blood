@@ -1,0 +1,96 @@
+/// The texture that holds the letters, one byte for each pixel: how much it covers. It is as wide as it will ever be and grows
+/// downwards, twice as high each time.
+namespace draw.shapes
+
+@derive(Copy) struct SmallDisc { radius: f32, side: u32, x: u32, y: u32 }
+
+/// The part of the texture that changed.
+@derive(Copy, Eq)
+pub struct Change { pub x: u32, pub y: u32, pub width: u32, pub height: u32 }
+
+pub struct Atlas {
+    pub width: u32
+    pub height: u32
+    /// Row by row. On the card all four parts of a pixel are the same byte.
+    pub pixels: Vec<u8>
+    priv x: u32
+    priv y: u32
+    priv row: u32
+    priv overflowed: bool
+    priv all: bool
+    priv from: (u32, u32)
+    priv to: (u32, u32)
+    discs: Vec<SmallDisc>
+}
+
+/// Letters look better on the app's grounds when half covered pixels count for more.
+fn heavier(coverage: f32) -> u8 { ((2.0 * coverage - coverage * coverage) * 255.0 + 0.5).to_u8() }
+
+const LARGEST: u32 = 0xffff_ffff
+const NO_CHANGE: (u32, u32) = (LARGEST, LARGEST)
+
+fn Atlas.new(width: u32) -> Atlas {
+    let atlas = Atlas { width, height: 32, pixels: [0 for _ in 0..width.to_u64() * 32], x: 0, y: 0, row: 0, overflowed: false, all: true, from: NO_CHANGE, to: (0, 0), discs: [] }
+    let (x, y) = atlas.place(1, 1)
+    atlas.set(x, y, 255)
+    for radius in [0.5f32, 0.70710677, 1.0, 1.4142135, 2.0, 2.828427, 4.0, 5.656854, 8.0] {
+        let half = (radius + 0.5).ceil().to_i32()
+        let side = (2 * half + 1).to_u32()
+        let (x, y) = atlas.place(side, side)
+        for dx in -half..half + 1 {
+            for dy in -half..half + 1 {
+                let away = (dx * dx + dy * dy).to_f32().sqrt()
+                let (inner, outer) = (radius - 0.5, radius + 0.5)
+                let covered: f32 = if away <= inner { 1.0 } else if outer <= away { 0.0 } else {
+                    let t = (away - inner) / (outer - inner)
+                    if t >= 1.0 { 0.0 } else { (1.0 - t) * 1.0 + t * 0.0 }
+                }
+                atlas.set(x + (half + dx).to_u32(), y + (half + dy).to_u32(), heavier(covered))
+            }
+        }
+        atlas.discs.push(SmallDisc { radius, side, x, y })
+    }
+    atlas
+}
+@inline fn Atlas.set(mut atlas: Atlas, x: u32, y: u32, alpha: u8) { if x < atlas.width && y < atlas.height { atlas.pixels[y.to_u64() * atlas.width.to_u64() + x.to_u64()] = alpha } }
+
+fn Atlas.is_full(atlas: Atlas) -> bool { atlas.overflowed || (atlas.y + atlas.row).to_f32() / std.num.max(atlas.width, atlas.height).to_f32() > 0.8 }
+
+/// Room for something as wide and high, with a pixel between it and its neighbours. When nothing is left it starts over what is
+/// there from a third of the height on; the next frame starts afresh.
+fn Atlas.place(mut atlas: Atlas, width: u32, height: u32) -> (u32, u32) {
+    if atlas.x + width > atlas.width {
+        atlas.x = 0
+        atlas.y += atlas.row + 1
+        atlas.row = 0
+    }
+    atlas.row = std.num.max(atlas.row, height)
+    let needed = atlas.y + atlas.row
+    if needed > std.num.max(atlas.width, atlas.height) {
+        atlas.x = 0
+        atlas.y = atlas.height / 3
+        atlas.overflowed = true
+    } else if needed >= atlas.height {
+        while needed >= atlas.height { atlas.height *= 2 }
+        let more = atlas.width.to_u64() * atlas.height.to_u64() - atlas.pixels.len()
+        atlas.pixels.reserve(more)
+        for _ in 0..more { atlas.pixels.push(0) }
+        atlas.all = true
+    }
+    let at = (atlas.x, atlas.y)
+    atlas.x += width + 1
+    atlas.from = (std.num.min(atlas.from.0, at.0), std.num.min(atlas.from.1, at.1))
+    atlas.to = (std.num.max(atlas.to.0, at.0 + width), std.num.max(atlas.to.1, at.1 + height))
+    at
+}
+
+/// What to bring to the card since the last time this was asked.
+fn Atlas.change(mut atlas: Atlas) -> Option<Change> {
+    let found: Option<Change> = if atlas.all { .Some(Change { x: 0, y: 0, width: atlas.width, height: atlas.height }) }
+        else if atlas.from == NO_CHANGE { .None }
+        else { .Some(Change { x: atlas.from.0, y: atlas.from.1, width: atlas.to.0 - atlas.from.0, height: atlas.to.1 - atlas.from.1 }) }
+    atlas.all = false
+    atlas.from = NO_CHANGE
+    atlas.to = (0, 0)
+    found
+}

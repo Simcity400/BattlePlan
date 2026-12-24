@@ -107,6 +107,14 @@ pub fn Font.line(font: Font) -> (f32, f32) {
     ((u16_at(font.os2, 74) ?? 0).to_f32(), (u16_at(font.os2, 76) ?? 0).to_f32())
 }
 
+/// How much space the font wants between two lines, in font units. It stands beside the measures that `line` takes.
+pub fn Font.line_gap(font: Font) -> f32 {
+    let typo = (i16_at(font.os2, 72) ?? 0).to_f32()
+    if (u16_at(font.os2, 62) ?? 0) & 0x80 != 0 { return typo }
+    let has_typo = (i16_at(font.os2, 68) ?? 0) != 0 || (i16_at(font.os2, 70) ?? 0) != 0
+    if (i16_at(font.hhea, 4) ?? 0) == 0 && (i16_at(font.hhea, 6) ?? 0) == 0 && has_typo { typo } else { (i16_at(font.hhea, 8) ?? 0).to_f32() }
+}
+
 /// Advance and left bearing of a glyph in font units, where nothing varies.
 fn advance(font: Font, glyph: u32) -> i32 {
     if font.measured == 0 { return 0 }
@@ -120,6 +128,11 @@ fn bearing(font: Font, glyph: u32) -> i32 {
 
 /// Pixels to the next glyph at a size and a place on the weight axis. `.None` for a glyph the face does not have.
 pub fn Font.advance_at(font: Font, glyph: u32, size: f32, place: [i16]) -> Option<f32> {
+    let .Some(advance) = font.units_to_next(glyph, place) else { return .None }
+    .Some(mul_div(scale(font, size), advance, 64).to_f32() * (1.0f32 / 65536.0f32))
+}
+/// The same in whole font units.
+pub fn Font.units_to_next(font: Font, glyph: u32, place: [i16]) -> Option<i32> {
     if glyph >= font.glyphs { return .None }
     let advance = advance(font, glyph)
     if font.hvar.len() > 0 { advance = wrapping(advance, advance_change(font, glyph, place)) }
@@ -127,7 +140,7 @@ pub fn Font.advance_at(font: Font, glyph: u32, size: f32, place: [i16]) -> Optio
         let (start, end) = phantom_moves(font, glyph, place)
         advance = wrapping(advance, whole(wrapping(end, 0 - start)))
     }
-    .Some(mul_div(scale(font, size), advance, 64).to_f32() * (1.0f32 / 65536.0f32))
+    .Some(advance)
 }
 
 /// The advance of every glyph in whole font units, as shaping rounds it: the two points each for itself.
