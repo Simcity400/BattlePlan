@@ -26,8 +26,8 @@ priv fn DrawnWith.is_past(own: DrawnWith, now: DrawnWith, is_waiting: bool) -> b
 
 /// A sheet, what it was built from, and what moves on it. `given` is everything its build read. `is_due`: it has to be built
 /// again although nothing it was given has changed.
-pub struct KeptSheet<G> { pub given: Option<G>, pub sheet: draw.marks.Sheet, pub moves: Moves, pub pose: Pose, pub due: Due, pub is_due: bool, priv drawn_with: Option<DrawnWith>, priv is_waiting: bool, priv rested: Option<Rested> }
-pub fn KeptSheet.new<G>() -> KeptSheet<G> { KeptSheet { given: .None, sheet: draw.marks.Sheet.new(), moves: Moves.new(), pose: Pose.new(), due: Due {}, is_due: true, drawn_with: .None, is_waiting: false, rested: .None } }
+pub struct KeptSheet<G> { pub given: Option<G>, pub sheet: draw.marks.Sheet, pub moves: Moves, pub pose: Pose, pub due: Due, pub is_due: bool, priv drawn_with: Option<DrawnWith>, priv is_waiting: bool, priv is_stepped: bool, priv rested: Option<Rested> }
+pub fn KeptSheet.new<G>() -> KeptSheet<G> { KeptSheet { given: .None, sheet: draw.marks.Sheet.new(), moves: Moves.new(), pose: Pose.new(), due: Due {}, is_due: true, drawn_with: .None, is_waiting: false, is_stepped: false, rested: .None } }
 /// Whether it is still right for this hour from this; if not, it is to be built. A sheet that is right speaks of this hour from
 /// here on. `hour`: the one of what it shows, which for a picture that is held is not the page's. Costs one comparison.
 pub fn KeptSheet.keep<G: Eq>(mut kept: KeptSheet<G>, given: G, hour: i32, cx: Cx) -> bool needs { draw.icons.Atlas } {
@@ -56,6 +56,7 @@ priv fn look_again<G>(mut kept: KeptSheet<G>, cx: Cx) -> (bool, bool) needs { dr
 priv fn begin_sheet<G>(mut kept: KeptSheet<G>) {
     kept.moves.begin(kept.pose.held)
     kept.is_due = false
+    kept.is_stepped = false
     kept.rested = .None
 }
 priv fn settle_sheet<G>(mut kept: KeptSheet<G>, fades: draw.marks.Fades) {
@@ -84,12 +85,16 @@ pub fn KeptSheet.step<G>(mut kept: KeptSheet<G>, time: FrameTime, cx: Cx) -> boo
     kept.sheet.advance(time.dt)
     kept.pose.pass_opacity = .Some(cx.styles.ranked_row.pass_text_opacity.clamp(0.0, 1.0))
     let moved = kept.pose.step(kept.moves, time, cx.tokens, mut kept.sheet)
+    kept.is_stepped = kept.is_stepped || time.dt > 0.0
     kept.rested = if time.dt > 0.0 && !moved && kept.sheet.is_settled() { .Some(now) } else { .None }
     true
 }
-/// In how many seconds it has to be looked at again: at once until a step has found everything at rest, then when it moves
-/// again or its `clock` comes up, or never. What only breathes needs pictures but no steps.
+/// In how many seconds it has to be looked at again: at once until a step has found everything at rest, then when a cue goes
+/// on or its `clock` comes up, or never. What only breathes needs pictures but no steps.
+///
+/// After a jump in time the pose hurries for a while and says so as long as it does. A sheet at rest is not stepped, so that
+/// never ends: the Rust app then wakes for every frame until something else changes.
 pub fn KeptSheet.next_frame<G>(kept: KeptSheet<G>) -> Option<f32> {
-    if kept.is_due || kept.rested is .None { return .Some(0.0) }
-    sooner(kept.pose.due(), kept.due.clock)
+    if kept.is_due || !kept.is_stepped || !kept.sheet.is_settled() { return .Some(0.0) }
+    sooner(if kept.rested is .Some(_) { .None } else { .Some(kept.pose.due() ?? 0.0) }, kept.due.clock)
 }

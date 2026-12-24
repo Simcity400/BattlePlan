@@ -289,8 +289,8 @@ pub fn moves(d: &mut Draws, out: &mut String) {
     let looks = looks();
     use scene_style::RampKind::{Diverging, Sequential};
     writeln!(out, "ramps {} {}", widget_core::paint::ramp_id(Sequential).0, widget_core::paint::ramp_id(Diverging).0).unwrap();
-    for shown in ["1.2K", "", "Großdeutschland"] {
-        writeln!(out, "tie {}", widget_core::pose::tie_of(shown)).unwrap();
+    for (a, b) in [("1.2K", "1.2K"), ("1.2K", "1.3K"), ("", " "), ("Großdeutschland", "Großdeutschland")] {
+        writeln!(out, "tie {}", widget_core::pose::tie_of(a) == widget_core::pose::tie_of(b)).unwrap();
     }
     for sheet in 0..700 {
         let (tokens, styles) = &looks[d.below(2) as usize];

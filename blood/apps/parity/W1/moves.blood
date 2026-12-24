@@ -283,7 +283,7 @@ priv fn slot_line(s: draw.marks.Slot) -> str {
 }
 priv fn moves_part(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, sys.maths.C64 } {
     out.push("ramps ${widget.core.ramp_of(.Sequential).number} ${widget.core.ramp_of(.Diverging).number}\n")
-    for shown in ["1.2K", "", "Großdeutschland"] { out.push("tie ${widget.core.tie_of(shown)}\n") }
+    for own in [("1.2K", "1.2K"), ("1.2K", "1.3K"), ("", " "), ("Großdeutschland", "Großdeutschland")] { out.push("tie ${widget.core.tie_of(own.0) == widget.core.tie_of(own.1)}\n") }
     for number in 0..700u64 {
         let look = d.below(2)
         let cx = a_look(looks, look)

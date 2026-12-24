@@ -99,6 +99,9 @@ pub struct Widget {
     /// The rows of a state that asks somebody to choose, and how far they are scrolled, walked and typed through.
     pub choices: Option<Choices>
     pub choosing: ListState
+    /// In how many seconds the list that is shown, that of the body or that of choices, moves by itself, as of the last step or
+    /// input; nothing while it rests or is dragged.
+    pub glides_in: Option<f32>
     /// The card of a choice that is cut and pointed at.
     priv choice_tip: Option<Tooltip>
     pub view: DrawnView
@@ -121,7 +124,7 @@ pub struct Widget {
 }
 pub fn Widget.new() -> Widget {
     Widget {
-        kept: KeptSheet.new(), growth: Growth.new(), is_at_once: true, fault: .None, layout: .None, placed: FootPlaced {}, foot: Foot { scope: .None, total: .None, all: .None, share: .None }, whole: .None, rails: Rails {}, actions: [], pointing: Pointing {}, list: ListState {}, across: 0.0, has_list: false, stops: [], has_body: false, is_empty: false, choices: .None, choosing: ListState {}, choice_tip: .None, view: DrawnView {},
+        kept: KeptSheet.new(), growth: Growth.new(), is_at_once: true, fault: .None, layout: .None, placed: FootPlaced {}, foot: Foot { scope: .None, total: .None, all: .None, share: .None }, whole: .None, rails: Rails {}, actions: [], pointing: Pointing {}, list: ListState {}, across: 0.0, has_list: false, stops: [], has_body: false, is_empty: false, choices: .None, choosing: ListState {}, glides_in: .None, choice_tip: .None, view: DrawnView {},
         zoom: 1.0, level: .None, look: [], column: .None, header: Stamped { held: .None, revision: 0 }, foot_stamp: Stamped { held: .None, revision: 0 }, is_resized: false, steady: .None, held_for: 0.0, loading_for: 0.0, is_said: false, playing: false, reduced: false,
     }
 }
@@ -206,6 +209,7 @@ priv fn foot_given(frame: Frame, foot: Foot, shows: bool) -> FootGiven {
 /// themselves. Neither is called where a state stands in the body's place. Answers the layout of the body that is shown.
 pub fn Widget.build<L>(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fades, cx: Cx, design: draw.style.Design, lay: (BodyGiven, Cx) -> (BodyLaid, L), draw_body: (mut draw.marks.Out, mut Moves, mut Rails, L, draw.marks.Rect, Cx) -> Due) -> Option<L> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let is_lost = w.choices is .Some(_) && !given.is_choosing()
+    if is_lost { w.glides_in = .None }
     if w.kept.given is .Some(was) {
         if was.has_data() && !given.has_data() { is_lost = true }
         if was.width != given.width || was.height != given.height || was.is_expanded != given.is_expanded || was.column != given.column { w.is_resized = true }
@@ -219,7 +223,7 @@ pub fn Widget.build<L>(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fade
         if was.below != given.below { w.level = .None }
     }
     // What was held down or dragged went with its data or with the list of choices.
-    if is_lost { let_go(mut w, given) }
+    if is_lost { let_go(mut w) }
     if given.frame.time is .Some(chip) { if !(chip.time is .Held { .. }) { w.steady = .Some(chip.time) } }
     let zoom = if is_drawable(given.zoom) { given.zoom } else { 1.0 }
     if w.zoom != zoom {
@@ -283,7 +287,7 @@ priv fn Widget.build_once<L>(mut w: Widget, given: WidgetGiven, fades: draw.mark
         let layout_of: Option<L> = .None
         let has_body = shows && given.has_data()
         if has_body {
-            let room = BodyGiven { rect: at, measure: shown_measure(given.frame, layout), foot: if foot_height > 0.0 { .Some(w.foot.clone()) } else { .None }, list: w.list.clone(), across: w.across, pointer: w.pointing.at, under: in_body(w, given, w.pointing.under) }
+            let room = BodyGiven { rect: at, measure: shown_measure(given.frame, layout), foot: if foot_height > 0.0 { .Some(w.foot.clone()) } else { .None }, list: w.list.clone(), across: w.across, pointer: w.pointing.at, under: body_under(w) }
             let (said, made) = lay(room, w.body_cx(given, cx))
             if w.settle_list(said) {
                 room.list = w.list.clone()
@@ -401,7 +405,9 @@ priv fn Widget.say_fault(mut w: Widget, given: WidgetGiven, cx: Cx) needs { draw
     let detail = draw.marks.faults_text(faults)
     let failed: value.body.Body = .Failed { failure: value.body.Failure { reason: .Some("Scene fault: $detail"), detail }, retry: .Render }
     w.kept.sheet.out.forget()
+    let is_due = w.kept.is_due
     begin_sheet(mut w.kept)
+    w.kept.is_due = is_due
     let frame = Frame { back: .None, ..given.frame.clone() }
     let layout = FrameLayout.of(frame, given.width, given.height, false, cx)
     let look = w.header_look(given)
@@ -445,6 +451,7 @@ pub fn Widget.step(mut w: Widget, given: WidgetGiven, time: FrameTime, cx: Cx) -
     if w.pointing.drag is .None {
         let (rest, motion) = (seconds(f.scroll_rest_ms), cx.tokens.motion.get(f.scroll_motion))
         if (if w.choices is .Some(_) { w.choosing.scroll.tick(time.dt, rest, time.reduced, cx.tokens, motion) } else { w.list.scroll.tick(time.dt, rest, time.reduced, cx.tokens, motion) }) { show_scrolled(mut w) }
+        ask_list(mut w, f)
     }
     let looked = w.kept.step(own, cx)
     if w.kept.pose.take_reordered() { w.kept.is_due = true }
@@ -457,15 +464,10 @@ priv fn show_scrolled(mut w: Widget) {
     w.kept.is_due = true
     w.is_at_once = true
 }
-/// In how many seconds the list that is shown, that of the body or that of choices, moves by itself; nothing while it rests
-/// or is dragged.
-pub fn Widget.list_due(w: Widget, f: draw.style.FrameStyle) -> Option<f32> {
-    if w.pointing.drag is .Some(_) { return .None }
-    (if w.choices is .Some(_) { w.choosing.scroll } else { w.list.scroll }).due(seconds(f.scroll_rest_ms))
-}
+priv fn ask_list(mut w: Widget, f: draw.style.FrameStyle) { w.glides_in = if w.pointing.drag is .Some(_) { .None } else { (if w.choices is .Some(_) { w.choosing.scroll } else { w.list.scroll }).due(seconds(f.scroll_rest_ms)) } }
 /// In how many seconds the next step is due; nothing while all is at rest and only something from outside can change it.
 pub fn Widget.next_step(w: Widget, given: WidgetGiven, f: draw.style.FrameStyle) -> Option<f32> {
-    let due = sooner(w.kept.next_frame(), w.list_due(f))
+    let due = sooner(w.kept.next_frame(), w.glides_in)
     if given.is_loading() && !w.is_said { due = sooner(due, .Some((seconds(f.loading_label_delay_ms) - w.loading_for).max(0.0))) }
     if given.body is .Held { .. } { for after in [f.held_badge_delay_ms, f.held_dim_ms] { if w.held_for < seconds(after) { due = sooner(due, .Some(seconds(after) - w.held_for)) } } }
     due
@@ -482,7 +484,10 @@ priv fn choose(mut w: Widget, given: WidgetGiven, input: Input, f: draw.style.Fr
         if is_taken && w.reduced { w.choosing.scroll.snap() }
         if w.choosing.scroll.at() != before { w.is_at_once = true }
     }
-    if is_taken { w.kept.is_due = true }
+    if is_taken {
+        w.kept.is_due = true
+        ask_list(mut w, f)
+    }
     if event is .Some(own) { if own is .Activate(key) { for row in ask.rows { if choice_key(row.pick.set) == key { return .Some(.Pick(row.pick.clone())) } } } }
     .None
 }
@@ -499,10 +504,17 @@ pub fn Widget.wanted_column(w: Widget, given: WidgetGiven, area: (f32, f32), cx:
 pub enum Card { Nothing, Own(Tooltip), Stop(u64), Pointed }
 /// There is none while a rail is dragged, after a press until the pointer has gone on, and over a list that glides. `keys`:
 /// the shortcut that expands the widget.
-pub fn Widget.card(w: Widget, given: WidgetGiven, keys: Option<str>, f: draw.style.FrameStyle) -> Card needs { value.missing.Met } {
+pub fn Widget.card(w: Widget, given: WidgetGiven, keys: Option<str>) -> Card needs { value.missing.Met } {
     if w.pointing.drag is .Some(_) || w.pointing.hushed is .Some(_) { return .Nothing }
     if w.frame_tip(given, keys) is .Some(tip) { return .Own(tip) }
-    let is_gliding = w.list_due(f) is .Some(_)
+    // A title that is not cut has no card, and beside it none of the body is shown either.
+    if w.pointing.hover is .Some(control) { match control {
+        .Title => return .Nothing
+        .Expand => if given.frame.expand is .Some(_) { return .Nothing }
+        .Back => if given.frame.back is .Some(_) { return .Nothing }
+        _ => {}
+    } }
+    let is_gliding = w.glides_in is .Some(_)
     if w.choices is .Some(_) { return if w.choice_tip is .Some(tip) && !is_gliding { .Own(tip.clone()) } else { .Nothing } }
     if !shows_body(w, given) || w.is_empty { return .Nothing }
     if w.pointing.keyed is .Some(stop) { if stop is .Body(at) { if at.to_u64() < w.stops.len() { return .Stop(at.to_u64()) } } }

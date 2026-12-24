@@ -322,17 +322,18 @@ test "a list in a body is dragged, wheeled and walked, and glides by itself" {
         // The rail beside the rows: its thumb is taken and goes down, and the pointer that left the rows points at none.
         let thumb = w.rails.all[0].thumb.centre()
         let row = draw.marks.Point { x: 200.0, y: 100.0 }
-        assert w.move_to(given, row) is .Body { .. } && w.obey(.Move { at: row, over: .Some(rows.key(2)) }, rows, f) is .None && w.card(given, .None, f) is .Pointed
+        assert w.move_to(given, row) is .Body { .. } && w.obey(.Move { at: row, over: .Some(rows.key(2)) }, rows, f) is .None && w.card(given, .None) is .Pointed
         assert w.press(given, thumb, .Primary, f) is .Body { input: .Leave, .. }
         let _ = w.obey(.Leave, rows, f)
         assert w.move_to(given, draw.marks.Point { x: thumb.x, y: thumb.y + 40.0 }) is .Nothing
         let dragged = w.list.scroll.at()
-        assert dragged > 100.0 && !w.keep(given, 12, kit.cx()) && w.list_due(f) is .None && w.card(given, .None, f) is .Nothing && w.list.hover is .None
+        assert dragged > 100.0 && !w.keep(given, 12, kit.cx()) && w.glides_in is .None && w.card(given, .None) is .Nothing && w.list.hover is .None
         build_lines(mut w, given, kit, 40)
-        assert w.release(given, draw.marks.Point { x: thumb.x, y: thumb.y + 40.0 }, .Primary) is .Body { input: .Move { .. }, .. }
+        let below_thumb = draw.marks.Point { x: thumb.x, y: thumb.y + 40.0 }
+        assert w.release(given, below_thumb, .Primary) is .Body { input: .Move { .. }, .. } && w.obey(.Move { at: below_thumb, over: .None }, rows, f) is .None
         // Let go between two rows it waits a little and then goes on to the edge of one.
-        assert w.list_due(f) is .Some(_) && rest_lines(mut w, given, kit, 40) > 3
-        assert w.list.scroll.at() == rows.track().nearest(dragged) && w.list_due(f) is .None
+        assert w.glides_in is .Some(_) && rest_lines(mut w, given, kit, 40) > 3
+        assert w.list.scroll.at() == rows.track().nearest(dragged) && w.glides_in is .None
         // The rail below the columns.
         let below = w.rails.all[1].thumb.centre()
         let _ = w.press(given, below, .Primary, f)
@@ -347,7 +348,7 @@ test "a list in a body is dragged, wheeled and walked, and glides by itself" {
         let from = w.list.scroll.at()
         assert w.wheel(given, row, draw.marks.Point { y: 24.0 }, .Notches(1), f) is .Body { .. }
         let _ = w.obey(.Wheel { at: row, by: draw.marks.Point { y: 24.0 }, step: .Notches(1) }, rows, f)
-        assert w.list.scroll.at() == from && w.list_due(f) == .Some(0.0)
+        assert w.list.scroll.at() == from && w.glides_in == .Some(0.0)
         let _ = rest_lines(mut w, given, kit, 40)
         assert w.list.scroll.at() == from + 24.0 && w.list.hover is .Some(_) && w.list.hover != was
         // A list that became short goes back to its beginning and has no rail.
@@ -483,7 +484,7 @@ test "the keyboard goes through a widget and presses what it has reached" {
         while w.tab(false) { if w.pointing.keyed is .Some(stop) { reached.push(stop) } }
         assert reached == [.Panel, .Control(.Time), .Control(.Menu), .Body(0)] && w.pointing.keyed is .None
         // Backwards it comes from the end.
-        assert w.tab(true) && w.pointing.keyed == .Some(.Body(0)) && w.card(given, .None, f) is .Stop(0)
+        assert w.tab(true) && w.pointing.keyed == .Some(.Body(0)) && w.card(given, .None) is .Stop(0)
         assert w.key(given, .Activate, Mods {}, 0, f) is .Body { input: .Press { .. }, then: .Some(.Release { .. }) }
         // A press takes the ring away.
         assert w.pointing.keyed is .None && w.tab(true) && w.tab(true)
@@ -539,7 +540,7 @@ test "a press counts where it is let go, as long as what it was on is there" {
         let f = kit.styles.frame
         let again = action_key(w.actions[0])
         let .Some(place) = w.kept.sheet.extent(again) else { assert false; return }
-        assert w.press(given, place.centre(), .Primary, f) is .Nothing && w.card(given, .None, f) is .Nothing
+        assert w.press(given, place.centre(), .Primary, f) is .Nothing && w.card(given, .None) is .Nothing
         assert w.release(given, place.centre(), .Primary) is .Action(_)
         // Let go beside it, or over it after it was gone for a while, it does nothing.
         let _ = w.press(given, place.centre(), .Primary, f)
@@ -572,4 +573,34 @@ test "a choice is walked to with the keyboard and chosen" {
 }
 test "rows with the same words are tied" {
     assert tie_of("1.2K") == tie_of("1.2K") && tie_of("1.2K") != tie_of("1.3K")
+}
+test "after a jump in time a sheet at rest sleeps, and between the ends of a cue as well" {
+    provide { sys.maths.C64, draw.icons.Atlas.Empty } {
+        let kit = Kit.new()
+        let kept: KeptSheet<i32> = KeptSheet.new()
+        let waits: Vec<f32> = []
+        // The lower row overtakes, and a year later both stand where they stood.
+        for hour in [10i32, 11, 8770] {
+            kept.build(hour, draw.marks.Fades.NONE, kit.cx(), { given, out, moves =>
+                moves.show_hour(mut out, given)
+                for i in 0..2u64 {
+                    let row = draw.marks.Key { bits: i + 1 }
+                    let place = if given == 10 { i } else { 1 - i }
+                    let _ = moves.carry(mut out, Moving { key: row, y: place.to_f32() * 20.0, glide: true })
+                    out.rect(row.child("bar"), draw.marks.Rect.of(0.0, 0.0, 50.0, 18.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 1 }))
+                    let _ = moves.rank(mut out, Ranked { row, place: place.to_u32(), up: row.child("up"), down: row.child("down") })
+                }
+                Due {}
+            })
+            let steps: u64 = 0
+            while kept.next_frame() is .Some(after) {
+                if after > 0.0 { waits.push(after) }
+                let _ = kept.step(FrameTime { dt: after.max(0.016), ..STEP }, kit.cx())
+                steps += 1
+                assert steps < 1000
+            }
+        }
+        // Only the cue has a while in which nothing moves.
+        assert waits.len() == 1 && waits[0] > 0.1
+    }
 }
