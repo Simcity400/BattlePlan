@@ -246,6 +246,34 @@ priv fn again(mut marks: Marks, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.S
     marks.mark(used.len() <= 2 && ring.bytes() > 0 && ring.bytes() <= 2048, "50 frames of 1000 bytes, one after the other, used ${used.len()} buffers of a ring, which holds ${ring.bytes()} bytes")?
 }
 
+/// Three lists that write to the same place, each from a piece of its own, in one send: the last one counts.
+priv fn in_turn(mut marks: Marks, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let to = card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC })?
+    defer to.release()
+    let (pieces, work) = (Vec.new_linear<wgpu.Piece>(), Vec.new_linear<wgpu.CommandBuffer>())
+    let recorded = try {
+        for number in 1u8..4 {
+            let piece = ring.take(card, 16)?
+            let span = piece.write { mut part => part.put_bytes([number, number, number, number]) }
+            pieces.push_linear(move piece)
+            let encoder = card.encoder()
+            encoder.copy_span(span, to, (number.to_u64() - 1) * 4)
+            encoder.copy_span(span, to, 12)
+            work.push_linear(encoder.finish()?)
+        }
+    }
+    let sent = try ring.send(mut card, mut pieces, mut work)
+    let left = pieces.len() + work.len()
+    for piece in move pieces { ring.give_back(move piece) }
+    for commands in move work { commands.discard() }
+    recorded?
+    let _ = sent?
+    let found = card.read_buffer(to, 16)?
+    marks.mark(found == [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3] && left == 0, "three lists of one send wrote to the same place, and the last one counts: ${found[12]}")?
+}
+
 pub fn wait(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let marks = Marks {}
     let busy = Busy.new(card)?
@@ -275,6 +303,7 @@ pub fn wait(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails
     marks.mark(both == waits, "both pieces of work were done $both times of $waits after the second wait")?
     marks.mark(only_first > 0, "the first wait ended $only_first times of $waits while the second piece still ran")?
     again(mut marks, mut card)?
+    in_turn(mut marks, mut card)?
     marks.failed == 0
 }
 
