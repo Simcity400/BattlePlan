@@ -33,6 +33,10 @@ const NOWHERE: u16 = 65_535
 pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None, unread: Vec<u16> = [], run: u32 = NO_RUN }
 const NO_RUN: u32 = 4_294_967_295
 
+/// The tables themselves, for whoever leads them through the hours after this one.
+pub fn Tables.into_held(move tables: Tables) -> Vec<TableAt> { let Tables { held, .. } = move tables; held }
+pub fn Tables.held_copy(tables: Tables) -> Vec<TableAt> { [table.clone() for table in tables.held if table.is_current] }
+
 /// Whether one of the columns' tables could not be read. What rests on them may be known the next time somebody looks.
 pub fn Tables.lacks(tables: Tables, fields: [Field]) -> bool { !tables.unread.is_empty() && fields.any({ field => tables.unread.contains(field.table) }) }
 

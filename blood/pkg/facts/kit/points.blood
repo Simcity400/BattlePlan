@@ -16,6 +16,9 @@ pub struct Points {
     sums: Vec<Vec<Sum>>
     whys: Vec<Vec<u32>>
     changes: Vec<Vec<Change>>
+    /// Every line is being put in anew; which of them were, by place.
+    is_listing: bool
+    listed: Vec<bool>
 }
 /// A line where the drawing has come to: what it holds since an hour, and what the hours of the running step before that one came to.
 @derive(Copy)
@@ -23,7 +26,7 @@ struct Drawn { now: Reading, since: i32, sum: Sum, why: u32 }
 
 /// For the hours from `first` to `last`.
 fn Points.new(first: i32, last: i32, shift: Option<u32>) -> Points {
-    Points { hour: first, first, last, shift, reasons: [], lights: [LightFrom { hour: first, light: .Lit }], places: Map.new(), keys: [], drawn: [], sums: [], whys: [], changes: [] }
+    Points { hour: first, first, last, shift, reasons: [], lights: [LightFrom { hour: first, light: .Lit }], places: Map.new(), keys: [], drawn: [], sums: [], whys: [], changes: [], is_listing: false, listed: [] }
 }
 
 /// The number of a reason. An hour has few different ones.
@@ -32,6 +35,31 @@ pub fn Points.why(mut points: Points, text: str) -> u32 { place_of(mut points.re
 pub fn Points.put(mut points: Points, key: u64, reading: Reading) {
     let line = points.line(key)
     points.put_at(line, points.hour, reading)
+    if points.is_listing {
+        while points.listed.len() <= line { points.listed.push(false) }
+        points.listed[line] = true
+    }
+}
+/// All lines are put in anew in this hour: those that are not are gone.
+pub fn Points.start_over(mut points: Points) {
+    points.is_listing = true
+    points.listed.clear()
+}
+fn Points.end_hour(mut points: Points) {
+    if !points.is_listing { return }
+    points.is_listing = false
+    for line in 0..points.keys.len() { if line >= points.listed.len() || !points.listed[line] { points.put_at(line, points.hour, .Absent) } }
+}
+/// Everything is known in this hour. When it was not in the one before, all lines have to be put in anew, and the answer is true.
+pub fn Points.lit(mut points: Points) -> bool {
+    let was = points.lights[points.lights.len() - 1].light == .Lit
+    points.light(.Lit)
+    !was
+}
+/// Nothing is known in this hour, in the words of `why`.
+pub fn Points.blind(mut points: Points, why: str) {
+    let reason = points.why(why)
+    points.light(.Blind(reason))
 }
 /// The place of a line, which is there from now on.
 fn Points.line(mut points: Points, key: u64) -> u64 {
@@ -130,4 +158,27 @@ fn Points.into_block(move points: Points) -> (Block, Vec<str>) {
         }
     }
     (block, points.reasons.clone())
+}
+
+/// What the lines hold at the last hour, as rows of an answer.
+pub fn Points.rows(points: Points, scales: [value.number.Scale], at: record.file.RunHour) -> Answer {
+    let answer = Answer.with_scales(at, scales)
+    match points.lights[points.lights.len() - 1].light {
+        .Lit => ()
+        .Gap(why) | .Blind(why) => { answer.missing = .Some(value.missing.Missing.whole(points.reasons[why.to_u64()])); return answer }
+    }
+    let order: Vec<u64> = [line for line in 0..points.keys.len()]
+    order.sort_by_key { line => points.keys[line] }
+    for line in order {
+        let figure: Figure = match points.drawn[line].now {
+            .Absent => continue
+            .Value(units) => .Known(units)
+            .Missing(why) => Figure.missing(points.reasons[why.to_u64()])
+            .AtLeast { units, why } => .Incomplete { units, remark: .AtLeast, why: points.reasons[why.to_u64()].clone() }
+        }
+        answer.keys.push(RowKey { high: points.keys[line] >> 32, low: points.keys[line] & 0xffff_ffff })
+        answer.ids.push(.Number(points.keys[line] & 0xffff_ffff))
+        answer.push(0, figure)
+    }
+    answer
 }

@@ -7,6 +7,7 @@ fn dataset_of(name: str) -> Option<facts.all.Dataset> {
         "politics.political-power" => .Some(.PoliticalPower)
         "world.score" => .Some(.Score)
         "economy.fuel" => .Some(.Fuel)
+        "wars.occupation-reserve" => .Some(.OccupationReserve)
         "production.lines" => .Some(.ProductionLines)
         _ => .None
     }

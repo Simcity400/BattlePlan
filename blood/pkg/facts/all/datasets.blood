@@ -15,6 +15,8 @@ pub enum Dataset {
     Score
     /// `economy.fuel`
     Fuel
+    /// `wars.occupation-reserve`
+    OccupationReserve
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
@@ -98,6 +100,12 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "land", label: "Land", kind: .Figure, unit: "Points", decimals: 5, meaning: "The country's land game score in points; the recording holds hundred-thousandths of a point" }
             ]
         }
+        .OccupationReserve => Descriptor {
+            name: "wars.occupation-reserve", version: 3, choices: "", shape: .Series, title: "Occupation reserve manpower"
+            key: "(holder_slot << 32) | source_slot: the holder's canonical slot and the source country's canonical slot (world.countries / world.holders give each country's name, colour and flag); source slot u32::MAX carries a missing reading when a source country has no link or an entry is unrecorded; part u32::MAX - 1 holds the sum of the holder's negative entries, written only when it has one; part u32::MAX - 2 holds the reserve manpower held, the sum of its positive entries, missing when any entry is unrecorded or unlinked, and zero for a holder that owns states and holds no entry"
+            missing: "A holder whose owned state count is zero or negative is excluded; a holder with no country link is not shown; an entry whose source country has no link or whose amount is unrecorded leaves a missing reading on the holder; the hour is dark while CountryOccupationReserveManpower, OccupationSettings, CountryCounterInputs or CountryLinks is not complete"
+            columns: [Column { key: "manpower", label: "Reserve Manpower", kind: .Figure, unit: "Manpower", meaning: "Foreign garrison manpower in persons held in reserve by the holder country from one source country: the sum of that source's positive entries" }]
+        }
         .Fuel => Descriptor {
             name: "economy.fuel", version: 1, choices: "", shape: .Series, title: "Fuel stockpile and capacity by country"
             key: "(slot << 32) | part: the holder's slot (the slot of world.holders' rows) and the part (0 fuel, 1 capacity)"
@@ -128,7 +136,7 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
     match dataset {
         .ProductionLines => .Some(key.high.to_u32())
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
-        .PoliticalPower | .Score | .Fuel => .Some(key.high.to_u32())
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
     }
 }
 
@@ -138,20 +146,21 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines => facts.production.lines_reads()
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
         .PoliticalPower | .Score | .Fuel => dataset.column_reads()
+        .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_name_reads()
         .EquipmentLossesMonths { .. } => []
-        .PoliticalPower | .Score | .Fuel => []
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => [field for field in facts.kit.HOLDING_READS]
         .EquipmentLossesMonths { .. } => []
-        .PoliticalPower | .Score | .Fuel => []
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
 }
 
@@ -160,7 +169,7 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     match dataset {
         .ProductionLines => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
-        .PoliticalPower | .Score | .Fuel => []
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
 }
 
@@ -210,7 +219,7 @@ pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
     let brought: Brought = match dataset {
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
-        .PoliticalPower | .Score | .Fuel => .Nothing
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
     }
     Entry { brought: move brought, lost }
 }
@@ -221,7 +230,7 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .EquipmentLossesMonths { .. } => []
-        .PoliticalPower | .Score | .Fuel => []
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
@@ -238,7 +247,7 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             let totals = facts.land.losses_handed_on(tables, over.at, own, entry.view(), ledger, stack)
             .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
         }
-        .PoliticalPower | .Score | .Fuel => .None
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
     }
 }
 
@@ -253,16 +262,11 @@ pub enum OverTime {
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { Nothing(Box<NoLines>) }
-/// Stands where no dataset is drawn yet; it goes with the first one.
-pub struct NoLines {}
-impl facts.sweep.Drawing for NoLines {
-    fn looks_at(_drawing: NoLines) -> Vec<facts.kit.Field> { [] }
-    fn draw(mut _drawing: NoLines, mut _past: facts.sweep.Past, mut _out: facts.kit.Points) {}
-}
+pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>) }
 pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } => .Never
+        .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
     }
 }
