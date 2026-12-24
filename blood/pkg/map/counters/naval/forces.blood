@@ -1,0 +1,102 @@
+/// The task forces of an hour: those at sea, which share their stacks with divisions, and those in port (naval.rs, naval_members.rs).
+namespace map.counters.naval
+
+/// A task force that somebody who looks may see. Whom he does not see is in no list.
+@derive(Copy)
+pub struct SeaForce {
+    /// Its row in TaskForces. Good for this hour only.
+    pub row: u64
+    pub id: u64
+    pub fleet: u64
+    pub mission: u32
+    pub province: u32
+    /// Which of the places for stacks it takes in its province.
+    pub kind: u32
+    /// Its place among the units of its province, by which stacks are ordered.
+    pub ordinal: u32
+    /// The slots of the country that leads it, of the one that owns it, and of the one whose flag it shows.
+    pub owner: u32
+    pub logical: Option<u32>
+    pub flag_owner: u32
+    pub sight: map.base.sight.Sight
+    /// How well it is seen, from 0 to 255.
+    pub byte: u16
+    /// Nothing when not all ships were recorded.
+    pub ships: Option<u32>
+    pub strength: i64
+    pub position: map.reads.routes.Position
+}
+
+/// All that counters need of an hour's task forces, for the ground in view.
+pub struct SeaForces {
+    /// In the order of the table. Whoever stacks counters goes through these beside the divisions and names them by their place here.
+    pub at_sea: Vec<SeaForce>
+    /// Port by port, in the order in which the game keeps them there.
+    pub in_port: Vec<SeaForce>
+    pub ports: Vec<Port>
+    /// Why task forces are not drawn, or stand still although they move: each reason once, with their numbers.
+    pub refused: Vec<(str, Vec<u64>)>
+    pub standing: Vec<(str, Vec<u64>)>
+}
+
+/// A naval base and who lies in it.
+pub struct Port {
+    pub province: u32
+    pub place: [f32; 3]
+    /// Places in `SeaForces.in_port`.
+    pub members: map.gui.files.Span
+    /// Why nobody can say who lies there.
+    pub undecided: Option<str>
+}
+
+pub fn SeaForces.nothing() -> SeaForces { SeaForces { at_sea: [], in_port: [], ports: [], refused: [], standing: [] } }
+
+/// The columns that `build` reads. Its layer names them.
+pub fn SeaForces.reads() -> Vec<record.file.Column> { sys.missing() }
+
+/// Needs the layers `Relations` and `Vision`. It asks for the ground in view, the mode and the switches of ships and ports.
+pub fn SeaForces.build(mut out: SeaForces, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// Whether two task forces at sea, by their places in `at_sea`, share a counter. `first` is the first of its group, as the game asks. `coarse`:
+/// the camera is so high that countries are drawn as one. `by_country`: plates have the colours of countries, so only one country's join.
+/// Whether both are picked or neither is stays with whoever stacks, as for divisions.
+pub fn SeaForces.can_join(forces: SeaForces, first: u32, other: u32, relations: map.layers.counters.Relations, coarse: bool, by_country: bool) -> bool { sys.missing() }
+
+/// One counter of ships: a task force or several.
+pub struct Flotilla {
+    pub members: Vec<u64>
+    /// The first of them. The counter's window goes on as long as this one leads it.
+    pub source: u64
+    pub owner: u32
+    /// How its country stands to the one that looks. Nothing when that is not recorded: then the sign of its kind is left out.
+    pub tint: Option<map.base.sight.Allegiance>
+    /// Nothing when several countries share it and not all ships were recorded.
+    pub flag_owner: Option<u32>
+    pub coarse: bool
+    pub ships: Option<u32>
+    /// Whether one of them is seen but not known, and whether one is known.
+    pub hidden: bool
+    pub seen: bool
+    pub moving: bool
+}
+
+/// The counters of ships of one picture. Their rooms stay from picture to picture.
+pub struct Flotillas { held: Vec<Flotilla>, count: u64 }
+pub fn Flotillas.new() -> Flotillas { Flotillas { held: [], count: 0 } }
+pub fn Flotillas.clear(mut all: Flotillas) { all.count = 0 }
+pub fn Flotillas.len(all: Flotillas) -> u64 { all.count }
+/// Traps for a number that `add` did not give since the last `clear`.
+pub fn Flotillas.at(all: Flotillas, number: u32) -> view Flotilla from { all } {
+    assert number.to_u64() < all.count
+    all.held[number.to_u64()]
+}
+
+/// Puts task forces at sea behind one counter and gives its number. `members` are places in `forces.at_sea`, at least one, in the order of the
+/// stack.
+///
+/// ```
+/// flotillas.clear()
+/// let number = flotillas.add(forces, [4u32, 7u32], relations, picture.world, coarse)
+/// plates.push(SeaPlate { flotilla: number, column, ordinal, local })
+/// ```
+pub fn Flotillas.add(mut all: Flotillas, forces: SeaForces, members: [u32], relations: map.layers.counters.Relations, world: map.world.World, coarse: bool) -> u32 { sys.missing() }

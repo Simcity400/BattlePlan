@@ -1,0 +1,37 @@
+/// What the planes of the country that looks do in each air region (air_missions.rs).
+namespace map.counters.naval
+
+/// The button for more ground crews.
+@derive(Copy, Eq)
+pub struct GroundCrews { pub frame: u32, pub enabled: bool }
+
+/// An air region with wings of ours.
+@derive(Copy, Eq)
+pub struct AreaAir {
+    pub area: u32
+    /// Planes by mission. -1 where no wing has the mission.
+    pub counts: [i32; 18]
+    /// One bit for each mission: those whose alert is shown, and those where nobody can tell whether it is.
+    pub alerts: u32
+    pub uncertain: u32
+    pub supply: Option<record.tables.domains.air.AirSupplySummary>
+    pub ground_crews: Option<GroundCrews>
+}
+pub fn AreaAir.has_alert(own: AreaAir, mission: u32) -> bool { own.alerts >> mission & 1 == 1 }
+
+pub struct AirMissions {
+    /// By number of the region.
+    pub areas: Vec<AreaAir>
+    /// Why no count is drawn at all.
+    pub withheld: Option<str>
+    pub all_supply: bool
+    /// Whether the recording has no column for supply, and not only no value.
+    pub supply_unrecorded: bool
+    /// Why something is left out, with its count, for the report.
+    pub gaps: Vec<(str, u64)>
+}
+pub fn AirMissions.nothing() -> AirMissions { AirMissions { areas: [], withheld: .None, all_supply: false, supply_unrecorded: false, gaps: [] } }
+pub fn AirMissions.reads() -> Vec<record.file.Column> { sys.missing() }
+/// Needs the layer `Vision`. Built in the mode of strategic air alone.
+pub fn AirMissions.build(mut out: AirMissions, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn AirMissions.find(made: AirMissions, area: u32) -> Option<AreaAir> { sys.missing() }
