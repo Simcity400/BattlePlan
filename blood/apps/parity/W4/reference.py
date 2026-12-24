@@ -13,11 +13,12 @@ its colours and figures while the lines had others; the name of a marker stayed 
 after it had got another; the way back out of a year stayed for one build on a chart without years; while the hours were zoomed a card showed
 what had been read of another hour, although the one under the pointer is known; the words of an empty body kept their size when the widget was
 zoomed; the stripes of a bar kept the gap for its name that an earlier zoom of the hours had left; while a pointer rests on a chart it was
-built after every step, and after an input that changed nothing that is drawn, which shows all that moves at the beginning of its hour for one
-frame; and a reading alone in the last step of a stretch
-of a line was missing until the stretch was drawn anew. One more is no fault: a stretch that the edge of the plot cuts was drawn with other
-heights, by less than half the width of the line, than the same stretch farther in, so that it had to be drawn anew in every frame of a drag. In
-Blood a stretch is the same wherever it lies. With --as-it-is all of it stays, to see what it does; --edges leaves only this last one.
+built after every step, and after inputs that left all that is drawn as it was, which shows all that moves at the beginning of its hour for one
+frame; a reading alone in the last step of a stretch of a line was missing until the stretch was drawn anew; and the end of a line that stays
+level went on through hours that hold no reading and are not drawn as a gap, until the line had another figure. One more is no fault: a stretch
+that the edge of the plot cuts was drawn with other heights, by less than half the width of the line, than the same stretch farther in, so that
+it had to be drawn anew in every frame of a drag. In Blood a stretch is the same wherever it lies. With --as-it-is all of it stays, to see what
+it does; --edges leaves only this last one.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers. WIDGETS=n makes up that many, AGAIN=n others.
@@ -46,10 +47,8 @@ REPAIRED = [
     ("widget-timeline/src/layout.rs", "runs_basis: Basis { bucket: 0,", "runs_basis: Basis { zoom: 0, bucket: 0,"),
     ("widget-timeline/src/layout.rs", "    let basis = Basis {\n", "    let basis = Basis {\n        zoom: crate::window::hours_px(c.window, c.geo.plot).to_bits(),\n"),
     ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
-     """        let before = self.state.clone();
-        if F::rest(model, &laid.layout, &mut self.state, &rest) {
+     """        if F::rest(model, &laid.layout, &mut self.state, &rest) {
             self.state = F::settle(model, &laid.layout, &self.state);
-            self.dirty |= F::seen(&self.state) != F::seen(&before);
         }
 """),
     ("widget-core/src/panel.rs", """        self.scrolled |= moved;
@@ -58,9 +57,16 @@ REPAIRED = [
             self.dirty = true;
         }
 """, """        self.scrolled |= moved;
-        self.dirty |= F::seen(&state) != F::seen(&self.state);
         self.state = state;
 """),
+    ("widget-core/src/panel.rs", "        self.dirty || self.env_stale(Self::env_of(cx))\n    }\n", """        self.dirty || self.restated() || self.env_stale(Self::env_of(cx))
+    }
+
+    fn restated(&self) -> bool {
+        self.laid.as_ref().is_some_and(|laid| F::seen(&laid.state) != F::seen(&self.state))
+    }
+"""),
+    ("widget-core/src/panel.rs", "        if !self.dirty && !stale {\n", "        if !self.dirty && !stale && !self.restated() {\n"),
     ("widget-core/src/family.rs", "    fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {\n", """    fn seen(state: &Self::State) -> Self::State {
         state.clone()
     }
@@ -73,6 +79,7 @@ REPAIRED = [
 
     fn settle(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> ChartState {
 """),
+    ("widget-time-chart/src/layout.rs", "    let last_gap_end = gap_spans.iter().fold(", "    let last_gap_end = model.dark_spans().iter().fold("),
     ("widget-time-chart/src/facts.rs", "|(_, (b0, b1), head)| (b0 << shift, if b1 < head >> shift { b1 << shift } else { u64::MAX }))", "|_| (0, u64::MAX))"),
     ("widget-time-chart/src/layout.rs", "let sealed = ((c + 1) * chunk) << shift < model.covered();", "let sealed = ((c + 1) * chunk + 1) << shift <= model.covered();"),
     ("widget-time-chart/src/layout.rs", "stamps.chunks.push((c, ((c + 1) * chunk) << shift < model.covered(), fresh(), 0));", "stamps.chunks.push((c, ((c + 1) * chunk + 1) << shift <= model.covered(), fresh(), 0));"),

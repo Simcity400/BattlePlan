@@ -129,9 +129,13 @@ priv fn is_as_new(mut kept: Shown, family: Family, turn: str, mut out: str, cx: 
     kept.chart.given = std.mem.replace(mut new.chart.given, .None)
     kept.timeline.given = std.mem.replace(mut new.timeline.given, .None)
     if old == fresh { return true }
-    let (at, count): (u64, u64) = (0, 0)
-    for i in 0..std.num.min(old.len(), fresh.len()) { if old[i] != fresh[i] { if count == 0 { at = i }; count += 1 } }
-    out.push("$turn: $count of ${fresh.len()} lines differ (${old.len()} kept)\n  kept ${if at < old.len() { old[at].clone() } else { "" }}\n  new  ${if at < fresh.len() { fresh[at].clone() } else { "" }}\n")
+    // What both have at the beginning and at the end is left out.
+    let (a, z): (u64, u64) = (0, 0)
+    while a < std.num.min(old.len(), fresh.len()) && old[a] == fresh[a] { a += 1 }
+    while a + z < std.num.min(old.len(), fresh.len()) && old[old.len() - 1 - z] == fresh[fresh.len() - 1 - z] { z += 1 }
+    out.push("$turn: from line $a on ${old.len() - a - z} kept, ${fresh.len() - a - z} new\n")
+    for i in a..std.num.min(a + 3, old.len() - z) { out.push("  kept ${old[i]}\n") }
+    for i in a..std.num.min(a + 3, fresh.len() - z) { out.push("  new  ${fresh[i]}\n") }
     false
 }
 /// How much of what differs is written out.
@@ -192,7 +196,9 @@ priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], desig
                 s.chart.given = .Some(widget.chart.ChartGiven { now: told(t), stamp: draw.marks.Stamp { bits: turn + 1 } })
                 s.hour = BEGIN + t.hour
             }
-            check_turn(mut s, .Charts, "chart $seed ($form), turn $turn, $word", mut tally, mut out, cx, design)
+            let said: str = ""
+            for gap in t.gaps { said.push(" [${gap.0} ${gap.1 ?? -1} ${gap.2}]") }
+            check_turn(mut s, .Charts, "chart $seed ($form), hour ${t.hour}$said, turn $turn, $word", mut tally, mut out, cx, design)
         }
     }
     out.push("charts: ${tally.widgets} widgets, ${tally.turns} turns, ${tally.wrong} differ\n")

@@ -83,7 +83,7 @@ pub struct ChartLayout {
     legend_made: ChartLegend
     placed: widget.core.LegendAt
     pub lines: Vec<LinePlace>
-    last_gap_end: u64
+    last_dark_end: u64
     pub labels: Vec<EndLabel>
     /// The lines that have a label, before any was left out for want of room.
     pub label_order: Vec<value.RowKey>
@@ -249,20 +249,20 @@ priv fn head_of(given: ChartGiven, line: u64, shift: u32, shown: Option<widget.f
     }
     .Some(Head { from, now, next, shown: known })
 }
-priv fn tail_of(c: TimeChart, line: u64, head: Head, is_sparse: bool, shift: u32, scale: Scale, last_gap_end: u64, is_window_still: bool) -> Option<Tail> needs { sys.maths.C } {
+priv fn tail_of(c: TimeChart, line: u64, head: Head, is_sparse: bool, shift: u32, scale: Scale, last_dark_end: u64, is_window_still: bool) -> Option<Tail> needs { sys.maths.C } {
     if head.now != head.next { return .None }
     let t = c.trace(line, scale)
     let last_change: u64 = if t.history.last() is .Some(point) { point.at.to_u64() } else { 0 }
     let (at, places) = (c.covered() - 1, shift.to_u64())
     if is_sparse {
-        let anchor = std.num.max(last_change, last_gap_end)
+        let anchor = std.num.max(last_change, last_dark_end)
         let is_prior = false
-        if anchor > last_gap_end { if t.history.at(anchor - 1) is .Some(point) { is_prior = point.reading.is_figure() } }
+        if anchor > last_dark_end { if t.history.at(anchor - 1) is .Some(point) { is_prior = point.reading.is_figure() } }
         if !(anchor < at || is_window_still && is_prior) { return .None }
         return .Some(Tail { anchor: anchor.to_f32(), bucket: anchor, y: head.now.y })
     }
     if head.from.y != head.now.y { return .None }
-    let settled = std.num.max(std.num.max(window_end_of(t.history), last_change), last_gap_end)
+    let settled = std.num.max(std.num.max(window_end_of(t.history), last_change), last_dark_end)
     let bucket = settled >> places
     if !(bucket < at >> places || (bucket << places).to_f32() + ((1u64 << places) - 1).to_f32() <= at.to_f32()) { return .None }
     let .Some(piece) = end_piece(t, shift, bucket, at.to_f32(), true) else { return .None }
@@ -573,12 +573,12 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
         more = .Some(MoreLabel { lines: shown_labels.missing.clone(), line: line.clone(), rect })
     }
 
-    let last_gap_end: u64 = 0
+    let last_dark_end: u64 = 0
+    // A line stays level only over hours that hold readings, of whatever kind the dark ones are.
     for gap_span in c.gaps {
-        if !gap_span.kind.is_gap() { continue }
         let end = covered
         if gap_span.last is .Some(last) { if c.offset(last) is .Some(at) { end = at.saturating_add(1) } }
-        last_gap_end = std.num.max(last_gap_end, end)
+        last_dark_end = std.num.max(last_dark_end, end)
     }
     let level_ends = domain.at_rest()
     let lines: Vec<LinePlace> = []
@@ -590,7 +590,7 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
         let points = history.len()
         let is_sparse = is_alone && !looks[i].has_area && history.window() is .None && points <= st.sparse_point_count.to_u64()
         let tail: Option<Tail> = .None
-        if is_alone && !looks[i].has_area && window.1 > window.0 && last_gap_end < covered && own_head is .Some(end) { tail = tail_of(c, line, end, is_sparse, shift, scale, last_gap_end, window == window_next) }
+        if is_alone && !looks[i].has_area && window.1 > window.0 && last_dark_end < covered && own_head is .Some(end) { tail = tail_of(c, line, end, is_sparse, shift, scale, last_dark_end, window == window_next) }
         lines.push(LinePlace { line, keys: named[i].keys, look: looks[i], merge: sub_pixel(level_ends, plot.height(), looks[i].width), dash: paints_dash(line_paints, line, st), is_sparse, points, tail, head: own_head, said: named[i].said.clone() })
     }
 
@@ -655,7 +655,7 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
     let last_step = std.num.min((std.num.min(glide.1.max(0.0).ceil().to_u64(), last_hour) >> places).saturating_add(1), last_hour >> places)
     let l = ChartLayout {
         body: own_body, plot, form, within, hour: c.hour(), covered, window, window_next, shift, chunk, chunks: (first_step / chunk, last_step / chunk), px_per_hour, grain, origin, domain, scale, axis, ticks: shown_ticks, dates, hidden_dates: [], axis_band, playhead: .None
-        legend: .None, readings: [], legend_made: ChartLegend {}, placed: legend.placed, lines, last_gap_end, labels, label_order: shown_labels.order.clone(), more, label_x, label_lane, gaps, marker_gaps, is_unread, markers, marker_lane, bands, thresholds, hover: .None, pointer: if state.hover is .Some(_) && state.at is .Some(at) { .Some(at.x) } else { .None }
+        legend: .None, readings: [], legend_made: ChartLegend {}, placed: legend.placed, lines, last_dark_end, labels, label_order: shown_labels.order.clone(), more, label_x, label_lane, gaps, marker_gaps, is_unread, markers, marker_lane, bands, thresholds, hover: .None, pointer: if state.hover is .Some(_) && state.at is .Some(at) { .Some(at.x) } else { .None }
         playback, months, paints: line_paints, panels: .None, headline, readout: .None, missing_year: .None, under: [], of: given.stamp, history_of: c.history, figures: lent.figures, date_rooms: .Some(rooms), ends: lent.ends, bases: lent.bases, card_rows: (cx.styles.chrome.tooltip_rows_count.to_u64(), cx.styles.chrome.tooltip_list_count.to_u64())
     }
     if has_legend {

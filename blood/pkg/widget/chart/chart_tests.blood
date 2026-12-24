@@ -211,6 +211,17 @@ test "a reading alone at the end of a stretch is drawn as soon as the line does 
         assert stamps[1] != stamps[0] && stamps[3] == stamps[2]
     }
 }
+test "a line that stays level is not drawn on over hours that hold no reading" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        for kind in [Darkness.Gap, Darkness.Varies, Darkness.Blind, Darkness.Load] {
+            let dark = DarkSpan { first: START + 100, last: .Some(START + 110), kind, reason: value.Reason.of("off") }
+            let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 200, spec: a_spec(.Lines), lines: [a_line("GER", 0, [(START, known(7))])], gaps: [dark] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+            let l = laid(chart_given(c, 1), ChartState {}, 900.0, .None, kit)
+            assert l.lines[0].is_sparse && l.lines[0].tail is .Some(tail) && tail.anchor == 111.0
+        }
+    }
+}
 /// How often laying out the same number of hours takes memory in a campaign of so many.
 priv fn memory_in(hours: i32, kit: widget.family.Kit) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let given = chart_given(a_chart(hours, a_spec(.Lines), [a_line("GER", 0, waves(hours, 900)), a_line("ENG", 1, waves(hours, 700))], 1), 1)
