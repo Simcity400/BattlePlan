@@ -5,7 +5,9 @@
 /// start. That is proved, not hoped for: whoever closes the gate first closes it, then makes every processor finish its stores
 /// (`FlushProcessWriteBuffers`), then looks at every thread's `inside`. A writer marks itself inside before it looks at the
 /// gate, so one of the two always sees the other, and the writer pays for no barrier. Writers that were already under way get
-/// two milliseconds: one of them may wait for the very thread that wants to read, so a later boundary reads the hour then. The
+/// two milliseconds: one of them may wait for the very thread that wants to read, so a later boundary reads the hour then. Beside the
+/// game the two milliseconds begin when somebody comes to the gate, for until then nobody is kept waiting: on a full computer a writer
+/// has often only lost its processor, and a capture that gives up too soon is made up for by one that holds the game. The
 /// hour is taken only once every writer is out, because until then a thread that was already in its batch may go through the
 /// next update, and then that hour is the one to read. `HALFWAY` in `inside` says that one of the writers is neither the
 /// batch nor the hourly update: the thread may be in the middle of a change, and not even a capture on this same thread may read.

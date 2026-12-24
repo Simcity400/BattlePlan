@@ -15,13 +15,17 @@ u32 core_waiting(void) { return atomic_load(&waiting); }
 HANDLE core_reader(void) { return reader; }
 
 static SRWLOCK hurry = SRWLOCK_INIT;
-void core_wait_at_gate(void) {
-    u32 closed = 1;
-    u64 since = now(), waited, longest = atomic_load(&longest_wait);
+static void begin_to_wait(void) {
     atomic_fetch_add(&waiting, 1);
+    WakeByAddressAll(&waiting);
     AcquireSRWLockExclusive(&hurry);
     if (reader && atomic_load(&core_gate)) SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL);
     ReleaseSRWLockExclusive(&hurry);
+}
+void core_wait_at_gate(void) {
+    u32 closed = 1;
+    u64 since = now(), waited, longest = atomic_load(&longest_wait);
+    begin_to_wait();
     while (atomic_load(&core_gate)) WaitOnAddress(&core_gate, &closed, sizeof closed, INFINITE);
     atomic_fetch_sub(&waiting, 1);
     waited = now() - since;
@@ -44,12 +48,20 @@ static int others_inside(void) {
     return 0;
 }
 static int halfway_ourselves(void) { return core_own && atomic_load(&core_own->inside) & HALFWAY; }
-static int writers_are_out(void) {
+static int may_read(void) { return atomic_load(&admitted) && !atomic_load(&core_stopped); }
+static int writers_are_out(u32 placement) {
     if (halfway_ourselves()) return 0;
     FlushProcessWriteBuffers();
     LARGE_INTEGER second;
     QueryPerformanceFrequency(&second);
-    for (u64 until = now() + (u64)second.QuadPart / 500; others_inside(); SwitchToThread()) if (now() > until) return 0;
+    u64 patience = (u64)second.QuadPart / 500, begun = now(), hinders_since = placement == HELD ? begun : 0;
+    for (u32 nobody = 0; others_inside();) {
+        u64 at = now();
+        if (!hinders_since && (core_waiting() || !may_read())) hinders_since = at;
+        if (hinders_since && at - hinders_since > patience) return 0;
+        if (hinders_since || at - begun < patience) SwitchToThread();
+        else WaitOnAddress(&waiting, &nobody, sizeof nobody, 1);
+    }
     return 1;
 }
 
@@ -66,7 +78,7 @@ static void read_hour(u32 placement) {
     Capture capture;
     core_phase = P_ACQUISITION;
     core_reach(AT_GATE);
-    if (!writers_are_out()) {
+    if (!writers_are_out(placement)) {
         atomic_fetch_add(&refused, 1);
     } else if (core_capture(placement, &capture)) {
         core_attempted_hour = capture.hour;
@@ -90,13 +102,16 @@ static void read_hour(u32 placement) {
 }
 
 void core_gate_take(void) {
-    while (!close_gate()) SwitchToThread();
+    if (!close_gate()) {
+        begin_to_wait();
+        while (!close_gate()) SwitchToThread();
+        atomic_fetch_sub(&waiting, 1);
+    }
     AcquireSRWLockExclusive(&hurry);
     ReleaseSRWLockExclusive(&hurry);
 }
 void core_gate_give(void) { open_gate(); }
 
-static int may_read(void) { return atomic_load(&admitted) && !atomic_load(&core_stopped); }
 static int close_for(_Atomic(u32) *waits) {
     if (!atomic_load(waits) || !close_gate()) return 0;
     if (may_read() && atomic_load(waits)) return 1;
