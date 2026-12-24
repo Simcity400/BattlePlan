@@ -19,6 +19,8 @@ talk      456 lines compared, 0 differences (MCP 155, the channel 187, session f
 feed      1347 lines compared, 0 differences (the updater 1165, setup's folder and pipe 182)
 ends      106 lines compared, 0 differences
 A package of 150 MB, checked, downloaded and installed, takes 160 MB at most; the Rust app 280.
+Because window.download changed, X7's own cases ran again with parity_x7.main of the same commit: fetch (21 addresses and 9 proxies),
+proxies and system, 1090 lines, 0 differ.
 
 The parts cases, whole, update and crypto gave the same with the program of the patched compiler.
 
