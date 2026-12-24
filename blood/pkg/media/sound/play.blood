@@ -60,6 +60,8 @@ linear struct Strand {
     reopen: u64
     /// Up to when blocks were mixed without a device.
     mixed_to: u64
+    /// So many silent blocks still have to follow the last sound, so that its end reaches the device.
+    tail: u64
     /// The song that was waited for in vain, and when another one may be drawn if none plays.
     given_up: u64
     next_song: u64
@@ -76,7 +78,7 @@ fn Strand.new(player: Player) -> Strand needs { std.sys.Clock, std.sys.Fs } {
     let log: Option<std.os.Fd> = if how.log is .Some(path) { (try std.sys.Fs.open(path, .Truncate)).ok() } else { .None }
     Strand {
         engine: Engine.new(how.log.is_some()), how: move how, news: player.news.share(), rooms: player.rooms.share(), busy: player.busy.share(), wants: .None, loaded: .None, missing: 0, speakers: .None
-        view_id: .None, moves: false, passed: now, reopen: 0, mixed_to: now, given_up: 0, next_song: 0, tidied: now, status: Status.new(), log: move log, block: [], samples: []
+        view_id: .None, moves: false, passed: now, reopen: 0, mixed_to: now, tail: 0, given_up: 0, next_song: 0, tidied: now, status: Status.new(), log: move log, block: [], samples: []
     }
 }
 
@@ -135,7 +137,8 @@ fn play(player: Player) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.m
 priv fn blocks_ns(blocks: u64) -> u64 { blocks * BLOCK * SECOND / RATE.to_u64() }
 
 /// Whether there is anything to mix.
-fn Strand.plays(strand: Strand) -> bool { strand.engine.sounds() || strand.engine.song().is_some() || strand.moves && strand.engine.needs_time() }
+fn Strand.plays(strand: Strand) -> bool { strand.tail > 0 && strand.speakers is .Some(_) || strand.has_sound() }
+priv fn Strand.has_sound(strand: Strand) -> bool { strand.engine.sounds() || strand.engine.song().is_some() || strand.moves && strand.engine.needs_time() }
 
 /// Lets the time go by in which nothing sounded.
 priv fn Strand.rest(mut strand: Strand) needs { std.sys.Clock, sys.maths.C } {
@@ -355,9 +358,10 @@ priv fn Strand.mix(mut strand: Strand) needs { window.sdl.Sdl, std.sys.Clock, sy
     let frame = blocks_ns(1)
     for _ in 0..CATCH_UP {
         let ready = ready_ns(speakers)
-        if ready >= AHEAD { break }
+        if ready >= AHEAD || strand.tail == 0 && !strand.has_sound() { break }
         // A new song may take as long as what the device still has. Then the other sounds go on without it.
         strand.wait_for_song(ready.saturating_sub(frame))
+        strand.tail = if strand.has_sound() { (speakers.converter.holds() + BLOCK - 1) / BLOCK } else { strand.tail.saturating_sub(1) }
         strand.mix_block()
         strand.samples.clear()
         speakers.converter.put(strand.block, mut strand.samples)
