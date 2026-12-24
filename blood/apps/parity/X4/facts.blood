@@ -277,17 +277,7 @@ priv fn blend_part(part: wgpu.BlendPart) -> str {
     "BlendComponent { src_factor: ${factor_name(part.source)}, dst_factor: ${factor_name(part.destination)}, operation: ${operation_name(part.operation)} }"
 }
 
-priv fn mask_name(mask: u64) -> str {
-    if mask == 15 { return "ColorWrites(RED | GREEN | BLUE | ALPHA | COLOR | ALL)" }
-    if mask == 0 { return "ColorWrites(0x0)" }
-    let names: Vec<str> = []
-    if mask & 1 != 0 { names.push("RED") }
-    if mask & 2 != 0 { names.push("GREEN") }
-    if mask & 4 != 0 { names.push("BLUE") }
-    if mask & 8 != 0 { names.push("ALPHA") }
-    if mask & 7 == 7 { names.push("COLOR") }
-    "ColorWrites(${std.text.join(names, " | ")})"
-}
+priv fn mask_name(mask: u64) -> str { "ColorWrites($mask)" }
 
 priv fn face_text(face: wgpu.StencilFace) -> str {
     "StencilFaceState { compare: ${compare_name(face.compare)}, fail_op: ${stencil_name(face.fail_step)}, depth_fail_op: ${stencil_name(face.depth_fail)}, pass_op: ${stencil_name(face.pass)} }"

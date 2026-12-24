@@ -2,7 +2,7 @@
 /// its pipelines, and compares every picture the frame draws into, before anything is cut to eight bits.
 namespace z5
 
-/// A pipeline of the scene and the files with its two stages.
+/// A pipeline of the scene and the files with its two stages; a line in the place of one leaves the viewer's.
 priv struct Given {
     pipeline: u64
     vertex: str
@@ -33,10 +33,14 @@ priv fn pictures_of(mut card: wgpu.Card, frame: Frame) -> Vec<Vec<u8>> needs { w
 priv fn with_given(frame: Frame, given: [Given]) -> Frame needs { std.sys.Fs } fails { std.sys.IoError } {
     let own = frame.clone()
     for one in given {
-        own.scene.pipelines[one.pipeline].vertex_module = own.modules.len()
-        own.modules.push(.Spirv(std.sys.Fs.read(one.vertex)?))
-        own.scene.pipelines[one.pipeline].fragment_module = own.modules.len()
-        own.modules.push(.Spirv(std.sys.Fs.read(one.pixel)?))
+        if one.vertex != "-" {
+            own.scene.pipelines[one.pipeline].vertex_module = own.modules.len()
+            own.modules.push(.Spirv(std.sys.Fs.read(one.vertex)?))
+        }
+        if one.pixel != "-" {
+            own.scene.pipelines[one.pipeline].fragment_module = own.modules.len()
+            own.modules.push(.Spirv(std.sys.Fs.read(one.pixel)?))
+        }
     }
     own
 }

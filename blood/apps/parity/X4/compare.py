@@ -1,0 +1,202 @@
+"""Unit X4's comparison: what pkg/shade makes of every shader file against what the Rust app's own code makes of it.
+
+    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts source order]
+
+ORACLE is the example `x4` of crates/shader-pipeline on the branch blood/X4-reference. --user names the stack of mods. --shaders
+lays a folder with a mod's own shader files over the stack (its files stand below gfx/FX). --wrong: PROGRAM was built with a wrong
+value in every file that WRONG names, and each has to be found.
+
+facts   every technique of every shader file with every set of defines the app has: the text, the guarded text, the compiler's words,
+        the words with Direct3D's numbers, blocks and the bytes read of them, pictures, samplers, inputs, clocks, states, forms of passes
+source  60,000 made-up texts that try to get an include past the guard
+order   the store: nothing is compiled twice, a second start compiles nothing, a damaged file is made again"""
+import argparse, collections, json, random, shutil, subprocess, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+# What our words for a pass say in their own way, and what Rust alone writes: single draws for many sprites are M12's.
+OURS = ("plain", "manual")
+WRONG = [
+    ("stage.blood", 'for name in ["MAP_POW2_X", "MAP_POW2_Y"', 'for name in ["MAP_POW2_Y", "MAP_POW2_X"', "technique"),
+    ("text.blood", 'const REFUSED: str = "Raw_HLSL', 'const REFUSED: str = "raw_HLSL', "case"),
+    ("direct3d.blood", "patch.real(shape.count, 3.0)", "patch.real(shape.count, 2.0)", "numbers"),
+    ("spirv.blood", "TYPE_MATRIX => made[3] * spirv.alignment(made[2])", "TYPE_MATRIX => made[3] * spirv.size(made[2])", "buffers"),
+    ("facts.blood", "if pick < before { if words[3] == value { out.push(pick) } }", "if pick < before { if words[3] == value { out.push(0) } }", "buffers"),
+    ("clock.blood", "priv const DIVIDED: f64 = 5.0", "priv const DIVIDED: f64 = 4.0", "clock"),
+    ("program.blood", "fail_step: stencil_of(state.front_fail)", "fail_step: stencil_of(state.front_pass)", "depth"),
+    ("zero_work.blood", ".Theirs { from: 34, to: 43 }", ".Theirs { from: 34, to: 42 }", "technique"),
+    ("instances.blood", "let stride = edit.from.size(block.ty)", "let stride = edit.from.size(block.ty) + 16", "rows"),
+]
+
+
+def lines_of(path):
+    """The lines by what they are about: a program's own stand under its number."""
+    under = ""
+    for line in path.read_text(encoding="utf-8", errors="surrogateescape").split("\n"):
+        if line.startswith("compiled "):
+            under = line.split(" ")[1]
+        elif line.startswith(("technique ", "program ")):
+            under = ""
+        if line:
+            yield under, line
+
+
+def in_common(under, line):
+    """A line of the Rust side in the words both sides use, or nothing for one that ours has no word for."""
+    head = line.split(" ")[0]
+    if head in ("bounds", "flag") or head.endswith("-batch") or " batch " in line[:13]:
+        return None
+    if head.startswith(OURS):
+        # Names of a form, then what became rows. Ours refuses in its own words, so only the fact of it counts.
+        rest = line[len(head) + 1:]
+        if head in OURS:
+            stage, rest = rest.split(" ", 1)
+            if stage not in ("vs", "ps"):
+                return line if stage == "tint" else None
+            return f"{head} {stage} " + ("!" if rest.startswith("!") else "ok")
+        return f"{head} " + ("!" if rest.startswith("!") else rest.split(" carry")[0])
+    return line
+
+
+def told(path, rust):
+    out = collections.Counter()
+    pair = {}
+    for under, line in lines_of(path):
+        if rust:
+            line = in_common(under, line)
+            if line is None:
+                continue
+            head = line.split(" ")
+            if head[0] in OURS and head[1] in ("vs", "ps"):
+                pair[under, head[0]] = pair.get((under, head[0]), True) and head[2] == "ok"
+                if head[1] == "ps":
+                    out[under, f"{head[0]} " + ("ok" if pair[under, head[0]] else "!")] += 1
+                continue
+            if head[0] in OURS:
+                line = f"{head[0]}-tint " + ("!" if head[2].startswith("!") else "ok")
+        elif line.startswith(OURS):
+            head, rest = line.split(" ", 1)
+            line = f"{head} " + ("!" if rest.startswith("!") else rest[3:] if rest.startswith("ok [") else "ok" if head in OURS or head.endswith("-tint") else "[]" if rest == "ok" else rest)
+        out[under, line] += 1
+    return out
+
+
+def differences(name, ours, theirs, shown=8):
+    a, b = told(ours, False), told(theirs, True)
+    # A pass without rows is refused by Rust and is the plain one here.
+    for form in ("rows-vertex", "rows-all", "rows-one"):
+        for key in [k for k in a if k[1].endswith(f"-{form} []")]:
+            other = (key[0], key[1][:-2] + "!")
+            if other in b:
+                a[other] += a.pop(key)
+    kinds = collections.Counter()
+    for (under, line), count in ((a - b) + (b - a)).items():
+        kinds[" ".join(w for w in line.split(" ")[:2] if not w[:1].isdigit())] += count
+    for side, rest in (("blood", a - b), ("rust ", b - a)):
+        for (under, line), _ in list(rest.items())[:shown]:
+            print(f"  {side} {under}: {line[:260]}")
+    count = sum(kinds.values())
+    print(f"{'PASS' if not count else 'FAIL'} {name}: {count} of {sum(b.values())} lines differ" + (f" {dict(kinds.most_common(12))}" if count else ""))
+    return count, kinds
+
+
+def broken_texts(path, count=60000):
+    """Pieces of directives, comments, quotes and line ends, thrown together."""
+    chance = random.Random(4)
+    pieces = ["#", "include", "#include <a>", "#include \"b\"", "inc", "lude", "\\\n", "\\\r\n", "\\ \n", "\n", "\r", "\r\n", " ", "\t", "\v", "/*", "*/", "*\\\n/", "//", "\"", "'", "\\", "\\\"", "error", "warning", "pragma", "mark", "define A", "if 1", "endif",
+              "float a;", "ü", "\\u0061", "\\U00000061", "##", "$", "_", "1", "line 3 \"x\"", ";", "{", "}", "<", ">", "\0"]
+    texts = ["".join(chance.choice(pieces) for _ in range(chance.randint(1, 14))) for _ in range(count)]
+    path.write_bytes("\x1e".join(texts).encode())
+
+
+def wrong_tree(target):
+    shutil.copytree(ROOT / "blood", target, ignore=shutil.ignore_patterns("build", ".blood*", "__pycache__"))
+    for file, right, bad, _ in WRONG:
+        path = target / "pkg" / "shade" / file
+        text = path.read_text(encoding="utf-8")
+        assert text.count(right) == 1, f"{file}: {right!r} stands there {text.count(right)} times"
+        path.write_text(text.replace(right, bad), encoding="utf-8", newline="\n")
+
+
+def with_shaders(user, shaders, work):
+    """A stack like `user` with one more mod that holds the shader files."""
+    stack = work / f"stack-{shaders.name}"
+    if not (stack / "dlc_load.json").exists():
+        shutil.copytree(user, stack)
+        mod = stack / "files"
+        for path in shaders.rglob("*"):
+            if path.suffix.lower() in (".shader", ".fxh"):
+                into = mod / "gfx" / "FX" / path.name
+                into.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(path, into)
+        (stack / "mod").mkdir(exist_ok=True)
+        (stack / "mod" / "shaders.mod").write_text(f'name="shaders"\nsupported_version="1.*"\npath="{mod.as_posix()}"\n')
+        load = json.loads((stack / "dlc_load.json").read_text())
+        load["enabled_mods"].append("mod/shaders.mod")
+        (stack / "dlc_load.json").write_text(json.dumps(load))
+    return stack
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ("rust", "blood", "dxc", "game", "user", "work"):
+        parser.add_argument("--" + name, type=Path, required=name != "blood")
+    parser.add_argument("--shaders", type=Path)
+    parser.add_argument("--wrong", action="store_true")
+    parser.add_argument("--wrong-tree", type=Path)
+    parser.add_argument("--texts", action="store_true", help="keep every form's words, for walk.py")
+    parser.add_argument("kinds", nargs="*")
+    args = parser.parse_args()
+    if args.wrong_tree:
+        return wrong_tree(args.wrong_tree)
+    args.work.mkdir(parents=True, exist_ok=True)
+    user = with_shaders(args.user, args.shaders, args.work) if args.shaders else args.user
+    failed, kinds, stack = 0, collections.Counter(), user.name
+    places = [str(p).replace("\\", "/") for p in (args.game, user, args.work, args.dxc)]
+    for kind in args.kinds or ["facts", "source", "order"]:
+        theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
+        if kind == "facts":
+            what = "wgsl" if args.texts else "facts"
+            if not theirs.exists() or args.texts and not Path(f"{theirs}.wgsl").exists():
+                subprocess.run([args.rust, what, *places, theirs], check=True)
+            ours.write_bytes(b"")
+            subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
+            count, found = differences(f"{stack} {kind}", ours, theirs)
+        elif kind == "source":
+            cases = args.work / "cases.bin"
+            broken_texts(cases)
+            subprocess.run([args.rust, "source", cases, theirs], check=True)
+            subprocess.run([args.blood, "source", cases, ours], check=True, timeout=600)
+            count, found = differences(f"made-up {kind}", ours, theirs)
+        else:
+            held = args.work / "shaders"
+            shutil.rmtree(held, ignore_errors=True)
+            told_lines = []
+            for _ in range(3):
+                subprocess.run([args.blood, "order", *places, ours], check=True, timeout=3600)
+                lines = ours.read_text(encoding="utf-8").split("\n")
+                told_lines.append((lines[0], next(line for line in lines if line.startswith("compiled "))))
+                if len(told_lines) == 2:
+                    victim = sorted(held.iterdir())[5]
+                    data = bytearray(victim.read_bytes()); data[len(data) // 2] ^= 1; victim.write_bytes(data)
+            texts, waiting = int(told_lines[0][0].split(" ")[0]), int(told_lines[0][0].split(" ")[2])
+            files = len(list(held.iterdir()))
+            right = told_lines[0][1].startswith(f"compiled {files}, from files 0, waiting now 0") and told_lines[1][0].endswith(" 0 waiting") and told_lines[1][1].startswith(f"compiled 0, from files {files},") and told_lines[2][1].startswith(f"compiled 1, from files {files - 1},") and files <= waiting <= texts
+            for line in told_lines:
+                print("  " + "; ".join(line))
+            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} files")
+            count, found = 0 if right else 1, collections.Counter()
+        failed += count > 0
+        kinds += found
+    if args.wrong:
+        missed = 0
+        for file, right, _, mark in WRONG:
+            hits = sum(count for kind, count in kinds.items() if mark in kind)
+            missed += not hits
+            print(f"{'found ' if hits else 'MISSED'} {file}: {right!r}, {hits} lines of '{mark}'")
+        sys.exit(1 if missed else 0)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

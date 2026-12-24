@@ -43,7 +43,7 @@ fn Spirv.for_driver(move spirv: Spirv, places: Places) -> Spirv fails { ShaderFa
         }
     }
     edit.hoist_undefined()
-    edit.finish()?
+    edit.finish()?.in_text_order()?
 }
 
 /// An undefined value inside a function has to become a constant, which stands before every function.

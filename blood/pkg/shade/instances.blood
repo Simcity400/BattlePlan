@@ -208,8 +208,9 @@ priv fn Edit.stream_value(mut edit: Edit, words: u32, vertex: u32, attribute: wg
     if count == 1 { parts[0] } else { edit.make(CONSTRUCT, ty, parts) }
 }
 
-/// Has every reading of an input take `value`, and takes the input out of the stage.
-priv fn Edit.replace_input(mut edit: Edit, input: Global, value: u32) fails { ShaderFault } {
+/// Has every reading of an input take `value`, and takes the input out of the stage. `begin` is what runs first.
+priv fn Edit.replace_input(mut edit: Edit, input: Global, value: u32, mut begin: Vec<u32>) fails { ShaderFault } {
+    let copied: u32 = 0
     for i in 0..edit.from.count() {
         let words = edit.from.at(i).to_vec()
         match words[0] & 0xffff {
@@ -226,22 +227,23 @@ priv fn Edit.replace_input(mut edit: Edit, input: Global, value: u32) fails { Sh
             }
             DECORATE | NAME => if words[1] == input.id { edit.changed.insert(i, []) }
             VARIABLE => if words[2] == input.id { edit.changed.insert(i, []) }
-            LOAD => {
-                let path = edit.from.path(words[3])
-                if path.root != input.id { continue }
-                if path.steps.is_empty() {
-                    put(mut edit.code, COPY, [words[1], words[2], value])
-                } else {
-                    let part = [words[1], words[2], value].to_vec()
-                    for step in path.steps {
-                        let .Some(index) = edit.from.whole(step) else { fail ShaderFault { why: "a vertex input beside a per-instance stream is read at a place worked out at run time" } }
-                        part.push(index)
-                    }
-                    put(mut edit.code, EXTRACT, part)
-                }
+            LOAD => if words[3] == input.id {
+                put(mut edit.code, COPY, [words[1], words[2], value])
                 edit.keep(i)
             }
-            CHAIN | CHAIN_IN_BOUNDS => if edit.from.path(words[2]).root == input.id { edit.changed.insert(i, []) }
+            CHAIN | CHAIN_IN_BOUNDS => if words[3] == input.id {
+                // A part of it, perhaps one worked out at run time, is read from a copy in the program's own memory.
+                if copied == 0 {
+                    copied = edit.variable(IN_PRIVATE, input.ty)
+                    put(mut edit.code, STORE, [copied, value])
+                    for word in edit.take() { begin.push(word) }
+                }
+                let part = edit.pointer(IN_PRIVATE, edit.from.pointee(words[1]))
+                let steps = [part, words[2], copied].to_vec()
+                for step in words.view_of()[4..] { steps.push(step) }
+                put(mut edit.code, CHAIN, steps)
+                edit.keep(i)
+            }
             _ => if edit.from.reads(i, input.id) { fail ShaderFault { why: "a vertex input beside a per-instance stream is handed on as a place" } }
         }
     }
@@ -331,5 +333,5 @@ priv fn Edit.by_stream(mut edit: Edit, source: RowSource, stream: wgpu.VertexStr
     }
     let code = edit.take()
     for word in code { begin.push(word) }
-    for (input, value) in values { edit.replace_input(input, value)? }
+    for (input, value) in values { edit.replace_input(input, value, mut begin)? }
 }

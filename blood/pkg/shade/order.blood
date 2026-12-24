@@ -1,0 +1,109 @@
+/// The order of a stage's instructions. A card's driver decides by it which product of a sum it joins with the addition, and that
+/// decides the last bit of a pixel: the compiler's own order gave another one in 3 of 13,849,985 pixels of a full frame. The Rust
+/// app hands its shaders over as text, in which a value that is used once is written where it is used. So the instructions come
+/// in the order in which that text would be read.
+namespace shade
+
+priv struct Order {
+    /// How often each value is read.
+    uses: Vec<u32>
+    done: Vec<bool>
+    out: Vec<u32>
+    /// What each block hands on to the values behind it that depend on where the program came from.
+    handed: Map<u32, Vec<u32>>
+}
+
+/// The values an instruction reads, in the order the text has them: of a choice first what stands where the condition fails.
+priv fn Spirv.read_in_order(spirv: Spirv, i: u64) -> Vec<u32> {
+    let words = spirv.at(i)
+    if words[0] & 0xffff == SELECT { return [words[5], words[4], words[3]] }
+    let out: Vec<u32> = []
+    spirv.each_read(i) { id => out.push(id) }
+    out
+}
+
+priv fn ends_block(opcode: u32) -> bool { opcode >= 249 && opcode <= 255 }
+
+/// What stays at its own place: reading memory and pictures, slopes, and places in memory.
+priv fn stays(opcode: u32) -> bool {
+    match opcode {
+        LOAD | VARIABLE | CHAIN | CHAIN_IN_BOUNDS | SAMPLED_IMAGE | 245 | 57 => true
+        _ => opcode >= SAMPLE && opcode <= 107 || opcode >= 207 && opcode <= 215
+    }
+}
+
+fn Spirv.in_text_order(spirv: Spirv) -> Spirv fails { ShaderFault } {
+    let (first, functions): (u64, u64) = (0, 0)
+    for i in 0..spirv.count() { if spirv.opcode(i) == FUNCTION {
+        if functions == 0 { first = i }
+        functions += 1
+    } }
+    // The compiler puts every function into its caller; a module with more of them keeps its order.
+    if functions != 1 { return spirv.clone() }
+    let order = Order { uses: Vec.filled(spirv.makers.len(), 0u32), done: Vec.filled(spirv.makers.len(), false), out: [], handed: Map.new() }
+    for i in first..spirv.count() {
+        let words = spirv.at(i)
+        if words[0] & 0xffff == 245 {
+            let at: u64 = 3
+            while at + 1 < words.len() {
+                order.uses[words[at].to_u64()] += 1
+                let held = order.handed.remove(words[at + 1]) ?? []
+                held.push(words[at])
+                order.handed.insert(words[at + 1], held)
+                at += 2
+            }
+        } else {
+            for id in spirv.read_in_order(i) { order.uses[id.to_u64()] += 1 }
+        }
+    }
+    let head = spirv.words.view_of()[..spirv.starts[first]]
+    for word in head { order.out.push(word) }
+    let label: u32 = 0
+    for i in first..spirv.count() {
+        let words = spirv.at(i)
+        let opcode = words[0] & 0xffff
+        if opcode == LABEL { label = words[1] }
+        if opcode == 246 || opcode == 247 {
+            // Between this one and the end of the block nothing may stand, so the condition is worked out before.
+            order.hand_on(spirv, first, label)
+            for id in spirv.read_in_order(i + 1) { order.write(spirv, first, id) }
+            order.append(words)
+        } else if ends_block(opcode) {
+            if !(spirv.opcode(i - 1) == 246 || spirv.opcode(i - 1) == 247) {
+                order.hand_on(spirv, first, label)
+                for id in spirv.read_in_order(i) { order.write(spirv, first, id) }
+            }
+            order.append(words)
+        } else if result_at(opcode) != 2 || opcode == FUNCTION || opcode == PARAMETER {
+            for id in spirv.read_in_order(i) { order.write(spirv, first, id) }
+            order.append(words)
+        } else if stays(opcode) || order.uses[words[2].to_u64()] > 1 {
+            order.write_now(spirv, first, i)
+        }
+        // Anything else is written where it is read; what nobody reads is not written at all.
+    }
+    Spirv.of(order.out.clone())?
+}
+
+priv fn Order.append(mut order: Order, words: [u32]) { for word in words { order.out.push(word) } }
+
+priv fn Order.hand_on(mut order: Order, spirv: Spirv, first: u64, label: u32) {
+    let held = order.handed.lookup(label) ?? []
+    for id in held { order.write(spirv, first, id) }
+}
+
+/// Writes what makes a value, if it waits for that and has not been written yet.
+priv fn Order.write(mut order: Order, spirv: Spirv, first: u64, id: u32) {
+    if order.done[id.to_u64()] { return }
+    let .Some(i) = spirv.maker(id) else { return }
+    if i < first || stays(spirv.opcode(i)) || spirv.opcode(i) == LABEL || spirv.opcode(i) == FUNCTION || spirv.opcode(i) == PARAMETER { return }
+    order.write_now(spirv, first, i)
+}
+
+priv fn Order.write_now(mut order: Order, spirv: Spirv, first: u64, i: u64) {
+    let words = spirv.at(i)
+    if order.done[words[2].to_u64()] { return }
+    order.done[words[2].to_u64()] = true
+    if words[0] & 0xffff != 245 { for id in spirv.read_in_order(i) { order.write(spirv, first, id) } }
+    order.append(words)
+}

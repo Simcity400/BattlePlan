@@ -91,7 +91,7 @@ priv fn relied_on(opcode: u32) -> u64 {
 priv fn result_at(opcode: u32) -> u64 {
     match opcode {
         7 | EXTENSION_IMPORT | 73 | LABEL => 1
-        0 | 3 | 4 | 5 | 6 | 8 | 10 | 14 | 15 | 16 | 17 | 39 | STORE | 63 | 64 | DECORATE | MEMBER_DECORATE | 74 | 75 | 99 | 218 | 219 | 220 | 221 | 224 | 225 | 228 => 0
+        0 | 3 | 4 | 5 | 6 | 8 | 10 | 14 | 15 | 16 | 17 | 39 | FUNCTION_END | STORE | 63 | 64 | DECORATE | MEMBER_DECORATE | 74 | 75 | 99 | 218 | 219 | 220 | 221 | 224 | 225 | 228 => 0
         246 | 247 | 249 | 250 | 251 | 252 | 253 | 254 | 255 | 256 | 257 | 317 | 319 | 330 | 331 | 332 | 4416 | 5632 | 5633 => 0
         _ => if opcode >= 19 && opcode <= 38 { 1 } else { 2 }
     }
@@ -344,6 +344,13 @@ fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) {
             // Behind the picture and the place stands a mask, and before it, where a texel is compared or gathered, one more value.
             let mask: u64 = if opcode == 89 || opcode == 90 || opcode >= 96 { 6 } else { 5 }
             for k in 5..words.len() { if k != mask { read(words[k]) } }
+        }
+        245 => {
+            let at: u64 = 3
+            while at < words.len() {
+                read(words[at])
+                at += 2
+            }
         }
         _ => if opcode > FUNCTION { for k in result_at(opcode) + 1..words.len() { read(words[k]) } }
     }
