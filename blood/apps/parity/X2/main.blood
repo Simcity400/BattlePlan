@@ -10,7 +10,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
         }
         let input = std.text.from_utf8_lossy(std.sys.Fs.read(given[1])?)
         let answer = ""
-        provide { sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        provide { sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz } {
             match given[0] {
                 "boxes" => answer = boxes(input)
                 "turns" => answer = turns(input)

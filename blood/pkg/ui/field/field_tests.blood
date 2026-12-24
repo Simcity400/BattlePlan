@@ -96,3 +96,20 @@ test "the text moves only as far as the caret needs" {
     f.set_text("")
     assert f.caret == 0
 }
+test "the caret goes a point and a half beyond the row, and what is selected gets a ground" {
+    let look = Look { ground: draw.marks.Rgba.of(7, 15, 34, 36), caret: draw.marks.Rgba.of(192, 222, 255, 255), width: 2.0, active: (2.0, draw.marks.Rgba.of(1, 2, 3, 255)), inactive: (1.0, draw.marks.Rgba.of(4, 5, 6, 255)) }
+    // Where the recorded page of the Rust app draws the row and the caret.
+    let line = draw.marks.Rect.from_size(10.0, 7.0, 74.75, 16.0)
+    let f = Field.new("Spain 1936")
+    provide { sys.maths.C } {
+        let out = draw.marks.Out.new()
+        f.draw_ground(mut out, draw.marks.Key.of("field"), line, look, { at => at.to_f32() * 7.475 })
+        f.draw_caret(mut out, draw.marks.Key.of("field"), line, look, { at => at.to_f32() * 7.475 })
+        assert out.records.len() == 1
+        assert out.records[0].a == [84.75f32, 5.5f32, 84.75f32, 24.5f32] && out.records[0].b[0] == 1.0
+        let _ = f.key(.Left, SHIFT, 0.0)
+        let again = draw.marks.Out.new()
+        f.draw_ground(mut again, draw.marks.Key.of("field"), line, look, { at => at.to_f32() * 7.475 })
+        assert again.records.len() == 1 && again.records[0].a[0] == 77.275 && again.records[0].a[1] == 7.0
+    }
+}

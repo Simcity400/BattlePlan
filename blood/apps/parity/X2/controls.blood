@@ -13,18 +13,15 @@ priv fn themed(design: draw.style.Design, name: str) -> Themed needs { sys.maths
     if name == "own" { tokens.set_typography(design, draw.style.Typography { own: [true, true, true, true, true] }) }
     Themed { styles: tokens.styles(design), tokens }
 }
-priv fn letters_of(name: str) -> draw.shapes.Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz } {
-    if name != "own" { return draw.shapes.Letters.of_app(draw.shapes.OwnFonts {}, [], 2048) }
-    let files: Vec<draw.shapes.FontFile> = []
-    for family in ["Space Grotesk", "Fraunces", "Source Serif 4", "Space Mono", "IBM Plex Mono"] {
-        for face in 0..glyph.fonts.THEME_FACES {
-            if glyph.fonts.theme_family(face) == family {
-                files.push(draw.shapes.FontFile { file: glyph.fonts.theme_face(face) })
-                break
-            }
-        }
-    }
-    draw.shapes.Letters.of_app(draw.shapes.OwnFonts { fonts: move files, interface: .Some(0), display: .Some(1), tables: .Some(2), diagnostics: .Some(3), figures: .Some(4) }, [], 2048)
+/// `fonts`: the app's own, or behind it the families of a theme.
+priv fn letters_of(fonts: str, side: u32, ground: draw.shapes.Ground) -> draw.shapes.Letters needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs } {
+    let names = std.text.split(fonts, "|")
+    if names.len() < 6 { return draw.shapes.Letters.open(.App(draw.shapes.OwnFonts {}), side, ground) }
+    let own: Vec<Option<str>> = [.Some(std.text.replace(names[i], "_", " ")) for i in 1..6u64]
+    let text = glyph.Text.open(.BuiltIn)
+    let found = draw.shapes.OwnFonts.of(text, glyph.Families { interface: own[0].clone(), display: own[1].clone(), tables: own[2].clone(), diagnostics: own[3].clone(), figures: own[4].clone() })
+    text.close()
+    draw.shapes.Letters.open(.App(found), side, ground)
 }
 
 /// One frame of a page: what is drawn, what can be pressed, and where the next thing goes.
@@ -135,6 +132,16 @@ priv fn choices(mut p: Page_drawn, look: ui.controls.Look, mut letters: draw.sha
 priv fn menu(mut p: Page_drawn, look: ui.controls.Look, mut letters: draw.shapes.Letters, router: ui.route.Router) needs { glyph.shape.HarfBuzz } {
     let _ = ui.controls.entries_menu(mut p.s, look, mut letters, draw.marks.Rect.from_size(180.0, 30.0, 30.0, 20.0), draw.marks.Rect.from_size(0.0, 0.0, 400.0, 300.0), ["Open in BattlePlan", "Show in Folder", "Discard…"], draw.marks.Key.of("menu"), router, mut p.places)
 }
+priv fn updates(mut p: Page_drawn, look: ui.controls.Look, router: ui.route.Router) needs { sys.maths.C } {
+    let all: [ui.controls.Update; 7] = [.Check, .Checking, .Available, .Downloading(0), .Downloading(37), .Downloading(100), .Ready]
+    let side = draw.controls.shell_icon_button_size(look.c).hit
+    for row in 0u64..2 { for at in 0u64..7 {
+        let rect = draw.marks.Rect.from_size(12.0 + 56.0 * at.to_f32(), 8.0 + 50.0 * row.to_f32(), side, side)
+        let key = p.next_key()
+        ui.controls.update_button(mut p.s, look, rect, all[at], row == 1, 1.7, ui.controls.live_of(router, key, at != 3))
+        p.places.push(ui.route.Place { key, rect, sense: sense_if(at != 3) })
+    } }
+}
 priv fn a_status(words: [str]) -> (ui.controls.Status, ui.controls.Form) {
     if words[1] == "open" { return (ui.controls.Status { tone: .Error, title: "Map Couldn’t Open", reason: .Some("Not found."), details: .Some(TRACE.clone()) }, if words[2] == "Plate" { .Plate } else { .Line }) }
     let tone: ui.controls.Tone = match words[1] { "quiet" => .Quiet, "busy" => .Busy, "warning" => .Warning, _ => .Error }
@@ -154,6 +161,7 @@ priv fn frame(words: [str], look: ui.controls.Look, mut letters: draw.shapes.Let
         "caption" => captions(mut p, look, mut letters, router)
         "choices" => choices(mut p, look, mut letters, router)
         "menu" => menu(mut p, look, mut letters, router)
+        "update" => updates(mut p, look, router)
         "status" => {
             let (status, form) = a_status(words)
             let is_open = words[1] == "open"
@@ -180,7 +188,7 @@ priv fn doings(words: [str]) -> Vec<Vec<window.input.Event>> {
         out.push([])
         return out
     }
-    let at: Option<(f32, f32)> = match last { "first" => .Some((30.0, 14.0)), "second" => .Some((34.0, 50.0)), "third" => .Some((30.0, 92.0)), "fourth" => .Some((30.0, 128.0)), "a" => .Some((20.0, 20.0)), "b" => .Some((140.0, 20.0)), "c" => .Some((20.0, 160.0)), "d" => .Some((480.0, 190.0)), "caption" => .Some((330.0, 10.0)), "menu" => .Some((180.0, 80.0)), "hovered" => .Some((20.0, 20.0)), _ => .None }
+    let at: Option<(f32, f32)> = match last { "first" => .Some((30.0, 14.0)), "second" => .Some((34.0, 50.0)), "third" => .Some((30.0, 92.0)), "fourth" => .Some((30.0, 128.0)), "a" => .Some((20.0, 20.0)), "b" => .Some((140.0, 20.0)), "c" => .Some((20.0, 160.0)), "d" => .Some((480.0, 190.0)), "caption" => .Some((330.0, 10.0)), "menu" => .Some((180.0, 80.0)), "false" | "true" => if words[0] == "update" { .Some((130.0, 20.0)) } else { .None }, "hovered" => .Some((20.0, 20.0)), _ => .None }
     if at is .Some(place) {
         out.push([moved_to(place.0, place.1)])
         if words.len() > 1 && words[1] == "pressed" || last == "hovered" { out.push([.Button { at: window.input.Point { x: place.0, y: place.1 }, button: .Primary, pressed: true, mods: window.input.Mods {} }]) }
@@ -196,6 +204,7 @@ priv fn room_of(words: [str]) -> draw.marks.Rect {
         "caption" => (400.0, 100.0)
         "choices" => (520.0, 420.0)
         "menu" => (400.0, 300.0)
+        "update" => (500.0, 120.0)
         "status" => if words[1] == "open" { (560.0, 420.0) } else if words[4] == "640" { (640.0, 480.0) } else { (280.0, 420.0) }
         _ => if words[1] == "900" { (900.0, 600.0) } else { (340.0, 420.0) }
     }
@@ -280,10 +289,10 @@ priv fn put_shape(mut out: str, shape: draw.shapes.Shape) {
     out.push("\n")
 }
 /// The corners of a mesh as the recording writes them, as one number.
-priv fn put_mesh(mut out: str, drawn: draw.shapes.Drawn) {
+priv fn put_mesh(mut out: str, drawn: draw.shapes.Drawn, corners: [draw.shapes.Corner]) {
     out.push("drawn ${drawn.mesh.texture} ${drawn.mesh.corners.len()} ${drawn.mesh.order.len()} ${four(drawn.clip)}")
     let (a, b): (u32, u32) = (1, 0)
-    for corner in drawn.mesh.corners {
+    for corner in corners {
         let line = "v ${hex(corner.x)} ${hex(corner.y)} ${hex(corner.u)} ${hex(corner.v)} "
         put_ink(mut line, corner.ink)
         for i in 0..line.len() {
@@ -293,7 +302,23 @@ priv fn put_mesh(mut out: str, drawn: draw.shapes.Drawn) {
     }
     out.push(" ${std.text.fmt_hex_u64((b << 16 | a).to_u64(), 8)}\n")
 }
-pub fn controls(given: str) -> str needs { glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+/// The corners say where a letter lies in the texture as it is when all is painted.
+/// What else is recorded with the scenes `pages`.
+priv fn for_others(line: str) -> bool {
+    for word in ["_welcome_", "_arranging_", "_line_", "_release_"] { if std.text.contains(line, word) { return true } }
+    false
+}
+priv fn put_painted(mut out: str, letters: draw.shapes.Letters, move painter: draw.shapes.Painter) fails { draw.shapes.Outdated } {
+    let painted = (move painter).finish()?
+    let corners: Vec<draw.shapes.Corner> = []
+    painted.corners(letters.atlas, mut corners)?
+    let at: u64 = 0
+    for own in painted.parts {
+        put_mesh(mut out, own, corners[at..at + own.mesh.corners.len()])
+        at += own.mesh.corners.len()
+    }
+}
+pub fn controls(given: str) -> str needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
     let out = ""
     let design = draw.style.Design.built_in()
     let drawings = draw.icons.Drawings.new()
@@ -302,12 +327,12 @@ pub fn controls(given: str) -> str needs { glyph.fill.Processor, glyph.shape.Har
     for name in names { looks.push(themed(design, name)) }
     let lines = Lines { text: given.clone(), at: 0 }
     while lines.next() is .Some(line) {
-        if !line.starts_with("scene ") { continue }
+        if !line.starts_with("scene ") || for_others(line) { continue }
         let head = std.text.split(line, " ")
         let words = std.text.split(head[1], "_")
         let which = names.find_index { name => name == words[0] } ?? 0
-        let scale = float_of(head[4])
-        let letters = letters_of(words[0])
+        let scale = float_of(head[6])
+        let letters = letters_of(head[2], 2048, if head[4] == "light" { .Light } else { .Dark })
         while lines.is_at('i') {
             let own = lines.next() ?? ""
             let w = Words { line: own.clone(), at: 39 }
@@ -315,7 +340,7 @@ pub fn controls(given: str) -> str needs { glyph.fill.Processor, glyph.shape.Har
         }
         let name = words[1..words.len() - 1].to_vec()
         let room = room_of(name)
-        let look = ui.controls.Look { c: looks[which].styles.chrome, frame: looks[which].styles.frame, tokens: looks[which].tokens, drawings, scale }
+        let look = ui.controls.Look { c: looks[which].styles.chrome, frame: looks[which].styles.frame, tokens: looks[which].tokens, drawings, scale, reduced: name[0] == "update" && name[2] == "true" }
         let router = ui.route.Router.new()
         let layers: Vec<ui.route.Layer> = [ui.route.Layer.new(draw.marks.Key.of("page"))]
         let now = 1.0
@@ -331,9 +356,9 @@ pub fn controls(given: str) -> str needs { glyph.fill.Processor, glyph.shape.Har
         }
         out.push("scene ${head[1]}\n")
         for own in shapes { put_shape(mut out, own.1) }
-        let painter = draw.shapes.Painter.new(letters.atlas, scale)
-        for own in shapes { painter.add(own.0, own.1) }
-        for own in (move painter).finish() { put_mesh(mut out, own) }
+        let painter = draw.shapes.Painter.new(letters, scale)
+        for own in shapes { painter.add(letters, own.0, own.1) }
+        put_painted(mut out, letters, move painter) catch { draw.shapes.Outdated {} => out.push("the texture is gone\n") }
         letters.close()
         out.push("end\n")
     }

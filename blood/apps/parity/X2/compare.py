@@ -2,14 +2,15 @@
 
     python compare.py REFERENCE OURS WORK [PART ..] [--seeds N ..] [--scenes FOLDER] [--tape FILE ..] [--show N]
 
-REFERENCE  x2-reference.exe, which draws inputs and answers with the app's own code (reference.py says how it is built)
+REFERENCE  x2-reference.exe, which draws inputs and answers with the app's own code (oracle/build.sh CHECKOUT OUT, at the reference commit)
 OURS       the program parity.x2.main
 WORK       a folder for the inputs and answers
 PART       boxes words reasons pages fields spots popups spoken; without any: all, and `controls` with --scenes
 --seeds    the numbers that the inputs are drawn from (1 2 3)
---scenes   a folder with controls.shapes, controls.answers, boxes.shapes and boxes.answers, as D3's shapes-reference writes them:
+--scenes   a folder with NAME.shapes and NAME.answers for controls, boxes and pages, as D3's shapes-reference writes them:
            `shapes-reference surfaces controls controls.shapes controls.answers`
---tape     what the app itself wrote down while explore.py walked through it: its layouts, its turns and its own router
+--tape     what the app itself wrote down while explore.py walked through it: its layouts, its turns and its own router.
+           For these alone REFERENCE may be -
 
 Each part says how much it compared and how much differs. What is allowed to differ is counted by itself, see blood/parity/X2.toml.
 """
@@ -391,7 +392,8 @@ def popups(given, answer):
 
 
 def controls(shapes, meshes, answer):
-    """Every shape of the recorded scenes, and every triangle that comes of them."""
+    """Every shape of the recorded scenes, and every triangle that comes of them. Of the scenes `pages` only the update button is ours."""
+    is_ours = lambda name: shapes.stem != "pages" or "_update_button_" in name
     out = Result()
     is_nothing = lambda w: w[0] == "rect" and w[9] == "00000000" and "00000000" in (w[10], w[11])
 
@@ -433,7 +435,9 @@ def controls(shapes, meshes, answer):
             elif not is_nothing(line.split(" ")):
                 said.append(line)
 
-    for (name, want), (_, triangles), (mine, got, drawn) in zip(recorded(), painted(), ours(), strict=True):
+    wanted = (one for one in recorded() if is_ours(one[0]))
+    made = (one for one in painted() if is_ours(one[0]))
+    for (name, want), (_, triangles), (mine, got, drawn) in zip(wanted, made, ours(), strict=True):
         assert name == mine
         out.count += len(want) + len(triangles)
         if got != want:
@@ -452,7 +456,11 @@ OWN_NAME = {"pages": "turns"}
 
 
 def run(program, *words, **more):
-    done = subprocess.run([str(program), *map(str, words)], capture_output=True, text=True, encoding="utf-8", errors="replace", **more)
+    wine = ["wine"] if os.name != "nt" and str(program).endswith(".exe") else []
+    try:
+        done = subprocess.run([*wine, str(program), *map(str, words)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800, **more)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"{Path(program).name} {' '.join(map(str, words))}: ended with nothing after half an hour")
     if done.returncode:
         raise SystemExit(f"{Path(program).name} {' '.join(map(str, words))}: ended with {done.returncode}: {done.stderr[-600:]}")
 
@@ -499,7 +507,7 @@ def main():
     parts = options.parts or ([] if options.tape else [*COUNTS, *(["controls"] if options.scenes else [])])
     for part in parts:
         if part == "controls":
-            for scenes in ("controls", "boxes"):
+            for scenes in ("controls", "boxes", "pages"):
                 answer = work / f"{ours.stem}-{scenes}.scenes"
                 run(ours, "controls", options.scenes / f"{scenes}.shapes", answer)
                 done(f"controls {scenes}", controls(options.scenes / f"{scenes}.shapes", options.scenes / f"{scenes}.answers", answer))

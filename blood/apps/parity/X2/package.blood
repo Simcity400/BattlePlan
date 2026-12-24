@@ -1,4 +1,4 @@
-/// What unit X2 answers for the inputs that the Rust side drew or recorded: see reference.rs and tape.rs.
+/// What unit X2 answers for the inputs that the Rust side drew or recorded: see compare.py.
 Package {
     name: "parity_x2"
     entry: "parity.x2.main"

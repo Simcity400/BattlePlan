@@ -49,6 +49,17 @@ test "a drag begins where it was pressed and is lost when the system takes the p
     let lost = after(mut r, layers, [.Focused(false)], 1.2)
     assert !r.is_dragged(key("slider")) && lost.any { one => if one is .DragEnded { is_lost, .. } { is_lost } else { false } }
 }
+test "a finger drags in a field only once the field has the keyboard" {
+    for (sense, drags) in [(Sense.TAPPED_FIELD, false), (Sense.FIELD, true)] {
+        let r = Router.new()
+        let bar = Layer.new(key("bar"))
+        bar.places = [place("name", 0.0, 0.0, sense)]
+        let layers = [bar]
+        let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Down, at: point(5.0, 5.0) }, .Moved(point(5.0, 5.0)), button(5.0, 5.0, true)], 1.0)
+        let _ = after(mut r, layers, [.Moved(point(18.0, 5.0))], 1.1)
+        assert r.is_dragged(key("name")) == drags && r.has_keys(key("name")) == drags
+    }
+}
 test "what lies in a widget goes to the widget, until something lies over it" {
     let (r, layers) = (Router.new(), page())
     let told = after(mut r, layers, [.Moved(point(5.0, 55.0)), button(5.0, 55.0, true)], 1.0)

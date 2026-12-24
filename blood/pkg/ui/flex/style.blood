@@ -14,11 +14,6 @@ pub fn sides(x: f32, y: f32) -> Edges<f32> { Edges { left: x, right: x, top: y, 
 pub const NO_EDGES: Edges<f32> = Edges { left: 0.0f32, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 }
 pub const NO_MARGIN: Edges<Length> = Edges { left: .Px(0.0f32), right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Px(0.0f32) }
 pub const ANYWHERE: Edges<Length> = Edges { left: .Auto, right: .Auto, top: .Auto, bottom: .Auto }
-/// For something that is pushed to the right end of its row.
-pub const PUSHED_RIGHT: Edges<Length> = Edges { left: .Auto, right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Px(0.0f32) }
-/// For a loose box that covers its holder.
-pub const COVERING: Edges<Length> = NO_MARGIN
-pub fn px_edges(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Length> { Edges { left: .Px(left), right: .Px(right), top: .Px(top), bottom: .Px(bottom) } }
 
 @derive(Copy, Eq)
 pub enum Axis { Row, Column }
@@ -71,9 +66,6 @@ pub fn column(gap: f32) -> Style { Style { axis: .Column, gap_y: gap, shrink: 0.
 pub fn fixed(width: f32, height: f32) -> Style { Style { width: .Px(width), height: .Px(height), shrink: 0.0 } }
 /// As high as said, and as wide as it comes out.
 pub fn high(height: f32) -> Style { Style { height: .Px(height), shrink: 0.0 } }
-/// Takes what room its neighbours leave, however much it holds.
-pub fn Style.filling(style: Style) -> Style { Style { grow: 1.0, shrink: 1.0, basis: .Px(0.0), min_width: .Px(0.0), min_height: .Auto, ..style } }
-pub fn Style.centred(style: Style) -> Style { Style { align: .Middle, justify: .Middle, ..style } }
 
 /// A size, and one of which either half may be open.
 @derive(Copy, Eq)

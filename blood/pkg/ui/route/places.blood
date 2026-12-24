@@ -18,11 +18,9 @@ pub struct Sense { pub clicks: bool = false, pub drags: bool = false, pub stops:
 /// It only shows that it is pointed at, for a tip or the like.
 pub const Sense.HOVER: Sense = Sense {}
 pub const Sense.CLICK: Sense = Sense { clicks: true, stops: true }
-pub const Sense.DRAG: Sense = Sense { drags: true, stops: true }
 pub const Sense.BOTH: Sense = Sense { clicks: true, drags: true, stops: true }
 /// Clicked and dragged by the pointer alone, as a rail or a title bar.
 pub const Sense.HANDLE: Sense = Sense { clicks: true, drags: true }
-pub const Sense.STOP: Sense = Sense { stops: true }
 /// A slider: left and right belong to it.
 pub const Sense.SLIDER: Sense = Sense { clicks: true, drags: true, stops: true, keeps: Keeps { across: true } }
 /// A field of one line. The arrows move in it.
@@ -95,9 +93,9 @@ priv fn lowest(layers: [Layer]) -> u64 {
 /// How far a place is still hit from, in points.
 priv const REACH: f32 = 5.0f32
 /// How far a pointer may move and how long it may be held for a click, and how soon the second one of two follows.
-pub const CLICK_SLOP: f32 = 6.0f32
-pub const CLICK_SECONDS: f64 = 0.8
-pub const TWICE_SECONDS: f64 = 0.3
+const CLICK_SLOP: f32 = 6.0f32
+const CLICK_SECONDS: f64 = 0.8
+const TWICE_SECONDS: f64 = 0.3
 
 priv fn holds(r: draw.marks.Rect, p: draw.marks.Point) -> bool { r.x0 <= p.x && p.x <= r.x1 && r.y0 <= p.y && p.y <= r.y1 }
 priv fn contains(r: draw.marks.Rect, o: draw.marks.Rect) -> bool { r.x0 <= o.x0 && r.y0 <= o.y0 && r.x1 >= o.x1 && r.y1 >= o.y1 }

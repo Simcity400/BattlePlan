@@ -24,7 +24,7 @@ pub fn copy_key(key: draw.marks.Key) -> draw.marks.Key { key.child("copy") }
 pub fn Status.spoken(status: Status) -> str { if status.quantity is .Some(quantity) { "${status.title}, $quantity" } else { status.title.clone() } }
 pub fn Status.role(status: Status) -> window.access.Role { match status.tone { .Error => .Alert, .Busy => .ProgressIndicator, .Quiet | .Warning => .Status } }
 /// Whether the reason stands below the title. If not, it is a tip of the title.
-pub fn Status.shows_reason(status: Status, warns: bool) -> bool { status.reason is .Some(_) && (status.tone is .Error || warns && status.tone is .Warning) }
+fn Status.shows_reason(status: Status, warns: bool) -> bool { status.reason is .Some(_) && (status.tone is .Error || warns && status.tone is .Warning) }
 priv fn toggle_label(is_open: bool) -> str { if is_open { "Hide Details" } else { "Details" } }
 
 /// Draws it into `room` and lists its buttons.
@@ -42,8 +42,8 @@ pub fn Status.draw(status: Status, mut s: Sketch, look: Look, mut letters: draw.
 
 /// A text around the middle of a stretch, in as many rows as it takes.
 fn middle_words(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, middle: f32, y: f32, room: f32, words: str, role: draw.style.TypeRole, ink: draw.shapes.Ink) -> draw.marks.Rect needs { glyph.shape.HarfBuzz } {
-    let laid = letters.lay(draw.shapes.Text { align: .Middle, ..draw.shapes.Text.plain(words, look.style(role, ink), room) }, look.scale)
-    let rect = draw.marks.Rect.from_size(to_32nd(middle - width_of(laid) * 0.5), y, width_of(laid), height_of(laid))
+    let laid = look.say(mut letters, draw.shapes.Text { align: .Middle, ..draw.shapes.Text.plain(words, look.style(role, ink), room) })
+    let rect = draw.marks.Rect.from_size(to_32nd(middle - laid.width * 0.5), y, laid.width, laid.height)
     s.label(rect.centre().x, y, laid, look.ink(.TextPrimary))
     rect
 }
@@ -68,7 +68,7 @@ priv fn Status.column(status: Status, mut s: Sketch, look: Look, mut letters: dr
         let wide: f32 = 0.0
         let count: f32 = 0.0
         for label in status.labels(shown.is_open) {
-            wide += (c.button_pad_x + c.button_pad_x + width_of(look.lay(mut letters, label, c.button_font, draw.shapes.Ink.LATER, draw.shapes.INFINITE))).ceil()
+            wide += (c.button_pad_x + c.button_pad_x + look.lay(mut letters, label, c.button_font, draw.shapes.Ink.LATER, draw.shapes.INFINITE).width).ceil()
             count += 1.0
         }
         status.buttons(mut s, look, mut letters, to_32nd(middle - (wide + c.button_gap * (count - 1.0)) * 0.5), y, .Regular, shown, key, router, mut places, mut out)
@@ -94,7 +94,7 @@ priv fn Status.buttons(status: Status, mut s: Sketch, look: Look, mut letters: d
     if status.details is .Some(_) { out.toggle = .Some(put_button(mut s, look, mut letters, x, y, Button { label: toggle_label(shown.is_open), kind: .Quiet, size }, toggle_key(key), router, mut places)) }
 }
 /// Draws a button as large as it wants to be, and lists it.
-pub fn put_button(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, x: f32, y: f32, button: Button, key: draw.marks.Key, router: ui.route.Router, mut places: Vec<ui.route.Place>) -> draw.marks.Rect needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+fn put_button(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, x: f32, y: f32, button: Button, key: draw.marks.Key, router: ui.route.Router, mut places: Vec<ui.route.Place>) -> draw.marks.Rect needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
     let (width, height) = button.extent(look, mut letters)
     let rect = draw.marks.Rect.from_size(x, y, width, height)
     button.draw(mut s, look, mut letters, rect, live_of(router, key, true))
@@ -114,18 +114,18 @@ priv fn Status.line(status: Status, mut s: Sketch, look: Look, mut letters: draw
         x += side + c.button_gap
     }
     let title = look.lay(mut letters, status.title, .BodyStrong, look.ink(c.overlay_ink), room.x1 - x)
-    high = high.max(height_of(title))
-    out.title = draw.marks.Rect.from_size(x, room.y0 + to_32nd((high - height_of(title)) * 0.5), width_of(title), height_of(title))
+    high = high.max(title.height)
+    out.title = draw.marks.Rect.from_size(x, room.y0 + to_32nd((high - title.height) * 0.5), title.width, title.height)
     s.label(x, out.title.y0, title, look.ink(.TextPrimary))
     if status.quantity is .Some(quantity) {
         let laid = look.lay(mut letters, quantity, .Label, look.ink(c.quiet_ink), draw.shapes.INFINITE)
-        s.label(out.title.x1 + c.button_gap, room.y0 + to_32nd((high - height_of(laid)) * 0.5), laid, look.ink(.TextPrimary))
+        s.label(out.title.x1 + c.button_gap, room.y0 + to_32nd((high - laid.height) * 0.5), laid, look.ink(.TextPrimary))
     }
     let y = room.y0 + high
     if status.shows_reason(shown.warns) && status.reason is .Some(reason) {
         let laid = look.lay(mut letters, reason, .Label, look.ink(c.quiet_ink), room.width())
         y += c.menu_item_gap
-        let below = y + height_of(laid)
+        let below = y + laid.height
         s.label(room.x0, y, laid, look.ink(.TextPrimary))
         y = below
     }
@@ -153,10 +153,10 @@ priv fn Status.open_details(status: Status, mut s: Sketch, look: Look, mut lette
     let right = room.x1 - c.control_stroke - pad_y
     let width = (right - left - copy.hit - gap - gap - c.control_stroke).max(0.0)
     let style = draw.shapes.Style { family: .Monospace, ..look.style(.Label, look.ink(c.overlay_ink)) }
-    let laid = letters.lay(draw.shapes.Text.plain(details, style, if shown.wraps { width } else { draw.shapes.INFINITE }), look.scale)
+    let laid = look.say(mut letters, draw.shapes.Text.plain(details, style, if shown.wraps { width } else { draw.shapes.INFINITE }))
     let start = top + c.control_stroke + pad_y
-    out.high = height_of(laid)
-    out.wide = width_of(laid)
+    out.high = laid.height
+    out.wide = laid.width
     let seen = draw.marks.Rect.from_size(left, start, width, out.high.min(most))
     let tall = seen.height().max(copy.hit)
     let end = start + tall + pad_y + c.control_stroke
@@ -194,7 +194,7 @@ priv fn fade_edges(mut s: Sketch, seen: draw.marks.Rect, ground: draw.shapes.Ink
 priv const FADES: f32 = 20.0f32
 
 /// The sign before a title: turning, or a warning on a disc.
-pub fn sign(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, rect: draw.marks.Rect, tone: Tone, shown: Shown) needs { glyph.shape.HarfBuzz, sys.maths.C } {
+fn sign(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, rect: draw.marks.Rect, tone: Tone, shown: Shown) needs { glyph.shape.HarfBuzz, sys.maths.C } {
     let c = look.c
     if tone is .Quiet { return }
     if tone is .Busy {
@@ -207,8 +207,8 @@ pub fn sign(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, rect: d
     s.disc(rect.centre(), side * 0.5, look.ink(band).faded(c.notice_opacity))
     let inner = square(rect.centre(), if side < c.empty_icon_tile_size { side } else { side * c.empty_icon_size / c.empty_icon_tile_size.max(1.0) })
     if !shown.is_plain { return icon(mut s, look, inner, .Alert, look.ink(role)) }
-    let laid = letters.lay(draw.shapes.Text.plain("!", draw.shapes.Style { size: inner.height(), ink: look.ink(role) }, draw.shapes.INFINITE), look.scale)
-    s.words(rect.centre().x - width_of(laid) * 0.5, rect.centre().y - height_of(laid) * 0.5, laid, look.ink(role))
+    let laid = look.say(mut letters, draw.shapes.Text.plain("!", draw.shapes.Style { size: inner.height(), ink: look.ink(role) }, draw.shapes.INFINITE))
+    s.words(rect.centre().x - laid.width * 0.5, rect.centre().y - laid.height * 0.5, laid, look.ink(role))
 }
 const QUARTER: f32 = 1.5707964f32
 const WHOLE: f32 = 6.2831855f32

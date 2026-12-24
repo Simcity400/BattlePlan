@@ -56,13 +56,23 @@ pub fn Look.style(look: Look, role: draw.style.TypeRole, ink: draw.shapes.Ink) -
     let own = look.tokens.type_scale.get(role)
     draw.shapes.Style { family: family_of(look.tokens, own), size: own.size, weight: .Some(own.weight.to_f32()), spacing: own.tracking, ink, align: .Middle }
 }
+/// A text of this frame, and how large it is.
+@derive(Copy)
+struct Said { id: draw.shapes.LaidId, width: f32, height: f32 }
+fn Look.say(look: Look, mut letters: draw.shapes.Letters, text: draw.shapes.Text) -> Said needs { glyph.shape.HarfBuzz } {
+    let id = letters.lay(text, look.scale)
+    let (width, height): (f32, f32) = extent_of(letters, id) catch { draw.shapes.Outdated {} => (0.0, 0.0) }
+    Said { id, width, height }
+}
+priv fn extent_of(letters: draw.shapes.Letters, id: draw.shapes.LaidId) -> (f32, f32) fails { draw.shapes.Outdated } {
+    let laid = letters.laid(id)?
+    (laid.rect.width(), laid.rect.height())
+}
 /// Lays out a text no wider than `room`.
-pub fn Look.lay(look: Look, mut letters: draw.shapes.Letters, words: str, role: draw.style.TypeRole, ink: draw.shapes.Ink, room: f32) -> draw.shapes.Laid needs { glyph.shape.HarfBuzz } { letters.lay(draw.shapes.Text.plain(words, look.style(role, ink), room), look.scale) }
-fn width_of(laid: draw.shapes.Laid) -> f32 { laid.rect.width() }
-fn height_of(laid: draw.shapes.Laid) -> f32 { laid.rect.height() }
-fn Sketch.words(mut s: Sketch, x: f32, y: f32, move laid: draw.shapes.Laid, ink: draw.shapes.Ink) { s.add(.Words(draw.shapes.Words { at: draw.marks.Point { x, y }, laid: move laid, ink })) }
+fn Look.lay(look: Look, mut letters: draw.shapes.Letters, words: str, role: draw.style.TypeRole, ink: draw.shapes.Ink, room: f32) -> Said needs { glyph.shape.HarfBuzz } { look.say(mut letters, draw.shapes.Text.plain(words, look.style(role, ink), room)) }
+fn Sketch.words(mut s: Sketch, x: f32, y: f32, said: Said, ink: draw.shapes.Ink) { s.add(.Words(draw.shapes.Words { at: draw.marks.Point { x, y }, laid: said.id, ink })) }
 /// The same for a text by itself, which is left out when it is wholly out of sight.
-fn Sketch.label(mut s: Sketch, x: f32, y: f32, move laid: draw.shapes.Laid, ink: draw.shapes.Ink) { if y <= s.clip.y1 && y + height_of(laid) >= s.clip.y0 { s.words(x, y, move laid, ink) } }
+fn Sketch.label(mut s: Sketch, x: f32, y: f32, said: Said, ink: draw.shapes.Ink) { if y <= s.clip.y1 && y + said.height >= s.clip.y0 { s.words(x, y, said, ink) } }
 /// A box whose colour goes over from the left and upper side to the others.
 fn Sketch.shade(mut s: Sketch, rect: draw.marks.Rect, inks: [draw.shapes.Ink; 4]) {
     let corners: Vec<draw.shapes.Corner> = [draw.shapes.Corner { x: rect.x0, y: rect.y0, u: 0.0, v: 0.0, ink: inks[0] }, draw.shapes.Corner { x: rect.x1, y: rect.y0, u: 0.0, v: 0.0, ink: inks[1] }, draw.shapes.Corner { x: rect.x0, y: rect.y1, u: 0.0, v: 0.0, ink: inks[2] }, draw.shapes.Corner { x: rect.x1, y: rect.y1, u: 0.0, v: 0.0, ink: inks[3] }]
@@ -82,7 +92,7 @@ pub fn ring(mut s: Sketch, look: Look, rect: draw.marks.Rect, corners: draw.shap
 }
 /// What a control casts below itself.
 fn cast(mut s: Sketch, look: Look, rect: draw.marks.Rect, corners: draw.shapes.Corners) { s.add(.Box(shadow_of(draw.controls.control_shadow(look.tokens)).below(rect, corners))) }
-pub fn shadow_of(layer: draw.style.ShadowLayer) -> draw.shapes.Shadow {
+fn shadow_of(layer: draw.style.ShadowLayer) -> draw.shapes.Shadow {
     draw.shapes.Shadow { x: layer.x.round().clamp(-128.0, 127.0).to_i8(), y: layer.y.round().clamp(-128.0, 127.0).to_i8(), blur: layer.blur.round().clamp(0.0, 255.0).to_u8(), spread: layer.spread.round().clamp(0.0, 255.0).to_u8(), ink: ink_of(layer.colour) }
 }
 
