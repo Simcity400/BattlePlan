@@ -477,7 +477,8 @@ pub fn read_with(layers: content.layers.Layers, names: Option<view content.scrip
     let buildings = Buildings.default()
     let declarations: std.BTreeMap<str, Vec<BuildingType>> = std.BTreeMap.new()
     for file in content.layers.database_paths(layers, FOLDER)? {
-        let parsed = parse_file(layers.words(), layers.read(file)?, resources.declarations, names) catch { content.Failure { why, .. } => fail content.Failure.content("${std.text.from_utf8_lossy(file)}: $why") }
+        let bytes = layers.read(file)?
+        let parsed = parse_file(layers.words(), bytes, resources.declarations, names) catch { content.Failure { why, .. } => fail content.Failure.content("${std.text.from_utf8_lossy(file)}: $why") }
         parsed.ambiguous_slots.for_each { name => let _ = buildings.ambiguous_slots.insert(name.clone()) }
         parsed.ambiguous_factory_types.for_each { name => let _ = buildings.ambiguous_factory_types.insert(name.clone()) }
         parsed.factory_flags.for_each { name, flags => buildings.note_flags(name, flags) }
