@@ -4,7 +4,7 @@
     python blood/apps/parity/M4/wrong.py run COMMAND RUST.txt PROGRAM ARGUMENTS..   on the machine that has both programs' folder
 
 All stand in one program. The last letter of the text M4-BROKEN-IS-@ in it says which one counts, @ means none. `run` writes each letter of
-COMMAND into a copy, asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
+COMMAND into a copy (`plain` needs no Rust: any name does), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
 
 WRONG holds the file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows.
 """
@@ -17,14 +17,14 @@ MARK = b"M4-BROKEN-IS-@"
 W = "map.reads.is_wrong({})"
 
 WRONG = [
-    ("fold.blood", "            if !fold.reveal(given, province, 250) { return false }\n        }\n        if fold.unheld { return true }\n        fold.step += 1", "            if !fold.reveal(given, province, if W { 230 } else { 250 }) { return false }\n        }\n        if fold.unheld { return true }\n        fold.step += 1", "sight", "provinces"),
+    ("fold.blood", "if province != 0 && !fold.reveal(given, province.to_u32(), 250) { return false }", "if province != 0 && !fold.reveal(given, province.to_u32(), if W { 230 } else { 250 }) { return false }", "sight", "provinces"),
     ("vision.blood", "let level: i8 = if vision.shares(owner) { 3 }", "let level: i8 = if vision.shares(owner) { if W { 0 } else { 3 } }", "sight", "divisions"),
     ("viewer.blood", "if slot == NO_SLOT { .None } else { .Some(slot) }", "if slot == NO_SLOT || (W && slot == 3) { .None } else { .Some(slot) }", "sight", "divisions"),
     ("engagements.blood", "{ if told.yes { .Yes } else if told.unknown", "{ if told.yes && !W { .Yes } else if told.unknown", "marks", "marks"),
     ("combat/score.blood", "let hardness = average(targets, other, 2, fighter)?", "let hardness = average(targets, other, if W { 3 } else { 2 }, fighter)?", "units", "battles"),
     ("combat/combat.blood", "if slot == map.reads.NO_SLOT { unplaced = true } else if vision.shares(slot) { return true }", "if slot == map.reads.NO_SLOT { unplaced = true } else if vision.shares(slot) { return !W }", "units", "battles"),
     ("counters/action.blood", "if combats.to_i32() > 0 { FIGHTING } else { MOVING }", "if combats.to_i32() > (if W { -1 } else { 0 }) { FIGHTING } else { MOVING }", "units", "signs"),
-    ("counters/signs.blood", "signs.fights(controller, its) }) })", "signs.fights(if W { its } else { controller }, its) }) })", "units", "signs"),
+    ("counters/signs.blood", "signs.fights(controller, its) }) }", "signs.fights(if W { its } else { controller }, its) }) }", "units", "signs"),
     ("counters/orders.blood", "if kind == AREA_DEFENCE {", "if kind == AREA_DEFENCE && !W {", "units", "orders"),
     ("counters/status.blood", "if member.entrenchment < member.entrenchment_cap {", "if member.entrenchment <= member.entrenchment_cap && (W || member.entrenchment < member.entrenchment_cap) {", "units", "made up"),
     ("counters/naval.blood", "shaken(both + 0xb529_7a4d)", "shaken(both + (if W { 0xb529_7a4eu32 } else { 0xb529_7a4d }))", "units", "made up"),
@@ -38,6 +38,7 @@ WRONG = [
     ("air/models.blood", "equipment[at].ordinal < equipment[before].ordinal", "(equipment[at].ordinal < equipment[before].ordinal) != W", "units", "wings"),
     ("air/participants.blood", "for own in roster.slots { if own == slot { return } }", "for own in roster.slots { if own == slot && !W { return } }", "units", "participants"),
     ("air/targets.blood", "{ return (.Some(true), false) }", "{ return (.Some(!W), false) }", "units", "targets"),
+    ("vision.blood", "if version is .Some(own) && units.last_change([])? is .Some(change) { grounds = .Some((own, change)) }", "if version is .Some(own) && units.last_change([])? is .Some(change) { grounds = .Some((if W { 1u64 } else { own }, change)) }", "plain", "plain"),
     ("moves/moves.blood", "moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0", "(moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0) != W", "moves", "reaches"),
     ("moves/selected.blood", "if moves.fights_raw(receiver, .Slot(target))? { return false }", "if moves.fights_raw(receiver, .Slot(target))? { return W }", "moves", "messages"),
     ("routes/glide.blood", "let step = glides.delta * glides.units[at].current.speed(frame.speeds)", "let step = glides.delta * glides.units[at].current.speed(frame.speeds) * (if W { 1.5f32 } else { 1.0 })", "glides", "glides"),
@@ -63,7 +64,7 @@ def run(command, rust, program, *arguments):
     sys.path.insert(0, str(Path(__file__).parent))
     from compare import questions
 
-    right, bytes_of = questions(rust), Path(program).read_bytes()
+    right, bytes_of = questions(rust) if command != "plain" else {}, Path(program).read_bytes()
     assert bytes_of.count(MARK) == 1, f"the text stands {bytes_of.count(MARK)} times in {program}"
     missed = 0
     for place, wanted in [(None, None)] + [(place, one) for place, one in enumerate(WRONG) if one[3] == command]:
@@ -72,6 +73,12 @@ def run(command, rust, program, *arguments):
         copy.write_bytes(bytes_of.replace(MARK, MARK[:-1] + sign.encode()))
         subprocess.run(["wine", str(copy), command, *arguments[:3], "wrong.txt", *arguments[3:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         copy.unlink()
+        if command == "plain":
+            last = Path("wrong.txt").read_text(encoding="utf-8").splitlines()[-1]
+            good = last.endswith(", 0 differ") != bool(wanted)
+            missed += not good
+            print(f"{sign} {wanted[0] if wanted else 'nothing wrong'}: {'as it should' if good else 'MISSED'}, {last}", flush=True)
+            continue
         ours = questions("wrong.txt")
         differ = sorted(name for name in right if ours.get(name, (None,))[0] != right[name][0]) + sorted(set(ours) - set(right))
         shown = sorted({name.split(" ", 2)[2] for name in differ})
