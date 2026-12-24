@@ -79,3 +79,35 @@ lines = 5
 part = "card"
 reason = """
 WGPU_BACKEND set to nothing: the Rust app then finds no card at all. Ours takes it as not set."""
+
+[cost]
+how = """
+python blood/apps/parity/X1/cost.py --program X1 --oracle X1-ORACLE --card NAME/BACKEND ..: both programs in turn, the calling thread's
+own work (cycles on Windows, nanoseconds on Linux), without waiting for the card. Ours : Rust, the middle of the rounds with the
+smallest and the largest. Boat: 5 rounds, Mesa llvmpipe, both native. RTX 5090 and AMD: 7 rounds, Vulkan, on a full computer.
+Direct3D 12 on the RTX 5090 was measured with 5 rounds before the last change (the checksum): 0.66 to 1.03."""
+rows = [
+    "                       Boat                 RTX 5090             AMD                  pieces of memory",
+    "open a card            0.86 [0.28, 0.94]    0.99 [0.93, 1.04]    1.02 [0.87, 1.17]    0",
+    "frame of 0 draws       0.80 [0.62, 1.27]    0.56 [0.44, 1.41]    0.96 [0.69, 1.12]    2",
+    "frame of 100 draws     1.03 [0.84, 1.35]    0.84 [0.60, 1.31]    0.94 [0.76, 1.13]    2",
+    "frame of 1,000 draws   0.85 [0.78, 0.91]    0.75 [0.72, 0.80]    0.81 [0.76, 0.83]    2",
+    "frame of 6,000 draws   0.81 [0.80, 0.86]    0.78 [0.74, 0.91]    0.75 [0.69, 0.91]    2",
+    "upload of 4 KiB        0.91 [0.20, 1.36]    1.26 [0.60, 2.60]    0.52 [0.23, 1.73]    0",
+    "upload of 256 KiB      0.95 [0.43, 1.22]    1.00 [0.64, 1.32]    0.56 [0.18, 1.59]    0",
+    "upload of 4 MiB        0.88 [0.18, 1.09]    0.95 [0.76, 1.04]    0.87 [0.54, 1.88]    0",
+    "upload of 32 MiB       0.69 [0.50, 1.14]    0.98 [0.66, 1.09]    0.87 [0.79, 1.04]    0",
+    "100 textures           1.02 [0.94, 1.19]    0.97 [0.80, 1.36]    1.14 [0.84, 2.32]    218",
+    "6 kept pipelines       1.01 [0.87, 1.58]    0.79 [0.48, 1.35]    1.27 [0.67, 2.15]    18",
+    "a window's picture     -                    1.05 [0.81, 1.19]    0.94 [0.78, 1.24]    2",
+    "save and take a store  2.15 [1.89, 2.59]    5.26 [4.24, 6.41]    1.15 [0.91, 1.36]    4",
+]
+said = """
+Nothing is ten times as fast: both sides call the same wgpu 30.0.1, and where its time goes was not taken apart. Rust against itself
+wobbles by up to three times in the small uploads, so those rows say only that nothing large is wrong. The store is the one row where
+ours is slower beyond that: the Rust app keeps no checksum over the driver's bytes. It is about 18 us on the RTX 5090, once at a start
+and once when it is saved, and 16 MiB would take under 1 ms; with blake3 before it was 28 times Rust's work."""
+reuse = """
+The Rust app's StagingBelt: Ring. Its saved scene-pipeline-cache.bin: Card.pipelines and Card.recall, and here every pipeline goes through
+the store. Its gpu-startup.json, which remembers the one Vulkan driver to load at the next start, and VK_LOADER_LAYERS_DISABLE: NOT in
+pkg/wgpu, because they are set in the environment before anything is opened (app-runtime/src/gpu_startup.rs, unit A7)."""
