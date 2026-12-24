@@ -1,0 +1,38 @@
+/// What the figure of a division on the map is chosen by, for a recording that keeps no `DivisionStatus`: the table `DivisionModelInputs`, in `CaptureMode.Map` alone.
+namespace collector.divisions.models
+
+priv const TABLE: record.tables.Table = .DivisionModelInputs
+
+pub struct Models {
+    pub withheld: collector.memory.Withheld
+    /// What the last look found, and how it went.
+    priv found: Vec<engine.army.ModelInputsRow>
+    priv outcome: engine.memory.Outcome
+    priv rows: collector.projection.Rows<record.tables.domains.land.DivisionModelInputRow>
+}
+priv const NOT_READ: str = "division model input acquisition not supplied"
+pub fn Models.new() -> Models { Models { withheld: collector.memory.Withheld.nothing(), found: [], outcome: .Unavailable(NOT_READ), rows: collector.projection.Rows.new() } }
+
+/// Behind the closed gate, and only when the recording keeps the table (`Table.is_recorded_in`). **Cost:** the climate comes from the census; the training of an army is read once for all its
+/// divisions, and only a division in training is looked at further.
+pub fn Models.read(mut models: Models, at: collector.observe.events.market.At, census: collector.divisions.Census) needs { collector.core.Reading } {
+    let found = std.mem.take(mut models.found)
+    found.clear()
+    let read = models.withheld.reading(TABLE, { => try engine.army.ModelInputsRow.capture(at.game, census.seeds, census.outcome, mut found) })
+    models.outcome = if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { census.outcome.clone() }
+    models.found = move found
+}
+/// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before.
+pub fn Models.tell(mut models: Models, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.land.DivisionModelInputRow> {
+    let rows: Vec<record.tables.domains.land.DivisionModelInputRow> = [record.tables.domains.land.DivisionModelInputRow { division: one.division, model_number: one.model_number, camouflage: camouflage(one.camouflage), exercising: one.exercising } for one in models.found]
+    models.rows.tell(stretch.at(TABLE, at.hour), models.outcome, move rows)
+}
+/// Also for `DivisionStatus`.
+fn camouflage(found: Option<engine.army.ArmyCamouflage>) -> Option<record.tables.domains.land.DivisionCamouflage> {
+    if found is .Some(shown) { .Some(record.tables.domains.land.DivisionCamouflage { category: shown.category }) } else { .None }
+}
+pub fn Models.forget(mut models: Models) {
+    models.found.clear()
+    models.outcome = .Unavailable(NOT_READ)
+    models.rows.forget()
+}

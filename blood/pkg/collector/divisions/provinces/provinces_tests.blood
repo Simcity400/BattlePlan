@@ -1,0 +1,141 @@
+namespace collector.divisions.provinces
+
+priv const GAME: u64 = 0x10_0000
+priv const LISTED: u64 = 0x1_0000
+priv fn province_at(number: u64) -> u64 { 0x2_0000 + number * 0x1000 }
+priv fn unit_at(unit: u64) -> u64 { 0x8_0000 + unit * 0x100 }
+priv fn handle_of(unit: u64) -> u64 { (unit + 1) << 32 | 4713 }
+
+/// Three provinces with these divisions. `third` is where the third one lies, and of `torn` the list can't be read.
+priv struct Scene { units: Vec<Vec<u64>>, third: u64, torn: u64 }
+priv fn Scene.place(scene: Scene, number: u64) -> u64 { if number == 3 { scene.third } else { province_at(number) } }
+priv fn Scene.image(scene: Scene) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(GAME + engine.world.GameState.PROVINCES.offset, LISTED, [0, scene.place(1), scene.place(2), scene.place(3)])
+    for number in 1u64..4 {
+        let at = scene.place(number)
+        made.put_64(at, engine.world.Province.VTABLE_RVA.at)
+        made.put_32(at + engine.world.Province.ID.offset, number.to_u32())
+        made.put_list(at + engine.world.Province.NAVAL_OCCUPANTS.offset, 0, [])
+        let standing: Vec<u64> = [unit_at(unit) for unit in scene.units[number - 1]]
+        made.put_list(at + engine.world.Province.OCCUPANTS.offset, 0x4_0000 + number * 0x1000, standing)
+        if scene.torn == number { made.put_64(at + engine.world.Province.OCCUPANTS.offset, 0x7_0000) }
+    }
+    made.image()
+}
+/// The three divisions, and `others` that stand nowhere.
+priv fn Scene.census(scene: Scene, others: u64) -> collector.divisions.Census {
+    let seeds: Vec<engine.army.DivisionSeed> = []
+    for unit in 0..3 + others {
+        let location: u64 = 0
+        for number in 1u64..4 { if scene.units[number - 1].contains(unit) { location = scene.place(number) } }
+        seeds.push(engine.army.DivisionSeed { pointer: unit_at(unit), division: handle_of(unit), handle: .Some(handle_of(unit)), class: .Some(0), location: .Some(location), primary_vtable: .Some(engine.army.Army.VTABLE_RVA.at), secondary_vtable: .Some(engine.army.Army.SECONDARY_VTABLE_RVA.at) })
+    }
+    let count = seeds.len()
+    collector.divisions.Census { seeds: move seeds, outcome: .Rows(count), viewers: [], viewers_outcome: .Rows(0) }
+}
+priv fn row(province: u32, units: [u64]) -> record.tables.domains.presentation.ProvinceUnitOrderRow {
+    record.tables.domains.presentation.ProvinceUnitOrderRow { province, mixed: [handle_of(unit) for unit in units], naval: [] }
+}
+priv fn land_of(units: ProvinceUnits) -> Vec<(u32, u64)> {
+    match (try units.land()) {
+        .Ok(land) => land.to_vec()
+        .Err(_) => []
+    }
+}
+bundle Played ={ collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+priv fn hour(mut units: ProvinceUnits, scene: Scene, others: u64, hour: i32) -> collector.projection.Told<record.tables.domains.presentation.ProvinceUnitOrderRow> needs { Played } {
+    let stretch = collector.projection.Stretch.from_hour(1, 10)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let at = collector.observe.events.market.At { game: GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
+        units.read(at, scene.census(others))
+        units.tell(at, stretch)
+    }
+}
+
+/// The watch isn't open, so nobody vouches for anything and every hour reads all. A list that can't be read costs its hour, and nothing of it is kept.
+priv fn plays_blind() needs { Played } {
+    let units = ProvinceUnits.new()
+    let scene = Scene { units: [[0, 1], [2], []], third: province_at(3), torn: 0 }
+    assert hour(mut units, scene, 0, 10) is .Whole(_)
+    assert hour(mut units, scene, 0, 11) == .Same { on: 10 }
+    scene.torn = 1
+    assert hour(mut units, scene, 0, 12) == .Unavailable("province order pointers unreadable")
+    assert (try units.land()).is_err()
+    scene.torn = 0
+    assert hour(mut units, scene, 0, 13) == .Whole([row(1, [0, 1]), row(2, [2]), row(3, [])])
+    units.forget()
+    assert (try units.land()).is_err()
+    assert hour(mut units, scene, 0, 14) is .Whole(_)
+}
+priv fn plays_touched() needs { Played } {
+    let units = ProvinceUnits.new()
+    let scene = Scene { units: [[0, 1], [], [2]], third: province_at(3), torn: 0 }
+    assert hour(mut units, scene, 0, 10) == .Whole([row(1, [0, 1]), row(2, []), row(3, [2])])
+    assert land_of(units) == [(1, handle_of(0)), (1, handle_of(1)), (3, handle_of(2))]
+    // Nobody was touched, so nobody looks at what stands there now.
+    scene.units[0] = [1, 0]
+    assert hour(mut units, scene, 0, 11) == .Same { on: 10 }
+    PROVINCE_UNITS.touch_also(1)
+    PROVINCE_UNITS.touch_also(2)
+    PROVINCE_UNITS.touch_also(99)
+    assert hour(mut units, scene, 0, 12) == .Changed { on: 11, rows: [row(1, [1, 0])], gone: [], kept: [] }
+    // The first division goes on to the second province. Where so many divisions are, these few are asked themselves, and as that fails the census is.
+    scene.units[0] = [1]
+    scene.units[1] = [0]
+    PROVINCE_UNITS.touch_also(2)
+    PROVINCE_UNITS.touch_also(1)
+    assert hour(mut units, scene, 40, 13) == .Changed { on: 12, rows: [row(1, [1]), row(2, [0])], gone: [], kept: [] }
+    assert land_of(units) == [(1, handle_of(1)), (2, handle_of(0)), (3, handle_of(2))]
+    // A province that was made anew is another one, and no hook has told so.
+    scene.third = province_at(9)
+    scene.units[2] = []
+    assert hour(mut units, scene, 0, 14) == .Changed { on: 13, rows: [row(3, [])], gone: [], kept: [] }
+    PROVINCE_UNITS.touch_every()
+    assert hour(mut units, scene, 0, 15) == .Same { on: 14 }
+    // A touched one that can't be read costs the hour, and the next one reads all again.
+    PROVINCE_UNITS.touch_also(1)
+    scene.torn = 1
+    assert hour(mut units, scene, 0, 16) is .Unavailable(_)
+    scene.torn = 0
+    assert hour(mut units, scene, 0, 17) == .Whole([row(1, [1]), row(2, [0]), row(3, [])])
+}
+
+test "only the provinces that a hook has touched are read, and told" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        plays_blind()
+        let look = collector.observe.changes.begin([PROVINCE_UNITS])
+        plays_touched()
+        let made = collector.observe.changes.Made.new()
+        made.put_32(0x10000 + engine.world.Province.ID.offset, 1201)
+        provide { engine.memory.Memory.Recorded(made.image()) } {
+            look = collector.timing.Marking.look()
+            let call = collector.observe.changes.call_of(.AddUnit, [0x10000])
+            assert add_unit_before(mut call) && collector.observe.changes.taken(PROVINCE_UNITS, mut look) == [1201]
+            call = collector.observe.changes.call_of(.RemoveUnit, [0x20000])
+            assert remove_unit_before(mut call) && collector.observe.changes.taken(PROVINCE_UNITS, mut look) == [collector.observe.changes.EVERY]
+        }
+        collector.observe.changes.end([PROVINCE_UNITS])
+    }
+}
+
+test "only divisions of a whole census that are what they say are known" {
+    let scene = Scene { units: [[0, 1], [2], []], third: province_at(3), torn: 0 }
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let census = scene.census(4)
+        census.seeds[1].class = .Some(1)
+        census.seeds[2].secondary_vtable = .None
+        census.seeds[3].location = .None
+        // Twice the same address: once with the same answer, once with another.
+        census.seeds[4].pointer = unit_at(0)
+        census.seeds[4].division = handle_of(0)
+        census.seeds[4].handle = .Some(handle_of(0))
+        census.seeds[4].location = .Some(province_at(1))
+        census.seeds[6].pointer = unit_at(5)
+        let known = known_units(census)
+        assert known == [(unit_at(0), engine.world.KnownUnit { handle: handle_of(0), location: province_at(1) })]
+        assert known_unit(known, unit_at(0)).is_some() && known_unit(known, unit_at(1)).is_none()
+        census.outcome = .Unavailable("division census not captured")
+        assert known_units(census).is_empty()
+    }
+}

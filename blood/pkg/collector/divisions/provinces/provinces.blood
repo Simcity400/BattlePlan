@@ -1,0 +1,270 @@
+/// Which units stand in each province, in the game's order: the table `ProvinceUnitOrder`.
+///
+/// The game changes these lists in two functions only, where a unit enters a province and where it leaves one. Both are hooked, by the number of the province, so an hour reads the
+/// provinces that were touched and no other.
+namespace collector.divisions.provinces
+
+priv const TABLE: record.tables.Table = .ProvinceUnitOrder
+/// By the number of the province. When one of its two hooks can't be placed the watch is blind, and the table is read whole.
+pub const PROVINCE_UNITS: collector.timing.Watch = collector.timing.Watch.of(.ProvinceUnits)
+/// Once, from `collector.capture.open` and `.close`. The room is for as many provinces as armies enter and leave in an hour of a long war; it grows by itself.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { PROVINCE_UNITS.open(4096)? }
+pub fn close() needs { collector.timing.Marking } { PROVINCE_UNITS.close() }
+
+priv fn units_change(province: u64) needs { collector.observe.changes.Touching } {
+    collector.observe.changes.touch_row(PROVINCE_UNITS, collector.observe.changes.number_in(province, engine.world.Province.ID.offset))
+}
+pub fn add_unit_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { units_change(call.arguments[0]); true }
+pub fn remove_unit_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { units_change(call.arguments[0]); true }
+
+/// How many units a province has, on land and at sea together and at sea alone, and how many of the first are divisions.
+@derive(Copy, Eq)
+priv struct Stand { mixed: u64, naval: u64, land: u64 }
+/// Province after province. The handles of each are those of both lists, one behind the other.
+priv struct Walked { stands: Vec<Stand>, handles: Vec<u64>, land: Vec<(u32, u64)> }
+
+pub struct ProvinceUnits {
+    pub withheld: collector.memory.Withheld
+    /// All provinces from number 1 on, as of the last look.
+    priv all: Walked
+    /// Where the game's list of provinces lay then, and what it listed. Provinces that were made anew are other ones, and no hook tells that.
+    priv header: [u8; 16]
+    priv slots: Vec<u64>
+    /// Room for the same list of the hour at hand.
+    priv coming: Vec<u64>
+    /// The look that all this is of, or 0 when nothing vouches for it.
+    priv looked: u32
+    priv world: u64
+    /// The provinces that are other ones than an hour ago, rising. `.None`: nobody can say.
+    priv changed: Option<Vec<u32>>
+    priv refusal: Option<str>
+    priv keys: collector.projection.Keys
+}
+priv const NOT_READ: str = "province unit order not read"
+priv fn Walked.nothing() -> Walked { Walked { stands: [], handles: [], land: [] } }
+pub fn ProvinceUnits.new() -> ProvinceUnits {
+    ProvinceUnits { withheld: collector.memory.Withheld.nothing(), all: Walked.nothing(), header: [0; 16], slots: [], coming: [], looked: 0, world: 0, changed: .None, refusal: .Some(NOT_READ), keys: collector.projection.Keys.new() }
+}
+
+/// Behind the closed gate. A unit that the census has isn't looked at again; when the census is unavailable every unit is.
+///
+/// **Cost:** in an hour without a touch 16 bytes, and one read of the addresses of all provinces, which must be those of the hour before. After that only the touched provinces, with their
+/// lists and with those of their units that are no divisions.
+pub fn ProvinceUnits.read(mut units: ProvinceUnits, at: collector.observe.events.market.At, census: collector.divisions.Census) needs { collector.core.Reading } {
+    let touched: Vec<u64> = []
+    let is_vouched = units.looked != 0 && units.world == at.world && PROVINCE_UNITS.touched(units.looked, mut touched)
+    // A look that fails leaves nothing that the next one could go on from.
+    units.looked = 0
+    units.world = at.world
+    units.changed = .None
+    let withheld = std.mem.replace(mut units.withheld, collector.memory.Withheld.nothing())
+    let read = withheld.reading(TABLE, { => try units.look(at.game, census, is_vouched, touched) })
+    units.withheld = move withheld
+    match read {
+        .Ok(is_placed) => {
+            units.refusal = .None
+            if is_placed { units.looked = at.look }
+        }
+        .Err(refused) => { units.refusal = .Some(refused.why.clone()) }
+    }
+}
+/// Answers whether the next look can go on from this one.
+priv fn ProvinceUnits.look(mut units: ProvinceUnits, game: u64, census: collector.divisions.Census, is_vouched: bool, touched: [u64]) -> bool needs { collector.core.Reading } fails { engine.memory.Refused } {
+    let .Some(header) = engine.world.Province.unit_order_header(game) else { fail engine.memory.Refused { why: "province order root unreadable" } }
+    let is_listed = (try engine.world.Province.unit_order_slots(header, mut units.coming)).is_ok()
+    if is_listed && is_vouched && header == units.header && units.coming == units.slots {
+        let count = units.all.stands.len()
+        let listed: Vec<u32> = [one.to_u32() for one in touched if one >= 1 && one <= count]
+        listed.sort()
+        units.look_at(game, listed, census)?
+        return true
+    }
+    let now = walk(game, .None, known_units(census))?
+    if now.stands.len() == units.all.stands.len() {
+        let differing = units.all.differing(now)
+        units.changed = .Some(move differing)
+    }
+    units.all = move now
+    units.header = header
+    std.mem.swap(mut units.slots, mut units.coming)
+    is_listed && units.slots.len() == units.all.stands.len()
+}
+
+/// Reads these provinces anew, whose numbers rise, and puts them in the place of what stood for them.
+priv fn ProvinceUnits.look_at(mut units: ProvinceUnits, game: u64, listed: [u32], census: collector.divisions.Census) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if listed.is_empty() {
+        units.changed = .Some([])
+        return
+    }
+    let fresh = walk_few(game, listed, census)?
+    if fresh.stands.len() != listed.len() { fail engine.memory.Refused { why: "province order listed walk truncated" } }
+    let old = std.mem.replace(mut units.all, Walked.nothing())
+    let stands: Vec<Stand> = Vec.with_capacity(old.stands.len())
+    let handles: Vec<u64> = Vec.with_capacity(old.handles.len() + fresh.handles.len())
+    let land: Vec<(u32, u64)> = Vec.with_capacity(old.land.len() + fresh.land.len())
+    let changed: Vec<u32> = []
+    // Where the province at hand begins in the old lists, up to where those were taken over, and the same place in the fresh ones.
+    let (first, taken, new): (u64, u64, u64) = (0, 0, 0)
+    let (land_first, land_taken, land_new): (u64, u64, u64) = (0, 0, 0)
+    let next: u64 = 0
+    for i in 0..old.stands.len() {
+        let was = old.stands[i]
+        let last = first + was.mixed + was.naval
+        let land_last = land_first + was.land
+        if next < listed.len() && listed[next].to_u64() == i + 1 {
+            let now = fresh.stands[next]
+            let new_last = new + now.mixed + now.naval
+            let land_new_last = land_new + now.land
+            if was != now || old.handles[first..last] != fresh.handles[new..new_last] || old.land[land_first..land_last] != fresh.land[land_new..land_new_last] { changed.push(listed[next]) }
+            push_all(mut handles, old.handles[taken..first])
+            push_all(mut handles, fresh.handles[new..new_last])
+            push_all(mut land, old.land[land_taken..land_first])
+            push_all(mut land, fresh.land[land_new..land_new_last])
+            taken = last
+            land_taken = land_last
+            new = new_last
+            land_new = land_new_last
+            stands.push(now)
+            next += 1
+        } else {
+            stands.push(was)
+        }
+        first = last
+        land_first = land_last
+    }
+    push_all(mut handles, old.handles[taken..])
+    push_all(mut land, old.land[land_taken..])
+    units.all = Walked { stands: move stands, handles: move handles, land: move land }
+    units.changed = .Some(move changed)
+}
+priv fn push_all<T: std.Copy>(mut to: Vec<T>, more: [T]) { for one in more { to.push(one.clone()) } }
+
+/// The numbers of the provinces whose units are others than those of `now`. Both have the same number of provinces.
+priv fn Walked.differing(before: Walked, now: Walked) -> Vec<u32> {
+    let changed: Vec<u32> = []
+    let (first, new): (u64, u64) = (0, 0)
+    for i in 0..now.stands.len() {
+        let last = first + before.stands[i].mixed + before.stands[i].naval
+        let new_last = new + now.stands[i].mixed + now.stands[i].naval
+        if before.stands[i] != now.stands[i] || before.handles[first..last] != now.handles[new..new_last] { changed.push(i.to_u32() + 1) }
+        first = last
+        new = new_last
+    }
+    changed
+}
+
+/// Below one listed province for this many divisions it is cheaper to ask the units themselves than to put the census in order.
+priv const FEW: u64 = 16
+/// The census vouches for a division that the game's own registry may not know, so whoever is refused without it asks again with it.
+priv fn walk_few(game: u64, listed: [u32], census: collector.divisions.Census) -> Walked needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if census.seeds.len() <= listed.len() * FEW { return walk(game, .Some(listed), known_units(census))? }
+    walk(game, .Some(listed), []) catch { engine.memory.Refused { .. } => walk(game, .Some(listed), known_units(census))? }
+}
+priv fn walk(game: u64, listed: Option<[u32]>, known: [(u64, engine.world.KnownUnit)]) -> Walked needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<engine.world.UnitOrderRow> = []
+    let handles: Vec<u64> = []
+    let land: Vec<(u32, u64)> = []
+    let walked = engine.world.Province.walk_unit_order(game, listed, mut rows, mut handles, { unit => known_unit(known, unit) }, { province, handle =>
+        land.push((province, handle))
+        Result<(), engine.memory.Refused>.Ok(())
+    })
+    if walked.outcome is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    let stands: Vec<Stand> = Vec.with_capacity(rows.len())
+    let place: u64 = 0
+    for row in rows {
+        let first = place
+        while place < land.len() && land[place].0 == row.province { place += 1 }
+        stands.push(Stand { mixed: row.mixed[1], naval: row.naval[1], land: place - first })
+    }
+    Walked { stands: move stands, handles: move handles, land: move land }
+}
+priv fn known_unit(known: [(u64, engine.world.KnownUnit)], unit: u64) -> Option<engine.world.KnownUnit> {
+    let at = known.partition_point({ one => one.0 < unit })
+    if at < known.len() && known[at].0 == unit { .Some(known[at].1) } else { .None }
+}
+/// The divisions of a whole census that are what they say, by their addresses.
+priv fn known_units(census: collector.divisions.Census) -> Vec<(u64, engine.world.KnownUnit)> needs { engine.memory.Game } {
+    let known: Vec<(u64, engine.world.KnownUnit)> = []
+    let .Some(table) = exe.sites.at(engine.army.Army.VTABLE_RVA) else { return known }
+    let .Some(second) = exe.sites.at(engine.army.Army.SECONDARY_VTABLE_RVA) else { return known }
+    if census.outcome != .Rows(census.seeds.len()) { return known }
+    known.reserve(census.seeds.len())
+    for seed in census.seeds {
+        let .Some(handle) = seed.handle else { continue }
+        let .Some(location) = seed.location else { continue }
+        if seed.pointer != 0 && seed.primary_vtable == .Some(table) && seed.secondary_vtable == .Some(second) && seed.class == .Some(game.values.native.land_combat.DIVISION_CLASS) && handle == seed.division && handle >> 32 != 0 {
+            known.push((seed.pointer, engine.world.KnownUnit { handle, location }))
+        }
+    }
+    known.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    // One address with two answers has none.
+    let kept: u64 = 0
+    let first: u64 = 0
+    while first < known.len() {
+        let one = known[first]
+        let end = first + 1
+        let agrees = true
+        while end < known.len() && known[end].0 == one.0 {
+            agrees = agrees && known[end].1 == one.1
+            end += 1
+        }
+        if agrees {
+            known[kept] = one
+            kept += 1
+        }
+        first = end
+    }
+    known.truncate(kept)
+    known
+}
+
+/// Each land unit with its province, province after province, from `read` until the next one: whoever looks for those that fight in a border war goes through it (K17). It costs nothing. Fails with
+/// the words of the table when that can't be told.
+///
+///     let land = units.provinces.land()?
+///     let fighting = [division for (province, division) in land if is_active(province)]
+pub fn ProvinceUnits.land(units: ProvinceUnits) -> [(u32, u64)] from { units } fails { engine.memory.Refused } {
+    if units.refusal is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+    units.all.land.view_of()
+}
+
+/// Once the game goes on. **Cost:** the rows of the provinces that are other ones now, and nothing at all in an hour without one.
+pub fn ProvinceUnits.tell(mut units: ProvinceUnits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.presentation.ProvinceUnitOrderRow> {
+    let moment = stretch.at(TABLE, at.hour)
+    if units.refusal is .Some(why) {
+        let outcome: engine.memory.Outcome = .Unavailable(why.clone())
+        return units.keys.tell_whole(moment, outcome, [])
+    }
+    if units.changed is .Some(changed) && units.keys.stands(moment) {
+        let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(uint.U128.from_u64(one.to_u64())) for one in changed]
+        let rows = units.all.rows(.Some(changed.view_of()))
+        return units.keys.tell(moment, covers, move rows)
+    }
+    let rows = units.all.rows(.None)
+    units.keys.tell_whole(moment, .Rows(rows.len()), move rows)
+}
+/// The rows of these provinces, whose numbers rise, or of all.
+priv fn Walked.rows(all: Walked, listed: Option<[u32]>) -> Vec<record.tables.domains.presentation.ProvinceUnitOrderRow> {
+    let rows: Vec<record.tables.domains.presentation.ProvinceUnitOrderRow> = []
+    let first: u64 = 0
+    let next: u64 = 0
+    for i in 0..all.stands.len() {
+        let stand = all.stands[i]
+        let naval = first + stand.mixed
+        let last = naval + stand.naval
+        let is_asked = if listed is .Some(some) { next < some.len() && some[next].to_u64() == i + 1 } else { true }
+        if is_asked {
+            next += 1
+            rows.push(record.tables.domains.presentation.ProvinceUnitOrderRow { province: i.to_u32() + 1, mixed: all.handles[first..naval].to_vec(), naval: all.handles[naval..last].to_vec() })
+        }
+        first = last
+    }
+    rows
+}
+pub fn ProvinceUnits.forget(mut units: ProvinceUnits) {
+    units.all = Walked.nothing()
+    units.looked = 0
+    units.changed = .None
+    units.refusal = .Some(NOT_READ)
+    units.keys.forget()
+}

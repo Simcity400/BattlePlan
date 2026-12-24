@@ -1,0 +1,287 @@
+/// The divisions of the game, for the sixteen tables that are made of them alone, and for every other unit that starts from a division.
+///
+/// An hour, as K17 plays it (`hour_tests.blood` has it whole):
+///
+///     // Behind the closed gate. The census comes first, and everybody else waits for it.
+///     CENSUS.close()
+///     let is_open = CENSUS.open(units.census.read(at))
+///     CENSUS.look { census =>
+///         units.divisions.read(at, census)            // these four in any order, or beside each other: each is a value of its own,
+///         units.provinces.read(at, census)            // and any number of threads may look at the census at once
+///         units.speeds.read(at, census, templates, sees_buildings)
+///     }
+///     units.panels.read(at, variants, true)
+///     // The gate is open again.
+///     let speeds = units.speeds.tell(at, stretch)
+///     let panels = units.panels.tell(at, stretch, units.speeds, transports)
+///     let battles = tell_battles(mut units.battles, units.panels, stretch, at.hour)     // K2's six tables, with `Panels.tells`
+///     CENSUS.close()
+///
+/// **Each reader has the same four functions.** `new` once; `read` behind the closed gate, which leaves in the reader what it has copied; `tell` when the game goes on, which
+/// reads nothing of the game and so asks for no service; and `forget` when the core says that a world or a frame was lost (`collector.capture.forget`). What a reader keeps from hour to hour is as of
+/// its last `read`. So a frame that was lost must be followed by `forget`, or the next hour would stand on values that nobody recorded.
+///
+/// **What can't be read costs its own tables.** Nothing here fails: a table that can't be told is `.Unavailable` with Rust's words, and is told whole the next time.
+///
+/// **What nobody vouches for is read every hour:** a division's place, strength, organisation, supply and orders run on without any hook. What a hook vouches for (names, numbers of the
+/// template, history, equipment, modifiers) is read again only when that hook has touched it. notes/units/K5.md has the list, table by table.
+namespace collector.divisions
+
+/// What every reader of divisions starts from: one pass over the lists of all countries. The order is the game's: country after country by their places in its list, and in each the
+/// divisions as they stand in its own.
+pub struct Census {
+    /// What lies in each division itself, its commander, and for one that moves its first province.
+    pub seeds: Vec<engine.army.DivisionSeed>
+    /// `.Rows` with as many as there are seeds, or why there are none: Rust gives no part of a census away.
+    pub outcome: engine.memory.Outcome
+    /// Every place of the lists, empty ones too, for `UnitViewerEntry.walk_with_divisions` (K7). It has an outcome of its own, for it stands even where the seeds don't.
+    pub viewers: Vec<engine.projects.DivisionSource>
+    pub viewers_outcome: engine.memory.Outcome
+    /// The countries whose lists these are, in the same order, also those without a division.
+    countries: Vec<engine.memory.Country> = []
+}
+/// A census of an hour in which it wasn't read, for this reason. Every table that starts from it then says the same.
+pub fn Census.unread(why: str) -> Census { Census { seeds: [], outcome: .Unavailable(why.clone()), viewers: [], viewers_outcome: .Unavailable(why.clone()) } }
+
+/// The census of the hour at hand, for all threads that read. `look` costs a few atomic steps and copies nothing. K17 opens it once `CensusReader.read` is back, and closes it before
+/// the next one. A closed one is no error: whoever looks hears `.None`.
+///
+///     let transports = CENSUS.look { census => plans.transports(at, orders.walked(), census.seeds, census.outcome) }
+pub const CENSUS: collector.slots.Fixed<Census> = collector.slots.Fixed.at(.DivisionCensus)
+
+/// The words of an hour in which nobody has read it.
+const NOT_CAPTURED: str = "division census not captured"
+/// So many divisions are worth a job of their own.
+priv const SHARE: u64 = 400
+
+/// Reads the census, and keeps the handles of the leaders and the fields of the armies that no hook has touched since (`leaders.LEADERS`, `orders.ORDER_GROUPS`).
+pub struct CensusReader {
+    /// What this build of the game withholds from it.
+    pub withheld: collector.memory.Withheld
+    /// The jobs: from which place of the game's list of countries on each reads, how many divisions it found, and what it keeps. They stay as they are, so that each finds what it
+    /// kept, until one has grown to twice its share.
+    priv stretches: Vec<Stretch>
+    /// The look that all this is of, or 0 when nothing vouches for it.
+    priv looked: u32
+    priv world: u64
+}
+priv struct Stretch { first: u32, found: u64, kept: Commands }
+/// Each leader's handle and each army's fields, by their addresses.
+priv struct Commands { leaders: Map<u64, u64>, armies: Map<u64, engine.army.GroupFields> }
+fn Commands.nothing() -> Commands { Commands { leaders: Map.new(), armies: Map.new() } }
+pub fn CensusReader.new() -> CensusReader { CensusReader { withheld: collector.memory.Withheld.nothing(), stretches: [], looked: 0, world: 0 } }
+
+/// What one job is given: which places of the list of countries it reads, and since when what it kept stands.
+priv struct Errand { game: u64, since: u32, first: u32, end: u32, kept: Commands }
+priv struct Part {
+    seeds: Vec<engine.army.DivisionSeed>
+    viewers: Vec<engine.projects.DivisionSource>
+    countries: Vec<engine.memory.Country>
+    /// How many divisions there are up to the end of each country.
+    ends: Vec<u64>
+    refusal: Option<str>
+    kept: Commands
+    withheld: collector.memory.Withheld
+}
+
+/// Behind the closed gate, before anybody else who needs divisions. The crew shares the countries among itself, by how many divisions each had in the hour before.
+///
+/// **Cost:** for each country the head of its list and one read of all its places; for each division one guarded pass over 47 pieces of it, 64 divisions at a time; for one that moves two
+/// words more. An army or a leader is read only when it is new or was touched. It is the only thing that all others wait for, so nothing else is done here.
+pub fn CensusReader.read(mut reader: CensusReader, at: collector.observe.events.market.At) -> Census needs { collector.core.Reading, collector.workers.Crews } {
+    let errands = reader.errands(at)
+    if errands.len() == 1 { return reader.join(at, read_all(move errands)) }
+    match move collector.workers.Crew.Readers.map<Errand, Part>(collector.workers.Crews.census_part(), move errands) {
+        .Some(parts) => reader.join(at, move parts)
+        .None => {
+            reader.forget()
+            Census.unread(NOT_CAPTURED)
+        }
+    }
+}
+/// The same on this thread alone. The crew reads the living game, so a test and a comparison with a recorded one take this.
+pub fn CensusReader.read_alone(mut reader: CensusReader, at: collector.observe.events.market.At) -> Census needs { collector.core.Reading } {
+    let errands = reader.errands(at)
+    reader.join(at, read_all(move errands))
+}
+pub fn CensusReader.forget(mut reader: CensusReader) {
+    reader.stretches = []
+    reader.looked = 0
+}
+
+/// The door of the crew: some countries of the living game.
+@c_fn("collector_census_part")
+fn census_part(job: u64) -> u32 {
+    provide { std.sys.Clock.Live, engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
+        let done = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Errand, Part>(job, { move errand => read_part(move errand) }) } }
+        done ?? 0
+    }
+}
+priv fn read_all(move errands: Vec<Errand>) -> Vec<Part> needs { collector.core.Reading } {
+    let parts: Vec<Part> = []
+    for errand in move errands { parts.push(read_part(move errand)) }
+    parts
+}
+
+/// Lays the work out. What was kept goes along with it, and comes back with what was read.
+priv fn CensusReader.errands(mut reader: CensusReader, at: collector.observe.events.market.At) -> Vec<Errand> {
+    let since: u32 = if reader.world == at.world { reader.looked } else { 0 }
+    reader.world = at.world
+    // A look that fails leaves nothing that the next one could go on from.
+    reader.looked = 0
+    let stretches = std.mem.take(mut reader.stretches)
+    if stretches.is_empty() { stretches.push(Stretch { first: 1, found: 0, kept: Commands.nothing() }) }
+    let firsts: Vec<u32> = [stretch.first for stretch in stretches]
+    let errands: Vec<Errand> = []
+    let next: u64 = 0
+    for stretch in move stretches {
+        next += 1
+        let Stretch { first, kept, .. } = move stretch
+        errands.push(Errand { game: at.game, since, first, end: if next < firsts.len() { firsts[next] } else { std.u32.MAX }, kept: move kept })
+    }
+    errands
+}
+/// Joins the parts in their order. The first that couldn't be read says why there is no census.
+priv fn CensusReader.join(mut reader: CensusReader, at: collector.observe.events.market.At, move parts: Vec<Part>) -> Census {
+    let census = Census { seeds: [], outcome: .Rows(0), viewers: [], viewers_outcome: .Rows(0) }
+    let total: u64 = 0
+    for part in parts { total += part.seeds.len() }
+    census.seeds.reserve(total)
+    let refusal: Option<str> = .None
+    let ends: Vec<u64> = []
+    let stretches: Vec<Stretch> = []
+    for part in move parts {
+        let Part { seeds, viewers, countries, ends: found, refusal: why, kept, withheld } = move part
+        reader.withheld.add(withheld)
+        if refusal.is_none() { refusal = move why }
+        let before = census.seeds.len()
+        for end in found { ends.push(before + end) }
+        stretches.push(Stretch { first: if countries.is_empty() { 0 } else { countries[0].canonical_slot }, found: seeds.len(), kept: move kept })
+        census.seeds.append_move(move seeds)
+        census.viewers.append_move(move viewers)
+        census.countries.append_move(move countries)
+    }
+    if refusal is .Some(why) {
+        reader.stretches = []
+        return Census.unread(why)
+    }
+    census.outcome = .Rows(census.seeds.len())
+    census.viewers_outcome = .Rows(census.viewers.len())
+    // The first job begins at the first place, whoever stands there.
+    stretches[0].first = 1
+    reader.stretches = if stretches.any({ one => one.found > SHARE * 2 }) || (stretches.len() > 1 && (stretches.any({ one => one.first == 0 }) || total * 2 < SHARE * stretches.len())) { stretches_of(census.countries, ends) } else { move stretches }
+    reader.looked = at.look
+    census
+}
+/// Cuts the countries anew into stretches of about as many divisions each. Nothing that was kept fits them.
+priv fn stretches_of(countries: [engine.memory.Country], ends: [u64]) -> Vec<Stretch> {
+    let stretches: Vec<Stretch> = [Stretch { first: 1, found: 0, kept: Commands.nothing() }]
+    let total: u64 = if ends.is_empty() { 0 } else { ends[ends.len() - 1] }
+    let count = std.num.max(total / SHARE, 1)
+    for part in 1..count {
+        let target = total * part / count
+        let place = ends.partition_point({ end => end <= target })
+        if place < countries.len() && countries[place].canonical_slot > stretches[stretches.len() - 1].first { stretches.push(Stretch { first: countries[place].canonical_slot, found: 0, kept: Commands.nothing() }) }
+    }
+    stretches
+}
+
+/// What an earlier hour has read of armies and leaders, as far as no hook has touched them since. `armies` hears which armies there are now.
+layer Remembered(kept: view Commands, since: u32, armies: view Mutex<Vec<(u64, engine.army.GroupFields)>>): engine.army.SelectionCarry needs { collector.timing.Marking } {
+    fn leader(leader: u64) -> Option<u64> {
+        if since == 0 || !collector.observe.changes.leaders.LEADERS.is_same(leader, since) { return .None }
+        kept.leaders.lookup(leader)
+    }
+    fn group(group: u64) -> Option<engine.army.GroupFields> {
+        if since == 0 || !collector.observe.changes.orders.ORDER_GROUPS.is_same(group, since) { return .None }
+        let found = kept.armies.lookup(group)
+        if found is .Some(fields) { Mutex.with(armies) { mut all => all.push((group, fields)) } }
+        found
+    }
+    fn group_read(group: u64, fields: engine.army.GroupFields) { Mutex.with(armies) { mut all => all.push((group, fields)) } }
+}
+
+priv fn read_part(move errand: Errand) -> Part needs { collector.core.Reading } {
+    let Errand { game, since, first, end, kept } = move errand
+    let seeds: Vec<engine.army.DivisionSeed> = []
+    let viewers: Vec<engine.projects.DivisionSource> = []
+    let countries: Vec<engine.memory.Country> = []
+    let ends: Vec<u64> = []
+    let withheld = collector.memory.Withheld.nothing()
+    let now = Commands.nothing()
+    let refusal = withheld.reading(.Divisions, { =>
+        let read = try push_rosters(game, first, end, mut seeds, mut viewers, mut countries, mut ends)
+        if read is .Err(refused) { Option<str>.Some(refused.why.clone()) } else {
+            now = read_divisions(mut seeds, since, kept)
+            Option<str>.None
+        }
+    })
+    Part { seeds: move seeds, viewers: move viewers, countries: move countries, ends: move ends, refusal: move refusal, kept: move now, withheld: move withheld }
+}
+/// The divisions in the lists of the countries from place `first` to before `end`.
+priv fn push_rosters(game: u64, first: u32, end: u32, mut seeds: Vec<engine.army.DivisionSeed>, mut viewers: Vec<engine.projects.DivisionSource>, mut countries: Vec<engine.memory.Country>, mut ends: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(game)?
+    for slot in first..std.num.min(end, reader.count()) {
+        let found = reader.at(slot) catch { engine.memory.Refused { why } => fail engine.memory.Refused { why: if why == "country pointer unreadable or outside country table" { "country pointer unreadable" } else { why.clone() } } }
+        let .Some(country) = found else { continue }
+        countries.push(country)
+        let .Some(roster) = engine.memory.Object<engine.country.Country> { address: country.pointer }.list(engine.country.Country.DIVISIONS, 8) else { fail engine.memory.Refused { why: "division roster unreadable or invalid" } }
+        roster.pointers("division roster pointer unreadable") { ordinal, pointer =>
+            viewers.push(engine.projects.DivisionSource { pointer, canonical: country.canonical_slot })
+            if pointer != 0 { seeds.push(engine.army.DivisionSeed { pointer, division: 0, country_ordinal: .Some(ordinal) }) }
+        }?
+        ends.push(seeds.len())
+    }
+}
+/// Reads what lies in the divisions, and who leads them. Answers what is worth keeping of that.
+priv fn read_divisions(mut seeds: Vec<engine.army.DivisionSeed>, since: u32, kept: Commands) -> Commands needs { collector.core.Reading } {
+    engine.army.DivisionSeed.capture(mut seeds)
+    for seed in mut seeds { seed.division = seed.handle ?? 0 }
+    engine.army.DivisionSeed.capture_movers(mut seeds)
+    let met: Mutex<Vec<(u64, engine.army.GroupFields)>> = Mutex.new([])
+    let _ = provide { Remembered(kept, since, met) } { engine.army.ArmyLeader.capture_selections(mut seeds) }
+    let now = Commands.nothing()
+    for (army, fields) in Mutex.into_inner(move met) { now.armies.insert(army, fields) }
+    // Neighbours mostly have the same leader.
+    let last: u64 = 0
+    for seed in seeds {
+        let .Some(selected) = seed.selected else { continue }
+        let .Some(.Ok(leader)) = selected.leader else { continue }
+        let .Some(handle) = selected.handle else { continue }
+        if leader == last { continue }
+        last = leader
+        now.leaders.insert(leader, handle)
+    }
+    now
+}
+
+/// What many divisions name, each once, in the order in which it was named first.
+struct Named { places: Map<u64, bool>, last: u64, at: u64 }
+/// Nobody was named.
+const NOWHERE: u64 = std.u64.MAX
+fn Named.new() -> Named { Named { places: Map.new(), last: 0, at: NOWHERE } }
+/// The place of an address among them, `NOWHERE` for none. Neighbours mostly name the same.
+fn Named.place(mut named: Named, address: Option<u64>) -> u64 {
+    let number = address ?? 0
+    if number == named.last { return named.at }
+    named.last = number
+    named.at = if number == 0 { NOWHERE } else { named.places.ensure(number, true) }
+    named.at
+}
+fn Named.addresses(named: Named) -> Vec<u64> { named.places.keys_view().to_vec() }
+
+/// A value that the census has, or why there is none.
+fn known<T: std.Clone>(value: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(found) = value else { fail engine.memory.Refused { why: why.clone() } }
+    found.clone()
+}
+/// What an earlier reading came to, as if it were read now.
+fn settled<T: std.Clone>(result: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
+    match result {
+        .Ok(value) => value.clone()
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+fn site(site: exe.Rva) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { known(exe.sites.at(site), "module address overflow")? }
+/// Who a division fights for: the country it was lent to, or its own.
+fn owner_of(expeditionary: u32, roster: u32) -> u32 { if expeditionary != 0 && expeditionary <= 0x7fff_ffff { expeditionary } else { roster } }
