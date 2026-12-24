@@ -1,0 +1,804 @@
+/// Lays the bars out: caption, heads, legend, axis, and the rows that are seen.
+namespace widget.bars
+
+priv struct CaptionLines { left: Option<draw.text.Line>, right: Option<draw.text.Line>, is_stacked: bool, is_cut: bool }
+priv fn CaptionLines.count(own: CaptionLines) -> f32 { if own.is_stacked { 2.0 } else { 1.0 } }
+/// The head of a column. `label`: its text, empty if it does not fit. `cue`: the arrow that shows what a click would do.
+priv struct HeadPlace { head: Option<Head>, label: Option<draw.text.Line>, x: f32, swatch: Option<(draw.marks.Rect, draw.marks.Rgba)> = .None, arrow: Option<(f32, value.Direction)> = .None, cue: Option<(f32, value.Direction)> = .None, ink: draw.marks.Rgba, rect: draw.marks.Rect, name: str, is_whole: bool }
+priv struct AxisTick { at: draw.marks.Decimal, label: draw.text.Line }
+/// `every`: only each so many-th mark has its label.
+priv struct AxisTicks { top: f32, height: f32, ticks: Vec<AxisTick>, every: u64 }
+
+/// What was laid out, for drawing, inputs and hover cards, and for the next layout.
+pub struct Layout {
+    /// What it was made of, as far as the next layout asks.
+    priv stamp: draw.marks.Stamp
+    priv spec: Spec
+    priv drill: Option<widget.core.Drillable>
+    priv sort: Option<(Head, value.Direction)>
+    priv is_legend_open: bool
+    priv is_expanded: bool
+    priv list: widget.core.ListState
+    pub body: draw.marks.Rect
+    priv deal: Deal
+    priv g: Geo
+    /// Where each place of the list begins, and how high it is.
+    priv tops: Vec<(f32, f32)>
+    priv starts: Vec<f32>
+    /// The rows that are listed, by their number, and in which order the list has them; empty while that is their own.
+    priv drawn: Vec<u64>
+    priv order: Vec<u64>
+    priv grown: Option<u32>
+    priv rows_top: f32
+    priv viewport: f32
+    priv window: f32
+    priv extent: f32
+    priv scroll: f32
+    priv axes: Vec<AxisPlace>
+    priv ticks: Option<AxisTicks>
+    priv axis_unit: Option<(f32, draw.text.Line)>
+    priv caption: Option<draw.marks.Rect>
+    priv caption_lines: Option<CaptionLines>
+    priv legend: Option<draw.marks.Rect>
+    priv entries: Vec<widget.core.LegendEntry>
+    priv legend_at: widget.core.LegendAt
+    priv legend_note: Option<draw.marks.Rect>
+    priv heads: Vec<HeadPlace>
+    priv head_rect: Option<draw.marks.Rect>
+    priv visible: Vec<Placed>
+    priv row_h: f32
+    priv bar_h: f32
+    /// Another one whenever all rows are drawn anew: see `row_stamp`.
+    priv made: draw.marks.Stamp
+    /// What the next layout takes over: the rows of this hour and of the next as they were seen, the columns that were measured,
+    /// and where the bars had to fit.
+    priv rows: Vec<BarRow>
+    priv next_rows: Vec<BarRow>
+    priv next_spec: Option<Spec>
+    priv later_deal: Deal
+    priv geos: Vec<HeldGeo>
+    priv plot: (draw.marks.Rect, f32)
+    priv opens: Vec<bool>
+}
+priv fn feed_art(art: Option<value.Art>, mut d: draw.marks.Digest) { if art is .Some(own) { d.text(own.handle) } else { d.u8(0) } }
+priv fn feed_words(text: Option<value.Value<value.Text>>, mut d: draw.marks.Digest) { if text is .Some(own) { widget.family.feed_name(own, mut d) } else { d.u8(9) } }
+priv fn feed_maybe(figure: Option<value.Value<value.number.Fixed>>, mut d: draw.marks.Digest) { if figure is .Some(own) { widget.family.feed_figure(own, mut d) } else { d.u8(9) } }
+priv fn feed_row(row: BarRow, mut d: draw.marks.Digest) {
+    widget.family.feed_name(row.name, mut d)
+    widget.family.feed_paint(row.paint, mut d)
+    feed_art(row.art, mut d)
+    feed_art(row.pair_art, mut d)
+    draw.marks.Keyed.feed((row.action.clone(), row.country.clone(), row.short.clone(), row.rank is .Some(_)), mut d)
+    if row.rank is .Some(place) { d.u64(place.to_u64()) }
+    feed_words(row.status, mut d)
+    feed_words(row.readout, mut d)
+    feed_words(row.note, mut d)
+    feed_words(row.shortfall, mut d)
+    feed_words(row.caption, mut d)
+    for column in 0..6u8 { feed_maybe(column_figure(row, column), mut d) }
+    feed_maybe(row.need, mut d)
+    for own in row.parts { feed_maybe(own, mut d) }
+    for fact in row.facts {
+        d.text(fact.label)
+        match fact.fact { .Words(text) => widget.family.feed_name(text, mut d), .Figure { figure, .. } => widget.family.feed_figure(figure, mut d) }
+    }
+}
+priv fn layout_rows_end(l: Layout) -> f32 { l.rows_top + l.window }
+/// The number of the row at a place of the list.
+priv fn layout_row_at(l: Layout, slot: u64) -> u64 { l.drawn[if slot < l.order.len() { l.order[slot] } else { slot }] }
+/// The place of a row in the list.
+priv fn layout_slot_of(l: Layout, row: u64) -> Option<u64> {
+    let .Some(at) = l.drawn.find_index { i => i == row } else { return .None }
+    if l.order.is_empty() { .Some(at) } else { l.order.find_index({ i => i == at }) }
+}
+
+/// The bars as sorted by what was clicked, or by their own order.
+pub fn sorted_by(spec: Spec, sort: Option<(Head, value.Direction)>) -> Option<(Head, value.Direction)> {
+    if !(spec.form is .Paired) { return .None }
+    if sort is .Some(_) { return sort }
+    if spec.order is .Some(head) { .Some((head, .Descending)) } else { .None }
+}
+priv fn first_direction(head: Head) -> value.Direction { if head is .Name { .Ascending } else { .Descending } }
+/// How they are sorted after a click on a head; nothing for their own order.
+pub fn sort_after_click(spec: Spec, sort: Option<(Head, value.Direction)>, head: Head) -> Option<(Head, value.Direction)> {
+    let next = (head, first_direction(head))
+    if sorted_by(spec, sort) is .Some(own) { if own.0 == head { next = (head, if own.1 is .Descending { .Ascending } else { .Descending }) } }
+    if spec.order is .Some(own) { if own == next.0 && next.1 is .Descending { return .None } }
+    .Some(next)
+}
+priv fn is_headed(spec: Spec) -> bool { match spec.form { .Paired => true, .Net => spec.name_header is .Some(_) || spec.bar_header is .Some(_), _ => false } }
+
+/// As many rows as were asked for, and the followed one with the heading above it.
+priv fn listed_rows(rows: [BarRow], top: Option<u32>, followed: Option<value.RowKey>) -> Vec<u64> {
+    let n = rows.len()
+    if top is .Some(most) {
+        n = 0
+        let data: u64 = 0
+        for i in 0..rows.len() {
+            if rows[i].is_section { continue }
+            data += 1
+            if data > most.to_u64() { break }
+            n = i + 1
+        }
+    }
+    let out = [i for i in 0..n]
+    let .Some(key) = followed else { return out }
+    let .Some(own) = rows.find_index { row => row.key == key } else { return out }
+    if own < n || rows[own].is_section { return out }
+    let heading: Option<u64> = .None
+    for i in n..own { if rows[i].is_section { heading = .Some(i) } }
+    if heading is .Some(i) { out.push(i) }
+    out.push(own)
+    out
+}
+priv fn data_count(rows: [BarRow], at: [u64]) -> u64 {
+    let n: u64 = 0
+    for i in at { if !rows[i].is_section { n += 1 } }
+    n
+}
+
+priv fn all_data_count(rows: [BarRow]) -> u64 {
+    let all = [i for i in 0..rows.len()]
+    data_count(rows, all)
+}
+
+priv fn caption_lines(spec: Spec, width: f32, cx: widget.core.Cx) -> CaptionLines needs { draw.text.Measure, value.missing.Met } {
+    let left = if spec.caption is .Some(own) { widget.family.name_text(own).drawn } else { "" }
+    let right = spec.caption_right ?? ""
+    let (first, second): (Option<draw.text.Line>, Option<draw.text.Line>) = (.None, .None)
+    if !left.is_empty() { first = .Some(cx.shape(left, .Data, .None)) }
+    if !right.is_empty() { second = .Some(cx.shape(right, .Label, .None)) }
+    let st = cx.styles.bars
+    let flag: f32 = if spec.caption_flag is .Some(_) { st.flag_w + st.flag_gap } else { 0.0 }
+    let (first_w, second_w) = (width_of(first), width_of(second))
+    if flag + first_w + second_w + if first is .Some(_) && second is .Some(_) { st.value_gap } else { 0.0 } <= width { return CaptionLines { left: first, right: second, is_stacked: false, is_cut: false } }
+    if first is .Some(_) { first = .Some(fit_or_clip(left, .Data, (width - flag).max(0.0), cx)) }
+    if second is .Some(_) { second = .Some(fit_or_clip(right, .Label, width, cx)) }
+    let is_cut = width_of(first) < first_w || width_of(second) < second_w
+    CaptionLines { is_stacked: first is .Some(_) && second is .Some(_), left: first, right: second, is_cut }
+}
+priv fn width_of(line: Option<draw.text.Line>) -> f32 { if line is .Some(own) { own.width } else { 0.0 } }
+priv fn fit_or_clip(text: str, role: draw.style.TypeRole, width: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if cx.fit_words(text, role, width) is .Some(line) { line } else { widget.family.clip_label(text, role, width, cx) } }
+
+/// The foot of the widget. `grown`: how many rows are drawn, where that is not what was asked for. `has_unit`: the axis says the
+/// unit already.
+pub fn Bars.foot(bars: Bars, grown: Option<u32>, has_unit: bool) -> widget.core.Foot {
+    let spec = bars.spec
+    let form = spec.form
+    if bars.rows.is_empty() { return widget.core.Foot { scope: .None, total: spec.total.clone(), all: .None, share: .None } }
+    let known = spec.counted
+    if known is .None { if spec.top is .Some(top) { known = .Some((top, std.num.min(all_data_count(bars.rows), std.u32.MAX.to_u64()).to_u32())) } }
+    let chosen = known
+    if known is .Some(own) { known = .Some((grown ?? own.0, own.1)) }
+    let has_countries = false
+    for row in bars.rows { if row.country is .Some(_) || row.art is .Some(art) && art.is_flag() { has_countries = true } }
+    let scope: Option<Vec<widget.core.Phrase>> = .None
+    let all: Option<u64> = .None
+    let count: Vec<widget.core.Phrase> = []
+    if known is .Some(own) { if has_countries { count.push(.Count(widget.core.Count.countries(own.1.to_u64(), .Some(own.0), false))) } }
+    let is_counted = form is .Race | .Shares | .Stacked | .Split && !count.is_empty()
+    if form is .Race | .Shares && is_counted && known is .Some(own) { if own.0 < own.1 { all = .Some(own.1.to_u64()) } }
+    let unit: Option<str> = if spec.total is .None { spec.unit } else { .None }
+    if is_headed(spec) {
+        if !spec.foot.is_empty() {
+            scope = .Some(spec.foot.clone())
+            if chosen is .Some(own) { if grown is .Some(drawn) { if spec.counted is .Some(_) || spec.top is .Some(_) { scope = .Some([phrase.shown_top(own.0, drawn) for phrase in spec.foot]) } } }
+        } else if known is .Some(_) && form is .Paired {
+            count.push(.Ranked { lead: .None, by: .Some(spec.sides.0.clone()) })
+            scope = .Some(count)
+        }
+    } else if form is .Shares && !spec.counts {
+        if spec.unit is .Some(own) {
+            count.push(.ShareOf(own.clone()))
+            scope = .Some(count)
+        } else if is_counted { scope = .Some(count) }
+    } else if is_counted {
+        if unit is .Some(own) { count.push(.Ranked { lead: .None, by: .Some(own.clone()) }) }
+        scope = .Some(count)
+    } else if form is .Race && has_unit {} else if form is .Shares | .Stacked | .Race | .Split || spec.tracks {
+        if unit is .Some(own) { scope = .Some([.Words(own.clone())]) }
+    }
+    widget.core.Foot { scope, total: spec.total.clone(), all, share: .None }
+}
+
+/// Whether the foot below says the unit of the axis.
+priv fn foot_says(foot: Option<widget.core.Foot>, unit: str) -> bool {
+    let .Some(own) = foot else { return false }
+    if own.total is .Some(total) { if total.is_shown() && total.unit == .Some(unit.clone()) { return true } }
+    if own.scope is .Some(phrases) {
+        for phrase in phrases {
+            match phrase {
+                .Words(words) => if std.text.eq_ignore_ascii_case(words, unit) { return true }
+                .Ranked { by, .. } => if by is .Some(words) { if std.text.eq_ignore_ascii_case(words, unit) { return true } }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+priv fn legend_entries(given: Given, deal: Deal, rows: [u64], is_parts: bool, cx: widget.core.Cx) -> Vec<widget.core.LegendEntry> needs { sys.maths.C64 } {
+    let st = cx.styles.bars
+    let bars = given.now
+    let spec = bars.spec
+    let ink = cx.ink(st.primary_ink)
+    let out: Vec<widget.core.LegendEntry> = []
+    if !spec.pair_legend.is_empty() {
+        for i in 0..spec.pair_legend.len() {
+            let own = spec.pair_legend[i]
+            let hidden = spec.hidden.contains(own.0)
+            out.push(widget.core.LegendEntry { pattern: if i == 0 || spec.form is .Race && !hidden { .Solid } else { .Outlined }, id: .Some(own.0.clone()), hidden, ..widget.core.LegendEntry.of(own.1, ink) })
+        }
+    } else if spec.form is .StackedPair {
+        out.push(widget.core.LegendEntry.of(spec.sides.1, ink))
+        out.push(widget.core.LegendEntry { pattern: .Outlined, ..widget.core.LegendEntry.of(spec.sides.0, ink) })
+    } else if is_parts {
+        for i in deal.parts {
+            let part = spec.parts[i]
+            let art: Option<value.Art> = .None
+            for own in spec.part_art { if own.0 == part.key && art is .None { art = .Some(own.1.clone()) } }
+            out.push(widget.core.LegendEntry { art, pattern: deal_pattern(deal, spec, part.key), id: .Some(part.key.clone()), hidden: spec.hidden.contains(part.key), size: .Some(part_total(bars.rows, rows, i)), ..widget.core.LegendEntry.of(part.label, colour_of(deal_part_paint(deal, spec, i), cx.ink(st.missing_mark), cx)) })
+        }
+        if !deal.other.is_empty() { if deal.other_paint is .Some(paint) {
+            let size: f64 = -0.0
+            for i in deal.other { size += part_total(bars.rows, rows, i) }
+            out.push(widget.core.LegendEntry { id: .Some(widget.core.OTHER_ID.clone()), hidden: spec.hidden.contains(widget.core.OTHER_ID), size: .Some(size), ..widget.core.LegendEntry.of(OTHER, paint.colour(cx.tokens)) })
+        } }
+    }
+    out
+}
+
+/// Whether a name needs a second line and its first word fits in one.
+priv fn is_wrapped(given: Given, g: Geo, row: BarRow, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
+    let spec = given.now.spec
+    if spec.form is .Split || g.name_w <= 0.0 { return false }
+    if !spec.require_names { if row.art is .Some(art) { if art.is_flag() { return false } } }
+    let name = widget.family.name_text(row.name).drawn
+    if cx.width(name, cx.styles.bars.name_font) <= g.name_w { return false }
+    for word in game.text.words(name) { return cx.width("$word", cx.styles.bars.name_font) <= g.name_w }
+    false
+}
+priv fn row_height(given: Given, g: Geo, row: BarRow, plain: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.bars
+    if row.is_section { return if given.is_expanded && row.art is .Some(_) { cx.styles.table.media_art_w + st.flag_gap + st.flag_gap } else { st.section_height } }
+    let title = if is_wrapped(given, g, row, cx) { st.row_height + cx.letters(st.name_font).line_height - st.row_height + plain } else { plain }
+    if g.share_detail { title + st.row_height } else { title }
+}
+/// The heights of these rows. Rust adds them up from -0.
+priv fn heights_of(given: Given, g: Geo, rows: [u64], plain: f32, cx: widget.core.Cx) -> (Vec<f32>, f32) needs { draw.text.Measure, value.missing.Met } {
+    let heights = [row_height(given, g, given.now.rows[i], plain, cx) for i in rows]
+    let sum: f32 = -0.0
+    for own in heights { sum += own }
+    (heights, sum)
+}
+
+/// The largest of a column now and at the next hour, among the listed rows.
+priv fn largest_of(given: Given, rows: [u64], column: u8, is_signed: bool) -> draw.marks.Tween<f32> {
+    let most = draw.marks.Tween { from: 0.0f32, to: 0.0f32 }
+    for i in rows {
+        let row = given.now.rows[i]
+        let now = plotted(column_or_need(row, column))
+        let later = now
+        if given.next is .Some(own) { if own.spec.form == given.now.spec.form { if bars_row_of(own, i, row.key) is .Some(j) { if plotted(column_or_need(own.rows[j], column)) is .Some(x) { later = .Some(x) } } } }
+        most.from = most.from.max(axis_length(now, is_signed))
+        most.to = most.to.max(axis_length(later, is_signed))
+    }
+    most
+}
+priv fn column_or_need(row: BarRow, column: u8) -> Option<value.Value<value.number.Fixed>> { if column == 9 { row.need.clone() } else { column_figure(row, column) } }
+priv fn axis_length(x: Option<f32>, is_signed: bool) -> f32 { if x is .Some(own) { if is_signed { own.abs() } else { own.max(0.0) } } else { 0.0 } }
+priv fn both(a: draw.marks.Tween<f32>, b: draw.marks.Tween<f32>) -> draw.marks.Tween<f32> { draw.marks.Tween { from: a.from.max(b.from), to: a.to.max(b.to) } }
+priv fn lay_axes(given: Given, g: Geo, rows: [u64], has_axis: bool, cx: widget.core.Cx) -> Vec<AxisPlace> needs { sys.maths.C64 } {
+    let spec = given.now.spec
+    let fixed: Option<f32> = .None
+    if spec.scale_max is .Some(own) { let x = own.approx_f64().to_f32(); if x > 0.0 { fixed = .Some(x) } }
+    let plot = AxisPlace { origin: g.plot_left, sign: 1.0, span: (g.plot_right - g.plot_left).max(0.0), target: 1.0, data: draw.marks.still(1.0f32) }
+    if spec.form.is_shares() && !(spec.form is .Shares && spec.counts) { return [plot] }
+    let data = match spec.form {
+        .Race => both(largest_of(given, rows, 0, false), largest_of(given, rows, 9, false))
+        .Shares | .Stacked => largest_of(given, rows, 0, false)
+        .Paired | .StackedPair => both(largest_of(given, rows, 1, false), largest_of(given, rows, 2, false))
+        .Split => both(largest_of(given, rows, 0, false), largest_of(given, rows, 3, false))
+        .Net => largest_of(given, rows, 0, true)
+    }
+    let most = data.from
+    if spec.form is .Shares { fixed = .None }
+    if fixed is .Some(own) { most = own } else if spec.form is .Race && has_axis { most = draw.marks.nice_ceiling(data.from.to_f64(), cx.styles.time_chart.y_tick_count, is_whole(spec.format)).to_f32() }
+    if !(most > 0.0) { most = 1.0 }
+    if fixed is .Some(_) { data = draw.marks.Tween { from: most.max(data.from), to: most.max(data.to) } }
+    let own = AxisPlace { target: most, data, ..plot }
+    match spec.form {
+        .Paired => {
+            let (left, right) = (g.centre - g.gap, g.centre + cx.hairline() + g.gap)
+            [AxisPlace { origin: left, sign: -1.0, span: (left - g.plot_left).max(0.0), ..own }, AxisPlace { origin: right, span: (g.plot_right - right).max(0.0), ..own }]
+        }
+        .Split => [AxisPlace { origin: g.plot_right, sign: -1.0, ..own }, AxisPlace { origin: g.right_plot_left, span: (g.right_plot_right - g.right_plot_left).max(0.0), ..own }]
+        .Net => [AxisPlace { origin: g.centre, span: draw.marks.midpoint(g.plot_right - g.plot_left, 0.0).max(0.0), ..own }]
+        _ => [own]
+    }
+}
+priv fn lay_ticks(spec: Spec, a: AxisPlace, top: f32, cx: widget.core.Cx) -> AxisTicks needs { draw.text.Measure, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let marks = draw.marks.ticks(0.0, a.target.to_f64(), cx.styles.time_chart.y_tick_count, is_whole(spec.format))
+    let labels = widget.core.tick_labels(marks, spec.format)
+    let ticks: Vec<AxisTick> = []
+    let widest: f32 = 0.0
+    for i in 0..std.num.min(marks.len(), labels.len()) {
+        let label = cx.shape(labels[i], .Label, .None)
+        widest = widest.max(label.width)
+        ticks.push(AxisTick { at: marks[i], label })
+    }
+    // Where not all labels fit, only some are written, if possible with the last among them.
+    let every: u64 = 1
+    let n = ticks.len()
+    if n >= 2 {
+        let pitch = (ticks[1].at.to_f64() - ticks[0].at.to_f64()).to_f32() * axis_scale(a)
+        let found: Option<u64> = .None
+        for k in 1..n { if found is .None && pitch * k.to_f32() >= widest + st.value_gap && (n - 1) % k == 0 { found = .Some(k) } }
+        for k in 1..n { if found is .None && pitch * k.to_f32() >= widest + st.value_gap { found = .Some(k) } }
+        every = found ?? n
+    }
+    AxisTicks { top, height: st.axis_height, ticks, every }
+}
+
+/// Whether two layouts are of the same rows in the same room, so that what was chosen for one holds for the next.
+priv fn Layout.is_like(l: Layout, given: Given, room: widget.core.BodyGiven) -> bool {
+    l.body == room.rect && l.is_expanded == given.is_expanded && l.sort == given.sort && l.is_legend_open == given.is_legend_open && l.list.is_same_but_scroll(room.list) && l.spec == given.now.spec
+}
+
+/// Lays the body out. `earlier`: the last layout, as long as it counts.
+pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let bars = given.now
+    let spec = bars.spec
+    let form = spec.form
+    let body = room.rect
+    let before = Before {}
+    let was_short: Option<bool> = .None
+    let is_like = false
+    let old = Old {}
+    if earlier is .Some(last) {
+        before = before_of(last, given)
+        is_like = last.is_like(given, room)
+        if is_like { was_short = .Some(last.g.short) }
+        old.is_steady = last.is_expanded == given.is_expanded && is_drawn_alike(last.spec, spec)
+        old = seen_beside(old, last.rows, bars.rows)
+        if given.next is .Some(next) { if last.next_spec is .Some(was) {
+            old.is_next_steady = is_drawn_alike(was, next.spec)
+            old.next = widget.family.compared(last.next_rows, next.rows)
+        } } else { old.is_next_steady = last.next_spec is .None }
+    }
+    let held = held_layout(move earlier)
+    let pad = st.pad_x + st.pad_x
+    let h = body.height()
+    let drawn = listed_rows(bars.rows, spec.top, spec.followed)
+    let is_keyed_race = form is .Race && !spec.parts.is_empty() && spec.unsplit is .None && !spec.own_parts
+    let is_parts = form.is_shares() && !spec.own_parts || is_keyed_race
+    let is_keyed = is_parts || form is .StackedPair || !spec.pair_legend.is_empty()
+    let legend_at: widget.core.LegendAt = if is_keyed { if spec.legend is .Side && !widget.core.is_wide(body, cx) { .Top } else { spec.legend } } else { .Top }
+    let is_side = is_keyed && legend_at is .Side
+    let is_on_top = is_keyed && !(legend_at is .Bottom)
+    let side_gap = cx.styles.legend.entry_gap + if spec.drill is .Some(_) { cx.drill_cue_width() } else { 0.0 }
+    // Colours and small parts follow from the rows only where there are more parts than entries.
+    let is_dealt = old.is_steady && (old.now.all_same || old.paints && spec.parts.len() <= PARTS_SHOWN + 1)
+    let deal = if is_dealt { std.mem.replace(mut held[0].deal, blank_deal(cx.tokens)) } else { deal_of(bars, drawn, is_parts, cx.tokens, .Role(st.other_part_mark)) }
+    let entries = legend_entries(given, deal, drawn, is_parts, cx)
+    let side_w: f32 = if is_side { widget.core.legend_side_width(entries, cx) } else { 0.0 }
+    let plot_body = if is_side { body.with_x(body.x0, (body.x1 - side_w - side_gap).max(body.x0)) } else { body }
+    let plot_w = plot_body.width() + if is_side { 0.0 } else { pad }
+    let plot = (plot_body, plot_w)
+    let opens = [opens_something(given, i) for i in 0..bars.rows.len()]
+    let is_measured = old.is_steady && old.now.all_same && (is_like || !held[0].g.short) && held[0].plot == plot && (is_dealt || held[0].deal == deal) && opens == held[0].opens
+    let geos: Vec<HeldGeo> = []
+    let g = columns_for(given, deal, drawn, opens, plot, was_short, held, is_measured, old, mut geos, cx)
+
+    let headed = is_headed(spec)
+    let has_caption = !headed && spec.caption is .Some(_)
+    let caption: Option<CaptionLines> = if has_caption { .Some(caption_lines(spec, plot_body.width(), cx)) } else { .None }
+    let caption_h: f32 = if headed { st.head_height } else if caption is .Some(own) { st.caption_height * own.count() } else { 0.0 }
+    let note: Option<str> = if !g.share_detail && (is_keyed_race || is_parts && form is .Shares) && body.width() + pad >= st.readout_narrow_below { spec.readout_header } else { .None }
+    let band_w = g.right - g.left
+    let lines = widget.core.legend_lines(if is_side { .Side } else { .Top }, if is_side { h - st.pad_top - st.pad_bottom } else { h }, cx)
+    entries = widget.core.legend_fold(entries, if is_side { side_w } else { band_w }, widget.core.Fold { lines, open: given.is_legend_open }, .None, if is_side { .None } else { note }, legend_at, cx)
+    let band: Vec<widget.core.LegendEntry> = if is_side { [] } else { entries }
+    let legend_h: f32 = if band.is_empty() && note is .None || !is_keyed { 0.0 } else { widget.core.legend_height(band, band_w, h, note, cx) }
+    let (_, rows_h) = heights_of(given, g, drawn, st.row_height, cx)
+    let unit: Option<str> = .None
+    if form is .Race { if spec.unit is .Some(own) { if !foot_says(room.foot, own) { unit = spec.unit.clone() } } }
+    let axis_full = st.axis_height + if unit is .Some(_) { cx.letters(.Label).line_height.ceil() } else { 0.0 }
+    let room_beside = h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_full
+    let wants_axis = match spec.axis { .On => true, .Off => false, .Auto => form is .Race && (!is_keyed_race || rows_h <= room_beside) }
+    let has_axis = wants_axis && body.width() + pad >= st.axis_min_width && (rows_h <= room_beside || room_beside >= st.row_height * st.axis_min_rows_count.to_f32())
+    let axis_h: f32 = if has_axis { axis_full } else { 0.0 }
+    for warning in spec.warnings { value.missing.met_here(warning, .None, .Some(bars.hour)) }
+    let caption_top = body.y0 + st.pad_top
+    let legend_top = caption_top + caption_h
+    let rows_top = legend_top + if is_on_top { legend_h } else { 0.0 }
+    let rows_bottom = (body.y1 - st.pad_bottom - axis_h - if is_on_top { 0.0 } else { legend_h }).max(rows_top + 1.0)
+    let viewport = rows_bottom - rows_top
+
+    // Where there is room rows stand further apart, and more of them are shown than were asked for. Where there is not, fewer.
+    let has_sections = false
+    for i in drawn { if bars.rows[i].is_section { has_sections = true } }
+    let row_h = st.row_height
+    if form is .Race && (spec.ranks || given.is_expanded && has_sections) && spec.top is .None && !drawn.is_empty() {
+        let spare = (viewport - rows_h).max(0.0)
+        row_h = (st.row_height + (spare / drawn.len().to_f32()).floor()).min(cx.styles.table.row_height.comfortable).max(st.row_height)
+    }
+    let contenders = all_data_count(bars.rows)
+    let topped = data_count(bars.rows, drawn)
+    let grown: Option<u32> = .None
+    if spec.top is .Some(top) { if topped < contenders && widget.core.is_page(cx.styles.frame, body.width(), body.height()) {
+        let spare = ((viewport - rows_h) / row_h).floor()
+        if spare >= 1.0 { grown = .Some(std.num.min(top.saturating_add(spare.to_u32()), std.num.min(contenders, std.u32.MAX.to_u64()).to_u32())) }
+    } }
+    let ranked_top = spec.top
+    if ranked_top is .None { if spec.counted is .Some(own) { ranked_top = .Some(own.0) } }
+    if ranked_top is .Some(top) { if grown is .None && !fits_whole(given, g, drawn, row_h, viewport, cx) {
+        let n = top
+        let found = false
+        while n > 1 && !found {
+            n -= 1
+            found = fits_whole(given, g, listed_rows(bars.rows, .Some(n), spec.followed), row_h, viewport, cx)
+        }
+        grown = .Some(if found { n } else { 1 })
+    } }
+    if grown is .Some(n) {
+        drawn = listed_rows(bars.rows, .Some(n), spec.followed)
+        g = columns_for(given, deal, drawn, opens, plot, was_short, held, is_measured, old, mut geos, cx)
+    }
+    let bar_h = match form { .Net => st.net_bar_height, .Paired => st.paired_bar_height, .Shares => st.share_bar_height, .Stacked => st.stacked_bar_height, .StackedPair => st.stacked_pair_bar_height, .Race | .Split => st.bar_height }
+
+    let tops: Vec<(f32, f32)> = []
+    let y: f32 = 0.0
+    let (heights, _) = heights_of(given, g, drawn, row_h, cx)
+    for own in heights {
+        tops.push((y, own))
+        y += own
+    }
+    let tall = rows_top - body.y0 + rows_h + st.pad_bottom + axis_h + if is_on_top { 0.0 } else { legend_h }
+    let stacked = widget.core.stack_rows(tops, y, viewport, cx.styles.frame.row_tighten)
+    tops = stacked.rows
+    let starts = [own.0 for own in tops]
+    let track = widget.core.Track.of(starts, stacked.extent, viewport)
+    let scroll = track.held(room.list.scroll.at())
+    let window = track.window(scroll)
+
+    let is_still = data_count(bars.rows, drawn) < contenders
+    let every: Option<f32> = if topped < contenders { .Some(tall + (contenders - topped).to_f32() * st.row_height) } else { .None }
+    if !is_still { tall = tall - rows_h + y }
+    let natural = natural_size(form, given.is_expanded, g, body, tall, cx)
+    natural.grows = is_still
+    natural.every = every
+
+    let axes = lay_axes(given, g, drawn, has_axis, cx)
+    let rows_end = rows_top + window.min(viewport)
+    let ticks: Option<AxisTicks> = .None
+    if has_axis && form is .Race {
+        if old.is_steady && held[0].axes.len() == 1 { if held[0].axes[0].target == axes[0].target && is_placed_alike(held[0].axes[0], axes[0]) { ticks = std.mem.replace(mut held[0].ticks, .None) } }
+        if ticks is .None { ticks = .Some(lay_ticks(spec, axes[0], rows_end, cx)) }
+        if ticks is .Some(own) { if own.top != rows_end { ticks = .Some(AxisTicks { top: rows_end, height: own.height, ticks: own.ticks.clone(), every: own.every }) } }
+    }
+    let axis_unit: Option<(f32, draw.text.Line)> = .None
+    if ticks is .Some(_) { if unit is .Some(words) {
+        let line = cx.fit_whole(words, .Label, (g.plot_right - g.plot_left).max(0.0))
+        axis_unit = .Some(((draw.marks.midpoint(g.plot_left, g.plot_right) - draw.marks.midpoint(line.width, 0.0)).max(g.plot_left).round(), line))
+    } }
+    let band_rect = draw.marks.Rect.of(g.left, legend_top, g.right, legend_top + legend_h)
+    let legend: Option<draw.marks.Rect> = match legend_at {
+        .Side => if is_keyed && !entries.is_empty() { .Some(draw.marks.Rect.of((g.right + side_gap).min(body.x1), rows_top, body.x1, rows_bottom)) } else { .None }
+        .Top => if legend_h > 0.0 { .Some(band_rect) } else { .None }
+        .Bottom => if legend_h > 0.0 { .Some(band_rect.with_y(rows_end + axis_h, rows_end + axis_h + legend_h)) } else { .None }
+    }
+    let head_rect: Option<draw.marks.Rect> = if headed { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }
+    let heads: Vec<HeadPlace> = if head_rect is .Some(rect) { lay_heads(given, rect, g, cx) } else { [] }
+
+    let made = draw.marks.Stamp.of((given.stamp.bits, body, room.list.hover, room.list.focus))
+    let is_dealt_alike = is_dealt || !held.is_empty() && held[0].deal == deal
+    if !held.is_empty() {
+        let is_same = is_like && held[0].g == g && held[0].axes == axes && held[0].row_h == row_h && held[0].bar_h == bar_h && (is_dealt_alike || held[0].deal.parts == deal.parts && held[0].deal.other == deal.other)
+        made = if is_same { held[0].made } else { draw.marks.Stamp.of((held[0].made.bits, made.bits)) }
+    }
+    let is_later_dealt = is_dealt_alike && old.is_steady && old.is_next_steady
+    let later_deal = if is_later_dealt { std.mem.replace(mut held[0].later_deal, blank_deal(cx.tokens)) } else if given.next is .Some(next) { deal_mapped(deal, spec, next.spec) } else { deal.clone() }
+    let next_spec: Option<Spec> = .None
+    if given.next is .Some(next) {
+        let was: Option<Spec> = .None
+        if !held.is_empty() { was = std.mem.replace(mut held[0].next_spec, .None) }
+        next_spec = .Some(if was is .Some(_) && old.is_next_steady { renewed_spec(was ?? next.spec.clone(), next.spec, true) } else { next.spec.clone() })
+    }
+    let l = Layout {
+        stamp: given.stamp, spec: if held.is_empty() { spec.clone() } else { renewed_spec(std.mem.replace(mut held[0].spec, Spec { form }), spec, old.is_steady) }, drill: spec.drill.clone(), sort: given.sort, is_legend_open: given.is_legend_open, is_expanded: given.is_expanded, list: room.list.clone(), body, deal, g, tops, starts, order: sorted_rows(given, drawn), drawn, grown
+        rows_top, viewport, window, extent: stacked.extent, scroll, axes, ticks, axis_unit
+        caption: if has_caption { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }, caption_lines: caption, legend, entries, legend_at, legend_note: if is_side && legend_h > 0.0 { .Some(band_rect) } else { .None }, heads, head_rect, visible: [], row_h, bar_h, made
+        rows: [], next_rows: [], next_spec, later_deal, geos, plot, opens
+    }
+    let is_kept = is_later_dealt && before.into is .None && before.out_of is .None && held[0].g == l.g && held[0].bar_h == bar_h && held[0].body == body && are_placed_alike(held[0].axes, l.axes)
+    l.visible = place_visible(l, given, before, mut held, old, is_kept, cx)
+    if held.is_empty() {
+        l.rows = bars.rows.clone()
+        if given.next is .Some(next) { l.next_rows = next.rows.clone() }
+    } else {
+        l.rows = widget.family.renewed(std.mem.replace(mut held[0].rows, []), bars.rows, old.now)
+        if given.next is .Some(next) { l.next_rows = widget.family.renewed(std.mem.replace(mut held[0].next_rows, []), next.rows, old.next) }
+    }
+    let settled = room.list.settled(Rows { given, laid: l })
+    let laid = widget.core.BodyLaid {
+        natural: .Some(natural), list: .Some(settled), stops: [stop.1 for stop in layout_legend_stops(l, cx)], is_empty: l.visible.is_empty() && (spec.hidden.is_empty() || legend is .None)
+        view: widget.core.DrawnView { shown: l.grown }, foot: if l.grown is .Some(_) || l.axis_unit is .Some(_) { .Some(bars.foot(l.grown, l.axis_unit is .Some(_))) } else { .None }
+    }
+    (laid, l)
+}
+/// Whether these rows can be seen without scrolling, a little closer together if need be.
+priv fn fits_whole(given: Given, g: Geo, rows: [u64], row_h: f32, viewport: f32, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
+    let (_, sum) = heights_of(given, g, rows, row_h, cx)
+    sum <= viewport + rows.len().to_f32() * cx.styles.frame.row_tighten
+}
+priv fn natural_size(form: Form, is_expanded: bool, g: Geo, body: draw.marks.Rect, tall: f32, cx: widget.core.Cx) -> widget.core.Natural {
+    let end = match form {
+        .Paired => if g.show_readout { g.readout_x + g.readout_w } else { g.pair_x + g.gutter_right }
+        .Net => if g.show_pair { g.pair_x + g.pair_w } else { g.readout_x + g.readout_w }
+        _ => g.right
+    }
+    if fills(form, is_expanded) || form is .Split | .Shares && end + cx.styles.frame.fit_slack >= g.right { return widget.core.Natural { height: .Some(tall) } }
+    let width = if form is .Split | .Shares { end + (body.x1 - g.right) - body.x0 } else { (g.plot_left - body.x0 + cx.styles.bars.track_max_width + (end - g.plot_right) + (body.x1 - g.right) - g.held).ceil() }
+    widget.core.Natural { width: .Some(width), height: .Some(tall) }
+}
+/// The rows that are seen. The followed one stays in sight at the edge while the others scroll.
+priv fn place_visible(l: Layout, given: Given, before: Before, mut held: Vec<Layout>, old: Old, is_kept: bool, cx: widget.core.Cx) -> Vec<Placed> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let rows = given.now.rows.view_of()
+    let shown = l.tops.len()
+    let first: u64 = 0
+    while first < shown && l.tops[first].0 + l.tops[first].1 <= l.scroll { first += 1 }
+    let end = first
+    while end < shown && l.tops[end].0 < l.scroll + l.window { end += 1 }
+    let hovered: Option<u64> = if l.list.hover is .Some(key) { row_with(l, given, held, key) } else { .None }
+    let focused_row: Option<u64> = .None
+    if l.list.keyboard { if l.list.focus is .Some(key) { focused_row = row_with(l, given, held, key) } }
+    let focused: Option<u64> = if focused_row is .Some(row) { layout_slot_of(l, row) } else { .None }
+    let stuck: Option<(u64, u64, f32)> = .None
+    if given.now.spec.followed is .Some(key) { if given.now.position(key) is .Some(row) { if !rows[row].is_section { if layout_slot_of(l, row) is .Some(slot) {
+        if widget.core.held_in_sight(slot, l.tops[slot].1, (first, end), l.scroll, l.window, { i => l.tops[i] }) is .Some(own) { if focused != .Some(own.0) { stuck = .Some((own.0, slot, own.1)) } }
+    } } } }
+    let c = RowCx { given, deal: l.deal, later: l.later_deal, g: l.g, axes: l.axes, before, bar_h: l.bar_h, body: l.body }
+    let out: Vec<Placed> = []
+    let from: u64 = 0
+    for i in first..end {
+        let (slot, top) = (i, l.tops[i].0)
+        let is_held = false
+        if stuck is .Some(own) { if own.0 == i { slot = own.1; top = own.2; is_held = true } }
+        let height = l.tops[slot].1
+        let at = if slot < l.order.len() { l.order[slot] } else { slot }
+        let n = l.drawn[at]
+        let state = RowState { height, is_last: slot + 1 == shown, opens: l.opens[n], is_tied: is_tied(rows, n), is_hovered: hovered == .Some(n), is_focused: focused_row == .Some(n) }
+        let later: Option<u64> = if given.next is .Some(next) { bars_row_of(next, n, rows[n].key) } else { .None }
+        let left = Remains {}
+        let found: Option<u64> = if n < old.now.at.len() { placed_before(held, old.now.at[n], from) } else { .None }
+        let whole: Option<Placed> = .None
+        if found is .Some(k) {
+            from = k + 1
+            let was = std.mem.replace(mut held[0].visible[k], no_row())
+            let is_later_same = if later is .Some(j) { was.later is .Some(_) && old.next.is_same[j] && was.later == .Some(old.next.at[j]) } else { was.later is .None }
+            if is_kept && old.now.is_same[n] && was.state == state && is_later_same && !was.is_moving { whole = .Some(was) } else {
+                let has_head = old.is_steady && was.state == state && held[0].g == l.g && held[0].body == l.body && is_headed_alike(held[0].rows[old.now.at[n]], rows[n])
+                left = Remains { tint: was.tint, keys: .Some(was.keys.clone()), has_head, head: std.mem.replace(mut was.head, RowHead {}) }
+            }
+        }
+        let placed = whole ?? place_row(c, n, state, move left, cx)
+        placed.index = n
+        placed.later = later
+        placed.slot = slot
+        placed.top = top
+        placed.gap = .None
+        placed.is_held = is_held
+        if is_held && slot != i { placed.gap = .Some(widget.core.rank_line((l.g.left, l.g.right), height, slot < i, cx)) } else if l.order.is_empty() && at > 0 { if l.drawn[at] > l.drawn[at - 1] + 1 { placed.gap = .Some(widget.core.rank_line((l.g.left, l.g.right), height, false, cx)) } }
+        out.push(placed)
+    }
+    out
+}
+
+/// Which of the rows that were seen this one was, most likely from `hint` on.
+priv fn placed_before(held: [Layout], row: u64, hint: u64) -> Option<u64> {
+    if row == widget.family.NOWHERE { return .None }
+    let all = held[0].visible.view_of()
+    for k in hint..all.len() { if all[k].index == row { return .Some(k) } }
+    for k in 0..std.num.min(hint, all.len()) { if all[k].index == row { return .Some(k) } }
+    .None
+}
+/// The listed row that this place belongs to.
+priv fn row_with(l: Layout, given: Given, held: [Layout], key: draw.marks.Key) -> Option<u64> {
+    if !held.is_empty() { for p in held[0].visible { for own in p.areas { if own.key == key {
+        if given.now.position(p.key) is .Some(i) { if !given.now.rows[i].is_section && l.drawn.contains(i) && row_target(given, given.now.rows[i], key) is .Some(_) { return .Some(i) } }
+    } } } }
+    for i in l.drawn { let row = given.now.rows[i]; if !row.is_section && row_target(given, row, key) is .Some(_) { return .Some(i) } }
+    .None
+}
+
+/// The last layout, to take things out of it, if there is one.
+priv fn held_layout(move earlier: Option<Layout>) -> Vec<Layout> {
+    let out: Vec<Layout> = []
+    let .Some(own) = earlier else { return out }
+    out.push(own)
+    out
+}
+/// Whether a figure has the same place on both.
+priv fn is_placed_alike(a: AxisPlace, b: AxisPlace) -> bool { a.origin == b.origin && a.sign == b.sign && axis_scale(a) == axis_scale(b) }
+priv fn are_placed_alike(a: [AxisPlace], b: [AxisPlace]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !is_placed_alike(a[i], b[i]) { return false } }
+    true
+}
+/// The columns for these rows, those of the last layout if nothing in them changed. `geos` gets what is worth keeping.
+priv fn columns_for(given: Given, deal: Deal, rows: [u64], opens: [bool], plot: (draw.marks.Rect, f32), was_short: Option<bool>, held: [Layout], is_measured: bool, old: Old, mut geos: Vec<HeldGeo>, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let measured: Option<NameWidths> = .None
+    if old.is_steady && old.names { for own in held[0].geos { if own.drawn.view_of() == rows {
+        if is_measured {
+            geos.push(HeldGeo { drawn: rows.to_vec(), g: own.g.clone(), names: own.names })
+            return own.g.clone()
+        }
+        measured = .Some(own.names)
+    } } }
+    let is_open = false
+    for i in rows { if opens[i] { is_open = true } }
+    let (g, names) = geo_of(given, deal, rows, is_open, plot.0, plot.1, was_short, measured, cx)
+    geos.push(HeldGeo { drawn: rows.to_vec(), g: g.clone(), names })
+    g
+}
+
+/// In which order the list has its rows, where that is not their own.
+priv fn sorted_rows(given: Given, drawn: [u64]) -> Vec<u64> {
+    let spec = given.now.spec
+    let .Some(sort) = sorted_by(spec, given.sort) else { return [] }
+    if spec.order == .Some(sort.0) && sort.1 is .Descending { return [] }
+    let rows = given.now.rows.view_of()
+    for i in drawn { if rows[i].is_section { return [] } }
+    let missing = unrecorded()
+    let names = [game.text.lower("${plain_name(rows[i].name)}") for i in drawn]
+    let order = [k for k in 0..drawn.len()]
+    match sort.0 {
+        .Name => order.sort_by({ a, b =>
+            let by = std.Ord.cmp(names[a], names[b])
+            if by is .Equal { std.Ord.cmp(rows[drawn[a]].key, rows[drawn[b]].key) } else if sort.1 is .Descending { by.reverse() } else { by }
+        })
+        .Left | .Right => {
+            let is_left = sort.0 is .Left
+            let figures = [known_or(if is_left { rows[i].left.clone() } else { rows[i].right.clone() }, missing) for i in drawn]
+            order.sort_by({ a, b => value.compare_rows(figures[a], names[a], rows[drawn[a]].key, figures[b], names[b], rows[drawn[b]].key, sort.1) })
+        }
+        .Ratio => {
+            let ratios = [Quotient.of(known_or(rows[i].left.clone(), missing), known_or(rows[i].right.clone(), missing)) for i in drawn]
+            order.sort_by({ a, b =>
+                let by = ratios[a].compare(ratios[b], sort.1)
+                if !(by is .Equal) { by } else { let named = std.Ord.cmp(names[a], names[b]); if named is .Equal { std.Ord.cmp(rows[drawn[a]].key, rows[drawn[b]].key) } else { named } }
+            })
+        }
+    }
+    order
+}
+priv fn known_or(figure: Option<value.Value<value.number.Fixed>>, missing: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { if figure is .Some(own) { own.clone() } else { missing.clone() } }
+
+/// The heads as they are placed one after the other.
+@derive(Copy)
+priv struct HeadRow { rect: draw.marks.Rect, sort: Option<(Head, value.Direction)>, has_cues: bool, short: bool }
+priv fn HeadRow.arrow(own: HeadRow, head: Option<Head>) -> Option<value.Direction> { if own.sort is .Some(sort) { if head == .Some(sort.0) { return .Some(sort.1) } }; .None }
+priv fn HeadRow.arrow_width(own: HeadRow, head: Option<Head>, cx: widget.core.Cx) -> f32 { if own.arrow(head) is .Some(_) { cx.styles.table.sort_arrow_width } else { 0.0 } }
+priv fn HeadRow.swatch(own: HeadRow, cx: widget.core.Cx) -> f32 { (if own.short { cx.styles.bars.swatch_short } else { cx.styles.bars.swatch }).min(own.rect.height()) }
+/// How wide a head is with this label.
+priv fn HeadRow.width(own: HeadRow, head: Option<Head>, label: str, swatch: bool, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    own.arrow_width(head, cx) + if swatch { own.swatch(cx) + cx.styles.bars.swatch_gap } else { 0.0 } + cx.width(label, cx.styles.bars.head_font)
+}
+/// Places a head in its span. `at_end`: it ends there. `paint`: of its swatch, which comes first when `at_end`.
+priv fn HeadRow.place(own: HeadRow, head: Option<Head>, label: Option<str>, name: str, span: (f32, f32), at_end: bool, paint: Option<widget.core.Paint>, cx: widget.core.Cx) -> HeadPlace needs { draw.text.Measure, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let arrow_w = cx.styles.table.sort_arrow_width
+    let room = (span.1 - span.0).max(0.0)
+    let size = own.swatch(cx)
+    let swatch_w: f32 = if paint is .Some(_) { size + st.swatch_gap } else { 0.0 }
+    let line: Option<draw.text.Line> = if label is .Some(words) { .Some(cx.shape(words, st.head_font, .Some((room - (own.arrow_width(head, cx) + swatch_w)).max(0.0)))) } else { .None }
+    let width = width_of(line)
+    let block = own.arrow_width(head, cx) + swatch_w - own.arrow_width(head, cx) + width
+    let arrow = own.arrow(head)
+    let cue: Option<value.Direction> = .None
+    if head is .Some(which) { if own.has_cues && arrow is .None && line is .Some(text) { if !text.glyphs.is_empty() && room - block >= arrow_w { cue = .Some(first_direction(which)) } } }
+    let x = if at_end { span.1 - block } else { span.0 }
+    let half = draw.marks.midpoint(arrow_w, 0.0)
+    let at = (if at_end { x - half } else { x + block + half }).round()
+    let middle = draw.marks.midpoint(own.rect.y0, own.rect.y1)
+    let swatch: Option<(draw.marks.Rect, draw.marks.Rgba)> = .None
+    let text_x = x
+    if paint is .Some(held) {
+        let from = if at_end { x } else { x + width + st.swatch_gap }
+        swatch = .Some((draw.marks.Rect.from_size(from.round(), (middle - draw.marks.midpoint(size, 0.0)).round(), size, size), held.colour(cx.tokens)))
+        if at_end { text_x = x + (size + st.swatch_gap) }
+    }
+    let is_sorted = head is .Some(_) && arrow is .Some(_)
+    HeadPlace {
+        head, label: line, x: text_x.round(), swatch, arrow: if arrow is .Some(d) { .Some((at, d)) } else { .None }, cue: if cue is .Some(d) { .Some((at, d)) } else { .None }
+        ink: cx.ink(if is_sorted { st.sorted_head_ink } else { st.head_ink }), rect: draw.marks.Rect.of(span.0, own.rect.y0, span.1, own.rect.y1), name: name.clone(), is_whole: label == .Some(name.clone())
+    }
+}
+priv fn lay_heads(given: Given, rect: draw.marks.Rect, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let spec = given.now.spec
+    let band = rect.with_y((rect.y1 - st.head_height).max(rect.y0), rect.y1)
+    let row = HeadRow { rect: band, sort: sorted_by(spec, given.sort), has_cues: spec.form is .Paired && !g.short, short: g.short }
+    let out: Vec<HeadPlace> = if spec.form is .Paired { lay_paired_heads(spec, row, g, cx) } else { lay_net_heads(spec, row, g, cx) }
+    for own in mut out { own.rect = own.rect.with_y(rect.y0, own.rect.y1) }
+    out
+}
+priv fn lay_paired_heads(spec: Spec, row: HeadRow, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
+    let name = spec.name_header ?? ""
+    let is_named = !g.short && !name.is_empty()
+    let gap = draw.marks.midpoint(cx.styles.legend.entry_gap, 0.0)
+    let left_span = (g.plot_left - g.gap - g.gutter_left, g.centre - gap)
+    let right_span = (g.centre + gap, g.pair_x + g.gutter_right)
+    let widest_left = if is_named { left_span } else { (g.name_x, left_span.1) }
+    let tiers = paired_heads(spec.sides.0, spec.sides.1)
+    // Both heads in the same words, with their swatches if possible; else each as well as it fits.
+    let (left, right): (Option<str>, Option<str>) = (.None, .None)
+    let (left_swatch, right_swatch) = (true, true)
+    let is_found = false
+    for tier in tiers {
+        for swatch in [true, false] {
+            if is_found { continue }
+            if row.width(.Some(.Left), tier.0, swatch, cx) <= widest_left.1 - widest_left.0 && row.width(.Some(.Right), tier.1, swatch, cx) <= right_span.1 - right_span.0 {
+                is_found = true
+                left = .Some(tier.0.clone())
+                right = .Some(tier.1.clone())
+                left_swatch = swatch
+                right_swatch = swatch
+            }
+        }
+    }
+    if !is_found {
+        for swatch in [true, false] {
+            for tier in tiers {
+                if left is .None && row.width(.Some(.Left), tier.0, swatch, cx) <= widest_left.1 - widest_left.0 { left = .Some(tier.0.clone()); left_swatch = swatch }
+                if right is .None && row.width(.Some(.Right), tier.1, swatch, cx) <= right_span.1 - right_span.0 { right = .Some(tier.1.clone()); right_swatch = swatch }
+            }
+        }
+    }
+    if !is_named { if left is .Some(words) { left_span.0 = left_span.0.min(left_span.1 - row.width(.Some(.Left), words, left_swatch, cx)).floor() } }
+    let out: Vec<HeadPlace> = []
+    let named: Option<str> = if is_named { .Some(name.clone()) } else { .None }
+    out.push(row.place(.Some(.Name), named, name, (g.name_x, (g.name_x + g.name_w).min(left_span.0).max(g.name_x)), false, .None, cx))
+    out.push(row.place(.Some(.Left), left, spec.sides.0, left_span, true, if left_swatch { .Some(SIDE_LEFT) } else { .None }, cx))
+    out.push(row.place(.Some(.Right), right, spec.sides.1, right_span, false, if right_swatch { .Some(SIDE_RIGHT) } else { .None }, cx))
+    if g.show_readout {
+        let whole = ratio_name(spec.sides.0, spec.sides.1)
+        let room = g.readout_w - cx.styles.table.sort_arrow_width
+        let said: Option<str> = if cx.width(whole, cx.styles.bars.head_font) <= room { .Some(whole.clone()) } else if cx.width(RATIO, cx.styles.bars.head_font) <= room { .Some(RATIO.clone()) } else { .None }
+        out.push(row.place(.Some(.Ratio), said, whole, (g.readout_x, g.readout_x + g.readout_w), false, .None, cx))
+    }
+    out
+}
+priv fn lay_net_heads(spec: Spec, row: HeadRow, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let name = spec.name_header ?? ""
+    let out: Vec<HeadPlace> = []
+    let from_x = g.name_x - g.media_w - if g.media_w > 0.0 { st.flag_gap } else { 0.0 }
+    let named: Option<str> = if name.is_empty() { .None } else { .Some(name.clone()) }
+    out.push(row.place(.None, named, name, (from_x, g.name_x + g.name_w), false, .None, cx))
+    if spec.bar_header is .Some(heads) {
+        let after = if out[0].label is .Some(line) { out[0].x + line.width + st.name_gap } else { g.plot_left }
+        let (from, to) = (after.min(g.plot_left), (g.readout_x - st.name_gap).max(g.plot_right))
+        let said: Option<str> = .None
+        if !g.short && cx.width(heads.0, st.head_font) <= to - from { said = .Some(heads.0.clone()) } else if cx.width(heads.1, st.head_font) <= to - from { said = .Some(heads.1.clone()) }
+        let line = if said is .Some(words) { cx.shape(words, st.head_font, .None) } else { cx.shape("", st.head_font, .Some(0.0)) }
+        let x = g.plot_left.min(to - line.width).max(from).round()
+        out.push(HeadPlace { head: .None, label: .Some(line), x, ink: cx.ink(st.head_ink), rect: draw.marks.Rect.of(g.plot_left, row.rect.y0, g.plot_right, row.rect.y1), name: heads.0.clone(), is_whole: said == .Some(heads.0.clone()) })
+    }
+    out.push(row.place(.None, .Some(spec.label.clone()), spec.label, (g.readout_x, g.readout_x + g.readout_w), false, .None, cx))
+    if g.show_pair {
+        let width = draw.marks.midpoint(g.pair_w - st.net_gap, 0.0)
+        out.push(row.place(.None, .Some(spec.sides.0.clone()), spec.sides.0, (g.pair_x, g.pair_x + width), false, .None, cx))
+        out.push(row.place(.None, .Some(spec.sides.1.clone()), spec.sides.1, (g.pair_x + g.pair_w - width, g.pair_x + g.pair_w), false, .None, cx))
+    }
+    out
+}
+/// What the legend says besides its entries: what the figures beside the bars are.
+priv fn layout_note(l: Layout) -> Option<str> { if l.spec.form is .Race | .Shares && l.g.show_readout { l.spec.readout_header } else { .None } }
+priv fn layout_legend_stops(l: Layout, cx: widget.core.Cx) -> Vec<(str, draw.marks.Rect)> needs { draw.text.Measure, draw.icons.Atlas } {
+    let .Some(rect) = l.legend else { return [] }
+    widget.family.entry_stops(l.entries, widget.core.legend_places(l.entries, rect, if l.legend_at is .Side { .None } else { layout_note(l) }, l.legend_at, cx))
+}

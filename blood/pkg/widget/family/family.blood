@@ -1,0 +1,61 @@
+/// What the families of widgets share beyond their frame: what an input asks of the page, what the page knows that a body reads,
+/// and the keys of places in a body.
+namespace widget.family
+
+/// A window with details about one thing. `source`: where it grows from. `hour`: the hour it shows, if not that of the page.
+@derive(Eq)
+pub struct Open { pub window: str, pub subject: str, pub source: Option<draw.marks.Rect> = .None, pub hour: Option<i32> = .None }
+
+/// What a family asks of the page after an input. The page does it: a body changes nothing but itself.
+@derive(Eq)
+pub enum Intent {
+    Action(value.body.Action)
+    /// The menu of the widget.
+    Menu
+    Drill(widget.core.Into)
+    OpenDetail(Open)
+    Copy(str)
+    /// These rows, in this order, for an option of the widget that lists rows.
+    Rows { option: str, keys: Vec<str> }
+    /// Adds the row to a list that another widget keeps, or takes it out.
+    Collect { into: str, option: str, key: str }
+    /// The list of the columns of a table.
+    ChooseColumns
+}
+/// What a hover card says that a click does.
+pub fn click_of(intents: [Intent]) -> Option<widget.core.Click> {
+    for intent in intents {
+        match intent {
+            .Drill(into) => {
+                if into.sibling is .Some(sibling) { if sibling.hour is .None { return .Some(.OverTime) } }
+                return .Some(.Drill)
+            }
+            .OpenDetail(_) => return .Some(.Detail)
+            .ChooseColumns => return .Some(.Columns)
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// What the page knows and a body draws from. `withheld`: windows of details that are not offered here. `collected`: rows that
+/// are on a list of another widget, by `collected_key`.
+@derive(Eq, Default)
+pub struct Around { pub withheld: Vec<str> = [], pub collected: Vec<str> = [] }
+pub fn collected_key(into: str, option: str, key: str) -> str { "$into\u{1f}$option\u{1f}$key" }
+pub fn Around.offers(around: Around, window: str) -> bool { !around.withheld.contains(window) }
+pub fn Around.collects(around: Around, into: str, option: str, key: str) -> bool { around.collected.contains(collected_key(into, option, key)) }
+
+/// A name in words. One that is not recorded is reported under "Name".
+pub fn name_text(name: value.Value<value.Text>) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(name, value.format.Options { about: "Name" }) }
+
+/// Begins the key of a place in a body, the same as the Rust app's: `case` is the number of the kind of place. Feed it what
+/// names the place, then `finish` it.
+pub fn place_digest(case: u64) -> draw.marks.Digest {
+    let digest = draw.marks.Digest.new()
+    digest.text("hit")
+    digest.u64(2)
+    digest.u64(case)
+    digest
+}
+pub fn finish_place(digest: draw.marks.Digest) -> draw.marks.Key { draw.marks.Key { bits: digest.finish() } }
