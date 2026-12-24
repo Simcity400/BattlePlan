@@ -251,7 +251,7 @@ fn App.map_options_for(app: App, role: Option<settings.campaigns.Role>) -> setti
 @derive(Eq)
 pub struct MapWrite { pub status: settings.machine.WriteStatus, pub why: Option<str>, pub unsaved: Vec<settings.choices.Choice> }
 pub fn App.map_write(app: App) -> MapWrite {
-    let why: Option<str> = if app.settings.state() is .Failed { why: reason, .. } { .Some(reason.clone()) } else { .None }
+    let why: Option<str> = if app.settings.why() is .Some(reason) { .Some(reason.to_owned()) } else { .None }
     MapWrite { status: app.settings.status(), why, unsaved: app.settings.value().map.choices.differing(app.settings.disk().map.choices) }
 }
 /// Where the keyboard goes for the map, if it has it.

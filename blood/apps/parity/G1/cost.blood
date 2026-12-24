@@ -72,7 +72,9 @@ priv fn states_of(app: settings.app.App) -> u64 {
 }
 priv fn followed_options(app: settings.app.App) -> u64 {
     let sum: u64 = 0
-    for entry in app.pages().catalogue().views { for option in entry.options { sum += one(option.follows().is_some()) } }
+    // A loop over a field behind two calls would copy the whole list.
+    let catalogue = app.pages().catalogue()
+    for entry in catalogue.views { for option in entry.options { sum += one(option.follows().is_some()) } }
     sum
 }
 priv fn frame(mut app: settings.app.App, at: u64) -> u64 {

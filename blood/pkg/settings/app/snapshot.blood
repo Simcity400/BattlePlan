@@ -136,7 +136,7 @@ pub fn App.awaiting(app: App) -> Vec<Awaited> {
     out
 }
 
-priv fn written<T>(document: settings.machine.Persisted<T>) -> StateAndWhy { StateAndWhy { state: document.kind(), why: if document.state() is .Failed { why, .. } { .Some(why.clone()) } else { .None } } }
+priv fn written<T>(document: settings.machine.Persisted<T>) -> StateAndWhy { StateAndWhy { state: document.kind(), why: if document.why() is .Some(why) { .Some(why.to_owned()) } else { .None } } }
 priv fn owned_path(path: Option<view settings.paths.Path>) -> Option<settings.paths.Path> { if path is .Some(own) { .Some(own.to_owned()) } else { .None } }
 priv fn App.campaign_state(app: App, role: settings.campaigns.Role, slot: settings.campaigns.Slot) -> CampaignState {
     let entry = CampaignState { role, state: slot.kind(), path: owned_path(slot.path()), recording: .None, name: .None, branch: .None, branches: [], why: .None }
@@ -243,10 +243,11 @@ pub fn App.snapshot(app: App) -> Snapshot {
         header_countries.push(state)
     }
     let own = app.settings.value()
+    let document = app.pages.document()
     let popout_why: Option<str> = if app.popout.state() is .Failed { why } { .Some(why.clone()) } else { .None }
     Snapshot {
         location: app.location, shown, campaigns, library: app.library_state(), playback: app.playback_state(), header_countries, page: app.page_state(),
-        pages: [PageEntry { id: page.id.clone(), label: app.pages.label(page), unsaved: app.pages.is_dirty(page.id) } for page in app.pages.document().pages], map: app.map_state(),
+        pages: [PageEntry { id: page.id.clone(), label: app.pages.label(page), unsaved: app.pages.is_dirty(page.id) } for page in document.pages], map: app.map_state(),
         popout: PopOutState { state: app.popout.kind(), why: popout_why, refused: if app.popout.refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }, notices: [notice.clone() for notice in app.notices.shown()],
         settings: SettingsView { folders: folders_view(own.folders), session: folders_view(app.session), appearance: own.appearance.clone(), map: own.map.clone() }, unsaved: app.unsaved().items.to_vec_cloned(),
         writes: Writes { settings: written(app.settings), layouts: written(app.layouts), notes: written(app.notes) }, export: app.export_state(), update: app.update_state(),

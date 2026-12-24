@@ -106,14 +106,20 @@ pub fn restore<T: Document>(move restored: Restored<T>, mut notices: Vec<Notice>
 pub enum WriteStatus { Saved, Saving, Failed }
 /// Where a document stands between the app and the disk.
 @derive(Eq)
-pub enum Save<T> {
-    Saved { value: T }
-    Saving { writing: T, newest: T, token: Token, disk: T }
-    Failed { value: T, disk: T, why: str }
-}
+priv enum Stage { Saved, Saving { token: Token }, Failed { why: str } }
 /// A document whose every change is written, one write at a time, the newest state last.
 @derive(Eq)
-pub struct Persisted<T> { priv state: Save<T>, priv mint: Mint, priv failures: u32 }
+pub struct Persisted<T> {
+    /// The newest state, written or not.
+    priv value: T
+    /// What is on its way to the disk, or came back from there.
+    priv writing: Option<T>
+    /// What the file holds, unless that is the newest state.
+    priv disk: Option<T>
+    priv stage: Stage
+    priv mint: Mint
+    priv failures: u32
+}
 
 @derive(Eq, game.json.Serde)
 pub enum SaveEvent { Retry, Written(Token), NotWritten(Token, str) }
@@ -128,29 +134,18 @@ pub fn SaveEvent.reply(event: SaveEvent) -> Option<Token> {
 @derive(Eq)
 pub struct Write<T> { pub token: Token, pub document: T }
 
-pub fn Persisted.loaded<T>(move value: T) -> Persisted<T> { Persisted { state: .Saved { value: move value }, mint: Mint {}, failures: 0 } }
+pub fn Persisted.loaded<T>(move value: T) -> Persisted<T> { Persisted { value: move value, writing: .None, disk: .None, stage: .Saved, mint: Mint {}, failures: 0 } }
 pub fn Persisted.failures<T>(p: Persisted<T>) -> u32 { p.failures }
-pub fn Persisted.is_retrying<T>(p: Persisted<T>) -> bool { p.failures > 0 && p.state is .Saving { .. } }
-pub fn Persisted.state<T>(p: Persisted<T>) -> view Save<T> { p.state }
+pub fn Persisted.is_retrying<T>(p: Persisted<T>) -> bool { p.failures > 0 && p.stage is .Saving { .. } }
+/// Why it couldn't be written.
+pub fn Persisted.why<T>(p: Persisted<T>) -> Option<view str> from { p } { if p.stage is .Failed { why } { .Some(why) } else { .None } }
 /// The newest state, written or not.
-pub fn Persisted.value<T>(p: Persisted<T>) -> view T from { p } {
-    match p.state {
-        .Saved { value } => value
-        .Failed { value, .. } => value
-        .Saving { newest, .. } => newest
-    }
-}
+pub fn Persisted.value<T>(p: Persisted<T>) -> view T from { p } { p.value }
 /// What the file holds.
-pub fn Persisted.disk<T>(p: Persisted<T>) -> view T from { p } {
-    match p.state {
-        .Saved { value } => value
-        .Saving { disk, .. } => disk
-        .Failed { disk, .. } => disk
-    }
-}
+pub fn Persisted.disk<T>(p: Persisted<T>) -> view T from { p } { if p.disk is .Some(held) { held } else { p.value } }
 pub fn Persisted.status<T>(p: Persisted<T>) -> WriteStatus {
-    match p.state {
-        .Saved { .. } => .Saved
+    match p.stage {
+        .Saved => .Saved
         .Saving { .. } => .Saving
         .Failed { .. } => .Failed
     }
@@ -162,32 +157,43 @@ pub fn Persisted.kind<T>(p: Persisted<T>) -> str {
         .Failed => "failed"
     }
 }
-pub fn Persisted.awaited<T>(p: Persisted<T>) -> Option<Token> { if p.state is .Saving { token, .. } { .Some(token) } else { .None } }
+pub fn Persisted.awaited<T>(p: Persisted<T>) -> Option<Token> { if p.stage is .Saving { token } { .Some(token) } else { .None } }
 
-priv fn Persisted.write<T: std.Clone>(mut p: Persisted<T>, move value: T, move disk: T) -> Vec<Write<T>> {
+/// Writes the newest state.
+priv fn Persisted.write<T: std.Clone>(mut p: Persisted<T>) -> Vec<Write<T>> {
     let token = p.mint.next()
-    p.state = .Saving { writing: value.clone(), newest: value.clone(), token, disk: move disk }
-    [Write { token, document: move value }]
+    p.writing = .Some(p.value.clone())
+    p.stage = .Saving { token }
+    [Write { token, document: p.value.clone() }]
+}
+/// The file holds the newest state.
+priv fn Persisted.rest<T>(mut p: Persisted<T>) {
+    p.writing = .None
+    p.disk = .None
+    p.stage = .Saved
+    p.failures = 0
 }
 /// A write has ended, with a reason if it failed. What changed meanwhile is written next.
 priv fn Persisted.settle<T: std.Eq + std.Clone>(mut p: Persisted<T>, failed: Option<str>) -> Vec<Write<T>> {
-    let .Saving { writing, newest, disk, .. } = p.state.clone() else { return [] }
-    if failed.is_none() { disk = writing.clone() }
+    let is_newest = p.writing is .Some(own) && own == p.value
+    if failed.is_none() {
+        p.disk = move p.writing
+        p.writing = .None
+    }
     p.failures = if failed.is_some() { p.failures.saturating_add(1) } else { 0 }
-    if newest == disk {
-        p.state = .Saved { value: move disk }
-        p.failures = 0
+    if p.disk() == p.value {
+        p.rest()
         return []
     }
-    if writing != newest { return p.write(move newest, move disk) }
-    p.state = if failed is .Some(why) { .Failed { value: move newest, disk: move disk, why: why.clone() } } else { .Saved { value: move newest } }
+    if !is_newest { return p.write() }
+    if failed is .Some(why) { p.stage = .Failed { why: why.clone() } }
     []
 }
 pub fn Persisted.step<T: std.Eq + std.Clone>(mut p: Persisted<T>, event: SaveEvent) -> Vec<Write<T>> fails { Undone } {
     match event {
         .Retry => {
-            let .Failed { value, disk, .. } = p.state.clone() else { fail .NotNow }
-            p.write(move value, move disk)
+            if !(p.stage is .Failed { .. }) { fail .NotNow }
+            p.write()
         }
         .Written(token) => {
             check_awaited(token, p.awaited())?
@@ -202,21 +208,15 @@ pub fn Persisted.step<T: std.Eq + std.Clone>(mut p: Persisted<T>, event: SaveEve
 /// The app has changed the document. One that breaks its rules is not taken.
 pub fn Persisted.change<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, move value: T) -> Vec<Write<T>> fails { Undone } {
     Document.check<T>(value)?
-    let is_failed = p.state is .Failed { .. }
-    if !is_failed && p.value() == value { fail .Unchanged }
-    let disk: T = match p.state {
-        .Saved { value } => value.clone()
-        .Saving { disk, .. } => disk.clone()
-        .Failed { disk, .. } => disk.clone()
-    }
-    if p.state is .Saving { writing, token, .. } {
-        p.state = .Saving { writing: writing.clone(), newest: move value, token, disk: move disk }
+    let is_failed = p.stage is .Failed { .. }
+    if !is_failed && p.value == value { fail .Unchanged }
+    let before = move p.value
+    p.value = move value
+    if p.stage is .Saving { .. } { return [] }
+    if p.disk.is_none() { p.disk = .Some(move before) }
+    if is_failed && p.disk() == p.value {
+        p.rest()
         return []
     }
-    if is_failed && disk == value {
-        p.state = .Saved { value: move value }
-        p.failures = 0
-        return []
-    }
-    p.write(move value, move disk)
+    p.write()
 }

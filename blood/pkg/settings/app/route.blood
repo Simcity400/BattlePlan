@@ -832,7 +832,8 @@ priv fn App.shortcut(mut app: App, action: settings.keys.Action) -> Vec<AppEffec
 /// The map and the pages in a circle.
 priv fn App.turn_page(mut app: App, forward: bool) -> Vec<AppEffect> fails { settings.machine.Undone } {
     if app.location is .Settings(_) { return [] }
-    let ids = [page.id.clone() for page in app.pages.document().pages]
+    let document = app.pages.document()
+    let ids = [page.id.clone() for page in document.pages]
     let shown = app.pages.shown().to_owned()
     let at = ids.find_index({ id => id == shown })
     let here: u64 = if app.location is .Map { 0 } else if at is .Some(i) { i + 1 } else { 0 }

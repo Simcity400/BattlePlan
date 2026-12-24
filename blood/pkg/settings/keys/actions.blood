@@ -129,8 +129,9 @@ pub fn Action.section(action: Action) -> Section {
     if at_of(action) is .Some(at) { return ROWS[at].section }
     if action is .Speed(_) { .Playback } else { .MapModes }
 }
-pub fn Action.scope(action: Action) -> Scope {
-    match action.section() {
+pub fn Action.scope(action: Action) -> Scope { scope_in(action.section(), action) }
+priv fn scope_in(section: Section, action: Action) -> Scope {
+    match section {
         .App => .App
         .Playback => .Playback
         .Map => .Map
@@ -341,12 +342,13 @@ pub fn Keymap.holder(map: Keymap, of: Action, chord: Chord) -> Option<Action> {
 }
 pub fn Keymap.conflicts(map: Keymap) -> Vec<Conflict> {
     let out: Vec<Conflict> = []
-    for i in 0..ROWS.len() {
-        let own = map.bound[i].chords()
-        for j in i + 1..ROWS.len() {
-            let (one, other) = (ROWS[i].action, ROWS[j].action)
-            if !one.scope().meets(other.scope()) { continue }
-            for chord in own { if holds(map.bound[j], chord) { out.push(Conflict { one, other, chord }); break } }
+    // Every pair is looked at whenever the settings change, so nothing is looked up twice.
+    let scopes = [scope_in(row.section, row.action) for row in ROWS]
+    for i in 0..map.bound.len() {
+        let .Keys(own) = map.bound[i] else { continue }
+        for j in i + 1..map.bound.len() {
+            if !scopes[i].meets(scopes[j]) { continue }
+            for chord in own { if holds(map.bound[j], chord) { out.push(Conflict { one: ROWS[i].action, other: ROWS[j].action, chord }); break } }
         }
     }
     out
