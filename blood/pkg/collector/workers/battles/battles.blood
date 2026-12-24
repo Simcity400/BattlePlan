@@ -21,6 +21,7 @@ priv struct Fighter {
     speed: Option<i64>
 }
 /// A division's modifiers lie in `modifiers` from `first` on.
+@derive(Copy)
 priv struct Modified { combat: u64, side: u8, ordinal: u32, division: u64, first: u64, count: u64 }
 
 /// The tables, in the order of `BattleRows.outcomes`.

@@ -155,9 +155,9 @@ test "the amount is read off the game's stack, and a write that says something e
         in_game(game(-2, 78), RECORD, 3, -2)
         assert amounts_of(mut table, WORLD) == [.Some(10), .None, .Some(30)]
         // Nobody can read which record it is.
-        let before = BalanceCounts.now()
+        let before = Counts.now()
         in_game(game(-2, 78), 0x9000, 1, -2)
-        assert BalanceCounts.now().unknown == before.unknown + 1
+        assert Counts.now().unknown == before.unknown + 1
         assert amounts_of(mut table, WORLD) == [.None, .None, .None]
         close()
     }

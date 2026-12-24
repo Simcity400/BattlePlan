@@ -31,6 +31,7 @@ priv const NOBODY: Player = Player { key: -1, actor: 0, country: 0, since: 0 }
 pub struct WorldContext { pub campaign: [u8; 36], pub hour: i32, pub load_signal: i64, pub qpc: u64 }
 
 /// The name of a player and the tag of his country lie in the list of names from `name` on.
+@derive(Copy)
 priv enum What {
     Began { context: WorldContext, paused: bool, speed: i32 }
     Ended
@@ -294,8 +295,8 @@ priv fn Commands.read_players(mut commands: Commands, time: u64) needs { engine.
 }
 priv fn Commands.name(mut commands: Commands, player: Player, text: Option<engine.memory.TextAt>, time: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let tag = engine.air.CommandInputs.country_tag(commands.state, player.country)?
-    let name_length = if text is .Some(text) { text.length } else { 0 }
-    let tag_length = if tag is .Some(tag) { tag.length } else { 0 }
+    let name_length = if text is .Some(name) { name.length } else { 0 }
+    let tag_length = if tag is .Some(country) { country.length } else { 0 }
     let start = commands.names.len()
     // A length that is torn asks for no memory. A name that has no room gets it for the next time.
     let longest: u64 = 0x1_0000
@@ -304,8 +305,8 @@ priv fn Commands.name(mut commands: Commands, player: Player, text: Option<engin
         commands.name_room *= 2
         fail lost("command player allocation failed")
     }
-    if text is .Some(text) { text.push_onto(mut commands.names)? }
-    if tag is .Some(tag) { tag.push_onto(mut commands.names)? }
+    if text is .Some(name) { name.push_onto(mut commands.names)? }
+    if tag is .Some(country) { country.push_onto(mut commands.names)? }
     commands.note(time, .Seen { player, name: start, name_length, tag_length })?
 }
 

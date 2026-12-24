@@ -100,7 +100,7 @@ pub fn close() needs { Balances } { Balances.close() }
 
 /// For `status.json`: writes whose amount was noted, two at once, unreadable ones, those to a row nobody can name, and those to a country that wasn't there when the table was last read.
 @derive(Copy, Eq, std.Json)
-pub struct BalanceCounts { pub stored: u64, pub overlapped: u64, pub refused: u64, pub unknown: u64, pub strange: u64 }
-pub fn BalanceCounts.now() -> BalanceCounts needs { Balances } {
-    BalanceCounts { stored: Balances.count(0), overlapped: Balances.count(1), refused: Balances.count(2), unknown: Balances.count(3), strange: Balances.count(4) }
+pub struct Counts { pub stored: u64, pub overlapped: u64, pub refused: u64, pub unknown: u64, pub strange: u64 }
+pub fn Counts.now() -> Counts needs { Balances } {
+    Counts { stored: Balances.count(0), overlapped: Balances.count(1), refused: Balances.count(2), unknown: Balances.count(3), strange: Balances.count(4) }
 }

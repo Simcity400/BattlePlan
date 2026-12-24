@@ -4,7 +4,7 @@ use collector_metadata::{fixed_layout, roster::{MountLayer, Roster}};
 use engine_native_memory::{Memory, memory::{RecordLayout, RecordSources}};
 use engine_trace::format::Kind;
 
-use replay_data::rows::{TABLE_COUNT, TableId, TableRows, TableSchema, tables};
+use replay_data::rows::{RowCodec, TABLE_COUNT, TableId, TableRows, TableSchema, tables};
 use replay_frame::frame::{TableInput, TableView};
 use std::{error::Error, fmt::Write as _};
 

@@ -63,7 +63,7 @@ pub struct CrewReport { pub threads: u64 = 0, pub width: u64 = 0, pub rounds: u6
 /// 15 as the highest.
 pub fn reader_threads(processors: u32, cores: Option<u32>) -> u32 {
     let allowed = std.num.max(processors.saturating_sub(2), 1)
-    if cores is .Some(cores) { std.num.min(allowed, std.num.max(cores.saturating_sub(1), 4)) } else { allowed }
+    if cores is .Some(known) { std.num.min(allowed, std.num.max(known.saturating_sub(1), 4)) } else { allowed }
 }
 /// How many of them work beside the game, which keeps a core for itself.
 pub fn beside_threads(processors: u32, cores: Option<u32>) -> u32 {
