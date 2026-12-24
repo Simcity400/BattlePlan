@@ -9,7 +9,7 @@ import subprocess
 PAGES = "overview country-overview politics diplomacy economy research army air navy occupation intelligence".split()
 FOLDERS = {"LOCALAPPDATA": "local", "APPDATA": "roaming", "XDG_DATA_HOME": "local", "XDG_CONFIG_HOME": "roaming", "XDG_CACHE_HOME": "cache",
            "BATTLEPLAN_AGENT_DIR": "agent", "BATTLEPLAN_CACHE": "cache", "BATTLEPLAN_FORM_CACHE": "forms", "BATTLEPLAN_CAPTURES": "captures"}
-FIRST, LATER = "60801000", "60850000"
+FIRST, LATER = "60801000", "60820000"
 
 
 def record(app, recording, game, user, scheme, scale, home, tape):

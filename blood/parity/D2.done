@@ -1,0 +1,55 @@
+Unit D2: pkg/draw/marks (what D1 left), pkg/draw/card, pkg/draw/acts, pkg/draw/frame.blood
+commit       ab45a3215d on blood/D2, with t3/rewrite-repo-in-blood-1 at d41bf89e60 merged before it. Behind it only an hour in pages.py, a word
+             in the README and this file changed.
+reference    a865fb45bb on blood/D2-reference: 71e97dd60d with rust/tape.patch and rust/ as crates/card-reference
+compiler     the pin of blood/toolchain/pin.toml; check and tests also with our patched one
+card         NVIDIA GeForce RTX 5090, Windows. No other card and no Linux.
+reader       nobody but the author has read the code
+
+COMPARED (compare.py, commands in README.md; release build)
+vectors: 0 of 40000 vectors differ
+made-up sessions, 6 tapes: 768 pictures, 191,985,248 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 346 lists differ
+calm sessions, 6 tapes: 1,920 pictures, 454,013,440 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 781 lists differ
+the 11 built-in pages, dark at scale 1: 222 pictures, 316,350,000 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 234 lists differ;
+    34.3 percent of the pixels were drawn, 34 pictures needed nothing
+the 11 built-in pages, light at 1.5: 216 pictures, 692,550,000 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 259 lists differ;
+    34.0 percent of the pixels were drawn, 27 pictures needed nothing
+No picture of these tapes was left out. "Lists" are what the card holds of a sheet, read back and compared with the sheet.
+without Rust (--alone 6): 960 random pictures, 17 percent of their pixels drawn, 0 differ from one drawn anew; 13 more checks pass
+last lines:  ALL PASS (made-up sessions, --sessions 48)     ALL PASS (pages, --sessions 0 --app ..)
+D1's comparison again, because its sheets changed here: 0 differ of 1286960, 1 left out as allowed
+
+WRONG VALUES, 16 programs, each compiled with one of them. All 16 were found; 15 were built from cabee25f6f, `turned` from ab45a3215d.
+"Anew": also the picture drawn from nothing differed, so it is found without Rust. Pictures that differ on the tapes new0, calm0, calm1:
+    card    regions of glass grow by 32 pixels, not 64                              85, 195, 67; 17,261 of the vectors
+    card    the blur's step 0.61, not 0.60                                          117, 320, 320; 16,560 of the vectors
+    card    a change right below a line does not reach the glass above              3, 23, 12       anew
+    card    glass that vanished is not told as changed                              0, 5, 0         anew
+    card    a sheet that is gone is not told as changed                             12, 73, 50      anew
+    card    what turns with the time is not told as changed                         4, 37, 24       anew
+    card    a sheet raised above another counts as kept                             0, 7, 0         anew
+    card    clips are looked for at the start of the pool                           92, 230, 253
+    card    the picture of the page's middle keeps no proportions                   15, 120, 40
+    card    the border of a picture repeats the wrong pixel                         99, 155, 134
+    card    the ground's saturation is 1                                            117, 316, 317
+    card    a mark that comes back does not hold its letter or picture              none; found by --alone, "a mark that comes back .."
+    marks   a part ends one mark early                                              128, 320, 305
+    marks   glass is placed by its own slot, not by the one it rides on             5, 9, 41
+    frame   only the first area that somebody else has to draw is given             0, 64, 82       anew
+    frame   a pixel that is touched in part does not count                          119, 320, not played
+    acts    nothing changed here; D1 found one of its own
+The last of `card` was found by no tape. The case that finds it was written because of that.
+
+TESTS
+python tools/blood.py test pkg/draw
+ok listed=0 picked=59 executed=59 passed=59 failed=0 skipped=0 refused=0
+On Boat (Linux) plain, with BLOOD_RT_SCRUB=1, with --guard and with PATCHED=1. 14 of them are new. They link against a stand-in for
+wgpu-native, so none of them draws. check: ok, also with PATCHED=1. lint of both folders: advice, no warning.
+
+NOT REACHED
+- The plan asks for no memory after the first frame of a state. Telling a sheet takes none after its first turns (a test counts it).
+  Drawing takes at least 2 pieces for each picture; they are pkg/wgpu's own, for each pass, and the list that goes to Ring.send.
+- Exports with a stamp from a second renderer, windows themselves, other cards, Linux. Not timed.
+- GroundLook.ambient is reached by a test only, with the numbers of a tape. Every other public function is reached by the comparison.
+
+catch_unwind: scene-render, scene-marks and app-kit/draw_pass.rs have none.

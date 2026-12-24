@@ -26,7 +26,7 @@ RECORDING, GAME and USER are copies: `long8` and the stack `campaign` of the ref
 | `card-reference FIRST COUNT FRAMES`, sessions below 1000 | up to nine sheets and more on five layers, every kind of mark, glass of both kinds with four blurs, letters of six alphabets, clips, rides, waves, nudges, fades, moves, raises, pictures that come, go, grow the pages or have no pixels, ramps, five patterns, ground images, other sizes, solid glass |
 | sessions from 1000 on | the same with one change at a time, so that little is drawn again |
 | each sixth session | drawn as an export is, whole; the others as the window is, with a box of somebody else's in the middle |
-| the app | its eleven built-in pages, shown, scrolled, hovered and stepped by a day; one played for a second; two widgets expanded with their menu open; a jump over five years |
+| the app | its eleven built-in pages, shown, scrolled, hovered and stepped by a day; one played for a second; two widgets expanded with their menu open; a jump over two years |
 | `card-reference vectors` | 20,000 lists of glass boxes with the regions that are copied for them, 20,000 blurs with their weights |
 
 - `parity_d2 --alone SEEDS` needs a card and no Rust: random pictures of sheets, lines and somebody else's fields, each against one drawn from nothing; sheets and pictures that are refused, in Rust's words; marks that come back; a frame in two sends; two windows over one store; a card that is gone.
