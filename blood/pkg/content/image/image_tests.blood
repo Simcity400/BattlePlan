@@ -37,3 +37,36 @@ test "a texture that the card takes as it is shares the file's bytes" {
     assert texture.format == .Bc3 && level.at == 128 && level.bytes == 1024 * 1024 && texture.texels(level).len() == level.bytes
     assert texture.into_base().len() == 1024 * 1024
 }
+
+/// A DDS file of one row of three texels. `kind` is a DX10 format, or 0 for the masks of older files.
+priv fn row_file(kind: u32, bits: u32, texels: [u8]) -> Vec<u8> {
+    let file = Vec.zeroed_u8(if kind == 0 { 128 } else { 148 })
+    file.put_u32_le(0, 0x2053_4444)
+    file.put_u32_le(12, 1)
+    file.put_u32_le(16, 3)
+    file.put_u32_le(80, if kind == 0 { 0x41 } else { 4 })
+    file.put_u32_le(88, bits)
+    if kind == 0 {
+        file.put_u32_le(92, 0x7C00)
+        file.put_u32_le(96, 0x3E0)
+        file.put_u32_le(100, 0x1F)
+    } else {
+        file.put_u32_le(84, 0x3031_5844)
+        file.put_u32_le(128, kind)
+        file.put_u32_le(132, 3)
+        file.put_u32_le(140, 1)
+    }
+    for byte in texels { file.push(byte) }
+    file
+}
+
+test "a row's colours are turned as the card takes them" {
+    let plain = Decode { force_pow2_textures: false }
+    let four = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    assert decode_texture("a.dds", row_file(0, 32, four), plain, .None)?.into_base() == [3u8, 2, 1, 4, 7, 6, 5, 8, 11, 10, 9, 12]
+    assert decode_texture("a.dds", row_file(87, 0, four), plain, .None)?.into_base() == [3u8, 2, 1, 4, 7, 6, 5, 8, 11, 10, 9, 12]
+    assert decode_texture("a.dds", row_file(88, 0, four), plain, .None)?.into_base() == [3u8, 2, 1, 255, 7, 6, 5, 255, 11, 10, 9, 255]
+    assert decode_texture("a.dds", row_file(28, 0, four), plain, .None)?.into_base() == four
+    assert decode_texture("a.dds", row_file(0, 24, four[..9]), plain, .None)?.into_base() == [3u8, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255]
+    assert decode_texture("a.dds", row_file(0, 16, four[..6]), plain, .None)?.into_base() == [1u8, 0x82, 3, 0x84, 5, 0x86]
+}
