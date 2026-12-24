@@ -1,7 +1,7 @@
 unit = "E3"
 folders = ["pkg/engine/world"]
-rust = "world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT OUT"
-blood = "parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT OUT"
+rust = "world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT CHANGED OUT"
+blood = "parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT CHANGED OUT"
 inputs = "Z6's recorded runs of the game; blood/apps/parity/E3/compare.py runs both sides, and says how the Rust side is built"
 
 [[case]]
@@ -15,3 +15,11 @@ what = "what is taken over from one hour to the next, with marks, with none, and
 [[case]]
 kind = "trace"
 what = "all of it again in the memory of the last hour with damaged words: changed, cut to a half, null or unreadable; rows or the words of the refusal"
+
+[[case]]
+kind = "trace"
+what = "with --changed: provinces, states and raids in the last hour with rules that the recorded run does not have, each over two to four hours: what is being built, the largest fort, a category's own levels, groups, shared slots, buildings that rule out others, research, resting targets of raids, provinces that go to another area, a province that finds a holder; the Rust side makes the changes and hands over each changed byte"
+
+[[case]]
+kind = "trace"
+what = "with --changed: every table once more with rows in those that the recorded run leaves empty: harbours, new names of provinces, theatres of the air, of volunteers and of factions, border wars, definitions of provinces and the ways between them, terrain attacks, acclimatization, amounts of resources, a finished transfer"
