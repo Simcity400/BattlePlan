@@ -196,10 +196,15 @@ test "what is painted shows its letters while the texture grows, and is refused 
         for later in [false, true] {
             let painter = Painter.new(letters, 1.0)
             if later { assert letters.next_frame(.Light) }
-            painter.add(letters, EVERYWHERE, .Words(Words { at: draw.marks.Point { x: 0.0, y: 0.0 }, laid: if later { letters.lay(Text.plain("Save", style(), INFINITE), 1.0) } else { old }, ink: WHITE }))
+            let laid = if later { letters.lay(Text.plain("Save", style(), INFINITE), 1.0) } else { old }
+            painter.add(letters, EVERYWHERE, .Words(Words { at: draw.marks.Point { x: 0.0, y: 0.0 }, laid, ink: WHITE }))
             assert ((try (move painter).finish()) is .Err(_)) == later
         }
         assert first_letter(kept, letters) is .None && is_outdated(letters, old)
+        // A text that is gone is not left out without a word.
+        let painter = Painter.new(letters, 1.0)
+        painter.add(letters, EVERYWHERE, .Words(Words { at: draw.marks.Point { x: 0.0, y: 0.0 }, laid: old, ink: WHITE }))
+        assert (try (move painter).finish()) is .Err(_)
     }
 }
 
