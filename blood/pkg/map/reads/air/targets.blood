@@ -2,7 +2,7 @@
 namespace map.reads.air
 
 /// What kind of flight a wing's mission looks like on the map.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 pub enum Category { Transport, Scout, BomberFlight, BaseEquipment, Fighter }
 
 /// The missions, a bit each.

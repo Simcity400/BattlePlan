@@ -687,7 +687,8 @@ priv fn Fold.read_reserved(mut fold: Fold, given: Given) fails { map.hour.Withhe
     }
     let .Some(packet) = reserved.bytes(REVERSE)?.value(row, mut fold.text) else { return }
     place = 0
-    if record.codec.take_byte(packet, mut place)? != 1 { return }
+    // The value itself (`ReservedReverseVisibilityInputs`), read cell by cell: there, then only its second field.
+    if record.codec.take_byte(packet, mut place)? != 1 || record.rows.take_mask(packet, mut place, 2)? != 2 { return }
     let count = record.codec.take_varint_u32(packet, mut place)?.to_u64()
     if count > packet.len() { return }
     let ties: view Ties = given.viewer.ties
@@ -722,8 +723,10 @@ priv fn sees_of(cell: Option<record.tables.domains.presentation.ReverseZeroVisib
     let .Ok(yes) = fights else { return NOBODY_KNOWS }
     if yes { return 0 }
     if in_faction == 1 || (in_faction == NOBODY_KNOWS && !forward) { return in_faction }
-    let (.Some(subject), .Some(target)) = (held.subject, held.target) else { return NOBODY_KNOWS }
-    let bound = try record.derive.visibility.subject_shared(subject, given.viewer.links, .Ok(target))
+    let .Some(subject) = held.subject else { return NOBODY_KNOWS }
+    // Who the other one is matters only where the game keeps a subject for the pair.
+    let target: Result<u32, record.Invalid> = if held.target is .Some(own) { .Ok(own) } else { .Err(record.Invalid { why: "" }) }
+    let bound = try record.derive.visibility.subject_shared(subject, given.viewer.links, target)
     let .Ok(tied) = bound else { return NOBODY_KNOWS }
     if tied { 1 } else { in_faction }
 }

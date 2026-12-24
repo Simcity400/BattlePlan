@@ -18,7 +18,7 @@ pub struct Sample { pub at: [f32; 3], pub arc: f32 }
 /// The memory in which curves are worked out. It stays with whoever asks.
 pub struct WayRoom {
     priv controls: Vec<[f32; 3]>
-    priv samples: Vec<Sample>
+    samples: Vec<Sample>
 }
 pub fn WayRoom.new() -> WayRoom { WayRoom { controls: [], samples: [] } }
 
@@ -130,7 +130,7 @@ pub fn spline(control: [[f32; 3]], subdivisions: u32, mut out: Vec<Sample>) {
 }
 
 /// The first point of the curve that lies at `point`, or its last one.
-priv fn sample_at(width: f32, samples: [Sample], point: [f32; 3]) -> u64 {
+fn sample_at(width: f32, samples: [Sample], point: [f32; 3]) -> u64 {
     for at in 0..samples.len() {
         let near = unwrapped(width, point, samples[at].at)
         let (dx, dz) = (near[0] - samples[at].at[0], near[2] - samples[at].at[2])
@@ -140,7 +140,7 @@ priv fn sample_at(width: f32, samples: [Sample], point: [f32; 3]) -> u64 {
 }
 
 /// The end of the piece of the curve in which `arc` lies, when it lies before the sample `last`.
-priv fn piece_of(samples: [Sample], last: u64, arc: f32) -> Option<u64> {
+fn piece_of(samples: [Sample], last: u64, arc: f32) -> Option<u64> {
     if last == 0 || last >= samples.len() { return .None }
     for at in 1..last + 1 { if samples[at].arc > arc { return .Some(at) } }
     .Some(last)
@@ -150,7 +150,7 @@ priv fn piece_of(samples: [Sample], last: u64, arc: f32) -> Option<u64> {
 @derive(Copy, Eq)
 pub struct Motion { pub at: [f32; 3], pub heading: f32 }
 
-priv fn motion_in(samples: [Sample], piece: u64, arc: f32, width: f32, ends: [[f32; 3]; 2]) -> Motion needs { sys.maths.C } {
+fn motion_in(samples: [Sample], piece: u64, arc: f32, width: f32, ends: [[f32; 3]; 2]) -> Motion needs { sys.maths.C } {
     let (before, after) = (samples[piece - 1], samples[piece])
     let span = after.arc - before.arc
     let at = after.at
@@ -191,7 +191,7 @@ pub fn UnitRoute.position(route: UnitRoute, province: u32, kind: u32, world: Rou
 }
 
 /// Works out the curve of a way and answers where it begins and where the next province is. Nothing when there is none.
-priv fn WayRoom.curve(mut room: WayRoom, province: u32, path: [u32], near_only: bool, world: RouteWorld, place: u32 -> Option<[f32; 3]>) -> Option<[[f32; 3]; 2]> {
+fn WayRoom.curve(mut room: WayRoom, province: u32, path: [u32], near_only: bool, world: RouteWorld, place: u32 -> Option<[f32; 3]>) -> Option<[[f32; 3]; 2]> {
     room.samples.clear()
     let .Some(start) = place(province) else { return .None }
     let next: [f32; 3] = if path.is_empty() { [0.0; 3] } else { place(path[0]) ?? [0.0; 3] }

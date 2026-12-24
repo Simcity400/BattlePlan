@@ -1,7 +1,7 @@
 /// What the rows say about countries.
 namespace script.triggers
 
-fn World.faction(world: World, mut notes: Notes, slot: u32) -> Option<u64> fails { Failure } {
+pub fn World.faction(world: World, mut notes: Notes, slot: u32) -> Option<u64> fails { Failure } {
     if slot == 0 {
         world.whole(mut notes, .ReservedCountryNaming)?
         if world.rows.reserved_country_naming.len() != 1 { fail notes.refuse("reserved country naming does not hold one reserved country") }
@@ -20,12 +20,12 @@ fn World.same_faction(world: World, mut notes: Notes, a: u32, b: u32) -> bool fa
     let second = world.faction(mut notes, b)?
     first is .Some(own) && second == .Some(own)
 }
-fn World.at_war(world: World, mut notes: Notes, a: u32, b: u32) -> bool fails { Failure } {
+pub fn World.at_war(world: World, mut notes: Notes, a: u32, b: u32) -> bool fails { Failure } {
     let list = world.lists.wars.of(mut notes)?
     let found: Option<()> = if list.held.contains((std.num.min(a, b), std.num.max(a, b))) { .Some(()) } else { .None }
     found_or(found, list.unresolved, mut notes)? is .Some(_)
 }
-fn World.overlord(world: World, mut notes: Notes, subject: u32) -> Option<u32> fails { Failure } {
+pub fn World.overlord(world: World, mut notes: Notes, subject: u32) -> Option<u32> fails { Failure } {
     let list = world.lists.overlords.of(mut notes)?
     found_or(list.held.get_cloned(subject), list.unresolved, mut notes)?
 }

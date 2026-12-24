@@ -4,6 +4,8 @@
 ///            answers, and with FULL the answers themselves.
 /// `plain`    ours alone: at every hour the short way of the vision against the long one, and how many hours have only the long one.
 /// `marks`    whether two who look are told of each battle, from the hour alone and when the run is followed for eight hours (reference/marks.rs).
+/// `units`    the rules of battles, counters, ways and planes, as reference/units.rs asks them.
+/// `moves`    whether divisions and guns may go somewhere, and what the game says to it, as reference/ways.rs asks.
 /// `cost`     ours alone: cycles of the thread that the layers take, hour by hour. HOURS may be many.
 /// `forms`    the tables that a recording was given after it was made.
 namespace parity_m4
@@ -11,7 +13,7 @@ namespace parity_m4
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: sight|marks|plain|cost|forms GAME USER CACHE OUT RECORDING HOURS [FULL]")
+        std.sys.Stdio.eprintln("usage: sight|marks|plain|units|moves|cost|forms GAME USER CACHE OUT RECORDING HOURS [FULL]")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } { written(args) } } }
@@ -55,6 +57,12 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
+    let held: Option<Vec<str>> = if (try tables.tables.keywords.get_view()) is .Ok(words) { .Some(words.modifier_names.clone()) } else { .None }
+    let names = record.derive.modifiers.ModifierNames { held }
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try tables.tables.auxiliary.get_view()) {
+        .Ok(own) => match (try own.rules.get_view()) { .Ok(list) => .Ok(list.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
+        .Err(withheld) => .Err(content.Refused { why: "$withheld" })
+    }
     let ask = map.world.LoadAsk {
         user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
@@ -68,7 +76,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
         }
     }
     std.sys.Stdio.eprintln("files read in ${(std.perf.now_ns() - begun) / 1_000_000} ms")
-    let done = try with_recording(args, basis, mut out)
+    let done = try with_recording(args, basis, names, rules, mut out)
     basis.close()
     shaders.close()
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
@@ -82,7 +90,7 @@ fn every_option() -> map.layers.run.MapOptions {
     }
 }
 
-priv fn with_recording(args: Vec<str>, basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
+priv fn with_recording(args: Vec<str>, basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, mut out: Out) needs { All } fails { Broken } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let recording = record.file.Recording.open_runs(args[5], .Today, mut unpacker) catch {
@@ -100,6 +108,8 @@ priv fn with_recording(args: Vec<str>, basis: map.world.Basis, mut out: Out) nee
         "sight" => sight(basis, recording, hours, mut out)?
         "marks" => battle_marks(basis, recording, hours, mut out)?
         "plain" => plain(basis, recording, hours, mut out)?
+        "units" => units(basis, names, recording, hours, mut out)?
+        "moves" => moves(basis, rules, names, recording, hours, mut out)?
         "cost" => cost(basis, recording, hours, mut out)?
         _ => fail Broken { why: "${args[0]} is no command" }
     }

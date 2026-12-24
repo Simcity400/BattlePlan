@@ -1,5 +1,7 @@
 mod marks;
 mod sight;
+mod units;
+mod ways;
 
 use content_reader_layers::{self as layers, ResolvedLayers};
 use engine_executable::executable_tables;
@@ -72,6 +74,14 @@ fn run(args: &[String], out: &mut Out) -> io::Result<()> {
             let content = sight::Content::read(&files)?;
             each_hour(&args[5], &args[6], sight::TABLES, |at, frame| sight::told(out, at, frame, &content))
         }
+        "units" => {
+            let (sight, rules) = (sight::Content::read(&files)?, units::Rules::read(&files)?);
+            each_hour(&args[5], &args[6], units::TABLES, |at, frame| units::told(out, at, frame, &sight, &rules))
+        }
+        "moves" => {
+            let land = ways::Land::read(&files)?;
+            each_hour(&args[5], &args[6], &TableId::ALL, |at, frame| ways::told(out, at, frame, &land))
+        }
         "marks" => marks::told(out, &args[5], &read_hours(&args[6])?),
         other => Err(io::Error::other(format!("{other} is no command"))),
     }
@@ -79,6 +89,7 @@ fn run(args: &[String], out: &mut Out) -> io::Result<()> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    replay_combat::install();
     let tables = executable_tables::installed(Path::new(&args[1])).unwrap().tables;
     let mut out = Out { text: String::new(), full: args.len() > 7 };
     std::thread::scope(|scope| {

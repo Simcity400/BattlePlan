@@ -12,7 +12,7 @@ use viewer_foundation::{
 const NO_CONTENT: &str = "fog content (topology or NIntel defines) failed to load";
 
 pub struct Content {
-    fog: FogContent,
+    pub fog: FogContent,
     last: u32,
 }
 

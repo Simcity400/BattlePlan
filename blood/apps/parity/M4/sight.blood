@@ -13,7 +13,10 @@ struct Stage {
     marks: map.reads.BattleMarks
 }
 
-fn Stage.of(basis: map.world.Basis, on: record.file.Recording, move rules: map.reads.UnitRules, wanted_layers: [map.layers.run.Layer]) -> Stage needs { All } {
+fn Stage.of(basis: map.world.Basis, on: record.file.Recording, move rules: map.reads.UnitRules, wanted_layers: [map.layers.run.Layer]) -> Stage needs { All } { Stage.with(basis, on, move rules, wanted_layers, map.hour.Wanted.nothing()) }
+
+/// `more` are columns that no layer names.
+fn Stage.with(basis: map.world.Basis, on: record.file.Recording, move rules: map.reads.UnitRules, wanted_layers: [map.layers.run.Layer], more: map.hour.Wanted) -> Stage needs { All } {
     let options = every_option()
     let camera = map.layers.run.Heights { height: 60.0f32, target: .None }
     let set = map.layers.run.LayerSet { layers: [], reads: [], refused: [], report: true }
@@ -26,6 +29,7 @@ fn Stage.of(basis: map.world.Basis, on: record.file.Recording, move rules: map.r
         set.reads.push(wanted)
         set.refused.push(.None)
     }
+    every.add_all(more)
     let history = map.hour.History.fill(on, every, every, map.hour.NEAR_SHARE)
     let columns = map.hour.HourColumns.of(history, every)
     let chosen = columns.choose(every)
