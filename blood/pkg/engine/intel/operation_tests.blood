@@ -1,0 +1,427 @@
+/// Operations, the tokens they win, the lists of the agency window, and the countries of an hour.
+namespace engine.intel
+
+priv const OPERATIONS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const STATE_AT: u64 = engine.country.World.GAME_STATE
+priv const OPERATION_ID: u64 = 0xfedc_ba98_7654_3210
+
+/// A country with one operation against itself: two phases, no equipment, and two places for operatives.
+struct Operations { world: engine.country.World, manager: u64, roster: u64, operation: u64, assigned: u64 }
+fn put_operation(mut made: engine.country.Made, handle: u64, owner: u64) -> u64 {
+    let operation = made.alloc(0x180)
+    made.put_table(operation, engine.equipment.OperationInstance.VTABLE_RVA)
+    made.put_64(operation + engine.equipment.OperationInstance.HANDLE.offset, handle)
+    made.put_64(operation + engine.equipment.OperationInstance.OWNER_COUNTRY.offset, owner)
+    made.put_32(operation + engine.equipment.OperationInstance.TARGET_COUNTRY_ID.offset, 1)
+    made.put_text(operation + engine.equipment.OperationInstance.EFFECT_DESCRIPTION.offset, [])
+    made.put_table(operation + engine.equipment.OperationInstance.EQUIPMENT_POOL.offset, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    operation
+}
+fn Operations.new() -> Operations {
+    let world = engine.country.World.new(1, 0x1600)
+    let country = world.object(1)
+    let manager = world.made.alloc(0x30)
+    let roster = world.made.alloc(16)
+    let operation = put_operation(mut world.made, OPERATION_ID, country)
+    let made = Operations { world, manager, roster, operation, assigned: 0 }
+    made.world.made.put_64(country + engine.country.Country.OPERATION_MANAGER.offset, manager)
+    made.world.made.put_64(manager + 8, country)
+    made.world.made.put_list(manager + 0x10, roster, 1)
+    made.world.made.put_64(roster, operation)
+    made.world.made.put_i64(operation + engine.equipment.OperationInstance.PREPARATION_CURRENT.offset, std.i64.MIN + 17)
+    made.world.made.put_i64(operation + engine.equipment.OperationInstance.PREPARATION_REQUIRED.offset, std.i64.MAX)
+    made.world.made.put_8(operation + engine.equipment.OperationInstance.AUTO_REPEAT.offset, 1)
+    made.world.made.put_i32(operation + engine.equipment.OperationInstance.START_HOUR.offset, -9)
+    made.world.made.put_i32(operation + engine.equipment.OperationInstance.DURATION_DAYS.offset, -2)
+    let definition = made.world.made.alloc(0x50)
+    made.world.made.put_64(operation + engine.equipment.OperationInstance.DEFINITION.offset, definition)
+    made.world.made.put_table(definition, engine.equipment.Operation.VTABLE_RVA)
+    made.world.made.put_32(definition + engine.equipment.Operation.TOKEN_ID.offset, 0xfabc_1234)
+    let phases = made.world.made.alloc(16)
+    for (i, token) in [(0u64, 0x11u32), (1, 0x22)] {
+        let phase = made.world.made.alloc(0x20)
+        made.world.made.put_64(phases + i * 8, phase)
+        made.world.made.put_32(phase + 8, token)
+    }
+    made.world.made.put_list(operation + engine.equipment.OperationInstance.PHASES.offset, phases, 2)
+    let stride = engine.equipment.OperationAssignedOperative.STRIDE
+    made.assigned = made.world.made.alloc(2 * stride)
+    made.world.made.put_64(made.assigned + stride, 0x1234_5678_abcd_9876)
+    made.world.made.put_32(made.assigned + stride + 8, std.u32.MAX)
+    made.world.made.put_list(operation + engine.equipment.OperationInstance.ASSIGNED_OPERATIVES.offset, made.assigned, 2)
+    made
+}
+struct Underway { rows: Vec<engine.equipment.OperationInstanceRow>, assigned: Vec<engine.equipment.OperationAssignedOperativeRow>, text: Vec<u8>, parts: Vec<engine.equipment.OperationInstancePart>, walk: CountryOperationManagerWalk }
+priv fn underway_with(made: engine.country.Made, program: exe.sites.Synthetic) -> Underway {
+    let rows: Vec<engine.equipment.OperationInstanceRow> = []
+    let assigned: Vec<engine.equipment.OperationAssignedOperativeRow> = []
+    let text: Vec<u8> = []
+    let parts: Vec<engine.equipment.OperationInstancePart> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(program), engine.memory.Known.Nothing } {
+        let walk = CountryOperationManager.walk(STATE_AT, mut rows, mut assigned, mut text, mut parts)
+        Underway { rows, assigned, text, parts, walk }
+    }
+}
+priv fn underway(made: engine.country.Made) -> Underway { underway_with(made, OPERATIONS_HERE) }
+
+test "an operation keeps its numbers, its word and its empty places" {
+    let found = underway(Operations.new().world.made)
+    assert (found.walk.outcome, found.walk.assignments) == (.Rows(1), .Rows(2))
+    let row = found.rows[0].clone()
+    assert (row.id, row.owner, row.target, row.definition_token) == (OPERATION_ID, 1, 1, 0xfabc_1234)
+    assert (row.preparation_current, row.preparation_required, row.start_hour, row.duration_days) == (std.i64.MIN + 17, std.i64.MAX, -9, -2)
+    assert (found.assigned[0].operative, found.assigned[1].operative, found.assigned[1].selection) == (0, 0x1234_5678_abcd_9876, std.u32.MAX)
+}
+
+test "no operations are not a missing manager" {
+    let made = Operations.new()
+    let list = made.manager + 0x10
+    let none = made.world.made.clone()
+    none.put_list(list, 0, 0)
+    assert underway(none).walk.outcome == .Rows(0)
+    assert underway(none.with_32(list + 12, std.u32.MAX)).walk.outcome is .Unavailable(_)
+    assert underway(none.with_64(made.world.object(1) + engine.country.Country.OPERATION_MANAGER.offset, 0)).walk.outcome == .Unavailable("country operation manager unreadable or null")
+}
+
+test "a description may be of any length, and a fault in it withholds the table" {
+    let made = Operations.new()
+    let header = made.operation + engine.equipment.OperationInstance.EFFECT_DESCRIPTION.offset
+    let long = Vec.filled(40_000, 0xfeu8)
+    let heap = made.world.made.alloc(40_001)
+    made.world.made.put(heap, long)
+    made.world.made.put_64(header, heap)
+    made.world.made.put_64(header + 16, 40_000)
+    made.world.made.put_64(header + 24, 40_000)
+    let found = underway(made.world.made)
+    assert found.walk.outcome == .Rows(1)
+    assert found.text == long
+    let lost = underway(made.world.made.without(heap, 1))
+    assert lost.walk.outcome == .Unavailable("operation effect description bytes unreadable")
+    assert lost.text.is_empty() && lost.parts.is_empty()
+    let open = made.world.made.clone()
+    open.put_8(heap + 40_000, 1)
+    assert underway(open).walk.outcome == .Unavailable("operation effect description terminator unreadable or invalid")
+    let endless = made.world.made.with_64(header + 16, 1u64 << 63).with_64(header + 24, 1u64 << 63)
+    assert underway(endless).walk.outcome == .Unavailable("operation effect description exceeds native string maximum")
+}
+
+test "a mark that is neither yes nor no is refused" {
+    let made = Operations.new()
+    for field in [engine.equipment.OperationInstance.BONUS.offset, engine.equipment.OperationInstance.DETECTED.offset] {
+        let changed = made.world.made.clone()
+        changed.put_8(made.operation + field, 2)
+        assert underway(changed).walk.outcome == .Unavailable("operation boolean flag invalid")
+    }
+}
+
+test "places that cannot be read leave the operation whole" {
+    let made = Operations.new()
+    let found = underway(made.world.made.without(made.assigned, 1))
+    assert (found.walk.outcome, found.walk.assignments) == (.Rows(1), .Unavailable("operation assigned slot unreadable"))
+    assert found.assigned.is_empty()
+}
+
+test "an operation that stands there twice, or belongs to nobody, refuses the table" {
+    let made = Operations.new()
+    let twice = made.world.made.with_64(made.roster + 8, made.operation)
+    twice.put_list(made.manager + 0x10, made.roster, 2)
+    assert underway(twice).walk.outcome == .Unavailable("duplicate operation identity")
+    assert underway(made.world.made.with_64(made.operation + engine.equipment.OperationInstance.OWNER_COUNTRY.offset, 0)).walk.outcome == .Unavailable("operation instance owner mismatch")
+}
+
+test "phases, needs and equipment stand in the game's order, on either build" {
+    let variant_handle = (77u64 << 32) | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()
+    for step in [0u64, 8] {
+        let made = Operations.new()
+        let kind = made.world.made.alloc(0x600)
+        let archetype = made.world.made.alloc(0x600)
+        let variant = made.world.made.alloc(0x500)
+        made.world.made.put_table(kind, engine.equipment.EquipmentType.VTABLE_RVA)
+        made.world.made.put_64(kind + engine.equipment.EquipmentType.ARCHETYPE.original + step, archetype)
+        made.world.made.put_table(archetype, engine.equipment.EquipmentType.VTABLE_RVA)
+        made.world.made.put_32(archetype + engine.equipment.EquipmentType.TOKEN.offset, 0x77)
+        made.world.made.put_table(variant, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+        made.world.made.put_64(variant + 8, variant_handle)
+        made.world.made.put_64(variant + engine.equipment.EquipmentVariant.DEFINITION.original + step, kind)
+        let needs_at = made.world.made.alloc(64)
+        made.world.made.put_i64(needs_at, 250_000)
+        made.world.made.put_i32(needs_at + 8, 3)
+        made.world.made.put_8(needs_at + 24, 1)
+        made.world.made.put_i64(needs_at + 32, 1_000_000)
+        made.world.made.put_64(needs_at + 48, kind)
+        made.world.made.put_list(made.operation + engine.equipment.OperationInstance.REQUIREMENTS.offset, needs_at, 2)
+        let pool = made.operation + engine.equipment.OperationInstance.EQUIPMENT_POOL.offset
+        let items = made.world.made.alloc(32)
+        made.world.made.put_64(items, variant)
+        made.world.made.put_i64(items + 8, 500_000)
+        made.world.made.put_64(items + 16, variant)
+        made.world.made.put_list(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, items, 2)
+        let totals = made.world.made.alloc(24)
+        made.world.made.put_64(totals, archetype)
+        made.world.made.put_i64(totals + engine.equipment.AllocationEquipmentRow.AMOUNT.offset, 500_000)
+        made.world.made.put_list(pool + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, totals, 1)
+        made.world.made.put_8(pool + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, 1)
+        let found = underway_with(made.world.made, exe.sites.Synthetic { is_postern_1_20_2: step == 8 })
+        assert found.walk.outcome == .Rows(1)
+        let row = found.rows[0].clone()
+        assert (row.parts_start, row.phase_count, row.requirement_count, row.equipment_count) == (0, 2, 2, 2)
+        assert (row.equipment_total_count, row.equipment_allow_zero) == (1, 1)
+        assert found.parts == [
+            .Phase(0x11)
+            .Phase(0x22)
+            .Requirement(engine.equipment.OperationInstanceRequirement { amount: 250_000, days: 3, archetype: 0, equipment: 0, uses_time: 1 })
+            .Requirement(engine.equipment.OperationInstanceRequirement { amount: 1_000_000, days: 0, archetype: 0x77, equipment: 1, uses_time: 0 })
+            .Equipment(engine.equipment.OperationInstanceEquipment { variant: variant_handle, archetype: 0x77, amount: 500_000 })
+            .Equipment(engine.equipment.OperationInstanceEquipment { variant: variant_handle, archetype: 0x77, amount: 0 })
+            .EquipmentTotal(engine.equipment.EquipmentTotal { archetype: 0x77, amount: 500_000 })
+        ]
+    }
+}
+
+// ---- tokens ----
+
+/// Two countries. The first has won 130 tokens against the second and none against nobody, the second has the game's
+/// empty table.
+struct Tokens { world: engine.country.World, managers: Vec<u64>, data: u64, tokens: u64 }
+priv fn token_world() -> Tokens {
+    let world = engine.country.World.new(2, 0x1600)
+    let managers: Vec<u64> = []
+    for slot in 1u64..=2 {
+        let manager = world.made.alloc(0x50)
+        world.made.put_64(world.object(slot) + engine.country.Country.OPERATION_TOKEN_MANAGER.offset, manager)
+        world.made.put_table(manager, CountryOperationTokenManager.VTABLE_RVA)
+        world.made.put_64(manager + CountryOperationTokenManager.COUNTRY.offset, world.object(slot))
+        world.made.put_64(manager + 0x28 + 8, 0x312b8c0)
+        managers.push(manager)
+    }
+    let data = world.made.alloc(9 * 0x28)
+    let tokens = world.made.alloc(130 * 4)
+    world.made.put_64(managers[0] + 0x30, data)
+    world.made.put_32(managers[0] + 0x38, 2)
+    world.made.put_32(managers[0] + 0x3c, 3)
+    world.made.put_8(managers[0] + 0x40, 4)
+    world.made.put_8(data + 8 * 0x28 + 4, 255)
+    let entry = data + 0x28
+    world.made.put_32(entry, 1)
+    world.made.put_8(entry + 4, 1)
+    world.made.put_32(entry + 8, 2)
+    world.made.put_list(entry + 0x10, tokens, 130)
+    world.made.put_32(entry + 0x18, 160)
+    for i in 0u32..130 { world.made.put_32(tokens + i.to_u64() * 4, if i % 2 == 0 { std.u32.MAX } else { i }) }
+    world.made.put_32(data + 4 * 0x28, 3)
+    world.made.put_8(data + 4 * 0x28 + 4, 2)
+    Tokens { world, managers, data, tokens }
+}
+struct Won { rows: Vec<CountryOperationTokenManagerRow>, tokens: Vec<u32> }
+priv fn won_in(made: engine.country.Made) -> Won fails { engine.memory.Refused } {
+    let found = Won { rows: [], tokens: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIONS_HERE), engine.memory.Known.Nothing } { CountryOperationTokenManager.walk(STATE_AT, mut found.rows, mut found.tokens)? }
+    found
+}
+
+test "tokens keep their order and repetitions, and nobody is a target too" {
+    let found = won_in(token_world().world.made)?
+    let rows = [(row.owner, row.target, row.tokens_len) for row in found.rows]
+    assert rows == [(1, 0, 0), (1, 2, 130)]
+    let start = found.rows[1].tokens_start
+    for i in 0u32..130 { assert found.tokens[start + i.to_u64()] == if i % 2 == 0 { std.u32.MAX } else { i } }
+}
+
+test "the empty table is the game's own, and nothing else is empty" {
+    let made = token_world()
+    let map = made.managers[0] + 0x28
+    let empty = made.world.made.with_64(map + 8, 0x312b8c0)
+    empty.put(map + 0x10, Vec.zeroed_u8(9))
+    assert won_in(empty)?.rows.is_empty()
+    assert (try won_in(empty.with_64(map + 8, 0))) is .Err(_)
+}
+
+test "a table of tokens that does not add up is refused" {
+    let made = token_world()
+    let map = made.managers[0] + 0x28
+    let entry = made.data + 0x28
+    for (address, value) in [(map + 0x10, std.u32.MAX), (map + 0x10, 1), (map + 0x14, 5), (entry + 0x1c, std.u32.MAX)] { assert (try won_in(made.world.made.with_32(address, value))) is .Err(_) }
+    for (address, value) in [(entry + 4, 255u8), (entry + 4, 2), (made.data + 8 * 0x28 + 4, 0)] {
+        let changed = made.world.made.clone()
+        changed.put_8(address, value)
+        assert (try won_in(changed)) is .Err(_)
+    }
+    assert (try won_in(made.world.made.with_64(made.managers[0] + 8, 0))) is .Err(_)
+    assert engine.country.why(try won_in(made.world.made.without(made.tokens + 129 * 4 + 3, 1))) == "operation token vector payload unreadable"
+    assert engine.country.why(try won_in(made.world.made.with_32(made.data + 4 * 0x28 + 8, 2))) == "duplicate operation token target identity"
+    assert (try won_in(made.world.made.with_32(entry + 8, 4))) is .Err(_)
+}
+
+// ---- the lists of the agency window ----
+
+struct Window { world: engine.country.World }
+priv const WINDOW: u64 = 0x33eb190
+/// The four lists of operations, the offers, and how often they changed.
+fn Window.new(lists: Vec<Vec<u64>>) -> Window {
+    let world = engine.country.World.new(1, 0x1100)
+    world.made.put_32(STATE_AT + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, 1)
+    let window = Window { world }
+    let head = engine.country.Made.new(0, 0xb0)
+    for (i, offset) in [(0u64, 0u64), (1, 0x48), (2, 0x18), (3, 0x30)] {
+        let list = window.world.made.alloc(lists[i].len() * 8)
+        for at in 0..lists[i].len() { window.world.made.put_64(list + at * 8, lists[i][at]) }
+        head.put_list(offset, list, lists[i].len().to_u32())
+    }
+    head.put_32(0xa8, 3)
+    window.world.made.more.push(engine.memory.Stretch { address: WINDOW, bytes: head.bytes.clone() })
+    window
+}
+struct Listed { rows: Vec<AgencyOperationBuffersRow>, entries: Vec<AgencyOperationBuffersEntry> }
+priv fn window_in(made: engine.country.Made) -> Listed fails { engine.memory.Refused } {
+    let found = Listed { rows: [], entries: [] }
+    let speed = AgencyOperationBuffers.speed_key()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIONS_HERE), engine.memory.Known.Nothing } { AgencyOperationBuffers.walk(STATE_AT, mut found.rows, mut found.entries, mut speed)? }
+    found
+}
+priv fn listed(operation: u64, state: Option<u32>) -> AgencyOperationBuffersEntry { AgencyOperationBuffersEntry { definition: 0, country: 0, duration: .None, operation, state } }
+
+test "empty lists are a row, and operations that are gone keep their places" {
+    let empty = window_in(Window.new([[], [], [], []]).world.made)?
+    assert empty.rows == [AgencyOperationBuffersRow { entries_start: 0, counts: [0; 5] }]
+    assert empty.entries.is_empty()
+    let first = (9u64 << 32) | 4713
+    let second = (3u64 << 32) | 4713
+    let window = Window.new([[first, 0], [second], [], [first]])
+    window.world.made.put_elsewhere(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, 0)
+    let found = window_in(window.world.made)?
+    assert found.rows[0].counts == [2, 1, 0, 1, 0]
+    assert found.entries == [listed(first, .None), listed(0, .None), listed(second, .None), listed(first, .None)]
+}
+
+test "an operation without a province is in the capital of its country" {
+    let handle = (9u64 << 32) | 4713
+    let window = Window.new([[handle], [], [], []])
+    let country = window.world.object(1)
+    let operation = put_operation(mut window.world.made, handle, country)
+    put_reference(mut window.world.made, handle, operation)
+    let capital = window.world.made.alloc(0x60)
+    window.world.made.put_table(capital, engine.world.State.VTABLE_RVA)
+    window.world.made.put_32(capital + engine.world.State.ID.offset, 1)
+    let states = window.world.made.alloc(16)
+    window.world.made.put_64(states + 8, capital)
+    window.world.made.put_list(STATE_AT + engine.world.GameState.STATES.offset, states, 2)
+    let field = country + engine.country.Country.CAPITAL.offset
+    window.world.made.put_32(field, 1)
+    assert window_in(window.world.made)?.entries == [listed(handle, .Some(1))]
+    for number in [2u32, 0x7fff_ffff] { assert window_in(window.world.made.with_32(field, number))?.entries == [listed(handle, .Some(0))] }
+    assert (try window_in(window.world.made.with_64(capital, 0))) is .Err(_)
+    let broken = window.world.made.clone()
+    for i in 0..broken.more.len() { if broken.more[i].address == WINDOW { broken.more[i].bytes[12] = 2 } }
+    assert engine.country.why(try window_in(broken)) == "agency operation bucket header invalid"
+}
+
+// ---- the countries of an hour ----
+
+/// Every country, slot and number that a reader can ask for, or why not.
+priv fn answers() -> str needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(STATE_AT)?
+    let text = "${reader.count()}\n"
+    for slot in 0u32..=8 {
+        text.push(match (try reader.at(slot)) {
+            .Ok(found) => if found is .Some(country) { "$slot is ${country.pointer} ${country.canonical_slot} ${country.id}\n" } else { "$slot is none\n" }
+            .Err(refusal) => "$slot: ${refusal.why}\n"
+        })
+        text.push(match (try reader.resolve(slot)) {
+            .Ok(country) => "$slot leads to ${country.pointer} ${country.canonical_slot} ${country.id}\n"
+            .Err(refusal) => "$slot: ${refusal.why}\n"
+        })
+    }
+    text
+}
+priv fn answers_in(made: engine.country.Made) -> str fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIONS_HERE), engine.memory.Known.Nothing } { answers()? }
+}
+/// The same from the countries that were looked up in one memory, over another.
+priv fn known_in(memory: CountryMemory, made: engine.country.Made) -> str fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIONS_HERE), engine.memory.Known.Nothing } {
+        provide { engine.memory.Known.Countries(memory) } { answers()? }
+    }
+}
+priv fn prepare_in(mut memory: CountryMemory, made: engine.country.Made, state: u64) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIONS_HERE), engine.memory.Known.Nothing } { memory.prepare(state) }
+}
+/// A table with one country in two slots, reached by three numbers, and an empty slot.
+struct Census { made: engine.country.Made, table: u64, links: u64, reserved: u64, country: u64 }
+priv fn census_world() -> Census {
+    let made = engine.country.Made.new(STATE_AT, 0x1000)
+    let table = made.alloc(32)
+    let links = made.alloc(32)
+    let reserved = made.alloc(0x20)
+    let country = made.alloc(0x20)
+    made.put_list(STATE_AT + engine.world.GameState.COUNTRIES.offset, table, 4)
+    made.put_list(STATE_AT + engine.world.GameState.COUNTRY_LINKS.offset, links, 8)
+    made.put_table(reserved, engine.country.Country.VTABLE_RVA)
+    made.put_table(country, engine.country.Country.VTABLE_RVA)
+    made.put_32(country + engine.country.Country.ID.offset, 7)
+    made.put_64(table, reserved)
+    for slot in [1u64, 2] { made.put_64(table + slot * 8, country) }
+    for raw in [1u64, 2, 7] { made.put_32(links + raw * 4, 1) }
+    Census { made, table, links, reserved, country }
+}
+
+test "readers get the same answers from the census as from the game" {
+    let census = census_world()
+    let memory = CountryMemory.new()
+    assert memory.seed_status() != .Ready
+    prepare_in(mut memory, census.made, STATE_AT)
+    assert memory.seed_status() == .Ready
+    assert known_in(memory, census.made)? == answers_in(census.made)?
+    // What was looked up counts for the whole hour, whatever becomes of the objects.
+    assert known_in(memory, census.made.with_32(census.country + engine.country.Country.ID.offset, 99))? == answers_in(census.made)?
+}
+
+test "a census over another game, or one that failed, answers nothing" {
+    let census = census_world()
+    let memory = CountryMemory.new()
+    prepare_in(mut memory, census.made.without(census.country + engine.country.Country.ID.offset, 4), STATE_AT)
+    assert memory.seed_status() == .Unavailable { reason: "country id unreadable" }
+    let changed = census.made.with_32(census.country + engine.country.Country.ID.offset, 2)
+    assert known_in(memory, changed)? == answers_in(changed)?
+    prepare_in(mut memory, changed, STATE_AT)
+    assert memory.seed_status() == .Ready
+    prepare_in(mut memory, changed, std.u64.MAX)
+    assert memory.seed_status() is .Unavailable { .. }
+    prepare_in(mut memory, changed.with_64(census.country, 0), STATE_AT)
+    assert memory.seed_status() == .Unavailable { reason: "country vtable mismatch" }
+    assert known_in(memory, changed)? == answers_in(changed)?
+}
+
+test "each census replaces the one before, also with fewer countries" {
+    let census = census_world()
+    let memory = CountryMemory.new()
+    prepare_in(mut memory, census.made, STATE_AT)
+    let other = census.made.alloc(0x20)
+    census.made.put_table(other, engine.country.Country.VTABLE_RVA)
+    census.made.put_32(other + engine.country.Country.ID.offset, 1)
+    census.made.put_64(census.table + 8, other)
+    census.made.put_64(census.table + 16, 0)
+    prepare_in(mut memory, census.made, STATE_AT)
+    assert known_in(memory, census.made)? == answers_in(census.made)?
+    let fewer = census.made.with_32(STATE_AT + engine.world.GameState.COUNTRIES.offset + 12, 2)
+    prepare_in(mut memory, fewer, STATE_AT)
+    assert memory.seed_status() == .Ready
+    assert known_in(memory, fewer)? == answers_in(fewer)?
+    prepare_in(mut memory, fewer.without(other + engine.country.Country.ID.offset, 4), STATE_AT)
+    assert memory.seed_status() is .Unavailable { .. }
+}
+
+test "the country that stands for nobody is looked up without the others" {
+    let census = census_world()
+    let memory = CountryMemory.new()
+    // One of the others is broken: its number is 0.
+    let broken = census.made.with_32(census.country + engine.country.Country.ID.offset, 0)
+    prepare_in(mut memory, broken, STATE_AT)
+    assert memory.seed_status() == .Unavailable { reason: "country id is zero" }
+    provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(OPERATIONS_HERE), engine.memory.Known.Nothing } {
+        provide { engine.memory.Known.Countries(memory) } {
+            let .Some(reserved) = engine.country.Country.cached_reserved_observation(STATE_AT) else { return }
+            assert reserved.country()?.pointer == census.reserved
+            assert (try engine.country.CountryReader.new(STATE_AT)?.at(1)) is .Err(_)
+        }
+    }
+}

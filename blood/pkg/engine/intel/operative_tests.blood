@@ -1,0 +1,420 @@
+/// Operatives, their missions and what the root-out mission depends on.
+namespace engine.intel
+
+priv const OPERATIVES_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const HANDLE: u64 = 0xffff_ffff_8000_1269
+priv const OTHER_HANDLE: u64 = 0x8000_0001_0000_1269
+priv const RECRUITABLE: u64 = 0x28
+priv const TABLES: [u64; 8] = [0x2a98bd8, 0x2a992b8, 0x2a98f90, 0x2a99440, 0x2a98940, 0x2a98df0, 0x2a990f0, 0x2aa22e0]
+
+/// An agency with one operative, who stands in its own list and in that of those it may recruit.
+struct Spies { world: engine.country.World, agency: u64, spy: u64, own: u64, recruitable: u64, mission: u64, target_state: u64 }
+fn put_operative(mut made: engine.country.Made, handle: u64) -> u64 {
+    let spy = made.alloc(0x1100)
+    made.put_table(spy, engine.parts.OperativeLeader.VTABLE_RVA)
+    made.put_64(spy + engine.parts.OperativeLeader.IDENTITY.offset, handle)
+    made.put_32(spy + engine.parts.OperativeLeader.OWNER_COUNTRY.offset, 1)
+    made.put_text(spy + engine.parts.OperativeLeader.NAME.offset, [])
+    made.put_text(spy + engine.parts.OperativeLeader.PORTRAIT_GFX.offset, std.bytes.of_str("GFX_spy"))
+    made.put_i64(spy + engine.parts.OperativeLeader.EXPERIENCE.offset, std.i64.MAX - 2)
+    made.put_32(spy + engine.parts.OperativeLeader.CAPTURER_COUNTRY.offset, 1)
+    made.put_i32(spy + engine.parts.OperativeLeader.CAPTURE_HOUR.offset, std.i32.MIN)
+    spy
+}
+fn Spies.new() -> Spies {
+    let world = engine.country.World.new(1, 0x1100)
+    let agency = put_agency(mut world, 1)
+    let made = Spies { world, agency, spy: 0, own: 0, recruitable: 0, mission: 0, target_state: 0 }
+    made.world.made.put_64(agency + engine.parts.IntelligenceAgency.RECRUITMENT.offset, 0x2a52608)
+    made.spy = put_operative(mut made.world.made, HANDLE)
+    made.own = made.world.made.alloc(16)
+    made.recruitable = made.world.made.alloc(8)
+    made.world.made.put_64(made.own, made.spy)
+    made.world.made.put_64(made.recruitable, made.spy)
+    made.world.made.put_list(agency + engine.parts.IntelligenceAgency.OPERATIVES.offset, made.own, 1)
+    made.world.made.put_list(agency + engine.parts.IntelligenceAgency.RECRUITMENT.offset + RECRUITABLE, made.recruitable, 1)
+    made.mission = made.world.made.alloc(0x50)
+    made.world.made.put_64(made.spy + engine.parts.OperativeLeader.ACTION.offset + engine.equipment.OperativeAction.IMPLEMENTATION.offset, made.mission)
+    made.target_state = made.world.made.alloc(0x500)
+    made.world.made.put_table(made.target_state, engine.world.State.VTABLE_RVA)
+    made.world.made.put_32(made.target_state + engine.world.State.ID.offset, 42)
+    for table in TABLES { made.world.made.put_elsewhere(table + 0x50, 0x1ac42f0) }
+    made
+}
+fn Spies.assign(mut spies: Spies, assignment: u32) { spies.world.made.put_32(spies.spy + engine.parts.OperativeLeader.ASSIGNMENT.offset, assignment) }
+/// Gives the operative a mission of one kind, whose object has the method table of another.
+fn Spies.send(mut spies: Spies, variant: u32, table: u64) {
+    spies.world.made.put_32(spies.spy + engine.parts.OperativeLeader.ACTION.offset + engine.equipment.OperativeAction.VARIANT.offset, variant)
+    spies.world.made.put_64(spies.mission, table)
+}
+/// Adds a second operative to the agency's own list.
+fn Spies.second(mut spies: Spies) -> u64 {
+    let other = put_operative(mut spies.world.made, OTHER_HANDLE)
+    spies.world.made.put_64(spies.own + 8, other)
+    spies.world.made.put_list(spies.agency + engine.parts.IntelligenceAgency.OPERATIVES.offset, spies.own, 2)
+    other
+}
+
+struct Roll { rows: Vec<OperativeLeaderRow>, names: Vec<u8>, walk: OperativeLeaderWalk }
+priv fn roll(made: engine.country.Made) -> Roll {
+    let rows: Vec<OperativeLeaderRow> = []
+    let names: Vec<u8> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIVES_HERE), engine.memory.Known.Nothing } {
+        let walk = OperativeLeader.walk(engine.country.World.GAME_STATE, mut rows, mut names)
+        Roll { rows, names, walk }
+    }
+}
+
+test "an operative stands in every list that holds it, with the game's numbers" {
+    let spies = Spies.new()
+    let found = roll(spies.world.made)
+    assert found.walk.outcome == .Rows(2)
+    assert (found.rows[0].id, found.rows[0].experience_raw, found.rows[0].captured_hour) == (HANDLE, std.i64.MAX - 2, std.i32.MIN)
+    let places = [(row.roster_kind, row.ordinal) for row in found.rows]
+    assert places == [(0, 0), (2, 0)]
+    // The description behind the name is not needed.
+    assert roll(spies.world.made.without(spies.spy + 0x70, 1)).walk.outcome == .Rows(2)
+}
+
+test "places follow the lists when an operative leaves" {
+    let spies = Spies.new()
+    let other = spies.second()
+    let found = roll(spies.world.made)
+    let places = [(row.roster_kind, row.ordinal) for row in found.rows]
+    assert places == [(0, 0), (0, 1), (2, 0)]
+    spies.world.made.put_64(spies.own, other)
+    spies.world.made.put_32(spies.agency + engine.parts.IntelligenceAgency.OPERATIVES.offset + 12, 1)
+    let left = roll(spies.world.made)
+    assert left.walk.outcome == .Rows(2)
+    assert (left.rows[0].ordinal, left.rows[0].id) == (0, OTHER_HANDLE)
+}
+
+test "a skill has a sign, and an operative without a mission has no kind of one" {
+    let spies = Spies.new()
+    spies.assign(3)
+    let skill = spies.world.made.alloc(0x1d0)
+    spies.world.made.put_64(spies.spy + engine.parts.OperativeLeader.SKILL_OBJECT.offset, skill)
+    spies.world.made.put_table(skill, engine.equipment.UnitLeaderSkill.VTABLE_RVA)
+    spies.world.made.put_8(skill + engine.equipment.UnitLeaderSkill.VALID.offset, 1)
+    spies.world.made.put_i32(skill + engine.equipment.UnitLeaderSkill.LEVEL.offset, std.i32.MIN)
+    for assignment in [3u32, 9] {
+        spies.assign(assignment)
+        let found = roll(spies.world.made)
+        assert found.walk.outcome == .Rows(2)
+        assert (found.rows[0].skill, found.rows[0].action_variant) == (.Some(std.i32.MIN), .None)
+    }
+}
+
+test "each kind of mission must be of its own class, and its country is the stored one" {
+    let spies = Spies.new()
+    spies.assign(3)
+    spies.world.made.put_64(spies.mission + 0x18, std.u64.MAX)
+    spies.world.made.put_32(spies.mission + 0x10, 1)
+    for i in 0..TABLES.len() {
+        spies.send(i.to_u32() + 1, TABLES[i])
+        let found = roll(spies.world.made)
+        assert found.walk.outcome == .Rows(2)
+        assert found.rows.all { row => row.target_country == .Some(1) && row.action_variant == .Some(i.to_u32() + 1) }
+        spies.send(i.to_u32() + 1, 0)
+        assert roll(spies.world.made).walk.outcome == .Unavailable("unsupported operative mission implementation vtable")
+    }
+    spies.send(9, TABLES[0])
+    assert roll(spies.world.made).walk.outcome == .Unavailable("unsupported operative mission variant")
+    spies.send(1, TABLES[0])
+    let nowhere = roll(spies.world.made.with_32(spies.mission + 0x10, 0))
+    assert (nowhere.walk.outcome, nowhere.rows[0].target_country) == (.Rows(2), .None)
+    for assignment in [0u32, 1, 2, 5] {
+        spies.assign(assignment)
+        let idle = roll(spies.world.made)
+        assert (idle.walk.outcome, idle.rows[0].target_country, idle.rows[0].action_variant) == (.Rows(2), .None, .Some(1))
+    }
+}
+
+test "an operation is looked up only for those who are on it" {
+    let spies = Spies.new()
+    let handle = (99u64 << 32) | 4713
+    let field = spies.spy + engine.parts.OperativeLeader.OPERATION_REFERENCE.offset
+    spies.world.made.put_64(field, handle)
+    let planned = roll(spies.world.made)
+    assert (planned.walk.outcome, planned.rows[0].operation, planned.rows[0].target_country) == (.Rows(2), .Some(handle), .None)
+    spies.assign(4)
+    let lost = spies.world.made.clone()
+    lost.put_elsewhere(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, 0)
+    let stale = roll(lost)
+    assert (stale.walk.refused_rows, stale.rows.len()) == (2, 0)
+    let operation = spies.world.made.alloc(0x200)
+    spies.world.made.put_table(operation, engine.equipment.OperationInstance.VTABLE_RVA)
+    spies.world.made.put_64(operation + engine.equipment.OperationInstance.HANDLE.offset, handle)
+    spies.world.made.put_32(operation + engine.equipment.OperationInstance.TARGET_COUNTRY_ID.offset, 1)
+    put_reference(mut spies.world.made, handle, operation)
+    let found = roll(spies.world.made)
+    assert (found.walk.outcome, found.rows[1].operation, found.rows[1].target_country) == (.Rows(2), .Some(handle), .Some(1))
+    assert roll(spies.world.made.with_64(operation + engine.equipment.OperationInstance.HANDLE.offset, handle + 1)).walk.outcome == .Unavailable("operative operation instance identity mismatch")
+    assert roll(spies.world.made.with_64(field, 0)).walk.refused_rows == 2
+}
+
+test "an operation that is gone costs only that one place" {
+    let spies = Spies.new()
+    let healthy = put_operative(mut spies.world.made, (88u64 << 32) | 4713)
+    spies.world.made.put_64(spies.recruitable, healthy)
+    spies.assign(4)
+    spies.world.made.put_64(spies.spy + engine.parts.OperativeLeader.OPERATION_REFERENCE.offset, (99u64 << 32) | 4713)
+    spies.world.made.put_elsewhere(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, 0)
+    let found = roll(spies.world.made)
+    assert found.walk.outcome == .Truncated(1, 1)
+    assert found.rows[0].id == (88u64 << 32) | 4713
+    assert found.walk.refused_rows == 1
+    assert found.walk.first_refused == .Some(OperativeLeaderRefusal { id: HANDLE, roster_country: 1, roster_kind: 0, reason: "active operative operation reference is stale" })
+}
+
+test "a broken list or an operative that cannot be read refuses the table" {
+    let spies = Spies.new()
+    let count = spies.agency + engine.parts.IntelligenceAgency.OPERATIVES.offset + 12
+    assert roll(spies.world.made.with_32(count, std.u32.MAX)).walk.outcome is .Unavailable(_)
+    assert roll(spies.world.made.without(spies.spy + engine.parts.OperativeLeader.ASSIGNMENT.offset + 3, 1)).walk.outcome is .Unavailable(_)
+    assert roll(spies.world.made.with_64(spies.own, 0)).walk.outcome == .Unavailable("operative roster pointer unreadable or null")
+}
+
+/// Puts a cooldown on the operative that has both of its hours.
+fn Spies.cool_down(mut spies: Spies) {
+    spies.assign(engine.parts.OperativeLeader.COOLDOWN_ASSIGNMENT)
+    spies.world.made.put_32(spies.spy + engine.parts.OperativeLeader.COOLDOWN_KIND.offset, 3)
+    spies.world.made.put_i32(spies.spy + engine.parts.OperativeLeader.COOLDOWN_START_HOUR.offset, -24)
+    spies.world.made.put_i32(spies.spy + engine.parts.OperativeLeader.COOLDOWN_END_HOUR.offset, std.i32.MAX)
+}
+
+struct Missions { rows: Vec<OperativeMissionsRow>, text: Vec<u8>, walk: OperativeMissionsWalk }
+priv fn missions_in(made: engine.country.Made) -> Missions {
+    let rows: Vec<OperativeMissionsRow> = []
+    let text: Vec<u8> = []
+    let key = OperativeMissions.root_out_key()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIVES_HERE), engine.memory.Known.Nothing } {
+        let walk = OperativeMissions.walk(engine.country.World.GAME_STATE, mut rows, mut text, mut key)
+        Missions { rows, text, walk }
+    }
+}
+
+test "a cooldown has its kind and both hours, in every list and only then" {
+    let spies = Spies.new()
+    spies.cool_down()
+    let found = roll(spies.world.made)
+    assert found.walk.outcome == .Rows(2)
+    assert found.rows.all { row => (row.cooldown_kind, row.cooldown_start_hour, row.cooldown_end_hour) == (.Some(3), .Some(-24), .Some(std.i32.MAX)) }
+    let row = mission_of(spies.world.made)
+    assert (row.cooldown_kind, row.cooldown_start_hour, row.cooldown_end_hour) == (.Some(3), .Some(-24), .Some(std.i32.MAX))
+    spies.assign(3)
+    let busy = mission_of(spies.world.made)
+    assert (busy.cooldown_kind, busy.cooldown_start_hour, busy.cooldown_end_hour) == (.None, .None, .None)
+}
+
+/// The one row of a memory in which nothing is refused.
+priv fn mission_of(made: engine.country.Made) -> OperativeMissionsRow {
+    let found = missions_in(made)
+    assert found.walk.outcome == .Rows(1)
+    found.rows[0].clone()
+}
+priv fn name_at(start: u64, len: u64) -> engine.country.RelationSubjectName { engine.country.RelationSubjectName { start, len } }
+
+test "the agency's own operatives have their order, their owner and their portrait" {
+    let spies = Spies.new()
+    let _ = spies.second()
+    spies.assign(2)
+    spies.world.made.put_32(spies.spy + engine.parts.OperativeLeader.OWNER_COUNTRY.offset, 7)
+    // The name is not needed here.
+    spies.world.made.put_64(spies.spy + engine.parts.OperativeLeader.NAME.offset + 24, std.u64.MAX)
+    let found = missions_in(spies.world.made)
+    assert (found.walk.outcome, found.walk.failed_operative) == (.Rows(2), .None)
+    let row = found.rows[0]
+    assert (row.native_pointer, row.map_selected, row.roster_country, row.id) == (spies.spy, .Some(0), 1, HANDLE)
+    assert (row.ordinal, row.owner_country, row.assignment, row.variant) == (0, 7, 2, .None)
+    assert row.portrait == name_at(0, 7)
+    assert (found.rows[1].id, found.rows[1].ordinal) == (OTHER_HANDLE, 1)
+    assert found.rows[1].portrait == name_at(7, 7)
+    assert found.text == std.bytes.of_str("GFX_spyGFX_spy")
+}
+
+test "missions to a state have a state, and the others only a country" {
+    let spies = Spies.new()
+    let with_state: Vec<u32> = []
+    spies.world.made.put_32(spies.mission + 0x10, std.u32.MAX)
+    for i in 0..TABLES.len() {
+        let variant = i.to_u32() + 1
+        let has_state = variant != 3 && variant != 6 && variant != 7
+        spies.send(variant, TABLES[i])
+        spies.world.made.put_64(spies.mission + 0x18, if has_state { spies.target_state } else { std.u64.MAX })
+        // Rooting out looks up its owner's modifiers, which are not here.
+        if variant == engine.equipment.OperativeAction.ROOT_OUT_RESISTANCE { continue }
+        let row = mission_of(spies.world.made)
+        let state: Option<i32> = if has_state { .Some(42) } else { .None }
+        assert (row.variant, row.target_country, row.target_state) == (.Some(variant), .Some(std.u32.MAX), state)
+        if has_state { with_state.push(variant) }
+    }
+    assert with_state == [1, 2, 5, 8]
+    spies.send(1, TABLES[0])
+    spies.world.made.put_64(spies.mission + 0x18, 0)
+    spies.world.made.put_32(spies.mission + 0x10, 9)
+    let stateless = mission_of(spies.world.made)
+    assert (stateless.variant, stateless.target_country, stateless.target_state) == (.Some(1), .Some(9), .None)
+}
+
+test "the next mission counts only while there is one" {
+    let spies = Spies.new()
+    let pending = spies.spy + engine.parts.OperativeLeader.PENDING_MISSION.offset
+    let present = spies.spy + engine.parts.OperativeLeader.PENDING_MISSION_PRESENT.offset
+    spies.world.made.put_32(pending + engine.equipment.OperativeAction.PENDING_VARIANT.offset, 5)
+    spies.world.made.put_32(pending + engine.equipment.OperativeAction.PENDING_TARGET_COUNTRY.offset, std.u32.MAX)
+    spies.world.made.put_64(pending + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, spies.target_state)
+    spies.world.made.put_i32(spies.target_state + engine.world.State.ID.offset, -3)
+    let absent = mission_of(spies.world.made)
+    assert (absent.pending_variant, absent.pending_country, absent.pending_state) == (.None, .None, .None)
+    for flag in [1u8, 0x80] {
+        spies.world.made.put_8(present, flag)
+        let found = mission_of(spies.world.made)
+        assert (found.pending_variant, found.pending_country, found.pending_state, found.variant) == (.Some(5), .Some(std.u32.MAX), .Some(-3), .None)
+    }
+    let stateless = mission_of(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, 0))
+    assert (stateless.pending_variant, stateless.pending_country, stateless.pending_state) == (.Some(5), .Some(std.u32.MAX), .None)
+    spies.world.made.put_8(present, 0)
+    assert mission_of(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, std.u64.MAX)).pending_variant == .None
+}
+
+test "a mission, its class or its state that is not known refuses the table and names the operative" {
+    let spies = Spies.new()
+    spies.send(9, TABLES[0])
+    let unknown = missions_in(spies.world.made).walk
+    assert (unknown.outcome, unknown.failed_operative) == (.Unavailable("unsupported operative mission variant"), .Some((HANDLE, 1)))
+    spies.send(1, TABLES[1])
+    assert missions_in(spies.world.made).walk.outcome == .Unavailable("unsupported operative mission implementation vtable")
+    spies.send(1, TABLES[0])
+    assert missions_in(spies.world.made.with_64(spies.mission + 0x18, spies.spy)).walk.outcome == .Unavailable("operative mission state vtable mismatch")
+    spies.send(0, TABLES[0])
+    spies.world.made.put_8(spies.spy + engine.parts.OperativeLeader.PENDING_MISSION_PRESENT.offset, 1)
+    spies.world.made.put_64(spies.spy + engine.parts.OperativeLeader.PENDING_MISSION.offset + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, spies.spy)
+    let pending = missions_in(spies.world.made).walk
+    assert (pending.outcome, pending.failed_operative) == (.Unavailable("operative mission state vtable mismatch"), .Some((HANDLE, 1)))
+}
+
+fn put_ideology(mut made: engine.country.Made, name: str) -> u64 {
+    let group = made.alloc(0x80)
+    made.put_table(group, engine.parts.IdeologyGroup.VTABLE_RVA)
+    made.put_text(group + engine.parts.IdeologyGroup.TOKEN.offset, std.bytes.of_str(name))
+    group
+}
+
+test "the ideology that a mission strengthens stands before that of the next one and the portrait" {
+    let spies = Spies.new()
+    let active = put_ideology(mut spies.world.made, "fascism")
+    let next = put_ideology(mut spies.world.made, "communism")
+    spies.send(5, TABLES[4])
+    spies.world.made.put_64(spies.mission + 0x18, spies.target_state)
+    spies.world.made.put_64(spies.mission + engine.parts.OperativeActionImplementation.BOOST_IDEOLOGY.offset, active)
+    let alone = missions_in(spies.world.made)
+    assert alone.walk.outcome == .Rows(1)
+    assert (alone.rows[0].variant, alone.rows[0].target_state) == (.Some(5), .Some(42))
+    assert (alone.rows[0].ideology, alone.rows[0].pending_ideology, alone.rows[0].portrait) == (name_at(0, 7), name_at(0, 0), name_at(7, 7))
+    assert alone.text == std.bytes.of_str("fascismGFX_spy")
+    let pending = spies.spy + engine.parts.OperativeLeader.PENDING_MISSION.offset
+    spies.world.made.put_8(spies.spy + engine.parts.OperativeLeader.PENDING_MISSION_PRESENT.offset, 1)
+    spies.world.made.put_32(pending + engine.equipment.OperativeAction.PENDING_VARIANT.offset, 5)
+    spies.world.made.put_64(pending + engine.equipment.OperativeAction.PENDING_IDEOLOGY.offset, next)
+    let both = missions_in(spies.world.made)
+    assert (both.rows[0].ideology, both.rows[0].pending_ideology, both.rows[0].portrait) == (name_at(0, 7), name_at(7, 9), name_at(16, 7))
+    assert both.text == std.bytes.of_str("fascismcommunismGFX_spy")
+    spies.send(0, TABLES[4])
+    let last = mission_of(spies.world.made)
+    assert (last.ideology, last.pending_ideology) == (name_at(0, 0), name_at(0, 9))
+    assert mission_of(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_IDEOLOGY.offset, 0)).pending_ideology == name_at(0, 0)
+}
+
+/// The operative roots out resistance in the state. The one country that there is has a second number, 2.
+struct RootingOut { spies: Spies, definition: u64, own_entry: u64, nationalities: u64 }
+priv fn rooting_out(target: u32, country_factor: i64, own_factor: i64, nationalities: [u32]) -> RootingOut {
+    let spies = Spies.new()
+    let state = engine.country.World.GAME_STATE
+    let links = spies.world.made.alloc(12)
+    spies.world.made.put_32(links + 4, 1)
+    spies.world.made.put_32(links + 8, 1)
+    spies.world.made.put_list(state + engine.world.GameState.COUNTRY_LINKS.offset, links, 3)
+    spies.send(engine.equipment.OperativeAction.ROOT_OUT_RESISTANCE, TABLES[3])
+    spies.world.made.put_32(spies.mission + 0x10, target)
+    spies.world.made.put_64(spies.mission + 0x18, spies.target_state)
+    put_words(mut spies.world.made, [(9, "root_out_resistance_effectiveness_factor")])
+    let table = spies.world.made.alloc(2 * engine.world.ModifierDefinition.STRIDE)
+    let definition = table + engine.world.ModifierDefinition.STRIDE
+    spies.world.made.put_32(definition + engine.world.ModifierDefinition.INDEX.offset, 1)
+    spies.world.made.put_32(definition + engine.world.ModifierDefinition.TOKEN.offset, 9)
+    let header = engine.country.Made.new(0, 16)
+    header.put_list(0, table, 2)
+    spies.world.made.more.push(engine.memory.Stretch { address: engine.world.ModifierDefinition.TABLE_RVA.at, bytes: header.bytes.clone() })
+    let own_entry: u64 = 0
+    for (list, factor) in [(spies.world.object(1) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, country_factor), (spies.spy + engine.parts.OperativeLeader.MODIFIER_ACCUMULATOR.offset, own_factor)] {
+        let entry = spies.world.made.alloc(16)
+        spies.world.made.put_list(list, entry, 1)
+        spies.world.made.put_32(entry, 1)
+        spies.world.made.put_i64(entry + 8, factor)
+        own_entry = entry
+    }
+    let own = spies.world.made.alloc(16)
+    for i in 0..nationalities.len() { spies.world.made.put_32(own + i * 4, nationalities[i]) }
+    spies.world.made.put_list(spies.spy + engine.parts.OperativeLeader.NATIONALITIES.offset, own, nationalities.len().to_u32())
+    RootingOut { spies, definition, own_entry, nationalities: own }
+}
+fn RootingOut.resist(mut rooting: RootingOut, active: u8, country: u32) {
+    let resistance = rooting.spies.target_state + engine.world.State.RESISTANCE.offset
+    rooting.spies.world.made.put_8(resistance + 0x208, active)
+    rooting.spies.world.made.put_32(resistance + 0x50, country)
+}
+priv fn factors(made: engine.country.Made) -> (Option<i64>, Option<i64>, Option<u8>) {
+    let row = mission_of(made)
+    (row.root_out_country_factor, row.root_out_operative_factor, row.root_out_nationality)
+}
+
+test "rooting out has the values that count for the owner and the operative" {
+    let rooting = rooting_out(1, 25_000, -7_000, [])
+    assert factors(rooting.spies.world.made) == (.Some(25_000), .Some(-7_000), .Some(0))
+    assert factors(rooting.spies.world.made.with_32(rooting.definition + engine.world.ModifierDefinition.FLAGS.offset, game.values.modifiers.CLAMP_MAXIMUM)) == (.Some(25_000), .Some(0), .Some(0))
+    assert factors(rooting.spies.world.made.with_32(rooting.own_entry, 2)) == (.Some(25_000), .Some(0), .Some(0))
+    for variant in [1u32, 0] {
+        rooting.spies.send(variant, TABLES[0])
+        assert factors(rooting.spies.world.made) == (.None, .None, .None)
+    }
+}
+
+test "an operative is at home where the resistance is active, or else in the target" {
+    // The target, the nationalities, whether resistance is active, its country, and whether he is at home.
+    for (target, nationalities, active, country, is_home) in [
+        (1u32, [2u32, 2], 0u8, 0u32, 1u8), (0, [2, 2], 0, 0, 0), (0, [2, 2], 1, 2, 1), (0, [2, 2], 0x80, 1, 1), (0, [2, 2], 0, 2, 0), (0, [2, 2], 1, (-5i32).to_u32(), 0), (0, [2, 2], 1, 0, 0),
+        (0, [0, 2], 0, 0, 1), (1, [0, 1], 0, 0, 1)
+    ] {
+        let rooting = rooting_out(target, 0, 0, nationalities)
+        rooting.resist(active, country)
+        assert factors(rooting.spies.world.made).2 == .Some(is_home)
+    }
+    let rooting = rooting_out(0, 0, 0, [2])
+    rooting.resist(1, 2)
+    let stateless = mission_of(rooting.spies.world.made.with_64(rooting.spies.mission + 0x18, 0))
+    assert (stateless.target_state, stateless.root_out_nationality) == (.None, .Some(0))
+}
+
+test "the class of a mission is looked at once in a walk, its target every time" {
+    let spies = Spies.new()
+    let mission = object<engine.equipment.OperativeAction>(spies.spy + engine.parts.OperativeLeader.ACTION.offset)
+    spies.send(1, TABLES[0])
+    spies.world.made.put_32(spies.mission + 0x10, 7)
+    let tables = MissionTables.new()
+    provide { engine.memory.Memory.Recorded(spies.world.made.image()), exe.sites.Sites.Synthetic(OPERATIVES_HERE), engine.memory.Known.Nothing } {
+        assert mission_target_country(tables.implementation(mission, 1)?)? == 7
+    }
+    let later = spies.world.made.with_32(spies.mission + 0x10, 9)
+    let getter: Vec<engine.memory.Stretch> = []
+    for stretch in later.more { if stretch.address != TABLES[0] + 0x50 { getter.push(stretch.clone()) } }
+    later.more = getter
+    provide { engine.memory.Memory.Recorded(later.image()), exe.sites.Sites.Synthetic(OPERATIVES_HERE), engine.memory.Known.Nothing } {
+        assert mission_target_country(tables.implementation(mission, 1)?)? == 9
+        let fresh = MissionTables.new()
+        assert engine.country.why(try fresh.implementation(mission, 1)) == "unsupported operative mission country getter"
+    }
+    provide { engine.memory.Memory.Recorded(later.with_64(spies.mission, 0).image()), exe.sites.Sites.Synthetic(OPERATIVES_HERE), engine.memory.Known.Nothing } {
+        assert engine.country.why(try tables.implementation(mission, 1)) == "unsupported operative mission implementation vtable"
+    }
+}

@@ -213,15 +213,24 @@ priv fn stable_keys() -> CountryStabilityKeys {
 struct Lines { row: InputRow, lines: Vec<LineRow>, text: Vec<u8> }
 fn Lines.name(found: Lines, i: u64) -> str { found.text.slice(found.lines[i].identity.start, found.lines[i].identity.start + found.lines[i].identity.len).into_str() ?? "" }
 fn Lines.label(found: Lines, i: u64) -> str { found.text.slice(found.lines[i].text.start, found.lines[i].text.start + found.lines[i].text.len).into_str() ?? "" }
-/// A line with its texts: the child, the key, the kind, the name and number of the source, the value and the text.
-@derive(Eq)
-struct Line { child: u32, key: u32, kind: CountryStabilityKind, name: str, number: u32, value: i64, text: str }
-priv fn line(child: u32, key: u32, kind: CountryStabilityKind, name: str, number: u32, value: i64, text: str) -> Line { Line { child, key, kind, name: name.clone(), number, value, text: text.clone() } }
-fn Lines.all(found: Lines) -> Vec<Line> {
-    let all: Vec<Line> = []
+/// The lines, one after the other: the child, the key, the kind, the name and number of the source, the value and the
+/// text.
+fn Lines.all(found: Lines) -> str {
+    let all = ""
     for i in 0..found.lines.len() {
-        let line = found.lines[i]
-        all.push(Line { child: line.line, key: line.key, kind: line.kind, name: found.name(i), number: line.identity_id, value: line.value, text: found.label(i) })
+        let row = found.lines[i]
+        let kind = match row.kind {
+            .Unpaired => "none"
+            .Idea => "idea"
+            .CountryLeader => "leader"
+            .Ideology => "ideology"
+            .Advisor => "advisor"
+            .Static => "static"
+            .StaticScaled => "scaled"
+            .DynamicModifier => "dynamic"
+            .DynamicModifierValues => "values"
+        }
+        all.push("${row.line} ${row.key} $kind '${found.name(i)}' ${row.identity_id} ${row.value} '${found.label(i)}'\n")
     }
     all
 }
@@ -283,15 +292,14 @@ test "a country's numbers are copied as they are" {
 
 test "each child has its source, and what has none keeps its text" {
     let found = lines_in(Stable.new().made)?
-    let expected = [
-        line(0, STABILITY_KEY, .Idea, "idea_a", 0, 10_000, "")
-        line(1, WAR_KEY, .CountryLeader, "", 77, 2_000, "")
-        line(2, STABILITY_KEY, .Unpaired, "", 0, 15_000, "Decision: X")
-        line(2, COMMAND_KEY, .Unpaired, "", 0, 500, "Decision: X")
-        line(3, WAR_KEY, .Advisor, "adv_idea", 88, 10_000, "")
-        line(4, STABILITY_KEY, .Static, "country_is_at_war", 0, 5_000, "")
-        line(5, COMMAND_KEY, .DynamicModifier, "dyn_mod", 1, 100, "")
-    ]
+    let expected =
+        "0 5 idea 'idea_a' 0 10000 ''\n" +
+        "1 7 leader '' 77 2000 ''\n" +
+        "2 5 none '' 0 15000 'Decision: X'\n" +
+        "2 9 none '' 0 500 'Decision: X'\n" +
+        "3 7 advisor 'adv_idea' 88 10000 ''\n" +
+        "4 5 static 'country_is_at_war' 0 5000 ''\n" +
+        "5 9 dynamic 'dyn_mod' 1 100 ''\n"
     assert found.all() == expected
     for (key, total) in [(STABILITY_KEY, 30_000i64), (WAR_KEY, 12_000), (COMMAND_KEY, 600)] {
         let sum: i64 = 0
@@ -318,18 +326,17 @@ test "a static modifier that does not hold now is no source" {
         ([(STABILITY_KEY, 9_000)], "Mod line C")
     ])
     let found = lines_in(stable.made)?
-    let expected = [
-        line(0, STABILITY_KEY, .Idea, "idea_a", 0, 10_000, "")
-        line(1, WAR_KEY, .CountryLeader, "", 77, 2_000, "")
-        line(2, WAR_KEY, .Advisor, "adv_idea", 88, 10_000, "")
-        line(3, STABILITY_KEY, .Unpaired, "", 0, 4_000, "Mod line A")
-        line(4, STABILITY_KEY, .Unpaired, "", 0, 3_000, "Mod line B")
-        line(5, STABILITY_KEY, .Unpaired, "", 0, 15_000, "Decision: X")
-        line(5, COMMAND_KEY, .Unpaired, "", 0, 500, "Decision: X")
-        line(6, STABILITY_KEY, .Static, "country_is_at_war", 0, 5_000, "")
-        line(7, COMMAND_KEY, .DynamicModifier, "dyn_mod", 1, 100, "")
-        line(8, STABILITY_KEY, .Unpaired, "", 0, 9_000, "Mod line C")
-    ]
+    let expected =
+        "0 5 idea 'idea_a' 0 10000 ''\n" +
+        "1 7 leader '' 77 2000 ''\n" +
+        "2 7 advisor 'adv_idea' 88 10000 ''\n" +
+        "3 5 none '' 0 4000 'Mod line A'\n" +
+        "4 5 none '' 0 3000 'Mod line B'\n" +
+        "5 5 none '' 0 15000 'Decision: X'\n" +
+        "5 9 none '' 0 500 'Decision: X'\n" +
+        "6 5 static 'country_is_at_war' 0 5000 ''\n" +
+        "7 9 dynamic 'dyn_mod' 1 100 ''\n" +
+        "8 5 none '' 0 9000 'Mod line C'\n"
     assert found.all() == expected
 }
 
@@ -489,7 +496,7 @@ layer ChangedOnce(at: u64): engine.memory.Memory needs { engine.memory.Memory } 
         if !engine.memory.Memory.copy(address, mut to) { return false }
         if address == at && to.len() == 16 {
             reads.set(reads.get() + 1)
-            if reads.get() == 2 { to[12] ^= 1 }
+            if reads.get() == 2 { to[12] = 5 }
         }
         true
     }

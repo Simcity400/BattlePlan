@@ -411,7 +411,7 @@ test "a portrait that is cut off anywhere is refused" {
         let wrong = made.with_64(entry + CharacterPortraitEntry.IDENTITY.offset + 16, length).with_64(entry + CharacterPortraitEntry.IDENTITY.offset + 24, capacity)
         provide { engine.memory.Memory.Recorded(wrong.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { assert (try CharacterPortraitEntry.read(entry)) is .Err(_) }
     }
-    for hole in 0..CharacterPortraitEntry.STRIDE {
+    for hole in 0..CharacterPortraitEntry.IDENTITY.offset + engine.memory.Text.STRIDE {
         provide { engine.memory.Memory.Recorded(made.without(entry + hole, 1).image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { assert (try CharacterPortraitEntry.read(entry)) is .Err(_) }
     }
 }

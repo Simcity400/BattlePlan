@@ -1,0 +1,504 @@
+/// Networks, influence, collaboration, surrender, propaganda and the sources of intelligence.
+namespace engine.intel
+
+priv const NETWORKS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const STATE: u64 = engine.country.World.GAME_STATE
+
+/// Strategic operatives of a few countries. Networks hang on the first of them.
+struct Networks { world: engine.country.World, manager: u64, list: u64, operatives: Vec<u64>, networks: Vec<u64>, graph: u64 }
+priv fn put_strategic(mut world: engine.country.World, countries: u32) -> (u64, u64, Vec<u64>) {
+    let manager = world.made.alloc(0x40)
+    let list = world.made.alloc((countries.to_u64() + 1) * 8)
+    world.made.put_64(STATE + engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER.offset, manager)
+    world.made.put_list(manager + engine.parts.StrategicOperativeManager.OPERATIVES_DATA.offset, list, countries + 1)
+    let operatives: Vec<u64> = []
+    for slot in 1..=countries {
+        let operative = world.made.alloc(0x1c0)
+        world.made.put_64(list + slot.to_u64() * 8, operative)
+        world.made.put_table(operative, engine.parts.StrategicOperative.VTABLE_RVA)
+        world.made.put_32(operative + engine.parts.StrategicOperative.OWNER.offset, slot)
+        operatives.push(operative)
+    }
+    (manager, list, operatives)
+}
+fn Networks.new(countries: u32, targets: [u32]) -> Networks {
+    let world = engine.country.World.new(countries, 0x1100)
+    let (manager, list, operatives) = put_strategic(mut world, countries)
+    let graph = world.made.alloc(0x100)
+    let pointers = world.made.alloc(targets.len() * 8)
+    let networks: Vec<u64> = []
+    for i in 0..targets.len() {
+        let network = world.made.alloc(0x100)
+        world.made.put_64(pointers + i * 8, network)
+        world.made.put_table(network, CountryIntelNetwork.VTABLE_RVA)
+        world.made.put_32(network + CountryIntelNetwork.TARGET.offset, targets[i])
+        world.made.put_table(network + CountryIntelNetwork.LOCAL_NETWORK.offset, LocalNetwork.VTABLE_RVA)
+        world.made.put_64(network + CountryIntelNetwork.LOCAL_NETWORK.offset + LocalNetwork.GRAPH.offset, graph)
+        networks.push(network)
+    }
+    world.made.put_list(operatives[0] + engine.parts.StrategicOperative.NETWORKS_DATA.offset, pointers, targets.len().to_u32())
+    Networks { world, manager, list, operatives, networks, graph }
+}
+priv fn states_in(made: engine.country.Made) -> Vec<CountryIntelNetworkRow> fails { engine.memory.Refused } {
+    let rows: Vec<CountryIntelNetworkRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } { CountryIntelNetwork.walk(STATE, mut rows)? }
+    rows
+}
+struct Summed { states: Vec<CountryIntelNetworkRow>, summaries: Vec<CountryIntelNetworkSummary>, walk: NetworkWalk }
+priv fn summed(made: engine.country.Made) -> Summed {
+    let states: Vec<CountryIntelNetworkRow> = []
+    let summaries: Vec<CountryIntelNetworkSummary> = []
+    let cache = SummaryCache.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
+        let walk = CountryIntelNetwork.walk_with_cached_summaries(STATE, mut states, mut summaries, mut cache, true)
+        Summed { states, summaries, walk }
+    }
+}
+
+test "a country's networks are in every other country once" {
+    let made = Networks.new(4, [2, 3, 4])
+    assert states_in(made.world.made)?.is_empty()
+    let found = summed(made.world.made)
+    assert (found.walk.states, found.walk.summaries) == (.Rows(0), .Rows(3))
+    assert (found.summaries[2].target_country, found.summaries[2].ordinal) == (4, 2)
+    assert engine.country.why(try states_in(made.world.made.with_32(made.networks[2] + CountryIntelNetwork.TARGET.offset, 2))) == "duplicate intel network target for owner"
+}
+
+test "a country without a place for its networks has none, but the list must reach every country" {
+    let made = Networks.new(4, [2, 3, 4])
+    made.world.made.put_64(made.list + 3 * 8, 0)
+    let found = summed(made.world.made)
+    let pairs = [(row.owner_country, row.target_country) for row in found.summaries]
+    assert pairs == [(1, 2), (1, 3), (1, 4)]
+    let why = "intel strategic operative slot unreadable or outside the vector"
+    let header = made.manager + engine.parts.StrategicOperativeManager.OPERATIVES_DATA.offset
+    let short = made.world.made.with_32(header + 12, 4)
+    assert engine.country.why(try states_in(short)) == why
+    let cut = summed(short).walk
+    assert cut.states == .Unavailable(why)
+    assert cut.summaries is .Unavailable(_)
+    assert engine.country.why(try states_in(made.world.made.with_64(header, 0x4000_0000))) == why
+}
+
+/// A network of two states, each in a part of its own. The numbers go to the ends of what 64 bits hold.
+struct Spread { made: Networks, vertices: u64, rows: u64, parts: u64, quiet: u64 }
+priv fn spread() -> Spread {
+    let made = Networks.new(2, [2])
+    let network = made.networks[0]
+    let vertices = made.world.made.alloc(32)
+    let rows = made.world.made.alloc(2 * GraphRow.STRIDE)
+    let parts = made.world.made.alloc(2 * Subnetwork.STRIDE)
+    let quiet = made.world.made.alloc(2)
+    made.world.made.put_64(made.graph + NetworkGraph.ROWS_BEGIN.offset, rows)
+    made.world.made.put_64(made.graph + NetworkGraph.ROWS_END.offset, rows + 2 * GraphRow.STRIDE)
+    made.world.made.put_list(made.graph + 0x38, vertices, 2)
+    made.world.made.put_list(network + CountryIntelNetwork.SUBNETWORKS.offset, parts, 2)
+    made.world.made.put_list(network + CountryIntelNetwork.LOCAL_NETWORK.offset + LocalNetwork.QUIET.offset, quiet, 2)
+    made.world.made.put(quiet, [0, 1])
+    for (i, state, strength) in [(0u64, 1i32, std.i64.MIN), (1, std.i32.MAX, std.i64.MAX)] {
+        let base = 10 * (i.to_i64() + 1)
+        let row = rows + i * GraphRow.STRIDE
+        let part = parts + i * Subnetwork.STRIDE
+        made.world.made.put_i32(vertices + i * 16, state)
+        made.world.made.put_64(vertices + i * 16 + 8, i)
+        made.world.made.put_32(row + 0x18, i.to_u32())
+        made.world.made.put_i64(row + 0x28, ~strength)
+        made.world.made.put_i32(row + 0x48, state)
+        for (offset, value) in [(0x40u64, base + 1), (0x30, base + 2), (0x38, base + 3)] { made.world.made.put_i64(row + offset, value) }
+        made.world.made.put_table(part, Subnetwork.VTABLE_RVA)
+        made.world.made.put_i64(part + Subnetwork.STRENGTH.offset, strength)
+        made.world.made.put_i64(part + Subnetwork.GAIN_FACTOR.offset, base + 4)
+        made.world.made.put_i64(part + Subnetwork.STRENGTH_TARGET.offset, base + 5)
+        made.world.made.put_i64(part + Subnetwork.TARGET_FROM_OPERATIVES.offset, base + 6)
+        made.world.made.put_i64(part + Subnetwork.TARGET_FROM_COUNTERINTELLIGENCE.offset, base + 7)
+        made.world.made.put_8(part + Subnetwork.QUIET.offset, i.to_u8())
+    }
+    Spread { made, vertices, rows, parts, quiet }
+}
+
+test "the states of a network keep every bit of their numbers" {
+    let spread = spread()
+    let first = CountryIntelNetworkRow {
+        native_ordinal: 0, owner_country: 1, target_country: 2, state_id: 1, strength_raw: .Some(std.i64.MIN), subnetwork_selector: 0, local_strength_raw: std.i64.MAX
+        gain_raw: 11, gain_from_operatives_raw: 12, gain_from_adjacency_raw: 13, local_quiet: 0
+        gain_factor_raw: .Some(14), strength_target_raw: .Some(15), target_from_operatives_raw: .Some(16), target_from_counterintelligence_raw: .Some(17), subnetwork_quiet: 0
+    }
+    let second = CountryIntelNetworkRow {
+        native_ordinal: 1, owner_country: 1, target_country: 2, state_id: std.i32.MAX, strength_raw: .Some(std.i64.MAX), subnetwork_selector: 1, local_strength_raw: std.i64.MIN
+        gain_raw: 21, gain_from_operatives_raw: 22, gain_from_adjacency_raw: 23, local_quiet: 1
+        gain_factor_raw: .Some(24), strength_target_raw: .Some(25), target_from_operatives_raw: .Some(26), target_from_counterintelligence_raw: .Some(27), subnetwork_quiet: 1
+    }
+    assert states_in(spread.made.world.made)? == [first, second]
+}
+
+test "a part beyond the list of quiet ones is not quiet, but keeps its own mark" {
+    let spread = spread()
+    let quiet = spread.made.networks[0] + CountryIntelNetwork.LOCAL_NETWORK.offset + LocalNetwork.QUIET.offset
+    spread.made.world.made.put_list(quiet, spread.quiet, 1)
+    let row = states_in(spread.made.world.made)?[1]
+    assert (row.local_quiet, row.subnetwork_quiet) == (0, 1)
+}
+
+test "a state that belongs to no part has no strength" {
+    let spread = spread()
+    spread.made.world.made.put_list(spread.made.networks[0] + CountryIntelNetwork.SUBNETWORKS.offset, 0, 0)
+    for selector in [-1i32, -2, std.i32.MIN] {
+        for i in 0u64..2 { spread.made.world.made.put_i32(spread.rows + i * GraphRow.STRIDE + 0x18, selector) }
+        let rows = states_in(spread.made.world.made)?
+        let states = [row.state_id for row in rows]
+        assert states == [1, std.i32.MAX]
+        assert rows.all { row => row.strength_raw.is_none() && row.subnetwork_selector == selector }
+    }
+}
+
+test "no manager and no states are fine, and an empty network still has a summary" {
+    let spread = spread()
+    let network = spread.made.networks[0]
+    assert states_in(spread.made.world.made.with_64(STATE + engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER.offset, 0))?.is_empty()
+    let made = spread.made.world.made.clone()
+    made.put_list(spread.made.graph + 0x38, 0, 0)
+    made.put_64(spread.made.graph + NetworkGraph.ROWS_BEGIN.offset, 0)
+    made.put_64(spread.made.graph + NetworkGraph.ROWS_END.offset, 0)
+    made.put_list(network + CountryIntelNetwork.SUBNETWORKS.offset, 0, 0)
+    let found = summed(made)
+    assert (found.walk.states, found.walk.summaries) == (.Rows(0), .Rows(1))
+    assert (found.summaries[0].owner_country, found.summaries[0].target_country) == (1, 2)
+    assert (try states_in(made.with_32(network + CountryIntelNetwork.SUBNETWORKS.offset + 12, 1))) is .Err(_)
+}
+
+test "a network whose parts do not agree is refused" {
+    let spread = spread()
+    let made = spread.made.world.made.clone()
+    let network = spread.made.networks[0]
+    for (address, value) in [
+        (spread.made.operatives[0] + engine.parts.StrategicOperative.OWNER.offset, 2u32), (network + CountryIntelNetwork.TARGET.offset, 1), (network + CountryIntelNetwork.SUBNETWORKS.offset + 12, std.u32.MAX),
+        (spread.rows + 0x18, 2), (spread.vertices + 16, 1)
+    ] { assert (try states_in(made.with_32(address, value))) is .Err(_) }
+    assert (try states_in(made.with_64(spread.vertices + 8, std.u64.MAX))) is .Err(_)
+    assert (try states_in(made.with_64(spread.parts, 0))) is .Err(_)
+    assert (try states_in(made.without(spread.parts + Subnetwork.STRIDE + Subnetwork.STRENGTH.offset + 7, 1))) is .Err(_)
+}
+
+// ---- what else a network holds ----
+
+test "the parts of a network stay apart, also without states" {
+    let made = engine.country.Made.new(STATE, 0)
+    let network = made.alloc(0x100)
+    let graph = made.alloc(0x100)
+    let parts = made.alloc(2 * Subnetwork.STRIDE)
+    let operatives = made.alloc(16)
+    made.put_table(network, CountryIntelNetwork.VTABLE_RVA)
+    made.put_32(network + CountryIntelNetwork.TARGET.offset, 23)
+    made.put_table(network + CountryIntelNetwork.LOCAL_NETWORK.offset, LocalNetwork.VTABLE_RVA)
+    made.put_64(network + CountryIntelNetwork.LOCAL_NETWORK.offset + LocalNetwork.GRAPH.offset, graph)
+    made.put_list(network + CountryIntelNetwork.SUBNETWORKS.offset, parts, 2)
+    for i in 0u64..2 {
+        let part = parts + i * Subnetwork.STRIDE
+        made.put_table(part, Subnetwork.VTABLE_RVA)
+        made.put_i32(part + 0x5c, -7 - i.to_i32())
+        made.put_i64(part + Subnetwork.GAIN_FACTOR.offset, 100_000)
+        made.put_i64(part + Subnetwork.GAIN_FACTOR.offset + 8, std.i64.MIN)
+        made.put_64(part + 0x28, 77 + i)
+    }
+    made.put_list(parts + 0xc0, operatives, 2)
+    made.put_64(operatives, std.u64.MAX)
+    made.put_64(operatives + 8, std.u64.MAX)
+    let seed = CountryIntelNetworkSummary {
+        native_pointer: network, owner_country: 17, target_country: 23, ordinal: 0, covered_core_states: 0, covered_controlled_states: 0, covered_worth: 0, controlled_strength_sum: 0, core_strength_sum: 0, max_state_strength: 0
+    }
+    let entries = auxiliary_in(made, seed, [])?
+    assert kinds(entries, NetworkAuxiliaryKind.SUBNETWORK) == [0, 1]
+    assert kinds(entries, NetworkAuxiliaryKind.UNSELECTED_STRENGTH) == [0, 1]
+    assert entries.any { row => row.kind == NetworkAuxiliaryKind.COVERAGE && row.subnetwork == 1 && row.count_a == -8 }
+    let modifiers = [(row.subnetwork, row.first, row.second) for row in entries if row.kind == NetworkAuxiliaryKind.MODIFIERS]
+    assert modifiers == [(0, std.i64.MIN, 100_000), (1, std.i64.MIN, 100_000)]
+    let present = [(row.first, row.ordinal) for row in entries if row.kind == NetworkAuxiliaryKind.OPERATIVE]
+    assert present.len() == 2 && present[0].0 == -1 && present[0].1 != present[1].1
+    let row = made.alloc(GraphRow.STRIDE)
+    let edges = made.alloc(0x40)
+    made.put_64(graph + NetworkGraph.ROWS_BEGIN.offset, row)
+    made.put_64(graph + NetworkGraph.ROWS_END.offset, row + GraphRow.STRIDE)
+    made.put_64(graph, edges)
+    made.put_64(edges, edges)
+    let selected = [NetworkAuxiliaryState { ordinal: 0, state: 42, selector: 0 }]
+    assert kinds(auxiliary_in(made, seed, selected)?, NetworkAuxiliaryKind.UNSELECTED_STRENGTH) == [1]
+    assert engine.country.why(try auxiliary_in(made.with_64(network, 0), seed, selected)) == "network auxiliary holder authentication failed"
+}
+priv fn auxiliary_in(made: engine.country.Made, seed: CountryIntelNetworkSummary, states: [NetworkAuxiliaryState]) -> Vec<NetworkAuxiliaryEntry> fails { engine.memory.Refused } {
+    let entries: Vec<NetworkAuxiliaryEntry> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } { NetworkAuxiliary.acquire(seed, states, mut entries)? }
+    entries
+}
+/// The parts that have an entry of a kind.
+priv fn kinds(entries: [NetworkAuxiliaryEntry], kind: u8) -> Vec<u32> { [row.subnetwork for row in entries if row.kind == kind] }
+
+// ---- influence ----
+
+/// Three countries: the first has influence on the trade of the two others and presses one of them, the second has only
+/// the game's empty tables, and the third no object.
+struct Influence { world: engine.country.World, manager: u64, list: u64, objects: Vec<u64>, trade: u64, pressure: u64 }
+priv fn put_map(mut made: engine.country.Made, map: u64, data: u64, count: u32, stride: u64) {
+    made.put_64(map + 8, data)
+    made.put_32(map + 0x10, count)
+    made.put_32(map + 0x14, 1)
+    made.put_8(map + 0x18, 3)
+    made.put_8(data + 5 * stride + 4, 255)
+}
+priv fn put_entry(mut made: engine.country.Made, at: u64, hash: u32, distance: u8, country: u32, values: [i64]) {
+    made.put_32(at, hash)
+    made.put_8(at + 4, distance)
+    made.put_32(at + 8, country)
+    for i in 0..values.len() { made.put_i64(at + 0x10 + i * 8, values[i]) }
+}
+priv fn influencing() -> Influence {
+    let world = engine.country.World.new(3, 0x1100)
+    let (manager, list, objects) = put_strategic(mut world, 3)
+    world.made.put_64(list + 24, 0)
+    let trade = world.made.alloc(5 * 0x18 + 8)
+    let pressure = world.made.alloc(5 * 0x28 + 8)
+    world.made.put_i64(objects[0] + engine.parts.StrategicOperative.MISSION_ACTIVITY.offset, 123_456)
+    world.made.put_i64(objects[0] + engine.parts.StrategicOperative.OPERATION_ACTIVITY.offset, -50_000)
+    put_map(mut world.made, objects[0] + engine.parts.StrategicOperative.TRADE_INFLUENCE.offset, trade, 2, 0x18)
+    put_entry(mut world.made, trade, 0, 1, 2, [250_000])
+    put_entry(mut world.made, trade + 0x18, 2, 2, 3, [0])
+    put_map(mut world.made, objects[0] + engine.parts.StrategicOperative.DIPLOMATIC_PRESSURE.offset, pressure, 1, 0x28)
+    put_entry(mut world.made, pressure + 0x28, 1, 1, 2, [32_768, -16_384])
+    world.made.put_64(objects[1] + engine.parts.StrategicOperative.TRADE_INFLUENCE.offset + 8, 0xdead_0000)
+    Influence { world, manager, list, objects, trade, pressure }
+}
+struct Influences { rows: Vec<StrategicOperativesRow>, entries: Vec<StrategicOperativesEntry> }
+priv fn influences_in(made: engine.country.Made) -> Influences fails { engine.memory.Refused } {
+    let found = Influences { rows: [], entries: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } { let _ = StrategicOperatives.walk(STATE, mut found.rows, mut found.entries)? }
+    found
+}
+
+test "influence and pressure stand in the order of the game's tables" {
+    let made = influencing()
+    let found = influences_in(made.world.made)?
+    assert found.rows == [
+        StrategicOperativesRow { mission_counts: [0; 5], native_pointer: made.objects[0], country: 1, slot: 1, mission_activity: 123_456, operation_activity: -50_000, entries_start: 0, trade_len: 2, pressure_len: 1 }
+        StrategicOperativesRow { mission_counts: [0; 5], native_pointer: made.objects[1], country: 2, slot: 2, mission_activity: 0, operation_activity: 0, entries_start: 3, trade_len: 0, pressure_len: 0 }
+    ]
+    assert found.entries == [
+        StrategicOperativesEntry { operative: 0, owner: 2, value: 250_000, tension: 0 }
+        StrategicOperativesEntry { operative: 0, owner: 3, value: 0, tension: 0 }
+        StrategicOperativesEntry { operative: 0, owner: 2, value: 32_768, tension: -16_384 }
+    ]
+    assert influences_in(made.world.made.with_64(made.list + 16, 0))?.rows.len() == 1
+    assert influences_in(made.world.made.with_64(STATE + engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER.offset, 0))?.rows.is_empty()
+}
+
+test "each fault of a table of influence has its own reason" {
+    let made = influencing()
+    let trade = made.objects[0] + engine.parts.StrategicOperative.TRADE_INFLUENCE.offset
+    let empty = made.objects[1] + engine.parts.StrategicOperative.TRADE_INFLUENCE.offset
+    assert engine.country.why(try influences_in(made.world.made.with_64(made.objects[0], 0))) == "strategic operative vtable mismatch"
+    for (address, value, reason) in [
+        (made.objects[0] + engine.parts.StrategicOperative.OWNER.offset, 2u32, "strategic operative owner does not match its country slot"),
+        (made.manager + engine.parts.StrategicOperativeManager.OPERATIVES_DATA.offset + 12, 2, "strategic operative slot unreadable or outside the vector"),
+        (trade + 0x10, 1, "strategic operative map census differs from count"), (empty + 0x10, 1, "strategic operative static map has live entries"),
+        (empty + 0x10, std.u32.MAX, "strategic operative map count negative")
+    ] { assert engine.country.why(try influences_in(made.world.made.with_32(address, value))) == reason }
+    for (address, value, reason) in [
+        (made.trade + 0x18 + 4, 1u8, "strategic operative map probe distance invalid"), (made.pressure + 5 * 0x28 + 4, 0, "strategic operative map end sentinel invalid or unreadable"),
+        (made.objects[0] + engine.parts.StrategicOperative.DIPLOMATIC_PRESSURE.offset + 0x18, 4, "strategic operative map geometry invalid"), (made.trade + 3 * 0x18 + 4, 255, "strategic operative map sentinel inside census")
+    ] {
+        let changed = made.world.made.clone()
+        changed.put_8(address, value)
+        assert engine.country.why(try influences_in(changed)) == reason
+    }
+    assert (try influences_in(made.world.made.with_32(made.trade + 8, 9))) is .Err(_)
+}
+
+// ---- collaboration and surrender ----
+
+/// The first country, which also has the number 4, has collaborators in the two others.
+struct Collaborating { world: engine.country.World, statuses: Vec<u64>, outgoing: u64, pairs: Vec<u64>, incoming: u64 }
+priv fn collaborating() -> Collaborating {
+    let world = engine.country.World.new(3, 0x1400)
+    let links = world.made.alloc(20)
+    for (raw, slot) in [(1u64, 1u32), (2, 2), (3, 3), (4, 1)] { world.made.put_32(links + raw * 4, slot) }
+    world.made.put_list(STATE + engine.world.GameState.COUNTRY_LINKS.offset, links, 5)
+    world.made.put_32(world.object(1) + engine.country.Country.ID.offset, 4)
+    let statuses: Vec<u64> = []
+    for slot in 1u64..=3 {
+        let status = world.made.alloc(0x60)
+        world.made.put_64(world.object(slot) + engine.country.Country.COLLABORATION_STATUS.offset, status)
+        world.made.put_table(status, CountryCollaborationStatus.VTABLE_RVA)
+        world.made.put_64(status + CountryCollaborationStatus.OWNER.offset, world.object(slot))
+        statuses.push(status)
+    }
+    let outgoing = world.made.alloc(16)
+    let incoming = world.made.alloc(16)
+    world.made.put_list(statuses[0] + 0x28, outgoing, 2)
+    world.made.put_list(statuses[1] + 0x48, incoming, 1)
+    world.made.put_list(statuses[2] + 0x48, incoming + 8, 1)
+    world.made.put_32(incoming, 1)
+    world.made.put_32(incoming + 8, 4)
+    let pairs: Vec<u64> = []
+    for (i, target, progress) in [(0u64, 2u32, std.i64.MAX), (1, 3, std.i64.MIN)] {
+        let pair = world.made.alloc(0x18)
+        world.made.put_64(outgoing + i * 8, pair)
+        world.made.put_64(pair, 0x2a376f8)
+        world.made.put_32(pair + 8, target)
+        world.made.put_i64(pair + 16, progress)
+        pairs.push(pair)
+    }
+    Collaborating { world, statuses, outgoing, pairs, incoming }
+}
+priv fn collaborations_in(made: engine.country.Made) -> Vec<CountryCollaborationDataRow> fails { engine.memory.Refused } {
+    let rows: Vec<CountryCollaborationDataRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } { CountryCollaborationStatus.walk_buffer(STATE, mut rows)? }
+    rows
+}
+
+test "collaboration keeps the game's numbers, and both sides know of it by any number" {
+    assert collaborations_in(collaborating().world.made)? == [CountryCollaborationDataRow { source: 4, target: 2, progress: std.i64.MAX }, CountryCollaborationDataRow { source: 4, target: 3, progress: std.i64.MIN }]
+}
+
+test "collaboration that only one side knows of, or twice, is refused" {
+    let made = collaborating()
+    let one_sided = "collaboration outgoing relation lacks unique reciprocal incoming link"
+    let other_sided = "collaboration incoming link lacks unique reciprocal outgoing relation"
+    for (address, value, reason) in [(made.incoming + 8, 2u32, one_sided), (made.pairs[1] + 8, 2, other_sided), (made.pairs[0] + 8, 4, "collaboration relation targets its source country")] {
+        assert engine.country.why(try collaborations_in(made.world.made.with_32(address, value))) == reason
+    }
+    made.world.made.put_list(made.statuses[1] + 0x48, made.incoming, 2)
+    assert engine.country.why(try collaborations_in(made.world.made.with_32(made.incoming + 4, 4))) == one_sided
+    assert engine.country.why(try collaborations_in(made.world.made.with_32(made.incoming + 4, 3))) == other_sided
+}
+
+test "each part of collaboration must be what it says" {
+    let made = collaborating()
+    for (address, value, reason) in [
+        (made.statuses[2], 0u64, "collaboration status vtable mismatch or unreadable"), (made.statuses[2] + CountryCollaborationStatus.OWNER.offset, made.world.object(1), "collaboration status owner mismatch or unreadable"),
+        (made.pairs[1], 0, "collaboration relation vtable mismatch or unreadable"), (made.outgoing + 8, 0, "collaboration relation pointer unreadable or null")
+    ] { assert engine.country.why(try collaborations_in(made.world.made.with_64(address, value))) == reason }
+    assert engine.country.why(try collaborations_in(made.world.made.without(made.pairs[1] + 23, 1))) == "collaboration progress unreadable"
+}
+
+test "no collaboration with the country that wins is 0, and what cannot be trusted is missing" {
+    let world = engine.country.World.new(3, 0x1400)
+    let owner = world.object(1)
+    let status = world.made.alloc(0x60)
+    let buckets = world.made.alloc(2 * engine.memory.HashBucket.STRIDE)
+    let pair = world.made.alloc(0x18)
+    let map = status + CountryCollaborationStatus.BY_TARGET.offset
+    world.made.put_32(owner + 0x1338, 27)
+    let inputs = surrender_in(world.made, true)?
+    assert (inputs.held_core, inputs.collaboration) == (.Some(27), .Some(0))
+    assert inputs.modifiers == [.None; 3]
+    world.made.put_32(owner + engine.country.Country.SURRENDER_TARGET.offset, 2)
+    world.made.put_64(owner + engine.country.Country.COLLABORATION_STATUS.offset, status)
+    world.made.put_table(status, CountryCollaborationStatus.VTABLE_RVA)
+    world.made.put_64(status + CountryCollaborationStatus.OWNER.offset, owner)
+    assert surrender_in(world.made, true)?.collaboration == .Some(0)
+    world.made.put_64(map, buckets)
+    world.made.put_32(map + engine.memory.HashTable.SIZE.offset, 1)
+    world.made.put_32(map + engine.memory.HashTable.CAPACITY_OR_MASK.offset, 1)
+    world.made.put_8(buckets + engine.memory.HashBucket.DISTANCE_PLUS_ONE.offset, 1)
+    world.made.put_32(buckets + engine.memory.HashBucket.KEY.offset, 2)
+    world.made.put_64(buckets + engine.memory.HashBucket.VALUE.offset, pair)
+    world.made.put_64(pair, 0x2a376f8)
+    world.made.put_32(pair + 8, 2)
+    world.made.put_64(pair + 16, 38_000)
+    assert surrender_in(world.made, true)?.collaboration == .Some(38_000)
+    assert surrender_in(world.made.with_32(pair + 8, 3), true)?.collaboration == .None
+    assert surrender_in(world.made.with_64(status + CountryCollaborationStatus.OWNER.offset, world.object(2)), true)?.collaboration == .None
+    assert surrender_in(world.made.with_64(status, 0), true)?.collaboration == .None
+    let unproven = surrender_in(world.made.with_32(owner + engine.country.Country.SURRENDER_TARGET.offset, 0), false)?
+    assert (unproven.collaboration, unproven.held_core) == (.None, .None)
+}
+/// What the first country would surrender with. `is_proven` says whether the program was seen to use these numbers.
+priv fn surrender_in(made: engine.country.Made, is_proven: bool) -> SurrenderInputs fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(STATE)?
+        let hour = SurrenderHour { has_weights: is_proven, has_collaboration: is_proven, keys: [.None; 3], definitions: engine.world.DefinitionMemo.try_with_capacity(3) }
+        hour.country(.Some(countries), countries.resolve(1)?)
+    }
+}
+
+// ---- propaganda ----
+
+test "the days of propaganda stand in their order behind the ring" {
+    let made = engine.country.Made.new(STATE, 0)
+    let object = made.alloc(0x200)
+    let data = made.alloc(4 * 0x28)
+    made.put_64(object + 0xb8, data)
+    made.put_32(object + 0xb8 + 8, 4)
+    made.put_32(object + 0xb8 + 12, 3)
+    made.put_32(object + 0xb8 + 16, 2)
+    for (slot, stability, war_support) in [(3u64, -7i64, 13i64), (0, 17, -19), (1, 23, 29)] {
+        made.put_i64(data + slot * 0x28, stability)
+        made.put_i64(data + slot * 0x28 + 8, war_support)
+    }
+    // The unused day and what lies behind the two numbers of a day are not needed.
+    let holed = made.without(data + 0x38, 0x40).without(data + 0x10, 0x18).without(data + 3 * 0x28 + 0x10, 0x18)
+    provide { engine.memory.Memory.Recorded(holed.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
+        let ring = PropagandaHistoryRing.read(object)?
+        assert ring.len() == 3
+        assert ring.effort(0)? == PropagandaHistoryEffort { stability: -7, war_support: 13 }
+        assert ring.effort(1)? == PropagandaHistoryEffort { stability: 17, war_support: -19 }
+        assert ring.newest()? == PropagandaHistoryEffort { stability: 23, war_support: 29 }
+        assert (try ring.effort(3)) is .Err(_)
+    }
+}
+
+test "an empty ring has no day, and one that ends outside itself is refused" {
+    let made = engine.country.Made.new(STATE, 0)
+    let object = made.alloc(0x200)
+    made.put_64(object + 0xb8, object + 0x200)
+    made.put_32(object + 0xb8 + 8, 4097)
+    made.put_32(object + 0xb8 + 12, 4096)
+    made.put_32(object + 0xb8 + 16, 4096)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
+        let ring = PropagandaHistoryRing.read(object)?
+        assert ring.is_empty()
+        assert (try ring.newest()) is .Err(_)
+    }
+    provide { engine.memory.Memory.Recorded(made.with_32(object + 0xb8 + 16, 4097).image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } { assert (try PropagandaHistoryRing.read(object)) is .Err(_) }
+}
+
+// ---- sources ----
+
+priv fn source(id: i32, removed: u8) -> StaticSource { StaticSource { id, removed, entries: [] } }
+
+test "sources change as the game changes them" {
+    let one = source(0, 0)
+    assert !IntelSources.set_source(mut one, -7, [0, 0, 0, 0])
+    assert IntelSources.set_source(mut one, -7, [1, 2, 3, 4])
+    assert IntelSources.set_source(mut one, -7, [0, 0, 0, 0])
+    assert one.entries == [IntelSourcesLanes { target: -7, values: [0, 0, 0, 0] }]
+    let pool = DynamicPool { values: [IntelSourcesLanes { target: 42, values: [std.i64.MAX, 0, 0, 0] }], accumulators: [] }
+    assert IntelSources.add_pending(mut pool, 42, [1, -5, 0, 0])
+    assert pool.values[0].values == [std.i64.MIN, 0, 0, 0]
+    assert !IntelSources.add_pending(mut pool, -1, [-1, -2, 0, 0])
+    assert pool.values.len() == 1
+    pool.accumulators = [IntelSourcesLanes { target: -17, values: [300_000, 100_000, -7, std.i64.MIN] }]
+    assert IntelSources.decay_accumulators(mut pool, 100_000, 50_000)
+    assert pool.accumulators[0].values == [100_000, 0, 0, 0]
+    let sources = StaticPool { next_id: 0, sources: [source(0, 0), source(1, 1), source(2, 0), source(3, 1), source(4, 0)] }
+    assert IntelSources.prune_sources(mut sources)
+    let left = [kept.id for kept in sources.sources]
+    assert left == [0, 4, 2]
+    assert !IntelSources.prune_sources(mut sources)
+}
+
+test "contributions keep empty pools, negative targets, repetitions and zeros" {
+    let made = engine.country.Made.new(STATE, 0)
+    let root = made.alloc(0xf0)
+    let pools = made.alloc(2 * engine.memory.List.STRIDE)
+    let entries = made.alloc(3 * 0x28)
+    made.put_list(root + IntelSources.STATIC_CONTRIBUTIONS.offset, pools, 2)
+    made.put_list(pools, entries, 3)
+    for i in 0u64..3 { made.put_i32(entries + i * 0x28, -17) }
+    made.put_i64(entries + 0x28 + 8, std.i64.MIN)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
+        let output: Vec<Vec<IntelSourcesLanes>> = []
+        IntelSources.contributions(root, IntelSources.STATIC_CONTRIBUTIONS.offset, mut output)?
+        assert (output.len(), output[0].len(), output[1].len()) == (2, 3, 0)
+        assert output[0][1] == IntelSourcesLanes { target: -17, values: [std.i64.MIN, 0, 0, 0] }
+        assert output[0][0] == output[0][2]
+    }
+}

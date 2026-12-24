@@ -50,7 +50,7 @@ priv fn operand_of(site: exe.Rva) -> Option<u32> needs { exe.sites.Sites } {
 }
 
 /// What is the same for all countries of an hour.
-pub struct SurrenderHour { priv has_weights: bool, priv has_collaboration: bool, priv keys: [Option<u32>; 3], priv definitions: engine.world.DefinitionMemo }
+pub struct SurrenderHour { has_weights: bool, has_collaboration: bool, keys: [Option<u32>; 3], definitions: engine.world.DefinitionMemo }
 pub fn SurrenderHour.new(mut keys: ModifierKeys) -> SurrenderHour needs { engine.memory.Game } {
     SurrenderHour {
         has_weights: (try exe.sites.require([CACHED_WEIGHT_READ])).is_ok()

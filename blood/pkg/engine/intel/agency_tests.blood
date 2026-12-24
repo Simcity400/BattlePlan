@@ -1,0 +1,367 @@
+/// Agencies, their upgrades, their decryption and the operatives they caught.
+namespace engine.intel
+
+priv const AGENCIES_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const LEXER: u64 = 0x368f570
+priv const NAME_AT: u64 = 0x80
+
+/// Countries that each have an agency. The agencies share one list of acquired upgrades: of the first branch, of the
+/// second, and of the first again.
+struct Agencies { world: engine.country.World, agencies: Vec<u64>, entries: u64, definitions: Vec<u64>, branches: Vec<u64> }
+fn put_agency(mut world: engine.country.World, slot: u64) -> u64 {
+    let agency = world.made.alloc(0x160)
+    world.made.put_64(world.object(slot) + engine.country.Country.INTELLIGENCE_AGENCY.offset, agency)
+    world.made.put_table(agency, engine.parts.IntelligenceAgency.VTABLE_RVA)
+    world.made.put_64(agency + engine.parts.IntelligenceAgency.OWNER_COUNTRY.offset, world.object(slot))
+    world.made.put_text(agency + NAME_AT, [])
+    agency
+}
+/// The game's dictionary of 64 tokens, of which these have a name.
+fn put_words(mut made: engine.country.Made, words: [(u64, str)]) {
+    let dictionary = made.alloc(64 * 32)
+    for token in 0u64..64 { made.put_text(dictionary + token * 32, []) }
+    for (token, word) in words { engine.politics.put_name(mut made, dictionary + token * 32, std.bytes.of_str(word)) }
+    let head = engine.country.Made.new(0, 64)
+    head.put_8(0, 1)
+    head.put_i32(engine.equipment.PdxLexer.MAX_TOKEN_ID_RVA.at - LEXER, 63)
+    head.put_i32(engine.equipment.PdxLexer.STATIC_MAX_TOKEN_ID_RVA.at - LEXER, 1)
+    head.put_64(engine.equipment.PdxLexer.DYNAMIC_TOKENS_RVA.at - LEXER, 0x2000)
+    head.put_i32(engine.equipment.PdxLexer.DYNAMIC_CAPACITY_RVA.at - LEXER, 62)
+    head.put_i32(engine.equipment.PdxLexer.DYNAMIC_COUNT_RVA.at - LEXER, 62)
+    head.put_64(engine.equipment.PdxLexer.TOKEN_NAMES_RVA.at - LEXER, dictionary)
+    head.put_i32(engine.equipment.PdxLexer.TOKEN_ALLOCATION_RVA.at - LEXER, 64)
+    head.put_i32(engine.equipment.PdxLexer.TOKEN_CAPACITY_RVA.at - LEXER, 64)
+    made.more.push(engine.memory.Stretch { address: LEXER, bytes: head.bytes.clone() })
+}
+fn Agencies.new(countries: u32) -> Agencies {
+    let world = engine.country.World.new(countries, 0x1100)
+    put_words(mut world.made, [(7, "mod_upgrade"), (8, "second_upgrade"), (11, "branch_alpha"), (12, "branch_beta")])
+    let database = world.made.alloc(0x100)
+    world.made.put_elsewhere(0x33dd200, database)
+    world.made.put_64(database, 0x285ccb0)
+    let branches: Vec<u64> = [world.made.alloc(0x60), world.made.alloc(0x60)]
+    let branch_list = world.made.alloc(24)
+    world.made.put_list(database + 0x70, branch_list, 3)
+    for i in 0u64..2 {
+        world.made.put_64(branch_list + (i + 1) * 8, branches[i])
+        world.made.put_64(branches[i], 0x285cc30)
+        world.made.put_8(branches[i] + 0x10, 0x7f)
+        world.made.put_32(branches[i] + 8, 11 + i.to_u32())
+    }
+    let definitions: Vec<u64> = []
+    for (token, branch) in [(7u32, 0u64), (8, 0), (7, 1)] {
+        let definition = world.made.alloc(0x270)
+        world.made.put_64(definition, 0x285cbe0)
+        world.made.put_8(definition + 0x10, 0x7f)
+        world.made.put_32(definition + 8, token)
+        world.made.put_64(definition + 0x260, branches[branch])
+        definitions.push(definition)
+    }
+    let members = world.made.alloc(24)
+    for i in 0u64..3 { world.made.put_64(members + i * 8, definitions[i]) }
+    world.made.put_list(branches[0] + 0x40, members, 2)
+    world.made.put_list(branches[1] + 0x40, members + 16, 1)
+    let all = world.made.alloc(24)
+    world.made.put_64(all + 8, definitions[0])
+    world.made.put_64(all + 16, definitions[1])
+    world.made.put_list(database + 0x40, all, 3)
+    let entries = world.made.alloc(48)
+    for (i, definition, level) in [(0u64, 0u64, -7i32), (1, 2, std.i32.MAX), (2, 0, 0)] {
+        world.made.put_64(entries + i * 16, definitions[definition])
+        world.made.put_i32(entries + i * 16 + 8, level)
+        world.made.put_32(entries + i * 16 + 12, 0xdead_beef)
+    }
+    let agencies: Vec<u64> = []
+    for country in 1..=countries {
+        let agency = put_agency(mut world, country.to_u64())
+        world.made.put_8(agency + engine.parts.IntelligenceAgency.CREATED.offset, (country % 2).to_u8())
+        world.made.put_list(agency + 0x60, entries, 3)
+        agencies.push(agency)
+    }
+    Agencies { world, agencies, entries, definitions, branches }
+}
+
+/// The dictionary of tokens is another one after it was looked at once.
+layer engine.memory.Memory.OtherWords(is_on: bool): engine.memory.Memory needs { engine.memory.Memory } {
+    let reads: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn word(address: u64, width: u64) -> Option<u64> { engine.memory.Memory.word(address, width) }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        if !engine.memory.Memory.copy(address, mut to) { return false }
+        if is_on && address == LEXER && to.len() == 64 {
+            if reads.get() != 0 { to[4] = 62 }
+            reads.set(reads.get() + 1)
+        }
+        true
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 { engine.memory.Memory.rows(objects, parts, stride, mut to) }
+}
+struct Upgraded { rows: Vec<IntelligenceAgencyRow>, names: Vec<u8>, upgrades: Vec<AgencyUpgradeLevelsRow>, walk: UpgradeWalk }
+priv fn upgraded(made: engine.country.Made, has_other_words: bool) -> Upgraded {
+    let rows: Vec<IntelligenceAgencyRow> = []
+    let names: Vec<u8> = []
+    let upgrades: Vec<AgencyUpgradeLevelsRow> = []
+    let catalog = AgencyUpgradeLevelsCatalog.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(AGENCIES_HERE), engine.memory.Known.Nothing } {
+        provide { engine.memory.Memory.OtherWords(has_other_words) } {
+            let walk = IntelligenceAgency.walk_with_upgrades(engine.country.World.GAME_STATE, mut rows, mut names, mut upgrades, mut catalog)
+            Upgraded { rows, names, upgrades, walk }
+        }
+    }
+}
+
+test "every agency keeps its upgrades with their branches, levels and order" {
+    let made = Agencies.new(4)
+    let found = upgraded(made.world.made, false)
+    assert found.walk.upgrades.outcome == .Rows(12)
+    assert found.walk.upgrades.refused_rows == 0
+    for country in 1u32..=4 {
+        let own = found.upgrades.slice((country.to_u64() - 1) * 3, country.to_u64() * 3)
+        let levels = [(row.country, row.ordinal, row.level) for row in own]
+        assert levels == [(country, 0, -7), (country, 1, std.i32.MAX), (country, 2, 0)]
+        assert own[0].upgrade_token == own[1].upgrade_token
+        assert (own[0].branch_token, own[1].branch_token) == (.Some(11), .Some(12))
+        assert own[0].definition_pointer == own[2].definition_pointer
+        assert own[1].branch_pointer == made.branches[1]
+    }
+}
+
+test "an upgrade without a known definition stays with its level and says why" {
+    let made = Agencies.new(1)
+    let found = upgraded(made.world.made.with_64(made.entries, 0).with_64(made.entries + 16, 0xfeed_cafe), false)
+    assert found.walk.upgrades.outcome == .Rows(3)
+    assert found.walk.upgrades.refused_rows == 2
+    assert found.walk.upgrades.refusal_counts[AgencyUpgradeLevels.NULL_DEFINITION.to_u64()] == 1
+    assert found.walk.upgrades.refusal_counts[AgencyUpgradeLevels.DEFINITION_NOT_REGISTERED.to_u64()] == 1
+    assert (found.upgrades[0].level, found.upgrades[1].level) == (-7, std.i32.MAX)
+    assert (found.upgrades[1].definition_pointer, found.upgrades[1].upgrade_token) == (0xfeed_cafe, .None)
+    assert found.walk.upgrades.first_refused.map({ move refusal => refusal.ordinal }) == .Some(0)
+    assert AgencyUpgradeLevels.status_name(found.upgrades[1].identity_status).contains("not registered")
+    assert found.upgrades[2].identity_status == AgencyUpgradeLevels.AUTHENTICATED
+}
+
+test "an agency of another country, or an upgrade that cannot be read, refuses the table" {
+    let made = Agencies.new(1)
+    let foreign = upgraded(made.world.made.with_64(made.agencies[0] + engine.parts.IntelligenceAgency.OWNER_COUNTRY.offset, made.world.object(1) + 8), false)
+    assert foreign.walk.agencies == .Unavailable("agency owner pointer mismatch")
+    assert foreign.walk.upgrades.outcome == foreign.walk.agencies
+    assert upgraded(made.world.made.without(made.entries + 31, 1), false).walk.upgrades.outcome == .Unavailable("agency upgrade acquired entry unreadable")
+}
+
+test "words that change while they are read cost the names, not the levels" {
+    let made = Agencies.new(1)
+    let found = upgraded(made.world.made, true)
+    assert found.walk.upgrades.outcome == .Rows(3)
+    assert found.walk.upgrades.refusal_counts[13] == 3
+    assert found.upgrades.all { row => row.upgrade_token.is_none() && row.branch_token.is_none() }
+    assert (found.upgrades[0].level, found.upgrades[1].definition_pointer) == (-7, made.definitions[2])
+}
+
+priv fn current(upgrade: Option<u32>, branch: Option<u32>, level: i32, status: u8) -> AgencyUpgradeLevelsCurrent { AgencyUpgradeLevelsCurrent { upgrade_token: upgrade, branch_token: branch, level: .Some(level), identity_status: status } }
+
+test "the upgrade in work has its next level, and none is none" {
+    let made = Agencies.new(4)
+    let unknown = made.world.made.alloc(0x270)
+    for (i, definition) in [(0u64, made.definitions[0]), (1, made.definitions[1]), (2, unknown), (3, 0)] { made.world.made.put_64(made.agencies[i] + engine.parts.IntelligenceAgency.CURRENT_UPGRADE.offset, definition) }
+    let known = [row.upgrade for row in upgraded(made.world.made, false).rows]
+    assert known == [current(.Some(7), .Some(11), -6, 0), current(.Some(8), .Some(11), 1, 0), current(.None, .None, 1, AgencyUpgradeLevels.DEFINITION_NOT_REGISTERED), AgencyUpgradeLevelsCurrent {}]
+    let changed = [row.upgrade for row in upgraded(made.world.made, true).rows]
+    assert changed == [current(.None, .None, -6, 13), current(.None, .None, 1, 13), current(.None, .None, 1, 13), AgencyUpgradeLevelsCurrent {}]
+}
+
+test "shared slots count only while another member of the faction is ahead" {
+    let made = Agencies.new(3)
+    let first = made.world.object(1)
+    made.world.made.put_64(made.agencies[0] + engine.parts.IntelligenceAgency.CURRENT_UPGRADE.offset, made.definitions[1])
+    let status = made.world.made.alloc(0x500)
+    let projects = status + engine.equipment.ProductionStatus.SPECIAL_PROJECTS.offset
+    made.world.made.put_table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+    made.world.made.put_64(status + engine.equipment.ProductionStatus.COUNTRY.offset, first)
+    made.world.made.put_table(projects, engine.parts.IvFactoryConsumer.SPECIAL_PROJECTS_VTABLE_RVA)
+    made.world.made.put_32(projects + engine.parts.IvFactoryConsumer.AVAILABLE.offset, 3)
+    made.world.made.put_64(first + engine.country.Country.PRODUCTION_STATUS.offset, status)
+    let faction = made.world.made.alloc(0xb00)
+    made.world.made.put_table(faction, engine.country.Faction.VTABLE_RVA)
+    made.world.made.put_64(faction + engine.country.Faction.UPGRADE_STATUS_FACTION.offset, faction)
+    let slots = made.world.made.alloc(3 * engine.country.Faction.ADVISOR_SLOT_STRIDE)
+    for (i, owner) in [(0u64, 5u32), (1, 0), (2, 7)] { made.world.made.put_32(slots + i * engine.country.Faction.ADVISOR_SLOT_STRIDE + engine.country.Faction.ADVISOR_SLOT_COUNTRY.offset, owner) }
+    made.world.made.put_list(faction + engine.country.Faction.ADVISOR_SLOTS, slots, 3)
+    let members = made.world.made.alloc(24)
+    for slot in 1u64..=3 { made.world.made.put_64(members + (slot - 1) * 8, made.world.object(slot)) }
+    made.world.made.put_list(faction + engine.country.Faction.MEMBERS.offset, members, 3)
+    let diplomacy = made.world.made.alloc(0x400)
+    made.world.made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    made.world.made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, first)
+    made.world.made.put_64(diplomacy + engine.parts.DiplomacyStatus.FACTION.offset, faction)
+    made.world.made.put_64(first + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy)
+    // The holder's level, that of the third member, and what is shared then.
+    for (own, third, expected) in [(1i32, 1i32, 0i32), (1, 2, 2), (3, 2, 0)] {
+        made.hold(0, own)
+        made.hold(2, third)
+        assert made.shared() == (.Some(3), .Some(expected))
+    }
+    made.world.made.put_64(diplomacy + engine.parts.DiplomacyStatus.FACTION.offset, 0)
+    assert made.shared() == (.Some(3), .Some(0))
+    made.world.made.put_64(projects, 0)
+    made.world.made.put_64(diplomacy, 0)
+    assert made.shared() == (.None, .None)
+}
+fn Agencies.hold(mut made: Agencies, agency: u64, level: i32) {
+    let entry = made.world.made.alloc(16)
+    made.world.made.put_64(entry, made.definitions[1])
+    made.world.made.put_i32(entry + 8, level)
+    made.world.made.put_list(made.agencies[agency] + 0x60, entry, 1)
+}
+fn Agencies.shared(made: Agencies) -> (Option<i32>, Option<i32>) {
+    let upgrade = upgraded(made.world.made, false).rows[0].upgrade
+    (upgrade.factories_available, upgrade.shared_slots)
+}
+
+test "an agency's numbers keep their signs and its name every length" {
+    let made = Agencies.new(3)
+    let agency = made.agencies[0]
+    made.world.made.put_i64(agency + engine.parts.IntelligenceAgency.UPGRADE_PROGRESS.offset, std.i64.MAX - 7)
+    made.world.made.put_i64(agency + engine.parts.IntelligenceAgency.DEFENSE.offset, std.i64.MIN + 9)
+    made.world.made.put_i32(agency + engine.parts.IntelligenceAgency.OPERATIVE_ADMISSION_CEILING.offset, -3)
+    made.world.made.put_32(agency + engine.parts.IntelligenceAgency.UNKNOWN_F0.offset, std.u32.MAX)
+    made.world.made.put_8(agency + engine.parts.IntelligenceAgency.CREATED.offset, 0x7f)
+    let long = Vec.filled(40, 0x62u8)
+    let heap = made.world.made.alloc(41)
+    made.world.made.put(heap, long)
+    made.world.made.put_64(made.agencies[1] + NAME_AT, heap)
+    made.world.made.put_64(made.agencies[1] + NAME_AT + 16, 40)
+    made.world.made.put_64(made.agencies[1] + NAME_AT + 24, 47)
+    made.world.made.put_text(made.agencies[2] + NAME_AT, std.bytes.of_str("AGENCY"))
+    let found = upgraded(made.world.made, false)
+    assert found.walk.agencies == .Rows(3)
+    assert found.rows[0] == IntelligenceAgencyRow {
+        country: 1
+        upgrade_progress_raw: std.i64.MAX - 7
+        defense_raw: std.i64.MIN + 9
+        active_count: 0
+        admission_ceiling: -3
+        unknown_f0: std.u32.MAX
+        created: 0x7f
+        name: engine.country.RelationSubjectName { start: 0, len: 0 }
+        upgrade: AgencyUpgradeLevelsCurrent {}
+    }
+    assert found.rows[1].name == engine.country.RelationSubjectName { start: 0, len: 40 }
+    assert found.rows[2].name == engine.country.RelationSubjectName { start: 40, len: 6 }
+    long.push_bytes(std.bytes.of_str("AGENCY"))
+    assert found.names == long
+    assert upgraded(made.world.made.without(agency + engine.parts.IntelligenceAgency.DEFENSE.offset + 7, 1), false).walk.agencies is .Unavailable(_)
+    let none = made.world.made.clone()
+    for slot in 1u64..=3 { none.put_64(made.world.object(slot) + engine.country.Country.INTELLIGENCE_AGENCY.offset, 0) }
+    assert upgraded(none, false).walk.agencies == .Rows(0)
+}
+
+/// Enters an object into the game's table of references, of which this memory has none yet.
+fn put_reference(mut made: engine.country.Made, handle: u64, object: u64) {
+    let table = made.alloc(0x20)
+    let buckets = made.alloc(14 * engine.parts.ReferenceBucket.STRIDE)
+    made.put_64(table + 8, buckets)
+    made.put_32(table + 0x10, 1)
+    made.put_32(table + 0x14, 7)
+    made.put_8(table + 0x18, 5)
+    made.put_8(buckets + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
+    let hash = ((handle << 32) | (handle >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    let bucket = buckets + (((hash >> 32) ^ hash) & 7) * engine.parts.ReferenceBucket.STRIDE
+    made.put_8(bucket + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+    made.put_64(bucket + engine.parts.ReferenceBucket.TYPE.offset, handle)
+    made.put_64(bucket + engine.parts.ReferenceBucket.OBJECT.offset, object)
+    let kind = handle & 0xffff_ffff
+    made.put_elsewhere(if kind < 100 { engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + kind * 8 } else { engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at }, table)
+}
+
+test "caught operatives keep their order, the empty places and the country they work for" {
+    let made = Agencies.new(1)
+    let handle = (17u64 << 32) | 54
+    let list = made.world.made.alloc(3 * 0x38)
+    let leader = made.world.made.alloc(0x130)
+    made.world.made.put_list(made.agencies[0] + engine.parts.IntelligenceAgency.CAPTURED_OPERATIVE_REFERENCES.offset, list, 3)
+    for i in 0u64..3 { made.world.made.put_64(list + i * 0x38, 0x29fe4a0) }
+    made.world.made.put_64(list + 0x38 + 0x0c, handle)
+    made.world.made.put_64(list + 2 * 0x38 + 0x0c, handle + (1u64 << 32))
+    made.world.made.put_table(leader, engine.parts.OperativeLeader.VTABLE_RVA)
+    made.world.made.put_64(leader + engine.parts.OperativeLeader.IDENTITY.offset, handle)
+    made.world.made.put_32(leader + engine.parts.OperativeLeader.OWNER_COUNTRY.offset, 5000)
+    put_reference(mut made.world.made, handle, leader)
+    let found = captured_in(made.world.made)?
+    let owners = [(row.ordinal, row.owner) for row in found]
+    assert owners == [(0, .None), (1, .Some(5000)), (2, .None)]
+    assert found[1].operative == handle
+    assert engine.country.why(try captured_in(made.world.made.with_64(leader + engine.parts.OperativeLeader.IDENTITY.offset, 0))) == "captured operative referent identity mismatch"
+}
+priv fn captured_in(made: engine.country.Made) -> Vec<CapturedOperativeRow> fails { engine.memory.Refused } {
+    let rows: Vec<CapturedOperativeRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(AGENCIES_HERE), engine.memory.Known.Nothing } { IntelligenceAgency.walk_captured_operatives(engine.country.World.GAME_STATE, mut rows)? }
+    rows
+}
+
+/// Agencies that decrypt: each state of a department aims at the next country.
+struct Decrypting { world: engine.country.World, agencies: Vec<u64>, departments: Vec<u64>, states: Vec<u64> }
+priv fn decrypting(countries: u32, count: u32) -> Decrypting {
+    let world = engine.country.World.new(countries, 0x1000)
+    let made = Decrypting { world, agencies: [], departments: [], states: [] }
+    for slot in 1..=countries {
+        let agency = put_agency(mut made.world, slot.to_u64())
+        let department = made.world.made.alloc(0x40)
+        let states = made.world.made.alloc(count.to_u64() * 0x38)
+        made.world.made.put_64(agency + engine.parts.IntelligenceAgency.CRYPTOLOGY.offset, department)
+        made.world.made.put_table(department, engine.parts.Cryptology.VTABLE_RVA)
+        made.world.made.put_64(department + engine.parts.Cryptology.OWNER_COUNTRY.offset, made.world.object(slot.to_u64()))
+        made.world.made.put_list(department + engine.parts.Cryptology.DECRYPTION_STATES.offset, states, count)
+        for i in 0..count {
+            let state = states + i.to_u64() * 0x38
+            made.world.made.put_64(state, 0x2a37ea0)
+            made.world.made.put_32(state + 8, (slot + i) % countries + 1)
+            made.world.made.put_i32(state + 12, -1)
+            made.world.made.put_8(state + 16, 7)
+            made.world.made.put_8(state + 17, 255)
+            made.world.made.put_64(state + 24, i.to_u64() * 0x1_2345_6789)
+        }
+        made.agencies.push(agency)
+        made.departments.push(department)
+        made.states.push(states)
+    }
+    made
+}
+priv fn decryption_in(made: engine.country.Made) -> Vec<CryptologyRow> fails { engine.memory.Refused } {
+    let rows: Vec<CryptologyRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(AGENCIES_HERE), engine.memory.Known.Nothing } { Cryptology.walk(engine.country.World.GAME_STATE, mut rows)? }
+    rows
+}
+
+test "decryption keeps the game's numbers, for more targets than are read at once" {
+    let made = decrypting(70, 66)
+    let rows = decryption_in(made.world.made)?
+    assert rows.len() == 70 * 66
+    assert rows[0] == CryptologyRow { owner_country: 1, target_country: 2, amount_raw: 0, bonus_days: -1, bonus_active: 7, decrypting: 255, ordinal: 0 }
+    assert (rows[66 * 2 + 65].owner_country, rows[66 * 2 + 65].ordinal, rows[66 * 2 + 65].amount_raw) == (3, 65, 65 * 0x1_2345_6789)
+    // Between two states lie bytes that nobody needs.
+    for unused in [63u64, 62] { assert decryption_in(made.world.made.without(made.states[2] + unused * 0x38 + 32, 24))? == rows }
+    assert engine.country.why(try decryption_in(made.world.made.without(made.states[2] + 64 * 0x38 + 24, 8))) == "cryptology state unreadable"
+}
+
+test "no agency, no department and no targets are empty" {
+    let made = decrypting(3, 2)
+    let agencies = made.world.made.clone()
+    let departments = made.world.made.clone()
+    let states = made.world.made.clone()
+    for i in 0u64..3 {
+        agencies.put_64(made.world.object(i + 1) + engine.country.Country.INTELLIGENCE_AGENCY.offset, 0)
+        departments.put_64(made.agencies[i] + engine.parts.IntelligenceAgency.CRYPTOLOGY.offset, 0)
+        states.put_list(made.departments[i] + engine.parts.Cryptology.DECRYPTION_STATES.offset, 0, 0)
+    }
+    for empty in [agencies, departments, states] { assert decryption_in(empty)?.is_empty() }
+}
+
+test "decryption that does not agree with itself is refused" {
+    let made = decrypting(3, 2)
+    let list = made.departments[0] + engine.parts.Cryptology.DECRYPTION_STATES.offset
+    for (address, value) in [(list + 12, 4u32), (list + 12, std.u32.MAX), (list + 8, std.u32.MAX), (made.states[0] + 8, 0), (made.states[0] + 8, 8)] { assert (try decryption_in(made.world.made.with_32(address, value))) is .Err(_) }
+    for (address, value) in [
+        (made.agencies[0], 1u64), (made.departments[0], 1), (made.states[0], 1), (made.agencies[0] + engine.parts.IntelligenceAgency.OWNER_COUNTRY.offset, made.world.object(2)),
+        (made.departments[0] + engine.parts.Cryptology.OWNER_COUNTRY.offset, made.world.object(2)), (list, std.u64.MAX - 4)
+    ] { assert (try decryption_in(made.world.made.with_64(address, value))) is .Err(_) }
+    assert engine.country.why(try decryption_in(made.world.made.with_32(made.states[0] + 0x38 + 8, 2))) == "duplicate cryptology target"
+}
