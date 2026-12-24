@@ -32,12 +32,10 @@ priv fn world(second: u32, amount: i64) -> collector.observe.changes.Made {
 priv bundle Tested = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
 
 /// What the hook tells when a country is given an amount at this place.
-priv fn gain(made: collector.observe.changes.Made, slot: u64, place: u64) -> Vec<collector.core.Event> needs { collector.slots.Native, collector.memory.Keeping } {
-    let told: Vec<[u64; 6]> = []
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Collected() } {
-        assert gained(place, STATUS + slot * 0x100, AMOUNT)
-        told = collector.observe.events.notes.Told.taken()
-    }
+priv fn gain(made: collector.observe.changes.Made, slot: u64, place: u64) -> Vec<collector.core.Event> needs { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, collector.observe.events.notes.Told } {
+    let goes_on = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { gained(place, STATUS + slot * 0x100, AMOUNT) }
+    assert goes_on
+    let told = collector.observe.events.notes.Told.taken()
     [collector.core.Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.ExperienceGainArmy).to_u32(), thread: 1, fields, world: 1 } for fields in told]
 }
 priv fn hour(mut experience: Experience, move image: engine.memory.Image, hour: i32, events: [collector.core.Event], is_unbroken: bool, stretch: collector.projection.Stretch) -> ExperienceTables needs { Tested } {
@@ -55,7 +53,7 @@ priv fn row(country: u32, sums: [i64; 3], complete: u8) -> record.tables.domains
 }
 
 test "gains are added up by country and branch, and an hour is complete for who was there in the last one" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected() } {
         let experience = Experience.new()
         let stretch = collector.projection.Stretch.from_hour(1, 1)
         let five = world(5, 5)
@@ -76,7 +74,7 @@ test "gains are added up by country and branch, and an hour is complete for who 
 }
 
 test "a gain that can't be read costs its hour, and the next one is complete again" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected() } {
         let experience = Experience.new()
         let stretch = collector.projection.Stretch.from_hour(1, 1)
         let made = world(5, 5)

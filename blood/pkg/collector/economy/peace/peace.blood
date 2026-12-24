@@ -72,7 +72,7 @@ priv fn Shelf.ask(mut shelf: Shelf, conference: u64, hour: i32, sequence: u64) n
 }
 
 /// What the hook has seen since the last capture.
-priv const SETTLED: collector.slots.Root<Shelf> = collector.slots.Root.at(.PeaceSettled)
+const SETTLED: collector.slots.Root<Shelf> = collector.slots.Root.at(.PeaceSettled)
 /// Before the hooks are placed. False: no memory.
 pub fn open() -> bool needs { collector.slots.Native } { SETTLED.open(Shelf.with_room()) }
 pub fn close() needs { collector.slots.Native } { SETTLED.close() }

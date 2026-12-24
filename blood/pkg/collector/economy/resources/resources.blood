@@ -31,7 +31,7 @@ pub fn Resources.new() -> Resources {
     }
 }
 
-priv const NO_DEFINITIONS: str = "resource descriptor census incomplete or inconsistent"
+const NO_DEFINITIONS: str = "resource descriptor census incomplete or inconsistent"
 
 /// Behind the closed gate. **Every hour** the resources, those of each country, and all exchanges are read. **At 17 o'clock** the contracts of the market besides.
 ///
@@ -39,7 +39,7 @@ priv const NO_DEFINITIONS: str = "resource descriptor census incomplete or incon
 pub fn Resources.read(mut resources: Resources, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let game = at.game
     if record.tables.Table.CountryResources.should_walk(at.hour, at.is_forced) {
-        resources.definitions.read(.ResourceDefinitions, mut times, mut resources.withheld) { mut rows => try engine.production.StrategicResource.walk(mut rows) }
+        resources.definitions.read(.ResourceDefinitions, mut times, mut resources.withheld) { mut found => let read = try engine.production.StrategicResource.walk(mut found.rows); found.ends(read) }
         if resources.definitions.end is .Rows(_) {
             read_countries(mut resources.countries, resources.definitions.rows, game, mut times, mut resources.withheld)
             read_exchanges(mut resources.exchanges, resources.definitions.rows, game, mut times, mut resources.withheld)
@@ -49,14 +49,14 @@ pub fn Resources.read(mut resources: Resources, at: collector.observe.events.mar
         }
     }
     if record.tables.Table.PurchaseContracts.should_walk(at.hour, at.is_forced) {
-        resources.purchases.read(.PurchaseContracts, mut times, mut resources.withheld) { mut rows => try engine.production.PurchaseContract.walk(game, mut rows) }
+        resources.purchases.read(.PurchaseContracts, mut times, mut resources.withheld) { mut found => let read = try engine.production.PurchaseContract.walk(game, mut found.rows); found.ends(read) }
     }
 }
 priv fn read_countries(mut found: collector.economy.Found<engine.production.CountryResourcesRow>, definitions: [engine.production.StrategicResourceRow], game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
-    found.read(.CountryResources, mut times, mut withheld) { mut rows => try engine.production.CountryResources.walk(game, definitions, mut rows) }
+    found.read(.CountryResources, mut times, mut withheld) { mut found => let read = try engine.production.CountryResources.walk(game, definitions, mut found.rows); found.ends(read) }
 }
 priv fn read_exchanges(mut found: collector.economy.Found<engine.production.ResourceExchangeRow>, definitions: [engine.production.StrategicResourceRow], game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
-    found.read(.ResourceExchanges, mut times, mut withheld) { mut rows => try engine.production.ResourceExchange.walk(game, definitions, mut rows) }
+    found.read(.ResourceExchanges, mut times, mut withheld) { mut found => let read = try engine.production.ResourceExchange.walk(game, definitions, mut found.rows); found.ends(read) }
 }
 
 pub fn Resources.tell(mut resources: Resources, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ResourceTables needs { collector.economy.Afterwards } {
