@@ -11,8 +11,8 @@ blood/e2e/NAME/CASE.json is one script:
                {"fails": "map.modeUnavailable", "words": ["app", "map", "--mode", "supply"]}]}
 
 "size" is in points, so every look shows the same layout. A step is a command of battleplan-cli, word by word, run in a
-headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, frame
-by frame, each after the program has finished what it had begun, so moving things look the same in every run.
+headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, piece
+by piece, each after the program has finished what it had begun, so moving things look the same in every run.
 A picture is kept only when the map reports itself whole, the program has nothing left to do (at_rest.py) and the
 picture stays the same.
 The map's own moving parts, water, clouds, markers, follow the wall's clock in the app as it ships. With
@@ -62,11 +62,11 @@ SIZE = (1500, 950)
 MINUTES = 15
 ROWS_FAR = 80
 REST = 600
-LOOK_AGAIN = 0.5
 SWINGING = 16
 CHANCE = 0.001
-FRAME = 1 / 30
-BETWEEN_FRAMES = 0.1
+PIECE = 0.5
+NO_TIME = 1e-6
+BETWEEN_TURNS = 0.1
 FADES = 20
 NEW_VIEW = 10
 NUMBERS = {"limit", "seconds"}
@@ -176,6 +176,14 @@ class App:
                 staged.rename(self.seed)
             shutil.rmtree(staged, ignore_errors=True)
 
+    def turn(self):
+        """One turn of the app's loop in next to no time of its own, after the program has finished what it had begun. Between
+        commands the app does nothing, not even for a shot, so what has arrived stays unseen until a turn takes it and asks for
+        what comes after it: the map needs up to five of them after a switch."""
+        if not self.process.rest(REST, BETWEEN_TURNS):
+            raise Refused(f"the program was still busy after {REST} s")
+        self.own(["app", "wait", "--seconds", f"{NO_TIME:f}"])
+
     def map_whole(self):
         """Waits until every layer of the map and its counters stand at the hour that is shown. The app calls the map
         pictured before that, and two runs can agree on a map that lacks its counters."""
@@ -183,6 +191,7 @@ class App:
             return
         until = time.monotonic() + REST
         while True:
+            self.turn()
             report = self.own(["app", "map", "--report"]).get("report") or {}
             hour = ((report.get("shown") or {}).get("hour") or {}).get("hour")
             late = [layer["name"] for layer in report.get("layers", []) if not layer["refused"] and (not layer["ready"] or layer["hour"] not in (None, hour))]
@@ -190,16 +199,16 @@ class App:
                 return
             if time.monotonic() > until:
                 raise Refused(f"the map was not whole after {REST} s: loaded {report.get('loaded')}, waiting {report.get('waiting')}, late {late}, counters at {(report.get('counters') or {}).get('hour')} of {hour}")
-            time.sleep(LOOK_AGAIN)
 
     def still(self):
-        """A picture that stays the same while the app's own time stands and the program has nothing left to do. Two pictures
-        that come in turns are one, if next to nothing swings."""
+        """A picture that stays the same while the app's own time stands, the program has nothing left to do and a turn of the
+        app brings nothing new. Two pictures that come in turns are one, if next to nothing swings."""
         if self.quiet is not None:
             return self.quiet
         self.map_whole()
         until, last, before = time.monotonic() + REST, None, None
         while True:
+            self.turn()
             if not self.process.rest(REST):
                 raise Refused(f"the program was still busy after {REST} s")
             shot = Path(self.own(["app", "shot"])["path"]).read_bytes()
@@ -212,13 +221,15 @@ class App:
             last, before = shot, last
 
     def run(self, seconds):
-        """Lets the app's time run, frame by frame, and gives it before each frame the time to finish what it has begun.
-        Else the frame in which something arrives, and an animation starts, would depend on how busy the computer is."""
+        """Lets the app's time run, after everything it had begun is done and seen, and piece by piece, so that what begins on
+        the way, a tooltip that appears, has its data at the next piece. Else the frame in which something arrives, and an
+        animation starts, would depend on how busy the computer is."""
+        self.still()
         self.quiet = None
-        for _ in range(round(seconds / FRAME)):
-            if not self.process.rest(REST, BETWEEN_FRAMES):
-                raise Refused(f"the program was still busy after {REST} s")
-            self.own(["app", "wait", "--seconds", repr(FRAME)])
+        while seconds > 0:
+            self.turn()
+            self.own(["app", "wait", "--seconds", repr(float(min(PIECE, seconds)))])
+            seconds -= PIECE
 
     def resting(self):
         """The picture to keep. What fades in or glides, a widget that has its data, the camera, the counters behind it, needs
