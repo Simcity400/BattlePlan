@@ -1,0 +1,24 @@
+/// The regions in which a fleet has a mission (Rust: `fleet_region_changes.rs`). A fleet is known by its address.
+namespace collector.observe.changes.fleets
+
+pub const FLEET_REGIONS: collector.timing.Watch = collector.timing.Watch.of(.FleetRegions)
+
+/// How many regions the fleet has. The functions that add or take one away are called for many that they leave as they are, so only another number counts.
+priv fn regions_of(fleet: u64) -> u64 needs { engine.memory.Memory } {
+    if engine.memory.read<u32>(fleet.wrapping_add(engine.ship.Fleet.MISSION_REGION_COUNT.offset)) is .Some(count) { count.to_u64() } else { UNKNOWN }
+}
+/// More than any list has.
+priv const UNKNOWN: u64 = 1 << 40
+priv fn regions_were(before: u64, fleet: u64) needs { collector.observe.changes.Touching } { if before == UNKNOWN || regions_of(fleet) != before { FLEET_REGIONS.touch_also(fleet) } }
+
+pub fn append_mission_region_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { call.kept[0] = regions_of(call.arguments[0]); true }
+pub fn append_mission_region_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { regions_were(call.kept[0], call.arguments[0]); true }
+pub fn clear_mission_regions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { call.kept[0] = regions_of(call.arguments[0]); true }
+pub fn clear_mission_regions_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { regions_were(call.kept[0], call.arguments[0]); true }
+pub fn remove_mission_region_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { call.kept[0] = regions_of(call.arguments[0]); true }
+pub fn remove_mission_region_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { regions_were(call.kept[0], call.arguments[0]); true }
+pub fn prune_mission_regions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { call.kept[0] = regions_of(call.arguments[0]); true }
+pub fn prune_mission_regions_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { regions_were(call.kept[0], call.arguments[0]); true }
+pub fn load_mission_regions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { FLEET_REGIONS.touch_also(call.arguments[0]); true }
+pub fn construct_fleet_regions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { FLEET_REGIONS.touch_also(call.arguments[0]); true }
+pub fn destroy_fleet_regions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { FLEET_REGIONS.touch_also(call.arguments[0]); true }

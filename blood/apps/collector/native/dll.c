@@ -1,4 +1,5 @@
 #include "ledger.h"
+#include "../../../pkg/collector/native/crew.h"
 #include <stdio.h>
 
 HANDLE core_thread(LPTHREAD_START_ROUTINE run) {
@@ -132,6 +133,7 @@ static void finish(HMODULE module) {
     }
     core_step("final_hour_read", NULL, !core_unread());
     core_reader_stop();
+    if (!core_crew_stop(CREW_READERS)) stay("a thread that helps to read doesn't end");
     core_close();
     core_step("acquisitions_quiet", NULL, -1);
     int all = take_out(MOST);
@@ -139,6 +141,7 @@ static void finish(HMODULE module) {
     core_exceptions_leave();
     core_step(all && !*stays ? "restored" : "restoration_refused", NULL, -1);
     core_spool_finish();
+    if (!core_crew_stop(CREW_WRITERS)) stay("a thread that helps to write doesn't end");
     core_account(&account);
     if (account.lost) core_step("unread_hours_lost", NULL, (i64)account.lost);
     if (account.worlds_unread) core_step("unread_worlds_lost", NULL, (i64)account.worlds_unread);
@@ -148,12 +151,13 @@ static void finish(HMODULE module) {
     core_step("spool_finished", NULL, -1);
     if (!*stays && !step(looks_for_quiet, module)) stay("nobody could say whether a thread is still in it");
     if (!*stays && !step(releases, NULL)) stay("what the hooks built can't be taken back");
-    if (!*stays) { core_reader_close(); core_marks_close(); }
+    if (!*stays) core_marks_close();
     core_step(*stays ? "retained" : "released", NULL, -1);
 
     u32 core_has_session(void);
     core_phase = P_STATUS;
     if (core_has_session() && !step(tells, module)) tell_plainly();
+    if (!*stays) core_reader_close();
     if (core_reason(error, sizeof error - 1, &length)) write_beside(module, L"collector.error.txt", (const char *)error);
     if (*stays) write_beside(module, L"collector.resident.txt", stays);
     core_step("done", NULL, -1);

@@ -386,8 +386,7 @@ static void files() {
     std::string status = r.status();
     check(has(status, "{\"state\":\"recording\",\"session\":") && has(status, "\"build\":{\"recognised\":true,\"warning\":null,\"withheld\":[]}") && has(status, "\"sample_boundary\":\"after_hourly_update\"") && has(status, "\"worker_panic\":null"), "the status has the fields of the Rust collector");
     for (int i = 0; i < 30; i++) { play_hour(); r.settle(); }
-    Sleep(1200);
-    status = r.status();
+    wait_until([&] { status = r.status(); return has(status, "\"hours\":30,"); }, 10000);
     check(has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"kind\":\"detour\",\"calls\":30,\"escaped\":0,"), "it counts the hours in the recording, and the calls of each family");
     check(has(status, "\"family\":\"politics_changes\",\"site\":\"\",\"stage\":\"construction\",\"cause\":\"politics_capture disabled by attach config\"") && has(status, "\"politics\":\"politics_capture disabled by attach config\""), "a family that the recorder doesn't want stays out by name, and a reader hears the same words");
     check(has(status, "\"mode\":\"full\",\"stocks\":null,") && has(status, "\"watched\":[true,true,false],\"cpp_exceptions\":0}"), "a reader hears which families stand, which watches are blind, the recording's mode and the exceptions");
@@ -404,7 +403,7 @@ static void files() {
     check(grows, "each line of `progress` is a time in milliseconds and a step");
     size_t place = 0;
     bool in_order = true;
-    for (const char *step : {" attach_started\n", " output_reserved\n", " history_loaded\n", " workers_started\n", " install worlds\n", " install hourly\n", " ready\n", " detach_requested\n", " hourly_restored 1\n", " final_hour_read 1\n", " acquisitions_quiet\n", " restored\n", " spool_finished\n", " released\n", " done\n"}) {
+    for (const char *step : {" attach_started\n", " output_reserved\n", " history_loaded\n", " install worlds\n", " install hourly\n", " workers_started\n", " ready\n", " detach_requested\n", " hourly_restored 1\n", " final_hour_read 1\n", " acquisitions_quiet\n", " restored\n", " spool_finished\n", " released\n", " done\n"}) {
         size_t found = progress.find(step, place);
         if (found == std::string::npos) { in_order = false; printf("INFO no %s", step); break; }
         place = found;
@@ -916,6 +915,7 @@ static void witness_hour(bool reading) {
     Session s = read_recording(r.replay).sessions.at(0);
     bool recorded = false;
     for (auto &f : s.frames) recorded |= f.hour == hour;
+    if (reading && !names) printf("INFO the witness has the phase %u, %zu hours are recorded, and it was: %s", phase, s.frames.size(), r.file(L"collector-failure-detail.json").c_str());
     if (reading) check(names && hour == game_world.hour && !recorded && phase == 3, "the witness names the hour that was being read (%d), and that isn't recorded", hour);
     else check(told && !names && phase == 2 && s.frames.size() == 5, "a hook that found no memory names no hour, for the last one is recorded: phase %u, %zu frames", phase, s.frames.size());
 }

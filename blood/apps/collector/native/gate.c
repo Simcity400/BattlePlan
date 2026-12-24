@@ -18,7 +18,10 @@ static u64 now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (u64
 u32 core_waiting(void) { return atomic_load(&waiting); }
 HANDLE core_reader(void) { return reader; }
 
-static void hurry_reader(void) { SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL); }
+static void hurry_reader(void) {
+    SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL);
+    core_readers_hurry();
+}
 static u64 begin_to_wait(void) {
     u64 since = now();
     atomic_fetch_add(&waiting, 1);
@@ -110,7 +113,9 @@ void core_reading_is_over(void) {
     core_world_is_read();
     atomic_store(&telling, 1);
     open_gate(closing);
-    if (is_reader) slow_down(); else calm_down();
+    if (!is_reader) { calm_down(); return; }
+    core_readers_beside(atomic_load(&game_runs_on));
+    slow_down();
 }
 static void has_told(void) { if (atomic_exchange(&telling, 0)) WakeByAddressAll(&telling); }
 
@@ -120,6 +125,8 @@ static int read_hour(u32 placement) {
     int taken = 0;
     Capture capture;
     core_phase = P_ACQUISITION;
+    if (placement == HELD) core_readers_hurry(); else core_readers_beside(atomic_load(&game_runs_on));
+    if (placement == BESIDE && core_waiting()) core_readers_hurry();
     core_reach(AT_GATE);
     if (!writers_are_out(placement)) {
         atomic_fetch_add(&refused, 1);
@@ -248,6 +255,7 @@ static int can_be_raised(void) {
 void core_cores_read(void);
 u32 core_reader_start(void) {
     core_cores_read();
+    core_crews_begin();
     atomic_store(&work, ASLEEP);
     reader = core_thread(run_reader);
     if (!reader) return 0;

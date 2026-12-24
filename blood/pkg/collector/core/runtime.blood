@@ -109,11 +109,21 @@ priv fn prepare(module: u64) -> Session needs { Win, Inside, std.sys.Fs, std.Uns
     step("history_loaded", .None)
     if Core.spool_start() == 0 { fail Failure { why: "the spool thread can't start" } }
     Core.times_start()
-    // A missing reader is no failure: then each capture holds the game.
-    let _ = Core.reader_start()
-    step("workers_started", .None)
     Core.number_from(opened.first_event, opened.first_world)
     session
+}
+
+/// The threads that read and write. They come after the hooks, so that the game stood still for fewer threads, and before any capture may
+/// read. A missing one is no failure: without a reader each capture holds the game, and without a crew whoever reads does all of it.
+priv fn start_workers() needs { Core, collector.workers.Crews } {
+    let processors: u32 = 0
+    let found = Core.cores(mut processors)
+    let cores: Option<u32> = if found == 0 { .None } else { .Some(found) }
+    // Where nobody can be raised no reader starts, and a crew would make the game wait for its turns.
+    let readers: u32 = if Core.reader_start() == 0 { 0 } else { Core.readers_start(collector.workers.reader_threads(processors, cores), collector.workers.beside_threads(processors, cores)) }
+    let writers = collector.workers.Crew.Writers.start(collector.workers.writer_threads(processors))
+    step("workers_started", .None)
+    step("crews readers=$readers writers=$writers processors=$processors cores=$found", .None)
 }
 
 /// What the recording says that nothing has used yet.
@@ -207,6 +217,7 @@ pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> 
         let _ = RUNTIME.with { mut r => r.refusals = std.mem.take(mut refusals) }
         if placed is .Err(problem) { fail Failure { why: problem.why.clone() } }
         Core.exceptions_watch()
+        start_workers()
         prove(hooks, module, 1000, true, crowd)?
         Core.watch()
     } catch {

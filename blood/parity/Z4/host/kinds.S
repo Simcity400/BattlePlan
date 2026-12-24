@@ -63,12 +63,20 @@ BEGIN game_raze
     .seh_endproc
 
 BEGIN game_enter_drill
+    push rbx
+    .seh_pushreg rbx
+    push r15
+    .seh_pushreg r15
     sub rsp, 0x28
     .seh_stackalloc 0x28
     .seh_endprologue
+    mov rbx, rcx
+    mov r15, rdx
 SITE game_drill
     call game_drill_work
     add rsp, 0x28
+    pop r15
+    pop rbx
     ret
     .seh_endproc
     .fill 16, 1, 0xcc

@@ -1,0 +1,108 @@
+/// What the callbacks cost in an hour of the recorded day: its calls once more, over real memory that holds what they have read, with a game's function that does nothing. `cost.rs` does the same with today's.
+namespace parity_k4
+
+priv struct Given { site: u64, caller: u64, tags: [u64; 2], arguments: [u64; 8] }
+priv const BLOCK: u64 = 0x10000
+
+fn cost(game: str, day: str, hour: u64, rounds: u64, out: str) needs {
+    std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, sys.blocks.Native, engine.memory.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words
+} fails { Failure } {
+    let input = Input { bytes: read_file(day)?, at: 0 }
+    locate(game, input.number())?
+    let blocks: Set<u64> = Set.new()
+    let calls: Vec<Given> = []
+    // What was read in the hours before is still there.
+    for _ in 0..=hour {
+        calls.clear()
+        let game_of = input.game()
+        put_and_gather(mut game_of.script, mut blocks, mut calls)?
+    }
+    let text: str = ""
+    let sites: Vec<u64> = [call.site for call in calls]
+    sites.sort()
+    provide { engine.memory.Memory.Live } {
+        push_cost(mut text, "all", calls, rounds)
+        push_search(mut text, calls, rounds)
+        for i in 0..sites.len() {
+            if i != 0 && sites[i] == sites[i - 1] { continue }
+            let some: Vec<Given> = []
+            for call in calls { if call.site == sites[i] { some.push(call.clone()) } }
+            push_cost(mut text, std.text.fmt_hex_u64(sites[i], 0), some, rounds)
+        }
+    }
+    std.sys.Fs.write(out, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $out" } }
+}
+priv fn put_and_gather(mut script: Script, mut blocks: Set<u64>, mut calls: Vec<Given>) needs { sys.blocks.Native } fails { Failure } {
+    while script.at < script.text.len() {
+        let (kind, _) = script.word()
+        match script.text[kind] {
+            0x57 => {
+                let address = script.hex()
+                let bytes = script.bytes()
+                for block in address / BLOCK..=(address + bytes.len() - 1) / BLOCK {
+                    if blocks.insert(block) && sys.blocks.Native.reserve(block * BLOCK, BLOCK, 0x3000, 4) != block * BLOCK { fail Failure { text: "the block $block is taken" } }
+                }
+                sys.blocks.Native.put_windows(address, bytes, bytes.len())
+            }
+            0x43 => {
+                let site = script.hex()
+                let caller = script.hex()
+                let tags = [script.hex(), script.hex()]
+                let arguments: [u64; 8] = [0; 8]
+                for i in 0u64..8 { arguments[i] = script.hex() }
+                calls.push(Given { site, caller, tags, arguments })
+            }
+            _ => { let _ = script.rest() }
+        }
+    }
+}
+priv fn push_cost(mut out: str, name: str, calls: Vec<Given>, rounds: u64) needs { collector.core.Hooked, Words } {
+    let all: Vec<u64> = []
+    let events: [collector.core.Event; 4096] = [NOTHING; 4096]
+    let allocations: u64 = 0
+    for _ in 0..rounds {
+        let before = std.perf.heap_allocs()
+        let begun = std.perf.now_ns()
+        for given in calls { play(given) }
+        all.push(std.perf.now_ns() - begun)
+        allocations = std.perf.heap_allocs() - before
+        while Words.take(mut events) != 0 {}
+        let _ = collector.timing.Marking.look()
+    }
+    let first = all[0]
+    all.sort()
+    out.push("$name ${calls.len()} ${all[rounds / 2]} $first $allocations\n")
+}
+/// What of that is the test's own: it searches for the callbacks of each call.
+priv fn push_search(mut out: str, calls: Vec<Given>, rounds: u64) needs { Words } {
+    let all: Vec<u64> = []
+    let sum: u64 = 0
+    for _ in 0..rounds {
+        let begun = std.perf.now_ns()
+        for given in calls {
+            let own = hook_at(given.site)
+            Words.pass(RSI, given.tags[0])
+            Words.pass(RDI, given.tags[1])
+            let call = collector.core.Call.made(own ?? .NuclearImpact, given.caller, given.arguments)
+            sum = sum.wrapping_add(search_before(given.site)).wrapping_add(search_after(given.site)).wrapping_add(call.arguments[sum & 7])
+        }
+        all.push(std.perf.now_ns() - begun)
+    }
+    let first = all[0]
+    all.sort()
+    out.push("search ${calls.len()} ${all[rounds / 2]} $first ${sum & 1}\n")
+}
+priv fn play(given: Given) needs { collector.core.Hooked, Words } {
+    let own = hook_at(given.site)
+    if given.site == 0x104c825 || given.site == 0x104c82c { return }
+    Words.pass(RSI, given.tags[0])
+    Words.pass(RDI, given.tags[1])
+    let call = collector.core.Call.made(own ?? .NuclearImpact, given.caller, given.arguments)
+    if own.is_some() {
+        assert call_before(given.site, mut call)
+        assert call_after(given.site, mut call)
+    } else {
+        assert foreign_before(given.site, mut call)
+        foreign_after(given.site, call)
+    }
+}

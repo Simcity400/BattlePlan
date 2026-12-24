@@ -1,5 +1,5 @@
 /// Every country's capital: the one table of the first game runs, with the marks of the one function that changes it alone
-/// (`set_capital` of `political_status_changes.rs`). Whether that is the only one is what those runs have to show, so the
+/// (`set_capital`, whose hook lies in `collector.observe.changes.political_status`). Whether that is the only one is what those runs have to show, so the
 /// small recording reads every row at every hour and counts the changes that no mark told of. K9 takes this folder over.
 namespace collector.politics
 
@@ -9,10 +9,10 @@ pub struct Capital { pub country: u32, pub state: i32 }
 /// No country has a higher number than the table of marks has rows.
 pub const ROWS: u64 = 4096
 
-pub fn set_capital_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
-    let country: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: call.arguments[0] }
-    call.row = if country.read(engine.country.Country.ID) is .Some(id) { id.to_i64() } else { collector.core.EVERY_ROW }
-    true
+/// The row of a country, for the hook.
+pub fn row_of(country: u64) -> i64 needs { engine.memory.Memory } {
+    let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country }
+    if object.read(engine.country.Country.ID) is .Some(id) { id.to_i64() } else { collector.core.EVERY_ROW }
 }
 
 /// The capitals of all countries of a world, in the order of the game's list. Its first entry stands for "no country", and

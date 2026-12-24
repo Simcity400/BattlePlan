@@ -69,6 +69,12 @@ static int finishing;
 static HANDLE spool;
 
 void core_number_from(u64 number, u64 first_world) { next_number = number; world = first_world ? first_world : 1; }
+u64 core_world_now(void) {
+    AcquireSRWLockExclusive(&lock);
+    u64 now = hours.open ? world : 0;
+    ReleaseSRWLockExclusive(&lock);
+    return now;
+}
 u32 core_has_stopped(void) { return atomic_load(&core_stopped); }
 void core_watch(void) {
     AcquireSRWLockExclusive(&lock);
@@ -255,6 +261,7 @@ static DWORD WINAPI run_spool(void *unused) {
         core_free(frame);
     }
 }
+HANDLE core_spool(void) { return spool; }
 u32 core_spool_start(void) { return (spool = core_thread(run_spool)) != NULL; }
 void core_spool_finish(void) {
     if (!spool) return;

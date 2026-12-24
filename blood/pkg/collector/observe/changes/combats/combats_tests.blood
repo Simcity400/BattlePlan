@@ -1,0 +1,15 @@
+namespace collector.observe.changes.combats
+
+test "a battle that begins or ends touches its province" {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(0x10000 + engine.world.Province.ID.offset, 1201)
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([PROVINCE_COMBATS])
+        let call = collector.observe.changes.call_of(.AddCombat, [0x10000])
+        assert add_combat_before(mut call) && collector.observe.changes.taken(PROVINCE_COMBATS, mut look) == [1201]
+        assert remove_combat_before(mut call) && collector.observe.changes.taken(PROVINCE_COMBATS, mut look) == [1201]
+        call = collector.observe.changes.call_of(.RemoveCombat, [0x20000])
+        assert remove_combat_before(mut call) && collector.observe.changes.taken(PROVINCE_COMBATS, mut look) == [collector.observe.changes.EVERY]
+        collector.observe.changes.end([PROVINCE_COMBATS])
+    }
+}

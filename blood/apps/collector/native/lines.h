@@ -10,6 +10,9 @@
 #ifndef CALL
 #define CALL(...)
 #endif
+#ifndef CALL_SEEN
+#define CALL_SEEN(...)
+#endif
 #ifndef INDIRECT
 #define INDIRECT(...)
 #endif
@@ -30,6 +33,7 @@
 #undef MARKS
 #undef HOOK
 #undef CALL
+#undef CALL_SEEN
 #undef INDIRECT
 #undef COUNTED
 #undef COUNTED_CALL

@@ -16,9 +16,13 @@ hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. 
             blood/pkg/collector/core last: hooks are placed in this order, and the batch and the hour come last.
             The kinds, and what a line says (apps/collector/native/shells.c makes the C frames from them):
                 FAMILY(name, "its name in the status", OPTIONAL or "why nothing works without it", USES(other), ..)
-                MARKS(name, family)                              a table whose rows its hooks mark
+                MARKS(name, family, USES(other), ..)             a table whose rows its hooks mark, and those of the others. Nobody
+                                                                 vouches for it when one of them isn't there. A family that nobody has
+                                                                 written yet gets a FAMILY line without hooks, and counts as not there
                 HOOK(name, family, marks, duty, asks, site, result, count, (types))    a function of the game, from its entry
                 CALL(..the same..)                               one five-byte call of a function
+                CALL_SEEN(..the same..)                          the same, and `before` may ask for the registers that a function gives
+                                                                 back as they were (`collector.core.seen_register`)
                 INDIRECT(.., site, slot, result, count, (types)) a call through the table in RAX, `call [rax+slot]`
                 COUNTED(name, family, marks, duty, asks, site)   a function's entry; its end is never seen
                 COUNTED_CALL(..the same..), PUSH_FRAME(..the same..)    the same over a call, and for the one prologue that
@@ -139,7 +143,7 @@ def names(packages, out):
 
 
 ASKED = {"BEFORE": ("before",), "AFTER": ("after",), "BOTH": ("before", "after"), "NOTICE": ("notice",), "NEITHER": ()}
-PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.core.Words, collector.core.Rehearsal"
+PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Observing, collector.workers.balance.Balances, collector.core.Words, collector.core.Rehearsal"
 
 
 def callbacks(packages, out):

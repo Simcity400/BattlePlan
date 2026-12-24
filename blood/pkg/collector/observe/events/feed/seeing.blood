@@ -1,0 +1,382 @@
+/// From a hook to what it means: which registers of the game hold what at each place.
+///
+/// Every function here is hooked as a writer (`hooks.def`), so none of them is under way while a capture reads. The taps only look: they lie
+/// inside of these functions, or of others that run in the game's command batch or its hourly update.
+///
+/// Two of the functions are forwarded by other families in Rust, and their units take the lines over when they are ported: the pass over
+/// the coming events of a country (K7, variable changes), and the selection of a decision against somebody (K9, politics).
+namespace collector.observe.events.feed
+
+/// A moment at a hook, as C hands it over: what the function was given, and after it what it answered. `kept` goes from the one to the other.
+@derive(Copy)
+pub struct Seen { pub arguments: [u64; 8], pub result: u64, pub kept: [u64; 2], pub registers: [u64; 16], pub stack: u64 }
+pub fn Seen.register(seen: Seen, register: collector.core.Register) -> u64 { seen.registers[std.arena.Ordinal.index(register)] }
+
+fn seen_of(call: collector.core.Call) -> Seen { Seen { arguments: call.arguments, result: call.result, kept: call.kept, registers: [0; 16], stack: 0 } }
+/// At a call whose own registers matter: those that every function gives back as they were.
+fn seen_at_call(call: collector.core.Call) -> Seen needs { collector.core.Words } {
+    let seen = seen_of(call)
+    let known: [collector.core.Register; 8] = [.R15, .R14, .R13, .R12, .Rdi, .Rsi, .Rbp, .Rbx]
+    for register in known { seen.registers[std.arena.Ordinal.index(register)] = collector.core.seen_register(register) }
+    seen.stack = collector.core.seen_stack()
+    seen
+}
+fn seen_at_tap(notice: collector.core.Notice) -> Seen {
+    let seen = seen_of(notice.call)
+    for i in 0u64..16 { seen.registers[i] = notice.register(std.arena.Ordinal.of(i)) }
+    seen.stack = notice.stack
+    seen
+}
+
+pub const AIDS: collector.slots.Root<Aids> = collector.slots.Root.at(.EventFeedAids)
+
+/// Runs in the callback, on the game's thread. False when there was no memory for what it saw: then the recording can't go on.
+fn look(spot: Spot, is_after: bool, mut call: collector.core.Call, seen: Seen) -> bool needs { collector.core.Hooked } {
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        let kept = AIDS.with { mut aids =>
+            collector.core.LOCATED.look { found =>
+                let at = seen
+                provide { exe.sites.Sites.Installed(found.sites, found.words) } { act(spot, is_after, mut at, mut aids) }
+                at.kept
+            }
+        }
+        if kept is .Some(.Some(words)) { call.kept = words }
+    }
+    if collector.slots.Slot.EventFeedNoRoom.load() == 0 { true } else { collector.core.refuse("no memory for what a hook of the event feed saw") }
+}
+
+/// The places whose registers differ in a build that has other code there, and their bits in `Aids.moved`.
+priv const MOVED: [(Spot, u64); 13] = [
+    (.ScriptedMissionAppended, 0x76e082), (.ScriptedMissionReactivated, 0x76e0b0), (.TargetedMissionReenabled, 0x77ef1a), (.MissionRemoved, 0x77f23a), (.MissionCancelled, 0x77f371)
+    (.TargetedRemoved, 0x77edca), (.TargetedMissionRemoved, 0x77eebf), (.TargetedMissionCancelled, 0x77efe9), (.TargetedMissionCompleted, 0x77f03f), (.TargetedMissionTimedOut, 0x77f079)
+    (.TargetedDaysSet, 0x77f0ed), (.TimedSelectionResult, 0x77de4b), (.TargetedDecisionReenabled, 0x77ed46)
+]
+/// Asks once, before any hook stands.
+pub fn Aids.learn_places(mut aids: Aids) needs { exe.sites.Sites } {
+    for i in 0..MOVED.len() {
+        if (try exe.sites.Sites.code(exe.Rva { at: MOVED[i].1 })) is .Ok(code) { if code.is_alternate { aids.moved |= 1u32 << i.to_u32() } }
+    }
+}
+priv fn Aids.has_moved(aids: Aids, spot: Spot) -> bool {
+    for i in 0..MOVED.len() { if MOVED[i].0 == spot { return aids.moved >> i.to_u32() & 1 != 0 } }
+    false
+}
+
+/// What a hook has seen. `is_after`: the game's function is over. Only for the callbacks, and for whoever plays them.
+pub fn act(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { Seeing } {
+    let a = seen.arguments[0]
+    let b = seen.arguments[1]
+    let c = seen.arguments[2]
+    let d = seen.arguments[3]
+    match spot {
+        .WarTied => if is_after { war_ends(mut aids, seen.kept) } else { war_begins(mut aids, engine.events.WarFrame { rsp_before_call: seen.stack + 8, rcx: a, rdx: b, rdi: seen.register(.Rdi) }, mut seen.kept) }
+        .AnnexDone => if is_after { annex_ends(seen.kept) } else { annex_begins(engine.events.AnnexFrame { rbp: seen.register(.Rbp), r8: c, r9: d }, mut seen.kept) }
+
+        .EventRegistered => event_registered(a, b, d, seen.result.to_u32())
+        .PendingRemoved => if is_after { pending_removed(a, b.to_u32(), seen.kept) } else { count_waiting(a, mut seen.kept) }
+        .PendingRetired => if is_after { pending_retired(a, seen.kept) } else { note_retiring(a, b.to_u32(), mut seen.kept) }
+        .FiredInserted => fired_inserted(a, b)
+        .FiredRetirement => if is_after { go_out(mut aids, seen.kept) } else { go_in(.FiredRetirement, mut seen.kept) }
+        .DelayedScheduled => delayed_scheduled(mut aids, a)
+        .DelayedDestroyed => delayed_retired(mut aids, a, 0, false)
+        .DelayedPass => if is_after { delayed_pass_ends(a, seen.kept) } else { delayed_pass_begins(a, mut seen.kept) }
+
+        .CancelEffect => decision_runs(.DecisionCancellationEffect, a, b, .None)
+        .RemoveEffect => decision_runs(.DecisionRemovalEffect, a, b, .None)
+        .TargetedCancelEffect => decision_runs(.DecisionCancellationEffect, a, b, .Some(c))
+        .TargetedRemoveEffect => decision_runs(.DecisionRemovalEffect, a, b, .Some(c))
+        .TargetedExecute => targeted_executed(a, b, c)
+        .TargetedActivated => targeted_activated(mut aids, a, b)
+        .RemoveDecision => remove(a, b, .Decision, is_after, mut seen.kept)
+        .RemoveMission => remove(a, b, .Mission, is_after, mut seen.kept)
+        .ClearCooldown => remove(a, b, .Cooldown, is_after, mut seen.kept)
+        .DaysShown => days_added(aids, a, b, false)
+        .ExtendMission => if is_after { days_extended(aids, a, seen.kept[0], false) } else { seen.kept[0] = seen.register(.R15) }
+        .ExtendRemoval => if is_after { days_extended(aids, a, seen.kept[0], true) } else { seen.kept[0] = seen.register(.Rsi) }
+
+        .TimedPass => pass(a, record.tables.domains.events.DecisionChange.TIMED, is_after, mut seen.kept)
+        .TargetedPass => pass(a, record.tables.domains.events.DecisionChange.TARGETED, is_after, mut seen.kept)
+        .TargetedTimedPass => pass(a, record.tables.domains.events.DecisionChange.TARGETED_TIMED, is_after, mut seen.kept)
+        .RemovalPass => pass(a, record.tables.domains.events.DecisionChange.REMOVAL, is_after, mut seen.kept)
+        .TakenPass => close_reenable(a)
+        .HourlyDecisions | .RefreshedDecisions => if is_after {
+            close_reenable(a)
+            collector.slots.Local.EventFeedReenable.store(seen.kept[0])
+        } else { seen.kept[0] = collector.slots.Local.EventFeedReenable.load() }
+        .HourlyReenableBegins => begin_reenable(seen.register(.Rbp), true)
+        .RefreshReenableBegins => begin_reenable(seen.register(.R14), false)
+        .TimersErased => timers_erased(mut aids, a, b, c)
+        .StatusReset => if b & 0xff != 0 { mark(a, .Invalidate, 0, 0, 0) } else { clear_candidates(a) }
+        .StatusRestored => mark(a, .Invalidate, 0, 0, 0)
+        .NumberDrawn => drawn(a, b, c.to_u32())
+
+        .CountryCandidate => grow(0, 0, a, is_after, mut seen.kept)
+        .StateCandidates => if is_after { if seen.kept[1] != 0 { grow(0, 0, d, true, mut seen.kept) } } else { state_candidates_begin(b, d, mut seen.kept) }
+        .GlobalStates | .OwnedStates | .ControlledStates | .RelatedStates => global_candidates(a, is_after, mut seen.kept)
+        .CandidatesFiltered => filtered(a, is_after, mut seen.kept)
+        .CandidatesFinal => finalized(a)
+        .TokenIgnored => ignore_token(a, b, true, is_after, mut seen.kept)
+        .TokenShown => ignore_token(a, b, false, is_after, mut seen.kept)
+
+        .AutoActivation => detour(mut aids, .AutoActivation, is_after, mut seen.kept)
+        .ScriptedActivation => detour(mut aids, .ScriptedActivation, is_after, mut seen.kept)
+        .TimedSelection => detour(mut aids, .TimedSelection, is_after, mut seen.kept)
+        .TargetedSelection => detour(mut aids, .TargetedSelection, is_after, mut seen.kept)
+        .IgnoreCommand => detour(mut aids, .TargetedIgnore, is_after, mut seen.kept)
+        .IgnoreAllCommand => detour(mut aids, .IgnoreAll, is_after, mut seen.kept)
+        .RemovalRequest => detour(mut aids, .RemovalRequest, is_after, mut seen.kept)
+
+        .AppendTaken => append(mut aids, a, record.tables.domains.events.DecisionChange.TAKEN, 0, b, true, mut seen.kept)
+        .AppendRemoval => append(mut aids, a, record.tables.domains.events.DecisionChange.REMOVAL, 0, b, is_after, mut seen.kept)
+        .TransferReenable | .AppendReenable => append(mut aids, a, record.tables.domains.events.DecisionChange.REENABLE, 0, b, is_after, mut seen.kept)
+        .ExpiryTransfer => append(mut aids, a, record.tables.domains.events.DecisionChange.REENABLE, record.tables.domains.events.DecisionChange.ITERATION, b, is_after, mut seen.kept)
+        .CleanTargeted | .CleanTargetedTimed => if is_after { if seen.result != 0 { retire_selected(mut aids, seen.kept) } } else { select(b, mut seen.kept) }
+        .ReactivateDays => {
+            collector.slots.Local.EventFeedReactivated.store(a)
+            collector.slots.Local.EventFeedReactivatedDays.store(b)
+        }
+        .ReactivateState => {
+            let decision = collector.slots.Local.EventFeedReactivated.load()
+            let days = collector.slots.Local.EventFeedReactivatedDays.load().to_i32()
+            collector.slots.Local.EventFeedReactivated.store(0)
+            collector.slots.Local.EventFeedReactivatedDays.store(0)
+            reactivated(aids, a, b.to_i32(), decision, days)
+        }
+        .ConsoleDays | .ConsoleAllDays => altered(aids, a, .Update, 0, .None, .Some(b.to_i32()))
+        .IgnoreSelected => if seen.result & 0xff != 0 { find_flag(mut aids, .IgnoreAll, .Ignored, b) }
+        .RequestTimed | .RequestTargeted => if seen.result != 0 { find_flag(mut aids, .RemovalRequest, .RemovalRequested, seen.result) }
+
+        _ => tapped(spot, seen, mut aids)
+    }
+}
+
+priv fn detour(mut aids: Aids, kind: Detour, is_after: bool, mut kept: [u64; 2]) needs { Seeing } { if is_after { go_out(mut aids, kept) } else { go_in(kind, mut kept) } }
+priv fn remove(status: u64, definition: u64, kind: Removal, is_after: bool, mut kept: [u64; 2]) needs { Seeing } {
+    if is_after { removal_ends(status, definition, kind, kept) } else { removal_begins(status, kind, mut kept) }
+}
+
+/// How long a list is that a pass begins with.
+priv fn count_of(status: u64, list: u8) -> u32 needs { Seeing } fails { engine.memory.Refused } {
+    let count = value<i32>(status, engine.events.DecisionRuntime.HEADERS[list].offset + 12)?
+    if count < 0 { return refused("decision pass count is negative")? }
+    count.to_u32()
+}
+priv fn pass(status: u64, list: u8, is_after: bool, mut kept: [u64; 2]) needs { Seeing } {
+    if is_after { return pass_ends(status, list, kept[1].to_u32(), kept) }
+    match (try count_for_pass(status, list)) {
+        .Ok(0) => {}
+        .Ok(count) => {
+            kept[1] = count.to_u64()
+            pass_begins(status, list, count, mut kept)
+        }
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+/// The pass over those that go is no pass while the game is in one already.
+priv fn count_for_pass(status: u64, list: u8) -> u32 needs { Seeing } fails { engine.memory.Refused } {
+    let count = count_of(status, list)?
+    if count != 0 && list == record.tables.domains.events.DecisionChange.REMOVAL && field(status, engine.events.DecisionRuntime.REMOVAL_PASS_ACTIVE)? != 0 { return 0 }
+    count
+}
+/// The pass over the timers for taking a decision again has no function of its own: it begins at a place in two others, and ends with them or with the next pass.
+priv fn begin_reenable(status: u64, is_hourly: bool) needs { Seeing } {
+    let count = try count_of(status, record.tables.domains.events.DecisionChange.REENABLE)
+    let open = collector.slots.Local.EventFeedReenable.load()
+    if is_hourly && open == 0 && count is .Ok(0) { return }
+    if open != 0 { refuse("decision re-enable anchor overlapped") }
+    match count {
+        .Ok(0) => {}
+        .Ok(some) => {
+            mark(status, .PassBegin, record.tables.domains.events.DecisionChange.REENABLE, 0, some)
+            collector.slots.Local.EventFeedReenable.store(status)
+        }
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv fn close_reenable(status: u64) needs { Seeing } {
+    if collector.slots.Local.EventFeedReenable.load() != status || status == 0 { return }
+    mark(status, .PassEnd, record.tables.domains.events.DecisionChange.REENABLE, 0, 0)
+    collector.slots.Local.EventFeedReenable.store(0)
+}
+priv fn clear_candidates(status: u64) needs { Seeing } {
+    mark(status, .Candidate, 0, record.tables.domains.events.DecisionChange.ALL | record.tables.domains.events.DecisionChange.CLEAR_ALL_CANDIDATES, 0)
+}
+
+/// The game erases a stretch of a list of timers.
+priv fn timers_erased(mut aids: Aids, header: u64, first: u64, last: u64) needs { Seeing } {
+    match (try erase_timers(mut aids, header, first, last)) {
+        .Ok(_) => {}
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv fn erase_timers(mut aids: Aids, header: u64, first: u64, last: u64) needs { Seeing } fails { engine.memory.Refused } {
+    let list = list_of(header, 8, "decision timer erase header unreadable")?
+    if first > std.u32.MAX.to_u64() { return refused("decision timer erase first differs")? }
+    if last > std.u32.MAX.to_u64() { return refused("decision timer erase last differs")? }
+    if first > last || last > list.count.to_u64() { return refused("decision timer erase range differs")? }
+    // A pass over the timers erases the one it has just counted down, which stands last by then.
+    let status = collector.slots.Local.EventFeedReenable.load()
+    let is_iteration = status != 0 && status.wrapping_add(engine.events.DecisionStatus.RE_ENABLE.offset) == header && last == list.count.to_u64() && first + 1 == last
+    for ordinal in first.to_u32()..last.to_u32() {
+        let .Some(at) = list.element(ordinal, 8) else { return refused("decision timer erase ordinal differs")? }
+        let timer = value<u64>(at, 0)?
+        if timer != 0 { retired(mut aids, timer, is_iteration, is_iteration) }
+    }
+}
+
+/// A list of targets, before and after a function that adds to it: `kept[0]` is how long it was, and above that whether it could be read.
+priv fn grow(status: u64, kind: u8, header: u64, is_after: bool, mut kept: [u64; 2]) needs { Seeing } {
+    if is_after { return put_candidates(status, kind, header, length_of(kept[0])) }
+    kept[0] = length_word(header)
+}
+priv fn length_word(header: u64) -> u64 needs { Seeing } { if count_candidates(header) is .Some(count) { count.to_u64() | 1 << 32 } else { 0 } }
+priv fn length_of(word: u64) -> Option<u32> { if word >> 32 != 0 { .Some(word.to_u32()) } else { .None } }
+/// Only a decision with targets of its own adds to the list that it is given.
+priv fn state_candidates_begin(definition: u64, header: u64, mut kept: [u64; 2]) needs { Seeing } {
+    match (try field(definition, engine.events.DecisionRuntime.EXPLICIT_TARGETS)) {
+        .Ok(0) => {}
+        .Ok(_) => {
+            kept[0] = length_word(header)
+            kept[1] = 1
+        }
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+/// These get a closure of the game, whose first word leads to the list.
+priv fn global_candidates(closure: u64, is_after: bool, mut kept: [u64; 2]) needs { Seeing } {
+    if is_after {
+        if kept[1] == 0 { return refuse(NO_FIELD) }
+        return put_candidates(0, 0, kept[1], length_of(kept[0]))
+    }
+    if (try list_of_closure(closure)) is .Ok(header) {
+        kept[0] = length_word(header)
+        kept[1] = header
+    }
+}
+priv fn list_of_closure(closure: u64) -> u64 needs { Seeing } fails { engine.memory.Refused } {
+    let inner = value<u64>(closure, 0)?
+    value<u64>(inner, 0)?
+}
+/// The third and the fourth list, out of the first two.
+priv fn filtered(status: u64, is_after: bool, mut kept: [u64; 2]) needs { Seeing } {
+    for i in 0u64..2 {
+        let kind = i.to_u8() + 2
+        let header = status.wrapping_add(engine.events.DecisionRuntime.CANDIDATE_HEADERS[kind].offset)
+        if is_after { put_candidates(status, kind, header, length_of(kept[i])) } else { kept[i] = length_word(header) }
+    }
+}
+
+/// `list` of a status grows by the decision that the call gets by address. The country is made of nothing but its tokens for `ignore_token`.
+priv fn append(mut aids: Aids, header: u64, list: u8, flags: u8, holder: u64, is_after: bool, mut kept: [u64; 2]) needs { Seeing } {
+    // The call may take the pointer out of its holder, so it is looked at before. For the list of those taken nothing asks before.
+    if !is_after { return select(holder, mut kept) }
+    if list == record.tables.domains.events.DecisionChange.TAKEN { select(holder, mut kept) }
+    let offset = engine.events.DecisionRuntime.HEADERS[list].offset
+    if header < offset { return refuse("decision append status underflow") }
+    if kept[1] == 0 { return refuse(NO_FIELD) }
+    placed(mut aids, header - offset, kept[0], list, flags)
+}
+priv fn select(holder: u64, mut kept: [u64; 2]) needs { Seeing } {
+    if engine.memory.read<u64>(holder) is .Some(decision) {
+        kept[0] = decision
+        kept[1] = 1
+    } else { kept[1] = 0 }
+}
+priv fn retire_selected(mut aids: Aids, kept: [u64; 2]) needs { Seeing } { if kept[1] == 0 { refuse(NO_FIELD) } else { retired(mut aids, kept[0], false, false) } }
+
+/// Tokens of decisions that a player doesn't want to see lie in the country itself, eight bytes into a set.
+priv fn ignore_token(container: u64, token: u64, is_ignored: bool, is_after: bool, mut kept: [u64; 2]) needs { Seeing } {
+    let count = try value<u32>(container, 0x14)
+    if !is_after {
+        if count is .Ok(some) { kept[0] = some.to_u64() | 1 << 32 }
+        return
+    }
+    if count is .Ok(some) { if kept[0] == some.to_u64() | 1 << 32 { return } }
+    let offset = engine.events.DecisionRuntime.IGNORED_TOKENS.offset - 8
+    if container < offset { return refuse("decision ignored-token owner underflow") }
+    token_ignored(container - offset, token, is_ignored)
+}
+/// A flag of a decision before the game sets it.
+priv fn find_flag(mut aids: Aids, kind: Detour, what: FoundWhat, decision: u64) needs { Seeing } {
+    let was = if what == .Ignored { try field(decision, engine.events.TargetedDecision.IGNORE) } else { try field(decision, engine.events.DecisionRuntime.REMOVE_REQUESTED) }
+    match was {
+        .Ok(flag) => find(mut aids, kind, what, decision, if what == .Ignored { if flag != 0 { 1 } else { 0 } } else if flag == 1 { 1 } else { 0 }, 0)
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+
+/// The places in the middle of a function.
+priv fn tapped(spot: Spot, seen: Seen, mut aids: Aids) needs { Seeing } {
+    let has_moved = aids.has_moved(spot)
+    let rbx = seen.register(.Rbx)
+    let rsi = seen.register(.Rsi)
+    let rdi = seen.register(.Rdi)
+    let rbp = seen.register(.Rbp)
+    let r14 = seen.register(.R14)
+    let r15 = seen.register(.R15)
+    let r12 = seen.register(.R12).to_i32()
+    match spot {
+        .EventAccepted => event_accepted(rsi, rbp, seen.register(.R13))
+        .EventKnown => event_known(rsi, rbp, rdi.to_u32())
+        .EventOption | .EventImmediateOption => event_answered(rbx, rsi, rdi.to_i32())
+        .MissionAppended => mission_appended(mut aids, rbp, rsi, r12)
+        .ScriptedMissionAppended => mission_appended(mut aids, r15, if has_moved { rbp } else { r14 }, r12)
+        .MissionReactivated => find(mut aids, .AutoActivation, .Reactivated, rbp, rsi, rdi)
+        .ScriptedMissionReactivated => find(mut aids, .ScriptedActivation, .Reactivated, r15, if has_moved { rbp } else { r14 }, rdi)
+        .FiredErased => find(mut aids, .FiredRetirement, .Fired, rsi, rdi, 0)
+        .DelayedFires => delayed_fires(rdi, rsi, rbx)
+        .DelayedGoes => delayed_goes(mut aids, rdi, seen.register(.R8), rbx)
+
+        .DecisionExpired => decision_removed(rbx, rdi)
+        .TakenRemoved => {
+            // The place in the list, counted in bytes and one behind.
+            let ordinal = seen.register(.R13).wrapping_add(8) / 8
+            if ordinal > std.u32.MAX.to_u64() { return refuse("taken decision erase ordinal overflow") }
+            taken_erased(rsi, rdi, .Some(ordinal.to_u32()), true)
+            decision_removed(rdi, rsi)
+        }
+        .TargetedMissionReenabled => targeted_reenabled(aids, rbx, if has_moved { rsi } else { rbp })
+        .TargetedDecisionReenabled => targeted_reenabled(aids, rbx, rsi)
+        .CooldownFinished => cooldown_over(mut aids, seen.register(.R8), rbp)
+        .RefreshCooldownFinished => cooldown_over(mut aids, seen.register(.R8), r14)
+        .MissionCompleted => mission_over(aids, rbx, rsi, true)
+        .MissionTimedOut => mission_over(aids, rbx, rsi, false)
+        .MissionRemoved => ended(aids, 8, rbx, rsi, 0, 0)
+        .MissionCancelled => ended(aids, 9, rbx, rsi, 0, 0)
+        .TargetedRemoved => ended(aids, 10, rbx, rsi, 0, 0)
+        .TargetedMissionRemoved => ended(aids, 11, rbx, if has_moved { rsi } else { rbp }, 0, 0)
+        .TargetedMissionCancelled => ended(aids, 12, rbx, if has_moved { rsi } else { rbp }, 0, seen.register(.Rax).to_i32())
+        .TargetedMissionCompleted => ended_with_state(aids, 13, rbx, if has_moved { rsi } else { rbp }, seen, has_moved)
+        .TargetedMissionTimedOut => ended_with_state(aids, 14, rbx, if has_moved { rsi } else { rbp }, seen, has_moved)
+        .TargetedDaysSet => targeted_days_set(aids, rbx, if has_moved { rsi } else { rbp })
+
+        .TimedCancelCut | .TimedRemoveCut | .TimedOtherRemoveCut | .TimedActiveCancelCut | .TargetedCancelCut | .TargetedRemoveCut | .TargetedTimedCancelCut | .TargetedTimedRemoveCut | .TargetedTimedActiveCancelCut => cut(aids, rbx)
+        .TimedRetired => retired(mut aids, rbx, true, true)
+        .ExplicitTimedRetired => retired(mut aids, r14, true, false)
+        .RemovalExpiredCut => {
+            if engine.memory.read<u64>(r14) is .Some(decision) { cut(aids, decision) } else { refuse(NO_FIELD) }
+            if seen.register(.Rax).to_i32() > 0 { taken_erased(rdi, rbx, .None, true) }
+        }
+        .RemovalRetired => retired(mut aids, seen.register(.R8), true, true)
+        .TakenTimerRetired => match engine.memory.read<u64>(seen.register(.R8)) {
+            .Some(0) => {}
+            .Some(timer) => retired(mut aids, timer, true, false)
+            .None => refuse(NO_FIELD)
+        }
+        .TimedSelectionResult => find(mut aids, .TimedSelection, .Selected, if has_moved { rbx } else { rdi }, 0, 0)
+        .TargetedSelectionResult => find(mut aids, .TargetedSelection, .Selected, rsi, 0, 0)
+        .TargetedIgnoreResult => find_flag(mut aids, .TargetedIgnore, .Ignored, seen.register(.Rcx))
+        _ => refuse("script event tap identity differs")
+    }
+}
+/// The state lies in a register, or, where the code has moved, only in the decision.
+priv fn ended_with_state(aids: Aids, place: u32, decision: u64, status: u64, seen: Seen, has_moved: bool) needs { Seeing } {
+    if !has_moved { return ended(aids, place, decision, status, seen.register(.Rcx).to_i32(), 0) }
+    match (try field(decision, engine.events.TargetedDecision.STATE)) {
+        .Ok(state) => ended(aids, place, decision, status, state, 0)
+        .Err(refusal) => {
+            cut(aids, decision)
+            refuse(refusal.why)
+        }
+    }
+}

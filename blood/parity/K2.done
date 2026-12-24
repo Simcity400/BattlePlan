@@ -1,0 +1,52 @@
+commit     72b5636ce2 on blood/K2, with the joined branch (5775ea907d), blood/K1 (6b4ad6cc85) and blood/Z4 (91eeadafaf) merged in. After it only this file, K2.toml, one wait in a
+           scenario of Z4 and the text of a control changed
+reference  blood/K2-reference: blood/Z6-recorder at 92e1b11778 with the example `workers` of trace-replay, laid in by blood/apps/parity/K2/reference.py, built on Boat
+compiler   the pin of blood/toolchain/pin.toml; the judged program is built with FRESH=1. The patched compiler (PATCHED=1) passes the tests too
+reader     nobody has read it yet
+
+COMPARED WITH RUST'S CODE, both programs on Boat (Wine 9), python3 compare.py RUST OURS OUT ..
+  walk --game hoi4.exe --trace day.trace --captures 25 --damaged 60 --rate 3000     4799 lines, 2388 rows of battles. Lines that differ: 0
+  made --seeds 400 --damaged 3 --rate 2000                                          105038 lines, 93838 rows. Lines that differ: 0
+  commands --game hoi4.exe --seeds 300 --steps 400                                  138623 lines, 114155 rows. Lines that differ: 0
+  owners --seeds 400 --steps 100                                                    47159 lines. Lines that differ: 0
+  balance --seeds 400 --steps 400                                                   2012 lines. Lines that differ: 0
+  facts --game hoi4.exe --seeds 5000                                                15080 lines. Lines that differ: 0
+  roster --seeds 4000                                                               4000 lines. Lines that differ: 0
+Not counted as different, in `made`: 105 of 9600 tables of damaged games are refused in other words, 2 are refused that Rust still reads (K2.toml, allowed).
+In 927 of the 1600 made-up games both refuse LandCombatDetails, for the made-up countries have no tactics of their own. Sides whose first country is known are compared on the
+recorded day only.
+40 seeds with 60 damages each show one more difference, 366 of 147477 rows: no speed for a reserve when the head of the game's list of states is damaged (notes/later/K2.md).
+
+PLAYED IN Z4'S TEST GAME, on this computer, DLLs built on Boat
+  python blood/parity/K2/run.py play HOST DLL OUT      86 scenarios: 1157 PASS, 0 FAIL      (the reader has its rows read by the crew)
+  Earlier full runs on the full computer failed in one or two checks, each time another one, and each is a wait of the test that was too short, not a lost hour:
+    files, "it counts the hours": the status is written once a second and the test waited 1.2 seconds. Played 12 times with each of three DLLs: K1's, which holds nothing of this unit,
+      failed 1 of 12, ours without the crew 1 of 12, with it 1 of 12, and three seconds later each status said 30 hours and 0 dropped. The test waits for the status now
+    witness-reading, "names the hour": failed once, then 0 of 36. Read in the code, not seen: the thread that writes the status asks for memory once a second, and when the computer
+      stands still between the refusal and the reading it is refused before the reader is. The scenario tells the phase now, should it fail again
+    repeat, "no memory is left": 14.80 KiB for each time instead of less than 12, once; 7.13 in the next full run. Nobody knows why
+  Beside a full computer `repeat` can also run out of its 240 seconds, with K1's DLL as with ours
+
+WRONG VALUES, 24, all found by the comparison (lines that differ)
+  owners A 173, B 377; words C 2; divisions D 500, E 25; content F 53, G 1, H 2505, I 18; balance J 3, K 4, L 62; battles M 796, N 4005, O 38, P 82, Q 346, W 1200, X 2997;
+  commands R 10194, S 11349, T 72, U 10288, V 107250
+  controls of the crew (run.py controls), all four found by the scenario named beforehand: forgets-a-job (388 of 413 hours lost), waits-for-nobody (12 FAIL), says-nothing-of-where,
+    outlives-the-recording (the DLL is still loaded when the next recording begins, so it can't be replaced)
+
+tests: 143 of 143 in pkg/collector and pkg/engine/memory on Boat: plain, PATCHED=1, --guard, BLOOD_RT_SCRUB=1. check ends without an error, lint gives advice only.
+torn counts: a test of commands and one of words set counts to what isn't there and take less than 3 MB. Battles and content have none of their own: `walk` fails when one of its
+  60 damaged hours asks for more than twice a sound one and 64 MB. No list in these folders gets its room by a count of the game.
+public functions: each is called by a test, the comparison or the scenarios. Only by unit tests: Drift.*, Certificate.*, Standing.*, Stamps.*, Digest.*, sliced_of, lost_parts,
+  NewDivisions.begin_day and read, NextNumbers.read, equipment_row, note_supply, supply_footer, Counts.now, Battles.forget and speeds, Words.forget, the JSON of MountLayer and OrderNote.
+catch_unwind: collector-workers has it around a job (acquisition.rs:758), around what a job tells when it is done (769, 854, 856), around dropping jobs that were never run (942), around
+  a thread's whole run (panic_failure.rs:162) and around a job of the spool's helpers (spool_helper.rs:275). Ours: every job goes through `core_answer` in apps/collector/native/crews.c.
+  A trap answers 0, the round answers `.None`, and the core ends the recording, not the game. Jobs own nothing that has to be dropped but memory of the DLL's heap.
+
+COST, on one Boat machine, both in turn, five rounds, time of the thread, at ac547224be (before K1's last merge, whose changes only make telling faster). ns, ours : Rust
+  battles read       few 43500 : 70300 (0.52 to 0.65)      many 1726666 : 3913333 (0.43 to 0.60)     most 19500000 : 29550000 (0.59 to 0.69)
+  battles told first few 11600 : 120900 (0.08 to 0.10)     many 893333 : 700000 (1.06 to 1.60)       most 10500000 : 6600000 (1.18 to 2.55)
+  told again, same   few 5100 : 7200 (0.62 to 0.76)        many 280000 : 326666 (0.64 to 0.90)       most 1600000 : 3450000 (0.33 to 0.81)
+  owners             0.59 to 1.04      an amount written in the game's hook 75 : 108 (0.65 to 0.77)     the column filled 54000 : 110000 (0.46 to 0.51)
+  a round of 16 empty jobs: 0.4 us without helpers, 3 to 23 us with six (Rust's queue was not timed beside it)
+  Slower than Rust: only the first telling of many battles, once for each recording and after each lost hour, on our own thread behind the game: 0.2 and 4 ms.
+  few is 4 battles of 3 divisions, many 60 of 20, most 300 of 24.

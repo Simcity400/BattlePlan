@@ -43,6 +43,8 @@ priv struct FamilyCalls {
     estimated_original_ns: Option<u64>
 }
 @derive(std.Json)
+priv struct Crews { readers: collector.workers.CrewReport, writers: collector.workers.CrewReport }
+@derive(std.Json)
 priv struct HookTiming { families: sys.json.Sorted<str, FamilyCalls> }
 
 /// The recorder takes `detached` and `pinned` for the end. Rust also has `detach_refused`, for a recording that couldn't
@@ -67,6 +69,9 @@ priv struct Status {
     failed_hook_families: Vec<Refusal>
     capture: CaptureStatus
     hook_timing: HookTiming
+    collector_thread_cpu: collector.workers.ThreadTimes
+    /// The threads that help to read and to write.
+    crews: Crews
     events: u64
     worlds: u64
     captures_refused: u64
@@ -131,7 +136,7 @@ priv fn write_early(session: Session, state: str) -> bool needs { Core } {
     Core.file_write(.Status, std.bytes.of_str(std.json.encode(EarlyStatus { state: state.clone(), session: session.start.identity.session, hours: 0, build }))) != 0
 }
 
-priv fn write_status(state: str) -> bool needs { Core, collector.slots.Native } {
+priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, collector.slots.Native } {
     let account = Account {}
     Core.account(mut account)
     let gate = GateReport {}
@@ -172,6 +177,8 @@ priv fn write_status(state: str) -> bool needs { Core, collector.slots.Native } 
             writer_wait_max_ns: in_ns(gate.longest_wait, frequency)
         }
         hook_timing: hook_timing()
+        collector_thread_cpu: collector.workers.ThreadTimes.now()
+        crews: Crews { readers: collector.workers.Crew.Readers.report(), writers: collector.workers.Crew.Writers.report() }
         events: account.next_number
         worlds: account.world
         captures_refused: gate.refused
@@ -190,7 +197,7 @@ priv fn write_status(state: str) -> bool needs { Core, collector.slots.Native } 
 
 /// Tells the recorder how things stand. A status that somebody keeps from being replaced can wait for the next one,
 /// but not the last.
-pub fn tell(has_ended: bool) -> bool needs { Win, Core, Rehearsal, collector.slots.Native, std.sys.Clock } {
+pub fn tell(has_ended: bool) -> bool needs { Win, Core, collector.workers.Crews, Rehearsal, collector.slots.Native, std.sys.Clock } {
     rehearse(.Runtime)
     if !has_ended {
         let _ = write_status("recording")

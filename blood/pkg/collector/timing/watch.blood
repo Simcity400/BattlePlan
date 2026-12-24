@@ -57,7 +57,7 @@ pub struct Watch { priv table: Marks }
 /// unit likes; -1 is nobody.
 pub fn Watch.of(table: Marks) -> Watch { Watch { table } }
 @inline
-priv fn Watch.number(watch: Watch) -> u32 { std.arena.Ordinal.index(watch.table).to_u32() }
+fn Watch.number(watch: Watch) -> u32 { std.arena.Ordinal.index(watch.table).to_u32() }
 
 /// In a callback of a WRITES, VOIDS or INSIDE line whose marks are this watch's: what the call is about to change. Call it once for
 /// each row; without it everything counts as touched, and so it does after a touch of -1.
@@ -66,7 +66,7 @@ pub fn Watch.touch(watch: Watch, mut call: collector.core.Call, key: u64) needs 
     Marking.touch(watch.number(), key)
     call.row = 0
 }
-/// The same for a watch that the line of the hook doesn't name. The FAMILY line of that watch says `USES(..)` with the family of this
+/// The same for a watch that the line of the hook doesn't name. The MARKS line of that watch says `USES(..)` with the family of this
 /// hook, so that it goes blind when this hook can't be placed.
 @inline
 pub fn Watch.touch_also(watch: Watch, key: u64) needs { Marking } { Marking.touch(watch.number(), key) }
@@ -94,6 +94,12 @@ pub fn begin_look() -> u32 needs { collector.core.Core, Marking } {
 /// once that look lies far back.
 @inline
 pub fn Watch.is_same(watch: Watch, key: u64, since: u32) -> bool needs { Marking } { Marking.same(watch.number(), key, since) != 0 }
+
+/// Whether nobody at all was touched since look `since`. For a value that is made from everything the watch tells of, and for a watch with one key.
+pub fn Watch.is_quiet(watch: Watch, since: u32) -> bool needs { Marking } {
+    let one: [u64; 1] = [0]
+    Marking.vouches(watch.number(), since) != 0 && Marking.touched(watch.number(), since, mut one) == 0
+}
 
 /// For a reader of `pkg/engine` that keeps certificates of its own. Goes up whenever somebody touches the object, and never comes back to an old
 /// value. `.None` when the watch isn't open or the key is -1. Compare it with an earlier one, nothing else, and ask behind the closed gate as for everything
