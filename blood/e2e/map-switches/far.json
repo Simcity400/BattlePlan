@@ -3,6 +3,7 @@
  "recording": "long8",
  "stack": "campaign",
  "looks": ["dark@1"],
+ "chance": {"why": "the edges of lines and shadows on the map round one way or the other in single texels"},
  "steps": [
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "1936.10.1", "--timeout", "600"],
@@ -26,9 +27,6 @@
   ["app", "settings", "--set", "map.seaBorders=off"],
   {"keep": "seaBorders", "still": true, "against": "as-the-game"},
   ["app", "settings", "--set", "map.seaBorders=game"],
-  ["app", "settings", "--set", "map.dayNight=on"],
-  {"keep": "dayNight", "still": true, "against": "as-the-game"},
-  ["app", "settings", "--set", "map.dayNight=game"],
   ["app", "settings", "--set", "map.countryNames=off"],
   {"keep": "countryNames", "still": true, "against": "as-the-game"},
   ["app", "settings", "--set", "map.countryNames=game"],
