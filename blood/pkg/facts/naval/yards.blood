@@ -24,7 +24,7 @@ priv const NO_SHIP_DESIGN: str = "The ship's design is not recorded"
 priv const NO_HULL: str = "Ship strength not recorded"
 priv const NO_CLASS: str = "Ship class not recorded"
 priv const NO_TASK_FORCE: str = "Task force not recorded"
-priv const SHIP_POLICY: str = "NAVY_REPAIR_POLICY_"
+const SHIP_POLICY: str = "NAVY_REPAIR_POLICY_"
 priv const PORT_POLICY: str = "NAVY_DOCKYARD_REPAIR_POLICY_"
 
 /// What a ship in dock shows in figures: its strength as a share of the most that it can have, in hundredths of a percent, and both with five decimals.
