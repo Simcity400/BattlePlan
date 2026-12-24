@@ -27,7 +27,7 @@ pub struct RowStore {
     priv epochs: Option<[u64; 2]>
     priv building_epoch: Option<u64>
     priv list: engine.memory.List
-    /// By number, with slot 0.
+    /// By number, with slot 0, up to the last province that was read. The list may claim more.
     priv held: Vec<HeldProvince>
     priv rows: u64
     priv has_conflict: bool
@@ -81,27 +81,39 @@ fn RowStore.begin(mut store: RowStore, list: engine.memory.List, take: Option<[u
     store.modifier_marks.sort()
     store.carried.clear()
     store.all_carried = false
-    let stands = !store.force_full && take.is_some() && take == store.epochs && store.list == list && store.held.len() == list.count.to_u64()
+    let stands = !store.force_full && take.is_some() && take == store.epochs && store.list == list
     store.force_full = false
     store.counts = ProvinceCarryCounts { full: !stands, quiet: stands && store.marks.is_empty() && store.state_marks.is_empty() }
     if !stands {
         store.list = list
         store.rows = 0
-        store.held = Vec.filled(list.count.to_u64(), NO_PROVINCE)
+        store.held.clear()
     }
     stands
 }
 
 /// Whether the province still lies where it did and nothing marked it. One with a border conflict is always read.
 fn RowStore.is_carried(store: RowStore, id: u32, pointer: u64) -> bool {
+    if id.to_u64() >= store.held.len() { return false }
     let row = store.held[id.to_u64()].row
     store.held[id.to_u64()].pointer == pointer && row.move_gate & ProvinceRow.BORDER_CONFLICT == 0 && !holds(store.marks, id) && (row.state == 0 || !holds(store.state_marks, row.state))
 }
 
 /// Whether every province lies where it did.
 fn RowStore.is_unmoved(store: RowStore, list: engine.memory.List) -> bool needs { engine.memory.Game } {
-    let pointers: Vec<u64> = []
-    if !push_pointers(engine.memory.List { data: list.data + 8, count: list.count - 1 }, mut pointers) { return false }
-    for i in 0..pointers.len() { if store.held[i + 1].pointer != pointers[i] { return false } }
-    true
+    let moved: u64 = 0
+    let read = try whole_pages(engine.memory.List { data: list.data + 8, count: list.count - 1 }, engine.memory.PAGE, "") { first, page =>
+        for i in 0..page.len() {
+            let at = first.to_u64() + 1 + i
+            let held = if at < store.held.len() { store.held[at].pointer } else { 0u64 }
+            if held != page[i] { moved += 1 }
+        }
+    }
+    read.is_ok() && moved == 0
+}
+
+/// Keeps what was read of a province.
+fn RowStore.hold(mut store: RowStore, at: u64, province: HeldProvince) {
+    while store.held.len() <= at { store.held.push(NO_PROVINCE) }
+    store.held[at] = province
 }

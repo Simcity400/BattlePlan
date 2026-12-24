@@ -1,26 +1,102 @@
+/// Whom a raider has found: the target's country, its convoys, and the design of ship that its convoys have.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalMissionInputsConvoyTargets {}
 
-@derive(Eq)
+/// A convoy with trade goods, and one with troops.
+@derive(Copy)
+priv struct TradeConvoy {}
+priv const TRADE_COUNTRY: engine.memory.Field<TradeConvoy, u32> = engine.memory.Field { offset: 0x18 }
+priv const TRADE_CONVOYS: engine.memory.Field<TradeConvoy, i32> = engine.memory.Field { offset: 0x28 }
+priv const TRANSPORT_COUNTRY: engine.memory.Field<engine.ship.NavalUnitTransfer, u32> = engine.memory.Field { offset: 0x58 }
+priv const TRANSPORT_INVASION: engine.memory.Field<engine.ship.NavalUnitTransfer, u8> = engine.memory.Field { offset: 0x5c }
+priv const TRANSPORT_CONVOYS: engine.memory.Field<engine.ship.NavalUnitTransfer, i32> = engine.memory.Field { offset: 0x90 }
+
+/// Stats of the convoy ship's design.
+priv const DESIGN_SURFACE_DETECTION: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x198 }
+priv const DESIGN_SUB_DETECTION: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x1a0 }
+priv const DESIGN_SURFACE_VISIBILITY: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x1a8 }
+priv const DESIGN_MAXIMUM_SPEED: engine.memory.Field<engine.equipment.EquipmentVariant, i64> = engine.memory.Field { offset: 0x208 }
+
+/// The stat block of a task force.
+@derive(Copy)
+priv struct StatBlock {}
+priv const STAT_TERRAIN_CLASS: engine.memory.Field<StatBlock, i32> = engine.memory.Field { offset: 0x08 }
+priv const STAT_SPEED: engine.memory.Field<StatBlock, i64> = engine.memory.Field { offset: 0x1a8 }
+
+@derive(Copy, Eq)
+pub struct SourceSpeed { pub base: Option<i64> = .None, pub terrain_class: Option<i32> = .None }
+
+@derive(Copy, Eq)
+pub struct TargetOperands { pub country: Option<u32> = .None, pub convoys: Option<i32> = .None, pub invasion: Option<u8> = .None }
+
+/// `variant` is 0 when the country has no convoy at all.
+@derive(Copy, Eq)
 pub struct ConvoyDesign {
-    pub variant: Option<u64>
-    pub surface_detection: Option<i64>
-    pub sub_detection: Option<i64>
-    pub visibility: Option<i64>
-    pub maximum_speed: Option<i64>
+    pub variant: Option<u64> = .None
+    pub surface_detection: Option<i64> = .None
+    pub sub_detection: Option<i64> = .None
+    pub visibility: Option<i64> = .None
+    pub maximum_speed: Option<i64> = .None
 }
 
-pub struct ConvoyDesigns {}
+/// How fast the raider itself is, from its stat block.
+pub fn NavalMissionInputsConvoyTargets.read_source_speed(stats: Option<u64>) -> SourceSpeed needs { engine.memory.Game } {
+    let block = object<StatBlock>(stats ?? 0)
+    if block.address == 0 { return SourceSpeed {} }
+    SourceSpeed { base: block.read(STAT_SPEED), terrain_class: block.read(STAT_TERRAIN_CLASS) }
+}
 
-@derive(Copy, Eq)
-pub struct SourceSpeed { pub base: Option<i64>, pub terrain_class: Option<i32> }
+/// The target out of the two references of a raid: trade goes before troops, and when trade cannot be told nothing is.
+priv fn raid_target(trade: Result<Option<u64>, engine.memory.Refused>, transport: Result<Option<u64>, engine.memory.Refused>) -> TargetOperands needs { engine.memory.Game } {
+    if trade is .Ok(.Some(address)) {
+        let convoy = object<TradeConvoy>(address)
+        return TargetOperands { country: convoy.read(TRADE_COUNTRY), convoys: convoy.read(TRADE_CONVOYS) }
+    }
+    if trade is .Err(_) { return TargetOperands {} }
+    if transport is .Ok(.Some(address)) {
+        let troops = object<engine.ship.NavalUnitTransfer>(address)
+        return TargetOperands { country: troops.read(TRANSPORT_COUNTRY), convoys: troops.read(TRANSPORT_CONVOYS), invasion: troops.read(TRANSPORT_INVASION) }
+    }
+    TargetOperands {}
+}
 
-@derive(Copy, Eq)
-pub struct TargetOperands { pub country: Option<u32>, pub convoys: Option<i32>, pub invasion: Option<u8> }
+/// The convoy designs of the countries that were asked for, by their place in the game's list. For one hour.
+pub struct ConvoyDesigns { priv known: Map<u32, ConvoyDesign> = Map.new() }
+pub fn ConvoyDesigns.new() -> ConvoyDesigns { ConvoyDesigns {} }
+pub fn ConvoyDesigns.clear(mut designs: ConvoyDesigns) { designs.known.clear() }
 
-pub fn NavalMissionInputsConvoyTargets.read_source_speed(stats: Option<u64>) -> SourceSpeed needs { engine.memory.Game } { sys.missing() }
-pub fn ConvoyDesigns.clear(mut designs: ConvoyDesigns) { sys.missing() }
-pub fn ConvoyDesigns.allocated_bytes(designs: ConvoyDesigns) -> u64 { sys.missing() }
-pub fn ConvoyDesigns.read(mut designs: ConvoyDesigns, countries: engine.country.CountryReader, raw: u32) -> ConvoyDesign needs { engine.memory.Game } { sys.missing() }
+/// The first design in the convoy pool of a country, by the number that the game gives it. Nothing when it cannot be told.
+pub fn ConvoyDesigns.read(mut designs: ConvoyDesigns, countries: engine.country.CountryReader, raw: u32) -> ConvoyDesign needs { engine.memory.Game } {
+    let named = try target_country(countries, raw)
+    let .Ok(country) = named else { return ConvoyDesign {} }
+    if designs.known.lookup(country.canonical_slot) is .Some(design) { return design }
+    let read = try first_design(country)
+    let design = if read is .Ok(found) { found } else { ConvoyDesign {} }
+    let _ = designs.known.insert(country.canonical_slot, design)
+    design
+}
+priv fn target_country(countries: engine.country.CountryReader, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 { return countries.reserved()? }
+    if countries.link(raw)?.is_none() { countries.reserved()? } else { countries.resolve(raw)? }
+}
+priv fn first_design(country: engine.memory.Country) -> ConvoyDesign needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let convoys = object<engine.parts.Convoys>(plus(country.pointer, engine.country.Country.CONVOY_STATE.offset, "convoy target country address overflow")?)
+    if engine.memory.read<u64>(convoys.address) != exe.sites.at(engine.parts.Convoys.VTABLE_RVA) { return refused("convoy target country embedded convoy identity mismatch")? }
+    let owner = engine.memory.read<u32>(convoys.address_of(engine.parts.Convoys.COUNTRY))
+    if owner != .Some(country.id) { return refused("convoy target country embedded convoy owner mismatch")? }
+    let entries = engine.equipment.EquipmentVariantPool.entries(plus(convoys.address, engine.parts.Convoys.EQUIPMENT_POOL.offset, "convoy target equipment pool address overflow")?)?
+    for index in 0..entries.count {
+        let at = some(entries.element(index, engine.equipment.EquipmentEntry.STRIDE), "convoy target equipment entry address overflow")?
+        let bytes = bytes_at(at, engine.equipment.EquipmentEntry.STRIDE, "convoy target equipment entry unreadable")?
+        if i64_in(bytes, engine.equipment.EquipmentEntry.AMOUNT.offset) == 0 { continue }
+        let design = object<engine.equipment.EquipmentVariant>(u64_in(bytes, engine.equipment.EquipmentEntry.VARIANT.offset))
+        let variant = engine.equipment.EquipmentVariantIdentity.identity(design.address)?
+        return ConvoyDesign {
+            variant: .Some(variant), surface_detection: design.read(DESIGN_SURFACE_DETECTION), sub_detection: design.read(DESIGN_SUB_DETECTION)
+            visibility: design.read(DESIGN_SURFACE_VISIBILITY), maximum_speed: design.read(DESIGN_MAXIMUM_SPEED)
+        }
+    }
+    ConvoyDesign { variant: .Some(0) }
+}

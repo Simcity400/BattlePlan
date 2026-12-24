@@ -43,7 +43,8 @@ macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.pu
 fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 } }
 fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.map(|()| 0) }
 
-struct Damaged<'a> { inner: &'a Replayed, changes: &'a Changes, seed: u64, rate: u64, roots: &'a Roots }
+struct Damaged<'a> { inner: &'a Replayed, changes: &'a Changes, seed: u64, rate: u64, claims: bool, roots: &'a Roots }
+const CLAIMED: u64 = 0x40_0000 << 32 | 0x40_0000;
 
 #[derive(Default)]
 struct Roots { program: u64, blocks: std::collections::HashSet<u64> }
@@ -160,6 +161,10 @@ impl Memory for Damaged<'_> {
         for word in from / 8..=(end - 1) / 8 {
             let h = mixed(word, self.seed);
             if h % self.roots.rate(word, self.rate) != 0 { continue }
+            if self.claims {
+                if self.counts_a_list(word) { changes.push((word, 0, CLAIMED)) }
+                continue;
+            }
             let (keep, set) = match (h >> 32) % 8 {
                 0 | 1 => return false,
                 2 => (0, 0),
@@ -202,6 +207,13 @@ impl Memory for Damaged<'_> {
 }
 
 impl Damaged<'_> {
+    fn counts_a_list(&self, word: u64) -> bool {
+        let mut header = [0; 16];
+        if word == 0 || !self.changes.copy(self.inner, (word as usize - 1) * 8, &mut header) { return false }
+        let data = u64::from_le_bytes(header[..8].try_into().unwrap());
+        let [room, count] = [8, 12].map(|at| u32::from_le_bytes(header[at..at + 4].try_into().unwrap()));
+        (0x1_0000..1 << 47).contains(&data) && 0 < count && count <= room && room <= 0x1_0000
+    }
     fn asked(&self, address: usize, to: &mut [u8]) -> bool {
         let is_there = self.changes.copy(self.inner, address, to);
         if !is_there && to.len() <= 4_096 { for at in 0..to.len() { self.changes.copy(self.inner, address.wrapping_add(at), &mut [0]); } }
@@ -267,7 +279,7 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: 
 
 fn countries<M: Memory>(memory: &M, base: usize, state: usize) -> Vec<Country> {
     let Ok(reader) = ccountry::Reader::new(memory, base, state) else { return Vec::new() };
-    (1..reader.count()).filter_map(|slot| reader.at(slot).ok().flatten()).collect()
+    (1..reader.count().min(MANY)).filter_map(|slot| reader.at(slot).ok().flatten()).collect()
 }
 
 fn clock<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
@@ -539,7 +551,7 @@ fn building(out: &mut String, tag: &str, r: &cbuilding::Row) { line!(out, tag, r
 #[derive(Default)]
 struct Some5 { places: Vec<cprovince::buildings::Location>, read: Vec<(usize, usize)> }
 impl cprovince::buildings::Carry for Some5 {
-    fn plan(&mut self, place: &cprovince::buildings::Location) -> (usize, bool) { self.places.push(*place); (self.places.len() - 1, self.places.len() % 5 == 0) }
+    fn plan(&mut self, place: &cprovince::buildings::Location) -> (usize, bool) { self.places.push(*place); (self.places.len() - 1, self.places.len() % 5 == 0 && place.buildings < 1_000) }
     fn carry(&mut self, token: usize, output: &mut [cbuilding::Row]) { for (at, row) in output.iter_mut().enumerate() { *row = cbuilding::Row { location: token as u32, ordinal: at as u32, ..Default::default() } } }
     fn read(&mut self, token: usize, rows: &[cbuilding::Row]) { self.read.push((token, rows.len())) }
 }
@@ -728,7 +740,7 @@ fn systems<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         Err(why) => line!(out, "systems", Err::<u8, _>(why)),
         Ok(reader) => {
             line!(out, "systems", reader.count());
-            for slot in 0..reader.count() + 1 { line!(out, "system", slot, reader.country(slot), reader.at(slot).map(|found| found.map(|system| (system.pointer, system.country, system.companion)))) }
+            for slot in 0..reader.count().min(MANY) + 1 { line!(out, "system", slot, reader.country(slot), reader.at(slot).map(|found| found.map(|system| (system.pointer, system.country, system.companion)))) }
         }
     }
 }
@@ -918,7 +930,7 @@ fn raids<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let Some(roster) = Array::read(memory, system.wrapping_add(COUNTRY_STATUSES), status::STRIDE) else { return };
     line!(out, "raid roster", roster);
     let mut records = [0; status::PARENT_BYTES * 16];
-    for first in (0..roster.count).step_by(16) {
+    for first in (0..roster.count.min(MANY)).step_by(16) {
         let count = (roster.count - first).min(16) as usize;
         let given = status::copy_parents(memory, roster, first, count, &mut records);
         line!(out, "raid parents", first, done(given));
@@ -977,7 +989,7 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usize, 
     line!(out, "air slots", done(visited), seen, Every(&slots));
 
     let regions = Array::read(memory, state + cgame_state::STRATEGIC_REGIONS, 8);
-    for at in 0..regions.map_or(0, |list| list.count) {
+    for at in 0..regions.map_or(0, |list| list.count.min(MANY)) {
         let pointer = read::<u64>(memory, regions.unwrap().data + at as usize * 8).unwrap_or(0) as usize;
         line!(out, "strategic region", at, cstrategic_region::id(memory, base, pointer));
     }
@@ -1015,7 +1027,7 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usize, 
     let system = read::<u64>(memory, state + cgame_state::FACTION_SYSTEM).unwrap_or(0) as usize;
     let factions = Array::read(memory, system.wrapping_add(FACTIONS), 8);
     line!(out, "factions", factions);
-    for at in 0..factions.map_or(0, |list| list.count) {
+    for at in 0..factions.map_or(0, |list| list.count.min(MANY)) {
         let faction = read::<u64>(memory, factions.unwrap().data + at as usize * 8).unwrap_or(0) as usize;
         let Some(slots) = Array::read(memory, faction.wrapping_add(engine_native::cfaction::ADVISOR_SLOTS), engine_native::cfaction::ADVISOR_SLOT_STRIDE) else { continue };
         for slot in 0..slots.count.min(20) {
@@ -1056,9 +1068,10 @@ const TERRAIN_ADJUSTER: usize = 0x168;
 const HARBOURS: usize = 0x1b0;
 const HARBOUR_STRIDE: usize = 0x68;
 const BORDER_WAR_SIDE_GROUP: usize = 0x4e8;
+const MANY: u32 = 2_000;
 const OTHER_TABLES: &str = "other tables";
 
-struct Made { changes: Changes, database: usize, definition: usize, token: u32, ordinal: usize, templates: Vec<(u32, usize)>, states: Vec<usize>, own: Vec<usize> }
+struct Made { turned: usize, buildings: Vec<(u32, usize)>, provinces: Vec<cprovince::controller_areas::Pointers>, changes: Changes, database: usize, definition: usize, token: u32, ordinal: usize, templates: Vec<(u32, usize)>, states: Vec<usize>, own: Vec<usize> }
 
 impl Made {
     fn new<M: Memory>(memory: &M, base: usize, state: usize) -> Option<Self> {
@@ -1069,7 +1082,7 @@ impl Made {
         let mut provinces = cprovince::Capture::default();
         provinces.walk(memory, base, state);
         let mut made = Self {
-            changes: Changes::default(), database, definition, token: read(memory, definition + template::TYPE_ID)?, ordinal: read::<u32>(memory, definition + template::DATABASE_ORDINAL)? as usize,
+            turned: 0, buildings: Vec::new(), provinces: provinces.areas.clone(), changes: Changes::default(), database, definition, token: read(memory, definition + template::TYPE_ID)?, ordinal: read::<u32>(memory, definition + template::DATABASE_ORDINAL)? as usize,
             templates: Vec::new(), states: states.iter().map(|(_, at)| *at).collect(), own: Vec::new(),
         };
         let lines = [(1, 0), (2, 0), (1, 1), (3, 1)].map(|(level, conversion): (i16, u8)| {
@@ -1078,6 +1091,7 @@ impl Made {
             made.changes.put(line + CONVERSION, [conversion]);
             line
         });
+        made.turned = lines[2];
         for (nth, (id, at)) in states.iter().enumerate() {
             made.furnish(memory, base, at + cstate::BUILDING_STATUS, nth, lines, true)?;
             if nth % 7 == 3 { made.changes.int(at + cstate::BUILDING_STATUS + cprovince::buildings::COUNTRY, 1) }
@@ -1112,6 +1126,7 @@ impl Made {
             made.words(building + cbuilding::SECONDARY_CONSTRUCTION_LINES, &second);
             made.put(building + MAXIMUM_BONUS, [1_i16, 0, -1, 0][(seed + nth) % 4].to_le_bytes());
             if is_state && kind == self.token { self.own.push(building) }
+            if is_state { self.buildings.push((kind, building)) }
         }
         if is_state {
             self.changes.ints(status + b::BUILDING_INDICES, &indices);
@@ -1159,6 +1174,10 @@ impl Made {
         made.word(state + GAME_RULES, rules);
         made.int(self.definition + FORT_WEIGHTS[0], 0);
         made.int(self.definition + FORT_WEIGHTS[1], 1);
+        for (nth, areas) in self.provinces.iter().enumerate().filter(|(nth, _)| nth % 50 < 4) {
+            made.put(areas.definition + cprovince::definition::TERRAIN_FLAGS, [nth as u8 % 50]);
+            made.word(areas.province + cprovince::OWNER_AREA, 0);
+        }
         [4, 7, -1].map(|most| { made.int(rules + FORT_MAXIMUM, most); made.clone() }).to_vec()
     }
 
@@ -1193,7 +1212,9 @@ impl Made {
             made.int(category + CATEGORY_OVERRIDES + 12, mask as i32);
             made.put(category + CATEGORY_OVERRIDES + 16, [more]);
         }
-        vec![made.clone(), made]
+        let mut later = made.clone();
+        for (nth, at) in self.states.iter().enumerate().filter(|(nth, _)| nth % 5 == 2) { later.word(at + cstate::CATEGORY, categories[nth % categories.len()]) }
+        vec![made.clone(), made, later]
     }
 
     fn groups(&self) -> Vec<Changes> {
@@ -1201,7 +1222,9 @@ impl Made {
         made.int(self.definition + GROUP, 9);
         let mut later = made.clone();
         later.int(self.definition + STATE_MAXIMUM, 12);
-        vec![made, later]
+        let mut unset = made.clone();
+        unset.int(self.definition + STATE_MAXIMUM, 0);
+        vec![made, later, unset]
     }
 
     fn shared_slots(&self, base: usize) -> Vec<Changes> {
@@ -1218,7 +1241,13 @@ impl Made {
         made.ints(self.definition + EXCLUSIVE, &kinds);
         let mut later = made.clone();
         for at in &self.states { later.words(at + cstate::BUILDING_STATUS + cprovince::buildings::ACTIVE_BUILDINGS, &[]) }
-        vec![made, later]
+        let mut turned = later.clone();
+        let line = [self.turned];
+        for (kind, building) in &self.buildings {
+            turned.words(building + cbuilding::PRIMARY_CONSTRUCTION_LINES, if kinds.contains(&(*kind as i32)) { &line } else { &[] });
+            turned.words(building + cbuilding::SECONDARY_CONSTRUCTION_LINES, &[]);
+        }
+        vec![made, later, turned]
     }
 
     fn technologies<M: Memory>(&self, memory: &M, base: usize, state: usize) -> Vec<Changes> {
@@ -1534,7 +1563,8 @@ fn shortened(text: &str) -> String {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [exe, trace, captures, seeds, rate, short, changed, out] = &args[..] else { return Err("usage: world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT CHANGED OUT".into()) };
+    let [exe, trace, captures, seeds, rate, short, changed, claims, out] = &args[..] else { return Err("usage: world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT CHANGED CLAIMS OUT".into()) };
+    let claims = claims == "1";
     let (captures, seeds, rate): (u32, u64, u64) = (captures.parse()?, seeds.parse()?, rate.parse()?);
     let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
     let file = std::fs::read(trace)?;
@@ -1559,7 +1589,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             to.write_all(if short == "1" { shortened(&text) } else { text }.as_bytes())
         };
         let mut text = String::new();
-        hour(&Damaged { inner: &memory, changes: &unchanged, seed: 0, rate, roots: &no_roots }, base, state, &mut kept, &mut text);
+        hour(&Damaged { inner: &memory, changes: &unchanged, seed: 0, rate, claims, roots: &no_roots }, base, state, &mut kept, &mut text);
         write(format!("hour {}\n", step.hour), text)?;
         for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done, hole)); }
         done += 1;
@@ -1569,12 +1599,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             for seed in 1..=seeds {
                 let mut text = String::new();
                 kept.memo.clear();
-                hour(&Damaged { inner: &memory, changes: &unchanged, seed, rate, roots: &roots }, base, state, &mut kept, &mut text);
+                hour(&Damaged { inner: &memory, changes: &unchanged, seed, rate, claims, roots: &roots }, base, state, &mut kept, &mut text);
                 write(format!("seed {seed}\n"), text)?;
                 memory.told.borrow_mut().holes.clear();
             }
             if changed != "1" { break }
-            let whole = Damaged { inner: &memory, changes: &unchanged, seed: 0, rate, roots: &no_roots };
+            let whole = Damaged { inner: &memory, changes: &unchanged, seed: 0, rate, claims, roots: &no_roots };
             let made = Made::new(&whole, base, state).ok_or("the trace lacks what the changed memory is made from")?;
             let mut file = format!("base\n{}", made.changes.lines(&unchanged));
             let cases = made.cases(&whole, base, state);
@@ -1585,14 +1615,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                     file.push_str("step\n");
                     file.push_str(&changes.lines(&made.changes));
                     let mut text = String::new();
-                    let changed = Damaged { inner: &memory, changes, seed: 0, rate, roots: &no_roots };
+                    let changed = Damaged { inner: &memory, changes, seed: 0, rate, claims, roots: &no_roots };
                     if *name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }
                     write(format!("case {name} step {nth}\n"), text)?;
                 }
             }
             for seed in 1..=seeds {
                 let (name, steps) = &cases[seed as usize % cases.len()];
-                let changed = Damaged { inner: &memory, changes: &steps[steps.len() - 1], seed, rate, roots: &roots };
+                let changed = Damaged { inner: &memory, changes: &steps[steps.len() - 1], seed, rate, claims, roots: &roots };
                 let (mut kept, mut text) = (Kept::new()?, String::new());
                 if *name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }
                 write(format!("case {name} seed {seed}\n"), text)?;
