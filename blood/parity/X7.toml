@@ -67,6 +67,11 @@ kind = "vectors"
 what = "Windows: whether the system is dark, as it is set on this computer"
 
 [[case]]
+name = "themes"
+kind = "vectors"
+what = "Windows: what an open window hears when that changes, 5 times, in a registry file of the test's own"
+
+[[case]]
 name = "cursors"
 kind = "vectors"
 what = "Linux: the name of the picture for each of 14 looks of the pointer on X11, and the number asked of the compositor on Wayland"

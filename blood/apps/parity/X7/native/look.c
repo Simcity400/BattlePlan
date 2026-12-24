@@ -42,8 +42,9 @@ int32_t parity_x7_own_settings(const wchar_t *file) {
     return RegOverridePredefKey(HKEY_CURRENT_USER, settings) == ERROR_SUCCESS;
 }
 void parity_x7_setting(const wchar_t *name, const wchar_t *value) {
-    const wchar_t *path = wcscmp(name, L"SystemUsesLightTheme") == 0 ? L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
-                                                                     : L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    static const wchar_t themes[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    static const wchar_t internet[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    const wchar_t *path = wcsstr(name, L"LightTheme") ? themes : internet;
     if (wcscmp(value, L"-") == 0) {
         RegDeleteKeyValueW(settings, path, name);
     } else if (value[0] == L'#') {

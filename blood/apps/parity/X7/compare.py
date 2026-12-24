@@ -189,6 +189,13 @@ def methods(work, _, blood):
     return source.METHODS, printed([*PYTHON, str(HERE / "apart.py"), blood, "methods"])
 
 
+def themes(work, _, blood):
+    """The theme changes while a window is open. winit asks a function of Windows that knows only the person's own setting."""
+    for old in work.glob("theme-of-*"):
+        old.unlink()
+    return ["#1: nothing", "#0: dark true", "#0: nothing", "-: dark false", "#0: dark true"], printed([*PYTHON, str(HERE / "apart.py"), blood, "themes", str(work / "theme-of-blood")])
+
+
 def fetched(_, rust, blood):
     """Downloads from a server on this computer, and what a proxy on it is asked."""
     return fetch.WANTED, printed([*PYTHON, str(HERE / "fetch.py"), blood, rust])
@@ -201,7 +208,7 @@ def main(arguments):
     subprocess.run([rust, "icons", str(work)], check=True)
     sys.stdout.reconfigure(encoding="utf-8")
     compared = differ = count = 0
-    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), ("hold", held, None, None, None), ("methods", methods, None, None, None), *cases(work)]:
+    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), ("hold", held, None, None, None), ("methods", methods, None, None, None), ("themes", themes, None, None, None), *cases(work)]:
         if wanted and name.split(",")[0] not in wanted:
             continue
         sides = runner(work, rust, blood) if callable(runner) else [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]

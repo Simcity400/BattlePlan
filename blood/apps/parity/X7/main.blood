@@ -13,6 +13,7 @@
 ///   x7 proxies FILE      reads settings as they stand in the environment and says which proxy counts
 ///   x7 system FILE HIVE  the same with settings as they stand in Windows' registry, which HIVE stands in for
 ///   x7 theme             says whether the system is dark
+///   x7 themes HIVE       changes that in the registry file HIVE, which stands in for the person's settings, and says what it hears
 ///   x7 cursors           shows each look of the pointer; `linux.py` looks and lets it go on after each
 ///   x7 names             prints the keys
 ///   x7 copy FILE         puts a file on the clipboard
@@ -38,6 +39,7 @@ pub fn main() -> u8 {
         if what == "system" { return system(given[1], given[2]) }
         if what == "sound" { return sound(if given.len() > 1 { .Some(given[1].clone()) } else { .None }) }
         if what == "headers" { headers(); return 0 }
+        if what == "themes" && Look.own_settings(window.win32.wide(given[1])) == 0 { say("no settings of our own"); return 2 }
         if std.os.target() is .Windows {
             if Look.away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 }
             if what == "keys" && given.len() > 1 && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 3 { say("SDL finds no fingers of ours"); return 2 }
@@ -83,6 +85,7 @@ priv fn work_of(
         "methods" => methods(asks, told, bell)
         "cursors" => cursors(asks, told, bell)
         "theme" => { while (try told.recv()).ok() is .Some(next) { if next is .Theme { dark } { say("dark $dark"); break } } }
+        "themes" => themes(asks, told, bell)
         "overlay" => overlay(asks, told, bell)
         "tray" => tray(given[1], asks, told, bell)
         "pick" => pick(given, asks, told, bell)
@@ -314,6 +317,21 @@ priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
         settle(asks, told, bell, false)
         say("$what: ${may_write(c"X7")} ${may_write(c"X7 too")}")
     }
+}
+
+priv fn themes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    bell.ask(asks, .Open { window: MAIN, wish: window.Wish { title: "X7", size: window.Size { width: 640, height: 400 } } })
+    let handle = opened(told, false)
+    let name = window.sdl.keep_wide(window.win32.wide("ImmersiveColorSet"))
+    for value in ["#1", "#0", "#0", "-", "#0"] {
+        Look.setting(window.win32.wide("AppsUseLightTheme"), window.win32.wide(value))
+        // `WM_SETTINGCHANGE`, as Windows sends it to every window.
+        let _ = window.win32.Win32.send(handle, 0x1a, 0, name.to_i64())
+        let heard = "nothing"
+        while (told.recv_timeout(300_000_000)).ok() is .Some(next) { if next is .Theme { dark } { heard = "dark $dark" } }
+        say("$value: $heard")
+    }
+    window.sdl.Sdl.free(name)
 }
 
 priv fn cursors(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
