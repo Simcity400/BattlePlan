@@ -23,6 +23,23 @@ test "RFC 8032, 7.1: the official signatures of Ed25519" {
     }
 }
 
+test "a signature whose point has small order is refused, as libsodium refuses it" {
+    // Right by its arithmetic: whoever has the secret key can make it with the random number 0 (apps/parity/G2/signing.py).
+    let (held, message) = (unhex("467ab2ac49b7c234a19051217345c18288af2fe5d12d8ab29db129e0ac811991"), b"BattlePlan")
+    let signature = unhex("010000000000000000000000000000000000000000000000000000000000000010da74f16364b117d3cf436271f81714d873226ce92214d0123cb3725f7dd406")
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { key[i] = held[i] }
+    assert std.crypto.ed25519_verify_bytes(key, message, signature) == .Valid && !is_signed(message, signature, key)
+    for small in SMALL_ORDER {
+        let point = unhex(small)
+        assert has_small_order(point)
+        point[31] = point[31] | 0x80
+        assert has_small_order(point)
+        point[7] = point[7] ^ 1
+        assert !has_small_order(point)
+    }
+}
+
 test "RFC 7693 and FIPS 180-2: the hashes of abc" {
     assert (std.crypto.blake2b_512(b"abc")).to_vec() == unhex("ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923")
     assert (std.crypto.sha256(b"abc")).to_vec() == unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")

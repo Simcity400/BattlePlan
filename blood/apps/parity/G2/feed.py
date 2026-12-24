@@ -5,6 +5,7 @@ against it, in folders of their own. Nothing else is ever asked: the programs on
 Prints what differs and how much was compared; exits 1 on a difference. What the network library says of a failure is left out,
 and so is the line about a client that hangs up without reading its answer: whether it is written depends on who is faster.
 """
+import contextlib
 import ctypes
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,8 @@ import sys
 import threading
 import time
 
+if os.name == "nt":
+    import native
 from signing import Key, b64, wrapped
 
 rust, blood, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
@@ -99,12 +102,16 @@ port = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
-def run(program, words, folder, public=None, base=None, input=None):
+def run(program, words, folder, public=None, base=None, input=None, megabytes=None):
     home = work / "home"
     env = {**os.environ, "LOCALAPPDATA": str(home), "APPDATA": str(home), "BATTLEPLAN_CACHE": str(home / "cache"), "NO_PROXY": "127.0.0.1", "BATTLEPLAN_TEST_UPDATE_FEED": base if base is not None else f"http://127.0.0.1:{port}", "BATTLEPLAN_TEST_UPDATE_KEY": public if public is not None else wrapped(key.text())}
-    ran = subprocess.run([program, *words], cwd=folder, env=env, capture_output=True, timeout=120, input=input)
-    text = (ran.stdout + b"\nstderr\n" + ran.stderr).decode("utf-8", "replace").replace(str(folder).replace("\\", "\\\\"), "FOLDER").replace(str(folder).replace("\\", "\\\\\\\\"), "FOLDER").replace(str(folder), "FOLDER")
-    return text.replace("\r\n", "\n").split("\n") + [f"exit {ran.returncode}"]
+    if megabytes:
+        out, err, code = native.with_little_memory([program, *words], megabytes, cwd=folder, env=env)
+    else:
+        ran = subprocess.run([program, *words], cwd=folder, env=env, capture_output=True, timeout=120, input=input)
+        out, err, code = ran.stdout, ran.stderr, ran.returncode
+    text = (out + b"\nstderr\n" + err).decode("utf-8", "replace").replace(str(folder).replace("\\", "\\\\"), "FOLDER").replace(str(folder).replace("\\", "\\\\\\\\"), "FOLDER").replace(str(folder), "FOLDER")
+    return text.replace("\r\n", "\n").split("\n") + [f"exit {code}"]
 
 
 def slow(body):
@@ -117,7 +124,7 @@ def slow(body):
     return write
 
 
-def both(what, steps, stable=None, nightly=None, files=None, package=(200, {}, PACKAGE), before=None, polls=False, **given):
+def both(what, steps, stable=None, nightly=None, files=None, package=(200, {}, PACKAGE), before=None, polls=False, hold=None, **given):
     ok = lambda body: body if body is None or callable(body) or isinstance(body, tuple) else (200, {}, body)
     name = "latest.json" if os.name == "nt" else "latest-linux.json"
     Server.answers = {path: answer for path, answer in {f"/download/stable/{name}": ok(stable), f"/download/nightly/{name}": ok(nightly), "/package": package, **(files or {})}.items() if answer}
@@ -127,7 +134,8 @@ def both(what, steps, stable=None, nightly=None, files=None, package=(200, {}, P
         folder.mkdir(parents=True)
         for file, text in (before or {}).items():
             (folder / file).write_text(text, encoding="utf-8") if text is not None else (folder / file).mkdir()
-        told[side] = [line.replace(f"/{side}", "").replace(f"\\{side}", "") for line in run(program, ["polls" if polls else "updates", str(folder), *steps], folder, **given)]
+        with native.Held(folder / hold) if hold else contextlib.nullcontext():
+            told[side] = [line.replace(f"/{side}", "").replace(f"\\{side}", "") for line in run(program, ["polls" if polls else "updates", str(folder), *steps], folder, **given)]
         if polls:
             told[side].sort()
     differ(what, told["rust"], told["blood"])
@@ -171,6 +179,7 @@ both("sent away", ["check", "download"], nightly=feed(url="/away"), files={"/awa
 stable, newer = feed("0.1.1"), feed("0.1.2")
 both("to stable", ["channel stable", "check", "download", "channel nightly", "check", "download", "install"], stable=stable, nightly=good)
 both("to stable, older", ["channel stable", "check", "download", "install"], stable=feed("0.1.0"), nightly=good)
+assert any('"downgrade":true' in line.replace("\\", "") for line in both("to stable, older but native", ["channel stable", "check", "download", "install"], stable=feed(OLD), nightly=good))
 both("to stable, before the native setup", ["channel stable", "check"], stable=feed(FLOOR), nightly=good)
 both("to stable, none", ["channel stable", "check", "channel nightly", "check"], nightly=good)
 both("the other app changes the channel", ["check", 'file updates.json {"channel":"stable"}', "download", "check", "download", 'file updates.json {"channel":"nightly"}', "install", "check", "download", "install"], stable=newer, nightly=good)
@@ -194,6 +203,56 @@ both("an install beside a download", ["check", "beside download|install", "insta
 both("by itself", ["wait 18", "state"], nightly=good, polls=True)
 both("by itself, blocked and free again", ["wait 18", "download", "file blocked Not now.", "wait 8", "state", "file blocked", "wait 8", "state", 'file updates.json {"channel":"stable"}', "install", "wait 3", "state"], stable=newer, nightly=good, polls=True)
 both("by itself, where updates are off", ["wait 18", "state"], nightly=good, base=f"http://localhost:{port}", polls=True)
+large = bytes(range(256)) * 24000 + b"end"
+both("a package of many pieces", all_steps, nightly=feed(package=large), package=(200, {}, large))
+both("a package of many pieces, one bit wrong", all_steps, nightly=feed(package=large), package=(200, {}, large[:-1] + b"e"))
+
+
+def silent(handler):
+    """Takes the question and never answers."""
+    waiting.wait(120)
+
+
+def stuck(handler):
+    handler.send_response(200)
+    handler.send_header("Content-Length", str(len(PACKAGE)))
+    handler.end_headers()
+    handler.wfile.write(PACKAGE[:100000])
+    waiting.wait(120)
+
+
+def endless(handler):
+    handler.send_response(200)
+    handler.send_header("Transfer-Encoding", "chunked")
+    handler.end_headers()
+    part = f"{1 << 20:x}\r\n".encode() + bytes(1 << 20) + b"\r\n"
+    for _ in range(8000):
+        handler.wfile.write(part)
+
+
+waiting = threading.Event()
+if os.name == "nt":
+    both("updates.json is held by another program", ["check", "download", "channel stable", "state"], nightly=good, before={"updates.json": '{"channel":"nightly"}'}, hold="updates.json")
+    for what, steps, answers in (("its check", ["check"], {"nightly": silent}), ("the beginning of its download", ["check", "download"], {"nightly": good, "package": silent}), ("its download", ["check", "download"], {"nightly": good, "package": stuck})):
+        name = "latest.json"
+        Server.answers = {f"/download/nightly/{name}": answers["nightly"] if callable(answers["nightly"]) else (200, {}, answers["nightly"]), "/package": answers.get("package")}
+        folder = work / f"closing-{len(what)}"
+        folder.mkdir()
+        begun = time.time()
+        told = run(blood, ["closing", str(folder), *steps], folder)
+        differ(f"the app closes during {what}", ["stopping", 'Err("BattlePlan is closing.")', "stderr", "exit 0", "in time"], [line for line in told if line and not line.startswith(("told", "begins", "disabled", "check: Ok"))] + ["in time" if time.time() - begun < 10 else "late"])
+    begun = {}
+    for side, program in sides.items():
+        folder = work / f"polling-{side}"
+        folder.mkdir()
+        Server.answers = {"/download/nightly/latest.json": silent}
+        started = time.time()
+        begun[side] = sorted(run(program, ["polls", str(folder), "wait 17", "state"], folder)) + ["in time" if time.time() - started < 25 else "late"]
+    differ("the app closes during a check of its own", begun["rust"], begun["blood"])
+    waiting.set()
+    both("a download that never ends, and little memory", ["check", "download", "state"], nightly=feed(bytes=None, sha256=None), package=endless, megabytes=700)
+    heavy = os.urandom(1 << 20) * 150
+    both("a large package, and memory for two of them", all_steps, nightly=feed(package=heavy), package=(200, {}, heavy), megabytes=400)
 seen = {entry for entry in Server.agents if entry[2] == "/package"}
 differ("what the server is told", ["battleplan/0.1.1-nightly.20261220.5000 application/octet-stream"], sorted({f"{agent} {accept}" for agent, accept, _ in seen}))
 texts = {side: run(program, ["texts"], work) for side, program in sides.items()}
@@ -271,12 +330,14 @@ if os.name == "nt":
         folder.mkdir()
         name = rf"\\.\pipe\BattlePlan.test.{os.getpid()}.{side}"
         serving = subprocess.Popen([program, "control", name, str(folder)], cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        talk = [serving.stdout.readline().decode()]
+        talk = [serving.stdout.readline().decode(), native.rights_of(name)]
         order = lambda file, text: (folder / file).write_text(text, encoding="utf-8") if text is not None else (folder / file).unlink()
         talk += ask(name, b"Q", 1) + ask(name, b"C", 1)
         order("busy", "Saving “Spain” é\U0001f600")
         order("closing", "Save or discard “Spain” é\U0001f600 first.")
         talk += ask(name, b"Q", 1) + ask(name, b"C", 2)
+        order("closing", "n" * 400)
+        talk += ask(name, b"C", 2)
         order("busy", "")
         order("closing", "")
         talk += ask(name, b"Q", 1) + ask(name, b"C", 2) + ask(name, b"X", 1) + ask(name, b"QQ", 1) + ask(name, b"Q" * 40, 1) + ask(name, b"", 0) + ask(name, b"Q", 0)

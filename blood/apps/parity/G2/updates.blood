@@ -67,6 +67,18 @@ fn run_polled(steps: Vec<str>, exact: bool) needs { update.Updates, std.tasks.Ta
         std.tasks.Task.join_ok(move polling)
     }
 }
+/// The app closes while the last step still runs.
+fn run_closed(steps: Vec<str>, exact: bool) needs { update.Updates, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    for i in 0..steps.len() - 1 { say("${steps[i]}: ${act(steps[i], exact)}") }
+    let last = steps[steps.len() - 1].clone()
+    scope {
+        let running = fork { act_alone(last, exact) }
+        let _ = try std.tasks.sleep(std.time.millis(700))
+        say("stopping")
+        update.Updates.stop()
+        say(std.tasks.Task.join_ok(move running))
+    }
+}
 priv fn act(step: str, exact: bool) -> str needs { update.Updates, std.tasks.Tasks, std.sys.Fs } { if step.starts_with("beside ") { act_beside("${step["beside ".len()..]}".split("|"), exact) } else { act_alone(step, exact) } }
 /// Two steps at once, the second a little later.
 priv fn act_beside(both: Vec<str>, exact: bool) -> str needs { update.Updates, std.tasks.Tasks, std.sys.Fs } {

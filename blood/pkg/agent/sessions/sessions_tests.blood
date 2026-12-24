@@ -36,6 +36,17 @@ test "a session's folder has one holder, and each run a folder of its own" {
     }
 }
 
+test "a run's pipe has a name of its own" {
+    provide { std.sys.Host, agent.channel.System } {
+        let name = pipe_name("C:\\folder", "default")?
+        assert name == agent.channel.endpoint("agent", pipe_parts("C:\\folder", "default", std.os.current_pid()))?
+        assert name != pipe_name("C:\\folder", "other")? && name != pipe_name("C:\\other", "default")?
+        let parts = pipe_parts("a", "b", 0x01020304)
+        assert parts[0] == [97] && parts[1] == [98]
+        assert if std.os.target() is .Windows { parts.len() == 3 && parts[2] == [4, 3, 2, 1] } else { parts.len() == 2 }
+    }
+}
+
 test "names and times" {
     assert valid_id("a-1") && !valid_id("window") && !valid_id("A") && !valid_id("") && !valid_id("a.b")
     assert iso(0) == "1970-01-01T00:00:00Z" && iso(951_782_399) == "2000-02-28T23:59:59Z" && iso(951_868_800) == "2000-03-01T00:00:00Z"

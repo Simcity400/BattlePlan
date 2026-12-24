@@ -1,19 +1,21 @@
-"""Blood's own signature check and hashes against libsodium's, on made-up and damaged input.
+"""The updater's own judgement of signatures and Blood's hashes against libsodium's, on made-up and damaged input.
 
-    python crypto.py lay WORK [--from DIR] [--rfc FILE]    draws WORK/crypto.txt and asks libsodium: WORK/crypto.sodium
-    parity_g2 crypto WORK/crypto.txt WORK/crypto.blood     asks std.crypto
-    python crypto.py compare WORK                          says where the two differ
+    python crypto.py lay WORK [--from DIR] [--rfc FILE] [--rounds N]    draws WORK/crypto.txt and asks libsodium: WORK/crypto.sodium
+    parity_g2 crypto WORK/crypto.txt WORK/crypto.blood                  asks update.verify.is_signed and std.crypto
+    python crypto.py compare WORK                                       says where the two differ
 
 libsodium 1.0.20 is laid into WORK/sodium, from its archive in DIR or from its own address, and only if it has the pinned
 SHA-256. Its few files for this are built with the Clang or C compiler that is there. --rfc reads the vectors of RFC 8032, 7.1.
+Each of the N rounds (4 without --rounds, 16 give 107,000 signatures) draws 1,500 keys and four spoiled signatures for each.
 
-The two are meant to differ in two places, and both need the secret key, so neither helps a forger:
-- a key with a part of small order (drawn as `mixed-key`): libsodium and the Rust app take one now and then, Blood never;
-- a signature whose random number is 0, so that its point is the neutral one: libsodium refuses it, the Rust app and Blood take it.
+The two are meant to differ in one place, which needs the secret key and so helps no forger: a key with a part of small order
+(drawn as `mixed-key`) is taken by libsodium and the Rust app now and then, by Blood never. Whatever ours takes and libsodium
+refuses is a difference, whoever could make it.
 """
 import argparse
 from collections import Counter
 import hashlib
+import multiprocessing
 from pathlib import Path
 import random
 import re
@@ -55,7 +57,41 @@ def encodings(point):
     return sorted(found)
 
 
-def cases(rfc):
+def with_domain(key, message, flag, context, hashed):
+    """A signature of RFC 8032's other two kinds, with a context or for a hash (Ed25519ctx, Ed25519ph)."""
+    domain = b"SigEd25519 no Ed25519 collisions" + bytes([flag, len(context)]) + context
+    message = hashlib.sha512(message).digest() if hashed else message
+    r = number(domain, key.half[32:], message) % L
+    point = packed(times(r, BASE))
+    return domain, point + ((r + number(domain, point, key.public, message) % L * key.a) % L).to_bytes(32, "little")
+
+
+def rounds(seed):
+    """Right signatures of keys and random numbers at every edge, and each of them spoiled in ways that keep its form."""
+    draw, out = random.Random(seed), []
+    for i in range(1500):
+        a, r = draw.randrange(1, L), draw.randrange(1, L)
+        if i % 5 == 0:
+            a = draw.choice([1, 2, 3, 7, 8, L - 1, L - 2, L - 8, 1 << 200, (1 << 252) - 1, draw.getrandbits(draw.randrange(1, 252)) or 1]) % L
+        if i % 7 == 0:
+            r = draw.choice([1, 2, 3, 8, L - 1, L - 2, a, L - a, 2 * a % L, draw.getrandbits(draw.randrange(1, 252)) or 1]) % L or 1
+        public, message = packed(times(a, BASE)), draw.randbytes(draw.randrange(0, 200))
+        point = packed(times(r, BASE))
+        s = (r + number(point, public, message) % L * a) % L
+        tail, head, text = s.to_bytes(32, "little"), bytearray(point), message.hex()
+        out.append(f"round-right {public.hex()} {(point + tail).hex()} {text}")
+        other = (s + draw.choice([1, L - 1, 8, L // 2, L // 4, L // 8, draw.randrange(L)])) % L
+        out.append(f"round-number {public.hex()} {(point + other.to_bytes(32, 'little')).hex()} {text}")
+        out.append(f"round-high {public.hex()} {(point + (s + L * draw.choice([1, 2, 4, 8, 14])).to_bytes(32, 'little')).hex()} {text}")
+        head[31] ^= 128
+        out.append(f"round-minus-point {public.hex()} {(bytes(head) + tail).hex()} {text}")
+        minus = bytearray(public)
+        minus[31] ^= 128
+        out.append(f"round-minus-key {bytes(minus).hex()} {(point + tail).hex()} {text}")
+    return out
+
+
+def cases(rfc, many):
     out = []
 
     def case(kind, key, signature, message):
@@ -127,12 +163,40 @@ def cases(rfc):
             public = packed(add(times(key.a, BASE), point))
             first = packed(times(r, BASE))
             case("mixed-key", public, first + ((r + number(first, public, message) % L * key.a) % L).to_bytes(32, "little"), message)
+    for key in keys[:4]:
+        for message in (b"", b"abc", draw.randbytes(64), draw.randbytes(300)):
+            for flag, context, hashed in ((1, b"", True), (1, b"x", True), (0, b"", False), (0, b"foo", False)):
+                domain, signature = with_domain(key, message, flag, context, hashed)
+                digest = hashlib.sha512(message).digest()
+                for given in (message, digest, domain + digest):
+                    case("other-kind", key.public, signature, given)
+            case("over-hash", key.public, key.sign(hashlib.sha512(message).digest()), message)
+        for written in encodings((0, 1, 1, 0)):
+            for message in (b"", b"abc", draw.randbytes(64)):
+                case("neutral-point", key.public, written + (number(written, key.public, message) % L * key.a % L).to_bytes(32, "little"), message)
+                case("neutral-point", key.public, written + bytes(32), message)
+    for point in small:
+        for written in encodings(point):
+            for _ in range(40):
+                r, message = draw.randrange(1, L), draw.randbytes(9)
+                case("small-key", written, packed(times(r, BASE)) + r.to_bytes(32, "little"), message)
+                case("small-key", written, (1).to_bytes(32, "little") + bytes(32), message)
+                case("small-key", written, packed(add(times(r, BASE), point)) + r.to_bytes(32, "little"), message)
+    for size in (0, 1, 1 << 22, (1 << 24) + 1):
+        message = draw.randbytes(size)
+        signature = keys[0].sign(message)
+        case("long", keys[0].public, signature, message)
+        if size:
+            case("long-changed", keys[0].public, signature, message[:-1] + bytes([message[-1] ^ 1]))
+    with multiprocessing.Pool() as pool:
+        for part in pool.map(rounds, range(many)):
+            out += part
     return out
 
 
-def lay(work, folders, rfc):
+def lay(work, folders, rfc, many):
     work.mkdir(parents=True, exist_ok=True)
-    (work / "crypto.txt").write_text("\n".join(cases(rfc)) + "\n", encoding="ascii", newline="\n")
+    (work / "crypto.txt").write_text("\n".join(cases(rfc, many)) + "\n", encoding="ascii", newline="\n")
     source = work / "sodium"
     if not source.is_dir():
         name = f"{VERSION}.tar.gz"
@@ -160,7 +224,7 @@ def lay(work, folders, rfc):
 
 def compare(work):
     asked, sodium, blood = ((work / name).read_text(encoding="ascii").split("\n")[:-1] for name in ("crypto.txt", "crypto.sodium", "crypto.blood"))
-    wrong, valid, all_kinds, refused, neutral = [], Counter(), Counter(), 0, 0
+    wrong, valid, all_kinds, refused = [], Counter(), Counter(), 0
     for at in range(max(len(asked), len(sodium), len(blood))):
         ask, theirs, ours = (lines[at] if at < len(lines) else "(none)" for lines in (asked, sodium, blood))
         kind = ask.split(" ")[0]
@@ -168,15 +232,13 @@ def compare(work):
         valid[kind] += theirs.startswith("valid ")
         if kind == "mixed-key" and theirs.startswith("valid ") and ours == "in" + theirs:
             refused += 1
-        elif kind in ("small-point", "edge-point-signed") and ask.split(" ")[2].startswith("01" + "00" * 31) and "in" + ours == theirs:
-            neutral += 1
         elif theirs != ours:
             wrong.append((at, ask, theirs, ours))
-    print(f"crypto: {len(asked)} signatures with both hashes of their messages, {len(wrong)} differ from libsodium; {refused} of {all_kinds['mixed-key']} keys with a part of small order are taken by libsodium and refused by Blood, and {neutral} signatures with the neutral point the other way round, as meant")
+    print(f"crypto: {len(asked)} signatures with both hashes of their messages, {len(wrong)} differ from libsodium; {refused} of {all_kinds['mixed-key']} keys with a part of small order are taken by libsodium and refused by Blood, as meant")
     print("   " + ", ".join(f"{kind} {valid[kind]} valid of {count}" for kind, count in all_kinds.items()))
     for at, ask, theirs, ours in wrong[:8]:
         print(f"   line {at + 1}: {ask[:320]}\n     libsodium {theirs}\n     blood     {ours}")
-    return bool(wrong) or not asked or not refused or not neutral or min(valid["right"], valid["mixed-key"]) == 0
+    return bool(wrong) or not asked or not refused or min(valid["right"], valid["mixed-key"], valid["long"]) == 0
 
 
 if __name__ == "__main__":
@@ -185,5 +247,6 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path)
     parser.add_argument("--from", dest="folders", type=Path, action="append", default=[])
     parser.add_argument("--rfc", type=Path)
+    parser.add_argument("--rounds", type=int, default=4)
     given = parser.parse_args()
-    sys.exit(lay(given.work, given.folders, given.rfc) if given.what == "lay" else compare(given.work))
+    sys.exit(lay(given.work, given.folders, given.rfc, given.rounds) if given.what == "lay" else compare(given.work))

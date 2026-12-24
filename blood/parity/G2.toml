@@ -1,6 +1,6 @@
 unit = "G2"
 folders = ["pkg/agent", "pkg/update"]
-also = ["pkg/game/json", "pkg/game/text/paths.blood", "pkg/game/text/utf16.blood", "pkg/sys/errors", "pkg/sys/threads/waiting.blood"]
+also = ["pkg/game/json", "pkg/game/text/paths.blood", "pkg/game/text/utf16.blood", "pkg/sys/errors", "pkg/sys/threads/line.blood", "pkg/sys/threads/handles.blood", "pkg/sys/pipes", "pkg/sys/blocks", "pkg/window/download"]
 rust = "python blood/apps/parity/G2/reference.py OUT"
 blood = "python tools/blood.py build parity_g2.main -o PROGRAM"
 compare = "python blood/apps/parity/G2/compare.py OUT/g2-oracle.exe PROGRAM WORK"
@@ -25,12 +25,12 @@ what = "versions, their order, feeds right, broken and cut at every byte, signat
 [[case]]
 kind = "run"
 part = "talk"
-what = "MCP over standard input, the channel between processes with each program serving the other, 268 MB in one answer, taking a request back, session folders held by the other program"
+what = "MCP over standard input; the channel between processes with each program serving the other, who may open it, how much a caller gives away, callers that send rubbish, 268 MB in one answer, taking a request back; more waits than threads; the name of a session's pipe; session folders held by the other program"
 
 [[case]]
 kind = "run"
 part = "feed"
-what = "the updater step by step against a feed at 127.0.0.1: right, forged, cut, older, missing, too long, sent elsewhere; the choice of the channel; setup's folder; the pipe that setup and the other app ask, each program asking the other"
+what = "the updater step by step against a feed at 127.0.0.1: right, forged, cut, older, missing, too long, never ending, sent elsewhere, larger than the memory allows; the choice of the channel, also while another program holds its file; closing during a check and a download; setup's folder; the pipe that setup and the other app ask, who may open it, each program asking the other"
 
 [[case]]
 kind = "run"
@@ -44,7 +44,11 @@ why = "these are the words of the network library, which is ureq in the Rust app
 [[case]]
 kind = "vectors"
 part = "crypto"
-what = "Blood's own Ed25519, BLAKE2b and SHA-256 against libsodium 1.0.20: the vectors of RFC 8032, right signatures over 314 lengths, every bit of a signature, a key and a message changed, points and numbers at every edge, points of small order"
+what = "the updater's judgement of a signature, BLAKE2b and SHA-256 against libsodium 1.0.20: the vectors of RFC 8032, right signatures over 314 lengths and of 16 MB, every bit of a signature, a key and a message changed, points and numbers at every edge and beyond the order, points of small order in every way to write them, signatures of the prehashed and the context kind, 24,000 random keys with four spoiled signatures each"
+
+[[allowed]]
+where = "update.verify: a signature whose point has small order, which is one made with the random number 0"
+why = "libsodium 1.0.20 refuses it, and nothing that libsodium refuses may pass here (the lead, 24 December). The Rust app's library takes it. Only whoever has the secret key can make one, and minisign never does. lines.py lets a line pass only for this reason."
 
 [[allowed]]
 where = "update.verify: a key with a part of small order"

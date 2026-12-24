@@ -1,4 +1,5 @@
-"""wrong.py RUST WORK: puts one wrong value into each folder of unit G2 and shows that the comparison finds every one.
+"""wrong.py RUST WORK: puts one wrong value or more into each folder of unit G2 and shows that every one is found, by the comparison or,
+where that can't look, by the unit's own tests (the part `tests`).
 
 All of them go into one build, because each shows in a place of its own. The files get their right bytes back at the end, also
 when something fails. Exits 1 if a value was not found.
@@ -34,6 +35,23 @@ VALUES = [
     ("pkg/update/install/windows.blood", '"battleplan-$version-setup.exe"', '"battleplan-$version-setup2.exe"', "feed", r"DIFFERS: stage '1\.2\.3'\n"),
     ("pkg/update/control/control.blood", "BUSY: u8 = 'B'", "BUSY: u8 = 'b'", "feed", r"DIFFERS: the pipe that setup asks\n(.*\n)*.*got +62"),
     ("pkg/update/session/session.blood", "BattlePlan couldn’t check for unsaved changes", "BattlePlan didn’t check for unsaved changes", "ends", r"got .*didn’t check"),
+    ("pkg/agent/channel/windows.blood", 'wide("D:P(A;;GA;;;${user_sid()?})")', 'wide("D:P(A;;GA;;;WD)")', "talk", r"DIFFERS: who may open the channel(.*\n){3}.*got .*;WD\)"),
+    ("pkg/agent/channel/windows.blood", "(if first { 0x0008_0000 } else { 0 }), 0x8, 255", "(if first { 0x0008_0000 } else { 0 }), 0x0, 255", "talk", r"DIFFERS: who may open the channel(.*\n){2}.*want .* kind 2 .*\n.*got .* kind 0 "),
+    ("pkg/agent/channel/windows.blood", "3, 0x4011_0000, 0)", "3, 0x4000_0000, 0)", "talk", r"DIFFERS: how much a caller gives away.*\n.*\n.*want level 1\n.*got  level 2"),
+    ("pkg/agent/sessions/sessions.blood", "[((process >> (i * 8)) & 255).to_u8() for i in 0..4u32]", "[((process >> (i * 8)) & 255).to_u8() for i in 0..3u32]", "talk", r"DIFFERS: the name of a session's pipe in blood"),
+    ("pkg/sys/threads/handles.blood", "if all { let _ = heard.next(.None) }", "if all { let _ = Handles.wait(count, handles, 0, within ?? FOREVER) }", "talk", r"DIFFERS: nine of each kind of wait"),
+    ("pkg/sys/threads/line.blood", "        for bell in stop.waiting {", "        for bell in [stop.waiting[i] for i in 0..0u64] {", "feed", r"DIFFERS: the app closes during its check\n(.*\n)*?.*got +late"),
+    ("pkg/sys/pipes/pipes.blood", "pub const ROOM: u64 = 65_536", "pub const ROOM: u64 = 500", "feed", r"DIFFERS: the pipe that setup asks\n(.*\n)*?.*got +(6e00){250}\n"),
+    ("pkg/update/control/server.blood", "0x4 | 0x2 | 0x8, 255", "0x4 | 0x2, 255", "feed", r"DIFFERS: the pipe that setup asks\n.*\n.*want .* kind 3 .*\n.*got .* kind 1 "),
+    ("pkg/update/updates.blood", "inner.state.downgrade = update.older", "inner.state.downgrade = false", "feed", r"DIFFERS: to stable, older but native\n"),
+    ("pkg/update/channel.blood", ".Denied => sys.errors.refusal(error.path) ?? 5", ".Denied => 5", "feed", r"DIFFERS: updates\.json is held by another program\n"),
+    ("pkg/update/download/download.blood", "needs more memory than is free", "needs more memory than there is", "feed", r"DIFFERS: a download that never ends"),
+    ("pkg/window/download/request.blood", "const DETOURS: u32 = 10", "const DETOURS: u32 = 0", "feed", r"DIFFERS: sent on\n"),
+    ("pkg/update/verify/verify.blood", "SMALL_ORDER.any({ small => small == written })", "SMALL_ORDER.all({ small => small == written })", "tests", r"a signature whose point has small order .*\n +fail"),
+    ("pkg/update/updates.blood", "CHECK_EVERY: u64 = 4 * 60 * SECOND", "CHECK_EVERY: u64 = 4 * 60 * 60 * SECOND", "tests", r"the updater looks for a version after .*\n +fail"),
+    ("pkg/update/updates.blood", '    trusted(setup, ready.release, ready.package) catch { update.verify.Untrusted { why } => fail Refused { why: "Update $offered failed pre-install verification: $why." } }\n', "", "tests", r"a package is checked once more .*\n +fail"),
+    ("pkg/update/install/install.blood", '{ "/P /R" } else { "/P /BATTLEPLANRECORDER" }', '{ "/P /BATTLEPLANRECORDER" } else { "/P /R" }', "tests", r"setup is told which app .*\n +fail"),
+    ("pkg/sys/blocks/blocks.blood", "most.saturating_sub(blocks.room)", "most", "tests", r"bytes come back as they came.*\n +fail"),
     ("pkg/update/saving/saving.blood", "HEIGHT: i32 = 130", "HEIGHT: i32 = 131", "ends", r"DIFFERS: slow work\n"),
 ]
 
@@ -47,14 +65,17 @@ try:
         if text.count(was) != 1:
             sys.exit(f"{file} holds {was!r} {text.count(was)} times")
         (TREE / file).write_bytes(text.replace(was, now).encode("utf-8"))
-    built = subprocess.run([sys.executable, str(TREE.parent / "tools" / "blood.py"), "build", "parity_g2.main", "--dev", "-o", str(program)], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    tool = [sys.executable, str(TREE.parent / "tools" / "blood.py")]
+    built = subprocess.run([*tool, "build", "parity_g2.main", "--dev", "-o", str(program)], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    tested = subprocess.run([*tool, "test", "pkg/update", "pkg/sys/blocks"], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 finally:
     for file, held in right.items():
         (TREE / file).write_bytes(held)
 if built.returncode:
     sys.exit(built.stdout.decode("utf-8", "replace")[-4000:])
-said = {}
-for part in dict.fromkeys(part for *_, part, _ in VALUES):
+said = {"tests": tested.stdout.decode("utf-8", "replace").replace("\r\n", "\n")}
+(work / "tests.txt").write_text(said["tests"], encoding="utf-8")
+for part in dict.fromkeys(part for *_, part, _ in VALUES if part != "tests"):
     ran = subprocess.run([sys.executable, str(HERE / "compare.py"), str(rust), str(program), str(work / part), part, "--all"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     said[part] = ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
     (work / f"{part}.txt").write_text(said[part], encoding="utf-8")
@@ -62,6 +83,6 @@ missed = 0
 for file, was, now, part, sign in VALUES:
     found = re.search(sign, said[part])
     missed += not found
-    print(f"{'found ' if found else 'MISSED'} {file}: {now.strip()} ({part})")
+    print(f"{'found ' if found else 'MISSED'} {file}: {now.strip() or f'without {was.strip()}'} ({part})")
 print(f"{len(VALUES)} wrong values, {missed} not found")
 sys.exit(bool(missed))

@@ -122,6 +122,45 @@ fn endpoint(kind: str, parts: Vec<str>) needs { agent.channel.System, std.sys.St
     say(agent.channel.endpoint(kind, all) catch { broken => broken.why.clone() })
 }
 
+/// So many listeners that nobody calls, and as many waits for the end of a session, are all at once more than there are threads.
+/// Then something small has to be done all the same.
+fn crowd(count: u64) needs { agent.channel.System, update.session.Native, std.tasks.Tasks, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let names: Vec<str> = [agent.channel.endpoint("crowd", [agent.channel.part("$i"), agent.channel.part("${std.os.current_pid()}")]) ?? "" for i in 0..count]
+    let stoppers = std.sync.Channel.unbounded<agent.channel.Stopper>()
+    let done = update.session.Done.new() catch { update.Refused { why } => { say(why); stoppers.close_drain { move stopper => stopper.stop() }; return } }
+    scope {
+        let (listening, ending) = (Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>(), Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>())
+        for name in names {
+            listening.push_linear(fork { is_stopped(name, stoppers) })
+            ending.push_linear(fork { done.wait() })
+        }
+        let all = Vec.new_linear<agent.channel.Stopper>()
+        for _ in 0..count { if move (try stoppers.recv()) is .Ok(stopper) { all.push_linear(move stopper) } }
+        let _ = try std.tasks.sleep(std.time.millis(300))
+        say("all wait")
+        let small = scope { let small = fork { 21u64 * 2 }; std.tasks.Task.join_ok(move small) }
+        say("ran $small")
+        for stopper in move all { stopper.stop() }
+        done.set()
+        let stopped = true
+        for task in move listening { if !std.tasks.Task.join_ok(move task) { stopped = false } }
+        for task in move ending { std.tasks.Task.join_ok(move task) }
+        say("stopped $stopped")
+    }
+    stoppers.close_drain { move stopper => stopper.stop() }
+}
+priv fn is_stopped(name: str, stoppers: std.sync.Channel<agent.channel.Stopper>) -> bool needs { agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    match move (try agent.channel.Listener.bind(name)) {
+        .Ok(listener) => {
+            match move stoppers.send(listener.stopper()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.stop() }
+            let came = try listener.accept()
+            listener.close()
+            match move came { .Ok(.Some(stream)) => { stream.close(); false }, .Ok(.None) => true, .Err(_) => false }
+        }
+        .Err(_) => false
+    }
+}
+
 /// The name of a session's pipe for this process, or for the one whose number is given.
 fn pipe(folder: str, id: str, process: str) needs { agent.channel.System, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let name = if process == "" { (try agent.sessions.pipe_name(folder, id)).ok() } else { (try agent.channel.endpoint("agent", agent.sessions.pipe_parts(folder, id, std.num.parse_u32(process) ?? 0))).ok() }

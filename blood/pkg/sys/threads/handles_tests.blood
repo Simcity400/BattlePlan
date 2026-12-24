@@ -1,0 +1,35 @@
+namespace sys.threads
+
+priv shareable extern service Events {
+    @target(os = "windows") fn event(security: u64, by_hand: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    @target(os = "windows") fn set(event: u64) -> i32 = "SetEvent"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+}
+priv fn made() -> u64 needs { Events } { if std.os.target() is .Windows { Events.event(0, 1, 0, 0) } else { 0 } }
+priv fn set(event: u64) needs { Events } { if std.os.target() is .Windows { let _ = Events.set(event) } }
+priv fn close(event: u64) needs { Events } { if std.os.target() is .Windows { let _ = Events.close(event) } }
+
+test "events of Windows are waited for by more tasks than there are places" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.tasks.PoolTasks, std.sys.Host, Handles, Events } {
+        let (one, other) = (made(), made())
+        assert wait_for([one, other], .Some(0)) == .None && wait_for([one, other], .Some(30)) == .None
+        set(other)
+        assert wait_for([one, other], .None) == .Some(1)
+        let all = scope {
+            let waiting = Vec.new_linear<std.tasks.Task<Option<u64>, std.tasks.NoError>>()
+            for _ in 0..std.tasks.Tasks.width() * 2 + 1 { waiting.push_linear(fork { wait_for([one], .None) }) }
+            let _ = try std.tasks.sleep(std.time.millis(200))
+            // The pool has no place left for this, unless the waits have given theirs away.
+            let setting = fork { set(one) }
+            std.tasks.Task.join_ok(move setting)
+            let all = true
+            for task in move waiting { if std.tasks.Task.join_ok(move task) != .Some(0) { all = false } }
+            all
+        }
+        assert all
+        assert wait_for([one, other], .None) == .Some(0)
+        close(one)
+        close(other)
+    }
+}

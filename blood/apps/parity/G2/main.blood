@@ -12,7 +12,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
             "update" => provide { sys.blocks.Native } { update_cases(word[1], word[2])? }
             "crypto" => crypto_cases(word[1], word[2])?
             "pipe" => pipe(word[1], word[2], word[3])
-            "updates" | "polls" => {
+            "crowd" => provide { update.session.Native } { crowd(std.num.parse_u64(word[1]) ?? 1) }
+            "updates" | "polls" | "closing" => {
                 let source = MADE.source()
                 say("disabled ${if MADE.build(source).disabled() is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }}")
                 let steps = words.slice(2, words.len())
@@ -22,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
                         role: .Dashboard, made: MADE, source, data_dir: word[1].clone(), ways: window.download.Ways.read(), target: update.install.Target.current(word[1]), ask_other_app: false
                         saved: try update.load_channel(word[1])
                     }
-                    provide { update.Updates.Live(move setup) } { if word[0] == "polls" { run_polled(steps, exact) } else { run_updates(steps, exact) } }
+                    provide { update.Updates.Live(move setup) } { if word[0] == "polls" { run_polled(steps, exact) } else if word[0] == "closing" { run_closed(steps, exact) } else { run_updates(steps, exact) } }
                 } }
             }
             "texts" => update_texts()

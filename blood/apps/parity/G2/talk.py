@@ -1,7 +1,7 @@
 """talk.py RUST BLOOD WORK: MCP, the channel between processes and the session folders, with both programs.
 
-MCP gets the same lines on both sides. The channel is tried with each program serving the other and itself. The folders get the
-same steps, and each program finds what the other holds. Prints what differs and how much was compared; exits 1 on a difference.
+MCP gets the same lines on both sides. The channel is tried with each program serving the other and itself, with who may open it
+and with callers that send rubbish. The folders get the same steps, and each program finds what the other holds. Prints what differs and how much was compared; exits 1 on a difference.
 """
 import json
 import os
@@ -11,6 +11,8 @@ import subprocess
 import sys
 import threading
 import time
+
+import native
 
 rust, blood, work = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 work.mkdir(parents=True, exist_ok=True)
@@ -128,6 +130,35 @@ for pair, (served, asked, *errors) in heard.items():
     differ(f"{pair[0]} serves {pair[1]}: the server", heard["rust", "rust"][0], served)
     differ(f"{pair[0]} serves {pair[1]}: the client", heard["rust", "rust"][1], asked)
     differ(f"{pair[0]} serves {pair[1]}: errors", ["", ""], errors)
+for folder, id in ((r"C:\agents \u00e9", "default"), ("x", "b-1")):
+    for side, other in (("rust", "blood"), ("blood", "rust")):
+        named = subprocess.Popen([sides[side], "pipe", folder, id], stdout=subprocess.PIPE, env=env)
+        own = named.communicate()[0].decode().strip()
+        assert own.startswith("\\\\.\\pipe\\BattlePlan.") and own.endswith(".agent"), own
+        differ(f"the name of a session's pipe in {side}, as {other} makes it for that process", [subprocess.run([sides[other], "pipe", folder, id, str(named.pid)], capture_output=True, env=env).stdout.decode().strip()], [own])
+rubbish = [(b"\x01\x00\x00\x10",), (b"\xff\xff\xff\xff",), (b"\x05\x00",), (b"",), (b"\x0a\x00\x00\x00", b"{}"), (b"\x02\x00\x00\x00", b"{]"), (b"\x00\x00\x00\x00",), (b"\xc8\x00\x00\x00", b"[" * 200), (b"\x04\x00\x00\x00", b"\"\xff\xfe\""), (b"\x01\x00\x00\x00", b"7", b"\x02\x00\x00\x00", b"{]")]
+met = {}
+for side, program in sides.items():
+    pipe = rf"\\.\pipe\BattlePlan.test.{os.getpid()}.{side}.rubbish"
+    serving = subprocess.Popen([program, "serve", pipe, str(len(rubbish) + 1)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    first = serving.stdout.readline() + serving.stdout.readline()
+    met[side] = [native.rights_of(pipe)]
+    for parts in rubbish:
+        native.say_raw(pipe, *parts)
+    out, err = serving.communicate(timeout=60)
+    met[side] += (first + out).decode().replace("\r\n", "\n").split("\n") + [err.decode(), f"exit {serving.returncode}"]
+differ("who may open the channel, and callers that send rubbish", met["rust"], met["blood"])
+for side, program in sides.items():
+    pipe = rf"\\.\pipe\BattlePlan.test.{os.getpid()}.{side}.seen"
+    met[side] = native.client_seen(pipe, lambda: subprocess.Popen([program, "ask", pipe, work / "requests.jsonl"], stdout=subprocess.PIPE, env=env))
+differ("how much a caller gives away of itself", met["rust"], met["blood"])
+crowd = subprocess.Popen([blood, "crowd", "9"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**env, "BLOOD_THREADS": "2"})
+try:
+    ran = crowd.communicate(timeout=60)[0].decode().replace("\r\n", "\n").split("\n")
+except subprocess.TimeoutExpired:
+    crowd.kill()
+    ran = ["nothing else ran while they waited"]
+differ("nine of each kind of wait on two threads, and a task besides", ["all wait", "ran 42", "stopped true", ""], ran)
 missing = {side: subprocess.run([program, "ask", name + "x", work / "requests.jsonl"], capture_output=True, text=True, env=env).stdout.split("\n") for side, program in sides.items()}
 differ("nobody serves the name", missing["rust"], missing["blood"])
 print("channel compared,", compared, "lines", flush=True)

@@ -82,6 +82,43 @@ priv fn talked(name: str) -> Vec<str> needs { System, std.sys.Net, std.tasks.Tas
     out
 }
 
+/// Serves a name that nobody calls, until it is stopped.
+priv fn serve_nobody(name: str, stoppers: std.sync.Channel<Stopper>) -> bool needs { System, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    match move (try Listener.bind(name)) {
+        .Ok(listener) => {
+            match move stoppers.send(listener.stopper()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.stop() }
+            let came = try listener.accept()
+            listener.close()
+            match move came { .Ok(.Some(stream)) => { stream.close(); false }, .Ok(.None) => true, .Err(_) => false }
+        }
+        .Err(_) => false
+    }
+}
+priv fn crowd(names: Vec<str>) -> (u64, bool) needs { System, std.tasks.Tasks, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let stoppers = std.sync.Channel.unbounded<Stopper>()
+    let said = scope {
+        let (waiting, all) = (Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>(), Vec.new_linear<Stopper>())
+        for name in names { waiting.push_linear(fork { serve_nobody(name, stoppers) }) }
+        for _ in names { if move (try stoppers.recv()) is .Ok(stopper) { all.push_linear(move stopper) } }
+        // All of them wait now, more than the pool has places. Somebody else's work goes on.
+        let ran = scope { let small = fork { 21u64 * 2 }; std.tasks.Task.join_ok(move small) }
+        for stopper in move all { stopper.stop() }
+        let stopped = true
+        for task in move waiting { if !std.tasks.Task.join_ok(move task) { stopped = false } }
+        (ran, stopped)
+    }
+    stoppers.close_drain { move stopper => stopper.stop() }
+    said
+}
+
+test "more connections than processors wait, and the other tasks go on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let names: Vec<str> = []
+        for i in 0..std.tasks.Tasks.width() * 2 + 1 { names.push(endpoint("test", [part("crowd $i"), part("${std.os.current_pid()}")])?) }
+        assert crowd(names) == (42, true)
+    }
+}
+
 test "questions, notes, and a question that is taken back" {
     provide { std.sys.Host, std.tasks.PoolTasks, System } {
         let said = talked(endpoint("test", [part("channel"), part("${std.os.current_pid()}")])?)?

@@ -93,6 +93,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
 
     fn state() -> State { inner.with { mut inner => inner.state.clone() } }
     fn check() -> State fails { Refused } {
+        if sys.threads.is_said(closing) { fail Refused { why: CLOSING } }
         gate.acquire(1)
         let done = try check_now(setup, inner, sent, closing)
         gate.release(1)
@@ -100,6 +101,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
         done?
     }
     fn download() -> State fails { Refused } {
+        if sys.threads.is_said(closing) { fail Refused { why: CLOSING } }
         gate.acquire(1)
         let begun = tried(sent, inner.with { mut inner => begin_download(setup, mut inner, asked) })
         gate.release(1)
@@ -110,6 +112,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
         done?
     }
     fn install() fails { Refused } {
+        if sys.threads.is_said(closing) { fail Refused { why: CLOSING } }
         gate.acquire(1)
         let begun = tried(sent, inner.with { mut inner => begin_install(setup, mut inner, asked) })
         gate.release(1)

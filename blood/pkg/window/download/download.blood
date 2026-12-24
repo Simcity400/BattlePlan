@@ -80,7 +80,7 @@ pub fn fetches(key: u64) -> u32 {
     let Job { wanted, teller } = std.hot.box_into_inner<Job>(key)
     provide { Http, Curl, window.win32.Win32, std.sys.Clock.Live } {
         match move (try Request.open(wanted)) {
-            .Err(failed) => { let _ = teller.tell(.Broke(failed)) }
+            .Err(failed) => { let _ = teller.tell(.Broke(failed.clone())) }
             .Ok(request) => {
                 if teller.tell(.Begun { status: request.status, length: request.length }) { tell_all(mut request, teller) }
                 request.close()
@@ -93,7 +93,7 @@ pub fn fetches(key: u64) -> u32 {
 priv fn tell_all(mut request: Request, teller: sys.threads.Teller<News>) needs { Http, Curl, window.win32.Win32, std.sys.Clock } {
     loop {
         let piece: Vec<u8> = []
-        let news: News = match (try request.read(mut piece)) { .Ok(0) => .Over, .Ok(_) => .Came(piece), .Err(failed) => .Broke(failed) }
+        let news: News = match (try request.read(mut piece)) { .Ok(0) => .Over, .Ok(_) => .Came(piece), .Err(failed) => .Broke(failed.clone()) }
         let more = news is .Came(_)
         if !teller.tell(news) || !more { return }
     }
