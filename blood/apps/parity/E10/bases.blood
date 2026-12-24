@@ -336,7 +336,7 @@ priv fn push_state_inputs(state: u64, mut out: str) needs { engine.memory.Game }
     }
 }
 
-fn push_fuel(state: u64, found: Found, mut out: str) needs { engine.memory.Game } {
+fn push_fuel(state: u64, found: Found, with_army: bool, mut out: str) needs { engine.memory.Game } {
     let rows: Vec<engine.fuel.CountryFuelStatusRow> = []
     let consumers: Vec<engine.fuel.ConsumerRow> = []
     let outcomes = engine.fuel.CountryFuelStatus.walk(state, mut rows, mut consumers)
@@ -359,6 +359,7 @@ fn push_fuel(state: u64, found: Found, mut out: str) needs { engine.memory.Game 
     }
     push_air_recipients(state, found, mut out)
     push_demand(state, found, mut out)
+    if with_army { push_army(state, mut out) }
 }
 priv fn push_award(status: u64, mut out: str) needs { engine.memory.Game } {
     let read = try engine.fuel.FuelAwards.start(status)
@@ -432,6 +433,8 @@ priv fn push_demand(state: u64, found: Found, mut out: str) needs { engine.memor
             for row in own.task_forces { say(mut out, "demand task", row) }
         }
     }
+}
+priv fn push_army(state: u64, mut out: str) needs { engine.memory.Game } {
     match (try engine.fuel.FuelDemandTopology.capture(state)) {
         .Err(refused) => say_two(mut out, "demand", 2u32, refused.why)
         .Ok(own) => {

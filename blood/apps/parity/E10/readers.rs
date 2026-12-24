@@ -136,12 +136,12 @@ impl Found {
     }
 }
 
-fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, found: &Found, kept: &mut bases::Kept, out: &mut String) {
+fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, found: &Found, whole: bool, kept: &mut bases::Kept, out: &mut String) {
     fleets::naval(memory, base, state, hour, found, out);
     fleets::battles(memory, base, state, found, out);
     bases::map(memory, base, state, found, out);
     bases::raids(memory, base, state, hour, found, kept, out);
-    bases::fuel(memory, base, state, found, out);
+    bases::fuel(memory, base, state, found, whole, out);
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -156,7 +156,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let found = Found::of(memory, base, state);
                 let mut text = format!("hour {at}\n");
                 fleets::places(base, &mut text);
-                hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX }, base, state, at, &found, &mut kept, &mut text);
+                hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX }, base, state, at, &found, is_last, &mut kept, &mut text);
                 to.write_all(text.as_bytes())?;
                 let holes = std::mem::take(&mut memory.told.borrow_mut().holes);
                 let centres = found.centres(state);
@@ -164,7 +164,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let mut text = format!("seed {seed}\n");
                     let centre = centres[(mixed(seed, 77) % centres.len() as u64) as usize] & !7;
                     let (rate, within) = if seed % 2 == 0 { (12, centre - 64..centre + 0x600) } else { (rate, 0..usize::MAX) };
-                    hour(&Damaged { inner: memory, seed, rate, within }, base, state, at, &found, &mut kept, &mut text);
+                    hour(&Damaged { inner: memory, seed, rate, within }, base, state, at, &found, true, &mut kept, &mut text);
                     to.write_all(text.as_bytes())?;
                 }
                 memory.told.borrow_mut().holes = holes;
@@ -185,7 +185,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     if found.bases.is_empty() { found.bases = before.bases.iter().copied().step_by(grafts::BASES).collect() }
                     for seed in 0..=seeds {
                         let mut text = format!("graft {nth} seed {seed}\n");
-                        hour(&Damaged { inner: &graft, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate, within: grafts::AREA }, base, state, at, &found, &mut kept, &mut text);
+                        hour(&Damaged { inner: &graft, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate, within: grafts::AREA }, base, state, at, &found, true, &mut kept, &mut text);
                         to.write_all(text.as_bytes())?;
                     }
                 }

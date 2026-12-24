@@ -253,7 +253,7 @@ pub fn raids<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, found:
     let _ = found;
 }
 
-pub fn fuel<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, out: &mut String) {
+pub fn fuel<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, whole: bool, out: &mut String) {
     let (mut rows, mut consumers) = (Vec::new(), Vec::new());
     let outcomes = status::walk(memory, base, state, &mut rows, &mut consumers);
     all(out, "fuel", outcomes.fuel, &rows);
@@ -295,14 +295,14 @@ pub fn fuel<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, out
             line!(out, "air recipient", awards::air_held_with_hinted(memory, base, own.object, at, consuming.id, Some(&consuming), Some(&mut registry), None).map(|found| found.0));
         }
     }
-    demands(memory, base, state, found, out);
+    demands(memory, base, state, found, whole, out);
 }
 
 fn growing<T>(rows: &mut Vec<T>) -> demand::BufferRows<'_, T> { demand::BufferRows { rows: Buffer::Growing(rows), len: 0, required: 0 } }
 
-fn demands<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, out: &mut String) {
+fn demands<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, whole: bool, out: &mut String) {
     let slots: Vec<u32> = (1..=found.countries.len() as u32).collect();
-    for part in 0..3 {
+    for part in 0..if whole { 3 } else { 2 } {
         let (mut countries, mut divisions, mut fleets, mut tasks, mut sites, mut wings, mut weather, mut contexts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut context_slots, mut names, mut roots, mut groups, mut members, mut children, mut scratch, mut group_names, mut group_countries) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut own = demand::Buffers {

@@ -57,7 +57,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                 provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                     found = Found.of(state)
                     push_places(mut out)
-                    push_hour(state, step.hour, found, mut kept, mut out)
+                    push_hour(state, step.hour, found, done == captures, mut kept, mut out)
                 }
             }
             if done < captures { continue }
@@ -72,7 +72,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                     let centre = centres[mixed(seed, 77) % centres.len()] & 0xffff_ffff_ffff_fff8
                     let (often, first, end): (u64, u64, u64) = if seed % 2 == 0 { (12u64, centre - 64, centre + 0x600) } else { (rate, 0, std.u64.MAX) }
                     provide { Damaged(seed, often, first, end, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                        push_hour(state, step.hour, found, mut kept, mut out)
+                        push_hour(state, step.hour, found, true, mut kept, mut out)
                     }
                 }
             }
@@ -87,7 +87,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                     for seed in 0..=seeds {
                         out.push("graft $nth seed $seed\n")
                         provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                            push_hour(state, step.hour, found, mut kept, mut out)
+                            push_hour(state, step.hour, found, true, mut kept, mut out)
                         }
                     }
                 }
@@ -97,10 +97,12 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
     write_file(to, out)?
 }
 
-fn push_hour(state: u64, hour: i32, found: Found, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+/// Before the last hour the army's chain of command is left out: the trace does not hold all that our reader asks for
+/// there, and only behind its last hour it answers that with a refusal, as Rust gets one.
+fn push_hour(state: u64, hour: i32, found: Found, is_last: bool, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
     push_naval(state, hour, found, mut out)
     push_battles(state, found, mut out)
     push_map(state, found, mut out)
     push_raids(state, hour, mut kept, mut out)
-    push_fuel(state, found, mut out)
+    push_fuel(state, found, is_last, mut out)
 }
