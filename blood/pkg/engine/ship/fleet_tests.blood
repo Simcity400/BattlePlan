@@ -142,19 +142,19 @@ priv fn named_of(made: MadeGame, mut naming: FleetShipNaming, answer: u64 -> Opt
 }
 
 priv const SHIP_NAME: u64 = 0xb800
-priv const DESIGN: u64 = 0xbc00
+priv const NUMBERED_BY: u64 = 0xbc00
 test "census: the design that numbers a ship is looked up again in every walk" {
     let made = one_fleet()
     made.put_u64(HULLS[0] + Ship.NAME_MEMBER.original, SHIP_NAME)
     made.put_u64(SHIP_NAME, engine.army.NameGroupMember.VTABLE_RVA.at)
     made.put_text(SHIP_NAME + engine.army.NameGroupMember.CACHED_NAME.offset, "Hood")
     made.put_text(SHIP_NAME + engine.army.NameGroupMember.OVERRIDE_NAME.offset, "")
-    made.put_u64(SHIP_NAME + NAMING_EQUIPMENT, DESIGN)
-    made.put_u64(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+    made.put_u64(SHIP_NAME + NAMING_EQUIPMENT, NUMBERED_BY)
+    made.put_u64(NUMBERED_BY, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
     let naming = FleetShipNaming.new()
     // The game let go of the first design, and the second one came to lie at its address.
     for number in [1u64, 2] {
-        made.put_u64(DESIGN + 8, (number << 32) | 70)
+        made.put_u64(NUMBERED_BY + 8, (number << 32) | 70)
         naming.ship_names.clear()
         naming.ship_overrides.clear()
         let (ships, _) = named_of(made, mut naming, { _ => .None })
