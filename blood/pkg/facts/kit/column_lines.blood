@@ -132,7 +132,8 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
     for read in steps { for step in read.alive.steps { moved.push(step.hour) } }
     moved.sort()
     moved.dedup()
-    let shown: Vec<u64> = []
+    // What the run before held and this one does not have is gone.
+    let shown = out.standing()
     for at in 0..moved.len() {
         let (from, end) = (moved[at], if at + 1 < moved.len() { moved[at + 1] - 1 } else { last })
         rows.go_to(steps[0], from)

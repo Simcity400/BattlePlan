@@ -129,7 +129,7 @@ pub struct DecisionSweep {
 }
 /// `run`: its number in the recording.
 pub fn DecisionSweep.new(run: u32) -> DecisionSweep {
-    let nobody = facts.kit.Holding.nobody()
+    let nobody = facts.kit.Holding.nothing()
     DecisionSweep {
         run, seen: Set.new(), book: facts.sweep.LogBook.new(), found: FoundDecisions.nothing(), holders: facts.sweep.Holders.nothing(), tags: nobody, words: Map.new(), looks: Map.new(), partial_reads: Set.new()
         open: Map.new(), running: [], alive: [], touched: [], first: .None, dark: .None

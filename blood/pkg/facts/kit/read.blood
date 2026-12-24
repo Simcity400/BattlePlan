@@ -42,11 +42,13 @@ pub fn Tables.turn_to(mut tables: Tables, wanted: [Wanted]) {
         tables.held[place].stand = if lost { .Unavailable } else { tables.held[place].whole }
         tables.held[place].show_only(table.fields)
     }
+    tables.renew_holding()
 }
 priv fn Tables.is_lost(tables: Tables, field: Field) -> bool { tables.lost.any({ lost => lost.field == field || (lost.field.column == ROWS_ONLY && lost.field.table == field.table) }) }
 /// The same without the start of the campaign. Returns for each wanted table whether anything of it was read.
 priv fn Tables.read_due(mut tables: Tables, on: record.file.Recording, kept: record.hour.Kept, wanted: [Wanted], at: record.file.RunHour) -> Vec<bool> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     if tables.run != at.run { tables = Tables { run: at.run, ..Tables.none() } }
+    let is_near = (tables.hour.to_i64() - at.hour.to_i64()).abs() <= NEAR
     tables.hour = at.hour
     let read: Vec<bool> = []
     let wished: Vec<Wanted> = []
@@ -62,6 +64,7 @@ priv fn Tables.read_due(mut tables: Tables, on: record.file.Recording, kept: rec
         if due is .Some(fields) { wished.push(Wanted { table: table.table, fields }) }
         for field in apart { if !whole { wished.push(Wanted { table: table.table, fields: [field] }) } }
     }
+    if is_near && tables.lost.is_empty() { tables.step_wished(on, kept, wanted, mut wished, at)? } else if !wished.is_empty() { tables.ahead.retain { ahead => !wished.any({ table => table.table == ahead.table }) } }
     let damaged = tables.read_wished(on, kept, wished, at)?
     if !damaged.is_empty() {
         // Which column it is: the rows alone, then each column by itself.
@@ -176,8 +179,13 @@ priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Want
     table.whole = stand
     table.stand = stand
     table.stood = stood
-    let record.hour.Planes { alive, columns, .. } = move planes
+    let record.hour.Planes { alive, columns, read, .. } = move planes
     table.alive = move alive
+    // Which rows were read changes from hour to hour.
+    if read is .Some(marks) {
+        table.stood = table.stood.and(record.hour.Held { from: marks.since, until: marks.until })
+        table.marks = marks
+    } else { table.marks = record.file.Plane.unrecorded(.Number, 0) }
     table.take_columns(directory, wished, move columns)
 }
 /// Puts columns that were read in their places. A column that the run does not declare, because the recorder that wrote it did not
@@ -256,4 +264,89 @@ pub fn last_whole_hour(run: record.file.RunDirectory, tables: [u16], before: i32
         hour = next
     }
     .None
+}
+
+/// A step of so many hours is one from hour to hour, as while the campaign plays: then a table goes on by what has changed in it.
+priv const NEAR: i64 = 8
+/// How many hours of changes are read together: 64.
+priv const STRETCH: i64 = 6
+
+/// The changes of a table over some hours. `planes` holds no cells while the table has them.
+struct Ahead { table: u16, fields: Vec<Field>, steps: record.hour.Steps, planes: record.hour.Planes }
+priv fn Ahead.reaches(ahead: Ahead, table: u16, fields: [Field], hour: i32) -> bool { ahead.table == table && hour >= ahead.steps.start.at.hour && hour <= ahead.steps.through && fields.all({ field => ahead.fields.contains(field) }) }
+
+/// Takes the wished tables on by their changes, and leaves in `wished` those that have to be read: tables that stand differently now, or
+/// of which something is new or damaged.
+priv fn Tables.step_wished(mut tables: Tables, on: record.file.Recording, kept: record.hour.Kept, wanted: [Wanted], mut wished: Vec<Wanted>, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let left: Vec<Wanted> = []
+    let fresh: Vec<Wanted> = []
+    for table in wished {
+        let place = tables.place(table.table)
+        if !tables.held[place].has_cells() || tables.held[place].whole != .Complete || !tables.held[place].stood.holds(at.hour) { left.push(table.clone()); continue }
+        if tables.ahead.find_index({ ahead => ahead.reaches(table.table, table.fields, at.hour) }) is .Some(own) {
+            if step_on(mut tables.held[place], mut tables.ahead[own], at.hour) { continue }
+            // Its cells are nowhere any more, so all of it is read.
+            tables.held[place].fields.clear()
+            tables.held[place].planes.clear()
+            for whole in wanted { if whole.table == table.table { left.push(whole.clone()) } }
+            continue
+        }
+        let fields = known_columns(on, at.run, table.table, tables.held[place].fields)
+        for field in known_columns(on, at.run, table.table, table.fields) { if !fields.contains(field) { fields.push(field) } }
+        fresh.push(Wanted { table: table.table, fields })
+    }
+    // Whatever is read anew has no steps any more.
+    tables.ahead.retain { ahead => !left.any({ table => table.table == ahead.table }) && !fresh.any({ table => table.table == ahead.table }) }
+    if !fresh.is_empty() {
+        let .Some(run) = on.run(at.run) else { return }
+        let stretch = at.hour.to_i64() >> STRETCH
+        let first = std.num.max(stretch << STRETCH, run.directory.first.to_i64()).to_i32()
+        let last = std.num.min(((stretch + 1) << STRETCH) - 1, run.directory.through.to_i64()).to_i32()
+        let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table.table), fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All } for table in fresh]
+        let next: u64 = 0
+        for steps in move record.hour.steps(on, kept, wishes, at.run, first, last) {
+            let place = tables.place(fresh[next].table)
+            let planes = steps.start.clone()
+            let ahead = Ahead { table: fresh[next].table, fields: fresh[next].fields.clone(), steps: move steps, planes }
+            next += 1
+            if ahead.planes.standing is .Unreadable(_) || !lay_in(mut tables.held[place], mut ahead, at.hour) {
+                let own = ahead.table
+                for table in wished { if table.table == own { left.push(table.clone()) } }
+                continue
+            }
+            tables.ahead.push(move ahead)
+        }
+    }
+    wished = left
+}
+/// The columns that the run declares: only they change.
+priv fn known_columns(on: record.file.Recording, run: u32, table: u16, fields: [Field]) -> Vec<Field> {
+    let .Some(held) = on.run(run) else { return [] }
+    let .Some(directory) = held.directory.table(.Recorded(table)) else { return [] }
+    let own: Vec<Field> = []
+    for field in fields { if directory.column(.Value(field.column)) is .Some(column) { if column.kind == field.kind() { own.push(field) } } }
+    own
+}
+/// Lends the table's cells to its changes, and takes them on to an hour. False when they do not tell it: the table has to be read then.
+priv fn step_on(mut table: TableAt, mut ahead: Ahead, hour: i32) -> bool {
+    ahead.planes.alive = std.mem.replace(mut table.alive, record.file.Plane.with_capacity(.Number, 0))
+    for column in 0..ahead.fields.len() {
+        let .Some(at) = table.fields.find_index({ field => field == ahead.fields[column] }) else { return false }
+        ahead.planes.columns[column] = std.mem.replace(mut table.planes[at], record.file.Plane.with_capacity(.Number, 0))
+    }
+    lay_in(mut table, mut ahead, hour)
+}
+priv fn lay_in(mut table: TableAt, mut ahead: Ahead, hour: i32) -> bool {
+    let moved = record.hour.Moved.nothing()
+    if !ahead.planes.step(ahead.steps, hour, mut moved) { return false }
+    // Behind the stretch nothing is known of them.
+    let until = ahead.steps.through.saturating_add(1)
+    table.alive = std.mem.replace(mut ahead.planes.alive, record.file.Plane.with_capacity(.Number, 0))
+    table.alive.until = std.num.min(table.alive.until, until)
+    for column in 0..ahead.fields.len() {
+        let plane = std.mem.replace(mut ahead.planes.columns[column], record.file.Plane.with_capacity(.Number, 0))
+        plane.until = std.num.min(plane.until, until)
+        table.put(ahead.fields[column], move plane)
+    }
+    true
 }
