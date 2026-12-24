@@ -1,3 +1,4 @@
+/// `ambient_object.txt`: birds, whales and what else moves about the map.
 namespace content.map.ambient
 
 @derive(Eq)
@@ -20,4 +21,73 @@ pub struct AmbientObject {
     pub always_queued: bool
 }
 
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Vec<AmbientObjectType>, Vec<str>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Type, Object }
+priv fn shape(node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match (node, field.word()) {
+        (.File, "type") => .Object(.Type)
+        (.Type, "object") => .Object(.Object)
+        (.Type, "dlc_allowed") => .Trigger
+        (.Type, "type" | "animation" | "scale" | "use_animation" | "always_visible" | "time_duration" | "max_visible" | "sound_effect") => .One
+        (.Object, "name") => .One
+        (.Object, "position" | "rotation") => .BoundedList(3)
+        _ => .Skip
+    }
+}
+
+/// The objects, and what the game refuses in the file.
+pub fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> (Vec<AmbientObjectType>, Vec<str>) fails { content.Failure } {
+    let read = content.script.native.read(words, input, .KeepMark, .Persistent(Node.File), .Some(names), { node, field => shape(node, field) })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("ambient objects: ${cause.text()}") }
+    let refused: Vec<str> = []
+    for note in read.misreads { if note.kind == .Refused { refused.push(note.text()) } }
+    let types: Vec<AmbientObjectType> = []
+    for item in read.items { if item.keyword_is("type") { types.push(parse_type(content.fields.block(item.value, "ambient object type")?)?) } }
+    (types, refused)
+}
+priv fn scalar(field: content.parser.Item) -> [u8] from { field } { if field.value.scalar() is .Some(text) { text } else { b"" } }
+priv fn parse_type(items: [content.parser.Item]) -> AmbientObjectType fails { content.Failure } {
+    let out = AmbientObjectType { entity: "", scale: 1.0, use_animation: true, always_visible: false, duration: 0.0, max_visible: -1, dlc: .None, objects: [] }
+    for field in items {
+        match content.script.native.fold_word(if field.keyword() is .Some(keyword) { keyword } else { "" }) {
+            "type" => out.entity = field.value.read_str() catch { refused => fail content.Failure.content("ambient entity: ${refused.why()}") }
+            "scale" => {
+                out.scale = content.parser.scan_f32(scalar(field)) ?? out.scale
+                if !out.scale.is_finite() { fail content.Failure.content("ambient ${out.entity} scale is nonfinite") }
+            }
+            "use_animation" => out.use_animation = content.parser.read_bool(scalar(field)) ?? out.use_animation
+            "always_visible" => out.always_visible = content.parser.read_bool(scalar(field)) ?? out.always_visible
+            "time_duration" => out.duration = content.parser.scan_f32(scalar(field)) ?? out.duration
+            "max_visible" => out.max_visible = content.parser.scan_i32(scalar(field)).stored() ?? out.max_visible
+            "dlc_allowed" => out.dlc = .Some(if field.value.items() is .Some(held) { held.to_vec() } else { [] })
+            "object" => {
+                let object = AmbientObject { name: "", position: [0.0, 0.0, 0.0], rotation: [0.0, 0.0, 0.0], always_queued: out.always_visible }
+                for own in content.fields.block(field.value, "ambient object")? {
+                    if own.keyword_is("name") {
+                        object.name = own.value.read_str() catch { refused => fail content.Failure.content("ambient object name: ${refused.why()}") }
+                    } else if own.keyword_is("position") {
+                        object.position = triple(own.value)?
+                    } else if own.keyword_is("rotation") {
+                        object.rotation = triple(own.value)?
+                    }
+                }
+                out.objects.push(object)
+            }
+            _ => {}
+        }
+    }
+    if out.entity.is_empty() { fail content.Failure.content("an ambient object type names no entity") }
+    out
+}
+priv fn triple(value: content.parser.Value) -> [f32; 3] fails { content.Failure } {
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    let items = content.fields.block(value, "ambient vector")?
+    for at in 0..std.num.min(items.len(), 3) { out[at] = (content.parser.script_fixed5(scalar(items[at])) ?? 0).to_f32() / 100_000.0 }
+    out
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Vec<AmbientObjectType>, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    let path = content.map.terrain.read_default_map(layers)?.file("ambient_object")?
+    let bytes = layers.read(path)?
+    let (types, refused) = parse(layers.words(), bytes, names) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    (types, ["$path $note" for note in refused])
+}

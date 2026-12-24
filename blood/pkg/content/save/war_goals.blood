@@ -34,3 +34,95 @@ pub struct Justification {
     pub threat: Option<content.parser.Decimal>
     pub states: Vec<u32>
 }
+
+/// The handles of war goals that a relation or a country refers to.
+pub fn references(items: content.save.Fields, key: str) -> Vec<u64> fails { content.Failure } {
+    let list: Vec<u64> = []
+    let .Some(inside) = items.block(key)? else { return list }
+    for item in inside.items {
+        if !item.has_key(b"wargoal") { fail content.save.invalid("war goal reference list contains a non-wargoal entry") }
+        list.push(content.save.null_permitted_handle(item.value)?)
+    }
+    list
+}
+/// The country's own war goals, put to those of the others.
+pub fn objects(country: content.save.Fields, mut goals: std.BTreeMap<u64, WarGoal>) fails { content.Failure } {
+    let .Some(diplomacy) = country.block("diplomacy")? else { return }
+    let .Some(own) = diplomacy.block("wargoals")? else { return }
+    for at in 0..own.len() {
+        let body = own.inside(at)?
+        let handle = body.required_handle("id", "war goal lacks id")?
+        let states: Vec<u32> = []
+        if body.block("states")? is .Some(inside) {
+            for item in inside.items {
+                if item.key is .Some(_) { fail content.save.invalid("war goal states list contains a keyed value") }
+                let .Some(state) = item.value.scalar() else { fail content.save.invalid("war goal state is not a number") }
+                states.push(content.save.integer(state)?)
+            }
+        }
+        let countries: Vec<Vec<u8>> = []
+        if body.block("liberate")? is .Some(inside) {
+            for item in inside.items {
+                if item.key is .Some(_) { fail content.save.invalid("war goal country list contains a keyed value") }
+                let .Some(tag) = item.value.scalar() else { fail content.save.invalid("war goal country is not a tag") }
+                countries.push(tag.to_vec())
+            }
+        }
+        let actor = body.required("wargoaldata_actor")?
+        let recipient = body.required("wargoaldata_recipient")?
+        let name = own.key_at(at, "war-goal object has no serialized name")?.to_vec()
+        let goal = WarGoal {
+            actor
+            recipient
+            kind: body.required("type")?
+            states
+            countries
+            puppets: body.words("puppets", "war-goal country list contains a keyed entry")? ?? []
+            expires: body.saved_date("expire")?
+            name
+        }
+        content.save.insert_unique(mut goals, handle, goal, "duplicate full war goal handle in save")?
+    }
+}
+pub fn inventory(country: content.save.Fields) -> CountryInventory fails { content.Failure } {
+    let goals: Vec<u64> = []
+    let available: Vec<u64> = []
+    if country.block("diplomacy")? is .Some(body) {
+        if body.block("wargoals")? is .Some(own) {
+            for at in 0..own.len() { goals.push(own.inside(at)?.required_handle("id", "war-goal object lacks id")?) }
+        }
+        available = references(body, "available_wargoals")?
+    }
+    let justifications: Vec<Justification> = []
+    if country.block("politics")? is .Some(politics) && politics.block("timed_activities")? is .Some(activities) {
+        for ordinal in 0..activities.len() {
+            if !activities.items[ordinal].has_key(b"timed_wargoal") { continue }
+            let body = activities.inside(ordinal)?
+            justifications.push(Justification {
+                ordinal: content.save.ordinal(ordinal, "too many saved timed activities")?
+                actor: body.required("owner")?
+                recipient: body.required("target")?
+                kind: body.required("wargoal")?
+                total_cost: body.decimal("total_cost")?
+                daily_cost: body.decimal("daily_cost")?
+                points: body.decimal("points")?
+                start: body.saved_date("start_date")?
+                end: body.saved_date("end_date")?
+                pay_upfront: body.flag("pay_upfront")?
+                threat: body.decimal("threat")?
+                states: goal_states(body)?
+            })
+        }
+    }
+    CountryInventory { goals, available, justifications }
+}
+priv fn goal_states(body: content.save.Fields) -> Vec<u32> fails { content.Failure } {
+    let list: Vec<u32> = []
+    let .Some(inside) = body.block("states")? else { return list }
+    for at in 0..inside.len() {
+        inside.unnamed(at, "war-goal state list contains a keyed entry")?
+        let state: i32 = inside.int_at(at)?
+        list.push(state.to_u32())
+    }
+    list
+}

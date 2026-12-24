@@ -13,5 +13,68 @@ pub struct Group {
     pub name: str
 }
 
-pub fn read(layers: content.layers.Layers) -> TechnologySharing needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn TechnologySharing.group(technology_sharing: TechnologySharing, token: str) -> Option<view Group> from { technology_sharing, token } fails { content.Refused } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Group }
+
+priv fn string(item: content.parser.Item) -> str fails { content.Failure } {
+    item.value.read_str() catch { refused => fail content.Failure.content("technology-sharing ${content.politics.shown(content.politics.key_of(item))}: ${refused.why()} (count: 1)") }
+}
+
+pub fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> (Vec<Group>, Vec<str>) fails { content.Failure } {
+    let available = false
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        match node {
+            .File => if field.keyword_is("technology_sharing_group") {
+                available = false
+                .Object(Node.Group)
+            } else {
+                .Skip
+            }
+            .Group => match field.word() {
+                "id" | "name" | "desc" | "picture" | "research_sharing_per_country_bonus" | "is_faction_sharing" => .One
+                "categories" => .RawList
+                "available" => {
+                    let first = !available
+                    available = true
+                    if first { .Trigger } else { .Skip }
+                }
+                _ => .Skip
+            }
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("technology-sharing definitions: ${cause.text()} (count: 1)") }
+    let groups: Vec<Group> = []
+    for item in read.items {
+        if !item.keyword_is("technology_sharing_group") { continue }
+        let group = Group.default()
+        for field in content.politics.entries(item.value) {
+            if field.keyword_is("id") { group.token = string(field)? } else if field.keyword_is("name") { group.name = string(field)? }
+        }
+        if group.token.is_empty() { fail content.Failure.content("technology-sharing group has no representable id (count: 1)") }
+        groups.push(group)
+    }
+    (groups, content.politics.texts(read.misreads))
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> TechnologySharing needs { content.Reading } fails { content.Failure } {
+    let sharing = TechnologySharing { groups: std.BTreeMap.new(), refusals: [], warnings: [] }
+    for path in content.politics.text_files(layers, "common/technology_sharing/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let parsed = try parse(layers.words(), bytes, names)
+        match move parsed {
+            .Ok(found) => {
+                let (groups, warnings) = found
+                for why in warnings { sharing.warnings.push("$shown: $why") }
+                for group in groups { sharing.groups.insert(std.text.ascii_lower_str(group.token), group.clone()) }
+            }
+            .Err(failure) => sharing.refusals.push("$shown: ${failure.why}")
+        }
+    }
+    for why in sharing.refusals { sharing.warnings.push(why.clone()) }
+    sharing
+}
+pub fn TechnologySharing.group(sharing: TechnologySharing, token: str) -> Option<view Group> from { sharing } fails { content.Refused } {
+    if sharing.refusals.len() > 0 { fail content.Refused { why: "technology-sharing group $token: ${std.text.join(sharing.refusals, "; ")}" } }
+    sharing.groups.get_view(std.text.ascii_lower_str(token))
+}

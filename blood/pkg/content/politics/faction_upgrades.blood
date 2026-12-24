@@ -4,6 +4,10 @@ pub struct Catalog {
     pub upgrades: std.BTreeMap<content.parser.Token, Upgrade>
     pub groups: std.BTreeMap<content.parser.Token, Group>
     pub warnings: Vec<str>
+    priv coverage: content.parser.Coverage
+    /// Upgrades that a group defines inside itself.
+    priv inline: std.BTreeSet<content.parser.Token>
+    priv ambiguous: std.BTreeSet<content.parser.Token>
 }
 
 @derive(Default)
@@ -20,6 +24,130 @@ pub struct Group {
     pub upgrades: Vec<Vec<u8>>
 }
 
-pub fn Catalog.upgrade(catalog: Catalog, name: [u8]) -> view Upgrade from { catalog, name } fails { content.Refused } { sys.missing() }
-pub fn Catalog.group(catalog: Catalog, name: [u8]) -> view Group from { catalog, name } fails { content.Refused } { sys.missing() }
-pub fn Catalog.screen_name(catalog: Catalog, upgrade: [u8]) -> [u8] from { catalog, upgrade } fails { content.Refused } { sys.missing() }
+pub fn Catalog.upgrade(catalog: Catalog, name: [u8]) -> view Upgrade from { catalog } fails { content.Refused } {
+    let identity = std.text.from_utf8_lossy(name)
+    let token = content.parser.Token.c_str(name)
+    if catalog.ambiguous.contains(token) { fail content.Refused { why: "upgrade $identity has distinct inline definitions" } }
+    if catalog.coverage.unknown(identity) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    let .Some(found) = catalog.upgrades.get_view(token) else { fail content.Refused { why: "upgrade $identity definition missing" } }
+    found
+}
+/// The names of the groups that `wanted` holds of, two at most.
+priv fn Catalog.some_groups(catalog: Catalog, wanted: (Group) -> bool) -> Vec<content.parser.Token> {
+    let found: Vec<content.parser.Token> = []
+    catalog.groups.for_each { token, group => if found.len() < 2 && wanted(group) { found.push(token.clone()) } }
+    found
+}
+pub fn Catalog.group(catalog: Catalog, name: [u8]) -> view Group from { catalog } fails { content.Refused } {
+    let identity = std.text.from_utf8_lossy(name)
+    if catalog.coverage.unknown(identity) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    if catalog.groups.get_view(content.parser.Token.c_str(name)) is .Some(group) { return group }
+    let typed = catalog.some_groups({ group => group.upgrade_type is .Some(kind) && kind.view_of() == name })
+    if typed.len() > 1 { fail content.Refused { why: "upgrade type $identity is declared by more than one upgrade group" } }
+    if typed.len() == 1 && catalog.groups.get_view(typed[0]) is .Some(group) { return group }
+    fail content.Refused { why: "upgrade group $identity definition missing" }
+}
+/// The name that the game's window shows: the upgrade's own, or that of the one group that lists it.
+pub fn Catalog.screen_name(catalog: Catalog, upgrade: [u8]) -> Vec<u8> fails { content.Refused } {
+    if catalog.upgrade(upgrade)?.name is .Some(name) { return name.clone() }
+    let identity = std.text.from_utf8_lossy(upgrade)
+    let holding = catalog.some_groups({ group =>
+        let lists = false
+        for listed in group.upgrades { lists = lists || listed.view_of() == upgrade }
+        lists
+    })
+    if holding.len() > 1 { fail content.Refused { why: "upgrade $identity has no name and is listed by more than one upgrade group" } }
+    if holding.len() == 1 && catalog.groups.get_view(holding[0]) is .Some(group) {
+        if group.name is .Some(name) { return name.clone() }
+        fail content.Refused { why: "upgrade $identity has no name, and neither has its group" }
+    }
+    fail content.Refused { why: "upgrade $identity has no name and no upgrade group lists it" }
+}
+
+@derive(Copy)
+priv enum Node { File, Upgrade, Group, Uniform, Mtth }
+
+priv fn parse(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames, groups: bool) -> content.script.native.Read {
+    content.script.native.read<Node>(words, bytes, .KeepMark, .File(.File), .Some(names), { node, field =>
+        match node {
+            .File => if groups { .Object(Node.Group) } else { .Object(Node.Upgrade) }
+            .Upgrade => match field.word() {
+                "name" | "desc" | "icon" | "upgrade_cost" | "bonus" => .One
+                "ai_will_do" => .Object(Node.Mtth)
+                _ => .Skip
+            }
+            .Group => match field.word() {
+                "name" | "desc" | "icon" | "upgrade_type" | "default_upgrade" | "display_as_percentage" => .One
+                "upgrades" => .Statements(Node.Uniform)
+                _ => .Skip
+            }
+            .Uniform => if groups && field.opens() { .Object(Node.Upgrade) } else { .One }
+            .Mtth => content.script.native.mean_time_to_happen(field)
+        }
+    })
+}
+priv fn Catalog.take_upgrade(mut catalog: Catalog, item: content.parser.Item) {
+    let .Some(fields) = item.value.items() else { return }
+    let name = content.politics.key_of(item)
+    catalog.coverage.add(std.text.from_utf8_lossy(name))
+    let token = content.parser.Token.c_str(name)
+    let target = catalog.upgrades.remove(token) ?? Upgrade { name: .None, bonus_raw: 0, cost_raw: 0 }
+    for field in fields {
+        if field.keyword_is("name") { target.name = content.politics.owned_scalar(field.value) }
+        if field.keyword_is("bonus") { target.bonus_raw = content.script.modifiers.stored(field) }
+        if field.keyword_is("upgrade_cost") { target.cost_raw = content.script.modifiers.stored(field) }
+    }
+    catalog.upgrades.insert(token, target)
+}
+priv fn Catalog.take_group(mut catalog: Catalog, item: content.parser.Item) {
+    let .Some(fields) = item.value.items() else { return }
+    let selected: Vec<Vec<u8>> = []
+    for field in fields {
+        if !field.keyword_is("upgrades") { continue }
+        let .Some(values) = field.value.items() else { continue }
+        for value in values {
+            if value.value.items() is .Some(_) {
+                let token = content.parser.Token.c_str(content.politics.key_of(value))
+                if catalog.upgrades.contains(token) { let _ = catalog.ambiguous.insert(token.clone()) }
+                let _ = catalog.inline.insert(token)
+                catalog.take_upgrade(value)
+                if value.key is .Some(key) { selected.push(key.clone()) }
+            } else if value.value.scalar() is .Some(name) {
+                selected.push(name.to_vec())
+            }
+        }
+    }
+    let key = content.politics.key_of(item)
+    catalog.coverage.add(std.text.from_utf8_lossy(key))
+    let token = content.parser.Token.c_str(key)
+    let group = catalog.groups.remove(token) ?? Group { name: .None, upgrade_type: .None, upgrades: [] }
+    for name in move selected { group.upgrades.push(name) }
+    for field in fields {
+        if field.keyword_is("name") { group.name = content.politics.owned_scalar(field.value) }
+        if field.keyword_is("upgrade_type") { group.upgrade_type = content.politics.owned_scalar(field.value) }
+    }
+    catalog.groups.insert(token, group)
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let catalog = Catalog { upgrades: std.BTreeMap.new(), groups: std.BTreeMap.new(), warnings: [], coverage: content.parser.Coverage.default(), inline: std.BTreeSet.new(), ambiguous: std.BTreeSet.new() }
+    for groups in [false, true] {
+        for path in content.politics.text_files(layers, if groups { "common/factions/member_upgrades/member_groups/" } else { "common/factions/member_upgrades/" })? {
+            let shown = content.politics.shown(path)
+            catalog.coverage.next_file()
+            let bytes = layers.read(path)?
+            let read = parse(layers.words(), bytes, names, groups)
+            for item in read.items {
+                if groups {
+                    catalog.take_group(item)
+                } else {
+                    let token = content.parser.Token.c_str(content.politics.key_of(item))
+                    if catalog.inline.contains(token) { let _ = catalog.ambiguous.insert(token) }
+                    catalog.take_upgrade(item)
+                }
+            }
+            if read.unsettled is .Some(cause) { fail content.Failure.invalid("faction upgrades in $shown: ${cause.text()}") }
+            for why in read.misreads { catalog.warnings.push("faction upgrades in $shown: ${why.text()}") }
+        }
+    }
+    catalog
+}

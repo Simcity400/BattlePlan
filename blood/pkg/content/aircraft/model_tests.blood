@@ -1,0 +1,58 @@
+/// The list of aircraft, a rule a test.
+namespace content.aircraft.model
+
+priv fn entry(name: str, titles: [str], refusal: Option<RefusalKind>, move origin: Option<Origin>) -> AircraftEntry {
+    AircraftEntry { name: name.clone(), kind: .Entity, label: "", titles: titles.to_vec(), variants: ["F-1"], country: .None, references: [.Pool { bucket: "GER", equipment: "cas", file: "a.txt" }], refusal: if refusal is .Some(kind) { .Some(Refusal { kind, reason: "why" }) } else { .None }, origin }
+}
+priv fn version() -> PresentationVersion { PresentationVersion { recording_revision: "r", content_stack_key: [7u8; 32], visual_mods: [], visual_revision: "", language: "english" } }
+priv fn mod_of(id: str) -> Origin { .Mod { id: id.clone(), name: "Mod $id" } }
+priv fn index() -> CatalogueIndex {
+    CatalogueIndex.new(version(), [
+        entry("z_entity", ["alpha"], .Some(.NoGeometry), .Some(mod_of("1")))
+        entry("GER_fighter_entity", [], .None, .Some(.Game { dlc: .Some("Two") }))
+        entry("b_entity", ["Zulu", "Bravo"], .None, .Some(mod_of("1")))
+        entry("a_entity", ["zulu"], .None, .None)
+        entry("lost", ["Lost"], .Some(.Declaration), .Some(.Game { dlc: .None }))
+    ], [mod_of("2"), .Game { dlc: .Some("Two") }, mod_of("1"), .Game { dlc: .None }], ["b", "a", "b"])
+}
+priv fn asked(query: str, first: u32, count: u32, move origin: Option<OriginFilter>) -> CatalogueQuery { CatalogueQuery { query: query.clone(), first, count, origin } }
+priv fn names(page: CataloguePage) -> str { std.text.join([own.name.clone() for own in page.entries], " ") }
+
+test "what can be flown comes first, by the title that is shown and then by name" {
+    let own = index()
+    let listed: Vec<str> = []
+    for at in 0..own.len() { listed.push(own.entry(at).name.clone()) }
+    assert listed == ["GER_fighter_entity", "a_entity", "b_entity", "z_entity", "lost"]
+    // The game is one source whatever its DLC; a mod without a model is none.
+    assert own.origins() == [Origin.Game { dlc: .None }, mod_of("1")] && own.warnings() == ["b", "a"] && !own.is_empty()
+    let .Some(found) = own.entry_by_name("b_entity") else { fail content.Refused { why: "no entry" } }
+    assert found.also_titles() == ["Bravo"] && found.is_flyable() && own.entry_by_name("nobody") is .None && own.version().recording_revision == "r"
+}
+
+test "a page counts all that is found, and shows as many as asked for" {
+    let own = index()
+    let all = own.page(asked("", 0, 2, .None))?
+    assert names(all) == "GER_fighter_entity a_entity" && all.matching == 5 && all.found == 5 && all.flyable == 3 && all.refused_count() == 2
+    assert [(one.kind, one.count) for one in all.refusals] == [(.Declaration, 1), (.NoGeometry, 1)] && [one.count for one in all.origins] == [2, 2]
+    assert names(own.page(asked("", 4, 9, .None))?) == "lost" && names(own.page(asked("", 99, 9, .None))?) == ""
+    let of_mod = own.page(asked(" ZULU ", 0, 9, .Some(.Mod("1"))))?
+    assert names(of_mod) == "b_entity" && of_mod.found == 2 && of_mod.matching == 1
+    assert names(own.page(asked("", 0, 9, .Some(.Modded)))?) == "b_entity z_entity" && names(own.page(asked("", 0, 9, .Some(.Game)))?) == "GER_fighter_entity lost" && names(own.page(asked("", 0, 9, .Some(.Unknown)))?) == "a_entity"
+    // By a variant, by the equipment, by the words of the name.
+    assert own.page(asked("f-1", 0, 9, .None))?.found == 5 && own.page(asked("CAS", 0, 9, .None))?.found == 5 && names(own.page(asked("ger fighter", 0, 9, .None))?) == "GER_fighter_entity"
+    assert (try own.page(asked("", 0, 0, .None))) == .Err(content.Refused { why: "An aircraft catalogue page needs at least one entry" })
+}
+
+test "names as words, countries, sources and languages" {
+    let labels: Vec<str> = [model_label(name) for name in ["ger_fighter_entity", "bf-109.mesh", "x_mesh_entity", "_entity", "ä_b"]]
+    assert labels == ["Ger fighter", "Bf 109 mesh", "X", "Model", "Ä b"] && primary_label("x", ["Title"]) == "Title" && primary_label("x_entity", []) == "X"
+    let pool: Reference = .Pool { bucket: "ENG", equipment: "a", file: "b" }
+    assert country_tag([pool.clone(), .Ladder { key: "a", prefix: .Some("GER") }]) == .Some("GER") && country_tag([.Ladder { key: "a", prefix: .Some("ger") }, pool]) == .Some("ENG") && country_tag([]) is .None
+    // Of the sources of a model's files a mod's comes first, then a DLC's.
+    let game: Origin = .Game { dlc: .None }
+    let dlc: Origin = .Game { dlc: .Some("Two") }
+    assert pick_origin([game.clone(), dlc.clone(), mod_of("1")]) == .Some(mod_of("1")) && pick_origin([game.clone(), dlc.clone()]) == .Some(dlc.clone()) && pick_origin([game.clone()]) == .Some(game) && pick_origin([]) is .None
+    assert dlc.source_text() == ("Vanilla", .Some("From the Two DLC")) && mod_of("1").source_text() == ("Mod 1", .None) && mod_of("1").filter() == .Mod("1") && dlc.filter() == .Game
+    let languages: Vec<str> = [normalize_language(language) for language in [" l_french ", "german", "l_", ""]]
+    assert languages == ["french", "german", "english", "english"]
+}
