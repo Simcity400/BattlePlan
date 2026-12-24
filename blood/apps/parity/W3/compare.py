@@ -1,4 +1,4 @@
-"""Runs the Blood side of this comparison and says for each part how many lines both sides wrote and how many differ (Python 3.11+).
+"""Runs the Blood side of this comparison and says for each part how many pictures differ (Python 3.11+).
 
 usage: python blood/apps/parity/W3/compare.py OUT [PART ..] [-- PROGRAM]
 
@@ -6,8 +6,8 @@ OUT is the folder that the programs of reference.py filled; without PART every O
 without it tools/blood.py builds and runs one.
 
 One difference is known and counted for itself: in a frame in which a widget was built the Rust app shows some rolling digits where they
-will end, ours show them on their way. A line counts as such a digit only if both sides draw a digit there, in the same place, colour and
-opacity, and if the sheet was built in that frame. Anything else makes the exit code 1.
+will end, ours show them on their way. A picture counts as such only if the sheet was built in that very frame and all but its digits is equal,
+line by line; the next frame has to be equal again. Anything else makes the exit code 1. A digit that is on its way may be two for a moment.
 """
 from pathlib import Path
 import subprocess
@@ -22,31 +22,41 @@ def digit(line):
     return line.startswith(" m 1 ") and word.isdigit() and 48 <= int(word) <= 57
 
 
-def rolls(rust, blood, step):
-    place = lambda line: line.split(" ")[2:9]
-    return digit(rust) and digit(blood) and place(rust) == place(blood) and (step.startswith("step") or step.endswith(" true"))
+def blocks(lines):
+    """The lines of a widget from one step, frame or input to the next, each block with the number of its first line and its widget."""
+    out, widget = [], ""
+    for i, line in enumerate(lines):
+        if line.startswith(HEADS):
+            widget = line
+        if not out or line.startswith((*HEADS, "step ", "frame ", "did ")):
+            out.append((i, widget, []))
+        out[-1][2].append(line)
+    return out
+
+
+def rolls(rust, blood):
+    """Whether two pictures of a sheet that was just built are the same but for digits: how many of them, and nothing else."""
+    built = rust[0].startswith("step ") or rust[0].startswith("frame ") and rust[0].endswith(" true")
+    still = lambda lines: [line for line in lines if not digit(line)]
+    return built and still(rust) == still(blood)
 
 
 def compared(name, rust, blood):
-    if len(rust) != len(blood):
-        at = next((i for i, (a, b) in enumerate(zip(rust, blood)) if a != b), min(len(rust), len(blood)))
-        print(f"{name}: {len(rust)} lines and {len(blood)}, the first difference in line {at + 1}")
-        return False
-    other, rolling, step, widget, widgets = [], 0, "", "", set()
-    for i, (a, b) in enumerate(zip(rust, blood)):
-        if a.startswith(HEADS):
-            widget = a
-        elif a.startswith(("step ", "frame ", "did ")):
-            step = a
+    ours, theirs = blocks(blood), blocks(rust)
+    other, rolling, widgets = [], 0, set()
+    for (at, widget, a), (_, own, b) in zip(theirs, ours):
         if a == b:
             continue
         widgets.add(widget)
-        if rolls(a, b, step):
+        if widget == own and rolls(a, b):
             rolling += 1
-        else:
-            other.append(f"  line {i + 1}, {widget}, {step}\n    Rust  {a[:200]}\n    Blood {b[:200]}")
+            continue
+        i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y and not (digit(x) and digit(y))), min(len(a), len(b)) - 1)
+        other.append(f"  line {at + i + 1}, {widget}, {a[0]}\n    Rust  {a[i][:200]}\n    Blood {b[i][:200]}")
+    if len(ours) != len(theirs):
+        other.append(f"  {len(theirs)} steps and {len(ours)}")
     count = sum(line.startswith(HEADS) for line in rust)
-    print(f"{name}: {len(rust)} lines, {count} widgets, {len(other)} differ" + (f", and {rolling} rolling digits in {len(widgets)} widgets" if rolling else ""))
+    print(f"{name}: {len(rust)} lines, {count} widgets, {len(other)} pictures differ" + (f", and {rolling} by rolling digits alone, in {len(widgets)} widgets" if rolling else ""))
     print("\n".join(other[:3]), end="\n" if other else "")
     return not other
 

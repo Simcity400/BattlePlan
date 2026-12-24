@@ -45,3 +45,6 @@ test "a followed row outside the first few comes with its heading" {
     assert listed_rows(rows, .Some(2), .Some(value.RowKey.of("k4"))) == [0, 1, 3, 4]
     assert listed_rows(rows, .Some(2), .Some(value.RowKey.of("k1"))) == [0, 1] && listed_rows(rows, .None, .None) == [0, 1, 2, 3, 4]
 }
+test "a foot says by what the rows are ranked" {
+    assert widget.core.phrases_text([top_by(10, "Losses")]) == "Top 10 By Losses" && widget.core.phrases_text([ranked_by(true, "Losses")]).contains("Losses")
+}

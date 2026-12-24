@@ -371,8 +371,8 @@ priv fn obey(mut s: Shown, meant: widget.core.Meant, mut done: Vec<str>, f: draw
     match meant {
         .Nothing | .Used => {}
         .Control(control) => match control {
-            .Back => if !(s.drilling.back(s.held.drillable())) { let is_left = s.held.leave(); choose(mut s, is_left) }
-            .Crumb(depth) => if !s.drilling.steps.is_empty() { let _ = s.drilling.back_to(s.held.drillable(), depth.to_u64()) }
+            .Back => if !s.drilling.steps.is_empty() { let _ = s.drilling.back(s.held.drillable()) } else { let is_left = s.held.leave(); choose(mut s, is_left) }
+            .Crumb(depth) => if !s.drilling.steps.is_empty() { let _ = s.drilling.back_to(s.held.drillable(), depth.to_u64()) } else if back_of(s) is .Some(own) { if own.path.len() > depth.to_u64() { let is_left = s.held.leave(); choose(mut s, is_left) } }
             _ => done.push(control_text(control))
         }
         .IconMenu(_) => done.push("icon")
@@ -421,6 +421,7 @@ priv fn act(mut s: Shown, mut g: Given, mut out: str, mut is_looked: bool, cx: w
         }
     }
     out.push("did $what ${std.text.join(done, ";")}\n")
+    s.given.frame.back = back_of(s)
     // What a click does is known only once the pointer was looked at.
     if what < 6 || is_looked { out.push(" tip ${tip_text(card_of(mut s, cx))}\n") }
     if what < 6 { is_looked = true }
