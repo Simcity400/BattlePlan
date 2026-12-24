@@ -34,6 +34,14 @@ void core_timed(const Call *call, u32 family) {
     add(&timed->clock, clock < ours ? clock : ours);
 }
 
+f64 core_tick_ns(void) {
+    LARGE_INTEGER second;
+    Clock now = clock_now();
+    QueryPerformanceFrequency(&second);
+    if (!begin.counter || now.counter - begin.counter < (u64)second.QuadPart / 100 || now.ticks <= begin.ticks) return 0;
+    return (f64)(now.counter - begin.counter) / (f64)second.QuadPart * 1e9 / (f64)(now.ticks - begin.ticks);
+}
+
 typedef struct Times { u64 waited, sampled, ours, net, original; } Times;
 u32 core_times(u32 family, Times *out) {
     f64 ours = 0, clock = 0, original = 0;
@@ -49,11 +57,8 @@ u32 core_times(u32 family, Times *out) {
         clock += (f64)atomic_load(&timed->clock) * each;
         original += (f64)atomic_load(&timed->original) * each;
     }
-    LARGE_INTEGER second;
-    Clock now = clock_now();
-    QueryPerformanceFrequency(&second);
-    if (!begin.counter || now.counter - begin.counter < (u64)second.QuadPart / 100 || now.ticks <= begin.ticks) return 0;
-    f64 tick = (f64)(now.counter - begin.counter) / (f64)second.QuadPart * 1e9 / (f64)(now.ticks - begin.ticks);
+    f64 tick = core_tick_ns();
+    if (tick == 0) return 0;
     out->ours = (u64)(ours * tick);
     out->net = (u64)((ours - clock) * tick);
     out->original = (u64)(original * tick);

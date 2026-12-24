@@ -1,0 +1,74 @@
+namespace parity_k2
+
+fn verification_text(found: record.identity.Verification) -> str {
+    match found {
+        .Unchecked => "unchecked"
+        .Verified { memory, .. } => "verified ${list(memory.dlc)} ${list(memory.mods)}"
+        .Unverified { reason, memory, .. } => "unverified $reason [${list(memory.dlc)}] [${list(memory.mods)}]"
+        .Partial { reason, memory, loaded, .. } => "partial $reason [${list(memory.dlc)}] [${list(memory.mods)}]${both(loaded.unproven)}${both(loaded.absent)}${both(loaded.order)}"
+    }
+}
+priv fn list(ids: Vec<str>) -> str { std.text.join(ids, ",") }
+priv fn both(roster: record.identity.Roster) -> str { " ${list(roster.dlc)} / ${list(roster.mods)};" }
+
+priv fn texts(case: [u8], mut cursor: Cursor) -> Vec<Vec<u8>> {
+    let count = cursor.word(case)
+    [cursor.bytes(case) for _ in 0..count]
+}
+priv fn names(case: [u8], mut cursor: Cursor) -> Vec<str> {
+    let count = cursor.word(case)
+    [cursor.text(case) for _ in 0..count]
+}
+priv fn rows(case: [u8], mut cursor: Cursor) -> Vec<engine.deploy.ContentRow> {
+    let count = cursor.word(case)
+    let rows: Vec<engine.deploy.ContentRow> = []
+    for _ in 0..count {
+        let name = cursor.bytes(case)
+        let descriptor = cursor.bytes(case)
+        rows.push(engine.deploy.ContentRow { name: move name, descriptor: move descriptor, reported_active: cursor.word(case) != 0 })
+    }
+    rows
+}
+priv fn ended(kind: u32, count: u64) -> engine.memory.Outcome { if kind == 0 { .Rows(count) } else if kind == 1 { .Partial { rows: count, unread: 3 } } else { .Unavailable("bad pointer") } }
+
+/// What made-up games have mounted, held against what a recorder expects. `roster.rs` makes them.
+fn rosters(case: [u8]) -> str needs { std.sys.Fs } {
+    let cursor = Cursor { at: 0 }
+    let text = ""
+    let seeds = cursor.word(case)
+    for seed in 0..seeds {
+        let is_read = cursor.word(case) != 0
+        let has_hour = cursor.word(case) != 0
+        let number = cursor.word(case).to_i32()
+        let filters = texts(case, mut cursor)
+        let requested = texts(case, mut cursor)
+        let mounted = texts(case, mut cursor)
+        let dlcs = rows(case, mut cursor)
+        let mods = rows(case, mut cursor)
+        let ends: [engine.memory.Outcome; 5] = [ended(cursor.word(case), filters.len()), ended(cursor.word(case), requested.len()), ended(cursor.word(case), dlcs.len()), ended(cursor.word(case), mods.len()), ended(cursor.word(case), mounted.len())]
+        let found = engine.deploy.Deployment { dlc_filter_strings: move filters, requested_mods: move requested, dlcs: move dlcs, mods: move mods, dlc_filter_strings_outcome: ends[0].clone(), requested_mods_outcome: ends[1].clone(), dlcs_outcome: ends[2].clone(), mods_outcome: ends[3].clone() }
+        let sampled = collector.workers.content.Roster.of(move found, move mounted, ends[4].clone(), if has_hour { .Some(number) } else { .None })
+        let roster = if is_read { move sampled } else { collector.workers.content.Roster.unread() }
+        let dlc = names(case, mut cursor)
+        let launcher = record.identity.Roster { dlc: move dlc, mods: names(case, mut cursor) }
+        let mounts = names(case, mut cursor)
+        let files = names(case, mut cursor)
+        let layers: Vec<Option<collector.workers.content.MountLayer>> = []
+        let count = cursor.word(case)
+        for _ in 0..count {
+            let kind = cursor.word(case)
+            let id = cursor.text(case)
+            layers.push(if kind == 0 { .None } else if kind == 1 { .Some(.Dlc(id)) } else { .Some(.Mod(id)) })
+        }
+        let notes: Vec<collector.workers.content.OrderNote> = []
+        let odd = cursor.word(case)
+        for _ in 0..odd {
+            let why = cursor.text(case)
+            notes.push(collector.workers.content.OrderNote { text: move why, whole: cursor.word(case) != 0 })
+        }
+        let expected = collector.workers.content.Expected { mounts: move mounts, layers: move layers, mod_descriptors: move files, notes: move notes }
+        let verification = collector.workers.content.verify(roster, launcher, expected)
+        text.push("$seed ${verification_text(verification)} ${collector.workers.content.diagnostics(roster, 7, expected.mounts, verification)}\n")
+    }
+    text
+}

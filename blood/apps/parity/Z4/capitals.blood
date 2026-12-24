@@ -1,23 +1,41 @@
-/// The capitals in a recording of today's app, to hold them against those that the small recording read from the same paused
-/// save (`game.py`).
+/// What a recording of today's app holds of an hour, to hold it against what ours read at the same moment: the capitals
+/// (`game.py`, from the same paused save) and who plays (`players-traced`, from the memory of the same game).
 namespace parity_z4
 
-/// The column's number in its table (replay-data: `3 => (capital): I32`).
-priv const CAPITAL: u64 = 3
-
-/// One line for each country at `hour`: its number and its capital state.
-priv fn capitals(path: str, hour: i32) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
-    let text: str = ""
+/// The rows of some tables at `hour`.
+priv fn read_hour(path: str, hour: i32, tables: [record.tables.Table]) -> Vec<Result<record.hour.TableRows, record.hour.TableRefused>> needs { record.file.Reading, std.tasks.Tasks } fails { Problem } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Problem { why: refused.text() } }
     defer recording.close()
     let .Some(at) = recording.runs.find_index({ run => run.directory.holds(hour) }) else { fail Problem { why: "no run holds hour $hour" } }
-    let .Some(run) = recording.runs.get_view(at) else { fail Problem { why: "no run holds hour $hour" } }
-    let read = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.Politics], hour)
-    match read[0] {
-        .Ok(rows) => for row in rows.rows { text.push("${rows.keys[row.to_u64()].low} ${rows.columns[CAPITAL].numbers[row.to_u64()]}\n") }
+    record.hour.rows(recording, record.hour.Kept.nothing(), recording.runs[at], tables, hour)
+}
+
+priv fn typed<T: record.rows.Row>(read: Result<record.hour.TableRows, record.hour.TableRefused>, hour: i32) -> Vec<T> fails { Problem } {
+    match read {
+        .Ok(table) => {
+            let rows: Vec<T> = []
+            for place in table.rows { rows.push(table.typed<T>(place.to_u64()) catch { refused => fail Problem { why: refused.why.clone() } }) }
+            rows
+        }
         .Err(refused) => fail Problem { why: refused.told_at(hour) }
     }
+}
+
+/// One line for each country at `hour`: its number and its capital state.
+priv fn capitals(path: str, hour: i32) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let read = read_hour(path, hour, [.Politics])?
+    let text = ""
+    for row in typed<record.tables.domains.politics.PoliticsRow>(read[0], hour)? { text.push("${row.country} ${row.capital}\n") }
     std.sys.Stdio.write_out(text)?
+}
+
+/// Who plays at `hour`, in the words of `told`.
+priv fn recorded_players(path: str, hour: i32) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let read = read_hour(path, hour, [.LocalPlayer, .HumanControllers])?
+    let local = typed<record.tables.domains.presentation.LocalPlayerRow>(read[0], hour)?
+    if local.len() != 1 { fail Problem { why: "the recording doesn't say who plays here" } }
+    let people = [row.country for row in typed<record.tables.domains.world.HumanControllerRow>(read[1], hour)? if row.count > 0]
+    std.sys.Stdio.write_out("${told(local[0].country, local[0].observer_country, people)}\n")?
 }

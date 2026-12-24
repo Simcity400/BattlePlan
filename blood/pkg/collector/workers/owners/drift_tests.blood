@@ -1,0 +1,50 @@
+namespace collector.workers.owners
+
+@derive(Eq)
+priv struct Slot { index: u32, banked: i64, progress: i64 }
+
+priv fn words(numbers: [i64]) -> engine.memory.Image {
+    let bytes = std.bytes.Bytes.new()
+    for number in numbers { bytes.push_u64_le(number.to_u64()) }
+    engine.memory.Image.at(0x1000, bytes.into_vec())
+}
+
+test "fields that run on are read where they lie, and nothing else of their rows is" {
+    let drift: Drift<Slot> = Drift.new()
+    // The second slot is empty, so it has no technology.
+    drift.hold(7, [0x100, 0x200], [0x1000, 0x1010, 0x1008, 0], [Slot { index: 0, banked: 1, progress: 2 }, Slot { index: 1, banked: 3, progress: 0 }])
+    drift.hold(8, [0x300], [], [])
+    assert drift.has(7) && !drift.has(8) && drift.holds(8) && !drift.holds(9)
+    for hour in 0i64..3 {
+        provide { engine.memory.Memory.Recorded(words([10 + hour, 20 + hour, -30 - hour])) } {
+            assert drift.read(7, [0x100, 0x200], { mut row, place, number => if place == 0 { row.banked = number } else { row.progress = number } })?
+            assert drift.rows(7) == [Slot { index: 0, banked: 10 + hour, progress: -30 - hour }, Slot { index: 1, banked: 20 + hour, progress: 0 }]
+            assert drift.read(8, [0x300], { mut _row, _place, _number => () })? && drift.rows(8).is_empty() && drift.rows(9).is_empty()
+            // Another status, a country that nobody held.
+            assert !drift.read(7, [0x100, 0x208], { mut _row, _place, _number => () })? && !drift.read(9, [], { mut _row, _place, _number => () })?
+        }
+    }
+}
+
+test "an owner of whom a field can't be read is read whole the next time, and one that is gone is dropped" {
+    let drift: Drift<Slot> = Drift.new()
+    drift.hold(7, [1], [0x1000, 0x5000], [Slot { index: 0, banked: 0, progress: 0 }, Slot { index: 1, banked: 0, progress: 0 }])
+    provide { engine.memory.Memory.Recorded(words([10])) } { assert (try drift.read(7, [1], { mut row, _place, number => row.banked = number })).is_err() }
+    assert !drift.holds(7)
+    for owner in [9u32, 7, 8] { drift.hold(owner, [1], [0x1000], [Slot { index: owner, banked: 0, progress: 0 }]) }
+    assert drift.rows(7)[0].index == 7 && drift.rows(8)[0].index == 8 && drift.rows(9)[0].index == 9
+    let prints = Prints.new()
+    let selection = Selection.hooked(0, false)
+    selection.scan(mut prints, 6, .Some(1))
+    drift.keep_only(selection)
+    assert drift.has(7)
+    selection.finish(mut prints, true)
+    drift.keep_only(selection)
+    assert !drift.holds(7)
+    drift.hold(7, [1], [], [])
+    drift.drop(7)
+    assert !drift.holds(7)
+    drift.hold(7, [1], [], [])
+    drift.forget()
+    assert !drift.holds(7)
+}

@@ -2,9 +2,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include <wctype.h>
 
-typedef struct State { LONG magic, process, hour, paused, speed, crashes_in, session, save, leaves; } State;
+enum { NOBODY, SOMEBODY = 23 };
+typedef struct State { LONG magic, process, hour, paused, speed, crashes_in, session, save, leaves, player, by_people; } State;
 static State *state;
+static wchar_t typed[32];
+static size_t letters;
+static int console, deaf, stubborn;
 __asm__(".text\n.globl standin_sites\n.ascii \"Z4STANDINSITES!!\"\nstandin_sites:\n.fill 1024,1,0x90\n");
 
 static void crash(void) {
@@ -25,6 +30,18 @@ static void crash(void) {
 
 static LRESULT CALLBACK heard(HWND window, UINT message, WPARAM what, LPARAM more) {
     static ULONGLONG crashes_at;
+    if (message == WM_CHAR && console && iswalpha((wint_t)what) && letters + 1 < ARRAYSIZE(typed)) typed[letters++] = (wchar_t)what;
+    if (message == WM_KEYDOWN && what == VK_OEM_3) {
+        if (deaf) deaf--; else console = !console;
+        letters = 0;
+        return 0;
+    }
+    if (message == WM_KEYDOWN && console) {
+        typed[letters] = 0;
+        if (what == VK_RETURN && !wcscmp(typed, L"observe") && !stubborn) state->player = NOBODY;
+        if (what == VK_RETURN) letters = 0;
+        return 0;
+    }
     if (message == WM_KEYDOWN) {
         if (what == VK_SPACE) state->paused = !state->paused;
         if (what == VK_ADD && state->speed < 4) state->speed++;
@@ -32,7 +49,7 @@ static LRESULT CALLBACK heard(HWND window, UINT message, WPARAM what, LPARAM mor
         return 0;
     }
     if (message == WM_TIMER) {
-        if (!state->paused && state->hour) state->hour++;
+        if (!state->paused && state->hour) { state->hour++; state->by_people += state->player != NOBODY; }
         if (state->crashes_in && !crashes_at) crashes_at = GetTickCount64() + (ULONGLONG)state->crashes_in;
         if (crashes_at && GetTickCount64() >= crashes_at) crash();
         if (state->leaves) PostQuitMessage(0);
@@ -44,7 +61,11 @@ static LRESULT CALLBACK heard(HWND window, UINT message, WPARAM what, LPARAM mor
 static int pretend(HINSTANCE self) {
     HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, L"Local\\z4_standin");
     if (!map || !(state = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 4096))) return 3;
-    *state = (State){0x5A34, (LONG)GetCurrentProcessId(), 61000000, 1, 2, 0, 1, 1, 0};
+    *state = (State){0x5A34, (LONG)GetCurrentProcessId(), 61000000, 1, 2, 0, 1, 1, 0, SOMEBODY, 0};
+    static wchar_t fault[64];
+    GetEnvironmentVariableW(L"STANDIN_FAULT", fault, ARRAYSIZE(fault));
+    deaf = !wcscmp(fault, L"deaf");
+    stubborn = !wcscmp(fault, L"stubborn");
     WNDCLASSW kind = {.lpfnWndProc = heard, .hInstance = self, .lpszClassName = L"z4_standin"};
     RegisterClassW(&kind);
     HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, kind.lpszClassName, L"A stand-in of BattlePlan's tests, not the game", WS_OVERLAPPEDWINDOW, -4000, -4000, 700, 520, NULL, NULL, self, NULL);

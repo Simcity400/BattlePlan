@@ -36,7 +36,7 @@ priv fn tell(case: Vec<u8>) -> str fails { Failure } {
     }
 }
 
-priv fn told_as<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor) -> str fails { Failure } {
+priv fn told_as<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(table: record.tables.Table, case: [u8], mut cursor: Cursor) -> str fails { Failure } {
     let way = cursor.word(case)
     let pool: Vec<R> = []
     for _ in 0..cursor.word(case) {
@@ -71,8 +71,8 @@ priv fn Hours.at(mut hours: Hours, table: record.tables.Table, branch: u64, hour
     hours.stretch.at(table, hour)
 }
 
-priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor, way: u32, pool: [R], hours: u32, mut out: str) fails { Failure } {
-    let plain: collector.projection.Held<R> = collector.projection.Held.new()
+priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(table: record.tables.Table, case: [u8], mut cursor: Cursor, way: u32, pool: [R], hours: u32, mut out: str) fails { Failure } {
+    let plain: collector.projection.Rows<R> = collector.projection.Rows.new()
     let noted: collector.projection.Held<Vec<u32>> = collector.projection.Held.new()
     let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None }
     let last = record.rows.Row.columns<R>().len() - 1
@@ -99,7 +99,7 @@ priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone>(table: record.table
             told = if way == PLAIN { plain.missed(table, at, false, REFUSED) } else { noted.missed(table, at, false, REFUSED) }
         } else if what != NOT_READ {
             told = match way {
-                PLAIN => plain.tell(at, outcome, source, { one => without(one.row, 0) })
+                PLAIN => plain.tell(at, outcome, [without(one.row, 0) for one in source])
                 NOTED => noted.tell_noted(at, outcome, source, { one, mut lists =>
                     if one.is_known { for column in columns_of(one.row) { lists.text(column) } }
                     (record.rows.Row.key(one.row), if one.is_known { .Some([]) } else { .None })

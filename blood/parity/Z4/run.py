@@ -64,7 +64,7 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     times blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
     still-late still-late-list still-woken still-classes still-queued still-asleep still-late-out still-late-then-busy
-    still-late-then-busy-out still-late-then-inside still-closing still-hurried still-full still-limited still-reading still-reading-limited still-gate""".split()
+    still-late-then-busy-out still-late-then-inside still-closing still-hurried still-dozing still-full still-limited still-reading still-reading-limited still-gate""".split()
 FILLS_THE_PROCESSOR = ("still-full", "still-limited", "still-reading", "still-reading-limited", "still-gate")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 AT_HELD = 17
@@ -146,8 +146,9 @@ def stage(flavour, to):
         edit(app / "package.blood", ('"native/walk.c",', '"native/walk.c", "native/rehearsal.c",'), ('"-std=c17",', '"-std=c17", "-DREHEARSAL",'), ('"hooks_*"]', '"hooks_*", "blood_cdylib_die"]'))
         edit(core / "package.blood", ('"slots_*",', '"slots_*", "blood_cdylib_die",'))
     if flavour == "game":
-        for folder in ("world", "politics", "capture", "observe"):
+        for folder in ("world", "politics", "capture", "workers/commands", "observe"):
             shutil.rmtree(core / folder)
+        (core / "workers" / "balance" / "hooks.def").unlink()
         for folder in ("testgame", "capture"):
             shutil.copytree(HERE / "dll" / folder, core / folder)
         for name in ("places.blood", "hooks.def"):
@@ -417,6 +418,10 @@ def remembered(program):
         hour = re.match(r"hour (\d+), campaign (\S+),", ours.stderr)
         theirs = hour and subprocess.run([str(program), "capitals", str(made), hour[1]], capture_output=True, text=True, env=environment(), timeout=1800)
         same = bool(theirs) and theirs.returncode == 0 and ", from an earlier one 0, refused 0" in ours.stderr and len(theirs.stdout.splitlines()) > 50 and sorted(ours.stdout.splitlines()) == sorted(theirs.stdout.splitlines())
+        if hour:
+            asked = [subprocess.run([str(program), *words], capture_output=True, text=True, env=environment(), timeout=1800) for words in (["players-traced", os.environ["HOI4_EXE"], str(trace)], ["players-recorded", str(made), hour[1]])]
+            plays, recorded = (one.stdout.strip() for one in asked)
+            ok &= says(all(one.returncode == 0 for one in asked) and plays == recorded != "" and f"hour {hour[1]}," in asked[0].stderr and ", from an earlier one 0, refused 0" in asked[0].stderr, f"{trace.parent.name}: who plays, in the memory of a real game and as today's app recorded it: {plays}; {asked[0].stderr.strip()}; {recorded if recorded != plays else 'the same'} {asked[1].stderr.strip()}")
         ok &= says(same, f"{trace.parent.name}: the capitals of {len(ours.stdout.splitlines())} countries in the memory of a real game are those that today's app recorded; {ours.stderr.strip()}")
     return ok
 
