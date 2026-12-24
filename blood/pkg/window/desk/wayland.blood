@@ -19,15 +19,18 @@ pub struct Seats {
     priv display: u64
     /// Where scrolling goes.
     priv ear: u64
-    /// Everything we made, the newest last.
-    priv objects: Vec<u64>
+    /// Everything we made and still have, the newest last.
+    priv objects: Vec<Made>
+    /// One for each seat that has a pointer now.
     priv pointers: Vec<Pointer>
-    /// Tables of functions that the library keeps looking at.
-    priv tables: Vec<u64>
     /// The seat of the last press and the press's number.
     priv pressed: Option<(u64, u64)>
     priv wish: Wish
 }
+
+/// An object of the library's, and the table of functions that it looks at while it has the object, or 0.
+@derive(Copy)
+pub struct Made { priv at: u64, priv table: u64 }
 
 @derive(Copy)
 pub struct Pointer {
@@ -56,13 +59,17 @@ const VERTICAL: u32 = 0
 /// it no longer counts notches.
 const WITH_FRAMES: u32 = 5
 const NEWEST: u32 = 7
+/// `wl_pointer.release` came with this version. Before it a pointer ends without a word to the compositor.
+const WITH_RELEASE: u32 = 3
+/// `WL_MARSHAL_FLAG_DESTROY`: the object ends with the request.
+const LAST: u32 = 1
 
 /// Starts to listen. The number that finds the listener again, or 0 when there is no Wayland.
 priv fn listen_to_seats(handle: window.sdl.Window, ear: u64) -> u64 needs { window.System } {
     let display = window.sdl.Sdl.address(window.sdl.Sdl.window_properties(handle), c"SDL.window.wayland.display", 0)
     let library = window.sdl.Sdl.load_library(c"libwayland-client.so.0")
     if display == 0 || library == 0 { return 0 }
-    let seats = Seats { library, display, ear, objects: [], pointers: [], tables: [], pressed: .None, wish: .Listen }
+    let seats = Seats { library, display, ear, objects: [], pointers: [], pressed: .None, wish: .Listen }
     let number = match std.hot.try_box_new_shared(move seats) { .Ok(number) => number, .Err(_) => 0 }
     let _ = window.sdl.Sdl.run_on_main_thread(window.Callbacks.on_wayland(), number, true)
     number
@@ -84,8 +91,7 @@ priv fn leave_seats(number: u64) needs { window.System } {
     if number == 0 { return }
     std.hot.with_box_mut(number) { mut seats: Seats => { seats.wish = .End } }
     let _ = window.sdl.Sdl.run_on_main_thread(window.Callbacks.on_wayland(), number, true)
-    let seats: Seats = std.hot.box_into_inner(number)
-    for table in seats.tables { window.sdl.Sdl.free(table) }
+    let _: Seats = std.hot.box_into_inner(number)
 }
 
 @c_fn("window_on_wayland")
@@ -106,7 +112,10 @@ pub fn grant(number: u64) {
                 }
             }
             .End => {
-                while (try seats.objects.pop()).ok() is .Some(object) { Wayland.destroy(find(seats.library, c"wl_proxy_destroy"), object) }
+                while (try seats.objects.pop()).ok() is .Some(made) {
+                    Wayland.destroy(find(seats.library, c"wl_proxy_destroy"), made.at)
+                    window.sdl.Sdl.free(made.table)
+                }
             }
         }
         let _ = Wayland.flush(find(seats.library, c"wl_display_flush"), seats.display)
@@ -118,7 +127,7 @@ pub fn grant(number: u64) {
 priv fn Seats.made(mut seats: Seats, from: u64, request: u32, interface: std.ffi.CStr, version: u32, given: Vec<u64>) -> u64 needs { window.sdl.Sdl, Wayland } {
     let arguments = given.clone()
     let object = Wayland.ask(find(seats.library, c"wl_proxy_marshal_array_flags"), from, request, find(seats.library, interface), version, 0, mut arguments)
-    if object != 0 { seats.objects.push(object) }
+    if object != 0 { seats.objects.push(Made { at: object, table: 0 }) }
     object
 }
 
@@ -126,7 +135,7 @@ priv fn Seats.hear(mut seats: Seats, object: u64, functions: Vec<u64>, number: u
     if object == 0 { return }
     let .Some(table) = window.sdl.Sdl.allocate(functions.len() * 8) else { return }
     window.sdl.Sdl.copy_addresses(table.raw(), functions, functions.len() * 8)
-    seats.tables.push(table.raw())
+    for one in mut seats.objects { if one.at == object { one.table = table.raw() } }
     let _ = Wayland.listen(find(seats.library, c"wl_proxy_add_listener"), object, table.raw(), number)
 }
 
@@ -144,24 +153,47 @@ pub fn wayland_global(number: u64, registry: u64, name: u32, interface: u64, off
     } }
 }
 
-/// The seat has a pointer now, or no longer. One that comes again gets another listener; the old one stays silent.
+/// Listens to the pointer that the seat has now.
+priv fn Seats.follow(mut seats: Seats, seat: u64, number: u64) needs { window.System, Wayland } {
+    // `wl_seat.get_pointer`.
+    let version = Wayland.version(find(seats.library, c"wl_proxy_get_version"), seat)
+    let pointer = seats.made(seat, 0, c"wl_pointer_interface", version, [0])
+    seats.pointers.push(Pointer { at: pointer, seat, over: 0, scroll: window.input.Scroll {} })
+    // Enter, leave, motion, button, axis, frame, source, stop, discrete.
+    seats.hear(pointer, [
+        window.Callbacks.wayland_enter().raw(), window.Callbacks.wayland_leave().raw(), window.Callbacks.wayland_nothing().raw()
+        window.Callbacks.wayland_button().raw()
+        if version < WITH_FRAMES { window.Callbacks.wayland_axis_alone().raw() } else { window.Callbacks.wayland_axis().raw() }
+        window.Callbacks.wayland_frame().raw(), window.Callbacks.wayland_axis_more().raw(), window.Callbacks.wayland_axis_more().raw()
+        window.Callbacks.wayland_axis_discrete().raw()
+    ], number)
+}
+
+/// The seat has no pointer any more.
+priv fn Seats.forget(mut seats: Seats, at: u64) needs { window.sdl.Sdl, Wayland } {
+    let gone = seats.pointers[at].at
+    let _ = (try seats.pointers.remove(at)).ok()
+    let version = Wayland.version(find(seats.library, c"wl_proxy_get_version"), gone)
+    if version >= WITH_RELEASE {
+        let nothing: [u64; 1] = [0]
+        let _ = Wayland.ask(find(seats.library, c"wl_proxy_marshal_array_flags"), gone, 1, 0, version, LAST, mut nothing)
+    } else {
+        Wayland.destroy(find(seats.library, c"wl_proxy_destroy"), gone)
+    }
+    for one in seats.objects { if one.at == gone { window.sdl.Sdl.free(one.table) } }
+    seats.objects.retain { one => one.at != gone }
+}
+
+/// What the seat has now. It says so again whenever anything of it comes or goes, a keyboard too, so a pointer that is there
+/// already gets no second listener: each would tell of the same scrolling.
 @c_fn("window_wayland_seat")
 pub fn wayland_seat(number: u64, seat: u64, has: u32) {
-    if has & HAS_POINTER == 0 { return }
     provide { window.System, std.Unsafe } { provide { Wayland } {
         let seats: Seats = std.hot.box_take(number)
-        // `wl_seat.get_pointer`.
-        let version = Wayland.version(find(seats.library, c"wl_proxy_get_version"), seat)
-        let pointer = seats.made(seat, 0, c"wl_pointer_interface", version, [0])
-        seats.pointers.push(Pointer { at: pointer, seat, over: 0, scroll: window.input.Scroll {} })
-        // Enter, leave, motion, button, axis, frame, source, stop, discrete.
-        seats.hear(pointer, [
-            window.Callbacks.wayland_enter().raw(), window.Callbacks.wayland_leave().raw(), window.Callbacks.wayland_nothing().raw()
-            window.Callbacks.wayland_button().raw()
-            if version < WITH_FRAMES { window.Callbacks.wayland_axis_alone().raw() } else { window.Callbacks.wayland_axis().raw() }
-            window.Callbacks.wayland_frame().raw(), window.Callbacks.wayland_axis_more().raw(), window.Callbacks.wayland_axis_more().raw()
-            window.Callbacks.wayland_axis_discrete().raw()
-        ], number)
+        let known: Option<u64> = .None
+        for i in 0..seats.pointers.len() { if seats.pointers[i].seat == seat { known = .Some(i) } }
+        let there = has & HAS_POINTER != 0
+        if known is .Some(at) { if !there { seats.forget(at) } } else if there { seats.follow(seat, number) }
         std.hot.box_put(number, move seats)
     } }
 }

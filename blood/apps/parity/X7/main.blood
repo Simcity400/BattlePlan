@@ -456,6 +456,10 @@ priv fn event_text(event: window.input.Event) -> Option<str> {
             "button $name pressed=$pressed ${at.x} ${at.y} ${mods_text(mods)}"
         }
         .Wheel { by, unit, mods } => "wheel ${if unit is .Lines { "Line" } else { "Point" }} ${by.x} ${by.y} ${mods_text(mods)}"
+        .Finger { finger, touch, at } => {
+            let what = match touch { .Down => "Start", .Moved => "Move", .Up => "End", .Lost => "Cancel" }
+            "finger $finger $what ${at.x} ${at.y}"
+        }
         .Key { key: .Menu, pressed, .. } => "menu pressed=$pressed"
         .Key { key, physical, pad, pressed, repeat, mods } => {
             let place = if physical is .Some(key) { key.name().to_owned() } else { "none" }

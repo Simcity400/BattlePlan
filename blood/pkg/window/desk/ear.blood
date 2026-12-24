@@ -173,9 +173,10 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                 let editing = std.ffi.Ptr.from_raw<window.sdl.EditingEvent>(event.raw()).read()
                 ear.windows[at].reader.composing(window.sdl.text_at(editing.text), editing.start, editing.length, mut events)
             }
+            // On Windows the mouse is read from the window's own messages (`pointed`).
             window.sdl.MOUSE_MOTION => {
                 let motion = std.ffi.Ptr.from_raw<window.sdl.MotionEvent>(event.raw()).read()
-                if from_pointer(motion.which) {
+                if !(std.os.target() is .Windows) {
                     ear.look_at_keys(at, mut events)
                     if ear.windows[at].held is .Relative {
                         events.push(.Pulled(window.input.Point { x: motion.by_x, y: motion.by_y }))
@@ -188,7 +189,7 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
             }
             window.sdl.MOUSE_DOWN | window.sdl.MOUSE_UP => {
                 let button = std.ffi.Ptr.from_raw<window.sdl.ButtonEvent>(event.raw()).read()
-                if from_pointer(button.which) {
+                if !(std.os.target() is .Windows) {
                     ear.look_at_keys(at, mut events)
                     ear.windows[at].reader.button(button.button, button.down, mut events)
                 }
@@ -196,7 +197,7 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
             window.sdl.MOUSE_WHEEL => {
                 // SDL counts to the right, winit to the left. On Wayland `scrolled` hears of it: SDL makes lines of everything.
                 let wheel = std.ffi.Ptr.from_raw<window.sdl.WheelEvent>(event.raw()).read()
-                if from_pointer(wheel.which) && !wayland() {
+                if !(std.os.target() is .Windows) && !wayland() {
                     ear.look_at_keys(at, mut events)
                     ear.windows[at].reader.wheel(0.0 - wheel.x, wheel.y, .Lines, mut events)
                 }
@@ -209,9 +210,14 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                     window.sdl.FINGER_MOTION => .Moved
                     _ => .Lost
                 }
-                let shape = ear.windows[at].shape
-                let (x, y) = (finger.x * shape.size.width.to_f32(), finger.y * shape.size.height.to_f32())
-                ear.windows[at].reader.touch(finger.finger, touch, x, y, shape.scale, mut events)
+                let (x, y) = ear.place_of(at, finger)
+                ear.windows[at].reader.touch(finger.finger, touch, x, y, ear.windows[at].shape.scale, mut events)
+            }
+            window.sdl.PEN_DOWN | window.sdl.PEN_UP | window.sdl.PEN_MOTION => {
+                // SDL numbers fingers from 1.
+                let pen = std.ffi.Ptr.from_raw<window.sdl.PenEvent>(event.raw()).read()
+                let touch: window.input.Touch = match kind { window.sdl.PEN_DOWN => .Down, window.sdl.PEN_UP => .Up, _ => .Moved }
+                if std.os.target() is .Windows { ear.windows[at].reader.touch(0, touch, pen.x, pen.y, ear.windows[at].shape.scale, mut events) }
             }
             window.sdl.DROP_FILE => {
                 let drop = std.ffi.Ptr.from_raw<window.sdl.DropEvent>(event.raw()).read()
@@ -241,11 +247,15 @@ priv fn Ear.tell_readers(ear: Ear, at: u64, focused: bool) needs { window.access
     if !(std.os.target() is .Windows) && ear.windows[at].reader_at != 0 { window.access.Kit.focus_linux(ear.windows[at].reader_at, focused) }
 }
 
-/// The mouse's own number for a pen that acts as one.
-const PEN: u32 = 0xffff_fffe
-
-/// On Windows the mouse is read from the window's messages (`pointed`); a pen comes only through SDL.
-priv fn from_pointer(which: u32) -> bool { !(std.os.target() is .Windows) || which == PEN }
+/// Where a finger is, in pixels. SDL says how far it is on the way to the window's last pixel, on Windows to the last hundredth
+/// of one, and on Wayland, once the finger moves, to the edge behind it.
+priv fn Ear.place_of(ear: Ear, at: u64, finger: window.sdl.FingerEvent) -> (f32, f32) needs { window.sdl.Sdl } {
+    let short: f32 = if std.os.target() is .Windows { 0.01 }
+        else if finger.kind == window.sdl.FINGER_MOTION && wayland() { 0.0 }
+        else { window.sdl.Sdl.density(ear.windows[at].handle) }
+    let size = ear.windows[at].shape.size
+    (finger.x * (size.width.to_f32() - short), finger.y * (size.height.to_f32() - short))
+}
 
 /// Where the pointer really is in a window of X11, in pixels. `.None` elsewhere and when it is not inside.
 priv fn Ear.asked_pointer(ear: Ear, at: u64) -> Option<(f32, f32)> needs { window.sdl.Sdl } {

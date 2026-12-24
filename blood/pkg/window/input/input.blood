@@ -17,6 +17,10 @@ pub enum Button { Primary, Secondary, Middle, Back, Forward }
 @derive(Copy, Eq)
 pub enum WheelUnit { Lines, Points }
 
+/// What became of a finger. `Lost`: the system took it away, so whatever it began counts for nothing.
+@derive(Copy, Eq)
+pub enum Touch { Down, Moved, Up, Lost }
+
 @derive(Eq)
 pub enum Event {
     Moved(Point)
@@ -26,6 +30,10 @@ pub enum Event {
     Left
     Button { at: Point, button: Button, pressed: bool, mods: Mods }
     Wheel { by: Point, unit: WheelUnit, mods: Mods }
+    /// A finger on a touch screen, or on Windows a pen, which moves before it is down too. The number is the finger's own while
+    /// it is down, and `at` is where it is, or was last. The first finger is the pointer as well: what the pointer does with it
+    /// comes right after this. The others are only here, so this is what tells a pinch, and that a press which rests is a finger's.
+    Finger { finger: u64, touch: Touch, at: Point }
     /// `physical` is the key at this place of a keyboard with the US layout; `pad` says that it lies in the number block.
     Key { key: Key, physical: Option<Key>, pad: bool, pressed: bool, repeat: bool, mods: Mods }
     Mods(Mods)
@@ -61,15 +69,16 @@ pub struct Reader {
     priv mods: Mods
     priv logo: bool
     priv at: Option<Point>
+    /// The finger that is the pointer, and where each one that is down was last.
     priv finger: Option<u64>
+    priv fingers: Vec<(u64, Point)>
     priv composing: bool
 }
 
-pub fn Reader.new(windows: bool) -> Reader { Reader { windows, mods: Mods {}, logo: false, at: .None, finger: .None, composing: false } }
+pub fn Reader.new(windows: bool) -> Reader { Reader { windows, mods: Mods {}, logo: false, at: .None, finger: .None, fingers: [], composing: false } }
 
 /// Whether the pointer is over the window.
 pub fn Reader.inside(reader: Reader) -> bool { reader.at.is_some() }
-pub fn Reader.held(reader: Reader) -> Mods { reader.mods }
 
 /// The pointer came to these pixels of the window.
 pub fn Reader.moved(mut reader: Reader, x: f32, y: f32, scale: f32, mut out: Vec<Event>) {
@@ -125,11 +134,17 @@ pub fn Reader.scrolled(reader: Reader, scroll: Scroll, mut out: Vec<Event>) {
     }
 }
 
-@derive(Copy, Eq)
-pub enum Touch { Down, Moved, Up, Lost }
-
-/// The first finger is the pointer; more of them count for nothing. The place is in pixels.
+/// The place is in pixels, and counts for nothing when the finger goes: it is told where it was last.
 pub fn Reader.touch(mut reader: Reader, finger: u64, touch: Touch, x: f32, y: f32, scale: f32, mut out: Vec<Event>) {
+    let at = Point { x: x / scale, y: y / scale }
+    let goes = touch is .Up || touch is .Lost
+    for one in mut reader.fingers {
+        if one.0 != finger { continue }
+        if goes { at = one.1 } else { one.1 = at }
+    }
+    if goes { reader.fingers.retain { one => one.0 != finger } }
+    if touch is .Down { reader.fingers.push((finger, at)) }
+    out.push(.Finger { finger, touch, at })
     if reader.finger is .Some(held) && held != finger { return }
     match touch {
         .Down => {

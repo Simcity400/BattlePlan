@@ -111,7 +111,6 @@ pub shareable extern service Win32 {
     fn long(window: u64, index: i32) -> i64 = "GetWindowLongPtrW"
     fn set_long(window: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
     fn set_position(window: u64, after: i64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
-    fn show(window: u64, how: i32) -> i32 = "ShowWindow"
     fn to_front(window: u64) -> i32 = "SetForegroundWindow"
     fn foreground() -> u64 = "GetForegroundWindow"
     fn visible(window: u64) -> i32 = "IsWindowVisible"
@@ -133,7 +132,6 @@ pub shareable extern service Win32 {
 
     fn subclass(window: u64, procedure: std.ffi.CFn<u64>, id: u64, data: u64) -> i32 = "SetWindowSubclass"
     fn next_procedure(window: u64, message: u32, wide: u64, long: i64) -> i64 = "DefSubclassProc"
-    fn end_subclass(window: u64, procedure: std.ffi.CFn<u64>, id: u64) -> i32 = "RemoveWindowSubclass"
 
     fn create_menu() -> u64 = "CreatePopupMenu"
     fn append(menu: u64, flags: u32, id: u64, @ptr text: Option<[u16]>) -> i32 = "AppendMenuW"
@@ -170,7 +168,6 @@ pub shareable extern service Win32 {
     fn delete_object(object: u64) -> i32 = "DeleteObject"
 
     fn set_input_method(window: u64, context: u64, flags: u32) -> i32 = "ImmAssociateContextEx"
-    fn set_frame(window: u64, attribute: u32, mut value: u32, size: u32) -> i32 = "DwmSetWindowAttribute"
     fn registry_number(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, mut value: u32, mut size: u32) -> i32 = "RegGetValueW"
     fn registry_text(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut text: [u16], mut size: u32) -> i32 = "RegGetValueW"
 }

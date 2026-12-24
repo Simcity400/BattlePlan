@@ -60,6 +60,59 @@ test "a key with Alt writes too" {
     }
 }
 
+priv fn finger(number: u64, touch: Touch, x: f32, y: f32) -> Event { .Finger { finger: number, touch, at: Point { x, y } } }
+
+test "every finger is told and the first one is the pointer" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.touch(1, .Down, 200.0, 100.0, 2.0, mut out)
+    let left = Event.Button { at: Point { x: 100.0, y: 50.0 }, button: .Primary, pressed: true, mods: Mods {} }
+    assert out == [finger(1, .Down, 100.0, 50.0), Event.Moved(Point { x: 100.0, y: 50.0 }), left]
+    // Two fingers that go apart: the second one is no pointer.
+    let more: Vec<Event> = []
+    reader.touch(2, .Down, 220.0, 100.0, 2.0, mut more)
+    reader.touch(2, .Moved, 300.0, 100.0, 2.0, mut more)
+    reader.touch(1, .Moved, 100.0, 100.0, 2.0, mut more)
+    assert more == [
+        finger(2, .Down, 110.0, 50.0), finger(2, .Moved, 150.0, 50.0), finger(1, .Moved, 50.0, 50.0)
+        Event.Moved(Point { x: 50.0, y: 50.0 })
+    ]
+    // The pointer goes with the first finger, wherever the system says that it went up.
+    let end: Vec<Event> = []
+    reader.touch(1, .Up, 0.0, 0.0, 2.0, mut end)
+    reader.touch(2, .Lost, 0.0, 0.0, 2.0, mut end)
+    let up = Event.Button { at: Point { x: 50.0, y: 50.0 }, button: .Primary, pressed: false, mods: Mods {} }
+    assert end == [finger(1, .Up, 50.0, 50.0), up, Event.Left, finger(2, .Lost, 150.0, 50.0), Event.Left]
+}
+
+test "a pen moves the pointer before it is down" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.touch(0, .Moved, 5.0, 6.0, 1.0, mut out)
+    assert out == [finger(0, .Moved, 5.0, 6.0), Event.Moved(Point { x: 5.0, y: 6.0 })]
+}
+
+test "an input method's text and the part it changes" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.composing("", -1, -1, mut out)
+    reader.composing("日本", 0, 0, mut out)
+    reader.composing("日本", 1, 1, mut out)
+    reader.composing("日本", 1, 2, mut out)
+    reader.typed("日本", mut out)
+    reader.composing("に", 0, 0, mut out)
+    reader.composing("", 0, 0, mut out)
+    assert out == [
+        Event.Composing { text: "日本", active: .None }, Event.Composing { text: "日本", active: .Some((1, 2)) }
+        Event.Composing { text: "日本", active: .None }, Event.Composing { text: "", active: .None }, Event.Composed("日本")
+        Event.Composing { text: "に", active: .None }, Event.Composing { text: "", active: .None }
+    ]
+    let linux = Reader.new(false)
+    let there: Vec<Event> = []
+    linux.composing("に", 0, 0, mut there)
+    assert there == [Event.Composing { text: "に", active: .Some((0, 0)) }]
+}
+
 test "clipboard commands" {
     let reader = Reader.new(true)
     let out: Vec<Event> = []

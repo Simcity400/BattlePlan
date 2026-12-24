@@ -1,0 +1,16 @@
+namespace window.desk
+
+test "Windows opens the window's menu and no screen saver comes over a full screen" {
+    for full_screen in [false, true] {
+        // Alt with Space, then Alt with A, then Alt alone.
+        assert answers(0xf100, 0x20, full_screen) == .Windows
+        assert answers(0xf100, 0x61, full_screen) == .Sdl
+        assert answers(0xf100, 0, full_screen) == .Sdl
+        // To minimise, restore and close, and to switch the screen off.
+        for command in [0xf020u64, 0xf120, 0xf060, 0xf170] { assert answers(command, 0, full_screen) == .Sdl }
+    }
+    // Windows keeps notes of its own in the lowest four bits.
+    assert answers(0xf102, 0x20, false) == .Windows
+    assert answers(0xf142, 0, true) == .Nobody && answers(0xf140, 0, true) == .Nobody
+    assert answers(0xf140, 0, false) == .Sdl
+}

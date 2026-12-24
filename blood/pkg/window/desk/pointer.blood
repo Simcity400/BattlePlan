@@ -1,5 +1,6 @@
-/// The mouse on Windows, read from the window's own messages. SDL puts its own reading of the pointer between them, held to
-/// the window's edge, so a pointer that leaves would seem to touch the edge first. The rules are winit's.
+/// What the window's own messages on Windows say better than SDL. The mouse: SDL puts its own reading of the pointer between
+/// them, held to the window's edge, so a pointer that leaves would seem to touch the edge first. And what Windows wants done with
+/// a window, of which SDL keeps two things back. The rules are winit's.
 namespace window.desk
 
 const MOUSEMOVE: u32 = 0x200
@@ -12,10 +13,28 @@ const POINTER: u64 = 2
 const ACTIVATE: u32 = 0x6
 const NCACTIVATE: u32 = 0x86
 const KILLFOCUS: u32 = 0x8
+const SYSCOMMAND: u32 = 0x112
 
 /// Where the mouse was last, in pixels, and whether that was inside.
 @derive(Copy, Eq)
 pub struct Mouse { pub inside: bool = false, pub last: Option<(i32, i32)> = .None }
+
+/// Who answers when Windows wants something done with a window.
+@derive(Copy, Eq)
+pub enum Answers { Sdl, Windows, Nobody }
+
+/// `wide` and `long` are those of `WM_SYSCOMMAND`; the lowest four bits of `wide` belong to Windows. Alt with Space opens the
+/// window's own menu, by which it is moved, sized and closed without a mouse; SDL takes that from every program. And the screen
+/// saver does not come over a full screen.
+pub fn answers(wide: u64, long: i64, full_screen: bool) -> Answers {
+    match wide & 0xfff0 {
+        // `SC_KEYMENU` with the key's character; all but Space look for a menu bar, which no window of ours has.
+        0xf100 => if long == 0x20 { .Windows } else { .Sdl }
+        // `SC_SCREENSAVE`.
+        0xf140 => if full_screen { .Nobody } else { .Sdl }
+        _ => .Sdl
+    }
+}
 
 pub fn listen_to_pointer(native: u64, ear: u64) needs { window.System } {
     let _ = window.win32.Win32.subclass(native, window.Callbacks.pointed(), POINTER, ear)
@@ -30,12 +49,27 @@ pub fn pointed(native: u64, message: u32, wide: u64, long: i64, _id: u64, ear: u
                 std.hot.box_put(ear, move held)
             }
         }
+        if message == SYSCOMMAND {
+            match answers(wide, long, fills_the_screen(ear, native)) {
+                .Windows => { return window.win32.Win32.default_procedure(native, message, wide, long) }
+                .Nobody => { return 0 }
+                .Sdl => {}
+            }
+        }
         let leaves = message == KILLFOCUS || ((message == ACTIVATE || message == NCACTIVATE) && wide & 0xffff == 0)
         if leaves { leaving(ear, native, true) }
         let answer = window.win32.Win32.next_procedure(native, message, wide, long)
         if leaves { leaving(ear, native, false) }
         answer
     }
+}
+
+priv fn fills_the_screen(ear: u64, native: u64) -> bool {
+    let .Claimed { value: held } = std.hot.try_box_claim<Ear>(ear) else { return false }
+    let full = false
+    for one in held.windows { if one.native == native { full = one.shape.full_screen } }
+    std.hot.box_put(ear, move held)
+    full
 }
 
 priv fn leaving(ear: u64, native: u64, on: bool) {
