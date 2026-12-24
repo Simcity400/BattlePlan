@@ -108,20 +108,26 @@ pub struct Sample {
 @derive(Copy, Eq)
 priv struct Leaving { clip: u32, age: f32, weight: f32 }
 
-/// How every part of a figure stands. It keeps its memory from pose to pose.
+/// How the parts of a figure stand. Each part is worked out when somebody asks for it: a gun on a back that nobody sees costs nothing. What
+/// was worked out stays for as long as the same movement stands at the same moment.
 pub struct Pose {
+    /// By node what is worked out: where it stands, and its joints.
+    has_world: Vec<bool> = []
+    has_joints: Vec<bool> = []
     /// By node where it stands, seen from the figure.
     worlds: Vec<[[f32; 4]; 4]> = []
     world_faults: Vec<Option<str>> = []
     pose_faults: Vec<Option<str>> = []
-    /// By node where its joints begin in `joints` and `bones`.
+    /// By node where its joints begin in `joints` and `bones`, and behind the last one where they end.
     starts: Vec<u64> = []
     joints: Vec<[[f32; 4]; 4]> = []
     bones: Vec<[[f32; 4]; 4]> = []
-    /// What it was worked out from.
+    /// What the joints were worked out from.
     made_of: Vec<Option<Sample>> = []
     locals: Vec<content.map.mesh.animation.JointPose> = []
     leaving: Vec<content.map.mesh.animation.JointPose> = []
+    /// How many skeletons it has bent so far.
+    bent: u64 = 0
 }
 
 /// Where a node stands, or why nobody can say.
@@ -129,18 +135,15 @@ pub fn Pose.world(pose: Pose, node: u64) -> [[f32; 4]; 4] fails { content.Refuse
     if pose.world_faults[node] is .Some(why) { fail content.Refused { why: why.clone() } }
     pose.worlds[node]
 }
-/// Where the joints of a node end. The last one's do at the end of all, also while the pose is being made.
-priv fn Pose.end(pose: Pose, node: u64) -> u64 { if node + 1 < pose.starts.len() { pose.starts[node + 1] } else { pose.joints.len() } }
-
 /// The joints of a node.
 pub fn Pose.joints(pose: Pose, node: u64) -> [[[f32; 4]; 4]] from { pose } fails { content.Refused } {
     if pose.pose_faults[node] is .Some(why) { fail content.Refused { why: why.clone() } }
-    pose.joints.view_of()[pose.starts[node]..pose.end(node)]
+    pose.joints.view_of()[pose.starts[node]..pose.starts[node + 1]]
 }
 /// What moves the vertices of a node: one for each joint.
 pub fn Pose.bones(pose: Pose, node: u64) -> [[[f32; 4]; 4]] from { pose } fails { content.Refused } {
     if pose.pose_faults[node] is .Some(why) { fail content.Refused { why: why.clone() } }
-    pose.bones.view_of()[pose.starts[node]..pose.end(node)]
+    pose.bones.view_of()[pose.starts[node]..pose.starts[node + 1]]
 }
 
 /// Where a place with a name stands on a part. `moved` are its joints; `.None` when it has none that play.
@@ -177,46 +180,87 @@ fn Pose.place(pose: Pose, node: Node, at: u64, binding: Binding) -> [[f32; 4]; 4
     node.place(binding, .Some(joints))?
 }
 
-/// Works out how a figure stands. `samples` says by node what plays; empty for one that stands still, `frozen` in the first frame of its
-/// first movement.
-fn Pose.make(mut pose: Pose, rig: Rig, movements: Vec<Movement>, samples: [Option<Sample>], frozen: bool) needs { sys.maths.C } {
-    pose.worlds.clear()
-    pose.world_faults.clear()
-    pose.pose_faults.clear()
-    pose.starts.clear()
-    pose.joints.clear()
-    pose.bones.clear()
-    for at in 0..rig.nodes.len() {
-        let node: view Node = rig.nodes[at]
-        let world = IDENTITY
-        let fault: Option<str> = .None
-        if node.attached is .Some(own) {
-            match (try pose.held_by(rig, own)) {
-                .Ok(parent) => world = parent
-                .Err(refused) => fault = .Some(refused.why.clone())
-            }
-        }
-        pose.worlds.push(multiply(world, scaling(node.entity_scale)))
-        pose.world_faults.push(fault)
-        pose.starts.push(pose.joints.len())
-        let start = pose.joints.len()
-        let made = if node.skeleton.is_empty() { Result<(), content.Refused>.Ok(()) } else { try pose.bend(node, at, movements, samples, frozen) }
-        if made is .Err(refused) {
-            pose.pose_faults.push(.Some(refused.why.clone()))
-            pose.joints.truncate(start)
-            pose.bones.truncate(start)
-        } else {
-            pose.pose_faults.push(.None)
+/// What a pose is worked out from: by node what plays there; empty for a figure that stands still, `frozen` in the first frame of its first
+/// movement.
+@derive(Copy)
+struct Moment {
+    rig: view Rig
+    movements: view Vec<Movement>
+    samples: [Option<Sample>]
+    frozen: bool = false
+}
+
+/// Makes room for the parts of a rig, and forgets what no longer holds at another moment.
+fn Pose.begin(mut pose: Pose, moment: Moment) {
+    let count = moment.rig.nodes.len()
+    if pose.starts.len() != count + 1 {
+        pose.starts = [0]
+        for node in moment.rig.nodes { pose.starts.push(pose.starts[pose.starts.len() - 1] + node.skeleton.len()) }
+        pose.joints = Vec.filled(pose.starts[count], IDENTITY)
+        pose.bones = Vec.filled(pose.starts[count], IDENTITY)
+        pose.worlds = Vec.filled(count, IDENTITY)
+        pose.world_faults = [Option<str>.None for _ in 0..count]
+        pose.pose_faults = [Option<str>.None for _ in 0..count]
+        pose.made_of = Vec.filled(count, .None)
+        pose.has_world = Vec.filled(count, false)
+        pose.has_joints = Vec.filled(count, false)
+    }
+    for at in 0..count {
+        let node: view Node = moment.rig.nodes[at]
+        if pose.has_joints[at] && !node.is_same(moment.movements, pose.made_of[at], moment.sample(at)) { pose.has_joints[at] = false }
+        if pose.has_world[at] && node.attached is .Some(own) {
+            let parent = own.parent.to_u64()
+            if !pose.has_world[parent] || !pose.has_joints[parent] && own.leans { pose.has_world[at] = false }
         }
     }
-    pose.made_of.clear()
-    for sample in samples { pose.made_of.push(sample) }
+}
+priv fn Moment.sample(moment: Moment, at: u64) -> Option<Sample> { if moment.samples.is_empty() { .None } else { moment.samples[at] } }
+
+/// Works out where a node stands, unless it is known.
+fn Pose.stand(mut pose: Pose, moment: Moment, at: u64) needs { sys.maths.C } {
+    if pose.has_world[at] { return }
+    let node: view Node = moment.rig.nodes[at]
+    let world = IDENTITY
+    pose.world_faults[at] = .None
+    if node.attached is .Some(own) {
+        let parent = own.parent.to_u64()
+        pose.stand(moment, parent)
+        if own.leans { pose.bend(moment, parent) }
+        match (try pose.held_by(moment.rig, own)) {
+            .Ok(stands) => world = stands
+            .Err(refused) => pose.world_faults[at] = .Some(refused.why.clone())
+        }
+    }
+    pose.worlds[at] = multiply(world, scaling(node.entity_scale))
+    pose.has_world[at] = true
+}
+
+/// Works out the joints of a node, unless they are known.
+fn Pose.bend(mut pose: Pose, moment: Moment, at: u64) needs { sys.maths.C } {
+    if pose.has_joints[at] { return }
+    let node: view Node = moment.rig.nodes[at]
+    pose.pose_faults[at] = .None
+    if !node.skeleton.is_empty() {
+        pose.bent += 1
+        if (try pose.bend_joints(node, at, moment)) is .Err(refused) { pose.pose_faults[at] = .Some(refused.why.clone()) }
+    }
+    pose.made_of[at] = moment.sample(at)
+    pose.has_joints[at] = true
+}
+
+/// Works out everything of a figure.
+fn Pose.make(mut pose: Pose, moment: Moment) needs { sys.maths.C } {
+    pose.begin(moment)
+    for at in 0..moment.rig.nodes.len() {
+        pose.stand(moment, at)
+        pose.bend(moment, at)
+    }
 }
 
 /// How it stands while nobody plays it: as it is built, or `is_frozen` in the first frame of what it begins with.
 pub fn Rig.still(rig: Rig, movements: Vec<Movement>, is_frozen: bool) -> Pose needs { sys.maths.C } {
     let pose = Pose {}
-    pose.make(rig, movements, [], is_frozen)
+    pose.make(Moment { rig, movements, samples: [], frozen: is_frozen })
     pose
 }
 
@@ -229,30 +273,28 @@ priv fn Pose.held_by(pose: Pose, rig: Rig, own: Attached) -> [[f32; 4]; 4] fails
 }
 
 /// Bends the skeleton of a node.
-priv fn Pose.bend(mut pose: Pose, node: Node, at: u64, movements: Vec<Movement>, samples: [Option<Sample>], frozen: bool) needs { sys.maths.C } fails { content.Refused } {
+priv fn Pose.bend_joints(mut pose: Pose, node: Node, at: u64, moment: Moment) needs { sys.maths.C } fails { content.Refused } {
     let wanted = node.skeleton.len()
     let (held, crossfade): (u64, bool) = (0, false)
     pose.locals.clear()
-    if samples.is_empty() {
-        if frozen && node.frozen is .Some(own) {
-            let movement: view Movement = movements[own.to_u64()]
-            movement.sample(0.0f32, false, wanted, mut pose.locals)?
-            held = movement.tracks.len()
-        } else {
-            fail content.Refused { why: NOTHING_PLAYS }
-        }
+    if moment.samples.is_empty() {
+        let .Some(own) = node.frozen else { fail content.Refused { why: NOTHING_PLAYS } }
+        if !moment.frozen { fail content.Refused { why: NOTHING_PLAYS } }
+        let movement: view Movement = moment.movements[own.to_u64()]
+        movement.sample(0.0f32, false, wanted, mut pose.locals)?
+        held = movement.tracks.len()
     } else {
-        let .Some(playing) = samples[at] else { fail content.Refused { why: NOTHING_PLAYS } }
+        let .Some(playing) = moment.samples[at] else { fail content.Refused { why: NOTHING_PLAYS } }
         let clip: view Clip = node.clips[playing.clip.to_u64()]
         let .Some(own) = clip.movement else { fail content.Refused { why: NOTHING_PLAYS } }
-        let movement: view Movement = movements[own.to_u64()]
+        let movement: view Movement = moment.movements[own.to_u64()]
         movement.sample(playing.age * clip.speed + clip.start, clip.looping, wanted, mut pose.locals)?
         held = movement.tracks.len()
         if playing.previous is .Some(before) {
             crossfade = true
             let old: view Clip = node.clips[before.clip.to_u64()]
             let .Some(other) = old.movement else { fail content.Refused { why: "native crossfade source animation unavailable" } }
-            let source: view Movement = movements[other.to_u64()]
+            let source: view Movement = moment.movements[other.to_u64()]
             pose.leaving.clear()
             source.sample(before.age * old.speed + old.start, old.looping, wanted, mut pose.leaving)?
             if source.tracks.len() < held { fail content.Refused { why: "native crossfade source has fewer records than destination" } }
@@ -260,15 +302,18 @@ priv fn Pose.bend(mut pose: Pose, node: Node, at: u64, movements: Vec<Movement>,
         }
     }
     if held < wanted { fail content.Refused { why: "native animation has $held local records for $wanted skeleton records" } }
-    let start = pose.joints.len()
-    for local in pose.locals { pose.joints.push(joint_matrix(local, if crossfade { local.scale } else { node.mesh_scale })) }
+    let start = pose.starts[at]
+    for index in 0..wanted {
+        let local = pose.locals[index]
+        pose.joints[start + index] = joint_matrix(local, if crossfade { local.scale } else { node.mesh_scale })
+    }
     for index in 0..wanted {
         let parent = node.skeleton[index].parent
         if parent != 255 {
             if parent.to_u64() >= wanted { fail content.Refused { why: "native skeleton joint$index parent$parent leaves allocated palette" } }
             pose.joints[start + index] = multiply(pose.joints[start + parent.to_u64()], pose.joints[start + index])
         }
-        pose.bones.push(multiply(pose.joints[start + index], node.binds[index]))
+        pose.bones[start + index] = multiply(pose.joints[start + index], node.binds[index])
     }
 }
 priv const NOTHING_PLAYS: str = "native skeleton has no played animation; its palette is uninitialized"
@@ -288,11 +333,4 @@ priv fn Node.is_same_age(node: Node, movements: Vec<Movement>, clip: u32, a: f32
     let own: view Clip = node.clips[clip.to_u64()]
     let .Some(at) = own.movement else { return true }
     (a * own.speed + own.start).is_finite() && (b * own.speed + own.start).is_finite() && movements[at.to_u64()].is_still
-}
-
-/// Whether the pose is that of these samples already.
-fn Pose.holds(pose: Pose, rig: Rig, movements: Vec<Movement>, samples: [Option<Sample>]) -> bool {
-    if pose.starts.is_empty() || pose.made_of.len() != samples.len() { return false }
-    for at in 0..rig.nodes.len() { if !rig.nodes[at].is_same(movements, pose.made_of[at], samples[at]) { return false } }
-    true
 }

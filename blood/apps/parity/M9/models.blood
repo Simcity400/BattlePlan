@@ -177,7 +177,7 @@ priv fn standing(slot: u32, play: map.models.Play) -> map.models.Instance {
 
 priv fn put(what: str, time: f32, library: map.models.Library, slot: u32, mut player: map.models.Player, events: Vec<map.models.Event>, mut out: Vec<str>) needs { sys.maths.C, std.sys.Env } {
     let rig: view map.models.Rig = library.models[slot.to_u64()].rig
-    let _ = player.bend(rig, library.movements)
+    player.bend(rig, library.movements)
     let at = "None"
     if player.root_position(rig) is .Some(own) { at = "Some((${own.0.to_bits()}, ${own.1.to_bits()}))" }
     let told = ""

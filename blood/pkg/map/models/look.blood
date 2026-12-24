@@ -30,12 +30,14 @@ struct Refused { model: u32, body: Option<u32>, why: str, count: u64 }
 
 priv const NO_BASIS: str = "native mesh roll requires the caller's original basis"
 
-/// Finds the bodies that `eyes` see, copy by copy in the order of the figures, and bends those figures. Nobody else is bent.
+/// Finds the bodies that `eyes` see, copy by copy in the order of the figures. Only of those figures it is worked out where their parts
+/// stand; their bones wait for whoever draws them.
 pub fn Crowd.look(mut crowd: Crowd, library: Library, eyes: Eyes, mut into_: Looks) needs { sys.maths.C } {
     into_.rows.clear()
     into_.copies = eyes.copies.len().to_u32()
     for copy in 0..eyes.copies.len() {
         let offset = eyes.copies[copy]
+        crowd.mark_tiles(offset, eyes)
         for at in 0..crowd.placed.len() {
             let own = crowd.placed[at]
             let model: view Model = library.models[own.model.to_u64()]
@@ -48,6 +50,7 @@ pub fn Crowd.look(mut crowd: Crowd, library: Library, eyes: Eyes, mut into_: Loo
             let stands = matrix_of(own.instance.transform())
             for number in 0..model.bodies.len() {
                 let body: view Body = model.bodies[number]
+                if bent is .Seat(seat) { crowd.stand(library, seat.to_u64(), body.node.to_u64()) }
                 match (try crowd.pose_of(bent).world(body.node.to_u64())) {
                     .Ok(moved) => {
                         let world = multiply(stands, moved)
@@ -81,19 +84,16 @@ priv fn Body.level_at(body: Body, position: [f32; 3], eye: [f32; 3]) -> Option<u
     .Some(chosen)
 }
 
-/// Bends a figure for now and says where its pose is.
+/// Says where the pose of a figure is.
 priv fn Crowd.bent(mut crowd: Crowd, library: Library, at: u64) -> Bent needs { sys.maths.C } {
     let seat = crowd.seats[at]
-    if crowd.players[seat.to_u64()].player is .Some(_) {
-        crowd.bend(library, seat.to_u64())
-        return .Seat(seat)
-    }
+    if crowd.players[seat.to_u64()].player is .Some(_) { return .Seat(seat) }
     let own = crowd.placed[at]
     let is_frozen = !(own.instance.play is .Stopped | .Default)
     let known = std.slice.find_index(crowd.still, { one => one.model == own.model && one.is_frozen == is_frozen })
     if known is .Some(place) { return .Still(place.to_u32()) }
     let pose = Pose {}
-    pose.make(library.models[own.model.to_u64()].rig, library.movements, [], is_frozen)
+    pose.make(Moment { rig: library.models[own.model.to_u64()].rig, movements: library.movements, samples: [], frozen: is_frozen })
     crowd.still.push(StillPose { model: own.model, is_frozen, pose })
     .Still((crowd.still.len() - 1).to_u32())
 }
@@ -107,8 +107,9 @@ fn Crowd.pose_of(crowd: Crowd, bent: Bent) -> view Pose from { crowd } {
 }
 
 /// The bones of a body in view, each from where its vertices were made to where they stand now.
-pub fn Crowd.bones(crowd: Crowd, library: Library, look: Look) -> [[[f32; 4]; 4]] from { crowd } fails { content.Refused } {
+pub fn Crowd.bones(mut crowd: Crowd, library: Library, look: Look) -> [[[f32; 4]; 4]] from { crowd } needs { sys.maths.C } fails { content.Refused } {
     let node = library.models[crowd.placed[look.figure.to_u64()].model.to_u64()].bodies[look.body.to_u64()].node
+    if look.bent is .Seat(seat) { crowd.bend(library, seat.to_u64(), node.to_u64()) }
     crowd.pose_of(look.bent).bones(node.to_u64())?
 }
 

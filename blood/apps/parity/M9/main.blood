@@ -8,6 +8,7 @@
 /// `pictures CASES GIVEN [DUMP]`, `wall CASES GIVEN [DUMP]`  the models on the card, without and with the table: GIVEN holds the frame
 ///                             constants and matrices from the Rust side
 /// `cost CASES`                what a picture costs, step by step
+/// `moves CASES ROUNDS`        ours alone: the part of it that needs no card
 namespace parity_m9
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
@@ -80,6 +81,7 @@ priv fn answer(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
         "crowds" => crowds(bench, mut out)?
         "ways" => ways(bench, mut out)?
         "table" => table(bench, mut out)?
+        "moves" => moves(bench, mut out)?
         "pictures" | "wall" | "cost" => on_the_card(bench, mut out)?
         other => fail Broken { why: "no command $other" }
     }

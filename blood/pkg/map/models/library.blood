@@ -487,7 +487,7 @@ priv fn Library.put_together(mut library: Library, mut batch: Batch, from_: From
 /// Hangs entities on the part `number`. One that cannot be read costs only itself.
 priv fn Library.attach(mut library: Library, mut batch: Batch, from_: From, name: str, number: u64, links: Vec<(str, str, str)>, depth: u64, mut made: Making, above: Vec<str>) needs { map.world.Loading } {
     let pose = Pose {}
-    pose.make(made.rig, library.movements, [], true)
+    pose.make(Moment { rig: made.rig, movements: library.movements, samples: [], frozen: true })
     let line = above.clone()
     line.push(name.clone())
     for (joint, child, handle) in links {
@@ -623,7 +623,7 @@ priv fn Library.node(mut library: Library, from_: From, name: str, entity: Optio
         let spoken: Vec<StateId> = []
         let declared: Option<content.map.mesh.descriptors.InheritedEntity> = .None
         for clip in parent.clips { spoken.push(clip.said_to(own.2)) }
-        node.attached = .Some(Attached { parent: own.0, joint: own.1.clone(), handle: own.2.clone(), place, states: spoken })
+        node.attached = .Some(Attached { parent: own.0, joint: own.1.clone(), handle: own.2.clone(), place, leans: if place is .Some(binding) { parent.needs_joints(binding) } else { false }, states: spoken })
     }
     node
 }
