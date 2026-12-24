@@ -41,22 +41,31 @@ priv const NO_FIELD: str = "scientist field unreadable or address overflow"
 pub fn ScientistRoster.walk(game_state: u64, with_injury: bool, mut output: ScientistRosterTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
     let sites = RosterSites { character: site(engine.equipment.Character.VTABLE_RVA, NO_MODULE)?, scientist: site(engine.equipment.Scientist.VTABLE_RVA, NO_MODULE)? }
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
-        let roster = object<engine.country.Country>(country.pointer).expect(engine.country.Country.SCIENTIST_ROSTER, NO_FIELD)?
-        if roster == 0 { continue }
-        let entries = need(engine.memory.List.read(roster.wrapping_add(ROSTER_ENTRIES_AT), 8), "scientist roster vector unreadable or invalid")?
-        let missing = "scientist roster entry unreadable or null"
-        let first: u32 = 0
-        while first < entries.count {
-            let count = std.num.min((entries.count - first).to_u64(), 64)
-            let bytes = Vec.zeroed_u8(count * 8)
-            if !engine.memory.read_bytes(entries.data + first.to_u64() * 8, mut bytes) { return refused(missing)? }
-            let page = [std.bytes.load_u64_le(bytes, i * 8) for i in 0..count]
-            for entry in page { if entry == 0 { return refused(missing)? } }
-            push_scientists(page, country.id, first, sites, with_injury, mut output)?
-            first += count.to_u32()
-        }
+    let slot: u32 = 1
+    while slot < countries.count() {
+        // The countries of 64 slots are seen to be right before any of their scientists is read.
+        let end = std.num.min(countries.count() - slot, engine.memory.PAGE.to_u32()) + slot
+        let present: Vec<engine.memory.Country> = []
+        for i in slot..end { if countries.at(i)? is .Some(country) { present.push(country) } }
+        for country in present { push_roster(country, sites, with_injury, mut output)? }
+        slot = end
+    }
+}
+
+priv fn push_roster(country: engine.memory.Country, sites: RosterSites, with_injury: bool, mut output: ScientistRosterTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = object<engine.country.Country>(country.pointer).expect(engine.country.Country.SCIENTIST_ROSTER, NO_FIELD)?
+    if roster == 0 { return }
+    let entries = need(engine.memory.List.read(roster.wrapping_add(ROSTER_ENTRIES_AT), 8), "scientist roster vector unreadable or invalid")?
+    let missing = "scientist roster entry unreadable or null"
+    let first: u32 = 0
+    while first < entries.count {
+        let count = std.num.min((entries.count - first).to_u64(), engine.memory.PAGE)
+        let bytes = Vec.zeroed_u8(count * 8)
+        if !engine.memory.read_bytes(entries.data + first.to_u64() * 8, mut bytes) { return refused(missing)? }
+        let page = [std.bytes.load_u64_le(bytes, i * 8) for i in 0..count]
+        for entry in page { if entry == 0 { return refused(missing)? } }
+        push_scientists(page, country.id, first, sites, with_injury, mut output)?
+        first += count.to_u32()
     }
 }
 

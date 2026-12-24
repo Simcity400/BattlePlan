@@ -108,6 +108,18 @@ test "every value that cannot be read refuses the rows" {
     ] { assert speeds(made.without(at, 8)).0 == reason }
 }
 
+test "an entry of a list of modifiers is needed whole, whichever key it has" {
+    let made = one_nation()
+    let speed = game.values.modifier_keys.RESEARCH_SPEED_FACTOR
+    // The first key that is not below the one looked for belongs to another modifier.
+    put_modifier(mut made, OWN_MODIFIERS, 0x8000, speed + 1, 50_000)
+    assert speeds(made).0 == ""
+    assert speeds(made.without(0x8008, 8)).0 == "research modifier value unreadable"
+    // Nobody comes to the value of a key below it.
+    put_modifier(mut made, OWN_MODIFIERS, 0x8000, speed - 1, 50_000)
+    assert speeds(made.without(0x8008, 8)).0 == ""
+}
+
 test "the groups of an idle country are listed when they are asked for, each time it is named" {
     let made = one_nation()
     let count: u64 = 5_000

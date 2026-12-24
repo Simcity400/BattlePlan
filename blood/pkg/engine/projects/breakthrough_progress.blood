@@ -8,7 +8,7 @@ pub const BreakthroughProgress.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2aa49b0 }
 /// The head of the map, and how many entries it has.
 pub const BreakthroughProgress.TREE_HEADER: engine.memory.Field<BreakthroughProgress, u64> = engine.memory.Field { offset: 0x8 }
 /// The specialization and its points, side by side in a node.
-priv const NODE_ENTRY_AT: u64 = 0x1c
+pub const NODE_ENTRY_AT: u64 = 0x1c
 
 @derive(Copy, Eq)
 pub struct BreakthroughProgressRow { pub owner: u32, pub specialization: u32, pub points: i32 }

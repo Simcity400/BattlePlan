@@ -272,7 +272,10 @@ priv fn push_census(occupants: [engine.projects.CharacterInputsOccupant], all: e
         let roles = first
         while roles < at && all.traits[roles].role != .Scientist { roles += 1 }
         let since = walk.stored()
-        if i % 3 == 1 && at != first { walk.carry(all.traits[first..roles], all.trait_values) } else { walk.roles(occupant) }
+        if i % 3 == 1 && at != first { walk.carry(all.traits[first..roles], all.trait_values) } else {
+            let heads = walk.role_heads([occupant])
+            walk.roles(occupant, heads[0])
+        }
         walk.scientist(occupant)
         if i % 50 == 0 && walk.traits_complete() {
             let (rows, _) = walk.stored_since(since)

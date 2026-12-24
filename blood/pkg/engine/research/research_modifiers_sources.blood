@@ -29,10 +29,11 @@ priv fn modifier_at(accumulator: u64, key: u32, mut operands: Option<game.values
         } else { count = half }
     }
     if first == entries.count { return NOTHING }
-    let entry = entries.data + first.to_u64() * MODIFIER_STRIDE
-    let unreadable = "research modifier value unreadable"
-    if need(engine.memory.read<u32>(entry), unreadable)? != key { return NOTHING }
-    let raw = need(engine.memory.read<i64>(entry + MODIFIER_VALUE_AT), unreadable)?
+    // The whole entry has to be there, also when it turns out to belong to another key.
+    let entry: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(entries.data + first.to_u64() * MODIFIER_STRIDE, mut entry) { return refused("research modifier value unreadable")? }
+    if std.bytes.load_u32_le(entry, 0) != key { return NOTHING }
+    let raw = std.bytes.load_i64_le(entry, MODIFIER_VALUE_AT)
     if operands.is_none() { operands = .Some(engine.world.ModifierDefinition.operands(key)?) }
     FoundModifier { raw, operands }
 }
