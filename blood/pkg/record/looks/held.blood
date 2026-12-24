@@ -1,0 +1,203 @@
+/// A recorded column of one run, row by row in as few bytes as it takes: the cell a row begins an epoch with, then for each change the hours
+/// since the one before and the difference to it. A row is followed from hour to hour with a `Pen`.
+namespace record.looks
+
+struct Held {
+    /// In the order of their hours.
+    stretches: Vec<Stretch>
+    unread: Vec<Unread>
+}
+
+/// One epoch.
+struct Stretch {
+    first: i32
+    last: i32
+    /// Where the bytes of each row begin, and at the end where the last ones end.
+    from: Vec<u32>
+    /// A number of seven bits a byte: the hours since the change before, 0 for the first cell, times four and what the cell is. Then the
+    /// difference to the last number, or the reason of a missing cell.
+    bytes: Vec<u8>
+    /// Of a column of bytes the values: the number of a cell is its place here.
+    texts: Texts
+}
+
+struct Texts { heap: Vec<u8>, ends: Vec<u32> }
+
+fn Texts.nothing() -> Texts { Texts { heap: [], ends: [] } }
+
+fn Texts.get(texts: Texts, at: u64) -> [u8] { texts.heap.view_of()[if at == 0 { 0 } else { texts.ends[at - 1].to_u64() }..texts.ends[at].to_u64()] }
+
+@derive(Copy, Eq)
+struct Cell { state: record.file.State, number: i64 }
+
+const GONE: Cell = Cell { state: .Absent, number: 0 }
+
+const STATES: [record.file.State; 4] = [record.file.State.Value, record.file.State.Missing, record.file.State.Unrecorded, record.file.State.Absent]
+
+fn tag_of(state: record.file.State) -> u64 { match state { .Value => 0, .Missing => 1, .Unrecorded => 2, .Absent => 3 } }
+
+@inline
+fn push_varint(mut out: Vec<u8>, number: u64) {
+    let left = number
+    while left >= 0x80 {
+        out.push((left & 0x7f | 0x80).to_u8())
+        left = left >> 7
+    }
+    out.push(left.to_u8())
+}
+
+@inline @overflow(wrap)
+fn zigzag(number: i64) -> u64 { (number << 1 ^ number >> 63).to_u64() }
+
+/// Only for bytes that were written here.
+@inline
+priv fn varint_at(bytes: [u8], mut at: u32) -> u64 {
+    let (number, shift): (u64, u64) = (0, 0)
+    loop {
+        let byte = bytes[at.to_u64()]
+        at += 1
+        number |= (byte & 0x7f).to_u64() << shift
+        if byte < 0x80 { return number }
+        shift += 7
+    }
+}
+
+priv fn push_cell(mut out: Vec<u8>, hours: u64, cell: Cell, before: Cell) {
+    push_varint(mut out, hours << 2 | tag_of(cell.state))
+    if cell.state == .Value { push_varint(mut out, zigzag(cell.number.wrapping_sub(if before.state == .Value { before.number } else { 0 }))) } else if cell.state == .Missing { push_varint(mut out, zigzag(cell.number)) }
+}
+
+/// A trace row by row, each of its cells held as the one that `cells` has for it.
+fn Stretch.of(trace: record.file.Trace, cells: [Cell], move texts: Texts) -> Stretch fails { record.file.Refused } {
+    let changes = trace.changes()
+    let order: Vec<(u32, u64, u32)> = Vec.with_capacity(trace.runs.len())
+    let (at, rising): (u64, bool) = (0, true)
+    for run in trace.runs {
+        if !order.is_empty() && order[order.len() - 1].0 > run.row { rising = false }
+        order.push((run.row, at, run.changes))
+        at += run.changes.to_u64()
+    }
+    // Those of one row stay in the order of their hours.
+    if !rising { order.sort_by { a, b => a.0.cmp(b.0) } }
+    let (bytes, from): (Vec<u8>, Vec<u32>) = (Vec.with_capacity(changes.len() * 2), Vec.with_capacity(trace.rows() + 1))
+    let next: u64 = 0
+    for row in 0..trace.rows() {
+        from.push(bytes.len().to_u32())
+        let before = if row < trace.start.len() { cells[trace.start[row].to_u64()] } else { GONE }
+        push_cell(mut bytes, 0, before, GONE)
+        let hour: u64 = 0
+        while next < order.len() && order[next].0.to_u64() == row {
+            for change in changes[order[next].1..order[next].1 + order[next].2.to_u64()] {
+                let cell = cells[change & 0xffff_ffff]
+                if cell == before { continue }
+                push_cell(mut bytes, (change >> 32) - hour, cell, before)
+                before = cell
+                hour = change >> 32
+            }
+            next += 1
+        }
+        if bytes.len() > std.u32.MAX.to_u64() { fail record.file.damaged("a column", "holds more changes than 4 GiB can take") }
+    }
+    from.push(bytes.len().to_u32())
+    Stretch { first: trace.first, last: trace.last, from, bytes: bytes.clone(), texts }
+}
+
+/// Where a row stands in one hour, and when it changes next.
+@derive(Copy)
+struct Pen {
+    row: u32
+    stretch: u32
+    at: u32
+    end: u32
+    cell: Cell
+    /// The hour of the last change that was read, or the first one of the epoch.
+    hour: i32
+    /// Nothing changes before this hour.
+    next: i32
+}
+
+/// For a row that the table does not have.
+const NOWHERE: Pen = Pen { row: 0, stretch: std.u32.MAX, at: 0, end: 0, cell: GONE, hour: 0, next: std.i32.MAX }
+
+/// The row as it stands at `hour`.
+fn Held.pen(held: Held, row: u32, hour: i32) -> Pen {
+    let (low, high) = (0u64, held.stretches.len())
+    while low < high {
+        let middle = (low + high) / 2
+        // Where one epoch closes and the next opens, it is the one that closes.
+        if held.stretches[middle].last < hour { low = middle + 1 } else { high = middle }
+    }
+    let pen = Pen { row, ..NOWHERE }
+    pen.open(held, low)
+    pen.go(held, hour)
+    pen
+}
+
+fn Held.pen_of(held: Held, row: Option<u32>, hour: i32) -> Pen { if row is .Some(known) { held.pen(known, hour) } else { NOWHERE } }
+
+priv fn Pen.open(mut pen: Pen, held: Held, stretch: u64) {
+    pen.stretch = stretch.to_u32()
+    pen.cell = GONE
+    pen.at = 0
+    pen.end = 0
+    pen.next = std.i32.MAX
+    if stretch >= held.stretches.len() { return }
+    let own: view Stretch = held.stretches[stretch]
+    pen.hour = own.first
+    if pen.row.to_u64() + 1 < own.from.len() {
+        pen.at = own.from[pen.row.to_u64()]
+        pen.end = own.from[pen.row.to_u64() + 1]
+        pen.take(own.bytes)
+    }
+    pen.look_ahead(own)
+}
+
+@inline
+priv fn Pen.take(mut pen: Pen, bytes: [u8]) {
+    let head = varint_at(bytes, mut pen.at)
+    let state = STATES[head & 3]
+    let number: i64 = 0
+    if state == .Value {
+        number = record.file.unzig(varint_at(bytes, mut pen.at))
+        if pen.cell.state == .Value { number = number.wrapping_add(pen.cell.number) }
+    } else if state == .Missing { number = record.file.unzig(varint_at(bytes, mut pen.at)) }
+    pen.hour += (head >> 2).to_i32()
+    pen.cell = Cell { state, number }
+}
+
+@inline
+priv fn Pen.look_ahead(mut pen: Pen, own: Stretch) {
+    if pen.at < pen.end {
+        let at = pen.at
+        pen.next = pen.hour + (varint_at(own.bytes, mut at) >> 2).to_i32()
+    } else { pen.next = own.last.saturating_add(1) }
+}
+
+/// Goes on to a later hour.
+@inline
+fn Pen.go(mut pen: Pen, held: Held, hour: i32) {
+    while pen.next <= hour {
+        if pen.at < pen.end {
+            let own: view Stretch = held.stretches[pen.stretch.to_u64()]
+            pen.take(own.bytes)
+            pen.look_ahead(own)
+        } else if pen.next == std.i32.MAX { return } else { pen.open(held, pen.stretch.to_u64() + 1) }
+    }
+}
+
+@inline
+fn Pen.is_there(pen: Pen) -> bool { pen.cell.state == .Value }
+
+/// The bytes of a value in a column of bytes, none for a cell without one.
+fn Pen.text(pen: Pen, held: Held) -> [u8] from { held } {
+    if pen.cell.state != .Value { return [] }
+    held.stretches[pen.stretch.to_u64()].texts.get(pen.cell.number.to_u64())
+}
+
+/// Hours that lie in several of the lists, joined where they touch and have the same reason.
+fn all_unread(columns: [Held]) -> Vec<Unread> {
+    let out: Vec<Unread> = []
+    for held in columns { for hours in held.unread { if !out.contains(hours) { out.push(hours.clone()) } } }
+    out.sort_by { a, b => a.first.cmp(b.first).then(a.last.cmp(b.last)) }
+    out
+}

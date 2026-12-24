@@ -69,7 +69,7 @@ fn Writer.read(writer: Writer, extent: record.file.Extent, mut unpacker: record.
 
 priv fn unstored(move stored: Vec<u8>, extent: record.file.Extent, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { codec.zstd.Library } fails { record.file.Refused } {
     if record.file.check_of(stored) != extent.check { fail record.file.damaged("an extent", "at ${extent.offset} differs from its check") }
-    unpacker.unpack(extent.codec, move stored, extent.raw)?
+    unpacker.unpack(extent.codec, stored, extent.raw)?
 }
 
 /// The body of a named section.

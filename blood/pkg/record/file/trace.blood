@@ -58,7 +58,7 @@ priv fn Trace.begin(mut trace: Trace, kind: ColumnKind, entry: EpochEntry) {
 }
 
 /// The rows stand as they do at the first hour.
-priv fn Trace.open(mut trace: Trace) {
+fn Trace.open(mut trace: Trace) {
     trace.now.reserve(trace.start.len())
     for cell in trace.start { trace.now.push(cell) }
 }
@@ -76,7 +76,7 @@ priv fn Trace.make_room(mut trace: Trace, more: u64) {
 }
 
 /// One change that the decoder for one hour tells of.
-priv fn Trace.put(mut trace: Trace, row: u64, hour: i32, cell: u32) {
+fn Trace.put(mut trace: Trace, row: u64, hour: i32, cell: u32) {
     trace.reach(row)
     trace.now[row] = cell
     let last = trace.runs.len()
@@ -196,12 +196,25 @@ pub fn Walker.walk(mut walker: Walker, on: Container, place: EpochPlace, wanted:
     walker.was_quick = place.entry.coding == .Compact && (try walker.walk_quickly(on, place, wanted)) is .Ok(_)
     if walker.was_quick { return }
     walker.trace.begin(.Number, place.entry)
-    let plane = open_epoch(walker.opened.raw(), place.entry, place.parts[0], place.entry.last, wanted, mut walker.trace)?
-    for part in parts_due(place.parts, place.entry.last)[1..] {
-        let _read = walker.later.open(on, part.section.extent, mut walker.unpacker)?
-        plane.replay_part(own_bytes(walker.later.raw(), part.section)?, place.entry, part, place.entry.last, wanted, mut walker.trace)?
-    }
+    tell_all(on, place, wanted, walker.opened, mut walker.later, mut walker.unpacker, mut walker.trace)?
     if walker.trace.refused is .Some(refused) { fail refused.clone() }
+}
+
+/// Tells `watcher` of every cell of the epoch, for whoever holds less of a column than a trace does.
+pub fn Walker.tell<W: Watcher>(mut walker: Walker, on: Container, place: EpochPlace, wanted: Chunks, mut watcher: W) needs { Reading } fails { Refused } {
+    check_parts(place.entry, place.parts)?
+    let is_new = walker.opened.open(on, place.parts[0].section.extent, mut walker.unpacker)?
+    if is_new { walker.shared = .None }
+    tell_all(on, place, wanted, walker.opened, mut walker.later, mut walker.unpacker, mut watcher)?
+}
+
+/// Goes through the decoder for one hour, up to the epoch's last one.
+priv fn tell_all<W: Watcher>(on: Container, place: EpochPlace, wanted: Chunks, first: Opened, mut later: Opened, mut unpacker: Unpacker, mut watcher: W) needs { Reading } fails { Refused } {
+    let plane = open_epoch(first.raw(), place.entry, place.parts[0], place.entry.last, wanted, mut watcher)?
+    for part in parts_due(place.parts, place.entry.last)[1..] {
+        let _read = later.open(on, part.section.extent, mut unpacker)?
+        plane.replay_part(own_bytes(later.raw(), part.section)?, place.entry, part, place.entry.last, wanted, mut watcher)?
+    }
 }
 
 /// The epoch in the loops of this file.

@@ -1,0 +1,185 @@
+/// Reads the columns that the looks are made of, each epoch once, on all threads.
+namespace record.looks
+
+/// What is held of a column's cells.
+@derive(Copy, Eq)
+enum Keep {
+    /// All of it, times the step it is stored in.
+    Numbers
+    /// Only whether there is a value.
+    Presence
+    /// The same for a nested value that says itself whether it is there.
+    Nested
+    Texts
+    /// What a battle's member holds of its own (`LandCombatDivisionRow.own`): its five stats as eight-byte numbers, when it has them.
+    MemberValues
+    /// Both sides of a land battle, as `SIDE_PARTS` columns.
+    Sides
+    /// Both sides of a naval battle, as their countries.
+    Countries
+}
+
+@derive(Copy)
+struct Input { column: record.file.Column, step: i64, keep: Keep }
+
+/// A column by its name. A name that the table does not have does not build.
+fn input(table: record.tables.Table, name: str, keep: Keep) -> Input {
+    let columns = table.columns()
+    let at: u64 = 0
+    while columns[at].name != name { at += 1 }
+    Input { column: record.file.Column { table: .Recorded(table.id()), field: .Value(at.to_u16()) }, step: if columns[at].step is .Some(step) { step.raw } else { 1 }, keep }
+}
+
+/// How many columns come of an input.
+fn Keep.parts(keep: Keep) -> u64 { if keep == .Sides { SIDE_PARTS } else { 1 } }
+
+priv struct Epoch { input: u64, place: record.file.EpochPlace }
+
+/// A part of an input over one epoch.
+priv struct Read { column: u64, first: i32, last: i32, stretch: Result<Stretch, str> }
+
+/// The columns of `inputs`, the parts of one that is divided one after the other.
+fn read_inputs(on: record.file.Recording, run: u64, inputs: [Input]) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    let begins: Vec<u64> = []
+    let held: Vec<Held> = []
+    let epochs: Vec<Epoch> = []
+    let unpacker = on.container.unpacker()
+    for i in 0..inputs.len() {
+        begins.push(held.len())
+        for _ in 0..inputs[i].keep.parts() { held.push(Held { stretches: [], unread: [] }) }
+        // A table or a column that the run does not have has no rows.
+        let .Some(table) = directory.table(inputs[i].column.table) else { continue }
+        let .Some(column) = table.column(inputs[i].column.field) else { continue }
+        let found = try on.container.every_epoch(column, mut unpacker)
+        match move found {
+            .Ok(places) => for place in move places { epochs.push(Epoch { input: i, place }) }
+            .Err(why) => held[begins[i]].unread.push(Unread { first: directory.first, last: directory.through, why: why.text() })
+        }
+    }
+    unpacker.close()
+    let places: Vec<record.file.EpochPlace> = [epoch.place.clone() for epoch in epochs]
+    let jobs = record.file.by_section(places)
+    let next = std.sync.Atomic.new(0u64)
+    let read = std.tasks.run_workers(std.tasks.Tasks.width()) { _worker => read_jobs(on.container, inputs, epochs, jobs, begins, next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    let all: Vec<Read> = []
+    for own in move read { for one in move own { all.push(one) } }
+    all.sort_by { a, b => a.column.cmp(b.column).then(a.first.cmp(b.first)).then(a.last.cmp(b.last)) }
+    for one in move all {
+        let Read { column, first, last, stretch } = move one
+        match move stretch {
+            .Ok(whole) => held[column].stretches.push(whole)
+            .Err(why) => {
+                // The rows are unknown there, and the hours are refused.
+                held[column].stretches.push(Stretch { first, last, from: [], bytes: [], texts: Texts.nothing() })
+                held[column].unread.push(Unread { first, last, why })
+            }
+        }
+    }
+    for i in 0..inputs.len() { if directory.table(inputs[i].column.table) is .Some(table) && table.column(inputs[i].column.field) is .Some(_) { held[begins[i]].name_gaps(directory, inputs[i].column) } }
+    held
+}
+
+/// Refuses the hours of the run that no epoch holds.
+priv fn Held.name_gaps(mut held: Held, directory: record.file.RunDirectory, column: record.file.Column) {
+    if !held.unread.is_empty() && held.stretches.is_empty() { return }
+    let next = directory.first.to_i64()
+    let gaps: Vec<Unread> = []
+    let why = "no epoch of ${table_name(column.table)} holds the hour"
+    for own in held.stretches {
+        if own.first.to_i64() > next { gaps.push(Unread { first: next.to_i32(), last: own.first - 1, why: why.clone() }) }
+        next = std.num.max(next, own.last.to_i64() + 1)
+    }
+    if next <= directory.through.to_i64() { gaps.push(Unread { first: next.to_i32(), last: directory.through, why: why.clone() }) }
+    for gap in move gaps { held.unread.push(gap) }
+}
+
+fn table_name(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "a table" } }
+
+/// Takes one job after the other until none is left.
+priv fn read_jobs(container: record.file.Container, inputs: [Input], epochs: Vec<Epoch>, jobs: Vec<Vec<u32>>, begins: Vec<u64>, next: std.sync.Atomic<u64>) -> Vec<Read> needs { record.file.Reading } {
+    let walker = container.walker()
+    defer walker.close()
+    let out: Vec<Read> = []
+    loop {
+        let at = next.fetch_add(1, .Relaxed)
+        if at >= jobs.len() { return out }
+        for number in jobs[at] {
+            let epoch: view Epoch = epochs[number.to_u64()]
+            let wanted = inputs[epoch.input]
+            let (first, last) = (epoch.place.entry.first, epoch.place.entry.last)
+            let made = try read_epoch(container, epoch.place, wanted, mut walker)
+            match move made {
+                .Ok(parts) => {
+                    let part: u64 = 0
+                    for stretch in move parts {
+                        out.push(Read { column: begins[epoch.input] + part, first, last, stretch: .Ok(stretch) })
+                        part += 1
+                    }
+                }
+                .Err(why) => for part in 0..wanted.keep.parts() { out.push(Read { column: begins[epoch.input] + part, first, last, stretch: .Err(why.text()) }) }
+            }
+        }
+    }
+}
+
+priv fn read_epoch(container: record.file.Container, place: record.file.EpochPlace, wanted: Input, mut walker: record.file.Walker) -> Vec<Stretch> needs { record.file.Reading } fails { record.file.Refused } {
+    if wanted.keep == .Sides {
+        let heard = SidesHeard.over(place.entry.first, place.entry.last)
+        walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
+        return heard.stretches()?
+    }
+    if wanted.keep == .Countries {
+        let heard = CountriesHeard.over(place.entry.first, place.entry.last)
+        walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
+        return heard.stretches()?
+    }
+    walker.walk(container, place, record.file.EVERY_CHUNK)?
+    [stretch_of(walker.trace, wanted)?]
+}
+
+/// A trace row by row, with as much of its cells as the input keeps.
+fn stretch_of(trace: record.file.Trace, wanted: Input) -> Stretch fails { record.file.Refused } {
+    let is_text = wanted.keep == .Nested || wanted.keep == .Texts || wanted.keep == .MemberValues
+    if is_text != (trace.kind == .Bytes) { fail record.file.damaged("a column", "holds something else than its table says") }
+    let cells: Vec<Cell> = Vec.with_capacity(trace.cells.len())
+    let texts = Texts.nothing()
+    let step = record.rows.Step { raw: wanted.step, rounding: .TowardZero }
+    for at in 0..trace.cells.len() {
+        let cell = Cell { state: trace.cells.states[at], number: if trace.cells.states[at].carries() { trace.cells.numbers[at] } else { 0 } }
+        if cell.state == .Value {
+            match wanted.keep {
+                .Presence => cell.number = 0
+                .Nested => {
+                    let bytes = trace.cells.bytes(at)
+                    // An `Option`: its first byte says whether something follows.
+                    cell = if !bytes.is_empty() && bytes[0] == 1 { Cell { state: .Value, number: 0 } } else { Cell { state: .Missing, number: 0 } }
+                }
+                .Texts => {
+                    texts.heap.push_bytes(trace.cells.bytes(at))
+                    texts.ends.push(texts.heap.len().to_u32())
+                    cell.number = texts.ends.len().to_i64() - 1
+                }
+                .MemberValues => {
+                    let own = member_values(trace.cells.bytes(at)) catch { record.Invalid { why } => fail record.file.damaged("a battle member's own values", why) }
+                    if own is .Some(stats) {
+                        for stat in stats { texts.heap.push_u64_le(stat.to_u64()) }
+                        texts.ends.push(texts.heap.len().to_u32())
+                        cell.number = texts.ends.len().to_i64() - 1
+                    } else { cell = Cell { state: .Missing, number: 0 } }
+                }
+                _ => if wanted.step != 1 { cell.number = step.value(cell.number) catch { record.Invalid { why } => fail record.file.damaged("a column", why) } }
+            }
+        }
+        cells.push(cell)
+    }
+    Stretch.of(trace, cells, move texts)?
+}
+
+priv fn member_values(bytes: [u8]) -> Option<[i64; 5]> fails { record.Invalid } {
+    let at: u64 = 0
+    let own: Option<record.tables.domains.land.LandCombatMemberValues> = record.rows.Value.take(bytes, mut at)?
+    if at != bytes.len() { fail record.Invalid { why: "trailing nested row bytes" } }
+    if own is .Some(values) { .Some(values.stat_values) } else { .None }
+}

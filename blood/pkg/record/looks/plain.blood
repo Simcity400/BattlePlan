@@ -1,0 +1,98 @@
+/// The looks that ask nothing but their own row: the supply crate, attrition, and the countries of a naval battle.
+namespace record.looks
+
+const PLAIN_INPUTS: Vec<Input> = [
+    input(.DivisionStatus, "supply_ratio_exact", .Numbers), input(.DivisionStatus, "attrition_value", .Numbers), input(.DivisionStatus, "attrition_threshold", .Numbers)
+    input(.NavalCombatDetails, "sides", .Countries)
+]
+
+/// How many rows one thread takes at a time.
+const ROWS_AT_ONCE: u64 = 64
+
+/// The stretches of rows `0..count`.
+fn row_parts(count: u64) -> Vec<(u64, u64)> { [(from * ROWS_AT_ONCE, std.num.min((from + 1) * ROWS_AT_ONCE, count)) for from in 0..(count + ROWS_AT_ONCE - 1) / ROWS_AT_ONCE] }
+
+/// How many rows a table of the run has had.
+fn rows_of(on: record.file.Recording, run: u64, table: record.tables.Table) -> u64 { if on.runs[run].directory.table(.Recorded(table.id())) is .Some(held) { held.rows() } else { 0 } }
+
+struct Told { trace: record.file.Trace, unread: Vec<Unread> }
+
+/// The rows' looks as a trace. A look that cannot be put together is refused for the whole run.
+fn told(on: record.file.Recording, run: u64, move rows: Vec<Vec<RowLook>>, kind: record.file.ColumnKind, move unread: Vec<Unread>) -> Told {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    let all: Vec<RowLook> = []
+    for part in move rows { for row in move part { all.push(row) } }
+    let made = try trace_of(all, kind, directory.first, directory.through)
+    match move made {
+        .Ok(trace) => Told { trace, unread }
+        .Err(why) => {
+            unread.push(Unread { first: directory.first, last: directory.through, why: why.text() })
+            Told { trace: record.file.Trace.over(directory.first, directory.through), unread }
+        }
+    }
+}
+
+fn plain_looks(on: record.file.Recording, run: u64, rules: Rules) -> (Told, Told, Told) needs { record.file.Reading, std.tasks.Tasks } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    let (first, through) = (directory.first, directory.through)
+    let held = read_inputs(on, run, PLAIN_INPUTS)
+    let divisions = row_parts(rows_of(on, run, .DivisionStatus))
+    let crates = std.tasks.par_map_dynamic(divisions, 1) { part => [crate_row(held[0], row.to_u32(), rules, first, through) for row in part.0..part.1] }
+    let attrition = std.tasks.par_map_dynamic(divisions, 1) { part => [attrition_row(held[1], held[2], row.to_u32(), first, through) for row in part.0..part.1] }
+    let battles = row_parts(rows_of(on, run, .NavalCombatDetails))
+    let countries = std.tasks.par_map_dynamic(battles, 1) { part => [countries_row(held[3], row.to_u32(), first, through) for row in part.0..part.1] }
+    let crate_ = told(on, run, move crates, .Number, all_unread(held[0..1]))
+    let over = told(on, run, move attrition, .Number, all_unread(held[1..3]))
+    let fighting = told(on, run, move countries, .Bytes, all_unread(held[3..4]))
+    (crate_, over, fighting)
+}
+
+fn plain(cell: Cell) -> Shown { Shown { state: cell.state, number: cell.number, list: [] } }
+
+/// `supply_frame` (crates/viewer-unit-reads/src/counter_status.rs), whose frame 2 is the lowest supply.
+fn crate_at(ratio: i64, rules: Rules) -> i64 { if ratio < rules.supply_very_low { 0 } else if ratio < rules.supply_low { 1 } else if ratio < rules.supply_show { 2 } else { 3 } }
+
+priv fn crate_cell(cell: Cell, rules: Rules) -> Shown { plain(if cell.state == .Value { Cell { state: .Value, number: crate_at(cell.number, rules) } } else { cell }) }
+
+priv fn crate_row(held: Held, row: u32, rules: Rules, first: i32, through: i32) -> RowLook {
+    let supply = held.pen(row, first)
+    let look = RowLook.begin(crate_cell(supply.cell, rules))
+    while supply.next <= through && supply.next < std.i32.MAX {
+        let hour = supply.next
+        supply.go(held, hour)
+        look.put(hour, crate_cell(supply.cell, rules))
+    }
+    look
+}
+
+priv fn attrition_cell(value: Pen, threshold: Pen) -> Shown {
+    if !value.is_there() { return plain(value.cell) }
+    if !threshold.is_there() { return plain(threshold.cell) }
+    plain(Cell { state: .Value, number: if record.tables.domains.land.DivisionStatusRow.attrition(threshold.cell.number, value.cell.number) { 1 } else { 0 } })
+}
+
+priv fn attrition_row(values: Held, thresholds: Held, row: u32, first: i32, through: i32) -> RowLook {
+    let (value, threshold) = (values.pen(row, first), thresholds.pen(row, first))
+    let look = RowLook.begin(attrition_cell(value, threshold))
+    loop {
+        let hour = std.num.min(value.next, threshold.next)
+        if hour > through || hour == std.i32.MAX { return look }
+        value.go(values, hour)
+        threshold.go(thresholds, hour)
+        look.put(hour, attrition_cell(value, threshold))
+    }
+}
+
+priv fn countries_row(held: Held, row: u32, first: i32, through: i32) -> RowLook {
+    let sides = held.pen(row, first)
+    let look = RowLook.begin(listed(sides, held))
+    while sides.next <= through && sides.next < std.i32.MAX {
+        let hour = sides.next
+        sides.go(held, hour)
+        look.put(hour, listed(sides, held))
+    }
+    look
+}
+
+/// A list's number says only where it stands in its epoch.
+priv fn listed(pen: Pen, held: Held) -> Shown { if pen.is_there() { Shown { state: .Value, number: 0, list: pen.text(held).to_vec() } } else { plain(pen.cell) } }
