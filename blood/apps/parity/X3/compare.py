@@ -11,14 +11,17 @@ answers are kept in WORK by what was asked and by the program. Parts:
   fonts    the same as `faces` for every font below --fonts, and masks at two sizes
   names    families, the face for each weight, stand-ins, Chinese, Japanese and Korean, the font with equal numerals
   split    NFC, clusters, directions: random texts, and Unicode's own files given with --unicode
-  lay      whole lines: random texts, numbers, and the wording of --texts, with built-in fonts, with installed ones, with those
-           read in a task and handed in, and with the few that stand in before all are read; letters with every pair of marks
+  lay      whole lines: random texts, numbers, and the wording of --texts, with built-in fonts, with installed ones, and with
+           those read in a task and handed in
+  marks    a letter with every pair of marks of its block of Unicode
+  first    texts drawn with the few fonts that stand in before all installed ones are read
   atlas    masks placed, taken back and refused on pages of four sizes
   damage   fonts with some bytes changed. Ours has to go on; a few answers about such fonts differ, which does not count
 """
 import argparse
 import concurrent.futures
 import filecmp
+import functools
 import hashlib
 import os
 from pathlib import Path
@@ -40,7 +43,7 @@ parser.add_argument("--fonts", action="append", default=[])
 parser.add_argument("--texts", action="append", default=[])
 parser.add_argument("--unicode", action="append", default=[])
 parser.add_argument("--count", type=int, default=200_000, help="random texts")
-parser.add_argument("--only", default="faces,masks,fonts,names,split,lay,atlas,damage")
+parser.add_argument("--only", default="faces,masks,fonts,names,split,lay,marks,first,atlas,damage")
 args = parser.parse_args()
 work = args.work.resolve()
 for folder in ("cases", "ours", "wrong"):
@@ -203,28 +206,44 @@ def split():
         total["differ"] += done.returncode
 
 
-def lay():
+@functools.cache
+def lay_cases():
     folder = work / "cases"
     make("text_cases.py", folder, 2, random_texts(11), *args.texts)
-    styles = folder / "styles.txt"
+    return folder
 
-    def laid(name, kind, ours=None, keep=False):
-        cases = folder / f"{name}.txt"
-        tag = hashlib.sha256(styles.read_bytes() + cases.read_bytes()).hexdigest()
-        words = ("lay", kind, styles, cases)
-        count, wrong = lines(ask(*words, tag=tag, other=ours and ("lay", ours, styles, cases)), f"{name}-{ours or kind}", keep)
-        texts = cases.read_text().splitlines()
-        known = [i for i in wrong if i < len(texts) and KNOWN.search(bytes.fromhex(texts[i].split(" ")[3]).decode())]
-        cut = sum(line.split(" ")[2] != "-" for line in texts)
-        return count, len(wrong) - len(known), len(known), cut, spoken[words]
 
-    for what, *words in (("built-in fonts", "lay", "bundled"), ("installed fonts", "lay", "system", None, True), ("installed fonts read in a task", "lay", "system", "handed"),
-                         ("pairs of marks, built-in fonts", "marks", "bundled"), ("pairs of marks, installed fonts", "marks", "system")):
+def laid(name, kind, ours=None, keep=False):
+    """Lines, those that differ, those that differ by the known fault, those cut to a width, and which fonts ours has read."""
+    styles, cases = lay_cases() / "styles.txt", lay_cases() / f"{name}.txt"
+    tag = hashlib.sha256(styles.read_bytes() + cases.read_bytes()).hexdigest()
+    words = ("lay", kind, styles, cases)
+    count, wrong = lines(ask(*words, tag=tag, other=ours and ("lay", ours, styles, cases)), f"{name}-{ours or kind}", keep)
+    texts = cases.read_text().splitlines()
+    known = [i for i in wrong if i < len(texts) and KNOWN.search(bytes.fromhex(texts[i].split(" ")[3]).decode())]
+    return count, len(wrong) - len(known), len(known), sum(line.split(" ")[2] != "-" for line in texts), spoken[words]
+
+
+def known_ones(count):
+    return f"; {count} more by the known fault of harfrust" if count else ""
+
+
+def lay():
+    for what, *words in (("built-in fonts", "lay", "bundled"), ("installed fonts", "lay", "system", None, True), ("installed fonts read in a task", "lay", "system", "handed")):
         count, wrong, known, cut, _ = laid(*words)
-        say(f"lay, {what}", count, "lines", wrong, (f", {cut:,} of them cut to a width" if cut else "") + (f"; {known} more by the known fault of harfrust" if known else ""))
-    each = [laid(file.stem, "system") for file in sorted(folder.glob("first-*.txt"))]
-    say("lay, fonts that stand in first", sum(one[0] for one in each), f"lines of {len(each)} files", sum(one[1] for one in each),
-        f"; {sum(one[4] == 'first' for one in each)} files needed no other font, {sum(one[2] for one in each)} lines more by the known fault of harfrust")
+        say(f"lay, {what}", count, "lines", wrong, f", {cut:,} of them cut to a width{known_ones(known)}")
+
+
+def marks():
+    for what, kind in (("built-in", "bundled"), ("installed", "system")):
+        count, wrong, known, _, _ = laid("marks", kind)
+        say(f"marks, {what} fonts", count, "lines", wrong, known_ones(known))
+
+
+def first():
+    each = [laid(f"first-{n}", "system") for n in range(len([*lay_cases().glob("first-*.txt")]))]
+    say("first", sum(one[0] for one in each), f"lines of {len(each)} files", sum(one[1] for one in each),
+        f"; {sum(one[4] == 'first' for one in each)} files needed no other font than the few that stand in first{known_ones(sum(one[2] for one in each))}")
 
 
 def atlas():
