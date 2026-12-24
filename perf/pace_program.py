@@ -49,17 +49,20 @@ def started_with(command):
 class Program:
     def __init__(self, command, threads=0):
         words = started_with(command)
-        env = dict(os.environ)
-        if threads:
-            env["BLOOD_THREADS"] = env["RAYON_NUM_THREADS"] = str(threads)
         self.name = " ".join(words)
-        with held_to(threads):
-            self.process = subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        self.start(words, threads)
         words = self.line().split()
         if words[:2] != ["pace", "2"]:
             raise Failed(f"{self.name} does not answer turns: {' '.join(words)}")
         self.hz = {"thread": float(words[2]), "wall": float(words[3])}
         self.loops_a_ns, self.processors, self.cache = float(words[4]), int(words[5]), int(words[6])
+
+    def start(self, words, threads):
+        env = dict(os.environ)
+        if threads:
+            env["BLOOD_THREADS"] = env["RAYON_NUM_THREADS"] = str(threads)
+        with held_to(threads):
+            self.process = subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
 
     def line(self):
         line = self.process.stdout.readline()

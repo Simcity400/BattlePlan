@@ -123,7 +123,7 @@ def card_floors(program):
     return {name: min(one["wall"] for one in program.turn(common["operation"], 1, 1, 10)[0]) for name, common in operations()[1]["common"].items() if common.get("floor")}
 
 
-def run(options):
+def run(options, begin):
     for_the_row(options)
     commands = {"rust": options.rust, "blood": options.blood or options.rust, "control": options.rust}
     if not options.no_added:
@@ -147,7 +147,7 @@ def run(options):
             programs = {}
             try:
                 for side in next(turns):
-                    programs[side] = Program(commands[side], options.cores * options.threads)
+                    programs[side] = begin(commands[side], options.cores * options.threads)
                 rates = {side: programs[side].hz["thread"] for side in programs}
                 for program in programs.values():
                     program.hz["thread"] = median(list(rates.values()))
@@ -198,13 +198,13 @@ def machine_ticks():
     return (words[3] + words[4]) / tick, sum(words) / tick
 
 
-def chain(options):
+def chain(options, begin):
     """What must run one after another, and on a free machine the time that passed."""
     for_the_row(options)
     print(f"{options.program}\n  operation {options.operation}, input {options.input}, for {options.cores} cores with {options.threads} threads each")
     found, walls, firsts, others, peaks = [], [], [], [], []
     for _ in range(options.starts):
-        program = Program(options.program, options.cores * options.threads)
+        program = begin(options.program, options.cores * options.threads)
         try:
             for at in range(options.pairs):
                 asked = options.input + (at * options.count if options.walk else 0)
@@ -237,7 +237,7 @@ def chain(options):
     return 0
 
 
-def table(options):
+def table(options, _):
     rows, ours = operations()
     if options.check:
         print(f"{len(rows)} operations, all of the baseline, each once")
@@ -263,7 +263,8 @@ def table(options):
     return 0
 
 
-def main():
+def main(words=None, begin=Program):
+    """`begin` starts a program; the self-test has one that starts nothing."""
     parser = argparse.ArgumentParser(prog="python perf/pace.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     kinds = parser.add_subparsers(dest="kind", required=True)
     one = kinds.add_parser("run")
@@ -302,7 +303,7 @@ def main():
     four = kinds.add_parser("table")
     four.add_argument("--json", action="store_true")
     four.add_argument("--check", action="store_true")
-    options = parser.parse_args()
+    options = parser.parse_args(words)
     try:
         match options.kind:
             case "tell":
@@ -311,7 +312,7 @@ def main():
                 return judge([[json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()] for path in options.raw])
             case "prove":
                 return prove(options.program, options.card)
-        return {"run": run, "chain": chain, "table": table}[options.kind](options)
+        return {"run": run, "chain": chain, "table": table}[options.kind](options, begin)
     except Failed as failed:
         print(failed, file=sys.stderr)
         return 1

@@ -249,8 +249,8 @@ def faults_of(run):
     past = max((one["thread"] / one["wall"] for side in run.sides for one in run.rounds(side) if one["wall"] > 50_000), default=0)
     if past > PAST_THE_WALL:
         faults.append(f"a thread ran {past:.3f} times as long as the time that passed")
-    if note["row"] and run.clock != "chain":
-        faults.append("a row is judged by the chain")
+    if note["row"] and (run.clock, note["at"]) != ("chain", row_named(note["row"]).get("at", 0)):
+        faults.append("a row is judged by the chain and at its own percentile")
     return faults, lines
 
 
