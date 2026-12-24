@@ -125,6 +125,9 @@ pub fn Basis.layers(basis: Basis) -> content.layers.Layers from { basis } { basi
 
 pub fn Basis.size(basis: Basis) -> map.base.MapSize { map.base.MapSize.of(basis.provinces) }
 
+/// The land that a pointer picks from.
+pub fn Basis.picked_land(basis: Basis) -> map.base.PickedLand from { basis } { map.base.PickedLand { width: basis.provinces.width, height: basis.provinces.height, provinces: basis.provinces.province_ids, heights: basis.bitmaps.heights.indices } }
+
 pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.base.HeightField { width: basis.bitmaps.heights.width, height: basis.bitmaps.heights.height, values: basis.bitmaps.heights.indices } }
 
 /// The rules that say how things look: the visual mods' if the layers show them.
