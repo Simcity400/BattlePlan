@@ -123,7 +123,7 @@ priv fn push_reserved_war(countries: CountryReader, mut wars: WarBuffers, hour: 
 }
 priv fn reserved_war_source(countries: CountryReader) -> (engine.memory.Object<engine.parts.DiplomacyStatus>, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let country = countries.reserved()?
-    let diplomacy = diplomacy_of(country.pointer, STATUS_DIPLOMACY)?
+    let diplomacy = diplomacy_of(country.pointer, ZERO_DIPLOMACY)?
     (diplomacy, object<Country>(country.pointer).expect(Country.CAN_OCCUPY_NON_WAR, "selected reserved occupation rule unreadable")?)
 }
 /// Pushes the numbers of a country's enemies, or none of them.

@@ -79,6 +79,17 @@ test "memory that ends too early gives no rows at all" {
     }
 }
 
+test "a diplomacy that cannot be read is not called another country's" {
+    let made = Relations.new(3)
+    let diplomacy = made.diplomacy(2)
+    let unreadable = "country diplomacy unreadable"
+    for address in [made.country(2).pointer + Country.DIPLOMACY_STATUS.offset, diplomacy, diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset] {
+        assert walked_alike(made.world.made.without(address, 8)).walk == RelationStatusWalk { opinions: .Unavailable(unreadable.clone()), tuples: .Unavailable(unreadable.clone()) }
+    }
+    let other = "diplomacy vtable mismatch"
+    assert walked_alike(made.world.made.with_64(diplomacy, 1)).walk == RelationStatusWalk { opinions: .Unavailable(other.clone()), tuples: .Unavailable(other) }
+}
+
 test "a relation is a row of the country that saves it, whichever end that is" {
     let made = Relations.new(3)
     let received = made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 2, 1)

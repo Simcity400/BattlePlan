@@ -102,6 +102,212 @@ own	engine.memory.PIECE	how much of a text is copied at once; the answers of the
 own	engine.memory.SLOT_WORDS	DIRECT divided by 64, as in Rust
 own	engine.memory.SET_NODE	PAYLOAD and 8 bytes, as Rust's node
 own	engine.memory.BROKEN_LINK	a refusal; the answers of the tree cases hold it
+engine.country.ALL_GOALS	List	engine-native/src/cwar_relation/goals/inventory.rs	array(m, diplomacy, SERIALIZABLE_GOALS, 8)?
+engine.country.AREA_MEMBERS	List	engine-native/src/ccountry.rs	movement_array(memory, area, 0xb0)?
+engine.country.AREA_PROVINCES	i32	engine-native/src/ccountry.rs	movement_field::<i32>(memory, area, engine_native_parts::ccontroller_area::PROVINCE_COUNT)?
+engine.country.AUTONOMY_STATE	u64	engine-native/src/ccountry.rs	pointer(at(status, engine_native_parts::ccurrent_autonomy_status_layout::STATE)?)?	engine-native/src/ccountry.rs	let pointer = |address| { read::<u64>(memory, address)
+engine.country.AUTONOMY_SUBJECT	u64	engine-native/src/ccountry.rs	pointer(at( status, engine_native_parts::ccurrent_autonomy_status_layout::SUBJECT_COUNTRY, )?)?	engine-native/src/ccountry.rs	let pointer = |address| { read::<u64>(memory, address)
+engine.country.Country.ACES	List	engine-native-air/src/cace.rs	checked_add(ccountry::ACES) .and_then(|p| Array::read(memory, p, 8))
+engine.country.Country.ADJECTIVE	Text	collector-observers/src/event_feed_history.rs	Some([text(NAME)?, text(DEFINITE_NAME)?, text(ADJECTIVE)?])
+engine.country.Country.ALLOCATED_COMMAND_POWER	i64	engine-native-air/src/raid_launch_inputs.rs	source_offset: ccountry::ALLOCATED_COMMAND_POWER, destination_offset: 16, len: 8	engine-native-air/src/raid_launch_inputs.rs	allocated_raw: i64::from_le_bytes(header[16..24].try_into().unwrap())
+engine.country.Country.CAN_OCCUPY_NON_WAR	u8	engine-native/src/crelation/status.rs	checked_add(ccountry::CAN_OCCUPY_NON_WAR) .and_then(|address| read::<u8>(memory, address))
+engine.country.Country.CAPITAL	i32	engine-intelligence/src/agency_operation_buffers.rs	word::<i32>(memory, country.pointer, ccountry::CAPITAL
+engine.country.Country.CHARACTERS	u64	engine-stability/src/country_stability.rs	read::<u64>(memory, at(c, ccountry::CHARACTERS
+engine.country.Country.CIVIL_WAR_LINK	u32	engine-native/src/crelation/status.rs	field(ccountry::CIVIL_WAR_LINK, 9, 4)	engine-native/src/crelation/status.rs	let word = |at: usize| u32::from_le_bytes(
+engine.country.Country.CIVIL_WAR_TARGETS	List	engine-native/src/ccountry.rs	Array::read(memory, at(CIVIL_WAR_TARGETS)?, 4)
+engine.country.Country.COLLABORATION_STATUS	u64	engine-intelligence/src/surrender.rs	read::<u64>( memory, owner.pointer.checked_add(ccountry::COLLABORATION_STATUS
+engine.country.Country.COMMAND_POWER	i64	engine-events/src/politics_sites.rs	read::<i64>( memory, pointer .checked_add(ccountry::COMMAND_POWER)
+engine.country.Country.CONTROLLED_STATES	List	engine-native/src/ccountry.rs	Array::read(memory, at(CONTROLLED_STATES)?, 8)
+engine.country.Country.CONVOY_COUNT	i64	engine-native/src/ccountry.rs	Some(scalar(CONVOY_STATE + cconvoys::CACHE_RAW)?)	engine-native/src/ccountry.rs	pub convoys_raw: Option<i64>
+engine.country.Country.CORE_STATES	List	engine-native/src/ccountry/rosters.rs	array(memory, country.pointer, CORE_STATES)?
+engine.country.Country.COSMETIC_TAG	Text	engine-native/src/ccountry.rs	Descriptor::read(memory, at(country, COSMETIC_TAG)?)
+engine.country.Country.DECISION_STATUS	u64	engine-decisions/src/cdecision_status.rs	checked_add(ccountry::DECISION_STATUS) .and_then(|at| read::<u64>(memory, at))
+engine.country.Country.DEFINITE_NAME	Text	collector-observers/src/event_feed_history.rs	Some([text(NAME)?, text(DEFINITE_NAME)?, text(ADJECTIVE)?])
+engine.country.Country.DELAYED_EVENTS	List	engine-events/src/script_event_registry.rs	Array::read(memory, at(country, ccountry::DELAYED_EVENTS)?, 8)
+engine.country.Country.DELAYED_EVENTS_COUNT	i32	collector-observers/src/script_event_observer/delayed.rs	field::<i32>( &memory, country, engine_native::ccountry::DELAYED_EVENTS_COUNT
+engine.country.Country.DEPLOYMENT_MANAGER	u64	engine-deployment/src/cdeployment_status.rs	checked_add(ccountry::DEPLOYMENT_MANAGER) .and_then(|address| read::<u64>(memory, address))
+engine.country.Country.DIPLOMACY_STATUS	u64	engine-land-inputs/src/carmy_attrition.rs	field::<u64>(memory, country, ccountry::DIPLOMACY_STATUS
+engine.country.Country.DIVISIONS	List	collector-production/src/production.rs	checked_add(ccountry::DIVISIONS) .and_then(|at| Array::read(memory, at, 8))
+engine.country.Country.EQUIPMENT_MARKET_STATUS	u64	engine-production/src/cequipment_market_status.rs	checked_add(ccountry::EQUIPMENT_MARKET_STATUS) .and_then(|p| read::<u64>(memory, p))
+engine.country.Country.EXPERIENCE_STATUS	u64	engine-events/src/ccountry_experience_status.rs	checked_add(ccountry::EXPERIENCE_STATUS) .and_then(|p| read::<u64>(memory, p))
+engine.country.Country.FLEETS	List	engine-native/src/cfleet.rs	checked_add(ccountry::FLEETS) .and_then(|p| Array::read(memory, p, 8))
+engine.country.Country.FOCUS_PROGRESS	u64	engine-focus/src/cnational_focus_progress.rs	checked_add(ccountry::FOCUS_PROGRESS) .and_then(|at| read::<u64>(memory, at))
+engine.country.Country.FOCUS_TREE	u64	engine-focus/src/cnational_focus_progress.rs	read::<u64>(memory, at(country, ccountry::FOCUS_TREE
+engine.country.Country.FOG_NETWORK_TABLE_COUNT	i32	engine-native/src/cnaval_unit_transfer.rs	value::<i32>(memory, country.pointer, ccountry::FOG_NETWORK_TABLE_COUNT
+engine.country.Country.FUEL_STATUS	u64	engine-fuel/src/fuel_awards.rs	value::<u64>(memory, owner, ccountry::FUEL_STATUS
+engine.country.Country.GRAPHICAL_CULTURE	Text	engine-native/src/ccountry.rs	graphical_culture: T::read(memory, at(GRAPHICAL_CULTURE)?, false)	engine-native/src/ccountry.rs	T: engine_native_memory::capture_text::Value
+engine.country.Country.GRAPHICAL_CULTURE_2D	Text	engine-native-air/src/cace.rs	msvc_string::Descriptor::read( memory, country .pointer .checked_add(ccountry::GRAPHICAL_CULTURE_2D)
+engine.country.Country.HAS_CONVOY_COUNT	u8	engine-native/src/ccountry.rs	fields .get::<u8>(memory, pointer, GATHERED_CONVOY_VALID)?
+engine.country.Country.ID	u32	collector-intel/src/intel.rs	read::<u32>(memory, country.checked_add(ccountry::ID
+engine.country.Country.INTELLIGENCE_AGENCY	u64	engine-raid-inputs/src/raid_intel_inputs.rs	packed_fields([(ccountry::INTELLIGENCE_AGENCY, 8)])	engine-raid-inputs/src/raid_intel_inputs.rs	u64::from_le_bytes(
+engine.country.Country.INTEL_TABLE	u64	engine-native/src/ccountry_intel.rs	checked_add(ccountry::INTEL_TABLE) .and_then(|address| read::<u64>(memory, address))
+engine.country.Country.IS_DYNAMIC_MAJOR	u8	engine-native/src/cwar_relation/overview.rs	[(ccountry::DYNAMIC_MAJOR, 1)]
+engine.country.Country.LOCK_ALL_TEMPLATES	u8	engine-deployment/src/cdeployment_status.rs	checked_add(ccountry::LOCK_ALL_TEMPLATES) .and_then(|at| read::<u8>(memory, at))
+engine.country.Country.LOGISTICS_STATUS	u64	engine-land-inputs/src/clogistics_status/availability.rs	checked_add(ccountry::LOGISTICS_STATUS) .and_then(|address| read::<u64>(memory, address))
+engine.country.Country.MANPOWER_RESIDUAL	i32	engine-native/src/ccountry.rs	fields .get::<i32>(memory, pointer, GATHERED_MANPOWER)?
+engine.country.Country.NAME	Text	collector-observers/src/event_feed_history.rs	Some([text(NAME)?, text(DEFINITE_NAME)?, text(ADJECTIVE)?])
+engine.country.Country.NEIGHBORS	List	engine-native/src/ccountry/rosters.rs	checked_add(NEIGHBORS) .and_then(|at| Array::read(memory, at, 4))
+engine.country.Country.NUKES	List	engine-events/src/cnuke.rs	checked_add(ccountry::NUKES) .and_then(|address| Array::read(memory, address, 
+engine.country.Country.OCCUPATION_STATUS	u64	engine-occupation/src/ccountry_occupation_status.rs	checked_add(ccountry::OCCUPATION_STATUS) .and_then(|p| read::<u64>(memory, p))
+engine.country.Country.OLD_ADJECTIVE	Text	engine-native/src/ccountry.rs	let old = |offset| T::read(memory, at(offset).ok()?, false).ok(); Some([old(OLD_NAME)?, old(OLD_ADJECTIVE)?, old(OLD_DEFINITE_NAME)?])	engine-native/src/ccountry.rs	T: engine_native_memory::capture_text::Value
+engine.country.Country.OLD_DEFINITE_NAME	Text	engine-native/src/ccountry.rs	let old = |offset| T::read(memory, at(offset).ok()?, false).ok(); Some([old(OLD_NAME)?, old(OLD_ADJECTIVE)?, old(OLD_DEFINITE_NAME)?])	engine-native/src/ccountry.rs	T: engine_native_memory::capture_text::Value
+engine.country.Country.OLD_NAME	Text	engine-native/src/ccountry.rs	let old = |offset| T::read(memory, at(offset).ok()?, false).ok(); Some([old(OLD_NAME)?, old(OLD_ADJECTIVE)?, old(OLD_DEFINITE_NAME)?])	engine-native/src/ccountry.rs	T: engine_native_memory::capture_text::Value
+engine.country.Country.OPERATION_MANAGER	u64	engine-intelligence/src/agency_operation_buffers.rs	word::<u64>(memory, owner.pointer, ccountry::OPERATION_MANAGER
+engine.country.Country.OPERATION_TOKEN_MANAGER	u64	engine-intelligence/src/ccountry_operation_token_manager.rs	checked_add(ccountry::OPERATION_TOKEN_MANAGER) .and_then(|p| read::<u64>(memory, p))
+engine.country.Country.ORIGINAL_TAG	i32	engine-native/src/ccountry.rs	read::<i32>(memory, at(country.pointer, ORIGINAL_TAG
+engine.country.Country.OWNED_STATES	List	engine-native/src/ccountry.rs	Array::read(memory, at(OWNED_STATES)?, 8)
+engine.country.Country.OWNED_STATE_COUNT	i32	engine-resources/src/trade_opinion.rs	field::<i32>(memory, other.pointer, ccountry::OWNED_STATE_COUNT
+engine.country.Country.PEACE_CONFERENCE_PARTICIPANT	u8	engine-native/src/ccountry.rs	fields .get::<u8>(memory, pointer, GATHERED_PEACE)?
+engine.country.Country.POLITICAL_STATUS	u64	engine-native/src/cwar_relation/goals/inventory.rs	field::<u64>(m, country.pointer, ccountry::POLITICAL_STATUS
+engine.country.Country.PRIDE_OF_THE_FLEET	u64	engine-native/src/ccountry.rs	read::<u64>(memory, at(PRIDE_OF_THE_FLEET)?)
+engine.country.Country.PRODUCTION_STATUS	u64	collector-naval-management/src/forces.rs	field::<u64>( self.memory, country.pointer, ccountry::PRODUCTION_STATUS
+engine.country.Country.PROGRAM_STATUS	u64	engine-native/src/nproject_cprogram_status.rs	checked_add(ccountry::PROGRAM_STATUS) .and_then(|p| read::<u64>(memory, p))
+engine.country.Country.RAILWAY_UNITS	List	engine-railways/src/railway_gun_counter_inputs.rs	Array::read(memory, at(country.pointer, ccountry::RAILWAY_UNITS)?, 8)
+engine.country.Country.RESOURCES	u64	collector-observers/src/market_changes/held.rs	let resources: u64 = scalar(memory, country.pointer, ccountry::RESOURCES)?
+engine.country.Country.SCIENTIST_ROSTER	u64	engine-characters/src/scientist_roster.rs	source_offset: ccountry::SCIENTIST_ROSTER, destination_offset: 0, len: 8	engine-stability/src/country_stability.rs	read::<u64>(memory, at(c, ccountry::CHARACTERS)?)
+engine.country.Country.SENT_EXPEDITIONARIES	List	engine-native/src/ccountry/rosters.rs	array(memory, country.pointer, SENT_EXPEDITIONARIES)
+engine.country.Country.SENT_VOLUNTEERS	List	engine-native/src/ccountry.rs	checked_add(SENT_VOLUNTEERS) .and_then(|at| Array::read(memory, at, 8))
+engine.country.Country.STABILITY	i64	engine-native/src/ccountry.rs	(STABILITY, 8)	engine-native/src/ccountry.rs	stability_raw: fields .get::<i64>(memory, pointer, GATHERED_STABILITY)?
+engine.country.Country.SURRENDER_TARGET	u32	collector-observers/src/event_feed_history/decisions.rs	checked_add(engine_native::ccountry::SURRENDER_TARGET) .and_then(|at| engine_native_memory::read::<u32>(memory, at))
+engine.country.Country.TECHNOLOGY_STATUS	u64	engine-native/src/cstate/infrastructure_map.rs	field::<u64>(self.memory, controller.pointer, ccountry::TECHNOLOGY_STATUS
+engine.country.Country.VARIABLES	u64	engine-native/src/cvariables.rs	scope_pointer(memory, country_ptrs[i], ccountry::VARIABLES)?
+engine.country.Country.VOLUNTEER_HOSTS	List	engine-native/src/ccountry.rs	checked_add(VOLUNTEER_HOSTS) .and_then(|at| Array::read(memory, at, 4))
+engine.country.Country.VOLUNTEER_HOSTS_COUNT	i32	engine-native-air/src/raid_launch_inputs/volunteer_air.rs	checked_add(engine_native::ccountry::VOLUNTEER_HOSTS_COUNT) .and_then(|at| read::<i32>(memory, at))
+engine.country.Country.VOLUNTEER_TALLIES	List	engine-native/src/ccountry.rs	checked_add(VOLUNTEER_TALLIES) .and_then(|at| Array::read(memory, at, 4))
+engine.country.Country.WAR_OVERVIEW_CORE_STATES	List	engine-native/src/cproduction_status.rs	checked_add(ccountry::WAR_OVERVIEW_CORE_STATES) .and_then(|p| Array::read(memory, p, 8))
+engine.country.Country.WAR_OVERVIEW_OFFSITE	u64	engine-native/src/cproduction_status.rs	field::<u64>(memory, country.pointer, ccountry::WAR_OVERVIEW_OFFSITE
+engine.country.Country.WAR_SUPPORT	i64	collector-observers/src/nuclear_strikes.rs	.checked_add(engine_native::ccountry::WAR_SUPPORT) .and_then(|at| engine_native_memory::read(memory, at))	collector-observers/src/nuclear_strikes.rs	fn war_support_field(memory: &impl Memory, country: usize) -> Result<i64, &'static str>
+engine.country.CountryIntel.CAPACITY	i32	engine-native/src/ccountry_intel.rs	let capacity = i32::from_le_bytes(header[8..12].try_into().unwrap())
+engine.country.CountryIntel.COUNT	i32	engine-native/src/ccountry_intel.rs	let count = i32::from_le_bytes(header[12..].try_into().unwrap())
+engine.country.CountryIntel.DATA	u64	engine-native/src/ccountry_intel.rs	u64::from_le_bytes(header[..8].try_into().unwrap())
+engine.country.CountryIntel.OWNER	i32	engine-native/src/cnaval_unit_transfer.rs	value::<i32>(memory, target, ccountry_intel::OWNER
+engine.country.CountryIntelRow.AIR	i64	engine-native/src/country_intel_row.rs	air: lane(AIR)	engine-native/src/country_intel_row.rs	pub air: i64
+engine.country.CountryIntelRow.ARMY	i64	engine-native/src/country_intel_row.rs	army: lane(ARMY)	engine-native/src/country_intel_row.rs	pub army: i64
+engine.country.CountryIntelRow.CIVILIAN	i64	engine-native/src/country_intel_row.rs	civilian: lane(CIVILIAN)	engine-native/src/country_intel_row.rs	pub civilian: i64
+engine.country.CountryIntelRow.NAVY	i64	engine-native/src/cnaval_unit_transfer.rs	value::<i64>(memory, row, country_intel_row::NAVY
+engine.country.CountryManpower.EXILE_CAP	i32	engine-native/src/ccountry_manpower.rs	checked_add(engine_native_memory::country_identity::MANPOWER + EXILE_POOL) .and_then(|at| read::<[u8; 8]>(memory, at))	engine-native/src/ccountry_manpower.rs	row.exile_cap = Some(i32::from_le_bytes(words[4..].try_into().unwrap()))
+engine.country.CountryManpower.EXILE_POOL	i32	engine-native/src/ccountry_manpower.rs	checked_add(engine_native_memory::country_identity::MANPOWER + EXILE_POOL) .and_then(|at| read::<[u8; 8]>(memory, at))	engine-native/src/ccountry_manpower.rs	row.exile_pool = Some(i32::from_le_bytes(words[..4].try_into().unwrap()))
+engine.country.CountryManpower.MOBILIZATION	i64	engine-native/src/ccountry_manpower.rs	ratio: country .checked_add(engine_native_memory::country_identity::MANPOWER + MOBILIZATION) .and_then(|at| read(memory, at))	engine-native/src/ccountry_manpower.rs	pub ratio: Option<i64>
+engine.country.CountryRosters.ARMY_LEADERS	List	engine-native/src/ccountry/rosters.rs	array(memory, object, LEADERS[0])?
+engine.country.CountryRosters.NAVY_LEADERS	List	engine-native/src/ccountry/rosters.rs	array(memory, object, LEADERS[1])?
+engine.country.CountryRosters.OWNER	u64	engine-native/src/ccountry/rosters.rs	u64::from_le_bytes(head[OWNER..OWNER + 8].try_into().unwrap())
+engine.country.DIPLOMACY_TABLE	u64	engine-native/src/crelation/status.rs	if read::<u64>(memory, pointer) != Some(expected as u64) { return Err("diplomacy vtable mismatch")
+engine.country.DiplomacyStatus.CAPITULATED	u8	engine-native/src/cnaval_unit_transfer.rs	value::<u8>(memory, enemy_relations, cdiplomacy_status::CAPITULATED
+engine.country.DiplomacyStatus.CAPITULATED_HOUR	i32	engine-native/src/cdiplomacy_status.rs	at(CAPITULATED_HOUR)?	engine-native/src/cdiplomacy_status.rs	capitulated_hour: i32::from_le_bytes(capitulation)
+engine.country.DiplomacyStatus.ENEMY_COUNTRY_COUNT	i32	engine-land-inputs/src/carmy_attrition.rs	field::<i32>(memory, diplomacy, cdiplomacy_status::ENEMY_COUNTRY_COUNT
+engine.country.ENEMY_COUNTRIES	List	engine-native/src/crelation/status.rs	checked_add(engine_native_parts::cdiplomacy_status_layout::ENEMY_COUNTRIES) .and_then(|address| Array::read(memory, address, 4))
+engine.country.EXILE_HOST	i32	engine-native/src/ccountry_manpower.rs	host: diplomacy.checked_add(HOST).and_then(|at| read(memory, at))	engine-native/src/ccountry_manpower.rs	pub host: Option<i32>
+engine.country.Faction.ADVISOR_SLOT_COUNTRY	i32	engine-native-intelligence/src/agency_upgrade_levels.rs	read::<i32>(memory, at(slot, cfaction::ADVISOR_SLOT_COUNTRY
+engine.country.Faction.COLOR	FactionColor	engine-native/src/cfaction.rs	RecordField { source_offset: COLOR, destination_offset: RECORD_COLOR
+engine.country.Faction.INFLUENCE_TOTAL	i64	collector-factions/src/faction_companion_changes.rs	checked_add(engine_native::cfaction::INFLUENCE_TOTAL) .and_then(|at| engine_native_memory::read::<i64>(&memory, at))
+engine.country.Faction.IS_COLOR_OVERRIDDEN	u8	engine-native/src/cfaction.rs	pub color_overridden: u8
+engine.country.Faction.MANPOWER_POOL	engine.parts.ArmyManpowerValues	engine-native/src/cfaction.rs	checked_add(MANPOWER_POOL)
+engine.country.Faction.MEMBERS	List	engine-native/src/cfaction/system.rs	checked_add(cfaction::MEMBERS) .and_then(|p| Array::read(memory, p, 8))
+engine.country.Faction.MEMBER_COUNT	i32	collector-factions/src/faction_pools.rs	checked_add(engine_native::cfaction::MEMBER_COUNT) .and_then(|at| engine_native_memory::read::<i32>(
+engine.country.Faction.NAME	Text	engine-native/src/cfaction.rs	let string = pointer .checked_add(NAME)
+engine.country.Faction.POWER_PROJECTION_TOTAL	i64	collector-factions/src/faction_pools.rs	checked_add(engine_native::cfaction::POWER_PROJECTION_TOTAL) .and_then(|at| { engine_native_memory::read::<[u8; 24]>(memory, at).map(|bytes| { std::array::from_fn(|index| { i64::from_le_bytes(bytes[index * 8..index * 8 + 8]
+engine.country.Faction.REFERENCE	u64	engine-native/src/cfaction.rs	checked_add(REFERENCE) .and_then(|p| read::<u64>(memory, p))
+engine.country.Faction.TEMPLATE	u64	engine-native/src/cfaction.rs	RecordField { source_offset: TEMPLATE, destination_offset: 0, len: 8	engine-native/src/cfaction.rs	let qword = |bytes: &[u8], at: usize| u64::from_le_bytes(
+engine.country.FactionGoalDefinition.TOKEN	u32	engine-native/src/cfaction_goal_status.rs	word(memory, pointer, DEFINITION_TOKEN).map(Some)	engine-native/src/cfaction_goal_status.rs	pub token: u32
+engine.country.FactionGoalStatus.CANCELLED	List	engine-native/src/cfaction_goal_status.rs	array(memory, status, CANCELLED, 8)?
+engine.country.FactionGoalStatus.COMPLETED	List	engine-native/src/cfaction_goal_status.rs	array(memory, status, COMPLETED, 8)?
+engine.country.FactionGoalStatus.EXTRA_SLOTS	List	engine-native/src/cfaction_goal_status.rs	array(memory, status, EXTRA_SLOTS, 4)?
+engine.country.FactionGoalStatus.GOALS	List	engine-native/src/cfaction_goal_status.rs	array(memory, status, GOALS, GOAL_STRIDE)?
+engine.country.FactionGoalStatus.GOAL_DATE	engine.parts.GameDate	engine-native/src/cfaction_goal_status.rs	date: date(memory, base, at(address, GOAL_DATE)?)?
+engine.country.FactionGoalStatus.GOAL_DEFINITION	u64	engine-native/src/cfaction_goal_status.rs	word::<u64>(memory, address, GOAL_DEFINITION)?
+engine.country.FactionGoalStatus.GOAL_PROGRESS	i64	engine-native/src/cfaction_goal_status.rs	goal.progress_raw = word(memory, address, GOAL_PROGRESS)?	engine-native/src/cfaction_goal_status.rs	pub progress_raw: i64
+engine.country.FactionGoalStatus.GOAL_PROGRESS_STATUS	List	engine-native/src/cfaction_goal_status.rs	array(memory, address, GOAL_PROGRESS_STATUS, 4)?
+engine.country.FactionGoalStatus.GOAL_STATUS	i32	engine-native/src/cfaction_goal_status.rs	status: word(memory, address, GOAL_STATUS)?	engine-native/src/cfaction_goal_status.rs	pub status: i32
+engine.country.FactionGoalStatus.MANIFEST	u64	engine-native/src/cfaction_goal_status.rs	word::<u64>(memory, status, MANIFEST)?
+engine.country.FactionGoalStatus.OWNER	u64	engine-native/src/cfaction_goal_status.rs	word::<u64>(memory, status, OWNER)?
+engine.country.FactionGoalStatus.TERM_DATES	List	engine-native/src/cfaction_goal_status.rs	array(memory, status, TERM_DATES, DATE_STRIDE)?
+engine.country.FactionMemberStatus.COMPLETED_GOALS	List	engine-native/src/cfaction_member_status.rs	Array::read(memory, at(address, COMPLETED_GOALS)?, 8)
+engine.country.FactionMemberStatus.CONTRIBUTION	i64	engine-native/src/cfaction_member_status.rs	output.contribution_raw = word(memory, address, CONTRIBUTION)?	engine-native/src/cfaction_member_status.rs	pub contribution_raw: i64
+engine.country.FactionMemberStatus.CONTRIBUTION_GAIN	i64	engine-native/src/cfaction_member_status.rs	CONTRIBUTION_GAIN + ordinal * std::mem::size_of::<i64>()
+engine.country.FactionMemberStatus.COUNTRY	u32	engine-native/src/cfaction_member_status.rs	output.country = word(memory, address, COUNTRY)?	engine-native/src/cfaction_member_status.rs	pub country: u32
+engine.country.FactionMemberStatus.INFLUENCE	List	engine-native/src/cfaction_member_status.rs	at(address, INFLUENCE)?, &mut output.influence	engine-native/src/cfaction_member_status.rs	fn values(memory: &impl Memory, address: usize, output: &mut Vec<i64>) -> Result<(), &'static str> { let array = Array::read(memory, address, 8)
+engine.country.FactionMemberStatus.INFLUENCE_SHARE	i64	engine-native/src/cfaction_member_status.rs	output.influence_share_raw = word(memory, address, INFLUENCE_SHARE)?	engine-native/src/cfaction_member_status.rs	pub influence_share_raw: i64
+engine.country.FactionMemberStatus.INITIATIVE	i64	engine-native/src/cfaction_member_status.rs	output.initiative_raw = word(memory, address, INITIATIVE)?	engine-native/src/cfaction_member_status.rs	pub initiative_raw: i64
+engine.country.FactionMemberStatus.POWER_PROJECTION	List	engine-native/src/cfaction_member_status.rs	at(address, POWER_PROJECTION)?, &mut output.power_projection	engine-native/src/cfaction_member_status.rs	fn values(memory: &impl Memory, address: usize, output: &mut Vec<i64>) -> Result<(), &'static str> { let array = Array::read(memory, address, 8)
+engine.country.FactionMemberStatus.POWER_PROJECTION_RANK	i32	engine-native/src/cfaction_member_status.rs	output.power_projection_rank = word(memory, address, POWER_PROJECTION_RANK)?	engine-native/src/cfaction_member_status.rs	pub power_projection_rank: i32
+engine.country.FactionMemberStatus.POWER_PROJECTION_SHARE	i64	engine-native/src/cfaction_member_status.rs	output.power_projection_share_raw = word(memory, address, POWER_PROJECTION_SHARE)?	engine-native/src/cfaction_member_status.rs	pub power_projection_share_raw: i64
+engine.country.FactionMemberStatus.PREVIOUS_WAR_SCORE	i64	engine-native/src/cfaction_member_status.rs	output.previous_war_score_raw = word(memory, address, PREVIOUS_WAR_SCORE)?	engine-native/src/cfaction_member_status.rs	pub previous_war_score_raw: i64
+engine.country.FactionMemberStatus.SECOND_CONTRIBUTION_GAIN	i64	engine-native/src/cfaction_member_status.rs	CONTRIBUTION_GAIN + ordinal * std::mem::size_of::<i64>()
+engine.country.FactionSystem.FACTIONS	List	engine-native/src/cfaction/system.rs	checked_add(FACTIONS) .and_then(|p| Array::read(memory, p, 8))
+engine.country.FactionUpgradeDefinition.TOKEN	u32	engine-native/src/cfaction_member_status.rs	token: word(memory, definition, TOKEN)?	engine-native/src/cfaction_member_status.rs	pub token: u32
+engine.country.FactionUpgradeNode.DEFINITION	u64	engine-native/src/cfaction_member_status.rs	word::<u64>(memory, node, VALUE)?
+engine.country.FactionUpgradeNode.DISTANCE	u8	engine-native/src/cfaction_member_status.rs	let distance: u8 = word(memory, node, DISTANCE)?
+engine.country.FactionUpgradeNode.GROUP	u32	engine-native/src/cfaction_member_status.rs	let group = word(memory, node, GROUP)?	engine-native/src/cfaction_member_status.rs	pub group: u32
+engine.country.FactionUpgradeTable.COUNT	u32	engine-native/src/cfaction_member_status.rs	let count: u32 = word(memory, table, COUNT)?
+engine.country.FactionUpgradeTable.MASK	u32	engine-native/src/cfaction_member_status.rs	let mask: u32 = word(memory, table, MASK)?
+engine.country.FactionUpgradeTable.NODES	u64	engine-native/src/cfaction_member_status.rs	word::<u64>(memory, table, STORAGE)?
+engine.country.FactionUpgradeTable.TAIL	u8	engine-native/src/cfaction_member_status.rs	let tail: u8 = word(memory, table, TAIL)?
+engine.country.Ideology.NAME	Text	engine-native/src/ccountry.rs	Descriptor::read(memory, at(ideology, IDEOLOGY_TOKEN)?)
+engine.country.LEADERS	u64	engine-native/src/ccountry.rs	pointer(pointer(at(political_party_layout::COUNTRY_LEADERS)?)?)?	engine-native/src/ccountry.rs	let pointer = |address| { read::<u64>(memory, address)
+engine.country.LEADER_CHARACTER	u64	engine-native/src/ccountry.rs	at(leader, country_leader_layout::CHARACTER) .ok() .and_then(|address| pointer(address).ok())	engine-native/src/ccountry.rs	let pointer = |address| { read::<u64>(memory, address)
+engine.country.ManpowerValueEntry.COUNT	i32	engine-land-inputs/src/land_edges.rs	field::<i32>(memory, entry, manpower_value_entry::COUNT
+engine.country.NAVY_BASES	List	engine-native/src/ccountry/launch_sources.rs	checked_add(NAVAL_BASES) .and_then(|address| Array::read(memory, address, 8))
+engine.country.OWNED_RELATIONS	List	engine-native/src/crelation/status.rs	field(engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS, 16, 16)	engine-native/src/crelation/status.rs	Array::from_header(record[16..32].try_into().unwrap(), 8)
+engine.country.RELATION_TABLE	u64	engine-native/src/crelation/status.rs	let vtable = u64::from_le_bytes(record[..8].try_into().unwrap())
+engine.country.Relation.CANCEL	u8	engine-native/src/crelation/subject.rs	cancel: bytes[crelation::CANCEL]	engine-native/src/crelation/subject.rs	cancel: u8
+engine.country.Relation.END_HOUR	i32	engine-native/src/crelation/subject.rs	end_hour: half(crelation::END_HOUR) as i32
+engine.country.Relation.FIRST_COUNTRY	u32	engine-native/src/crelation/status.rs	checked_add(crelation::FIRST_COUNTRY) .and_then(|at| read::<u32>(memory, at))
+engine.country.Relation.RETIRED	u8	engine-land-inputs/src/land_events.rs	field::<u8>(memory, war, engine_native::crelation::RETIRED
+engine.country.Relation.SECOND_COUNTRY	u32	engine-native/src/crelation/status.rs	checked_add(crelation::SECOND_COUNTRY) .and_then(|at| read::<u32>(memory, at))
+engine.country.Relation.START_HOUR	i32	engine-native/src/crelation/subject.rs	start_hour: half(START_HOUR) as i32
+engine.country.Relation.TYPE_ID	u32	engine-events/src/event_feed_sites/provenance.rs	value::<u32>(self.memory, war, crelation::TYPE_ID
+engine.country.RelationStatus.AIR_BASE_ACCESS	u64	engine-native/src/crelation/status.rs	field(AIR_BASE_ACCESS, 28, 8)	engine-native/src/crelation/status.rs	let word = |at: usize| u64::from_le_bytes(
+engine.country.RelationStatus.ATTACHE	u64	engine-native/src/crelation/status.rs	field(ATTACHE_LINK, 20, 8)	engine-native/src/crelation/status.rs	let word = |at: usize| u64::from_le_bytes(
+engine.country.RelationStatus.CO_BELLIGERENT	u8	engine-native/src/crelation/status.rs	read::<u8>(memory, status + CO_BELLIGERENT)
+engine.country.RelationStatus.DIPLOMACY_STATUS	u64	engine-land-inputs/src/land_events.rs	field::<u64>(memory, status, engine_native::crelation::status::DIPLOMACY_STATUS
+engine.country.RelationStatus.DOCKING_RIGHTS	u64	engine-native/src/crelation/status.rs	field(DOCKING_RIGHTS, 44, 8)	engine-native/src/crelation/status.rs	let word = |at: usize| u64::from_le_bytes(
+engine.country.RelationStatus.MILITARY_ACCESS	u64	engine-native/src/crelation/status.rs	read::<u64>(memory, status + MILITARY_ACCESS)
+engine.country.RelationStatus.OPINION	i32	engine-resources/src/trade_opinion.rs	field::<i32>(memory, relation, crelation_status::OPINION
+engine.country.RelationStatus.SERIALIZABLE_RELATIONS	List	engine-native/src/crelation/status.rs	field(SERIALIZABLE_RELATIONS, 0, 16)	engine-native/src/crelation/status.rs	Array::from_header(
+engine.country.RelationStatus.SUBJECT_RELATION	u64	engine-native/src/crelation/status.rs	read::<u64>(memory, status + SUBJECT_RELATION
+engine.country.RelationStatus.SUBRELATIONS	List	engine-resources/src/trade_opinion.rs	array(self.memory, relation, crelation_status::SUBRELATIONS, 8)?
+engine.country.RelationStatus.TARGET_COUNTRY	u32	engine-native/src/ccountry.rs	read::<u32>(memory, relation + crate::crelation::status::TARGET_COUNTRY
+engine.country.RelationStatus.WAR_RELATION	u64	engine-land-inputs/src/land_events.rs	field::<u64>(memory, status, engine_native::crelation::status::WAR_RELATION
+engine.country.RelationSubject.AUTONOMY_RATIO	i64	engine-native/src/crelation/subject.rs	autonomy_ratio: word(AUTONOMY_RATIO) as i64
+engine.country.RelationSubject.AUTONOMY_STATE	u64	engine-native/src/crelation/subject.rs	reader.pointer(pointer, AUTONOMY_STATE)?
+engine.country.RelationSubject.OVERLORD	u32	engine-native/src/crelation/subject.rs	self.field::<u32>(pointer, OVERLORD
+engine.country.RelationSubject.SUBJECT	u32	engine-native/src/crelation/subject.rs	self.field::<u32>(pointer, OVERLORD)?, self.field::<u32>(pointer, SUBJECT
+engine.country.RelationSubject.TYPE_ID	u32	engine-native/src/ccountry.rs	movement_field::<u32>(memory, subject, crate::crelation::subject::TYPE_ID
+engine.country.STATUS_TABLE	u64	engine-native/src/crelation/subject.rs	read::<u64>(self.memory, pointer) == Some(expected as u64)
+engine.country.SUPPLY_COMPANION	u64	engine-native/src/ccountry.rs	movement_pointer( memory, system.pointer, crate::ccountry_supply_system::COMPANION, )?
+engine.country.SupplyOwner.DATA	u64	engine-native/src/ccountry.rs	movement_pointer(memory, object, 0x28)?
+engine.country.SupplyOwner.MASK	i32	engine-native/src/ccountry.rs	movement_field::<i32>(memory, object, 0x34)?
+engine.country.SupplyOwner.MAX_DISTANCE	u8	engine-native/src/ccountry.rs	movement_field::<u8>(memory, object, 0x38)?
+engine.country.UNUSED_GOALS	List	engine-native/src/cwar_relation/goals/inventory.rs	array(m, diplomacy, engine_native_parts::cdiplomacy_status_layout::OWNED_WARGOALS, 8)?
+engine.country.WARTIME_ALLIES	List	engine-native/src/crelation/status.rs	const CO_CANDIDATE_VECTORS: [usize; 2] = [ engine_native_parts::cdiplomacy_status_layout::WARTIME_ALLIES	engine-native/src/crelation/status.rs	checked_add(offset) .and_then(|at| Array::read(memory, at, 4))
+engine.country.WarRelation.FIRST_CASUALTIES	i64	engine-native/src/cwar_relation.rs	row.first_casualties = counter(0)	engine-native/src/cwar_relation.rs	let counter = |at: usize| i64::from_le_bytes(
+engine.country.WarRelation.FIRST_GOALS	List	engine-native/src/cwar_relation/overview.rs	Array::from_header(record[21..37].try_into().unwrap(), 8)
+engine.country.WarRelation.FIRST_UNKNOWN_CASUALTIES	i64	engine-native/src/cwar_relation.rs	row.first_unknown_casualties = counter(FIRST_UNKNOWN_CASUALTIES - FIRST_CASUALTIES)	engine-native/src/cwar_relation.rs	let counter = |at: usize| i64::from_le_bytes(
+engine.country.WarRelation.FIRST_WAS_INSTIGATOR	u8	engine-stability/src/country_stability.rs	read::<u8>(memory, at(relation, cwar_relation::FIRST_WAS_INSTIGATOR
+engine.country.WarRelation.SECOND_CASUALTIES	i64	engine-native/src/cwar_relation.rs	row.second_casualties = counter(SECOND_CASUALTIES - FIRST_CASUALTIES)	engine-native/src/cwar_relation.rs	let counter = |at: usize| i64::from_le_bytes(
+engine.country.WarRelation.SECOND_GOALS	List	engine-native/src/cwar_relation/overview.rs	Array::from_header(record[37..53].try_into().unwrap(), 8)
+engine.country.WarRelation.SECOND_UNKNOWN_CASUALTIES	i64	engine-native/src/cwar_relation.rs	row.second_unknown_casualties = counter(SECOND_UNKNOWN_CASUALTIES - FIRST_CASUALTIES)	engine-native/src/cwar_relation.rs	let counter = |at: usize| i64::from_le_bytes(
+engine.country.WarRelationGoals.ACTOR	u32	engine-native/src/cwar_relation/goals/inventory.rs	actor: field(m, p, ACTOR)?	engine-native/src/cwar_relation/goals/inventory.rs	pub actor: u32
+engine.country.WarRelationGoals.EXPIRES	i32	engine-native/src/cwar_relation/goals/inventory.rs	expires: field(m, p, EXPIRES)?	engine-native/src/cwar_relation/goals/inventory.rs	pub expires: i32
+engine.country.WarRelationGoals.HANDLE	u64	engine-native/src/cwar_relation/goals/inventory.rs	handle: field(m, p, HANDLE)?	engine-native/src/cwar_relation/goals/inventory.rs	pub handle: u64
+engine.country.WarRelationGoals.LIBERATE	List	engine-native/src/cwar_relation/goals/inventory.rs	self.copy_targets(m, base, p, LIBERATE, 	engine-native/src/cwar_relation/goals/inventory.rs	fn array(m: &impl Memory, p: usize, offset: usize, stride: usize) -> Result<Array, &'static str>
+engine.country.WarRelationGoals.NAME_TOKEN	u32	engine-native/src/cwar_relation/goals/inventory.rs	name_token: field(m, p, NAME_TOKEN)?	engine-native/src/cwar_relation/goals/inventory.rs	pub name_token: u32
+engine.country.WarRelationGoals.PUPPETS	List	engine-native/src/cwar_relation/goals/inventory.rs	self.copy_targets(m, base, p, PUPPETS, 	engine-native/src/cwar_relation/goals/inventory.rs	fn array(m: &impl Memory, p: usize, offset: usize, stride: usize) -> Result<Array, &'static str>
+engine.country.WarRelationGoals.RECIPIENT	u32	engine-native/src/cwar_relation/goals.rs	field::<u32>(memory, goal, RECIPIENT
+engine.country.WarRelationGoals.STATES	List	engine-native/src/cwar_relation/goals.rs	checked_add(STATES) .and_then(|at| Array::read(memory, at, 8))
+engine.country.WarRelationGoals.TYPE	u64	engine-native/src/cwar_relation/goals.rs	field::<u64>(memory, goal, GOAL_TYPE)?
+engine.country.WarRelationGoalsInventory.ACTIVITIES	List	engine-native/src/cwar_relation/goals/inventory.rs	array(m, politics, ACTIVITIES, 8)?
+engine.country.WarRelationGoalsInventory.ACTIVITY_SOURCE	u32	engine-native/src/cwar_relation/goals/inventory.rs	actor: field(m, p, ACTIVITY_SOURCE)?	engine-native/src/cwar_relation/goals/inventory.rs	pub actor: u32
+engine.country.WarRelationGoalsInventory.ACTIVITY_TARGET	u32	engine-native/src/cwar_relation/goals/inventory.rs	recipient: field(m, p, ACTIVITY_TARGET)?	engine-native/src/cwar_relation/goals/inventory.rs	pub recipient: u32
+engine.country.WarRelationGoalsInventory.ACTIVITY_TYPE	u64	engine-native/src/cwar_relation/goals/inventory.rs	field::<u64>(m, p, ACTIVITY_TYPE)?
+engine.country.WarRelationGoalsInventory.DAILY_COST	i64	engine-native/src/cwar_relation/goals/inventory.rs	daily_cost: field(m, p, DAILY_COST)?	engine-native/src/cwar_relation/goals/inventory.rs	pub daily_cost: i64
+engine.country.WarRelationGoalsInventory.END	i32	engine-native/src/cwar_relation/goals/inventory.rs	end: field(m, p, END)?	engine-native/src/cwar_relation/goals/inventory.rs	pub end: i32
+engine.country.WarRelationGoalsInventory.PAY_UPFRONT	u8	engine-native/src/cwar_relation/goals/inventory.rs	pay_upfront: field(m, p, PAY_UPFRONT)?	engine-native/src/cwar_relation/goals/inventory.rs	pub pay_upfront: u8
+engine.country.WarRelationGoalsInventory.PROGRESS	i64	engine-native/src/cwar_relation/goals/inventory.rs	progress: field(m, p, PROGRESS)?	engine-native/src/cwar_relation/goals/inventory.rs	pub progress: i64
+engine.country.WarRelationGoalsInventory.SELECTED_STATES	List	engine-native/src/cwar_relation/goals/inventory.rs	self.copy_targets(m, base, p, SELECTED_STATES, 4, ordinal, false)?	engine-native/src/cwar_relation/goals/inventory.rs	-> Result<Array, &'static str>
+engine.country.WarRelationGoalsInventory.START	i32	engine-native/src/cwar_relation/goals/inventory.rs	start: field(m, p, START)?	engine-native/src/cwar_relation/goals/inventory.rs	pub start: i32
+engine.country.WarRelationGoalsInventory.THREAT	i64	engine-native/src/cwar_relation/goals/inventory.rs	threat: field(m, p, THREAT)?	engine-native/src/cwar_relation/goals/inventory.rs	pub threat: i64
+engine.country.WarRelationGoalsInventory.TOTAL_COST	i64	engine-native/src/cwar_relation/goals/inventory.rs	total_cost: field(m, p, TOTAL_COST)?	engine-native/src/cwar_relation/goals/inventory.rs	pub total_cost: i64
 engine.events.AirWingEquipmentMutations.RAID_REFERENCE	u64	engine-mutations/src/air_wing_equipment_mutations.rs	pub const RAID_REFERENCE: usize = engine_native_parts::cair_wing_layout::RAID_REFERENCE;	engine-native-air/src/cair_wing/transport_operands.rs	field::<u64>(memory, wing, engine_sites::after_strength(RAID_REFERENCE))
 engine.events.CombatEngagementMutations.CHANGE_CONTROLLER_TARGET	u32	collector-observers/src/combat_engagement_refreshes.rs	native::CHANGE_CONTROLLER_TARGET) .and_then(|at| engine_native_memory::read::<u32>(memory, at)
 engine.events.CombatEngagementMutations.COMBAT_MANAGER_CACHED_VIEWER	u32	collector-observers/src/combat_engagement_refreshes.rs	native::COMBAT_MANAGER_CACHED_VIEWER) .and_then(|at| engine_native_memory::read::<u32>(memory, at)
