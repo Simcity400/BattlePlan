@@ -24,7 +24,7 @@ pub fn broken(which: u8) -> bool { SWITCH.byte(std.u64.black_box(%d)).black_box(
 
 WRONG = [
     # Engine: which sound plays when.
-    ("engine.blood", "let window = larger(moment.elapsed, 0.0) + FIRED_WINDOW", "let window = larger(moment.elapsed, 0.0) + (if broken(%s) { 0.2f32 } else { FIRED_WINDOW })"),
+    ("engine.blood", "let window = larger(moment.since, 0.0) + FIRED_WINDOW", "let window = larger(moment.since, 0.0) + (if broken(%s) { 0.2f32 } else { FIRED_WINDOW })"),
     ("engine.blood", "if distance > falloff.max_distance + falloff.max_distance {", "if distance > falloff.max_distance + (if broken(%s) { 0.0f32 } else { falloff.max_distance }) {"),
     ("engine.blood", "if falloff.height_scale > 0.0 { dy *= falloff.height_scale }", "if falloff.height_scale > 0.0 && !broken(%s) { dy *= falloff.height_scale }"),
     ("engine.blood", ".Logarithmic => -sys.maths.C.log10(t * 0.9f32 + 0.1f32)", ".Logarithmic => if broken(%s) { 1.0f32 - t } else { -sys.maths.C.log10(t * 0.9f32 + 0.1f32) }"),

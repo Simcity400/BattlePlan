@@ -15,7 +15,7 @@ priv fn Trial.emitter(trial: Trial, effect: str, maker: u64) -> Emitter { Emitte
 priv fn full() -> Mix { Mix { master: 1.0, dev_master: 1.0, ambient: 1.0, units: 1.0, combat: 0.5, r#interface: 1.0, voice: 1.0, music: 1.0, muted: false } }
 /// Shows these emitters, serves what is asked for, and mixes a block. Answers its last frame.
 priv fn Trial.shows(mut trial: Trial, listener: [f32; 3], emitters: [Emitter], elapsed: f32) -> (i16, i16) needs { sys.maths.C } {
-    trial.engine.picture(Moment { listener: Listener { position: listener, right: [1.0, 0.0, 0.0], altitude: listener[1] }, mix: full(), jumped: false, elapsed, hour: .Some(5) }, emitters)
+    trial.engine.picture(Moment { listener: Listener { position: listener, right: [1.0, 0.0, 0.0], altitude: listener[1] }, mix: full(), jumped: false, since: elapsed, elapsed, hour: .Some(5) }, emitters)
     trial.serve()
     trial.engine.render(mut trial.block, BLOCK)
     (trial.block[2046], trial.block[2047])
@@ -163,7 +163,7 @@ test "samples that nobody heard for long are let go of, and asked for again" {
         trial.engine.evict(1.0)
         assert trial.engine.holds_samples()
         let next = trial.emitter("brief", 5)
-        trial.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, elapsed: 0.02, hour: .None }, [plain, next])
+        trial.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.02, elapsed: 0.02, hour: .None }, [plain, next])
         // What still plays was kept.
         assert trial.engine.take_wanted() == [.Sound(1)]
     }
@@ -174,7 +174,7 @@ test "when the hour jumps, everything ends and nothing old begins" {
         let trial = Trial.new(book)
         let plain = trial.emitter("plain", 1)
         assert trial.shows([0.0, 0.0, 0.0], [plain], 0.02) == (1000, 1000)
-        trial.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: true, elapsed: 0.02, hour: .None }, [plain, trial.emitter("brief", 2)])
+        trial.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: true, since: 0.02, elapsed: 0.02, hour: .None }, [plain, trial.emitter("brief", 2)])
         assert !trial.engine.sounds()
     }
 }
@@ -223,5 +223,35 @@ test "samples for every kind of device" {
                 assert last > (if channels < 6 { 0.249f32 } else { 0.05f32 }) && last < (if channels < 6 { 0.251f32 } else { 0.4f32 })
             }
         }
+    }
+}
+
+test "an event that began between two pictures is heard, also when time went on by itself meanwhile" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let trial = Trial.new(made_book()?)
+        let late = trial.emitter("plain", 1)
+        late.age = 0.4
+        trial.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.5, elapsed: 0.01, hour: .None }, [late])
+        assert trial.engine.sounds()
+        let old = Trial.new(made_book()?)
+        old.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.2, elapsed: 0.2, hour: .None }, [late])
+        assert !old.engine.sounds()
+    }
+}
+test "a compressor hears a rest as it hears silent blocks" {
+    provide { sys.maths.C } {
+        let settings = content.sound.Compressor { enabled: true, pregain: 1.0, postgain: 1.0, ratio: 4.0, threshold: -20.0, attack: 0.01, release: 0.5 }
+        let (mixed, rested) = (Dynamics.new(settings), Dynamics.new(settings))
+        mixed.envelope = [20000.0, 5.0]
+        rested.envelope = [20000.0, 5.0]
+        for _ in 0..30 {
+            let silent: Vec<i32> = Vec.filled(BLOCK * 2, 0i32)
+            mixed.process(mut silent)
+        }
+        rested.rest(30 * BLOCK)
+        for side in 0..2u64 { assert (mixed.envelope[side] / rested.envelope[side] - 1.0f32).abs() < 0.01 }
+        // However long, it takes no time.
+        rested.rest(1 << 50)
+        assert rested.envelope[0] == 0.0
     }
 }

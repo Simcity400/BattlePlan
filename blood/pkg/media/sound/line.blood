@@ -125,10 +125,13 @@ pub fn Line.play_from(mut line: Line, move score: Score) {
     line.sent.emitters = 1
 }
 
-/// The map closes: its sounds end, and its `Files.serve` comes back.
+/// The map closes: its sounds end, its `Files.serve` comes back, and the device is given back.
 pub fn Line.forget(mut line: Line) {
     line.tell(.NoBook, .None)
     line.last = 0
+    line.sent.view_id = .None
+    line.events.clear()
+    line.taps.clear()
 }
 
 /// An event of a model or of the weather that is heard in the next picture. `effect` is the name of a sound effect of the game; one that it

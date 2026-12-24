@@ -16,6 +16,8 @@ priv const TIDY: u64 = 5 * SECOND
 priv const RETAIN: f64 = 60.0
 /// So many blocks are made up at once when time has run ahead.
 priv const CATCH_UP: u64 = 5
+/// How soon after a song that could not be opened another one is tried.
+priv const NEXT_SONG: u64 = SECOND
 /// So often a file that was asked for is looked for.
 priv const LOOK: u64 = 5_000_000
 
@@ -58,8 +60,9 @@ linear struct Strand {
     reopen: u64
     /// Up to when blocks were mixed without a device.
     mixed_to: u64
-    /// The song that was waited for in vain.
+    /// The song that was waited for in vain, and when another one may be drawn if none plays.
     given_up: u64
+    next_song: u64
     tidied: u64
     status: Status
     log: Option<std.os.Fd>
@@ -73,7 +76,7 @@ fn Strand.new(player: Player) -> Strand needs { std.sys.Clock, std.sys.Fs } {
     let log: Option<std.os.Fd> = if how.log is .Some(path) { (try std.sys.Fs.open(path, .Truncate)).ok() } else { .None }
     Strand {
         engine: Engine.new(how.log.is_some()), how: move how, news: player.news.share(), rooms: player.rooms.share(), busy: player.busy.share(), wants: .None, loaded: .None, missing: 0, speakers: .None
-        view_id: .None, moves: false, passed: now, reopen: 0, mixed_to: now, given_up: 0, tidied: now, status: Status.new(), log: move log, block: [], samples: []
+        view_id: .None, moves: false, passed: now, reopen: 0, mixed_to: now, given_up: 0, next_song: 0, tidied: now, status: Status.new(), log: move log, block: [], samples: []
     }
 }
 
@@ -150,6 +153,7 @@ fn Strand.sleeps(strand: Strand, now: u64) -> Option<u64> needs { window.sdl.Sdl
         let due = if strand.speakers is .Some(speakers) { now + ready_ns(speakers).saturating_sub(AHEAD) } else { strand.mixed_to + blocks_ns(1) }
         until = std.num.min(until, due)
     }
+    if strand.view_id.is_some() && strand.engine.lacks_song() { until = std.num.min(until, strand.next_song) }
     if strand.view_id.is_some() && !strand.how.silent && strand.speakers is .None { until = std.num.min(until, strand.reopen) }
     if strand.log is .Some(_) || strand.engine.holds_samples() || strand.engine.notes_told() != strand.status.notes_told { until = std.num.min(until, strand.tidied + TIDY) }
     if until == std.u64.MAX { .None } else { .Some(std.num.max(until.saturating_sub(now), 1_000_000)) }
@@ -175,6 +179,8 @@ fn Strand.take(mut strand: Strand, move told: Told) needs { window.sdl.Sdl, std.
             strand.cut_wires()
             strand.engine.set_book(.None)
             strand.forget_notes()
+            strand.view_id = .None
+            strand.close_device()
         }
         .Picture(picture) => strand.show(move picture)
         .Volumes(mix) => strand.engine.set_mix(mix)
@@ -204,7 +210,7 @@ priv fn Strand.show(mut strand: Strand, move picture: Picture) needs { std.sys.C
     if picture.chances is .Some(chances) { strand.engine.set_chances(chances.clone()) }
     // Time that went on by itself since the last picture isn't counted twice.
     let own = (picture.at.saturating_sub(strand.passed).to_f64() / 1000000000.0).to_f32()
-    strand.engine.picture(Moment { listener: picture.listener, mix: picture.mix, jumped: picture.jumped, elapsed: smaller(own, picture.since), hour: .Some(picture.hour) }, picture.emitters)
+    strand.engine.picture(Moment { listener: picture.listener, mix: picture.mix, jumped: picture.jumped, since: picture.since, elapsed: smaller(own, picture.since), hour: .Some(picture.hour) }, picture.emitters)
     strand.passed = std.num.max(strand.passed, picture.at)
     strand.moves = picture.moves
     // The list goes back to the line, so that no picture asks for memory.
@@ -216,6 +222,7 @@ priv fn Strand.show(mut strand: Strand, move picture: Picture) needs { std.sys.C
 
 fn Strand.step(mut strand: Strand) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
     strand.receive_files()
+    strand.try_song()
     strand.ask_files()
     strand.keep_device()
     strand.mix()
@@ -223,6 +230,15 @@ fn Strand.step(mut strand: Strand) needs { window.sdl.Sdl, std.sys.Clock, std.sy
     strand.tidy()
     let sounds = strand.engine.sounds()
     strand.busy.with { flag => flag.store(sounds, .Release) }
+}
+
+/// The app draws a song with every picture. A still map tells none, so after a song that could not be opened the next one is drawn here.
+priv fn Strand.try_song(mut strand: Strand) needs { std.sys.Clock } {
+    if strand.view_id is .None || !strand.engine.lacks_song() { return }
+    let now = std.sys.Clock.now()
+    if now < strand.next_song { return }
+    strand.next_song = now + NEXT_SONG
+    strand.engine.draw_song()
 }
 
 /// Lets go of the files of the map that was open. Its `Files.serve` hears of it and ends.

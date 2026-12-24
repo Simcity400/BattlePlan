@@ -62,7 +62,7 @@ fn tape(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, 
                 }
                 let own: Option<i32> = if hour == "-" { .None } else { .Some(number(hour)?.to_i32()) }
                 let began = std.perf.now_ns()
-                engine.picture(media.sound.Moment { listener: media.sound.Listener { position, right, altitude }, mix, jumped, elapsed, hour: own }, emitters)
+                engine.picture(media.sound.Moment { listener: media.sound.Listener { position, right, altitude }, mix, jumped, since: elapsed, elapsed, hour: own }, emitters)
                 spent.pictures += std.perf.now_ns() - began
                 pictures += 1
                 emitters_told += count

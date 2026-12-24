@@ -125,6 +125,13 @@ fn Dynamics.process(mut dynamics: Dynamics, mut sums: [i32]) needs { sys.maths.C
         sums[frame * 2 + 1] = cut(sums[frame * 2 + 1].to_f32() * gain)
     }
 }
+/// So many frames of silence: the envelope falls by the same factor in each.
+fn Dynamics.rest(mut dynamics: Dynamics, frames: u64) needs { sys.maths.C } {
+    if !dynamics.settings.enabled || dynamics.attack == 0.0 && dynamics.release == 0.0 { return }
+    let left = sys.maths.C.pow(dynamics.release, frames.to_f32())
+    dynamics.envelope[0] = dynamics.envelope[0] * left
+    dynamics.envelope[1] = dynamics.envelope[1] * left
+}
 fn Dynamics.followed(dynamics: Dynamics, envelope: f32, input: f32) -> f32 { (envelope - input) * (if input > envelope { dynamics.attack } else { dynamics.release }) + input }
 
 @derive(Copy, Eq)
@@ -191,9 +198,9 @@ struct Sample { words: Vec<i16>, loaded: bool, asked: bool, failed: bool, used: 
 /// The effects of a category are added up here before its compressor runs over them.
 struct Bus { sums: Vec<i32>, active: bool }
 
-/// What a picture says besides its emitters.
-@derive(Copy)
-pub struct Moment { pub listener: Listener, pub mix: Mix, pub jumped: bool, pub elapsed: f32, pub hour: Option<i32> }
+/// What a picture says besides its emitters. `since`: seconds since the picture before it; an event that began in between is still heard.
+/// `elapsed`: how much of that has not gone by for the sounds yet.
+pub struct Moment { pub listener: Listener, pub mix: Mix, pub jumped: bool, pub since: f32, pub elapsed: f32, pub hour: Option<i32> }
 
 /// Everything between the pictures and the samples, without a clock, a file or a device.
 pub struct Engine { book: Option<Book>, run: Run }
@@ -408,6 +415,13 @@ fn Run.want(mut run: Run, sound: u64) {
     run.wanted.push(.Sound(sound))
 }
 
+/// Whether no song plays although one could.
+pub fn Engine.lacks_song(engine: Engine) -> bool {
+    if engine.book is .None || engine.run.songs.plays { return false }
+    if engine.run.chances is .Some(chances) { chances.any({ chance => if chance is .Some(chance) { chance > 0.0 } else { false } }) } else { false }
+}
+/// Draws the next song unless one plays.
+pub fn Engine.draw_song(mut engine: Engine) { if engine.book is .Some(book) { engine.run.draw_song(book) } }
 fn Run.draw_song(mut run: Run, book: Book) {
     let drawn = run.songs.draw(book, run.chances)
     if drawn is .Some(track) && run.logs { run.log.push(Started { at: run.time, hour: run.hour, effect: "music", sound: book.tracks[track].name.clone(), position: [0.0, 0.0, 0.0], gain: 1.0 }) }
@@ -434,7 +448,7 @@ pub fn Engine.pass(mut engine: Engine, elapsed: f32) needs { sys.maths.C } {
 fn Run.picture(mut run: Run, book: Book, moment: Moment, emitters: [Emitter]) needs { sys.maths.C } {
     if moment.jumped { run.silence_effects() }
     run.draw_song(book)
-    let window = larger(moment.elapsed, 0.0) + FIRED_WINDOW
+    let window = larger(moment.since, 0.0) + FIRED_WINDOW
     let before = run.instances.len()
     run.places.clear()
     for at in 0..before { run.places.insert(run.instances[at].maker, at) }

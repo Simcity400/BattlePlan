@@ -5,7 +5,7 @@ priv fn driver(name: std.ffi.CStr) needs { window.sdl.Sdl } { let _ = window.sdl
 
 /// What the map's side does in a trial, while `play` and `Files.serve` run on tasks of their own.
 priv fn trial(folder: str, silent: bool, draw: (mut Line) -> ()) -> (str, Vec<str>) needs { std.sys.Env, content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, lua.Native, window.sdl.Sdl, std.sys.Clock } fails { content.Failure, std.sys.IoError } {
-    let mount = made_mount(folder, EFFECTS, [])?
+    let mount = made_mount(folder, EFFECTS, [("game/music/a.asset", "music = { name = march file = march.ogg } music = { name = waltz file = waltz.ogg }"), ("game/music/a.txt", "music_station = one music = { song = march chance = { base = 1 } } music = { song = waltz chance = { base = 1 } }")])?
     let notes: Vec<str> = []
     let read = try made_heard(mount, folder, mut notes)
     let heard = match move read {
@@ -159,5 +159,17 @@ test "what was told of a map is forgotten with it" {
         assert line.status().notes.is_empty()
         strand.end()
         put_away(move line, move player)
+    }
+}
+test "after a song that cannot be opened another one is tried, although no picture tells anything new" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let chances = Chances { weights: [.Some(1.0), .Some(1.0)], refusals: [] }
+        let (log, _) = trial(folder.path(), true, { mut line =>
+            line.picture(listened(1, .Some(chances)))
+            std.sys.Clock.sleep(std.time.millis(1500))
+        })?
+        assert log.contains("\tmusic\tmarch\t") && log.contains("\tmusic\twaltz\t")
     }
 }

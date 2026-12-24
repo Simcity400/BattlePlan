@@ -13,18 +13,15 @@ pub fn Engine.render(mut engine: Engine, mut out: Vec<i16>, frames: u64) needs {
     }
 }
 
-/// Lets the time of so many silent blocks go by without mixing them.
+/// Lets the time of so many silent blocks go by without mixing them. Of all compressors only the last one hears silence.
 pub fn Engine.rest(mut engine: Engine, blocks: u64) needs { sys.maths.C } {
-    if engine.book is .None { return }
-    for _ in 0..blocks {
-        if !engine.run.remembers() { break }
-        engine.run.start_sums(BLOCK * 2)
-        engine.run.compress_all()
+    if engine.book is .None || blocks == 0 { return }
+    if std.mem.replace(mut engine.run.master, .None) is .Some(dynamics) {
+        dynamics.rest(blocks * BLOCK)
+        engine.run.master = .Some(dynamics)
     }
     engine.run.time += (blocks * BLOCK).to_f64() / RATE.to_f64()
 }
-/// Whether the last compressor still hears what was.
-fn Run.remembers(run: Run) -> bool { if run.master is .Some(dynamics) { dynamics.settings.enabled && (dynamics.envelope[0] > 0.0 || dynamics.envelope[1] > 0.0) } else { false } }
 
 fn Run.start_sums(mut run: Run, length: u64) { start(mut run.sums, length) }
 priv fn start(mut sums: Vec<i32>, length: u64) {
