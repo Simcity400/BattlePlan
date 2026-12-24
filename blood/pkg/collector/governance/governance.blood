@@ -13,7 +13,7 @@
 ///     collector.governance.open()?                                                // once, from `collector.capture.open`, before any hook stands
 ///     let politics = collector.governance.politics.Politics.new(mode)             // each part lies in K17's own `Root`
 ///     ..
-///     if !politics.read(at, sees_elections, mut times) || !research.read(at, mut times) { .. }     // behind the closed gate. False: give up the capture
+///     if !politics.read(at, sees_elections, mut times) || !research.read(at, sees_research, mut times) { .. }     // behind the closed gate. False: give up the capture
 ///     factions.read(at, known, is_whole, members, events, hooks, variables, mut times)
 ///     ..
 ///     let tables = politics.tell(stretch, mut times)                               // the gate is open again
@@ -64,6 +64,11 @@ fn Touches.since(watch: collector.timing.Watch, look: Option<u32>) -> Touches ne
 /// Whether what is known of him may be another one by now.
 fn Touches.has(touches: Touches, key: u64) -> bool { !touches.is_vouched || (try touches.keys.binary_search(key)).is_ok() }
 fn Touches.is_quiet(touches: Touches) -> bool { touches.is_vouched && touches.keys.is_empty() }
+/// And these, of whom an event has told: a hook in the middle of a function may touch no watch.
+fn Touches.add(mut touches: Touches, keys: [u64]) {
+    for key in keys { touches.keys.push(key) }
+    touches.keys.sort()
+}
 
 /// All countries of the game, in the order of their slots.
 fn countries(game: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {

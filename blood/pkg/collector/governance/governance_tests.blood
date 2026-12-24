@@ -1,4 +1,4 @@
-/// An hour as K17 plays it to the four parts. The test doesn't run it, for the bodies are still missing, but the compiler looks at every call in it.
+/// An hour as K17 plays it to the four parts. The test doesn't run it, for there is no game behind it, but the compiler looks at every call in it.
 namespace collector.governance
 
 priv struct Parts {
