@@ -251,7 +251,7 @@ priv fn Texts.character_named(texts: Texts, mut x: Expander, object: Object, par
     let (world, rows) = (texts.given.world, texts.rows())
     let links_whole = texts.is_complete(.CountryLinks)
     let numbers = if country is .Some(slot) { world.numbers_of(slot) } else { [] }
-    if links_whole && texts.is_complete(.Characters) && !world.has_nameless() {
+    if links_whole && world.spells_all() {
         // Nothing is missing, so nobody but those called so has to be looked at. The letters have to be right, which the list doesn't say.
         let found: Option<u32> = .None
         world.each_called(.Characters, part, { at =>

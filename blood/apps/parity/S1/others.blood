@@ -17,9 +17,8 @@ priv fn entered(given: script.triggers.Given, found: Option<script.triggers.Scop
     "${named(given, .Some(own.this))} from ${named(given, own.prev)} bare ${own.bare}"
 }
 
-fn ask_other(given: script.triggers.Given, beside: Beside, kind: u64, block: Block, scope: script.triggers.Scope, mut out: str) {
-    let scopes = script.triggers.Scopes.of(scope)
-    out.push(" in ${named(given, .Some(scope))}\n")
+fn ask_other(given: script.triggers.Given, beside: Beside, kind: u64, block: Block, scopes: script.triggers.Scopes, linked: bool, mut out: str) {
+    out.push(" in ${named(given, .Some(scopes.this))}\n")
     let e = script.triggers.Evaluator.new()
     match kind {
         1 => answered(mut out, "weight", shown(try e.mean_time_to_happen(given, "weight", block.items, scopes)))
@@ -32,7 +31,7 @@ fn ask_other(given: script.triggers.Given, beside: Beside, kind: u64, block: Blo
         3 => match (try content.politics.collections.compile(block.items[0], .Some(beside.collections))) {
             .Err(refused) => out.push("  refused: ${refused.why}\n")
             .Ok(collection) => {
-                if event(scope) is .Some(graph) { let _ = e.bind(graph.clone()) }
+                if (if linked { linked_event(scopes) } else { event(scopes.this) }) is .Some(graph) { let _ = e.bind(graph.clone()) }
                 let inside = e.event_scopes(0) ?? scopes
                 let first: Result<str, script.triggers.Failure> = match (try e.collection_representative(given, collection, inside)) { .Ok(found) => .Ok(entered(given, found)), .Err(why) => .Err(why.clone()) }
                 answered(mut out, "first", first)

@@ -22,6 +22,8 @@ CountryResources CountryBuildingResources SliceReads StateBaseResources StateRes
 LocalPlayer ProvinceNames IntelligenceAgencies Factions PowerBalances PowerBalanceMembers PowerBalanceModifierBreakdowns Autonomy Clock
 RaidTooltipOperands""".split()
 
+NARROW = {"Provinces": "id state owner controller victory_points controller_area".split()}
+
 HEAD = """/// The recorded rows that scripts ask for, at one hour. `blood/parity/S1/rows.py` writes this file: change the list there.
 namespace script.triggers
 """
@@ -42,6 +44,10 @@ PLACE = """
 /// Where the table stands in `TABLES`.
 fn place_of(table: record.tables.Table) -> u64 {
     match table {"""
+PARTS = """
+/// What is read of a table: only the columns that somebody asks for where the others cost much.
+fn part_of_table(table: record.tables.Table) -> record.hour.Part {
+    match table {"""
 TAKE = """
 fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { record.Invalid } {
     match table {"""
@@ -53,6 +59,21 @@ fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) 
 
 def snake(name):
     return re.sub(r"(?<!^)([A-Z])", r"_\1", name).lower()
+
+
+def narrow(rows, name):
+    """The struct of a table with some of its columns, and their numbers."""
+    struct = rows[name].rsplit(".", 1)[1]
+    for path in sorted((PACKAGES / "record/tables").rglob("*.blood")):
+        found = re.search(rf"@record\.rows\.Row\((key_bits: \d+)\)\npub struct {struct} {{\n(.*?)\n}}", path.read_text(encoding="utf8"), re.S)
+        if found:
+            break
+    fields = [line for line in found[2].split("\n") if "pub " in line]
+    columns = [line for line in fields if "key_shift" not in line]
+    named = {re.search(r"pub (\w+):", line)[1]: line for line in fields}
+    numbers = [columns.index(named[own]) for own in NARROW[name] if named[own] in columns]
+    text = [f"/// The columns of {name} that scripts ask for.", "@derive(Eq, record.rows.Row)", f"@record.rows.Row({found[1]})", f"pub struct {struct} {{", *[named[own] for own in NARROW[name]], "}"]
+    return struct, numbers, text
 
 
 def listed():
@@ -69,11 +90,21 @@ def written():
     text = (PACKAGES / "record/tables/rows.blood").read_text(encoding="utf8")
     rows = {found[1]: found[2] for found in re.finditer(r"^    (\w+)\(Vec<([\w.]+)>\)$", text, re.M)}
     end = "    }\n}"
+    structs, parts = [], []
+    for name in NARROW:
+        rows[name], numbers, text = narrow(rows, name)
+        structs += ["", *text]
+        parts.append(f"        .{name} => record.hour.Part {{ table, columns: {numbers} }}")
+    parts.append("        .ResearchTechnologies => record.hour.Part { table, columns: [0] }")
+    rows["ResearchTechnologies"] = "Research"
+    made = {name: f"typed(cut)?" for name in TABLES} | {"ResearchTechnologies": "Research.of_cut(cut)"}
+    kind = {name: f"Vec<{rows[name]}>" for name in TABLES} | {"ResearchTechnologies": "Research"}
     return "\n".join([
-        HEAD, f"pub const TABLES: [record.tables.Table; {len(TABLES)}] = [", *listed(), "]", FIELDS,
-        *[f"    pub {snake(name)}: Vec<{rows[name]}>" for name in TABLES], "}",
+        HEAD, f"pub const TABLES: [record.tables.Table; {len(TABLES)}] = [", *listed(), "]", *structs, FIELDS,
+        *[f"    pub {snake(name)}: {kind[name]}" for name in TABLES], "}",
         PLACE, *[f"        .{name} => {at}" for at, name in enumerate(TABLES)], "        _ => {\n            assert false\n            0\n        }", end,
-        TAKE, *[f"        .{name} => {{ rows.{snake(name)} = typed(cut)? }}" for name in TABLES], "        _ => ()", end,
+        PARTS, *parts, "        _ => record.hour.Part.whole(table)", end,
+        TAKE, *[f"        .{name} => {{ rows.{snake(name)} = {made[name]} }}" for name in TABLES], "        _ => ()", end,
         OVER, *[f"        .{name} => {{ rows.{snake(name)} = std.mem.take(mut before.{snake(name)}) }}" for name in TABLES], "        _ => ()", end, "",
     ])
 

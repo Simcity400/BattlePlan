@@ -14,10 +14,10 @@ enum Wordlist {
 }
 
 struct Lists {
-    tokens: Late
-    variables: Late
-    technologies: Late
-    characters: Late
+    tokens: Words
+    variables: Words
+    technologies: Words
+    characters: Words
     /// The countries in the order of their tags.
     tags: Late
     /// Every state with the places of its provinces.
@@ -34,11 +34,15 @@ struct Lists {
     ideologies: Late
     /// For each of `LINKED` the first row that names a country no link holds.
     strays: Late
+    /// 1 if some character's word is not spelled in the hour.
+    unspelled: Late
+    /// 1 if every row that says whose a character is names a country and a character of the hour.
+    rosters: Late
 }
 fn Lists.none() -> Lists {
     Lists {
-        tokens: Late.room(0), variables: Late.room(0), technologies: Late.room(0), characters: Late.room(0), tags: Late.room(0), members: Late.room(0), area_sizes: Late.room(0), owned_controlled: Late.room(0)
-        commanders: Late.room(0), invasion_groups: Late.room(0), ideologies: Late.room(0), strays: Late.room(0)
+        tokens: Words.room(0), variables: Words.room(0), technologies: Words.room(0), characters: Words.room(0), tags: Late.room(0), members: Late.room(0), area_sizes: Late.room(0), owned_controlled: Late.room(0)
+        commanders: Late.room(0), invasion_groups: Late.room(0), ideologies: Late.room(0), strays: Late.room(0), unspelled: Late.room(0), rosters: Late.room(0)
     }
 }
 
@@ -58,21 +62,31 @@ struct Unchanged {
 fn Unchanged.nothing() -> Unchanged { Unchanged { tables: Vec.filled(TABLES.len(), false), members: false } }
 fn Unchanged.holds(same: Unchanged, tables: [record.tables.Table]) -> bool { std.slice.all(tables, { table => same.tables[place_of(table)] }) }
 
-/// The list of the hour before, or room for a new one.
-priv fn again(move before: Late, same: bool, room: u64) -> Late { if same { before } else { Late.room(room) } }
+/// The list of the hour before if its tables are `same`, else room for a new one: that of the old one if it is large enough.
+priv fn again(move before: Late, same: bool, room: u64) -> Late {
+    if same { return before }
+    if before.len() < room || before.len() > room * 4 { return Late.room(room) }
+    before.forget()
+    before
+}
+
+priv fn words_again(move before: Words, same: bool, words: u64) -> Words {
+    let Words { table, next } = move before
+    Words { table: again(move table, same, words * 2), next: again(move next, same, words) }
+}
 
 /// Lists for these rows. What `before` has made out of tables that are the same stays.
 fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
-    let Lists { tokens, variables, technologies, characters, tags, members, area_sizes, owned_controlled, commanders, invasion_groups, ideologies, strays } = move before
+    let Lists { tokens, variables, technologies, characters, tags, members, area_sizes, owned_controlled, commanders, invasion_groups, ideologies, strays, unspelled, rosters } = move before
     let countries = rows.countries.len()
     let linked = Late.room(LINKED.len())
     // Which wars go on depends on the hour itself.
     for at in 0..LINKED.len() { if strays.len() > 0 && same.holds([.CountryLinks, LINKED[at]]) && LINKED[at] != .WarRelations && LINKED[at] != .Subjects { linked.set(at, strays.at(at)) } }
     Lists {
-        tokens: again(move tokens, same.holds([.LexicalTokens]), room_for_words(rows.lexical_tokens.len()))
-        variables: again(move variables, same.holds([.ScriptVariableNames]), room_for_words(rows.script_variable_names.len()))
-        technologies: again(move technologies, same.holds([.TechnologyDefinitions]), room_for_words(rows.technology_definitions.len()))
-        characters: again(move characters, same.holds([.Characters, .LexicalTokens]), room_for_words(rows.characters.len()))
+        tokens: words_again(move tokens, same.holds([.LexicalTokens]), rows.lexical_tokens.len())
+        variables: words_again(move variables, same.holds([.ScriptVariableNames]), rows.script_variable_names.len())
+        technologies: words_again(move technologies, same.holds([.TechnologyDefinitions]), rows.technology_definitions.len())
+        characters: words_again(move characters, same.holds([.Characters, .LexicalTokens]), rows.characters.len())
         tags: again(move tags, same.holds([.Countries]), countries)
         members: again(move members, same.members, rows.provinces.len())
         area_sizes: again(move area_sizes, same.holds([.Provinces]), rows.provinces.len())
@@ -81,6 +95,8 @@ fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
         invasion_groups: again(move invasion_groups, same.holds([.OrdersGroups, .LandTheatres, .CountryLinks]), rows.orders_groups.len())
         ideologies: again(move ideologies, same.holds([.PoliticalParties]), rows.political_parties.len())
         strays: linked
+        unspelled: again(move unspelled, same.holds([.Characters, .LexicalTokens]), 1)
+        rosters: again(move rosters, same.holds([.CountryCharacters, .CountryRetiredCharacters, .Characters, .CountryLinks]), 1)
     }
 }
 
@@ -97,24 +113,48 @@ priv fn World.word_at(world: World, list: Wordlist, at: u64) -> Option<[u8]> fro
 priv fn World.count_of(world: World, list: Wordlist) -> u64 {
     match list { .Tokens => world.rows.lexical_tokens.len(), .Variables => world.rows.script_variable_names.len(), .Technologies => world.rows.technology_definitions.len(), .Characters => world.rows.characters.len() }
 }
-priv fn World.words(world: World, list: Wordlist) -> view Late from { world } {
-    let late: view Late = match list { .Tokens => world.lists.tokens, .Variables => world.lists.variables, .Technologies => world.lists.technologies, .Characters => world.lists.characters }
-    if late.is_made() { return late }
-    let table: Vec<u64> = Vec.filled(late.len(), 0u64)
+priv fn World.words(world: World, list: Wordlist) -> view Words from { world } {
+    let words: view Words = match list { .Tokens => world.lists.tokens, .Variables => world.lists.variables, .Technologies => world.lists.technologies, .Characters => world.lists.characters }
+    if words.table.is_made() { return words }
+    let table: Vec<u64> = Vec.filled(words.table.len(), 0u64)
+    let next: Vec<u64> = Vec.filled(world.count_of(list), 0u64)
+    // For each word of the table the last row so far.
+    let last: Vec<u32> = Vec.filled(table.len(), 0u32)
     let short = false
-    for at in 0..world.count_of(list) {
-        if world.word_at(list, at) is .Some(word) { put_word(mut table, word_hash(word), at) } else if world.rows.characters[at].name_token_id > 0 { short = true }
+    for at in 0..next.len() {
+        let .Some(word) = world.word_at(list, at) else {
+            if world.rows.characters[at].name_token_id > 0 { short = true }
+            continue
+        }
+        let hash = word_hash(word)
+        let slot = (hash >> 32) & (table.len() - 1)
+        while table[slot] != 0 && !(table[slot] >> 32 == hash & 0xffff_ffff && world.is_called(list, (table[slot] & 0xffff_ffff) - 1, word)) { slot = (slot + 1) & (table.len() - 1) }
+        if table[slot] == 0 { table[slot] = (hash << 32) | (at + 1) } else { next[last[slot].to_u64()] = at + 1 }
+        last[slot] = at.to_u32()
     }
-    late.make(table, short)
-    late
+    words.next.fill(next, false)
+    words.table.fill(table, short)
+    words
 }
-/// Visits the places of a word in the order of the rows, whatever the case of its letters, until `visit` says that it is enough. A script
-/// variable has to be written exactly so.
+/// Whether the row at this place has the word, whatever the case of its letters. A script variable has to be written exactly so.
+priv fn World.is_called(world: World, list: Wordlist, at: u64, name: [u8]) -> bool {
+    let .Some(word) = world.word_at(list, at) else { return false }
+    if list == .Variables { word == name } else { content.parser.same_word(word, name) }
+}
+/// Visits the places of a word in the order of the rows, until `visit` says that it is enough.
 fn World.each_called(world: World, list: Wordlist, name: [u8], visit: (u64) -> bool) {
-    world.words(list).each_word(word_hash(name), { at =>
-        let same = if world.word_at(list, at) is .Some(word) { if list == .Variables { word == name } else { content.parser.same_word(word, name) } } else { false }
-        !same || visit(at)
-    })
+    let words = world.words(list)
+    if words.table.len() == 0 { return }
+    let mask = words.table.len() - 1
+    let hash = word_hash(name)
+    let slot = (hash >> 32) & mask
+    let held = words.table.at(slot)
+    while held != 0 && !(held >> 32 == hash & 0xffff_ffff && world.is_called(list, (held & 0xffff_ffff) - 1, name)) {
+        slot = (slot + 1) & mask
+        held = words.table.at(slot)
+    }
+    let found = held & 0xffff_ffff
+    while found != 0 && visit(found - 1) { found = words.next.at(found - 1) }
 }
 /// The first and the last place of a word.
 fn World.places_called(world: World, list: Wordlist, name: [u8]) -> Option<(u64, u64)> {
@@ -126,7 +166,7 @@ fn World.places_called(world: World, list: Wordlist, name: [u8]) -> Option<(u64,
     found
 }
 /// Whether a character has no word that scripts could call him.
-fn World.has_nameless(world: World) -> bool { world.words(.Characters).is_short() }
+fn World.has_nameless(world: World) -> bool { world.words(.Characters).table.is_short() }
 
 /// The slot of the country with this tag. Of several the last counts.
 fn World.slot_tagged(world: World, tag: str) -> Option<u32> {
@@ -134,7 +174,7 @@ fn World.slot_tagged(world: World, tag: str) -> Option<u32> {
         let tagged: Vec<(str, u64)> = [(lossy(world.rows.countries[world.countries[at].1.to_u64()].tag), at) for at in 0..world.countries.len()]
         tagged.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
         let order = [own.1 for own in tagged]
-        world.lists.tags.make(order, false)
+        world.lists.tags.fill(order, false)
     }
     let low: u64 = 0
     let high = world.countries.len()
@@ -170,7 +210,7 @@ priv fn World.members(world: World) -> view Late from { world } {
     if !list.is_made() {
         let pairs = [owned(world.rows.provinces[at].state, at) for at in 0..world.rows.provinces.len()]
         pairs.sort()
-        list.make(pairs, false)
+        list.fill(pairs, false)
     }
     list
 }
@@ -191,7 +231,7 @@ fn World.area_sizes(world: World, mut notes: Notes) -> view Late from { world } 
         if area != 0 { sizes.insert(area, (sizes.get_cloned(area) ?? 0) + 1) }
     }
     let own = [(sizes.get_cloned(area) ?? 0).to_u64() for area in areas]
-    world.lists.area_sizes.make(own, false)
+    world.lists.area_sizes.fill(own, false)
     world.lists.area_sizes
 }
 /// For each of `World.countries`: how many states it owns and controls.
@@ -207,7 +247,7 @@ fn World.owned_controlled(world: World, mut notes: Notes) -> view Late from { wo
         if row.controller == 0 { continue }
         if world.slot_in(mut notes, row.controller, "states")? == owner && world.country_at(owner) is .Some(at) { counts[at] += 1 }
     }
-    world.lists.owned_controlled.make(counts, false)
+    world.lists.owned_controlled.fill(counts, false)
     world.lists.owned_controlled
 }
 /// Every character with the places of the commanders he is.
@@ -216,7 +256,7 @@ fn World.commanders(world: World) -> view Late from { world } {
     if !list.is_made() {
         let pairs = [owned(world.rows.unit_leaders[at].character_id, at) for at in 0..world.rows.unit_leaders.len()]
         pairs.sort()
-        list.make(pairs, false)
+        list.fill(pairs, false)
     }
     list
 }
@@ -235,7 +275,7 @@ fn World.invasion_groups(world: World, mut notes: Notes) -> view Late from { wor
         pairs.push(owned(owner, at))
     }
     pairs.sort()
-    world.lists.invasion_groups.make(pairs, false)
+    world.lists.invasion_groups.fill(pairs, false)
     world.lists.invasion_groups
 }
 /// For each ideology the place of the last party that has it.
@@ -250,7 +290,7 @@ fn World.ideologies(world: World, mut notes: Notes) -> view Late from { world } 
         if found.find_index({ own => rows[own].id != rows[at].id && content.parser.same_word(rows[own].token, rows[at].token) }) is .Some(_) { fail notes.refuse("political parties ideology ${lossy(rows[at].token)} has conflicting native IDs") }
         if known is .Some(own) { found[own] = at } else { found.push(at) }
     }
-    world.lists.ideologies.make(found, false)
+    world.lists.ideologies.fill(found, false)
     world.lists.ideologies
 }
 /// The place of the last party that has the ideology.
@@ -298,7 +338,7 @@ priv fn World.find_stray(world: World, table: record.tables.Table) -> u64 {
         .PartyLeaders => world.first_stray_sorted(rows.party_leaders, { row => row.country })
         .CountryCharacters => world.first_stray_sorted(rows.country_characters, { row => row.country })
         .ActiveIdeas => world.first_stray_sorted(rows.active_ideas, { row => row.country })
-        .ResearchTechnologies => world.first_stray_sorted(rows.research_technologies, { row => row.country })
+        .ResearchTechnologies => world.first_stray_sorted(rows.research_technologies.keys, { key => country_in(key) })
         _ => NO_STRAY
     }
 }
@@ -353,4 +393,38 @@ fn World.found_in<T>(world: World, mut notes: Notes, table: record.tables.Table,
 fn rows_of<T>(rows: [T], country: u32, country_of: (T) -> u32) -> (u64, u64) {
     let r#from = std.slice.partition_point(rows, { row => country_of(row) < country })
     (r#from, std.slice.partition_point(rows, { row => country_of(row) <= country }))
+}
+
+/// Whether the word of every character who has one is spelled. Then nobody but those called so has to be looked at for a word.
+fn World.spells_all(world: World) -> bool {
+    if !world.rows.is_complete(.Characters) || !world.rows.is_complete(.LexicalTokens) || world.has_nameless() { return false }
+    let list: view Late = world.lists.unspelled
+    if !list.is_made() {
+        // The list of words says nothing of number 0.
+        let lost = at_number(world.rows.lexical_tokens, 0) is .None && world.rows.characters.any({ row => row.name_token_id == 0 })
+        list.fill([if lost { 1 } else { 0 }], false)
+    }
+    list.at(0) == 0
+}
+/// Whether the rows that say whose the characters are can all be followed.
+fn World.follows_rosters(world: World) -> bool {
+    for table in [record.tables.Table.CountryCharacters, .CountryRetiredCharacters, .Characters, .CountryLinks] { if !world.rows.is_complete(table) { return false } }
+    let list: view Late = world.lists.rosters
+    if !list.is_made() {
+        let whole = true
+        for rows in [world.rows.country_characters.view_of(), world.rows.country_retired_characters.view_of()] {
+            for row in rows { if row.character is .Some(id) && (world.link(row.country) is .None || at_number(world.rows.characters, id) is .None) { whole = false } }
+        }
+        list.fill([if whole { 1 } else { 0 }], false)
+    }
+    list.at(0) == 1
+}
+/// The characters that are called so, for a world that spells them all.
+fn World.called(world: World, name: [u8]) -> Vec<u32> from {} {
+    let found: Vec<u32> = []
+    world.each_called(.Characters, name, { at =>
+        found.push(world.rows.characters[at].id)
+        true
+    })
+    found
 }

@@ -27,7 +27,7 @@ pub struct Participant {
 pub struct KnownTactic {
     pub id: i32
     pub token: Vec<u8>
-    /// Why the content's definition can't be read.
+    /// Why nothing can be said about it: the content's definition can't be read, or no token unlocks it.
     pub refused: Option<str>
     /// Whether every country has it from the start.
     pub active: bool

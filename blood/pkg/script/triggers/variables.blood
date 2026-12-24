@@ -146,6 +146,8 @@ pub fn Evaluator.admit_parse_character(mut e: Evaluator, given: Given, candidate
     if raw.to_i32() <= 0 { return }
     given.world.whole(mut e.notes, .CountryCharacters)?
     given.world.whole(mut e.notes, .CountryRetiredCharacters)?
+    // When every row can be followed only a character of that name can matter, and hardly any name of a number has one.
+    if given.world.spells_all() && given.world.follows_rosters() && given.world.called(candidate).is_empty() { return }
     for rows in [given.world.rows.country_characters.view_of(), given.world.rows.country_retired_characters.view_of()] {
         for row in rows {
             let .Some(id) = row.character else { continue }
@@ -168,6 +170,7 @@ priv fn Evaluator.characters_called(mut e: Evaluator, given: Given, name: str) -
     given.world.whole(mut e.notes, .Characters)?
     if !given.world.rows.characters.any({ row => row.name_token_id >= 0 }) { return [] }
     given.world.whole(mut e.notes, .LexicalTokens)?
+    if given.world.spells_all() { return given.world.called(name) }
     let found: Vec<u32> = []
     for row in given.world.rows.characters {
         if row.name_token_id < 0 { continue }

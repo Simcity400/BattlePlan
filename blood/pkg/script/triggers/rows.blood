@@ -16,6 +16,18 @@ pub const TABLES: [record.tables.Table; 90] = [
     .Factions, .PowerBalances, .PowerBalanceMembers, .PowerBalanceModifierBreakdowns, .Autonomy, .Clock, .RaidTooltipOperands
 ]
 
+/// The columns of Provinces that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ProvinceRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub state: u32
+    pub owner: u32
+    pub controller: u32
+    pub victory_points: i32
+    pub controller_area: record.rows.Recorded<Option<u32>>
+}
+
 /// Rows are sorted by key. A table that is not whole has the rows that were read.
 @derive(Eq, Default)
 pub struct Rows {
@@ -30,7 +42,7 @@ pub struct Rows {
     held: Vec<record.hour.Held>
     pub country_links: Vec<record.tables.domains.world.CountryLinkRow>
     pub countries: Vec<record.tables.domains.world.CountryRow>
-    pub provinces: Vec<record.tables.domains.world.ProvinceRow>
+    pub provinces: Vec<ProvinceRow>
     pub states: Vec<record.tables.domains.world.StateRow>
     pub lexical_tokens: Vec<record.tables.domains.politics.LexicalTokenRow>
     pub faction_members: Vec<record.tables.domains.world.FactionMemberRow>
@@ -39,7 +51,7 @@ pub struct Rows {
     pub subjects: Vec<record.tables.domains.politics.SubjectRow>
     pub country_appearance: Vec<record.tables.domains.presentation.CountryAppearanceRow>
     pub completed_focuses: Vec<record.tables.domains.politics.CompletedFocusRow>
-    pub research_technologies: Vec<record.tables.domains.politics.ResearchTechnologyRow>
+    pub research_technologies: Research
     pub technology_definitions: Vec<record.tables.domains.politics.TechnologyDefinitionRow>
     pub projects: Vec<record.tables.domains.projects.ProjectRow>
     pub political_parties: Vec<record.tables.domains.politics.PoliticalPartyRow>
@@ -220,6 +232,15 @@ fn place_of(table: record.tables.Table) -> u64 {
     }
 }
 
+/// What is read of a table: only the columns that somebody asks for where the others cost much.
+fn part_of_table(table: record.tables.Table) -> record.hour.Part {
+    match table {
+        .Provinces => record.hour.Part { table, columns: [0, 1, 2, 3, 10] }
+        .ResearchTechnologies => record.hour.Part { table, columns: [0] }
+        _ => record.hour.Part.whole(table)
+    }
+}
+
 fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { record.Invalid } {
     match table {
         .CountryLinks => { rows.country_links = typed(cut)? }
@@ -233,7 +254,7 @@ fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { recor
         .Subjects => { rows.subjects = typed(cut)? }
         .CountryAppearance => { rows.country_appearance = typed(cut)? }
         .CompletedFocuses => { rows.completed_focuses = typed(cut)? }
-        .ResearchTechnologies => { rows.research_technologies = typed(cut)? }
+        .ResearchTechnologies => { rows.research_technologies = Research.of_cut(cut) }
         .TechnologyDefinitions => { rows.technology_definitions = typed(cut)? }
         .Projects => { rows.projects = typed(cut)? }
         .PoliticalParties => { rows.political_parties = typed(cut)? }
