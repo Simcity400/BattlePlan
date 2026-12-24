@@ -1,0 +1,101 @@
+namespace codec.webp.mask
+
+/// Packs a plane of 0 and 255 only: eight pixels a byte, the first one lowest, 1 for 255. That is the image for the palette 0, 255.
+/// Answers which of the two occur, or nothing if there is another value.
+@inline(never) @overflow(wrap)
+fn pack_two(plane: [u8], width: u64, height: u64, mut out: [u8]) -> Option<(bool, bool)> {
+    let seen = Seen { others: std.simd.u8x16.splat(0), any: 0, all: 0xffff }
+    let across = tiles_across(width, 3)
+    for y in 0..height {
+        let row = plane[y * width..y * width + width]
+        let to = y * across
+        let x: u64 = 0
+        while x + 64 <= width {
+            let part = row[x..x + 64]
+            let low = seen.pack(std.simd.u8x16.load(part, 0)) | seen.pack(std.simd.u8x16.load(part, 16)) << 16
+            let high = seen.pack(std.simd.u8x16.load(part, 32)) | seen.pack(std.simd.u8x16.load(part, 48)) << 16
+            std.bytes.store_u64_le_slice(mut out, to + x / 8, low.to_u64() | high.to_u64() << 32)
+            x += 64
+        }
+        while x < width {
+            // The pixels behind the row count as the last one of it, but their bits are left out.
+            let left = std.num.min(width - x, 16)
+            let pixels = seen.pack(std.simd.u8x16.load_tail(row, x, row[width - 1])) & (0xffff >> (16 - left).to_u32())
+            out[to + x / 8] = pixels.to_u8()
+            if left > 8 { out[to + x / 8 + 1] = (pixels >> 8).to_u8() }
+            x += left
+        }
+        if !(seen.others == std.simd.u8x16.splat(0)).all() { return .None }
+    }
+    .Some((seen.all != 0xffff, seen.any != 0))
+}
+
+/// What `pack_two` met so far: the bits of other values, and the bits that some pixels and that all pixels had.
+@derive(Copy)
+priv struct Seen { others: simd<u8, 16>, any: u32, all: u32 }
+
+/// The upper bits of sixteen pixels, which say everything if each is 0 or 255.
+@inline(always) @overflow(wrap)
+priv fn Seen.pack(mut s: Seen, pixels: simd<u8, 16>) -> u32 {
+    let set = pixels >= std.simd.u8x16.splat(128)
+    s.others = s.others | (pixels ^ std.simd.u8x16.select(set, std.simd.u8x16.splat(255), std.simd.u8x16.splat(0)))
+    let ones = set.bitmask()
+    s.any |= ones
+    s.all &= ones
+    ones
+}
+
+/// `PaletteSortMinimizeDeltas`: puts the values, which come in ascending order, so that they follow one another with small steps. They stay
+/// where they are if all steps go the same way.
+@overflow(wrap)
+fn sort_palette(mut palette: Vec<u8>) {
+    let up = false
+    let down = false
+    let before: u8 = 0
+    for value in palette {
+        let step = value - before
+        if step >= 128 { down = true } else if step != 0 { up = true }
+        before = value
+    }
+    if !(up && down) { return }
+    // The 0 goes to the end of a large palette, where it need not be written.
+    let count = palette.len()
+    if count > 17 && palette[0] == 0 {
+        count -= 1
+        palette.swap(0, count)
+    }
+    before = 0
+    for k in 0..count {
+        let best = k
+        let least: u8 = 255
+        for other in k..count {
+            let step = palette[other] - before
+            let size = if step <= 128 { step } else { 0 - step }
+            if size < least {
+                least = size
+                best = other
+            }
+        }
+        palette.swap(k, best)
+        before = palette[k]
+    }
+}
+
+/// How many pixels one byte holds with a palette of this size, as a power of two.
+fn shared_bits(colors: u64) -> u32 { if colors <= 2 { 3 } else if colors <= 4 { 2 } else if colors <= 16 { 1 } else { 0 } }
+
+/// Packs a plane by the places of its values in the palette, `VP8LBundleColorMap`.
+@inline(never) @overflow(wrap)
+fn pack_by_palette(plane: [u8], width: u64, height: u64, palette: Vec<u8>, mut out: [u8]) {
+    let place: [u8; 256] = [0; 256]
+    for k in 0..palette.len() { place[palette[k].to_u64()] = k.to_u8() }
+    let shared = shared_bits(palette.len())
+    let bits = 8u32 >> shared
+    let last = (1u64 << shared) - 1
+    let across = tiles_across(width, shared)
+    for y in 0..height {
+        let row = y * across
+        for x in 0..across { out[row + x] = 0 }
+        for x in 0..width { out[row + (x >> shared)] |= (place[plane[y * width + x].to_u64()].to_u32() << (bits * (x & last).to_u32())).to_u8() }
+    }
+}
