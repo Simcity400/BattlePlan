@@ -21,6 +21,7 @@ const POINTS: u8 = 3
 const SEED_RUN: u8 = 0
 
 /// A table whose reads are watched.
+@derive(Copy)
 priv struct Watched {
     store: u64
     id: u16

@@ -116,7 +116,7 @@ priv fn bytes_of(pressed: [PressedTable]) -> u64 {
 priv fn drop_least(mut pressed: Vec<PressedTable>, found: [FoundTable]) {
     let least: u64 = 0
     for at in 1..pressed.len() { if found[pressed[at].found].worth <= found[pressed[least].found].worth { least = at } }
-    let _ = try pressed.remove(least)
+    let _ = pressed.remove(least) catch { std.NotFound {} => return }
 }
 
 /// Leaves out the tables whose form is outdated, and gives the others the numbers of the new file.

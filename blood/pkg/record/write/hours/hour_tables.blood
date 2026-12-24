@@ -271,6 +271,7 @@ priv fn HourTables.keep_apart(mut hours: HourTables, table: u64, is_apart: bool,
     if is_apart {
         if held is .None { hours.apart.push((table, hour - 1)) }
     } else if held is .Some(at) {
-        let _ = try hours.apart.swap_remove(at)
+        hours.apart.swap(at, hours.apart.len() - 1)
+        hours.apart.truncate(hours.apart.len() - 1)
     }
 }

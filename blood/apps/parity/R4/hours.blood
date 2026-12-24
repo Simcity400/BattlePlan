@@ -39,6 +39,7 @@ priv fn Script.asked(mut script: Script) -> Asked {
 }
 
 /// A cell of a script: 0 a number, 1 bytes, 2 missing, 3 unrecorded, 4 not written at all.
+@derive(Copy)
 priv struct RawCell {
     tag: u8
     number: i64

@@ -196,21 +196,16 @@ priv fn HourWriter.recovery_tables(writer: HourWriter, run: u32) -> Vec<u32> fai
 
 /// Writes the hour that the store holds. Hours follow each other without a gap.
 pub fn HourWriter.hour(mut writer: HourWriter, mut store: record.columnar.store.Store, hour: i32) needs { record.write.Writing } fails { record.write.NotWritten } {
-    if writer.going is .None { fail .Misused { why: "an hour is written with no run under way" } }
-    let going = std.mem.replace(mut writer.going, .None)
-    let done = try writer.write_hour(mut going, mut store, hour)
-    writer.going = move going
-    done?
-}
-
-priv fn HourWriter.write_hour(mut writer: HourWriter, mut going: Option<Going>, mut store: record.columnar.store.Store, hour: i32) needs { record.write.Writing } fails { record.write.NotWritten } {
-    let .Some(run) = going else { return }
-    if hour != run.at.next { fail .Misused { why: "hour $hour is written where hour ${run.at.next} is next" } }
-    let at = writer.file.run_at(run.at.run)?
-    let tables = std.mem.replace(mut run.tables, .None)
-    let .Some(hours) = tables else { fail .Misused { why: "a run taken up writes no hour before the recorder's tables are rebuilt" } }
+    let open: HoursOpen = if writer.going is .Some(going) { going.at } else { fail .Misused { why: "an hour is written with no run under way" } }
+    if hour != open.next { fail .Misused { why: "hour $hour is written where hour ${open.next} is next" } }
+    if writer.going is .Some(going) && going.tables is .None { fail .Misused { why: "a run taken up writes no hour before the recorder's tables are rebuilt" } }
+    let at = writer.file.run_at(open.run)?
+    let taken = std.mem.replace(mut writer.going, .None)
+    let .Some(going) = move taken else { return }
+    let Going { tables, .. } = move going
+    let .Some(hours) = move tables else { return }
     let done = try hours.hour(mut store, mut writer.file, at, hour)
-    going = .Some(Going { at: HoursOpen { next: if done is .Ok(_) { hour + 1 } else { hour }, ..run.at }, tables: .Some(hours), extras: [] })
+    writer.going = .Some(Going { at: HoursOpen { next: if done is .Ok(_) { hour + 1 } else { hour }, ..open }, tables: .Some(move hours), extras: [] })
     done?
     writer.file.end_hour(at, hour)?
 }
