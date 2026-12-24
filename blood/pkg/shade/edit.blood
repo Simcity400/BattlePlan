@@ -1,0 +1,220 @@
+/// Changing a finished module: new types and constants beside the old ones, and new code in the place of an instruction.
+namespace shade
+
+const CAPABILITY: u32 = 17
+const TO_WHOLE: u32 = 109
+const TO_SIGNED: u32 = 110
+const FROM_SIGNED: u32 = 111
+const ADD_WHOLE: u32 = 128
+const ADD: u32 = 129
+const MULTIPLY_WHOLE: u32 = 132
+const DIVIDE_WHOLE: u32 = 134
+const DIVIDE_SIGNED: u32 = 135
+const REMAINDER: u32 = 137
+const SCALE: u32 = 142
+const OR: u32 = 166
+const AND: u32 = 167
+const NOT_EQUAL_WHOLE: u32 = 171
+const FEWER: u32 = 177
+const AND_BITS: u32 = 199
+const SLOPE_X_COARSE: u32 = 213
+const SLOPE_Y_COARSE: u32 = 214
+const FETCH: u32 = 95
+const GATHER: u32 = 96
+const SIZE_AT: u32 = 103
+const LEVELS: u32 = 106
+
+/// Capabilities.
+const COARSE_SLOPES: u32 = 51
+const PICTURE_QUESTIONS: u32 = 50
+
+/// Instructions of the GLSL extension.
+const FLOOR: u32 = 8
+const POWER_OF_TWO: u32 = 29
+const LOG_OF_TWO: u32 = 30
+const LEAST_WHOLE: u32 = 38
+const SIZE: u32 = 4
+const LENGTH: u32 = 66
+
+/// A module that is being written anew. Its instructions come from `from` one by one; what `code` and `declared` hold is new.
+struct Edit {
+    from: Spirv
+    next: u32
+    /// Goes before the first function.
+    declared: Vec<u32>
+    /// Goes before the first type: decorations of what is new.
+    decorated: Vec<u32>
+    capabilities: Vec<u32>
+    code: Vec<u32>
+    /// The number of the GLSL extension, or 0 while the module has none.
+    glsl: u32
+    /// Whether the extension stood in the module already.
+    had_glsl: bool
+    /// Types and constants that were declared here, by their words behind the number.
+    made: Vec<(Vec<u32>, u32)>
+    /// More of what the entry point reads and writes.
+    interface: Vec<u32>
+    /// What each instruction becomes that does not stay: its words, by its place.
+    changed: Map<u64, Vec<u32>>
+    /// New code before the first instruction behind the variables of the first block.
+    first: Vec<u32>
+}
+
+fn Edit.of(move from: Spirv) -> Edit {
+    let glsl: u32 = 0
+    for i in 0..from.count() { if from.opcode(i) == EXTENSION_IMPORT && is_glsl(from.at(i)) { glsl = from.at(i)[1] } }
+    let next = from.words[3]
+    Edit { from, next, declared: [], decorated: [], capabilities: [], code: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [] }
+}
+
+fn Edit.id(mut edit: Edit) -> u32 {
+    edit.next += 1
+    edit.next - 1
+}
+
+/// The number of a type or constant that `words` declare: the module's own, or a new one. `words` begin with the opcode, and for a
+/// constant its type follows.
+fn Edit.declare(mut edit: Edit, words: [u32]) -> u32 {
+    let is_constant = words[0] >= CONSTANT_TRUE
+    // The number stands behind the opcode of a type and behind the type of a constant.
+    let before: u64 = if is_constant { 2 } else { 1 }
+    for (held, id) in edit.made { if held.view_of() == words { return id } }
+    for i in 0..edit.from.count() {
+        let own = edit.from.at(i)
+        if own[0] & 0xffff != words[0] || own.len() != words.len() + 1 { continue }
+        if own[1..before] == words[1..before] && own[before + 1..] == words[before..] { return own[before] }
+    }
+    let id = edit.id()
+    let operands = words[1..before].to_vec()
+    operands.push(id)
+    for word in words[before..] { operands.push(word) }
+    put(mut edit.declared, words[0], operands)
+    edit.made.push((words.to_vec(), id))
+    id
+}
+
+fn Edit.real_type(mut edit: Edit) -> u32 { edit.declare([TYPE_FLOAT, 32]) }
+fn Edit.whole_type(mut edit: Edit) -> u32 { edit.declare([TYPE_INT, 32, 0]) }
+fn Edit.signed_type(mut edit: Edit) -> u32 { edit.declare([TYPE_INT, 32, 1]) }
+fn Edit.truth_type(mut edit: Edit) -> u32 { edit.declare([TYPE_BOOL]) }
+
+/// A vector of `part`, or `part` itself for one.
+fn Edit.vector(mut edit: Edit, part: u32, count: u32) -> u32 { if count == 1 { part } else { edit.declare([TYPE_VECTOR, part, count]) } }
+
+fn Edit.pointer(mut edit: Edit, storage: u32, ty: u32) -> u32 { edit.declare([TYPE_POINTER, storage, ty]) }
+
+/// One number in each of `count` components.
+fn Edit.same(mut edit: Edit, part: u32, count: u32, bits: u32) -> u32 {
+    let one = edit.declare([CONSTANT, part, bits])
+    if count == 1 { return one }
+    let words = [CONSTANT_PARTS, edit.vector(part, count)].to_vec()
+    for _ in 0..count { words.push(one) }
+    edit.declare(words)
+}
+
+fn Edit.real(mut edit: Edit, count: u32, value: f32) -> u32 {
+    let part = edit.real_type()
+    edit.same(part, count, value.to_bits())
+}
+
+fn Edit.whole(mut edit: Edit, value: u32) -> u32 {
+    let part = edit.whole_type()
+    edit.same(part, 1, value)
+}
+
+/// One instruction that makes a value of `ty`.
+fn Edit.make(mut edit: Edit, opcode: u32, ty: u32, operands: [u32]) -> u32 {
+    let id = edit.id()
+    let words = [ty, id].to_vec()
+    for operand in operands { words.push(operand) }
+    put(mut edit.code, opcode, words)
+    id
+}
+
+/// One instruction of the GLSL extension.
+fn Edit.glsl_make(mut edit: Edit, which: u32, ty: u32, operands: [u32]) -> u32 {
+    if edit.glsl == 0 { edit.glsl = edit.id() }
+    let words = [edit.glsl, which].to_vec()
+    for operand in operands { words.push(operand) }
+    edit.make(EXTENSION, ty, words)
+}
+
+fn Edit.wants(mut edit: Edit, capability: u32) {
+    for i in 0..edit.from.count() {
+        if edit.from.opcode(i) != CAPABILITY { break }
+        if edit.from.at(i)[1] == capability { return }
+    }
+    if !edit.capabilities.contains(capability) { edit.capabilities.push(capability) }
+}
+
+fn Edit.decorate(mut edit: Edit, target: u32, kind: u32, values: [u32]) {
+    let words = [target, kind].to_vec()
+    for value in values { words.push(value) }
+    put(mut edit.decorated, DECORATE, words)
+}
+
+/// A new variable outside the functions.
+fn Edit.variable(mut edit: Edit, storage: u32, ty: u32) -> u32 {
+    let pointer = edit.pointer(storage, ty)
+    let id = edit.id()
+    put(mut edit.declared, VARIABLE, [pointer, id, storage])
+    if storage == IN_INPUT || storage == IN_OUTPUT { edit.interface.push(id) }
+    id
+}
+
+/// Takes what was written as code since the last time.
+fn Edit.take(mut edit: Edit) -> Vec<u32> { std.mem.replace(mut edit.code, []) }
+
+/// Whether an instruction belongs before every type: capabilities, names, decorations and what the entry point is.
+priv fn is_heading(opcode: u32) -> bool { opcode < 19 && opcode != 1 && opcode != 8 || opcode >= 71 && opcode <= 75 || opcode == 330 || opcode == 331 || opcode == 332 || opcode == 5632 || opcode == 5633 }
+
+/// The module with all changes.
+fn Edit.finish(move edit: Edit) -> Spirv fails { ShaderFault } {
+    let from: view Spirv = edit.from
+    let out: Vec<u32> = Vec.with_capacity(from.words.len() + edit.code.len() + edit.declared.len() + edit.decorated.len() + 64)
+    for word in from.words.view_of()[..HEADER] { out.push(word) }
+    out[3] = edit.next
+    let (in_types, in_code, in_block, begun, imported) = (false, false, false, false, edit.had_glsl || edit.glsl == 0)
+    for capability in edit.capabilities { put(mut out, CAPABILITY, [capability]) }
+    for i in 0..from.count() {
+        let words = from.at(i)
+        let opcode = words[0] & 0xffff
+        // Extensions are named behind the capabilities and before the memory model.
+        if !imported && opcode == 14 {
+            let named = [edit.glsl].to_vec()
+            for at in 0..GLSL.len() / 4 + 1 {
+                let word: u32 = 0
+                for k in 0..4u64 { if at * 4 + k < GLSL.len() { word = word | GLSL.byte(at * 4 + k).to_u32() << (8 * k).to_u32() } }
+                named.push(word)
+            }
+            put(mut out, EXTENSION_IMPORT, named)
+            imported = true
+        }
+        if !in_types && !is_heading(opcode) {
+            in_types = true
+            for word in edit.decorated { out.push(word) }
+        }
+        if !in_code && opcode == FUNCTION {
+            in_code = true
+            for word in edit.declared { out.push(word) }
+        }
+        if in_code && !begun {
+            if in_block && opcode != VARIABLE {
+                begun = true
+                for word in edit.first { out.push(word) }
+            }
+            if opcode == LABEL { in_block = true }
+        }
+        if opcode == ENTRY_POINT && edit.interface.len() > 0 {
+            let entry = edit.changed.lookup(i) ?? words.to_vec()
+            out.push((entry.len() + edit.interface.len()).to_u32() << 16 | ENTRY_POINT)
+            for word in entry.view_of()[1..] { out.push(word) }
+            for id in edit.interface { out.push(id) }
+        } else if edit.changed.lookup(i) is .Some(other) {
+            for word in other { out.push(word) }
+        } else {
+            for word in words { out.push(word) }
+        }
+    }
+    Spirv.of(move out)?
+}

@@ -1,0 +1,41 @@
+Unit X1: pkg/wgpu, libs/wgpu-native (wgpu 30.0.1 behind the C interface, eight patches)
+commit       10a2cc6a8d on blood/X1, with t3/rewrite-repo-in-blood-1 at d41bf89e60 merged last. Behind it only this file.
+             The programs are of 9cbe780a36 (cards) and 10a2cc6a8d (Mesa); between the two only Z5's fault check, the comparison's
+             own scripts and packages that nothing here reads have changed.
+reference    19f46a0997, whose Cargo.lock pins wgpu 30.0.1 and naga 30.0.2
+compiler     the pin of blood/toolchain/pin.toml, release, for an old processor. Our patched one checks the whole tree, and its
+             programs pass the comparison on the RTX 5090 with Vulkan.
+
+COMPARED (the command is in X1.toml; one run for each card and backend, the last line of each is ALL PASS)
+                                      jobs   differ   checks
+RTX 5090, Vulkan                       301        0      138
+RTX 5090, Direct3D 12                  301        0      132
+AMD Radeon, Vulkan                     301        0      132
+AMD Radeon, Direct3D 12                301        0      132
+llvmpipe (Mesa 25.2.8, Ubuntu 24.04)   301        0      132
+Of a run's 301 jobs Rust draws 234 to 236 and refuses the rest; ours draws the same bytes (453,376 to 461,568) and refuses the same
+jobs in the same words, but for the name of the function. The same with BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1. The jobs that are drawn run twice more with
+Rust's shaders as finished SPIR-V, handed to the driver as they are and translated: 0 differ, but for five shaders that naga cannot
+read again (X1.toml).
+Pictures: four captured frames of the map from the captured WGSL, three of them from SPIR-V of our own, handed over and translated:
+0 of 11,059,200 bytes differ in each, against the Rust program on the same card. With Vulkan on the RTX 5090 they are the files of the
+unmodified viewer.
+Also equal: the card taken from 147 lists and under ten environments, its words, limits and memory, what a window offers, the store
+of pipelines (Rust's saved store is taken again and holds our pipelines), 247 words, 444 numbers of C records and all 103 functions
+against the headers, the block sizes of 63 formats.
+A card lost while its window is resized: of 40 sizes 20 are shown, then the loss is named 20 times, and a new card shows in the
+same window. Nine kinds of released handle end the program and are named.
+python blood/apps/parity/Z5/run.py ... : ALL PASS, 315 checks, with this binding.
+
+WRONG VALUES
+121 wrong values, 117 of them in one build, each behind a number of the environment, 4 in copies of the source: all found.
+
+TESTS
+pkg/wgpu has no tests of its own: one needs the library at link time. Its pure parts are asked by `x1 choose`, `x1 window`,
+`x1 formats` and `z5 ring`. python tools/blood.py refused wgpu: 5 wrong declarations are refused, each for its own reason.
+check: ok with both compilers. lint of pkg/wgpu, apps/parity/X1 and apps/parity/Z5: only the advice that C's records are large.
+python tools/ci.py check: success (at 024a208d45).
+
+On Linux ours runs natively, the oracle's jobs run through Wine on the same driver, and its card and memory natively. With four
+samples a pixel Mesa draws one sample past the edge of a scissor, in Rust's picture as in ours; `z5 reach` says FAIL there.
+speed: not timed.

@@ -1,5 +1,6 @@
 /// `z5 known OUT`            draws a picture Blood knows and reads it back.
 /// `z5 captured FOLDER OUT`  draws the frame captured from the Rust viewer and compares every pixel.
+/// `z5 given FOLDER LIST`     draws it with the viewer's shaders and with those LIST names, and compares every picture on the way.
 /// `z5 without FOLDER OUT PASS` does the same but leaves one pass out, and must find differences.
 /// `z5 nudged FOLDER OUT`    does the same with one bit of the camera changed, and must find differences.
 /// `z5 own FOLDER OUT GAME X,Y,Z,YAW,PITCH[,ROLL,FOV]` does the same with Blood's own inputs, each compared with the captured one.
@@ -66,11 +67,11 @@ priv fn list_undrawn(folder: str, scene: Scene) needs { std.sys.Stdio, std.sys.F
     }
 }
 
-priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, CMath, Windows, wgpu.Gpu, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { UnknownWord, wgpu.CardFault, shade.ShaderFault, std.sys.IoError, std.Malformed, std.json.Bad, NoDefine, BadFile, NotFound, CopiesUnported } {
+priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, std.Unsafe, CMath, Windows, wgpu.Gpu, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { UnknownWord, wgpu.CardFault, shade.ShaderFault, std.sys.IoError, std.Malformed, std.json.Bad, NoDefine, BadFile, NotFound, CopiesUnported } {
     if args[0] == "shaders" { return shaders(args[1], args[2], args[3])? }
     let card = wgpu.Card.open(ask())?
     defer wgpu.Card.close(move card)
-    std.sys.Stdio.write_out("wgpu-native ${wgpu.version()} on ${card.name}\n")?
+    std.sys.Stdio.write_out("wgpu-native ${wgpu.version()} on ${card.about.name}\n")?
     match args[0] {
         "known" => draw_and_compare(mut card, known_frame(), args[1])?
         "faults" => faults(mut card, args[1])?
@@ -83,6 +84,7 @@ priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, CMath, Windows, wgp
             list_undrawn(args[1], captured.scene)?
             draw_and_compare(mut card, captured, args[2])?
         }
+        "given" => draw_given(mut card, args[1], args[2])?
         "without" => draw_and_compare(mut card, without(Frame.load(args[1])?, args[3])?, args[2])?
         "nudged" => draw_and_compare(mut card, nudged(Frame.load(args[1])?)?, args[2])?
         "own" => {
@@ -115,19 +117,23 @@ priv fn hold(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fail
     defer ring.give_back(move open)
     let span = open.write { mut part => part.put_words([1]) }
     let (written, failed): (Vec<u8>, u64) = (Vec.filled(MIB, 7u8), 0)
-    for _ in 0..FAILED_FRAMES {
-        card.write(target, 0, written)?
-        let answer = try failed_frame(mut card, mut ring, span, target, true)
-        if answer is .Err(_) { failed += 1 }
+    // First they fail when they are sent, then already when they are finished.
+    for late in [true, false] {
+        for _ in 0..FAILED_FRAMES {
+            card.write(target, 0, written)?
+            let answer = try failed_frame(mut card, mut ring, span, target, late)
+            if answer is .Err(fault) && fault.why.contains(if late { "wgpuQueueSubmitForIndex" } else { "wgpuCommandEncoderFinish" }) { failed += 1 }
+        }
     }
     std.sys.Stdio.write_out("holding\n")?
     let rest = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut rest)? > 0 {}
-    failed == FAILED_FRAMES
+    failed == 2 * FAILED_FRAMES
 }
 
 pub fn ask() -> wgpu.CardAsk needs { std.sys.Env } {
-    wgpu.CardAsk { adapter: std.sys.Env.var("WGPU_ADAPTER_NAME") ?? "", backend: if (std.sys.Env.var("WGPU_BACKEND") ?? "") == "dx12" { .Dx12 } else { .Vulkan } }
+    // With OWN_SPIRV=0 the library reads our SPIR-V and writes it anew, as it does for its other shaders.
+    wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None) }
 }
 
 /// The own frame's textures, with the captured pictures in the places it draws, to compare with.
@@ -163,21 +169,21 @@ priv fn shot_from(camera: str) -> Shot fails { UnknownWord } {
 
 /// One stage of the terrain's shader, ready for the card.
 priv fn terrain_spirv(game: str, library: str, stage: shade.Stage) -> Vec<u8> needs { shade.Compiling, std.sys.Fs } fails { shade.ShaderFault } {
-    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
-    let hlsl = effect.hlsl(effect.technique(TERRAIN_TECHNIQUE)?, stage, shade.map_defines([5632, 2048]))?
-    shade.direct3d_numbers(shade.ShaderCompiler.open(library)?.compile(hlsl, shade.compiler_words(effect, stage))?)?
+    let effect = Effect.load(game, TERRAIN_SHADER)?
+    let hlsl = effect.hlsl(effect.technique(TERRAIN_TECHNIQUE)?, stage, map_defines([5632, 2048]))?
+    shade.direct3d_numbers(shade.ShaderCompiler.open(library)?.compile(hlsl, effect_words(effect, stage))?)?
 }
 
 /// The two stages of the terrain's shader, from the game's files to the SPIR-V that comes out of the compiler.
 priv fn shaders(folder: str, game: str, library: str) -> bool needs { shade.Compiling, std.sys.Stdio, std.sys.Fs } fails { shade.ShaderFault, std.sys.IoError } {
     let compiler = shade.ShaderCompiler.open(library)?
-    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
+    let effect = Effect.load(game, TERRAIN_SHADER)?
     let technique = effect.technique(TERRAIN_TECHNIQUE)?
     let same = true
     for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
         let name = "$TERRAIN_TECHNIQUE-${if stage is .Vertex { "Vertex" } else { "Pixel" }}"
-        let hlsl = effect.hlsl(technique, stage, shade.map_defines([5632, 2048]))?
-        let words = shade.compiler_words(effect, stage)
+        let hlsl = effect.hlsl(technique, stage, map_defines([5632, 2048]))?
+        let words = effect_words(effect, stage)
         same = same_bytes("$name HLSL", hlsl, std.sys.Fs.read(std.path.join(folder, "$name.hlsl"))?)? && same
         same = same_bytes("$name compiler words", std.text.join(words, "\n"), std.sys.Fs.read(std.path.join(folder, "$name.args"))?)? && same
         let spirv = compiler.compile(hlsl, words)?

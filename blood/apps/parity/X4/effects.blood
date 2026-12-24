@@ -1,0 +1,155 @@
+/// Effects with a visual mod over the recording's files: which file is shown, what it falls back to and what is noted. And every
+/// pass made on a real card.
+namespace parity_x4
+
+/// Puts the visual mod `mod/look.mod` of the player's folder over the stack.
+fn with_look(mut mount: content.layers.Mount, game_dir: str, user_dir: str, work: str) needs { All } fails { Broken } {
+    let options = content.layers.ResolveOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$work/cache" }
+    let stop = content.layers.Stop.new()
+    let plan = content.layers.apply_visual(mut mount, options, [content.layers.visual.Choice { id: "mod/look.mod", name: "look" }], [], stop) catch { content.Failure { why, .. } => fail Broken { why } }
+    for warning in plan.warnings { std.sys.Stdio.eprintln(warning) }
+}
+
+priv fn tell_notes(mut out: std.bytes.Bytes, head: str, move book: content.layers.Notebook) { content.layers.Notebook.close(move book).fallbacks.for_each { note => out.push_str("  $head ${one_line(note)}\n") } }
+
+fn effects(layers: content.layers.Layers, work: str, library: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+    let files = files_of(work)?
+    let store = shade.Store.open(library, .None)
+    for file in files { for marked in [false, true] { tell_effect(store, layers, file, marked, mut out) } }
+    shade.Store.close(move store)
+}
+
+priv fn tell_effect(store: shade.Store, layers: content.layers.Layers, file: str, marked: bool, mut out: std.bytes.Bytes) needs { All } {
+    let caller: Vec<str> = if marked { ["PDX_MESH_UV1"] } else { [] }
+    out.push_str("effect ${content.escape_ascii(file)} ${if marked { "[\"PDX_MESH_UV1\"]" } else { "[]" }}\n")
+    let book = content.layers.Notebook.new()
+    let made = try store.effect(layers.noting(book), file, shade.map_defines([5632, 2048], false), caller)
+    match made {
+        .Err(fault) => out.push_str("  !${one_line(fault.why)}\n")
+        .Ok(effect) => {
+            let own = effect.clone()
+            let shown: u64 = 0
+            loop {
+                shown += 1
+                let names: Vec<str> = [technique.name.clone() for technique in own.program.techniques]
+                let texts = own.texts(names)
+                store.prepare(texts)
+                if !store.waiting(texts).is_empty() { out.push_str("  !texts are still waiting\n") }
+                out.push_str("  is ${start_of(own.program.identity)} ${own.program.techniques.len()}\n")
+                for technique in own.program.techniques {
+                    let compiled = try store.compiled(own, technique.name)
+                    match compiled {
+                        .Ok(both) => out.push_str("  ${technique.name} ${sha(both.vertex.raw_words())} ${sha(both.pixel.raw_words())} joins ${store.independent_draws(own, technique.name)} ${samplers_of(own, technique.name)}\n")
+                        .Err(fault) => out.push_str("  ${technique.name} !${one_line(fault.why)}\n")
+                    }
+                }
+                let then = content.layers.Notebook.new()
+                let next = own.fall_back(layers.noting(then), "somebody said so")
+                tell_notes(mut out, "then", move then)
+                let .Some(other) = next else { break }
+                own = other.clone()
+            }
+            let tried: u64 = 0
+            let quiet = content.layers.Notebook.new()
+            let built: Result<u64, shade.ShaderFault> = try shade.with_fall_back(effect, layers.noting(quiet), { one =>
+                tried += 1
+                if tried < shown { Result.Err(shade.ShaderFault { why: "somebody said so" }) } else { Result.Ok(one.program.techniques.len()) }
+            })
+            let _ = content.layers.Notebook.close(move quiet)
+            if built != .Ok(own.program.techniques.len()) || tried != shown { out.push_str("  !what it falls back to was not tried in order\n") }
+        }
+    }
+    tell_notes(mut out, "note", move book)
+}
+
+priv fn samplers_of(effect: shade.Effect, technique: str) -> str {
+    let state = try effect.state(technique)
+    match state {
+        .Ok(own) => "Ok(${own.samplers.len()})"
+        .Err(fault) => "Err(\"${fault.why}\")"
+    }
+}
+
+priv fn start_of(identity: [u8; 32]) -> str {
+    let out = ""
+    for at in 0u64..6 { content.push_hex_byte(mut out, identity[at]) }
+    out
+}
+
+fn with_card(layers: content.layers.Layers, work: str, library: str) -> bool needs { All } fails { Broken } {
+    let ask = wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None) }
+    let card = wgpu.Card.open(ask) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    defer wgpu.Card.close(move card)
+    let files = files_of(work)?
+    let store = shade.Store.open(library, .None)
+    let done = on_card(card, store, layers, files)
+    shade.Store.close(move store)
+    done
+}
+
+/// Makes every pass of every technique, in each form that the map asks for, so that no driver meets words of ours for the first
+/// time in front of the user.
+priv fn on_card(card: wgpu.Card, store: shade.Store, layers: content.layers.Layers, files: Vec<str>) -> bool needs { All } {
+    let (made, refused, wrong): (u64, u64, u64) = (0, 0, 0)
+    let seen: Set<str> = Set.new()
+    for file in files {
+        let read = try content.gui.pdxshader.program.read(layers, file)
+        let .Ok(program) = read else { continue }
+        for technique in program.techniques {
+            let compiled = try store.technique(program, technique, shade.map_defines([5632, 2048], false))
+            let state = try shade.State.of(program, technique)
+            let .Ok(both) = compiled else { continue }
+            let .Ok(own) = state else { continue }
+            if !seen.insert("${sha(both.vertex.raw_words())}${sha(both.pixel.raw_words())}") { continue }
+            for form in 0u64..5 {
+                let ask = ask_of(both, own, form)
+                let words = try both.words(own, ask)
+                let .Ok(final) = words else {
+                    refused += 1
+                    continue
+                }
+                if fault_of(card, both.name, final, own, ask) is .Some(why) {
+                    wrong += 1
+                    std.sys.Stdio.eprintln("FAIL ${both.name}, form $form: ${one_line(why)}")
+                } else {
+                    made += 1
+                }
+            }
+        }
+    }
+    let good = wrong == 0 && made > 0
+    std.sys.Stdio.eprintln("${if good { "PASS" } else { "FAIL" }} ${card.about.name}: $made passes made of ${seen.len()} programs, $refused forms refused by us, $wrong by the card")
+    good
+}
+
+/// The plain pass, every block by rows, one block and the stream by rows, a tint, and every picture filtered by hand.
+priv fn ask_of(compiled: shade.Compiled, state: shade.State, form: u64) -> shade.PassAsk {
+    let stream = compiled.vertex.facts.packed_stream()
+    let ask = shade.PassAsk { streams: [stream.clone()], targets: [wgpu.ColorTarget { format: .Rgba16Float, blend: state.blend, mask: state.mask }] }
+    match form {
+        1 => ask.rows = 0xffff_ffff
+        2 => {
+            ask.rows = 12
+            ask.stream_by_rows = true
+        }
+        3 => {
+            let tinted = stream.clone()
+            tinted.attributes.push(wgpu.VertexAttribute { format: .Float32x4, offset: stream.stride, location: 9 })
+            tinted.stride += 16
+            ask.streams = [tinted]
+            ask.tint = .Some(9)
+        }
+        4 => ask.by_hand = 0xffff_ffff
+        _ => ()
+    }
+    ask
+}
+
+priv fn fault_of(card: wgpu.Card, name: str, words: shade.PassWords, state: shade.State, ask: shade.PassAsk) -> Option<str> needs { All } {
+    let pass = shade.new_pass(card, name, words, state, ask) catch {
+        shade.ShaderFault { why, .. } => return .Some(why)
+        wgpu.CardFault { why, .. } => return .Some(why)
+    }
+    pass.release()
+    .None
+}

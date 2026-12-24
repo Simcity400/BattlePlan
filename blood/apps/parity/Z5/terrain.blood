@@ -98,7 +98,7 @@ priv fn address_word(word: str) -> str fails { UnknownWord } {
     }
 }
 
-priv fn sampler_state(sampler: shade.EffectSampler) -> SamplerState fails { UnknownWord } {
+priv fn sampler_state(sampler: EffectSampler) -> SamplerState fails { UnknownWord } {
     if sampler.mag == "anisotropic" || sampler.min == "anisotropic" || sampler.mip == "anisotropic" { fail UnknownWord { word: "anisotropic" } }
     let white = sampler.name == "ShadowMap" || sampler.name == "LightIndexMap"
     SamplerState {
@@ -284,13 +284,62 @@ pub fn direct_frame(shot: Shot, game: str, snow_and_mud: Picture, move vertex: V
         }
     }
     frame.scene.passes.push(world_pass(shot.size, move commands))
+    count_bindings(mut frame)
     add_copy(mut frame, shot.size)
     frame
 }
 
+/// The place of a binding among those of its group.
+priv fn rank(slots: Vec<Slot>, binding: u32) -> u32 {
+    let below: u32 = 0
+    for slot in slots { if slot.binding < binding { below += 1 } }
+    below
+}
+
+const DECORATE: u32 = 71
+const BINDING: u32 = 33
+const DESCRIPTOR_SET: u32 = 34
+
+/// The same module with every binding by its place in `layout`.
+priv fn ranked(spirv: [u8], layout: Vec<Vec<Slot>>) -> Vec<u8> {
+    let (groups, bindings): (Map<u32, u32>, Vec<u64>) = (Map.new(), [])
+    let at: u64 = 20
+    while at < spirv.len() {
+        let word = std.bytes.load_u32_le(spirv, at)
+        if word & 0xffff == DECORATE {
+            let (target, what) = (std.bytes.load_u32_le(spirv, at + 4), std.bytes.load_u32_le(spirv, at + 8))
+            if what == DESCRIPTOR_SET { groups.insert(target, std.bytes.load_u32_le(spirv, at + 12)) }
+            if what == BINDING { bindings.push(at) }
+        }
+        at += (word >> 16).to_u64() * 4
+    }
+    let out = spirv.to_vec()
+    for at in bindings {
+        let group = groups.get(std.bytes.load_u32_le(spirv, at + 4)) ?? 0
+        let place = rank(layout[group.to_u64()], std.bytes.load_u32_le(spirv, at + 12))
+        for i in 0u64..4 { out[at + 12 + i] = (place >> (i.to_u32() * 8) & 0xff).to_u8() }
+    }
+    out
+}
+
+/// Numbers the bindings of each group 0, 1, 2 and so on, in both shaders, the layout and the groups. A driver that gets SPIR-V as
+/// it is finds them only so (`Card.new_spirv`).
+priv fn count_bindings(mut frame: Frame) {
+    let layout = frame.scene.pipelines[0].layout.clone()
+    for module in 0u64..2 { if frame.modules[module] is .Spirv(words) { frame.modules[module] = .Spirv(ranked(words, layout)) } }
+    for group in 0..layout.len() {
+        for i in 0..layout[group].len() {
+            let place = rank(layout[group], layout[group][i].binding)
+            frame.scene.pipelines[0].layout[group][i].binding = place
+            frame.scene.groups[group].layout[i].binding = place
+            frame.scene.groups[group].entries[i].binding = place
+        }
+    }
+}
+
 /// Adds the terrain's textures and samplers, slot by slot, and their two groups. Answers how the shader sees them.
 priv fn terrain_bindings(mut frame: Frame, game: str, snow_and_mud: Picture) -> Vec<Vec<Slot>> needs { std.sys.Fs } fails { shade.ShaderFault, std.sys.IoError, std.Malformed, BadFile, NotFound, UnknownWord } {
-    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
+    let effect = Effect.load(game, TERRAIN_SHADER)?
     let (textures, samplers): (Vec<Entry>, Vec<Entry>) = ([], [])
     let (texture_slots, sampler_slots): (Vec<Slot>, Vec<Slot>) = ([], [])
     for read in READ_SLOTS {
