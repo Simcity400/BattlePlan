@@ -123,3 +123,33 @@ priv fn large_table(bytes: u64) -> FoundTable fails { record.file.Refused } {
     }
     large
 }
+
+test "a recording with one other cell in one hour is not taken for the same" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 1_100, true)?
+        write_with("same", .None)?
+        write_with("other", .Some(-1))?
+        assert differs_from_first("same")? == ""
+        assert differs_from_first("other")? == "the tightened recording differs in table 3 of run 0"
+    }
+}
+
+/// The hours of `write_first`, with a number put into the first row in hour 1,050 if one is given.
+priv fn write_with(path: str, number: Option<i64>) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, made_table(3, true))?
+    write_hours(mut writer, 1_000, 1_050)?
+    if number is .Some(cell) { writer.runs[0].states[0].set(0, 0, .Number(cell))? }
+    write_hours(mut writer, 1_050, 1_100)?
+    writer.finish_run(0, [])?
+}
+
+priv fn differs_from_first(path: str) -> str needs { Writing } fails { record.file.Refused } {
+    let first = record.file.Container.open("a", .Today)?
+    defer first.close()
+    let other = record.file.Container.open(path, .Today)?
+    defer other.close()
+    if (try tells_the_same(first, other, { => true })) is .Err(why) { why.text() } else { "" }
+}

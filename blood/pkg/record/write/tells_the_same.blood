@@ -48,14 +48,16 @@ priv fn hours_table_text(table: record.file.TableId) -> str { match table { .Rec
 priv fn form_name(container: record.file.Container, table: record.file.TableId) -> str {
     match table {
         .Recorded(_) => ""
-        .Form(id) | .Carry(id) => container.root.forms[id.to_u64()].name.clone()
+        .Form(id) | .Carry(id) => name_of(container, id)
     }
 }
+
+priv fn name_of(container: record.file.Container, form: u16) -> str { if form.to_u64() < container.root.forms.len() { container.root.forms[form.to_u64()].name.clone() } else { "" } }
 
 priv fn name_matches(treated: record.file.Container, held: record.file.TableId, wanted: record.file.TableId, name: str) -> bool {
     match (held, wanted) {
         (.Recorded(id), .Recorded(other)) => id == other
-        (.Form(id), .Form(_)) | (.Carry(id), .Carry(_)) => treated.root.forms[id.to_u64()].name == name
+        (.Form(id), .Form(_)) | (.Carry(id), .Carry(_)) => name_of(treated, id) == name
         _ => false
     }
 }
