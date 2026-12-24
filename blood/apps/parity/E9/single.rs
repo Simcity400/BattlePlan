@@ -3,6 +3,9 @@ use engine_native_memory::Memory;
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, error::Error, io::Write};
 
 const NEAR: u64 = 0x2000;
+const WIDE: u64 = 0x10000;
+const FAR: u64 = u64::MAX;
+const FAR_PICKS: usize = 40;
 const MOST: usize = 8000;
 const PROGRAM: usize = 0x500_0000;
 
@@ -77,21 +80,23 @@ pub fn run<M: Memory>(memory: &M, base: usize, state: usize, at: i32, roots: &[u
         for (address, len) in recorded.reads.into_inner() {
             let start = pointers.range(..=address as u64).next_back().copied().unwrap_or(0);
             let offset = address as u64 - start;
-            fields.entry(if offset < NEAR { (class(memory, base, start), offset, len) } else { (0, address as u64, len) }).or_default().push(address);
+            let class = class(memory, base, start);
+            let is_near = offset < if class == 0 { NEAR } else { WIDE };
+            fields.entry(if is_near { (class, offset, len) } else { (0, FAR, len) }).or_default().push(address);
         }
-        let mut own: BTreeSet<(u64, usize, usize, u64)> = BTreeSet::new();
+        let mut own: BTreeSet<(bool, u64, usize, usize, u64)> = BTreeSet::new();
         for ((class, offset, len), places) in &fields {
-            for pick in 0..picks {
+            for pick in 0..if *offset == FAR { FAR_PICKS } else { picks } {
                 let h = mixed(class.wrapping_mul(17) ^ offset.wrapping_mul(31) ^ (*len as u64) << 40 ^ (pick as u64) << 52 ^ nth);
                 let address = places[(h >> 8) as usize % places.len()];
                 let words = address / 8..=(address + len - 1) / 8;
                 let count = words.clone().count();
                 for word in words.skip(if count > 6 { (h >> 20) as usize % (count - 5) } else { 0 }).take(6) {
-                    for (kind, turn) in [(0, 0), (1, 0), (2, 1 << ((h >> 33) % 64)), (1, u64::MAX), (2, 1)] { own.insert((if turn == u64::MAX { 0 } else { mixed(h ^ word as u64 ^ (kind as u64) << 60 ^ turn) }, word, kind, turn)); }
+                    for (kind, turn) in [(0, 0), (1, 0), (2, 1 << ((h >> 33) % 64)), (1, u64::MAX), (2, 1)] { own.insert((turn != u64::MAX, mixed(h ^ word as u64 ^ (kind as u64) << 60 ^ turn), word, kind, turn)); }
                 }
             }
         }
-        singles.extend(own.into_iter().take(MOST).map(|(_, word, kind, turn)| (which, word, kind, turn)));
+        singles.extend(own.into_iter().take(MOST).map(|(_, _, word, kind, turn)| (which, word, kind, turn)));
         wholes.push(whole);
     }
     number(told, singles.len());
