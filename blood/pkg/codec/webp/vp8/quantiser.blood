@@ -29,6 +29,24 @@ priv fn Matrix.added(m: Matrix, i: u64) -> i16 {
 }
 priv fn Matrix.sharpened(m: Matrix, far: u64) -> i16 { (if m.coarse() { m.sharpening(far) << 5 } else { m.sharpening(far) }).to_i16() }
 
+/// The largest sum of squared differences between a block and its guess that proves all sixteen levels to be 0, or -1 if there is none.
+///
+/// `FTransform` is a linear map plus what its roundings add. Each of its rows has a norm of at most 2.0003, and the roundings add between
+/// -0.94 and 1.3225, so a coefficient is at most 2.0003 * sqrt(sum) + 1.33. It becomes 0 up to the size z that libwebp calls `zthresh_`, less
+/// the sharpening, and it is whole: 2.0003 * sqrt(sum) < z - 0.33 is enough.
+pub fn Matrix.still(m: Matrix) -> i32 {
+    let z = std.i32.MAX
+    for far in 0..4u64 {
+        let first = far == 0
+        let bias = (if first { m.first_bias } else { m.bias }) << 9
+        let inverse = 131072 / (if first { m.first } else { m.step })
+        z = std.num.min(z, ((131071 - bias) / inverse).to_i32() - m.sharpening(far).to_i32())
+    }
+    if z < 1 { return -1 }
+    let room = (100 * z - 33) * (100 * z - 33) - 1
+    room / 40013
+}
+
 /// The quantiser for eight blocks side by side: entry 0 for the first coefficient, entry 1 for the others, and `sharpen` by x + y, at
 /// most 3. `inverse`, `bias` and `sharpen` are scaled as `Coarse` or `Fine` wants them.
 pub struct Steps { step: [simd<i16, 8>; 2], inverse: [simd<i16, 8>; 2], bias: [simd<i16, 8>; 2], sharpen: [simd<i16, 8>; 4], coarse: bool }

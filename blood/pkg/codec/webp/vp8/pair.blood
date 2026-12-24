@@ -127,6 +127,13 @@ priv fn texture(mut v: [simd<i16, 8>; 4]) -> simd<i32, 4> {
     gathered(a + b + c + d)
 }
 
+/// `texture` of two blocks of sixteen bytes by columns, in lanes 0 and 1.
+@inline(never)
+pub fn textures(even: simd<u8, 16>, odd: simd<u8, 16>) -> simd<i32, 4> {
+    let v = beside(even, odd)
+    texture(mut v)
+}
+
 /// Two modes for one block, all but their price. `source` holds the block in both ways, and `its_texture` is its `TTransform`
 /// modulo 65536. The columns of the pixels as a decoder will see them go to `seen`, the rows of the levels to `levels`.
 @inline(never) @overflow(wrap)

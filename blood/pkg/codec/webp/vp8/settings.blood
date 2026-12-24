@@ -22,6 +22,8 @@ pub struct Settings {
     lambda_mode: i32
     /// The weight of a change in texture, `tlambda_`.
     lambda_texture: i32
+    /// Up to this many squared differences between a 4x4 block of luma and its guess all levels are 0, see `quantiser.Matrix.still`.
+    still: i32
     /// Above this many squared differences a macroblock without details counts for `Chooser.sharpest`.
     least_squares: i32
 }
@@ -106,6 +108,7 @@ fn Settings.at(index: u64, filter_strength: u32) -> Settings {
         lambda_chroma: std.num.max((3 * mean_chroma * mean_chroma) >> 6, 1)
         lambda_mode: std.num.max((mean * mean) >> 7, 1)
         lambda_texture: std.num.max((50 * mean) >> 5, 1)
+        still: luma.still()
         least_squares: 20 * first.to_i32()
     }
 }
