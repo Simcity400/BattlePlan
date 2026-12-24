@@ -132,8 +132,9 @@ pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layer
         return
     }
     // Without the still part nobody knows where a region lies. Whoever draws the picture says why it is not there.
-    let still: view map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
-    let defines: view map.counters.land.CounterDefines = match (try now.world.land_counters()) { .Ok(own) => own.defines, .Err(_) => return }
+    let still = now.world.counters() catch { _ => return }
+    let land = now.world.land_counters() catch { _ => return }
+    let defines: view map.counters.land.CounterDefines = land.defines
     let missions: Option<view AirMissions> = if is_strategic && made.air_missions is .Some(air) { .Some(air.missions) } else { .None }
     if missions is .Some(own) {
         if own.withheld is .Some(why) { canvas.notes.count(.MapIcons, why, 1) }

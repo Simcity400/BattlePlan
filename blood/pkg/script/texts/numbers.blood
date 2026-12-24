@@ -1,0 +1,167 @@
+/// `[?variable|format]`: a number that a script keeps, or a property of whom a variable stands for.
+namespace script.texts
+
+/// An evaluator that asks for a text: with the text's scopes, its temporary variables, and a note of what was missing for whoever collects it.
+struct Asking { e: script.triggers.Evaluator, before: script.triggers.Bound, scopes: u64 }
+/// `temps` counts while no script in the text has left variables of its own.
+fn Expander.begin_asking(mut x: Expander, temps: script.triggers.Temps) -> Asking {
+    let e = if x.session is .Some(session) { script.triggers.Evaluator.resuming(session) } else { script.triggers.Evaluator.with_temps(temps) }
+    std.mem.swap(mut x.notes, mut e.notes)
+    let scopes = x.graph.scopes.len()
+    let before = e.bind(std.mem.replace(mut x.graph, script.triggers.EventScopes.new([])))
+    Asking { e, before, scopes }
+}
+/// `keep`: the temporary variables go on as the evaluator left them.
+fn Expander.end_asking(mut x: Expander, move asking: Asking, keep: bool) {
+    let Asking { e, before, scopes } = move asking
+    let own = e
+    if keep { x.session = .Some(own.session()) }
+    std.mem.swap(mut x.notes, mut own.notes)
+    if own.unbind(before) is .Some(graph) { x.graph = graph.clone() }
+    x.graph.cut(scopes)
+}
+/// The scopes at a place, as triggers see them.
+fn Asking.scopes_at(mut asking: Asking, at: u64, bare: bool) -> script.triggers.Scopes fails { script.triggers.Failure } {
+    let own = asking.e.event_scopes(at)?
+    script.triggers.Scopes { bare, ..own }
+}
+
+/// What the expression says, written as its format wants it.
+fn Texts.number(texts: Texts, mut x: Expander, expression: str, at: u64) -> Gave fails { content.Refused } {
+    let bytes: [u8] = expression
+    let bar = std.bytes.find_byte(bytes, 0, bytes.len(), '|')
+    let operand = "${expression[..bar]}"
+    let around = "[?$expression]"
+    let cut = std.bytes.rfind_byte(operand, ':')
+    if cut is .Some(place) && operand[place + 1..] is "days" | "days_left" {
+        let name = "${operand[..place]}"
+        let found = texts.flag_age(mut x, name, operand.ends_with(":days_left"), at) catch { content.Refused { why } => fail refused("$around: $why") }
+        let .Some(days) = found else { fail refused("$around: the flag $name is not set on the scope, so the game reads $operand as a variable, which names no variable") }
+        return .Text(written(expression, bar, days))
+    }
+    if std.bytes.rfind_byte(operand, '.') is .Some(dot) {
+        let property = "${operand[dot + 1..]}"
+        if texts.content.handler(property)? is .Some(handler) && handler != .Callback {
+            let said = texts.dispatched(mut x, "${operand[..dot]}", property, at) catch { content.Refused { why } => fail refused("$around: $why") }
+            match move said {
+                .Text(text) => return .Text(text)
+                .Nothing => fail refused("$around: $property is no property of that scope this reader gives")
+                .Aside(own) => {
+                    x.open_fresh(own, around, true) catch { content.Refused { why } => fail refused("$around: $why") }
+                    return .Opened
+                }
+            }
+        }
+    }
+    let value = texts.value(mut x, with_first(operand, "\u{12}", "@"), at) catch { content.Refused { why } => fail refused("$around: $why") }
+    .Text(written(expression, bar, value))
+}
+/// The text with the first `what` exchanged.
+priv fn with_first(text: str, what: str, by: str) -> str {
+    let at = text.find(what) catch { std.NotFound {} => return text.clone() }
+    "${text[..at]}$by${text[at + what.len()..]}"
+}
+priv fn written(expression: str, bar: u64, value: i64) -> str {
+    let format: Option<Vec<u8>> = if bar < expression.len() { .Some(std.bytes.of_str(expression[bar + 1..])) } else { .None }
+    content.texts.localisation.format_scripted_variable(value, format)
+}
+
+priv fn Texts.flag_age(texts: Texts, mut x: Expander, name: str, left: bool, at: u64) -> Option<i64> fails { content.Refused } {
+    let asking = x.begin_asking(.Stale)
+    let found = try texts.flag_age_with(mut asking, name, left, at)
+    x.end_asking(asking, false)
+    match found { .Ok(days) => days, .Err(why) => fail told_failure(why) }
+}
+priv fn Texts.flag_age_with(texts: Texts, mut asking: Asking, name: str, left: bool, at: u64) -> Option<i64> fails { script.triggers.Failure } {
+    let scopes = asking.scopes_at(at, false)?
+    asking.e.flag_age(texts.given, name, left, scopes)?
+}
+
+/// A property of whom the operand stands for.
+priv fn Texts.dispatched(texts: Texts, mut x: Expander, prefix: str, property: str, at: u64) -> Property fails { content.Refused } {
+    let asking = x.begin_asking(.Stale)
+    let found = try texts.scope_with(mut asking, prefix, at)
+    x.end_asking(asking, found is .Ok(_))
+    let held = match found { .Ok(scope) => scope, .Err(why) => fail told_failure(why) }
+    let object: Object = match held {
+        .Some(.Country(slot)) => .Country(slot)
+        .Some(.CountryLeader { country, .. }) => .Country(country)
+        .Some(.State(id)) => .State(.Some(id))
+        .Some(.Character(id)) => .Character(id)
+        .Some(other) => fail refused("$property of ${scope_shown(other)}: the game dispatches it on a scope kind this reader does not name")
+        .None => {
+            let head = prefix.split(".")[0].clone()
+            let own: Option<u32> = if head.len() == 3 { texts.given.world.country(mut x.notes, head) } else { .None }
+            if own is .Some(slot) { .Country(slot) } else { return .Text("") }
+        }
+    }
+    texts.property(mut x, object, property)?
+}
+priv fn Texts.scope_with(texts: Texts, mut asking: Asking, prefix: str, at: u64) -> Option<script.triggers.Scope> fails { script.triggers.Failure } {
+    let scopes = asking.scopes_at(at, false)?
+    asking.e.scoped_scope(texts.given, prefix, scopes)?
+}
+/// Rust's `{:?}` of the scopes that no property is asked of.
+priv fn scope_shown(scope: script.triggers.Scope) -> str {
+    match scope {
+        .Country(id) => "Country($id)"
+        .State(id) => "State($id)"
+        .Province(id) => "Province($id)"
+        .Leader(id) => "Leader($id)"
+        .CountryLeader { country, leader } => "CountryLeader { country: $country, leader: $leader }"
+        .Character(id) => "Character($id)"
+        .IndustrialOrganisation(id) => "IndustrialOrganisation($id)"
+        .Project { owner, id } => "Project { owner: $owner, id: $id }"
+        .Raid(id) => "Raid($id)"
+        .Unit(id) => "Unit($id)"
+        .Combat => "Combat"
+    }
+}
+
+/// The number that the operand holds.
+priv fn Texts.value(texts: Texts, mut x: Expander, operand: str, at: u64) -> i64 fails { content.Refused } {
+    texts.admit_suffix(operand)?
+    let asking = x.begin_asking(.Stale)
+    let admitted = try texts.admit(mut asking, operand, at)
+    x.end_asking(asking, false)
+    if admitted is .Err(why) { fail told_failure(why) }
+    let second = x.begin_asking(.Stale)
+    let value = try texts.value_with(mut second, operand, at)
+    x.end_asking(second, true)
+    match value { .Ok(own) => own, .Err(why) => fail told_failure(why) }
+}
+priv fn Texts.value_with(texts: Texts, mut asking: Asking, operand: str, at: u64) -> i64 fails { script.triggers.Failure } {
+    let scopes = asking.scopes_at(at, false)?
+    asking.e.scoped_localisation_value(texts.given, operand, scopes)?
+}
+/// Refuses an operand behind whose last dot the game would find something else than a variable.
+priv fn Texts.admit_suffix(texts: Texts, operand: str) fails { content.Refused } {
+    let .Some(dot) = std.bytes.rfind_byte(operand, '.') else { return }
+    let suffix = "${operand[dot + 1..]}"
+    let handler = try texts.content.handler(suffix)
+    let known = match handler { .Ok(own) => own, .Err(why) => fail why.clone() }
+    let names = texts.content.names(suffix)?
+    if known is .Some(_) || names.contains_key(suffix) { fail refused("$suffix: numeric localisation's property dispatch is not reproduced") }
+    if names.unknown.len() > 0 { fail refused("$suffix: whether numeric localisation selects a scripted property is unknown: ${std.text.join(names.unknown, "; ")}") }
+}
+/// Refuses an operand in whose place the game would take a character that is called so.
+priv fn Texts.admit(texts: Texts, mut asking: Asking, operand: str, at: u64) fails { script.triggers.Failure } {
+    let parsed = asking.e.operand(texts.given, operand)?
+    if parsed.literal is .Some(_) || parsed.token is .Some(_) || parsed.mtth is .Some(_) || parsed.mio is .Some(_) || parsed.special_project is .Some(_) || parsed.unset is .Some(_) { return }
+    let rest = if operand.starts_with("var:") { "${operand[4..]}" } else if operand.starts_with("temp_var:") { "${operand[9..]}" } else { operand.clone() }
+    for sign in [0x3fu8, 0x5e] {
+        let cut = std.bytes.find_byte(rest, 0, rest.len(), sign)
+        if cut > 0 && cut < rest.len() { rest = "${rest[..cut]}" }
+    }
+    let target = std.bytes.find_byte(rest, 0, rest.len(), '@')
+    if target < rest.len() { rest = "${rest[..target]}" }
+    let colon = std.bytes.find_byte(rest, 0, rest.len(), ':')
+    if colon < rest.len() { rest = "${rest[colon + 1..]}" }
+    let parts = rest.split(".")
+    let candidate = parts[0].clone()
+    if parts.len() > 2 || candidate.is_empty() { return }
+    if parts.len() == 1 && (parsed.random || parsed.ai_random || parsed.num) { return }
+    if parts.len() == 2 && (parsed.country is .Some(_) || parsed.state is .Some(_) || parsed.global) { return }
+    let scopes = asking.scopes_at(at, false)?
+    asking.e.admit_parse_character(texts.given, candidate, scopes)?
+}

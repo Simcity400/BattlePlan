@@ -58,8 +58,9 @@ pub fn SeaWindows.present(mut windows: SeaWindows, now: Picture, made: map.layer
         windows.missions.renew()
     }
     // Without the still part nobody knows where an icon stands. Whoever draws the picture says why it is not there.
-    let still: view map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
-    let defines: view map.counters.land.CounterDefines = match (try now.world.land_counters()) { .Ok(own) => own.defines, .Err(_) => return }
+    let still = now.world.counters() catch { _ => return }
+    let land = now.world.land_counters() catch { _ => return }
+    let defines: view map.counters.land.CounterDefines = land.defines
     let ask = NavyAsk.of(now, made, defines)
     // First who has which window, for all kinds; then they are drawn, those of missions below all others.
     windows.battles.show(ask, still, mut canvas)
@@ -194,7 +195,7 @@ priv fn SeaPlateWindows.draw_plate(mut own: SeaPlateWindows, plate: SeaPlate, pl
     navy.point(mut own.tiles[at].tile, if is_pointed { .Some(is_down) } else { .None })
     let runs = navy.settle_whole(mut wings, mut own.tiles[at].tile, ask, tick, mut canvas.walk)
     if !own.tiles[at].tile.tell(mut canvas.notes) { return runs }
-    own.tiles[at].tile.tell_wings(ask.made, "At-sea", mut canvas.notes)
+    own.tiles[at].tile.tell_wings("At-sea", mut canvas.notes)
     let lies = TilePlace { holder: column.holder, place: [column.grid[0] + own.tiles[at].local[0], column.grid[1] + own.tiles[at].local[1]], origin: column.screen, around: 0 }
     if is_pointed {
         if !navy.hold_pointed(mut own.tiles[at].tile, lies, is_down, now, mut canvas.walk, mut canvas.notes) { return runs }

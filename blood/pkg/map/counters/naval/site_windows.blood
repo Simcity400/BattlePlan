@@ -186,10 +186,13 @@ pub fn SiteWindows.present(mut windows: SiteWindows, now: Picture, made: map.lay
         }
     }
     // Without the still part nobody knows where an icon stands. Whoever draws the picture says why it is not there.
-    let still: view map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
-    let defines: view map.counters.land.CounterDefines = match (try now.world.land_counters()) { .Ok(own) => own.defines, .Err(_) => return }
+    let still = now.world.counters() catch { _ => return }
+    let land = now.world.land_counters() catch { _ => return }
+    let defines: view map.counters.land.CounterDefines = land.defines
     windows.lay_out(now, made, still, defines)
     for (tally, why, count) in windows.lacking { canvas.notes.count(tally, why, count) }
+    // Strategic locations are told only where they are shown.
+    if now.options.overlay.bases && made.installations is .Some(list) { list.tell(windows.laid is .Some(key) && key.shows[0], mut canvas.notes) }
     canvas.notes.counts.hidden_air_bases += windows.hidden
     let ask = NavyAsk.of(now, made, defines)
     for at in 0..windows.families.len() {
@@ -314,7 +317,7 @@ priv fn SiteWindows.draw(mut windows: SiteWindows, own: DrawnSite, now: Picture,
         if windows.families[at].grids[slot].wings.settle(mut windows.kit, now, made, tick, mut canvas.walk) { windows.are_wings_running = true }
         windows.families[at].grids[slot].wings.place(mut windows.families[at].view_.pools[0].instances[slot], spots.grid, version)
         if windows.families[at].grids[slot].wings.placed is .Some(placed) { version = stamped(version, placed) }
-        if made.air_missions is .Some(air) { windows.families[at].grids[slot].wings.tell(air.grids, icon.window(), icon.grid() ?? "", mut canvas.notes) }
+        windows.families[at].grids[slot].wings.tell(icon.window(), icon.grid() ?? "", mut canvas.notes)
     }
     let painted = try windows.families[at].view_.paint(map.gui.sprites.Drawn { version, ..own.own }, now.art.art, mut batch)
     if painted is .Err(lacking) {
@@ -420,8 +423,8 @@ priv fn SiteWindows.lay_site(mut windows: SiteWindows, icon: GroundIcon, kind: m
         let why = "${icon.window()} is not placed: ${windows.places[kind.index()][at].reason}"
         return windows.lack(.MapIcons, why, 1)
     }
-    if holds_province(sites.untold, province) { return windows.lack(.MapIcons, "${icon.window()} is not drawn: its province's controller is not recorded (Provinces)", 1) }
-    if holds_province(sites.unheld, province) { return }
+    if holds_number(sites.untold, province) { return windows.lack(.MapIcons, "${icon.window()} is not drawn: its province's controller is not recorded (Provinces)", 1) }
+    if holds_number(sites.unheld, province) { return }
     if windows.places[kind.index()][at].under is .Some(under) && seen.province_controller(under) is .Some(holder) && seen.sees_air_base(under, holder) == .Some(false) {
         windows.hidden += 1
         return
@@ -439,9 +442,9 @@ priv fn SiteWindows.lay_site(mut windows: SiteWindows, icon: GroundIcon, kind: m
             windows.lack(.MapIcons, "air_base_mapicon wings_count is withheld: the AirWings or AirBases census is incomplete", 1)
         }
         if told.is_told {
-            match allowance_of(made, holder) {
+            match (try volunteers_at(made, holder)) {
                 .Ok(own) => { told.volunteers = own }
-                .Err(why) => windows.lack(.MapIcons, "air_base_mapicon permission_wings_count is withheld: $why", 1)
+                .Err(refused) => windows.lack(.MapIcons, "air_base_mapicon permission_wings_count is withheld: ${refused.why}", 1)
             }
             offer.stamp = stamped(stamped(offer.stamp, told.planes.to_u64()), told.capacity.to_u32().to_u64())
             if told.volunteers is .Some((used, most)) { offer.stamp = stamped(offer.stamp, 1u64 << 63 | used.to_u32().to_u64() << 31 ^ most.to_u32().to_u64()) }
@@ -455,22 +458,11 @@ priv fn SiteWindows.lay_site(mut windows: SiteWindows, icon: GroundIcon, kind: m
     }
     windows.families[icon.index()].offers.push(offer)
 }
-/// Whether a rising list of provinces has one.
-priv fn holds_province(list: [u32], province: u32) -> bool {
-    let at = std.slice.partition_point(list, { own => own < province })
-    at < list.len() && list[at] == province
-}
 /// How many wings of volunteers are on a base of this country, and how many may be.
-priv fn allowance_of(made: map.layers.counters.Made, holder: Option<u32>) -> Result<Option<(i32, i32)>, str> {
-    let .Some(slot) = holder else { return .Err("Air volunteer base controller unavailable") }
-    let .Some(list) = made.installations else { return .Err("the volunteers of the hour are not recorded") }
-    match list.allowances {
-        .Err(why) => .Err(why.clone())
-        .Ok(all) => {
-            for own in all { if own.host == slot { return match own.allowed { .Ok(most) => .Ok(.Some((own.sent, most))), .Err(why) => .Err(why.clone()) } } }
-            .Ok(.None)
-        }
-    }
+priv fn volunteers_at(made: map.layers.counters.Made, holder: Option<u32>) -> Option<(i32, i32)> fails { map.hour.Withheld } {
+    let .Some(slot) = holder else { fail map.hour.Withheld { why: "Air volunteer base controller unavailable" } }
+    let .Some(list) = made.installations else { fail map.hour.Withheld { why: "the volunteers of the hour are not recorded" } }
+    list.wings_allowed(slot)?
 }
 
 /// The frame of an air base counted from 0: two each for our own, one with others' wings, and one that is picked. The second of the two says that
@@ -487,7 +479,7 @@ priv fn SiteWindows.lay_radars(mut windows: SiteWindows, sites: AirSites) {
     for note in sites.radar_notes { windows.lack(.MapIcons, "${map.gui.files.RADAR_WINDOW}: $note", 1) }
     let kind = map.base.SiteKind.Radar.index()
     for at in 0..windows.places[kind].len() {
-        if !holds_province(sites.radars, windows.places[kind][at].state) { continue }
+        if !holds_number(sites.radars, windows.places[kind][at].state) { continue }
         if !windows.places[kind][at].reason.is_empty() {
             let why = "${map.gui.files.RADAR_WINDOW} is not placed: ${windows.places[kind][at].reason}"
             windows.lack(.MapIcons, why, 1)
@@ -500,14 +492,6 @@ priv fn SiteWindows.lay_radars(mut windows: SiteWindows, sites: AirSites) {
 
 /// Headquarters, facilities and strategic locations.
 priv fn SiteWindows.lay_installations(mut windows: SiteWindows, list: Installations, shows: [bool; 3]) {
-    for (kind, why, count) in list.gaps {
-        match kind {
-            .NavalBase => windows.lack(.NavalBases, why, count)
-            .Headquarters => windows.lack(.Headquarters, why, count)
-            .Facility => windows.lack(.Facilities, why, count)
-            .Location => if shows[0] { windows.lack(.MapIcons, why, count) }
-        }
-    }
     if shows[2] {
         windows.lay_places(.Headquarters, list.headquarters, 1)
         windows.lay_places(.Facility, list.facilities, 0)

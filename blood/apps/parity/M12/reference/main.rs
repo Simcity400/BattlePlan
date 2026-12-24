@@ -1,6 +1,7 @@
 mod moves;
 mod pace;
 mod pictures;
+mod sight;
 mod tell;
 mod views;
 
@@ -452,6 +453,7 @@ fn main() {
             let done = read(&args[1], &args[2], &args[3]).and_then(|read| match args[0].as_str() {
                 "moves" => moves::moves(&read, &mut out),
                 "views" => views::run(&read, &mut out),
+                "sight" => { sight::sight(&mut out); Ok(()) }
                 "pace" => pace::pace(&read, args.get(5).is_some_and(|own| own == "card"), &mut out),
                 "quads" => quads(&read, &args[5], &mut out),
                 "made" => made(&read, &mut out),

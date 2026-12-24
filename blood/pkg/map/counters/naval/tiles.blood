@@ -43,10 +43,10 @@ fn NavyKit.put_wings(kit: NavyKit, mut wings: WingKit, mut tile: NavyTile, own: 
     tile.wings.made_of = .Some(stamp)
 }
 /// Counts what is missing of them. `where_` says which kind of counter it is.
-fn NavyTile.tell_wings(tile: NavyTile, made: map.layers.counters.Made, where_: str, mut notes: SeaNotes) {
+fn NavyTile.tell_wings(tile: NavyTile, where_: str, mut notes: SeaNotes) {
     if !tile.wings.is_offered { return }
     if !tile.wings.fault.is_empty() { notes.count(.MapIcons, "$where_ carrier wing grid: ${tile.wings.fault}", 1) }
-    if made.air_missions is .Some(air) { tile.wings.tell(air.grids, map.gui.files.NAVY_WINDOW, "wings_box", mut notes) }
+    tile.wings.tell(map.gui.files.NAVY_WINDOW, "wings_box", mut notes)
 }
 
 /// Lets time pass for a counter and the wings on it, lays out what changed, and puts the wings into it. Answers whether something moves by itself.

@@ -65,10 +65,8 @@ fn Picture.flag_stamp(now: Picture, made: map.layers.counters.Made) -> Option<u6
 /// The same with the flags of middle size, which only counters of whole countries show.
 fn Picture.all_flags_stamp(now: Picture, made: map.layers.counters.Made) -> u64 {
     let out = now.flag_stamp(made) ?? 0
-    match (try now.world.sprites()) {
-        .Ok(sprites) => stamped(out, sprites.medium_flags.version)
-        .Err(_) => out
-    }
+    let sprites = now.world.sprites() catch { _ => return out }
+    stamped(out, sprites.medium_flags.version)
 }
 fn Picture.presenting(now: Picture, made: map.layers.counters.Made) -> map.gui.sprites.Presenting<map.gui.sprites.WindowArt> from { now } {
     map.gui.sprites.Presenting { given: now.given(), viewport: now.extent(), time: .Some(now.time), stamp: now.art_stamp(), flag_stamp: now.flag_stamp(made) }
@@ -105,17 +103,14 @@ const NO_COUNTRIES: str = "the countries of the hour are not recorded"
 fn country_colour(made: map.layers.counters.Made, country: Option<u32>) -> Result<[f32; 4], str> {
     let .Some(slot) = country else { return .Err("a counter's logical owner is not a linked country, so its plate colour in country-colour mode is unknown") }
     let .Some(countries) = made.countries else { return .Err(NO_COUNTRIES) }
-    match (try countries.ui_colour(slot)) {
-        .Ok(colour) => .Ok(colour)
-        .Err(unknown) => .Err("country slot ${unknown.slot}'s interface colour is not recorded")
-    }
+    let colour = countries.ui_colour(slot) catch { _ => return .Err("country-colour mode needs country slot $slot's UI colour, but it is not recorded") }
+    .Ok(colour)
 }
 
-/// The offset of a bar that is filled so far. What the game cannot hold is its largest number.
-fn bar_offset(fill: f32, height: i32) -> i32 {
-    let step = map.reads.counters.bar_step(fill, height.to_f32())
-    if step > std.i32.MAX.to_i64() || step < std.i32.MIN.to_i64() { std.i32.MAX } else { step.to_i32() }
-}
+/// The offset of a bar that is filled so far (`bar_step` of counter_inputs.rs): half of the pixels that are filled. `bar_pixels` works out the same
+/// sum and cuts it at the length of the bar; for a bar a thousand times as long that is filled a thousandth as far it cuts nothing, and powers of two
+/// change no digit. A wing may have more planes than room.
+fn bar_offset(fill: f32, height: i32) -> i32 { (map.reads.counters.bar_pixels(fill / 1024.0f32, height.to_f32() * 1024.0f32) * 0.5f32 - 1.0f32).to_i32() }
 
 /// Why a window cannot be laid out, all reasons in one line.
 fn refusals_text(window: str, refusals: [map.gui.files.Refusal]) -> str {

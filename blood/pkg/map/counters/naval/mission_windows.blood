@@ -7,42 +7,30 @@ namespace map.counters.naval
 
 const MISSION_WINDOW: str = "naval_mission_mapicon"
 priv const MISSION_ENTRY_WINDOW: str = "naval_mission_mapicon_entry"
-/// The missions that have an icon, by the game's number, with their pictures.
-priv const MISSION_SPRITES: [(u32, str); 8] = [
-    (1, "GFX_mapicon_naval_mission_patrol"), (2, "GFX_mapicon_naval_mission_strike_force"), (3, "GFX_mapicon_naval_mission_convoy_raid"), (4, "GFX_mapicon_naval_mission_convoy_escort")
-    (5, "GFX_mapicon_naval_mission_mines_planting"), (6, "GFX_mapicon_naval_mission_mines_sweeping"), (7, "GFX_mapicon_naval_mission_training"), (9, "GFX_mapicon_naval_invasion_support")
-]
 priv const ESCORT_UNKNOWN: str = "P3 escort efficiency needs complete native operands"
 priv const ESCORT_ALERT_UNKNOWN: str = "P3 escort alert needs complete efficiency and presence operands"
 /// What stands in one row under the missions: mines, battles, results and accidents.
 priv const STATUS_NAMES: [str; 4] = ["mine_status_container", "ongoing_combat_container", "combat_results_container", "accidents_container"]
 priv const GRID_NAMES: [str; 3] = ["unit_grid", "enemy_unit_grid", "enemy_convoy_grid"]
 
-/// The elements of the region's window. The app looks for most of them in its content, but for mines, accidents and grids directly in the window.
+/// The elements of the region's window. The game's file (interface/mapicons.gui) has all of them in its content. The app looks there only for what it
+/// hides and moves, and fills mines, accidents and the grids of ships only where they lie directly in the window: so it never shows them, though the
+/// game does (bugs-found.md).
 @derive(Copy)
 priv struct MissionSpots {
     content: map.gui.files.Spot
     list: map.gui.files.Spot
-    /// In the content, by `STATUS_NAMES` and `GRID_NAMES`: hidden, shown and moved there.
+    /// By `STATUS_NAMES` and `GRID_NAMES`.
     status: [Option<map.gui.files.Spot>; 4]
     grids: [Option<map.gui.files.Spot>; 3]
-    /// The same directly in the window: filled and pointed at there.
-    root_status: [Option<map.gui.files.Spot>; 4]
-    root_grids: [Option<map.gui.files.Spot>; 3]
 }
 priv fn MissionSpots.of(window: map.gui.files.Window) -> MissionSpots fails { NoElement } {
     let root = window.root()
     let .Some(inner) = window.find(root, .Container, "content") else { fail NoElement { why: "${window.element(root).path} (missing_input): declares no window content" } }
     let .Some(list) = window.find(inner, .List, "missions_list") else { fail NoElement { why: "${window.element(inner).path} (missing_input): declares no list missions_list" } }
-    let out = MissionSpots { content: inner, list, status: [.None; 4], grids: [.None; 3], root_status: [.None; 4], root_grids: [.None; 3] }
-    for at in 0u64..4 {
-        out.status[at] = window.find(inner, .Container, STATUS_NAMES[at])
-        out.root_status[at] = window.find(root, .Container, STATUS_NAMES[at])
-    }
-    for at in 0u64..3 {
-        out.grids[at] = window.find(inner, .Grid, GRID_NAMES[at])
-        out.root_grids[at] = window.find(root, .Grid, GRID_NAMES[at])
-    }
+    let out = MissionSpots { content: inner, list, status: [.None; 4], grids: [.None; 3] }
+    for at in 0u64..4 { out.status[at] = window.find(inner, .Container, STATUS_NAMES[at]) }
+    for at in 0u64..3 { out.grids[at] = window.find(inner, .Grid, GRID_NAMES[at]) }
     out
 }
 @derive(Copy)
@@ -472,7 +460,7 @@ priv fn put_area(mut instance: map.gui.files.Instance, window: map.gui.files.Win
         }
     } }
     match status.accidents {
-        .Ok(count) => if count > 0 && spots.root_status[3] is .Some(container) {
+        .Ok(count) => if count > 0 && spots.status[3] is .Some(container) {
             put_whole(mut instance, window, .Some(container), true)
             if window.find(container, .TextBox, "count") is .Some(text) { instance.set_text(given, window, text, "$count", mut walk) }
         }
@@ -486,7 +474,7 @@ priv fn status_gap(mut instance: map.gui.files.Instance, window: map.gui.files.W
     let status: view AreaStatus = areas.areas[number.to_u64()]
     let mines: Option<[f32; 2]> = if offer.is_detailed && status.mines is .Ok(shares) { shares } else { .None }
     let out: Option<str> = .None
-    if mines is .Some(shares) && spots.root_status[0] is .Some(container) {
+    if mines is .Some(shares) && spots.status[0] is .Some(container) {
         put_whole(mut instance, window, .Some(container), true)
         for (name, share) in [("progress_ours", shares[0]), ("progress_enemies", shares[1])] {
             let .Some(bar) = window.find(container, .Icon, name) else { continue }
@@ -548,7 +536,7 @@ priv fn lay_status(mut instance: map.gui.files.Instance, window: map.gui.files.W
         if (at != 0 || is_mined) && spots.status[at] is .Some(spot) { instance.set_position(window, spot, place) }
     } }
     if !is_any { offset = offset - tallest }
-    let counts = [if spots.root_grids[0] is .Some(_) { offer.ours.len() + (if offer.ours_gap { 1u64 } else { 0u64 }) } else { 0u64 }, if spots.root_grids[1] is .Some(_) { grid_count(status.enemies, offer) } else { 0u64 }, if spots.root_grids[2] is .Some(_) { grid_count(status.raiders, offer) } else { 0u64 }]
+    let counts = [if spots.grids[0] is .Some(_) { offer.ours.len() + (if offer.ours_gap { 1u64 } else { 0u64 }) } else { 0u64 }, if spots.grids[1] is .Some(_) { grid_count(status.enemies, offer) } else { 0u64 }, if spots.grids[2] is .Some(_) { grid_count(status.raiders, offer) } else { 0u64 }]
     let (origins, heights, members): ([[i32; 2]; 3], [i32; 3], [u64; 3]) = ([[0, 0]; 3], [0; 3], [0; 3])
     for at in 0u64..3 {
         let .Some(spot) = spots.grids[at] else { continue }
@@ -736,7 +724,7 @@ priv fn MissionWindows.places_in(windows: MissionWindows, grid: map.gui.files.Sp
 }
 priv fn MissionWindows.fill_ships(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, side: u64, spots: MissionSpots, items: map.gui.files.Span, ask: NavyAsk, mut navy: NavyKit, mut lacking: Vec<(Tally, str, u64)>, mut canvas: Canvas) {
     let slot = own.slot.at.to_u64()
-    let .Some(grid) = spots.root_grids[side] else { return }
+    let .Some(grid) = spots.grids[side] else { return }
     if items.len() == 0 { return }
     let .Some(room) = windows.holder_at(own.slot, grid) else { return }
     if !navy.prepare(ask.now, mut canvas.walk) {
@@ -753,7 +741,7 @@ priv fn MissionWindows.fill_ships(mut windows: MissionWindows, own: map.gui.spri
 }
 priv fn MissionWindows.fill_raiders(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, span: map.gui.files.Span, areas: SeaAreas, ask: NavyAsk, mut lacking: Vec<(Tally, str, u64)>, mut canvas: Canvas) {
     let slot = own.slot.at.to_u64()
-    let .Some(grid) = spots.root_grids[2] else { return }
+    let .Some(grid) = spots.grids[2] else { return }
     if span.len() == 0 { return }
     let .Some(room) = windows.holder_at(own.slot, grid) else { return }
     if !windows.convoys.prepare(ask.now, mut canvas.walk) {
@@ -803,7 +791,7 @@ priv fn MissionSlot.put_into(slot: MissionSlot, mut out: map.gui.files.Layout, s
         if tile.pride_gap.is_empty() && tile.instance.layout() is .Some(item) { out.place(holder, tile.place, item) }
     } }
     for grid in 0u64..3 {
-        let .Some(spot) = spots.root_grids[grid] else { continue }
+        let .Some(spot) = spots.grids[grid] else { continue }
         let .Some(holder) = holder_of(out, spot) else { continue }
         for at in 0..slot.places[grid].len() {
             if grid < 2 { if slot.ships[grid][at].is_drawn() && slot.ships[grid][at].instance.layout() is .Some(item) { out.place(holder, slot.places[grid][at], item) } } else if slot.raiders[at].is_drawn() && slot.raiders[at].instance.layout() is .Some(item) { out.place(holder, slot.places[grid][at], item) }
@@ -819,9 +807,9 @@ priv fn MissionWindows.tell_status(windows: MissionWindows, slot: u64, offer: Ar
     if offer.is_detailed {
         match status.battles { .Err(why) => if spots.status[1] is .Some(_) { notes.count(.MissionGaps, "ongoing_combat_container: $why", 1) }, .Ok(_) => {} }
         match status.results { .Err(why) => if spots.status[2] is .Some(_) { notes.count(.MissionGaps, "combat_results_container: $why", 1) }, .Ok(_) => {} }
-        match status.mines { .Err(why) => if spots.root_status[0] is .Some(_) { notes.count(.MissionGaps, "mine status: $why", 1) }, .Ok(_) => {} }
+        match status.mines { .Err(why) => if spots.status[0] is .Some(_) { notes.count(.MissionGaps, "mine status: $why", 1) }, .Ok(_) => {} }
     }
-    match status.accidents { .Err(why) => if spots.root_status[3] is .Some(_) { notes.count(.MissionGaps, "accident status: $why", 1) }, .Ok(_) => {} }
+    match status.accidents { .Err(why) => if spots.status[3] is .Some(_) { notes.count(.MissionGaps, "accident status: $why", 1) }, .Ok(_) => {} }
 }
 
 /// Where the counters in the grids are hit.
@@ -829,7 +817,7 @@ priv fn MissionWindows.put_grid_hits(mut windows: MissionWindows, own: map.gui.s
     let slot = own.slot.at.to_u64()
     let .Some(number) = offer.status else { return }
     for (side, items) in [(0u64, offer.ours), (1u64, offer.enemies)] {
-        let .Some(grid) = spots.root_grids[side] else { continue }
+        let .Some(grid) = spots.grids[side] else { continue }
         let .Some(room) = windows.holder_at(own.slot, grid) else { continue }
         for at in 0..windows.slots[slot].places[side].len() {
             if !windows.slots[slot].ships[side][at].is_drawn() { continue }
@@ -841,7 +829,7 @@ priv fn MissionWindows.put_grid_hits(mut windows: MissionWindows, own: map.gui.s
         }
     }
     let raiders: map.gui.files.Span = match areas.areas[number.to_u64()].raiders { .Ok(span) => span, .Err(_) => return }
-    let .Some(grid) = spots.root_grids[2] else { return }
+    let .Some(grid) = spots.grids[2] else { return }
     let .Some(room) = windows.holder_at(own.slot, grid) else { return }
     for at in 0..windows.slots[slot].places[2].len() {
         if !windows.slots[slot].raiders[at].is_drawn() { continue }
@@ -869,7 +857,7 @@ priv fn MissionWindows.put_status_hits(windows: MissionWindows, own: map.gui.spr
         let sign: Option<u64> = .None
         let around: Option<map.gui.files.Spot> = .Some(held.path)
         while around is .Some(spot) {
-            for at in 0u64..4 { if spots.root_status[at] == .Some(spot) { sign = .Some(at) } }
+            for at in 0u64..4 { if spots.status[at] == .Some(spot) { sign = .Some(at) } }
             around = if sign is .Some(_) { .None } else { window.parent(spot) }
         }
         let .Some(which) = sign else { continue }

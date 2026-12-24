@@ -1,0 +1,227 @@
+/// The rules of naval bases, buildings with icons, volunteers, wings on bases and battles at sea, without a recording. The expected values are
+/// read off the Rust code.
+namespace map.counters.naval
+
+test "the picture of a naval base" {
+    assert harbor_frame(false, true, false, false) == 0 && harbor_frame(false, true, true, true) == 1
+    assert harbor_frame(true, false, false, false) == 2 && harbor_frame(true, false, true, true) == 5
+    assert harbor_frame(true, true, false, true) == 7 && harbor_frame(true, true, true, false) == 8
+}
+
+test "whether ships are seen in a base" {
+    assert shows_ships(0, { _ => .None }, .None) == .Some(false)
+    // One that is seen well enough decides it, whatever is unknown of the others before it.
+    assert shows_ships(2, { at => if at == 0 { .None } else { .Some(150) } }, .None) == .Some(true)
+    assert shows_ships(1, { _ => .Some(149) }, .Some(1)) == .Some(false) && shows_ships(1, { _ => .Some(149) }, .Some(2)) == .Some(true)
+    assert shows_ships(1, { _ => .None }, .Some(1)) is .None && shows_ships(1, { _ => .Some(0) }, .None) is .None
+}
+
+test "a base in which no ship waits" {
+    assert idle_capacity(3, 5) == record.derive.naval.Capacity { used: 0, level: 5, colour: .Plain }
+    assert idle_capacity(-1, 5) == record.derive.naval.Capacity { used: -1, level: 5, colour: .Red }
+    assert holds_number([2u32, 5, 9], 5) && !holds_number([2u32, 5, 9], 6) && !holds_number([], 1)
+}
+
+test "which fault of the relations is told first" {
+    let links = record.derive.Links.of([(1u32, 10u32), (2u32, 20u32)])
+    let refusal = refusal_of([false, false, false], [], links)
+    assert refusal == "FactionMembers"
+    // A country that nobody knows comes before the next table.
+    assert refusal_of([true, false, false], [(7u32, 4u64)], links) == "FactionMembers country" && refusal_of([true, false, false], [(1u32, 4u64)], links) == "WarRelations"
+    assert refusal_of([true, true, false], [(1u32, 4u64)], links) == "Subjects" && refusal_of([true, true, true], [(1u32, 4u64)], links) == ""
+}
+priv fn refusal_of(are_whole: [bool; 3], factions: [(u32, u64)], links: record.derive.Links) -> str {
+    let read = try relations_from(are_whole, factions, [], [], links)
+    if read is .Err(refused) { refused.why.clone() } else { "" }
+}
+
+/// Two kinds of ports, the later with its place on a coast, and a dam that shares its token with another building.
+priv fn made_buildings() -> content.names.buildings.Buildings {
+    let types = content.names.buildings.Buildings.default()
+    let kinds: Vec<content.names.buildings.BuildingType> = []
+    for name in ["harbor", "staff", "Dam", "dam", "yard"] {
+        let kind = content.names.buildings.BuildingType.default()
+        kind.name = name.clone()
+        kinds.push(kind)
+    }
+    kinds[0].is_port = true
+    kinds[0].spawn_point = .Some("quay")
+    kinds[1].naval_headquarter = true
+    kinds[1].only_costal = true
+    kinds[1].spawn_point = .Some("quay")
+    kinds[2].specialization = ["nuclear"]
+    kinds[4].specialization = ["naval", "air"]
+    for kind in kinds {
+        types.declaration_order.push(kind.name.clone())
+        types.types.insert(kind.name.clone(), kind.clone())
+    }
+    types.spawn_points.insert("quay", content.names.buildings.SpawnPoint { name: "quay", max: 1, meshes: 1, provincial: true, is_port: true })
+    types.buckets.insert("quay", "quay")
+    types
+}
+priv fn made_position(kind: str, x: f32) -> content.map.positions.BuildingPosition { content.map.positions.BuildingPosition { state: 1, kind: kind.clone(), x, y: 1.0, z: 2.0, rotation: 0.0, adjacent_sea: 0 } }
+priv fn made_places() -> BuildingPlaces { BuildingPlaces.of(made_buildings(), [made_position("quay", 7.0), made_position("quay", 7.5), made_position("floating_harbor", 8.0)], { x, _ => .Some(x.to_u32()) }, { _, _, _ => true }, [[1.0f32, 0.0, 0.0], [0.0f32, 0.0, 0.0]]) }
+
+test "buildings with an icon of their own" {
+    let places = made_places()
+    assert places.headquarters.len() == 1 && places.headquarters[0].bucket == .Some("quay") && !places.headquarters[0].is_ambiguous
+    // Of the two dams nobody can tell which one a token means.
+    assert places.refused_facilities.len() == 1 && places.refused_facilities[0].why == "shares its lexer token with building type dam"
+    assert places.facilities.len() == 1 && places.facilities[0].name == "yard" && places.specialties[0] == "naval"
+    assert places.names == ["Dam", "staff", "yard"]
+    // The first place of a province counts, and a coast moves the icon.
+    let place = try places.place(7, places.headquarters[0], .None)
+    assert place is .Ok(own) && own == [8.0f32, 1.0, 2.0]
+    let elsewhere = try places.place(8, places.headquarters[0], .Some([4.0f32, 5.0, 6.0]))
+    assert elsewhere is .Ok(own) && own == [4.0f32, 5.0, 6.0]
+    let nowhere = try places.place(8, places.headquarters[0], .None)
+    assert nowhere is .Err(refused) && refused.why == "the province has no unit-stack slot 0"
+}
+
+test "the tokens of buildings" {
+    let places = made_places()
+    let tokens = PlaceTokens.find(places, [(3u32, "STAFF"), (4u32, "yard"), (5u32, "dam"), (9u32, "Yard")])
+    assert tokens.of(places, "staff") == .Some(3) && tokens.of(places, "yard") is .None && tokens.of(places, "Dam") == .Some(5) && tokens.of(places, "harbor") is .None
+    assert tokens.refused == ["building token 5 (dam) names several building types: Dam, dam", "building yard folds to several tokens: [4, 9]"]
+}
+
+test "how many wings a host of volunteers allows" {
+    let rules = VolunteerRules { average: 100, bases: 50_000, ratio: 10_000 }
+    // Half of twenty wings that its bases hold, a tenth of thirty that we have.
+    let told = try rules.allowance(2_000, 3_000, 0, 0)
+    assert told is .Ok(count) && count == 3
+    let more = try rules.allowance(400, 3_000, 100_000, 200_000)
+    assert more is .Ok(count) && count == 5
+    let none = try VolunteerRules { average: 0, bases: 0, ratio: 0 }.allowance(1, 1, 0, 0)
+    assert none is .Err(refused) && refused.why == "Air volunteer average wing size makes native division invalid"
+}
+
+test "what a wing does" {
+    // Ready, at home, without a mission.
+    assert wing_state(0, false, false, true, .Some(false), .Some(false)) == WingState { action: .Some(2), no_mission: .Some(true), no_area: .Some(false), is_training: false }
+    assert wing_state(1, true, true, true, .Some(false), .Some(false)).action == .Some(4) && wing_state(1, true, false, true, .Some(false), .Some(false)).action == .Some(2)
+    assert wing_state(1, false, true, true, .Some(false), .Some(false)).no_area == .Some(true) && wing_state(1, false, true, true, .Some(false), .None).no_area is .None
+    assert wing_state(0x800, false, false, true, .Some(false), .None) == WingState { action: .Some(4), no_mission: .Some(false), no_area: .Some(false), is_training: true }
+    // On its way, not ready, or nobody knows whether it is on its way.
+    assert wing_state(0, false, false, true, .Some(true), .None) == WingState { action: .Some(3), no_mission: .Some(false), no_area: .Some(false), is_training: false }
+    assert wing_state(1, true, true, false, .None, .None).action == .Some(3) && wing_state(1, true, true, true, .None, .Some(false)).action is .None
+    assert is_ready(0, 4, 4) && !is_ready(0, 5, 4) && !is_ready(1, 0, 4)
+}
+
+priv fn made_wing(id: u64, action: Option<i32>) -> WingFacts {
+    WingFacts { id, planes: 10, group: 0, archetype: .None, icon: 0, archetype_icon: .None, country: .None, action, no_mission: .Some(false), no_area: .Some(false), is_training: false, stops_training: .Some(false), is_covered: .Some(true), capacity: .Ok(100) }
+}
+
+test "what several wings show together" {
+    let (one, other) = (made_wing(1, .Some(4)), made_wing(2, .Some(4)))
+    let same = summary_of(0, [one, other], [])
+    assert same.action == .Some(4) && same.capacity == .Some(200) && same.gaps.is_empty() && same.markers == [.Some(false), .Some(false), .Some(false), .Some(false)]
+    other.action = .Some(2)
+    other.no_mission = .Some(true)
+    let mixed = summary_of(0, [one, other], [])
+    assert mixed.action == .Some(1) && mixed.markers[0] == .Some(true) && mixed.markers[1] == .Some(false)
+    // An attached wing shows whether it has cover instead.
+    let attached = summary_of(7, [one, other], [])
+    assert attached.markers[0] == .Some(false) && attached.markers[1] == .Some(false)
+    other.action = .None
+    other.capacity = .Err(0)
+    let unknown = summary_of(0, [one, other], ["because"])
+    assert unknown.action is .None && unknown.capacity is .None && unknown.gaps == [("Air grid capacity: because", 1u64), ("Air grid action frame: transfer reference resolution unavailable", 1u64)]
+}
+
+test "wings that train" {
+    let one = made_wing(1, .Some(4))
+    one.is_training = true
+    one.stops_training = .Some(true)
+    assert summary_of(0, [one], []).markers == [.Some(false), .Some(false), .Some(true), .Some(true)]
+    one.stops_training = .None
+    let shown = summary_of(0, [one], [])
+    assert shown.markers[3] is .None && shown.gaps == [("Air grid training_will_stop_at_max_icon: reached retained flag or raid resolution is unavailable", 1u64)]
+}
+
+test "wings that are drawn as one" {
+    let grids = WingGrids.nothing()
+    for id in 1u64..5 { grids.facts.push(made_wing(id, .Some(4))) }
+    grids.facts[2].group = 8
+    grids.bases = [(50u64, map.gui.files.Span { from: 0, to: 3 }), (60u64, map.gui.files.Span { from: 3, to: 4 })]
+    grids.refused = [(70u64, "because")]
+    let items = try grids.items([50u64], [2u64])
+    assert items is .Ok(own) && own.len() == 3 && own[1].is_picked && own[2].group == 8
+    let all = try grids.items([50u64, 60u64], [])
+    assert all is .Ok(own) && own.len() == 2 && own[0].members == [0u32, 1, 3] && own[0].planes == 30
+    let refused = try grids.items([70u64], [])
+    assert refused is .Err(why) && why.why == "because"
+    assert wing_frame(3, true) == 6 && wing_frame(3, false) == 5 && deck_class(0x80, .None) == .Some(3) && deck_class(0, .Some(2)) == .Some(2) && deck_class(0, .Some(3)) is .None
+    assert wing_ratio(50, 100) == 50_000 && wing_ratio(5, 0) == 0
+}
+
+priv fn made_census(direct: Vec<(u32, u64)>, carried: Vec<(u64, u64)>) -> BattleCensus {
+    BattleCensus { battles: [Battle { id: 1, home: 100, ordinal: 2 }, Battle { id: 2, home: 200, ordinal: 1 }], are_whole: true, direct: direct.clone(), carried: carried.clone(), lack: .None }
+}
+priv fn placed(census: BattleCensus, seen: u64 -> Option<bool>) -> Occurrences { Occurrences.of(census, { _ => .Some(.Sea) }, { unit => .Some(unit.to_u32()) }, { battle => if battle == 9 { .None } else { .Some(battle != 8) } }, { battle => seen(battle) }) }
+
+test "the stacks of battles" {
+    // Both battles stand in the province 100, and a transport of the second one is in 300.
+    let made = placed(made_census([(100u32, 1u64), (100u32, 2u64)], [(2u64, 300u64), (2u64, 200u64)]), { _ => .Some(true) })
+    assert made.spill_gap is .None && made.rows.len() == 3
+    assert made.rows[1] == Occurrence { province: 100, anchor: 200, battle: 2, ordinal: .Some(1) } && made.rows[2] == Occurrence { province: 300, anchor: 300, battle: 2, ordinal: .Some(0) }
+    // A battle without a country on one side takes no place, one that nobody recorded does.
+    let gaps = placed(made_census([(100u32, 8u64), (100u32, 7u64), (100u32, 1u64)], []), { _ => .Some(true) })
+    assert gaps.direct_gaps == [(100u32, 7u64)] && gaps.rows == [Occurrence { province: 100, anchor: 100, battle: 1, ordinal: .Some(1) }]
+    // Behind one of which nobody knows who takes part no place is known.
+    let unsure = placed(made_census([(100u32, 1u64), (100u32, 9u64), (100u32, 2u64)], []), { _ => .Some(true) })
+    assert unsure.admission_gaps == [(100u32, 9u64)] && unsure.rows[0].ordinal == .Some(0) && unsure.rows[1].ordinal is .None
+}
+
+test "transports of battles of which too little is known" {
+    let unknown = placed(made_census([(100u32, 1u64)], [(1u64, 300u64)]), { _ => .None })
+    assert unknown.spill_gap == .Some("naval-combat country engagement is unknown") && unknown.rows[0].ordinal is .None
+    // One in which we take no part spills nowhere, whatever else is unknown.
+    let foreign = placed(made_census([(100u32, 1u64)], [(1u64, 300u64)]), { _ => .Some(false) })
+    assert foreign.spill_gap is .None && foreign.rows.len() == 1 && foreign.rows[0].ordinal == .Some(0)
+    let twice = made_census([(100u32, 1u64)], [])
+    twice.battles[1].ordinal = 2
+    assert placed(twice, { _ => .Some(true) }).spill_gap == .Some("active naval-combat registry order is ambiguous")
+    assert stack_offset(3, 20.0) == .Some(60.0f32) && stack_offset(1, 20.5) is .None && stack_offset(0x7fff_ffff, 2.0) is .None
+}
+
+priv fn made_result(lists: [Option<bool>; 3]) -> ResultFacts { ResultFacts { lists, is_port_strike: false, is_air_strike: false, is_about_convoys: false, is_ready: false, winner: 1, loser: 2, is_present: true } }
+
+test "which results of battles are shown" {
+    assert made_result([.Some(true), .None, .Some(true)]).is_visible() == .Some(true) && made_result([.Some(false), .None, .Some(true)]).is_visible() is .None
+    assert made_result([.None, .None, .Some(false)]).is_visible() == .Some(false) && made_result([.Some(false), .Some(false), .Some(true)]).is_visible() == .Some(false)
+    let gone = made_result([.Some(true), .Some(false), .Some(true)])
+    gone.is_present = false
+    assert gone.is_visible() == .Some(false)
+    gone.is_port_strike = true
+    assert gone.is_visible() == .Some(true)
+}
+
+test "the picture of past battles" {
+    let (won, lost) = (made_result([.Some(true), .Some(false), .Some(true)]), made_result([.Some(false), .Some(true), .Some(true)]))
+    assert (result_look([won], 1) ?? ("", 9)) == ("GFX_naval_combat_result", 1u32) && (result_look([lost], 1) ?? ("", 9)) == ("GFX_naval_combat_result", 0u32)
+    assert (result_look([won, lost], 2) ?? ("", 9)) == ("GFX_naval_combat_result", 2u32)
+    won.is_about_convoys = true
+    assert (result_look([won], 1) ?? ("", 9)) == ("GFX_naval_combat_result_convoys", 1u32) && (result_look([won], 2) ?? ("", 9)) == ("GFX_naval_combat_result", 1u32)
+    won.is_air_strike = true
+    won.is_ready = true
+    assert (result_look([won], 1) ?? ("", 9)) == ("GFX_naval_combat_result_navalstrikes", 2u32)
+    let unknown = try result_look([made_result([.None, .Some(true), .Some(true)])], 1)
+    assert unknown is .Err(refused) && refused.why == "a retained naval result's country is unresolved"
+}
+
+priv fn made_fighter(id: u64, owner: u32, byte: u16, fleet: u64) -> BattleForce { BattleForce { id, owner, byte, fleet, mission: 1, avoids: .Some(false) } }
+
+test "the counters in the icon of a battle" {
+    let forces: Vec<BattleForce> = [made_fighter(1, 5, 150, 1), made_fighter(2, 5, 255, 1), made_fighter(3, 1, 255, 9), made_fighter(4, 1, 255, 2)]
+    forces[2].avoids = .Some(true)
+    // Ours first, those that avoid battle before all, then others by how well they are seen.
+    let order: Vec<u64> = [2, 3, 1, 0]
+    assert order_fighters(forces, 1) == order
+    let (fighters, counters): (Vec<(u64, u32)>, Vec<map.gui.files.Span>) = ([(9u64, 0u32)], [])
+    let told = try put_counters(forces, 1, { slot => if slot == 1 { .Some(.Ours) } else { .Some(.Enemy) } }, mut fighters, mut counters)
+    assert told is .Ok(_) && fighters == [(9u64, 0u32), (3u64, 2u32), (4u64, 3u32), (2u64, 1u32), (1u64, 0u32)]
+    assert counters == [map.gui.files.Span { from: 1, to: 3 }, map.gui.files.Span { from: 3, to: 5 }]
+    let unknown = try put_counters(forces, 1, { _ => .None }, mut fighters, mut counters)
+    assert unknown is .Err(refused) && refused.why == "naval combat task-force allegiance is unresolved"
+}

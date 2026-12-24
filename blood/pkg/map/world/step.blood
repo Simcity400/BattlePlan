@@ -38,8 +38,6 @@ pub enum Step {
     GroundIcons
     /// The table around the map, and what always stands on the ground, like the Great Wall. Unit M9.
     Table
-    /// Impacts and explosions. Unit M9.
-    Strikes
     /// The figures of land units and ships. Unit M10.
     Figures
     /// The figures of aircraft. Unit M10.
@@ -76,7 +74,7 @@ pub enum Step {
     Audit
 }
 
-pub const STEPS: u64 = 34
+pub const STEPS: u64 = 33
 
 pub fn Step.of(at: u64) -> Step { std.arena.Ordinal.of(at) }
 
@@ -101,7 +99,6 @@ pub fn Step.name(step: Step) -> str {
         .Letters => "map names"
         .GroundIcons => "map labels"
         .Table => "map frame"
-        .Strikes => "strike effects"
         .Figures => "unit models"
         .Aircraft => "aircraft"
         .Arrows => "orders and arrows"
@@ -125,7 +122,7 @@ pub fn Step.name(step: Step) -> str {
 /// Whether the map is not drawn at all when this part cannot be read. A map without another part says so, and shows the rest.
 pub fn Step.is_needed(step: Step) -> bool {
     match step {
-        .Trees | .Weather | .Rails | .Trains | .Buildings | .Sprawl | .Strikes | .Figures | .Aircraft | .Cards | .LandCombat | .NavalCombat | .Regions | .Sounds | .Audit => false
+        .Trees | .Weather | .Rails | .Trains | .Buildings | .Sprawl | .Figures | .Aircraft | .Cards | .LandCombat | .NavalCombat | .Regions | .Sounds | .Audit => false
         _ => true
     }
 }

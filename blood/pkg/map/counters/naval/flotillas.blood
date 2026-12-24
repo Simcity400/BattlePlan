@@ -64,6 +64,8 @@ pub struct Flotilla {
     pub moving: bool
     is_port: bool
     logical: Option<u32>
+    /// At sea the frame of the sign of the ruling party, for a country that fights a civil war.
+    ideology: Result<Option<i32>, str>
     /// The side by which the sign of its kind is coloured, and the one whose plate it has.
     kind_side: Option<map.layers.counters.Side>
     plate: Option<map.base.sight.Allegiance>
@@ -92,7 +94,7 @@ pub struct Flotilla {
 
 priv fn Flotilla.empty() -> Flotilla {
     Flotilla {
-        members: [], source: 0, owner: 0, tint: .None, flag_owner: .None, coarse: false, ships: .None, hidden: false, seen: false, moving: false, is_port: false, logical: .None, kind_side: .None, plate: .None, is_told: false, capitals: .None
+        members: [], source: 0, owner: 0, tint: .None, flag_owner: .None, coarse: false, ships: .None, hidden: false, seen: false, moving: false, is_port: false, logical: .None, ideology: .Ok(.None), kind_side: .None, plate: .None, is_told: false, capitals: .None
         hull: .Unrecorded, signs: 0, port_icons: map.reads.counters.PortIcons { icons: [], may_have_none: false }, bars: .Hidden, supply: .Unavailable
         status: map.reads.counters.NavalStatus { no_orders: .None, invalid_orders: .None, pride: .None, active: .None }, mission: .None, mark: .None, byte: 0, all_ships: .None, country: 0
         orders: map.gui.sprites.PortOrders { hold_fire: .None, idle: .None, no_regions: .None, pride: .None }, decks: []
@@ -211,6 +213,7 @@ priv fn Flotilla.fill(mut out: Flotilla, forces: SeaForces, list: [SeaForce], te
     out.source = first.id
     out.owner = first.owner
     out.logical = first.logical
+    out.ideology = if port { .Ok(.None) } else { forces.signs.of(first.logical) }
     out.is_port = port
     out.coarse = coarse && !port
     out.ships = ships

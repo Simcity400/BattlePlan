@@ -164,7 +164,11 @@ fn Flotilla.stamp(own: Flotilla, ask: NavyAsk) -> u64 {
         if slot is .Some(country) && ask.made.countries is .Some(countries) { out = stamped(out, countries.look(country)) }
     }
     out = stamped(out, match own.kind_side { .None => 0, .Some(.Friend) => 1, .Some(.Enemy) => 2, .Some(.Neutral) => 3 })
-    out = stamped(out, if own.plate is .Some(side) { side.index().to_u64() + 1 } else { 0 })
+    out = stamped(out, if own.plate is .Some(side) { allegiance_rank(side).to_u64() + 1 } else { 0 })
+    match own.ideology {
+        .Ok(sign) => { out = stamped(out, if sign is .Some(frame) { frame.to_u32().to_u64() + 2 } else { 1 }) }
+        .Err(why) => { out = stamped_text(out, why) }
+    }
     match own.hull {
         .Resolved(.Some(name)) => { out = stamped(out, std.hash.xxh64(name, 1)) }
         .Resolved(.None) => { out = stamped(out, 2) }
@@ -305,7 +309,7 @@ priv fn NavyKit.write_at_sea(kit: NavyKit, mut tile: NavyTile, own: Flotilla, as
         let flag = small_flag(ask, own.flag_owner)
         put_shown(mut tile.instance, window, spots.flag, flag is .Some(_))
         if flag is .Some(texture) { put_texture(mut tile.instance, window, spots.flag, texture) }
-        kit.write_ideology(mut tile, own, ask)
+        kit.write_ideology(mut tile, own)
     } else { tile.gaps.settle(.Ideology) }
     if own.kind_side is .Some(side) {
         if own.hidden {
@@ -367,10 +371,8 @@ priv fn small_flag(ask: NavyAsk, slot: Option<u32>) -> Option<map.gui.files.Text
 }
 priv fn medium_flag(ask: NavyAsk, slot: u32) -> Option<map.gui.files.Texture> {
     let .Some(countries) = ask.made.countries else { return .None }
-    match (try ask.now.world.sprites()) {
-        .Ok(sprites) => flag_of(sprites.medium_flags, countries, slot)
-        .Err(_) => .None
-    }
+    let sprites = ask.now.world.sprites() catch { _ => return .None }
+    flag_of(sprites.medium_flags, countries, slot)
 }
 
 priv fn put_either(mut tile: NavyTile, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, shown: bool, flagged: bool) { if flagged { put_flagged(mut tile.instance, window, spot, shown) } else { put_shown(mut tile.instance, window, spot, shown) } }
@@ -514,14 +516,12 @@ priv fn NavyKit.write_bars(kit: NavyKit, mut tile: NavyTile, own: Flotilla) {
 }
 
 /// The sign of the ruling party of a country that fights a civil war.
-priv fn NavyKit.write_ideology(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk) {
+priv fn NavyKit.write_ideology(kit: NavyKit, mut tile: NavyTile, own: Flotilla) {
     let .Some(spot) = kit.spots.ideology else {
         tile.gaps.settle(.Ideology)
         return
     }
-    let sign: Result<Option<i32>, str> = .Err("the first task force's logical owner is not a linked country")
-    if own.logical is .Some(slot) { sign = if ask.made.countries is .Some(countries) { countries.civil_war_sign(slot) } else { .Err(NO_COUNTRIES) } }
-    match sign {
+    match own.ideology {
         .Ok(.Some(frame)) => {
             tile.instance.set_frame(kit.window[0], spot, frame)
             put_flagged(mut tile.instance, kit.window[0], .Some(spot), true)

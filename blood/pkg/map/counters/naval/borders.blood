@@ -1,0 +1,5 @@
+/// What other units of the map give this folder, as notes/units/needs/settled-map.md names it. Each call stands here once.
+namespace map.counters.naval
+
+/// Where something of a kind stands in a province: `map.base.STANDSTILL`, `SHIP_IN_PORT`, `VICTORY_POINT` and others.
+fn stack_at(basis: map.world.Basis, province: u32, kind: u32) -> Option<[f32; 3]> { basis.stacks.at(province, kind) }

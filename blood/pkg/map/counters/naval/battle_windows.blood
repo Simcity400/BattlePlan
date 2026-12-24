@@ -7,6 +7,14 @@ namespace map.counters.naval
 
 const BATTLE_GRID_FULL: str = "a naval combat grid item is past its grid's slot limits, which do not add it; not drawn"
 
+/// Whether a battle goes on. None where nobody can tell.
+fn SeaBattles.goes_on(battles: SeaBattles, battle: u64) -> Option<bool> { if battles.live is .Some(live) { .Some(is_among(live, battle)) } else { .None } }
+/// The place of a battle's bars, for an icon at the battle's own place in which we take part.
+fn SeaBattles.bars_at(battles: SeaBattles, battle: u64) -> Option<u64> {
+    let at = std.slice.partition_point(battles.bars, { own => own.battle < battle })
+    if at < battles.bars.len() && battles.bars[at].battle == battle { .Some(at) } else { .None }
+}
+
 /// Which icon it is: the province in whose stack it stands, and the battle.
 @derive(Copy, Eq, Hash)
 struct BattleOwner { province: u32, battle: u64 }
@@ -122,6 +130,7 @@ fn BattleWindows.show(mut windows: BattleWindows, ask: NavyAsk, still: map.count
         if map.counters.land.is_near(now.camera, ask.defines.naval_combat_cutoff) {
             take_told(mut canvas.notes.battle_gaps, all.gaps)
             take_told(mut canvas.notes.battle_limits, all.limits)
+            canvas.notes.counts.unavailable_battles += all.unplaced
             for lost in all.lost { canvas.notes.counts.unavailable_battles += if now.admits(still, lost.province) { 1u64 } else { 0u64 } }
             windows.find_shown(all, ask, still, mut canvas.notes)
         }
@@ -183,11 +192,12 @@ priv fn BattleWindows.find_shown(mut windows: BattleWindows, all: SeaBattles, as
 priv fn BattleWindows.judge(windows: BattleWindows, mut own: ShownBattle, icon: BattleIcon, all: SeaBattles, is_coarse: bool) {
     own.stamp = stamped(stamped(FRESH, if icon.is_home { 1 } else { 0 }), if own.frame is .Some(frame) { frame.to_u32().to_u64() + 1 } else { 0 })
     if icon.is_home && icon.progress is .Some(progress) {
-        let .Some(bars) = all.bars_of(icon.battle) else {
+        let .Some(told) = all.bars_at(icon.battle) else {
             own.why = "icon omitted: its progress bar is undecided: the hour tells nothing of the battle's sides"
             own.stamp = stamped_text(own.stamp, own.why)
             return
         }
+        let bars: view BattleBars = all.bars[told]
         // The game asks for a second battle only near the ground.
         if !is_coarse {
             match bars.has_second {
@@ -282,7 +292,7 @@ priv fn ShownBattle.put(own: ShownBattle, mut instance: map.gui.files.Instance, 
         if icon.progress is .Some(progress) && own.why.is_empty() {
             let spot = if own.is_small { spots.small } else { spots.progress }
             put_flagged(mut instance, window, spot, true)
-            let is_turned = all.bars_of(icon.battle) is .Some(bars) && bars.is_turned == .Ok(true)
+            let is_turned = all.bars_at(icon.battle) is .Some(told) && all.bars[told].is_turned == .Ok(true)
             if spot is .Some(bar) {
                 let offset: [i32; 2] = [0, 0]
                 if is_turned {
@@ -407,18 +417,16 @@ priv fn BattleWindows.fill(mut windows: BattleWindows, slot: u64, at: u64, own: 
     if windows.slots[slot].filled_of == .Some(stamp) { return }
     windows.slots[slot].filled_of = .Some(stamp)
     windows.slots[slot].lacking.clear()
-    let bars: Option<view BattleBars> = if icon.progress is .Some(_) && !windows.shown[at].is_small { all.bars_of(icon.battle) } else { .None }
+    let bars: Option<u64> = if icon.progress is .Some(_) && !windows.shown[at].is_small { all.bars_at(icon.battle) } else { .None }
     for side in 0u64..2 {
         windows.slots[slot].ship_places[side].clear()
         windows.slots[slot].convoy_places[side].clear()
     }
     let .Some(told) = bars else { return }
-    let sides: view [BattleSide; 2] = match told.sides { .Ok(both) => both, .Err(_) => return }
-    for side in 0u64..2 {
-        let own_side: view BattleSide = sides[side]
-        if spots.ships[side] is .Some(grid) && own_side.counters.len() > 0 { windows.fill_ships(slot, side, own, grid, own_side.counters, all, ask, mut navy, mut canvas) }
-        if spots.convoys[side] is .Some(grid) && own_side.convoys > 0 { windows.fill_convoys(slot, side, own, grid, own_side, ask, mut canvas) }
-    }
+    if all.bars[told].sides is .Ok(sides) { for side in 0u64..2 {
+        if spots.ships[side] is .Some(grid) && sides[side].counters.len() > 0 { windows.fill_ships(slot, side, own, grid, sides[side].counters, all, ask, mut navy, mut canvas) }
+        if spots.convoys[side] is .Some(grid) && sides[side].convoys > 0 { windows.fill_convoys(slot, side, own, grid, sides[side], ask, mut canvas) }
+    } }
 }
 priv fn BattleWindows.holder_at(windows: BattleWindows, slot: map.gui.files.SlotId, grid: map.gui.files.Spot) -> Option<map.gui.files.Holder> {
     let .Some(instance) = windows.view_.instance(slot) else { return .None }

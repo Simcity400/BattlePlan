@@ -195,7 +195,7 @@ priv fn PortWindows.group(mut ports: PortWindows, now: Picture, made: map.layers
         }
         let cut = try forces.cut_port(port.members, grouping, now.picked.units, made, mut ports.keys, mut ports.order, mut ports.ends)
         if cut is .Err(unknown) {
-            ports.offers[at].undecided = "port items are not reproduced: ${unknown.why}"
+            ports.offers[at].undecided = port_undecided(unknown.why)
             for place in port.members.from.to_u64()..port.members.to.to_u64() { tell(mut ports.refused, unknown.why, forces.in_port[place].id) }
             continue
         }
@@ -404,7 +404,7 @@ priv fn draw_port_item(mut tile: NavyTile, own: Flotilla, lies: TilePlace, key: 
     navy.put_wings(mut wings, mut tile, own, offer, ask, mut canvas.walk)
     let runs = navy.settle_whole(mut wings, mut tile, ask, tick, mut canvas.walk)
     if !tile.tell(mut canvas.notes) { return runs }
-    tile.tell_wings(ask.made, "Port", mut canvas.notes)
+    tile.tell_wings("Port", mut canvas.notes)
     let layer = map.gui.sprites.layer(priority, canvas.order.bases, 0)
     tile.hold(.None, lies)
     if now.options.overlay.ports && now.shows_owner(own.owner) {

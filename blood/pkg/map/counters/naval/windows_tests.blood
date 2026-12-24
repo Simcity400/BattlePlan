@@ -74,55 +74,65 @@ test "the picture of a launch site" {
     assert site_frame(site) == 1
 }
 
-priv fn look_of(planes: i32) -> WingLook {
-    WingLook { planes, picture: 3, archetype: .Some(7), group: 0, group_colour: .NotRecorded, country: .Some(1), capacity: .Some(100), action: .Some(2), lacks_mission: .Some(false), lacks_area: .Some(false), is_training: false, stops_training: .Some(false), is_covered: .Some(false) }
+priv fn wing_of(id: u64, planes: i32) -> WingFacts {
+    WingFacts { id, planes, group: 0, archetype: .Some(7), icon: 3, archetype_icon: .None, country: .Some(1), action: .Some(2), no_mission: .Some(false), no_area: .Some(false), is_training: false, stops_training: .Some(false), is_covered: .Some(false), capacity: .Ok(100) }
 }
-test "wings of one kind share a counter" {
-    let (first, other) = (look_of(60), look_of(50))
-    let item = WingItem.of(first, false)
-    assert item.takes(other, false) && !item.takes(other, true)
-    item.add(other)
-    assert item.planes == 110 && item.capacity == .Some(200) && item.shown_action() == .Some(2)
-    other.group = 5
-    assert !item.takes(other, false)
-    // Wings that do different things have the sign for several, and one of which nobody knows leaves none.
-    let resting = look_of(1)
-    resting.action = .None
-    let unknown = WingItem.of(resting, false)
-    assert unknown.shown_action() is .None
-    unknown.add(first)
-    assert unknown.shown_action() is .None
-    let flying = look_of(1)
-    flying.action = .Some(4)
-    unknown.add(flying)
-    assert unknown.shown_action() == .Some(1)
-    let broken = look_of(1)
-    broken.capacity = .None
-    item.add(broken)
-    assert item.capacity is .None
-}
-
-test "the signs on a counter of wings" {
-    let look = look_of(10)
-    look.lacks_mission = .Some(true)
-    assert WingItem.of(look, false).signs() == [.Some(true), .Some(false), .Some(false), .Some(false)]
-    look.lacks_mission = .Some(false)
-    look.lacks_area = .Some(true)
-    assert WingItem.of(look, false).signs()[1] == .Some(true)
-    look.lacks_area = .Some(false)
-    look.is_training = true
-    look.stops_training = .Some(true)
-    assert WingItem.of(look, false).signs() == [.Some(false), .Some(false), .Some(true), .Some(true)]
-    // Who flies for a group has no mission of his own to lack. What counts is whether the group is within reach.
-    look.group = 9
-    look.lacks_mission = .Some(true)
-    look.is_covered = .Some(false)
-    assert WingItem.of(look, false).signs()[0] == .Some(false) && WingItem.of(look, false).signs()[1] == .Some(true)
-    look.is_covered = .None
-    assert WingItem.of(look, false).signs()[1] is .None
+test "the counters of wings on a base" {
+    let grids = WingGrids.nothing()
+    grids.facts = [wing_of(9, 60), wing_of(10, 50), wing_of(11, 1)]
+    grids.facts[2].group = 5
+    grids.facts[2].capacity = .Err(0)
+    grids.wings = [9u64, 10, 11]
+    grids.reasons = ["because"]
+    grids.bases = [(4u64, map.gui.files.Span { from: 0, to: 3 })]
+    grids.refused = [(6u64, "why")]
+    // Another wing picked, another base: another number of the grid.
+    let before = grids.stamp(4, [], .None)
+    assert grids.stamp(4, [9u64], .None) != before && grids.stamp(5, [], .None) != before && grids.stamp(6, [], .None) != before && grids.stamp(4, [], .None) == before
+    let grid = WingGrid.nothing()
+    grid.gather(grids, [4u64, 5], [])
+    assert grid.items.len() == 2 && grid.items[0].planes == 110 && grid.shown[0].summary.capacity == .Some(200) && grid.shown[0].summary.gaps.is_empty()
+    // Of the one that flies for a group neither its colour nor its room is known: two lines for the report.
+    assert grid.shown[1].colour is .None && grid.shown[1].summary.gaps == [("Air grid capacity: because", 1u64), (NO_GROUP_COLOUR, 1u64)]
+    grid.gather(grids, [4u64], [9u64])
+    assert grid.items.len() == 3 && grid.items[0].is_picked && !grid.items[1].is_picked && grid.shown.len() == 3
+    // One base whose wings are not drawn leaves out all of the grid.
+    grid.gather(grids, [4u64, 6], [])
+    assert grid.items.is_empty() && grid.shown.is_empty() && grid.refused == "why" && grid.is_offered
+    grids.facts[0].planes = 61
+    assert grids.stamp(4, [], .None) != before
 }
 
-test "the share of planes that are there" { assert planes_share(50, 100) == 50_000 && planes_share(3, 0) == 0 && planes_share(150, 100) == 150_000 }
+test "how far a bar is moved" {
+    assert bar_offset(0.5f32, 100) == 25 && bar_offset(1.0f32, 33) == 16 && bar_offset(0.0f32, 40) == 0 && bar_offset(1.0f32, 0) == 0
+    // A wing with more planes than room: nothing cuts the bar.
+    assert bar_offset(1.5f32, 20) == 15 && bar_offset(3.0f32, 20) == 30
+}
+
+test "the sign of a country that fights a civil war" {
+    let signs = CivilSigns.nothing()
+    let told: Vec<(u32, Result<Option<i32>, str>)> = [(3, .Ok(.Some(2))), (5, .Ok(.None)), (8, .Err("because"))]
+    signs.signs = told
+    assert signs.of(.Some(3)) == .Ok(.Some(2)) && signs.of(.Some(5)) == .Ok(.None) && signs.of(.Some(8)) == .Err("because")
+    assert signs.of(.Some(4)) is .Err(_) && signs.of(.None) is .Err(_)
+    // The window of a counter has another number with it.
+    assert CivilSigns.reads().len() == 10
+}
+
+test "whose planes a counter of ships shows" {
+    let own = Flotilla.empty()
+    own.owner = 7
+    assert own.wing_offer(false, 7) == .Nobody && own.wing_offer(true, 7) == .Decks && own.wing_offer(true, 8) == .Nobody
+    // In port nobody asks whose ships they are, but whether there is a carrier.
+    own.is_port = true
+    assert own.wing_offer(true, 8) == .Undecided
+    own.is_told = true
+    assert own.wing_offer(true, 8) == .Empty
+    own.port_icons.icons = [map.reads.counters.CarrierIcon { rockets: false, frame: 1 }]
+    assert own.wing_offer(true, 8) == .Decks && own.carrier_sign() is .Ok(.Some(icon)) && icon.frame == 1
+    own.port_icons.may_have_none = true
+    assert own.wing_offer(true, 8) == .Undecided && own.carrier_sign() is .Err(_)
+}
 
 test "the bar of a battle" {
     assert progress_frame(0, false) == 0 && progress_frame(100_000, false) == 100 && progress_frame(50_000, false) == 50
@@ -176,26 +186,55 @@ test "whether a battle goes on" {
     let battles = SeaBattles.nothing()
     assert battles.goes_on(5) is .None
     battles.live = .Some([3u64, 5])
-    assert battles.goes_on(5) == .Some(true) && battles.goes_on(4) == .Some(false) && battles.bars_of(5) is .None
+    assert battles.goes_on(5) == .Some(true) && battles.goes_on(4) == .Some(false) && battles.bars_at(5) is .None
+    battles.bars.push(BattleBars { battle: 5, is_turned: .Ok(false), has_second: .Ok(false), sides: .Err("because") })
+    assert battles.bars_at(5) == .Some(0) && battles.bars_at(4) is .None && battles.bars_at(6) is .None
 }
 
-test "the wings of a base that the hour does not list" {
-    let grids = WingGrids.nothing()
-    grids.bases = [(4u64, map.gui.files.Span { from: 0, to: 1 })]
-    grids.wings = [9u64]
-    grids.looks = [look_of(10)]
-    grids.refused = [(6u64, "why")]
-    assert grids.span_of(4) is .Ok(span) && span.len() == 1
-    assert grids.span_of(5) is .Ok(none) && none.len() == 0
-    assert grids.span_of(6) is .Err(why) && why == "why"
-    // Another number of planes, another wing picked: another number of the grid.
-    let before = grids.stamp(4, [], .None)
-    assert grids.stamp(4, [9u64], .None) != before
-    grids.looks[0].planes = 11
-    assert grids.stamp(4, [], .None) != before
-    let grid = WingGrid.nothing()
-    grid.gather(grids, [4u64, 5], [9u64])
-    assert grid.items.len() == 1 && grid.items[0].is_selected && grid.wings == [(0u32, 0u32)]
-    grid.gather(grids, [4u64, 6], [])
-    assert grid.items.is_empty() && grid.refused == "why"
+priv const TEST_FIELD: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
+priv const TEST_DEFINES: map.base.MapDefines = map.base.MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [0.0f32, 0.0f32, 0.0f32], moon: [0.0f32, 0.0f32], second_latitude: [0.0f32, 0.0f32]
+    gradient_borders: [0.0f32, 0.0f32, 0.0f32, 0.0f32], shadows: [0.0f32, 0.0f32], fog: [0.0f32, 0.0f32], tree_fade: [0.0f32, 0.0f32]
+    ambient: [[0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]]
+    sun_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 0.0f32, cubemap: 0.0f32
+    country_names_cutoff: 0.0f32, gradient_field: TEST_FIELD, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 0.0f32, map_objects_cutoff: 1100.0f32
+    railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
+}
+
+test "a map without its still part draws no window and waits for none" {
+    let parts = map.world.Parts.nothing()
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.StrategicAir), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default(), overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let (art, picked, flotillas) = (map.gui.sprites.Art.empty(), Picked.nothing(), Flotillas.new())
+    let viewport: [u32; 2] = [1920, 1080]
+    let made = map.layers.counters.Made {
+        viewer: .None, vision: .None, engagements: .None, countries: .None, relations: .None, pins: .None, counters: .None, guns: .None, land_markers: .None, naval_markers: .None, bases: .None, air_missions: .None
+        naval_forces: .None, installations: .None, naval_missions: .None, geography: .None, versions: [0; 13]
+    }
+    provide { sys.maths.C, sys.maths.C64 } {
+        let camera = map.base.Placement.over([1000.0f32, 900.0f32], 100.0f32).on(map.base.MapSize { width: 5632, height: 2048 }, TEST_DEFINES)
+        let admission = map.base.Admission.new(camera, viewport)
+        let now = Picture {
+            world: parts.bare(), options, settings: map.counters.land.CounterSettings { by_country: true, nato: false }, hour: 1, camera, matrix: camera.view_projection(viewport), admission, viewport, ui_scale: 1.0f32
+            art: map.gui.sprites.WindowArt { art }, picked, pointed: .None, left: [], time: 1.0f32, wants_hits: true
+        }
+        let (batch, canvas) = (map.gui.sprites.Batch.new(), Canvas.new())
+        let (sites, sea, air) = (SiteWindows.new(), SeaWindows.new(), AirWindows.new())
+        canvas.begin(0)
+        sites.present(now, made, mut batch, mut canvas)
+        sea.present(now, made, SeaPlates { flotillas, columns: [], plates: [] }, mut batch, mut canvas)
+        air.present(now, made, mut batch, mut canvas)
+        assert batch.is_empty() && canvas.order == IconOrder.default() && canvas.hits.sites.is_empty() && canvas.pointed is .None
+        assert !sites.is_running() && !sea.is_running() && !air.is_running() && !sea.is_fading(.TaskForce(1))
+        let waiting: Vec<map.gui.files.Retry> = []
+        sites.retries(mut waiting)
+        sea.retries(mut waiting)
+        air.retries(mut waiting)
+        assert waiting.is_empty()
+        sites.clear()
+        sea.clear()
+        air.clear()
+    }
 }

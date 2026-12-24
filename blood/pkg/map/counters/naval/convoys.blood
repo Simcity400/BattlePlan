@@ -1,7 +1,6 @@
 /// The small counter of convoys beside a battle or under the icon of a sea region (gui_windows.rs: `convoy_setup`, `convoy_calls`).
 namespace map.counters.naval
 
-const CONVOY_SPRITE: str = "GFX_unit_transport_icon_medium_white"
 priv const CONVOY_ICON_GAP: str = "a convoy addition's GFX_unit_transport_icon_medium_white is not defined; drawn with the icon's authored sprite"
 const CONVOY_WINDOW_ABSENT: str = "a convoy addition's GFX_mapicon_tiny_unit_counter window is not declared; not drawn"
 
