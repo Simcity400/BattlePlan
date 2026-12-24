@@ -1,0 +1,22 @@
+/// Steel, oil and the like: which there are, what each country has and uses of them, and who sells to whom; and the equipment that is bought (Rust: the resources and purchases of `economy.rs`). The rest of
+/// the equipment market is told by `collector.observe.events.market`.
+///
+/// **What vouches for them:** nobody. The first three are read every hour, the purchases once a day, at 17 o'clock. When the resources themselves can't be read, the two tables that go by them can't either.
+namespace collector.economy.resources
+
+pub const TABLES: [record.tables.Table; 4] = [.ResourceDefinitions, .CountryResources, .ResourceExchanges, .PurchaseContracts]
+pub struct ResourceTables {
+    pub definitions: collector.projection.Told<record.tables.domains.economy.ResourceDefinitionRow>
+    pub countries: collector.projection.Told<record.tables.domains.economy.CountryResourceRow>
+    pub exchanges: collector.projection.Told<record.tables.domains.economy.ResourceExchangeRow>
+    pub purchases: collector.projection.Told<record.tables.domains.economy.PurchaseContractRow>
+}
+
+pub struct Resources { pub withheld: collector.memory.Withheld }
+pub fn Resources.new() -> Resources { sys.missing() }
+
+/// Behind the closed gate. **Every hour** the resources, those of each country, and all exchanges are read. **At 17 o'clock** the contracts of the market besides.
+pub fn Resources.read(mut resources: Resources, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn Resources.tell(mut resources: Resources, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ResourceTables needs { collector.core.Reading } { sys.missing() }
+pub fn Resources.settled(mut resources: Resources) { sys.missing() }
+pub fn Resources.forget(mut resources: Resources) { sys.missing() }

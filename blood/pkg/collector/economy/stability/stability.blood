@@ -1,0 +1,25 @@
+/// The stability and war support of every country, and line by line what they are made of (Rust: `country_stability.rs`).
+///
+/// **What vouches for them:** `collector.observe.changes.countries.STABILITY`, and for the lines `STABILITY_LINES`, as long as what all countries share (the tension, the defines, the language) is as it was. A country is read when
+/// one of the two names it, and once in 24 hours at its turn. When only its numbers changed, its lines stand and aren't walked again.
+namespace collector.economy.stability
+
+pub const TABLES: [record.tables.Table; 2] = [.CountryStabilityInputs, .CountryStabilityLines]
+pub struct StabilityTables {
+    pub inputs: collector.projection.Told<record.tables.domains.politics.CountryStabilityInputRow>
+    pub lines: collector.projection.Told<record.tables.domains.politics.CountryStabilityLineRow>
+}
+
+pub struct Stability { pub withheld: collector.memory.Withheld }
+pub fn Stability.new() -> Stability { sys.missing() }
+
+/// Behind the closed gate. **Every hour** the list of countries and what all of them share are read, and then the countries that were touched or whose turn it is, about one in 24. Their lines are the dear part, and the crew
+/// shares them when at least two countries need theirs.
+pub fn Stability.read(mut stability: Stability, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+pub fn Stability.tell(mut stability: Stability, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> StabilityTables needs { collector.core.Reading } { sys.missing() }
+/// Which countries the last `read` has read, for the table `SliceReads`. It is the family "stability" of `collector.workers.owners.sliced`.
+///
+///     for country in stability.selection().read_owners() { .. }
+pub fn Stability.selection(stability: Stability) -> view collector.workers.owners.Selection from { stability } { sys.missing() }
+pub fn Stability.settled(mut stability: Stability) { sys.missing() }
+pub fn Stability.forget(mut stability: Stability) { sys.missing() }

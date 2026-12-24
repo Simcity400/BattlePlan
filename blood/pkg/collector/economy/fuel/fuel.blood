@@ -1,0 +1,27 @@
+/// The fuel of every country: what it has, who asked for how much and why, and who was given how much on the last day (Rust: `fuel_demand.rs`, the fuel of `economy.rs`, `fuel_awards.rs`, and `Windows` of
+/// `collector-fuel-awards`, which Rust's spool writer keeps).
+///
+/// **What vouches for them:** nobody for the stocks and the demand; they are read once a day, at 17 o'clock, and then as a whole. What was given out is heard: the family `fuel_awards` tells every turn of a
+/// country and everybody who gets some in it. A day is told only when all 24 updates of it were heard, and the sums that the game keeps agree with what was heard; otherwise the day says why not.
+namespace collector.economy.fuel
+
+pub const TABLES: [record.tables.Table; 4] = [.CountryFuel, .CountryFuelConsumers, .FuelDemandParts, .FuelAwardRecipients]
+/// A row of `countries` has its demand and its day in it, but for the parts that are rows of their own in `demand` and `recipients`.
+pub struct FuelTables {
+    pub countries: collector.projection.Told<record.tables.domains.economy.CountryFuelRow>
+    pub consumers: collector.projection.Told<record.tables.domains.economy.CountryFuelConsumerRow>
+    pub demand: collector.projection.Told<record.tables.domains.economy.FuelDemandPartRow>
+    pub recipients: collector.projection.Told<record.tables.domains.economy.FuelAwardRecipientRow>
+}
+
+pub struct Fuel { pub withheld: collector.memory.Withheld }
+pub fn Fuel.new() -> Fuel { sys.missing() }
+
+/// Behind the closed gate. `hour` is about the family `fuel_awards`. **Every hour** the awards of the hour are added to the days of their countries, which costs as much as was given out and reads nothing of the game. **At 17 o'clock**
+/// the stocks are copied, and the divisions, air bases, fleets and chains of command are read, in parts that the crew shares.
+pub fn Fuel.read(mut fuel: Fuel, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+pub fn Fuel.tell(mut fuel: Fuel, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FuelTables needs { collector.core.Reading } { sys.missing() }
+/// Also lets go of the names that came with the events.
+pub fn Fuel.settled(mut fuel: Fuel) needs { collector.memory.Keeping } { sys.missing() }
+/// The days begin anew, so the next 23 hours have none that is whole.
+pub fn Fuel.forget(mut fuel: Fuel) { sys.missing() }

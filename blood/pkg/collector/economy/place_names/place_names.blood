@@ -1,0 +1,16 @@
+/// Provinces that were given another name than the map's (Rust: `map_names.rs`).
+///
+/// **What vouches for them:** `collector.observe.changes.world_inputs.PROVINCE_NAMES`, which is touched when any province gets a name or loses it.
+namespace collector.economy.place_names
+
+/// Due every hour, also for a map recording.
+pub const TABLES: [record.tables.Table; 1] = [.ProvinceNames]
+
+pub struct PlaceNames { pub withheld: collector.memory.Withheld }
+pub fn PlaceNames.new() -> PlaceNames { sys.missing() }
+
+/// Behind the closed gate. **An hour in which nobody was renamed** reads nothing, and the table is `.Same`. Otherwise all provinces are looked at.
+pub fn PlaceNames.read(mut names: PlaceNames, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn PlaceNames.tell(mut names: PlaceNames, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ProvinceNameRow> needs { collector.core.Reading } { sys.missing() }
+pub fn PlaceNames.settled(mut names: PlaceNames) { sys.missing() }
+pub fn PlaceNames.forget(mut names: PlaceNames) { sys.missing() }

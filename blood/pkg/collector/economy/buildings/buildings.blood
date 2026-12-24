@@ -1,0 +1,31 @@
+/// The buildings of every state and province (Rust: `construction.rs` with `building_store.rs`, and `building_changes.rs`).
+///
+/// **What vouches for them:** the family `building_changes`. Its hooks lie in every function that gives a building another level or health, makes one, reads the buildings of a place from a save or empties
+/// them, and each touches the place's status by its address. A status that nobody touched isn't read again. When the map is being edited, or a hook can't be placed, all are read.
+namespace collector.economy.buildings
+
+/// Both are read every hour, also for a map recording.
+pub const TABLES: [record.tables.Table; 2] = [.StateBuildings, .ProvinceBuildings]
+pub struct BuildingTables {
+    pub states: collector.projection.Told<record.tables.domains.economy.BuildingRow>
+    pub provinces: collector.projection.Told<record.tables.domains.economy.BuildingRow>
+}
+
+pub struct Buildings { pub withheld: collector.memory.Withheld }
+pub fn Buildings.new() -> Buildings { sys.missing() }
+
+/// Behind the closed gate. **An hour in which nothing was touched** costs two reads, the heads of the lists of states and provinces, and both tables are `.Same`. Otherwise each touched status is read
+/// again, with the crew when they are many. All are read in the first hour, after `forget`, in a forced hour, and when nobody vouches.
+pub fn Buildings.read(mut buildings: Buildings, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// Costs as much as was read, not as much as there is.
+pub fn Buildings.tell(mut buildings: Buildings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> BuildingTables needs { collector.core.Reading } { sys.missing() }
+pub fn Buildings.settled(mut buildings: Buildings) { sys.missing() }
+pub fn Buildings.forget(mut buildings: Buildings) { sys.missing() }
+
+/// A function of the game is about to change this building. For a callback whose place would be one of ours as well: in 1.20.2 the step of a damage lies in the function that
+/// `collector.observe.changes.bombing` has its hook in, so `apply_building_damage_before` says it there.
+///
+///     collector.economy.buildings.building_changes(call.arguments[0])
+///
+/// It touches the building's status and whatever hangs on it (territory, railways, raids), or everything when it can't be told whose the building is. Two reads and a few touches, no memory.
+pub fn building_changes(building: u64) needs { collector.core.Hooked } { sys.missing() }

@@ -1,0 +1,37 @@
+/// The war window: who fights whom and for what, how strong each side is, who may claim what and works on which claim, and what each side has done in the war so far (Rust: `war_overview.rs`, `wargoals.rs` and
+/// `participation.rs`).
+///
+/// **What vouches for them:**
+/// - the wars and their goals: `collector.observe.changes.relations.WARS`, and `war_goals.WAR_GOALS` of every country that has a war;
+/// - the claims of a country: `war_goals.WAR_GOALS`; its justifications: `war_goals.JUSTIFICATIONS`;
+/// - what a side has done: the family `war_participation`, whose hooks touch the ledger or the relation that they write; that a war got another ledger or a country another diplomacy:
+///   `relations.WAR_RELATIONS` and `WAR_HISTORIES`;
+/// - the strength of the countries in a war: nobody. It is read every hour.
+/// Without the family `war_participation` its three tables are unavailable, and the seven others are told.
+namespace collector.economy.wars
+
+pub const TABLES: [record.tables.Table; 10] = [
+    .WarOwnedRelations, .WarRelationGoals, .WarOverviewCountries, .WarNameRules, .CountryWargoals, .WargoalTargets, .WargoalJustifications, .WarParticipation, .WarCapturedProvinces, .WarLendLeaseHistories
+]
+pub struct WarTables {
+    pub relations: collector.projection.Told<record.tables.domains.wars.WarOwnedRelationRow>
+    pub goals: collector.projection.Told<record.tables.domains.wars.WarRelationGoalRow>
+    pub countries: collector.projection.Told<record.tables.domains.wars.WarOverviewCountryRow>
+    pub naming: collector.projection.Told<record.tables.domains.wars.WarNameRuleRow>
+    pub claims: collector.projection.Told<record.tables.domains.wars.CountryWargoalRow>
+    pub claimed: collector.projection.Told<record.tables.domains.wars.WargoalTargetRow>
+    pub justifications: collector.projection.Told<record.tables.domains.wars.WargoalJustificationRow>
+    pub participation: collector.projection.Told<record.tables.domains.wars.WarParticipationRow>
+    pub captured_provinces: collector.projection.Told<record.tables.domains.wars.WarCapturedProvinceRow>
+    pub lend_lease: collector.projection.Told<record.tables.domains.wars.WarLendLeaseHistoryRow>
+}
+
+pub struct Wars { pub withheld: collector.memory.Withheld }
+pub fn Wars.new() -> Wars { sys.missing() }
+
+/// Behind the closed gate. `hour` is about the family `war_participation`. **An hour in which no war and no claim changed** reads the list of countries and the strength of those that are at war, and of each touched ledger or relation
+/// the fields that changed. When a war begins or ends the relations of all countries are walked again, and those of the countries in it are read anew.
+pub fn Wars.read(mut wars: Wars, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn Wars.tell(mut wars: Wars, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> WarTables needs { collector.core.Reading } { sys.missing() }
+pub fn Wars.settled(mut wars: Wars) needs { collector.memory.Keeping } { sys.missing() }
+pub fn Wars.forget(mut wars: Wars) { sys.missing() }

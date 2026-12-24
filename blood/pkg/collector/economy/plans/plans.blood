@@ -1,0 +1,32 @@
+/// What armies plan: the lines and arrows of their orders, how an army is drawn, the fronts, and how far an invasion is prepared (Rust: `collector-plans`).
+///
+/// The orders themselves belong to production (K8), whose walk comes first. Everything here goes by what that walk has found, so when it fails all four tables fail with its words.
+///
+///     plans.read(at, orders, parts, mut times)                                 // behind the closed gate, after the walk over the orders
+///     let transports = try plans.transports(at, orders, seeds, census)         // still there, once the divisions are known; for the divisions (K5)
+///     let tables = plans.tell(at, stretch, mut times)
+///
+/// **What vouches for them:** nobody. All four are read every hour, also for a map recording (fronts and invasions not there).
+namespace collector.economy.plans
+
+pub const TABLES: [record.tables.Table; 4] = [.ArmyOrderPlans, .OrdersGroupPlans, .Fronts, .InvasionPreparations]
+pub struct PlanTables {
+    pub orders: collector.projection.Told<record.tables.domains.land.ArmyOrderPlanRow>
+    pub groups: collector.projection.Told<record.tables.domains.land.OrdersGroupPlanRow>
+    pub fronts: collector.projection.Told<record.tables.domains.land.FrontRow>
+    pub invasions: collector.projection.Told<record.tables.domains.land.InvasionPreparationRow>
+}
+
+pub struct Plans { pub withheld: collector.memory.Withheld }
+pub fn Plans.new() -> Plans { sys.missing() }
+
+/// Behind the closed gate. `parts` are the plans that were read along with the parts of the walk; without any the plans of all orders are read here. Then each army once, each front that a plan names once, in parts that the crew shares, and what an
+/// invasion or a paradrop waits for.
+pub fn Plans.read(mut plans: Plans, at: collector.observe.events.market.At, orders: engine.land.OrderExecutionOrders, parts: [engine.equipment.PlanPart], mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// What each division brings that is to go by ship or by plane, by its handle and rising: for `DivisionMovement`. Behind the closed gate, after `read` with the same orders. `seeds` are all divisions, and `census` says whether they are.
+/// Reads only divisions that an invasion or a paradrop names; an hour without one costs a walk over the rows of the plans. A refusal is one of all divisions; one that can't be read alone has no `inputs`.
+pub fn Plans.transports(mut plans: Plans, at: collector.observe.events.market.At, orders: engine.land.OrderExecutionOrders, seeds: [engine.army.DivisionSeed], census: engine.memory.Outcome) -> Vec<engine.land.UnitRow> needs { collector.core.Reading } fails { engine.memory.Refused } { sys.missing() }
+/// A plan, an army or a front whose bytes and lists are those of the hour before gets no new row.
+pub fn Plans.tell(mut plans: Plans, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlanTables needs { collector.core.Reading } { sys.missing() }
+pub fn Plans.settled(mut plans: Plans) { sys.missing() }
+pub fn Plans.forget(mut plans: Plans) { sys.missing() }

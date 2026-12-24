@@ -1,0 +1,22 @@
+/// The experience of armies, fleets and air forces: what a country has of it, and what it was given in the hour (Rust: the experience of `economy.rs`, and `collector-experience-gains`).
+///
+/// **What vouches for them:** nobody for what a country has; it is read once a day, at 17 o'clock. What it was given is heard: the family `experience_gains` tells every gain, also one that the game cuts off afterwards
+/// because the country is full. A row says whether it holds the whole hour (`complete`): not in the first hour, not for a country that came into being or changed its place in it.
+namespace collector.economy.experience
+
+pub const TABLES: [record.tables.Table; 2] = [.CountryExperience, .CountryExperienceGains]
+pub struct ExperienceTables {
+    pub countries: collector.projection.Told<record.tables.domains.politics.CountryExperienceRow>
+    pub gains: collector.projection.Told<record.tables.domains.politics.CountryExperienceGainRow>
+}
+
+pub struct Experience { pub withheld: collector.memory.Withheld }
+pub fn Experience.new() -> Experience { sys.missing() }
+
+/// Behind the closed gate. `hour` is about the family `experience_gains`. **Every hour** one number of each country is read, and the gains are added up. **At 17 o'clock** what each country has besides.
+pub fn Experience.read(mut experience: Experience, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// An hour without its events, or with one that couldn't be read, has no gains, and says why.
+pub fn Experience.tell(mut experience: Experience, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ExperienceTables needs { collector.core.Reading } { sys.missing() }
+pub fn Experience.settled(mut experience: Experience) needs { collector.memory.Keeping } { sys.missing() }
+/// The next hour's rows aren't complete.
+pub fn Experience.forget(mut experience: Experience) { sys.missing() }

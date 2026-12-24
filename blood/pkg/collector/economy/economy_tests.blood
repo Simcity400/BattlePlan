@@ -1,0 +1,159 @@
+namespace collector.economy
+
+/// What the hour's capture keeps of this folder.
+struct Subjects {
+    buildings: collector.economy.buildings.Buildings
+    construction: collector.economy.construction.Construction
+    fuel: collector.economy.fuel.Fuel
+    supply: collector.economy.supply.Supply
+    resources: collector.economy.resources.Resources
+    experience: collector.economy.experience.Experience
+    stability: collector.economy.stability.Stability
+    peace: collector.economy.peace.Peace
+    wars: collector.economy.wars.Wars
+    plans: collector.economy.plans.Plans
+    tension: collector.economy.tension.Tension
+    names: collector.economy.place_names.PlaceNames
+}
+fn Subjects.new() -> Subjects {
+    Subjects {
+        buildings: collector.economy.buildings.Buildings.new(), construction: collector.economy.construction.Construction.new(), fuel: collector.economy.fuel.Fuel.new(), supply: collector.economy.supply.Supply.new()
+        resources: collector.economy.resources.Resources.new(), experience: collector.economy.experience.Experience.new(), stability: collector.economy.stability.Stability.new(), peace: collector.economy.peace.Peace.new()
+        wars: collector.economy.wars.Wars.new(), plans: collector.economy.plans.Plans.new(), tension: collector.economy.tension.Tension.new(), names: collector.economy.place_names.PlaceNames.new()
+    }
+}
+
+/// What other units have ready when this folder's turn comes: the events, which hold for all, and the orders and divisions, which `plans` asks for.
+struct Given {
+    at: collector.observe.events.market.At
+    events: Vec<collector.core.Event>
+    orders: engine.land.OrderExecutionOrders
+    parts: Vec<engine.equipment.PlanPart>
+    seeds: Vec<engine.army.DivisionSeed>
+    census: engine.memory.Outcome
+}
+/// Whether the family of an event stands, as `collector.core.is_refused` tells the capture.
+fn Given.hour(given: Given, is_hooked: bool) -> collector.observe.changes.HourOfEvents { collector.observe.changes.HourOfEvents { world: given.at.world, is_unbroken: true, is_hooked } }
+
+/// Behind the closed gate. Each subject may as well have a thread of its own.
+fn Subjects.read(mut subjects: Subjects, given: Given, mut times: collector.timing.TableTimes) -> Vec<engine.land.UnitRow> needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
+    subjects.buildings.read(given.at, mut times)
+    subjects.construction.read(given.at, mut times)
+    subjects.fuel.read(given.at, given.events, given.hour(true), mut times)
+    subjects.supply.read(given.at, mut times)
+    subjects.resources.read(given.at, mut times)
+    subjects.experience.read(given.at, given.events, given.hour(true), mut times)
+    subjects.stability.read(given.at, mut times)
+    subjects.peace.read(given.at, given.events, given.hour(true), mut times)
+    subjects.wars.read(given.at, given.events, given.hour(true), mut times)
+    subjects.tension.read(given.at, mut times)
+    subjects.names.read(given.at, mut times)
+    subjects.plans.read(given.at, given.orders, given.parts, mut times)
+    subjects.plans.transports(given.at, given.orders, given.seeds, given.census)?
+}
+/// The game goes on. How many tables were looked at and are as they were.
+fn Subjects.tell(mut subjects: Subjects, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading } {
+    let same: u64 = 0
+    let buildings = subjects.buildings.tell(at, stretch, mut times)
+    if buildings.states is .Same { .. } { same += 1 }
+    let construction = subjects.construction.tell(at, stretch, mut times)
+    if construction.garrisons is .Same { .. } { same += 1 }
+    let fuel = subjects.fuel.tell(at, stretch, mut times)
+    if fuel.recipients is .Same { .. } { same += 1 }
+    let supply = subjects.supply.tell(at, stretch, mut times)
+    if supply.provinces is .Same { .. } { same += 1 }
+    let resources = subjects.resources.tell(at, stretch, mut times)
+    if resources.exchanges is .Same { .. } { same += 1 }
+    let experience = subjects.experience.tell(at, stretch, mut times)
+    if experience.gains is .Same { .. } { same += 1 }
+    let stability = subjects.stability.tell(at, stretch, mut times)
+    if stability.lines is .Same { .. } { same += 1 }
+    let peace = subjects.peace.tell(at, stretch, mut times)
+    if peace.bids is .Same { .. } { same += 1 }
+    let wars = subjects.wars.tell(at, stretch, mut times)
+    if wars.participation is .Same { .. } { same += 1 }
+    let plans = subjects.plans.tell(at, stretch, mut times)
+    if plans.fronts is .Same { .. } { same += 1 }
+    let tension = subjects.tension.tell(at, stretch, mut times)
+    if tension.sources is .Same { .. } { same += 1 }
+    if subjects.names.tell(at, stretch, mut times) is .Same { .. } { same += 1 }
+    same
+}
+/// The frame is staged. For the table `SliceReads`: whose stability was read.
+fn Subjects.settled(mut subjects: Subjects) -> Vec<u32> needs { collector.memory.Keeping } {
+    subjects.buildings.settled()
+    subjects.construction.settled()
+    subjects.fuel.settled()
+    subjects.supply.settled()
+    subjects.resources.settled()
+    subjects.experience.settled()
+    subjects.stability.settled()
+    subjects.peace.settled()
+    subjects.wars.settled()
+    subjects.plans.settled()
+    subjects.tension.settled()
+    subjects.names.settled()
+    subjects.stability.selection().read_owners()
+}
+/// In place of `settled`.
+fn Subjects.forget(mut subjects: Subjects) {
+    subjects.buildings.forget()
+    subjects.construction.forget()
+    subjects.fuel.forget()
+    subjects.supply.forget()
+    subjects.resources.forget()
+    subjects.experience.forget()
+    subjects.stability.forget()
+    subjects.peace.forget()
+    subjects.wars.forget()
+    subjects.plans.forget()
+    subjects.tension.forget()
+    subjects.names.forget()
+}
+
+fn no_orders() -> engine.land.OrderExecutionOrders {
+    engine.land.OrderExecutionOrders { roots: [], root_source: .Rows(0), visits: [], rows: [], source: .Rows(0), geometry: [], lists: engine.equipment.SuccessorLists {} }
+}
+/// One hour from the closed gate to the staged frame.
+fn hour(mut subjects: Subjects, given: Given, stretch: collector.projection.Stretch) -> u64 needs { collector.core.Reading, collector.workers.Crews } {
+    let times = collector.timing.TableTimes.new()
+    let transports = try subjects.read(given, mut times)
+    let same = subjects.tell(given.at, stretch, mut times)
+    if transports is .Err(_) {
+        subjects.forget()
+        return 0
+    }
+    same + subjects.settled().len()
+}
+
+fn push_tables(tables: [record.tables.Table], mut all: Vec<record.tables.Table>) { for table in tables { all.push(table) } }
+
+test "each table of the economy is told by one folder" {
+    let all: Vec<record.tables.Table> = []
+    push_tables(collector.economy.buildings.TABLES, mut all)
+    push_tables(collector.economy.construction.TABLES, mut all)
+    push_tables(collector.economy.fuel.TABLES, mut all)
+    push_tables(collector.economy.supply.TABLES, mut all)
+    push_tables(collector.economy.resources.TABLES, mut all)
+    push_tables(collector.economy.experience.TABLES, mut all)
+    push_tables(collector.economy.stability.TABLES, mut all)
+    push_tables(collector.economy.peace.TABLES, mut all)
+    push_tables(collector.economy.wars.TABLES, mut all)
+    push_tables(collector.economy.plans.TABLES, mut all)
+    push_tables(collector.economy.tension.TABLES, mut all)
+    push_tables(collector.economy.place_names.TABLES, mut all)
+    assert all.len() == 47
+    for i in 0..all.len() {
+        assert !all[i].is_retired()
+        for j in 0..i { assert all[i] != all[j] }
+    }
+    // The bodies aren't there yet, so the hour is compiled and not played.
+    if all.is_empty() {
+        let given = Given { at: collector.observe.events.market.At { game: 0x10000, world: 1, hour: 17, look: 1, is_forced: true }, events: [], orders: no_orders(), parts: [], seeds: [], census: .Rows(0) }
+        let subjects = Subjects.new()
+        provide {
+            engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
+            std.sys.Clock.Live, collector.workers.Crews
+        } { assert hour(mut subjects, given, collector.projection.Stretch.from_hour(1, 17)) != 0 }
+    }
+}

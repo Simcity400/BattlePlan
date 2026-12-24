@@ -1,0 +1,21 @@
+/// The world's tension: its sum, what it comes from, and how much each country adds (Rust: `session.rs`).
+///
+/// **What vouches for it:** `collector.observe.changes.world_inputs.WORLD_TENSION`, which is touched when the game sums it up.
+namespace collector.economy.tension
+
+/// All three are due every hour.
+pub const TABLES: [record.tables.Table; 3] = [.WorldTension, .ThreatSources, .ThreatCountryAggregates]
+pub struct TensionTables {
+    pub world: collector.projection.Told<record.tables.domains.politics.WorldTensionRow>
+    pub sources: collector.projection.Told<record.tables.domains.politics.ThreatSourceRow>
+    pub countries: collector.projection.Told<record.tables.domains.politics.ThreatCountryAggregateRow>
+}
+
+pub struct Tension { pub withheld: collector.memory.Withheld }
+pub fn Tension.new() -> Tension { sys.missing() }
+
+/// Behind the closed gate. **An hour in which nothing was summed up** reads nothing, and all three tables are `.Same`. Otherwise every source with its words is read, and the list of the countries in one piece.
+pub fn Tension.read(mut tension: Tension, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn Tension.tell(mut tension: Tension, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> TensionTables needs { collector.core.Reading } { sys.missing() }
+pub fn Tension.settled(mut tension: Tension) { sys.missing() }
+pub fn Tension.forget(mut tension: Tension) { sys.missing() }

@@ -1,0 +1,23 @@
+/// Peace conferences: what everybody asks for while one runs, and how it was carried out when it is over (Rust: `peace_bids.rs`, `peace_settlements.rs` and `tables.rs` of `collector-peace`).
+///
+/// **What vouches for them:** nobody for the conferences that run; they are read every hour, and there is mostly none. How one ends is heard: the family `peace_settlements` has its hook where the game carries it
+/// out, for afterwards the conference is gone. The hook copies all of it.
+namespace collector.economy.peace
+
+pub const TABLES: [record.tables.Table; 2] = [.PeaceSettlements, .PeaceBids]
+/// Both have the same kind of row. A settlement that couldn't be read is a row that says why.
+pub struct PeaceTables {
+    pub settlements: collector.projection.Told<record.tables.domains.wars.PeaceSettlementRow>
+    pub bids: collector.projection.Told<record.tables.domains.wars.PeaceSettlementRow>
+}
+
+pub struct Peace { pub withheld: collector.memory.Withheld }
+pub fn Peace.new() -> Peace { sys.missing() }
+
+/// Behind the closed gate. `hour` is about the family `peace_settlements`. **An hour without a conference** costs one read. One that runs is read every hour with everything that was asked for in it.
+pub fn Peace.read(mut peace: Peace, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// Settlements out of an hour that isn't recorded are told as missing (`.Partial`), not left out.
+pub fn Peace.tell(mut peace: Peace, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PeaceTables needs { collector.core.Reading } { sys.missing() }
+/// Also lets go of the copies that came with the events.
+pub fn Peace.settled(mut peace: Peace) needs { collector.memory.Keeping } { sys.missing() }
+pub fn Peace.forget(mut peace: Peace) { sys.missing() }

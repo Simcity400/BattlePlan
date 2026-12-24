@@ -1,0 +1,30 @@
+/// What is being built, what the states hold, and who occupies them and how (Rust: `construction.rs` and `construction/owned.rs`). `StateResistance` is told with the states (world, K14), as in Rust.
+///
+/// **What vouches for them:** nobody. They are read once a day, at three o'clock, and then as a whole.
+namespace collector.economy.construction
+
+pub const TABLES: [record.tables.Table; 9] = [
+    .StateBaseResources, .BuildingConstruction, .RailwayConstruction, .OccupationSettings, .StateOccupationLaws, .StateGarrisons, .StateAssignedManpower, .CountryOccupationReserveManpower
+    .CountryCollaboration
+]
+pub struct ConstructionTables {
+    pub base_resources: collector.projection.Told<record.tables.domains.economy.StateBaseResourceRow>
+    pub buildings: collector.projection.Told<record.tables.domains.economy.BuildingConstructionRow>
+    pub railways: collector.projection.Told<record.tables.domains.economy.RailwayConstructionRow>
+    pub settings: collector.projection.Told<record.tables.domains.politics.OccupationSettingsRow>
+    pub laws: collector.projection.Told<record.tables.domains.politics.StateOccupationLawRow>
+    pub garrisons: collector.projection.Told<record.tables.domains.politics.StateGarrisonRow>
+    pub assigned_manpower: collector.projection.Told<record.tables.domains.politics.StateAssignedManpowerRow>
+    pub reserve_manpower: collector.projection.Told<record.tables.domains.politics.CountryOccupationReserveManpowerRow>
+    pub collaboration: collector.projection.Told<record.tables.domains.politics.CountryCollaborationRow>
+}
+
+pub struct Construction { pub withheld: collector.memory.Withheld }
+pub fn Construction.new() -> Construction { sys.missing() }
+
+/// Behind the closed gate. Nothing in 23 of 24 hours. In the one it copies the states' own resources, the building queues, the occupations with their laws and garrisons, and the collaborations, in parts that the crew
+/// shares; the readers run over the copy in `tell`.
+pub fn Construction.read(mut construction: Construction, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+pub fn Construction.tell(mut construction: Construction, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ConstructionTables needs { collector.core.Reading } { sys.missing() }
+pub fn Construction.settled(mut construction: Construction) { sys.missing() }
+pub fn Construction.forget(mut construction: Construction) { sys.missing() }

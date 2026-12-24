@@ -1,0 +1,22 @@
+/// Supply: what each province has for it, the trucks of the hubs, who is cut off, and the flights that bring supply from abroad (Rust: the supply of `economy.rs`).
+///
+/// **What vouches for them:** nobody. The provinces are read every hour, the other three once a day, at 17 o'clock.
+namespace collector.economy.supply
+
+pub const TABLES: [record.tables.Table; 4] = [.ProvinceSupply, .HubMotorization, .DisruptedSupply, .ForeignHomebases]
+pub struct SupplyTables {
+    pub provinces: collector.projection.Told<record.tables.domains.land.ProvinceSupplyRow>
+    pub hubs: collector.projection.Told<record.tables.domains.land.HubMotorizationRow>
+    pub disrupted: collector.projection.Told<record.tables.domains.land.DisruptedSupplyRow>
+    pub homebases: collector.projection.Told<record.tables.domains.land.ForeignHomebaseRow>
+}
+
+pub struct Supply { pub withheld: collector.memory.Withheld }
+pub fn Supply.new() -> Supply { sys.missing() }
+
+/// Behind the closed gate. **Every hour** the game's list of all provinces is copied in one piece, behind the few small reads that lead to it. **At 17 o'clock** the supply system of each country besides.
+pub fn Supply.read(mut supply: Supply, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// A province whose bytes are those of the hour before isn't looked at any further.
+pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> SupplyTables needs { collector.core.Reading } { sys.missing() }
+pub fn Supply.settled(mut supply: Supply) { sys.missing() }
+pub fn Supply.forget(mut supply: Supply) { sys.missing() }
