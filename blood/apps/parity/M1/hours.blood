@@ -64,7 +64,7 @@ priv fn relations(at: str, frame: record.derive.Frame, index: map.base.sight.Cou
     index.tags.for_each { slot, tag => lines.push("$slot $tag ${maybe(index.ids.get_cloned(slot))}") }
     index.flag_tags.for_each { slot, tags => lines.push("$slot ${tag_told(tags.cosmetic)} ${tag_told(tags.original)}") }
     lines.push(shown(try map.base.sight.has_naval_mines(frame)))
-    let viewer = map.base.sight.recorded_viewer(frame, links) catch { _ => .None }
+    let viewer = map.base.sight.recorded_viewer(frame, links) catch { record.Invalid { .. } => .None }
     lines.push(maybe(viewer))
     let slots = index.tags.keys_cloned()
     let asked = slots.clone()
@@ -101,7 +101,7 @@ priv fn vision(at: str, frame: record.derive.Frame, index: map.base.sight.Countr
     let lines: Vec<str> = []
     let slots = index.tags.keys_cloned()
     let turns = (if frame.hour < 0 { -frame.hour } else { frame.hour }).to_u64()
-    let recorded = map.base.sight.recorded_viewer(frame, index.links) catch { _ => .None }
+    let recorded = map.base.sight.recorded_viewer(frame, index.links) catch { record.Invalid { .. } => .None }
     let chosen: Vec<(map.layers.run.Country, bool, bool)> = [(.Recorded, true, true), (.Slot { slot: slots[turns % slots.len()], tag: "" }, true, true), (.Slot { slot: slots[turns / 7 % 8 % slots.len()], tag: "" }, true, true), (.Recorded, false, true), (.Recorded, true, false)]
     for (country, fog, known) in chosen {
         let .Some(viewer) = map.base.sight.resolve(recorded, index.tags, country) else {
@@ -299,7 +299,7 @@ priv fn resources(at: str, frame: record.derive.Frame, own: HourContent, mut out
         .Err(refused) => lines.push(told_of(refused))
         .Ok(hour) => {
             for held in hour.definitions { lines.push("${held.index} ${held.token} ${held.name} ${maybe(held.icon_frame)} ${held.name_key()}") }
-            let rows: Vec<record.tables.domains.world.StateRow> = frame.complete() catch { _ => [] }
+            let rows: Vec<record.tables.domains.world.StateRow> = frame.complete() catch { record.Invalid { .. } => [] }
             let states = [row.id for row in rows]
             let asked = states.clone()
             asked.push(99_999)
