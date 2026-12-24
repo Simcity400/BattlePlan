@@ -165,6 +165,8 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
     let from_ = asked.camera
     let unfit: u64 = 0
     let (falling, flakes, drawn) = (Spent {}, Spent {}, Spent {})
+    // Of what is drawn: our own preparing and binding, our calls that record, and the library's end of the list.
+    let (made, listed, ended) = (Spent {}, Spent {}, Spent {})
     let (heard, events, finished): (Heard, Vec<map.ground.EffectEvent>, Vec<u32>) = (Heard {}, [], [])
     let pieces: u64 = 0
     for turn in 0..PICTURES {
@@ -192,11 +194,15 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
             wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
         }
         if counts && (anew || bound) { unfit += 1 }
+        let mark = stops
+        mark.stop(mut made, counts)
         pieces = writes.size()
         let piece = ring.take(card, writes.size())?
         let encoder = card.encoder()
         record(parts, mut views, snow, shown, asked, own, mut writes, mut piece, mut encoder)
+        mark.stop(mut listed, counts)
         let finished_list = try encoder.finish()
+        mark.stop(mut ended, counts)
         stops.stop(mut drawn, counts)
         let sent = match move finished_list {
             .Ok(commands) => ring.send_one(mut card, move piece, move commands)?
@@ -210,6 +216,6 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
     asked.camera = from_
     let what = match goes { .Rests => "rests", .Pans => "pans", .Drags => "drags", .Zooms => "zooms", .Jumps => "jumps" }
     let (trees, buckets) = views.trees.counted()
-    let parts_told = [falling.told("weather"), flakes.told("snow"), drawn.told("draw")]
+    let parts_told = [falling.told("weather"), flakes.told("snow"), drawn.told("draw"), made.told("prepare"), listed.told("record"), ended.told("finish")]
     "height ${asked.camera.height.to_i32()} $what: ${std.text.join(parts_told.to_vec(), ", ")}; ${views.ground.squares()} squares, $trees trees in $buckets draws, $pieces bytes, $unfit of ${PICTURES / 2} with other commands"
 }
