@@ -133,10 +133,12 @@ impl Watcher for Trace {
 /// Walks one epoch after another. Each thread has its own, and it keeps its room, so that many epochs ask for hardly any memory but
 /// what is made of them. Epochs whose first parts share a section should follow one another: it is unpacked once for all of them.
 pub linear struct Walker {
-    priv unpacker: Unpacker
+    unpacker: Unpacker
     /// The section of the last epoch's first part, and what its columns share when it is a bundle.
-    priv opened: Opened
-    priv shared: Option<SharedChanges>
+    opened: Opened
+    shared: Option<SharedChanges>
+    /// The same up to one hour, for `cells`.
+    events: SharedEvents
     /// The one of a later part.
     priv later: Opened
     pub trace: Trace
@@ -145,7 +147,7 @@ pub linear struct Walker {
 }
 
 /// A section, and the room it was unpacked into.
-priv struct Opened {
+struct Opened {
     at: Option<Extent>
     room: Vec<u8>
     size: u64
@@ -154,10 +156,10 @@ priv struct Opened {
 priv fn Opened.nothing() -> Opened { Opened { at: .None, room: [], size: 0 } }
 
 @inline
-priv fn Opened.raw(opened: Opened) -> [u8] { opened.room.view_of()[..opened.size] }
+fn Opened.raw(opened: Opened) -> [u8] { opened.room.view_of()[..opened.size] }
 
 /// Whether the section was read, because it was not the one at hand.
-priv fn Opened.open(mut opened: Opened, on: Container, extent: Extent, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
+fn Opened.open(mut opened: Opened, on: Container, extent: Extent, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
     if opened.at == .Some(extent) { return false }
     opened.at = .None
     on.section_into(extent, mut unpacker, mut opened.room)?
@@ -166,7 +168,7 @@ priv fn Opened.open(mut opened: Opened, on: Container, extent: Extent, mut unpac
     true
 }
 
-pub fn Container.walker(container: Container) -> Walker needs { codec.zstd.Library } { Walker { unpacker: container.unpacker(), opened: Opened.nothing(), shared: .None, later: Opened.nothing(), trace: Trace.new(), was_quick: false } }
+pub fn Container.walker(container: Container) -> Walker needs { codec.zstd.Library } { Walker { unpacker: container.unpacker(), opened: Opened.nothing(), shared: .None, events: SharedEvents.nothing(), later: Opened.nothing(), trace: Trace.new(), was_quick: false } }
 
 pub fn Walker.close(move walker: Walker) needs { codec.zstd.Library } {
     let Walker { unpacker, .. } = move walker
@@ -177,6 +179,7 @@ pub fn Walker.close(move walker: Walker) needs { codec.zstd.Library } {
 pub fn Walker.let_go(mut walker: Walker) {
     walker.opened = Opened.nothing()
     walker.shared = .None
+    walker.events = SharedEvents.nothing()
     walker.later = Opened.nothing()
     walker.trace = Trace.new()
 }
@@ -563,7 +566,7 @@ priv fn Trace.follow(mut trace: Trace, first: u64, marks: Marks, from: Cursor, l
 }
 
 /// What the columns of a bundle share, read once for all of them: the rows, hours and columns of every event.
-priv struct SharedChanges {
+struct SharedChanges {
     head: BundleHead
     chunks: Vec<SharedChunk>
     /// Where the snapshots begin.
