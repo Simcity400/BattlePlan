@@ -5,7 +5,7 @@
 ///     2001  opens the recording and reads the columns at hour number INPUT
 ///     2002  reads the columns at the next hour of the list, in a recording that is open
 ///     2003  unpacks picture number INPUT
-///     2010  is 2002 with every section of the columns unpacked and kept beforehand; the Rust side does as in 2002
+///     2010  is 2002 with the columns kept beforehand (`Kept.keep`); the Rust side does as in 2002, whose cache holds them
 ///     2011  is 2002 as a frame of a drag: the Rust side has a helper read, waits for it a millisecond and shows what it has by then
 ///
 /// None of them is a row of the speed gate. The rows have the numbers from 1 on, and only the finished app answers those.
