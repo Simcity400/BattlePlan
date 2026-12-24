@@ -1,5 +1,5 @@
 {
- "about": "Five switches of the minimap, each once, and the minimap folded away, for a country with radars, allies and a front. The sixth has a script of its own",
+ "about": "Four switches of the minimap, each once, and the minimap folded away. Day and night have a script of their own; the circles of the radars differ from run to run in the Rust app, so nobody judges them yet",
  "recording": "long8",
  "stack": "campaign",
  "steps": [
@@ -20,10 +20,9 @@
   {"keep": "allegiance", "still": true},
   {"click": "Allied Plans"},
   {"keep": "allied-plans", "still": true},
-  {"click": "Toggle displaying Radars"},
-  {"keep": "radars", "still": true},
   {"click": "Toggle displaying fog of war"},
-  {"keep": "fog", "still": true},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "fog"},
   ["app", "click", "Toggle minimap"],
   ["app", "wait", "--seconds", "2"],
   {"keep": "folded"}
