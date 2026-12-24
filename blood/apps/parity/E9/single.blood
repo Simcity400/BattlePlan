@@ -2,9 +2,10 @@
 ///
 /// The Rust side makes up a memory as for `made`, but for a small world of 30 countries and 80 characters. It notes what
 /// each group of readers reads, takes PICKS places of every field (a field is a distance from the object it belongs to, and
-/// a length) and breaks one word of them at a time: gone, zero, all ones, or one bit turned over. FILE has behind each graft
-/// the number of these words, then for each the group, the word (its address divided by 8), the kind and the value.
-/// For each word both sides write what differs from the lines of the whole memory.
+/// a length) and breaks one word of them at a time: gone, zero, all ones, or one bit turned over. Of a group it takes at
+/// most 2,500, those with all ones first. FILE has behind each graft the number of these words, then for each the group,
+/// the word (its address divided by 8), the kind and the value. For each word both sides write what differs from the lines
+/// of the whole memory.
 namespace parity_e9
 
 /// One word of the memory below is gone (kind 0), has the value `turn` (kind 1) or has the bits of `turn` turned over.

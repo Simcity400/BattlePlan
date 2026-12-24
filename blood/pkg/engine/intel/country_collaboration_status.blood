@@ -19,6 +19,7 @@ priv struct Collaborations { outgoing: engine.memory.List, incoming: engine.memo
 priv fn collaborations(country: engine.memory.Country) -> Collaborations needs { engine.memory.Game } fails { engine.memory.Refused } {
     let status = object<CountryCollaborationStatus>(object<engine.country.Country>(country.pointer).read(engine.country.Country.COLLABORATION_STATUS) ?? 0)
     if status.address == 0 { return refused("collaboration status pointer unreadable or null")? }
+    if status.address > std.u64.MAX - CountryCollaborationStatus.OWNER.offset { return refused("collaboration status address overflow")? }
     expect_table(status.address, CountryCollaborationStatus.VTABLE_RVA, NO_MODULE, "collaboration status vtable mismatch or unreadable")?
     if status.read(CountryCollaborationStatus.OWNER) != .Some(country.pointer) { return refused("collaboration status owner mismatch or unreadable")? }
     Collaborations {

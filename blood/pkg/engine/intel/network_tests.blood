@@ -404,6 +404,7 @@ test "each part of collaboration must be what it says" {
     for (address, value, reason) in [
         (made.statuses[2], 0u64, "collaboration status vtable mismatch or unreadable"), (made.statuses[2] + CountryCollaborationStatus.OWNER.offset, made.world.object(1), "collaboration status owner mismatch or unreadable"),
         (made.pairs[1], 0, "collaboration relation vtable mismatch or unreadable"), (made.outgoing + 8, 0, "collaboration relation pointer unreadable or null")
+        (made.outgoing + 8, std.u64.MAX, "collaboration relation address overflow"), (made.world.object(3) + engine.country.Country.COLLABORATION_STATUS.offset, std.u64.MAX, "collaboration status address overflow")
     ] { assert engine.country.why(try collaborations_in(made.world.made.with_64(address, value))) == reason }
     assert engine.country.why(try collaborations_in(made.world.made.without(made.pairs[1] + 23, 1))) == "collaboration progress unreadable"
 }

@@ -3,7 +3,7 @@ recorded run of the game, over the same memory with changed and missing words, a
 operatives, networks, operations and politics in it, and with each field that a reader reads broken alone.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
-    python blood/apps/parity/E9/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR [--seeds N] [--rate N] [--grafts N] [--worlds N] [--picks N]
+    python blood/apps/parity/E9/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR [--seeds N] [--rate N] [--grafts N] [--worlds N] [--first N] [--picks N]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder). OUT gets the programs and both
@@ -34,6 +34,7 @@ options.add_argument("--grafts", default="10")
 options.add_argument("--graft-seeds", default="10")
 options.add_argument("--graft-rate", default="400")
 options.add_argument("--worlds", default="2")
+options.add_argument("--first", default="1")
 options.add_argument("--picks", default="2")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--built", action="store_true")
@@ -48,7 +49,7 @@ OWN = ("engine_native_politics", "engine_native_intelligence", "engine_intellige
 RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate, str(out / "told.trace")],
     "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, str(out / "told.made")],
-    "single": [options.game, options.trace, options.captures, options.worlds, options.picks, str(out / "told.single")],
+    "single": [options.game, options.trace, options.captures, options.worlds, options.first, options.picks, str(out / "told.single")],
 }
 if options.what:
     RUNS = {options.what: RUNS[options.what]}

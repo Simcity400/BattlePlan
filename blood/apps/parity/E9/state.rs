@@ -151,11 +151,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             })?;
             Ok(std::fs::write(file, &told)?)
         }
-        ["single", exe, trace, captures, count, picks, file, out] => {
-            let (count, picks): (u64, usize) = (count.parse()?, picks.parse()?);
+        ["single", exe, trace, captures, count, first, picks, file, out] => {
+            let (count, first, picks): (u64, u64, usize) = (count.parse()?, first.parse()?, picks.parse()?);
             let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
             replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
-                for nth in 1..=if is_last { count } else { 0 } {
+                for nth in first..first + if is_last { count } else { 0 } {
                     let small = grafts::small(memory, base, state);
                     let mut graft = grafts::graft(&small, base, state, at, 100 + nth);
                     for (address, value) in &small.changed { graft.memory.changed.entry(*address).or_insert(*value); }
@@ -167,7 +167,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             })?;
             Ok(std::fs::write(file, &told)?)
         }
-        _ => Err("usage: state trace GAME_EXE TRACE CAPTURES SEEDS RATE FILE OUT | made GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT".into()),
+        _ => Err("usage: state trace GAME_EXE TRACE CAPTURES SEEDS RATE FILE OUT | made GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT | single GAME_EXE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT".into()),
     }
 }
 

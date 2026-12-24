@@ -12,6 +12,7 @@ priv const CollaborationData.PROGRESS: engine.memory.Field<CollaborationData, i6
 
 /// What `source` has reached, from the object at `pointer`.
 priv fn collaboration_row(pointer: u64, source: u32) -> CountryCollaborationDataRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer > std.u64.MAX - CollaborationData.PROGRESS.offset { return refused("collaboration relation address overflow")? }
     expect_table(pointer, CollaborationData.VTABLE_RVA, NO_MODULE, "collaboration relation vtable mismatch or unreadable")?
     let data = object<CollaborationData>(pointer)
     CountryCollaborationDataRow { source, target: data.expect(CollaborationData.TARGET_COUNTRY, "collaboration target unreadable")?, progress: data.expect(CollaborationData.PROGRESS, "collaboration progress unreadable")? }

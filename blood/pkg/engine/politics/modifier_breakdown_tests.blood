@@ -184,6 +184,9 @@ test "the trees of a country and of a commander keep their order, their names an
     assert engine.country.why(try printed_in(trees.made, first, REINFORCE)) == "modifier breakdown null node or ancestor cycle"
     trees.pointers(first + NODE_CHILDREN, [0])
     assert (try tree_in(trees.made, first, REINFORCE)) is .Err(_)
+    trees.pointers(first + NODE_CHILDREN, [std.u64.MAX])
+    assert engine.country.why(try tree_in(trees.made, first, REINFORCE)) == "modifier breakdown child address overflow"
+    assert engine.country.why(try sources_in(trees.made, first)) == "division modifier source child overflow"
 }
 
 test "a balance names its cached values after its sources, in their order" {
@@ -218,4 +221,6 @@ test "a balance names its cached values after its sources, in their order" {
     trees.pointers(record + 0xc8 + NODE_CHILDREN, [0])
     assert (try balance_in(trees.made, record)) is .Err(_)
     assert balance_names_in(trees.made, record)? == names
+    trees.pointers(record + 0x50, [source, std.u64.MAX])
+    assert engine.country.why(try balance_names_in(trees.made, record)) == "power balance modifier name address overflow"
 }

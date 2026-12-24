@@ -79,7 +79,7 @@ pub fn run<M: Memory>(memory: &M, base: usize, state: usize, at: i32, roots: &[u
                 let words = address / 8..=(address + len - 1) / 8;
                 let count = words.clone().count();
                 for word in words.skip(if count > 6 { (h >> 20) as usize % (count - 5) } else { 0 }).take(6) {
-                    for (kind, turn) in [(0, 0), (1, 0), (2, 1 << ((h >> 33) % 64)), (1, u64::MAX), (2, 1)] { own.insert((mixed(h ^ word as u64 ^ (kind as u64) << 60 ^ turn), word, kind, turn)); }
+                    for (kind, turn) in [(0, 0), (1, 0), (2, 1 << ((h >> 33) % 64)), (1, u64::MAX), (2, 1)] { own.insert((if turn == u64::MAX { 0 } else { mixed(h ^ word as u64 ^ (kind as u64) << 60 ^ turn) }, word, kind, turn)); }
                 }
             }
         }

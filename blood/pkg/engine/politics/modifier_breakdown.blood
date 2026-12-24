@@ -16,16 +16,18 @@ priv const CHILD_ACCUMULATOR: u64 = 0x10
 priv struct TreePlace { address: u64, children: engine.memory.List, next: u32 }
 
 /// How the faults of a tree are called.
-priv struct TreeWords { cycle: str, children: str, child: str }
+priv struct TreeWords { cycle: str, children: str, child: str, past: str }
 priv const SOURCE_WORDS: TreeWords = TreeWords {
     cycle: "division modifier source null node or ancestor cycle"
     children: "division modifier source children unreadable"
     child: "division modifier source child unreadable"
+    past: "division modifier source child overflow"
 }
 priv const BREAKDOWN_WORDS: TreeWords = TreeWords {
     cycle: "modifier breakdown null node or ancestor cycle"
     children: "modifier breakdown children unreadable or invalid"
     child: "modifier breakdown child pointer unreadable or null"
+    past: "modifier breakdown child address overflow"
 }
 
 /// The children of a node that is none of its own ancestors.
@@ -41,8 +43,9 @@ priv fn next_child(mut way: Vec<TreePlace>, words: TreeWords) -> Option<u64> nee
     let slot = need(place.children.element(place.next, 8), words.child)?
     let pointer = engine.memory.read<u64>(slot) ?? 0
     if pointer == 0 { return refused(words.child)? }
+    if pointer > std.u64.MAX - CHILD_ACCUMULATOR { return refused(words.past)? }
     way[last].next += 1
-    .Some(pointer.wrapping_add(CHILD_ACCUMULATOR))
+    .Some(pointer + CHILD_ACCUMULATOR)
 }
 /// Goes on to the next node in depth-first order. `.None` behind the last one.
 priv fn next_node(mut way: Vec<TreePlace>, words: TreeWords) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -232,7 +235,8 @@ priv fn balance_modifiers(record: u64, each: (u64) -> () fails E) needs { engine
 }
 priv fn modifier_name(source: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let name: Vec<u8> = []
-    let _ = engine.memory.append_text(source.wrapping_add(engine.parts.StaticModifier.NAME.offset), mut name)?
+    if source > std.u64.MAX - engine.parts.StaticModifier.NAME.offset { return refused("power balance modifier name address overflow")? }
+    let _ = engine.memory.append_text(source + engine.parts.StaticModifier.NAME.offset, mut name)?
     name
 }
 

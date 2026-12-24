@@ -1,6 +1,6 @@
 /// usage: parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT
 ///        parity_e9 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
-///        parity_e9 single GAME_FILE TRACE CAPTURES GRAFTS PICKS FILE OUT
+///        parity_e9 single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT
 /// OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole, and before them what the
 /// folders say without the game. Then all of it is read again SEEDS times from the last hour's memory with one word in RATE
 /// changed or taken away. `single` breaks one word at a time, see `single.blood`. `made` puts GRAFTS times what `grafts.rs` makes up into that memory (agencies, operatives, networks,
@@ -18,8 +18,8 @@ pub fn main() -> u8 {
         try {
             if args.len() == 8 && args[0] == "trace" { replay(args[1], args[2], number(args[3])?, 0, number(args[4])?, number(args[5])?, args[6], args[7])? }
             else if args.len() == 9 && args[0] == "made" { replay(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?, number(args[6])?, args[7], args[8])? }
-            else if args.len() == 8 && args[0] == "single" { replay(args[1], args[2], number(args[3])?, number(args[4])?, 0, 0, args[6], args[7])? }
-            else { fail Failure { text: "usage: parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT | made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT | single GAME_FILE TRACE CAPTURES GRAFTS PICKS FILE OUT" } }
+            else if args.len() == 9 && args[0] == "single" { replay(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?, 0, args[7], args[8])? }
+            else { fail Failure { text: "usage: parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT | made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT | single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT" } }
             0
         } catch {
             Failure { text } => {
@@ -39,7 +39,7 @@ fn write_file(path: str, text: str) needs { std.sys.Fs } fails { Failure } {
 fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
 
 /// Without grafts every hour is written, and the last one again with damage. With them only they are, in the memory of the
-/// last hour.
+/// last hour. With a rate of 0 each graft is a small world, and `seeds` the number of the first one.
 priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seeds: u64, rate: u64, told: str, to: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     let holes = Holes { starts: [], lengths: [] }
     if grafts == 0 { holes = Holes.of(read_file(std.path.join(std.path.parent(to) ?? "", "holes.trace.rust"))?.into_str() ?? "") }
@@ -74,7 +74,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                 let graft = file.next()
                 provide { Grafted(graft) } {
                     if rate == 0 {
-                        push_singles(state, step.hour, nth, mut file, holes, located, words, graft.roots, mut out)
+                        push_singles(state, step.hour, seeds + nth - 1, mut file, holes, located, words, graft.roots, mut out)
                         continue
                     }
                     for seed in 0..=seeds {
