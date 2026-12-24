@@ -288,6 +288,7 @@ pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
     let answer: view facts.kit.Answer = out.of[place].answer
     let names = match dataset {
         .Army { parts, .. } => facts.shared.army_part_names(out.desks[hour], answer, parts)
+        .AirForceParts { .. } | .AirLosses | .NavyClasses { .. } | .NuclearTypes => air_world_part_names(dataset, answer)
         _ => {
             assert answer.parts.is_empty() || found.is_empty()
             facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }

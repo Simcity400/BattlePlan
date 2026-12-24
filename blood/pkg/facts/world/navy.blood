@@ -162,10 +162,11 @@ priv fn push_fleet(mut answer: facts.kit.Answer, fleet: Fleet, kinds: ShipKinds,
 
 /// Name, tag, colour and flag of each asked country, and why its classes are not told.
 pub fn navy_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { facts.air.composed_names(desk, answer, rows) }
-/// What the columns are called. Their colours are `navy_part_series`, as soon as F1 lets a name have one of the app's own.
+/// What the columns are called, and which of the app's colours each has.
 pub fn navy_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
     let labels: Vec<value.Value<value.Text>> = [value.text_or(.Some(ship_label(answer, place)), value.Reason.of(CLASS_UNNAMED)) for place in 0..answer.parts.len()]
-    facts.kit.PartNames { labels, paints: [.None for _ in answer.parts], arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
+    let paints: Vec<Option<facts.kit.PartPaint>> = [.Some(facts.kit.PartPaint.Series(navy_part_series(answer, place))) for place in 0..answer.parts.len()]
+    facts.kit.PartNames { labels, paints, arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
 }
 /// What a column is made from: the place among the game's units, and the words.
 priv fn ship_words(answer: facts.kit.Answer, place: u64) -> (str, Vec<str>) {

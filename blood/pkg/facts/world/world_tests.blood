@@ -5,6 +5,8 @@ namespace facts.world
 priv fn number(units: i64) -> facts.kit.Made { .Number(units) }
 priv fn at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
 priv fn desk(tables: facts.kit.Tables) -> facts.shared.Desk { facts.shared.Desk.of(tables, [.Holding, .Vacant], at(tables.hour)) }
+/// What a line brings into a run for a dataset that takes nothing along.
+priv fn nothing_brought() -> facts.all.Entry { facts.all.Entry { brought: .Nothing, lost: false } }
 priv fn spelled(words: [(u64, str)]) -> facts.kit.TableAt {
     let keyed: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, word.0), [facts.kit.text(word.1)]) for word in words]
     facts.kit.made_table([SPELLED], .Complete, keyed)
@@ -114,7 +116,7 @@ test "the tension has a line for each country, and the sum one while it is anoth
         facts.kit.made_table([TENSION_NOW], .Complete, [(facts.kit.key(0, 0), [number(500_000)])]), facts.kit.made_table([THREAT_SUM], .Complete, [(facts.kit.key(0, 0), [number(60_000_000)])])
     ]
     let drawing = TensionDrawing {}
-    let rows = facts.sweep.rows_of(facts.kit.standing(5, drawing.looks_at(), move made), mut drawing, [.Decimal(5)], at(5))
+    let rows = facts.sweep.rows_of(facts.kit.standing(5, drawing.looks_at(), move made), facts.all.Found.nothing(0), nothing_brought(), mut drawing, [.Decimal(5)], at(5))
     assert [(key.high, key.low) for key in rows.keys] == [(0, 1), (0, 3), (1, 0), (1, 2)] && rows.figures[0].units == [50_000_000, 60_000_000, 2_500_000, 2_083_333]
 }
 
@@ -133,7 +135,7 @@ test "the worst of a region's flags counts, and one that was not recorded hides 
     }
     assert condition_at(table, 16) == .Ok(.Snow) && condition_at(table, 99) == .Err(NO_BATTLE_WEATHER) && condition_at(table, 18) == .Err(FLAGS_MISSING)
     let drawing = WeatherDrawing.conditions([17])
-    assert [key.low for key in facts.sweep.rows_of(tables, mut drawing, [.Decimal(0)], at(5)).keys] == [16, 18]
+    assert [key.low for key in facts.sweep.rows_of(tables, facts.all.Found.nothing(0), nothing_brought(), mut drawing, [.Decimal(0)], at(5)).keys] == [16, 18]
 }
 test "a modifier that the game has not set is 0, one that was not read is unknown" {
     let detection = std.bytes.Bytes.new()

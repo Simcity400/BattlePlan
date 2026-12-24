@@ -19,7 +19,7 @@ priv fn walked(hours: [(i32, facts.kit.TableAt)], through: i32, content: Result<
     let out = facts.kit.Points.new(hours[0].0, through, .None)
     for (hour, table) in hours {
         past.becomes(hour, hours[0].0, [table.clone()])
-        walk.put_lines(mut past, mut out)
+        walk.put_lines(facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
     }
     walk.fill_to(through + 1)
     let found = Temperatures { run: 0, first: hours[0].0, areas: of.areas.clone(), means: [], dark: [], reasons: [], last: [] }

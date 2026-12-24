@@ -343,7 +343,7 @@ priv fn push_country_side(desk: facts.shared.Desk, recipe: str, hour: i32, mut n
     }
     if recipe.starts_with("+") && name.measured() is .Some(text) { name = value.relabelled(name, "${text.text()} and allies") }
     names.texts[SIDE_NAME].push(.Some(name))
-    names.paints[SIDE_PAINT].push(paint)
+    names.paints[SIDE_PAINT].push(facts.shared.recorded_paint(paint))
 }
 /// `16>w:GER`
 pub fn side_row_key(answer: facts.kit.Answer, row: u64) -> str {
@@ -412,11 +412,11 @@ pub struct SidesDrawing {
     is_unkeyed: bool
 }
 pub fn SidesDrawing.new() -> SidesDrawing { SidesDrawing { books: [], boards: [], tally: Tally.nothing(0), operands: game.air.Operands.new(), lines: Map.new(), is_unkeyed: false } }
-/// The next hour in which it has to look although nothing moves, or the largest number there is: when a truce runs out.
-pub fn SidesDrawing.wakes(drawing: SidesDrawing) -> i32 { if drawing.books.is_empty() { std.i32.MAX } else { drawing.books[0].held.until } }
 impl facts.sweep.Drawing for SidesDrawing {
     fn looks_at(_drawing: SidesDrawing) -> Vec<facts.kit.Field> { sides_reads() }
-    fn put_lines(mut drawing: SidesDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    /// When a truce runs out.
+    fn wake(drawing: SidesDrawing) -> i32 { if drawing.books.is_empty() { std.i32.MAX } else { drawing.books[0].held.until } }
+    fn put_lines(mut drawing: SidesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let scores: view facts.sweep.Moves = past.moves(facts.kit.RAID_AIR_SCORES)
         let rivals = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.FACTIONS, facts.kit.FACTION_MEMBERS, facts.kit.WAR_RELATIONS]
         let anew = drawing.books.is_empty() || past.whole || scores.stood || !drawing.books[0].held.holds(past.hour) || rivals.any({ table => past.moved(table) || past.moves(table).stood })

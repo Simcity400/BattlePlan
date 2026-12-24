@@ -92,7 +92,7 @@ priv fn type_word(tables: facts.kit.Tables, kind: u32) -> str {
 pub const NUKES_COMPOSITION: u64 = 2
 /// Name, tag, colour and flag of each asked country, and why its types are not told.
 pub fn nuclear_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { facts.air.composed_names(desk, answer, rows) }
-/// What the columns of the types are called. Their colours are `nuclear_part_series`, as soon as F1 lets a name have one of the app's own.
+/// What the columns of the types are called, and which of the app's colours each has.
 pub fn nuclear_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
     let labels: Vec<value.Value<value.Text>> = []
     for part in answer.parts {
@@ -100,7 +100,8 @@ pub fn nuclear_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs
         let own = "${made_of[1..]}"
         labels.push(value.text_or(.Some(if made_of.starts_with("t") { facts.shared.class_label(own, TYPE_UNNAMED) } else { own }), value.Reason.of(TYPE_UNNAMED)))
     }
-    facts.kit.PartNames { labels, paints: [.None for _ in answer.parts], arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
+    let paints: Vec<Option<facts.kit.PartPaint>> = [.Some(facts.kit.PartPaint.Series(nuclear_part_series(answer, place))) for place in 0..answer.parts.len()]
+    facts.kit.PartNames { labels, paints, arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
 }
 /// Which of the app's colours a type has: that of its number.
 pub fn nuclear_part_series(answer: facts.kit.Answer, place: u64) -> u8 { ((std.num.parse_u32(answer.parts[place].key[PART.len()..]) ?? 0) % 256).to_u8() }

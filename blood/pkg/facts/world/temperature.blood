@@ -103,7 +103,7 @@ priv fn province_row(table: facts.kit.TableAt, province: u64) -> Option<u32> {
 }
 priv fn cell_of(table: facts.kit.TableAt, which: u64, row: u32) -> record.rows.Recorded<i64> { if table.number(PROVINCE_TEMPERATURE[which], row) is .Some(word) { .Value(word) } else { .NotRecorded } }
 
-/// Goes through a stretch of hours of a run. It is a drawing that keeps what it draws: `draw_hours` leads it through the tables.
+/// Goes through a stretch of hours of a run. It is a drawing that keeps what it draws: `draw_run` leads it through the tables.
 struct RegionWalk {
     of: AreaPlan
     memo: record.tables.domains.weather.temperature.Memo
@@ -131,7 +131,7 @@ impl facts.sweep.Drawing for RegionWalk {
         fields.push(TEMPERATURE_PASS)
         fields
     }
-    fn put_lines(mut drawing: RegionWalk, mut past: facts.sweep.Past, mut _out: facts.kit.Points) {
+    fn put_lines(mut drawing: RegionWalk, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut _out: facts.kit.Points) {
         drawing.fill_to(past.hour)
         let table: view facts.kit.TableAt = past.at(facts.kit.WEATHER_PROVINCES)
         if !table.complete() {
@@ -240,7 +240,7 @@ priv fn walk_hours(on: record.file.Recording, run: u32, hours: (i32, i32), move 
     let own = move walk
     // A drawing puts its lines somewhere; this one keeps them itself.
     let nowhere = facts.kit.Points.new(hours.0, hours.1, .None)
-    facts.sweep.draw_hours(on, record.hour.Kept.nothing(), [facts.kit.Hours { first: hours.0, last: hours.1, by: .Run(run) }], mut own, mut nowhere)?
+    facts.sweep.draw_run(on, record.hour.Kept.nothing(), run, hours.0, hours.1, facts.all.Found.nothing(run), facts.all.Entry { brought: .Nothing, lost: false }, mut own, mut nowhere)?
     own.fill_to(hours.1.saturating_add(1))
     own
 }

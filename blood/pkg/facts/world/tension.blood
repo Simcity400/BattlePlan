@@ -53,7 +53,7 @@ priv fn sum_at(table: facts.kit.TableAt) -> Result<i64, str> {
 pub struct TensionDrawing {}
 impl facts.sweep.Drawing for TensionDrawing {
     fn looks_at(_drawing: TensionDrawing) -> Vec<facts.kit.Field> { [ADDED, TENSION_NOW, THREAT_SUM] }
-    fn put_lines(mut _drawing: TensionDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut _drawing: TensionDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let table: view facts.kit.TableAt = past.at(facts.kit.THREAT_COUNTRY_AGGREGATES)
         if !table.complete() { out.blind(table.refusal().why); return }
         let was_dark = out.lit()

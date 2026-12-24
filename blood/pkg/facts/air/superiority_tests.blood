@@ -42,7 +42,7 @@ test "the sides of a war show in the regions where something flies" {
     assert scored == [100, 300]
     // The lines say the same.
     let drawing = SidesDrawing.new()
-    let rows = facts.sweep.rows_of(tables, mut drawing, [.Decimal(5)], made_at(5))
+    let rows = facts.sweep.rows_of(tables, facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut drawing, [.Decimal(5)], made_at(5))
     let drawn = rows.figures[0].units.clone()
     drawn.sort()
     assert drawn == scored

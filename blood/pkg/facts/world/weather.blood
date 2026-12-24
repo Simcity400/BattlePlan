@@ -170,14 +170,14 @@ priv fn first_text(bytes: [u8]) -> Result<str, str> {
 }
 
 /// The lines of both, by region, or by modifier times 2^32 and region. `unshown`: regions that have no line, in rising order; the game's
-/// files say which, so whoever draws asks once (`unshown_regions`).
+/// files say which, so whoever draws asks once (`hidden_regions`).
 /// In a frame: nothing, unless a step of the chart ends; then the regions that moved in its hours.
 pub struct WeatherDrawing { of_modifiers: bool, unshown: Vec<u32> }
 pub fn WeatherDrawing.conditions(unshown: [u32]) -> WeatherDrawing { WeatherDrawing { of_modifiers: false, unshown: unshown.to_vec() } }
 pub fn WeatherDrawing.modifiers(unshown: [u32]) -> WeatherDrawing { WeatherDrawing { of_modifiers: true, unshown: unshown.to_vec() } }
 impl facts.sweep.Drawing for WeatherDrawing {
     fn looks_at(drawing: WeatherDrawing) -> Vec<facts.kit.Field> { if drawing.of_modifiers { weather_modifiers_reads() } else { weather_reads() } }
-    fn put_lines(mut drawing: WeatherDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: WeatherDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let table: view facts.kit.TableAt = past.at(facts.kit.WEATHER_REGIONS)
         if !table.complete() { out.blind(table.refusal().why); return }
         let was_dark = out.lit()
@@ -205,12 +205,6 @@ priv fn weather_reading(units: Option<i64>, missing: str, mut out: facts.kit.Poi
 priv fn WeatherDrawing.put_region(drawing: WeatherDrawing, area: u32, readings: [facts.kit.Reading; 8], mut out: facts.kit.Points) {
     if facts.air.has_slot(drawing.unshown, area) { return }
     for at in 0..if drawing.of_modifiers { WEATHER_MODIFIERS } else { 1 } { out.put((at << 32) | area.to_u64(), readings[at]) }
-}
-/// Which of these regions are left out (`facts.air.is_region_unshown`).
-pub fn unshown_regions(areas: [u32]) -> Vec<u32> needs { facts.kit.Content } {
-    let unshown: Vec<u32> = [area for area in areas if facts.air.is_region_unshown(area)]
-    unshown.sort()
-    unshown
 }
 
 /// Every region of the game's files that is left out, for a drawing: they are numbered without a break. Asked once a question.

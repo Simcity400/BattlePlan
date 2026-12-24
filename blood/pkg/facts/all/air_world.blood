@@ -4,23 +4,35 @@
 /// Lines that stand in columns (`Dataset.columns`) need nothing here.
 namespace facts.all
 
+/// A choice of a dataset. The first of them is the one that counts when nobody says.
+priv fn param_of(name: str, choices: [str], meaning: str) -> Param { Param { name: name.clone(), choices: choices.to_vec(), default: if choices.is_empty() { "" } else { choices[0].clone() }, meaning: meaning.clone() } }
+priv fn navy_params() -> Vec<Param> {
+    [
+        param_of("measure", ["ships", "strength"], "Which navy measure to read: the number of ships or their current hull strength (HP)")
+        param_of("ownership", ["roster", "logical"], "Which country a fleet counts for: the country holding it or the country it is assigned to")
+    ]
+}
+priv fn wing_owner_param() -> Param { param_of("ownership", ["roster", "effective"], "Whether a wing counts for the country whose roster holds it or for the country it fights for") }
+priv fn land_param() -> Param { param_of("measure", ["states", "provinces", "victoryPoints", "area"], "Which territorial measure to read: states, provinces, victory points or map area") }
+priv fn rule_param() -> Param { param_of("rule", ["controlled", "owned", "occupied"], "Which territorial rule to count: controlled, owned or occupied") }
+
 /// Copied word for word from the Rust app.
 fn air_world_descriptor(dataset: Dataset) -> Descriptor {
     match dataset {
         .NavyClasses { measure, owner, grouping } => Descriptor {
             name: "naval.navy-classes", version: 1, choices: "measure=${measure.word()}&ownership=${owner.word()}&grouping=${grouping.word()}", title: "Navy mix by country", needs_content: true
+            params: [navy_params()[0].clone(), navy_params()[1].clone(), param_of("grouping", ["class", "type"], "Whether a part is one ship class or one role, the recorded content's unit categories of the class")]
             key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds navy totals for at the hour"
             missing: "A ship count the recording does not hold is not recorded, never zero; a country whose class breakdown is absent, incomplete or does not reconcile with its total keeps its total and holds why in its composition cell; a class token without a recorded spelling stays separate; the hour is refused, naming why, while NavyTotals is not complete or who holds each tag is not known"
-            // Strength has five decimals though the Rust app names none: `Column.figure_decimals`, as soon as F1 has it.
             columns: [
                 NAME, PAINT, ART, TAG
-                Column { key: "ships", label: "Ships", kind: .Figure, unit: "Ships", meaning: "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to" }
+                Column { key: "ships", label: "Ships", kind: .Figure, unit: "Ships", figure_decimals: if measure == .Strength { .Some(5) } else { .None }, meaning: "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to" }
                 COMPOSITION
-                Column { key: "part:", label: "part:", kind: .Figure, unit: "Ships", is_family: true, meaning: "The chosen measure for one ship class, or for one role (the classes sharing the recorded content's unit categories, named by each category joined with \" / \"), labelled from the recording's own localisation; classes without a recorded spelling, and classes whose role the content does not give, remain separate; columns are ordered by the recording's sub-unit content order" }
+                Column { key: "part:", label: "part:", kind: .Figure, unit: "Ships", figure_decimals: if measure == .Strength { .Some(5) } else { .None }, is_family: true, meaning: "The chosen measure for one ship class, or for one role (the classes sharing the recorded content's unit categories, named by each category joined with \" / \"), labelled from the recording's own localisation; classes without a recorded spelling, and classes whose role the content does not give, remain separate; columns are ordered by the recording's sub-unit content order" }
             ]
         }
         .NavySize { measure, owner } => Descriptor {
-            name: "naval.navy-size", version: 1, choices: "measure=${measure.word()}&ownership=${owner.word()}", shape: .Series, title: "Navy size by country"
+            name: "naval.navy-size", version: 1, choices: "measure=${measure.word()}&ownership=${owner.word()}", shape: .Series, title: "Navy size by country", params: navy_params()
             key: "The country's holder slot, as the recording keys its navy totals (the slot of world.countries' TAG#slot rows, which give its name, colour and flag)"
             missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while NavyTotals is not complete"
             columns: [Column { key: "ships", label: "Ships", kind: .Figure, unit: "Ships", decimals: 5, meaning: "The chosen navy measure, ships or current hull strength (HP), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to; held in hundred-thousandths, so a ship count is whole" }]
@@ -54,6 +66,7 @@ priv fn air_descriptor(dataset: Dataset) -> Descriptor {
         }
         .AirBombing { direction } => Descriptor {
             name: "air.bombing", version: 8, choices: if direction == .Dealt { "direction=dealt" } else { "direction=taken" }, title: "Bombing damage breakdown", needs_content: true
+            params: [param_of("direction", ["taken", "dealt"], "Whether to accumulate bombing damage suffered by each country (taken) or inflicted by it (dealt)")]
             key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began"
             missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become at-least lower bounds with their named reason (hours it could not count are named with their cause and date: a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour), hours not recorded, or hours read only in part) (at least zero when no attributed damage was witnessed); a building type LexicalTokens do not spell is keyed by its id and its name is not recorded, naming why, and from the hour they spell it every country's row for it is keyed by its spelling; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing"
             columns: parts_columns(Column { key: "value", label: "Bombing Damage", kind: .Figure, unit: "Building Levels", decimals: 7, meaning: "Cumulative applied aircraft bombing damage since the branch began, across loads, in ten-millionths of a building level" })
@@ -87,8 +100,12 @@ priv fn air_descriptor(dataset: Dataset) -> Descriptor {
             columns: [Column { key: "name", label: "Region", kind: .Text, meaning: REGION_MEANING }]
         }
         .AirLosses => Descriptor {
-            // The lists of a question take the place of the empty ones (needs/settled-charts.md, F1 entry 16).
+            // The lists of a question take the place of the empty ones.
             name: "air.losses", version: 10, choices: facts.air.LossesWanted.every().spelled(), title: "Air kills & losses by country"
+            params: [
+                param_of("regions", [], "The strategic region ids, joined by commas, whose losses are counted; empty counts every region")
+                param_of("causes", [], "The cause ids, joined by commas, whose losses are counted; empty counts every cause")
+            ]
             key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded air losses; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)"
             missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) that name a country count for the slot that country holds at the hour, and those that name none mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or a matching air loss without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at an hour its parent read and was not handed the parent's reading of it (a run handed it misses nothing, as the game runs no hour while paused), hours not recorded, or hours read only in part"
             columns: [
@@ -177,24 +194,26 @@ priv fn air_descriptor(dataset: Dataset) -> Descriptor {
         }
         .AirForceSize { measure, owner } => Descriptor {
             name: "air.force-size", version: 1, choices: "measure=${measure.word()}&ownership=${owner.word()}", shape: .Series, title: "Air force size by country"
+            params: [param_of("measure", ["planes", "wings"], "Whether the count is of aircraft in air wings or of air wings"), wing_owner_param()]
             key: "The country's holder slot, as the recording keys its air force totals (the slot of world.countries' TAG#slot rows, which give its name, colour and flag)"
             missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while AirForceTotals is not complete"
-            columns: [planes_column()]
+            columns: [Column { key: "planes", label: "Aircraft", kind: .Figure, unit: "Aircraft", meaning: "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says" }]
         }
         .AirForceParts { measure, owner } => Descriptor {
-            // Worth has five decimals though the Rust app names none: `Column.figure_decimals`, as soon as F1 has it.
             name: "air.force-parts", version: 2, choices: "measure=${measure.word()}&ownership=${owner.word()}", title: "Air force mix by country", needs_content: true
+            params: [param_of("measure", ["planes", "wings", "manpower", "equipment"], "Whether the count is of aircraft in air wings, of air wings, of the air force's manpower, or the IC value of its aircraft"), wing_owner_param()]
             key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds air force totals for at the hour; the companion series keys the measure by slot << 32, and each part the slot holds of it by (slot << 32) | the series id of the part column's key (2^31 and above)"
             missing: "A count the recording does not hold is not recorded with its reason, never zero; the IC value is not recorded while any aircraft's design is not identified or its cost is not recorded, or the breakdown does not reconcile with the total; manpower is not recorded for the country the wings fight for, nor on recordings without CountryDeployedManpower; a country whose breakdown is absent, incomplete or does not reconcile with its total keeps its total and holds why in its composition cell; a variant without a recorded archetype or spelling stays separate; the hour is refused, naming why, while AirForceTotals is not complete or who holds each tag is not known"
             columns: [
-                NAME, PAINT, ART, TAG, planes_column(), COMPOSITION
-                Column { key: "part:", label: "part:", kind: .Figure, unit: "Aircraft", is_family: true, meaning: "Aircraft of one equipment archetype, their IC value, or air wings whose recorded composition is of one archetype (a wing of several archetypes is a Mixed types part), labelled from the recording's own localisation; unidentified aircraft, unresolved variants and unresolved wing compositions remain separate; columns are ordered by the recording's sub-unit content order; manpower has no parts" }
+                NAME, PAINT, ART, TAG
+                Column { key: "planes", label: "Aircraft", kind: .Figure, unit: "Aircraft", figure_decimals: if measure == .Worth { .Some(5) } else { .None }, meaning: "The measure the measure param names, counted for the roster owner or for the country the wings fight for as the ownership param says: aircraft in the country's air wings, its air wings, the manpower its air wings hold (CountryDeployedManpower.air, recorded for the roster owner), or the IC value of its aircraft (the aircraft of each design times that design's recorded IC cost at the hour, in hundred-thousandths)" }
+                COMPOSITION
+                Column { key: "part:", label: "part:", kind: .Figure, unit: "Aircraft", figure_decimals: if measure == .Worth { .Some(5) } else { .None }, is_family: true, meaning: "Aircraft of one equipment archetype, their IC value, or air wings whose recorded composition is of one archetype (a wing of several archetypes is a Mixed types part), labelled from the recording's own localisation; unidentified aircraft, unresolved variants and unresolved wing compositions remain separate; columns are ordered by the recording's sub-unit content order; manpower has no parts" }
             ]
         }
         _ => world_descriptor(dataset)
     }
 }
-priv fn planes_column() -> Column { Column { key: "planes", label: "Aircraft", kind: .Figure, unit: "Aircraft", meaning: "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says" } }
 
 /// The first three columns of every table by region.
 priv fn weather_columns(move figure: Column) -> Vec<Column> {
@@ -251,23 +270,23 @@ priv fn world_descriptor(dataset: Dataset) -> Descriptor {
             ]
         }
         .Territory { measure, rule } => Descriptor {
-            name: "world.territory", version: 1, choices: "measure=${measure.word()}&rule=${rule.word()}", shape: .Series, title: "Territory by country"
+            name: "world.territory", version: 1, choices: "measure=${measure.word()}&rule=${rule.word()}", shape: .Series, title: "Territory by country", params: [land_param(), rule_param()]
             key: "The country's holder slot, as the recording keys its territory totals (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); the recording's whole-world row is not a country and is never shown"
             missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while TerritoryTotals is not complete"
             columns: [Column { key: "states", label: "States Controlled", kind: .Figure, unit: "States", meaning: "Territory measure counted for the country" }]
         }
         .TerritoryShare { measure, rule } => Descriptor {
-            name: "world.territory-share", version: 1, choices: "measure=${measure.word()}&rule=${rule.word()}", title: "Territory share of the world", needs_content: true
+            name: "world.territory-share", version: 1, choices: "measure=${measure.word()}&rule=${rule.word()}", title: "Territory share of the world", needs_content: true, params: [land_param(), rule_param()]
             key: "A parts table with one owner, the world (owner world): its whole is the recording's whole-world row, and each part is one country by its holder slot (part TAG#slot, or #slot while no tag names the slot)"
             missing: "A count the recording does not hold is not recorded, the world's as well as a country's; a country without a row has no part, never zero; a slot no tag names keeps its part with the reason it has no name; the hour is refused, naming why, while TerritoryTotals is not complete"
             columns: parts_columns(Column { key: "value", label: "States Controlled", kind: .Figure, unit: "States", meaning: "Territory measure: by the country on a part, by the whole world on the whole" })
         }
         .TerritoryRegions { measure, rule } => Descriptor {
-            // States have `facts.world.region_decimals` though the Rust app names two: `Column.figure_decimals`, as soon as F1 has it.
             name: "world.territory-regions", version: 2, choices: "measure=${measure.word()}&rule=${rule.word()}", title: "Territory by strategic region", needs_content: true
+            params: [land_param(), param_of("rule", ["controlled", "owned"], "Which territorial rule to count: controlled or owned")]
             key: "A parts table with one owner, the world (owner world): its whole is the world's territory, level 1 is each country by its holder slot (TAG#slot, #slot while unnamed, or ~unheld for land no country holds), and level 2 is each strategic region id (or ~region when unrecorded, or ~unread when reconciled from TerritoryTotals)"
             missing: "The hour is refused, naming why, while TerritoryRegionTotals is not complete. Zero-territory regions are omitted. A state share that is not an exact decimal is shown to six decimals as partial. An unrecorded region count is reconciled against TerritoryTotals when complete, or else kept as not recorded with the country total as a lower bound. A region absent from the recording's definitions or localisation is named partial with its reason; an unnamed holder slot keeps its territory with the reason it has no name"
-            columns: parts_columns(Column { key: "value", label: "States Controlled", kind: .Figure, unit: "States", decimals: 2, meaning: "States controlled, split across strategic regions by exact share of each state" })
+            columns: parts_columns(Column { key: "value", label: "States Controlled", kind: .Figure, unit: "States", decimals: 2, figure_decimals: .Some(facts.world.region_decimals(measure)), meaning: "States controlled, split across strategic regions by exact share of each state" })
         }
         .WorldTension => Descriptor {
             name: "world.tension", version: 3, choices: "", shape: .Series, title: "World tension and country contributions"
@@ -322,7 +341,7 @@ priv fn world_descriptor(dataset: Dataset) -> Descriptor {
 }
 
 /// The headings that the game's texts give: the missions and the statistics. Nothing for a column that keeps its label. `column`: counted as
-/// in the descriptor. An arm of `Dataset.column_label` (needs/settled-charts.md, F1 entries 13 and 17).
+/// in the descriptor.
 fn air_world_column_label(dataset: Dataset, column: u64) -> Option<str> needs { facts.kit.Content } {
     match dataset {
         .AirMissions => if column >= 2 { .Some(facts.air.mission_label(column - 2)) } else { .None }
@@ -330,7 +349,7 @@ fn air_world_column_label(dataset: Dataset, column: u64) -> Option<str> needs { 
         _ => .None
     }
 }
-/// What the part columns of an answer are called. An arm of `Campaign.part_names` (F1 entry 4).
+/// What the part columns of an answer are called.
 fn air_world_part_names(dataset: Dataset, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
     match dataset {
         .AirForceParts { .. } => facts.air.force_part_names(answer)
@@ -377,9 +396,10 @@ fn every_air_world() -> Vec<Dataset> {
     all
 }
 
-/// Aces belong to a country too, but not by their key, so a question for some countries' rows gets none of them: ask for all.
-fn air_world_country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
+fn air_world_country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let key = answer.keys[row]
     match dataset {
+        .AirAces => facts.air.ace_country(answer, row)
         .AirBombing { .. } => .Some((key.high >> 32).to_u32())
         .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLosses | .AirMissions | .AirStatistics | .AirSuperiority
             | .GameScores | .NavyClasses { .. } | .NavySize { .. } | .NuclearArsenal | .NuclearTypes | .Territory { .. } | .WorldTension => .Some(key.high.to_u32())
@@ -498,28 +518,30 @@ fn air_world_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.k
     }
 }
 
-/// Lines that no column holds. Until F1's `over_time` gets the lists of the question and may ask the game's files, and its drawings the finding
-/// and the entry (needs/settled-charts.md, F1 entry 1), three of them are short: the losses count for no filter and say that they are not
-/// ready, the weather has lines for regions that `facts.world.hidden_regions` would leave out, and the temperature, whose lines are
-/// `facts.world.Temperatures.draw`, has none.
-fn air_world_over_time(dataset: Dataset) -> OverTime {
+/// Lines that no column holds. The temperature has none yet: they are `facts.world.Temperatures.draw`, which wants to know the hidden regions,
+/// and `Dataset.put_found_lines` cannot ask the game's files for them.
+fn air_world_over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
     match dataset {
-        .AirForceParts { measure, owner } => .Drawn(.AirForce(Box.new(facts.air.ForceDrawing.of(measure, owner))))
+        .AirForceParts { measure, owner } => {
+            let drawing = facts.air.ForceDrawing.of(measure, owner)
+            // Only the key of a wing with several types lists them in an order.
+            if measure == .Wings { drawing.ordered(facts.air.air_orders()) }
+            .Drawn(.AirForce(Box.new(drawing)))
+        }
         .AirSuperiority => .Drawn(.AirSuperiority(Box.new(facts.air.SuperiorityDrawing.new())))
         .AirSuperioritySides => .Drawn(.AirSides(Box.new(facts.air.SidesDrawing.new())))
         .WorldTension => .Drawn(.Tension(Box.new(facts.world.TensionDrawing {})))
-        .AirLosses => .Drawn(.AirLosses(Box.new(facts.air.AirLossDrawing.of(facts.air.LossesWanted.every()))))
-        .Weather => .Drawn(.Weather(Box.new(facts.world.WeatherDrawing.conditions([]))))
-        .WeatherModifiers => .Drawn(.Weather(Box.new(facts.world.WeatherDrawing.modifiers([]))))
+        .AirLosses => .Drawn(.AirLosses(Box.new(facts.air.AirLossDrawing.of(facts.air.LossesWanted.of(lists)))))
+        .Weather => .Drawn(.Weather(Box.new(facts.world.WeatherDrawing.conditions(facts.world.hidden_regions()))))
+        .WeatherModifiers => .Drawn(.Weather(Box.new(facts.world.WeatherDrawing.modifiers(facts.world.hidden_regions()))))
         _ => .Never
     }
 }
 
-/// The answer at an hour, or nothing when the dataset was not made ready. `place`: where the entry stands. The desk is laid out for each
-/// question until the page keeps one beside its tables.
-fn air_world_answer(tables: facts.kit.Tables, found: [Found], entries: [Entry], place: u64, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
+/// The answer at an hour, or nothing when the dataset was not made ready. `place`: where the entry stands. The desk has the parts of
+/// `air_world_desk_parts`.
+fn air_world_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entries: [Entry], place: u64, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
     let at = ask.at
-    let desk = facts.shared.Desk.of(tables, ask.dataset.desk_parts(), at)
     let answer: facts.kit.Answer = match ask.dataset {
         .AirAces => {
             let .Aces(entry) = entries[place].brought else { return .None }
@@ -539,8 +561,7 @@ fn air_world_answer(tables: facts.kit.Tables, found: [Found], entries: [Entry], 
         .AirLosses => {
             let .AirLosses(entry) = entries[place].brought else { return .None }
             let .Some(own) = air_loss_holes_of(found, at.run) else { return .None }
-            // Until a question brings lists (needs/settled-charts.md, F1 entry 16) nobody can ask for some regions alone.
-            facts.air.air_losses(tables, desk, at, own, entry.view(), facts.air.LossesWanted.every())
+            facts.air.air_losses(tables, desk, at, own, entry.view(), facts.air.LossesWanted.of(ask.lists))
         }
         .WeatherTemperature => {
             let .Some(own) = temperatures_of(found, at.run) else { return .None }
@@ -579,8 +600,7 @@ priv fn country_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [
     for row in rows { facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) }
     names
 }
-fn air_world_names(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
-    let desk = facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at)
+fn air_world_names(dataset: Dataset, tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     match dataset {
         .AirAces => facts.air.ace_names(tables, desk, answer, rows)
         .AirBombing { .. } => facts.air.bombing_names(tables, desk, answer, rows)
@@ -603,38 +623,26 @@ fn air_world_names(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit
         _ => facts.kit.Names.of(0, 0)
     }
 }
-fn air_world_keys(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
+fn air_world_keys(dataset: Dataset, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
     match dataset {
         .AirAces => [facts.air.ace_key(answer.keys[row.to_u64()]) for row in rows]
-        .AirBombing { .. } => { let holding = facts.kit.Holding.at(tables); [facts.air.bombing_key(holding, answer, row.to_u64()) for row in rows] }
-        .AirMissions => { let holding = facts.kit.Holding.at(tables); [facts.air.mission_key(holding, answer.keys[row.to_u64()]) for row in rows] }
+        .AirBombing { .. } => [facts.air.bombing_key(desk.holding(), answer, row.to_u64()) for row in rows]
+        .AirMissions => [facts.air.mission_key(desk.holding(), answer.keys[row.to_u64()]) for row in rows]
         .AirStatistics => [facts.air.statistic_key(answer.keys[row.to_u64()]) for row in rows]
         .AirSuperiority => [facts.air.superiority_key(answer.keys[row.to_u64()]) for row in rows]
         .AirSuperioritySides => [facts.air.side_row_key(answer, row.to_u64()) for row in rows]
         .AirTheatreRegions => [facts.air.theatre_region_key(answer.keys[row.to_u64()]) for row in rows]
-        .TerritoryRegions { .. } | .TerritoryShare { .. } => { let holding = facts.kit.Holding.at(tables); [facts.world.territory_key(holding, answer.keys[row.to_u64()]) for row in rows] }
+        .TerritoryRegions { .. } | .TerritoryShare { .. } => [facts.world.territory_key(desk.holding(), answer.keys[row.to_u64()]) for row in rows]
         .Weather | .WeatherModifiers | .WeatherTemperature => [facts.world.weather_key(answer.keys[row.to_u64()]) for row in rows]
         .AirLossCauses | .AirLossRegions | .AirRegionWings | .AirStatisticChannels | .AirStrategicRegions | .AirTheatres | .WeatherModifierNames => [facts.air.number_key(answer.keys[row.to_u64()]) for row in rows]
         .GameScoreMultipliers => ["multipliers" for _ in rows]
-        .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .GameScores | .NavyClasses { .. } | .NuclearTypes => { let holding = facts.kit.Holding.at(tables); [facts.shared.country_key(holding, answer.keys[row.to_u64()].high.to_u32()) for row in rows] }
+        .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .GameScores | .NavyClasses { .. } | .NuclearTypes => [facts.shared.country_key(desk.holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
         _ => []
     }
 }
 
 /// What was found in a run, if it was asked for.
-fn aces_of(found: [Found], run: u32) -> Option<view facts.air.Aces> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].aces is .Some(own) { .Some(own) } else { .None }
-}
-fn bombing_of(found: [Found], run: u32) -> Option<view facts.air.Bombing> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].bombing is .Some(own) { .Some(own) } else { .None }
-}
-fn air_loss_holes_of(found: [Found], run: u32) -> Option<view facts.air.AirLossHoles> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].air_loss_holes is .Some(own) { .Some(own) } else { .None }
-}
-fn temperatures_of(found: [Found], run: u32) -> Option<view facts.world.Temperatures> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].temperatures is .Some(own) { .Some(own) } else { .None }
-}
+fn aces_of(found: [Found], run: u32) -> Option<view facts.air.Aces> { if place_of_run(found, run) is .Some(at) { lent(found[at].aces) } else { .None } }
+fn bombing_of(found: [Found], run: u32) -> Option<view facts.air.Bombing> { if place_of_run(found, run) is .Some(at) { lent(found[at].bombing) } else { .None } }
+fn air_loss_holes_of(found: [Found], run: u32) -> Option<view facts.air.AirLossHoles> { if place_of_run(found, run) is .Some(at) { lent(found[at].air_loss_holes) } else { .None } }
+fn temperatures_of(found: [Found], run: u32) -> Option<view facts.world.Temperatures> { if place_of_run(found, run) is .Some(at) { lent(found[at].temperatures) } else { .None } }

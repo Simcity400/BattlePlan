@@ -53,9 +53,8 @@ priv fn StrayLoss.counts_for(stray: StrayLoss, wanted: LossesWanted) -> bool { i
 @derive(Eq, record.rows.Value)
 pub struct AirLossHoles { pub read: Option<i32>, pub dark: Vec<facts.kit.DarkHours>, pub strays: Vec<StrayLoss>, pub texts: Vec<Vec<u8>> }
 priv fn AirLossHoles.nothing() -> AirLossHoles { AirLossHoles { read: .None, dark: [], strays: [], texts: [] } }
-/// The bytes that it takes.
-pub fn AirLossHoles.memory(found: AirLossHoles) -> u64 { found.dark.len() * 12 + found.strays.len() * 20 + bytes_of_texts(found.texts) }
 impl facts.sweep.Lasting for AirLossHoles {
+    fn memory(found: AirLossHoles) -> u64 { facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.strays) + facts.sweep.texts_bytes(found.texts) }
     fn name() -> str { "air-loss-holes" }
     fn version() -> u32 { 1 }
     fn is_sound(found: AirLossHoles, first: i32, through: i32) -> bool {
@@ -125,7 +124,7 @@ fn held_around(dark: [facts.kit.DarkHours], struck: [i32], hour: i32) -> record.
 /// next hour, as other datasets of the Rust app do.)
 fn joined_by_load(mut uncounted: facts.kit.Uncounted, over: facts.kit.Handover) -> bool {
     let .Some(seam) = over.seam else { return true }
-    if !over.whole { for hour in over.at.hour.saturating_add(1)..=seam.handed { uncounted.missed(hour) } }
+    if !over.whole { uncounted.missed(seam.last) }
     uncounted.joined(seam)
     for hour in seam.last.saturating_add(1)..seam.first { uncounted.gap(hour) }
     !over.whole || seam.missed()
@@ -310,6 +309,7 @@ priv fn causes_wanted(table: facts.kit.TableAt, rows: [u32], entry: AirLossEntry
 /// Whose counts are looked up for a slot and a number that come again and again, each pair once.
 struct OwnerWalk { numbers: CountryNumbers, known: Map<u64, Owner>, last: Option<(u64, Owner)>, lost: u32 }
 fn OwnerWalk.new(tables: facts.kit.Tables) -> OwnerWalk { OwnerWalk { numbers: CountryNumbers.at(tables), known: Map.new(), last: .None, lost: 0 } }
+priv fn OwnerWalk.nothing() -> OwnerWalk { OwnerWalk { numbers: CountryNumbers { by_number: [], by_slot: [] }, known: Map.new(), last: .None, lost: 0 } }
 fn OwnerWalk.owner(mut walk: OwnerWalk, tables: facts.kit.Tables, countries: [u32], slot: u32, country: u32) -> Owner {
     let pair = (slot.to_u64() << 32) | country.to_u64()
     if walk.last is .Some(last) && last.0 == pair { return last.1 }
@@ -325,7 +325,8 @@ fn OwnerWalk.owner(mut walk: OwnerWalk, tables: facts.kit.Tables, countries: [u3
 /// What the columns of the causes are called. Every one has the colour of its place.
 pub fn air_loss_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames {
     let labels: Vec<value.Value<value.Text>> = [value.text_or(.Some(if part.id is .Number(cause) { cause_label(cause.to_u32()) } else { "" }), value.Reason.of("The cause has no name")) for part in answer.parts]
-    facts.kit.PartNames { labels, paints: [.None for _ in answer.parts], arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
+    let paints: Vec<Option<facts.kit.PartPaint>> = [.Some(facts.kit.PartPaint.Series(air_loss_part_series(place))) for place in 0..answer.parts.len()]
+    facts.kit.PartNames { labels, paints, arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
 }
 /// Which of the app's colours the column of a cause has, by its place among the columns.
 pub fn air_loss_part_series(place: u64) -> u8 { (place % 10).to_u8() }
@@ -333,11 +334,13 @@ pub fn air_loss_part_series(place: u64) -> u8 { (place % 10).to_u8() }
 /// What a pair of a slot and a number has lost and shot down so far, and in which slot that is shown.
 @derive(Copy)
 priv struct PairSum { taken: game.number.Wide, dealt: game.number.Wide, taken_unknown: u32, dealt_unknown: u32, slot: Option<u32> }
-/// The lines of the same figures. They count on from the runs before: `draw` gets the finding and the entry of the run.
+/// The lines of the same figures. They count on from the runs before, so they need the finding and the entry of the run.
 /// In a frame: nothing, unless a step of the chart ends; then the rows that moved, in each hour in which some did.
 pub struct AirLossDrawing {
     wanted: LossesWanted
     countries: Vec<u32>
+    /// Whose counts are looked up, for as long as nobody comes or goes.
+    walk: OwnerWalk
     pairs: Map<u64, u32>
     sums: Vec<PairSum>
     /// By row of the table: what was added for it.
@@ -347,9 +350,7 @@ pub struct AirLossDrawing {
     lack_until: i32
     nobody: (bool, bool)
 }
-pub fn AirLossDrawing.of(move wanted: LossesWanted) -> AirLossDrawing { AirLossDrawing { wanted: move wanted, countries: [], pairs: Map.new(), sums: [], added: [], lack: .None, lack_until: std.i32.MIN, nobody: (false, false) } }
-/// The next hour in which it has to look although nothing moves: another hour is missing in the totals from then on.
-pub fn AirLossDrawing.wakes(drawing: AirLossDrawing) -> i32 { drawing.lack_until }
+pub fn AirLossDrawing.of(move wanted: LossesWanted) -> AirLossDrawing { AirLossDrawing { wanted: move wanted, countries: [], walk: OwnerWalk.nothing(), pairs: Map.new(), sums: [], added: [], lack: .None, lack_until: std.i32.MAX, nobody: (false, false) } }
 priv const NOTHING_ADDED: LossCount = LossCount { dealt: .Some(game.number.Wide.ZERO), taken: .Some(game.number.Wide.ZERO) }
 impl facts.sweep.Drawing for AirLossDrawing {
     fn looks_at(drawing: AirLossDrawing) -> Vec<facts.kit.Field> {
@@ -359,25 +360,32 @@ impl facts.sweep.Drawing for AirLossDrawing {
         for field in facts.kit.COUNTRY_READS { fields.push(field) }
         fields
     }
-    /// Without what the runs before had counted every sum would be too small. F1's trait brings the finding and the entry with this call
-    /// (needs/settled-charts.md, F1 entry 1); then it is one line that calls `draw`.
-    fn put_lines(mut drawing: AirLossDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
-        let _ = drawing.lack_until + past.hour
-        out.blind("air.losses was asked before the recording was made ready for it")
+    /// Without what the runs before had counted every sum would be too small.
+    fn put_lines(mut drawing: AirLossDrawing, found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let .Some(own) = facts.all.lent(found.air_loss_holes) else { out.blind(NOT_MADE_READY); return }
+        let .AirLosses(brought) = entry.brought else { out.blind(NOT_MADE_READY); return }
+        drawing.draw(own, brought.view(), mut past, mut out)
     }
+    /// Another hour is missing in the totals from then on.
+    fn wake(drawing: AirLossDrawing) -> i32 { drawing.lack_until }
 }
+priv const NOT_MADE_READY: str = "air.losses was asked before the recording was made ready for it"
 /// Puts in the lines of an hour of the run in which `found` was found and into which the line brought `entry`.
 pub fn AirLossDrawing.draw(mut drawing: AirLossDrawing, found: AirLossHoles, entry: AirLossEntry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
     let table: view facts.kit.TableAt = past.at(facts.kit.AIR_LOSS_TOTALS)
-    if air_losses_refused(past.tables) is .Some(why) { out.blind(if table.complete() { why.why } else { table.refusal().why }); return }
+    if air_losses_refused(past.tables) is .Some(why) {
+        // It is asked again when one of the tables stands otherwise.
+        drawing.lack_until = std.i32.MAX
+        out.blind(if table.complete() { why.why } else { table.refusal().why })
+        return
+    }
     let was_dark = out.lit()
     let rivals = [facts.kit.TAG_HOLDERS, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING]
     let anew = was_dark || past.whole || past.moves(facts.kit.AIR_LOSS_TOTALS).stood || rivals.any({ rival => past.moved(rival) || past.moves(rival).stood })
     if anew { drawing.begin(past.tables, entry) }
     let slots: Vec<u32> = []
     let rows = if anew { table.rows() } else { past.moves(facts.kit.AIR_LOSS_TOTALS).all() }
-    let walk = OwnerWalk.new(past.tables)
-    for row in rows { drawing.take(past.tables, table, row, mut walk, mut slots) }
+    for row in rows { drawing.take(past.tables, table, row, mut slots) }
     let nobody = drawing.nobody_has()
     let is_other = nobody != drawing.nobody
     drawing.nobody = nobody
@@ -396,22 +404,22 @@ pub fn AirLossDrawing.draw(mut drawing: AirLossDrawing, found: AirLossHoles, ent
 /// Begins with what the runs before had counted.
 priv fn AirLossDrawing.begin(mut drawing: AirLossDrawing, tables: facts.kit.Tables, entry: AirLossEntry) {
     drawing.countries = facts.kit.standing_slots(tables)
+    drawing.walk = OwnerWalk.new(tables)
     drawing.pairs = Map.new()
     drawing.sums = []
     drawing.added = []
-    let walk = OwnerWalk.new(tables)
     let keys = entry.before.keys()
     for at in 0..keys.len() {
         let key = keys[at]
         if !drawing.wanted.takes(key.area, key.cause) { continue }
-        let pair = drawing.pair_of(tables, key, mut walk)
+        let pair = drawing.pair_of(tables, key)
         drawing.sums[pair].change(NOTHING_ADDED, earlier(entry.before, at))
     }
 }
-priv fn AirLossDrawing.pair_of(mut drawing: AirLossDrawing, tables: facts.kit.Tables, key: AirLossKey, mut walk: OwnerWalk) -> u64 {
+priv fn AirLossDrawing.pair_of(mut drawing: AirLossDrawing, tables: facts.kit.Tables, key: AirLossKey) -> u64 {
     let pair = (key.slot.to_u64() << 32) | key.country.to_u64()
     if drawing.pairs.get_cloned(pair) is .Some(at) { return at.to_u64() }
-    let owner = walk.owner(tables, drawing.countries, key.slot, key.country)
+    let owner = drawing.walk.owner(tables, drawing.countries, key.slot, key.country)
     drawing.pairs.insert(pair, drawing.sums.len().to_u32())
     drawing.sums.push(PairSum { taken: game.number.Wide.ZERO, dealt: game.number.Wide.ZERO, taken_unknown: 0, dealt_unknown: 0, slot: owner.slot })
     drawing.sums.len() - 1
@@ -423,13 +431,13 @@ priv fn PairSum.change(mut sum: PairSum, before: LossCount, now: LossCount) {
     if now.taken is .Some(units) { sum.taken = sum.taken.wrapping_add(units) } else { sum.taken_unknown += 1 }
     if now.dealt is .Some(units) { sum.dealt = sum.dealt.wrapping_add(units) } else { sum.dealt_unknown += 1 }
 }
-priv fn AirLossDrawing.take(mut drawing: AirLossDrawing, tables: facts.kit.Tables, table: facts.kit.TableAt, row: u32, mut walk: OwnerWalk, mut slots: Vec<u32>) {
+priv fn AirLossDrawing.take(mut drawing: AirLossDrawing, tables: facts.kit.Tables, table: facts.kit.TableAt, row: u32, mut slots: Vec<u32>) {
     let key = loss_key(table.key(row))
     if !drawing.wanted.takes(key.area, key.cause) { return }
     while drawing.added.len() <= row.to_u64() { drawing.added.push(NOTHING_ADDED) }
     let now = if table.holds(row) { count_in(table, row) } else { NOTHING_ADDED }
     let before = drawing.added[row.to_u64()]
-    let pair = drawing.pair_of(tables, key, mut walk)
+    let pair = drawing.pair_of(tables, key)
     if before == now { return }
     drawing.added[row.to_u64()] = now
     drawing.sums[pair].change(before, now)

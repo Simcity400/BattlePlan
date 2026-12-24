@@ -60,9 +60,8 @@ pub struct FoundAce { pub hour: i32, pub ace: u64, pub what: AceSight, pub dated
 /// earlier run knew and that is not in it is gone.
 @derive(Eq, record.rows.Value)
 pub struct Aces { pub read: Option<i32>, pub sights: Vec<FoundAce>, pub texts: Vec<Vec<u8>> }
-/// The bytes that it takes.
-pub fn Aces.memory(found: Aces) -> u64 { found.sights.len() * 32 + bytes_of_texts(found.texts) }
 impl facts.sweep.Lasting for Aces {
+    fn memory(found: Aces) -> u64 { facts.sweep.list_bytes(found.sights) + facts.sweep.texts_bytes(found.texts) }
     fn name() -> str { "aces" }
     fn version() -> u32 { 1 }
     fn is_sound(found: Aces, first: i32, through: i32) -> bool {
@@ -246,8 +245,10 @@ priv fn AceState.see(mut state: AceState, sight: FoundAce, words: u32) {
 pub fn aces_reads() -> Vec<facts.kit.Field> { [OF_COUNTRY, IS_ALIVE, facts.kit.COUNTRY_READS[0]] }
 pub fn aces_name_reads() -> Vec<facts.kit.Field> { [OF_COUNTRY, IN_WING, IS_ALIVE, DEATH, GIVEN_NAME, SURNAME, CALLSIGN, PRESENTATION, WING_NAME, WING_VARIANT, facts.kit.COUNTRY_READS[0]] }
 pub fn aces_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_behind_countries(tables, facts.kit.AIR_ACES, "Aces are") }
-/// How many ids a row has: the ace, whether it lives, what its killer's country was called, and when it died.
-priv const ACE_IDS: u64 = 4
+/// How many ids a row has: the ace, whether it lives, what its killer's country was called, when it died, and the slot of its country.
+priv const ACE_IDS: u64 = 5
+/// The slot of the country that an ace flies for, or nothing where that is not known.
+pub fn ace_country(answer: facts.kit.Answer, row: u64) -> Option<u32> { if answer.ids[row * ACE_IDS + 4] is .Number(slot) { .Some(slot.to_u32()) } else { .None } }
 /// All aces that are listed at the hour, by number. `found`: of the run that the tables stand in.
 ///
 ///     let answer = facts.air.aces(tables, desk, at, found, entry)
@@ -266,7 +267,8 @@ pub fn aces(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.R
         let ace = table.key(row).low
         let country = (table.number(OF_COUNTRY, row) ?? 0).to_u32()
         let slot: Option<u32> = if country == 0 || !links.complete() { .None } else { facts.kit.slot_of(links, country) }
-        if !(slot is .Some(own) && has_slot(countries, own)) { unplaced += 1 }
+        if slot is .Some(own) && !has_slot(countries, own) { slot = .None }
+        if slot is .None { unplaced += 1 }
         let state: Option<AceState> = if states.places.get_cloned(ace) is .Some(place) { .Some(states.all[place.to_u64()]) } else { .None }
         let alive = lives(table, row)
         answer.keys.push(facts.kit.RowKey { high: 0, low: ace })
@@ -279,6 +281,7 @@ pub fn aces(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.R
         let killer: facts.kit.NameId = if !alive && state is .Some(known) && known.killer is .Some(place) { answer.word(entry.word(found, place)) } else { .Nothing }
         answer.ids.push(killer)
         answer.ids.push(if !alive && death is .Some(hour) { .Number(hour.to_u32().to_u64()) } else { .Nothing })
+        answer.ids.push(if slot is .Some(own) { .Number(own.to_u64()) } else { .Nothing })
     }
     answer.population.unplaced = unplaced
     if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(ACES_UNPLACED)) }
@@ -370,12 +373,12 @@ priv fn push_country(tables: facts.kit.Tables, desk: facts.shared.Desk, countrie
 priv fn is_sprite(name: str) -> Result<bool, str> needs { facts.kit.Content } { if facts.kit.Content.sprite(name)? is .Some(_) { .Ok(true) } else { .Ok(false) } }
 /// The picture that the game has for this very ace, else the one that it drew out of the pool of a culture, else the one that stands in.
 /// `pools`: how many pictures a pool has, or -1 for one that could not be looked through.
-priv fn portrait(table: facts.kit.TableAt, row: u32, tag: str, mut pools: Map<str, i64>) -> Option<facts.kit.Art> needs { facts.kit.Content } {
+priv fn portrait(table: facts.kit.TableAt, row: u32, tag: str, mut pools: Map<str, i64>) -> Option<value.Art> needs { facts.kit.Content } {
     let first = (try std.text.from_utf8_slice(table.bytes(GIVEN_NAME, row) ?? [])).ok()?
     let last = (try std.text.from_utf8_slice(table.bytes(SURNAME, row) ?? [])).ok()?
     let own = "GFX_${tag}_ace_${first}_$last"
     match is_sprite(own) {
-        .Ok(true) => return .Some(facts.kit.Art.sprite(own, tag))
+        .Ok(true) => return .Some(facts.shared.sprite(own, tag))
         .Ok(false) => ()
         .Err(_) => return .None
     }
@@ -391,12 +394,12 @@ priv fn portrait(table: facts.kit.TableAt, row: u32, tag: str, mut pools: Map<st
         if count < 0 { return .None }
         if count > 0 {
             let place = presentation.pool_index.to_i64() % count
-            return if place < 0 { .None } else { .Some(facts.kit.Art.sprite("$pool$place", tag)) }
+            return if place < 0 { .None } else { .Some(facts.shared.sprite("$pool$place", tag)) }
         }
     }
     let other = if inputs.cached is .Some(_) { inputs.cached } else { inputs.fallback }
     let name = (try std.text.from_utf8_slice(other?)).ok()?
-    if is_sprite(name) is .Ok(true) { .Some(facts.kit.Art.sprite(name, tag)) } else { .None }
+    if is_sprite(name) is .Ok(true) { .Some(facts.shared.sprite(name, tag)) } else { .None }
 }
 /// The pictures of a pool are numbered from 0 on, 256 at most.
 priv fn pool_size(pool: str) -> i64 needs { facts.kit.Content } {
@@ -430,7 +433,7 @@ priv fn push_aircraft(tables: facts.kit.Tables, desk: facts.shared.Desk, wing: u
     let (equipment, wings): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.WING_EQUIPMENT), tables.at(facts.kit.AIR_WINGS))
     let why: Option<str> = if wing == 0 { .None } else if !equipment.complete() { .Some(equipment.refusal().why) } else if !wings.complete() { .Some(wings.refusal().why) } else if wings.find(0, wing) is .None { .Some(NO_WING_ROW) } else { .None }
     let designs: Vec<value.Value<value.Text>> = []
-    let art: Option<facts.kit.Art> = .None
+    let art: Option<value.Art> = .None
     if why is .Some(reason) { designs.push(value.not_recorded(value.Reason.of(reason))) } else if wing != 0 {
         // A key is the wing times 2^32 and the place in its equipment.
         let first = record.file.Key { high: wing >> 32, low: wing << 32 }

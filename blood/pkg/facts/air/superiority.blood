@@ -85,7 +85,7 @@ pub struct SuperiorityDrawing { numbers: Map<u32, Vec<u32>> }
 pub fn SuperiorityDrawing.new() -> SuperiorityDrawing { SuperiorityDrawing { numbers: Map.new() } }
 impl facts.sweep.Drawing for SuperiorityDrawing {
     fn looks_at(_drawing: SuperiorityDrawing) -> Vec<facts.kit.Field> { superiority_reads() }
-    fn put_lines(mut drawing: SuperiorityDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: SuperiorityDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         if superiority_refused(past.tables) is .Some(why) { out.blind(why.why); return }
         let table: view facts.kit.TableAt = past.at(facts.kit.RAID_AIR_SCORES)
         let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)

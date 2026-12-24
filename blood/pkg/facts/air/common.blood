@@ -31,12 +31,6 @@ pub fn push_number(mut answer: facts.kit.Answer, column: u64, number: Option<i64
     if said == 0 { said = answer.say(.NotRecorded, value.Reason.of(missing)) }
     answer.push_said(column, 0, said)
 }
-/// The bytes that the texts of a finding take.
-fn bytes_of_texts(texts: [Vec<u8>]) -> u64 {
-    let bytes: u64 = 0
-    for text in texts { bytes += 24 + text.len() }
-    bytes
-}
 /// Says how many rows nobody could be given: in the words of the dataset, or else why some countries cannot be told.
 pub fn say_unplaced(mut answer: facts.kit.Answer, unplaced: u32, why: str, holding: facts.kit.Holding) {
     answer.population.unplaced = unplaced

@@ -28,9 +28,10 @@ pub struct Bombing {
     pub texts: Vec<Vec<u8>>
 }
 priv fn Bombing.nothing() -> Bombing { Bombing { damage: [], spelled: [], dark: [], unplaced: [], struck: [], texts: [] } }
-/// The bytes that it takes.
-pub fn Bombing.memory(found: Bombing) -> u64 { found.damage.len() * 40 + found.spelled.len() * 12 + (found.dark.len() + found.unplaced.len()) * 12 + found.struck.len() * 4 + bytes_of_texts(found.texts) }
 impl facts.sweep.Lasting for Bombing {
+    fn memory(found: Bombing) -> u64 {
+        facts.sweep.list_bytes(found.damage) + facts.sweep.list_bytes(found.spelled) + facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.unplaced) + facts.sweep.list_bytes(found.struck) + facts.sweep.texts_bytes(found.texts)
+    }
     fn name() -> str { "bombing" }
     fn version() -> u32 { 1 }
     fn is_sound(found: Bombing, first: i32, through: i32) -> bool {
@@ -458,8 +459,7 @@ pub fn bombing_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: 
             continue
         }
         names.texts[BOMBING_NAME].push(.Some(if answer.ids[at + 2] is .Nothing { building_name(answer, answer.ids[at + 1], number & 1 == 1) } else { struck_state_name(tables.at(facts.kit.STATES), number.to_u32()) }))
-        // The colour of a building is `bombing_series`, as soon as F1 lets a name have one of the app's own.
-        names.paints[0].push(.None)
+        names.paints[0].push(if bombing_series(answer, row.to_u64()) is .Some(series) { .Some(facts.kit.PartPaint.Series(series)) } else { .None })
         names.arts[0].push(.None)
     }
     names

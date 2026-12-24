@@ -253,6 +253,7 @@ pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings >
 pub fn Dataset.column_label(dataset: Dataset, column: u64) -> str needs { facts.kit.Content } {
     match dataset {
         .Factories => factories_column_label(dataset.descriptor().columns[column])
+        .AirMissions | .AirStatistics => air_world_column_label(dataset, column) ?? dataset.descriptor().columns[column].label.clone()
         _ => dataset.descriptor().columns[column].label.clone()
     }
 }
@@ -285,7 +286,7 @@ pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) 
         .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
-            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_country_of(dataset, key)
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_country_of(dataset, answer, row)
         .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
         .StatPanels => .None
     }
@@ -552,7 +553,6 @@ pub enum AnyDrawing {
 }
 /// Asked once a question, never beside other threads: a drawing gets here what it needs of the game's files. `lists`: those of the question.
 pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
-    let _ = lists.len()
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
@@ -561,7 +561,7 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
         .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
             | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
-            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_over_time(dataset)
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_over_time(dataset, lists)
         .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
         .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing.new())))
         .Countries | .Holders { .. } | .StatPanels => .Never

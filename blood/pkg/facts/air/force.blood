@@ -306,8 +306,8 @@ pub fn composed_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [
 /// What the columns of the types are called, with a colour by their place among the game's units.
 pub fn force_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
     let labels: Vec<value.Value<value.Text>> = [value.text_or(.Some(force_part_label(part.key[PART.len()..])), value.Reason.of(UNAVAILABLE)) for part in answer.parts]
-    // The colours are `force_part_series`, as soon as F1 lets a name have one of the app's own.
-    facts.kit.PartNames { labels, paints: [.None for _ in answer.parts], arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
+    let paints: Vec<Option<facts.kit.PartPaint>> = [.Some(facts.kit.PartPaint.Series(force_part_series(answer, place))) for place in 0..answer.parts.len()]
+    facts.kit.PartNames { labels, paints, arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
 }
 /// Which of the app's colours a type has.
 pub fn force_part_series(answer: facts.kit.Answer, place: u64) -> u8 needs { facts.kit.Content } {
@@ -335,8 +335,10 @@ pub struct ForceDrawing {
     keys: Map<u64, str>
     designs: Set<u64>
     tokens: Set<u64>
+    /// Which types each country had, so that the line of one that is gone ends.
+    lines: facts.shared.PartLines
 }
-pub fn ForceDrawing.of(measure: ForceMeasure, owner: ForceOwner) -> ForceDrawing { ForceDrawing { measure, owner, orders: Map.new(), keys: Map.new(), designs: Set.new(), tokens: Set.new() } }
+pub fn ForceDrawing.of(measure: ForceMeasure, owner: ForceOwner) -> ForceDrawing { ForceDrawing { measure, owner, orders: Map.new(), keys: Map.new(), designs: Set.new(), tokens: Set.new(), lines: facts.shared.PartLines.new() } }
 /// For wings: `air_orders()`, by whoever may ask the game's files.
 pub fn ForceDrawing.ordered(mut drawing: ForceDrawing, move orders: Map<str, u32>) { drawing.orders = move orders }
 /// The place of every type of aircraft that some unit of the game flies.
@@ -356,7 +358,7 @@ pub fn air_orders() -> Map<str, u32> needs { facts.kit.Content } {
 }
 impl facts.sweep.Drawing for ForceDrawing {
     fn looks_at(drawing: ForceDrawing) -> Vec<facts.kit.Field> { force_parts_reads(drawing.measure, drawing.owner) }
-    fn put_lines(mut drawing: ForceDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: ForceDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let totals: view facts.kit.TableAt = past.at(facts.kit.AIR_FORCE_TOTALS)
         if !totals.complete() { out.blind(totals.refusal().why); return }
         let was_dark = out.lit()
@@ -364,6 +366,7 @@ impl facts.sweep.Drawing for ForceDrawing {
             drawing.keys = Map.new()
             drawing.designs = Set.new()
             drawing.tokens = Set.new()
+            drawing.lines.start_over()
             out.start_over()
             for row in totals.rows() { drawing.put_country(past.tables, totals.key(row).low.to_u32(), mut out) }
             return
@@ -406,34 +409,43 @@ priv fn ForceDrawing.put_country(mut drawing: ForceDrawing, tables: facts.kit.Ta
     let totals: view facts.kit.TableAt = tables.at(facts.kit.AIR_FORCE_TOTALS)
     let .Some(row) = totals.find(0, slot.to_u64()) else {
         out.put(whole, .Absent)
-        facts.shared.put_parts(slot, .Ok([]), mut out)
+        drawing.lines.put(slot, .Ok([]), mut out)
         return
     }
     let total = totals.number(total_of(drawing.measure, drawing.owner), row)
     if drawing.measure == .Manpower {
-        out.put(whole, match manpower_of(tables, drawing.owner, slot) { .Ok(men) => .Value(men), .Err(why) => .Missing(out.why(why)) })
-        facts.shared.put_parts(slot, .Ok([]), mut out)
+        let men: facts.kit.Reading = match manpower_of(tables, drawing.owner, slot) { .Ok(count) => .Value(count), .Err(why) => .Missing(out.why(why)) }
+        out.put(whole, men)
+        drawing.lines.put(slot, .Ok([]), mut out)
         return
     }
     let split = not_split(tables, drawing.measure)
     let held: Vec<Held> = if split is .None { held_by(tables.at(parts_table(drawing.measure)), drawing.measure, drawing.owner, slot) } else { [] }
     if drawing.measure == .Worth {
+        // Also those of a country whose worth is not known: the price that it lacks may come later.
+        for one in held { if one.unit is .Some(design) { let _ = drawing.designs.insert(design) } }
         match worth_of(tables, total, held, split) {
-            .Err(why) => { out.put(whole, .Missing(out.why(why))); facts.shared.put_parts(slot, .Err(why), mut out) }
+            .Err(why) => {
+                let reason = out.why(why)
+                out.put(whole, .Missing(reason))
+                drawing.lines.put(slot, .Err(why), mut out)
+            }
             .Ok(worth) => {
-                let sum = sum_of(worth)
-                out.put(whole, if (try sum.to_i64()) is .Ok(units) { .Value(units) } else { .Missing(out.why(TOO_LARGE_WORTH)) })
+                let sum: facts.kit.Reading = if (try sum_of(worth).to_i64()) is .Ok(units) { .Value(units) } else { .Missing(out.why(TOO_LARGE_WORTH)) }
+                out.put(whole, sum)
                 let sums: std.BTreeMap<str, game.number.Wide> = std.BTreeMap.new()
                 for at in 0..held.len() { let key = drawing.key_of(tables, held[at].unit); let before = sums.remove(key) ?? game.number.Wide.ZERO; sums.insert(key, before.wrapping_add(worth[at])) }
                 let parts: Vec<(str, facts.kit.Figure)> = []
                 sums.for_each { key, units => parts.push((key.clone(), if (try units.to_i64()) is .Ok(small) { facts.kit.Figure.Known(small) } else { facts.kit.Figure.missing(TOO_LARGE_WORTH) })) }
-                facts.shared.put_parts(slot, .Ok(parts), mut out)
+                drawing.lines.put(slot, .Ok(parts), mut out)
             }
         }
         return
     }
-    out.put(whole, if total is .Some(units) { .Value(units) } else { .Missing(out.why(NO_TOTAL)) })
-    facts.shared.put_parts(slot, if split is .Some(why) { .Err(why) } else { drawing.counted(tables, total, held) }, mut out)
+    let count: facts.kit.Reading = if total is .Some(units) { .Value(units) } else { .Missing(out.why(NO_TOTAL)) }
+    out.put(whole, count)
+    let parts: Result<Vec<(str, facts.kit.Figure)>, str> = if split is .Some(why) { .Err(why) } else { drawing.counted(tables, total, held) }
+    drawing.lines.put(slot, parts, mut out)
 }
 /// How many each type has. One count that is not known leaves only its own type unknown.
 priv fn ForceDrawing.counted(mut drawing: ForceDrawing, tables: facts.kit.Tables, total: Option<i64>, held: [Held]) -> Result<Vec<(str, facts.kit.Figure)>, str> {

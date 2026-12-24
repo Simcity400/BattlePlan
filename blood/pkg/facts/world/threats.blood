@@ -28,12 +28,8 @@ pub struct ThreatChange { pub added: Option<i64>, pub until: Option<i32>, pub un
 @derive(Eq, record.rows.Value)
 pub struct Threats { pub log: facts.kit.LogRows, pub threats: Vec<FoundThreat>, pub changes: Vec<ThreatChange>, pub texts: Vec<Vec<u8>> }
 priv fn Threats.nothing() -> Threats { Threats { log: facts.kit.LogRows.nothing(), threats: [], changes: [], texts: [] } }
-/// The bytes that it takes.
-pub fn Threats.memory(found: Threats) -> u64 {
-    found.threats.len() * 56 + found.changes.len() * 32 + found.log.born.len() * 16 + found.log.chosen.len() * 24 + found.log.amended.len() * 12 + found.log.dark.len() * 12
-        + facts.air.bytes_of_texts(found.texts) + facts.air.bytes_of_texts(found.log.reasons)
-}
 impl facts.sweep.Lasting for Threats {
+    fn memory(found: Threats) -> u64 { facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.threats) + facts.sweep.list_bytes(found.changes) + facts.sweep.texts_bytes(found.texts) }
     fn name() -> str { "threats" }
     fn version() -> u32 { 1 }
     fn is_sound(found: Threats, first: i32, through: i32) -> bool {
