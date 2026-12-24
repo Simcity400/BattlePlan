@@ -61,7 +61,7 @@ impl Put for carmy::StrategicAction {
         }
     }
 }
-impl Put for carmy_leader::Selected { fn put(&self, out: &mut String) { self.leader.put(out); self.handle.put(out); self.block.put(out); self.training.put(out) } }
+impl Put for carmy_leader::Selected { fn put(&self, out: &mut String) { self.group_identity.put(out); self.leader.put(out); self.handle.put(out); self.block.put(out); self.training.put(out) } }
 macro_rules! fields { ($($of:ty { $($name:ident)* })*) => { $(impl Put for $of { fn put(&self, out: &mut String) { $(self.$name.put(out);)* } })* } }
 fields! {
     carmy::Row { id roster_owner logical_owner expeditionary_owner province template hit_points organisation orders_group reveal_skip theatre }

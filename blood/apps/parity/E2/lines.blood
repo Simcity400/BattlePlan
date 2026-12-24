@@ -98,6 +98,7 @@ impl E2Cells for engine.army.MovementBlock {
 impl E2Cells for engine.army.CommanderBlock { fn e2_cells(value: engine.army.CommanderBlock, mut out: str) { value.number().e2_cells(mut out) } }
 impl E2Cells for engine.army.ArmyLeaderSelected {
     fn e2_cells(value: engine.army.ArmyLeaderSelected, mut out: str) {
+        value.is_army.e2_cells(mut out)
         value.leader.e2_cells(mut out)
         value.handle.e2_cells(mut out)
         value.block.e2_cells(mut out)

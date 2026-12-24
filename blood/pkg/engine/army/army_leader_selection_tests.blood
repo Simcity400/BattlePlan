@@ -21,9 +21,9 @@ test "each division gets its army's commander, and what is remembered is not rea
             assert ArmyLeader.capture_selections(mut seeds) == SelectionCounts { groups: 1, leaders: 1 }
         }
         assert read.get() == 1
-        assert seeds[0].selected == .Some(ArmyLeaderSelected { leader: .Some(.Ok(GENERAL)), handle: .Some(reference(3, UnitLeader.REFERENCE_TYPE)), block: .Ok(ordinary), training: .Some(.Ok(1)) })
+        assert seeds[0].selected == .Some(ArmyLeaderSelected { is_army: true, leader: .Some(.Ok(GENERAL)), handle: .Some(reference(3, UnitLeader.REFERENCE_TYPE)), block: .Ok(ordinary), training: .Some(.Ok(1)) })
         assert seeds[2].selected == seeds[0].selected
-        assert seeds[1].selected == .Some(ArmyLeaderSelected { leader: .None, handle: .None, block: .Ok(.None), training: .None })
+        assert seeds[1].selected == .Some(ArmyLeaderSelected { is_army: false, leader: .None, handle: .None, block: .Ok(.None), training: .None })
     }
     // The army and the commander are gone: only what is remembered can answer.
     let empty = Scene.new(0x1000, 0x10)
