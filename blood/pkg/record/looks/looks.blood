@@ -31,6 +31,21 @@ pub const UNDECIDED: i64 = 4
 
 pub fn Look.table(look: Look) -> record.tables.Table { match look { .Colour => .LandCombats, .Crate | .Attrition => .DivisionStatus, .Countries => .NavalCombatDetails } }
 
+pub fn Look.kind(look: Look) -> record.file.ColumnKind { if look == .Countries { .Bytes } else { .Number } }
+
+pub fn Look.name(look: Look) -> str { match look { .Colour => "colour of the mark", .Crate => "supply crate", .Attrition => "attrition sign", .Countries => "countries that fight" } }
+
+/// No recorded table has as many columns.
+priv const FIRST_COLUMN: u64 = 60_000
+
+/// The look as a column of its table, for whoever holds it like the recorded ones. No recording has it.
+pub fn Look.column(look: Look) -> record.file.Column { record.file.Column { table: .Recorded(look.table().id()), field: .Value((FIRST_COLUMN + look.place()).to_u16()) } }
+
+pub fn Look.of(column: record.file.Column) -> Option<Look> {
+    for look in LOOKS { if look.column() == column { return .Some(look) } }
+    .None
+}
+
 fn Look.place(look: Look) -> u64 { match look { .Colour => 0, .Crate => 1, .Attrition => 2, .Countries => 3 } }
 
 /// The game's settings that the looks depend on, with five decimals but for the die. Whoever works looks out for a recording and whoever
