@@ -210,7 +210,7 @@ priv fn buffer_type(ty: bgpu_types.BufferBindingType, moves: bool, size: u64) ->
     .Buffer { ty, has_dynamic_offset: moves, min_binding_size: if size == 0 { .None } else { .Some(size) } }
 }
 
-priv fn Slot.is_known(slot: Slot) -> bool {
+fn Slot.is_known(slot: Slot) -> bool {
     slot.visibility & ~ShaderStage.KNOWN == 0 && match slot.reads {
         .Uniform { size, .. } | .Storage { size, .. } | .Written { size, .. } => size != WHOLE_SIZE
         .Texture { sample, dimension, .. } => sample != .BindingNotUsed && sample != .Undefined && dimension != .Undefined
