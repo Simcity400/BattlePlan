@@ -1,5 +1,3 @@
-//! What the Rust app's own code answers for unit C2. `compare.py` builds it against the libraries of the
-//! reference checkout and sets its answers beside those of `main.blood`, line by line.
 use content_reader_key_names::key_name_products::KeyNameProducts;
 use content_reader_layers::{self as layers, ResolvedLayers};
 use content_reader_parser::parser::{self, Item, Kind, Operator, Value};
@@ -41,7 +39,6 @@ fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).
 fn sha(bytes: &[u8]) -> String { hex(&Sha256::digest(bytes)[..8]) }
 fn lines(path: &Path) -> Vec<String> { fs::read_to_string(path).unwrap().lines().map(str::to_owned).collect() }
 fn one_line(text: &str) -> String { text.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r") }
-/// A long text by its start, its length and its hash.
 fn short(text: &str) -> String {
     let text = one_line(text);
     if text.len() <= 400 { return text; }
@@ -51,8 +48,6 @@ fn short(text: &str) -> String {
 }
 fn said<T>(answer: Result<T, String>, show: impl FnOnce(T) -> String) -> String { match answer { Ok(value) => show(value), Err(why) => format!("!{why}") } }
 fn option<T>(value: Option<T>, show: impl FnOnce(T) -> String) -> String { value.map_or("-".into(), show) }
-
-// --- inputs ---------------------------------------------------------------------------------------------------
 
 fn write_tables(tables: Tables, out: &Path) {
     let mut text = String::new();
@@ -118,7 +113,6 @@ fn stack(work: &Path, game: &str, name: &str) -> ResolvedLayers {
 }
 const STACKS: [&str; 2] = ["vanilla", "campaign"];
 
-/// Scripts put together from pieces of real ones, with things missing, doubled and out of place.
 fn made(texts: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let odd: [&[u8]; 40] = [b"{", b"}", b"=", b"<", b">", b"?=", b"\"", b"@x", b"@x = 5", b"@y = @x", b"@x = {", b"@z = }", b"#", b"!", b";", b"\xff", b"\xe9", b"rgb", b"hsv { 0.1 0.2 0.3 }", b"limit", b"else", b"else_if", b"if", b"NOT", b"\n", b"\\\"", b"-5", b"0x1f", b"yes", b"no", b"value", b"add", b"every_collection", b"named_collection", b"text", b"meta_effect", b"[a]", b"(", b"token_base = a", b"\0"];
@@ -205,8 +199,6 @@ fn inputs(work: &Path, game: &str, others: &[String]) {
     write_blocks(&words, &work.join("words.bin"));
 }
 
-// --- answers --------------------------------------------------------------------------------------------------
-
 fn push_items(out: &mut Vec<u8>, items: &[Item]) { for item in items { push_item(out, item); } }
 fn push_item(out: &mut Vec<u8>, item: &Item) {
     out.push(b'(');
@@ -246,7 +238,6 @@ fn conditions(text: &[u8], names: Option<&KeyNames>) -> Read {
     let mut shaper = trigger_grammar::Shaper::new(names);
     native::read(text, Mode::KeepMark, Top::File(trigger_grammar::Node::Trigger), names, &mut |node, field| shaper.shape(node, field))
 }
-/// Every other shape there is, by turns. In long texts what is no block is not read as one: every such field goes a level deeper.
 fn shapes(text: &[u8], names: Option<&KeyNames>, first: usize) -> Read {
     let mut turn = first;
     native::read(text, Mode::SkipMark, Top::Persistent(0_u8), names, &mut |_, field| {
@@ -316,7 +307,6 @@ fn made_texts(out: &mut String, work: &Path, names: &KeyNames) {
     }
 }
 
-/// What each effect and trigger of the game is to its readers, for every key that any of them has.
 fn registry(out: &mut String, work: &Path) {
     let tables = executable_tables::get();
     let registries = tables.registries.as_ref().unwrap();
@@ -390,7 +380,6 @@ fn show_modifiers(m: &Modifiers) -> String {
 fn show_bound(bound: &BoundLocalization) -> String {
     bound.nodes.iter().map(|node| format!("({} {})", show_formatted(&node.key), node.arguments.iter().map(|argument| format!("{}={}", hex(&argument.name), match &argument.value { BoundValue::Localization(text) => show_formatted(text), BoundValue::Node(at) => format!("#{at}") })).collect::<Vec<_>>().join(" "))).collect()
 }
-/// Every reader of single blocks, on every block there is.
 fn blocks(out: &mut String, items: &[Item], names: &KeyNames, failures: &mut modifiers::ScanFailures, depth: usize) {
     for item in items {
         let Some(inner) = item.value.items() else { continue };

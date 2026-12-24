@@ -1,7 +1,8 @@
 /// The mods that are installed here: those of the player's own folder and those of the Workshop.
 namespace content.layers
 
-/// An installed mod, usable or not. `workshop_item` is the item whose folder it lies in.
+/// An installed mod, usable or not. `workshop_item` is the item whose folder it lies in, `rests` what it rests on beside its descriptor and
+/// its files: the place that the descriptor names, or where it lies in the Workshop. It counts for whoever uses the mod.
 priv struct Candidate {
     item: content.layers.visual.InstalledMod
     request: str
@@ -10,9 +11,10 @@ priv struct Candidate {
     source: Option<LayerSource>
     replace_paths: Vec<Vec<u8>>
     workshop_item: Option<str>
+    rests: Seen
 }
 priv fn new_candidate(move id: str, move name: str, move request: str, move descriptor: str) -> Candidate {
-    Candidate { item: content.layers.visual.InstalledMod { id, name: name.clone(), recorded_id: name, source: "", problem: .None }, request, descriptor, document: .None, source: .None, replace_paths: [], workshop_item: .None }
+    Candidate { item: content.layers.visual.InstalledMod { id, name: name.clone(), recorded_id: name, source: "", problem: .None }, request, descriptor, document: .None, source: .None, replace_paths: [], workshop_item: .None, rests: Seen.new() }
 }
 priv fn unreadable(move id: str, name: str, move problem: str) -> Candidate {
     let candidate = new_candidate(id, name.clone(), "", "")
@@ -39,21 +41,22 @@ priv fn describe(mut candidate: Candidate, document: content.parser.Document) fa
     candidate.item.recorded_id = mod_id(document, candidate.request)?
     candidate.replace_paths = replaced_paths(document)?
 }
-priv fn local_source(document: content.parser.Document, user_dir: str, workshop: Option<str>) -> LayerSource needs { content.Files } fails { content.Failure } {
+priv fn local_source(document: content.parser.Document, user_dir: str, workshop: Option<str>, mut seen: Seen) -> LayerSource needs { content.Files } fails { content.Failure } {
     let remote = scalar(document, "remote_file_id")? ?? ""
     let folder = scalar(document, "path")?
     let archive = scalar(document, "archive")?
     if folder is .Some(text) && archive is .None {
-        return .Folder(source_path(user_dir, without_marks(text), true, workshop, remote, true) catch { content.Failure { why, .. } => fail content.Failure.invalid("its folder $text cannot be read: $why") })
+        return .Folder(source_path(user_dir, without_marks(text), true, workshop, remote, true, mut seen) catch { content.Failure { why, .. } => fail content.Failure.invalid("its folder $text cannot be read: $why") })
     }
     if archive is .Some(text) && folder is .None {
-        return .Archive(source_path(user_dir, text, true, workshop, remote, false) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $text cannot be read: $why") })
+        return .Archive(source_path(user_dir, text, true, workshop, remote, false, mut seen) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $text cannot be read: $why") })
     }
     fail content.Failure.invalid("its descriptor must declare exactly one of path or archive")
 }
-priv fn local_mod(user_dir: str, file: str, workshop: Option<str>) -> Candidate needs { content.Files } {
+priv fn local_mod(user_dir: str, file: str, workshop: Option<str>, mut seen: Seen) -> Candidate needs { content.Files } {
     let path = joined(joined(user_dir, "mod"), file)
     let candidate = new_candidate("mod/$file", file.clone(), "mod/$file", path.clone())
+    seen.file(path)
     let told = try fill_local(mut candidate, path, user_dir, workshop)
     if told is .Err(failure) { candidate.item.problem = .Some(failure.why.clone()) }
     candidate
@@ -62,21 +65,23 @@ priv fn fill_local(mut candidate: Candidate, path: str, user_dir: str, workshop:
     let document = read_document(path)?
     candidate.document = .Some(document.clone())
     describe(mut candidate, document)?
-    let source = local_source(document, user_dir, workshop)?
+    let source = local_source(document, user_dir, workshop, mut candidate.rests)?
     candidate.item.source = path_of(source)
     candidate.source = .Some(source)
 }
-priv fn workshop_mod(folder: str, item: str) -> Candidate needs { content.Files } {
+priv fn workshop_mod(folder: str, item: str, move rests: Seen, mut seen: Seen) -> Candidate needs { content.Files } {
     let candidate = new_candidate("workshop/$item", item.clone(), "mod/ugc_$item.mod", joined(folder, "descriptor.mod"))
     candidate.item.source = folder.clone()
     candidate.workshop_item = .Some(item.clone())
-    let told = try fill_workshop(mut candidate, folder, item)
+    candidate.rests = rests
+    let told = try fill_workshop(mut candidate, folder, item, mut seen)
     if told is .Err(failure) { candidate.item.problem = .Some(failure.why.clone()) }
     candidate
 }
-priv fn fill_workshop(mut candidate: Candidate, folder: str, item: str) needs { content.Files } fails { content.Failure } {
+priv fn fill_workshop(mut candidate: Candidate, folder: str, item: str, mut seen: Seen) needs { content.Files } fails { content.Failure } {
     let names = folded(folder, "descriptor.mod", false)?
     if names.len() > 0 { candidate.descriptor = names[0].clone() }
+    seen.file(candidate.descriptor)
     let document = read_document(candidate.descriptor)?
     candidate.document = .Some(document.clone())
     describe(mut candidate, document)?
@@ -86,7 +91,7 @@ priv fn fill_workshop(mut candidate: Candidate, folder: str, item: str) needs { 
     if scalar(document, "archive")? is .Some(archive) {
         let name = last_name(archive)
         if name == "" || (try normalize_text(name)) is .Err(_) { fail content.Failure.invalid("its archive $archive has no file name") }
-        source = .Archive(located(folder, name, false) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $archive cannot be read: $why") })
+        source = .Archive(located(folder, name, false, mut candidate.rests) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $archive cannot be read: $why") })
     }
     candidate.item.source = path_of(source)
     candidate.source = .Some(source)
@@ -104,15 +109,17 @@ priv fn entries_of(folder: str, mut problems: Vec<Candidate>) -> Vec<std.sys.Dir
     }
 }
 
-/// Every installed mod once: a mod that the player's folder and the Workshop both know is the player's.
-priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>) -> Vec<Candidate> needs { content.Files } fails { content.Failure } {
+/// Every installed mod once: a mod that the player's folder and the Workshop both know is the player's. Every descriptor is noted before
+/// it is read.
+priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>, mut seen: Seen) -> Vec<Candidate> needs { content.Files } fails { content.Failure } {
     let found: Vec<Candidate> = []
     let problems: Vec<Candidate> = []
     let root: Option<str> = if game_dir == "" { .None } else { workshop_root(game_dir) }
     if user_dir != "" {
+        seen.reach(joined(user_dir, "mod"), false)
         for entry in entries_of(joined(user_dir, "mod"), mut problems) {
             if stop is .Some(asked) && asked.requested() { fail cancelled() }
-            if entry.name.ends_with(".mod") && entry.kind is .File { found.push(local_mod(user_dir, entry.name, root)) }
+            if entry.name.ends_with(".mod") && entry.kind is .File { found.push(local_mod(user_dir, entry.name, root, mut seen)) }
         }
     }
     let sources: Set<str> = Set.new()
@@ -137,9 +144,10 @@ priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>) -> Vec<C
             if stop is .Some(asked) && asked.requested() { fail cancelled() }
             // A link is no folder of the Workshop's own.
             if !(entry.kind is .Dir) { continue }
-            let real = try canonical(joined(workshop, entry.name))
+            let rests = Seen.new()
+            let real = try rests.root(joined(workshop, entry.name))
             let candidate: Candidate = match real {
-                .Ok(path) => workshop_mod(path, entry.name)
+                .Ok(path) => workshop_mod(path, entry.name, rests, mut seen)
                 .Err(failure) => unreadable("workshop/${entry.name}", entry.name, "its Workshop folder cannot be read: ${failure.why}")
             }
             if candidate.source is .Some(source) && sources.contains(path_of(source)) || !ids.insert(candidate.item.id.clone()) { continue }
@@ -152,8 +160,20 @@ priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>) -> Vec<C
 }
 priv fn cancelled() -> content.Failure { content.Failure { cause: .Stopped, why: "Mod scan cancelled" } }
 
-/// The installed mod that a recording means by an id, and its descriptor. `claimed` are all ids of the recording.
-priv fn recorded_mod(candidates: Vec<Candidate>, id: str, claimed: Vec<str>) -> (LayerSource, Option<str>) fails { content.Refused } {
+/// The installed mods, and the folders that hold them as they were just before.
+priv struct Installed { mods: Vec<Candidate>, homes: Seen }
+priv fn installed_here(game_dir: str, user_dir: str, mut seen: Seen) -> Installed needs { content.Files } {
+    let homes = Seen.new()
+    if user_dir != "" { homes.names(user_dir, "mod") }
+    if game_dir != "" && library_of(game_dir) is .Some(library) { homes.names(library, WORKSHOP) }
+    let mods = discover(game_dir, user_dir, .None, mut seen) ?? []
+    Installed { mods, homes }
+}
+
+/// The installed mod that a recording means by an id, and its descriptor. `claimed` are all ids of the recording. One that isn't there may
+/// be installed later.
+priv fn recorded_mod(installed: Installed, id: str, claimed: Vec<str>, mut seen: Seen) -> (LayerSource, Option<str>) fails { content.Refused } {
+    let candidates: view Vec<Candidate> = installed.mods
     let matched: Vec<u64> = []
     let by_file: Vec<u64> = []
     for at in 0..candidates.len() {
@@ -165,8 +185,11 @@ priv fn recorded_mod(candidates: Vec<Candidate>, id: str, claimed: Vec<str>) -> 
         if same_mod_id(candidate.item.recorded_id, id) || candidate.workshop_item is .Some(item) && same_mod_id(item, id) { matched.push(at) }
     }
     if matched.len() == 0 {
-        if by_file.len() != 1 { fail content.Refused { why: "not installed" } }
-        return usable(candidates[by_file[0]])?
+        if by_file.len() != 1 {
+            seen.join(installed.homes)
+            fail content.Refused { why: "not installed" }
+        }
+        return usable(candidates[by_file[0]], mut seen)?
     }
     if matched.len() > 1 {
         let items: Vec<u64> = []
@@ -174,9 +197,10 @@ priv fn recorded_mod(candidates: Vec<Candidate>, id: str, claimed: Vec<str>) -> 
         if items.len() != 1 { fail content.Refused { why: "several installed descriptors have its id" } }
         matched = items
     }
-    usable(candidates[matched[0]])?
+    usable(candidates[matched[0]], mut seen)?
 }
-priv fn usable(candidate: Candidate) -> (LayerSource, Option<str>) fails { content.Refused } {
+priv fn usable(candidate: Candidate, mut seen: Seen) -> (LayerSource, Option<str>) fails { content.Refused } {
+    seen.join(candidate.rests)
     if candidate.item.problem is .Some(why) { fail content.Refused { why: why.clone() } }
     let .Some(source) = candidate.source else { fail content.Refused { why: "not installed" } }
     (source.clone(), if candidate.descriptor == "" { .None } else { .Some(candidate.descriptor.clone()) })
@@ -184,7 +208,8 @@ priv fn usable(candidate: Candidate) -> (LayerSource, Option<str>) fails { conte
 
 pub fn installed_mods(options: ResolveOptions, stop: Stop) -> Vec<content.layers.visual.InstalledMod> needs { content.Reading } fails { content.Failure } {
     let out: Vec<content.layers.visual.InstalledMod> = []
-    for candidate in discover(options.game_dir, options.user_dir, .Some(stop))? { out.push(candidate.item.clone()) }
+    let seen = Seen.new()
+    for candidate in discover(options.game_dir, options.user_dir, .Some(stop), mut seen)? { out.push(candidate.item.clone()) }
     out.sort_by { a, b => game.text.lower(a.name).cmp(game.text.lower(b.name)).then(a.id.cmp(b.id)) }
     out
 }

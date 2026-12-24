@@ -1,0 +1,15 @@
+/// The port's side of unit D3's comparison: writes what `glyph.hint` and `draw.shapes` make of fonts, texts and shapes, in the
+/// reference program's words.
+Package {
+    name: "parity_d3"
+    entry: "parity_d3.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "draw", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "game" }
+        Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+    ]
+}

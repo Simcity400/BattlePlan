@@ -14,8 +14,8 @@ priv fn find_member(inventory: Inventory, lower: [u8]) -> Option<u64> { inventor
 /// Top folders that are walked. What else a layer has is read only when somebody names it.
 priv const WALKED: [str; 7] = ["map", "common", "history", "events", "localisation", "interface", "gfx"]
 
-/// What a walk has come across: the files, and the folders with their names and their own files, by the places in `files`.
-priv struct Walked { files: Vec<Found>, folders: Vec<(str, [u8; 32], Vec<u64>)> }
+/// What a walk has come across: the files; the folders with their names and their own files, by the places in `files`; and the links.
+priv struct Walked { files: Vec<Found> = [], folders: Vec<(str, [u8; 32], Vec<u64>)> = [], links: Vec<(str, Link)> = [] }
 priv struct Found { path: str, below: Vec<u8>, link: bool, linked: bool }
 
 /// What a folder holds, by name.
@@ -34,16 +34,26 @@ priv fn leads_on(path: str) -> bool needs { content.Files } fails { content.Fail
 /// way counts: it lists a link to a file, it lists a junction as the folder it leads to, and it follows no symbolic link to a folder.
 priv fn walk(folder: str, below: [u8], shown: bool, mut out: Walked) needs { content.Files } fails { content.Failure } {
     let held: Vec<str> = []
-    if shown {
+    let linked = is_link(folder)
+    if shown || linked {
         let real = try canonical(folder)
-        match real { .Ok(real) => held.push(real.clone()), .Err(failure) => if failure.cause == .NotFound { return } else { fail failure.clone() } }
+        match real {
+            .Ok(real) => {
+                held.push(real.clone())
+                if linked { out.links.push((folder.clone(), folder_link(real, true))) }
+            }
+            .Err(failure) => if shown { if failure.cause == .NotFound { return } else { fail failure.clone() } }
+        }
     }
-    walk_below(folder, below, shown, is_link(folder), mut held, mut out)?
+    walk_below(folder, below, shown, linked, mut held, mut out)?
 }
 /// `held` are the folders that are being walked, by their true names, in a layer that is only shown.
 priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held: Vec<str>, mut out: Walked) needs { content.Files } fails { content.Failure } {
     let entries = entries_in(folder)?
     let own: Vec<u64> = []
+    // Before what lies in it, so that a walk that fails there has come across this one.
+    let place = out.folders.len()
+    out.folders.push((folder.clone(), names_digest(entries, []), []))
     for entry in entries {
         let path = joined(folder, entry.name)
         let name = below.to_vec()
@@ -66,6 +76,7 @@ priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held
                 if !shown { fail content.Failure.invalid("content layer contains a symbolic link: $path") }
                 if !leads_on(path)? {
                     if is_folder(path) { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
+                    if (try canonical(path)) is .Ok(real) { out.links.push((path.clone(), file_link(real))) }
                     out.files.push(Found { path, below: normalize_path(name)?, link: true, linked: true })
                     continue
                 }
@@ -73,7 +84,8 @@ priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held
                     if cause == .NotFound { continue }
                     fail content.Failure { cause, why }
                 } }
-                for one in held { if lies_in(one, real, true) { fail content.Failure.invalid("folder link $path leads back to $real, which the game lists only as deep as its own limits allow") } }
+                for one in held { if lies_below(one, real) { fail content.Failure.invalid("folder link $path leads back to $real, which the game lists only as deep as its own limits allow") } }
+                out.links.push((path.clone(), folder_link(real, true)))
                 held.push(real)
                 walk_below(path, name, shown, true, mut held, mut out)?
                 held.truncate(held.len() - 1)
@@ -81,7 +93,7 @@ priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held
             _ => ()
         }
     }
-    out.folders.push((folder.clone(), names_digest(entries), own))
+    out.folders[place].2 = own
 }
 
 /// The names in a folder that stand for the wanted one, the same letters first. A link counts as what it leads to. A name that
@@ -127,14 +139,15 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
     let stamp: Option<FileStamp> = .None
     match source {
         .Folder(root) => {
-            seen.names(root)
-            let found = Walked { files: [], folders: [] }
-            for wanted in WALKED {
-                for name in matching(root, wanted, true)? {
-                    let path = joined(root, name)
-                    if shown && is_link(path) && !leads_on(path)? { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
-                    walk(path, name, shown, mut found)?
-                }
+            seen.names(root, "")
+            let found = Walked {}
+            let walked = try walk_layer(root, shown, mut found)
+            for (path, link) in found.links { seen.link(path, link) }
+            if walked is .Err(failure) {
+                // Somebody may put it right: then a new mount has the layer.
+                seen.broken.push(root.clone())
+                for (folder, names, _) in found.folders { let _ = seen.note(folder, .Names(.Some(names))) }
+                fail failure.clone()
             }
             let read = std.tasks.par_map(found.files) { file => try own_stamp(file.path) }
             let stamps: Vec<FileStamp> = []
@@ -142,7 +155,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
             for (folder, names, own) in found.folders {
                 let of_files: Vec<FileStamp> = []
                 for at in own { of_files.push(stamps[at]) }
-                seen.note(folder, .Files(files_digest(names, of_files)))
+                let _ = seen.note(folder, .Files(.Some((names, stamps_digest(of_files)))))
             }
             for at in 0..stamps.len() {
                 let file: view Found = found.files[at]
@@ -151,7 +164,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
         }
         .Archive(path) => {
             let before = stamp_of(path)?
-            seen.note(path, .File(before))
+            let _ = seen.note(path, .File(.Some(before)))
             let opened = open_archive(path)?
             let read = try archive_contents(mut opened)
             close_archive(move opened)
@@ -181,6 +194,15 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
         if !at.contains(lower) { at.insert(lower, index) }
     }
     Inventory { members, at, archive, covers, stamp }
+}
+priv fn walk_layer(root: str, shown: bool, mut found: Walked) needs { content.Files } fails { content.Failure } {
+    for wanted in WALKED {
+        for name in matching(root, wanted, true)? {
+            let path = joined(root, name)
+            if shown && is_link(path) && !leads_on(path)? { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
+            walk(path, name, shown, mut found)?
+        }
+    }
 }
 /// Of the entry itself, also where it is a link.
 priv fn own_stamp(path: str) -> FileStamp needs { std.sys.Fs } fails { content.Failure } { stamp_from(std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }) }

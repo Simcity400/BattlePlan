@@ -329,6 +329,11 @@ fn step(session: &mut Session, parts: &[&str], root: &str, out: &mut String) -> 
             session.failed = layers::failed_reads();
             session.stack = Some(found.layers);
         }
+        "bare" => {
+            session.stack = None;
+            session.stack = Some(layers::playback(session.identity.as_ref().unwrap(), Err("no pack".into()), &layers::ResolveOptions { game_dir: parts[1].into(), user_dir: parts[2].into(), cache_dir: cache() })?.layers);
+            session.failed = layers::failed_reads();
+        }
         "settle" => {
             let mut found;
             let mut turns = 0;

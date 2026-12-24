@@ -36,6 +36,15 @@ pub fn hidden_by(lower: [u8], replaced: [u8]) -> bool {
     lower.len() > from && lower[replaced.len()] == '/' && std.bytes.starts_with(lower, replaced) && std.bytes.find_byte(lower, from, lower.len(), '/') == lower.len()
 }
 
+/// Whether the layer hides what layers below it have at the path, which is in small letters.
+priv fn replaces(layer: Layer, lower: [u8]) -> bool {
+    for folder in layer.replace_paths {
+        let from = folder.len() + 1
+        if lower.len() > from && lower[folder.len()] == '/' && content.parser.same_word(lower[..folder.len()], folder) && std.bytes.find_byte(lower, from, lower.len(), '/') == lower.len() { return true }
+    }
+    false
+}
+
 /// A path as a layer keeps it: `/` between its parts and nothing that leaves the layer.
 pub fn normalize_path(path: [u8]) -> Vec<u8> fails { content.Failure } {
     let out: Vec<u8> = Vec.with_capacity(path.len())
@@ -125,6 +134,8 @@ priv fn folder_of(path: str) -> str {
     let name = last_name(path)
     if name.len() == path.len() { "" } else { cut(path, 0, path.len() - name.len() - 1) }
 }
+/// Whether the path is the folder or lies in it, both as this system writes them.
+priv fn lies_below(path: str, folder: str) -> bool { path == folder || path.starts_with(joined(folder, "")) }
 /// A path as a person writes it: Windows' mark for long paths is no part of it.
 priv fn plain(path: str) -> str {
     if path.starts_with("\\\\?\\UNC\\") { return "\\\\${cut(path, 8, path.len())}" }
