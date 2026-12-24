@@ -448,7 +448,9 @@ fn full(card: &Card, seed: u64, frames: u64) {
                 things[at].rows[row].1 += 1;
             }
             build(&mut things[at], &text, &tokens);
-            panes(&mut things[5], &mut r);
+            if r.below(6) == 0 {
+                panes(&mut things[5], &mut r);
+            }
         }
         if frame == freed {
             match seed % 3 {
@@ -464,7 +466,7 @@ fn full(card: &Card, seed: u64, frames: u64) {
                 }
             }
         }
-        if frame > freed && here {
+        if frame > freed && here && r.below(6) == 0 {
             large(&mut things[0], &text, r.below(9) as usize, ink);
         }
         for thing in &mut things[usize::from(!here)..] {

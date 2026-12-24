@@ -25,12 +25,14 @@ RECORDING, GAME and USER are copies: `long8` and the stack `campaign` of the ref
 |---|---|
 | `card-reference FIRST COUNT FRAMES`, sessions below 1000 | up to nine sheets and more on five layers, every kind of mark, glass of both kinds with four blurs, letters of six alphabets, clips, rides, waves, nudges, fades, moves, raises, pictures that come, go, grow the pages or have no pixels, ramps, five patterns, ground images, other sizes, solid glass |
 | sessions from 1000 on | the same with one change at a time, so that little is drawn again |
-| each sixth session | drawn as an export is, whole; the others as the window is, with a box of somebody else's in the middle |
+| sessions from 2000 on | large letters fill all pages, so that the others are drawn as outlines until the large ones go; widgets start anew under their numbers; five blurs above one line; half of the sessions drawn as an export is |
+| each sixth of the other sessions | drawn as an export is, whole; the others as the window is, with a box of somebody else's in the middle |
 | the app | its eleven built-in pages, shown, scrolled, hovered and stepped by a day; one played for a second; two widgets expanded with their menu open; a jump over two years |
 | `card-reference vectors` | 20,000 lists of glass boxes with the regions that are copied for them, 20,000 blurs with their weights |
 
-- `parity_d2 --alone SEEDS` needs a card and no Rust: random pictures of sheets, lines and somebody else's fields, each against one drawn from nothing; sheets and pictures that are refused, in Rust's words; marks that come back; a frame in two sends; two windows over one store; a card that is gone.
+- `parity_d2 --alone SEEDS` needs a card and no Rust: random pictures of sheets, lines and somebody else's fields, each against one drawn from nothing; sheets and pictures that are refused, in Rust's words; marks that come back; another sheet under a known number; letters that wait for room; sixty grounds that a second window shows; five blurs above one line; a frame in two sends; two windows over one store; a card that is gone.
 - `--check` draws every picture a second time from nothing and compares it with the kept one. That needs no Rust.
 - `--agree` reads back what the card holds of every sheet, each 23rd picture.
-- Where the page of a picture has no glass of its own and the ground was never blurred, the Rust renderer shows black in the glass of its other layers. Ours blurs the ground then. Such pictures are counted apart; there were none on these tapes.
+- Where the page of a picture has no glass of its own and the ground was never blurred, the Rust renderer shows black in the glass of its other layers. Ours blurs the ground then. Such pictures are counted apart and fail, because nobody has agreed to the difference yet; there were none on these tapes. A picture without one to compare, and a tape without pictures, fail as well.
+- The sessions with full pages have no sliding text. It is read between two texels, and which colour step that rounds to depends on where on its page a mask lies: 640 lines drawn twice, with their masks in two places, differed in 1,726 pixels by one step. While no page is full both programs put every mask in the same place.
 - A picture is compared on one card and driver: the tape has to be written on the computer that plays it.

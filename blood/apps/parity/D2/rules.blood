@@ -138,6 +138,26 @@ fn full_letters(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut 
         store.update(card, mut ring, mut frame, little, mut sheet, text)?
         let is_quiet = !draw_sheets(mut card, mut ring, mut frame, mut store, mut picture, with, [little])?
         expect("letters without room get it in the turn in which ${["a sheet is removed", "a sheet is built without its letters", "another sheet takes a number"][way]}", is_full && is_right && is_right_after && is_quiet, mut wrong)
+        if way == 0 {
+            // Now the small ones fill nothing, and large ones that find no room are given up.
+            for _ in 0u64..2 {
+                let id = store.add(place)?
+                let sheet = draw.marks.Sheet.new()
+                put_letters(mut sheet, key(1), large, 0.0, 300.0)
+                sheet.settle(draw.marks.Fades.NONE)
+                store.update(card, mut ring, mut frame, id, mut sheet, text)?
+                let waiting = store.letters_waiting()
+                store.remove(id)
+                sheet = draw.marks.Sheet.new()
+                put_letters(mut sheet, key(1), text.shape(glyph.INTER, "x", letter_style(31.0), .None), 0.0, 20.0)
+                sheet.settle(draw.marks.Fades.NONE)
+                let next = store.add(place)?
+                store.update(card, mut ring, mut frame, next, mut sheet, text)?
+                store.remove(next)
+                expect("letters that nobody shows any more wait for nothing", waiting > 0 && store.letters_waiting() == 0, mut wrong)
+            }
+            let _ = frame.send(mut card, mut ring)?
+        }
         if !(is_full && is_right && is_right_after && is_quiet) { say("the pages were full: $is_full, right in that turn: $is_right, in the next: $is_right_after, then nothing to do: $is_quiet") }
     }
 }
