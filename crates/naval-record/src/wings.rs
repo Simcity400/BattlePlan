@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub type Raids = BTreeMap<u64, i32>;
+pub type Places = BTreeMap<(u64, bool), (i32, u32)>;
 
 const STATS: [&str; 9] = [
     "naval_strike_attack",
@@ -89,6 +90,10 @@ pub fn flown(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, notes: &mut
     let mut hangar = Hangar { start: held.hour, region: battle.region, homes, indices: indices(held), works: Works::of(held), built: BTreeMap::new() };
     for (joins, party) in parties {
         hangar.fly(battle.seen(held, joins), (joins, &party), battle.interceptions, &mut flown, notes);
+    }
+    for groups in flown.values_mut() {
+        let place = |group: &AirGroup| group.identity.and_then(|wing| battle.places.get(&(wing, !group.carrier)));
+        groups.sort_by_key(|group| place(group).map_or((true, Default::default()), |&place| (false, place)));
     }
     flown
 }

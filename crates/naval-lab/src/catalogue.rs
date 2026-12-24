@@ -494,7 +494,7 @@ impl Shelves<'_> {
     }
 
     fn aces(&self) -> Vec<Ace> {
-        let aces = self.content.aces.iter().filter(|(_, effect)| gathered(effect) != Factors::default());
+        let aces = self.content.aces.iter().map(|(name, ace)| (name, &ace.effect)).filter(|(_, effect)| gathered(effect) != Factors::default());
         let mut aces: Vec<Ace> = aces
             .map(|(name, effect)| Ace { item: self.wording.named(name, None, self.wording.modifiers(effect), None), fighter: gathered(effect)[Factor::AceSpeed] != 0 })
             .collect();

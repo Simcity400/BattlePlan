@@ -80,6 +80,7 @@ factors! {
     AceSpeed = "air_maximum_speed_factor";
     AceEffect = "ace_effectiveness_factor";
     AceBonuses = "air_ace_bonuses_factor";
+    AceChance = "air_ace_generation_chance_factor";
     CarrierNightTraffic = "carrier_night_traffic";
     CarrierCapacityPenalty = "carrier_capacity_penalty_reduction";
     CarrierAirAttack = "navy_carrier_air_attack_factor";

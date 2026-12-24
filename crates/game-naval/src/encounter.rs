@@ -1,3 +1,4 @@
+use crate::battle::dark;
 use crate::dice::Dice;
 use crate::factors::{Factor, Factors};
 use crate::retreat::Risk;
@@ -8,6 +9,7 @@ use crate::standing::{self, Might};
 use crate::targeting::Role;
 use crate::{Weapon, gunnery, ratio, rounded, scaled};
 use game_base::fixed5::SCALE;
+use std::sync::Arc;
 
 pub(crate) const FULLY_SPOTTED: i64 = 100 * SCALE;
 const NIGHT_FROM: i64 = 80_000;
@@ -170,10 +172,10 @@ pub struct Side<'a> {
     pub rivalries: &'a Rivalries,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Region {
     pub weather_detection: i64,
-    pub darkness: [i64; 24],
+    pub darkness: Arc<[i64]>,
     pub start_hour: u8,
 }
 
@@ -849,8 +851,7 @@ impl Hunt<'_> {
     }
 
     fn night(&self, hour: i32) -> usize {
-        let hour = (i32::from(self.region.start_hour) + hour).rem_euclid(24);
-        usize::from(self.region.darkness[usize::try_from(hour).unwrap_or(0)] > NIGHT_FROM)
+        usize::from(dark(&self.region.darkness, i32::from(self.region.start_hour) + hour) > NIGHT_FROM)
     }
 
     fn chases(&self, rules: &Rules) -> Vec<Chase> {

@@ -764,7 +764,7 @@ impl Prepared {
     fn spotting(&self, side: usize) -> Vec<(String, f64)> {
         let rules = &self.assembled.rules;
         let hunt = self.assembled.operation.hunt(0);
-        let (own, enemy) = (&hunt.sides[side], &hunt.sides[1 - side]);
+        let (own, enemy, region) = (&hunt.sides[side], &hunt.sides[1 - side], &hunt.region);
         let prey = || enemy.forces.iter().filter(|force| force.at_sea()).map(Prey::TaskForce);
         let raided = || enemy.convoys.iter().map(Prey::Convoys);
         let best = own
@@ -777,7 +777,7 @@ impl Prepared {
                     Mission::ConvoyRaiding => raided().collect(),
                     _ => Vec::new(),
                 };
-                targets.into_iter().map(move |target| encounter::spotting(rules, &hunt.region, own, force, target, 0))
+                targets.into_iter().map(move |target| encounter::spotting(rules, region, own, force, target, 0))
             })
             .max_by_key(|found| found.hourly.total);
         let Some(found) = best else { return Vec::new() };

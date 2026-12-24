@@ -304,6 +304,7 @@ fn ship(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (at, held): (usize,
     };
     share(m, "Strength", held.strength, |group, to| group.strength = to);
     share(m, "Organisation", held.organisation, |group, to| group.organisation = to);
+    share(m, "Crew", held.crew, |group, to| group.crew = to);
     share(m, "Crew Experience", held.experience, |group, to| group.experience = to);
     m.labelled_part("Pride Of The Fleet", |m| {
         if let Some(to) = m.switch(id.with("pride"), held.pride, "Pride Of The Fleet", Availability::Open).to {
@@ -375,7 +376,7 @@ fn add(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, id: Id) {
                 Some(group) => group.count += 1,
                 None => {
                     let experience = force.ships.first().map_or(naval_setup::setup::TRAINED, |group| group.experience);
-                    force.ships.push(Group { design, count: 1, strength: SCALE, organisation: SCALE, experience, names: Vec::new(), damage: Default::default(), pride: false, medals: Default::default(), harm: None });
+                    force.ships.push(Group { design, count: 1, strength: SCALE, organisation: SCALE, crew: SCALE, experience, names: Vec::new(), damage: Default::default(), pride: false, medals: Default::default(), harm: None });
                 }
             });
         }

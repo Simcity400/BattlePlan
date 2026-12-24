@@ -14,6 +14,7 @@ use crate::targeting::{self, Activity, Aim, Candidate, Caution, Line, Present, R
 use crate::{Weapon, ratio, rounded, scaled};
 use game_base::fixed5::SCALE;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 pub(crate) const LONGEST_BATTLE: i32 = 24 * 60;
 
@@ -38,7 +39,7 @@ pub struct Force {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub sides: [Force; 2],
-    pub darkness: [i64; 24],
+    pub darkness: Arc<[i64]>,
     pub start_hour: u8,
     pub night: Factors,
     pub screening_bonus: Factors,
@@ -46,6 +47,10 @@ pub struct Plan {
     pub weather_changes: Vec<(i32, Factors)>,
     pub first_strike: Option<i32>,
     pub crews: Crews,
+}
+
+pub(crate) fn dark(hours: &[i64], hour: i32) -> i64 {
+    i32::try_from(hours.len()).ok().and_then(|day| hours.get(usize::try_from(hour.rem_euclid(day)).ok()?)).copied().unwrap_or_default()
 }
 
 impl Plan {
@@ -547,7 +552,7 @@ impl<'a> Battle<'a> {
     }
 
     pub fn darkness(&self) -> i64 {
-        self.plan.darkness[usize::from(self.clock())]
+        dark(&self.plan.darkness, self.start + self.hours)
     }
 
     pub fn balance(&self) -> i64 {
@@ -1002,7 +1007,7 @@ impl<'a> Battle<'a> {
         let defence = Defence {
             role: victim.role,
             profile: victim.profile(self.rules, &held.stats, held.own()),
-            armour: scaled(victim.armour(&held.stats, &held.now, &scene), self.against(foe, target, at).armour(victim.role)),
+            armour: scaled(victim.armour(&held.stats, held.own(), &scene), self.against(foe, target, at).armour(victim.role)),
             damage_resistance: self.value(foe, target, Factor::Defence),
             critical_vulnerability: self.value(foe, target, Factor::CriticalReceived),
             torpedo_critical_vulnerability: self.value(foe, target, Factor::TorpedoCriticalReceived) + held.stats.torpedo_critical,
