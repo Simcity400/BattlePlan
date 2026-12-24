@@ -245,13 +245,13 @@ priv fn uneven(mut out: str, encoded: [u8]) fails { exe.Invalid } {
         }
         let read = whole.clone()
         read.keywords = exe.Part.of(exe.keywords.KeywordTables.recorded(move names, keywords.modifier_names.clone(), .Some(whole.identity)))
-        let encoded = read.encode()
-        let again = exe.tables.Tables.from_recorded(encoded)?
+        let bytes = read.encode()
+        let again = exe.tables.Tables.from_recorded(bytes)?
         if (try again.keywords.get_view()) is .Ok(table) {
             for word in words { out.push("${game.text.quoted(word)} ${maybe_keyword(table.static_keyword(word))}\n") }
         }
         out.push("number $id three times: ")
-        reread(mut out, encoded, 97)
+        reread(mut out, bytes, 97)
     }
     let .Ok(commands) = try whole.commands.get_view() else { return }
     let left: u64 = 3
@@ -311,7 +311,7 @@ pub fn pin(file: [u8]) -> str needs { std.tasks.Tasks } fails { exe.Invalid } {
 }
 
 /// What is read of a folder in which something is missing or damaged.
-priv fn files(folder: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn files(folder: str) -> str needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } {
     let out = "${std.path.file_name(folder) ?? ""}\n"
     let paths = exe.tables.files_of(folder)
     for path in paths { out.push("  ${path[folder.len() + 1..]}\n") }
