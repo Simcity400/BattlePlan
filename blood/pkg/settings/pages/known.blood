@@ -17,11 +17,14 @@ pub struct Known {
     priv country: Names
     priv follow: Names
 }
-fn Catalogue.know(catalogue: Catalogue, placement: Placement) -> Known {
+/// What a page says about a widget on it.
+pub fn Catalogue.know(catalogue: Catalogue, placement: Placement) -> Known {
+    let options = catalogue.resolved(placement)
+    let (country, follow) = (catalogue.country_names(placement), catalogue.follow_names(placement, options))
+    name_countries(mut options, country, follow, .Player, .None)
     Known {
         placement: placement.clone(), is_map: catalogue.entry(placement.view) is .Some(entry) && entry.is_map, least_rows: catalogue.least_rows(placement.view), title: catalogue.title(placement),
-        named_title: catalogue.named_title(placement), unavailable: catalogue.unavailable(placement), follows_header: catalogue.follows_header(placement),
-        options: catalogue.effective_options(placement, .Player, .None), country: catalogue.country_names(placement), follow: catalogue.follow_names(placement, catalogue.resolved(placement)),
+        named_title: catalogue.named_title(placement), unavailable: catalogue.unavailable(placement), follows_header: follows_header(country, follow), options: move options, country: move country, follow: move follow,
     }
 }
 fn Known.is_of(known: Known, placement: Placement) -> bool { known.placement.id == placement.id && known.placement.is_set_like(placement) }

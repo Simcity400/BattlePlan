@@ -62,6 +62,19 @@ fn pages(catalogue: &Catalogue, size: &str) -> Option<String> {
     Some(crate::documents::written(&document))
 }
 
+pub fn first_version(catalogue: &Catalogue) -> String {
+    let mut document = serde_json::to_value(catalogue.document()).unwrap();
+    let pages = document["pages"].as_array_mut().unwrap().iter_mut();
+    let layouts = pages.flat_map(|page| page["layouts"].as_array_mut().unwrap());
+    for widget in layouts.flat_map(|layout| layout["placements"].as_array_mut().unwrap()) {
+        for (key, least) in [("x", 0), ("w", 1)] {
+            let share: Share = serde_json::from_value(widget["cell"][key].clone()).unwrap();
+            widget["cell"][key] = json!((share.numerator() * 12 / share.denominator()).max(least));
+        }
+    }
+    serde_json::to_string_pretty(&json!({ "version": 1, "document": document })).unwrap()
+}
+
 pub fn script(catalogue: &Catalogue, size: &str) -> String {
     let none = json!({ "game": null, "user": null, "recordings": null });
     let start = json!({ "settings": crate::documents::written(&Settings::default()), "pages": pages(catalogue, size), "notes": null, "updates_off": null, "content_ready": false, "launch": null, "session": none, "set_aside": none, "grid": { "row": 24.0, "gap": 12.0, "least": 260.0 }, "channel": null });
@@ -75,9 +88,6 @@ pub fn script(catalogue: &Catalogue, size: &str) -> String {
     let mut events = vec![json!({ "Go": "Analytics" }), json!({ "Width": 1920 }), json!({ "Room": [1920, 1080] })];
     for at in 0..if size == "large" { 3 } else { 1 } {
         events.extend([json!({ "Load": path(at) }), json!({ "Campaign": [at, { "Opened": { "token": 1, "recording": recording(at) } }] })]);
-    }
-    if size == "large" {
-        events.push(json!({ "Show": 0 }));
     }
     events.extend([
         json!({ "Header": [0, { "Pick": { "tag": "GER", "slot": 1 } }] }), json!({ "Header": [0, { "Resolved": { "token": 1, "holder": "GER" } }] }), json!({ "Playback": { "ScrubBegin": 99.0 } }),
@@ -183,6 +193,8 @@ pub fn tell(folder: &std::path::Path, size: &str) {
     measure("open: start the app", 2, |_| black_box(crate::answers::start(&file, &catalogue)).1.len() as u64);
     let saved = file.pages.clone().unwrap_or_else(|| crate::documents::written(&catalogue.document()));
     measure("open: read the pages", 3, |_| u64::from(matches!(black_box(crate::documents::restored::<PagesDocument>(saved.as_bytes())), app_state::notice::Restored::Read(_))));
+    let older = std::fs::read_to_string(folder.join("cost-old.txt")).unwrap();
+    measure("open: read pages of the first version", 3, |_| u64::from(matches!(black_box(crate::documents::restored::<PagesDocument>(older.as_bytes())), app_state::notice::Restored::Read(_))));
     let app_state::notice::Restored::Read(pages) = crate::documents::restored::<PagesDocument>(saved.as_bytes()) else { panic!("{size}") };
     measure("save: write the pages", 3, |_| black_box(crate::documents::written(&pages)).len() as u64);
     let settings = Settings::default();

@@ -244,17 +244,18 @@ priv fn is_ranked(entry: ViewEntry, placement: Placement) -> bool {
     let group = placement.countries.group()
     group.is_none() || group is .Some(.Top(_))
 }
-pub fn Catalogue.follows_header(catalogue: Catalogue, placement: Placement) -> bool {
-    // Every country and the one in the header both change with it.
-    let names = catalogue.country_names(placement)
-    names is .Header || (names is .Own(bound) && bound is .Every) || catalogue.follow_names(placement, catalogue.resolved(placement)) is .Header
+/// Every country and the one in the header both change with it.
+fn follows_header(country: Names, follow: Names) -> bool { country is .Header || (country is .Own(bound) && bound is .Every) || follow is .Header }
+/// Names the two countries among the options.
+fn name_countries(mut options: std.BTreeMap<str, settings.widgets.OptionValue>, country: Names, follow: Names, header: settings.campaigns.Followed, player: Option<str>) {
+    if country.value(header, player) is .Some(value) { options.insert(COUNTRY_OPTION.clone(), value) }
+    if follow.value(header, player) is .Some(value) { options.insert(FOLLOW_OPTION.clone(), value) }
 }
 /// The options as a dataset gets them: every country named.
 pub fn Catalogue.effective_options(catalogue: Catalogue, placement: Placement, header: settings.campaigns.Followed, player: Option<str>) -> std.BTreeMap<str, settings.widgets.OptionValue> {
     let options = catalogue.resolved(placement)
-    let follow = catalogue.follow_names(placement, options).value(header, player)
-    if catalogue.country_names(placement).value(header, player) is .Some(value) { options.insert(COUNTRY_OPTION.clone(), value) }
-    if follow is .Some(value) { options.insert(FOLLOW_OPTION.clone(), value) }
+    let follow = catalogue.follow_names(placement, options)
+    name_countries(mut options, catalogue.country_names(placement), follow, header, player)
     options
 }
 
@@ -409,8 +410,11 @@ priv fn root_name(placement: Placement) -> Option<str> {
     let names = ["${step[widget.core.NAME_MARK.len()..]}" for step in placement.root if step.starts_with(widget.core.NAME_MARK)]
     if names.is_empty() { .None } else { .Some(std.text.join(names, widget.core.PATH_STEP)) }
 }
-fn Catalogue.built_in_label(catalogue: Catalogue, page: PageId) -> str { if catalogue.default_page(page) is .Some(at) { catalogue.pages[at].label.clone() } else { NEW_PAGE } }
-pub fn Catalogue.page_label(catalogue: Catalogue, page: Page) -> str { page.label.clone() ?? catalogue.built_in_label(page.id) }
+fn Catalogue.built_in_label(catalogue: Catalogue, page: PageId) -> view str from { catalogue } {
+    let .Some(at) = catalogue.default_page(page) else { return "New Page" }
+    catalogue.pages[at].label
+}
+pub fn Catalogue.page_label(catalogue: Catalogue, page: Page) -> view str from { catalogue, page } { if page.label is .Some(label) { label } else { catalogue.built_in_label(page.id) } }
 /// A label of the user's own, if it is one.
 fn Catalogue.own_label(catalogue: Catalogue, page: PageId, label: str) -> Option<str> {
     let own = game.text.trim(label).to_owned()

@@ -64,26 +64,67 @@ pub fn not_kept_aside(value: std.json.Value) -> Option<str> {
 
 /// Puts a value under a key, and gives back what was there. What is no object becomes one.
 pub fn put(mut into: std.json.Value, key: str, move value: std.json.Value) -> Option<std.json.Value> {
-    let members: Vec<(str, std.json.Value)> = []
-    let before: Option<std.json.Value> = .None
-    if std.mem.replace(mut into, .Null) is .Object { keys, values } {
-        for i in 0..keys.len() {
-            if keys[i] == key { before = .Some(values[i].clone()) } else { members.push((keys[i].clone(), values[i].clone())) }
+    match move std.mem.replace(mut into, .Null) {
+        .Object { keys, values } => {
+            let before: Option<std.json.Value> = .None
+            if place_of(keys.view_of(), key) is .Some(at) { before = .Some(std.mem.replace(mut values[at], move value)) } else {
+                keys.push(key.clone())
+                values.push(move value)
+                let at = keys.len() - 1
+                while at > 0 && key < keys[at - 1] {
+                    keys.swap(at, at - 1)
+                    values.swap(at, at - 1)
+                    at -= 1
+                }
+            }
+            into = .Object { keys: move keys, values: move values }
+            before
+        }
+        _ => {
+            into = object([(key.clone(), move value)])
+            .None
         }
     }
-    members.push((key.clone(), move value))
-    into = object(move members)
-    before
 }
 pub fn remove(mut from: std.json.Value, key: str) -> Option<std.json.Value> {
     if from.get_view(key).is_none() { return .None }
-    let members: Vec<(str, std.json.Value)> = []
-    let before: Option<std.json.Value> = .None
-    if std.mem.replace(mut from, .Null) is .Object { keys, values } {
-        for i in 0..keys.len() {
-            if keys[i] == key { before = .Some(values[i].clone()) } else { members.push((keys[i].clone(), values[i].clone())) }
+    match move std.mem.replace(mut from, .Null) {
+        .Object { keys, values } => {
+            for at in (place_of(keys.view_of(), key) ?? 0) + 1..keys.len() {
+                keys.swap(at - 1, at)
+                values.swap(at - 1, at)
+            }
+            let _ = keys.pop()
+            let before = values.pop()
+            from = .Object { keys: move keys, values: move values }
+            .Some(move before)
         }
+        _ => .None
     }
-    from = object(move members)
-    before
+}
+priv fn place_of(keys: [str], key: str) -> Option<u64> {
+    for at in 0..keys.len() { if keys[at] == key { return .Some(at) } }
+    .None
+}
+/// Changes what stands under a key, where it stands. Nothing happens when there is no such key.
+pub fn change_at(mut value: std.json.Value, key: str, change: (mut std.json.Value) -> ()) {
+    if value.get_view(key).is_none() { return }
+    match move std.mem.replace(mut value, .Null) {
+        .Object { keys, values } => {
+            if place_of(keys.view_of(), key) is .Some(at) { change(mut values[at]) }
+            value = .Object { keys: move keys, values: move values }
+        }
+        _ => {}
+    }
+}
+/// Changes every item of a list, where it stands. Nothing happens to what is no list.
+pub fn change_each(mut value: std.json.Value, change: (mut std.json.Value) -> ()) {
+    if !value.is_array() { return }
+    match move std.mem.replace(mut value, .Null) {
+        .List { items } => {
+            for at in 0..items.len() { change(mut items[at]) }
+            value = .List { items: move items }
+        }
+        _ => {}
+    }
 }

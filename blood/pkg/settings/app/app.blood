@@ -103,10 +103,11 @@ pub struct App {
 
 pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     let notices: Vec<settings.machine.Notice> = []
-    let own = settings.machine.restore<settings.choices.Settings>(start.settings, mut notices) ?? settings.choices.Settings.new()
+    let own = settings.machine.restore<settings.choices.Settings>(move start.settings, mut notices) ?? settings.choices.Settings.new()
     if start.channel is .Some(channel) { own.channel = channel }
-    let catalogue = settings.pages.Catalogue { widgets: own.widgets, ..start.catalogue }
-    let pages = settings.pages.Pages.new(catalogue, settings.machine.restore<settings.pages.PagesDocument>(start.pages, mut notices))
+    let catalogue = move start.catalogue
+    catalogue.widgets = own.widgets
+    let pages = settings.pages.Pages.new(move catalogue, settings.machine.restore<settings.pages.PagesDocument>(move start.pages, mut notices))
     let (folders, dropped) = own.folders.kept(start.paths)
     own.folders = folders
     let (session, refused) = start.session.kept(start.paths)
@@ -114,7 +115,7 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     if !dropped.is_empty() { notices.push(settings.machine.Notice.refusal("settings", std.text.join(dropped, " "))) }
     for item in start.set_aside.named() { if item.1 is .Some(path) { notices.push(settings.machine.Notice.refusal("settings", "The saved ${item.0} ${path.text} $SET_ASIDE it was not changed.")) } }
     let has_none = start.notes is .Missing
-    let notes = settings.machine.restore<settings.campaigns.CampaignNotes>(start.notes, mut notices)
+    let notes = settings.machine.restore<settings.campaigns.CampaignNotes>(move start.notes, mut notices)
     let notes_refused = notes.is_none() && !has_none
     let app = App {
         location: .Map, campaigns: settings.campaigns.Campaigns.new(), library: settings.library.Library.new(), edits: settings.library.Edits.new(),

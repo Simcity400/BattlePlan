@@ -97,8 +97,8 @@ pub fn Reader.choice(mut r: Reader, bytes: [u8], among: [str]) -> u64 fails { Un
         // serde takes `{"word": null}` as well.
         r.enter(bytes)?
         let first = true
-        let .Some(word) = r.key(bytes, mut first)? else { fail r.refusal_at_next(bytes, "expected value") }
-        let at = r.chosen(bytes, word, among)?
+        if !r.before_key(bytes, mut first)? { fail r.refusal_at_next(bytes, "expected value") }
+        let at = r.one(bytes, among)?
         r.colon(bytes)?
         if r.begin(bytes)? != 'n' { fail r.unexpected(bytes, "unit") }
         r.word(bytes, "null")?
@@ -108,11 +108,14 @@ pub fn Reader.choice(mut r: Reader, bytes: [u8], among: [str]) -> u64 fails { Un
         return at
     }
     if mark != '"' { fail r.refusal_at_next(bytes, "expected value") }
-    let word = r.quoted(bytes)?
-    r.chosen(bytes, word, among)?
+    r.one(bytes, among)?
 }
-/// The place of a word among the few that are known.
-fn Reader.chosen(r: Reader, bytes: [u8], word: str, among: [str]) -> u64 fails { Unread } {
+/// A word whose quote comes next: its place among the few that are known.
+fn Reader.one(mut r: Reader, bytes: [u8], among: [str]) -> u64 fails { Unread } {
+    let from = r.at
+    if r.plain(bytes) is .Some(word) { for at in 0..among.len() { if is_called(word, among[at]) { return at } } }
+    r.at = from
+    let word = r.quoted(bytes)?
     for at in 0..among.len() { if among[at] == word { return at } }
     fail r.refusal(bytes, "unknown variant `$word`, expected ${one_of(among)}")
 }

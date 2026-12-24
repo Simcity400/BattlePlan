@@ -185,7 +185,7 @@ priv fn App.page_state(app: App) -> PageState {
     }
     let page = app.pages.document().shown_page()
     PageState {
-        id: app.pages.shown().to_owned(), label: app.pages.label(page), state: app.pages.kind(), layout: page.layout().shown_name(), unsaved: app.pages.is_dirty(page.id), derived: arrangement.derived,
+        id: app.pages.shown().to_owned(), label: app.pages.label(page).to_owned(), state: app.pages.kind(), layout: page.layout().shown_name(), unsaved: app.pages.is_dirty(page.id), derived: arrangement.derived,
         height: arrangement.height, widgets, expanded: app.expanded(),
     }
 }
@@ -247,7 +247,7 @@ pub fn App.snapshot(app: App) -> Snapshot {
     let popout_why: Option<str> = if app.popout.state() is .Failed { why } { .Some(why.clone()) } else { .None }
     Snapshot {
         location: app.location, shown, campaigns, library: app.library_state(), playback: app.playback_state(), header_countries, page: app.page_state(),
-        pages: [PageEntry { id: page.id.clone(), label: app.pages.label(page), unsaved: app.pages.is_dirty(page.id) } for page in document.pages], map: app.map_state(),
+        pages: [PageEntry { id: page.id.clone(), label: app.pages.label(page).to_owned(), unsaved: app.pages.is_dirty(page.id) } for page in document.pages], map: app.map_state(),
         popout: PopOutState { state: app.popout.kind(), why: popout_why, refused: if app.popout.refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }, notices: [notice.clone() for notice in app.notices.shown()],
         settings: SettingsView { folders: folders_view(own.folders), session: folders_view(app.session), appearance: own.appearance.clone(), map: own.map.clone() }, unsaved: app.unsaved().items.to_vec_cloned(),
         writes: Writes { settings: written(app.settings), layouts: written(app.layouts), notes: written(app.notes) }, export: app.export_state(), update: app.update_state(),

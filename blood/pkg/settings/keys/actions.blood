@@ -203,7 +203,6 @@ pub fn Action.is_from_game(action: Action) -> bool { action.source() is .Game(_)
 pub const MOST_CHORDS: u64 = 2
 @derive(Eq)
 pub enum Bound { Keys(Vec<Chord>), NotRead(str) }
-pub fn Bound.chords(bound: Bound) -> Vec<Chord> { if bound is .Keys(chords) { chords.clone() } else { [] } }
 /// What the game's files say, by action.
 @derive(Eq)
 pub struct GameKeys { pub defaults: std.BTreeMap<Action, Bound>, pub modes: std.BTreeMap<u8, str> }
@@ -293,9 +292,9 @@ pub fn default_of(action: Action, game: GameKeys) -> Bound {
 pub struct Conflict { pub one: Action, pub other: Action, pub chord: Chord }
 /// What every action is bound to, in the order of `actions`.
 @derive(Eq)
-pub struct Keymap { priv defaults: Vec<Bound>, priv bound: Vec<Bound> }
+pub struct Keymap { priv defaults: Vec<Bound>, priv bound: Vec<Bound>, priv nothing: Bound, priv no_chords: Vec<Chord> }
 pub fn Keymap.resolve(overrides: std.BTreeMap<str, Vec<Chord>>, game: GameKeys) -> Keymap {
-    let map = Keymap { defaults: [], bound: [] }
+    let map = Keymap { defaults: [], bound: [], nothing: .Keys([]), no_chords: [] }
     for row in ROWS {
         let default = default_of(row.action, game)
         map.bound.push(if overrides.get_view(row.id) is .Some(chords) { .Keys(chords.to_owned()) } else { default.clone() })
@@ -304,9 +303,13 @@ pub fn Keymap.resolve(overrides: std.BTreeMap<str, Vec<Chord>>, game: GameKeys) 
     map
 }
 pub fn Keymap.usual() -> Keymap { Keymap.resolve(std.BTreeMap.new(), GameKeys.new()) }
-pub fn Keymap.bound(map: Keymap, action: Action) -> Bound { if at_of(action) is .Some(at) { map.bound[at].clone() } else { .Keys([]) } }
-pub fn Keymap.defaulted(map: Keymap, action: Action) -> Bound { if at_of(action) is .Some(at) { map.defaults[at].clone() } else { .Keys([]) } }
-pub fn Keymap.chords(map: Keymap, action: Action) -> Vec<Chord> { map.bound(action).chords() }
+pub fn Keymap.bound(map: Keymap, action: Action) -> view Bound from { map } { if at_of(action) is .Some(at) { map.bound[at] } else { map.nothing } }
+pub fn Keymap.defaulted(map: Keymap, action: Action) -> view Bound from { map } { if at_of(action) is .Some(at) { map.defaults[at] } else { map.nothing } }
+pub fn Keymap.chords(map: Keymap, action: Action) -> [Chord] from { map } {
+    let held = map.bound(action).keys()
+    if held is .Some(chords) { chords } else { map.no_chords[0..0] }
+}
+priv fn Bound.keys(bound: Bound) -> Option<[Chord]> from { bound } { if bound is .Keys(chords) { .Some(chords) } else { .None } }
 pub fn Keymap.first(map: Keymap, action: Action) -> Option<Chord> {
     let chords = map.chords(action)
     if chords.is_empty() { .None } else { .Some(chords[0]) }

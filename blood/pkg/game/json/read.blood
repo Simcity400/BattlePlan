@@ -179,8 +179,24 @@ fn Reader.digits(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
 }
 priv fn ascii(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 
+/// The letters of a text whose quote comes next, where they stand in the file. Not passed if one is escaped or beyond ASCII.
+fn Reader.plain(mut r: Reader, bytes: [u8]) -> Option<[u8]> from { bytes } {
+    let from = r.at + 1
+    let to = from
+    while to < bytes.len() && bytes[to] != '"' && bytes[to] != '\\' && bytes[to] >= 0x20 && bytes[to] < 0x80 { to += 1 }
+    if to == bytes.len() || bytes[to] != '"' { return .None }
+    r.at = to + 1
+    .Some(bytes[from..to])
+}
+/// The text that began at `from` and has been read.
+fn Reader.passed(r: Reader, bytes: [u8], from: u64) -> str fails { Unread } {
+    let again = r.clone()
+    again.at = from
+    again.quoted(bytes)?
+}
 /// A text whose quote comes next.
 fn Reader.quoted(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
+    if r.plain(bytes) is .Some(letters) { return ascii(letters) }
     r.at += 1
     let out = std.bytes.Bytes.new()
     loop {

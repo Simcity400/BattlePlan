@@ -24,7 +24,9 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let all_lack = std.meta.attr_bool(head, "default")?
     let is_transparent = std.meta.attr_bool(head, "transparent")?
     if is_transparent && fields.len() != 1 { fail no("", "`transparent` is for a struct of one field") }
-    let slot = std.meta.declared_use(s, "game.json.Slot")?
+    if fields.len() > 64 { fail no("", "a struct of more than 64 fields") }
+    let slot = std.meta.declared_use(s, "game.json.slot")?
+    let is_called = std.meta.declared_use(s, "game.json.is_called")?
     let shape = std.meta.declared_use(s, "game.json.Shape")?
     let put = std.meta.declared_use(s, "game.json.push_text")?
     let put_field = std.meta.declared_use(s, "game.json.put_field")?
@@ -34,12 +36,16 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let x = std.meta.param(mut b, 0)
     let written = std.meta.param(mut b, 1)
     let blanks: Vec<std.meta.FieldInit> = []
-    let slots: Vec<std.meta.Expr> = []
+    let (lacks, nullable) = (quote { 0u64 }, quote { 0u64 })
+    let name_of = quote { "" }
+    let asked = std.meta.param(mut b, 0)
     let puts: Vec<std.meta.Expr> = [quote { $put(mut $written, "{") }]
     let is_empty = quote { true }
     let takes = quote { $no_field() }
     let place: u64 = 0
     for f in fields { if !std.meta.attr_bool(f.attrs, "skip")? { place += 1 } }
+    let count = place
+    let where_is = quote { $count }
     let at = std.meta.param(mut b, 1)
     let from = std.meta.param(mut b, 2)
     let held = std.meta.param(mut b, 3)
@@ -50,6 +56,13 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         let name = f.name.clone()
         if std.meta.attr_bool(f.attrs, "skip")? { continue }
         place -= 1
+        let own = std.meta.attr_str(f.attrs, "rename", "")?
+        let shown = if own == "" { name.clone() } else { own }
+        let may_lack = std.meta.bool_lit(mut b, all_lack || std.meta.attr_bool(f.attrs, "default")?)
+        lacks = quote { $lacks | $slot($place, $may_lack) }
+        nullable = quote { $nullable | $slot($place, $serde.is_nullable::<$(ty)>()) }
+        where_is = quote { if $is_called($asked, $shown) { $place } else { $where_is } }
+        name_of = quote { if $asked == $place { $shown } else { $name_of } }
         takes = quote { if $at == $place { $x.$name = $serde.read::<$(ty)>(mut $from, $held)? } else { $takes } }
     }
     for f in fields {
@@ -59,9 +72,6 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         if std.meta.attr_bool(f.attrs, "skip")? { continue }
         let own = std.meta.attr_str(f.attrs, "rename", "")?
         let shown = if own == "" { name.clone() } else { own }
-        let lacks = all_lack || std.meta.attr_bool(f.attrs, "default")?
-        let lacks_it = std.meta.bool_lit(mut b, lacks)
-        slots.push(quote { $slot { name: $shown, lacks: $lacks_it, is_nullable: $serde.is_nullable::<$(ty)>() } })
         let leaves = std.meta.attr_bool(f.attrs, "leave_out")?
         let leave_out = std.meta.bool_lit(mut b, leaves)
         let quoted = "${std.json.encode(shown)}:"
@@ -81,7 +91,7 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let only_name = only.name.clone()
     let read = quote { $read_fields(mut $r, $bytes, $what)? }
     let write = quote { ..$puts; }
-    let shown_shape = quote { $shape { fields: [..$slots], deny: $deny } }
+    let shown_shape = quote { $shape { count: $count, lacks: $lacks, nullable: $nullable, deny: $deny } }
     if is_transparent {
         let inits: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: only_name.clone(), value: quote { $serde.read::<$(only_ty)>(mut $r, $bytes)? } }]
         read = quote { $target { ..$inits } }
@@ -95,6 +105,8 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         std.meta.ImplFn { name: "is_nullable", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_empty", overflow: .Default, body: is_empty },
         std.meta.ImplFn { name: "shape", overflow: .Default, body: shown_shape },
+        std.meta.ImplFn { name: "place", overflow: .Default, body: where_is },
+        std.meta.ImplFn { name: "called", overflow: .Default, body: name_of },
         std.meta.ImplFn { name: "take", overflow: .Default, body: takes },
     ]
     std.meta.emit(b, functions)
@@ -181,6 +193,8 @@ priv fn plan_enum(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
         std.meta.ImplFn { name: "is_nullable", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_empty", overflow: .Default, body: is_empty },
         std.meta.ImplFn { name: "shape", overflow: .Default, body: quote { $no_shape() } },
+        std.meta.ImplFn { name: "place", overflow: .Default, body: quote { 0u64 } },
+        std.meta.ImplFn { name: "called", overflow: .Default, body: quote { "" } },
         std.meta.ImplFn { name: "take", overflow: .Default, body: quote { $no_field() } },
     ]
     std.meta.emit(b, functions)

@@ -226,7 +226,7 @@ fn view_text(app: settings.app.App, at: u64) -> str {
         let own: Vec<bool> = []
         if catalogue.entry(placement.view) is .Some(entry) { for option in entry.options { own.push(settings.pages.Catalogue.is_overridden(placement, option)) } }
         let resolved = if app.resolve_country(placement, player) is .Some(held) { "${held.option} ${bound_text(held.bound)}" } else { "-" }
-        let told = "${catalogue.follows_header(placement)} ${j(catalogue.unavailable(placement))} ${j(catalogue.effective_options(placement, header, player))} ${or_dash(catalogue.named_title(placement))}"
+        let told = "${catalogue.know(placement).follows_header()} ${j(catalogue.unavailable(placement))} ${j(catalogue.effective_options(placement, header, player))} ${or_dash(catalogue.named_title(placement))}"
         out.push("widget: ${placement.id.number} $resolved ${j(own)} ${j(placement.stacked())} $told")
         // What is kept beside the page has to be what the catalogue answers now.
         let known = pages.known()[i]

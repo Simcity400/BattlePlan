@@ -68,12 +68,16 @@ pub enum Restored<T> { Missing, Read(T), Unreadable(Unreadable) }
 @derive(Eq, game.json.Serde)
 priv struct Version { version: u32 }
 
-/// Reads and checks the bytes of a file. The version is looked at first, so that a newer file is called newer and not damaged.
+/// Reads and checks the bytes of a file. Of a file that can't be read the version is looked at first, so that a newer one is called
+/// newer and not damaged.
 pub fn restored<T: Document + game.json.Serde>(bytes: [u8]) -> Restored<T> {
-    let version: Version = game.json.from_bytes<Version>(bytes) catch { unread => return .Unreadable(.Damaged(unread.text())) }
-    if !is_known<T>(version.version) { return .Unreadable(.UnknownVersion(version.version)) }
-    let document: T = read_document<T>(bytes) catch { unread => return .Unreadable(.Damaged(unread.text())) }
-    checked<T>(.Read(move document))
+    match move (try read_document<T>(bytes)) {
+        .Ok(document) => checked<T>(.Read(document))
+        .Err(unread) => {
+            let version: Version = game.json.from_bytes<Version>(bytes) catch { earlier => return .Unreadable(.Damaged(earlier.text())) }
+            .Unreadable(if is_known<T>(version.version) { .Damaged(unread.text()) } else { .UnknownVersion(version.version) })
+        }
+    }
 }
 /// A document that breaks its own rules counts as damaged.
 pub fn checked<T: Document>(move restored: Restored<T>) -> Restored<T> {

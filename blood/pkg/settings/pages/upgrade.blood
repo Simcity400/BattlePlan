@@ -160,9 +160,10 @@ priv fn with_two_decimals(mut options: std.BTreeMap<str, settings.widgets.Option
 }
 
 /// The document that the app begins with: the saved one brought up to date, or its own.
-fn Catalogue.opened(catalogue: Catalogue, saved: Option<PagesDocument>) -> PagesDocument {
-    let document = catalogue.document()
-    if saved is .Some(own) && (try settings.machine.Document.check(own)).is_ok() { document = own.clone() }
+fn Catalogue.opened(catalogue: Catalogue, move saved: Option<PagesDocument>) -> PagesDocument {
+    let is_sound = saved is .Some(own) && (try settings.machine.Document.check(own)).is_ok()
+    if !is_sound { saved = .None }
+    let document = move saved ?? catalogue.document()
     catalogue.own_names(mut document)
     catalogue.update_defaults(mut document)
     for page in mut document.pages {

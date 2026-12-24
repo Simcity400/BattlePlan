@@ -87,7 +87,7 @@ fn tell_documents(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Fa
     for name in files(folder, "pages-")? {
         let (document, text) = saved<settings.pages.PagesDocument>(read_file("$folder/$name")?)
         sheet.tell("document $name", text)
-        let (pages, other) = (settings.pages.Pages.new(catalogue, document), settings.pages.Pages.new(changed, document))
+        let (pages, other) = (settings.pages.Pages.new(catalogue.clone(), document.clone()), settings.pages.Pages.new(changed.clone(), document.clone()))
         let options: Vec<str> = [j(changed.resolved(placement)) for placement in other.placements()]
         sheet.tell("document $name opened", "${settings.machine.written(pages.document().to_owned())}\n${settings.machine.written(other.document().to_owned())}\n${std.text.join(options, "\n")}")
     }

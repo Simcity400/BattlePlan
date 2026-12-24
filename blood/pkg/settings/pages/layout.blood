@@ -156,7 +156,6 @@ fn PagesDocument.fresh_page(document: PagesDocument) -> PageId {
     }
 }
 
-const NEW_PAGE: str = "New Page"
 const DEFAULT_LAYOUT: str = "Default"
 pub const UNSUPPORTED_TIME: str = "This widget doesn\u{2019}t offer that time mode. Choose one from its time menu."
 pub const UNOFFERED: str = "That value isn\u{2019}t one this widget offers."
@@ -208,8 +207,8 @@ impl settings.machine.Document for PagesDocument {
     fn converts(version: u32) -> bool { version == 1 || version == 2 }
     /// Version 1 counted the width of a page in twelfths.
     fn converted(move value: std.json.Value, version: u32) -> std.json.Value {
-        if version != 1 { return value }
-        in_each(move value, ["pages", "layouts", "placements"], 0)
+        if version == 1 { in_each(mut value, ["pages", "layouts", "placements"]) }
+        value
     }
     fn check(x: PagesDocument) fails { settings.machine.Undone } {
         if x.pages.is_empty() { fail broken("it holds no page") }
@@ -221,25 +220,16 @@ impl settings.machine.Document for PagesDocument {
     }
 }
 /// Goes down the lists of these names and rewrites the cell of everything in the last one.
-priv fn in_each(move value: std.json.Value, names: [str], depth: u64) -> std.json.Value {
-    if depth == names.len() {
-        let cell = game.json.copy_at(value, "cell")
-        if !(cell is .Object { .. }) { return value }
-        for key in ["x", "w"] {
-            if game.json.u64_at(cell, key) is .Some(twelfths) && twelfths <= std.u32.MAX.to_u64() {
-                let _ = game.json.put(mut cell, key, game.json.of_text(Share.new(twelfths.to_u32(), GRID_COLUMNS).text()))
-            }
+priv fn in_each(mut value: std.json.Value, names: [str]) {
+    if names.is_empty() { game.json.change_at(mut value, "cell") { mut cell => in_shares(mut cell) }; return }
+    game.json.change_at(mut value, names[0]) { mut listed => game.json.change_each(mut listed) { mut item => in_each(mut item, names[1..]) } }
+}
+priv fn in_shares(mut cell: std.json.Value) {
+    for key in ["x", "w"] {
+        if game.json.u64_at(cell, key) is .Some(twelfths) && twelfths <= std.u32.MAX.to_u64() {
+            let _ = game.json.put(mut cell, key, game.json.of_text(Share.new(twelfths.to_u32(), GRID_COLUMNS).text()))
         }
-        let _ = game.json.put(mut value, "cell", cell)
-        return value
     }
-    let listed = game.json.copy_at(value, names[depth])
-    if listed is .List { items } {
-        let changed: Vec<std.json.Value> = []
-        for i in 0..items.len() { changed.push(in_each(items[i].clone(), names, depth + 1)) }
-        let _ = game.json.put(mut value, names[depth], game.json.list(changed))
-    }
-    value
 }
 
 /// A widget that comes ready made, with some options set.

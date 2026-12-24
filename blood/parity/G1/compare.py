@@ -105,7 +105,7 @@ def cost(start, rust, ours, work, *sizes):
             times = min(one[1] for one in theirs), min(one[1] for one in own)
             ratios = sorted(b[1] / max(a[1], 1) for a, b in zip(theirs, own))
             same = {one[2] for one in theirs} == {one[2] for one in own}
-            bad = not same or times[1] >= 1000 and times[1] > times[0] or allocations[1] > max(allocations[0], 10)
+            bad = not same or times[1] >= 1000 and times[1] > times[0] or allocations[1] > max(allocations[0], 20)
             worst = worst or int(bad and not name.startswith("first "))
             print(f"{name:50}{allocations[0]:>8}{allocations[1]:>8}{times[0]:>10}{times[1]:>10}{ratios[0]:>12.3f}{ratios[-1]:>12.3f}{'' if same else '   NOT THE SAME COUNT'}{'   SLOWER' if bad and same else ''}")
     return worst

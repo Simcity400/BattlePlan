@@ -805,6 +805,7 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
     for size in crate::cost::SIZES {
         std::fs::write(folder.join(format!("cost-{size}.txt")), crate::cost::script(&catalogue, size)).unwrap();
     }
+    std::fs::write(folder.join("cost-old.txt"), crate::cost::first_version(&catalogue)).unwrap();
     for _ in 0..count * 2 {
         let mut value = json!(app_state::document::Stored(Settings::default()));
         for _ in 0..rng.below(14) {

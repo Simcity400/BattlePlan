@@ -87,10 +87,11 @@ pub struct Pages {
 @derive(Eq)
 pub struct ShownPage { pub page: PageId, pub layout: LayoutId, pub era: u32 }
 
-pub fn Pages.new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Pages {
+pub fn Pages.new(move catalogue: Catalogue, move saved: Option<PagesDocument>) -> Pages {
+    let doc = catalogue.opened(move saved)
+    let own_presets = catalogue.presets.len()
     let pages = Pages {
-        doc: catalogue.opened(saved), drafts: std.BTreeMap.new(), history: std.BTreeMap.new(), eras: std.BTreeMap.new(), task: .Idle, catalogue: catalogue.clone(), own_presets: catalogue.presets.len(),
-        edition: 0, known: [],
+        doc: move doc, drafts: std.BTreeMap.new(), history: std.BTreeMap.new(), eras: std.BTreeMap.new(), task: .Idle, catalogue: move catalogue, own_presets, edition: 0, known: [],
     }
     pages.learn()
     pages
@@ -173,8 +174,8 @@ pub fn Pages.placement(pages: Pages, id: PlacementId) -> Option<view Placement> 
 }
 pub fn Pages.is_dirty(pages: Pages, page: PageId) -> bool { pages.drafts.get_view(page) is .Some(draft) && pages.doc.page(page) is .Some(saved) && draft.placements != saved.layout().placements }
 /// The pages with changes that aren't saved, and their names.
-pub fn Pages.unsaved(pages: Pages) -> Vec<(PageId, str)> { [(page.id.clone(), pages.label(page)) for page in pages.doc.pages if pages.is_dirty(page.id)] }
-pub fn Pages.label(pages: Pages, page: Page) -> str { pages.catalogue.page_label(page) }
+pub fn Pages.unsaved(pages: Pages) -> Vec<(PageId, str)> { [(page.id.clone(), pages.label(page).to_owned()) for page in pages.doc.pages if pages.is_dirty(page.id)] }
+pub fn Pages.label(pages: Pages, page: Page) -> view str from { pages, page } { pages.catalogue.page_label(page) }
 pub fn Pages.title(pages: Pages, placement: Placement) -> str { pages.catalogue.title(placement) }
 /// Whether a widget takes a change.
 pub fn Pages.check(pages: Pages, id: PlacementId, change: Change) fails { settings.machine.Undone } {
@@ -248,12 +249,12 @@ priv fn Pages.page_event(mut pages: Pages, event: PagesEvent) -> Option<PagesDoc
             document.pages.push(blank_page(page, []))
             document.shown = page.clone()
             let saved = pages.save(document)?
-            pages.task = .Renaming { label: pages.catalogue.built_in_label(page), page }
+            pages.task = .Renaming { label: pages.catalogue.built_in_label(page).to_owned(), page }
             saved
         }
         .BeginRename(page) => {
             let .Some(entry) = document.page(page) else { fail settings.machine.refused(NO_PAGE) }
-            pages.task = .Renaming { page: page.clone(), label: pages.catalogue.page_label(entry) }
+            pages.task = .Renaming { page: page.clone(), label: pages.catalogue.page_label(entry).to_owned() }
             .None
         }
         .MovePage(page, shift) => {
@@ -427,7 +428,7 @@ priv fn Pages.save_draft(mut pages: Pages, how: SaveAs) -> Option<PagesDocument>
     document.shown = id.clone()
     let saved = pages.save(document)?
     let _ = pages.drafts.remove(page)
-    pages.task = .Renaming { label: pages.catalogue.built_in_label(id), page: id }
+    pages.task = .Renaming { label: pages.catalogue.built_in_label(id).to_owned(), page: id }
     saved
 }
 /// Saves every draft, before the app closes.

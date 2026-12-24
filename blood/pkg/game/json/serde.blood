@@ -26,12 +26,13 @@ pub struct SerdeAttrs {
     pub transparent: bool = false
 }
 
-/// A field as the reader sees it. `lacks`: it may be left out. `is_nullable`: it may be left out of an object, not of a list.
-pub struct Slot { pub name: str, pub lacks: bool, pub is_nullable: bool }
-pub struct Shape { pub fields: Vec<Slot>, pub deny: bool }
+/// The fields of a struct as the reader sees them, a bit for each, the lowest for the first. `lacks`: it may be left out.
+/// `nullable`: it may be left out of an object, not of a list.
+@derive(Copy)
+pub struct Shape { pub count: u64, pub lacks: u64, pub nullable: u64, pub deny: bool }
 
 @deriver(game.json.derive_serde, attrs: game.json.SerdeAttrs, uses: [
-    game.json.Slot, game.json.Shape, game.json.read_fields, game.json.put_field, game.json.push_text, game.json.Case, game.json.open_case,
+    game.json.Shape, game.json.slot, game.json.is_called, game.json.read_fields, game.json.put_field, game.json.push_text, game.json.Case, game.json.open_case,
     game.json.unit_case, game.json.held_case, game.json.fields_case, game.json.open_items, game.json.read_item, game.json.close_items,
     game.json.no_case, game.json.no_shape, game.json.no_field,
 ])
@@ -42,8 +43,10 @@ pub trait Serde {
     fn blank() -> Self
     fn is_nullable() -> bool { false }
     fn is_empty(x: Self) -> bool { false }
-    /// For structs: their fields, and reading one of them.
+    /// For structs: their fields, the place of the one with a name (their count if there is none), its name, and reading it.
     fn shape() -> Shape { no_shape() }
+    fn place(name: [u8]) -> u64 { 0 }
+    fn called(at: u64) -> str from {} { "" }
     fn take(mut x: Self, at: u64, mut r: Reader, bytes: [u8]) fails { Unread } { no_field() }
 }
 /// What can name the members of an object.
@@ -89,7 +92,14 @@ pub fn put_field<T: Serde>(mut out: str, name: str, x: T, leave_out: bool) {
     Serde.write<T>(x, mut out)
 }
 pub fn no_case<T>() -> T { assert false; no_case<T>() }
-pub fn no_shape() -> Shape { Shape { fields: [], deny: false } }
+pub fn no_shape() -> Shape { Shape { count: 0, lacks: 0, nullable: 0, deny: false } }
+/// The bit of a field, if it `is` so.
+pub fn slot(at: u64, is: bool) -> u64 { if is { 1u64 << at.to_u32() } else { 0 } }
+pub fn is_called(name: [u8], wanted: str) -> bool {
+    if name.len() != wanted.len() { return false }
+    for i in 0..name.len() { if name[i] != wanted.byte(i) { return false } }
+    true
+}
 pub fn no_field() { assert false }
 
 /// serde gives a refusal without a place the one where the object around it ends, when it ends there.
@@ -140,7 +150,7 @@ pub fn read_fields<T: Serde>(mut r: Reader, bytes: [u8], what: str) -> T fails {
     if mark != '{' && (mark != '[' || is_case) { fail r.unexpected(bytes, if is_case { "struct variant" } else { what }) }
     r.enter(bytes)?
     let x: T = Serde.blank<T>()
-    let count = shape.fields.len()
+    let count = shape.count
     let first = true
     if mark == '[' {
         let passed: u64 = 0
@@ -150,33 +160,37 @@ pub fn read_fields<T: Serde>(mut r: Reader, bytes: [u8], what: str) -> T fails {
             passed += 1
         }
         for i in passed..count {
-            if !shape.fields[i].lacks { fail r.place_in_list(bytes, Unread { why: "invalid length $i, expected $what with $count element${if count == 1 { "" } else { "s" }}" }) }
+            if shape.lacks & slot(i, true) == 0 { fail r.place_in_list(bytes, Unread { why: "invalid length $i, expected $what with $count element${if count == 1 { "" } else { "s" }}" }) }
         }
         r.end_list(bytes, passed)?
         return x
     }
-    let met = [false for _ in 0..count]
-    while r.key(bytes, mut first)? is .Some(key) {
-        let known = shape.fields.find_index({ field => field.name == key })
-        let .Some(at) = known else {
+    let met: u64 = 0
+    while r.before_key(bytes, mut first)? {
+        let from = r.at
+        let at = if r.plain(bytes) is .Some(name) { Serde.place<T>(name) } else {
+            let spelled = r.quoted(bytes)?
+            Serde.place<T>(spelled)
+        }
+        if at == count {
             if shape.deny {
-                let names: Vec<str> = [field.name.clone() for field in shape.fields]
-                fail r.refusal(bytes, "unknown field `$key`, expected ${one_of(names)}")
+                let names: Vec<str> = [Serde.called<T>(i).clone() for i in 0..count]
+                fail r.refusal(bytes, "unknown field `${r.passed(bytes, from)?}`, expected ${one_of(names)}")
             }
             r.colon(bytes)?
             r.pass(bytes)?
             continue
         }
-        if met[at] { fail r.place_in_object(bytes, Unread { why: "duplicate field `$key`" }) }
-        met[at] = true
+        if met & slot(at, true) != 0 { fail r.place_in_object(bytes, Unread { why: "duplicate field `${Serde.called<T>(at)}`" }) }
+        met |= slot(at, true)
         r.colon(bytes)?
         Serde.take<T>(mut x, at, mut r, bytes) catch { unread => fail r.place_in_object(bytes, unread) }
     }
     r.leave()
+    let there = met | shape.lacks
     for i in 0..count {
-        let field = shape.fields[i]
-        if met[i] || field.lacks { continue }
-        if !field.is_nullable { fail r.refusal(bytes, "missing field `${field.name}`") }
+        if there & slot(i, true) != 0 { continue }
+        if shape.nullable & slot(i, true) == 0 { fail r.refusal(bytes, "missing field `${Serde.called<T>(i)}`") }
         // Nothing, whatever `blank` put there.
         let absent = Reader.of_value()
         Serde.take<T>(mut x, i, mut absent, "null")?
@@ -190,10 +204,7 @@ pub struct Case { pub at: u64, pub holds: bool }
 
 pub fn open_case(mut r: Reader, bytes: [u8], names: [str]) -> Case fails { Unread } {
     let mark = r.begin(bytes)?
-    if mark == '"' {
-        let word = r.quoted(bytes)?
-        return Case { at: r.chosen(bytes, word, names)?, holds: false }
-    }
+    if mark == '"' { return Case { at: r.one(bytes, names)?, holds: false } }
     if mark != '{' {
         if r.is_value { fail r.unexpected(bytes, "string or map") }
         fail r.refusal_at_next(bytes, "expected value")
@@ -201,8 +212,7 @@ pub fn open_case(mut r: Reader, bytes: [u8], names: [str]) -> Case fails { Unrea
     if r.is_value && r.members_ahead(bytes)? != 1 { fail Unread { why: "invalid value: map, expected map with a single key" } }
     r.enter(bytes)?
     if r.begin(bytes)? != '"' { fail r.unexpected(bytes, "variant identifier") }
-    let word = r.quoted(bytes)?
-    let at = r.chosen(bytes, word, names)?
+    let at = r.one(bytes, names)?
     r.colon(bytes)?
     Case { at, holds: true }
 }

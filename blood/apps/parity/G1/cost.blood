@@ -108,6 +108,8 @@ fn tell_cost(folder: str, size: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.
     measure_alone("open: start the app", 2, { => started(file, catalogue).1.len() })
     let saved = file.pages ?? settings.machine.written(catalogue.document())
     measure_alone("open: read the pages", 3, { => reads<settings.pages.PagesDocument>(saved) })
+    let older = std.sys.Fs.read_text("$folder/cost-old.txt") catch { _ => fail Failed { message: "cost-old.txt can't be read" } }
+    measure_alone("open: read pages of the first version", 3, { => reads<settings.pages.PagesDocument>(older) })
     let restored = settings.machine.restored<settings.pages.PagesDocument>(saved)
     let .Read(pages) = restored else { fail Failed { message: "the pages of $size can't be read" } }
     measure_alone("save: write the pages", 3, { => settings.machine.written(pages).len() })
