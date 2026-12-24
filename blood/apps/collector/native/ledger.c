@@ -51,6 +51,7 @@ static struct { u64 ended, running, taken, reading, queued, settled, written, lo
 _Atomic(u32) core_hour_waits, core_world_waits;
 
 static u64 world = 1, captured_world, refused_world, worlds_unread;
+static _Atomic(u64) read_world;
 static void give_world_up(void) {
     worlds_unread += refused_world != 0;
     refused_world = 0;
@@ -93,10 +94,11 @@ void core_world_void(void) {
 }
 u32 core_world_unread(void) {
     AcquireSRWLockExclusive(&lock);
-    u32 unread = hours.open && world != captured_world;
+    u32 unread = hours.open && world != captured_world && world != atomic_load(&read_world);
     ReleaseSRWLockExclusive(&lock);
     return unread;
 }
+void core_world_is_read(void) { atomic_store(&read_world, world); }
 
 u32 core_hours_unread(void) {
     AcquireSRWLockExclusive(&lock);
@@ -192,12 +194,14 @@ void core_frame_settle(u32 answer, const Capture *capture) {
     Frame *frame = staged;
     staged = NULL;
     AcquireSRWLockExclusive(&lock);
-    int same = world == capture->world, told = same && answer == STAGED && frame && !atomic_load(&core_stopped), nothing = same && answer == NOTHING && capture->loaded;
+    int here = world == capture->world, same = here || atomic_load(&read_world) == capture->world;
+    int told = same && answer == STAGED && frame && !atomic_load(&core_stopped), nothing = same && answer == NOTHING && capture->loaded;
     hours.reading = 0;
+    atomic_store(&read_world, 0);
     if (told || nothing) {
-        captured_world = world;
-        refused_world = 0;
-    } else if (same && captured_world != world) {
+        captured_world = capture->world;
+        if (here) refused_world = 0;
+    } else if (here && captured_world != world) {
         if (capture->loaded) refused_world = world;
         atomic_store(&core_world_waits, hours.open);
     }

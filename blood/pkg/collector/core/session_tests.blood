@@ -16,7 +16,7 @@ priv fn start_bytes() -> Vec<u8> {
     out.push_u32_le(4321)
     out.push_u64_le(78)
     out.push_u64_le(10_000_000)
-    out.push_bytes([0, 0])
+    out.push_bytes([0, 1])
     push_text(mut out, "v1.2.3")
     push_digest(mut out, 11)
     out.push_u64_le(55_680_632)
@@ -45,7 +45,7 @@ priv fn start_bytes() -> Vec<u8> {
 test "a session start is read with everything that stands before the DLL's hash" {
     let start = SessionStart.read(start_bytes())?
     assert start.identity == Identity { session: 77, process_start: 78 }
-    assert start.process == 4321 && start.frequency == 10_000_000 && start.boundary == 0 && start.game_version == "v1.2.3"
+    assert start.process == 4321 && start.frequency == 10_000_000 && start.boundary == 0 && start.mode == .Map && start.game_version == "v1.2.3"
     assert start.exe.size == 55_680_632 && start.exe.sha256[0] == 11 && start.collector_sha256[0] == 16
 }
 
@@ -59,6 +59,11 @@ test "a session start that is cut off anywhere is refused" {
     let long = whole.clone()
     long[33] = 0xff
     assert (try SessionStart.read(long)) is .Err(_)
+    // Behind the session, the process, its start and the clock come the boundary and the mode.
+    let mode = whole.clone()
+    mode[29] = 2
+    let refused = try SessionStart.read(mode)
+    assert refused is .Err(why) && why.why == "collector session names an unknown capture mode"
 }
 
 test "the recorder's blank witness is read, and one that somebody wrote on is refused" {

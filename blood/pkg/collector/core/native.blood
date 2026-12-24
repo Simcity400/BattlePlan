@@ -14,8 +14,18 @@
 ///
 /// **When an hour is read.** When the game's thread leaves its outermost command batch. Then the game goes on and our reader reads
 /// beside it, while writers wait at the gate. Without a reader thread the game's thread reads itself. Without proof that every
-/// batch is seen it reads straight after the hourly update. The last chance is the beginning of the next update, which writes
-/// over the hour.
+/// batch is seen it is read straight after the hourly update. The last chance is the beginning of the next update, which writes
+/// over the hour. In both cases the game's thread stands still for it, and only until the reading is over: the reader reads for it.
+///
+/// **Reading and telling.** `core_reading_is_over` opens the gate in the middle of a capture. What follows, working out what the hour
+/// changed, may take as long as many an hour of the game, and nobody waits for it: `telling` says that it is under way. What was read keeps
+/// its world (`read_world`), so a save that is loaded meanwhile takes nothing from it. A capture opens the gate that was shut for it and
+/// no other, by the number of the closing, for a stop may have shut it since. There is one capture at a time, told and all, because the readers
+/// keep one state each. So nobody shuts the gate while an hour is told, and whoever did so a moment before looks once more and opens it. An
+/// hour that ends meanwhile waits. The reader takes it as soon as it is done, without asking for a batch: writers under way keep it from
+/// reading as always, and for a thread that stands before an update it gives up at once, since that thread is a writer itself. That thread waits until
+/// the older hour is told, for its update would write over the one that nobody has read (`read_in_time`). No other thread of the game ever
+/// waits for a table. While it is inside its writers no other capture can come as far as telling, so it waits once and not again.
 ///
 /// **A world without an hour of its own.** The one we came into is read at the first batch return, for a paused game runs
 /// batches and no update: whoever attaches there has its hour, also if nobody plays on. One that is loaded later is read
@@ -39,13 +49,17 @@
 /// **From shutting the gate to opening it nobody runs at the game's own pace.** Whoever loses his processor in between keeps all writers
 /// waiting until he has his next turn, on a computer with three times more to do than it can for 0.2 to 0.3 s. So the game's thread
 /// raises itself before it shuts the gate, and stays so until the reader is awake, or until it has read the hour itself and the gate is open
-/// again. The reader too opens the gate first and lowers itself then: the other way round Windows may take the processor from it with
+/// again. The reader too opens the gate first, as soon as the reading is over, and lowers itself then: the other way round Windows may take the processor from it with
 /// the gate still shut, and whoever waits has raised it already. No lock lies on that way, because a thread that waits could lose
 /// its processor while it holds it. So the reader may lower itself just when somebody has raised it for the next hour: it looks once
 /// more behind that, and whoever waits raises it again before each wait. Every closing of the gate has its own number, so that somebody who
 /// lost his processor between raising the reader and falling asleep doesn't sleep through the next closing with nobody raised for it. A
 /// reader that is raised a moment too late, when all is over, stays so for one hour. Nobody raises it while hooks change, for then it has
 /// nothing to do.
+///
+/// **A stop never meets a thread that has raised itself.** It gives everybody back the priority that he had when he was held, and Windows holds a thread
+/// a moment after it says so: one that was just giving his own up would get the raised one back for good. So whoever raises himself to shut the gate
+/// counts himself first (`raised_now`) and looks at the gate then, and a stop shuts the gate first and waits then until nobody is counted.
 ///
 /// **The end of the process.** Windows has already ended every thread but one, so whoever still calls in must not wait for a reader
 /// that is gone: the gate opens for good. And once Blood is gone (`core_gone`) nobody waits longer than two seconds for a
@@ -59,11 +73,11 @@
 /// it; behind a frame that failed nothing is written. While we record, an hour that waits to be read, is being read, or waits
 /// for the writer is neither written nor lost, and the status tells it apart: the recorder shows lost hours to the user as a
 /// failure. An hour under way when the recording is called off gets a second to end and be read, as in Rust; after that it is
-/// lost. The first cause that stops the recording wins, and keeps its own words.
+/// lost. The second begins once nothing is told any more. The first cause that stops the recording wins, and keeps its own words.
 ///
 /// **Worlds.** The number of the world goes up before and after the game throws one away or puts another in its place, and never comes
 /// back. So nothing that was learnt about one world is taken for another, and the hour nobody had read goes with its world.
-/// The rules are those of `world_lifetime.rs` and ADR 0106. Whoever voids a world waited at the gate, so no capture is under way.
+/// The rules are those of `world_lifetime.rs` and ADR 0106. Whoever voids a world waited at the gate, so nobody reads it.
 ///
 /// **Marks (marks.c).** A row is marked before and again after the game's function. What has no mark kept its value: that is the
 /// certificate a reader relies on when it carries an old value on. Whatever C can't vouch for marks every row: a trap, an
@@ -197,6 +211,7 @@ pub shareable extern service Core {
     /// Nothing vouches for its tables any more, so they are read whole.
     priv fn family_refuse(family: u32) = "core_family_refuse"
     priv fn family_refused(family: u32) -> u32 = "core_family_refused"
+    priv fn is_watched(table: u32) -> u32 = "core_is_watched"
     /// Whether its hooks were built and may stand in the game, or have stood there. For one that was refused `family_refused`
     /// says so.
     priv fn family_stands(family: u32, yes: u32) = "core_family_stands"
@@ -259,6 +274,8 @@ pub shareable extern service Core {
     /// Copies all of the stack of a thread that sleeps, without stopping it, for `walk_word`. 0 when it can't be read.
     priv fn walk_stack(thread: u64) -> u32 = "core_walk_stack"
     priv fn spool_start() -> u32 = "core_spool_start"
+    /// Opens the gate of the capture that is under way on this thread, and no other. A second time it does nothing.
+    priv fn reading_is_over() = "core_reading_is_over"
     priv fn marks_open(table: u32, rows: u64) -> u32 = "core_marks_open"
     priv fn marks_take(table: u32, mut words: [u64]) -> u32 = "core_marks_take"
     priv fn events_take(mut out: [Event]) -> u64 = "core_events_take"
