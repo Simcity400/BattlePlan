@@ -51,7 +51,7 @@ test "texts that scripts choose: nested, chosen for somebody else, in a circle, 
         assert whole(try texts.expand(mut x, "[GetCircle]")) == "![GetCircle]: [GetOther]: [GetCircle]: scripted localisation GetCircle: cyclic entry invocation"
         assert is_clean(x)
         assert whole(try texts.expand(mut x, "[GetTwice]")) == "for GER, for GER"
-        assert whole(try texts.expand(mut x, "a [GetMade")) == "a "
+        assert whole(try texts.expand(mut x, "a [GetMade")) == ""
         assert whole(try texts.expand(mut x, "[(GetMade)]")) == "!the conditional scripted text [(GetMade)] is not evaluated"
     }
 }

@@ -149,9 +149,9 @@ priv fn spelled_type(units: script.texts.sub_units.Content, tokens: Result<scrip
         .Ok(own) => match (try own.names()) { .Err(failure) => no(failure.why.clone()), .Ok(names) => try units.equipment_key(names, row) }
     }
 }
-priv fn group_told(own: script.texts.sub_units.Group) -> str {
+priv fn group_told(kinds: script.texts.sub_units.Content, own: script.texts.sub_units.Group) -> str {
     let identity = match own.identity { .Global(token) => "Global($token)", .Local { country, token } => "Local { country: $country, token: $token }" }
-    "$identity ${own.subunit.key} ${own.count} [${std.text.join(["(${game.text.quoted(need.0)}, ${need.1})" for need in own.requirements], ", ")}]"
+    "$identity ${(kinds.units())[own.unit].key} ${own.count} [${std.text.join(["(${game.text.quoted(need.0)}, ${need.1})" for need in own.requirements], ", ")}]"
 }
 priv fn needs_told(units: Result<script.texts.sub_units.Content, str>, sources: Result<script.texts.sub_units.Sources, content.Refused>, row: record.tables.domains.presentation.DivisionTemplateIconRow) -> Result<str, content.Refused> {
     match sources {
@@ -161,8 +161,8 @@ priv fn needs_told(units: Result<script.texts.sub_units.Content, str>, sources: 
             .Ok(kinds) => match (try kinds.template(row, own)) {
                 .Err(failure) => no(failure.why.clone())
                 .Ok(made) => {
-                    let first = if made.representative is .Some(group) { debug_option(.Some(group_told(group))) } else { "None" }
-                    let all: Vec<str> = [group_told(group) for group in made.groups]
+                    let first = if made.representative is .Some(group) { debug_option(.Some(group_told(kinds, group))) } else { "None" }
+                    let all: Vec<str> = [group_told(kinds, group) for group in made.groups]
                     ok("$first ${debug_list(all)}")
                 }
             }

@@ -153,7 +153,7 @@ priv fn units_told(units: script.texts.sub_units.Content, p: [str]) -> str {
                 .Ok(own) => "${own.archetype} ${own.archetype_ordinal} ${own.family} ${own.model_priority} ${own.visual_level} ${game.text.quoted(own.model)} ${own.depth} ${game.text.quoted(std.text.from_utf8_lossy(own.derived_variant_name))} ${game.text.quoted(std.text.from_utf8_lossy(own.variant_name))}"
                 .Err(why) => why.why.clone()
             }
-            let whose = match (try units.units_with(p[1])) { .Ok(found) => std.text.join([unit.key.clone() for unit in found], " "), .Err(why) => why.why.clone() }
+            let whose = match (try units.units_with(p[1])) { .Ok(found) => std.text.join([(units.units())[at].key.clone() for at in found], " "), .Err(why) => why.why.clone() }
             let slots = match (try units.has_enabled_module_slots(p[1], std.u64.MAX)) { .Ok(held) => "Some($held)", .Err(_) => "None" }
             "$model | $whose | $slots"
         }

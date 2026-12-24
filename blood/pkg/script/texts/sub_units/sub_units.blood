@@ -71,10 +71,10 @@ priv fn Content.settle(mut own: Content, known: content.script.sub_units.SubUnit
 pub fn Content.len(own: Content) -> u64 { own.units.len() }
 pub fn Content.units(own: Content) -> [SubUnit] from { own } { own.units.view_of() }
 pub fn Content.subunit(own: Content, key: str) -> Option<view SubUnit> from { own } { if own.by_name.get_cloned(content.parser.fold_token(key)) is .Some(at) { .Some(own.units[at]) } else { .None } }
-/// The kind of unit that a token of the recording means.
-pub fn Content.subunit_of(own: Content, tokens: content.tables.table_access.TokenNames, token: u32) -> view SubUnit from { own } fails { content.Failure } {
+/// The place in `units()` of the kind of unit that a token of the recording means.
+pub fn Content.subunit_of(own: Content, tokens: content.tables.table_access.TokenNames, token: u32) -> u64 fails { content.Failure } {
     let spelling = lossy(tokens.name(token) catch { why => fail failed("sub-unit: ${why.text()}") })
-    if own.subunit(spelling) is .Some(unit) { unit } else { fail failed("missing authored sub-unit $spelling") }
+    own.by_name.get_cloned(content.parser.fold_token(spelling)) ?? { fail failed("missing authored sub-unit $spelling") }
 }
 
 priv fn Content.place(own: Content, key: str) -> u64 fails { content.Failure } { own.equipment.get(key) ?? { fail failed("missing authored equipment $key") } }
@@ -86,17 +86,11 @@ priv fn Content.archetype_at(own: Content, key: str) -> u64 fails { content.Fail
 }
 /// The archetype of a piece of equipment.
 pub fn Content.archetype(own: Content, key: str) -> str fails { content.Failure } { own.name(own.archetype_at(key)?)? }
-/// The units that need this archetype.
-pub fn Content.units_with(own: Content, key: str) -> Vec<view SubUnit> from { own } fails { content.Failure } {
+/// The places in `units()` of the units that need this archetype.
+pub fn Content.units_with(own: Content, key: str) -> Vec<u64> fails { content.Failure } {
     let at = own.place(key)?
-    let found: Vec<view SubUnit> = []
-    if !own.equipment.equipment[at].is_archetype { return found }
-    for place in 0..own.units.len() {
-        if !own.units[place].requirements.any({ need => need.0 == key && need.1 > 0 }) { continue }
-        let one: view SubUnit = own.units[place]
-        found.push(one)
-    }
-    found
+    if !own.equipment.equipment[at].is_archetype { return [] }
+    [place for place in 0..own.units.len() if own.units[place].requirements.any({ need => need.0 == key && need.1 > 0 })]
 }
 pub fn Content.has_enabled_module_slots(own: Content, key: str, dlc_mask: u64) -> bool fails { content.Failure } {
     let equipment = own.equipment.equipment[own.place(key)?]
