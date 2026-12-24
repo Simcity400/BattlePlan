@@ -131,7 +131,7 @@ priv struct Plan {
 }
 
 /// The values of each wish at each hour: first all wishes at the first hour, then all at the next. A table that cannot be read
-/// refuses only itself, in its `standing`.
+/// refuses only itself, in its `standing`. A log has no such values: `log_at` reads its rows.
 pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour]) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
     let plans: Vec<Plan> = Vec.with_capacity(at.len() * wishes.len())
     {

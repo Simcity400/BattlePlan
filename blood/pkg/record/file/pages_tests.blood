@@ -175,12 +175,20 @@ test "the rows of a log are found with their later changes" {
         }
         assert changed > 0 && numbers.len() == 293
         for row in 0..numbers.len() {
-            // Every third row from the sixth on changed the number four rows before it and the text of the last one.
+            // Every third row from the sixth on changed the numbers of the rows 4, 7 and 31 before it and the texts of the last one and
+            // of the one 4 before it. The last change counts.
             let born = 1_023 + 31 * row
-            let (by_fourth, by_next) = (row + 4, row + 1)
-            let number = if by_fourth % 3 == 0 && by_fourth < numbers.len() { (242 + (born + 4 * 31) % 7).to_i64() } else { (born % 241).to_i64() }
-            let text = if by_next % 3 == 0 && by_next > 3 && by_next < numbers.len() { "told anew in hour ${born + 31}" } else { "entry of hour $born" }
-            assert numbers[row] == number && texts[row] == text
+            let (number, text) = (born % 241, "entry of hour $born")
+            if row % 3 == 2 {
+                if row > 2 && row + 1 < numbers.len() { text = "told anew in hour ${born + 31}" }
+                if row + 4 < numbers.len() {
+                    number = 242 + (born + 4 * 31) % 7
+                    text = "told once more in hour ${born + 4 * 31}"
+                }
+                if row + 7 < numbers.len() { number = 249 + (born + 7 * 31) % 3 }
+                if row + 31 < numbers.len() { number = 252 + (born + 31 * 31) % 4 }
+            }
+            assert numbers[row].to_u64() == number && texts[row] == text
         }
     }
 }
