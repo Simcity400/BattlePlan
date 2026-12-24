@@ -5,7 +5,7 @@ namespace engine.world
 /// A count that a header may have.
 priv const TOO_MANY: u32 = 0x40_0000
 /// Less than any of these lists would take if each of its entries got a place.
-priv const LITTLE: u64 = 1_000_000
+priv const LITTLE: u64 = 250_000
 /// So many null pointers lie at `NOTHING` and can be read.
 priv const NOTHING: u64 = 0x1000_0000
 priv const NULLS: u32 = 0x1_0000
@@ -87,16 +87,22 @@ test "the areas and the units of a theatre are read a page at a time" {
         assert walk.areas == unavailable("controller area province pointer unreadable or null") && walk.units == unavailable("stationed unit pointer unreadable or null")
     }
 }
-test "a table of definitions and a list of states take memory for those that were read" {
+test "a table of definitions takes memory for those that were read" {
     let made = four_definitions()
     made.put_u32(ModifierDefinition.TABLE_RVA.at + 8, 0x7fff_ffff)
     made.put_u32(ModifierDefinition.TABLE_RVA.at + 12, 0x7fff_ffff)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let before = std.perf.heap_bytes()
         assert why_of(try CategoryFilter.read(2, [])) == "modifier definition row index or token inconsistent"
-        let slots: Vec<u64> = [7]
-        assert why_of(try State.read_slots(engine.memory.List { data: 0x2000, count: TOO_MANY }, mut slots)) == "table pointer unreadable"
-        assert why_of(try State.read_slots(engine.memory.List {}, mut slots)) == "state slot destination does not match header" && slots.is_empty()
         assert std.perf.heap_bytes() - before < LITTLE
+    }
+}
+test "a list of states takes memory for those that were read" {
+    provide { engine.memory.Memory.Recorded(four_definitions().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let slots: Vec<u64> = [7]
+        let before = std.perf.heap_bytes()
+        assert why_of(try State.read_slots(engine.memory.List { data: 0x2000, count: TOO_MANY }, mut slots)) == "table pointer unreadable"
+        assert std.perf.heap_bytes() - before < 2 * LITTLE
+        assert why_of(try State.read_slots(engine.memory.List {}, mut slots)) == "state slot destination does not match header" && slots.is_empty()
     }
 }
