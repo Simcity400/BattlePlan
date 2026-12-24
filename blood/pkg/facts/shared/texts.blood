@@ -141,7 +141,10 @@ pub fn natural_order(a: str, b: str) -> Ordering {
 @derive(Eq, Ord)
 priv struct Run { kind: u8, number: u64, letters: str }
 priv fn Run.of(text: str) -> Run {
-    if std.text.is_ascii_digit(text.byte(0)) { if (try std.num.parse_u64(text)) is .Ok(number) { return Run { kind: 0, number, letters: "" } } }
+    if std.text.is_ascii_digit(text.byte(0)) {
+        let number: Option<u64> = try std.num.parse_u64(text)
+        if number is .Some(own) { return Run { kind: 0, number: own, letters: "" } }
+    }
     Run { kind: 1, number: 0, letters: game.text.lower(text) }
 }
 priv fn run_end(text: str, from: u64) -> u64 {

@@ -12,7 +12,8 @@ const FACTION_NAME_READS: [facts.kit.Field; 6] = [FACTION_STORED, FACTION_TEMPLA
 pub fn faction_key(faction: u64) -> str { "faction#$faction" }
 pub fn faction_of_key(key: str) -> Option<u64> {
     let number = after(key, "faction#")?
-    (try std.num.parse_u64(number)).ok()
+    let own: Option<u64> = try std.num.parse_u64(number)
+    own
 }
 /// The window that a click on a faction opens.
 pub const FACTION_DETAIL: str = "wars:faction"
@@ -75,7 +76,7 @@ pub fn faction_name(faction: u64, stored: [u8], template: Result<Option<str>, st
         .Ok(.None) => by_number(faction, "The game stored no name and no template for this faction")
         .Ok(.Some(word)) => {
             // Without the words of the hour a template that names countries cannot be told.
-            if words.refused() is .Some(why) { return by_number(faction, why) }
+            if words.refused() is .Some(why) { return by_number(faction, why.to_owned()) }
             match facts.kit.Content.faction_template(word, words.spellings()) {
                 .Ok(.Some(name)) => known_text(name) ?? by_number(faction, "The faction's template in the recording's content gives it no name")
                 .Ok(.None) => by_number(faction, FACTION_UNDEFINED)

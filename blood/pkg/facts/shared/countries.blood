@@ -18,7 +18,7 @@ pub const CountrySpots.FIRST: CountrySpots = CountrySpots { name: .Some(0), tag:
 /// Names the country in a slot for one row, and says in `names.held` how long it is called so. `.None` leaves the spots empty.
 ///
 ///     let names = facts.kit.Names.with(2, 1, 1, 0)
-///     for row in rows { facts.shared.name_country(desk, slot_of_row, hour, .FIRST, mut names) }
+///     for row in rows { facts.shared.name_country(desk, slot_of_row, hour, facts.shared.CountrySpots.FIRST, mut names) }
 ///
 /// A row whose id is its country's slot is named once for as long as the country keeps its name: in a frame it costs nothing.
 pub fn name_country(desk: Desk, slot: Option<u32>, hour: i32, at: CountrySpots, mut names: facts.kit.Names) needs { facts.kit.Content } {
@@ -49,7 +49,7 @@ pub fn name_country(desk: Desk, slot: Option<u32>, hour: i32, at: CountrySpots, 
 }
 /// A colour of the recording, among the colours that a name may have.
 pub fn recorded_paint(colour: Option<facts.kit.Rgb>) -> Option<facts.kit.PartPaint> { if colour is .Some(own) { .Some(.Recorded(own)) } else { .None } }
-priv fn many_tags(slot: u32, tags: [str]) -> str { "Slot $slot holds ${std.text.join(tags, " and ")} at this hour, so its name and colour cannot be given to one of them" }
+priv fn many_tags(slot: u32, tags: [str]) -> str { "Slot $slot holds ${std.text.join(tags.to_vec(), " and ")} at this hour, so its name and colour cannot be given to one of them" }
 /// What a country is called and looks like, as `facts.kit.Content` tells it, for a slot that one tag holds. Otherwise why not.
 pub fn country_identity(desk: Desk, slot: u32, hour: i32) -> facts.rules.Identity needs { facts.kit.Content } {
     match desk.holding().holder(slot) {
@@ -75,6 +75,6 @@ fn push_country(slot: u32, mut answer: facts.kit.Answer) {
 }
 pub fn countries_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.with(2, 1, 1, 0)
-    for row in rows { name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, .FIRST, mut names) }
+    for row in rows { name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, CountrySpots.FIRST, mut names) }
     names
 }

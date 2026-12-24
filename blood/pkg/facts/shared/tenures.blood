@@ -51,7 +51,7 @@ pub fn Tenures.list(tenures: Tenures) -> [Tenure] from { tenures } { tenures.lis
 /// Why nothing is known at all.
 pub fn Tenures.refused(tenures: Tenures) -> Option<view str> { if tenures.refused is .Some(why) { .Some(why) } else { .None } }
 /// The places of a slot's stretches in the list, by their first hours.
-priv fn Tenures.of_slot(tenures: Tenures, slot: u32) -> [u32] from { tenures } {
+pub fn Tenures.of_slot(tenures: Tenures, slot: u32) -> [u32] from { tenures } {
     let from = tenures.by_slot.view_of().partition_point({ place => tenures.list[place.to_u64()].slot < slot })
     let to = tenures.by_slot.view_of().partition_point({ place => tenures.list[place.to_u64()].slot <= slot })
     tenures.by_slot.view_of()[from..to]
@@ -191,33 +191,50 @@ priv fn TenureSweep.close(mut sweep: TenureSweep, at: u64, hour: i32) {
 pub fn holders(tenures: Tenures, at: record.file.RunHour, by_look: bool) -> facts.kit.Answer needs { facts.kit.Content } {
     if tenures.refused is .Some(why) { return facts.kit.Answer.refused(at, [0, 0, 0], value.missing.Missing.whole(why)) }
     let answer = facts.kit.Answer.new(at, [0, 0, 0])
-    let held = facts.kit.Content.countries_held(at.hour)
     let before: Option<facts.kit.RowKey> = .None
-    for tenure in split_tenures(tenures, by_look).list {
-        for edge in [tenure.first, tenure.last.saturating_add(1)] {
-            if edge <= at.hour { held.from = std.num.max(held.from, edge) } else { held.until = std.num.min(held.until, edge) }
-        }
-        if tenure.first > at.hour { continue }
-        let named = std.num.min(tenure.last, at.hour)
-        let .Some(first) = facts.kit.Content.country_from(tenure.tag, tenure.slot, tenure.first, named) else { continue }
-        if facts.kit.Content.country_from(tenure.tag, tenure.slot, named, named) is .None { continue }
+    let (stays, held) = tenures.stays(at.hour, by_look)
+    for stay in stays {
         // Two tags may take one slot in the same hour, so their place among those stands in the key as well.
-        let low = tenure.first.to_u32().to_u64() << 8
-        let rank = if before is .Some(key) && key.high == tenure.slot.to_u64() && key.low >> 8 == low >> 8 { (key.low & 0xff) + 1 } else { 0 }
-        let key = facts.kit.RowKey { high: tenure.slot.to_u64(), low: low | rank }
+        let low = stay.taken.to_u32().to_u64() << 8
+        let rank = if before is .Some(key) && key.high == stay.slot.to_u64() && key.low >> 8 == low >> 8 { (key.low & 0xff) + 1 } else { 0 }
+        let key = facts.kit.RowKey { high: stay.slot.to_u64(), low: low | rank }
         before = .Some(key)
         answer.keys.push(key)
-        answer.push(0, .Known(tenure.slot.to_i64()))
-        answer.push(1, .Known(first.to_i64()))
-        answer.push(2, if tenure.last < at.hour { .Known(tenure.last.to_i64()) } else { .Nothing })
-        answer.ids.push(.Number(tenure.slot.to_u64()))
-        let tag = answer.word(tenure.tag)
+        answer.push(0, .Known(stay.slot.to_i64()))
+        answer.push(1, .Known(stay.first.to_i64()))
+        answer.push(2, if stay.last is .Some(last) { .Known(last.to_i64()) } else { .Nothing })
+        answer.ids.push(.Number(stay.slot.to_u64()))
+        let tag = answer.word(stay.tag)
         answer.ids.push(tag)
-        answer.ids.push(.Number(tenure.first.to_u32().to_u64()))
-        answer.ids.push(if tenure.last < at.hour { .Number(tenure.last.to_u32().to_u64()) } else { .Nothing })
+        answer.ids.push(.Number(stay.taken.to_u32().to_u64()))
+        answer.ids.push(if stay.last is .Some(last) { .Number(last.to_u32().to_u64()) } else { .Nothing })
     }
     answer.held = held
     answer
+}
+/// A country in a slot, as it stands at an hour. `taken`: since when its tag has the slot, `first`: since when the country is there. `last`:
+/// nothing while it still is.
+pub struct Stay { pub slot: u32, pub tag: str, pub taken: i32, pub first: i32, pub last: Option<i32> }
+/// The hour by which it is called at an hour: the last in which it was there.
+pub fn Stay.named_at(stay: Stay, hour: i32) -> i32 { stay.last ?? hour }
+/// The countries that were there by an hour, by the hours in which they took their slots, and for which hours that is so. A country that was
+/// gone for a while stays twice, with `by_look` also one that got another name, colour or flag.
+///
+/// A few lookups a tenure: keep it for as long as it holds.
+pub fn Tenures.stays(tenures: Tenures, hour: i32, by_look: bool) -> (Vec<Stay>, record.hour.Held) needs { facts.kit.Content } {
+    let held = facts.kit.Content.countries_held(hour)
+    let stays: Vec<Stay> = []
+    for tenure in split_tenures(tenures, by_look).list {
+        for edge in [tenure.first, tenure.last.saturating_add(1)] {
+            if edge <= hour { held.from = std.num.max(held.from, edge) } else { held.until = std.num.min(held.until, edge) }
+        }
+        if tenure.first > hour { continue }
+        let named = std.num.min(tenure.last, hour)
+        let .Some(first) = facts.kit.Content.country_from(tenure.tag, tenure.slot, tenure.first, named) else { continue }
+        if facts.kit.Content.country_from(tenure.tag, tenure.slot, named, named) is .None { continue }
+        stays.push(Stay { slot: tenure.slot, tag: tenure.tag.clone(), taken: tenure.first, first, last: if tenure.last < hour { .Some(tenure.last) } else { .None } })
+    }
+    (stays, held)
 }
 priv const HOLDER_IDS: u64 = 4
 /// The stretches cut where a country is gone, or with `by_look` where it changes, and without the hours in which it is not there. The first
