@@ -24,7 +24,23 @@ struct Scripted { name: Vec<u8>, body: Block, refused: Option<str> }
 struct AliasBlocks { limit: Block, score: Block, scored: bool }
 
 pub struct TraitDatabases { pub units: content.names.unit_leader.Traits, pub leaders: content.military.leader_traits.LeaderTraits }
-pub struct Building { pub buildings: content.names.buildings.Buildings, pub bonuses: [i64; 2] }
+pub struct Building {
+    pub buildings: content.names.buildings.Buildings
+    pub bonuses: [i64; 2]
+    /// What a level of each building gives of each resource, by their names in small letters. A building of which that is not certain is
+    /// not here: then `grant_lists` has to say why.
+    gives: Map<Vec<u8>, Vec<(Vec<u8>, i64)>>
+}
+pub fn Building.of(move buildings: content.names.buildings.Buildings, bonuses: [i64; 2]) -> Building {
+    let gives: Map<Vec<u8>, Vec<(Vec<u8>, i64)>> = Map.new()
+    let seen: Set<Vec<u8>> = Set.new()
+    buildings.types.for_each { name, own =>
+        let folded = content.parser.lower(name)
+        let certain = own.raid_refused is .None && (own.local_resources.is_empty() || !buildings.ambiguous_slots.contains(name))
+        if !seen.insert(folded.clone()) { let _ = gives.remove(folded) } else if certain { gives.insert(folded, [(content.parser.lower(one.0), one.1) for one in own.local_resources]) }
+    }
+    Building { buildings, bonuses, gives }
+}
 
 /// Numbers of the defines that say when a country gives up.
 @derive(Copy, Eq)
@@ -105,6 +121,8 @@ pub struct ReadBefore {
     pub names: Option<view content.names.key_name_products.KeyNameProducts> = .None
     pub states: Option<view content.map.states.States> = .None
     pub movement: Option<view content.map.movement.MovementMap> = .None
+    /// Worked out of the pixels of the map, which takes longer than everything else together.
+    pub graph: Option<view content.map.province_graph.ProvinceGraph> = .None
 }
 
 /// Everything that is read, side by side: first what needs nothing else, then what needs the names of the game's keys.
@@ -299,7 +317,7 @@ priv fn traits_of(layers: content.layers.Layers, names: content.script.key_names
 }
 priv fn buildings_of(buildings: content.names.buildings.Buildings, defines: content.defines_values.Defines) -> Building fails { content.Failure } {
     let bonuses = content.tables.state_resources.resource_bonuses(defines)?
-    Building { buildings: buildings.clone(), bonuses }
+    Building.of(buildings.clone(), bonuses)
 }
 
 priv fn geography_of(layers: content.layers.Layers, known: Known) -> Geography needs { content.Reading } fails { content.Failure } {
@@ -309,7 +327,7 @@ priv fn geography_of(layers: content.layers.Layers, known: Known) -> Geography n
         let (states, _) = content.map.states.read(layers, known.defines, provinces, known.names)?
         out.take(states)
     }
-    out.neighbours = part_of(try neighbours_of(layers, known.names, out.provinces_of))
+    out.neighbours = part_of(try neighbours_of(layers, known, out.provinces_of))
     out
 }
 priv fn Geography.take(mut geography: Geography, states: content.map.states.States) {
@@ -318,8 +336,9 @@ priv fn Geography.take(mut geography: Geography, states: content.map.states.Stat
         if state.impassable { let _ = geography.impassable.insert(id) }
     }
 }
-priv fn neighbours_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames, members: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, Vec<u32>> needs { content.Reading } fails { content.Failure } {
-    let (graph, _) = content.map.province_graph.ProvinceGraph.read(layers, names)?
+priv fn neighbours_of(layers: content.layers.Layers, known: Known, members: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, Vec<u32>> needs { content.Reading } fails { content.Failure } {
+    if known.before.graph is .Some(lent) { return lent.neighbor_states(members)? }
+    let (graph, _) = content.map.province_graph.ProvinceGraph.read(layers, known.names)?
     graph.neighbor_states(members)?
 }
 priv const COASTAL: u8 = 8

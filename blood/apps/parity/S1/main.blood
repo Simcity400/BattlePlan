@@ -87,7 +87,8 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
     let provinces = content.map.load_definitions(layers) catch { failure => fail Failed { why: failure.why.clone() } }
     let (states, _) = content.map.states.read(layers, defines, provinces, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
     let movement = content.map.movement.MovementMap.read(layers, defines) catch { failure => fail Failed { why: failure.why.clone() } }
-    let before = if asked.is("alone") { script.triggers.ReadBefore {} } else { script.triggers.ReadBefore { defines: .Some(defines), names: .Some(names), states: .Some(states), movement: .Some(movement) } }
+    let (graph, _) = content.map.province_graph.ProvinceGraph.read(layers, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
+    let before = if asked.is("alone") { script.triggers.ReadBefore {} } else { script.triggers.ReadBefore { defines: .Some(defines), names: .Some(names), states: .Some(states), movement: .Some(movement), graph: .Some(graph) } }
     let begun = sys.process.Native.process_ns()
     let facts = script.triggers.Facts.read(layers, before, rules) catch { failure => fail Failed { why: failure.why.clone() } }
     std.sys.Stdio.eprintln("the facts took ${(sys.process.Native.process_ns() - begun) / 1_000_000} ms of processor time; ${std.text.join(facts.warnings, "; ")}")
@@ -129,6 +130,7 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
     if asked.is("speed") && last is .Some(world) {
         let code = script.triggers.Code.new(.Caller)
         let given = script.triggers.Given { world, facts, words: layers.words(), battle: .None, code, texts: .Some(beside.texts) }
+        first_use(given, blocks[0], script.triggers.Scopes.of(scopes_of(world)[0]))
         let (out, again) = costs_of(given, beside.texts, blocks[0], script.triggers.Scopes.of(scopes_of(world)[0]))
         for (name, text) in [("costs", out), ("asked", again)] { std.sys.Fs.write("${asked.out}/$name.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } } }
     }

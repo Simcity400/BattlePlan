@@ -28,6 +28,8 @@ struct Lists {
     advisors: Words
     /// For each active idea the hash of its word and 1, once somebody has asked its country for one.
     ideas: Late
+    /// Whether every building and resource of the content has one token at most: 1 yes, 2 no. A world is asked with the facts of its own campaign.
+    clear: Late
     /// Every state with the places of its provinces.
     members: Late
     /// For the place of each province: how many provinces the area of its controller has.
@@ -45,7 +47,7 @@ struct Lists {
 }
 fn Lists.none() -> Lists {
     Lists {
-        tokens: Words.room(0), variables: Words.room(0), technologies: Words.room(0), characters: Words.room(0), tags: Words.room(0), advisors: Words.room(0), ideas: Late.room(0), members: Late.room(0), area_sizes: Late.room(0), owned_controlled: Late.room(0)
+        tokens: Words.room(0), variables: Words.room(0), technologies: Words.room(0), characters: Words.room(0), tags: Words.room(0), advisors: Words.room(0), ideas: Late.room(0), clear: Late.room(1), members: Late.room(0), area_sizes: Late.room(0), owned_controlled: Late.room(0)
         commanders: Late.room(0), invasion_groups: Late.room(0), ideologies: Late.room(0), strays: Late.room(0)
     }
 }
@@ -81,7 +83,7 @@ priv fn words_again(move before: Words, same: bool, words: u64) -> Words {
 
 /// Lists for these rows. What `before` has made out of tables that are the same stays.
 fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
-    let Lists { tokens, variables, technologies, characters, tags, advisors, ideas, members, area_sizes, owned_controlled, commanders, invasion_groups, ideologies, strays } = move before
+    let Lists { tokens, variables, technologies, characters, tags, advisors, ideas, clear, members, area_sizes, owned_controlled, commanders, invasion_groups, ideologies, strays } = move before
     let countries = rows.countries.len()
     let linked = Late.room(LINKED.len())
     // Which wars go on depends on the hour itself.
@@ -93,6 +95,7 @@ fn Lists.after(move before: Lists, same: Unchanged, rows: Rows) -> Lists {
         characters: words_again(move characters, same.holds([.Characters, .LexicalTokens]), rows.characters.len())
         tags: words_again(move tags, same.holds([.Countries]), countries)
         advisors: words_again(move advisors, same.holds([.AdvisorTokens]), rows.advisor_tokens.len())
+        clear: if same.holds([.LexicalTokens]) { clear } else { Late.room(1) }
         ideas: if same.holds([.ActiveIdeas]) { ideas } else { Late.room(rows.active_ideas.len()) }
         members: again(move members, same.members, rows.provinces.len())
         area_sizes: again(move area_sizes, same.holds([.Provinces]), rows.provinces.len())

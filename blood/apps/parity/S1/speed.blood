@@ -19,6 +19,21 @@ priv fn costs_line(own: Vec<u64>, what: str) needs { std.sys.Stdio } {
 /// Every hour asks other blocks than the ones before.
 fn question(turn: u64, part: u64, count: u64) -> u64 { (turn * 4 + part) * 7919 % count }
 
+/// What the first questions load that the facts have not read: every block once, less what a warm pass costs.
+fn first_use(given: script.triggers.Given, blocks: [Block], scopes: script.triggers.Scopes) needs { std.sys.Stdio, sys.process.Native } {
+    let spent: Vec<u64> = []
+    for _ in 0..3 {
+        let begun = sys.process.Native.process_ns()
+        for block in blocks {
+            let e = script.triggers.Evaluator.new()
+            let _ = e.evaluate(given, block.items, scopes)
+        }
+        spent.push(sys.process.Native.process_ns() - begun)
+    }
+    let warm = std.num.min(spent[1], spent[2])
+    std.sys.Stdio.eprintln("opening: ${spent[0].saturating_sub(warm) / 1_000_000} ms more for what the first questions load (${spent[0]} and $warm ns over all blocks)")
+}
+
 /// What every block costs in one scope of a world that is warm: whether it holds, the same for a colour, and its lines; first as the entries of
 /// a file, then as a question that is laid out already. The least of five rounds counts, in each of which a block is asked twice in a row.
 fn costs_of(given: script.triggers.Given, texts: content.texts.localisation.Localisation, blocks: [Block], scopes: script.triggers.Scopes) -> (str, str) needs { std.sys.Stdio, sys.process.Native } {
