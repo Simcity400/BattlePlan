@@ -516,6 +516,7 @@ def prove_turns(check, paired, kept, program, folder, call):
 
     few = ("--starts", 5, "--pairs", 1, "--count", 20)
     judged("six jumps of 1.5 ms", COUNTS, "map_drag_cold_p50", program(6), program(1.5))
+    judged("six jumps of 1.5 ms once more, with a round to warm up", COUNTS, "map_drag_warm_p50", program(6), program(1.5))
     judged("six jumps of 1.5 ms, the last of 60", NOT_MET, "map_drag_cold_p50", program(6), program(1.5, "inputs=6,5,40"))
     judged("openings of 40 ms", COUNTS, "recording_first_open", program(850, "same"), program(40, "same"), "--rust-count", 1, *few, free=("--starts", 6, "--pairs", 3, "--count", 20))
     said = judged("openings of 40 ms, the first of each start 4 s", NOT_MET, "recording_first_open", program(850, "same"), program(40, "slow", "same"), "--rust-count", 1, *few, free=("--starts", 6, "--pairs", 3, "--count", 20))
@@ -529,6 +530,9 @@ def prove_clocks(check, program, with_card):
     def known(kind, warm=1, count=60, **more):
         rounds, memory = program.turn(kind, 0, warm, count, what="known", **more)
         return [lengths(one, CORES) for one in rounds], memory
+
+    def unsaid(rounds):
+        return sum(one["untold"] >= pace_judge.UNTOLD_US * 1000 for one in rounds)
 
     check("processors it was given", program.processors, 2 * CORES, 0)
     said, _ = program.turn(1004, 0, 1, 5, marks=1)
@@ -566,6 +570,7 @@ def prove_clocks(check, program, with_card):
     on_one = [lengths(each, 1) for each in program.turn(CHAIN, 0, 1, 100, what="known", marks=1)[0]]
     check("one unit, two side by side on one core, 3 ms of a timer: ms", least(on_one, "chain") / 1e6, 5 * unit / 1e6 + 3, 0.15 * unit / 1e6)
     check("one unit, two side by side, 3 ms of a timer: ms", least(side, "chain") / 1e6, 3 * unit / 1e6 + 3, 0.1 * unit / 1e6)
+    check("three stages, the waits among them told of: rounds of 100 in which 10 us and more are untold", unsaid(side), 0, 1)
     longer, _ = known(CHAIN, count=100, extra_ns=1_000_000, marks=1)
     check("1 ms added to a chain, ms", (least(longer, "chain") - least(side, "chain")) / 1e6, 1.0, 0.1)
     plain, _ = known(CHAIN)
@@ -585,6 +590,7 @@ def prove_clocks(check, program, with_card):
         rounds = known(kind, count=count, marks=1)[0]
         check(f"{what}: units at best", least(rounds, "chain") / unit, units, 0.05 * units)
         check(f"{what}: units at the median", median([each["chain"] for each in rounds]) / unit, units, 0.15 * units)
+        check(f"{what}: rounds of {count} in which 10 us and more are untold", unsaid(rounds), 0, 1)
         if kind == OTHERS_WORK_ON:
             check(f"{what}: the chain / the own thread, in the round where it is most", max(each["chain"] / each["thread"] for each in rounds), 1.0, 0.02)
     limited, _ = known(WAITS_SO_LONG, count=20, marks=1)
@@ -600,10 +606,11 @@ def prove_clocks(check, program, with_card):
           sum(each["untold"] for each in (*known(ONE, marks=1)[0], *known(LONG_WORK, count=20, marks=1)[0])) / 1000, 0, 0)
     for kind, what in ((LOCKED_OUT, "a lock that a helper holds for a twentieth of a unit"), (WAITS_LOCKED_OUT, "the same before a wait that is told of")):
         locked, _ = known(kind, count=60, marks=1)
-        check(f"{what}: rounds of 60 in which a wait of 10 us and more is untold", sum(each["untold"] >= pace_judge.UNTOLD_US * 1000 for each in locked), 60, 3)
+        check(f"{what}: rounds of 60 in which a wait of 10 us and more is untold", unsaid(locked), 60, 3)
     marked, _ = known(OTHERS_MARK, count=40, marks=1)
     check("two units while a helper waits and marks, aside: stages in all rounds", sum(len(each["stages"]) for each in marked), 40, 0)
     check("two units while a helper waits and marks, aside: units at the median", median([each["chain"] for each in marked]) / unit, 2, 0.2)
+    check("two units while a helper waits and marks, aside: rounds of 40 in which 10 us and more are untold", unsaid(marked), 0, 1)
     between, _ = known(WAITS_BETWEEN, count=20, marks=1)
     check("a wait and a mark behind each round: stages in all rounds", sum(len(each["stages"]) for each in between), 20, 0)
     on, _ = known(HELPS_THE_HELPER, count=60, marks=1)
