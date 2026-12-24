@@ -1,0 +1,66 @@
+namespace codec.webp
+
+/// Runs `film` with two helpers. What it needs to end is part of the test: a helper that nobody lets go would hang here.
+priv fn with_helpers(stop: std.sync.Atomic<bool>, way: Ending) -> str needs { std.tasks.Tasks } {
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let done = std.sync.Channel.unbounded<Job>()
+    let crew = Crew { threads: 3, jobs, done, stop }
+    let said = scope {
+        let helpers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 1..crew.threads { helpers.push_linear(fork { crew.help() }) }
+        let said = way.run(crew)
+        Vec.drain_with(move helpers) { move helper => helper.join_ok() }
+        said
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+    said
+}
+
+@derive(Copy, Eq)
+priv enum Ending { Refused, Closed, Finished, Stopped }
+
+priv fn Ending.run(way: Ending, crew: Crew) -> str {
+    try {
+        let writer = Writer.with_crew(16, 8, if way == .Refused { 101.0f32 } else { 75.0f32 }, .None, crew)?
+        if way == .Closed {
+            writer.close()
+            return "closed"
+        }
+        if way == .Stopped {
+            raise(crew.stop)
+            let added = try writer.add(Vec.filled(16 * 8 * 4, 255u8), 0)
+            writer.close()
+            return if added is .Err(refused) { refused.why.clone() } else { "added" }
+        }
+        let _ = writer.finish(40)?
+        "a file"
+    } catch { codec.Refused { why } => why.clone() }
+}
+
+priv fn raise(flag: std.sync.Atomic<bool>) { flag.store(true, .Relaxed) }
+
+test "helpers go when the writer refuses, closes, finishes or is stopped" {
+    provide { std.tasks.Tasks.Deterministic } {
+        for (way, wanted) in [(Ending.Refused, "InvalidEncodingConfig"), (.Closed, "closed"), (.Finished, "NoFramesAdded"), (.Stopped, "Stopped")] {
+            let stop = std.sync.Atomic.new(false)
+            assert with_helpers(stop, way) == wanted
+        }
+    }
+}
+
+test "a picture that could not be packed comes back as refused, with its planes" {
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let done = std.sync.Channel.unbounded<Job>()
+    let stop = std.sync.Atomic.new(true)
+    let crew = Crew { threads: 2, jobs, done, stop }
+    let film = Film.new(16, 8, How { quality: 75.0f32, frame_bytes: .None })
+    let index = film.file.begin_shot(Patch { at: DOT, blend: false, clears: false })
+    film.pass_on(Job { index, planes: Planes.new(), blend: false, how: film.how, alpha: [], image: [], refused: false }, .Some(crew))
+    assert film.out == 1 && film.spare.is_empty()
+    // There is no helper, so whoever waits does it.
+    film.wait_for_one(crew)
+    assert film.out == 0 && film.spare.len() == 1 && film.refused
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+}

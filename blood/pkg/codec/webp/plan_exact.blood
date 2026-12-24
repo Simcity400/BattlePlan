@@ -1,0 +1,240 @@
+/// Films with pixels that aren't opaque. Then the rectangle before may be cleared first, and every pixel's alpha counts.
+namespace codec.webp
+
+/// What changed since the picture before if that stays (`over`), and if its rectangle is cleared first (`anew`). Blending only works where
+/// every one of these pixels is opaque.
+priv struct Changes { over: Around, over_blends: bool, anew: Around, anew_blends: bool }
+
+/// `SetFrame` for both ways to go on.
+@inline(never)
+fn Canvas.look_exactly(mut c: Canvas, rgba: [u8]) -> Option<Patch> {
+    let none = Around { left: c.width, top: c.height }
+    let changes = Changes { over: none, over_blends: true, anew: none, anew_blends: true }
+    let first = c.before.width == 0
+    let b = c.before
+    let stride = c.width * 4
+    for y in 0..c.height {
+        let (enter, leave): (u64, u64) = if y >= b.y && y < b.y + b.height { (b.x, b.x + b.width) } else { (0, 0) }
+        note_changes(c.shown[y * stride..(y + 1) * stride], rgba[y * stride..(y + 1) * stride], y, c.limit, enter, leave, mut changes)
+    }
+    if !first && changes.over.right == 0 { return .None }
+    let patch = Patch { at: changes.over.or_a_dot(), blend: !first && changes.over_blends, clears: false }
+    if !first {
+        let at = changes.anew.or_a_dot()
+        if at.width * at.height < patch.at.width * patch.at.height { patch = Patch { at, blend: changes.anew_blends, clears: true } }
+    }
+    std.slice.fill(mut c.clear, 0u8)
+    c.any_clear = false
+    if patch.blend { c.leave_out_equal_blocks(rgba, patch) }
+    c.before = patch.at
+    .Some(patch)
+}
+
+/// Where nothing changed or shows, libwebp stores one pixel.
+priv fn Around.or_a_dot(a: Around) -> Rect { if a.right == 0 { DOT } else { a.snapped() } }
+
+/// One row. The rectangle before covers it from `enter` to `leave`.
+@inline(never) @overflow(wrap)
+priv fn note_changes(old: [u8], new: [u8], y: u64, limit: u32, enter: u64, leave: u64, mut changes: Changes) {
+    let n = std.num.min(old.len(), new.len()) / 4
+    let colours = in_colours(255)
+    let most = in_colours(limit.to_u8())
+    let x: u64 = 0
+    while x < n {
+        if x + 8 <= n {
+            let a0 = std.simd.u8x16.load(old, x * 4)
+            let a1 = std.simd.u8x16.load(old, x * 4 + 16)
+            let b0 = std.simd.u8x16.load(new, x * 4)
+            let b1 = std.simd.u8x16.load(new, x * 4 + 16)
+            let inside = x >= enter && x + 8 <= leave
+            let outside = x + 8 <= enter || x >= leave
+            if (inside || outside) && (((a0 & a1 & b0 & b1) | colours) == std.simd.u8x16.splat(255)).all() {
+                let bytes = seen(a0, b0, a1, b1, most)
+                if bytes != 0 {
+                    let first = x + (bytes.trailing_zeros() / 4).to_u64()
+                    let last = x + 7 - (bytes.leading_zeros() / 4).to_u64()
+                    changes.over.note(first, y)
+                    changes.over.note(last, y)
+                    if outside {
+                        changes.anew.note(first, y)
+                        changes.anew.note(last, y)
+                    }
+                }
+                if inside {
+                    changes.anew.note(x, y)
+                    changes.anew.note(x + 7, y)
+                }
+                x += 8
+                continue
+            }
+        }
+        for at in x..std.num.min(x + 8, n) {
+            let a = std.bytes.load_u32_le(old, at * 4)
+            let b = std.bytes.load_u32_le(new, at * 4)
+            let opaque = b >> 24 == 255
+            let other = a != b && !similar(a, b, limit)
+            if other {
+                changes.over.note(at, y)
+                changes.over_blends = changes.over_blends && opaque
+            }
+            let anew = if at >= enter && at < leave { b >> 24 != 0 } else { other }
+            if anew {
+                changes.anew.note(at, y)
+                changes.anew_blends = changes.anew_blends && opaque
+            }
+        }
+        x += 8
+    }
+}
+
+priv fn Canvas.leave_out_equal_blocks(mut c: Canvas, rgba: [u8], patch: Patch) {
+    let b = c.before
+    let inner = patch.at.inner()
+    for row in inner.top..inner.bottom {
+        for column in inner.left..inner.right {
+            let cleared = patch.clears && column * 8 < b.x + b.width && column * 8 + 8 > b.x && row * 8 < b.y + b.height && row * 8 + 8 > b.y
+            if !cleared && c.looks_the_same(rgba, column, row) {
+                c.clear[row * c.across + column] = 1
+                c.any_clear = true
+            }
+        }
+    }
+}
+
+/// Whether a whole block was opaque, still is, and hardly changed.
+@overflow(wrap)
+priv fn Canvas.looks_the_same(c: Canvas, rgba: [u8], column: u64, row: u64) -> bool {
+    let colours = in_colours(255)
+    let most = in_colours(c.limit.to_u8())
+    for y in row * 8..row * 8 + 8 {
+        let at = (y * c.width + column * 8) * 4
+        let a0 = std.simd.u8x16.load(c.shown, at)
+        let a1 = std.simd.u8x16.load(c.shown, at + 16)
+        let b0 = std.simd.u8x16.load(rgba, at)
+        let b1 = std.simd.u8x16.load(rgba, at + 16)
+        // Each difference loses `most` before they are joined: 4 | 3 is 7.
+        let changed = distance(a0, b0).sat_sub(most) | distance(a1, b1).sat_sub(most)
+        let veiled = ((a0 & a1 & b0 & b1) | colours) ^ std.simd.u8x16.splat(255)
+        if !((changed | veiled) == std.simd.u8x16.splat(0)).all() { return false }
+    }
+    true
+}
+
+/// Fills the planes for a rectangle whose pixels may have any alpha, as `WebPPictureARGBToYUVA` and `WebPCleanupTransparentArea` leave them.
+fn Canvas.convert_exactly(c: Canvas, rgba: [u8], r: Rect, mut planes: Planes) {
+    if !c.any_clear && c.is_opaque(rgba, r) {
+        c.convert(rgba, r, mut planes, false)
+        return
+    }
+    planes.fit(r.width, r.height, true)
+    let top: u64 = 0
+    while top < r.height {
+        let rows = std.num.min(8, r.height - top)
+        // What fills the blocks that nothing shows of: the first pixel of the first one, until another block or the row's end.
+        let running: Option<Fill> = .None
+        let from: u64 = 0
+        while from < r.width {
+            let end = from
+            while end < r.width && c.shows_whole_block(rgba, r, end, top, rows) { end = std.num.min(end + 8, r.width) }
+            if end > from {
+                c.convert_opaque(rgba, r, mut planes, from, end, top, rows)
+                running = .None
+                from = end
+                continue
+            }
+            let across = std.num.min(8, r.width - from)
+            let whole = across == 8 && rows == 8
+            let fill: Option<Fill> = if whole && c.clear_corners(r, from, 8, top, 8) == 4 { .Some(c.behind((r.x + from) / 8, (r.y + top) / 8)) } else {
+                let pixels = c.pixels(rgba, r, from, across, top, rows)
+                let shows = put_pixels(pixels, mut planes, from, across, top, rows)
+                if shows || !whole { .None } else { .Some(Fill { luma: luma_of(pixels[0]), chroma: chroma_weighed(pixels[0], pixels[1], pixels[8], pixels[9]) }) }
+            }
+            if running.is_none() || fill.is_none() { running = fill }
+            if running is .Some(fill) { planes.fill_clear(from, from + 8, top, fill) }
+            from += across
+        }
+        top += rows
+    }
+}
+
+/// Whether a block of the encoder is opaque and nothing of it is left out.
+priv fn Canvas.shows_whole_block(c: Canvas, rgba: [u8], r: Rect, from: u64, top: u64, rows: u64) -> bool {
+    let across = std.num.min(8, r.width - from)
+    c.clear_corners(r, from, across, top, rows) == 0 && c.is_opaque(rgba, Rect { x: r.x + from, y: r.y + top, width: across, height: rows })
+}
+
+/// Fills the planes with a whole picture that isn't part of a film.
+fn Canvas.convert_alone(mut c: Canvas, rgba: [u8], mut planes: Planes) {
+    std.slice.fill(mut c.clear, 0u8)
+    c.any_clear = false
+    c.convert_exactly(rgba, c.whole(), mut planes)
+}
+
+priv fn Canvas.is_opaque(c: Canvas, rgba: [u8], r: Rect) -> bool {
+    for y in r.y..r.y + r.height {
+        let at = (y * c.width + r.x) * 4
+        if r.width == 8 {
+            let both = std.simd.u32x4.load(rgba, at) & std.simd.u32x4.load(rgba, at + 16)
+            if !((both | std.simd.u32x4.splat(0x00ff_ffff)) == std.simd.u32x4.splat(0xffff_ffff)).all() { return false }
+        } else if !all_opaque(rgba[at..at + r.width * 4]) { return false }
+    }
+    true
+}
+
+/// A block of the encoder as it is packed: the picture's own pixels, and the mean colour with no alpha where a block is left out.
+priv fn Canvas.pixels(c: Canvas, rgba: [u8], r: Rect, from: u64, across: u64, top: u64, rows: u64) -> [u32; 64] {
+    let pixels: [u32; 64] = [0; 64]
+    for y in 0..rows {
+        let row = ((r.y + top + y) * c.width + r.x + from) * 4
+        for x in 0..across { pixels[y * 8 + x] = std.bytes.load_u32_le(rgba, row + x * 4) }
+    }
+    if c.clear_corners(r, from, across, top, rows) != 0 {
+        for part in c.parts(r, from, across, top, rows) {
+            if !part.clear { continue }
+            let colour = c.colour_behind(part.column, part.row)
+            for y in part.top - top..part.bottom - top { for x in part.left - from..part.right - from { pixels[y * 8 + x] = colour } }
+        }
+    }
+    pixels
+}
+
+/// Converts a block of up to 8 x 8 pixels and gives the transparent ones the mean luma of the others (`SmoothenBlock`). False when nothing
+/// of it shows.
+@overflow(wrap)
+priv fn put_pixels(pixels: [u32; 64], mut planes: Planes, from: u64, across: u64, top: u64, rows: u64) -> bool {
+    let width = planes.width
+    let half = (width + 1) / 2
+    let sum: u32 = 0
+    let count: u32 = 0
+    for y in 0..rows {
+        for x in 0..across {
+            let p = pixels[y * 8 + x]
+            let luma = luma_of(p)
+            let at = (top + y) * width + from + x
+            planes.y[at] = luma
+            planes.a[at] = (p >> 24).to_u8()
+            if p >> 24 != 0 {
+                sum += luma.to_u32()
+                count += 1
+            }
+        }
+    }
+    if count > 0 && count.to_u64() < rows * across {
+        let mean = (sum / count).to_u8()
+        for y in 0..rows {
+            for x in 0..across { if pixels[y * 8 + x] >> 24 == 0 { planes.y[(top + y) * width + from + x] = mean } }
+        }
+    }
+    for y in 0..(rows + 1) / 2 {
+        let upper = y * 16
+        let lower = std.num.min(y * 2 + 1, rows - 1) * 8
+        for x in 0..(across + 1) / 2 {
+            let beside = std.num.min(x * 2 + 1, across - 1)
+            let both = chroma_weighed(pixels[upper + x * 2], pixels[upper + beside], pixels[lower + x * 2], pixels[lower + beside])
+            let at = (top / 2 + y) * half + from / 2 + x
+            planes.u[at] = both.to_u8()
+            planes.v[at] = (both >> 8).to_u8()
+        }
+    }
+    count > 0
+}

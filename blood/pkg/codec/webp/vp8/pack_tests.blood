@@ -58,7 +58,7 @@ test "two macroblocks give the bytes of libwebp" {
     }
     let script = Script.new([move first, move second])
     let desk = Desk.new()
-    let level = desk.pack(sized(30, 14), Wish { quality: 30.0f32, frame_bytes: .None, filter_strength: 60, keep: false }, mut script)?
+    let level = desk.pack(sized(30, 14), Wish { quality: 30.0f32, frame_bytes: .None, filter_strength: 60, keep: false }, std.sync.Atomic.new(false), mut script)?
     assert level == 16
     assert desk.coder.written() == [
         112u8, 1, 0, 157, 1, 42, 30, 0, 14, 0, 4, 0, 104, 37, 164, 2, 176, 1, 134, 160, 0, 254, 228, 193, 98, 72, 127, 55, 123, 74, 185, 245, 7, 192, 0
@@ -69,7 +69,7 @@ test "new odds come before macroblock 96 and then every 97, and once for each pa
     let state: u64 = 9
     let script = Script.new([wild_block(mut state)])
     let desk = Desk.new()
-    let _ = desk.pack(sized(320, 320), Wish { quality: 75.0f32, frame_bytes: .Some(0), filter_strength: 0, keep: true }, mut script)?
+    let _ = desk.pack(sized(320, 320), Wish { quality: 75.0f32, frame_bytes: .Some(0), filter_strength: 0, keep: true }, std.sync.Atomic.new(false), mut script)?
     let pass: Vec<(u64, bool)> = [(0, false), (96, true), (193, true), (290, true), (387, true)]
     assert script.refreshed.len() == 6 * 5 && script.refreshed[0] == (0, true)
     for i in 1u64..30 { assert script.refreshed[i] == pass[i % 5] }
@@ -80,7 +80,7 @@ test "new odds come before macroblock 96 and then every 97, and once for each pa
 /// A picture like the one before, on memory that is there already.
 @budget(max_heap_allocs: 0)
 priv fn pack_again(mut desk: Desk, planes: codec.webp.Planes, mut script: Script) -> bool {
-    (try desk.pack(planes, Wish { quality: 75.0f32, frame_bytes: .Some(900), filter_strength: 60, keep: false }, mut script)).is_ok()
+    (try desk.pack(planes, Wish { quality: 75.0f32, frame_bytes: .Some(900), filter_strength: 60, keep: false }, std.sync.Atomic.new(false), mut script)).is_ok()
 }
 
 test "a second picture asks for no memory" {
@@ -88,7 +88,7 @@ test "a second picture asks for no memory" {
     let script = Script.new([wild_block(mut state)])
     let desk = Desk.new()
     let planes = sized(200, 200)
-    let _ = desk.pack(planes, Wish { quality: 75.0f32, frame_bytes: .Some(900), filter_strength: 60, keep: false }, mut script)?
+    let _ = desk.pack(planes, Wish { quality: 75.0f32, frame_bytes: .Some(900), filter_strength: 60, keep: false }, std.sync.Atomic.new(false), mut script)?
     script.limits.reserve(100)
     script.kept.reserve(100)
     script.refreshed.reserve(100)
@@ -100,7 +100,7 @@ test "modes that don't fit make the picture start over with half as much for eac
     script.costly = 1 << 30
     script.narrow = 20_000
     let desk = Desk.new()
-    let _ = desk.pack(sized(16, 16), Wish { quality: 75.0f32, frame_bytes: .None, filter_strength: 60, keep: true }, mut script)?
+    let _ = desk.pack(sized(16, 16), Wish { quality: 75.0f32, frame_bytes: .None, filter_strength: 60, keep: true }, std.sync.Atomic.new(false), mut script)?
     assert script.limits == [65_536u32, 32_768, 16_384] && script.kept == [true, true, true]
 }
 

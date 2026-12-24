@@ -6,15 +6,16 @@ pub struct Room { pub chooser: Chooser, desk: Desk }
 pub fn Room.new() -> Room { Room { chooser: Chooser.new(), desk: Desk.new() } }
 
 /// The body of a `VP8 ` chunk, without the zero that makes its length even. With `frame_bytes` up to six passes look for a quality that
-/// comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes.
-pub fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, mut room: Room) -> Vec<u8> fails { codec.Refused } {
-    let _ = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: false }, mut room.chooser)?
+/// comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes. Also fails, within a row of macroblocks, once `stop`
+/// is set: another thread may do that at any time.
+pub fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> Vec<u8> fails { codec.Refused } {
+    let _ = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: false }, stop, mut room.chooser)?
     room.desk.coder.written().to_vec()
 }
 
 /// The same, and what a decoder will see.
-pub fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, mut room: Room) -> (Vec<u8>, Kept) fails { codec.Refused } {
-    let filter_level = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: true }, mut room.chooser)?
+pub fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> (Vec<u8>, Kept) fails { codec.Refused } {
+    let filter_level = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: true }, stop, mut room.chooser)?
     let kept = room.chooser.kept()
     kept.filter_level = filter_level
     (room.desk.coder.written().to_vec(), move kept)
@@ -54,7 +55,7 @@ priv const MOST_FIRST_PARTITION: u64 = 1 << 19
 priv const AROUND: u64 = 12 + 8 + 10
 
 /// Leaves the chunk's body in `coder` and answers the level of its loop filter.
-pub fn Desk.pack<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, wish: Wish, mut decider: D) -> u32 fails { codec.Refused } {
+pub fn Desk.pack<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, wish: Wish, stop: std.sync.Atomic<bool>, mut decider: D) -> u32 fails { codec.Refused } {
     let across = (planes.width + 15) / 16
     let down = (planes.height + 15) / 16
     let search = Search.new(wish.quality, wish.frame_bytes)
@@ -72,7 +73,7 @@ pub fn Desk.pack<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, wish: Wi
         Decider.reprice(mut decider, desk.odds.now, costs_too)
         // The passes of a search add up what they count; only the last one begins anew.
         if last { desk.odds.forget() }
-        let mode_bits = desk.pass(planes, across, down, most_mode_bits, mut decider)
+        let mode_bits = desk.pass(planes, across, down, most_mode_bits, stop, mut decider)?
         costs_too = false
         if search.wanted is .Some(_) {
             let (told, unusual) = desk.odds.settle()
@@ -99,7 +100,7 @@ pub fn Desk.pack<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, wish: Wi
 }
 
 /// One pass over the picture. Answers what its modes cost, in 1/256 bits.
-priv fn Desk.pass<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, across: u64, down: u64, most_mode_bits: u32, mut decider: D) -> u64 {
+priv fn Desk.pass<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, across: u64, down: u64, most_mode_bits: u32, stop: std.sync.Atomic<bool>, mut decider: D) -> u64 fails { codec.Refused } {
     desk.tokens.begin(across)
     desk.modes.begin(across)
     // The odds are worked out anew about eight times a pass: before macroblock `wait`, and then every `wait + 1`, because the library
@@ -108,6 +109,7 @@ priv fn Desk.pass<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, across:
     let left = wait
     let mode_bits: u64 = 0
     for _ in 0..down {
+        if stop.load(.Relaxed) { fail codec.Refused { why: "stopped" } }
         for x in 0..across {
             if left == 0 {
                 desk.tokens.count(mut desk.odds)
