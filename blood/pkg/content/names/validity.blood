@@ -1,3 +1,4 @@
+/// Which modules a design may have together.
 namespace content.names.equipment.validity
 
 @derive(Eq)
@@ -34,7 +35,271 @@ pub enum ModuleProblem {
     Count { limit: ModuleCountLimit, actual: i32 }
 }
 
-pub fn Database.role_permitted(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, assignments: [Assignment], role: u64) -> bool fails { content.Refused } { sys.missing() }
-pub fn Database.default_modules(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment) -> Vec<([u8], [u8])> from { database, equipment } fails { content.Refused } { sys.missing() }
-pub fn Database.lineage(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment) -> Vec<view content.names.equipment.Equipment> from { database, equipment } fails { content.Refused } { sys.missing() }
-pub fn Database.validate_modules(database: content.names.equipment.Database, equipment: content.names.equipment.Equipment, assignments: [Assignment]) -> ModuleValidity fails { content.Refused } { sys.missing() }
+pub fn ModuleCountLimit.read(fields: [content.parser.Item]) -> Option<ModuleCountLimit> {
+    let category: Option<Vec<u8>> = .None
+    let module: Vec<u8> = []
+    let count: Option<i32> = .None
+    let operator: content.parser.Operator = .Equals
+    for field in fields {
+        let text: Vec<u8> = if field.value.scalar() is .Some(text) { content.parser.lower(content.parser.c_string(text)) } else { [] }
+        if field.keyword_is("category") {
+            category = .Some(text)
+        } else if field.keyword_is("module") {
+            module = text
+        } else if field.keyword_is("count") {
+            count = .Some(content.parser.decimal_i32(text))
+            operator = field.operator
+        }
+    }
+    let key: CountKey = if module.len() == 0 {
+        let .Some(category) = category else { return .None }
+        .Category(category)
+    } else if is_any_or_empty(module) {
+        .Category(module)
+    } else {
+        .Module(module)
+    }
+    let .Some(count) = count else { return .None }
+    .Some(ModuleCountLimit { key, operator, count })
+}
+priv fn is_any_or_empty(name: [u8]) -> bool { name == b"any" || name == b"empty" }
+/// As the game compares: `=` wants more than the number.
+fn ModuleCountLimit.admits(limit: ModuleCountLimit, actual: i32) -> bool { match limit.operator { .Equals => actual > limit.count, .Less => actual < limit.count, .Greater => actual == limit.count } }
+
+namespace content.names.equipment
+
+priv fn token(name: [u8]) -> content.parser.Token { content.parser.Token.c_str(name) }
+priv fn is_same(a: [u8], b: [u8]) -> bool { token(a) == token(b) }
+priv fn shown(name: [u8]) -> str { content.script.native.lossy(name) }
+
+/// The design of an assigned module; a slot without one has an empty design.
+priv fn Database.assigned(database: Database, name: [u8], what: str) -> content.names.equipment.design.ModuleDesign fails { content.Refused } {
+    if token(name).is_rejected() { return content.names.equipment.design.ModuleDesign.default() }
+    if database.module_design(name) is .Some(design) { return design.to_owned() }
+    fail content.Refused { why: "module ${shown(name)} $what is absent (count: 1)" }
+}
+
+/// The roles that the design may take with these modules.
+pub fn Database.permitted_role_mask(database: Database, equipment: Equipment, assignments: [content.names.equipment.validity.Assignment]) -> u64 fails { content.Refused } {
+    if database.lost is .Some(reason) { fail content.Refused { why: reason.clone() } }
+    if equipment.module_slots.len() == 0 { return database.category(equipment) }
+    let modules: Vec<content.names.equipment.design.ModuleDesign> = []
+    for row in assignments { modules.push(database.assigned(row.module, "role content")?) }
+    let mask = database.category(database.equipment[equipment.family])
+    for module in modules { mask = mask | module.allow_types }
+    let allowed: u64 = if equipment.archetype is .Some(archetype) { database.equipment[archetype].allowed_types } else { 0 }
+    let blocked: u64 = if allowed == 0 { 0 } else { ~allowed }
+    let deciding: Option<Vec<u8>> = .None
+    for slot in equipment.module_slots { if deciding is .None && is_same(slot, equipment.type_override) { deciding = .Some(slot.clone()) } }
+    for at in 0..assignments.len() {
+        if deciding is .Some(slot) && !is_same(assignments[at].slot, slot) { continue }
+        let added = database.module_category(assignments[at].module) ?? 0
+        mask = mask | added
+        blocked = blocked | modules[at].forbid_types
+        if deciding is .Some(_) {
+            blocked = blocked | ~added
+            break
+        }
+    }
+    normalize_category(mask & ~blocked)
+}
+pub fn Database.role_permitted(database: Database, equipment: Equipment, assignments: [content.names.equipment.validity.Assignment], role: u64) -> bool fails { content.Refused } {
+    let mask = database.permitted_role_mask(equipment, assignments)?
+    if role & mask != role { return false }
+    if role == 0 { return true }
+    let modules: Vec<content.names.equipment.design.ModuleDesign> = []
+    for row in assignments { modules.push(database.assigned(row.module, "role content")?) }
+    for module in modules {
+        if module.forbid_exact_types == role { return false }
+        for source in modules { for exact in source.forbid_exact_for_category { if exact.1 == role && is_same(exact.0, module.category) { return false } } }
+    }
+    true
+}
+
+priv fn Database.index_of(database: Database, equipment: Equipment) -> u64 fails { content.Refused } {
+    for at in 0..database.equipment.len() { if database.equipment[at].name == equipment.name { return at } }
+    fail content.Refused { why: "equipment ${shown(equipment.name)} is not a type of this equipment database" }
+}
+/// The equipment, its parents and its archetype, by number.
+priv fn Database.chain(database: Database, at: u64) -> Vec<u64> fails { content.Refused } {
+    let chain: Vec<u64> = [at]
+    while database.next(chain[chain.len() - 1]) is .Some(next) {
+        if chain.contains(next) { fail content.Refused { why: "equipment ${shown(database.equipment[at].name)} links back through its parents and archetypes" } }
+        chain.push(next)
+    }
+    chain
+}
+priv fn Database.default_module(database: Database, chain: [u64], slot: [u8]) -> Option<Vec<u8>> {
+    for at in chain {
+        for own in database.equipment[at].default_modules {
+            if is_same(own.0, slot) { return if content.parser.same_word(own.1, "empty") { .None } else { .Some(own.1.clone()) } }
+        }
+    }
+    .None
+}
+/// The module that each slot has from the start.
+pub fn Database.default_modules(database: Database, equipment: Equipment) -> Vec<(Vec<u8>, Vec<u8>)> fails { content.Refused } {
+    let chain = database.chain(database.index_of(equipment)?)?
+    let modules: Vec<(Vec<u8>, Vec<u8>)> = []
+    for slot in equipment.module_slots { if database.default_module(chain, slot) is .Some(module) { modules.push((slot.clone(), module)) } }
+    modules
+}
+/// The equipment, its parents and its archetype.
+pub fn Database.lineage(database: Database, equipment: Equipment) -> Vec<view Equipment> from { database } fails { content.Refused } {
+    let chain = database.chain(database.index_of(equipment)?)?
+    let line: Vec<view Equipment> = []
+    for at in chain {
+        let own: view Equipment = database.equipment[at]
+        line.push(own)
+    }
+    line
+}
+
+/// A slot with a category that something allows there, and the module in another slot that does.
+@derive(Eq)
+priv struct Allowance { slot: content.parser.Token, category: content.parser.Token, provider: Option<(content.parser.Token, content.parser.Token)> }
+
+/// Which categories a slot may take only because of a module elsewhere.
+priv fn Database.allowances(database: Database, equipment: Equipment) -> Vec<Allowance> {
+    let categories: Vec<std.BTreeSet<content.parser.Token>> = []
+    for rule in equipment.module_slot_rules {
+        let own: std.BTreeSet<content.parser.Token> = std.BTreeSet.new()
+        for name in rule.categories { let _ = own.insert(token(name)) }
+        categories.push(own)
+    }
+    let designs = database.all_module_designs()
+    let changed = true
+    while changed {
+        changed = false
+        for source in 0..equipment.module_slots.len() {
+            for one in designs {
+                if !categories[source].contains(token(one.design.category)) { continue }
+                for allowed in one.design.allowed_module_categories {
+                    if equipment.slot_named(allowed.0) is .Some(index) && index != source && categories[index].insert(token(allowed.1)) { changed = true }
+                }
+            }
+        }
+    }
+    let found: Vec<Allowance> = []
+    for source in 0..equipment.module_slots.len() {
+        for one in designs {
+            if !categories[source].contains(token(one.design.category)) { continue }
+            for allowed in one.design.allowed_module_categories {
+                let .Some(index) = equipment.slot_named(allowed.0) else { continue }
+                if index == source || equipment.module_slot_rules[index].allows(allowed.1) { continue }
+                add_allowance(mut found, Allowance { slot: token(equipment.module_slots[source]), category: token(one.design.category), provider: .None })
+                add_allowance(mut found, Allowance { slot: token(allowed.0), category: token(allowed.1), provider: .Some((token(equipment.module_slots[source]), token(one.name.view_of()))) })
+            }
+        }
+    }
+    found
+}
+priv fn add_allowance(mut found: Vec<Allowance>, move one: Allowance) { if !found.contains(one) { found.push(one) } }
+priv fn Equipment.slot_named(equipment: Equipment, name: [u8]) -> Option<u64> {
+    for at in 0..equipment.module_slots.len() { if is_same(equipment.module_slots[at], name) { return .Some(at) } }
+    .None
+}
+priv fn ModuleSlot.allows(rule: ModuleSlot, category: [u8]) -> bool {
+    for own in rule.categories { if is_same(own, category) { return true } }
+    false
+}
+
+/// What the designer would say against the modules.
+pub fn Database.validate_modules(database: Database, equipment: Equipment, assignments: [content.names.equipment.validity.Assignment]) -> content.names.equipment.validity.ModuleValidity fails { content.Refused } {
+    if database.lost is .Some(reason) { fail content.Refused { why: reason.clone() } }
+    let chain = database.chain(database.index_of(equipment)?)?
+    let allowances = database.allowances(equipment)
+    let result = content.names.equipment.validity.ModuleValidity.default()
+    for at in 0..equipment.module_slots.len() {
+        let slot = equipment.module_slots[at].clone()
+        let name: Vec<u8> = []
+        let active: Option<bool> = .None
+        for row in assignments {
+            if active is .None && is_same(row.slot, slot) {
+                name = row.module.clone()
+                active = .Some(row.active)
+            }
+        }
+        let known = name.len() > 0
+        if !known && database.default_module(chain, slot) is .Some(module) {
+            name = module
+            known = true
+        }
+        if !known || !(active ?? true) {
+            if equipment.module_slot_rules[at].required {
+                result.failures.push("required slot ${shown(slot)} is empty")
+                result.problems.push(.RequiredEmpty { slot })
+            }
+            continue
+        }
+        let module = database.assigned(name, "content")?
+        let forbidding: Option<Vec<u8>> = .None
+        for row in assignments { if forbidding is .None && database.forbids(row.module, module.category) { forbidding = .Some(row.module.clone()) } }
+        if forbidding is .Some(other) {
+            result.failures.push("slot ${shown(slot)} category ${shown(module.category)} is forbidden by an assigned module")
+            result.problems.push(.ForbiddenBy { slot, category: module.category.clone(), module: other.clone() })
+            continue
+        }
+        if database.slot_problem(equipment, at, module.category, allowances, assignments) is .Some(problem) {
+            result.failures.push("slot ${shown(slot)} category ${shown(module.category)} has no installed dependency")
+            result.problems.push(problem)
+        }
+    }
+    database.count_modules(equipment, chain, assignments, mut result)?
+    result
+}
+priv fn Database.forbids(database: Database, module: [u8], category: [u8]) -> bool {
+    let .Some(design) = database.module_design(module) else { return false }
+    if token(module).is_rejected() { return false }
+    for own in design.forbidden_categories { if is_same(own, category) { return true } }
+    false
+}
+priv fn Database.slot_problem(database: Database, equipment: Equipment, at: u64, category: Vec<u8>, allowances: [Allowance], assignments: [content.names.equipment.validity.Assignment]) -> Option<content.names.equipment.validity.ModuleProblem> {
+    let (slot, own) = (token(equipment.module_slots[at]), token(category))
+    let is_known = false
+    let providers: Vec<(content.parser.Token, content.parser.Token)> = []
+    for one in allowances {
+        if one.slot != slot || one.category != own { continue }
+        is_known = true
+        if one.provider is .Some(provider) { providers.push(provider.clone()) }
+    }
+    if !is_known { return if equipment.module_slot_rules[at].allows(category) { .None } else { .Some(.NotAllowedInSlot { slot: equipment.module_slots[at].clone(), category: category.clone() }) } }
+    if providers.len() == 0 { return .None }
+    for provider in providers { for row in assignments { if token(row.slot) == provider.0 && token(row.module) == provider.1 { return .None } } }
+    let named: Vec<(Vec<u8>, Vec<u8>)> = []
+    for provider in providers {
+        let from: Option<Vec<u8>> = .None
+        for held in equipment.module_slots { if from is .None && token(held) == provider.0 { from = .Some(held.clone()) } }
+        let module: Option<Vec<u8>> = .None
+        for one in database.all_module_designs() { if module is .None && token(one.name.view_of()) == provider.1 { module = .Some(one.name.to_owned()) } }
+        if from is .Some(from) && module is .Some(module) { named.push((from.clone(), module.clone())) }
+    }
+    .Some(.MissingDependency { slot: equipment.module_slots[at].clone(), category: category.clone(), providers: named })
+}
+priv fn Database.count_modules(database: Database, equipment: Equipment, chain: [u64], assignments: [content.names.equipment.validity.Assignment], mut result: content.names.equipment.validity.ModuleValidity) fails { content.Refused } {
+    let limits = equipment.module_count_limits.clone()
+    for index in chain[1..] {
+        for limit in database.equipment[index].module_count_limits {
+            let known = false
+            for held in limits { if held.key == limit.key { known = true } }
+            if !known { limits.push(limit.clone()) }
+        }
+    }
+    if limits.len() == 0 { return }
+    let categories: Map<content.parser.Token, i32> = Map.new()
+    let modules: Map<content.parser.Token, i32> = Map.new()
+    for row in assignments {
+        count_one(mut categories, token(database.assigned(row.module, "count content")?.category))
+        count_one(mut modules, token(row.module))
+        count_one(mut modules, token("any"))
+    }
+    for limit in limits {
+        let (name, by_category) = match limit.key { .Category(name) => (name.clone(), !(name.view_of() == b"any" || name.view_of() == b"empty")), .Module(name) => (name.clone(), false) }
+        let actual = if by_category { categories.get_cloned(token(name)) } else { modules.get_cloned(token(name)) }
+        let .Some(actual) = actual else { continue }
+        if limit.admits(actual) { continue }
+        result.failures.push("module count ${shown(name)} ${limit.operator.text()} ${limit.count} failed (actual $actual)")
+        result.problems.push(.Count { limit: limit.clone(), actual })
+    }
+}
+priv fn count_one(mut counts: Map<content.parser.Token, i32>, name: content.parser.Token) { counts.insert(name.clone(), (counts.get_cloned(name) ?? 0) + 1) }

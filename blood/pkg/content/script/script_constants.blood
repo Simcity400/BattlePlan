@@ -1,9 +1,232 @@
+/// Numbers that scripts share by name, `constant:category.entry`.
 namespace content.script.script_constants
 
 @derive(Eq)
-pub struct Constants {}
+priv enum Stored {
+    Int(i32)
+    Fixed(i64)
+    Other
+    Collection(CollectionConstant)
+}
+@derive(Eq)
+pub enum CollectionConstant {
+    Country(Vec<u8>)
+    State(i32)
+    Countries(Vec<Vec<u8>>)
+    States(Vec<i32>)
+}
+@derive(Eq)
+priv enum Entry {
+    Stored(Stored)
+    Map(std.BTreeMap<Vec<u8>, Entry>)
+    Refused(str)
+}
+@derive(Eq)
+priv struct Category { root: std.BTreeMap<Vec<u8>, Entry>, refused: Option<str> }
 
-pub fn parse(files: [(str, Vec<u8>)]) -> Constants { sys.missing() }
-pub fn Constants.integer(constants: Constants, parts: [str]) -> Option<i32> fails { content.Refused } { sys.missing() }
-pub fn Constants.fixed(constants: Constants, parts: [str]) -> Option<i64> fails { content.Refused } { sys.missing() }
-pub fn Constants.value(constants: Constants, parts: [str]) -> content.script.scoped_variable.Constant { sys.missing() }
+@derive(Copy, Eq)
+priv enum DataKind { Int, FixedPoint, Token, Country, State }
+priv struct Schema { key: Option<Vec<u8>>, any_key: bool, leaf: Option<(DataKind, bool)>, children: Vec<Schema> }
+
+@derive(Eq, Default)
+pub struct Constants {
+    priv categories: std.BTreeMap<Vec<u8>, Category>
+    /// The last file that defines an entry of a category.
+    priv defined: std.BTreeMap<(Vec<u8>, Vec<u8>), u64>
+    /// Files that are unknown from some place on, and why.
+    priv gaps: Vec<(u64, str)>
+}
+
+/// A name as the game's lexer has it: none for what begins like a number.
+priv fn token(text: [u8]) -> Vec<u8> { if text.len() == 0 || text[0] >= '0' && text[0] <= '9' || text[0] == '-' { [] } else { content.parser.lower(text) } }
+
+/// The last gap, of all files or of those from one on.
+priv fn Constants.gap(constants: Constants, from: u64) -> Option<str> {
+    let at = constants.gaps.len()
+    while at > 0 {
+        at -= 1
+        if constants.gaps[at].0 >= from { return .Some(constants.gaps[at].1.clone()) }
+    }
+    .None
+}
+
+priv fn Constants.find(constants: Constants, parts: [str]) -> Option<Stored> fails { content.Refused } {
+    if parts.len() == 0 { return .None }
+    let name = token(parts[0])
+    let .Some(category) = constants.categories.get_view(name) else {
+        if constants.gap(0) is .Some(why) { fail content.Refused { why } }
+        return .None
+    }
+    if category.refused is .Some(why) { fail content.Refused { why: why.clone() } }
+    if parts.len() == 1 { return .None }
+    if constants.gap(constants.defined.get_cloned((name, token(parts[1]))) ?? 0) is .Some(why) { fail content.Refused { why } }
+    find_entry(category.root, parts[1..])?
+}
+priv fn find_entry(map: std.BTreeMap<Vec<u8>, Entry>, path: [str]) -> Option<Stored> fails { content.Refused } {
+    let .Some(found) = map.get_view(token(path[0])) else { return .None }
+    match found {
+        .Map(next) => if path.len() > 1 { find_entry(next, path[1..])? } else { .None }
+        .Refused(why) => fail content.Refused { why: why.clone() }
+        .Stored(value) => if path.len() == 1 { .Some(value.clone()) } else { .None }
+    }
+}
+
+pub fn Constants.integer(constants: Constants, parts: [str]) -> Option<i32> fails { content.Refused } { if constants.find(parts)? is .Some(.Int(value)) { .Some(value) } else { .None } }
+pub fn Constants.fixed(constants: Constants, parts: [str]) -> Option<i64> fails { content.Refused } { if constants.find(parts)? is .Some(.Fixed(value)) { .Some(value) } else { .None } }
+pub fn Constants.collection(constants: Constants, parts: [str]) -> Option<CollectionConstant> fails { content.Refused } { if constants.find(parts)? is .Some(.Collection(value)) { .Some(value.clone()) } else { .None } }
+
+/// The constant as a variable reads it.
+pub fn Constants.value(constants: Constants, parts: [str]) -> content.script.scoped_variable.Constant {
+    let shown = joined(parts)
+    if parts.len() == 0 { return .Unset("constant:$shown names no category") }
+    let found = constants.find(parts) catch { content.Refused { why } => return .Unset("constant:$shown cannot be read as the game reads it: $why") }
+    match found {
+        .Some(.Fixed(value)) => .Value(value)
+        .Some(.Int(value)) => .Value(value.to_i64() * 100_000)
+        .Some(_) => .Unset("constant:$shown is not an integer or fixed5 value")
+        .None => if constants.categories.contains(token(parts[0])) { .Unset("missing constant value: $shown") } else { .Unset("missing constant category: ${parts[0]}") }
+    }
+}
+priv fn joined(parts: [str]) -> str {
+    let out = ""
+    for at in 0..parts.len() {
+        if at > 0 { out.push(".") }
+        out.push(parts[at])
+    }
+    out
+}
+
+/// Reads the files in the order the game loads them.
+pub fn parse(words: content.script.Vocabulary, files: [(str, Vec<u8>)]) -> Constants {
+    let out = Constants.default()
+    for file in 0..files.len() {
+        let path = files[file].0
+        let read = content.script.native.read<()>(words, files[file].1, .KeepMark, .File(()), .None, { _, _ => .ByKey })
+        for item in read.items {
+            let .Some(key) = item.key else { continue }
+            let name = token(key)
+            let category = out.categories.remove(name) ?? Category { root: std.BTreeMap.new(), refused: .None }
+            if category.refused is .None {
+                match (try read_category(item, mut category.root)) {
+                    .Ok(stored) => { for entry in stored { out.defined.insert((name.clone(), entry.clone()), file) } }
+                    .Err(refused) => { category.refused = .Some("$path: ${refused.why}") }
+                }
+            }
+            out.categories.insert(name, category)
+        }
+        if read.unsettled is .Some(cause) { out.gaps.push((file, "$path is unknown from ${cause.text()}, so a constant it could define or replace there is unknown")) }
+    }
+    out
+}
+
+/// Adds the entries of a category and names them.
+priv fn read_category(item: content.parser.Item, mut root: std.BTreeMap<Vec<u8>, Entry>) -> Vec<Vec<u8>> fails { content.Refused } {
+    let name = if item.key is .Some(key) { content.script.native.lossy(key) } else { "" }
+    let .Some(fields) = item.value.items() else { fail content.Refused { why: "category $name is not a block" } }
+    let stored: Vec<Vec<u8>> = []
+    if fields.len() == 0 { return stored }
+    if !fields[0].keyword_is("schema") { fail content.Refused { why: "category $name does not start with its schema, and the port does not read the category the game leaves" } }
+    let .Some(described) = fields[0].value.items() else { fail content.Refused { why: "category $name's schema is not an object" } }
+    let schema = read_schema(described) catch { content.Refused { why } => fail content.Refused { why: "category $name's schema: $why" } }
+    for entry in fields[1..] { if read_entry(entry, schema, mut root) is .Some(key) { stored.push(key) } }
+    stored
+}
+
+priv fn read_schema(fields: [content.parser.Item]) -> Schema fails { content.Refused } {
+    let schema = Schema { key: .None, any_key: false, leaf: .None, children: [] }
+    for field in fields {
+        let .Some(keyword) = field.keyword() else { fail content.Refused { why: "a schema field has no keyword" } }
+        let word = content.script.native.fold_word(keyword)
+        match word {
+            "key" | "any_key" => {
+                if schema.key is .Some(_) || schema.any_key { fail content.Refused { why: "key or key_type already set" } }
+                if word == "any_key" {
+                    schema.any_key = true
+                } else {
+                    schema.key = .Some(if field.value.scalar() is .Some(text) { token(text) } else { [] })
+                }
+            }
+            "data" => {
+                if field.value.items() is .Some(children) {
+                    for child in children {
+                        if child.key is .Some(_) || child.value.items() is .None { fail content.Refused { why: "a data child is not a block without a key" } }
+                        if child.value.items() is .Some(fields) { schema.children.push(read_schema(fields)?) }
+                    }
+                } else {
+                    schema.leaf = .Some((data_kind(field)?, false))
+                }
+            }
+            "array" => { schema.leaf = .Some((data_kind(field)?, true)) }
+            _ => fail content.Refused { why: "the schema key ${content.script.native.lossy(content.parser.lower(keyword))} is reported and skipped" }
+        }
+    }
+    schema
+}
+priv fn data_kind(field: content.parser.Item) -> DataKind fails { content.Refused } {
+    match field.value_keyword() ?? "" {
+        "int" => .Int
+        "fixed_point" => .FixedPoint
+        "token" => .Token
+        "country" => .Country
+        "state" => .State
+        _ => fail content.Refused { why: "unsupported constant data type" }
+    }
+}
+
+priv fn read_entry(entry: content.parser.Item, schema: Schema, mut map: std.BTreeMap<Vec<u8>, Entry>) -> Option<Vec<u8>> {
+    let .Some(written) = entry.key else { return .None }
+    let key = token(written)
+    if !schema.any_key && !(schema.key is .Some(wanted) && wanted == key) { return .None }
+    if schema.leaf is .Some(leaf) {
+        map.insert(key.clone(), .Stored(read_stored(entry, leaf.0, leaf.1)))
+        return .Some(key)
+    }
+    let .Some(fields) = entry.value.items() else { return .None }
+    let inner: std.BTreeMap<Vec<u8>, Entry> = std.BTreeMap.new()
+    for field in fields {
+        let .Some(written) = field.key else {
+            map.insert(key.clone(), .Refused("an object entry holds a value without a key"))
+            return .Some(key)
+        }
+        let field_key = token(written)
+        for child in schema.children {
+            if child.any_key || child.key is .Some(wanted) && wanted == field_key {
+                let _ = read_entry(field, child, mut inner)
+                break
+            }
+        }
+    }
+    map.insert(key.clone(), .Map(inner))
+    .Some(key)
+}
+
+priv fn read_stored(entry: content.parser.Item, kind: DataKind, array: bool) -> Stored {
+    if array {
+        let .Some(items) = entry.value.items() else { return .Int(0) }
+        match kind {
+            .Token => return .Int(0)
+            .Country => {
+                let tags: Vec<Vec<u8>> = []
+                for item in items { tags.push(if item.value.scalar() is .Some(text) { text.to_vec() } else { [] }) }
+                return .Collection(.Countries(tags))
+            }
+            .State => {
+                let states: Vec<i32> = []
+                for item in items { states.push(if item.value.scalar() is .Some(text) { content.parser.decimal_i32(text) } else { content.parser.decimal_i32("") }) }
+                return .Collection(.States(states))
+            }
+            _ => return .Other
+        }
+    }
+    let .Some(text) = entry.value.scalar() else { return .Int(0) }
+    match kind {
+        .Int => .Int(content.parser.scan_i32(text).stored() ?? 0)
+        .FixedPoint => if content.parser.script_fixed5(text) is .Some(value) { .Fixed(value) } else { .Int(0) }
+        .Country => .Collection(.Country(text.to_vec()))
+        .State => {
+            let id = content.parser.decimal_i32(text)
+            if id > 0 { .Collection(.State(id)) } else { .Int(0) }
+        }
+        .Token => .Int(0)
+    }
+}

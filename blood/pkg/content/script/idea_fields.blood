@@ -1,9 +1,28 @@
+/// Fields that ideas share with other content.
 namespace content.script.idea_fields
 
-@derive(Copy, Eq)
-pub enum RuleNode {
-    Rule
-    Override
+/// The ledgers an idea is listed in, as the game's bits.
+pub fn ledger(bits: u32, item: content.parser.Item) -> u32 {
+    let word = item.value_keyword() ?? ""
+    match word {
+        "hidden" => 1
+        "army" => bits | 0x4
+        "navy" => bits | 0x8
+        "military" => bits | 0x1C
+        "all" => bits | 0x1E
+        "air" => bits | 0x10
+        "civilian" => bits | 0x2
+        "invalid" => 0xFFFF
+        _ => bits
+    }
+}
+pub fn ledger_shape<S>(field: content.script.native.Field) -> content.script.native.Shape<S> {
+    if field.value_word() is "hidden" | "army" | "navy" | "military" | "all" | "air" | "civilian" | "invalid" { .One } else { .Skip }
 }
 
-pub fn rule_field(node: RuleNode, field: content.script.native.Field) -> content.script.native.Shape<RuleNode> { sys.missing() }
+@derive(Copy, Eq)
+pub enum RuleNode { Rule, Override }
+pub fn rule_field(node: RuleNode, field: content.script.native.Field) -> content.script.native.Shape<RuleNode> {
+    if node == .Override { return .One }
+    match field.word() { "icon" => .SkipIfOpen, "override" => .Object(RuleNode.Override), _ => .One }
+}

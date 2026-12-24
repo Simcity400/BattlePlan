@@ -1,6 +1,8 @@
+/// Which keys the effects of the game have, by the readers that the game gives them.
 namespace content.script.effect_keys.key_readers.grammar
 
-@derive(Copy)
+/// Blocks inside effects that several of them share.
+@derive(Copy, Eq, Hash)
 pub enum Helper {
     Advisor
     BorderWarSide
@@ -30,4 +32,591 @@ pub enum Helper {
     UnitOfficerData
     VariantModules
     VariantUpgrades
+}
+
+/// How the value of a key is read.
+@derive(Copy)
+pub enum ValueReader {
+    One
+    Current
+    SkipIfOpen
+    ValueList
+    ValueListOrSkip
+    ValueListIfOpen
+    ValueListIfOpenElseCurrent
+    ValueListExceptAll
+    RawList
+    RawText
+    Localization
+    Limit
+    Province
+    Trigger
+    Effect
+    Resource
+    Comparison
+    Building
+    Collection
+    ScopeSelectorChain
+    Gender
+    Ledger
+    ProvinceId
+    ProvinceVictoryPoint
+    MtthModifier
+    OptionalAssetsList
+    Specialization
+    Object(Helper)
+    ObjectIfOpen(Helper)
+    ObjectOrSkip(Helper)
+}
+
+/// How a key is read that is none of the effect's own.
+@derive(Copy)
+pub enum Fallback {
+    Effect
+    Only
+    One
+    Reader(Helper)
+    Object(Helper)
+    AIStrategy
+    Popularities
+    RandomListMember
+    UnitBonus
+    PoliticalPartyScript
+    EquipmentStatRegistry
+    ModifierRegistry
+    EquipmentUpgrade
+    MeanTimeToHappen
+}
+
+@derive(Copy)
+pub enum KeyReader {
+    Keys(Own, Fallback)
+    Variable
+    DivideVariable
+    Conditional
+    GenerateCharacter
+}
+
+/// The lists of own keys, each named after the first effect that has it.
+@derive(Copy)
+pub enum Own {
+    EveryState
+    AddOpinionModifier
+    SetTechnology
+    AddBuildingConstruction
+    RandomState
+    AddTechBonus
+    AddTimedIdea
+    SetPartyName
+    AddEquipmentToStockpile
+    ClampTempVariable
+    AddToArray
+    RemoveDynamicModifier
+    SetCountryLeaderName
+    AddTimedUnitLeaderTrait
+    AddTrait
+    SetPortraits
+    RandomScientist
+    AddEquipmentSubsidy
+    CreatePurchaseContract
+    AddStateModifier
+    AddResistanceTarget
+    AddProvinceModifier
+    NoOwnFields
+    ForceEnableResistance
+    DamageBuilding
+    RemoveBuilding
+    SetStateProvinceController
+    RemoveProvinceModifier
+    TeleportArmies
+    AddDoctrineCostReduction
+    ModifyTechSharingBonus
+    StealRandomTechBonus
+    FindLowestInArray
+    AddVictoryPoints
+    AddAce
+    AddAdvisorRole
+    AddAutonomyRatio
+    AddCollaboration
+    AddCountryLeaderRole
+    AddDaysMissionTimeout
+    AddDaysRemove
+    AddDecryption
+    AddIntel
+    AddMines
+    AddNamedThreat
+    AddOperationToken
+    AddRelationRuleOverride
+    AddResource
+    AddScientistRole
+    AddToWar
+    AddUnitBonus
+    AnnexCountry
+    BecomeExiledIn
+    BuildRailway
+    CancelBorderWar
+    ChangeDivisionTemplate
+    CreateDynamicCountry
+    CreateEntity
+    CreateImport
+    CreateRailwayGun
+    CreateShip
+    CreateUnit
+    DamageUnits
+    DeleteUnitTemplateAndUnits
+    DeleteUnit
+    DestroyShips
+    DiplomaticRelation
+    EveryCountryWithOriginalTag
+    ExecuteOperationCoordinatedStrike
+    FinalizeBorderWar
+    ForEachLoop
+    ForEachScopeLoop
+    ForLoopEffect
+    ForceUpdateMapMode
+    FreeRandomOperative
+    GenerateScientistCharacter
+    GiveResourceRights
+    LaunchNuke
+    CreateCountryLeader
+    MetaEffect
+    ModifyBuildingResources
+    PrintVariables
+    RandomCountryWithOriginalTag
+    RandomScopeInArray
+    ReduceFocusCompletionCost
+    AddRelationModifier
+    RemoveRelationRuleOverride
+    RemoveAdvisorRole
+    RemoveCountryLeaderRole
+    SetProvinceName
+    SetBorderWarData
+    SetCanBeFiredInAdvisorRole
+    SetCapital
+    SetDivisionTemplateLock
+    SetEntityAnimation
+    SetEntityPosition
+    SetPartyRule
+    SetPoliticalParty
+    SetPolitics
+    SetDivisionTemplateCap
+    SetDivisionForceAllowRecruiting
+    SetTruce
+    StartBorderWar
+    StartCivilWar
+    ActivateTargetedDecision
+    TransferNavy
+    TransferShip
+    UncompleteNationalFocus
+    WhileLoopEffect
+    AddHistoryEntry
+    AddUnitMedalToLatestEntry
+    AddPowerBalanceValue
+    RemovePowerBalance
+    AddPowerBalanceModifier
+    SetPowerBalance
+    SetPowerBalanceGfx
+    AddEquipmentProduction
+    AddBreakthroughPoints
+    AddScientistLevel
+    AddScientistXp
+    AddDesignTemplateBonus
+    AddEquipmentBonus
+    CreateEquipmentVariant
+    CreateProductionLicense
+    RaidDamageUnits
+    AddFactionGoalSlot
+    SetFactionMemberUpgradeMin
+    EveryCollectionElement
+    AddDailyMastery
+    AddMasteryBonus
+    AddMastery
+    Random
+    RandomList
+    CustomOverrideTooltip
+    EveryUnitLeader
+    RandomUnitLeader
+    EveryMilitaryIndustrialOrganization
+    Advisor
+    BorderWarSide
+    CharacterTemplate
+    Cid
+    CountryLeader
+    CreateEquipmentVariantSpec
+    EquipmentBonus
+    EquipmentVariant
+    OptionalEquipmentAsset
+    Portraits
+    PortraitSizes
+    ProvinceTarget
+    RandomListMember
+    Rule
+    ScientistTemplate
+    UnitLeaderData
+    UnitLeaderTemplate
+    UnitOfficerData
+}
+
+pub fn Own.reader(own: Own, key: str) -> Option<ValueReader> {
+    match own {
+        .EveryState => match key { "tooltip" => .Some(.Localization), "limit" => .Some(.Limit), "visible_when_empty" | "display_individual_scopes" | "random_select_amount" => .Some(.One), _ => .None }
+        .AddOpinionModifier => match key { "target" | "modifier" | "days" => .Some(.One), _ => .None }
+        .SetTechnology => match key { "popup" => .Some(.One), _ => .None }
+        .AddBuildingConstruction => match key { "type" | "level" | "instant_build" => .Some(.One), "province" => .Some(.Province), _ => .None }
+        .RandomState => match key { "tooltip" => .Some(.Localization), "limit" => .Some(.Limit), "prioritize" => .Some(.ValueList), "visible_when_empty" => .Some(.One), _ => .None }
+        .AddTechBonus => match key { "name" | "category" | "technology" | "bonus" | "ahead_reduction" | "uses" => .Some(.One), _ => .None }
+        .AddTimedIdea => match key { "idea" | "months" | "days" | "years" => .Some(.One), _ => .None }
+        .SetPartyName => match key { "name" | "ideology" | "long_name" => .Some(.One), _ => .None }
+        .AddEquipmentToStockpile => match key { "type" | "amount" | "producer" | "variant_name" => .Some(.One), _ => .None }
+        .ClampTempVariable => match key { "min" | "max" | "var" => .Some(.One), _ => .None }
+        .AddToArray => match key { "size" | "index" | "value" | "array" => .Some(.One), _ => .None }
+        .RemoveDynamicModifier => match key { "modifier" | "days" | "scope" => .Some(.One), _ => .None }
+        .SetCountryLeaderName => match key { "name" | "desc" | "ideology" | "portrait" => .Some(.One), _ => .None }
+        .AddTimedUnitLeaderTrait => match key { "days" | "trait" => .Some(.One), _ => .None }
+        .AddTrait => match key { "ideology" | "trait" | "character" => .Some(.One), "slot" => .Some(.Current), _ => .None }
+        .SetPortraits => match key { "character" => .Some(.One), _ => .None }
+        .RandomScientist => match key { "tooltip" => .Some(.Localization), "limit" => .Some(.Limit), "visible_when_empty" => .Some(.One), _ => .None }
+        .AddEquipmentSubsidy => match key { "seller_trigger" | "cic" | "equipment_type" => .Some(.One), "seller_tags" => .Some(.ValueList), _ => .None }
+        .CreatePurchaseContract => match key { "equipment" => .Some(.Object(.PurchaseEquipment)), "civilian_factories" | "seller" | "buyer" => .Some(.One), _ => .None }
+        .AddStateModifier => match key { "modifier" => .Some(.Object(.Modifier)), _ => .None }
+        .AddResistanceTarget => match key { "id" | "tooltip" | "amount" | "days" | "occupied" | "occupier" => .Some(.One), _ => .None }
+        .AddProvinceModifier => match key { "days" => .Some(.One), "static_modifiers" => .Some(.ValueList), "province" => .Some(.ObjectIfOpen(.ProvinceTarget)), _ => .None }
+        .NoOwnFields => .None
+        .ForceEnableResistance => match key { "clear" | "occupied" | "occupier" => .Some(.One), _ => .None }
+        .DamageBuilding => match key { "damage" | "repair_speed_modifier" | "type" | "state" | "province" => .Some(.One), "tags" => .Some(.ValueListIfOpenElseCurrent), _ => .None }
+        .RemoveBuilding => match key { "type" | "province" | "state" | "level" => .Some(.One), "tags" => .Some(.ValueListIfOpenElseCurrent), _ => .None }
+        .SetStateProvinceController => match key { "controller" => .Some(.One), "limit" => .Some(.Trigger), _ => .None }
+        .RemoveProvinceModifier => match key { "static_modifiers" => .Some(.ValueList), "province" => .Some(.ObjectIfOpen(.ProvinceTarget)), _ => .None }
+        .TeleportArmies => match key { "limit" => .Some(.Trigger), "to_province" | "to_state" | "to_state_array" => .Some(.One), _ => .None }
+        .AddDoctrineCostReduction => match key { "name" | "category" | "technology" | "uses" | "cost_reduction" => .Some(.One), _ => .None }
+        .ModifyTechSharingBonus => match key { "id" | "bonus" => .Some(.One), _ => .None }
+        .StealRandomTechBonus => match key { "dynamic" | "name" | "target" | "category" | "bonus" | "folder" | "ahead_reduction" | "uses" | "instant" | "base_bonus" => .Some(.One), _ => .None }
+        .FindLowestInArray => match key { "array" | "index" | "value" => .Some(.One), _ => .None }
+        .AddVictoryPoints => match key { "value" | "province" => .Some(.One), _ => .None }
+        .AddAce => match key { "name" | "type" | "is_female" | "surname" | "callsign" => .Some(.One), _ => .None }
+        .AddAdvisorRole => match key { "advisor" => .Some(.Object(.Advisor)), "character" | "activate" => .Some(.One), _ => .None }
+        .AddAutonomyRatio => match key { "localization" | "value" => .Some(.One), _ => .None }
+        .AddCollaboration => match key { "target" | "value" => .Some(.One), _ => .None }
+        .AddCountryLeaderRole => match key { "promote_leader" | "character" => .Some(.One), "country_leader" => .Some(.Object(.CountryLeader)), _ => .None }
+        .AddDaysMissionTimeout => match key { "days" | "mission" => .Some(.One), _ => .None }
+        .AddDaysRemove => match key { "days" | "decision" => .Some(.One), _ => .None }
+        .AddDecryption => match key { "target" | "amount" | "ratio" => .Some(.One), _ => .None }
+        .AddIntel => match key { "target" | "civilian_intel" | "army_intel" | "navy_intel" | "airforce_intel" => .Some(.One), _ => .None }
+        .AddMines => match key { "amount" | "region" => .Some(.One), _ => .None }
+        .AddNamedThreat => match key { "name" | "threat" => .Some(.One), _ => .None }
+        .AddOperationToken => match key { "tag" | "token" => .Some(.One), _ => .None }
+        .AddRelationRuleOverride => match key { "usage_desc" | "target" | "trigger" => .Some(.One), _ => .None }
+        .AddResource => match key { "type" => .Some(.Resource), "amount" | "state" | "days" | "show_state_in_tooltip" => .Some(.One), _ => .None }
+        .AddScientistRole => match key { "scientist" => .Some(.Object(.ScientistTemplate)), "character" => .Some(.One), _ => .None }
+        .AddToWar => match key { "single_target_only" | "hostility_reason" => .Some(.One), "enemy" | "targeted_alliance" => .Some(.ScopeSelectorChain), _ => .None }
+        .AddUnitBonus => match key { "name" => .Some(.One), _ => .None }
+        .AnnexCountry => match key { "target" | "transfer_troops" => .Some(.One), _ => .None }
+        .BecomeExiledIn => match key { "target" | "legitimacy" => .Some(.One), _ => .None }
+        .BuildRailway => match key { "controller_priority" => .Some(.Object(.Mtth)), "path" => .Some(.ValueList), "level" | "fallback" | "target_state" | "start_state" | "start_province" | "target_province" | "build_only_on_allied" => .Some(.One), _ => .None }
+        .CancelBorderWar => match key { "attacker" | "defender" | "dont_fire_events" => .Some(.One), _ => .None }
+        .ChangeDivisionTemplate => match key { "division_template" => .Some(.One), _ => .None }
+        .CreateDynamicCountry => match key { "original_tag" | "copy_tag" => .Some(.One), _ => .None }
+        .CreateEntity => match key { "id" | "entity" | "visible" | "var" | "min_zoom" | "scale" | "rotation" | "x" | "y" | "z" | "province" | "state" => .Some(.One), _ => .None }
+        .CreateImport => match key { "amount" | "start_date" | "factories" | "resource" | "exporter" => .Some(.One), _ => .None }
+        .CreateRailwayGun => match key { "name" | "equipment" | "location" => .Some(.One), _ => .None }
+        .CreateShip => match key { "name" | "type" | "creator" | "equipment_variant" => .Some(.One), _ => .None }
+        .CreateUnit => match key { "id" | "division" | "divisional_commander_xp" | "owner" | "count" | "prioritize_location" | "allow_spawning_on_enemy_provs" => .Some(.One), "country_score" => .Some(.Object(.Mtth)), "officer" => .Some(.Object(.UnitOfficerData)), _ => .None }
+        .DamageUnits => match key { "limit" => .Some(.Trigger), "state" | "ratio" | "province" | "army" | "navy" | "region" | "division_template" | "damage" | "str_damage" | "org_damage" => .Some(.One), _ => .None }
+        .DeleteUnitTemplateAndUnits => match key { "division_template" | "disband" => .Some(.One), _ => .None }
+        .DeleteUnit => match key { "id" | "state" | "division_template" | "disband" => .Some(.One), _ => .None }
+        .DestroyShips => match key { "type" | "count" => .Some(.One), _ => .None }
+        .DiplomaticRelation => match key { "country" | "relation" | "active" => .Some(.One), _ => .None }
+        .EveryCountryWithOriginalTag => match key { "tooltip" => .Some(.Localization), "limit" => .Some(.Limit), "original_tag_to_check" | "visible_when_empty" | "display_individual_scopes" | "random_select_amount" => .Some(.One), _ => .None }
+        .ExecuteOperationCoordinatedStrike => match key { "amount" => .Some(.One), _ => .None }
+        .FinalizeBorderWar => match key { "attacker" | "defender" | "attacker_win" | "defender_win" | "dont_fire_events" => .Some(.One), _ => .None }
+        .ForEachLoop => match key { "index" | "value" | "break" | "array" => .Some(.One), _ => .None }
+        .ForEachScopeLoop => match key { "tooltip" | "break" | "array" => .Some(.One), _ => .None }
+        .ForLoopEffect => match key { "break" | "start" | "end" | "value" | "add" => .Some(.One), "compare" => .Some(.Comparison), _ => .None }
+        .ForceUpdateMapMode => match key { "limit" => .Some(.Trigger), "mapmode" => .Some(.One), _ => .None }
+        .FreeRandomOperative => match key { "all" | "captured_by" => .Some(.One), _ => .None }
+        .GenerateScientistCharacter => match key { "traits" => .Some(.RawList), "portrait" | "portrait_tag_override" => .Some(.One), "skills" => .Some(.Object(.ScientistSkills)), "gender" => .Some(.Gender), _ => .None }
+        .GiveResourceRights => match key { "state" | "receiver" => .Some(.One), "resources" => .Some(.RawList), _ => .None }
+        .LaunchNuke => match key { "state" | "controller" | "province" | "use_nuke" | "nuke_type" => .Some(.One), _ => .None }
+        .CreateCountryLeader => match key { "female" | "id" | "name" | "picture" | "desc" | "ideology" | "expire" | "token" => .Some(.One), "traits" => .Some(.ValueListOrSkip), _ => .None }
+        .MetaEffect => match key { "text" => .Some(.RawText), "debug" => .Some(.One), _ => .None }
+        .ModifyBuildingResources => match key { "amount" | "resource" => .Some(.One), "building" => .Some(.Building), _ => .None }
+        .PrintVariables => match key { "file" | "text" | "append" | "print_global" => .Some(.One), "var_list" => .Some(.ValueList), _ => .None }
+        .RandomCountryWithOriginalTag => match key { "tooltip" => .Some(.Localization), "limit" => .Some(.Limit), "original_tag_to_check" | "visible_when_empty" => .Some(.One), _ => .None }
+        .RandomScopeInArray => match key { "limit" => .Some(.Limit), "array" => .Some(.One), _ => .None }
+        .ReduceFocusCompletionCost => match key { "cost" => .Some(.One), "focus" => .Some(.ValueListIfOpen), _ => .None }
+        .AddRelationModifier => match key { "target" | "modifier" => .Some(.One), _ => .None }
+        .RemoveRelationRuleOverride => match key { "target" | "trigger" => .Some(.One), _ => .None }
+        .RemoveAdvisorRole => match key { "slot" => .Some(.Current), "character" => .Some(.One), _ => .None }
+        .RemoveCountryLeaderRole => match key { "ideology" | "character" => .Some(.One), _ => .None }
+        .SetProvinceName => match key { "id" | "name" => .Some(.One), _ => .None }
+        .SetBorderWarData => match key { "attacker" | "defender" | "modifier" | "combat_width" | "max_units" | "max_attackers" | "max_defenders" | "attacker_modifier" | "defender_modifier" | "change_state_after_war" => .Some(.One), _ => .None }
+        .SetCanBeFiredInAdvisorRole => match key { "value" | "slot" | "character" => .Some(.One), _ => .None }
+        .SetCapital => match key { "state" | "remember_old_capital" => .Some(.One), _ => .None }
+        .SetDivisionTemplateLock => match key { "division_template" | "is_locked" => .Some(.One), _ => .None }
+        .SetEntityAnimation => match key { "id" | "animation" => .Some(.One), _ => .None }
+        .SetEntityPosition => match key { "id" | "x" | "y" | "z" | "state" | "province" => .Some(.One), _ => .None }
+        .SetPartyRule => match key { "ideology" => .Some(.One), _ => .None }
+        .SetPoliticalParty => match key { "ideology" | "popularity" => .Some(.One), _ => .None }
+        .SetPolitics => match key { "name" | "last_election" | "election_frequency" | "ruling_party" | "elections_allowed" | "long_name" => .Some(.One), "parties" => .Some(.Object(.PoliticalParties)), _ => .None }
+        .SetDivisionTemplateCap => match key { "division_template" | "division_cap" => .Some(.One), _ => .None }
+        .SetDivisionForceAllowRecruiting => match key { "division_template" | "force_allow_recruiting" => .Some(.One), _ => .None }
+        .SetTruce => match key { "target" | "days" => .Some(.One), _ => .None }
+        .StartBorderWar => match key { "attacker" | "defender" => .Some(.ObjectOrSkip(.BorderWarSide)), "combat_width" | "change_state_after_war" | "minimum_duration_in_days" => .Some(.One), _ => .None }
+        .StartCivilWar => match key { "size" | "capital" | "ideology" | "ruling_party" | "keep_all_characters" | "army_ratio" | "navy_ratio" | "air_ratio" | "keep_political_party_members" | "keep_political_leader" => .Some(.One), "states" => .Some(.ValueListExceptAll), "keep_unit_leaders" => .Some(.ValueListOrSkip), "states_filter" | "keep_unit_leaders_trigger" | "keep_scientists_trigger" => .Some(.Trigger), _ => .None }
+        .ActivateTargetedDecision => match key { "target" | "decision" => .Some(.One), _ => .None }
+        .TransferNavy => match key { "target" | "is_government_in_exile" => .Some(.One), _ => .None }
+        .TransferShip => match key { "type" | "target" | "prefer_name" | "exclude_refitting" => .Some(.One), _ => .None }
+        .UncompleteNationalFocus => match key { "focus" | "uncomplete_children" | "refund_political_power" => .Some(.One), _ => .None }
+        .WhileLoopEffect => match key { "limit" => .Some(.Limit), "break" => .Some(.One), _ => .None }
+        .AddHistoryEntry => match key { "key" | "subject" | "allow" => .Some(.One), _ => .None }
+        .AddUnitMedalToLatestEntry => match key { "unit_medals" => .Some(.One), _ => .None }
+        .AddPowerBalanceValue => match key { "value" => .Some(.One), "tooltip_side" | "id" => .Some(.Current), _ => .None }
+        .RemovePowerBalance => match key { "id" => .Some(.Current), _ => .None }
+        .AddPowerBalanceModifier => match key { "modifier" => .Some(.One), "id" => .Some(.Current), _ => .None }
+        .SetPowerBalance => match key { "left_side" | "right_side" | "id" => .Some(.Current), "set_value" | "set_default" => .Some(.One), _ => .None }
+        .SetPowerBalanceGfx => match key { "side" | "id" => .Some(.Current), "gfx" => .Some(.One), _ => .None }
+        .AddEquipmentProduction => match key { "efficency" | "efficiency" | "name" | "amount" | "progress" | "requested_factories" | "industrial_manufacturer" => .Some(.One), "equipment" => .Some(.Object(.EquipmentVariant)), _ => .None }
+        .AddBreakthroughPoints => match key { "value" => .Some(.One), "specialization" => .Some(.Specialization), _ => .None }
+        .AddScientistLevel => match key { "specialization" | "level" => .Some(.One), _ => .None }
+        .AddScientistXp => match key { "specialization" | "experience" => .Some(.One), _ => .None }
+        .AddDesignTemplateBonus => match key { "name" | "equipment" | "uses" | "cost_factor" => .Some(.One), _ => .None }
+        .AddEquipmentBonus => match key { "name" | "project" | "prefix" => .Some(.One), "bonus" => .Some(.Object(.EquipmentBonusEntries)), _ => .None }
+        .CreateEquipmentVariant => match key { "type" | "allow_without_tech" | "design_team" => .Some(.One), _ => .None }
+        .CreateProductionLicense => match key { "target" | "new_prioritised" | "cost_factor" => .Some(.One), "equipment" => .Some(.Object(.EquipmentVariant)), _ => .None }
+        .RaidDamageUnits => match key { "ratio" | "damage" | "str_damage" | "org_damage" | "plane_loss" => .Some(.One), _ => .None }
+        .AddFactionGoalSlot => match key { "category" | "value" => .Some(.One), _ => .None }
+        .SetFactionMemberUpgradeMin => match key { "upgrade" => .Some(.One), _ => .None }
+        .EveryCollectionElement => match key { "input" => .Some(.Collection), _ => .None }
+        .AddDailyMastery => match key { "name" | "amount" | "days" | "track" | "folder" | "grand_doctrine" | "sub_doctrine" | "track_index" => .Some(.One), _ => .None }
+        .AddMasteryBonus => match key { "name" | "days" | "bonus" | "track" | "folder" | "grand_doctrine" | "sub_doctrine" | "track_index" => .Some(.One), _ => .None }
+        .AddMastery => match key { "amount" | "track" | "folder" | "grand_doctrine" | "sub_doctrine" | "track_index" => .Some(.One), _ => .None }
+        .Random => match key { "chance" => .Some(.One), _ => .None }
+        .RandomList => match key { "log" | "seed" => .Some(.One), _ => .None }
+        .CustomOverrideTooltip => match key { "tooltip" => .Some(.Localization), _ => .None }
+        .EveryUnitLeader => match key { "include_invisible" | "visible_when_empty" | "display_individual_scopes" | "random_select_amount" => .Some(.One), "tooltip" => .Some(.Localization), "limit" => .Some(.Limit), _ => .None }
+        .RandomUnitLeader => match key { "include_invisible" | "visible_when_empty" => .Some(.One), "tooltip" => .Some(.Localization), "limit" => .Some(.Limit), _ => .None }
+        .EveryMilitaryIndustrialOrganization => match key { "tooltip" => .Some(.Localization), "limit" => .Some(.Limit), "include_invisible" | "visible_when_empty" | "display_individual_scopes" | "random_select_amount" => .Some(.One), _ => .None }
+        .Advisor => match key { "name" | "slot" | "idea_token" => .Some(.Current), "desc" | "picture" | "cost" | "removal_cost" | "command_power" | "always_show_on_actions_tooltip" | "can_be_fired" => .Some(.One), "allowed" | "visible" | "available" | "do_effect" => .Some(.Trigger), "on_add" | "on_remove" => .Some(.Effect), "ledger" => .Some(.Ledger), "modifier" => .Some(.Object(.Modifier)), "ai_will_do" => .Some(.Object(.Mtth)), "traits" => .Some(.ValueListOrSkip), "research_bonus" => .Some(.ObjectOrSkip(.ScalarFields)), _ => .None }
+        .BorderWarSide => match key { "state" | "province" | "num_provinces" | "modifier" | "dig_in_factor" | "num_units" | "on_win" | "on_lose" | "on_cancel" | "terrain_factor" => .Some(.One), "leader_score" => .Some(.Object(.Mtth)), _ => .None }
+        .CharacterTemplate => match key { "name" | "nationality" | "can_be_captured" | "generic" => .Some(.One), "gender" => .Some(.Gender), "portraits" => .Some(.Object(.Portraits)), "available" | "allowed_civil_war" | "remove" => .Some(.Trigger), "advisor" => .Some(.Object(.Advisor)), "country_leader" => .Some(.Object(.CountryLeader)), "navy_leader" | "field_marshal" | "corps_commander" => .Some(.Object(.UnitLeaderTemplate)), "scientist" => .Some(.Object(.ScientistTemplate)), _ => .None }
+        .Cid => match key { "id" | "type" => .Some(.One), _ => .None }
+        .CountryLeader => match key { "id" | "desc" | "expire" => .Some(.One), "ideology" => .Some(.Current), "traits" => .Some(.ValueListOrSkip), _ => .None }
+        .CreateEquipmentVariantSpec => match key { "name" | "icon" | "show_position" | "mark_older_equipment_obsolete" | "obsolete" | "parent_version" | "name_group" | "role_icon_index" | "model" => .Some(.One), "upgrades" => .Some(.ObjectOrSkip(.VariantUpgrades)), "industrial_organisation" => .Some(.ObjectIfOpen(.Cid)), "modules" => .Some(.ObjectOrSkip(.VariantModules)), "optional_assets" => .Some(.OptionalAssetsList), _ => .None }
+        .EquipmentBonus => match key { "instant" => .Some(.One), _ => .None }
+        .EquipmentVariant => match key { "type" | "version" | "creator" | "create_if_missing" | "version_name" | "license_creator" => .Some(.One), _ => .None }
+        .OptionalEquipmentAsset => match key { "icon" | "model" => .Some(.One), _ => .None }
+        .Portraits => match key { "civilian" | "army" | "navy" | "air" | "operative" | "scientist" => .Some(.ObjectIfOpen(.PortraitSizes)), _ => .None }
+        .PortraitSizes => match key { "small" | "large" => .Some(.One), _ => .None }
+        .ProvinceTarget => match key { "id" => .Some(.ProvinceId), "all_provinces" | "limit_to_coastal" | "limit_to_border" | "limit_to_naval_base" => .Some(.One), "limit_to_victory_point" => .Some(.ProvinceVictoryPoint), _ => .None }
+        .RandomListMember => match key { "modifier" => .Some(.MtthModifier), _ => .None }
+        .Rule => match key { "icon" => .Some(.SkipIfOpen), "desc" => .Some(.One), "override" => .Some(.Object(.RuleOverride)), _ => .None }
+        .ScientistTemplate => match key { "desc" => .Some(.One), "visible" => .Some(.Trigger), "traits" => .Some(.RawList), "skills" => .Some(.Object(.ScientistSkills)), _ => .None }
+        .UnitLeaderData => match key { "id" | "name" | "picture" | "desc" | "female" | "gfx" | "portrait_path" | "token" => .Some(.One), "rank" => .Some(.SkipIfOpen), _ => .None }
+        .UnitLeaderTemplate => match key { "skill" | "attack_skill" | "defense_skill" | "planning_skill" | "logistics_skill" | "maneuvering_skill" | "coordination_skill" | "legacy_id" | "desc" => .Some(.One), "traits" => .Some(.ValueListOrSkip), "visible" => .Some(.Trigger), _ => .None }
+        .UnitOfficerData => match key { "name" | "seed" | "male" => .Some(.One), "portraits" => .Some(.Object(.Portraits)), _ => .None }
+    }
+}
+
+/// The reader of an effect's keys: by the address of the game's own, and where several share one by their class.
+pub fn reader(address: u64, class: u64) -> Option<KeyReader> {
+    match address {
+        0x1403CDBB0 => .Some(.Keys(.SetCapital, .Only))
+        0x1404B5C50 => .Some(.Keys(.AddBreakthroughPoints, .Only))
+        0x140334080 => .Some(.Keys(.AddProvinceModifier, .Only))
+        0x14030F9D0 => .Some(.Keys(.RandomScientist, .Effect))
+        0x14030F870 => .Some(.Keys(.EveryState, .Effect))
+        0x1404b5f40 => .Some(.Keys(.AddScientistLevel, .Only))
+        0x1404B5F80 => .Some(.Keys(.AddScientistXp, .Only))
+        0x140334B50 => .Some(.Keys(.RemoveBuilding, .Only))
+        0x1403C6920 => .Some(.Keys(.EveryState, .Effect))
+        0x1403C7260 => .Some(.Keys(.RandomScientist, .Effect))
+        0x1403C7C90 => .Some(.Keys(.AddRelationRuleOverride, .One))
+        0x1403CCDA0 => .Some(.Keys(.RemoveRelationRuleOverride, .One))
+        0x1404B5D70 => .Some(.Keys(.AddBreakthroughPoints, .Only))
+        0x140334BB0 => .Some(.Keys(.RemoveProvinceModifier, .Only))
+        0x1404BD920 => .Some(.Keys(.AddDesignTemplateBonus, .Only))
+        0x1403342d0 => .Some(.Keys(.NoOwnFields, .One))
+        0x1403CF2B0 => .Some(.Variable)
+        0x1403C75C0 => .Some(.Keys(.NoOwnFields, .AIStrategy))
+        0x141437120 => .Some(.Keys(.Random, .Effect))
+        0x141437140 => .Some(.Keys(.RandomList, .RandomListMember))
+        0x141436c90 => .Some(.Conditional)
+        0x1403C7B10 => .Some(.Keys(.AddOpinionModifier, .Only))
+        0x1403CD4E0 => .Some(.Keys(.AddRelationModifier, .Only))
+        0x1404BDBD0 => .Some(.Keys(.AddEquipmentBonus, .Only))
+        0x1403CCA60 => .Some(.Keys(.ReduceFocusCompletionCost, .Only))
+        0x14056F590 => .Some(.Keys(.NoOwnFields, .One))
+        0x14056F280 => .Some(.Keys(.NoOwnFields, .One))
+        0x1403CA620 => .Some(.Keys(.CreateRailwayGun, .Only))
+        0x1403CC020 => .Some(.Keys(.CreateCountryLeader, .Effect))
+        0x1404D0E10 => .Some(.Keys(.SetFactionMemberUpgradeMin, .Only))
+        0x1403CA6E0 => .Some(.Keys(.CreateUnit, .Only))
+        0x140320820 => .Some(.Keys(.AddEquipmentSubsidy, .Effect))
+        0x140309B60 => .Some(.Keys(.AddTrait, .Effect))
+        0x14047e600 => .Some(.Keys(.RandomScientist, .Effect))
+        0x14047e4a0 => .Some(.Keys(.EveryState, .Effect))
+        0x14047E720 => .Some(.Keys(.AddHistoryEntry, .One))
+        0x1403C9C60 => .Some(.Keys(.ChangeDivisionTemplate, .One))
+        0x1403CDF80 => .Some(.Keys(.SetPoliticalParty, .Only))
+        0x1403CDFC0 => .Some(.Keys(.SetPolitics, .Only))
+        0x1403CE6C0 => .Some(.Keys(.SetDivisionForceAllowRecruiting, .One))
+        0x14033C8E0 => .Some(.Keys(.SetTechnology, .One))
+        0x1403CAEA0 => .Some(.Keys(.DeleteUnit, .Only))
+        0x14047e770 => .Some(.Keys(.SetPortraits, .Effect))
+        0x14047e800 => .Some(.Keys(.AddUnitMedalToLatestEntry, .One))
+        0x1403CDF50 => .Some(.Keys(.SetPartyRule, .Reader(.Rule)))
+        0x1403C8FF0 => .Some(.Keys(.AnnexCountry, .Only))
+        0x140336040 => .Some(.Keys(.AddBuildingConstruction, .Only))
+        0x1403C6A80 => .Some(.Keys(.RandomState, .Effect))
+        0x140333D90 => .Some(.Keys(.EveryState, .Effect))
+        0x1404D0D10 => .Some(.Keys(.AddFactionGoalSlot, .Effect))
+        0x1403CE890 => .Some(.Keys(.StartCivilWar, .Effect))
+        0x14033c620 => .Some(.Keys(.AddTechBonus, .Effect))
+        0x1403CAFD0 => .Some(.Keys(.DiplomaticRelation, .Effect))
+        0x1403C7CC0 => .Some(.Keys(.AddResource, .Only))
+        0x1403CEB20 => .Some(.Keys(.AddTimedIdea, .Effect))
+        0x1403C9EA0 => .Some(.Keys(.CreateImport, .Only))
+        0x1403C7A90 => .Some(.Keys(.AddNamedThreat, .Effect))
+        0x1403CDEF0 => .Some(.Keys(.SetPartyName, .Only))
+        0x1403C8220 => .Some(.Keys(.AddToWar, .Only))
+        0x1404BDF30 => .Some(.Keys(.CreateEquipmentVariant, .Reader(.CreateEquipmentVariantSpec)))
+        0x1404AE9B0 => .Some(.Keys(.AddEquipmentProduction, .Only))
+        0x1403C7620 => .Some(.Keys(.AddAce, .Only))
+        0x1404BDEC0 => .Some(.Keys(.AddEquipmentToStockpile, .Only))
+        0x1403345c0 => .Some(.Keys(.DamageBuilding, .Only))
+        0x1403C77C0 => .Some(.Keys(.AddAutonomyRatio, .Only))
+        0x14033C8A0 => .Some(.Keys(.ModifyTechSharingBonus, .Only))
+        0x1403C7780 => .Some(.Keys(.AddAutonomyRatio, .Only))
+        0x1403CED90 => .Some(.Keys(.TransferShip, .Only))
+        0x140333FB0 => .Some(.Keys(.AddStateModifier, .Only))
+        0x1403CD8D0 => .Some(.Keys(.SetProvinceName, .Only))
+        0x1404BDF90 => .Some(.Keys(.CreateProductionLicense, .Only))
+        0x1403CCBA0 => .Some(.Keys(.AddRelationModifier, .One))
+        0x14143D0D0 => .Some(.Keys(.RandomUnitLeader, .Effect))
+        0x14143CF50 => .Some(.Keys(.EveryUnitLeader, .Effect))
+        0x1403CEC70 => .Some(.Keys(.TransferNavy, .Only))
+        0x1403CAF50 => .Some(.Keys(.DestroyShips, .Effect))
+        0x1403CDAD0 => .Some(.Keys(.SetCanBeFiredInAdvisorRole, .Effect))
+        0x14144C220 => .Some(.Keys(.RandomUnitLeader, .Effect))
+        0x1403CC2A0 => .Some(.Keys(.ModifyBuildingResources, .Only))
+        0x1403CBB90 => .Some(.Keys(.FreeRandomOperative, .Effect))
+        0x1403CB1E0 => .Some(.DivideVariable)
+        0x140309AF0 => .Some(.Keys(.AddTimedUnitLeaderTrait, .One))
+        0x1403C9A10 => .Some(.Keys(.ClampTempVariable, .One))
+        0x1403C97B0 => .Some(.Keys(.ClampTempVariable, .One))
+        0x1403CE820 => .Some(.Keys(.StartBorderWar, .One))
+        0x1403CD9E0 => .Some(.Keys(.SetBorderWarData, .One))
+        0x1403C9710 => .Some(.Keys(.CancelBorderWar, .One))
+        0x1403CDD10 => .Some(.Keys(.SetDivisionTemplateLock, .One))
+        0x1403CAE60 => .Some(.Keys(.DeleteUnitTemplateAndUnits, .Only))
+        0x1403CC550 => .Some(.Keys(.PrintVariables, .One))
+        0x1403CEA50 => .Some(.Keys(.ActivateTargetedDecision, .One))
+        0x1403CE700 => .Some(.Keys(.SetTruce, .Only))
+        0x1403CE440 => .Some(.Keys(.NoOwnFields, .Popularities))
+        0x1403CB420 => .Some(.Keys(.FinalizeBorderWar, .One))
+        0x1403C9480 => .Some(.Keys(.BecomeExiledIn, .Only))
+        0x1403CBF30 => .Some(.Keys(.GiveResourceRights, .Only))
+        0x1403C9110 => .Some(.Keys(.AddToArray, .One))
+        0x1403C7000 => .Some(.Keys(.AddToArray, .One))
+        0x1403CB4F0 => .Some(.Keys(.ForEachLoop, .Effect))
+        0x1403CB7B0 => .Some(.Keys(.ForEachScopeLoop, .Effect))
+        0x1403CC710 => .Some(.Keys(.RandomScopeInArray, .Effect))
+        0x1403C6620 => .Some(.Keys(.RemoveDynamicModifier, .Only))
+        0x1403CBA70 => .Some(.Keys(.ForLoopEffect, .Effect))
+        0x1403CF5D0 => .Some(.Keys(.WhileLoopEffect, .Effect))
+        0x1403CC150 => .Some(.Keys(.MetaEffect, .One))
+        0x1403C7220 => .Some(.Keys(.AddVictoryPoints, .Only))
+        0x1403CBF80 => .Some(.Keys(.LaunchNuke, .One))
+        0x1403C6670 => .Some(.Keys(.FindLowestInArray, .Effect))
+        0x1403C7A50 => .Some(.Keys(.AddMines, .Only))
+        0x1403CD370 => .Some(.Keys(.RemoveAdvisorRole, .Effect))
+        0x1404A5E90 => .Some(.Keys(.AddPowerBalanceModifier, .Only))
+        0x1404A5FA0 => .Some(.Keys(.SetPowerBalanceGfx, .Only))
+        0x1403C7950 => .Some(.Keys(.AddDaysRemove, .Only))
+        0x1403C7910 => .Some(.Keys(.AddDaysMissionTimeout, .Only))
+        0x14144C0A0 => .Some(.Keys(.EveryMilitaryIndustrialOrganization, .Effect))
+        0x1403208a0 => .Some(.Keys(.CreatePurchaseContract, .Effect))
+        0x1403CBDC0 => .Some(.Keys(.GenerateScientistCharacter, .Only))
+        0x1403C80C0 => .Some(.Keys(.AddScientistRole, .Only))
+        0x1404C40F0 => .Some(.Keys(.RaidDamageUnits, .One))
+        0x1405722d0 => .Some(.Keys(.AddMastery, .Effect))
+        0x140572230 => .Some(.Keys(.AddDailyMastery, .Effect))
+        0x140572280 => .Some(.Keys(.AddMasteryBonus, .Effect))
+        0x1414375b0 => .Some(.Keys(.CustomOverrideTooltip, .Effect))
+        0x1403C82B0 => .Some(.Keys(.AddUnitBonus, .UnitBonus))
+        0x1403C7AD0 => .Some(.Keys(.AddOperationToken, .Only))
+        0x14033CAD0 => .Some(.Keys(.StealRandomTechBonus, .Effect))
+        0x140334F10 => .Some(.Keys(.TeleportArmies, .Only))
+        0x140334B70 => .Some(.Keys(.SetStateProvinceController, .Only))
+        0x1403C9D60 => .Some(.Keys(.CreateDynamicCountry, .Effect))
+        0x140333F20 => .Some(.Keys(.AddResistanceTarget, .Effect))
+        0x1403CC5D0 => .Some(.Keys(.RandomCountryWithOriginalTag, .Effect))
+        0x1403CB280 => .Some(.Keys(.EveryCountryWithOriginalTag, .Effect))
+        0x1403C7990 => .Some(.Keys(.AddDecryption, .Effect))
+        0x1403CAF10 => .Some(.Keys(.DeleteUnitTemplateAndUnits, .Effect))
+        0x140334600 => .Some(.Keys(.ForceEnableResistance, .Effect))
+        0x1403CA670 => .Some(.Keys(.CreateShip, .One))
+        0x1403C79E0 => .Some(.Keys(.AddIntel, .Effect))
+        0x140309AA0 => .Some(.Keys(.SetCountryLeaderName, .Only))
+        0x1403C7800 => .Some(.Keys(.AddCollaboration, .Effect))
+        0x1403CB400 => .Some(.Keys(.ExecuteOperationCoordinatedStrike, .One))
+        0x14033C050 => .Some(.Keys(.AddDoctrineCostReduction, .Effect))
+        0x1403C6580 => .Some(.Keys(.SetPortraits, .Reader(.UnitLeaderData)))
+        0x1403C7830 => .Some(.Keys(.AddCountryLeaderRole, .Effect))
+        0x1403C76B0 => .Some(.Keys(.AddAdvisorRole, .Effect))
+        0x1404E58F0 => .Some(.Keys(.EveryCollectionElement, .Effect))
+        0x1403C9DA0 => .Some(.Keys(.CreateEntity, .Only))
+        0x1403CDE00 => .Some(.Keys(.SetEntityPosition, .Only))
+        0x1403CBB40 => .Some(.Keys(.ForceUpdateMapMode, .Only))
+        0x1403CAB00 => .Some(.Keys(.DamageUnits, .Only))
+        0x1403CF160 => .Some(.Keys(.UncompleteNationalFocus, .Effect))
+        0x1403C95A0 => .Some(.Keys(.BuildRailway, .Effect))
+        0x1403CDD50 => .Some(.Keys(.SetEntityAnimation, .Only))
+        0x1404a5ee0 => .Some(.Keys(.SetPowerBalance, .Only))
+        0x1404a5e60 => .Some(.Keys(.RemovePowerBalance, .Only))
+        0x1404a5df0 => .Some(.Keys(.AddPowerBalanceValue, .Only))
+        0x1403CE680 => .Some(.Keys(.SetDivisionTemplateCap, .One))
+        0x1403CD420 => .Some(.Keys(.RemoveCountryLeaderRole, .Effect))
+        0x1403CBBD0 => .Some(.GenerateCharacter)
+        0x140309DC0 => .Some(.Keys(.SetPortraits, .Reader(.Portraits)))
+        0x1403C9C50 => match class {
+            0x1427EE810 => .Some(.Keys(.NoOwnFields, .Reader(.Rule)))
+            0x1427E82C8 | 0x1427E81F8 | 0x1427E8128 => .Some(.Keys(.NoOwnFields, .Reader(.UnitLeaderData)))
+            _ => if class == exe.effects.COUNTRY_RULE { .Some(.Keys(.NoOwnFields, .Reader(.Rule))) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+pub fn Helper.reader(helper: Helper) -> KeyReader {
+    match helper {
+        .Advisor => .Keys(.Advisor, .Only)
+        .BorderWarSide => .Keys(.BorderWarSide, .One)
+        .CharacterTemplate => .Keys(.CharacterTemplate, .Only)
+        .Cid => .Keys(.Cid, .One)
+        .CountryLeader => .Keys(.CountryLeader, .Only)
+        .CreateEquipmentVariantSpec => .Keys(.CreateEquipmentVariantSpec, .Only)
+        .EquipmentBonus => .Keys(.EquipmentBonus, .EquipmentStatRegistry)
+        .EquipmentBonusEntries => .Keys(.NoOwnFields, .Object(.EquipmentBonus))
+        .EquipmentVariant => .Keys(.EquipmentVariant, .Only)
+        .Modifier => .Keys(.NoOwnFields, .ModifierRegistry)
+        .Mtth => .Keys(.NoOwnFields, .MeanTimeToHappen)
+        .OptionalEquipmentAsset => .Keys(.OptionalEquipmentAsset, .Only)
+        .PoliticalParties => .Keys(.NoOwnFields, .PoliticalPartyScript)
+        .Portraits => .Keys(.Portraits, .Only)
+        .PortraitSizes => .Keys(.PortraitSizes, .Only)
+        .ProvinceTarget => .Keys(.ProvinceTarget, .Only)
+        .PurchaseEquipment => .Keys(.AddEquipmentToStockpile, .Only)
+        .RandomListMember => .Keys(.RandomListMember, .Effect)
+        .Rule => .Keys(.Rule, .One)
+        .RuleOverride => .Keys(.NoOwnFields, .One)
+        .ScalarFields => .Keys(.NoOwnFields, .One)
+        .ScientistSkills => .Keys(.NoOwnFields, .One)
+        .ScientistTemplate => .Keys(.ScientistTemplate, .Only)
+        .UnitLeaderData => .Keys(.UnitLeaderData, .Reader(.UnitLeaderTemplate))
+        .UnitLeaderTemplate => .Keys(.UnitLeaderTemplate, .Only)
+        .UnitOfficerData => .Keys(.UnitOfficerData, .Only)
+        .VariantModules => .Keys(.NoOwnFields, .One)
+        .VariantUpgrades => .Keys(.NoOwnFields, .EquipmentUpgrade)
+    }
 }

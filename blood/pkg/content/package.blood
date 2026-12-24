@@ -5,7 +5,7 @@ Package {
     name: "content"
     // The tests provide what only C and the system can do, and that needs this.
     ffi: Ffi {}
-    caps: [.Fs]
+    caps: [.Fs, .Scheduler]
     test_caps: [.Fs, .Env, .Scheduler]
-    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "lua", allow_ffi: true }]
 }

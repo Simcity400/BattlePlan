@@ -1,17 +1,110 @@
+/// The strategic resources, in the order that gives them their numbers.
 namespace content.names.resources
 
 @derive(Eq, Default)
-pub struct Resource {
-    pub token: str
-    pub icon_frame: Option<u32>
-}
-
-@derive(Eq)
+pub struct Resource { pub token: str, pub icon_frame: Option<u32> }
+@derive(Eq, Default)
 pub struct Resources {
     pub declarations: Vec<Resource>
+    /// So many of them have a sure place.
+    priv numbered: u64
+    priv gaps: Vec<content.parser.Gap>
 }
 
-pub fn read(layers: content.layers.Layers) -> (Resources, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Resources.new(declarations: Vec<Resource>) -> Resources { sys.missing() }
-pub fn Resources.numbered(resources: Resources) -> [Resource] from { resources } { sys.missing() }
-pub fn Resources.gap(resources: Resources) -> Option<view content.parser.Gap> from { resources } { sys.missing() }
+pub fn Resources.new(move declarations: Vec<Resource>) -> Resources {
+    let numbered = declarations.len()
+    Resources { declarations, numbered, gaps: [] }
+}
+pub fn Resources.numbered(resources: Resources) -> [Resource] from { resources } { resources.declarations[..resources.numbered] }
+pub fn Resources.gap(resources: Resources) -> Option<view content.parser.Gap> from { resources } { if resources.gaps.len() > 0 { .Some(resources.gaps[0]) } else { .None } }
+/// The `ordinal`th declaration of the name, counted from 1.
+pub fn Resources.declaration(resources: Resources, token: str, ordinal: u32) -> Option<view Resource> from { resources } fails { content.parser.Gap } {
+    if ordinal == 0 { return .None }
+    let left = ordinal
+    for at in 0..resources.numbered {
+        if resources.declarations[at].token == token {
+            left -= 1
+            if left == 0 { return .Some(resources.declarations[at]) }
+        }
+    }
+    if resources.gap() is .Some(gap) { fail gap.to_owned() }
+    .None
+}
+
+@derive(Copy)
+priv enum Node { File, Resources, Resource, Modifier(content.script.modifiers.Node) }
+@derive(Eq)
+priv struct Stop { at: u64, kind: content.parser.DiagnosticKind, why: str }
+priv struct FileRead { resources: Vec<Resource>, notes: Vec<content.parser.Diagnostic>, stop: Option<Stop> }
+
+priv fn parse_file(words: content.script.Vocabulary, input: [u8]) -> FileRead {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let started: u64 = 0
+    let stop: Option<Stop> = .None
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.File), .None, { node, field =>
+        let shape: content.script.native.Shape<Node> = match node {
+            .File => if field.keyword_is("resources") { .Object(Node.Resources) } else { .Skip }
+            .Resources => {
+                started += 1
+                .Object(Node.Resource)
+            }
+            .Resource => match field.word() {
+                "icon_frame" | "cic" | "convoys" => .One
+                "modifier" => content.script.modifiers.shape(.Modifier, field, { _ => .None }, mut undecided).map({ node => Node.Modifier(node) })
+                _ => .Skip
+            }
+            .Modifier(node) => content.script.modifiers.shape(node, field, { _ => .None }, mut undecided).map({ node => Node.Modifier(node) })
+        }
+        if stop is .None && undecided.len() > 0 { stop = .Some(Stop { at: started - std.num.min(started, 1), kind: .Unsettled, why: undecided[0].text() }) }
+        shape
+    })
+    if stop is .None && read.unsettled is .Some(cause) { stop = .Some(Stop { at: started - std.num.min(started, 1), kind: cause.kind, why: cause.text() }) }
+    let limit = if stop is .Some(stop) { stop.at } else { std.u64.MAX }
+    let resources: Vec<Resource> = []
+    let scans = content.script.modifiers.ScanFailures.new()
+    for root in read.items {
+        if !root.keyword_is("resources") { continue }
+        let .Some(entries) = root.value.items() else { continue }
+        for item in entries {
+            if resources.len() >= limit { break }
+            let token = item.key_str() catch { refused => {
+                limit = resources.len()
+                stop = .Some(Stop { at: limit, kind: .Refused, why: "resource name: ${refused.why()}" })
+                break
+            } }
+            resources.push(read_resource(token, item, mut scans))
+        }
+    }
+    let notes: Vec<content.parser.Diagnostic> = []
+    for misread in read.misreads { notes.push(content.parser.Diagnostic { kind: misread.kind, text: misread.text() }) }
+    if scans.warning() is .Some(text) { notes.push(content.parser.Diagnostic { kind: .Misread, text }) }
+    FileRead { resources, notes, stop }
+}
+priv fn read_resource(token: str, item: content.parser.Item, mut scans: content.script.modifiers.ScanFailures) -> Resource {
+    let frame: i32 = 0
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            if !field.keyword_is("icon_frame") { continue }
+            scans.int32(token, field)
+            if field.value.scalar() is .Some(text) && content.parser.scan_i32(text) is .Stored(value) { frame = value }
+        }
+    }
+    Resource { token: token.clone(), icon_frame: if frame > 0 { .Some(frame.to_u32()) } else { .None } }
+}
+
+pub fn read(layers: content.layers.Layers) -> (Resources, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let warnings: Vec<content.parser.Diagnostic> = []
+    let result = Resources.default()
+    for file in content.layers.script_files(layers, "common/resources/", ".txt")? {
+        let path = std.text.from_utf8_lossy(file)
+        let FileRead { resources, notes, stop } = parse_file(layers.words(), layers.read(file)?)
+        for resource in move resources { result.declarations.push(resource) }
+        if result.gaps.len() == 0 { result.numbered = result.declarations.len() }
+        for note in notes { warnings.push(content.parser.Diagnostic { kind: note.kind, text: "Resources in $path: ${note.text}" }) }
+        if stop is .Some(stop) {
+            warnings.push(content.parser.Diagnostic { kind: stop.kind, text: "Resources in $path are unknown from ${stop.why}; no later declaration has a known place in the resource order." })
+            result.gaps.push(content.parser.Gap { path, cause: stop.why.clone() })
+        }
+    }
+    (result, warnings)
+}

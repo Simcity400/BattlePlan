@@ -1,3 +1,56 @@
+/// Which equipment can be made into which.
 namespace content.names.equipment.rework
 
+/// By the number of the equipment: what it lists itself, its copies in other families, and the kinds of an archetype.
+@derive(Eq, Default)
+pub struct Sources { pub listed: Vec<u64>, pub counterparts: Vec<u64>, pub variants: Vec<u64> }
 
+pub fn resolve(database: content.names.equipment.Database) -> Vec<Sources> {
+    let types: Vec<Sources> = []
+    for _ in 0..database.equipment.len() { types.push(Sources.default()) }
+    for at in 0..database.equipment.len() {
+        let kind: view content.names.equipment.Equipment = database.equipment[at]
+        for name in kind.can_convert_from { if database.get(name) is .Some(source) { types[at].listed.push(source) } }
+        types[if kind.duplicate { kind.family } else { at }].counterparts.push(at)
+        if kind.archetype is .Some(archetype) && archetype != at { types[archetype].variants.push(at) }
+    }
+    types
+}
+
+namespace content.names.equipment
+
+priv fn Database.is_naval(database: Database, at: u64, mask: u64) -> bool {
+    if database.category(database.equipment[at]) & mask != 0 { return true }
+    if database.equipment[at].archetype is .Some(archetype) { database.category(database.equipment[archetype]) & mask != 0 } else { false }
+}
+
+/// Whether other equipment can be made into this one, or nothing if that is not known.
+pub fn Database.reworkable(database: Database, words: content.script.Vocabulary, name: str, target: game.values.equipment.ReworkTarget) -> Option<bool> fails { content.Refused } {
+    if database.lost is .Some(why) { fail content.Refused { why: "Equipment definitions are incomplete: $why" } }
+    let .Some(at) = database.get(name) else { fail content.Refused { why: "Equipment type $name is not in the recording's equipment definitions" } }
+    let mask = content.names.equipment.families.category_families(words)?.naval
+    let answer = database.is_eligible(at, mask, target)
+    if !(target is .Archetype) || answer == .Some(true) { return answer }
+    for member in database.rework_of(at).variants {
+        let own = database.is_eligible(member, mask, target)
+        if own == .Some(true) { return own }
+        if own is .None { answer = .None }
+    }
+    answer
+}
+priv fn Database.is_eligible(database: Database, at: u64, mask: u64, target: game.values.equipment.ReworkTarget) -> Option<bool> {
+    let duplicate = database.equipment[at].duplicate
+    if !database.equipment[at].is_buildable { return .Some(false) }
+    let ship = database.is_naval(at, mask)
+    for source in database.rework_of(at).listed { if !ship || database.is_naval(source, mask) { return .Some(true) } }
+    let original = if duplicate { database.equipment[at].family } else { at }
+    for source in database.rework_of(original).counterparts { if source != at && (!ship || database.is_naval(source, mask)) { return .Some(true) } }
+    match target {
+        .Archetype => .None
+        .Design { parent, shared_ship_root, domestic } => {
+            let derived: Option<bool> = if duplicate { .Some(true) } else { parent }
+            let compatible: Option<bool> = if ship { shared_ship_root } else { domestic }
+            if derived == .Some(false) || compatible == .Some(false) { .Some(false) } else if derived == .Some(true) && compatible == .Some(true) { .Some(true) } else { .None }
+        }
+    }
+}

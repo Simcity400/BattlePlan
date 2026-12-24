@@ -1,3 +1,4 @@
+/// Names of the content that decide how effects are read. A gap says that names may be missing, and why.
 namespace content.script.effect_names
 
 @derive(Eq, Default)
@@ -10,6 +11,7 @@ pub struct EffectNames {
     pub equipment_upgrades_gap: Option<str>
     pub modifiers: std.BTreeSet<Vec<u8>>
     pub modifiers_gap: Option<str>
+    /// The modifiers that are known when the ideas' own tags are read.
     pub early_modifiers: std.BTreeSet<Vec<u8>>
     pub early_modifiers_gap: Option<str>
 }

@@ -1,10 +1,56 @@
+/// The body of `add_unit_bonus`.
 namespace content.script.effect_keys.key_readers.unit_bonus
 
 @derive(Copy)
-pub enum Node {
-    Bonus
-    Stats
-    Adjuster
-    EquipmentPool
-    SupportMultiplier
+pub enum Node { Bonus, Stats, Adjuster, EquipmentPool, SupportMultiplier }
+
+pub fn shape(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let key: Vec<u8> = field.keyword() ?? []
+    match node {
+        .Bonus => bonus(names, field, key)
+        .Stats => stats(words, names, field, key)
+        .Adjuster => if field.word() is "attack" | "defence" | "movement" { .One } else { .Skip }
+        .EquipmentPool => {
+            if names is .Some(names) {
+                let gap: Option<view str> = if names.effects.equipment_gap is .Some(gap) { .Some(gap) } else { .None }
+                return content.script.unit_stats.equipment_pool_shape(field, .Some(content.script.unit_stats.Roster { names: names.effects.equipment, gap }))
+            }
+            content.script.unit_stats.equipment_pool_shape(field, .None)
+        }
+        .SupportMultiplier => .One
+    }
+}
+
+priv fn bonus(names: Option<view content.script.key_names.KeyNames>, field: content.script.native.Field, key: Vec<u8>) -> content.script.native.Shape<Node> {
+    if key.view_of() == b"name" { return .One }
+    if key.len() == 0 { return .Skip }
+    let .Some(names) = names else { return .Unsettled("unit bonus: subunit and category names were not supplied") }
+    let .Some(units) = names.sub_units else { return .Skip }
+    if units.names_unit(key) || units.categories().contains(key) { return .Object(Node.Stats) }
+    if units.gap() is .Some(why) { return .Unsettled("unit bonus: whether `${content.script.native.lossy(key)}` names a subunit or category is unknown: $why") }
+    .Skip
+}
+
+priv fn stats(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, field: content.script.native.Field, key: Vec<u8>) -> content.script.native.Shape<Node> {
+    let known = if names is .Some(names) { content.script.unit_stats.stat_key(words, key, names.effects.terrains) } else { content.script.unit_stats.stat_key(words, key, std.BTreeSet.new()) }
+    match move known {
+        .Scalar => return .One
+        .Transport => {
+            if !field.skips_block() { return .Current }
+            return .Reported {
+                kind: .Unsupported
+                report: "Deferred effect unit stats transport: block-valued equipment lookup"
+                read: .Unsettled("unit stats transport block needs the equipment lookup's error path")
+            }
+        }
+        .Adjuster => return .Object(Node.Adjuster)
+        .Pool => return .Object(Node.EquipmentPool)
+        .Battalion => return .Object(Node.SupportMultiplier)
+        .Withheld(why) => return .Unsettled(why)
+        .Unknown => ()
+    }
+    if key.len() == 0 || !field.skips_block() { return .Skip }
+    let .Some(names) = names else { return .Unsettled("unit stats: terrain names were not supplied") }
+    if names.effects.terrains_gap is .Some(why) { return .Unsettled("unit stats: whether `${content.script.native.lossy(key)}` names a terrain is unknown: $why") }
+    .Skip
 }

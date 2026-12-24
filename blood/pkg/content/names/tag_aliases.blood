@@ -1,6 +1,7 @@
+/// Tags that stand for whichever country meets some conditions.
 namespace content.names.tag_aliases
 
-@derive(Eq, Hash, Default)
+@derive(Eq, Default)
 pub struct TagAlias {
     pub original_tag: Option<Vec<u8>>
     pub original_tag_assignments: u64
@@ -9,25 +10,146 @@ pub struct TagAlias {
     pub fallback: Option<Vec<u8>>
     pub limit: Vec<content.parser.Item>
     pub score: Option<Vec<content.parser.Item>>
+    /// Keys whose meaning is not ported.
     pub unported: Vec<str>
+    /// Whether the alias names its targets at all.
     pub targets_read: bool
     pub refused: Option<str>
 }
-
+@derive(Copy, Eq)
+pub enum VariableKey { Variable, EventTarget, GlobalEventTarget }
 @derive(Eq, Default)
 pub struct TagAliases {
+    /// By the name in small letters: how it is written, and the alias.
     pub entries: std.BTreeMap<Vec<u8>, (str, TagAlias)>
     pub unknown: Vec<str>
 }
 
-@derive(Copy, Eq, Hash)
-pub enum VariableKey {
-    Variable
-    EventTarget
-    GlobalEventTarget
+/// Whether every country is asked.
+pub fn TagAlias.checks_all(alias: TagAlias) -> bool { alias.original_tag is .None && !alias.targets_read && alias.variable is .None }
+/// How the countries are weighed, if it matters.
+pub fn TagAlias.scored(alias: TagAlias) -> Option<[content.parser.Item]> from { alias } {
+    if alias.score is .Some(fields) { for field in fields { if field.keyword_is("modifier") { return .Some(fields) } } }
+    .None
+}
+pub fn TagAliases.get(aliases: TagAliases, text: str) -> Option<view TagAlias> from { aliases } { if aliases.entries.get_view(content.parser.lower(text)) is .Some(entry) { .Some(entry.1) } else { .None } }
+
+@derive(Copy)
+priv enum Node { Top, Alias, Trigger(content.script.trigger_grammar.Node) }
+
+priv fn alias_field(mut shaper: content.script.trigger_grammar.Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "targets" => .List
+        "target_array" | "state" | "country" | "targets_dynamic" | "target_non_existing" | "state_target" | "variable" | "fallback" | "original_tag" | "event_target" | "global_event_target" => .One
+        "target_trigger" | "target_root_trigger" => .Body(Node.Trigger(.Trigger))
+        "country_score" => .Object(Node.Trigger(.Mtth))
+        _ => shaper.shape(.Trigger, field).map({ node => Node.Trigger(node) })
+    }
 }
 
-pub fn read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> TagAliases needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn TagAlias.checks_all(tag_alias: TagAlias) -> bool { sys.missing() }
-pub fn TagAlias.scored(tag_alias: TagAlias) -> Option<[content.parser.Item]> from { tag_alias } { sys.missing() }
-pub fn TagAliases.get(tag_aliases: TagAliases, text: str) -> Option<view TagAlias> from { tag_aliases, text } { sys.missing() }
+/// Reads only the names. `earlier` knows those of the files before; the first of a name counts.
+priv fn name_pass(words: content.script.Vocabulary, input: [u8], earlier: (Vec<u8>) -> bool) -> content.script.native.Read {
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    content.script.native.read<()>(words, input, .KeepMark, .File(()), .None, { _, field =>
+        let name = content.parser.lower(field.key.text)
+        if earlier(name) || !seen.insert(name) { .Skip } else { .SkipIfOpen }
+    })
+}
+priv fn key_of(item: content.parser.Item) -> Vec<u8> { if item.key is .Some(key) { content.parser.lower(key) } else { [] } }
+
+priv fn TagAliases.read_file(mut aliases: TagAliases, words: content.script.Vocabulary, path: str, input: [u8], key_names: content.script.key_names.KeyNames) {
+    let names = name_pass(words, input, { name => aliases.entries.contains(name) })
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let shaper = content.script.trigger_grammar.Shaper.new(words, .Some(key_names))
+    let bodies = content.script.native.read<Node>(words, input, .KeepMark, .File(.Top), .Some(key_names), { node, field =>
+        match node {
+            .Top => {
+                let name = content.parser.lower(field.key.text)
+                if aliases.entries.contains(name) || !seen.insert(name) { .Skip } else { .Object(Node.Alias) }
+            }
+            .Alias => alias_field(mut shaper, field)
+            .Trigger(node) => shaper.shape(node, field).map({ node => Node.Trigger(node) })
+        }
+    })
+    let why = if bodies.unsettled is .Some(cause) { cause.text() } else { "" }
+    let settled = bodies.unsettled is .None
+    let read: std.BTreeMap<Vec<u8>, TagAlias> = std.BTreeMap.new()
+    for index in 0..bodies.items.len() {
+        let key = key_of(bodies.items[index])
+        if read.contains(key) { continue }
+        read.insert(key, if !settled && index + 1 == bodies.items.len() { refused("the body pass cannot be followed through its body: $why") } else { alias_of(bodies.items[index]) })
+    }
+    let stop: Option<str> = .None
+    for item in names.items {
+        let name = item.key_str() catch { refused => {
+            if stop is .None { stop = .Some("an alias name is ${refused.why()}") }
+            continue
+        } }
+        let folded = content.parser.lower(name)
+        if aliases.entries.contains(folded) { continue }
+        let alias = read.get_cloned(folded) ?? if settled { TagAlias.default() } else { refused("the body pass stops before its body: $why") }
+        aliases.entries.insert(folded, (name, alias))
+    }
+    if stop is .Some(cause) { aliases.unknown.push("$path: $cause") }
+    for note in bodies.misreads { if note.kind == .Refused { aliases.unknown.push("$path ${note.text()}") } }
+}
+priv fn refused(move why: str) -> TagAlias {
+    let alias = TagAlias.default()
+    alias.refused = .Some(why)
+    alias
+}
+
+priv fn text_of(item: content.parser.Item) -> Vec<u8> { if item.value.scalar() is .Some(text) { text.to_vec() } else { [] } }
+priv fn alias_of(item: content.parser.Item) -> TagAlias {
+    let out = TagAlias.default()
+    let .Some(fields) = item.value.items() else { return out }
+    for field in fields {
+        let word = if field.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" }
+        match word {
+            "targets" => {
+                out.targets_read = true
+                if field.value.items() is .Some(targets) { for target in targets { out.targets.push(text_of(target)) } }
+            }
+            "state" | "country" => {
+                out.targets_read = true
+                out.targets.push(text_of(field))
+            }
+            "target_array" | "target_trigger" | "target_root_trigger" | "targets_dynamic" | "target_non_existing" | "state_target" => {
+                out.targets_read = true
+                out.unported.push(word)
+            }
+            "variable" => { out.variable = .Some((.Variable, text_of(field))) }
+            "event_target" => { out.variable = .Some((.EventTarget, text_of(field))) }
+            "global_event_target" => { out.variable = .Some((.GlobalEventTarget, text_of(field))) }
+            "fallback" => { out.fallback = .Some(text_of(field)) }
+            "original_tag" => {
+                out.original_tag = .Some(text_of(field))
+                out.original_tag_assignments += 1
+            }
+            "country_score" => {
+                let score = std.mem.replace(mut out.score, .None) ?? []
+                if field.value.items() is .Some(more) { for one in more { score.push(one.clone()) } }
+                out.score = .Some(score)
+            }
+            _ => out.limit.push(field.clone())
+        }
+    }
+    out
+}
+
+priv const FOLDER: str = "common/country_tag_aliases/"
+
+/// The names of all aliases, in small letters.
+pub fn names(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for path in content.layers.script_files(layers, FOLDER, ".txt")? {
+        let read = name_pass(layers.words(), layers.read(path)?, { name => names.contains(name) })
+        for item in read.items { let _ = names.insert(key_of(item)) }
+    }
+    names
+}
+pub fn read(layers: content.layers.Layers, key_names: content.script.key_names.KeyNames) -> TagAliases needs { content.Reading } fails { content.Failure } {
+    let aliases = TagAliases.default()
+    for path in content.layers.script_files(layers, FOLDER, ".txt")? { aliases.read_file(layers.words(), std.text.from_utf8_lossy(path), layers.read(path)?, key_names) }
+    aliases
+}

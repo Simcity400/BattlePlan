@@ -1,8 +1,15 @@
+/// How experienced a division is, and what that adds in combat.
 namespace content.names.unit_leader.division_experience
 
 @derive(Eq)
-pub struct DivisionExperience {}
+pub struct DivisionExperience {
+    /// Where each level begins.
+    priv thresholds: Vec<i64>
+    priv base_level: i32
+    priv combat_factor: i64
+}
 
+/// Fractions count in hundred thousandths.
 @derive(Copy, Eq)
 pub struct DivisionExperienceProgress {
     pub level: i32
@@ -10,5 +17,35 @@ pub struct DivisionExperienceProgress {
     pub combat_bonus: i64
 }
 
-pub fn DivisionExperience.read(defines: content.defines_values.Defines) -> DivisionExperience fails { content.Failure } { sys.missing() }
-pub fn DivisionExperience.progress(division_experience: DivisionExperience, experience: i64) -> DivisionExperienceProgress { sys.missing() }
+priv const ONE: i64 = 100_000
+/// The fraction of a level that has no width.
+priv const NO_FRACTION: i64 = 0xffff_ffff
+
+pub fn DivisionExperience.read(defines: content.defines_values.Defines) -> DivisionExperience fails { content.Failure } {
+    let thresholds = defines.fixed5_array("NMilitary", "UNIT_EXP_LEVELS")?
+    if thresholds.is_empty() { fail content.Failure.invalid("NMilitary.UNIT_EXP_LEVELS is empty") }
+    DivisionExperience { thresholds, base_level: defines.int32("NMilitary", "ARMY_EXP_BASE_LEVEL")?, combat_factor: defines.fixed5("NMilitary", "EXPERIENCE_COMBAT_FACTOR")? }
+}
+
+@overflow(wrap)
+pub fn DivisionExperience.progress(own: DivisionExperience, experience: i64) -> DivisionExperienceProgress {
+    let level: u64 = 0
+    while level < own.thresholds.len() && own.thresholds[level] <= experience { level += 1 }
+    let previous: i64 = if level == 0 { 0 } else { own.thresholds[level - 1] }
+    let upper: i64 = if level < own.thresholds.len() { own.thresholds[level] } else { ONE }
+    let numerator = experience - previous
+    let denominator = upper - previous
+    // The game takes the greatest and the least number for no number.
+    let has_none = denominator == 0 || numerator == std.i64.MAX || numerator <= std.i64.MIN + 1
+    let fraction = NO_FRACTION
+    if !has_none {
+        let scaled = numerator * ONE
+        fraction = if denominator == -1 && scaled == std.i64.MIN { NO_FRACTION } else { scaled / denominator }
+    }
+    if level == own.thresholds.len() { fraction = if has_none { ONE } else { std.num.max(0, std.num.min(fraction, ONE)) } }
+    DivisionExperienceProgress {
+        level: level.to_i32()
+        next_level_fraction: fraction
+        combat_bonus: (level.to_i32() - own.base_level).to_i64() * ONE * own.combat_factor / ONE
+    }
+}

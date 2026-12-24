@@ -1,3 +1,57 @@
+/// The levels of autonomy a subject can have.
 namespace content.script.autonomy_definitions
 
-pub fn settled_definitions(input: [u8], names: content.script.key_names.KeyNames) -> Vec<content.parser.Item> fails { content.Failure } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, State, Modifier(content.script.modifiers.Node), Rule(content.script.idea_fields.RuleNode), Mtth }
+
+/// The definitions up to the first that cannot be read as the game reads it, and why that is so.
+pub fn read_definitions(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> (Vec<content.parser.Item>, Option<str>) {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let started: u64 = 0
+    let stop: Option<(u64, str)> = .None
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        match node {
+            .File => {
+                if is_state(field.word()) {
+                    started += 1
+                    .Object(Node.State)
+                } else {
+                    .Skip
+                }
+            }
+            .State => state_field(field.word())
+            .Modifier(node) => {
+                let shape = content.script.modifiers.shape(node, field, { _ => .None }, mut undecided).map({ node => Node.Modifier(node) })
+                if stop is .None && undecided.len() > 0 { stop = .Some((started - std.num.min(started, 1), undecided[0].text())) }
+                shape
+            }
+            .Rule(node) => content.script.idea_fields.rule_field(node, field).map({ node => Node.Rule(node) })
+            .Mtth => content.script.native.mean_time_to_happen(field)
+        }
+    })
+    if stop is .None && read.unsettled is .Some(cause) { stop = .Some((started - std.num.min(started, 1), cause.text())) }
+    let kept = if stop is .Some(stop) { stop.0 } else { std.u64.MAX }
+    let definitions: Vec<content.parser.Item> = []
+    for item in read.items { if definitions.len() < kept && (item.keyword_is("autonomy_state") || item.keyword_is("autonomous_state")) { definitions.push(item.clone()) } }
+    (definitions, if stop is .Some(stop) { .Some(stop.1.clone()) } else { .None })
+}
+priv fn is_state(word: str) -> bool { word is "autonomy_state" | "autonomous_state" }
+priv fn state_field(key: str) -> content.script.native.Shape<Node> {
+    match key {
+        "id" | "default" | "cost" | "is_puppet" | "min_freedom_level" | "manpower_influence" | "peace_conference_initial_freedom" | "use_overlord_color" => .One
+        "allowed" | "can_take_level" | "can_lose_level" | "ai_overlord_wants_garrison" => .Trigger
+        "modifier" => .Object(Node.Modifier(.Modifier))
+        "rule" => .Object(Node.Rule(.Rule))
+        "allowed_levels_filter" => .List
+        "ai_subject_wants_higher" | "ai_overlord_wants_lower" => .Object(Node.Mtth)
+        "use_for_peace_conference_weight" => .ObjectIfOpen(Node.Mtth)
+        _ => .Skip
+    }
+}
+
+/// Every definition of a file, which must be readable to its end.
+pub fn settled_definitions(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> Vec<content.parser.Item> fails { content.Failure } {
+    let (definitions, cause) = read_definitions(words, input, names)
+    if cause is .Some(cause) { fail content.Failure.content("autonomy definitions: $cause") }
+    definitions
+}

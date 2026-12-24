@@ -1,6 +1,174 @@
+/// The body of `add_ai_strategy`. Which keys it has depends on the strategy.
 namespace content.script.effect_keys.key_readers.ai_strategy
 
-pub enum Node {
-    Strategy
-    Trigger(content.script.trigger_grammar.Node)
+@derive(Copy)
+pub enum Node { Strategy, Trigger(content.script.trigger_grammar.Node) }
+
+/// The data that a strategy keeps beside its value.
+@derive(Copy, Eq)
+priv enum Helper { Market, Scorch, Buffer, Targeted, Front, Mission, Operation, StockpileFuel }
+
+priv enum Context {
+    Allocated(Helper)
+    Null
+    Unknown(str)
+}
+@derive(Copy)
+priv enum ValueReader { One, Values, Tag, State, Area, StrategicArea, Trigger, OrderType, ExecutionType }
+
+priv const MISSION_STRATEGY: i32 = 0x4B
+priv const NAVAL_DOMINANCE_STRATEGY: i32 = 0x6B
+
+priv fn helper(kind: i32) -> Option<Helper> {
+    match kind {
+        0x23 => .Some(.Market)
+        0x42 => .Some(.Scorch)
+        0x46 => .Some(.Buffer)
+        0x47 | 0x48 | 0x62 | 0x64 => .Some(.Targeted)
+        0x4B => .Some(.Mission)
+        0x4F => .Some(.Front)
+        0x51 => .Some(.Operation)
+        0x70 => .Some(.StockpileFuel)
+        _ => .None
+    }
+}
+
+priv fn targeted_field(key: str) -> Option<ValueReader> {
+    match key {
+        "country" | "tag" => .Some(.Tag)
+        "state" => .Some(.State)
+        "ratio" => .Some(.One)
+        "area" => .Some(.Area)
+        "strategic_region" => .Some(.StrategicArea)
+        "state_trigger" | "country_trigger" => .Some(.Trigger)
+        _ => .None
+    }
+}
+priv fn helper_field(helper: Helper, key: str) -> Option<ValueReader> {
+    match helper {
+        .Market => if key is "equipment_type" | "seller" { .Some(.One) } else { .None }
+        .Scorch => if key == "states" { .Some(.Values) } else { .None }
+        .Buffer => match key {
+            "states" => .Some(.Values)
+            "ratio" | "order_id" | "subtract_invasions_from_need" | "subtract_fronts_from_need" => .Some(.One)
+            "area" => .Some(.Area)
+            _ => .None
+        }
+        .Targeted => targeted_field(key)
+        .Front => match key {
+            "priority" | "execute_order" | "manual_attack" => .Some(.One)
+            "ordertype" => .Some(.OrderType)
+            "execution_type" => .Some(.ExecutionType)
+            _ => targeted_field(key)
+        }
+        .Mission => if key is "priority" | "state" | "mission" | "mission_target" | "num_operatives" { .Some(.One) } else { .None }
+        .Operation => if key is "priority" | "state" | "region" | "operation" | "operation_target" { .Some(.One) } else { .None }
+        .StockpileFuel => if key is "stop_above" | "start_below" { .Some(.One) } else { .None }
+    }
+}
+
+priv fn find_word(token: content.script.native.Token, words: [(str, u32)]) -> Option<u32> {
+    for word in words { if token.is_keyword(word.0) { return .Some(word.1) } }
+    .None
+}
+priv fn listed(list: Result<Vec<(str, u32)>, exe.Withheld>) -> [(str, u32)] from { list } fails { content.Refused } { match list { .Ok(rows) => rows, .Err(withheld) => fail content.script.refused(withheld) } }
+/// The value must be one of the list's words.
+priv fn one_of(field: content.script.native.Field, list: Result<Vec<(str, u32)>, exe.Withheld>) -> content.script.native.Shape<Node> fails { content.Refused } { if find_word(field.value, listed(list)?) is .Some(_) { .One } else { .Skip } }
+
+pub struct Shaper {
+    words: view content.script.Vocabulary
+    names: Option<view content.script.key_names.KeyNames>
+    triggers: content.script.trigger_grammar.Shaper
+    kind: i32
+    context: Context
+}
+pub fn Shaper.new(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>) -> Shaper {
+    Shaper { words, names, triggers: content.script.trigger_grammar.Shaper.new(words, names), kind: 0, context: .Unknown("initial global strategy-specific index 0") }
+}
+
+pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    if node is .Trigger(node) { return shaper.triggers.shape(node, field).map({ node => Node.Trigger(node) }) }
+    match (try shaper.strategy(field)) { .Ok(shape) => shape, .Err(refused) => .Unsettled(refused.why) }
+}
+
+priv fn Shaper.strategy(mut shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> fails { content.Refused } {
+    match field.word() {
+        "type" => {
+            let types = listed(shaper.words.auxiliary.ai_strategy_types)?
+            if find_word(field.value, types) is .Some(kind) {
+                shaper.kind = kind.to_i32()
+                if helper(shaper.kind) is .Some(helper) { shaper.context = .Allocated(helper) }
+            } else if content.parser.scan_i32(field.value.c_str()) is .Stored(kind) {
+                shaper.kind = kind
+            }
+            .One
+        }
+        "value" => .One
+        "id" => {
+            let tables = shaper.words.auxiliary
+            if find_word(field.value, listed(tables.selectors)?) is .Some(_) || std.bytes.starts_with(field.value.c_str(), b"event_target:") { return .One }
+            if shaper.kind == MISSION_STRATEGY { return one_of(field, tables.missions)? }
+            if shaper.kind == NAVAL_DOMINANCE_STRATEGY && field.value.is_number() { shaper.set_index(content.parser.decimal_i32(field.value.c_str())) }
+            .One
+        }
+        "target" => {
+            let text = field.value.c_str()
+            if !is_digits(text) {
+                shaper.context = .Unknown("target area or global lexer token lookup")
+            } else if content.parser.scan_u32(text) is .Stored(index) {
+                shaper.set_index(index.to_i32())
+            }
+            .One
+        }
+        "target_country" => {
+            let value = content.parser.decimal_i32(field.value.c_str())
+            if shaper.names is .Some(names) && names.countries.contains(field.value.c_str().to_vec()) {
+                shaper.context = .Unknown("target_country global country index")
+            } else if value < 0 && shaper.names is .Some(_) {
+                shaper.context = .Null
+            } else {
+                shaper.context = .Unknown("target_country global index lookup")
+            }
+            .One
+        }
+        _ => shaper.specific(field)?
+    }
+}
+priv fn is_digits(text: [u8]) -> bool {
+    for byte in text { if byte < '0' || byte > '9' { return false } }
+    text.len() > 0
+}
+priv fn Shaper.set_index(mut shaper: Shaper, index: i32) { shaper.context = if index < 0 { .Null } else { .Unknown("explicit global strategy-specific index") } }
+
+/// A key of the strategy's own data.
+priv fn Shaper.specific(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Shape<Node> fails { content.Refused } {
+    if helper(shaper.kind) is .None { return .Skip }
+    let helper = match shaper.context {
+        .Allocated(helper) => helper
+        .Null => return .Skip
+        .Unknown(cause) => return .Unsettled("AI strategy $cause needs the global strategy-specific data table")
+    }
+    let .Some(reader) = helper_field(helper, field.word()) else { return .Skip }
+    match reader {
+        .One => .One
+        .Values => .ValueList
+        .Trigger => .Body(Node.Trigger(.Trigger))
+        .OrderType => one_of(field, shaper.words.auxiliary.order_types)?
+        .ExecutionType => one_of(field, shaper.words.auxiliary.execution_types)?
+        .Tag => {
+            if !field.skips_block() { return .Skip }
+            let .Some(names) = shaper.names else { return .Unsettled("AI strategy country tags were not supplied") }
+            if names.countries.contains(field.value.c_str().to_vec()) { .One } else { .Skip }
+        }
+        .State => indexed(field, "state")
+        .StrategicArea => indexed(field, "strategic region")
+        .Area => {
+            if !field.skips_block() { return .Skip }
+            .Reported { kind: .Unsupported, report: "Deferred effect AI strategy AI area: block consumption needs the AI-area registry", read: .Unsettled("AI area block needs the unavailable registry") }
+        }
+    }
+}
+priv fn indexed(field: content.script.native.Field, what: str) -> content.script.native.Shape<Node> {
+    if !field.skips_block() { return .Skip }
+    .Reported { kind: .Unsupported, report: "Deferred effect AI strategy $what: block consumption needs the indexed registry", read: .Unsettled("AI strategy $what block needs the unavailable registry") }
 }

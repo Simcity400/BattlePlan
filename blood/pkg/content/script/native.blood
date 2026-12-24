@@ -1,3 +1,5 @@
+/// The game's own reading of its scripts. It takes key, operator and value by turns and asks the reader of the
+/// enclosing block what a field holds. So a slip of the author changes what follows, as it does in the game.
 namespace content.script.native
 
 @derive(Eq)
@@ -6,20 +8,176 @@ pub struct Token {
     pub text: Vec<u8>
     pub line: u32
     pub quoted: bool
+    /// Where the token ends in the text behind the byte order mark.
     pub byte_end: u64
 }
 
+priv fn Token.end(line: u32) -> Token { Token { kind: .End, text: [], line, quoted: false, byte_end: 0 } }
+priv fn Token.slot() -> Token { Token { kind: .Bare, text: [], line: 0, quoted: false, byte_end: 0 } }
+
+priv fn Token.is_operator(token: Token) -> bool { token.kind is .Equals | .Less | .Greater }
+priv fn Token.operator(token: Token) -> content.parser.Operator {
+    match token.kind { .Less => .Less, .Greater => .Greater, _ => .Equals }
+}
+priv fn Token.refers(token: Token) -> bool { !token.quoted && token.kind != .Code && token.starts_with_at() }
+
+/// The token in a sentence for a person.
+fn Token.shown(token: Token) -> str {
+    match token.kind {
+        .End => "the end of the file"
+        .Quoted => "\"${lossy(token.text)}\""
+        _ => "`${lossy(token.text)}`"
+    }
+}
+priv fn Token.shown_reference(token: Token) -> str {
+    if token.kind == .End && token.text.len() > 0 { "`${lossy(token.text)}`" } else { token.shown() }
+}
+pub fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+/// The word in small letters.
+pub fn fold_word(bytes: [u8]) -> str {
+    let out: str = ""
+    for byte in bytes {
+        if byte >= 128 { return lossy(content.parser.lower(bytes)) }
+        std.text.push_char(mut out, std.text.Char(content.parser.small(byte).to_u32()))
+    }
+    out
+}
+
+pub fn Token.is_end(token: Token) -> bool { token.kind == .End }
+pub fn Token.ends_block(token: Token) -> bool { token.kind is .Close | .End }
+pub fn Token.starts_with_at(token: Token) -> bool { token.text.len() > 0 && token.text[0] == '@' }
+pub fn Token.c_str(token: Token) -> [u8] from { token } { content.parser.c_string(token.text) }
+pub fn Token.is_number(token: Token) -> bool { token.kind == .Bare && content.parser.number_token(token.text, false) }
+/// The word as the game looks it up, if it would.
+pub fn Token.lookup(token: Token) -> Option<[u8]> from { token } {
+    if token.kind != .Bare || token.text.len() == 0 { return .None }
+    let first = token.text[0]
+    if first >= '0' && first <= '9' || first == '-' { return .None }
+    let text = token.c_str()
+    if text.len() == 0 { .None } else { .Some(text) }
+}
+pub fn Token.is_keyword(token: Token, word: str) -> bool { if token.lookup() is .Some(text) { content.parser.same_word(text, word) } else { false } }
+
 @derive(Copy, Eq)
 pub enum Mode {
+    /// A byte order mark is read as part of the first word.
     KeepMark
     SkipMark
 }
 
 @derive(Eq)
+pub struct Lexed { pub tokens: Vec<Token> }
+
+priv fn is_space(byte: u8) -> bool { byte == ' ' || byte >= 9 && byte <= 13 }
+
+priv fn after_mark(bytes: [u8], mode: Mode) -> u64 { if mode == .SkipMark && std.bytes.starts_with(bytes, b"\xef\xbb\xbf") { 3 } else { 0 } }
+
+pub fn lex(bytes: [u8], mode: Mode) -> Lexed { Lexed { tokens: tokens_of(bytes[after_mark(bytes, mode)..], false) } }
+/// As `lex`, and `[[ .. ]]` is one token of program code.
+pub fn lex_effect(bytes: [u8], mode: Mode) -> Lexed { Lexed { tokens: tokens_of(bytes[after_mark(bytes, mode)..], true) } }
+
+priv fn single(byte: u8) -> Option<content.parser.Kind> {
+    match byte {
+        '=' => .Some(.Equals)
+        '<' => .Some(.Less)
+        '>' => .Some(.Greater)
+        '{' => .Some(.Open)
+        '}' => .Some(.Close)
+        '(' | ')' | ',' => .Some(.Other)
+        _ => .None
+    }
+}
+priv fn ends_word(byte: u8) -> bool { byte == 0xff || is_space(byte) || byte is '!' | '"' | '#' | '(' | ')' | ',' | ';' | '<' | '=' | '>' | '{' | '}' }
+
+/// Every token of a text. The byte 0xff ends what is read, but not the file.
+priv fn tokens_of(bytes: [u8], code: bool) -> Vec<Token> {
+    let tokens: Vec<Token> = Vec.with_capacity(bytes.len() / 6)
+    let end = bytes.len()
+    let at: u64 = 0
+    let line: u32 = 1
+    let kept: Vec<u8> = []
+    while at < end {
+        let byte = bytes[at]
+        at += 1
+        if byte == 0xff {
+            tokens.push(Token { kind: .End, text: std.mem.replace(mut kept, []), line, quoted: false, byte_end: at })
+            continue
+        }
+        if is_space(byte) {
+            if byte == '\n' { line += 1 }
+            continue
+        }
+        kept.clear()
+        if byte is '!' | '#' | ';' {
+            while at < end && bytes[at] != '\n' && bytes[at] != 0xff { at += 1 }
+            if at < end && bytes[at] == 0xff { at += 1 }
+            kept.push(byte)
+        } else if byte == '"' {
+            let start_line = line
+            let text: Vec<u8> = []
+            let previous: u8 = 0
+            while at < end {
+                let byte = bytes[at]
+                at += 1
+                if byte == 0xff { break }
+                if byte == '\n' { line += 1 }
+                if byte == '"' && previous != '\\' { break }
+                if previous == '\\' && (byte == '"' || byte == '\\') {
+                    text.truncate(text.len() - 1)
+                    text.push(byte)
+                    previous = 0
+                    continue
+                }
+                text.push(byte)
+                previous = byte
+            }
+            tokens.push(Token { kind: .Quoted, text, line: start_line, quoted: true, byte_end: at })
+        } else if byte == '?' {
+            if at < end && bytes[at] == '=' {
+                at += 1
+                tokens.push(Token { kind: .Other, text: ['?', '='], line, quoted: false, byte_end: at })
+            } else {
+                kept.push(byte)
+            }
+        } else if single(byte) is .Some(kind) {
+            tokens.push(Token { kind, text: [byte], line, quoted: false, byte_end: at })
+        } else {
+            let start = at - 1
+            while at < end && !ends_word(bytes[at]) { at += 1 }
+            let text: [u8] = bytes[start..at]
+            let last = at == end || bytes[at] == 0xff
+            if last { if at < end { at += 1 } } else if code && text == b"[[" {
+                tokens.push(code_token(bytes, mut at, mut line))
+                continue
+            }
+            tokens.push(Token { kind: if last { .End } else { .Bare }, text: text.to_vec(), line, quoted: false, byte_end: at })
+        }
+    }
+    if kept.len() > 0 { tokens.push(Token { kind: .End, text: kept, line, quoted: false, byte_end: end }) }
+    tokens
+}
+
+/// The program code between `[[` and `]]`, without a first empty line.
+priv fn code_token(bytes: [u8], mut at: u64, mut line: u32) -> Token {
+    let end = bytes.len()
+    let from = at
+    while from < end && is_space(bytes[from]) && bytes[from] != '\n' { from += 1 }
+    if from < end && bytes[from] == '\n' { from += 1 }
+    let close = from
+    while close + 1 < end && !(bytes[close] == ']' && bytes[close + 1] == ']') { close += 1 }
+    if close + 1 >= end { close = end }
+    let start_line = line
+    for byte in bytes[at..close] { if byte == '\n' { line += 1 } }
+    at = std.num.min(close + 2, end)
+    Token { kind: .Code, text: content.parser.c_string(bytes[from..close]).to_vec(), line: start_line, quoted: false, byte_end: at }
+}
+
+/// How a field is read. `S` names the readers of blocks that the caller has.
 pub enum Shape<S> {
     One
     Current
     Object(S)
+    /// As `Object`, stored under another key.
     ObjectAs(S, Vec<u8>)
     ObjectIfOpen(S)
     ObjectOrSkip(S)
@@ -43,7 +201,7 @@ pub enum Shape<S> {
     EffectValueKeys(u64)
     EffectKeys(u32)
     EffectByKey { trigger_limits: bool }
-    Reported { kind: content.parser.DiagnosticKind, report: str, read: Box<Shape<S>> }
+    Reported { kind: content.parser.DiagnosticKind, report: str, read: Plain }
     ByKey
     Break
     SkipBreak
@@ -65,31 +223,122 @@ pub enum Shape<S> {
     Unsettled(str)
 }
 
+/// The shapes that a report may go with.
+@derive(Eq)
+pub enum Plain { One, Skip, ByKey, EffectByKey, Unsettled(str) }
+
+pub fn Plain.shape<S>(move plain: Plain) -> Shape<S> {
+    match move plain {
+        .One => .One
+        .Skip => .Skip
+        .ByKey => .ByKey
+        .EffectByKey => .EffectByKey { trigger_limits: false }
+        .Unsettled(why) => .Unsettled(why)
+    }
+}
+
+pub fn Shape.map<S, T>(move shape: Shape<S>, node: (S) -> T) -> Shape<T> {
+    match move shape {
+        .One => .One
+        .Current => .Current
+        .Object(s) => .Object(node(s))
+        .ObjectAs(s, key) => .ObjectAs(node(s), key)
+        .ObjectIfOpen(s) => .ObjectIfOpen(node(s))
+        .ObjectOrSkip(s) => .ObjectOrSkip(node(s))
+        .Twice(s) => .Twice(node(s))
+        .List => .List
+        .BoundedList(n) => .BoundedList(n)
+        .ListIfOpen => .ListIfOpen
+        .Tokens => .Tokens
+        .ListOrSkip => .ListOrSkip
+        .Pair(s) => .Pair(node(s))
+        .Strings => .Strings
+        .Skip => .Skip
+        .Discard => .Discard
+        .SkipIfOpen => .SkipIfOpen
+        .Body(s) => .Body(node(s))
+        .DiscardBody(s) => .DiscardBody(node(s))
+        .Trigger => .Trigger
+        .MtthModifier => .MtthModifier
+        .Effect => .Effect
+        .EffectIn(bits) => .EffectIn(bits)
+        .EffectValueKeys(reader) => .EffectValueKeys(reader)
+        .EffectKeys(token) => .EffectKeys(token)
+        .EffectByKey { trigger_limits } => .EffectByKey { trigger_limits }
+        .Reported { kind, report, read } => .Reported { kind, report, read }
+        .ByKey => .ByKey
+        .Break => .Break
+        .SkipBreak => .SkipBreak
+        .StopFile => .StopFile
+        .Color => .Color
+        .Statements(s) => .Statements(node(s))
+        .RawList => .RawList
+        .RawListFirst => .RawListFirst
+        .TemplatePoint => .TemplatePoint
+        .ValueList => .ValueList
+        .ObjectList(s) => .ObjectList(node(s))
+        .CheckedList { stores_value } => .CheckedList { stores_value }
+        .RawSkip => .RawSkip
+        .RawText => .RawText
+        .Expression => .Expression
+        .LimitedBody(s) => .LimitedBody(node(s))
+        .ScriptedKey => .ScriptedKey
+        .TechnologyEquipment => .TechnologyEquipment
+        .Unsettled(why) => .Unsettled(why)
+    }
+}
+
+/// One field as the reader of its block sees it.
+@derive(Copy)
 pub struct Field {
-    pub key: Token
-    pub value: Token
+    pub key: view Token
+    pub value: view Token
+    /// Whether the operator and the value were written with this key.
     pub fresh: bool
     pub operator: content.parser.Operator
-    pub current: Token
+    /// The last token that was read.
+    pub current: view Token
     pub effect_scope: Option<u32>
 }
 
-@derive(Eq, Default)
-pub struct Read {
-    pub items: Vec<content.parser.Item>
-    pub item_spans: Vec<(u64, u64)>
-    pub has_variables: bool
-    pub misreads: Vec<Misread>
-    pub item_misreads: Vec<Vec<Misread>>
-    pub unattributed_misreads: Vec<Misread>
-    pub unsettled: Option<Misread>
+/// The key as it is written, if the game looks it up.
+pub fn Field.keyword_bytes(field: Field) -> Option<[u8]> from { field } {
+    let key = field.key.c_str()
+    if content.parser.looked_up(key, field.key.kind == .Quoted) { .Some(key) } else { .None }
+}
+/// The key in small letters, if the game looks it up.
+pub fn Field.keyword(field: Field) -> Option<Vec<u8>> { if field.keyword_bytes() is .Some(key) { .Some(content.parser.lower(key)) } else { .None } }
+/// As `keyword`, for comparing with words; empty if the game does not look it up.
+pub fn Field.word(field: Field) -> str { if field.keyword_bytes() is .Some(key) { fold_word(key) } else { "" } }
+pub fn Field.keyword_is(field: Field, name: str) -> bool { if field.keyword_bytes() is .Some(key) { content.parser.same_word(key, name) } else { false } }
+pub fn Field.value_keyword(field: Field) -> Option<Vec<u8>> {
+    let value = field.value.c_str()
+    if field.value.kind == .Bare && content.parser.looked_up(value, false) { .Some(content.parser.lower(value)) } else { .None }
+}
+/// As `value_keyword`, for comparing with words; empty if there is none.
+pub fn Field.value_word(field: Field) -> str {
+    let value = field.value.c_str()
+    if field.value.kind == .Bare && content.parser.looked_up(value, false) { fold_word(value) } else { "" }
+}
+pub fn Field.opens(field: Field) -> bool { field.value.kind == .Open }
+pub fn Field.skips_block(field: Field) -> bool { field.current.kind == .Open }
+/// Whether the operator is `<` or `>`.
+pub fn Field.compares(field: Field) -> bool { field.operator != .Equals }
+
+pub fn mean_time_to_happen<S>(field: Field) -> Shape<S> { if field.keyword_is("modifier") { .MtthModifier } else { .One } }
+
+/// How a field is read whose reader is not known.
+pub fn untraced<S>(field: Field) -> Shape<S> { untraced_plain(field).shape() }
+pub fn untraced_plain(field: Field) -> Plain {
+    if !(field.key.kind is .Bare | .Quoted) { return .Skip }
+    if field.opens() { return .ByKey }
+    if field.skips_block() {
+        return .Unsettled("key ${field.key.shown()} has no operator and a block follows it: a one-value reader reads the block as the enclosing fields, a reporting skip passes over it, and the field reader is unknown")
+    }
+    .One
 }
 
-pub enum Top<S> {
-    File(S)
-    Persistent(S)
-}
-
+/// Something the game reads otherwise than it was written.
 @derive(Eq)
 pub struct Misread {
     pub line: u32
@@ -97,26 +346,1192 @@ pub struct Misread {
     pub kind: content.parser.DiagnosticKind
     pub count: Option<u64>
 }
-
-@derive(Eq)
-pub struct Lexed {
-    pub tokens: Vec<Token>
+pub fn Misread.text(misread: Misread) -> str {
+    if misread.count is .Some(count) { "line ${misread.line}: ${misread.what} (count: $count)" } else { "line ${misread.line}: ${misread.what}" }
 }
 
-pub fn lex(bytes: [u8], mode: Mode) -> Lexed { sys.missing() }
-pub fn untraced<S>(field: Field) -> Shape<S> { sys.missing() }
-pub fn read<S>(bytes: [u8], mode: Mode, top: Top<S>, names: Option<content.script.key_names.KeyNames>, dispatch: (S, Field) -> Shape<S>) -> Read { sys.missing() }
-pub fn Token.quoted(token: Token) -> bool { sys.missing() }
-pub fn Token.is_end(token: Token) -> bool { sys.missing() }
-pub fn Token.ends_block(token: Token) -> bool { sys.missing() }
-pub fn Token.starts_with_at(token: Token) -> bool { sys.missing() }
-pub fn Token.c_str(token: Token) -> [u8] from { token } { sys.missing() }
-pub fn Token.is_number(token: Token) -> bool { sys.missing() }
-pub fn Token.lookup(token: Token) -> Option<[u8]> from { token } { sys.missing() }
-pub fn Token.is_keyword(token: Token, word: str) -> bool { sys.missing() }
-pub fn Shape.map<S, T>(move shape: Shape<S>, node: (S) -> T) -> Shape<T> { sys.missing() }
-pub fn Field.keyword(field: Field) -> Option<Vec<u8>> { sys.missing() }
-pub fn Field.keyword_is(field: Field, name: str) -> bool { sys.missing() }
-pub fn Field.value_keyword(field: Field) -> Option<Vec<u8>> { sys.missing() }
-pub fn Field.opens(field: Field) -> bool { sys.missing() }
-pub fn Field.skips_block(field: Field) -> bool { sys.missing() }
+@derive(Eq, Default)
+pub struct Read {
+    pub items: Vec<content.parser.Item>
+    /// Where each item lies in the file.
+    pub item_spans: Vec<(u64, u64)>
+    pub has_variables: bool
+    pub misreads: Vec<Misread>
+    pub item_misreads: Vec<Vec<Misread>>
+    pub unattributed_misreads: Vec<Misread>
+    /// Where the reading had to stop, because nobody knows how the game goes on.
+    pub unsettled: Option<Misread>
+}
+
+@derive(Copy, Eq)
+pub enum Slots { Fresh, NoOperator, Ended }
+
+/// What of a definition is not sure: the unknown block it stands in and its line.
+priv struct Origin { block: u64, line: u32, name: Vec<u8> }
+priv struct Variable { hash: u32, value: Token, unknown: Option<Origin> }
+priv struct UnknownBlock { id: u64, name: Vec<u8> }
+
+/// What a reading goes by: the text, the game's word tables and the names that content defines.
+@derive(Copy)
+pub struct Given {
+    pub source: [u8]
+    pub words: view content.script.Vocabulary
+    pub names: Option<view content.script.key_names.KeyNames>
+}
+
+pub struct Reader {
+    tokens: Vec<Token>
+    /// Where `tokens` has ends.
+    ends: Vec<u64>
+    next: u64
+    pub current: Token
+    pending: bool
+    pending_result: bool
+    pub key: Token
+    operator: content.parser.Operator
+    pub value: Token
+    /// Whether `key` and `value` went to a field's reader, which sees `{` and the like as text.
+    key_shown: bool
+    value_shown: bool
+    variables: Vec<Variable>
+    unknown_blocks: Vec<UnknownBlock>
+    next_unknown_block: u64
+    misreads: Vec<Misread>
+    reading_notes: Vec<Misread>
+    item_misreads: Vec<Vec<Misread>>
+    item_spans: Vec<(u64, u64)>
+    unattributed_misreads: Vec<Misread>
+    unsettled: Option<Misread>
+    broken: bool
+    discard_items: bool
+    stopped: bool
+    effect_scope: Option<u32>
+}
+
+pub enum Top<S> {
+    /// The fields of a file, which ends where the game sees its end.
+    File(S)
+    /// The fields of one block that the text is.
+    Persistent(S)
+}
+
+pub fn read<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, dispatch: (S, Field) -> Shape<S>) -> Read {
+    read_scoped(words, bytes, mode, top, names, .None, dispatch)
+}
+pub fn read_in_effect_scope<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, kind: u32, dispatch: (S, Field) -> Shape<S>) -> Read {
+    read_scoped(words, bytes, mode, top, names, .Some(kind), dispatch)
+}
+
+priv fn read_scoped<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, kind: Option<u32>, dispatch: (S, Field) -> Shape<S>) -> Read {
+    let mark = after_mark(bytes, mode)
+    let given = Given { source: bytes[mark..], words, names }
+    let reader = Reader.new(tokens_of(given.source, false))
+    reader.effect_scope = kind
+    let items = match top {
+        .File(node) => reader.file(given, node, dispatch)
+        .Persistent(node) => reader.object_with_notes(given, node, dispatch, true)
+    }
+    reader.finish(items, mark)
+}
+
+priv fn Reader.finish(move reader: Reader, move items: Vec<content.parser.Item>, mark: u64) -> Read {
+    let Reader { variables, misreads, reading_notes, item_misreads, item_spans, unattributed_misreads, unsettled, .. } = move reader
+    if mark > 0 { for span in mut item_spans { span = (span.0 + mark, span.1 + mark) } }
+    if unsettled is .Some(cause) {
+        let what = cause.what.clone()
+        for note in misreads { if note.count is .Some(_) { what.push("; ${note.text()}") } }
+        unsettled = .Some(Misread { line: cause.line, what, kind: cause.kind, count: cause.count })
+    }
+    for note in move reading_notes { unattributed_misreads.push(note) }
+    Read { items, item_spans, has_variables: variables.len() > 0, misreads, item_misreads, unattributed_misreads, unsettled }
+}
+
+priv fn ends_of(tokens: [Token]) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    for at in 0..tokens.len() { if tokens[at].kind == .End { ends.push(at) } }
+    ends
+}
+
+pub fn Reader.new(move tokens: Vec<Token>) -> Reader {
+    let ends = ends_of(tokens)
+    Reader {
+        tokens
+        ends
+        next: 0
+        current: Token.end(0)
+        pending: false
+        pending_result: false
+        key: Token.slot()
+        operator: .Equals
+        value: Token.slot()
+        key_shown: false
+        value_shown: false
+        variables: []
+        unknown_blocks: []
+        next_unknown_block: 0
+        misreads: []
+        reading_notes: []
+        item_misreads: []
+        item_spans: []
+        unattributed_misreads: []
+        unsettled: .None
+        broken: false
+        discard_items: false
+        stopped: false
+        effect_scope: .None
+    }
+}
+
+pub fn Reader.is_unsettled(reader: Reader) -> bool { reader.unsettled is .Some(_) }
+/// Stops the reading: from here on nobody knows how the game goes on.
+pub fn Reader.refuse(mut reader: Reader, line: u32, move what: str) { reader.unsettled = .Some(Misread { line, what, kind: .Unsettled, count: .None }) }
+priv fn Reader.refuse_first(mut reader: Reader, line: u32, move what: str) { if !reader.is_unsettled() { reader.refuse(line, what) } }
+
+priv fn Reader.line(reader: Reader) -> u32 {
+    if reader.current.line != 0 { return reader.current.line }
+    let count = reader.tokens.len()
+    if reader.next < count { reader.tokens[reader.next].line } else if count > 0 { reader.tokens[count - 1].line } else { 0 }
+}
+
+pub fn Reader.misread(mut reader: Reader, line: u32, move what: str) {
+    let note = Misread { line, what, kind: .Misread, count: .None }
+    reader.reading_notes.push(note.clone())
+    reader.misreads.push(note)
+}
+priv fn Reader.variable_misread(mut reader: Reader, line: u32, move what: str) {
+    let note = Misread { line, what, kind: .Misread, count: .None }
+    reader.unattributed_misreads.push(note.clone())
+    reader.misreads.push(note)
+}
+
+priv fn Reader.advance_raw(mut reader: Reader) -> bool {
+    let at = reader.next
+    if at >= reader.tokens.len() { return false }
+    reader.next = at + 1
+    let text = std.mem.replace(mut reader.tokens[at].text, [])
+    let Token { kind, line, quoted, byte_end, .. } = reader.tokens[at].clone()
+    if kind != .End {
+        reader.current = Token { kind, text, line, quoted, byte_end }
+        return true
+    }
+    if text.len() > 0 {
+        let first = text[0]
+        let comment = text.len() == 1 && first is '!' | '#' | ';'
+        reader.current = Token { kind: if comment { .Comment } else { .Bare }, text, line, quoted, byte_end }
+    }
+    false
+}
+
+pub fn Reader.advance(mut reader: Reader) -> bool {
+    let more = if reader.pending {
+        reader.pending = false
+        reader.pending_result
+    } else {
+        reader.advance_raw()
+    }
+    if !more && reader.unknown_blocks.len() > 0 && reader.has_tokens_after_end() {
+        let at = if reader.next > 0 { reader.next - 1 } else { 0 }
+        let line = if at < reader.tokens.len() { reader.tokens[at].line } else { reader.current.line }
+        reader.refuse_embedded_end(line)
+    }
+    more
+}
+
+/// Reads one token ahead. It is `current` from now on, and the next `advance` takes it.
+priv fn Reader.look_ahead(mut reader: Reader) {
+    if reader.pending { return }
+    let result = reader.advance_raw()
+    if !result { reader.current.kind = .End }
+    reader.pending = true
+    reader.pending_result = result
+}
+priv fn Reader.peek_kind(mut reader: Reader) -> content.parser.Kind {
+    reader.look_ahead()
+    reader.current.kind
+}
+pub fn Reader.peek_ends_block(mut reader: Reader) -> bool { reader.peek_kind() is .Close | .End }
+priv fn Reader.peek_is_operator(mut reader: Reader) -> bool { reader.peek_kind() is .Equals | .Less | .Greater }
+fn Reader.peek_is_keyword(mut reader: Reader, word: str) -> bool {
+    reader.look_ahead()
+    reader.current.is_keyword(word)
+}
+
+priv fn Reader.find_variable(reader: Reader, hash: u32) -> Option<u64> {
+    for at in 0..reader.variables.len() { if reader.variables[at].hash == hash { return .Some(at) } }
+    .None
+}
+/// Line and block of a definition in an unknown block that has ended since.
+priv fn Reader.unsure_definition(reader: Reader, at: u64) -> Option<(u32, str)> {
+    if reader.variables[at].unknown is .Some(origin) {
+        for block in reader.unknown_blocks { if block.id == origin.block { return .None } }
+        return .Some((origin.line, lossy(origin.name)))
+    }
+    .None
+}
+/// The innermost block whose reader is unknown.
+priv fn Reader.unknown_block(reader: Reader) -> Option<str> {
+    let count = reader.unknown_blocks.len()
+    if count == 0 { .None } else { .Some(lossy(reader.unknown_blocks[count - 1].name)) }
+}
+
+/// The value of the variable that the token names, or the token itself.
+pub fn Reader.resolve(mut reader: Reader, move token: Token) -> Token { reader.resolve_token(token, false) }
+priv fn Reader.resolve_token(mut reader: Reader, move token: Token, in_skip: bool) -> Token {
+    if !token.refers() { return token }
+    let .Some(at) = reader.find_variable(content.parser.variable_hash(token.text[1..])) else { return token }
+    let resolved = reader.variables[at].value.clone()
+    resolved.line = token.line
+    if (!in_skip || resolved.kind == .Open) && !reader.is_unsettled() && reader.unsure_definition(at) is .Some(origin) {
+        reader.refuse(token.line, "variable ${token.shown_reference()} was defined on line ${origin.0} inside block `${origin.1}` under unknown dispatch, so whether it was reached is unknown and this value cannot be resolved")
+    }
+    resolved
+}
+/// Puts the value of a variable in the place of the last token, if it names one.
+pub fn Reader.settle_current(mut reader: Reader) {
+    if reader.current.refers() {
+        let token = std.mem.replace(mut reader.current, Token.slot())
+        reader.current = reader.resolve(token)
+    }
+}
+/// Takes the next token with its variable resolved; it stays `current` too.
+pub fn Reader.take(mut reader: Reader) -> Token {
+    let _ = reader.advance()
+    reader.settle_current()
+    reader.current.clone()
+}
+
+/// Reads the definition of the variable that `current` names.
+priv fn Reader.define(mut reader: Reader) {
+    let name = reader.current.clone()
+    let hash = content.parser.variable_hash(name.text[1..])
+    if reader.find_variable(hash) is .Some(at) {
+        if reader.unsure_definition(at) is .Some(origin) {
+            reader.refuse_first(name.line, "variable ${name.shown_reference()} was defined on line ${origin.0} inside block `${origin.1}` under unknown dispatch, so whether it is already taken here is unknown")
+        } else {
+            reader.variable_misread(name.line, "variable ${name.shown_reference()} is already taken, so its `=` and value are read as what follows")
+        }
+        return
+    }
+    if reader.unknown_block() is .Some(block) && reader.peek_kind() == .Close {
+        let line = reader.current.line
+        reader.refuse_first(line, "definition ${name.shown_reference()} ends block `$block` without `=` under unknown dispatch: a key reader consumes `}` while a skip or list reader closes the block here")
+        return
+    }
+    if !reader.advance() { return }
+    if reader.current.kind != .Equals {
+        let shown = reader.current.shown()
+        reader.variable_misread(name.line, "definition ${name.shown_reference()} has no `=`: the reader consumes $shown and defines nothing")
+        return
+    }
+    reader.look_ahead()
+    let peeked = reader.current.clone()
+    if peeked.kind == .Close && reader.unknown_block() is .Some(block) {
+        reader.refuse_first(peeked.line, "definition ${name.shown_reference()} has no value before `}` in block `$block` under unknown dispatch: a key reader consumes `}` as its value while a skip or list reader closes the block here")
+        return
+    }
+    let value = if peeked.starts_with_at() {
+        let resolved = reader.resolve(peeked.clone())
+        if reader.is_unsettled() { return }
+        reader.variable_misread(name.line, "definition ${name.shown_reference()} takes ${peeked.shown_reference()}, which the variable reader leaves unread, so the next key read starts from it")
+        resolved
+    } else {
+        let _ = reader.advance()
+        if reader.is_unsettled() { return }
+        if reader.current.kind == .Open {
+            reader.variable_misread(name.line, "definition ${name.shown_reference()} keeps only the `{` of its block value; the block's contents are read as what follows")
+        }
+        reader.current.clone()
+    }
+    let unknown: Option<Origin> = .None
+    let count = reader.unknown_blocks.len()
+    if count > 0 {
+        let id = reader.unknown_blocks[count - 1].id
+        let block = reader.unknown_blocks[count - 1].name.clone()
+        if value.kind == .Open {
+            reader.refuse_first(name.line, "definition ${name.shown_reference()} keeps `{` inside block `${lossy(block)}` under unknown dispatch, so whether its closing brace ends the enclosing block is unknown")
+        }
+        unknown = .Some(Origin { block: id, line: name.line, name: block })
+    }
+    reader.variables.push(Variable { hash, value, unknown })
+}
+
+/// Reads the next key with its operator and value into the reader's slots, and the definitions before it.
+pub fn Reader.key_operator_value(mut reader: Reader) -> Slots {
+    while true {
+        if !reader.advance() { return .Ended }
+        if reader.current.starts_with_at() {
+            let name = reader.current.shown_reference()
+            reader.define()
+            if reader.is_unsettled() { return .Ended }
+            if reader.unknown_block() is .Some(block) && reader.peek_kind() == .Close {
+                let line = reader.current.line
+                reader.refuse(line, "variable $name ends block `$block` under unknown dispatch: a key reader consumes `}` as a key while a skip or list reader closes the block here")
+                return .Ended
+            }
+            continue
+        }
+        reader.key = reader.current.clone()
+        reader.key_shown = false
+        if reader.unknown_block() is .Some(block) && reader.peek_kind() == .Close {
+            let line = reader.current.line
+            reader.refuse(line, "key ${reader.key.shown()} ends block `$block` without an operator under unknown dispatch: a key reader consumes `}` as its operator while a skip or list reader closes the block here")
+            return .Ended
+        }
+        if !reader.advance() || !reader.current.is_operator() { return .NoOperator }
+        reader.operator = reader.current.operator()
+        if reader.peek_kind() == .Close {
+            reader.value = Token.end(reader.current.line)
+        } else {
+            let _ = reader.advance()
+            if reader.is_unsettled() { return .Ended }
+            let value = reader.resolve(reader.current.clone())
+            if reader.is_unsettled() { return .Ended }
+            reader.value = value
+            reader.value_shown = false
+        }
+        return .Fresh
+    }
+    .Ended
+}
+
+priv fn Reader.consumed_end(reader: Reader) -> u64 {
+    let consumed = if reader.pending && reader.next > 0 { reader.next - 1 } else { reader.next }
+    if consumed > 0 && consumed <= reader.tokens.len() { reader.tokens[consumed - 1].byte_end } else { 0 }
+}
+
+priv fn Reader.file<S: std.Copy>(mut reader: Reader, given: Given, top: S, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    let last_end: u64 = 0
+    while !reader.stopped && !reader.is_unsettled() && reader.peek_kind() != .End {
+        let item = reader.field(given, top, dispatch)
+        let end = reader.consumed_end()
+        if reader.keep_item(item, mut items) { reader.item_spans.push((last_end, end)) }
+        last_end = end
+        reader.broken = false
+    }
+    let count = reader.item_spans.len()
+    if !reader.stopped && !reader.is_unsettled() && reader.peek_kind() == .End && count > 0 {
+        reader.item_spans[count - 1] = (reader.item_spans[count - 1].0, given.source.len())
+    }
+    items
+}
+
+/// Keeps the item with the notes of its reading, and says whether there is one.
+priv fn Reader.keep_item(mut reader: Reader, move item: Option<content.parser.Item>, mut items: Vec<content.parser.Item>) -> bool {
+    let notes = std.mem.replace(mut reader.reading_notes, [])
+    if move item is .Some(item) {
+        items.push(item)
+        reader.item_misreads.push(notes)
+        return true
+    }
+    for note in move notes { reader.unattributed_misreads.push(note) }
+    false
+}
+
+priv fn Reader.object<S: std.Copy>(mut reader: Reader, given: Given, schema: S, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
+    reader.object_with_notes(given, schema, dispatch, false)
+}
+priv fn Reader.object_with_notes<S: std.Copy>(mut reader: Reader, given: Given, schema: S, dispatch: (S, Field) -> Shape<S>, attribute_items: bool) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        if reader.at_loop_end() { break }
+        let item = reader.field(given, schema, dispatch)
+        let broken = reader.broken
+        reader.broken = false
+        if broken {
+            let line = reader.line()
+            if reader.advance() {
+                let shown = reader.current.shown()
+                reader.misread(line, "the loop ends here, and its closing read consumes $shown")
+            }
+        }
+        if attribute_items { let _ = reader.keep_item(item, mut items) } else if move item is .Some(item) { items.push(item) }
+        if broken { break }
+    }
+    items
+}
+
+/// Takes the token that ends a block, if it comes next.
+fn Reader.at_loop_end(mut reader: Reader) -> bool {
+    if !reader.peek_ends_block() { return false }
+    let _ = reader.advance()
+    reader.settle_current()
+    true
+}
+
+pub fn Reader.next_key(mut reader: Reader) -> bool {
+    if reader.at_loop_end() { return false }
+    let _ = reader.key_operator_value()
+    true
+}
+
+pub fn Reader.at_end(reader: Reader) -> bool {
+    if reader.pending && reader.pending_result { return false }
+    for at in reader.next..reader.tokens.len() { if reader.tokens[at].kind != .End { return false } }
+    true
+}
+
+pub fn Reader.skip_current_block(mut reader: Reader) { if reader.value.kind == .Open { reader.skip_block() } }
+/// Skips the block that has just been opened, as the game does after reporting an error.
+pub fn Reader.skip_reported(mut reader: Reader) { if reader.current.kind == .Open { reader.skip() } }
+
+priv fn Reader.field<S: std.Copy>(mut reader: Reader, given: Given, schema: S, dispatch: (S, Field) -> Shape<S>) -> Option<content.parser.Item> {
+    let slots = reader.key_operator_value()
+    if reader.is_unsettled() { return .None }
+    match slots {
+        .Fresh => ()
+        .NoOperator => {
+            let line = reader.key.line
+            let what = "key ${reader.key.shown()} has no operator: the reader consumes ${reader.current.shown()} as its operator and hands the key the previous value ${reader.value.shown()}"
+            reader.misread(line, what)
+        }
+        .Ended => {
+            let line = reader.line()
+            let what = "the text ends after a definition, so no key is read and the reader takes the key slot ${reader.key.shown()} again, with the value ${reader.value.shown()}"
+            reader.misread(line, what)
+        }
+    }
+    reader.key_shown = true
+    reader.value_shown = true
+    let shape = dispatch(schema, Field { key: reader.key, value: reader.value, fresh: slots == .Fresh, operator: reader.operator, current: reader.current, effect_scope: reader.effect_scope })
+    if shape is .Discard {
+        reader.skip_reported()
+        return .None
+    }
+    let value_opens = reader.value.kind == .Open
+    if reader.discard_items {
+        if shape is .One && !value_opens { return .None }
+        if shape is .Skip {
+            reader.skip_reported()
+            return .None
+        }
+        let key = reader.key.clone()
+        let value = reader.value.clone()
+        let _ = reader.apply(given, shape.under_own_key(), key, value, dispatch)
+        return .None
+    }
+    let operator = reader.operator
+    let kind = if shape is .Current | .Color { reader.current.kind } else { reader.value.kind }
+    let key_quoted = reader.key.kind == .Quoted
+    let stored_key = if shape is .ObjectAs(_, name) { name.clone() } else { reader.key.text.clone() }
+    if shape is .One && !value_opens {
+        return .Some(content.parser.Item { key: .Some(stored_key), key_quoted, operator, value: .Scalar(reader.value.text.clone()), kind })
+    }
+    if shape is .Skip {
+        let value: content.parser.Value = if reader.current.kind == .Open {
+            reader.skip()
+            .Block([])
+        } else {
+            .Scalar(reader.value.text.clone())
+        }
+        return .Some(content.parser.Item { key: .Some(stored_key), key_quoted, operator, value, kind })
+    }
+    let key = reader.key.clone()
+    let value = reader.value.clone()
+    let contents = reader.apply(given, shape.under_own_key(), key, value, dispatch)
+    .Some(content.parser.Item { key: .Some(stored_key), key_quoted, operator, value: contents, kind })
+}
+priv fn Shape.under_own_key<S>(move shape: Shape<S>) -> Shape<S> { match move shape { .ObjectAs(node, _) => .Object(node), shape => shape } }
+
+/// What the skipping reader leaves of a field.
+priv fn Reader.skipped(mut reader: Reader, value: Token) -> content.parser.Value {
+    if reader.current.kind == .Open {
+        reader.skip()
+        return .Block([])
+    }
+    .Scalar(value.text.clone())
+}
+
+priv fn Reader.apply<S: std.Copy>(mut reader: Reader, given: Given, move shape: Shape<S>, key: Token, value: Token, dispatch: (S, Field) -> Shape<S>) -> content.parser.Value {
+    let opens = value.kind == .Open
+    match move shape {
+        .ObjectAs(node, _) => .Block(reader.object(given, node, dispatch))
+        .Discard => .Block([])
+        .One => {
+            reader.note_block_for_value(key, opens)
+            .Scalar(value.text.clone())
+        }
+        .Current => {
+            reader.note_block_for_value(key, opens)
+            .Scalar(reader.current.text.clone())
+        }
+        .ObjectOrSkip(node) => {
+            if opens { return .Block(reader.object(given, node, dispatch)) }
+            reader.not_a_block(key, value)
+        }
+        .ListOrSkip => {
+            if opens { return .Block(reader.list()) }
+            reader.not_a_block(key, value)
+        }
+        .Pair(node) => reader.pair(given, node, key, value, dispatch)
+        .Strings => {
+            if opens { return .Block(reader.strings(key)) }
+            reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its reader reads `{ string string }`: it is reported")
+            reader.skipped(value)
+        }
+        .Object(node) => {
+            reader.note_unopened(key, value, "a block: it reads the tokens after it as its fields, up to the next `}`")
+            .Block(reader.object(given, node, dispatch))
+        }
+        .ObjectIfOpen(node) => if opens { .Block(reader.object(given, node, dispatch)) } else { .Scalar(value.text.clone()) }
+        .Twice(node) => {
+            reader.note_unopened(key, value, "a block: it reads the tokens after it as its fields, up to the next `}`")
+            let items = reader.object(given, node, dispatch)
+            reader.misread(key.line, "field ${key.shown()} is read twice: the second read takes the tokens after its block as its fields")
+            for item in move reader.object(given, node, dispatch) { items.push(item) }
+            .Block(items)
+        }
+        .ListIfOpen => if opens { .Block(reader.list()) } else { .Scalar(value.text.clone()) }
+        .List => {
+            reader.note_unopened(key, value, "a list: it reads the tokens after it as list entries, up to the next `}`")
+            .Block(reader.list())
+        }
+        .BoundedList(count) => .Block(reader.bounded_list(count))
+        .Tokens => {
+            reader.note_unopened(key, value, "a block: it reads the tokens after it, braces counted, up to the next unmatched `}`")
+            .Block(reader.all_tokens())
+        }
+        .SkipIfOpen => {
+            if !opens { return .Scalar(value.text.clone()) }
+            reader.skip_current_block()
+            .Block([])
+        }
+        .Skip => reader.skipped(value)
+        .Body(node) => if opens { .Block(reader.object(given, node, dispatch)) } else { reader.missing_body(key, value) }
+        .DiscardBody(node) => {
+            if !opens { return reader.missing_body(key, value) }
+            let before = reader.discard_items
+            reader.discard_items = true
+            let _ = reader.object(given, node, dispatch)
+            reader.discard_items = before
+            .Block([])
+        }
+        .Trigger => if opens { reader.trigger_body(given, .Trigger) } else { reader.missing_body(key, value) }
+        .MtthModifier => if opens { reader.trigger_body(given, .Modifier) } else { reader.missing_body(key, value) }
+        .Effect => reader.effect_body(given, key, value)
+        .EffectIn(kind) => reader.effect_body_in(given, key, value, .Some(kind))
+        .EffectValueKeys(address) => {
+            let .Some(shaper) = content.script.effect_keys.value_readers.Shaper.new(address, given.words, given.names, key) else {
+                reader.refuse(key.line, "field ${key.shown()}: its value reader is not ported")
+                return .Block([])
+            }
+            .Block(reader.object<content.script.effect_keys.value_readers.Node>(given, .Root, { node, field => shaper.shape(node, field) }))
+        }
+        .EffectKeys(token) => reader.effect_keys(given, token, key, value)
+        .EffectByKey { trigger_limits } => {
+            if !opens { return reader.effect_body(given, key, value) }
+            if reader.current.kind != .Open { return reader.by_key(given, key, value) }
+            .Block(reader.generic(given, false, trigger_limits))
+        }
+        .Reported { kind, report, read } => {
+            note_report(mut reader.reading_notes, key.line, kind, report)
+            note_report(mut reader.misreads, key.line, kind, report)
+            reader.apply(given, read.shape<S>(), key, value, dispatch)
+        }
+        .ByKey => reader.by_key(given, key, value)
+        .Statements(node) => .Block(reader.statements(given, node, dispatch))
+        .RawList => .Block(reader.raw_list(given, false, false, false))
+        .RawListFirst => .Block(reader.raw_list_first())
+        .TemplatePoint => content.script.effect_keys.value_readers.template_point(mut reader)
+        .ValueList => .Block(reader.raw_list(given, false, true, false))
+        .ObjectList(node) => .Block(reader.object_list(given, node, dispatch))
+        .CheckedList { stores_value } => .Block(reader.raw_list(given, false, stores_value, true))
+        .RawSkip => {
+            reader.skip_block()
+            .Block([])
+        }
+        .RawText => .Scalar(reader.raw_text(given))
+        .Expression => reader.math_expression()
+        .LimitedBody(node) => .Block(reader.limited_body(given, node, key, dispatch))
+        .ScriptedKey => if opens { .Block(reader.scripted_key(given)) } else { .Scalar(value.text.clone()) }
+        .TechnologyEquipment => .Block(reader.raw_list(given, true, false, false))
+        .Color => reader.color(key)
+        .StopFile => {
+            reader.misread(key.line, "unexpected top-level key ${key.shown()}; the file reader stops here")
+            reader.skip_reported()
+            reader.stopped = true
+            .Scalar(value.text.clone())
+        }
+        .SkipBreak => {
+            reader.skip_reported()
+            reader.broken = true
+            .Scalar(value.text.clone())
+        }
+        .Unsettled(why) => {
+            reader.refuse(key.line, "field ${key.shown()}: $why")
+            .Block([])
+        }
+        .Break => {
+            reader.misread(key.line, "field ${key.shown()} ends the loop reading it, its value ${value.shown()} read and nothing more")
+            reader.broken = true
+            .Scalar(value.text.clone())
+        }
+    }
+}
+
+priv fn Reader.note_block_for_value(mut reader: Reader, key: Token, opens: bool) {
+    if opens { reader.misread(key.line, "field ${key.shown()} is a block where its reader takes one value: the reader reads `{` and the block's contents are read as the enclosing fields, its `}` ending the enclosing block") }
+}
+priv fn Reader.note_unopened(mut reader: Reader, key: Token, value: Token, wanted: str) {
+    if value.kind != .Open { reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its reader reads $wanted") }
+}
+priv fn Reader.not_a_block(mut reader: Reader, key: Token, value: Token) -> content.parser.Value {
+    reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its reader reads a block: it is reported")
+    reader.skipped(value)
+}
+priv fn Reader.missing_body(mut reader: Reader, key: Token, value: Token) -> content.parser.Value {
+    reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its trigger reads a block: the missing block is reported and nothing is read")
+    reader.skipped(value)
+}
+priv fn note_report(mut notes: Vec<Misread>, line: u32, kind: content.parser.DiagnosticKind, report: str) {
+    for at in 0..notes.len() {
+        if notes[at].count is .Some(count) && notes[at].kind == kind && notes[at].what == report {
+            notes[at].count = .Some(count + 1)
+            return
+        }
+    }
+    notes.push(Misread { line, what: report.clone(), kind, count: .Some(1) })
+}
+
+priv fn Reader.trigger_body(mut reader: Reader, given: Given, top: content.script.trigger_grammar.Node) -> content.parser.Value {
+    let shaper = content.script.trigger_grammar.Shaper.new(given.words, given.names)
+    .Block(reader.object<content.script.trigger_grammar.Node>(given, top, { node, field => shaper.shape(node, field) }))
+}
+
+priv fn Reader.effect_keys(mut reader: Reader, given: Given, token: u32, key: Token, value: Token) -> content.parser.Value {
+    if value.kind != .Open {
+        match (try content.script.effect_keys.key_readers.requires_block(given.words, token)) {
+            .Ok(needed) => { if needed { return reader.effect_body(given, key, value) } }
+            .Err(refused) => {
+                reader.refuse(key.line, "field ${key.shown()}: ${refused.why}")
+                return .Block([])
+            }
+        }
+    }
+    let shaper = content.script.effect_keys.key_readers.Shaper.new(given.words, given.names, token)
+    let saved = reader.effect_scope
+    reader.effect_scope = content.script.effect_keys.value_readers.read_script_scope(given.words, token, saved)
+    let body = reader.object<content.script.effect_keys.key_readers.Node>(given, .Keys, { node, field => shaper.shape(node, field) })
+    reader.effect_scope = saved
+    .Block(body)
+}
+
+priv fn Reader.effect_body(mut reader: Reader, given: Given, key: Token, value: Token) -> content.parser.Value {
+    let kind = content.script.effect_keys.value_readers.body_scope(given.words, given.names, key, reader.effect_scope)
+    reader.effect_body_in(given, key, value, kind)
+}
+priv fn Reader.effect_body_in(mut reader: Reader, given: Given, key: Token, value: Token, kind: Option<u32>) -> content.parser.Value {
+    let saved = reader.effect_scope
+    reader.effect_scope = kind
+    let body: content.parser.Value = if value.kind == .Open {
+        .Block(reader.object<()>(given, (), { _, field => content.script.effect_keys.shape(given.words, given.names, field) }))
+    } else {
+        reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where the effect reader requires a block: it is reported and nothing more is read")
+        reader.skipped(value)
+    }
+    reader.effect_scope = saved
+    body
+}
+
+/// Reads a field whose reader is unknown, as long as every reader the game may have there agrees.
+priv fn Reader.by_key(mut reader: Reader, given: Given, key: Token, value: Token) -> content.parser.Value {
+    if value.kind != .Open { return .Scalar(value.text.clone()) }
+    if reader.current.kind != .Open {
+        let shown = reader.current.shown()
+        reader.refuse(key.line, "key ${key.shown()} has no operator and its reader is handed the previous value `{`: a body reader reads the tokens after $shown up to the enclosing `}`, a one-value reader or an invalid key reads nothing more, and the field reader is unknown")
+        return .Block([])
+    }
+    let name = key.c_str()
+    let meta = content.parser.looked_up(name, key.kind == .Quoted) && (content.parser.same_word(name, "meta_effect") || content.parser.same_word(name, "meta_trigger"))
+    reader.next_unknown_block += 1
+    reader.unknown_blocks.push(UnknownBlock { id: reader.next_unknown_block, name: name.to_vec() })
+    let items = reader.generic(given, meta, false)
+    reader.unknown_blocks.truncate(reader.unknown_blocks.len() - 1)
+    .Block(items)
+}
+
+fn unnamed(move value: content.parser.Value, kind: content.parser.Kind) -> content.parser.Item { content.parser.Item { key: .None, key_quoted: false, operator: .Equals, value, kind } }
+priv fn entry(move token: Token) -> content.parser.Item {
+    let Token { kind, text, .. } = move token
+    unnamed(.Scalar(text), kind)
+}
+
+priv fn Reader.statements<S: std.Copy>(mut reader: Reader, given: Given, node: S, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        if reader.peek_ends_block() {
+            let _ = reader.advance()
+            break
+        }
+        if !reader.advance() { break }
+        reader.settle_current()
+        if reader.is_unsettled() { break }
+        let first = reader.current.clone()
+        let assigned = first.kind != .Open && reader.peek_is_operator()
+        reader.operator = .Equals
+        let (key, value) = if assigned {
+            reader.key = first.clone()
+            let _ = reader.advance()
+            let operator = reader.resolve(reader.current.clone())
+            reader.operator = operator.operator()
+            if reader.is_unsettled() { break }
+            let value = reader.take()
+            if reader.is_unsettled() { break }
+            (first, value)
+        } else {
+            reader.key = Token.slot()
+            (Token.slot(), first)
+        }
+        reader.value = value.clone()
+        reader.key_shown = false
+        reader.value_shown = true
+        let operator = reader.operator
+        let shape = dispatch(node, Field { key, value, fresh: assigned, operator, current: reader.current, effect_scope: reader.effect_scope })
+        let contents = reader.apply(given, shape, key, value, dispatch)
+        let key_quoted = key.kind == .Quoted
+        items.push(content.parser.Item { key: if assigned { .Some(key.text.clone()) } else { .None }, key_quoted, operator, value: contents, kind: value.kind })
+    }
+    items
+}
+
+/// The text up to the closing brace, as it is written. What follows is read into tokens again.
+priv fn Reader.raw_text(mut reader: Reader, given: Given) -> Vec<u8> {
+    let source = given.source
+    let at = if reader.next > 0 && reader.next <= reader.tokens.len() { reader.tokens[reader.next - 1].byte_end } else { 0 }
+    let start = at
+    let depth: u64 = 1
+    let key_line = reader.key.line
+    while at < source.len() && depth > 0 {
+        let byte = source[at]
+        if byte == 0 {
+            reader.refuse(key_line, "raw meta text cannot be read: embedded NUL")
+            return []
+        }
+        at += 1
+        if byte == '{' { depth += 1 } else if byte == '}' { depth -= 1 }
+    }
+    let end = if depth == 0 { at - 1 } else { at }
+    let valid = depth == 0
+    let parameter = false
+    for byte in source[start..end] {
+        if byte == '[' {
+            if parameter {
+                valid = false
+                break
+            }
+            parameter = true
+        } else if byte == ']' {
+            if !parameter {
+                valid = false
+                break
+            }
+            parameter = false
+        }
+    }
+    if parameter { valid = false }
+    let line: u32 = 0
+    for byte in source[..at] { if byte == '\n' { line += 1 } }
+    reader.tokens.truncate(reader.next)
+    for token in move tokens_of(source[at..], false) {
+        let Token { kind, text, line: own_line, quoted, byte_end } = move token
+        reader.tokens.push(Token { kind, text, line: own_line + line, quoted, byte_end: byte_end + at })
+    }
+    reader.ends = ends_of(reader.tokens)
+    if !valid {
+        reader.misread(key_line, "raw meta text has unmatched braces or brackets and is reported")
+        reader.skip_reported()
+    }
+    source[start..end].to_vec()
+}
+
+priv fn Reader.object_list<S: std.Copy>(mut reader: Reader, given: Given, schema: S, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        let stop = reader.peek_ends_block()
+        let advanced = reader.advance()
+        reader.settle_current()
+        if stop || !advanced || reader.is_unsettled() { break }
+        let kind = reader.current.kind
+        reader.value = reader.current.clone()
+        items.push(unnamed(.Block(reader.object(given, schema, dispatch)), kind))
+    }
+    items
+}
+
+/// A list whose reader takes the first entry before it looks for the end.
+priv fn Reader.raw_list_first(mut reader: Reader) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        let token = reader.take()
+        if reader.is_unsettled() { return items }
+        items.push(entry(token))
+        if reader.at_loop_end() { return items }
+    }
+    items
+}
+
+priv fn Reader.raw_list(mut reader: Reader, given: Given, equipment: bool, stores_value: bool, skip_open: bool) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        let stop = reader.peek_ends_block()
+        let advanced = reader.advance()
+        reader.settle_current()
+        if stop || !advanced || reader.is_unsettled() { break }
+        let token = reader.current.clone()
+        if stores_value { reader.value = token.clone() }
+        if skip_open && token.kind == .Open {
+            reader.skip_reported()
+            continue
+        }
+        if equipment && token.is_keyword("limit") {
+            let _ = reader.take()
+            if reader.is_unsettled() { break }
+            let value = reader.take()
+            if reader.is_unsettled() { break }
+            if value.kind != .Open {
+                reader.refuse(token.line, "technology enable_equipments.limit: unsupported value ${value.shown()} (the trigger body reader reads the list's retained `{`)")
+                break
+            }
+            let body = reader.trigger_body(given, .Trigger)
+            items.push(content.parser.Item { key: .Some(token.text.clone()), key_quoted: false, operator: .Equals, value: body, kind: value.kind })
+            if reader.is_unsettled() { break }
+            token = reader.take()
+            if reader.is_unsettled() { break }
+            if token.kind is .Open | .Close | .End || reader.peek_kind() != .Close {
+                reader.refuse(token.line, "technology enable_equipments.limit: unsupported conditional tail (requires one equipment token)")
+                break
+            }
+        }
+        items.push(entry(token))
+    }
+    items
+}
+
+priv fn Reader.limited_body<S: std.Copy>(mut reader: Reader, given: Given, schema: S, key: Token, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    if reader.peek_is_keyword("limit") && move reader.field(given, schema, { (_: S, _: Field) -> Shape<S> => .Trigger }) is .Some(item) { items.push(item) }
+    if reader.value.kind == .Open {
+        for item in move reader.object(given, schema, dispatch) { items.push(item) }
+    } else {
+        let shown = reader.value.shown()
+        if reader.current.kind == .Open {
+            reader.refuse(key.line, "field ${key.shown()} has the value $shown and a block after it: the effect's recovery skip over the peeked `{` is not followed; native effect recovery is part of the named effect-key validity follow-up")
+        } else {
+            reader.misread(key.line, "field ${key.shown()} has the value $shown where its effect reads a block: it is reported and nothing more is read")
+        }
+    }
+    items
+}
+
+priv fn Reader.scripted_key(mut reader: Reader, given: Given) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        if reader.peek_ends_block() {
+            let _ = reader.advance()
+            break
+        }
+        if !reader.advance() { break }
+        reader.settle_current()
+        if reader.is_unsettled() { break }
+        let key = reader.current.clone()
+        if key.kind == .Open || !reader.peek_is_operator() {
+            reader.key = Token.slot()
+            reader.operator = .Equals
+            reader.value = key
+            reader.skip_reported()
+            continue
+        }
+        reader.key = key.clone()
+        let _ = reader.advance()
+        let operator = reader.resolve(reader.current.clone()).operator()
+        if reader.is_unsettled() { break }
+        reader.operator = operator
+        let value = reader.take()
+        if reader.is_unsettled() { break }
+        reader.value = value.clone()
+        let contents: content.parser.Value = if content.parser.read_bool(value.text) == .Some(true) {
+            reader.note_block_for_value(key, value.kind == .Open)
+            .Scalar(value.text.clone())
+        } else if value.kind == .Open {
+            reader.trigger_body(given, .Trigger)
+        } else {
+            reader.missing_body(key, value)
+        }
+        let key_quoted = key.kind == .Quoted
+        items.push(content.parser.Item { key: .Some(key.text.clone()), key_quoted, operator, value: contents, kind: value.kind })
+    }
+    items
+}
+
+priv fn Reader.pair<S: std.Copy>(mut reader: Reader, given: Given, schema: S, key: Token, value: Token, dispatch: (S, Field) -> Shape<S>) -> content.parser.Value {
+    if value.kind != .Open {
+        reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its reader reads `{ key = value }`: it is reported")
+        return reader.skipped(value)
+    }
+    let items: Vec<content.parser.Item> = []
+    if move reader.field(given, schema, dispatch) is .Some(item) { items.push(item) }
+    if !reader.peek_ends_block() {
+        reader.misread(key.line, "field ${key.shown()} holds more than one entry: the reader reports it and skips the rest")
+        reader.skip_reported()
+    }
+    reader.skip_block()
+    .Block(items)
+}
+
+priv fn Reader.strings(mut reader: Reader, key: Token) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        if reader.peek_ends_block() {
+            if items.len() != 2 { reader.misread(key.line, "field ${key.shown()} holds ${items.len()} string(s) where its reader reads two: it is reported") }
+            let _ = reader.advance()
+            return items
+        }
+        let _ = reader.advance()
+        let token = reader.resolve(reader.current.clone())
+        if reader.is_unsettled() { return items }
+        reader.value = token.clone()
+        if items.len() == 2 {
+            reader.misread(key.line, "field ${key.shown()} holds ${token.shown()} after its two strings: it is reported and skipped to the pair's `}`")
+            reader.skip_reported()
+            reader.skip_block()
+            return items
+        }
+        items.push(entry(token))
+    }
+    items
+}
+
+/// Passes over the rest of a block, counting braces and nothing else.
+pub fn Reader.skip_block(mut reader: Reader) {
+    let depth: u32 = 0
+    while reader.advance() {
+        if reader.current.kind == .Open {
+            depth += 1
+        } else if reader.current.kind == .Close {
+            if depth == 0 { return }
+            depth -= 1
+        }
+    }
+}
+
+priv fn Reader.color(mut reader: Reader, key: Token) -> content.parser.Value {
+    let first = reader.current.clone()
+    if first.is_number() {
+        if content.parser.scan_x32(first.text) is .NoMatch {
+            reader.misread(key.line, "field ${key.shown()} has ${first.shown()} where the colour reader reads a packed hexadecimal colour: it is reported and the previous colour is kept")
+        }
+        return .Scalar(first.text.clone())
+    }
+    if first.kind != .Open {
+        reader.misread(key.line, "field ${key.shown()} is ${first.shown()} where the colour reader reads a number or `{`: it is reported and nothing more is read")
+        return .Scalar(first.text.clone())
+    }
+    let components: Vec<content.parser.Item> = []
+    for index in 0..5 {
+        let token = reader.take()
+        if reader.is_unsettled() || index == 3 && token.kind == .Close { return .Block(components) }
+        if index == 4 {
+            if token.kind != .Close { reader.misread(key.line, "field ${key.shown()} is a colour that does not close after four components: the colour reader reads ${token.shown()} as its end") }
+            return .Block(components)
+        }
+        if !token.is_number() { reader.misread(key.line, "field ${key.shown()} has ${token.shown()} where the colour reader reads a number: it is reported and read as a component") }
+        components.push(entry(token))
+    }
+    .Block(components)
+}
+
+pub fn Reader.list(mut reader: Reader) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        let stop = reader.peek_ends_block()
+        let _ = reader.advance()
+        if stop { return items }
+        let token = reader.resolve(reader.current.clone())
+        if reader.is_unsettled() { return items }
+        items.push(entry(token.clone()))
+        reader.value = token
+    }
+    items
+}
+
+priv fn Reader.bounded_list(mut reader: Reader, count: u64) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        let stop = reader.peek_ends_block()
+        let _ = reader.advance()
+        if stop { return items }
+        reader.settle_current()
+        if reader.is_unsettled() { return items }
+        let token = reader.current.clone()
+        reader.value = token.clone()
+        if items.len() == count && token.kind == .Open {
+            reader.skip()
+            if reader.is_unsettled() { return items }
+        }
+        items.push(entry(token))
+    }
+    items
+}
+
+priv fn Reader.all_tokens(mut reader: Reader) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    let depth: i64 = 1
+    while !reader.is_unsettled() && reader.peek_kind() != .End && depth >= 1 {
+        let _ = reader.advance()
+        let token = reader.resolve(reader.current.clone())
+        if reader.is_unsettled() { return items }
+        if token.kind == .Open { depth += 1 } else if token.kind == .Close { depth -= 1 } else { items.push(entry(token)) }
+    }
+    items
+}
+
+/// Passes over a block as the game does after an error: a variable may stand for a brace.
+pub fn Reader.skip(mut reader: Reader) {
+    let depth: u64 = 1
+    while depth > 0 && !reader.is_unsettled() {
+        let end = reader.peek_ends_block()
+        let _ = reader.advance()
+        if reader.current.refers() {
+            let token = std.mem.replace(mut reader.current, Token.slot())
+            reader.current = reader.resolve_token(token, true)
+        }
+        if reader.is_unsettled() { return }
+        if end { depth -= 1 } else if reader.current.kind == .Open { depth += 1 }
+    }
+}
+
+/// The entries of a block that holds values without names, or nothing if it does not.
+priv fn Reader.keyless_list(mut reader: Reader) -> Option<Vec<content.parser.Item>> {
+    let line = reader.line()
+    let (keyless, definition) = reader.scan()
+    if !keyless { return .None }
+    if definition is .Some(variable) {
+        reader.refuse(line, "variable $variable is in a trigger or effect block that also holds anonymous values: a list reader does not define it, while a key reader consumes it out of step, and the field reader is unknown; effect keys remain read by key")
+        return .Some([])
+    }
+    .Some(reader.balanced())
+}
+
+priv fn Reader.generic(mut reader: Reader, given: Given, meta: bool, trigger_limits: bool) -> Vec<content.parser.Item> {
+    if !meta && move reader.keyless_list() is .Some(list) { return list }
+    reader.object<bool>(given, meta, { (meta: bool, field: Field) -> Shape<bool> =>
+        if meta && field.fresh && field.keyword_is("text") { .Skip } else if trigger_limits && field.keyword_is("limit") { .Trigger } else { untraced(field) }
+    })
+}
+
+/// Whether the block that begins here holds values without names, and the first variable defined in it.
+priv fn Reader.scan(reader: Reader) -> (bool, Option<str>) {
+    let count = reader.tokens.len()
+    let at = std.num.min(reader.next, count)
+    let after = std.slice.partition_point(reader.ends, { end => end < at })
+    let end = if after < reader.ends.len() { reader.ends[after] } else { count }
+    let tokens = reader.tokens[..end]
+    let keyless = false
+    let definition: Option<str> = .None
+    while at < end {
+        if tokens[at].kind == .Close { break }
+        if tokens[at].kind == .Open {
+            keyless = true
+            at = scan_block(tokens, at, mut definition)
+            continue
+        }
+        if !(at + 1 < end && tokens[at + 1].is_operator()) {
+            keyless = true
+            at += 1
+            continue
+        }
+        if definition is .None && tokens[at].starts_with_at() { definition = .Some(lossy(tokens[at].text)) }
+        at += 2
+        if at >= end || tokens[at].kind == .Close { break }
+        at = if tokens[at].kind == .Open { scan_block(tokens, at, mut definition) } else { at + 1 }
+    }
+    (keyless, definition)
+}
+/// The place behind the block that opens at `from`.
+priv fn scan_block(tokens: [Token], from: u64, mut definition: Option<str>) -> u64 {
+    let at = from
+    let depth: u64 = 0
+    while at < tokens.len() {
+        if depth > 0 && definition is .None && tokens[at].starts_with_at() && at + 1 < tokens.len() && tokens[at + 1].is_operator() { definition = .Some(lossy(tokens[at].text)) }
+        let kind = tokens[at].kind
+        at += 1
+        if kind == .Open {
+            depth += 1
+        } else if kind == .Close {
+            depth -= 1
+            if depth == 0 { break }
+        }
+    }
+    at
+}
+
+priv fn Reader.balanced(mut reader: Reader) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    while !reader.is_unsettled() {
+        reader.look_ahead()
+        let raw = reader.current.clone()
+        let _ = reader.advance()
+        if raw.kind == .End {
+            let line = raw.line
+            reader.current = reader.resolve(raw)
+            if !reader.is_unsettled() && reader.has_tokens_after_end() { reader.refuse_embedded_end(line) }
+            return items
+        }
+        if raw.kind == .Close { return items }
+        if raw.kind == .Open {
+            items.push(unnamed(.Block(reader.balanced()), .Open))
+            continue
+        }
+        let token = reader.resolve(raw.clone())
+        if reader.is_unsettled() { return items }
+        if token.kind is .Open | .Close {
+            reader.refuse_balanced_brace(raw, token.kind)
+            return items
+        }
+        if !reader.peek_is_operator() {
+            items.push(entry(token.clone()))
+            reader.value = token
+            continue
+        }
+        let _ = reader.advance()
+        let operator = reader.current.operator()
+        if reader.peek_kind() == .Close {
+            let line = reader.current.line
+            let place = if reader.unknown_block() is .Some(block) { "block `$block`" } else { "a block" }
+            reader.refuse_first(line, "key ${token.shown()} ends $place without a value under unknown dispatch: a key reader leaves `}` unread while a list reader reads the operator as an entry")
+            return items
+        }
+        let _ = reader.advance()
+        let raw_value = reader.current.clone()
+        let value = reader.resolve(raw_value.clone())
+        if reader.is_unsettled() { return items }
+        if raw_value.kind == .End && reader.has_tokens_after_end() {
+            reader.refuse_embedded_end(raw_value.line)
+            return items
+        }
+        if raw_value.kind != value.kind && value.kind is .Open | .Close {
+            reader.refuse_balanced_brace(raw_value, value.kind)
+            return items
+        }
+        let kind = value.kind
+        let contents: content.parser.Value = if kind == .Open { .Block(reader.balanced()) } else { .Scalar(value.text.clone()) }
+        let key_quoted = token.kind == .Quoted
+        items.push(content.parser.Item { key: .Some(token.text.clone()), key_quoted, operator, value: contents, kind })
+    }
+    items
+}
+
+priv fn Reader.has_tokens_after_end(reader: Reader) -> bool {
+    for at in reader.next..reader.tokens.len() { if reader.tokens[at].kind != .End || reader.tokens[at].text.len() > 0 { return true } }
+    false
+}
+
+priv fn Reader.refuse_embedded_end(mut reader: Reader, line: u32) {
+    let place = if reader.unknown_block() is .Some(block) { "block `$block`" } else { "a block" }
+    reader.refuse_first(line, "an embedded end marker inside $place under unknown dispatch stops a list or skip reader while a key reader can resume after it, so what follows is unknown")
+}
+priv fn Reader.refuse_balanced_brace(mut reader: Reader, reference: Token, resolved: content.parser.Kind) {
+    let brace = if resolved == .Open { "`{`" } else { "`}`" }
+    let place = if reader.unknown_block() is .Some(block) { "block `$block`" } else { "a block" }
+    reader.refuse_first(reference.line, "variable ${reference.shown_reference()} resolves to $brace inside $place under unknown dispatch, so whether it shifts the block boundary is unknown")
+}

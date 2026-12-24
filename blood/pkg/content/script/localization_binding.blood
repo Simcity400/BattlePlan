@@ -1,3 +1,4 @@
+/// A text key with values bound to its placeholders.
 namespace content.script.localization_binding
 
 @derive(Eq)
@@ -6,31 +7,54 @@ pub enum FormattedLocalization {
     Formatter { formatter: Vec<u8>, token: Vec<u8> }
     Token(Vec<u8>)
 }
-
 @derive(Eq)
-pub struct BoundArgument {
-    pub name: Vec<u8>
-    pub value: BoundValue
-}
-
+pub struct BoundArgument { pub name: Vec<u8>, pub value: BoundValue }
+/// The nodes of a tree; the first is its root.
 @derive(Eq, Default)
-pub struct BoundLocalization {
-    pub nodes: Vec<BoundNode>
-}
-
+pub struct BoundLocalization { pub nodes: Vec<BoundNode> }
 @derive(Eq)
 pub enum BoundValue {
     Localization(FormattedLocalization)
+    /// Its place in `nodes`.
     Node(u64)
 }
-
 @derive(Eq)
-pub struct BoundNode {
-    pub key: FormattedLocalization
-    pub arguments: Vec<BoundArgument>
-}
+pub struct BoundNode { pub key: FormattedLocalization, pub arguments: Vec<BoundArgument> }
 
-pub fn FormattedLocalization.parse(text: [u8]) -> FormattedLocalization { sys.missing() }
-pub fn FormattedLocalization.is_empty_key(formatted_localization: FormattedLocalization) -> bool { sys.missing() }
-pub fn BoundLocalization.from_value(value: content.parser.Value) -> BoundLocalization { sys.missing() }
-pub fn BoundLocalization.is_empty(bound_localization: BoundLocalization) -> bool { sys.missing() }
+pub fn FormattedLocalization.parse(text: [u8]) -> FormattedLocalization {
+    for at in 0..text.len() { if std.bytes.starts_with(text[at..], b"token:") { return .Token(text[at + 6..].to_vec()) } }
+    if content.script.scopes.find_byte(text, '|') is .Some(bar) { return .Formatter { formatter: text[..bar].to_vec(), token: text[bar + 1..].to_vec() } }
+    .Key(text.to_vec())
+}
+pub fn FormattedLocalization.is_empty_key(formatted: FormattedLocalization) -> bool { formatted is .Key(key) && key.len() == 0 }
+
+pub fn BoundLocalization.from_value(value: content.parser.Value) -> BoundLocalization {
+    let result = BoundLocalization { nodes: [] }
+    let _ = result.add(value)
+    if value.items() is .Some(_) && result.nodes[0].key.is_empty_key() { result.nodes.clear() }
+    result
+}
+pub fn BoundLocalization.is_empty(bound: BoundLocalization) -> bool { bound.nodes.len() == 0 }
+
+priv fn formatted(value: content.parser.Value) -> FormattedLocalization {
+    let text: Vec<u8> = value.read_string() ?? ['{']
+    FormattedLocalization.parse(content.parser.c_string(text))
+}
+priv fn BoundLocalization.add(mut bound: BoundLocalization, value: content.parser.Value) -> u64 {
+    let at = bound.nodes.len()
+    bound.nodes.push(BoundNode { key: .Key([]), arguments: [] })
+    let .Some(fields) = value.items() else {
+        bound.nodes[at].key = formatted(value)
+        return at
+    }
+    for field in fields {
+        if field.keyword_is("localization_key") {
+            bound.nodes[at].key = formatted(field.value)
+        } else {
+            let argument: BoundValue = if field.value.items() is .Some(_) { .Node(bound.add(field.value)) } else { .Localization(formatted(field.value)) }
+            let name: Vec<u8> = if field.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] }
+            bound.nodes[at].arguments.push(BoundArgument { name, value: argument })
+        }
+    }
+    at
+}
