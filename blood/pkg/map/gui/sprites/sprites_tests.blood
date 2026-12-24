@@ -84,7 +84,7 @@ test "whatever changes from picture to picture, what is taken over is what paint
                         2 => pieces[at].at = [dice.below(50).to_i32(), dice.below(50).to_i32()]
                         3 => pieces[at].layer = dice.below(5)
                         4 => pieces[at].anchor = if dice.below(3) == 0 { .None } else { .Some(anchor_at(dice.below(4).to_f32() + 1.0f32)) }
-                        _ => pieces[at].part = if dice.below(2) == 0 { .None } else { .Some(anchor_at(dice.below(4).to_f32() + 9.0f32)) }
+                        _ => pieces[at].part = if dice.below(2) == 0 { .None } else { .Some(anchor_at(dice.below(4).to_f32() + 1.0f32)) }
                     }
                 } else { let _ = try pieces.insert(dice.below(pieces.len() + 1), Piece { id, version: dice.below(30), at: [dice.below(50).to_i32(), dice.below(50).to_i32()], layer: dice.below(5), anchor: .Some(anchor_at(id.to_f32() + 1.0f32)), part: .None }) }
             }
@@ -127,6 +127,30 @@ test "a picture like the last keeps its painting, a moved one too, and nothing i
         art.version += 1
         let _ = batch.painted(pieces, art)
         assert batch.painting == painting + 5 && batch.now.sections.len() == 4
+    }
+}
+
+test "a picture that nobody ended is painted anew, and what is added behind an ended one makes another" {
+    provide { sys.maths.C } {
+        let art = Art.empty()
+        let batch = Batch.new()
+        let pieces = [Piece { id: at, version: 1, at: [at.to_i32() * 9, 4], layer: 0, anchor: .None, part: .None } for at in 0u64..3]
+        let _ = batch.painted(pieces, art)
+        let painting = batch.painting
+        batch.begin(art)
+        let _ = try batch.keep(WindowKey { view_: 1, id: 0 }, 1, [0, 4], { mut into => pieces[0].paint(mut into) })
+        // Something failed here, and nobody came to `done`.
+        let _ = batch.painted(pieces, art)
+        assert batch.painting > painting && batch.now.sections.len() == 3 && batch.now.quads.len() == 6
+        let after = batch.painting
+        batch.made_up([1.0, 1.0], 3.0, false)
+        assert batch.painting > after && batch.now.quads.len() == 7
+        let _ = batch.painted(pieces, art)
+        assert batch.now.quads.len() == 6
+        // Kept sprites within kept sprites belong to the outer ones, and a batch that was emptied knows nothing of its past.
+        batch.clear()
+        let _ = try batch.keep(WindowKey { view_: 1, id: 7 }, 1, [0, 0], { mut into => (try into.keep(WindowKey { view_: 1, id: 0 }, 1, [0, 4], { mut inner => pieces[0].paint(mut inner) })).err() })
+        assert batch.now.sections.len() == 1 && batch.now.quads.len() == 2
     }
 }
 
