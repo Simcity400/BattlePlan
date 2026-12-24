@@ -2,22 +2,22 @@
 
     python blood/apps/parity/E4/small.py TRACE OUT --game DIR --rust trace-replay.exe
 
-It takes the memory of the 26th capture of TRACE and leaves thirteen countries in it (STAY: both sides of several wars, overlords with
-their subjects, members of a faction, countries that may use the land of another) and the reserved one, with the relations between them. A table
-then reads some hundred words instead of some ten thousand, so that a few thousand seeds of damage reach every place where a
-reader can refuse. Into this world it puts, each with its own values:
+It takes the memory of the 26th capture of TRACE and leaves thirteen countries in it (STAY: both sides of several wars, overlords
+with their subjects, members of a faction, countries that may use the land of another) and the reserved one, with the relations
+between them. A table then reads some hundred words instead of some ten thousand, so that a few thousand seeds of damage hit every
+word of it. Into this world it puts, each with its own values:
 - troops and volunteers sent, hosts of volunteers with a modifier, civil wars, advisors of a faction, deliveries, naval bases, a
-  modifier on rivers, a government in exile, a capitulation, a justified war goal;
+  modifier on rivers, a government in exile, a capitulation;
 - a war of the player's country that is over, and a war that his former enemy goes on with, so that what the war window shows of
   a country's strength depends on it;
 - states that the reserved country owns, and numbers that mean another country's slot.
-While the memory is collected that war still goes on, so that the strength of every country in it can be read.
-What a reader asks for beyond that is taken from the recorded memory, or is zero where the trace has nothing: the Rust program is
-run until it misses nothing.
+While the memory is collected that war still goes on, so that the strength of every country in it can be read. What a reader asks
+for beyond that is taken from the recorded memory, or is zero where the trace has nothing: the Rust program is run until it misses
+nothing.
 
-OUT/small.trace has 26 captures of this world, because the Rust side damages the 26th. In OUT/asks0.trace and those after it
-words of the relations are changed or cannot be read, other ones in each capture; `compare.py --asks` compares only the single questions there, because a
-whole table has many faults at once then. No file of the game and nothing recorded goes into the repository.
+OUT/small.trace has 26 captures of this world, because the Rust side damages the 26th. In OUT/asks0.trace and those after it words
+of the relations are changed or cannot be read, other ones in each capture. `compare.py --asks` compares only the single questions
+there, because a whole table has many faults at once then. No file of the game and nothing recorded goes into the repository.
 """
 import argparse
 import os
