@@ -181,9 +181,11 @@ priv fn FloatingTexts.show(mut texts: FloatingTexts, words: FloatingWords, famil
     }
 }
 
+fn FloatingStyles.of(styles: FloatingStyles, style: TextStyle) -> view Result<FloatingStyle, str> from { styles } { if style == .CombatLoss { styles.combat_loss } else { styles.siege } }
+
 /// How the game's files want texts of a kind, or why they cannot be shown.
 fn Letters.style(letters: Letters, style: TextStyle) -> view FloatingStyle from { letters } fails { content.Refused } {
-    match (if style == .CombatLoss { letters.floating.combat_loss } else { letters.floating.siege }) {
+    match letters.floating.of(style) {
         .Ok(own) => own
         .Err(why) => fail content.Refused { why: why.clone() }
     }
@@ -285,7 +287,7 @@ pub fn FloatingTexts.advance(mut texts: FloatingTexts, letters: Letters, camera:
     texts.provinces.retain { own => !own.waiting.is_empty() || !own.rising.is_empty() }
 }
 fn TextStyle.place(style: TextStyle) -> u64 { if style == .CombatLoss { 0 } else { 1 } }
-fn Letters.speed(letters: Letters, style: TextStyle) -> f32 { match (if style == .CombatLoss { letters.floating.combat_loss } else { letters.floating.siege }) { .Ok(own) => own.text.speed, .Err(_) => 0.0f32 } }
+fn Letters.speed(letters: Letters, style: TextStyle) -> f32 { match letters.floating.of(style) { .Ok(own) => own.text.speed, .Err(_) => 0.0f32 } }
 
 /// Every step one waiting text may begin.
 fn RisingTexts.advance(mut own: RisingTexts, before: u64, now: u64, speeds: [f32; 2]) {

@@ -138,7 +138,7 @@ pub fn FloatingTextsView.prepare(mut view_: FloatingTextsView, texts: FloatingTe
             if laid is .Err(_) || !is_seen(view_.words, words, sides) {
                 view_.words.truncate(words)
                 // It may have gone on with the run of the text before it.
-                if runs > 0 {view_.runs[runs - 1].count = std.num.min(view_.runs[runs - 1].count, (words / TEXT_WORDS).to_u32() - view_.runs[runs - 1].first) }
+                if runs > 0 { view_.runs[runs - 1].count = std.num.min(view_.runs[runs - 1].count, (words / TEXT_WORDS).to_u32() - view_.runs[runs - 1].first) }
                 view_.runs.truncate(runs)
             }
         }
@@ -167,7 +167,7 @@ priv fn FloatingTextsView.list_texts(mut view_: FloatingTextsView, texts: Floati
     }
     view_.order.sort_unstable_by { a, b => a.order.cmp(b.order).then(a.province.cmp(b.province)).then(a.at.cmp(b.at)) }
 }
-priv fn Letters.order_of(letters: Letters, style: TextStyle) -> u32 { match (if style == .CombatLoss { letters.floating.combat_loss } else { letters.floating.siege }) { .Ok(own) => own.order, .Err(_) => 0xffff_ffffu32 } }
+priv fn Letters.order_of(letters: Letters, style: TextStyle) -> u32 { match letters.floating.of(style) { .Ok(own) => own.order, .Err(_) => 0xffff_ffffu32 } }
 
 /// How large and how strong a text is. For the map's own camera always the same; a free one sees it at nearly one size from everywhere.
 fn free_look(camera: map.base.Camera, origin: [f32; 3], cutoff: f32, ground: Option<map.gui.sprites.Ground>) -> [f32; 2] {

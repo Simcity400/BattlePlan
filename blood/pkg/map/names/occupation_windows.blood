@@ -265,13 +265,13 @@ priv fn OccupationWindows.draw(mut own: OccupationWindows, rules: OccupationRule
         }
         let .Some(instance) = own.pool.instance(window.slot) else { continue }
         let .Some(layout) = instance.layout() else { continue }
-        if own.items[slot].text_region is .Some(region) && hit_in(layout, region, window.origin) is .Some(area) { hits.push(OccupationHit { area, layer, state: icon.id, badge: .None }) }
-        for (region, badge) in own.items[slot].badge_regions { if hit_in(layout, region, window.origin) is .Some(area) { hits.push(OccupationHit { area, layer, state: icon.id, badge: .Some(badge) }) } }
+        if own.items[slot].text_region is .Some(found) && hit_in(layout, found, window.origin) is .Some(area) { hits.push(OccupationHit { area, layer, state: icon.id, badge: .None }) }
+        for (found, badge) in own.items[slot].badge_regions { if hit_in(layout, found, window.origin) is .Some(area) { hits.push(OccupationHit { area, layer, state: icon.id, badge: .Some(badge) }) } }
     }
     batch.at_anchor(.None)
 }
 /// Where a pointer hits a region of a window at this place, if it can.
-fn hit_in(layout: map.gui.files.Layout, region: map.gui.files.Region, origin: [i32; 2]) -> Option<map.gui.files.HitArea> { if layout.hit_area(region, origin) is .Some(area) && area.form != .Through { .Some(area) } else { .None } }
+fn hit_in(layout: map.gui.files.Layout, found: map.gui.files.Region, origin: [i32; 2]) -> Option<map.gui.files.HitArea> { if layout.hit_area(found, origin) is .Some(area) && area.form != .Through { .Some(area) } else { .None } }
 
 /// Lays the badges out where one of them changed by itself. Whether one did.
 priv fn OccupationWindows.badges_changed(mut own: OccupationWindows, slot: u64, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>) -> bool needs { sys.maths.C } {

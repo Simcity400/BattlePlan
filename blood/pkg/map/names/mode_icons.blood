@@ -92,7 +92,7 @@ priv fn ModeIconsShown.paint_straits(mut shown: ModeIconsShown, icons: GroundIco
         let .Some(spot) = control else { continue }
         let .Some(instance) = shown.straits.instance(window.slot) else { continue }
         let .Some(layout) = instance.layout() else { continue }
-        if region_of(layout, spot) is .Some(region) && hit_in(layout, region, window.origin) is .Some(area) { shown.strait_hits.push(StraitHit { area, layer, strait: icons.straits.icons[icon.at.to_u64()] }) }
+        if region_of(layout, spot) is .Some(found) && hit_in(layout, found, window.origin) is .Some(area) { shown.strait_hits.push(StraitHit { area, layer, strait: icons.straits.icons[icon.at.to_u64()] }) }
     }
     batch.at_anchor(.None)
 }
