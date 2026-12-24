@@ -1,0 +1,56 @@
+/// All armies of the world, their orders and what each order plans, walked once an hour for everybody who needs them: K14 tells `ArmyOrders` from it, K16 `ArmyOrderPlans`, the groups and the fronts.
+/// Rust: `collector-orders`.
+///
+///     orders.read_groups()                          // behind the closed gate, first: others can work with `groups()` meanwhile
+///     orders.read()                                 // the orders and their plans
+///     .. orders.rows(), orders.geometry() ..        // K14, once the gate is open: a row's path is geometry[row.path_start..][..row.path_len]
+///     let plans = orders.take_plans()               // K16: its walk over the fronts writes into the rows of the plans
+///     ..
+///     orders.give_back(move plans)                  // for the room they have, or the next hour takes new memory
+///
+/// Nothing is told here, so there is no `Held` and no `tell`: whoever tells a table holds its rows. What is read counts until the next `read_groups`.
+///
+/// **What it costs a frame.** Every hour the whole walk, for nobody vouches for it: the hooks of `orders.ORDER_MEMBERS` name the group whose orders changed, but not that a front line has moved. The groups are shared
+/// among the readers' crew by the orders that each had in the hour before (Rust: `Split`, there in at most 8 parts by the time they took). All answers below it cost nothing: they lend what is there.
+namespace collector.production.orders
+
+/// The plans of all orders by group and number. The starts in a row are places in the lists. `hosts` has the address of the division for each entry of `assigned`.
+pub struct Plans {
+    pub outcome: engine.memory.Outcome
+    pub rows: Vec<engine.equipment.PlanRow>
+    pub assigned: Vec<u64>
+    pub links: Vec<u32>
+    pub names: Vec<u8>
+    /// For each order in the order of `census`: which of the rows is its own.
+    pub order: engine.equipment.PlanOrder
+    pub hosts: engine.equipment.AssignedSources
+}
+
+pub struct Orders {
+    /// The tables that this build of the game withholds something from: `ArmyOrders` and `ArmyOrderPlans`.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Orders.new() -> Orders { sys.missing() }
+
+/// Behind the closed gate: every army and army group.
+pub fn Orders.read_groups(mut orders: Orders) needs { collector.core.Reading } { sys.missing() }
+/// Behind the closed gate, after `read_groups`: the orders of all groups with everything that follows from them, and their plans.
+pub fn Orders.read(mut orders: Orders) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// In place of both when the capture couldn't begin: all outcomes give this reason.
+pub fn Orders.missed(mut orders: Orders, why: str) { sys.missing() }
+
+/// The groups by their handles, and how reading them went. Without them there are no orders either.
+pub fn Orders.groups(orders: Orders) -> [engine.army.OrdersGroupRoot] from { orders } { sys.missing() }
+pub fn Orders.groups_outcome(orders: Orders) -> engine.memory.Outcome { sys.missing() }
+/// The orders by group and number. When the outcome isn't `.Rows` they don't count, and the list is empty.
+pub fn Orders.rows(orders: Orders) -> [engine.equipment.OrderInstanceRow] from { orders } { sys.missing() }
+pub fn Orders.outcome(orders: Orders) -> engine.memory.Outcome { sys.missing() }
+/// The provinces of all paths and the states of all targets, one behind the other.
+pub fn Orders.geometry(orders: Orders) -> [u32] from { orders } { sys.missing() }
+/// The orders by their address, as `OrderInstance.census_instance` and `OrderInstanceChildFronts.walk_areas` want them, and `census`, the order in which they were met.
+pub fn Orders.visits(orders: Orders) -> [engine.equipment.OrderInstanceVisit] from { orders } { sys.missing() }
+pub fn Orders.census(orders: Orders) -> [u32] from { orders } { sys.missing() }
+
+/// Hands the plans out, once an hour. Whoever asks a second time gets `.Unavailable`.
+pub fn Orders.take_plans(mut orders: Orders) -> Plans { sys.missing() }
+pub fn Orders.give_back(mut orders: Orders, move plans: Plans) { sys.missing() }
