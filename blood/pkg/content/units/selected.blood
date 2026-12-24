@@ -1,7 +1,444 @@
+/// Whether a selected unit may be sent to a province, with the sentence the game says when it may not.
+/// Countries come as the game stores them (`raw`) and as slots; what is not recorded refuses the answer.
 namespace content.units.unit_path.selected
 
 @derive(Copy, Eq)
-pub enum CommonClass {
-    Army
-    RailwayGun
+pub enum CommonClass { Army, RailwayGun }
+
+pub struct CommonUnit {
+    pub class: CommonClass
+    pub handle: u64
+    pub logical_owner_raw: u32
+    pub combat_count: u32
+    pub army: view content.units.unit_path.Army
+}
+
+@derive(Copy, Eq)
+pub struct CommonCombat { pub combat: u64, pub kind: u8 }
+
+@derive(Copy, Eq)
+pub struct NativeArmyOccupant { pub handle: u64, pub logical_owner_raw: u32 }
+
+/// What a selection needs besides `MoveWorld`.
+pub trait CommonMoveWorld {
+    fn canonical_country(world: Self, raw: u32) -> u32 fails { content.Refused }
+    fn actual_country_raw(world: Self, country: u32) -> u32 fails { content.Refused }
+    fn current_subject_access(world: Self, receiver: u32, target: u32) -> bool fails { content.Refused } { fail content.Refused { why: "selected current subject status inputs not recorded" } }
+    fn controller_raw(world: Self, province: u32) -> u32 fails { content.Refused }
+    fn state_owner_raw(world: Self, province: u32) -> u32 fails { content.Refused }
+    fn province_state(world: Self, province: u32) -> Option<u32> fails { content.Refused }
+    fn controller_area_equal(world: Self, from: u32, to: u32) -> bool fails { content.Refused }
+    fn directed_war(world: Self, receiver: u32, target: u32) -> bool fails { content.Refused }
+    fn owner_area_equal(world: Self, from: u32, to: u32) -> bool fails { content.Refused } { fail content.Refused { why: "selected owner-area identities $from->$to unavailable" } }
+    fn controller_area(world: Self, province: u32) -> u32 fails { content.Refused } { fail content.Refused { why: "selected controller-area identity $province unavailable" } }
+    fn area_node(world: Self, label: u32) -> content.units.unit_path.selected.area.AreaNode fails { content.Refused } { fail content.Refused { why: "selected area $label graph unavailable" } }
+    fn area_nonsea_count(world: Self, label: u32) -> u32 fails { content.Refused } { fail content.Refused { why: "selected area $label nonsea domain unavailable" } }
+    fn unit_exiled_raw(world: Self, unit: CommonUnit) -> u8 fails { content.Refused } { fail content.Refused { why: "selected unit 0x${hex(unit.handle)} raw exile unavailable" } }
+    fn railway_path_owner_admits(world: Self, owner_raw: u32, controller_raw: u32, exiled: u8) -> bool fails { content.Refused } {
+        fail content.Refused { why: "selected railway path country predicate $owner_raw->$controller_raw exile $exiled unavailable" }
+    }
+    fn full_unit_combats(world: Self, unit: CommonUnit) -> Vec<CommonCombat> fails { content.Refused }
+    fn combat_has_unit(world: Self, combat: CommonCombat, unit: u64, attacking: bool) -> bool fails { content.Refused }
+    fn combat_minimum_duration(world: Self, combat: CommonCombat) -> bool fails { content.Refused }
+    fn unit_route_first(world: Self, unit: CommonUnit) -> Option<u32> fails { content.Refused }
+    fn primary_path_combat(world: Self, unit: CommonUnit, province: u32) -> bool fails { content.Refused }
+    fn province_units(world: Self, province: u32) -> Vec<u64> fails { content.Refused }
+    fn army_occupant(world: Self, handle: u64, province: u32) -> Option<NativeArmyOccupant> fails { content.Refused }
+    fn occupant_retreating(world: Self, handle: u64) -> bool fails { content.Refused }
+    fn occupant_strength(world: Self, handle: u64) -> i64 fails { content.Refused }
+    fn unit_orders_group(world: Self, unit: CommonUnit) -> u64 fails { content.Refused }
+    fn ordered_enemy_raws(world: Self, country: u32) -> Vec<u32> fails { content.Refused }
+    fn move_strength_threshold(world: Self) -> i64 fails { content.Refused }
+    fn move_organisation_threshold(world: Self) -> i64 fails { content.Refused }
+    fn maximum_organisation(world: Self, unit: CommonUnit) -> i64 fails { content.Refused }
+    fn unit_exiled(world: Self, unit: CommonUnit) -> bool fails { content.Refused }
+    fn unit_exfiltrates(world: Self, unit: CommonUnit) -> bool fails { content.Refused }
+    fn unit_retreat_ban(world: Self, unit: CommonUnit, attacking: bool) -> bool fails { content.Refused }
+    fn railway_retreat_edge(world: Self, source: u32, target: u32) -> bool fails { content.Refused }
+    fn combat_attacker_at(world: Self, combat: CommonCombat, target: u32) -> bool fails { content.Refused }
+    fn railway_cooldown(world: Self, province: u32) -> Option<i32> fails { content.Refused }
+    fn railway_accessible(world: Self, province: u32) -> bool fails { content.Refused }
+}
+priv fn hex(value: u64) -> str {
+    let out: Vec<u8> = []
+    let digits: u64 = 1
+    while digits < 16 && value >> digits * 4 != 0 { digits += 1 }
+    out.push_hex(value, digits, .Lower)
+    std.text.from_utf8_lossy(out)
+}
+
+/// The game's sentences. Each may be refused like any other fact.
+pub trait CommonMoveText {
+    fn plain(texts: Self, key: str) -> str fails { content.Refused }
+    fn state(texts: Self, key: str, state: u32) -> str fails { content.Refused }
+    fn owner(texts: Self, key: str, raw_owner: u32) -> str fails { content.Refused }
+    fn rule(texts: Self, key: str, rule: content.map.adjacency_rules.AdjacencyRule) -> str fails { content.Refused }
+    fn warning(texts: Self, key: str, raw: i64) -> str fails { content.Refused }
+    fn days(texts: Self, key: str, days: i32) -> str fails { content.Refused }
+    fn transport_stock(texts: Self, available: i32, required: i32) -> str fails { content.Refused }
+    fn transport_risk(texts: Self, risk: i64) -> str fails { content.Refused }
+    fn transport_description(texts: Self, convoys: i32, icon: bool) -> str fails { content.Refused }
+}
+/// For whoever wants only the answer.
+pub struct Silent {}
+impl CommonMoveText for Silent {
+    fn plain(texts: Silent, key: str) -> str fails { content.Refused } { "" }
+    fn state(texts: Silent, key: str, state: u32) -> str fails { content.Refused } { "" }
+    fn owner(texts: Silent, key: str, raw_owner: u32) -> str fails { content.Refused } { "" }
+    fn rule(texts: Silent, key: str, rule: content.map.adjacency_rules.AdjacencyRule) -> str fails { content.Refused } { "" }
+    fn warning(texts: Silent, key: str, raw: i64) -> str fails { content.Refused } { "" }
+    fn days(texts: Silent, key: str, days: i32) -> str fails { content.Refused } { "" }
+    fn transport_stock(texts: Silent, available: i32, required: i32) -> str fails { content.Refused } { "" }
+    fn transport_risk(texts: Silent, risk: i64) -> str fails { content.Refused } { "" }
+    fn transport_description(texts: Silent, convoys: i32, icon: bool) -> str fails { content.Refused } { "" }
+}
+
+@derive(Copy, Eq)
+pub struct MoveOptions { pub transport_fallback: bool, pub retreat_bypass: bool, pub avoid_enemy: bool }
+
+pub fn raw_same<W: CommonMoveWorld>(world: W, first: u32, second: u32) -> bool fails { content.Refused } {
+    first == second || first != 0 && second != 0 && world.canonical_country(first)? == world.canonical_country(second)?
+}
+pub fn raw_at_war<W: CommonMoveWorld>(world: W, receiver: u32, target_raw: u32) -> bool fails { content.Refused } {
+    let actual = world.actual_country_raw(receiver)?
+    if raw_same(world, actual, target_raw)? || actual.to_i32() <= 0 { return false }
+    world.directed_war(receiver, world.canonical_country(target_raw)?)?
+}
+
+/// Whether the selected army finds a way over land.
+pub fn army_path<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32) -> bool fails { content.Refused } {
+    let from = unit.army.location
+    let same_owner = world.owner_area_equal(from, to)?
+    if same_owner && army_access(graph, world, unit, to)? { return true }
+    let stays_home = world.unit_exiled_raw(unit)? == 1
+    let .Some(at) = graph.dense(from) else { fail content.Refused { why: "selected army source undefined" } }
+    let .Some(edges) = graph.neighbours(at) else { fail content.Refused { why: "selected army source neighbours unavailable" } }
+    for edge in edges {
+        if edge.crossing != content.units.unit_path.NONE && graph.crossings[edge.crossing.to_u64()].impassable || edge.to == content.units.unit_path.NONE { continue }
+        let next = graph.ids[edge.to.to_u64()]
+        if !graph.is_land(next)? || !army_access(graph, world, unit, next)? { continue }
+        if next == to { return true }
+        stays_home = false
+    }
+    if stays_home { return world.has_naval_base(to)? && same_owner }
+    let start = world.controller_area(from)?
+    if start == 0 { return false }
+    let target = world.controller_area(to)?
+    if target == 0 { return false }
+    if start == target { return true }
+    content.units.unit_path.selected.area.areas_connect(start, target, world.area_nonsea_count(start)?, { label => world.area_node(label)? }, { node => area_price(graph, world, unit, node)? })?
+}
+priv fn army_access<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, province: u32) -> bool fails { content.Refused } {
+    common_has_province_access(graph, world, world.canonical_country(unit.logical_owner_raw)?, province)?
+}
+priv fn area_price<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, node: content.units.unit_path.selected.area.AreaNode) -> i64 fails { content.Refused } {
+    content.units.unit_path.selected.area.area_cost(
+        node.land_count
+        unit.logical_owner_raw.to_i32()
+        { => world.state_owner_raw(content.units.unit_path.selected.area.known(node.first_land_province)?)?.to_i32() }
+        { => army_access(graph, world, unit, content.units.unit_path.selected.area.known(node.first_land_province)?)? }
+        { a, b => raw_same(world, a.to_u32(), b.to_u32())? }
+    )?
+}
+
+priv const RAILWAY_UNSEEN_COST: i64 = 0x53e2_d620_fb40
+/// The game's own whole-number root.
+priv fn railway_heuristic(square: i32) -> i64 {
+    let root = square
+    if square > 1 {
+        let next = square / 2
+        loop {
+            root = next
+            next = (square / root).wrapping_add(root) / 2
+            if next >= root { break }
+        }
+    }
+    root.to_i64().wrapping_mul(100_000)
+}
+@derive(Copy)
+priv struct Step { seen: bool, g: i64, f: i64 }
+
+/// Whether the selected railway gun finds a way over rails.
+pub fn railway_path<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32) -> bool fails { content.Refused } {
+    let .Some(source) = graph.dense(unit.army.location) else { fail content.Refused { why: "selected rail source undefined" } }
+    let .Some(target) = graph.dense(to) else { fail content.Refused { why: "selected rail target undefined" } }
+    if !graph.is_land(unit.army.location)? || !graph.is_land(to)? { fail content.Refused { why: "selected railway route endpoints require land provinces" } }
+    let _ = world.canonical_country(unit.logical_owner_raw)?
+    let exile = world.unit_exiled_raw(unit)?
+    let .Some(aim) = graph.centroids[target] else { fail content.Refused { why: "selected rail target map position unavailable" } }
+    let closed: Vec<bool> = Vec.filled(graph.ids.len(), false)
+    let steps: Vec<Step> = Vec.filled(graph.ids.len(), Step { seen: false, g: 0, f: 0 })
+    let heap: Vec<(i64, u32)> = []
+    steps[source].seen = true
+    closed[source] = true
+    content.map.province_graph.heap_push(mut heap, (0, source.to_u32()))
+    while heap.len() > 0 {
+        let at = content.map.province_graph.heap_pop(mut heap).to_u64()
+        if at == target { return true }
+        closed[at] = true
+        let from = graph.ids[at]
+        let .Some(edges) = graph.neighbours(at) else { fail content.Refused { why: "selected rail neighbours unavailable" } }
+        for edge in edges {
+            let next = edge.to.to_u64()
+            let province = graph.ids[next]
+            if closed[next] || !world.railway_retreat_edge(from, province)? || !world.railway_path_owner_admits(unit.logical_owner_raw, world.controller_raw(province)?, exile)? { continue }
+            if world.demilitarized(province)? && !world.demilitarized(from)? { continue }
+            let cost = first_distance(edges, edge.to)?
+            if cost < 0 { continue }
+            let g = steps[at].g.wrapping_add(cost)
+            let old = steps[next]
+            if g >= (if old.seen { old.g } else { RAILWAY_UNSEEN_COST }) { continue }
+            let h = if old.seen { old.f.wrapping_sub(old.g) } else {
+                let .Some(place) = graph.centroids[next] else { fail content.Refused { why: "selected rail map position unavailable" } }
+                railway_heuristic(graph.squared_distance(place, aim))
+            }
+            let f = g.wrapping_add(h)
+            steps[next] = Step { seen: true, g, f }
+            content.map.province_graph.heap_push(mut heap, (f, next.to_u32()))
+        }
+    }
+    false
+}
+/// The game takes the first of two ways to the same neighbour.
+priv fn first_distance(edges: [content.units.unit_path.Edge], to: u32) -> i64 fails { content.Refused } {
+    for edge in edges {
+        if edge.to == to {
+            let .Some(distance) = edge.distance else { break }
+            return distance
+        }
+    }
+    fail content.Refused { why: "selected rail adjacency distance unavailable" }
+}
+
+priv fn common_class_access<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32) -> bool fails { content.Refused } {
+    let kind = graph.kind(to)?
+    let location = unit.army.location
+    if kind & 3 == 0 { return unit.army.naval_transfer }
+    if kind & 2 != 0 || world.owner_area_missing(to)? { return false }
+    if world.border_conflict(to)? && !(location != 0 && world.border_conflict(location)?) && !world.border_conflict_admits(to, world.unit_orders_group(unit)?)? { return false }
+    if world.demilitarized(to)? || world.impassable(to)? { return false }
+    if world.controller_area_equal(location, to)? { return true }
+    if world.unit_exiled(unit)? && raw_same(world, world.state_owner_raw(to)?, world.state_owner_raw(location)?)? { return true }
+    if raw_same(world, world.controller_raw(to)?, world.controller_raw(location)?)? { return true }
+    army_access(graph, world, unit, to)?
+}
+priv fn common_has_province_access<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(graph: content.units.unit_path.MoveGraph, world: W, owner: u32, province: u32) -> bool fails { content.Refused } {
+    let kind = graph.kind(province)?
+    if kind & 2 != 0 { return false }
+    let state_owner = world.state_owner_raw(province)?
+    if state_owner.to_i32() <= 0 { return true }
+    let own_raw = world.actual_country_raw(owner)?
+    if raw_same(world, own_raw, state_owner)? { return true }
+    let controller_raw = world.controller_raw(province)?
+    if raw_same(world, own_raw, controller_raw)? { return true }
+    let controller = world.canonical_country(controller_raw)?
+    if world.directed_war(owner, controller)? || world.military_access(owner, controller)? { return true }
+    kind & 3 != 0 && content.units.unit_path.faction_or_overlord(world, owner, controller)?
+}
+
+/// The fights of the unit, all of them or none.
+priv fn common_combats<W: CommonMoveWorld>(world: W, unit: CommonUnit) -> Vec<CommonCombat> fails { content.Refused } {
+    if unit.combat_count.to_i32() <= 0 { return [] }
+    let combats = world.full_unit_combats(unit)?
+    if combats.len() != unit.combat_count.to_u64() { fail content.Refused { why: "selected full combat reference count differs" } }
+    combats
+}
+priv fn common_disengages<W: CommonMoveWorld>(world: W, unit: CommonUnit, combats: [CommonCombat]) -> bool fails { content.Refused } {
+    for attacking in [false, true] {
+        if !world.unit_retreat_ban(unit, attacking)? { continue }
+        for combat in combats { if world.combat_has_unit(combat, unit.handle, attacking)? { return false } }
+    }
+    for combat in combats { if world.combat_minimum_duration(combat)? { return true } }
+    false
+}
+priv fn common_retreats<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32) -> bool fails { content.Refused } {
+    let location = unit.army.location
+    if unit.class == .RailwayGun && !world.railway_retreat_edge(location, to)? { return false }
+    if to == location || graph.passable_adjacency(location, to) {
+        let controller = world.canonical_country(world.controller_raw(to)?)?
+        if raw_at_war(world, controller, unit.logical_owner_raw)? && unit.army.organisation <= 99_999 { return false }
+        let enemy: i64 = 0
+        for handle in world.province_units(to)? {
+            let .Some(occupant) = world.army_occupant(handle, to)? else { continue }
+            if raw_at_war(world, world.canonical_country(occupant.logical_owner_raw)?, unit.logical_owner_raw)? { enemy = enemy.wrapping_add(world.occupant_strength(handle)?) }
+        }
+        return (enemy / 100_000).to_i32() <= 0
+    }
+    world.has_naval_base(to)? && (world.has_naval_base(location)? || world.unit_exfiltrates(unit)?)
+}
+
+/// The share of its organisation that a unit would need to attack, as the warning shows it.
+pub fn organisation_warning_value(threshold: i64, maximum_organisation: i64) -> i64 fails { content.Refused } {
+    let adjusted = threshold.wrapping_mul(10_000_000) / 100_000
+    if maximum_organisation == 0 || adjusted.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) > 0xffff_ffff_ffff_fffc { return 0xffff_ffff }
+    adjusted.wrapping_mul(100_000).checked_div(maximum_organisation) catch {
+        std.Overflow {} => fail content.Refused { why: "low-organisation division would overflow" }
+        std.DivByZero {} => 0xffff_ffff
+    }
+}
+/// Whether the unit is strong enough to attack. A warning replaces the text.
+priv fn common_advance<W: CommonMoveWorld, T: CommonMoveText>(world: W, unit: CommonUnit, mut text: str, texts: T) -> bool fails { content.Refused } {
+    if unit.class == .RailwayGun {
+        if !unit.army.naval_transfer { text.push(texts.plain("NO_ADVANCE_ALLOWED")?) }
+        return unit.army.naval_transfer
+    }
+    let strength = world.move_strength_threshold()?
+    if unit.army.strength < strength {
+        text = texts.warning("NO_STRENGTH_TO_FIGHT", strength)?
+        return false
+    }
+    let organisation = world.move_organisation_threshold()?
+    if unit.army.organisation >= organisation { return true }
+    text = texts.warning("NO_ORG_TO_FIGHT", organisation_warning_value(organisation, world.maximum_organisation(unit)?)?)?
+    false
+}
+priv fn common_enemy_army<W: CommonMoveWorld>(world: W, unit: CommonUnit, to: u32) -> bool fails { content.Refused } {
+    for handle in world.province_units(to)? {
+        let .Some(occupant) = world.army_occupant(handle, to)? else { continue }
+        if !world.occupant_retreating(handle)? && raw_at_war(world, world.canonical_country(occupant.logical_owner_raw)?, unit.logical_owner_raw)? { return true }
+    }
+    false
+}
+
+/// The move of a click: with ships if there is no way over land, also out of a retreat. `path` and `transport`
+/// look for the way over land and by sea and may add a sentence of their own.
+pub fn selected_move_message<W: content.units.unit_path.MoveWorld + CommonMoveWorld, T: CommonMoveText>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32, mut text: str, texts: T, path: (mut str) -> bool fails E, transport: (mut str) -> bool fails E) -> bool fails { content.Refused, E } {
+    selected_move(graph, world, unit, to, MoveOptions { transport_fallback: true, retreat_bypass: true, avoid_enemy: false }, mut text, texts, path, transport)?
+}
+pub fn selected_move<W: content.units.unit_path.MoveWorld + CommonMoveWorld, T: CommonMoveText>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32, options: MoveOptions, mut text: str, texts: T, path: (mut str) -> bool fails E, transport: (mut str) -> bool fails E) -> bool fails { content.Refused, E } {
+    if !may_set_out(graph, world, unit, to, options, mut text, texts)? { return false }
+    if path(mut text)? { return true }
+    options.transport_fallback && transport(mut text)?
+}
+/// Everything but the way itself.
+priv fn may_set_out<W: content.units.unit_path.MoveWorld + CommonMoveWorld, T: CommonMoveText>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32, options: MoveOptions, mut text: str, texts: T) -> bool fails { content.Refused } {
+    let location = unit.army.location
+    let is_army = unit.class == .Army
+    if location != to {
+        if unit.army.retreating && !options.retreat_bypass {
+            text.push(texts.plain("NO_MOVE_RETREAT")?)
+            return false
+        }
+        if unit.combat_count.to_i32() > 0 && !common_disengages(world, unit, common_combats(world, unit)?)? && !raw_at_war(world, world.canonical_country(world.controller_raw(to)?)?, unit.logical_owner_raw)? {
+            text.push(texts.plain("NO_RETREAT_ALLOWED")?)
+            return false
+        }
+        if !common_class_enter(graph, world, unit, to, mut text, texts)? { return false }
+        if graph.is_sea(location)? && graph.is_land(to)? && (!is_army || !graph.passable_adjacency(to, location)) { return false }
+    }
+    if is_army {
+        for combat in common_combats(world, unit)? {
+            if combat.kind != 2 && world.combat_has_unit(combat, unit.handle, false)? && world.combat_attacker_at(combat, to)? {
+                text.push(texts.plain("NO_COUNTER_ATTACK_IN_COMBAT")?)
+                return false
+            }
+        }
+    }
+    if unit.army.naval_transfer || is_army && graph.is_sea(location)? && raw_at_war(world, world.canonical_country(world.controller_raw(to)?)?, unit.logical_owner_raw)? {
+        text.push(texts.plain("TRANSPORT_ACTIVE_CANT_MOVE")?)
+        return false
+    }
+    if !is_army { return !(graph.is_sea(location)? && graph.is_land(to)?) }
+    if !common_advance(world, unit, mut text, texts)? && common_enemy_army(world, unit, to)? { return false }
+    !(options.avoid_enemy && raw_at_war(world, world.canonical_country(unit.logical_owner_raw)?, world.controller_raw(to)?)?)
+}
+
+priv fn common_class_enter<W: content.units.unit_path.MoveWorld + CommonMoveWorld, T: CommonMoveText>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32, mut text: str, texts: T) -> bool fails { content.Refused } {
+    if unit.class == .RailwayGun && !unit.army.naval_transfer && graph.is_land(unit.army.location)? {
+        if world.railway_cooldown(unit.army.location)? is .Some(days) && days > 0 {
+            text.push(texts.days("NO_RAILWAY_ACCESS_STANDING_COOLDOWN", days)?)
+            return false
+        } else {}
+        if !world.railway_accessible(to)? && !world.has_naval_base(to)? {
+            let days = world.railway_cooldown(to)? ?? 0
+            text.push(if days > 0 { texts.days("NO_RAILWAY_ACCESS_TO_TARGET_COOLDOWN", days)? } else { texts.plain("NO_RAILWAY_ACCESS_TO_TARGET")? })
+            return false
+        }
+        if raw_at_war(world, world.canonical_country(unit.logical_owner_raw)?, world.controller_raw(to)?)? {
+            text.push(texts.plain("NO_ADVANCE_ALLOWED")?)
+            return false
+        }
+        if common_enemy_army(world, unit, to)? {
+            text.push(texts.plain("NO_SAFE_RAILWAY_ACCESS")?)
+            return false
+        }
+    }
+    common_enter_message(graph, world, unit, to, mut text, texts)?
+}
+priv fn state_of<W: CommonMoveWorld>(world: W, province: u32, why: str) -> u32 fails { content.Refused } {
+    let .Some(state) = world.province_state(province)? else { fail content.Refused { why: why.clone() } }
+    state
+}
+/// Whether the unit may enter the province, seen from the province.
+pub fn common_enter_message<W: content.units.unit_path.MoveWorld + CommonMoveWorld, T: CommonMoveText>(graph: content.units.unit_path.MoveGraph, world: W, unit: CommonUnit, to: u32, mut text: str, texts: T) -> bool fails { content.Refused } {
+    let fights = unit.combat_count.to_i32() > 0
+    if !common_class_access(graph, world, unit, to)? {
+        text.push(texts.plain("NO_ACCESS_TO_TARGET")?)
+        return false
+    }
+    if fights && !raw_at_war(world, world.canonical_country(world.controller_raw(to)?)?, unit.logical_owner_raw)? && !common_retreats(graph, world, unit, to)? {
+        text.push(texts.plain("NO_RETREAT_ALLOWED")?)
+        return false
+    }
+    if fights && world.unit_route_first(unit)? is .Some(first) {
+        if world.primary_path_combat(unit, first)? && !common_disengages(world, unit, common_combats(world, unit)?)? {
+            if world.province_state(to)? is .Some(_) { text.push(texts.plain("NO_ADVANCE_IN_COMBAT")?) }
+            return false
+        }
+    }
+    if world.demilitarized(to)? {
+        text.push(texts.state("UNIT_DEMILITARIZED", state_of(world, to, "demilitarized province has no state")?)?)
+        return false
+    }
+    if world.border_conflict(to)? && !world.border_conflict_admits(to, world.unit_orders_group(unit)?)? {
+        text.push(texts.state("UNIT_BORDER_WAR", state_of(world, to, "border-conflict warning has no state")?)?)
+        return false
+    }
+    if world.impassable(to)? {
+        text.push(texts.state("UNIT_IMPASSABLE", state_of(world, to, "impassable province has no state")?)?)
+        return false
+    }
+    if !unit.army.retreating && common_enemy_army(world, unit, to)? && !common_advance(world, unit, mut text, texts)? { return false }
+    let controller_raw = world.controller_raw(to)?
+    if !raw_same(world, unit.logical_owner_raw, controller_raw)? && world.directed_war(world.canonical_country(unit.logical_owner_raw)?, world.canonical_country(controller_raw)?)? {
+        let owner = world.canonical_country(unit.logical_owner_raw)?
+        let state_owner_raw = world.state_owner_raw(to)?
+        let state_owner = world.canonical_country(state_owner_raw)?
+        if !common_discloses(world, owner, state_owner_raw, false)? && !world.military_access(owner, state_owner)? && !common_occupies(world, owner, state_owner_raw)? {
+            text.push(texts.owner("UNIT_CANT_MOVE_TO_OCCUPIED_NEUTRAL", state_owner_raw)?)
+            return false
+        }
+    }
+    if graph.crossing(unit.army.location, to) is .Some(crossing) && crossing.rule is .Some(named) {
+        let rule = graph.rule(named)?
+        let verdict = common_rule_relation(world, rule, world.canonical_country(unit.logical_owner_raw)?)?.verdict()
+        if !rule.permits(verdict, content.map.adjacency_rules.ARMY) {
+            text.push(texts.rule("UNIT_ADJECENCY_RULE_BLOCKED", rule)?)
+            return false
+        }
+    }
+    true
+}
+
+pub fn common_rule_relation<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, owner: u32) -> content.units.unit_path.RuleReason fails { content.Refused } {
+    content.units.unit_path.relation_with(world, rule, owner, { receiver, target, friendly => common_match(world, receiver, target, friendly)? })?
+}
+priv fn common_match<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(world: W, receiver: u32, target: u32, friendly: bool) -> bool fails { content.Refused } {
+    let target_raw = world.actual_country_raw(target)?
+    if friendly { common_discloses(world, receiver, target_raw, true)? } else { raw_at_war(world, receiver, target_raw)? }
+}
+priv fn common_discloses<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(world: W, owner: u32, target_raw: u32, access: bool) -> bool fails { content.Refused } {
+    if raw_same(world, world.actual_country_raw(owner)?, target_raw)? { return true }
+    let target = world.canonical_country(target_raw)?
+    if world.directed_war(owner, target)? { return false }
+    if access && world.military_access(owner, target)? { return true }
+    if world.faction(owner)? is .Some(faction) && world.faction(target)? is .Some(theirs) && theirs == faction { return true }
+    world.current_subject_access(owner, target)?
+}
+priv fn common_occupies<W: content.units.unit_path.MoveWorld + CommonMoveWorld>(world: W, owner: u32, target_raw: u32) -> bool fails { content.Refused } {
+    if raw_at_war(world, owner, target_raw)? { return true }
+    if !world.can_occupy_non_war(owner)? { return false }
+    let theirs = world.ordered_enemy_raws(world.canonical_country(target_raw)?)?
+    for ours in world.ordered_enemy_raws(owner)? { for enemy in theirs { if raw_same(world, ours, enemy)? { return true } } }
+    false
 }

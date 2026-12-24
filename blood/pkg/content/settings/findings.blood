@@ -1,18 +1,20 @@
+/// What the app tells the user about a recording and its files: one line each, sorted and counted.
 namespace content.settings.findings
 
 @derive(Copy, Eq, Ord)
-pub enum Kind {
-    ParseFailure
-    Misread
-    Unsettled
-    Logged
-    Refused
-    Unsupported
-    Ambiguous
-    Fallback
-    Warning
-    Content
-    Offline
+pub enum Kind { ParseFailure, Misread, Unsettled, Logged, Refused, Unsupported, Ambiguous, Fallback, Warning, Content, Offline }
+pub fn Kind.of(kind: content.parser.DiagnosticKind) -> Kind {
+    match kind {
+        .ParseFailure => .ParseFailure
+        .Misread => .Misread
+        .Unsettled => .Unsettled
+        .Unsupported => .Unsupported
+        .Refused => .Refused
+        .Ambiguous => .Ambiguous
+        .Fallback => .Fallback
+        .Logged => .Logged
+        .Warning => .Warning
+    }
 }
 
 @derive(Eq, Ord)
@@ -24,8 +26,11 @@ pub struct Finding {
     pub message: str
     pub count: Option<u64>
     pub examples: Vec<str>
+    /// Findings with the same reason become one.
+    pub aggregate_reason: Option<str>
 }
-
-pub fn Finding.new(kind: Kind, subject: str, message: str) -> Finding { sys.missing() }
-pub fn Finding.grouped(kind: Kind, subject: str, reason: str, message: str) -> Finding { sys.missing() }
-pub fn Finding.reader(subject: str, given: content.parser.Diagnostic) -> Finding { sys.missing() }
+pub fn Finding.new(kind: Kind, subject: str, message: str) -> Finding {
+    Finding { kind, file: .None, line: .None, subject: subject.clone(), message: message.clone(), count: .None, examples: [], aggregate_reason: .None }
+}
+pub fn Finding.grouped(kind: Kind, subject: str, reason: str, message: str) -> Finding { Finding { aggregate_reason: .Some(reason.clone()), ..Finding.new(kind, subject, message) } }
+pub fn Finding.reader(subject: str, given: content.parser.Diagnostic) -> Finding { Finding.new(Kind.of(given.kind), subject, given.text) }

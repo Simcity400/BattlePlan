@@ -11,7 +11,7 @@ class Joined(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.packages = Path(folder.name)
+        self.packages = Path(folder.name) / "pkg"
 
     def piece(self, name, *lines):
         path = self.packages / name
@@ -66,6 +66,25 @@ class Joined(unittest.TestCase):
                 self.piece("collector/core/hooks.def", *pieces)
             self.assertIn("collector/native/hooks.def is written by hand", self.refusal())
             self.assertEqual((self.packages / "collector/native/hooks.def").read_text(encoding="utf-8"), "HOOK(batch, CLOCK, (u64))\n")
+
+    def test_a_comparison_prints_the_types_as_they_are_now(self):
+        maker = ["class Unread(Exception): pass", "def written(package):", "    text = (package / 'types.blood').read_text(encoding='utf-8')",
+                 "    if 'struct' not in text: raise Unread('no type')", "    return text"]
+        self.piece("../apps/parity/C4/shows.py", *maker)
+        for field in ("one", "two"):
+            self.piece("content/types.blood", f"struct Shown {{ {field}: u64 }}")
+            made = self.joined("../apps/parity/C4/shows.blood")
+            self.assertTrue(made.startswith(f"/// {join.BY}") and made.endswith(f"struct Shown {{ {field}: u64 }}\n"))
+        self.piece("content/types.blood", "nothing")
+        self.assertEqual(self.refusal(), "C4/shows.py: no type")
+        (self.packages / "../apps/parity/C4/shows.py").unlink()
+        join.join(self.packages)
+        self.assertFalse((self.packages / "../apps/parity/C4/shows.blood").exists())
+
+    def test_the_real_types_can_be_printed(self):
+        packages = join.ROOT / "blood" / "pkg"
+        made = join.shows(packages, packages / "../apps/parity/C4/shows.blood")
+        self.assertIn("fn save_lines(mut out: std.bytes.Bytes, save: content.save.Save) {", made)
 
     def test_wrong_pieces_are_refused_with_their_place(self):
         for name, lines, said in [

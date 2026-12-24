@@ -1,0 +1,3 @@
+zz_specialization = { icon = GFX_a color = { 1 2 3 } program_background = GFX_b }
+ZZ_specialization = { icon = GFX_c }
+1_specialization = { }

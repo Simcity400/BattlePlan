@@ -1,0 +1,4 @@
+zz_track = { name = "a|b" icon = GFX_a progress_type = 1 active = { always = yes } mastery = { multiplier = 2 categories = { a } odd = 1 } }
+zz_track_two = { name = { localization_key = zz X = 3 } }
+zz_track_three = { name = plain }
+zz_track_four = { name = "token:a" }
