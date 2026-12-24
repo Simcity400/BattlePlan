@@ -1,0 +1,34 @@
+Unit X8: pkg/codec/webp, animated WebP without libwebp
+commit     3d4f5388ce on blood/webp, with t3/rewrite-repo-in-blood-1 at 9a87f261ef merged into it. Behind it only parity/X8.toml and this file.
+reference  libwebp 1.5.0 as webp-animation 0.10.0 calls it (libs/libwebp.toml), built by apps/parity/X8/build.py
+compiler   the pin of blood/toolchain/pin.toml; the patched one checks and tests the package, and its program went through the whole set
+readers    four agents that wrote none of it read 3cdbe6f853 (bytes, safety, speed, readability): no wrong file, no crash. A fifth read the
+           repairs, 7dd4ac2afe. What the fifth found is repaired in 6 places (tests, film_bytes, logarithm, two constants, two functions that
+           stand alone, one derive); those lines were compared and tested as below but had no reader of their own.
+
+COMPARED   python compare.py REFERENCE X8 FOLDER --watched WATCHED        whole files on 1 and on 4 threads, then the planes
+    set      3,297 cases of 2,772 made films, 39 of them refusals         0 differ      also with the patched compiler's program
+    cuts     3,036 films out of rendered frames at three sizes            0 differ
+    x5       240 films whose answers came from the Rust app's library     0 differ
+    lowered  2,457 cases, eight groups of rare limits lowered in C and Blood alike    0 differ
+Asked besides, of the state before the repairs: 128,000 random films by one reader and 212,000 by another, 0 differ.
+X5's saved answers of the Rust app, because pkg/codec links other sources now: encode 1,200, png 7,580, picture 20,980, lowest 80: 0 differ.
+The logarithm of mask/logs.blood against ucrtbase.dll: all 16,711,681 numbers from 65,536 to 2^24, 0 differ.
+
+WRONG VALUES   python wrong.py run ..
+    82 in the encoder, one at a time: 80 found by the set, 2 by the lowered pair, 0 missed; with none switched on 0 differ.
+    Six of them are found by 1 to 3 cases only: 21, 26, 42, 68, 69, 81. Keep the seed of cases.py.
+    79 in the C library: all found (at a6e8f7580e; neither the library nor the cases changed since).
+    wrong-blood.toml begins with two rules whose mistakes nothing shows, and the table ODD, which only a unit test holds.
+
+TESTS      python tools/blood.py test pkg/codec          ok picked=80 passed=80 failed=0, also PATCHED=1; pkg/codec/webp also with --guard
+           compare_test.py and times_test.py pass. check: ok for the whole tree with both compilers. lint: 0 findings in this unit.
+           python tools/ci.py check: fails on apps/parity/D1/README.md and D2/README.md alone, which are not of this unit.
+KERNELS    python inlined.py PROGRAM: in one piece in X8 (both compilers) and in X5. The app doesn't hold the encoder yet: ask it there again.
+SPEED      see parity/X8.toml. No row in which C is faster among the films that the app can make.
+
+NOT COVERED
+- Processors other than Zen 5; for older ones there is only an estimate by llvm-mca.
+- Pictures near 16,383 on both sides (memory). Sides up to 16,383 were compared with up to 500 pixels in the other direction.
+- The limit of 500 cost intervals was only reached with the lowered pair. Planes of more than 2^24 counts of one kind were not made.
+- X8 builds for Windows only. The encoder itself is plain Blood, and its tests ran on Linux.
