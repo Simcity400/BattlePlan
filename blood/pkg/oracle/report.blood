@@ -255,7 +255,7 @@ pub fn Report.record_tables(mut report: Report, captured: Captured) {
             if is_read { daily_now += 1 }
         }
         if frame.table(table) is .Some(held) && held.stand.has_rows() {
-            for (field, count) in gaps_of(held) { gaps.insert("${table.name()}.$field", count) }
+            for (field, count) in held.gaps() { gaps.insert("${table.name()}.$field", count) }
         }
     }
     report.forced_full = daily > 0 && daily == daily_now
