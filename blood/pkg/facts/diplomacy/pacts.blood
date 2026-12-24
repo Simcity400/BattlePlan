@@ -66,22 +66,25 @@ impl facts.sweep.Sweep for PactSweep {
         if past.whole || has_changed(past, facts.kit.LEXICAL_TOKENS) { sweep.unspelled = unspelled_relation(past.tables) }
         let tuples: view facts.kit.TableAt = past.at(facts.kit.RELATION_TUPLES)
         let dark: Option<str> = if !tuples.complete() { .Some(tuples.refusal().why) } else if sweep.unspelled is .Some(why) { .Some(why.clone()) } else { sweep.holders.refused.clone() }
-        if dark is .Some(_) { sweep.darken(past.hour, dark); return }
-        let is_listing = past.whole || sweep.is_dark || is_led || has_changed(past, facts.kit.COUNTRY_LINKS)
-        let moves: view facts.sweep.Moves = past.moves(facts.kit.RELATION_TUPLES)
-        if !is_listing && moves.touched.is_empty() && moves.died.is_empty() { return }
-        // Each agreement of which something moved, and whether it held in the hour before.
-        let moved: Map<u64, bool> = Map.new()
-        let why = if is_listing { sweep.list(past, mut moved) } else { sweep.follow(past, mut moved) }
-        if why is .Some(_) { sweep.darken(past.hour, why); return }
-        let was_dark = sweep.book.go_to(past.hour, .None) || past.whole
-        sweep.is_dark = false
-        for one in sweep.coming { if one.0 == past.hour && !moved.contains(one.1) { moved.insert(one.1, true) } }
-        for key in moved.keys_view() { sweep.tell(past, key, !was_dark && !(moved.get_cloned(key) ?? false)) }
+        if dark is .Some(_) { sweep.darken(past.hour, dark) } else { sweep.take_hour(past, is_led) }
     }
     fn wake(_sweep: PactSweep) -> i32 { std.i32.MAX }
     fn remembers(_sweep: PactSweep) -> i32 { std.i32.MAX }
     fn end(mut sweep: PactSweep, through: i32) { sweep.spans = sweep.book.finish(through) }
+}
+/// Goes on by an hour in which everything can be told. `is_led`: other countries hold other slots than before.
+priv fn PactSweep.take_hour(mut sweep: PactSweep, past: facts.sweep.Past, is_led: bool) {
+    let is_listing = past.whole || sweep.is_dark || is_led || has_changed(past, facts.kit.COUNTRY_LINKS)
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.RELATION_TUPLES)
+    if !is_listing && moves.touched.is_empty() && moves.died.is_empty() { return }
+    // Each agreement of which something moved, and whether it held in the hour before.
+    let moved: Map<u64, bool> = Map.new()
+    let why = if is_listing { sweep.list(past, mut moved) } else { sweep.follow(past, mut moved) }
+    if why is .Some(_) { sweep.darken(past.hour, why); return }
+    let was_dark = sweep.book.go_to(past.hour, .None) || past.whole
+    sweep.is_dark = false
+    for one in sweep.coming { if one.0 == past.hour && !moved.contains(one.1) { moved.insert(one.1, true) } }
+    for key in moved.keys_view() { sweep.tell(past, key, !was_dark && !(moved.get_cloned(key) ?? false)) }
 }
 /// Why a word that stands for a relation cannot be told, for the first of them.
 priv fn unspelled_relation(tables: facts.kit.Tables) -> Option<str> {

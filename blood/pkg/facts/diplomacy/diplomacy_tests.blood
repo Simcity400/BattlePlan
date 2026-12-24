@@ -2,21 +2,22 @@
 namespace facts.diplomacy
 
 priv fn numbers_of(numbers: [i64]) -> Vec<facts.kit.Made> { [facts.kit.Made.Number(number) for number in numbers] }
-priv fn holder_table(of: facts.kit.Field) -> facts.kit.TableAt {
-    let named = of == facts.kit.HOLDING_READS[0]
-    let cell = { tag: str => if named { [facts.kit.text(tag)] } else { [] } }
-    facts.kit.made_table([of], .Complete, [(facts.kit.holder(1, 5, 1), cell("GER")), (facts.kit.holder(2, 6, 2), cell("ITA")), (facts.kit.holder(3, 7, 3), cell("SPR"))])
+/// `is_named`: with their tags.
+priv fn holder_table(is_named: bool) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for (number, tag) in [(1u32, "GER"), (2, "ITA"), (3, "SPR")] { rows.push((facts.kit.holder(number, number + 4, number), if is_named { [facts.kit.text(tag)] } else { [] })) }
+    facts.kit.made_table([if is_named { facts.kit.HOLDING_READS[0] } else { facts.kit.TAG_HOLDERS.rows() }], .Complete, rows)
 }
 /// For a sweep, which only looks at who holds what.
 priv fn for_sweep(hour: i32, fields: [facts.kit.Field], more: [facts.kit.TableAt]) -> facts.kit.Tables {
     let made = more.to_vec()
-    made.push(holder_table(facts.kit.TAG_HOLDERS.rows()))
+    made.push(holder_table(false))
     facts.kit.standing(hour, fields, move made)
 }
 /// For an answer, which names the countries.
 priv fn for_answer(hour: i32, fields: [facts.kit.Field], more: [facts.kit.TableAt]) -> facts.kit.Tables {
     let made = more.to_vec()
-    made.push(holder_table(facts.kit.HOLDING_READS[0]))
+    made.push(holder_table(true))
     made.push(facts.kit.made_table([LINKED_SLOT], .Complete, [(facts.kit.key(0, 1), numbers_of([5])), (facts.kit.key(0, 2), numbers_of([6])), (facts.kit.key(0, 3), numbers_of([7]))]))
     let all = fields.to_vec()
     for field in facts.shared.desk_reads([.Holding, .Vacant]) { all.push(field) }
@@ -47,12 +48,6 @@ test "a subject on another level begins a span of its own, and the relation ends
     }
 }
 
-/// All of the game's words for relations. The recording has each under its own number.
-priv fn relation_words() -> facts.kit.TableAt {
-    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, relation.id().to_u64()), [facts.kit.text(relation.label())]) for relation in game.model.diplomacy.RELATIONS]
-    rows.sort_by { a, b => a.0.cmp(b.0) }
-    facts.kit.made_table([facts.shared.LITERAL], .Complete, rows)
-}
 /// Agreements between two countries by their numbers: which one, from when until when.
 priv fn pact_tables(hour: i32, rows: [((u32, u64), [i64; 4])], alive: [bool]) -> facts.kit.Tables {
     let own: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, (row.0.0.to_u64() << 16) | row.0.1), numbers_of(row.1)) for row in rows]
@@ -60,27 +55,40 @@ priv fn pact_tables(hour: i32, rows: [((u32, u64), [i64; 4])], alive: [bool]) ->
     for at in 0..alive.len() { if !alive[at] { let less = facts.kit.without(move tuples, at); tuples = move less } }
     let links = facts.kit.made_table([LINKED_SLOT], .Complete, [(facts.kit.key(0, 1), numbers_of([5])), (facts.kit.key(0, 2), numbers_of([6])), (facts.kit.key(0, 3), numbers_of([7]))])
     let sweep = PactSweep.new()
-    for_sweep(hour, facts.sweep.Sweep.reads(sweep), [tuples, links, relation_words()])
+    for_sweep(hour, facts.sweep.Sweep.reads(sweep), [tuples, links])
+}
+/// Leads the sweep through the hours of the scenes, past its look at the game's words, which are not for a test to spell.
+priv fn pacts_in(scenes: [facts.kit.Tables], through: i32) -> PactSpans {
+    let sweep = PactSweep.new()
+    let past = facts.sweep.Past.starting(scenes[0].held)
+    for scene in scenes {
+        past.becomes(scene.hour, scenes[0].hour, scene.held)
+        let is_led = sweep.holders.follow(past)
+        sweep.take_hour(past, is_led)
+        past.forget(scene.hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+    sweep.found()
 }
 test "an agreement that both have alike stands once, and goes on until its last row is gone" {
     let peace = game.model.diplomacy.PACT_TOKENS[0]
     let rows: [((u32, u64), [i64; 4]); 2] = [((peace, 1u64), [2i64, 1, 90, 200]), ((peace, 2u64), [1i64, 2, 0, 300])]
-    let sweep = PactSweep.new()
-    facts.economy.sweep_through(mut sweep, [pact_tables(100, rows, [true, false]), pact_tables(105, rows, [true, true]), pact_tables(110, rows, [false, true]), pact_tables(120, rows, [false, false])], 130)
-    let found = sweep.found()
-    assert found.spans.spans.len() >= 1 && found.spans.spans.all({ span => pact_countries(span.key) == (5u32, 6u32) && pact_kind(span.key) == peace })
-    // It ended in the hour before that in which nothing said it any more.
-    let count = found.spans.spans.len()
-    assert found.spans.spans[0].first == 100 && !found.spans.spans[0].began && found.spans.spans[count - 1].last == 119
-    assert pact_expires(found.spans.spans[0].id) == .Some(200) && pact_expires(found.spans.spans[count - 1].id) == .Some(300)
+    let found = pacts_in([pact_tables(100, rows, [true, false]), pact_tables(105, rows, [true, true]), pact_tables(110, rows, [false, true]), pact_tables(120, rows, [false, false])], 130)
+    assert found.spans.spans.all({ span => pact_countries(span.key) == (5u32, 6u32) && pact_kind(span.key) == peace && !span.began })
+    // Other dates are another span: the later end of the two counts, and the hour of a row that has none does not.
+    assert [(span.first, span.last, pact_expires(span.id)) for span in found.spans.spans] == [(100, 104, Option<i32>.Some(200)), (105, 109, .Some(300)), (110, 119, .Some(300))]
 }
 test "an agreement that begins while the run is on has its own first hour" {
     let peace = game.model.diplomacy.PACT_TOKENS[0]
     let rows: [((u32, u64), [i64; 4]); 1] = [((peace, 1u64), [1i64, 3, 110, 0])]
-    let sweep = PactSweep.new()
-    facts.economy.sweep_through(mut sweep, [pact_tables(100, rows, [false]), pact_tables(110, rows, [true])], 130)
-    let found = sweep.found()
+    let found = pacts_in([pact_tables(100, rows, [false]), pact_tables(110, rows, [true])], 130)
     assert [(span.first, span.last, span.began) for span in found.spans.spans] == [(110, facts.kit.STILL, true)] && pact_expires(found.spans.spans[0].id) is .None
+}
+test "no agreement is told while the game's words for them are not known" {
+    let sweep = PactSweep.new()
+    facts.economy.sweep_through(mut sweep, [pact_tables(100, [((game.model.diplomacy.PACT_TOKENS[0], 1u64), [1i64, 3, 90, 0])], [true])], 110)
+    let found = sweep.found()
+    assert found.spans.spans.is_empty() && [(dark.first, dark.last) for dark in found.spans.dark] == [(100, 110)]
 }
 
 /// Germany lists Spain as the other side of a civil war. `owned`: how many states the two hold.
@@ -151,10 +159,13 @@ test "a peace tells its sides and what was handed over, by kind" {
     assert put_peace(found, 0, 0, mut answer) == 4 && put_peace(found, 0, 1, mut answer) == 1
     provide { facts.kit.Plain(.Ok(12)) } {
         let names = peace_names(answer, [0, 1, 3, 4])
-        let text = { column: u64, row: u64 => if names.texts[column][row] is .Some(.Known(own)) { own.text().to_owned() } else { "" } }
-        assert text(0, 0) == "Peace" && text(1, 0) == "The GER" && text(2, 0) == "The ITA" && text(3, 0) == "2 states \u{b7} 1 puppet"
-        assert text(0, 1) == "State" && text(3, 1) == "Danzig" && text(0, 2) == "Puppet" && text(3, 2) == "The ITA" && text(0, 3) == "White Peace"
+        assert [name_in(names, column, 0) for column in 0..4u64] == ["Peace", "The GER", "The ITA", "2 states \u{b7} 1 puppet"]
+        assert name_in(names, 0, 1) == "State" && name_in(names, 3, 1) == "Danzig" && name_in(names, 0, 2) == "Puppet" && name_in(names, 3, 2) == "The ITA" && name_in(names, 0, 3) == "White Peace"
     }
+}
+priv fn name_in(names: facts.kit.Names, column: u64, row: u64) -> str {
+    let .Some(name) = names.texts[column][row] else { return "" }
+    if name.measured() is .Some(own) { own.text().to_owned() } else { "" }
 }
 
 test "what a settlement hands over is told once, by the transfers before the actions" {
