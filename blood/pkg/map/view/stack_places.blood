@@ -1,0 +1,24 @@
+/// Where units, ports and buildings stand in a province (crates/viewer-gpu/src/stack_anchors.rs).
+namespace map.view
+
+/// The places of `map/unitstacks.txt`. Read once, while the map loads.
+pub struct StackPlaces {
+    /// By province and kind, rising.
+    keys: Vec<(u32, u32)>
+    places: Vec<[f32; 3]>
+    scales: Vec<f32>
+    /// Where each province begins in them.
+    begins: Vec<u32>
+}
+
+pub fn StackPlaces.read(layers: content.layers.Layers, provinces: u32) -> StackPlaces needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+/// A few looks at neighbouring places: 10 ns.
+pub fn StackPlaces.at(places: StackPlaces, province: u32, kind: u32) -> Option<[f32; 3]> { sys.missing() }
+pub fn StackPlaces.scale(places: StackPlaces, province: u32, kind: u32) -> Option<f32> { sys.missing() }
+
+/// Where something stands in a province that the file does not name: on the ground at the middle of its pixels.
+pub fn default_place(middle: [f32; 2], heights: map.base.HeightField) -> [f32; 3] { sys.missing() }
+
+/// The same for all provinces, by number. `lacking` gets those without pixels that have no place for a standing unit either.
+pub fn StackPlaces.defaults(places: StackPlaces, middles: [Option<[f32; 2]>], heights: map.base.HeightField, mut lacking: Vec<u32>) -> Vec<Option<[f32; 3]>> { sys.missing() }

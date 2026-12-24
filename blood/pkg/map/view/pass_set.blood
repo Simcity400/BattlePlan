@@ -1,0 +1,31 @@
+/// The pipelines of a view, made beside the pictures so that no picture waits for the driver.
+///
+/// The same three calls serve the first picture, a part of the map that arrives later, and other settings:
+///
+/// ```blood
+/// let steps = view_.lacks(world, shape)
+/// if !steps.is_empty() {
+///     let made = map.view.PassSet.open(world, opening, steps)?                 // on another thread
+///     view_.take(move made)                                                    // between two pictures
+/// }
+/// ```
+///
+/// Until then the view draws without those parts, or goes on in the quality that it has.
+namespace map.view
+
+/// What belongs to one view: the states of the passes of some parts, for one quality.
+pub linear struct PassSet {
+    pub quality: map.ground.Quality
+    pub steps: Vec<map.world.Step>
+    ground: Vec<map.ground.GroundView>
+    trees: Vec<map.ground.TreesView>
+    weather: Vec<map.ground.WeatherView>
+}
+
+/// Compiles what no cache holds and makes the pipelines of these parts, several side by side. 20 to 300 ms with the shaders in the installation's cache.
+/// A pass that its shader refuses is left out and named in `View.told`; it fails only when the card does.
+///
+/// `opening.quality` counts. The still map is only lent, so what arrives of it meanwhile waits until this is done.
+pub fn PassSet.open(world: map.world.World, opening: map.ground.Opening, steps: [map.world.Step]) -> PassSet needs { map.world.Loading, std.tasks.Tasks } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn PassSet.release(move set: PassSet) needs { wgpu.Gpu } { sys.missing() }
