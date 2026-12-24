@@ -1,0 +1,294 @@
+/// Particles on their way: how a system of the game's particle files goes on from picture to picture.
+namespace map.ground
+
+struct Particle {
+    age: f32
+    life: f32
+    mass: f32
+    position: [f32; 3]
+    velocity: [f32; 3]
+    size: f32
+    rotation: [f32; 3]
+    /// The turn it began with.
+    first_rotation: [f32; 3]
+    spin: [f32; 3]
+    color: [f32; 4]
+    tile: u32
+}
+
+/// Where a system stands: the particles of an emitter that moves along keep their places in it.
+@derive(Copy)
+struct Space {
+    world: content.map.mesh.Transform
+    scale: f32
+}
+
+fn world_scale(basis: [[f32; 3]; 3]) -> f32 {
+    let (a, b, c) = (map.base.dot(basis[0], basis[0]), map.base.dot(basis[1], basis[1]), map.base.dot(basis[2], basis[2]))
+    // The larger one as the processor's own instruction tells it: the second where one of them is no number.
+    let most = if b > c { b } else { c }
+    (if a > most { a } else { most }).sqrt()
+}
+
+fn Space.of(emitter: Emitter, authored: f32, world: content.map.mesh.Transform) -> Space {
+    if emitter.render.local_space { return Space { world: content.map.mesh.Transform.IDENTITY, scale: 1.0f32 } }
+    Space { world, scale: authored * (if emitter.any_local { world_scale(world.basis) } else { 1.0f32 }) }
+}
+
+/// A way turned by a basis given in columns.
+priv fn turned_into(basis: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    let out: [f32; 3] = [0.0f32; 3]
+    for j in 0..3 { out[j] = basis[0][j] * v[0] + basis[1][j] * v[1] + basis[2][j] * v[2] }
+    out
+}
+
+/// One emitter of a system that runs.
+struct Simulation {
+    /// Made for an hour that is not shown yet; the first picture then only sets its clock.
+    prepared: bool = false
+    emitting: bool = true
+    anchor: [f32; 3]
+    first_seed: u64
+    seed: u64
+    /// Of the first emitter: the noise of the system.
+    noise: Vec<Noise> = []
+    particles: Vec<Particle> = []
+    /// Shares of particles that are still to come.
+    owed: f32 = 0.0f32
+    age: f32 = 0.0f32
+    /// The age at the last step.
+    step_age: f32 = 0.0f32
+    time: f32
+    previous: Option<[f32; 3]> = .None
+    /// Which gap the sorting takes next.
+    phase: u64 = 1
+    origin: [f32; 3] = [0.0f32; 3]
+    duration: f32 = 0.0f32
+    applied: Vec<Applied> = []
+    /// When it begins, if that lies ahead.
+    begins: Option<f32>
+    fresh: bool = true
+}
+
+fn Simulation.cold(emitter: Emitter, seed: u64, anchor: [f32; 3], time: f32) -> Simulation {
+    let now = time.max(0.0f32)
+    Simulation { anchor, first_seed: seed, seed, time: now, begins: if emitter.delay > 0.0f32 { .Some(now + emitter.delay) } else { .None } }
+}
+
+priv fn Simulation.is_due(sim: Simulation, target: f32) -> bool { sim.fresh && (if sim.begins is .Some(at) { at < target } else { true }) }
+
+priv fn Simulation.draw_values(mut sim: Simulation, emitter: Emitter, curves: [Curve], mut stream: u64) {
+    for at in 0..3 { sim.origin[at] = emitter.position[at].at(curves, mut stream, 0.0f32) }
+    sim.duration = emitter.duration.at(curves, mut stream, 0.0f32)
+    let start = emitter.start.at(curves, mut stream, 0.0f32)
+    sim.age = -start
+    sim.step_age = sim.age
+}
+
+/// Begins the emitters whose time has come. When the first of a system does, it draws the numbers for the others too, and the noise.
+priv fn begin_due(mut sims: [Simulation], system: ParticleSystem, first: u64, target: f32, mut noise: Vec<Noise>) {
+    let leader: Option<u64> = .None
+    let any = false
+    for at in 0..sims.len() {
+        if !sims[at].is_due(target) { continue }
+        any = true
+    }
+    if !any { return }
+    for at in 0..sims.len() { if leader is .None && system.emitters[first + at].leads { leader = .Some(at) } }
+    if leader is .Some(at) && !sims[at].is_due(target) { leader = .None }
+    let stream: u64 = if leader is .Some(at) { sims[at].seed } else { 0 }
+    for at in 0..sims.len() {
+        if !sims[at].is_due(target) { continue }
+        sims[at].fresh = false
+        sims[at].begins = .None
+        let own = if leader is .Some(_) { stream } else { sims[at].seed }
+        sims[at].draw_values(system.emitters[first + at], system.curves, mut own)
+        if leader is .Some(_) { stream = own } else { sims[at].seed = own }
+    }
+    let .Some(at) = leader else { return }
+    noise.clear()
+    for division in system.emitters[first + at].noise_divisions { noise.push(Noise.new(mut stream, division)) }
+    sims[at].seed = stream
+}
+
+/// Turns of an emitter: yaw and pitch in degrees.
+priv fn emitter_basis(yaw: f32, pitch: f32) -> [[f32; 3]; 3] needs { sys.maths.C } {
+    let tilt = -sys.maths.to_radians(pitch)
+    let turn = -sys.maths.to_radians(yaw + 90.0f32)
+    let (a, ca) = (sys.maths.C.sin(tilt), sys.maths.C.cos(tilt))
+    let (b, cb) = (sys.maths.C.sin(turn), sys.maths.C.cos(turn))
+    [[cb * ca, -a, b * ca], [cb * a, ca, b * a], [-b, 0.0f32, cb]]
+}
+
+/// Draws a number for one value of a new particle.
+priv fn Simulation.draw(mut sim: Simulation, parameter: Parameter, curves: [Curve]) -> f32 {
+    let chance = random(mut sim.seed)
+    parameter.begin(curves, chance, sim.age)
+}
+
+priv fn Simulation.bear(mut sim: Simulation, emitter: Emitter, curves: [Curve], space: Space, basis: [[f32; 3]; 3], ordinal: u64, births: u64) needs { sys.maths.C } {
+    let life = sim.draw(emitter.life, curves).max(0.01f32)
+    let mass = sim.draw(emitter.mass, curves)
+    let radius = sim.draw(emitter.radius, curves)
+    let up = -sys.maths.to_radians(sim.draw(emitter.sphere_pitch, curves))
+    let around = -sys.maths.to_radians(sim.draw(emitter.sphere_yaw, curves))
+    let pitch = -sys.maths.to_radians(sim.draw(emitter.pitch, curves))
+    let yaw = -sys.maths.to_radians(sim.draw(emitter.yaw, curves))
+    let speed = sim.draw(emitter.velocity, curves) * space.scale
+    let offset = turned_into(basis, [radius * sys.maths.C.cos(up) * sys.maths.C.cos(around), -radius * sys.maths.C.sin(up), radius * sys.maths.C.cos(up) * sys.maths.C.sin(around)])
+    // Those of one step are born along the way that the system went meanwhile.
+    let shape = turned_into(space.world.basis, offset)
+    let share = ordinal.to_f32() / births.to_f32()
+    let from_ = sim.previous ?? space.world.translation
+    let position: [f32; 3] = [0.0f32; 3]
+    for at in 0..3 { position[at] = (space.world.translation[at] - from_[at]) * share + from_[at] + sim.origin[at] + shape[at] }
+    let velocity = turned_into(space.world.basis, turned_into(basis, [sys.maths.C.cos(yaw) * sys.maths.C.cos(pitch) * speed, -sys.maths.C.sin(pitch) * speed, sys.maths.C.sin(yaw) * sys.maths.C.cos(pitch) * speed]))
+    let size = sim.draw(emitter.size, curves)
+    let rotation: [f32; 3] = [0.0f32; 3]
+    for at in 0..3 { rotation[at] = sim.draw(emitter.rotation[at], curves) }
+    let spin: [f32; 3] = [0.0f32; 3]
+    for at in 0..3 { spin[at] = sim.draw(emitter.spin[at], curves) }
+    let color: [f32; 4] = [0.0f32; 4]
+    for at in 0..4 { color[at] = sim.draw(emitter.color[at], curves).clamp(0.0f32, 255.0f32) }
+    let column = random_bits(mut sim.seed).to_i32() % emitter.render.tiles[0]
+    let row = random_bits(mut sim.seed).to_i32() % emitter.render.tiles[1]
+    sim.particles.push(Particle { age: 0.0f32, life, mass, position, velocity, size, rotation, first_rotation: rotation, spin, color, tile: column.to_u32() & 255 | (row.to_u32() & 255) << 8 })
+}
+
+/// One step of an emitter.
+priv fn Simulation.step(mut sim: Simulation, emitter: Emitter, curves: [Curve], dt: f32, space: Space, mut noise: Vec<Noise>) needs { sys.maths.C } {
+    if sim.begins is .Some(_) { return }
+    if sim.particles.is_empty() { sim.previous = .Some(space.world.translation) }
+    sim.age_all(dt, emitter.render.trail)
+    let emitting = sim.emitting && sim.age >= 0.0f32 && (sim.duration < 0.0f32 || sim.age <= sim.duration)
+    if emitting {
+        let rate = emitter.emission.at(curves, mut sim.seed, sim.age).max(0.0f32)
+        sim.owed = sim.owed + rate * dt
+    }
+    let births: u64 = if emitting { std.num.min(sim.owed.to_u64(), emitter.most.saturating_sub(sim.particles.len())) } else { 0 }
+    sim.owed = sim.owed - births.to_f32()
+    if births > 0 {
+        let yaw = sim.draw(emitter.emitter_yaw, curves)
+        let pitch = sim.draw(emitter.emitter_pitch, curves)
+        let basis = emitter_basis(yaw, pitch)
+        for ordinal in 0..births { sim.bear(emitter, curves, space, basis, ordinal, births) }
+    }
+    sim.applied.clear()
+    if !sim.particles.is_empty() {
+        for own in mut noise { own.advance(sim.age) }
+        let turbulent: u64 = 0
+        for force in emitter.forces {
+            let amount = force.amount.at(curves, mut sim.seed, sim.age)
+            if amount != 0.0f32 { sim.applied.push(Applied.of(force, amount, space.scale, space.world.translation, dt, mut turbulent)) }
+        }
+        sim.move_all(emitter, curves, dt, space, noise)
+    }
+    sim.previous = .Some(space.world.translation)
+    sim.step_age = sim.age
+    sim.age = sim.age + dt
+}
+
+/// Makes all older and lets go of those whose life is over. A trail keeps its order.
+priv fn Simulation.age_all(mut sim: Simulation, dt: f32, in_order: bool) {
+    let at: u64 = 0
+    while at < sim.particles.len() {
+        sim.particles[at].age = sim.particles[at].age + dt
+        if sim.particles[at].age < 0.0f32 || sim.particles[at].age > sim.particles[at].life {
+            if in_order { let _ = sim.particles.try_remove(at) } else { let _ = try sim.particles.swap_remove(at) }
+        } else {
+            at += 1
+        }
+    }
+}
+
+priv fn Simulation.move_all(mut sim: Simulation, emitter: Emitter, curves: [Curve], dt: f32, space: Space, noise: Vec<Noise>) needs { sys.maths.C } {
+    // The turning speed of the first counts for all, as in the game.
+    let spin: [f32; 3] = [0.0f32; 3]
+    for at in 0..3 { spin[at] = emitter.spin[at].now(curves, sim.particles[0].spin[at], sim.particles[0].age, sim.particles[0].life, sim.age) }
+    let (way, plain) = (space.scale * dt, emitter.forces.is_empty())
+    let turns: [bool; 3] = [emitter.rotation[0].is_live(curves), emitter.rotation[1].is_live(curves), emitter.rotation[2].is_live(curves)]
+    let (age, applied): (f32, Vec<Applied>) = (sim.age, std.mem.take(mut sim.applied))
+    for particle in mut sim.particles {
+        if !plain {
+            let mass = emitter.mass.now(curves, particle.mass, particle.age, particle.life, age)
+            let force: [f32; 3] = [0.0f32; 3]
+            for own in applied { own.add(mut force, particle.position, particle.velocity, mass, dt, noise) }
+            let force_dt = dt / mass
+            for at in 0..3 { particle.velocity[at] = particle.velocity[at] + force[at] * force_dt }
+        }
+        for at in 0..3 {
+            particle.position[at] = particle.position[at] + particle.velocity[at] * way
+            if turns[at] { particle.rotation[at] = emitter.rotation[at].now(curves, particle.first_rotation[at], particle.age, particle.life, age) }
+            particle.rotation[at] = particle.rotation[at] + spin[at] * dt
+        }
+    }
+    sim.applied = applied
+}
+
+/// Takes the emitters of one system on to `time`. They stand behind one another in `sims`, and `first` is the place of the first of
+/// them in the system. `rate` slows the weather down for a camera far away.
+fn advance_system(mut sims: [Simulation], system: ParticleSystem, first: u64, spaces: [Space], time: f32, rate: f32) needs { sys.maths.C } {
+    if sims.len() == 0 { return }
+    let target = time.max(0.0f32)
+    let (prepared, delta) = (sims[0].prepared, target - sims[0].time)
+    let anew = !prepared && rate != 0.0f32 && delta < 0.0f32
+    if anew { for at in 0..sims.len() { sims[at] = Simulation.cold(system.emitters[first + at], sims[at].first_seed, sims[at].anchor, time) } }
+    let leader: Option<u64> = .None
+    for at in 0..sims.len() { if leader is .None && system.emitters[first + at].leads { leader = .Some(at) } }
+    let noise: Vec<Noise> = if leader is .Some(at) { std.mem.take(mut sims[at].noise) } else { [] }
+    begin_due(mut sims, system, first, target, mut noise)
+    if !(anew || prepared || rate == 0.0f32) {
+        let left: f64 = if delta > 10.0f32 { 0.0 } else { delta.to_f64() / rate.to_f64() }
+        let longest = 0.1f32.max((left.abs() * 0.25).to_f32()).to_f64()
+        while left > 0.0 {
+            let dt = left.min(longest)
+            for at in 0..sims.len() { sims[at].step(system.emitters[first + at], system.curves, dt.to_f32() * rate, spaces[at], mut noise) }
+            left -= dt
+        }
+    }
+    if leader is .Some(at) { sims[at].noise = noise }
+    for at in 0..sims.len() {
+        sims[at].time = target
+        sims[at].prepared = false
+    }
+}
+
+/// The same for a system that hangs on something: it stops bringing forth at `end`, and what is there lives on.
+fn advance_hanging(mut sims: [Simulation], system: ParticleSystem, spaces: [Space], age: f32, end: Option<f32>) needs { sys.maths.C } {
+    if sims.len() == 0 { return }
+    if end is .Some(stops) {
+        if sims[0].time < stops { advance_system(mut sims, system, 0, spaces, stops.min(age), 1.0f32) }
+        for at in 0..sims.len() { sims[at].emitting = age < stops }
+    }
+    advance_system(mut sims, system, 0, spaces, age, 1.0f32)
+}
+
+priv const GAPS: [u64; 6] = [1, 4, 1, 16, 1, 64]
+
+/// One pass of the game's own sorting, which never finishes and goes on in the next picture.
+fn Simulation.sort(mut sim: Simulation, render: content.map.particles.RenderDescriptor, eye: [f32; 3], look: [f32; 3]) {
+    let count = sim.particles.len()
+    if render.sort == .None || count == 0 { return }
+    let gap = GAPS[sim.phase]
+    sim.phase = (sim.phase + 1) % 6
+    for first in [0u64, gap] {
+        let start = first
+        while start + 2 * gap < count {
+            for at in start..start + gap {
+                let near = sort_key(render.sort, sim.particles[at], eye, look)
+                let far = sort_key(render.sort, sim.particles[at + gap], eye, look)
+                if if render.invert { far < near } else { near < far } { sim.particles.swap(at, at + gap) }
+            }
+            start += 2 * gap
+        }
+    }
+}
+
+priv fn sort_key(sort: content.map.particles.Sort, particle: Particle, eye: [f32; 3], look: [f32; 3]) -> f32 {
+    let (dx, dy, dz) = (particle.position[0] - eye[0], particle.position[1] - eye[1], particle.position[2] - eye[2])
+    match sort {
+        .Depth => dx * look[0] + dy * look[1] + dz * look[2]
+        .Distance => dy * dy + dx * dx + dz * dz
+        _ => particle.age
+    }
+}
