@@ -1,0 +1,271 @@
+namespace engine.research
+
+priv const UPGRADES_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const DIVISION: u64 = 0x8000
+priv const GROUP_AT: u64 = 0x7000
+priv const DELIVERY: u64 = 0xb000
+priv const EMPTY_DELIVERY: u64 = 0xb100
+priv const DESIGN_AT: u64 = 0xd000
+priv const SOURCES: [engine.equipment.DivisionSource; 1] = [engine.equipment.DivisionSource { pointer: DIVISION, division: 9000, template: 0, country: 3 }]
+
+/// A division that asks for two designs. One delivery is on its way with two designs, another holds nothing.
+priv fn upgrading_division() -> engine.country.Made {
+    let made = engine.country.Made.new(0x6000, 0x8000)
+    made.put_table(GROUP_AT, engine.parts.ArmyUpgradesRequests.VTABLE_RVA)
+    made.put_32(GROUP_AT + engine.parts.ArmyUpgradesRequests.PRIORITY.offset, std.u32.MAX)
+    made.put_table(GROUP_AT + PERSISTENT_AT, engine.parts.ArmyUpgradesRequests.PERSISTENT_VTABLE_RVA)
+    made.put_64(GROUP_AT + engine.parts.ArmyUpgradesRequests.ARMY.offset, DIVISION)
+    made.put_list(GROUP_AT + engine.parts.ArmyUpgradesRequests.REQUESTS_DATA.offset, 0xa000, 2)
+    made.put_list(GROUP_AT + engine.parts.ArmyUpgradesRequests.DELIVERIES_DATA.offset, 0xa100, 2)
+    made.put_64(DIVISION + engine.army.Army.REQUESTS.offset, GROUP_AT - REQUESTS_AT)
+    made.put_table(DESIGN_AT, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.put_64(DESIGN_AT + engine.equipment.EquipmentVariant.TYPE.offset, 70)
+    for i in 0..2u64 {
+        let request = 0xa000 + i * REQUEST_STRIDE
+        made.put_64(request, DESIGN_AT)
+        made.put_i64(request + 8, std.i64.MIN + 7 + i.to_i64())
+        made.put_i64(request + 16, std.i64.MAX - 9)
+        let product = 0xc000 + i * engine.equipment.EquipmentEntry.STRIDE
+        made.put_64(product, DESIGN_AT)
+        made.put_i64(product + 8, std.i64.MIN + i.to_i64())
+    }
+    let pool = engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL.offset
+    for (i, at, status) in [(0u64, DELIVERY, 1u32), (1, EMPTY_DELIVERY, 2)] {
+        made.put_64(0xa100 + i * 8, at)
+        made.put_table(at, engine.parts.UpgradeDelivery.VTABLE_RVA)
+        made.put_32(at + engine.parts.UpgradeDelivery.STATUS.offset, status)
+        made.put_i64(at + engine.parts.UpgradeDelivery.PROGRESS.offset, std.i64.MIN)
+        made.put_i64(at + engine.parts.UpgradeDelivery.TOTAL_PROGRESS.offset, std.i64.MAX)
+        made.put_table(at + pool, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+        made.put_8(at + pool + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, 0xff)
+    }
+    made.put_list(DELIVERY + pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0xc000, 2)
+    made
+}
+
+priv struct Upgrades { outcomes: ArmyUpgradesOutcomes, groups: Vec<ArmyUpgradesRow>, requests: Vec<ArmyUpgradeRequestRow>, deliveries: Vec<UpgradeDeliveryRow>, produced: Vec<ProducedRow> }
+priv fn upgrades_in(made: engine.country.Made, sources: [engine.equipment.DivisionSource]) -> Upgrades {
+    let groups: Vec<ArmyUpgradesRow> = []
+    let requests: Vec<ArmyUpgradeRequestRow> = []
+    let deliveries: Vec<UpgradeDeliveryRow> = []
+    let produced: Vec<ProducedRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(UPGRADES_HERE), engine.memory.Known.Nothing } {
+        let outcomes = ArmyUpgrades.walk(sources, mut groups, mut requests, mut deliveries, mut produced)
+        Upgrades { outcomes, groups, requests, deliveries, produced }
+    }
+}
+priv fn counted(groups: u64, requests: u64, deliveries: u64, produced: u64) -> ArmyUpgradesOutcomes { ArmyUpgradesOutcomes { groups: .Rows(groups), requests: .Rows(requests), deliveries: .Rows(deliveries), produced: .Rows(produced) } }
+
+test "what a division asks for keeps its order and every bit, and a delivery may be empty" {
+    let found = upgrades_in(upgrading_division(), SOURCES)
+    assert found.outcomes == counted(1, 2, 2, 2)
+    assert found.groups == [ArmyUpgradesRow { country: 3, army: 9000, priority: std.u32.MAX }]
+    let request = ArmyUpgradeRequestRow { country: 3, army: 9000, ordinal: 0, equipment: 70, request_raw: std.i64.MIN + 7, total_raw: std.i64.MAX - 9 }
+    assert found.requests == [request, ArmyUpgradeRequestRow { ordinal: 1, request_raw: std.i64.MIN + 8, ..request }]
+    let delivery = UpgradeDeliveryRow { country: 3, army: 9000, ordinal: 0, status: 1, progress_raw: .Some(std.i64.MIN), total_progress_raw: std.i64.MAX, allow_zero_entries: 0xff }
+    assert found.deliveries == [delivery, UpgradeDeliveryRow { ordinal: 1, status: 2, progress_raw: .None, ..delivery }]
+    let product = ProducedRow { country: 3, army: 9000, delivery_ordinal: 0, ordinal: 0, equipment: 70, amount_raw: std.i64.MIN }
+    assert found.produced == [product, ProducedRow { ordinal: 1, amount_raw: std.i64.MIN + 1, ..product }]
+}
+
+test "progress is read only of a delivery on its way, and one that cannot be read leaves the other tables" {
+    let made = upgrading_division()
+    let progress = engine.parts.UpgradeDelivery.PROGRESS.offset
+    assert upgrades_in(made.without(EMPTY_DELIVERY + progress, 8), SOURCES).outcomes == counted(1, 2, 2, 2)
+    for (hole, length, reason) in [
+        (DELIVERY + progress, 8u64, "army upgrade delivery progress unreadable")
+        (DELIVERY + engine.parts.UpgradeDelivery.STATUS.offset, 4, "army upgrade delivery status unreadable")
+    ] {
+        let found = upgrades_in(made.without(hole, length), SOURCES)
+        assert found.outcomes == ArmyUpgradesOutcomes { deliveries: .Unavailable(reason.clone()), ..counted(1, 2, 2, 2) }
+        assert found.deliveries.len() == 0
+    }
+}
+
+test "a list that cannot be one refuses its own table, and requests of another division refuse all four" {
+    let made = upgrading_division()
+    made.put_32(GROUP_AT + engine.parts.ArmyUpgradesRequests.REQUESTS_DATA.offset + engine.memory.List.CAPACITY.offset, std.u32.MAX)
+    assert upgrades_in(made, SOURCES).outcomes == ArmyUpgradesOutcomes { requests: .Unavailable("army upgrade request vector unreadable or invalid"), ..counted(1, 2, 2, 2) }
+    let foreign = upgrades_in(made.with_64(GROUP_AT + engine.parts.ArmyUpgradesRequests.ARMY.offset, 0), SOURCES)
+    assert foreign.outcomes == ArmyUpgradesOutcomes.unavailable("army upgrade group army back-reference mismatch")
+    assert foreign.groups.len() == 0
+}
+
+test "a division that asks for nothing still has its row" {
+    let made = upgrading_division()
+    made.put_list(GROUP_AT + engine.parts.ArmyUpgradesRequests.REQUESTS_DATA.offset, 0, 0)
+    assert upgrades_in(made, SOURCES).outcomes == counted(1, 0, 2, 2)
+    made.put_list(GROUP_AT + engine.parts.ArmyUpgradesRequests.DELIVERIES_DATA.offset, 0, 0)
+    assert upgrades_in(made, SOURCES).outcomes == counted(1, 0, 0, 0)
+    let nobody: Vec<engine.equipment.DivisionSource> = []
+    assert upgrades_in(made, nobody).outcomes == counted(0, 0, 0, 0)
+}
+
+test "a division without requests is refused, not empty" {
+    let made = upgrading_division()
+    let at = DIVISION + engine.army.Army.REQUESTS.offset
+    let refused_all = ArmyUpgradesOutcomes.unavailable("army requests pointer unreadable or null")
+    assert upgrades_in(made.without(at, 8), SOURCES).outcomes == refused_all
+    assert upgrades_in(made.with_64(at, 0), SOURCES).outcomes == refused_all
+}
+
+priv const CONVEYOR: u64 = 0x6000
+priv const LINE_AT: u64 = 0x6200
+priv const NAME_AT: u64 = 0x6300
+priv const GATHERED: u64 = 0x6400
+priv const TEMPLATE_AT: u64 = 0x6600
+priv const VARIANT_AT: u64 = 0x6700
+priv const CONVEYOR_HANDLE: u64 = 0xfedc_ba98_0000_0040
+priv const LINE_HANDLE: u64 = 0xc8_0000_003f
+
+/// A country that trains one division in one line of one conveyor.
+priv fn training_country() -> engine.country.Made {
+    let made = deployed_country()
+    made.put_list(DEPLOYED + engine.parts.DeploymentStatus.CONVEYORS.offset, 0x2300, 1)
+    made.put_64(0x2300, CONVEYOR)
+    made.put_table(CONVEYOR, CONVEYOR_VTABLE_RVA)
+    made.put_64(CONVEYOR + HANDLE_AT, CONVEYOR_HANDLE)
+    made.put_64(CONVEYOR + CONVEYOR_TEMPLATE.offset, TEMPLATE_AT)
+    made.put_text(CONVEYOR + CONVEYOR_NAME.offset, b"Panzer")
+    made.put_i32(CONVEYOR + CONVEYOR_AMOUNT.offset, -3)
+    made.put_32(CONVEYOR + CONVEYOR_LOCATION.offset, std.u32.MAX)
+    made.put_32(CONVEYOR + CONVEYOR_PRIORITY.offset, 7)
+    made.put_8(CONVEYOR + CONVEYOR_CLOSED.offset, 0xaa)
+    made.put_list(CONVEYOR + CONVEYOR_LINES.offset, 0x2400, 1)
+    made.put_64(0x2400, LINE_AT)
+    made.put_table(TEMPLATE_AT, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    made.put_64(TEMPLATE_AT + engine.equipment.ReferencedDivisionTemplate.TYPE.offset, 0x21_0000_0034)
+    made.put_table(LINE_AT, LINE_VTABLE_RVA)
+    made.put_64(LINE_AT + HANDLE_AT, LINE_HANDLE)
+    made.put_64(LINE_AT + LINE_NAME.offset, NAME_AT)
+    made.put_i32(LINE_AT + LINE_AMOUNT.offset, -1)
+    made.put_64(LINE_AT + LINE_DEPLOYMENT.offset, GATHERED)
+    made.put_64(LINE_AT + LINE_PARENT.offset, CONVEYOR)
+    made.put_table(NAME_AT, engine.army.NameGroupMember.VTABLE_RVA)
+    made.put_i32(NAME_AT + engine.army.NameGroupMember.ORDER.offset, std.i32.MIN)
+    made.put_text(NAME_AT + engine.army.NameGroupMember.OVERRIDE_NAME.offset, b"")
+    made.put_8(NAME_AT + engine.army.NameGroupMember.FLAG_A.offset, 1)
+    made.put_table(GATHERED, GATHERING_VTABLE_RVA)
+    made.put_64(GATHERED + GATHERING_SECONDARY_VTABLE.offset, GATHERING_SECONDARY_VTABLE_RVA.at)
+    let pool = GATHERED + GATHERING_EQUIPMENT.offset
+    made.put_table(pool, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    made.put_list(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0x2500, 1)
+    made.put_8(pool + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, 1)
+    made.put_list(pool + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, 0x2600, 1)
+    made.put_i32(GATHERED + GATHERING_PRIORITY.offset, std.i32.MAX)
+    made.put_i32(GATHERED + GATHERING_HALTING_REASON.offset, std.i32.MIN)
+    made.put_8(GATHERED + GATHERING_IS_HALTED.offset, 0xaa)
+    made.put_64(0x2500, VARIANT_AT)
+    made.put_i64(0x2508, std.i64.MIN)
+    made.put_table(VARIANT_AT, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.put_64(VARIANT_AT + engine.equipment.EquipmentVariant.TYPE.offset, 0x1234_5678_0000_0046)
+    made.put_i64(GATHERED + GATHERING_MAX_TRAINING.offset, 98_799)
+    made.put_i32(GATHERED + GATHERING_MAX_MANPOWER.offset, std.i32.MIN)
+    made.put_64(GATHERED + GATHERING_LINE.offset, LINE_AT)
+    for (people, list, count) in [(GATHERING_MANPOWER_HAVE.offset, 0x2700u64, 2u32), (GATHERING_MANPOWER_WANT.offset, 0x2780, 0)] {
+        made.put_table(GATHERED + people, engine.parts.ArmyManpowerValues.VTABLE_RVA)
+        made.put_list(GATHERED + people + engine.parts.ArmyManpowerValues.DATA.offset, list, count)
+    }
+    made.put_32(0x2700, 0x8000_0001)
+    made.put_i32(0x2704, -5)
+    made.put_i32(0x270c, std.i32.MAX)
+    made
+}
+priv fn trained_in(made: engine.country.Made) -> (str, Deployments) {
+    let found = Deployments.new()
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(UPGRADES_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try DeploymentStatus.walk(SCENE, mut found)) }
+    (why, found)
+}
+
+test "a conveyor and its line keep whole handles, their order and signed numbers" {
+    let (why, found) = trained_in(training_country())
+    assert why == ""
+    assert found.conveyors == [MilitaryDeploymentConveyorRow {
+        handle: CONVEYOR_HANDLE
+        country: 1
+        ordinal: 0
+        template: 0x21_0000_0034
+        amount: -3
+        location: std.u32.MAX
+        priority: 7
+        role_token: 0
+        closed: 0xaa
+        name_start: 0
+        name_len: 6
+        exile_country: .None
+    }]
+    assert found.names == b"Panzer"
+    assert found.lines == [MilitaryDeploymentLineRow {
+        handle: LINE_HANDLE
+        conveyor: CONVEYOR_HANDLE
+        country: 1
+        ordinal: 0
+        name_order: std.i32.MIN
+        amount: -1
+        training_raw: 0
+        max_training_raw: 98_799
+        max_manpower: std.i32.MIN
+        allow_zero_entries: 1
+        equipment_allocations: 1
+        distributable_priority: std.i32.MAX
+        halting_reason_present: 0xaa
+        halting_reason: std.i32.MIN
+        custom_name_start: 0
+        custom_name_len: 0
+        custom_flag_a: 1
+        custom_flag_b: 0
+    }]
+    let people = ManpowerRow { line: LINE_HANDLE, side: 0, ordinal: 0, source_country: 0x8000_0001, amount: -5 }
+    assert found.manpower == [people, ManpowerRow { ordinal: 1, source_country: 0, amount: std.i32.MAX, ..people }]
+    assert found.equipment == [EquipmentRow { line: LINE_HANDLE, ordinal: 0, variant_handle: 0x1234_5678_0000_0046, amount_raw: std.i64.MIN }]
+}
+
+test "the player's own name of a line and the country in exile that trains are kept" {
+    let made = training_country()
+    made.put_text(NAME_AT + engine.army.NameGroupMember.OVERRIDE_NAME.offset, b"Grenadiers")
+    made.put_32(CONVEYOR + CONVEYOR_EXILE_COUNTRY.offset, 12)
+    let (why, found) = trained_in(made)
+    assert why == ""
+    assert found.custom_names == b"Grenadiers"
+    assert found.lines[0].custom_name_len == 10
+    assert found.conveyors[0].exile_country == .Some(12)
+}
+
+test "a conveyor or a line that is not what it should be refuses all that is trained" {
+    let made = training_country()
+    for (broken, reason) in [
+        (made.with_64(CONVEYOR, 0), "deployment conveyor vtable mismatch")
+        (made.with_32(CONVEYOR + HANDLE_AT, 65), "deployment conveyor reference type mismatch")
+        (made.with_64(LINE_AT + LINE_PARENT.offset, 0), "deployment line parent conveyor mismatch")
+        (made.with_64(GATHERED + GATHERING_LINE.offset, 0), "military deployment owning-line back pointer mismatch")
+        (made.with_64(GATHERED, 0), "military deployment vtable mismatch")
+        (made.with_64(GATHERED + GATHERING_MANPOWER_WANT.offset, 0), "military deployment manpower container vtable mismatch")
+        (made.with_64(0x2300, 0), "deployment conveyor pointer unreadable or null")
+        (made.with_64(CONVEYOR + CONVEYOR_TEMPLATE.offset, 0), "deployment conveyor template pointer unreadable or null")
+        (made.with_64(0x2400, 0), "deployment line pointer unreadable or null")
+        (made.with_64(LINE_AT, 0), "deployment line vtable mismatch")
+        (made.with_64(LINE_AT + LINE_NAME.offset, 0), "deployment line name pointer unreadable or null")
+        (made.with_64(LINE_AT + LINE_DEPLOYMENT.offset, 0), "deployment line deployment pointer unreadable or null")
+        (made.with_64(GATHERED + GATHERING_SECONDARY_VTABLE.offset, 0), "military deployment secondary vtable mismatch")
+        (made.with_64(NAME_AT, 0), "division name vtable mismatch")
+        (made.with_64(DEPLOYED, 0), "deployment status vtable mismatch")
+        (made.with_64(DEPLOYED + engine.parts.DeploymentStatus.OWNER.offset, 0), "deployment status country mismatch")
+        (made.with_64(0x2008, 0).with_32(0x2104, 0), "country table has no readable countries")
+        (made.with_64(LAND + engine.country.Country.DEPLOYMENT_MANAGER.offset, 0), "deployment status pointer unreadable or null")
+    ] { assert trained_in(broken).0 == reason }
+    made.put_list(DEPLOYED + engine.parts.DeploymentStatus.CONVEYORS.offset, 0, 0)
+    let (why, nothing) = trained_in(made)
+    assert (why, nothing.conveyors.len()) == ("", 0)
+}
+
+test "a country says which template its staff have chosen and whether templates are locked" {
+    let made = training_country()
+    made.put_64(DEPLOYED + engine.parts.DeploymentStatus.SELECTED_STAFF_TEMPLATE.offset, 0x9_0000_0034)
+    made.put_i32(DEPLOYED + engine.parts.DeploymentStatus.NEXT_HQ_ORDER.offset, -4)
+    made.put_8(LAND + engine.country.Country.LOCK_ALL_TEMPLATES.offset, 2)
+    let nation = engine.memory.Country { pointer: LAND, id: 1, canonical_slot: 1 }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(UPGRADES_HERE), engine.memory.Known.Nothing } {
+        assert DeploymentStatus.template_state(nation)? == TemplateState { country: 1, selected_staff: 0x9_0000_0034, next_hq_order: -4, lock_all: 2, manager: DEPLOYED }
+    }
+}
