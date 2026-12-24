@@ -153,6 +153,16 @@ fn act(updates: &std::sync::Arc<crate::Updates>, folder: &std::path::Path, step:
             std::thread::sleep(std::time::Duration::from_secs(seconds.parse().unwrap()));
             Ok("waited".into())
         }
+        ("until", ..) => {
+            let begun = std::time::Instant::now();
+            while !shown(&updates.state()).contains(&step["until ".len()..]) {
+                if begun.elapsed().as_secs() >= 60 {
+                    return Err("it never came to that".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok("reached".into())
+        }
         ("beside", ..) => {
             let (one, other) = step["beside ".len()..].split_once('|').unwrap();
             std::thread::scope(|scope| {

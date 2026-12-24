@@ -226,6 +226,42 @@ pub fn serve(name: &str, connections: usize) {
     }
 }
 
+pub fn hosts(name: &str) {
+    let mut listener = Listener::bind(name).unwrap();
+    println!("ready");
+    let (asks, asked) = std::sync::mpsc::channel::<Option<channel::Call>>();
+    std::thread::spawn(move || {
+        while let Ok(stream) = listener.accept() {
+            let asks = asks.clone();
+            std::thread::spawn(move || hosted(stream, &asks));
+        }
+    });
+    let mut held = Vec::new();
+    while let Ok(Some(call)) = asked.recv() {
+        let args = &call.request["args"];
+        if let Some(large) = args["large"].as_u64() {
+            call.finish(json!("x".repeat(large as usize)));
+        } else if args["hold"] == true {
+            held.push(call);
+        } else {
+            call.finish(args["reply"].clone());
+        }
+    }
+}
+
+fn hosted(mut stream: channel::Stream, asks: &std::sync::mpsc::Sender<Option<channel::Call>>) {
+    while let Ok(Some(frame)) = channel::read_frame(&mut stream) {
+        if frame["control"] == "stop" {
+            let _ = channel::write_frame(&mut stream, &json!({ "stopping": true }));
+            let _ = asks.send(None);
+            return;
+        }
+        if channel::relay(&mut stream, frame, |call| drop(asks.send(Some(call))), || json!("unavailable")).is_err() {
+            return;
+        }
+    }
+}
+
 pub fn ask(name: &str, from: &str) {
     for line in std::fs::read_to_string(from).unwrap().lines() {
         let step: Value = serde_json::from_str(line).unwrap();

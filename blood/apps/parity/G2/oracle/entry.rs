@@ -15,6 +15,7 @@ fn main() {
         "whole" => oracle_agent::whole(word(1)),
         "mcp" => oracle_agent::mcp(words[1..].to_vec()),
         "serve" => oracle_agent::serve(word(1), word(2).parse().unwrap()),
+        "hosts" => oracle_agent::hosts(word(1)),
         "ask" => oracle_agent::ask(word(1), word(2)),
         "endpoint" => oracle_agent::endpoint(word(1), &words[2..]),
         "folders" => oracle_agent::folders(word(1), &words[2..]),
