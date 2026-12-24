@@ -1,0 +1,252 @@
+/// Commanders, their traits, and what the operatives among them are called.
+namespace oracle.state.characters
+
+/// The kind of commander that has a code name.
+priv const OPERATIVE: u8 = 3
+
+/// Whose roster names each character. Nothing for one that stands on several countries' rosters.
+priv fn roster_owners(rosters: std.BTreeMap<Vec<u8>, Vec<content.save.characters.CharacterStatus>>) -> std.BTreeMap<u64, Option<Vec<u8>>> {
+    let owners: std.BTreeMap<u64, Option<Vec<u8>>> = std.BTreeMap.new()
+    rosters.for_each { tag, statuses =>
+        for status in statuses {
+            let earlier = owners.remove(status.character)
+            let is_shared = earlier is .Some(owner) && owner != .Some(tag.clone())
+            owners.insert(status.character, if is_shared { .None } else { .Some(tag.clone()) })
+        }
+    }
+    owners
+}
+
+/// Hands on the commanders of a kind that no save has.
+fn compare_leaders(read: Result<Vec<record.tables.domains.intelligence.UnitLeaderRow>, record.Invalid>, manager: content.save.characters.Manager, rosters: std.BTreeMap<Vec<u8>, Vec<content.save.characters.CharacterStatus>>, countries: oracle.Countries, mut unrepresented: Option<std.BTreeSet<u64>>, mut report: oracle.Report) fails { record.Invalid } {
+    let owners = roster_owners(rosters)
+    let rows = record.derive.kept(read)?.view_of()
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let parents: std.BTreeSet<u64> = std.BTreeSet.new()
+    let unsaved: std.BTreeSet<u64> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let id = handle(row.reference_type, row.id)
+        let character = handle(row.character_type, row.character_id)
+        if id == 0 || !seen.insert(id) || !parents.insert(character) { fail oracle.invalid("null/duplicate leader identity or repeated character unit role") }
+        if !manager.characters.contains(character) { membership(mut report, "unit leader character", character, true) }
+        let .Some(expected) = manager.unit_leaders.get_view(id) else {
+            if row.category < 0 || row.category > 2 {
+                let _ = unsaved.insert(id)
+                report.limitation("character writer serializes unit roles only for categories 0, 1 and 2; other categories and their trait state have no manager-save comparison", "leader $id category ${row.category}")
+            } else { membership(mut report, "unit leader", id, true) }
+            continue
+        }
+        count += 1
+        let label = "unit leader $id"
+        report.equal({ => "$label.character" }, character, expected.character)
+        compare_leader(row, expected, label, countries, mut report)?
+        compare_owner(country_of(row.owner, countries)?, expected.character, manager, owners, "$label.owner", mut report)
+    }
+    manager.unit_leaders.for_each { id, _ => if !seen.contains(id) { membership(mut report, "unit leader", id, false) } }
+    report.compared("UnitLeaders", count)
+    report.limitation(
+        "unit leader secondary inherited text, native class discriminator, skill validity byte, skill definition category and required experience are not serialized by the compared writers",
+        "UnitLeaders.inherited_text_b/kind/skill_valid/skill_category/skill_required_experience"
+    )
+    report.limitation(
+        "unit-leader visibility inputs (choice presence, visibility state, and the retained role's visible state and source) are not serialized: the save writes no role's visible block or its source",
+        "UnitLeaders.visibility_choice/template_visibility/visible_state/visible_origin"
+    )
+    report.limitation(
+        "the unit leader save writer and the army leader save writer omit the active formation reference. The army writer's optional formation token reads a distinct reference. Saved group membership cannot certify the exact active reference used by ability late-join and communications gates; a matched-hour native comparison remains necessary",
+        "UnitLeaders.formation_reference"
+    )
+    report.limitation(
+        "the army leader writer writes the command power an army paid for its headquarters only while its deployed flag is set, under a token whose save key this reader does not map, and writes nothing for an army still deploying; the value the division designer's Save label sums needs a matched-hour native comparison",
+        "UnitLeaders.deployment_command_power"
+    )
+    unrepresented = .Some(unsaved)
+}
+priv fn compare_leader(row: record.tables.domains.intelligence.UnitLeaderRow, expected: content.save.characters.UnitLeader, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.category" }, row.category, expected.category)
+    compare_optional_text(mut report, { => "$label.name" }, row.inherited_text_a, expected.name)
+    if row.skill_status == 0 { report.difference("$label.skill", "null native skill pointer", expected.skill) } else { report.equal({ => "$label.skill" }, row.skill_level, expected.skill) }
+    report.equal({ => "$label.components" }, row.components(), expected.components)
+    report.scalar(label, "experience", .Some(row.experience), .Some(expected.experience.raw))
+    if row.kind == game.model.leader_career.KIND_ARMY { report.equal({ => "$label.captured" }, row.captured != 0, expected.captured) } else if row.captured != 0 {
+        report.difference("$label.captured", row.captured, "no army leader byte")
+    }
+    let .Some(kept) = report.recorded(row.exile_country, "UnitLeaders.exile_country", { => "$label.government_in_exile_tag" }) else { return }
+    let exile = kept.to_owned()
+    // Nothing for a number that isn't above 0, as everywhere.
+    report.equal({ => "$label.government_in_exile_tag" }, country_of(exile.to_u32(), countries)?, oracle.lent(expected.government_in_exile_tag))
+    if exile < 0 { report.limitation("nonpositive exile-country references are omitted by the game; only the absent-tag predicate is certified", "$label.exile_country") }
+}
+priv fn compare_owner(owner: Option<view Vec<u8>>, character: u64, manager: content.save.characters.Manager, owners: std.BTreeMap<u64, Option<Vec<u8>>>, label: str, mut report: oracle.Report) {
+    if owners.get_view(character) is .Some(rostered) {
+        if rostered.is_some() { report.equal({ => label.clone() }, owner, oracle.lent(rostered)) } else {
+            report.limitation("the leader's character is on several countries' rosters; the roster loaded last sets the owner, and the save does not keep their load order", label.clone())
+        }
+        return
+    }
+    let is_own = owner.is_some() && manager.characters.get_view(character) is .Some(saved) && owner == oracle.lent(saved.country)
+    if is_own {
+        report.limitation("a leader built in this run takes its off-roster character's country, which loading leaves without an owner; the save cannot tell the two apart", label.clone())
+    } else if owner.is_some() {
+        let nobody: Option<view Vec<u8>> = .None
+        report.difference(label, owner, nobody)
+    }
+}
+
+/// Whether the save would have the traits of a commander. `unrepresented` are those of a kind that it leaves out.
+priv fn is_comparable(manager: content.save.characters.Manager, unrepresented: Option<std.BTreeSet<u64>>, leader: u64, mut report: oracle.Report) -> bool {
+    if manager.unit_leaders.contains(leader) { return true }
+    if oracle.there(unrepresented) is .Some(unsaved) { return !unsaved.contains(leader) }
+    report.limitation("unit leader comparison failed and this trait owner has no saved unit role; its native category cannot establish whether the save omits the role, so no extra-role membership is asserted", "leader $leader")
+    false
+}
+fn compare_traits(captured: oracle.Captured, manager: content.save.characters.Manager, tokens: oracle.Tokens, unrepresented: Option<std.BTreeSet<u64>>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.UnitLeaderTraitRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(u64, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    let formatted: Vec<(u64, u32)> = []
+    for row in rows {
+        let key = (row.leader_reference, row.ordinal)
+        if !seen.insert(key) { fail oracle.invalid("duplicate assigned trait position") }
+        if !is_comparable(manager, unrepresented, row.leader_reference, mut report) { continue }
+        let saved = manager.unit_leaders.get_view(row.leader_reference)
+        if !(saved is .Some(own) && row.ordinal.to_u64() < own.traits.len()) {
+            membership(mut report, "assigned trait", key, true)
+            continue
+        }
+        let .Some(leader) = saved else { continue }
+        count += 1
+        let label = "leader trait ${oracle.debugged(key)}.token"
+        let formatter: Result<bool, record.Invalid> = if row.token_id < 0 { .Ok(false) } else { try tokens.is_fixed(row.token_id.to_u32(), .Fixed15Formatter) }
+        match formatter {
+            .Err(refused) => report.limitation(refused.why, label)
+            .Ok(is_formatter) => {
+                if is_formatter { formatted.push(key) } else { compare_trait_word(mut report, { => label.clone() }, tokens, row.token_id, leader.traits[row.ordinal]) }
+            }
+        }
+    }
+    manager.unit_leaders.for_each { id, leader =>
+        for ordinal in 0..leader.traits.len() {
+            let key = (id, ordinal.to_u32())
+            if !seen.contains(key) { membership(mut report, "assigned trait", key, false) }
+        }
+    }
+    report.compared("UnitLeaderTraits", count)
+    report.limitation("trait serializer resolves the native lexer ID; captured definition ordinals and separate definition-string bytes are not serialized", "UnitLeaderTraits")
+    if !formatted.is_empty() { fail oracle.invalid("assigned traits use fixed15 formatter token 0x167, not a directly serialized lexical spelling: ${oracle.debugged(formatted)}") }
+}
+
+/// The two lists of a commander's training: 0 what a trait has gathered, 1 how fast it does.
+priv fn training(leader: content.save.characters.UnitLeader, list: u8) -> [content.save.characters.TraitExperience] from { leader } { if list == 0 { leader.trait_experience } else { leader.trait_factors } }
+fn compare_trait_progress(captured: oracle.Captured, manager: content.save.characters.Manager, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.UnitLeaderTraitExperienceRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(u64, u8, u32)> = std.BTreeSet.new()
+    for row in rows {
+        let key = (row.leader_reference, row.list, row.ordinal)
+        if !seen.insert(key) { fail oracle.invalid("duplicate training position") }
+        let saved = manager.unit_leaders.get_view(row.leader_reference)
+        if !(saved is .Some(own) && row.list <= 1 && row.ordinal.to_u64() < training(own, row.list).len()) {
+            membership(mut report, "leader training", key, true)
+            continue
+        }
+        let .Some(leader) = saved else { continue }
+        let expected: view content.save.characters.TraitExperience = training(leader, row.list)[row.ordinal]
+        let label = "leader training ${oracle.debugged(key)}"
+        compare_trait_word(mut report, { => "$label.token" }, tokens, row.token_id, expected.token)
+        report.scalar(label, "experience", .Some(row.experience), .Some(expected.experience.raw))
+    }
+    manager.unit_leaders.for_each { id, leader =>
+        for list in 0..2u8 {
+            for ordinal in 0..training(leader, list).len() {
+                let key = (id, list, ordinal.to_u32())
+                if !seen.contains(key) { membership(mut report, "leader training", key, false) }
+            }
+        }
+    }
+    report.compared("UnitLeaderTraitExperience", rows.len())
+}
+
+/// What the save calls each operative of an agency, or may still recruit, by handle.
+priv fn saved_codenames(pack: content.save.intel.Pack, report: oracle.Report) -> std.BTreeMap<u64, Option<content.save.units.DivisionName>> fails { record.Invalid } {
+    let names: std.BTreeMap<u64, Option<content.save.units.DivisionName>> = std.BTreeMap.new()
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.agency) is .Some(agency) {
+            add_codenames(mut names, agency.operatives)?
+            if oracle.there(agency.recruitment) is .Some(recruitment) {
+                add_codenames(mut names, recruitment.recruitable)?
+                add_codenames(mut names, recruitment.not_to_spy_master)?
+            }
+        }
+    }
+    names
+}
+priv fn add_codenames(mut names: std.BTreeMap<u64, Option<content.save.units.DivisionName>>, entries: [content.save.intel.OperativeEntry]) fails { record.Invalid } {
+    for entry in entries {
+        let earlier = names.replace(entry.id, entry.codename.clone())
+        if earlier is .Some(name) && name != entry.codename { fail oracle.invalid("conflicting codename for repeated saved operative") }
+    }
+}
+fn compare_codenames(pack: content.save.intel.Pack, operatives: Result<Vec<record.tables.domains.intelligence.CharacterOperativeRow>, record.Invalid>, leaders: Result<Vec<record.tables.domains.intelligence.UnitLeaderRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let saved = saved_codenames(pack, report)?
+    let whole = true
+    if !report.attempt("CharacterOperatives codenames", { mut report => try compare_operative_names(operatives, saved, mut report) }) { whole = false }
+    if !report.attempt("UnitLeaders codenames", { mut report => try compare_leader_names(leaders, saved, mut report) }) { whole = false }
+    report.limitation("the game omits the codename member's group key", "CharacterOperatives.codename.group, UnitLeaders.codename.group")
+    if !whole { fail oracle.invalid("operative codename table comparison failed") }
+}
+priv fn compare_operative_names(read: Result<Vec<record.tables.domains.intelligence.CharacterOperativeRow>, record.Invalid>, saved: std.BTreeMap<u64, Option<content.save.units.DivisionName>>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let compared: u64 = 0
+    for row in rows {
+        let subject = "CharacterOperatives ${row.character}.name"
+        if report.recorded(row.name, "CharacterOperatives.name", { => subject.clone() }) is .Some(name) {
+            report.limitation(
+                if name.is_some() { "the unit-leader writer saves the stored name, while the captured localized string is not serialized by the game" } else { "CharacterOperatives.name is explicitly unavailable" },
+                subject.clone()
+            )
+        }
+        let label = "CharacterOperatives ${row.character} codename"
+        let .Some(kept) = report.recorded(row.codename, "CharacterOperatives.codename", { => label.clone() }) else { continue }
+        let .Some(actual) = oracle.there(kept) else {
+            report.limitation("CharacterOperatives.codename is explicitly unavailable", label)
+            continue
+        }
+        if row.resolved && compare_codename(label, actual, saved.get_view(row.reference), mut report) { compared += 1 }
+    }
+    report.compared("CharacterOperatives codenames", compared)
+}
+priv fn compare_leader_names(read: Result<Vec<record.tables.domains.intelligence.UnitLeaderRow>, record.Invalid>, saved: std.BTreeMap<u64, Option<content.save.units.DivisionName>>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let compared: u64 = 0
+    for row in rows {
+        if row.kind != OPERATIVE { continue }
+        let label = "UnitLeaders ${row.id} codename"
+        let .Some(kept) = report.recorded(row.codename, "UnitLeaders.codename", { => label.clone() }) else { continue }
+        let .Some(actual) = oracle.there(kept) else {
+            report.limitation("UnitLeaders.codename is explicitly unavailable", label)
+            continue
+        }
+        if compare_codename(label, actual, saved.get_view(handle(row.reference_type, row.id)), mut report) { compared += 1 }
+    }
+    report.compared("UnitLeaders codenames", compared)
+}
+/// `found` is the saved operative, and in it the name if it has one. Answers whether the two were compared.
+priv fn compare_codename(label: str, actual: record.tables.base.NameOperands, found: Option<view Option<content.save.units.DivisionName>>, mut report: oracle.Report) -> bool {
+    let .Some(entry) = found else {
+        report.limitation("the operative has no saved agency or recruitment entry; captured-only and unsaved holding vectors cannot certify its codename", label.clone())
+        return false
+    }
+    let .Some(expected) = oracle.there(entry) else {
+        report.difference(label, "present", "absent")
+        return true
+    }
+    report.check({ => "$label type" }, actual.kind, expected.kind)
+    report.check({ => "$label name_order" }, actual.order, expected.order ?? 0)
+    report.check({ => "$label is_name_ordered" }, actual.ordered != 0, expected.ordered ?? true)
+    report.check({ => "$label override_set_programmatically" }, actual.programmatic != 0, expected.programmatic ?? false)
+    if actual.programmatic == 0 || !actual.custom.is_empty() { compare_optional_text(mut report, { => "$label override" }, actual.custom, expected.custom) } else {
+        report.limitation("the game hides a programmatic override for a resolved type-two group; the save retains the stored override regardless, so the omitted displayed bytes cannot certify the stored override", label.clone())
+    }
+    true
+}
