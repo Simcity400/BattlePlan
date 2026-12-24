@@ -6,8 +6,8 @@
 namespace widget.timeline
 
 /// What is worked out of a run once: its name, what a screen reader says, and how much of it is known. `at`: which run of its lane it
-/// is; `gaps`: the recording gaps that are said of it.
-priv struct KnownRun { at: u64, run: Run, gaps: draw.marks.Stamp, label: Option<(draw.text.Line, bool)>, speech: str, shown: widget.family.Shown }
+/// is; `gaps`: the recording gaps that are said of it; `fitted`: how wide its name came out in the room it was last given inside its bar.
+priv struct KnownRun { at: u64, run: Run, gaps: draw.marks.Stamp, fitted: Option<(f32, Option<f32>)> = .None, label: Option<(draw.text.Line, bool)>, speech: str, shown: widget.family.Shown }
 /// One run, or several in a row that are too short to be told apart: from `first` to `last` in the lane, without those between them
 /// that are hidden. `end`: the hour after.
 @derive(Copy, Eq)
@@ -186,8 +186,27 @@ priv fn art_fits(r: RunRow, item: RunItem) -> bool needs { sys.maths.C64 } {
     let lead: f32 = if start == item.start { ends.0 } else { 0.0 }
     (item.end - item.start).to_f64() >= least_hours(s, r.grain) && px >= st.inside_min && px - lead - ends.1 - st.run_label_gap - art_room(st) >= 0.0
 }
+/// Whether nothing but item `k` lies between `from` and `until`.
+priv fn is_clear_of_others(r: RunRow, k: u64, from: f32, until: f32) -> bool {
+    let s = r.scene
+    let items = r.table.items
+    let (first, last) = (s.origin.saturating_add(from.floor().to_i32()), s.origin.saturating_add(until.ceil().to_i32()))
+    let j = k
+    while j > 0 && r.table.covered[j - 1].saturating_add(r.margin) > first {
+        j -= 1
+        let other = item_extent(s, r.grain, items[j])
+        if !(other.1 <= from || other.0 >= until) { return false }
+    }
+    j = k + 1
+    while j < items.len() && items[j].start.saturating_sub(r.margin) < last {
+        let other = item_extent(s, r.grain, items[j])
+        if !(other.1 <= from || other.0 >= until) { return false }
+        j += 1
+    }
+    true
+}
 /// Where the name of an item stands: inside its bar if it fits there, or behind it. `known`: its last run.
-priv fn label_place(r: RunRow, k: u64, has_art: bool, known: KnownRun) -> LabelPlace needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn label_place(r: RunRow, k: u64, has_art: bool, mut known: KnownRun) -> LabelPlace needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let s = r.scene
     let st = s.cx.styles.timeline
     let items = r.table.items
@@ -203,13 +222,15 @@ priv fn label_place(r: RunRow, k: u64, has_art: bool, known: KnownRun) -> LabelP
         let lead: f32 = (if start == item.start { ends.0 } else { 0.0 }) + (if has_art { art_room(st) } else { 0.0 })
         let room = px - lead - ends.1 - st.run_label_gap - st.run_label_gap
         if px >= st.inside_min && room > 0.0 && r.last(item).label is .Some(words) {
-            if s.cx.fit_words(said(words, LABEL).drawn, st.inside_font, room) is .Some(line) {
+            let width: Option<f32> = .None
+            if known.fitted is .Some(held) && held.0 == room { width = held.1 } else {
+                if s.cx.fit_words(said(words, LABEL).drawn, st.inside_font, room) is .Some(line) { width = .Some(line.width) }
+                known.fitted = .Some((room, width))
+            }
+            if width is .Some(wide) {
                 let from = at_hour(s, start) + ((lead + st.run_label_gap).to_f64() * least).to_f32()
-                let until = at_hour(s, start) + ((lead + st.run_label_gap + line.width).to_f64() * most).to_f32()
-                let is_clear = true
-                let near = items_within(items, r.table.covered, s.origin.saturating_add(from.floor().to_i32()), s.origin.saturating_add(until.ceil().to_i32()), r.margin)
-                for j in near.0..near.1 { if j != k { let other = item_extent(s, r.grain, items[j]); if !(other.1 <= from || other.0 >= until) { is_clear = false } } }
-                if is_clear { return .Inside { room, from: start } }
+                let until = at_hour(s, start) + ((lead + st.run_label_gap + wide).to_f64() * most).to_f32()
+                if is_clear_of_others(r, k, from, until) { return .Inside { room, from: start } }
             }
         }
     }
@@ -266,12 +287,12 @@ priv fn moving_box(x0: f32, y: (f32, f32), now: f32, then: f32) -> draw.marks.Tw
 /// Whether a name inside this item leaves its stripes room, so that where they end hangs on how long an hour is.
 priv fn is_striped(r: RunRow, item: RunItem) -> bool { if r.scene.plan.alike.is_empty() { false } else { paint_pattern(dealt_paint(r.scene.plan.series, r.first(item).paint), r.scene.plan.alike) is .Striped } }
 /// What an item that is seen is drawn from now. `known`: its last run.
-priv fn item_of(r: RunRow, k: u64, extent: (f32, f32), known: KnownRun) -> ItemOf needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn item_of(r: RunRow, k: u64, extent: (f32, f32), mut known: KnownRun) -> ItemOf needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let s = r.scene
     let item = r.table.items[k]
     let has_art = art_fits(r, item)
     let is_art_shown = if has_art && r.last(item).icon is .Some(art) { widget.core.unshown(art) is .None } else { true }
-    let place = label_place(r, k, has_art, known)
+    let place = label_place(r, k, has_art, mut known)
     let zoom = if place is .Inside { .. } && is_striped(r, item) { px_per_hour(s.window, s.plan.geo.plot).to_bits() } else { 0 }
     let (seen, told) = told_stretch(r, item, extent)
     ItemOf { item, place, has_art, is_art_shown, from: if has_art { std.num.max(item.start, s.window.start) } else { item.start }, then: if item.is_open { next_end(s, r.runs[item.first]) } else { item.end }, zoom, seen, told }
@@ -508,14 +529,15 @@ priv fn draw_runs(s: Scene, line: LaneLine, move held: LaneRuns, mut spots: Vec<
     let row = RunRow { scene: s, lane: line.lane, line, runs, table, grain, step: inside_step(s), margin: widest_margin(s, grain) }
     let (from, until) = hours_seen(s)
     let (first, last) = items_within(row.table.items, row.table.covered, from, until, row.margin)
-    let (words, items): (Vec<KnownRun>, Vec<MadeItem>) = ([], [])
+    let (words, items): (Vec<KnownRun>, Vec<MadeItem>) = (Vec.with_capacity(last.saturating_sub(first)), Vec.with_capacity(last.saturating_sub(first)))
     for k in first..last {
         let item = row.table.items[k]
         let extent = item_extent(s, grain, item)
         if !is_seen(s, extent) { continue }
         let (begun, are_same) = (words.len(), true)
         for at in item.first..item.last + 1 { if !learn(s, line.lane, at, mut known, mut words) { are_same = false } }
-        let own = item_of(row, k, extent, words[words.len() - 1])
+        let last_word = words.len() - 1
+        let own = item_of(row, k, extent, mut words[last_word])
         while !made.is_empty() && made[made.len() - 1].of.item.first < item.first { let _ = made.try_pop() }
         if are_same && !made.is_empty() && made[made.len() - 1].of == own { if made.try_pop() is .Some(same) { items.push(same); continue } }
         items.push(make_item(row, own, extent, words[begun..]))
