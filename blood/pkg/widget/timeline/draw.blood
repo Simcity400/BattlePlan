@@ -1,0 +1,182 @@
+/// Draws a timeline from its layout.
+///
+/// The stamp of a part is a digest of all that is drawn in it. The runs lie at hours in a slot that follows the window, so a
+/// window that moves leaves their parts as they are.
+namespace widget.timeline
+
+priv fn feed_point(at: draw.marks.Tween<draw.marks.Point>, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((at.from.x, at.from.y, at.to.x, at.to.y), mut d) }
+priv fn feed_box(rect: draw.marks.Tween<draw.marks.Rect>, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((rect.from, rect.to), mut d) }
+priv fn feed_words(line: draw.text.Line, mut d: draw.marks.Digest) {
+    draw.marks.Keyed.feed((line.width, line.glyphs.len(), line.truncated, line.is_number), mut d)
+    for own in line.glyphs { draw.marks.Keyed.feed((own.id.number, own.x, own.y), mut d) }
+    d.u64(line.pills.len())
+}
+priv fn feed_mark(mark: LaneMark, mut d: draw.marks.Digest) {
+    match mark {
+        .Box { rect, radius, ink } => { draw.marks.Keyed.feed((0u8, radius, ink), mut d); feed_box(rect, mut d) }
+        .Outline { rect, radius, ink } => { draw.marks.Keyed.feed((1u8, radius, ink), mut d); feed_box(rect, mut d) }
+        .Missing(rect) => { d.u8(2); feed_box(rect, mut d) }
+        .Stripes { rect, radius } => { draw.marks.Keyed.feed((3u8, radius), mut d); feed_box(rect, mut d) }
+        .Stroke { from, to, width, ink } => { draw.marks.Keyed.feed((4u8, width, ink), mut d); feed_point(from, mut d); feed_point(to, mut d) }
+        .Words { at, line, ink } => { draw.marks.Keyed.feed((5u8, ink), mut d); feed_point(at, mut d); feed_words(line, mut d) }
+        .Picture { rect, art, radius, is_alone } => draw.marks.Keyed.feed((6u8, rect, art.handle.clone(), (radius, is_alone)), mut d)
+        .Plated { rect, art } => draw.marks.Keyed.feed((7u8, rect, art.handle.clone()), mut d)
+        .Ring(rect) => draw.marks.Keyed.feed((8u8, rect), mut d)
+        .Chip(chip) => {
+            draw.marks.Keyed.feed((9u8, chip.rect, chip.date.label.clone()), mut d)
+            for part in chip.date.parts { d.f32(part.x); feed_words(part.line, mut d) }
+        }
+        .Diamond { centre, half, fill, edge, stroke } => { draw.marks.Keyed.feed((10u8, centre.x, centre.y, half), mut d); draw.marks.Keyed.feed((fill, edge, stroke), mut d) }
+        .Own(key) => draw.marks.Keyed.feed((11u8, key), mut d)
+        .Hit { key, rect } => draw.marks.Keyed.feed((12u8, key, rect), mut d)
+        .Say { key, rect, name, spoken, .. } => {
+            draw.marks.Keyed.feed((13u8, key, rect, name.clone()), mut d)
+            if spoken is .Some(own) { d.text(own.0); d.text(own.1) }
+        }
+    }
+}
+/// `look`: the design it is drawn with.
+priv fn marks_stamp(marks: [LaneMark], look: u64) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((look, marks.len()), mut d)
+    for mark in marks { feed_mark(mark, mut d) }
+    d.stamp()
+}
+
+/// Draws marks as a part of their own in the slot that is selected.
+priv fn draw_part(mut out: draw.marks.Out, key: draw.marks.Key, marks: Vec<LaneMark>, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    out.part(key, marks_stamp(marks, cx.look)) { out =>
+        let owner: Option<draw.marks.Key> = .None
+        for n in 0..marks.len() {
+            let at = key.child(("marks", n))
+            match marks[n] {
+                .Own(place) => owner = place
+                .Hit { key: place, rect } => out.hit(place, rect, .Named)
+                .Say { key: name_key, role, rect, name, spoken, parent } => {
+                    let said_value: Option<draw.acts.SpokenValue> = .None
+                    if spoken is .Some(own) { said_value = .Some(draw.acts.SpokenValue { printed: own.0.clone(), spoken: own.1.clone() }) }
+                    let _ = out.say_in(draw.acts.Said { key: name_key, role, bounds: rect, name: name.clone(), value: said_value }, parent)
+                }
+                _ => {
+                    let before = if owner is .Some(own) { out.own(.Some(draw.marks.Owner { key: own, reach: draw.marks.Reach.EXACT })) } else { out.own(.None) }
+                    draw_mark(mut out, at, marks[n], cx)
+                    let _ = out.own(before)
+                }
+            }
+        }
+    }
+}
+priv fn draw_mark(mut out: draw.marks.Out, at: draw.marks.Key, mark: LaneMark, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    match mark {
+        .Box { rect, radius, ink } => out.moving_rect(at, rect, draw.marks.RectStyle.filled(ink).with_radius(radius))
+        .Outline { rect, radius, ink } => out.moving_rect(at, rect, cx.outline(ink, radius))
+        .Missing(rect) => out.moving_hatch(at, rect, cx.missing_hatch(0.0))
+        .Stripes { rect, radius } => out.moving_hatch(at, rect, cx.stripes(radius))
+        .Stroke { from, to, width, ink } => out.moving_line(at, draw.marks.Tween { from: (from.from, to.from), to: (from.to, to.to) }, width, ink)
+        .Words { at: place, line, ink } => out.moving_text(at, place, line, ink)
+        .Picture { rect, art, radius, is_alone } => if is_alone { widget.core.draw_art_alone(mut out, at, rect, art, radius, cx) } else { widget.core.draw_art(mut out, at, rect, art, widget.core.ArtStyle { radius }, cx) }
+        .Plated { rect, art } => widget.core.draw_plated(mut out, at, rect, art, cx)
+        .Ring(rect) => widget.core.draw_focus(mut out, at, rect, cx)
+        .Chip(chip) => chip.draw(mut out, at, .Playhead, cx)
+        .Diamond { centre, half, fill, edge, stroke } => draw_diamond(mut out, at, centre, half, fill, edge, stroke)
+        _ => {}
+    }
+}
+/// A square on its corner, of four triangles that lie over each other a little, so that no seam is seen.
+priv fn draw_diamond(mut out: draw.marks.Out, at: draw.marks.Key, c: draw.marks.Point, r: f32, fill: draw.marks.Rgba, edge: draw.marks.Rgba, stroke: f32) needs { sys.maths.C } {
+    let seam: f32 = 0.5
+    let quarters: [draw.marks.Area; 4] = [
+        draw.marks.Area { x0: c.x - r, x1: c.x + seam, top0: c.y, top1: c.y - r - seam, bottom: c.y + seam }
+        draw.marks.Area { x0: c.x - r, x1: c.x + seam, top0: c.y, top1: c.y + r + seam, bottom: c.y - seam }
+        draw.marks.Area { x0: c.x - seam, x1: c.x + r, top0: c.y - r - seam, top1: c.y, bottom: c.y + seam }
+        draw.marks.Area { x0: c.x - seam, x1: c.x + r, top0: c.y + r + seam, top1: c.y, bottom: c.y - seam }
+    ]
+    for n in 0..4u64 { out.area(at.child(("fill", n)), quarters[n], .Solid(fill), false) }
+    let e = (r - stroke * HALF_DIAGONAL).max(0.0)
+    let corners: [draw.marks.Point; 4] = [draw.marks.Point { x: c.x - e, y: c.y }, draw.marks.Point { x: c.x, y: c.y - e }, draw.marks.Point { x: c.x + e, y: c.y }, draw.marks.Point { x: c.x, y: c.y + e }]
+    for n in 0..4u64 { out.line(at.child(("edge", n)), corners[n], corners[(n + 1) % 4], stroke, edge) }
+}
+
+priv fn named_key(what: str, lane: str) -> draw.marks.Key { draw.marks.Key.of(("timeline", what.clone(), lane.clone())) }
+priv fn chrome_key(what: str) -> draw.marks.Key { draw.marks.Key.of(("timeline", what.clone())) }
+priv fn lanes_axis() -> draw.marks.Key { draw.marks.Key.of(("timeline", "lanes y")) }
+
+/// Draws the timeline. How long it is right follows from its hour alone, which the page gives with `TimelineGiven`.
+pub fn draw_timeline(given: TimelineGiven, l: TimelineLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
+        moves.show_hour(mut out, l.hour)
+        if l.plan.lines.is_empty() { widget.core.draw_nothing(mut out, mut moves.pulses, .Some(value.body.Empty { label: given.now.spec.empty.clone() }), false, widget.core.StateLook {}, l.body, cx) } else { draw_lanes(given, l, mut out, mut moves, mut rails, cx) }
+    }
+    widget.core.Due {}
+}
+priv fn hours_from(l: TimelineLayout, span: Span) -> (f32, f32) { ((span.start.to_i64() - l.origin.to_i64()).to_f32(), (span.end.to_i64() - l.origin.to_i64()).to_f32()) }
+priv fn draw_lanes(given: TimelineGiven, l: TimelineLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let t = given.now
+    let geo = l.plan.geo
+    let st = cx.styles.timeline
+    let body = l.body
+    let bottom = geo.rows_top + l.seen
+    let window = widget.core.TimeWindow { px: geo.plot, data: draw.marks.Tween { from: hours_from(l, l.window), to: hours_from(l, l.next_window ?? l.window) }, origin: 0.0 }
+    moves.set_domain(out, widget.core.Domain { key: lanes_axis(), target: (0.0, 1.0), data: draw.marks.Tween { from: (0.0, 1.0), to: (0.0, 1.0) } })
+    let _ = out.say_in(draw.acts.Said { key: list_key(), role: .List, bounds: draw.marks.Rect.of(body.x0, geo.rows_top, body.x1, bottom), hour: .Clock }, widget.core.region_key())
+    if geo.legend is .Some(rect) {
+        widget.core.back_to_body(mut out)
+        let key = chrome_key("legend")
+        let d = draw.marks.Digest.new()
+        draw.marks.Keyed.feed((cx.look, rect), mut d)
+        widget.family.feed_entries(l.plan.entries, mut d)
+        out.part(key, d.stamp()) { out => widget.core.draw_legend(mut out, key.child("marks"), rect, l.plan.entries, .None, geo.placed, cx) }
+        widget.family.say_entries(mut out, key.child("entry"), l.plan.entries, l.legend_places, { id => legend_key(id) })
+    }
+    let axis_clip = out.clip(draw.marks.Rect.of(geo.plot.0, geo.top, geo.plot.1, geo.axis.y1))
+    out.set_clip(axis_clip)
+    let _ = moves.project(mut out, widget.core.Projection { key: chrome_key("window"), x: .Some(window) })
+    draw_part(mut out, chrome_key("axis"), l.axis, cx)
+    let lanes_clip = out.clip(draw.marks.Rect.of(body.x0, geo.rows_top, body.x1, bottom))
+    let plot_clip = out.clip(draw.marks.Rect.of(geo.plot.0, geo.rows_top, geo.plot.1, bottom))
+    for own in l.placed { draw_lane(t, l, own, window, lanes_clip, plot_clip, mut out, mut moves, cx) }
+    out.set_clip(plot_clip)
+    widget.core.back_to_body(mut out)
+    draw_part(mut out, chrome_key("focus"), l.focus, cx)
+    out.set_clip(axis_clip)
+    let _ = out.select_slot(chrome_key("window"))
+    draw_part(mut out, chrome_key("gaps"), l.gaps, cx)
+    let half = st.playhead_width
+    let head_clip = out.clip(draw.marks.Rect.of(geo.plot.0 - half, geo.top, geo.plot.1 + half, geo.axis.y1))
+    out.set_clip(head_clip)
+    let now = (l.hour.saturating_add(1).to_i64() - l.origin.to_i64()).to_f32()
+    let then = if l.next_hour is .Some(hour) { (hour.saturating_add(1).to_i64() - l.origin.to_i64()).to_f32() } else { now }
+    let _ = moves.project(mut out, widget.core.Projection { key: chrome_key("playhead"), x: .Some(window), point: .Some(draw.marks.Tween { from: draw.marks.Point { x: now, y: 0.0 }, to: draw.marks.Point { x: then, y: 0.0 } }) })
+    draw_part(mut out, chrome_key("playhead group"), l.playhead, cx)
+    out.set_clip(draw.marks.ClipId.SHEET)
+    widget.core.back_to_body(mut out)
+    rails.beside(mut out, chrome_key("rail"), body.with_y(geo.rows_top, geo.rows_top + geo.viewport), l.scroll, widget.core.Track.of(l.plan.tops, l.plan.extent, geo.viewport), cx)
+}
+priv fn draw_lane(t: Timeline, l: TimelineLayout, own: LanePlace, window: widget.core.TimeWindow, lanes_clip: draw.marks.ClipId, plot_clip: draw.marks.ClipId, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let geo = l.plan.geo
+    let lane = t.lanes[own.lane].key.text
+    out.set_clip(lanes_clip)
+    let _ = moves.carry(mut out, widget.core.Moving { key: named_key("head", lane), y: own.top, offset: geo.rows_top - l.scroll })
+    if own.is_lit { widget.core.draw_hover_band(mut out, named_key("lit", lane), named_key("head", lane), own.band, cx.styles.timeline.hover_band, cx) }
+    draw_part(mut out, named_key("head group", lane), own.head.marks, cx)
+    if t.lanes[own.lane].kind is .Heading { return }
+    out.set_clip(plot_clip)
+    let y = geo.rows_top + own.top - l.scroll + own.offset
+    let rows: Option<(draw.marks.Key, (f32, f32))> = .Some((lanes_axis(), (y, y + 1.0)))
+    let _ = moves.project(mut out, widget.core.Projection { key: named_key("plot", lane), x: .Some(window), y: rows })
+    draw_part(mut out, named_key("runs group", lane), own.runs.runs, cx)
+    draw_part(mut out, named_key("live group", lane), own.runs.live, cx)
+    if own.runs.edge is .Some(at) {
+        let _ = moves.project(mut out, widget.core.Projection { key: named_key("edge", lane), x: .Some(window), y: rows, point: .Some(draw.marks.Tween { from: draw.marks.Point { x: at.from, y: 0.0 }, to: draw.marks.Point { x: at.to, y: 0.0 } }) })
+        draw_part(mut out, named_key("edge group", lane), own.runs.edges, cx)
+    }
+    for art in own.runs.arts {
+        let _ = moves.project(mut out, widget.core.Projection { key: art.key, x: .Some(window), y: rows, point: .Some(draw.marks.still(draw.marks.Point { x: art.at, y: 0.0 })) })
+        let marks: Vec<LaneMark> = [.Picture { rect: art.rect, art: art.art.clone(), radius: cx.styles.timeline.icon_radius, is_alone: false }]
+        draw_part(mut out, art.key.child("group"), marks, cx)
+    }
+    for point in own.runs.points {
+        let _ = moves.project(mut out, widget.core.Projection { key: point.key, x: .Some(window), y: rows, point: .Some(draw.marks.still(draw.marks.Point { x: point.at, y: 0.0 })) })
+        draw_part(mut out, point.key.child("group"), point.marks, cx)
+    }
+}

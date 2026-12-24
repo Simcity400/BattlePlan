@@ -1,0 +1,307 @@
+/// What stands beside the runs of a lane: its pictures, its name and that of its pair, its second line and its outcome.
+namespace widget.timeline
+
+/// Something that is drawn. Places are in the slot of the lane, or of its plot, where a pixel upwards is a pixel and one to the
+/// right an hour. `Own`: what follows belongs to this place. `Hit`: a place without a mark.
+priv enum LaneMark {
+    Box { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
+    Outline { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
+    Missing(draw.marks.Tween<draw.marks.Rect>)
+    Stripes { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32 }
+    Stroke { from: draw.marks.Tween<draw.marks.Point>, to: draw.marks.Tween<draw.marks.Point>, width: f32, ink: draw.marks.Rgba }
+    Words { at: draw.marks.Tween<draw.marks.Point>, line: draw.text.Line, ink: draw.marks.Rgba }
+    Picture { rect: draw.marks.Rect, art: value.Art, radius: f32, is_alone: bool }
+    Plated { rect: draw.marks.Rect, art: value.Art }
+    Ring(draw.marks.Rect)
+    Chip(widget.core.DateChip)
+    Diamond { centre: draw.marks.Point, half: f32, fill: draw.marks.Rgba, edge: draw.marks.Rgba, stroke: f32 }
+    Own(Option<draw.marks.Key>)
+    Hit { key: draw.marks.Key, rect: draw.marks.Rect }
+    Say { key: draw.marks.Key, role: draw.acts.Role, rect: draw.marks.Rect, name: str, spoken: Option<(str, str)>, parent: draw.marks.Key }
+}
+priv fn list_key() -> draw.marks.Key { draw.marks.Key.of(("timeline", "list")) }
+priv fn lane_node(lane: Lane) -> draw.marks.Key { draw.marks.Key.of(("timeline", "lane node", lane.key.text.clone())) }
+
+/// All that the lanes of one build are drawn from. `has_next`: `given.next` goes on from `given.now`.
+@derive(Copy)
+priv struct Scene { given: view TimelineGiven, state: view TimelineState, list: view widget.core.ListState, plan: view Plan, has_next: bool, window: Span, next_window: Option<Span>, grain: Option<Grain>, origin: i32, cx: widget.core.Cx }
+/// Where an hour lies in the slot of the plot.
+priv fn at_hour(s: Scene, hour: i32) -> f32 { (hour.to_i64() - s.origin.to_i64()).to_f32() }
+/// The place under the pointer, and the one the keyboard has reached.
+priv fn hovered_place(s: Scene) -> Option<TimelinePlace> { if s.list.hover is .Some(key) { find_place(s.given.now, s.plan, key) } else { .None } }
+priv fn focused_place(s: Scene) -> Option<TimelinePlace> { if s.list.keyboard && s.list.focus is .Some(key) { find_place(s.given.now, s.plan, key) } else { .None } }
+
+/// The marks of a head as they come together. `whole`: of each fact, whether all its words are drawn.
+priv struct HeadPen { marks: Vec<LaneMark> = [], shows: Vec<widget.family.Drawn> = [], whole: Vec<(str, bool)> = [], is_whole: bool = true }
+priv fn HeadPen.words(mut pen: HeadPen, x: f32, y: f32, move line: draw.text.Line, ink: draw.marks.Rgba) {
+    if line.truncated { pen.is_whole = false }
+    pen.marks.push(.Words { at: draw.marks.still(draw.marks.Point { x: x.round(), y }), line, ink })
+}
+priv fn HeadPen.show(mut pen: HeadPen, lane: Lane, fact: str, shown: widget.family.Shown) {
+    pen.shows.push(widget.family.Drawn { subject: lane.key.text.clone(), fact: fact.clone(), shown })
+    pen.whole.push((fact.clone(), pen.is_whole && shown is .Exact))
+    pen.is_whole = true
+}
+priv fn HeadPen.box(mut pen: HeadPen, rect: draw.marks.Rect, radius: f32, ink: draw.marks.Rgba) { pen.marks.push(.Box { rect: draw.marks.still(rect), radius, ink }) }
+priv fn faded(ink: draw.marks.Rgba, by: f32) -> draw.marks.Rgba { draw.marks.Rgba.of(ink.r(), ink.g(), ink.b(), (ink.a().to_f32() * by).round().to_u8()) }
+/// `lines` in the middle of rows as high as `row`, the first around `middle`.
+priv fn HeadPen.stack(mut pen: HeadPen, x: f32, middle: f32, row: f32, move lines: Vec<draw.text.Line>, ink: draw.marks.Rgba, bar: f32) {
+    for i in 0..lines.len() {
+        let own = middle + row * i.to_f32()
+        pen.words(x, widget.core.baseline(own - bar, bar + bar, lines[i]), lines[i].clone(), ink)
+    }
+}
+
+/// Words that stand in a room. `flag`: they name a flag beside them, which may stand alone.
+@derive(Copy)
+priv struct WordRoom { x: f32, width: f32, middle: f32, font: draw.style.TypeRole, ink: draw.marks.Rgba, flag: bool, set: widget.core.FlagSet }
+/// Draws words as far as they fit, by whole parts between dots first. Answers where they end and what is shown.
+priv fn HeadPen.fit(mut pen: HeadPen, room: WordRoom, words: value.Value<value.Text>, about: str, cx: widget.core.Cx) -> (f32, widget.family.Shown) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.timeline
+    let text = said(words, about)
+    let shown = widget.family.Shown.of(text.look)
+    let bar = st.bar_height
+    if text.look.is_missing() {
+        let line = cx.shape(text.drawn, cx.styles.missing.not_applicable_font, .Some(room.width.max(0.0)))
+        let end = room.x + line.width
+        pen.words(room.x, widget.core.baseline(room.middle - bar, bar + bar, line), line, cx.ink(st.sub_ink))
+        return (end, shown)
+    }
+    let drawn = text.drawn.clone()
+    while cx.width(drawn, room.font) > room.width {
+        let .Ok(at) = try drawn.rfind(" · ") else { drawn = text.drawn.clone(); break }
+        drawn = "${drawn[..at]}"
+    }
+    let .Some(line) = cx.fit_beside(drawn, room.font, room.width.max(0.0), room.flag, room.set) else { return (room.x, shown) }
+    let end = room.x + line.width
+    pen.words(room.x, widget.core.baseline(room.middle - bar, bar + bar, line), line, room.ink)
+    (end, shown)
+}
+/// A picture, if there is room for it. Answers its place among the marks, and moves `x` behind it.
+priv fn HeadPen.picture(mut pen: HeadPen, mut x: f32, right: f32, size: (f32, f32), middle: f32, art: value.Art, radius: f32, lane: Lane, fact: str, gap: f32) -> Option<u64> needs { draw.icons.Atlas } {
+    if x + size.0 > right { return .None }
+    let rect = draw.marks.Rect.from_size(x, (middle - size.1 * 0.5).round(), size.0, size.1)
+    pen.marks.push(.Picture { rect, art: art.clone(), radius, is_alone: false })
+    let at = pen.marks.len() - 1
+    if widget.core.unshown(art) is .Some(_) { pen.show(lane, fact, .Missing) }
+    x += size.0 + gap
+    .Some(at)
+}
+/// Where a picture that has been drawn stands instead, or that its name is not beside it.
+priv fn HeadPen.move_picture(mut pen: HeadPen, at: Option<u64>, middle: Option<f32>, is_alone: bool, st: draw.style.TimelineStyle) {
+    let .Some(i) = at else { return }
+    if pen.marks[i] is .Picture { rect, art, radius, is_alone: was } {
+        let own = if middle is .Some(y) { draw.marks.Rect.from_size(rect.x0, (y - st.flag_h * 0.5).round(), st.flag_w, st.flag_h) } else { rect }
+        pen.marks[i] = .Picture { rect: own, art: art.clone(), radius, is_alone: was || is_alone }
+    }
+}
+
+/// `marks` with what they show, and whether the title and the second line are drawn whole. `printed`: the second line.
+priv struct LaneHead { marks: Vec<LaneMark>, shows: Vec<widget.family.Drawn>, title: str, printed: str, is_titled: bool, is_sub_whole: bool }
+/// Rust writes facts in the order in which it draws; a card asks whether one is there whole.
+priv fn is_fact_whole(facts: [(str, bool)], fact: str) -> bool { for own in facts { if own.0 == fact && own.1 { return true } }; false }
+
+/// The right end of a lane.
+priv fn lane_end(geo: Geometry) -> f32 { if geo.outcome is .Some(own) { geo.plot.1.max(own.1) } else { geo.plot.1 } }
+/// The box of a lane in its slot. `height`: of its names, which with runs below them is not all of it.
+priv fn lane_band(s: Scene, lane: u64, height: f32) -> draw.marks.Rect {
+    let geo = s.plan.geo
+    draw.marks.Rect.of(geo.label.0, 0.0, lane_end(geo), height + (if geo.is_stacked && !spans_plot(s.given.now, lane) { s.cx.styles.timeline.heading_height } else { 0.0 }))
+}
+/// `line`: with the height of the names alone.
+priv fn draw_head(s: Scene, line: LaneLine) -> LaneHead needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let t = s.given.now
+    let cx = s.cx
+    let geo = s.plan.geo
+    let st = cx.styles.timeline
+    let lane = t.lanes[line.lane]
+    let (h, middle) = (line.height, line.height * 0.5)
+    let is_group = lane.kind is .Group
+    let is_wide = spans_plot(t, line.lane)
+    let is_stacked = geo.is_stacked && !is_wide
+    let right = if !is_wide { geo.label.1 } else if geo.outcome is .Some(own) { own.0 - st.outcome_gap } else { lane_end(geo) }
+    let band = lane_band(s, line.lane, h)
+    let is_hovered = false
+    if hovered_place(s) is .Some(place) { is_hovered = t.lane_of(place) == .Some(line.lane) }
+    let is_focused = focused_place(s) == .Some(.Lane(line.lane))
+    let pen = HeadPen {}
+    if is_group { pen.box(band, st.icon_radius, faded(cx.ink(st.group_divider), st.lighter_opacity)) }
+    let cue_room = cue_width(lane, s.given.around, cx)
+    let is_lit = is_hovered || is_focused
+    if is_lit && cue_room > 0.0 {
+        let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+        pen.words(right - cue.width, widget.core.baseline(0.0, h, cue), cue, cx.ink(cx.styles.legend.hidden_ink))
+    }
+    if is_lit || is_group { right -= cue_room }
+    if is_group && line.top > 0.0 { pen.box(draw.marks.Rect.of(geo.label.0, 0.0, lane_end(geo), cx.hairline()), 0.0, cx.ink(st.group_divider)) }
+    if is_focused { pen.marks.push(.Ring(band)) }
+    let x = geo.label.0 + lane_indent(line, lane, cx)
+    let toggle: Option<draw.marks.Rect> = .None
+    if line.open is .Some(is_open) {
+        push_chevron(mut pen, (x + st.chevron_width * 0.5).round(), middle.round(), is_open, cx)
+        x += st.chevron_width + st.chevron_gap
+        toggle = .Some(draw.marks.Rect.of(geo.label.0, 0.0, x, h))
+    }
+    let media_x = x
+    let flag_at: Option<u64> = .None
+    if lane.flag is .Some(art) { flag_at = pen.picture(mut x, right, (st.flag_w, st.flag_h), middle, art, cx.flag_radius(), lane, "art", st.media_gap) } else if lane.icon is .Some(art) {
+        let at = pen.picture(mut x, right, (st.icon_size, st.icon_size), middle, art, if t.spec.plated { 0.0 } else { st.icon_radius }, lane, "art", st.media_gap)
+        if t.spec.plated && at is .Some(i) { pen.marks[i] = .Plated { rect: draw.marks.Rect.from_size(media_x, (middle - st.icon_size * 0.5).round(), st.icon_size, st.icon_size), art: art.clone() } }
+    } else if lane.swatch is .Some(_) {
+        pen.box(draw.marks.Rect.from_size(x, (middle - st.swatch_size * 0.5).round(), st.swatch_size, st.swatch_size), st.swatch_radius, run_ink(dealt_paint(s.plan.series, lane.swatch), cx))
+        x += st.swatch_size + st.media_gap
+    }
+
+    // How many lines the name and what stands below it take.
+    let sub = lane.sub.clone()
+    if geo.outcome is .Some(_) && lane.outcome is .Some(own) { if sub == .Some(own.clone()) { sub = .None } }
+    let is_heading = lane.kind is .Heading
+    let has_two = !is_heading && !line.is_inline && sub is .Some(_) && h > st.lane_height_compact
+    let (font, ink): (draw.style.TypeRole, draw.marks.Rgba) = match lane.kind { .Heading => (st.heading_font, cx.ink(st.heading_ink)), .Group => (.BodyStrong, cx.ink(st.name_ink)), .Lane => (st.name_font, cx.ink(st.name_ink)) }
+    let detail: Option<str> = .None
+    if has_two && sub is .Some(words) { let own = said(words, DETAIL); if !own.look.is_missing() { detail = .Some(own.drawn) } }
+    let is_tight = false
+    if is_group && lane.flag is .Some(_) && detail is .Some(words) { is_tight = cx.width(words, st.sub_font) > right - x }
+    let sub_start = if is_tight { media_x } else { x }
+    let sub_x = sub_start + (if lane.sub_icon is .Some(_) && sub_start + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 })
+    let (name_row, sub_row) = (cx.letters(font).line_height, cx.letters(st.sub_font).line_height)
+    let room = (right - x).max(0.0)
+    let wrapped: Vec<draw.text.Line> = []
+    if is_group && has_two && !geo.is_compact && lane.pair is .None && lane.name.measured() is .Some(text) { if cx.width("${text.text()}", font) > room { wrapped = cx.wrap("${text.text()}", font, room) } }
+    let title_height = name_row * std.num.max(wrapped.len(), 1).to_f32()
+    let sub_lines: Vec<draw.text.Line> = []
+    if detail is .Some(words) { sub_lines = cx.wrap_within(words, st.sub_font, (right - sub_x).max(0.0), ((h - title_height) / sub_row).floor().max(0.0).to_u64()) }
+    let has_flag = is_flag(lane.flag)
+    let is_member = line.depth > 0 && lane.pair is .None && cx.names && has_flag
+    let set: widget.core.FlagSet = if is_member { .Named } else if geo.alone.contains(line.lane) { .Bare } else { geo.names.0 }
+    let is_unnamed = !is_group && has_flag && set is .Bare
+    if is_unnamed { name_row = 0.0 }
+    let (name_middle, sub_middle) = (middle, middle)
+    if !wrapped.is_empty() || sub_lines.len() > 1 {
+        let title: f32 = if is_unnamed { 0.0 } else { title_height }
+        let top = draw.marks.midpoint(h, -(title + sub_row * std.num.max(sub_lines.len(), 1).to_f32()))
+        name_middle = top + name_row * 0.5
+        sub_middle = top + title + sub_row * 0.5
+    } else if has_two && !is_unnamed {
+        name_middle = middle - st.name_rise
+        sub_middle = middle + st.sub_drop
+    }
+    if is_tight || !wrapped.is_empty() { pen.move_picture(flag_at, .Some(name_middle), false, st) }
+
+    let name_room = room
+    if lane.pair is .Some(words) {
+        let own = said(words, NAME)
+        name_room = if own.look is .Figure { pair_rooms(room, cx.width(said(lane.name, NAME).drawn, font), pair_fixed(lane, cx), cx.width(own.drawn, font)).0 } else { room * 0.5 }
+    }
+    let (end, shown): (f32, widget.family.Shown) = (right, .Exact)
+    let bar = st.bar_height
+    if !wrapped.is_empty() {
+        pen.stack(x, name_middle, name_row, wrapped, ink, bar)
+        shown = widget.family.Shown.of(said(lane.name, NAME).look)
+    } else if is_member && lane.name.measured() is .Some(text) {
+        let own = widget.family.clip_label("${text.text()}", font, name_room, cx)
+        end = x + own.width
+        pen.words(x, widget.core.baseline(name_middle - bar, bar + bar, own), own, ink)
+        shown = widget.family.Shown.of(said(lane.name, NAME).look)
+    } else {
+        let own = pen.fit(WordRoom { x, width: name_room, middle: name_middle, font, ink, flag: !is_group && has_flag, set }, lane.name, NAME, cx)
+        end = own.0
+        shown = own.1
+    }
+    pen.show(lane, "name", shown)
+    if end <= x { pen.move_picture(flag_at, .None, true, st) }
+    if lane.pair is .Some(words) { end = push_pair(mut pen, s, lane, words, end, right, name_middle, middle, font, ink) }
+    if is_stacked && !has_two && lane.kind is .Lane && lane.flag is .None && lane.icon is .None { push_caption(mut pen, s, line.lane, end + st.media_gap, right, middle) }
+    if sub is .Some(words) && (line.is_inline || has_two) {
+        let own_middle = if line.is_inline { name_middle } else { sub_middle }
+        let own_x = if line.is_inline { end + st.media_gap } else { sub_start }
+        if lane.sub_icon is .Some(art) { let _ = pen.picture(mut own_x, right, (st.sub_icon_size, st.sub_icon_size), own_middle, art, 0.0, lane, "sub art", st.pair_gap) }
+        if line.is_inline || sub_lines.is_empty() {
+            let own = pen.fit(WordRoom { x: own_x, width: (right - own_x).max(0.0), middle: own_middle, font: st.sub_font, ink: cx.ink(st.sub_ink), flag: false, set: .Named }, words, DETAIL, cx)
+            pen.show(lane, "sub", own.1)
+        } else {
+            pen.stack(own_x, own_middle, sub_row, sub_lines, cx.ink(st.sub_ink), bar)
+            pen.show(lane, "sub", widget.family.Shown.of(said(words, DETAIL).look))
+        }
+    }
+    if geo.outcome is .Some(place) && lane.outcome is .Some(words) { push_outcome(mut pen, lane, words, place, h, cx) }
+
+    let (title, speech) = (lane_title(lane), lane_speech(lane, line.open))
+    let printed: str = if lane.sub is .Some(words) { said(words, DETAIL).drawn } else { "" }
+    if is_heading { pen.marks.push(.Say { key: lane_node(lane), role: .Label, rect: band, name: speech, spoken: .None, parent: list_key() }) } else {
+        pen.marks.push(.Hit { key: t.key(.Lane(line.lane)), rect: band })
+        if toggle is .Some(rect) { pen.marks.push(.Hit { key: t.key(.Toggle(line.lane)), rect }) }
+        pen.marks.push(.Say { key: lane_node(lane), role: .ListItem, rect: band, name: title.clone(), spoken: .Some((printed.clone(), "$speech, ${line.place} of ${s.plan.places}")), parent: list_key() })
+    }
+    let (has_name, is_titled) = (is_fact_whole(pen.whole, "name"), true)
+    for own in pen.whole { if own.0 == "pair" && !own.1 { is_titled = false } }
+    LaneHead { is_titled: is_titled && has_name, is_sub_whole: is_fact_whole(pen.whole, "sub"), marks: std.mem.replace(mut pen.marks, []), shows: std.mem.replace(mut pen.shows, []), title, printed }
+}
+priv fn push_chevron(mut pen: HeadPen, x: f32, y: f32, is_open: bool, cx: widget.core.Cx) {
+    let st = cx.styles.timeline
+    let (s, half, ink) = (st.chevron_size, st.chevron_size * 0.5, cx.ink(st.chevron_mark))
+    let (a, b, tip) = if is_open { (draw.marks.Point { x: x - s, y: y - half }, draw.marks.Point { x: x + s, y: y - half }, draw.marks.Point { x, y: y + half }) } else { (draw.marks.Point { x: x - half, y: y - s }, draw.marks.Point { x: x - half, y: y + s }, draw.marks.Point { x: x + half, y }) }
+    for from in [a, b] { pen.marks.push(.Stroke { from: draw.marks.still(from), to: draw.marks.still(tip), width: st.chevron_stroke, ink }) }
+}
+/// The dash and the pair behind a name. Answers where they end.
+priv fn push_pair(mut pen: HeadPen, s: Scene, lane: Lane, words: value.Value<value.Text>, from: f32, right: f32, middle: f32, lane_middle: f32, font: draw.style.TypeRole, ink: draw.marks.Rgba) -> f32 needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let cx = s.cx
+    let st = cx.styles.timeline
+    let dash = cx.shape("–", st.sub_font, .None)
+    let x = from + st.pair_gap
+    if !(x + dash.width < right) { return from }
+    let start = x + dash.width + st.pair_gap
+    pen.words(x, widget.core.baseline(middle - st.bar_height, st.bar_height + st.bar_height, dash), dash, cx.ink(st.sub_ink))
+    let at: Option<u64> = .None
+    if lane.pair_flag is .Some(art) {
+        at = pen.picture(mut start, right, (st.flag_w, st.flag_h), lane_middle, art, cx.flag_radius(), lane, "pair art", st.media_gap)
+        pen.move_picture(at, .Some(middle), false, st)
+    }
+    let own = pen.fit(WordRoom { x: start, width: (right - start).max(0.0), middle, font, ink, flag: is_flag(lane.pair_flag), set: s.plan.geo.names.1 }, words, NAME, cx)
+    pen.show(lane, "pair", own.1)
+    if own.0 <= start { pen.move_picture(at, .None, true, st) }
+    own.0
+}
+/// Above its runs a lane names the last of them that is seen, or the one that is pointed at.
+priv fn push_caption(mut pen: HeadPen, s: Scene, lane: u64, x: f32, right: f32, middle: f32) needs { draw.text.Measure, value.missing.Met } {
+    let t = s.given.now
+    let cx = s.cx
+    let st = cx.styles.timeline
+    let selected: Option<u64> = .None
+    for place in [focused_place(s), hovered_place(s)] { if place is .Some(.Run(run)) { if lane_of_run(t, run) == lane { selected = .Some(run) } } }
+    let current: Option<u64> = .None
+    for i in t.lane_runs[lane] {
+        let run = t.runs[i]
+        let is_past = if run.end is .Some(end) { end < s.window.start } else { false }
+        if !(run.start < s.window.end) || is_past || is_hidden_paint(t, run.paint) || run.label is .None || selected != .Some(i) && run.tone == .Some(.Outline) { continue }
+        // Of two that began in the same hour the later one counts.
+        if current is .Some(held) { if selected == .Some(held) || selected != .Some(i) && t.runs[held].start > run.start { continue } }
+        current = .Some(i)
+    }
+    let .Some(own) = current else { return }
+    let run = t.runs[own]
+    let .Some(label) = run.label else { return }
+    if label == t.lanes[lane].name { return }
+    let date = cx.shape(value.date.format_day(run.start), st.sub_font, .None)
+    let end = right
+    if run.since is .Seen && date.width + st.media_gap + cx.width(said(label, NAME).drawn, st.sub_font) <= right - x {
+        end -= date.width
+        pen.words(end, widget.core.baseline(middle - st.bar_height, st.bar_height + st.bar_height, date), date, cx.ink(st.sub_ink))
+        end -= st.media_gap
+    }
+    if end > x { let _ = pen.fit(WordRoom { x, width: end - x, middle, font: st.sub_font, ink: cx.ink(st.sub_ink), flag: false, set: .Named }, label, NAME, cx) }
+}
+priv fn push_outcome(mut pen: HeadPen, lane: Lane, words: value.Value<value.Text>, place: (f32, f32), h: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.timeline
+    let own = said(words, OUTCOME)
+    let row = cx.letters(st.outcome_font).line_height
+    let lines: Vec<draw.text.Line> = if own.look.is_missing() { [] } else { cx.wrap_within(own.drawn, st.outcome_font, place.1 - place.0, (h / row).floor().max(0.0).to_u64()) }
+    if lines.is_empty() {
+        let end = pen.fit(WordRoom { x: place.0, width: place.1 - place.0, middle: h * 0.5, font: st.outcome_font, ink: cx.ink(st.outcome_ink), flag: false, set: .Named }, words, OUTCOME, cx)
+        pen.show(lane, "outcome", end.1)
+        return
+    }
+    let first = h * 0.5 - row * (lines.len() - 1).to_f32() * 0.5
+    pen.stack(place.0, first, row, lines, cx.ink(st.outcome_ink), st.bar_height)
+    pen.show(lane, "outcome", widget.family.Shown.of(own.look))
+}

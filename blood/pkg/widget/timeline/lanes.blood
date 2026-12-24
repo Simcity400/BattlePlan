@@ -1,0 +1,391 @@
+/// Where the lanes lie: which are open, how high each is, and how the width is shared out between names, plot and outcomes.
+/// Nothing here depends on the hours that are shown.
+namespace widget.timeline
+
+/// A lane that is not closed away. `place`: which one it is of all that are no headings.
+@derive(Copy, Eq)
+pub struct LaneLine { pub lane: u64, pub top: f32, pub height: f32, depth: u32, pub open: Option<bool>, pub is_heading: bool, is_inline: bool, place: u32 }
+/// `is_stacked`: names stand above their runs and not beside them. `names`: whether flags have their names beside them, those of
+/// lanes and those of pairs; `alone`: lanes whose name has no room all the same. `is_inline`: groups have their second line
+/// behind the name.
+@derive(Eq)
+pub struct Geometry { is_compact: bool, is_stacked: bool, pub label: (f32, f32), pub plot: (f32, f32), pub outcome: Option<(f32, f32)>, pub legend: Option<draw.marks.Rect>, placed: widget.core.LegendAt, pub top: f32, pub axis: draw.marks.Rect, pub rows_top: f32, pub viewport: f32, names: (widget.core.FlagSet, widget.core.FlagSet), alone: Vec<u64>, is_inline: bool }
+/// Everything of a layout that stays while the hours or the list only move. `of`: what it was made from.
+priv struct Plan {
+    of: draw.marks.Stamp
+    is_every: bool
+    lines: Vec<LaneLine>
+    /// Where each begins.
+    tops: Vec<f32>
+    /// Which line each lane has.
+    line_of: Vec<Option<u64>>
+    places: u32
+    extent: f32
+    geo: Geometry
+    natural: widget.core.Natural
+    entries: Vec<widget.core.LegendEntry>
+    series: widget.core.Dealt<u8>
+    /// Recorded colours that cannot be told from another one.
+    alike: Vec<widget.core.Paint>
+}
+
+// Colours.
+
+priv fn paint_number(paint: widget.core.Paint) -> u64 { match paint { .Series(n) => n.to_u64(), .Recorded(c) => 0x1_0000_0000 + c.bits.to_u64(), .Role(role) => 0x2_0000_0000 + role.at() } }
+priv fn deal_series(t: Timeline, tokens: draw.style.Tokens) -> widget.core.Dealt<u8> needs { sys.maths.C64 } {
+    let seen: Set<u64> = Set.new()
+    let wanted: Vec<(u8, widget.core.Paint)> = []
+    let all: Vec<widget.core.Paint> = []
+    for word in t.spec.legend { if word.paint is .Some(paint) { all.push(paint) } }
+    for run in t.runs { if run.paint is .Some(paint) { all.push(paint) } }
+    for lane in t.lanes { if lane.swatch is .Some(paint) { all.push(paint) } }
+    for paint in all { if seen.insert(paint_number(paint)) { wanted.push((if paint is .Series(slot) { slot } else { 0 }, paint)) } }
+    let book = widget.core.SeriesColours.new()
+    book.deal(wanted, tokens)
+}
+/// The paint as it is drawn: a series in the slot it was dealt, nothing where there was none left.
+priv fn dealt_paint(series: widget.core.Dealt<u8>, paint: Option<widget.core.Paint>) -> Option<widget.core.Paint> {
+    let .Some(own) = paint else { return .None }
+    if own is .Series(slot) { series.paint(slot, own) } else { paint }
+}
+priv fn run_ink(paint: Option<widget.core.Paint>, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } { if paint is .Some(own) { own.colour(cx.tokens) } else { cx.ink(cx.styles.timeline.run_fill) } }
+priv fn find_alike(t: Timeline, series: widget.core.Dealt<u8>, cx: widget.core.Cx) -> Vec<widget.core.Paint> needs { sys.maths.C64 } {
+    let (known, kept, alike): (Set<u64>, Vec<draw.style.Seen>, Vec<widget.core.Paint>) = (Set.new(), [], [])
+    let all: Vec<Option<widget.core.Paint>> = [word.paint for word in t.spec.legend]
+    for run in t.runs { all.push(run.paint) }
+    for given in all {
+        let .Some(paint) = dealt_paint(series, given) else { continue }
+        if !known.insert(paint_number(paint)) { continue }
+        let ink = paint.colour(cx.tokens)
+        let colour = draw.style.Seen.of(draw.style.Srgb8 { r: ink.r(), g: ink.g(), b: ink.b() })
+        if paint is .Recorded(_) && kept.any({ own => !own.apart(colour) }) { alike.push(paint) } else { kept.push(colour) }
+    }
+    alike
+}
+priv fn paint_pattern(paint: Option<widget.core.Paint>, alike: [widget.core.Paint]) -> widget.core.Pattern {
+    if paint is .Some(own) { for other in alike { if other == own { return .Striped } } }
+    .Solid
+}
+priv fn has_visible_gap(t: Timeline) -> bool { for gap in t.spec.gaps { if gap.kind.is_gap() { return true } }; false }
+priv fn timeline_entries(t: Timeline, series: widget.core.Dealt<u8>, alike: [widget.core.Paint], cx: widget.core.Cx) -> Vec<widget.core.LegendEntry> needs { value.missing.Met, sys.maths.C64 } {
+    let out: Vec<widget.core.LegendEntry> = []
+    if has_visible_gap(t) { out.push(widget.core.LegendEntry { hatched: true, ..widget.core.LegendEntry.of(value.missing.NOT_RECORDED, draw.marks.Rgba.TRANSPARENT) }) }
+    for word in t.spec.legend {
+        let paint = dealt_paint(series, word.paint)
+        let id = word.id()
+        out.push(widget.core.LegendEntry { pattern: paint_pattern(paint, alike), hidden: widget.chart.hides(t.spec.hidden, id), id: .Some(id), ..widget.core.LegendEntry.of(said(word.label, LABEL).drawn, run_ink(paint, cx)) })
+    }
+    out
+}
+
+// Lines.
+
+priv fn has_runs(t: Timeline, lane: u64) -> bool { !t.lane_runs[lane].is_empty() }
+/// The words of a group without runs, and of a heading, may go on over the plot.
+priv fn spans_plot(t: Timeline, lane: u64) -> bool { t.lanes[lane].kind is .Heading || t.lanes[lane].kind is .Group && !has_runs(t, lane) }
+priv fn lists_key(keys: [value.RowKey], key: value.RowKey) -> bool { for own in keys { if own == key { return true } }; false }
+/// `every`: all lanes are open but those that were shut.
+priv fn open_lines(t: Timeline, state: TimelineState, compact: bool, every: bool, cx: widget.core.Cx) -> (Vec<LaneLine>, Vec<Option<u64>>, u32) {
+    let st = cx.styles.timeline
+    let (lines, line_of, places): (Vec<LaneLine>, Vec<Option<u64>>, u32) = ([], [], 0)
+    let (opened, closed_away, depths): (Vec<bool>, Vec<bool>, Vec<u32>) = ([], [], [])
+    for i in 0..t.lanes.len() {
+        let lane = t.lanes[i]
+        let (is_away, depth): (bool, u32) = (false, 0)
+        if t.parents[i] is .Some(parent) {
+            is_away = closed_away[parent] || !opened[parent]
+            depth = depths[parent] + 1
+        }
+        let open: Option<bool> = .None
+        if lane.opens is .Some(own) { open = .Some(if every { !lists_key(state.shut, lane.key) } else { own != lists_key(state.flipped, lane.key) }) }
+        opened.push(open ?? false)
+        closed_away.push(is_away)
+        depths.push(depth)
+        if is_away { line_of.push(.None); continue }
+        line_of.push(.Some(lines.len()))
+        let is_heading = lane.kind is .Heading
+        let is_low = if lane.kind is .Group { lane.sub is .None } else { compact || lane.sub is .None }
+        if !is_heading { places += 1 }
+        lines.push(LaneLine { lane: i, top: 0.0, height: if is_heading { st.heading_height } else if is_low { st.lane_height_compact } else { st.lane_height }, depth, open, is_heading, is_inline: false, place: if is_heading { 0 } else { places } })
+    }
+    (lines, line_of, places)
+}
+
+// How wide the names want to be.
+
+priv fn has_offered_detail(lane: Lane, around: widget.family.Around) -> bool { if lane.detail is .Some(own) { around.offers(own.0) } else { false } }
+priv fn cue_width(lane: Lane, around: widget.family.Around, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { if has_offered_detail(lane, around) { cx.drill_cue_width() } else { 0.0 } }
+priv fn lane_indent(line: LaneLine, lane: Lane, cx: widget.core.Cx) -> f32 { let st = cx.styles.timeline; st.indent * line.depth.to_f32() + (if line.depth > 0 && lane.flag is .Some(_) { st.media_gap } else { 0.0 }) }
+/// How much of the room for a name the things beside it take.
+priv fn lane_inset(line: LaneLine, lane: Lane, around: widget.family.Around, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let st = cx.styles.timeline
+    let chevron: f32 = if line.open is .Some(_) { st.chevron_width + st.chevron_gap } else { 0.0 }
+    let art: f32 = if lane.flag is .Some(_) { st.flag_w + st.media_gap } else if lane.icon is .Some(_) { st.icon_size + st.media_gap } else if lane.swatch is .Some(_) { st.swatch_size + st.media_gap } else { 0.0 }
+    lane_indent(line, lane, cx) + chevron + art + cue_width(lane, around, cx)
+}
+/// What a pair takes besides its name.
+priv fn pair_fixed(lane: Lane, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let st = cx.styles.timeline
+    st.pair_gap + cx.width("–", st.sub_font) + st.pair_gap + (if lane.pair_flag is .Some(_) { st.flag_w + st.media_gap } else { 0.0 })
+}
+priv fn text_or_none(words: Option<value.Value<value.Text>>) -> str { if words is .Some(own) { if own.measured() is .Some(text) { return "${text.text()}" } }; "" }
+priv fn name_or_none(lane: Lane) -> str { if lane.name.measured() is .Some(text) { "${text.text()}" } else { "" } }
+priv fn is_listed(t: Timeline, line: LaneLine) -> bool { !line.is_heading && !(t.lanes[line.lane].kind is .Group && !has_runs(t, line.lane)) }
+/// The lines with the most to say, as many as `sample`.
+priv fn longest(lengths: [u64], sample: u64) -> Vec<u64> {
+    let order = [i for i in 0..lengths.len()]
+    order.sort_by({ a, b => lengths[b].cmp(lengths[a]) })
+    let out: Vec<u64> = []
+    for i in order { if out.len() < sample { out.push(i) } }
+    out
+}
+/// `named`: name, pair and second line in full. `titled`: the second line of a lane no longer than its name. `stacked`: the
+/// same, and groups with their second line below. `bare`: flags without names.
+priv struct WishedWidths { named: f32, titled: f32, stacked: f32, bare: f32, least: f32, is_flagged: bool }
+priv fn width_with(kind: LaneKind, has_pair: bool, chrome: f32, name: f32, pair: f32, sub: f32, inline: bool, st: draw.style.TimelineStyle) -> f32 {
+    if kind is .Group && sub > 0.0 && !has_pair { return (chrome + (if inline { name + st.media_gap + sub } else { name.max(sub) })).min(st.label_width) }
+    if kind is .Group && inline && sub > 0.0 { return chrome + name + pair + st.media_gap + sub }
+    chrome + (name + pair).max(sub)
+}
+priv fn wished_widths(t: Timeline, lines: [LaneLine], compact: bool, around: widget.family.Around, cx: widget.core.Cx) -> WishedWidths needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.timeline
+    let (full, bare): (Vec<u64>, Vec<u64>) = ([], [])
+    for line in lines {
+        if !is_listed(t, line) { full.push(0); bare.push(0); continue }
+        let lane = t.lanes[line.lane]
+        let sub: u64 = 0
+        if !compact && lane.sub is .Some(words) { sub = said(words, DETAIL).drawn.len() }
+        let whole = std.num.max(name_or_none(lane).len() + text_or_none(lane.pair).len(), sub) + 1
+        full.push(whole)
+        bare.push(if lane.kind is .Group { whole } else { sub + 1 })
+    }
+    let out = WishedWidths { named: 0.0, titled: 0.0, stacked: 0.0, bare: 0.0, least: 0.0, is_flagged: false }
+    let sample = cx.styles.frame.label_sample_count.to_u64()
+    for i in longest(full, sample) { if is_listed(t, lines[i]) {
+        let own = line_widths(t, lines[i], compact, around, cx)
+        out.named = out.named.max(own.named)
+        out.titled = out.titled.max(own.titled)
+        out.stacked = out.stacked.max(own.stacked)
+    } }
+    for i in longest(bare, sample) { if is_listed(t, lines[i]) { out.bare = out.bare.max(line_widths(t, lines[i], compact, around, cx).bare) } }
+    out.least = least_width(t, lines, around, cx)
+    let (is_any, are_flags) = (false, true)
+    for line in lines {
+        let lane = t.lanes[line.lane]
+        if !is_listed(t, line) || lane.kind is .Group || lane.name.measured() is .None { continue }
+        is_any = true
+        if !is_flag(lane.flag) { are_flags = false }
+    }
+    out.is_flagged = is_any && are_flags
+    out
+}
+priv fn is_flag(art: Option<value.Art>) -> bool { if art is .Some(own) { own.is_flag() } else { false } }
+priv fn line_widths(t: Timeline, line: LaneLine, compact: bool, around: widget.family.Around, cx: widget.core.Cx) -> WishedWidths needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.timeline
+    let lane = t.lanes[line.lane]
+    let is_group = lane.kind is .Group
+    let chrome = lane_inset(line, lane, around, cx)
+    let name = cx.width(name_or_none(lane), if is_group { .BodyStrong } else { st.name_font })
+    let sub: f32 = 0.0
+    if !compact && lane.sub is .Some(words) {
+        let text = said(words, DETAIL)
+        let stub: f32 = if text.look.is_missing() { cx.styles.missing.stub_width + cx.styles.missing.gap } else { 0.0 }
+        let icon: f32 = if lane.sub_icon is .Some(_) { st.sub_icon_size + st.pair_gap } else { 0.0 }
+        sub = icon + stub + cx.width(text.drawn, st.sub_font)
+    }
+    let has_pair = lane.pair is .Some(_)
+    let fixed: f32 = if has_pair { pair_fixed(lane, cx) } else { 0.0 }
+    let pair: f32 = if has_pair { fixed + cx.width(text_or_none(lane.pair), st.name_font) } else { 0.0 }
+    let titled = if lane.kind is .Lane { sub.min((name + pair).max(st.label_width - chrome)) } else { sub }
+    let below = width_with(lane.kind, has_pair, chrome, name, pair, sub, false, st)
+    WishedWidths {
+        named: width_with(lane.kind, has_pair, chrome, name, pair, sub, true, st), titled: width_with(lane.kind, has_pair, chrome, name, pair, titled, true, st), stacked: width_with(lane.kind, has_pair, chrome, name, pair, titled, false, st)
+        bare: if is_group { if compact { below.min(st.label_min) } else { below } } else { chrome + fixed.max(titled) }, least: 0.0, is_flagged: false
+    }
+}
+/// The least a lane needs so that its names can be told apart; of the lane that needs least.
+priv fn least_width(t: Timeline, lines: [LaneLine], around: widget.family.Around, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let st = cx.styles.timeline
+    let shown: Vec<u64> = [i for i in 0..lines.len() if is_listed(t, lines[i]) && !(t.lanes[lines[i].lane].kind is .Group)]
+    let names: Vec<str> = [name_or_none(t.lanes[lines[i].lane]) for i in shown]
+    let pairs: Vec<str> = [text_or_none(t.lanes[lines[i].lane].pair) for i in shown]
+    let (name_least, pair_least) = (cx.least_widths(names, st.name_font), cx.least_widths(pairs, st.name_font))
+    let least = std.f32.INFINITY
+    for n in 0..shown.len() {
+        let line = lines[shown[n]]
+        let lane = t.lanes[line.lane]
+        let pair: f32 = if lane.pair is .Some(_) { pair_fixed(lane, cx) + pair_least[n] } else { 0.0 }
+        least = least.min(lane_inset(line, lane, around, cx) + name_least[n] + pair)
+    }
+    least
+}
+priv fn wished_outcome(t: Timeline, lines: [LaneLine], cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let words: Vec<str> = [text_or_none(t.lanes[line.lane].outcome) for line in lines]
+    let widest: f32 = 0.0
+    let lengths: Vec<u64> = [own.len() for own in words]
+    for i in longest(lengths, cx.styles.frame.label_sample_count.to_u64()) { widest = widest.max(cx.width(words[i], cx.styles.timeline.outcome_font)) }
+    widest
+}
+
+// How the body is shared out.
+
+priv fn has_room(wanted: f32, most: f32) -> bool { wanted > 0.0 && wanted.ceil() <= most }
+
+priv fn geometry_of(full: draw.marks.Rect, t: Timeline, compact: bool, entries: [widget.core.LegendEntry], wish: WishedWidths, outcome_wish: f32, cx: widget.core.Cx) -> Geometry needs { draw.text.Measure, draw.icons.Atlas } {
+    let st = cx.styles.timeline
+    let f = cx.styles.frame
+    let placed: widget.core.LegendAt = if entries.is_empty() || t.spec.placed is .Side && !widget.core.is_wide(full, cx) { .Top } else { t.spec.placed }
+    let side = cx.styles.legend.side_width.min(full.width().max(0.0))
+    let band: f32 = if entries.is_empty() || placed is .Side { 0.0 } else { widget.core.legend_height(entries, full.width().max(0.0), full.height(), .None, cx) }
+    let body = full
+    if placed is .Side { body.x1 = (full.x1 - side - cx.styles.legend.entry_gap).max(full.x0) }
+    if placed is .Bottom { body.y1 = full.y1 - band }
+    let w = body.width().max(0.0)
+    let named_least = f.named_time_plot_least
+    let most = w - st.plot_gap - named_least
+    let share = named_least.min((w * f.plot_least_ratio).floor()).max(f.time_plot_least)
+    let flag_room = (w - st.plot_gap - share).floor()
+    let has_least = wish.least > 0.0 && wish.least.is_finite()
+    let is_cut = wish.is_flagged && cx.names && !has_room(wish.stacked, most) && has_least && wish.least.ceil() <= flag_room
+    let is_named = cx.names && (has_room(wish.stacked, most) || is_cut)
+    let (wanted, inline): (f32, bool) = (wish.stacked, false)
+    if wish.is_flagged && !is_named { wanted = wish.bare } else if is_cut { if wanted > 0.0 { wanted = wanted.min(flag_room) } } else if has_room(wish.named, most) { wanted = wish.named; inline = true } else if has_room(wish.titled, most) { wanted = wish.titled; inline = true }
+    let is_stacked = w < f.compact_width && wish.stacked > 0.0
+    let label = if is_stacked { w } else { widget.core.label_beside(w - st.plot_gap, if wanted > 0.0 { wanted } else if compact { st.label_min } else { st.label_width }, share) }
+    let has_outcome = !compact && w >= st.outcome_min_width && t.lanes.any({ lane => lane.outcome is .Some(_) })
+    let outcome: f32 = if has_outcome { widget.core.label_beside(w - label - st.plot_gap - st.outcome_gap, if outcome_wish > 0.0 { outcome_wish } else { st.outcome_width }, named_least) } else { 0.0 }
+    has_outcome = has_outcome && outcome >= st.label_min
+    let left = if is_stacked { body.x0 } else { body.x0 + label + st.plot_gap }
+    let right = (body.x1 - (if has_outcome { outcome + st.outcome_gap } else { 0.0 })).max(left + st.plot_min)
+    let y = body.y0
+    let legend: Option<draw.marks.Rect> = .None
+    if !entries.is_empty() {
+        match placed {
+            .Top => { legend = .Some(body.with_y(y, y + band)); y += band }
+            .Bottom => legend = .Some(full.with_y(full.y1 - band, full.y1))
+            .Side => {
+                let rows = widget.core.legend_rows(entries, side, .None, .Side, cx).len()
+                legend = .Some(draw.marks.Rect.of(full.x1 - side, full.y0 + st.top_pad, full.x1, (full.y0 + st.top_pad + rows.to_f32() * cx.styles.legend.row_height).min(full.y1)))
+            }
+        }
+    }
+    let axis = body.with_y((body.y1 - st.axis_height).max(y), body.y1)
+    let rows_top = y + st.top_pad
+    Geometry { is_compact: compact, is_stacked, label: (body.x0, body.x0 + label), plot: (left, right), outcome: if has_outcome { .Some((right + st.outcome_gap, body.x1)) } else { .None }, legend, placed, top: y, axis, rows_top, viewport: (axis.y0 - rows_top).max(0.0), names: (.Named, .Named), alone: [], is_inline: inline }
+}
+/// The first line stands where the first line of every widget does.
+priv fn align_first(mut geo: Geometry, lines: [LaneLine], body: draw.marks.Rect, cx: widget.core.Cx) {
+    let st = cx.styles.timeline
+    if geo.is_stacked || lines.is_empty() || geo.top > body.y0 { return }
+    let first = lines[0]
+    let has_two = !first.is_heading && !first.is_inline && !geo.is_compact && first.height > st.lane_height_compact
+    let middle = first.height.min(st.lane_height) * 0.5
+    geo.rows_top = geo.top + cx.styles.frame.first_line_y - (if has_two { middle - st.name_rise } else { middle })
+    geo.viewport = (geo.axis.y0 - geo.rows_top).max(0.0)
+}
+/// The dates stand below the last lane and not at the end of a body that is too high.
+priv fn close_up(mut geo: Geometry, extent: f32, cx: widget.core.Cx) {
+    if extent >= geo.viewport { return }
+    let y = (geo.rows_top + extent).ceil()
+    geo.axis = geo.axis.with_y(y, y + cx.styles.timeline.axis_height.min(geo.axis.height()))
+    geo.viewport = extent.max(0.0)
+}
+/// A group is as high as the words of its two lines need, or one line where they fit in one.
+priv fn fit_group(mut line: LaneLine, t: Timeline, width: f32, inline: bool, around: widget.family.Around, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.timeline
+    let lane = t.lanes[line.lane]
+    let .Some(sub) = lane.sub else { return }
+    let room = (width - lane_inset(line, lane, around, cx)).max(0.0)
+    let icon: f32 = if lane.sub_icon is .Some(_) { st.sub_icon_size + st.pair_gap } else { 0.0 }
+    let (title, detail) = (said(lane.name, NAME).drawn, said(sub, DETAIL).drawn)
+    let pair: f32 = if lane.pair is .Some(own) { pair_fixed(lane, cx) + cx.width(said(own, NAME).drawn, .BodyStrong) } else { 0.0 }
+    let name_width = cx.width(title, .BodyStrong) + pair
+    let detail_width = cx.width(detail, st.sub_font)
+    if inline && name_width + st.media_gap + icon + detail_width <= room {
+        line.is_inline = true
+        line.height = st.lane_height_compact
+        return
+    }
+    let titles: u64 = if name_width <= room { 0 } else { cx.wrap(title, .BodyStrong, room).len().saturating_sub(1) }
+    let details: u64 = if detail_width <= room - icon { 0 } else { cx.wrap(detail, st.sub_font, (room - icon).max(0.0)).len().saturating_sub(1) }
+    line.height += titles.to_f32() * cx.letters(.BodyStrong).line_height + details.to_f32() * cx.letters(st.sub_font).line_height
+}
+/// How a name and that of its pair share their room.
+priv fn pair_rooms(room: f32, name: f32, fixed: f32, pair: f32) -> (f32, f32) {
+    let shared = (room - fixed).max(0.0)
+    let own = if name + fixed + pair <= room { room - fixed - pair } else { name.min(shared) }
+    (own.max(0.0), (shared - own).max(0.0))
+}
+/// Whether the names beside flags have room so that they can be told apart.
+priv fn name_flags(mut geo: Geometry, t: Timeline, lines: [LaneLine], around: widget.family.Around, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.timeline
+    let (lanes, names, rooms): (Vec<u64>, Vec<str>, Vec<f32>) = ([], [], [])
+    let (pairs, pair_room): (Vec<str>, Vec<f32>) = ([], [])
+    for line in lines {
+        let lane = t.lanes[line.lane]
+        if !(lane.kind is .Lane) { continue }
+        let room = geo.label.1 - geo.label.0 - lane_inset(line, lane, around, cx)
+        let name = said(lane.name, NAME).drawn
+        let own_room = room
+        if lane.pair is .Some(words) {
+            let pair = said(words, NAME)
+            if !(pair.look is .Figure) { own_room = room * 0.5 } else {
+                let split = pair_rooms(room, cx.width(name, st.name_font), pair_fixed(lane, cx), cx.width(pair.drawn, st.name_font))
+                own_room = split.0
+                if is_flag(lane.pair_flag) { pairs.push(pair.drawn.clone()); pair_room.push(split.1) }
+            }
+        }
+        if is_flag(lane.flag) { lanes.push(line.lane); names.push(name); rooms.push(own_room) }
+    }
+    let least = cx.least_widths(names, st.name_font)
+    let fits: Vec<bool> = [names[i].is_empty() || least[i] <= rooms[i] for i in 0..names.len()]
+    let is_named = cx.names && (fits.is_empty() || fits.contains(true))
+    geo.names = (if is_named { .Named } else { .Bare }, cx.flag_set(pairs, pair_room, st.name_font))
+    geo.alone = if is_named { [lanes[i] for i in 0..lanes.len() if !fits[i]] } else { [] }
+}
+
+/// Everything that does not depend on the hours or the scroll. `every`: with all lanes open.
+priv fn lay_lines(t: Timeline, state: TimelineState, body: draw.marks.Rect, compact: bool, every: bool, entries: [widget.core.LegendEntry], around: widget.family.Around, cx: widget.core.Cx) -> (Vec<LaneLine>, Vec<Option<u64>>, u32, f32, Geometry) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let (lines, line_of, places) = open_lines(t, state, compact, every, cx)
+    let wish = wished_widths(t, lines, compact, around, cx)
+    let geo = geometry_of(body, t, compact, entries, wish, if compact { 0.0 } else { wished_outcome(t, lines, cx) }, cx)
+    let extent: f32 = 0.0
+    for i in 0..lines.len() {
+        let line = lines[i]
+        line.top = extent
+        let is_wide = spans_plot(t, line.lane)
+        if t.lanes[line.lane].kind is .Group && !geo.is_compact { fit_group(mut line, t, (if is_wide { geo.plot.1 } else { geo.label.1 }) - geo.label.0, geo.is_inline, around, cx) }
+        if geo.is_stacked && !is_wide { line.height += cx.styles.timeline.heading_height }
+        extent += line.height
+        lines[i] = line
+    }
+    (lines, line_of, places, extent, geo)
+}
+priv fn make_plan(given: TimelineGiven, state: TimelineState, body: draw.marks.Rect, of: draw.marks.Stamp, cx: widget.core.Cx) -> Plan needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let t = given.now
+    let st = cx.styles.timeline
+    let f = cx.styles.frame
+    let compact = t.spec.is_compact || body.width().max(0.0) < st.compact_below
+    let series = deal_series(t, cx.tokens)
+    let alike = find_alike(t, series, cx)
+    let entries = timeline_entries(t, series, alike, cx)
+    let at: widget.core.LegendAt = if entries.is_empty() || t.spec.placed is .Side && !widget.core.is_wide(body, cx) { .Top } else { t.spec.placed }
+    let fold_width = if at is .Side { cx.styles.legend.side_width.min(body.width().max(0.0)) } else { body.width().max(0.0) }
+    entries = widget.core.legend_fold(entries, fold_width, widget.core.Fold { lines: widget.core.legend_lines(at, body.height(), cx), open: state.is_legend_open }, .None, .None, at, cx)
+    let laid = lay_lines(t, state, body, compact, state.is_expanded, entries, given.around, cx)
+    let is_every = state.is_expanded && laid.3 <= laid.4.viewport
+    if state.is_expanded && !is_every { laid = lay_lines(t, state, body, compact, false, entries, given.around, cx) }
+    let (lines, line_of, places, extent, geo) = laid
+    align_first(mut geo, lines, body, cx)
+    let tall = geo.rows_top - body.y0 + extent + st.axis_height + (body.y1 - geo.axis.y1)
+    let label = geo.label.1 - geo.label.0
+    let outcome: f32 = if geo.outcome is .Some(own) { own.1 - own.0 + st.outcome_gap } else { 0.0 }
+    let width = if geo.is_stacked { label.max(f.named_time_plot_least) } else { label + st.plot_gap + label.max(f.named_time_plot_least) + outcome }
+    let spans: Vec<(f32, f32)> = [(line.top, line.height) for line in lines]
+    let stacked = widget.core.stack_rows(spans, extent, geo.viewport, f.row_tighten)
+    for i in 0..lines.len() { lines[i].top = stacked.rows[i].0; lines[i].height = stacked.rows[i].1 }
+    name_flags(mut geo, t, lines, given.around, cx)
+    close_up(mut geo, stacked.extent, cx)
+    Plan { of, is_every, tops: [line.top for line in lines], lines, line_of, places, extent: stacked.extent, geo, natural: natural_size(width.ceil(), tall), entries, series, alike }
+}
+priv fn natural_size(width: f32, height: f32) -> widget.core.Natural { widget.core.Natural { width: .Some(width), height: .Some(height), stretches: true } }

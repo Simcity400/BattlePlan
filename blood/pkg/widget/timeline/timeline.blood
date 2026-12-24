@@ -1,0 +1,282 @@
+/// Timelines: a lane for each war, law or leader with bars from when until when. This file has what a view says of a timeline and
+/// what is recorded for it.
+namespace widget.timeline
+
+/// A group opens and closes lanes below it; a heading only stands above them.
+@derive(Copy, Eq)
+pub enum LaneKind { Lane, Group, Heading }
+/// `sub`: a second line of words, which name the days `sub_days` or the run called `sub_name`. `pair`: whom the lane is about
+/// besides. `blank`: what the hours without a run mean. `opens`: whether the lanes below it are open at first, if it has any.
+/// `detail`: the window with details about it, and their subject.
+@derive(Eq)
+pub struct Lane {
+    pub key: value.RowKey
+    pub name: value.Value<value.Text>
+    pub kind: LaneKind = .Lane
+    pub sub: Option<value.Value<value.Text>> = .None
+    pub sub_icon: Option<value.Art> = .None
+    pub sub_days: Option<(i32, Option<i32>)> = .None
+    pub sub_name: Option<value.Value<value.Text>> = .None
+    pub parent: Option<value.RowKey> = .None
+    pub opens: Option<bool> = .None
+    pub flag: Option<value.Art> = .None
+    pub icon: Option<value.Art> = .None
+    pub swatch: Option<widget.core.Paint> = .None
+    pub pair: Option<value.Value<value.Text>> = .None
+    pub pair_flag: Option<value.Art> = .None
+    pub outcome: Option<value.Value<value.Text>> = .None
+    pub blank: Option<value.Value<value.Text>> = .None
+    pub detail: Option<(str, str)> = .None
+}
+@derive(Copy, Eq)
+pub enum RunShape { Bar, Event }
+/// How the first hour is known: it was `Seen`, it was so before the recording began, or it had begun `By` then, during a gap.
+@derive(Copy, Eq)
+pub enum Since { Seen, HeldBefore, By }
+/// `Unseen`: it ended during a gap, some time after its last hour.
+@derive(Copy, Eq)
+pub enum Until { Seen, Unseen }
+@derive(Copy, Eq)
+pub enum RunTone { Full, Light, Lighter, Outline }
+/// From hour `start` to hour `end`, both included, or still going on. `facts`: what else its hover card says.
+@derive(Eq)
+pub struct Run {
+    pub lane: value.RowKey
+    pub id: str
+    pub start: i32
+    pub end: Option<i32> = .None
+    pub shape: RunShape = .Bar
+    pub label: Option<value.Value<value.Text>> = .None
+    pub paint: Option<widget.core.Paint> = .None
+    pub since: Since = .Seen
+    pub until: Until = .Seen
+    pub icon: Option<value.Art> = .None
+    pub tone: Option<RunTone> = .None
+    pub facts: Vec<(str, value.Value<value.Text>)> = []
+}
+/// What a colour stands for.
+@derive(Eq)
+pub struct LegendWord { pub label: value.Value<value.Text>, pub paint: Option<widget.core.Paint> }
+/// The name under which it is hidden.
+pub fn LegendWord.id(word: LegendWord) -> str {
+    let .Some(paint) = word.paint else { return "plain" }
+    match paint {
+        .Series(n) => "series:$n"
+        .Role(role) => "role:${role.name()}"
+        .Recorded(c) => "#${two_digits(c.r())}${two_digits(c.g())}${two_digits(c.b())}"
+    }
+}
+priv fn two_digits(x: u8) -> str { let own = std.text.fmt_hex_u64(x.to_u64(), 0); if own.len() < 2 { "0$own" } else { own } }
+
+/// `first`: the first hour of the recording. `plated`: pictures of lanes stand on a plate.
+@derive(Eq)
+pub struct TimelineSpec {
+    pub first: i32
+    pub reach: widget.chart.Reach = .All
+    pub is_compact: bool = false
+    pub gaps: Vec<widget.chart.DarkSpan> = []
+    pub legend: Vec<LegendWord> = []
+    pub empty: str = "Nothing Yet"
+    pub placed: widget.core.LegendAt = .Top
+    pub hidden: Vec<str> = []
+    pub plated: bool = false
+}
+
+/// A place in a timeline. Lanes and runs are counted as `Timeline` has them; gaps and blanks have the hour they begin with.
+@derive(Eq)
+pub enum TimelinePlace { Lane(u64), Run(u64), Gap(u64, i32), Blank(u64, i32), Toggle(u64), Legend(str) }
+
+/// A timeline as it was recorded up to one hour. The runs are in the order of their first hours.
+pub struct Timeline {
+    pub hour: i32
+    pub spec: TimelineSpec
+    pub lanes: Vec<Lane>
+    pub runs: Vec<Run>
+    /// Of each lane, the one it belongs to and its runs.
+    priv parents: Vec<Option<u64>>
+    priv lane_runs: Vec<Vec<u64>>
+    priv has_open: bool
+    /// What the keys of lanes and runs stand for.
+    priv places: Map<draw.marks.Key, TimelinePlace>
+}
+
+/// Why it cannot be drawn. `row`: the lane or the run where it is wrong.
+@derive(Eq)
+pub struct TimelineRefused { pub why: str, pub row: Option<value.RowKey> = .None }
+/// Stands between the key of a lane and the name of a run in the key of the run.
+priv const SEPARATOR: str = "\u{1f}"
+pub fn Run.key(run: Run) -> value.RowKey { value.RowKey.of("${run.lane.text}$SEPARATOR${run.id}") }
+priv fn refused_lane(why: str, lane: Lane) -> TimelineRefused { TimelineRefused { why: "lane ${game.text.quoted(lane.key.text)} $why", row: .Some(lane.key.clone()) } }
+priv fn refused_run(why: str, run: Run) -> TimelineRefused { TimelineRefused { why: "run ${game.text.quoted(run.id)} of lane ${game.text.quoted(run.lane.text)} $why", row: .Some(run.key()) } }
+priv fn is_a_role(paint: Option<widget.core.Paint>) -> bool { paint is .Some(.Role(_)) }
+priv fn check_spec(hour: i32, spec: TimelineSpec) fails { TimelineRefused } {
+    if spec.first > hour { fail TimelineRefused { why: "the recording's first hour is after the displayed hour" } }
+    if spec.reach is .Trailing(0) { fail TimelineRefused { why: "a trailing window spans no hours" } }
+    for i in 0..spec.gaps.len() {
+        let gap = spec.gaps[i]
+        let is_after = if i == 0 { true } else if spec.gaps[i - 1].last is .Some(before) { gap.first > before } else { false }
+        let ends_well = if gap.last is .Some(last) { last >= gap.first } else { true }
+        if !is_after || !ends_well { fail TimelineRefused { why: "the recording gaps are not in order, overlap, or end before they start; only the last may be open" } }
+        if gap.first > hour || gap.last is .Some(last) && last > hour { fail TimelineRefused { why: "a recording gap lies after the displayed hour" } }
+    }
+    for word in spec.legend { if is_a_role(word.paint) { fail TimelineRefused { why: "the legend holds a colour role; a role is not data, the presentation chooses it" } } }
+}
+priv fn check_run(hour: i32, first: i32, run: Run) fails { TimelineRefused } {
+    if run.id.is_empty() { fail refused_run("has no name of its own", run) }
+    if is_a_role(run.paint) { fail refused_run("holds a colour role; a role is not data, the presentation chooses it", run) }
+    if run.start < first { fail refused_run("starts before the recording's first hour", run) }
+    if run.start > hour { fail refused_run("starts after the displayed hour; nothing after the playhead may be held", run) }
+    let .Some(end) = run.end else {
+        if run.until is .Unseen { fail refused_run("is ongoing, so its end cannot be unseen", run) }
+        if run.shape is .Event { fail refused_run("is an event and has no end", run) }
+        return
+    }
+    if end > hour { fail refused_run("ends after the displayed hour; nothing after the playhead may be held", run) }
+    if end < run.start { fail refused_run("ends before it starts", run) }
+    if run.shape is .Event && end != run.start { fail refused_run("is an event and lasts more than its one hour", run) }
+}
+
+/// Makes a timeline, or says what is wrong with it.
+pub fn Timeline.of(hour: i32, spec: TimelineSpec, move lanes: Vec<Lane>, runs: [Run]) -> Timeline fails { TimelineRefused } {
+    check_spec(hour, spec)?
+    let at: Map<str, u64> = Map.new()
+    let parents: Vec<Option<u64>> = []
+    let places: Map<draw.marks.Key, TimelinePlace> = Map.new()
+    for i in 0..lanes.len() {
+        let lane = lanes[i]
+        if lane.key.text.contains(SEPARATOR) { fail refused_lane("holds the separator of the keys of runs", lane) }
+        if is_a_role(lane.swatch) { fail refused_lane("holds a colour role; a role is not data, the presentation chooses it", lane) }
+        let parent: Option<u64> = .None
+        if lane.parent is .Some(key) {
+            let .Some(own) = at.lookup(key.text) else { fail refused_lane("names a parent that is not a lane above it", lane) }
+            if lanes[own].opens is .None { fail refused_lane("names a parent that does not open", lane) }
+            parent = .Some(own)
+        }
+        if at.contains(lane.key.text) { fail refused_lane("is there twice", lane) }
+        let _ = at.insert(lane.key.text.clone(), i)
+        parents.push(parent)
+        let _ = places.insert(place_key(0, lane.key.text, ""), .Lane(i))
+        let _ = places.insert(place_key(4, lane.key.text, ""), .Toggle(i))
+    }
+    let order = [i for i in 0..runs.len()]
+    order.sort_by_key({ i => runs[i].start })
+    // Facts stand in the order in which their labels come first.
+    let labels: Vec<str> = []
+    for i in order { for fact in runs[i].facts { if !labels.contains(fact.0) { labels.push(fact.0.clone()) } } }
+    let (own_runs, has_open): (Vec<Run>, bool) = ([], false)
+    let lane_runs: Vec<Vec<u64>> = [[] for _ in 0..lanes.len()]
+    for i in order {
+        let run = runs[i].clone()
+        check_run(hour, spec.first, run)?
+        let .Some(lane) = at.lookup(run.lane.text) else { fail refused_run("names a lane the timeline does not hold", run) }
+        if lanes[lane].kind is .Heading { fail refused_run("is on a heading; a heading holds no runs", run) }
+        if run.end is .None { has_open = true }
+        if run.since is .HeldBefore && run.start > spec.first { run.since = .By }
+        let facts: Vec<(str, value.Value<value.Text>)> = []
+        for label in labels { for fact in runs[i].facts { if fact.0 == label { facts.push((label.clone(), fact.1.clone())); break } } }
+        run.facts = facts
+        let own_key = place_key(1, run.lane.text, run.key().text)
+        if places.contains(own_key) { fail refused_run("is there twice", run) }
+        let _ = places.insert(own_key, .Run(own_runs.len()))
+        lane_runs[lane].push(own_runs.len())
+        own_runs.push(run)
+    }
+    Timeline { hour, spec: spec.clone(), lanes, runs: own_runs, parents, lane_runs, has_open, places }
+}
+/// The key of a place, the same as the Rust app's: of a lane, or of a thing in it.
+priv fn place_key(case: u64, lane: str, run: str) -> draw.marks.Key {
+    let digest = widget.family.place_digest(case)
+    digest.text(lane)
+    if case == 1 { digest.text(run) }
+    widget.family.finish_place(digest)
+}
+priv fn hour_key(case: u64, lane: str, hour: i32) -> draw.marks.Key {
+    let digest = widget.family.place_digest(case)
+    digest.text(lane)
+    digest.u32(hour.to_u32())
+    widget.family.finish_place(digest)
+}
+priv fn legend_key(id: str) -> draw.marks.Key { place_key(5, id, "") }
+pub fn Timeline.key(t: Timeline, place: TimelinePlace) -> draw.marks.Key {
+    match place {
+        .Lane(i) => place_key(0, t.lanes[i].key.text, "")
+        .Run(i) => place_key(1, t.runs[i].lane.text, t.runs[i].key().text)
+        .Gap(i, hour) => hour_key(2, t.lanes[i].key.text, hour)
+        .Blank(i, hour) => hour_key(3, t.lanes[i].key.text, hour)
+        .Toggle(i) => place_key(4, t.lanes[i].key.text, "")
+        .Legend(id) => legend_key(id)
+    }
+}
+/// The lane a run is on.
+priv fn lane_of_run(t: Timeline, run: u64) -> u64 { if t.places.lookup(place_key(0, t.runs[run].lane.text, "")) is .Some(.Lane(i)) { i } else { 0 } }
+/// The lane a place is in; nothing for the legend.
+pub fn Timeline.lane_of(t: Timeline, place: TimelinePlace) -> Option<u64> {
+    match place { .Lane(i) => .Some(i), .Toggle(i) => .Some(i), .Gap(i, _) => .Some(i), .Blank(i, _) => .Some(i), .Run(run) => .Some(lane_of_run(t, run)), .Legend(_) => .None }
+}
+/// A run with this lane and name, however it goes on.
+priv fn run_with(t: Timeline, key: draw.marks.Key) -> Option<u64> { if t.places.lookup(key) is .Some(.Run(i)) { .Some(i) } else { .None } }
+
+/// The last hour of a gap that is recorded so far.
+priv fn gap_end(t: Timeline, gap: u64) -> i32 { std.num.min(t.spec.gaps[gap].last ?? t.hour, t.hour) }
+/// The gaps that have an hour between these two, both included. Only what is drawn as a gap counts.
+priv fn gaps_over(t: Timeline, from: i32, until: i32) -> Vec<u64> { [i for i in 0..t.spec.gaps.len() if t.spec.gaps[i].kind.is_gap() && t.spec.gaps[i].first <= until && gap_end(t, i) >= from] }
+/// The stretches of a lane without a run and without a gap, until the hour after their last.
+priv fn blanks_of(t: Timeline, lane: u64) -> Vec<(i32, i32)> {
+    let now = t.hour.saturating_add(1)
+    let held: Vec<(i32, i32)> = []
+    for i in t.lane_runs[lane] { held.push((t.runs[i].start, if t.runs[i].end is .Some(end) { end.saturating_add(1) } else { now })) }
+    for gap in t.spec.gaps { held.push((gap.first, if gap.last is .Some(last) { last.saturating_add(1) } else { now })) }
+    held.sort()
+    let (out, from): (Vec<(i32, i32)>, i32) = ([], t.spec.first)
+    for own in held {
+        if own.0 > from { out.push((from, std.num.min(own.0, now))) }
+        from = std.num.max(from, own.1)
+    }
+    if from < now { out.push((from, now)) }
+    out.retain({ own => own.0 < own.1 })
+    out
+}
+/// The stretch without a run that begins at this hour, where the lane says what that means.
+priv fn blank_at(t: Timeline, lane: u64, first: i32) -> Option<(i32, i32)> {
+    if t.lanes[lane].blank is .None { return .None }
+    for own in blanks_of(t, lane) { if own.0 == first { return .Some(own) } }
+    .None
+}
+
+/// Which hours are shown, where that is not what the view asks for: `span` of them up to `end`, or up to the last.
+@derive(Copy, Eq)
+pub struct TimelineZoom { pub span: i32, pub end: Option<i32> }
+/// Whoever keeps the widget keeps this beside it. `flipped`: lanes that are open where the view has them closed, or closed
+/// where it has them open; `shut`: lanes that were closed while the widget had the whole page and all were open.
+@derive(Eq, Default)
+pub struct TimelineState {
+    pub zoom: Option<TimelineZoom> = .None
+    pub flipped: Vec<value.RowKey> = []
+    pub shut: Vec<value.RowKey> = []
+    pub is_legend_open: bool = false
+    pub is_expanded: bool = false
+}
+/// What a timeline is drawn from. `next`: the same one at the next hour, towards which it moves while time plays. `stamp`: another
+/// one for another `now` or `next`, or other windows in `around`.
+pub struct TimelineGiven { pub now: Timeline, pub next: Option<Timeline> = .None, pub around: widget.family.Around = widget.family.Around {}, pub stamp: draw.marks.Stamp }
+/// `WidgetGiven.data` for a timeline in this state. How its list is scrolled and pointed at the widget knows itself.
+pub fn TimelineGiven.data(given: TimelineGiven, state: TimelineState) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u64(frame_stamp(given, state).bits)
+    if state.zoom is .Some(zoom) { draw.marks.Keyed.feed((zoom.span, zoom.end), mut d) }
+    d.stamp()
+}
+/// The same without the hours that are shown.
+priv fn frame_stamp(given: TimelineGiven, state: TimelineState) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((given.stamp.bits, state.is_legend_open, state.is_expanded, state.flipped.len()), mut d)
+    for key in state.flipped { d.text(key.text) }
+    if state.is_expanded { for key in state.shut { d.text(key.text) } }
+    d.stamp()
+}
+/// The words above the first lanes, which the header of the widget need not say again.
+pub fn Timeline.heading(t: Timeline) -> Option<str> {
+    if t.lanes.is_empty() { return .None }
+    if !(t.lanes[0].kind is .Heading) { return .None }
+    if t.lanes[0].name.measured() is .Some(text) { .Some("${text.text()}") } else { .None }
+}

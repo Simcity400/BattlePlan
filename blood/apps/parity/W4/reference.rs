@@ -11,6 +11,7 @@ mod value;
 mod widgets;
 mod words;
 mod chart;
+mod timeline;
 mod drive;
 mod given;
 
@@ -20,7 +21,7 @@ fn main() {
     widget_frame::install();
     let given: Vec<String> = std::env::args().skip(1).collect();
     let (dir, wanted) = given.split_first().expect("a folder");
-    let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 1] = [("charts", chart::charts)];
+    let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 2] = [("charts", chart::charts), ("timelines", timeline::timelines)];
     for (name, make) in parts {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
             continue;
