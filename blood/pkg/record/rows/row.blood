@@ -69,12 +69,12 @@ pub trait KeyPart {
     fn bits(x: Self) -> uint.U128
     fn from_bits(bits: uint.U128) -> Self
 }
-impl KeyPart for u8 { fn bits(x: u8) -> uint.U128 { uint.U128.from_u8(x) } fn from_bits(bits: uint.U128) -> u8 { bits.low_u64().to_u8() } }
+impl KeyPart for u8 { @inline fn bits(x: u8) -> uint.U128 { uint.U128.from_u8(x) } fn from_bits(bits: uint.U128) -> u8 { bits.low_u64().to_u8() } }
 impl KeyPart for u16 { fn bits(x: u16) -> uint.U128 { uint.U128.from_u64(x.to_u64()) } fn from_bits(bits: uint.U128) -> u16 { bits.low_u64().to_u16() } }
-impl KeyPart for u32 { fn bits(x: u32) -> uint.U128 { uint.U128.from_u64(x.to_u64()) } fn from_bits(bits: uint.U128) -> u32 { bits.low_u64().to_u32() } }
+impl KeyPart for u32 { @inline fn bits(x: u32) -> uint.U128 { uint.U128.from_u64(x.to_u64()) } fn from_bits(bits: uint.U128) -> u32 { bits.low_u64().to_u32() } }
 /// Takes 32 bits, as Rust's `row.hour as u32 as u128` does.
 impl KeyPart for i32 { fn bits(x: i32) -> uint.U128 { uint.U128.from_u64(x.to_u32().to_u64()) } fn from_bits(bits: uint.U128) -> i32 { bits.low_u64().to_u32().to_i32() } }
-impl KeyPart for u64 { fn bits(x: u64) -> uint.U128 { uint.U128.from_u64(x) } fn from_bits(bits: uint.U128) -> u64 { bits.low_u64() } }
+impl KeyPart for u64 { @inline fn bits(x: u64) -> uint.U128 { uint.U128.from_u64(x) } fn from_bits(bits: uint.U128) -> u64 { bits.low_u64() } }
 impl KeyPart for bool { fn bits(x: bool) -> uint.U128 { uint.U128.from_u8(if x { 1 } else { 0 }) } fn from_bits(bits: uint.U128) -> bool { bits.is_odd() } }
 /// 33 bits: the highest says that there is one.
 impl KeyPart for Option<u32> {
@@ -91,8 +91,16 @@ pub fn code_bits<T: std.arena.Ordinal>(x: T) -> uint.U128 { uint.U128.from_u64(s
 pub fn code_from_bits<T: std.arena.Ordinal>(bits: uint.U128, cases: u64) -> T { std.arena.Ordinal.of(if bits.lt(uint.U128.from_u64(cases)) { bits.low_u64() } else { 0 }) }
 
 /// The derive builds, reads and checks keys with these four.
+@inline
 pub fn empty_key() -> uint.U128 { uint.U128.ZERO }
-pub fn with_key_part<T: KeyPart>(key: uint.U128, x: T, shift: u64) -> uint.U128 { key.bit_or(KeyPart.bits(x).shl(shift)) }
+@inline
+pub fn with_key_part<T: KeyPart>(key: uint.U128, x: T, shift: u64) -> uint.U128 {
+    let bits = KeyPart.bits(x)
+    let low = bits.low_u64()
+    // Nearly every key lies in the lower half, where a plain shift does. Rows are looked up by key all the time.
+    let small = shift < 64 && bits == uint.U128.from_u64(low) && (low >> (63 - shift)) >> 1 == 0
+    key.bit_or(if small { uint.U128.from_u64(low << shift) } else { bits.shl(shift) })
+}
 pub fn key_part<T: KeyPart>(key: uint.U128, shift: u64, width: u64) -> T {
     let bits = key.shr(shift)
     KeyPart.from_bits(if width >= 128 { bits } else { bits.bit_and(uint.U128.ONE.shl(width).wrapping_sub(uint.U128.ONE)) })

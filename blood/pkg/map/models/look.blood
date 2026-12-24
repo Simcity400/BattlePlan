@@ -1,0 +1,157 @@
+/// What a camera sees of a crowd: every body in view with its place, its level of detail and how it is bent.
+namespace map.models
+
+/// A body in view on one copy of the map.
+@derive(Copy)
+pub struct Look {
+    /// The figure's place in the crowd.
+    pub figure: u32
+    pub copy: u32
+    pub body: u32
+    pub level: u32
+    /// Where its bones are: the figure's seat, or one of the poses of those that stand still.
+    bent: Bent
+    pub world: [[f32; 4]; 4]
+}
+@derive(Copy, Eq)
+enum Bent { Seat(u32), Still(u32) }
+
+/// How a model stands that nobody plays, in the first frame of what it begins with or as it is built.
+struct StillPose { model: u32, is_frozen: bool, pose: Pose }
+
+/// What a crowd shows of itself to a camera. It is worked out once a picture and lent to everybody who draws or picks from it.
+pub struct Looks {
+    pub rows: Vec<Look> = []
+    copies: u32 = 0
+}
+
+/// A figure that could not be drawn.
+struct Refused { model: u32, body: Option<u32>, why: str, count: u64 }
+
+priv const NO_BASIS: str = "native mesh roll requires the caller's original basis"
+
+/// Finds the bodies that `eyes` see, copy by copy in the order of the figures. Only of those figures it is worked out where their parts
+/// stand; their bones wait for whoever draws them.
+pub fn Crowd.look(mut crowd: Crowd, library: Library, eyes: Eyes, mut into_: Looks) needs { sys.maths.C } {
+    into_.rows.clear()
+    into_.copies = eyes.copies.len().to_u32()
+    for copy in 0..eyes.copies.len() {
+        let offset = eyes.copies[copy]
+        crowd.mark_tiles(offset, eyes)
+        for at in 0..crowd.placed.len() {
+            let own = crowd.placed[at]
+            let model: view Model = library.models[own.model.to_u64()]
+            if model.bodies.is_empty() || crowd.is_hidden[at] || !crowd.is_seen(library, at, offset, eyes) { continue }
+            if own.instance.roll != 0.0f32 && own.instance.basis is .None {
+                crowd.refuse(library, at.to_u32(), .None, NO_BASIS)
+                continue
+            }
+            let bent = crowd.bent(library, at)
+            let stands = matrix_of(own.instance.transform())
+            for number in 0..model.bodies.len() {
+                let body: view Body = model.bodies[number]
+                if bent is .Seat(seat) { crowd.stand(library, seat.to_u64(), body.node.to_u64()) }
+                match (try crowd.pose_of(bent).world(body.node.to_u64())) {
+                    .Ok(moved) => {
+                        let world = multiply(stands, moved)
+                        match (try body.level_at([world[3][0] + offset, world[3][1], world[3][2]], eyes.eye)) {
+                            .Ok(level) => if level is .Some(chosen) { into_.rows.push(Look { figure: at.to_u32(), copy: copy.to_u32(), body: number.to_u32(), level: chosen, bent, world }) }
+                            .Err(refused) => crowd.refuse(library, at.to_u32(), .Some(number.to_u32()), refused.why)
+                        }
+                    }
+                    .Err(refused) => crowd.refuse(library, at.to_u32(), .Some(number.to_u32()), refused.why)
+                }
+            }
+        }
+    }
+}
+
+/// Which level is drawn from where the camera stands. None when the body has no levels.
+priv fn Body.level_at(body: Body, position: [f32; 3], eye: [f32; 3]) -> Option<u32> fails { content.Refused } {
+    if body.levels == 0 { return .None }
+    let (x, y, z) = (position[0] - eye[0], position[1] - eye[1], position[2] - eye[2])
+    let distance = y * y + x * x + z * z
+    let chosen = body.levels - 1
+    let at = body.distances.len()
+    while at > 0 {
+        at -= 1
+        if body.distances[at] <= distance {
+            chosen = at.to_u32()
+            break
+        }
+    }
+    if chosen >= body.levels { fail content.Refused { why: "native mesh LOD $chosen is outside ${body.levels} descriptor levels" } }
+    .Some(chosen)
+}
+
+/// Says where the pose of a figure is.
+priv fn Crowd.bent(mut crowd: Crowd, library: Library, at: u64) -> Bent needs { sys.maths.C } {
+    let seat = crowd.seats[at]
+    if crowd.players[seat.to_u64()].player is .Some(_) { return .Seat(seat) }
+    let own = crowd.placed[at]
+    let is_frozen = !(own.instance.play is .Stopped | .Default)
+    let known = std.slice.find_index(crowd.still, { one => one.model == own.model && one.is_frozen == is_frozen })
+    if known is .Some(place) { return .Still(place.to_u32()) }
+    let pose = Pose {}
+    pose.make(Moment { rig: library.models[own.model.to_u64()].rig, movements: library.movements, samples: [], frozen: is_frozen })
+    crowd.still.push(StillPose { model: own.model, is_frozen, pose })
+    .Still((crowd.still.len() - 1).to_u32())
+}
+
+/// The pose that `bent` names. A seat that has one is never without its player.
+fn Crowd.pose_of(crowd: Crowd, bent: Bent) -> view Pose from { crowd } {
+    match bent {
+        .Seat(seat) => crowd.players[seat.to_u64()].pose()
+        .Still(place) => crowd.still[place.to_u64()].pose
+    }
+}
+
+/// The bones of a body in view, each from where its vertices were made to where they stand now.
+pub fn Crowd.bones(mut crowd: Crowd, library: Library, look: Look) -> [[[f32; 4]; 4]] from { crowd } needs { sys.maths.C } fails { content.Refused } {
+    let node = library.models[crowd.placed[look.figure.to_u64()].model.to_u64()].bodies[look.body.to_u64()].node
+    if look.bent is .Seat(seat) { crowd.bend(library, seat.to_u64(), node.to_u64()) }
+    crowd.pose_of(look.bent).bones(node.to_u64())?
+}
+
+/// Counts a figure that is left out, once a picture for each of its nodes, however many cameras and queues leave it out. One of a visual
+/// mod is drawn from the recording's own files from the next picture on.
+fn Crowd.refuse(mut crowd: Crowd, library: Library, figure: u32, body: Option<u32>, why: str) {
+    let model = crowd.placed[figure.to_u64()].model
+    let node = if body is .Some(at) { library.models[model.to_u64()].bodies[at.to_u64()].node } else { 0 }
+    let at = std.slice.find_index(crowd.refused, { own => own.model == model && own.body == body && own.why == why }) ?? crowd.refused.len()
+    if at == crowd.refused.len() { crowd.refused.push(Refused { model, body, why: why.clone(), count: 0 }) }
+    if crowd.counted_out.insert((at.to_u32(), figure, node)) { crowd.refused[at].count += 1 }
+}
+
+/// Lets the recording's own entities stand in for those of visual mods that could not be drawn. Call it at the head of a picture. Whether
+/// one was found.
+pub fn Crowd.recover(mut crowd: Crowd, library: Library, layers: content.layers.Layers) -> bool {
+    let changed = false
+    crowd.counted_out.clear()
+    let refused = std.mem.replace(mut crowd.refused, [])
+    for own in refused {
+        let line = "refused actor ${library.told_body(own.model, own.body)}: ${own.why}"
+        if crowd.stand_in(library, layers, own.model, line) { changed = true }
+    }
+    if changed { crowd.place_again(library) }
+    changed
+}
+
+priv fn Library.told_body(library: Library, model: u32, body: Option<u32>) -> str {
+    let own: view Model = library.models[model.to_u64()]
+    if body is .Some(at) && own.bodies[at.to_u64()].name != own.name { return "${own.name}/${own.bodies[at.to_u64()].name}" }
+    own.name.clone()
+}
+
+/// What the picture leaves out, in the Rust app's words. `label` is the kind's name, as `unit models`.
+pub fn Crowd.told(crowd: Crowd, library: Library, label: str) -> Vec<str> {
+    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for own in crowd.refused { count_up(mut counts, "refused actor ${library.told_body(own.model, own.body)}: ${own.why}", own.count) }
+    crowd.told_events(library, mut counts)
+    let out: Vec<str> = []
+    counts.for_each { why, count => out.push("Map shader $label: $count $why") }
+    let stood = crowd.stood_in.clone()
+    stood.sort()
+    for (name, why) in stood { out.push("Map shader $label: visual mod entity $name is drawn from the recording ($why)") }
+    out
+}

@@ -1,0 +1,159 @@
+unit = "M5"
+folders = ["pkg/map/ground"]
+compare = "python blood/apps/parity/M5/compare.py --rust RUST --blood OURS --game GAME --stacks STACKS --work WORK --dxc DXC [--recording FILE --hours FILE] KIND .."
+rust = "the example m5 of crates/viewer-playback out of blood/apps/parity/M5/reference (python blood/apps/parity/M5/reference.py TREE OUT)"
+build = "python tools/blood.py build apps/parity/M5 -o OURS"
+wrong = "python blood/apps/parity/M5/wrong.py"
+inputs = """
+GAME is our copy of the game, STACKS the folders with the plain game (vanilla), the campaign's mods (campaign), a total conversion
+(modded) and uk8's (uk). The stacks spoilt and high are made by compare.py: a visual mod with broken shaders, a broken tree and a broken
+tint, and one with another water level, other weather defines and another tree. All cases are drawn by cases.py from fixed seeds.
+Frame constants, light matrices and what land borders leave behind come from the Rust side; everything else each side works out itself.
+Of the unit also: pkg/map/base/writes.blood, constants.blood, tied.blood and moves.blood."""
+
+cost = """
+Both programs in turn on one computer with a card (Boat's machines have none), three rounds, the middle one of 60 pictures in each. Given
+are thousand cycles of the thread that does the work (its counter runs at 4700 MHz), Rust : ours, for the three parts of a picture:
+the weather's particles, snow, and drawing (preparing, binding, recording and finishing all our passes at 1920 x 1080 with everything on,
+twelve lights). Rust's weather holds what its helper thread did.
+
+Spain (long8, the campaign's mods)
+  every picture another hour
+      50 high  weather   793 : 106   snow  456 : 24  drawing  1184 : 587   of ours 36 prepare, 120 record, 415 the library's finish
+     150 high  weather   834 : 100   snow  517 : 26  drawing  1252 : 486   of ours 28 prepare, 113 record, 329 the library's finish
+     200 high  weather   814 : 123   snow  434 : 31  drawing  1272 : 866   of ours 51 prepare, 176 record, 607 the library's finish
+     399 high  weather  1397 : 115   snow  513 : 23  drawing   953 : 551   of ours 31 prepare, 98 record, 419 the library's finish
+     800 high  weather  3242 : 119   snow  508 : 24  drawing   806 : 383   of ours 14 prepare, 73 record, 206 the library's finish
+    1050 high  weather  4721 : 117   snow  534 : 24  drawing   832 : 343   of ours 15 prepare, 77 record, 237 the library's finish
+    1450 high  weather  8492 : 134   snow  633 : 28  drawing  1076 : 466   of ours 23 prepare, 100 record, 342 the library's finish
+  time runs, the camera rests
+      50 high  weather   328 : 74    snow    5 : 1   drawing  1428 : 570   of ours 43 prepare, 87 record, 427 the library's finish
+     150 high  weather   376 : 123   snow    4 : 2   drawing  1459 : 686   of ours 49 prepare, 113 record, 510 the library's finish
+     200 high  weather   422 : 148   snow    5 : 2   drawing  1565 : 717   of ours 54 prepare, 112 record, 553 the library's finish
+     399 high  weather   553 : 213   snow    5 : 2   drawing  1388 : 644   of ours 49 prepare, 122 record, 449 the library's finish
+     800 high  weather  1291 : 528   snow    7 : 2   drawing  1670 : 763   of ours 67 prepare, 125 record, 482 the library's finish
+    1050 high  weather  1985 : 794   snow    6 : 2   drawing  2113 : 1134  of ours 84 prepare, 247 record, 712 the library's finish
+    1450 high  weather  3663 : 1935  snow    6 : 2   drawing  3305 : 1518  of ours 143 prepare, 283 record, 1083 the library's finish
+  time runs, the camera moves
+      50 high  weather   259 : 38    snow    5 : 1   drawing  1668 : 791   of ours 146 prepare, 84 record, 545 the library's finish
+     150 high  weather   345 : 85    snow    5 : 1   drawing  1895 : 798   of ours 160 prepare, 118 record, 493 the library's finish
+     200 high  weather   386 : 133   snow    5 : 2   drawing  1946 : 1073  of ours 195 prepare, 138 record, 692 the library's finish
+     399 high  weather   998 : 510   snow    5 : 2   drawing  2060 : 1119  of ours 202 prepare, 234 record, 715 the library's finish
+     800 high  weather  1650 : 781   snow    5 : 2   drawing  2184 : 1115  of ours 186 prepare, 178 record, 716 the library's finish
+    1050 high  weather  2344 : 1035  snow    8 : 2   drawing  2771 : 1300  of ours 181 prepare, 226 record, 862 the library's finish
+    1450 high  weather  4290 : 2639  snow    6 : 3   drawing  3414 : 2044  of ours 267 prepare, 456 record, 1238 the library's finish
+  the wheel turns
+      50 high  weather   325 : 78    snow    4 : 1   drawing  1647 : 753   of ours 146 prepare, 108 record, 484 the library's finish
+     150 high  weather   436 : 139   snow    5 : 1   drawing  1968 : 786   of ours 156 prepare, 114 record, 500 the library's finish
+     200 high  weather   415 : 147   snow    5 : 2   drawing  2021 : 871   of ours 176 prepare, 125 record, 559 the library's finish
+     399 high  weather   554 : 210   snow    4 : 2   drawing  1558 : 870   of ours 171 prepare, 126 record, 556 the library's finish
+     800 high  weather  1762 : 940   snow    6 : 2   drawing  2242 : 1145  of ours 171 prepare, 211 record, 735 the library's finish
+    1050 high  weather  1899 : 913   snow    4 : 1   drawing  2241 : 1010  of ours 157 prepare, 167 record, 669 the library's finish
+    1450 high  weather   307 : 38    snow    6 : 2   drawing  1229 : 581   of ours 112 prepare, 72 record, 364 the library's finish
+  every picture elsewhere
+      50 high  weather   282 : 42    snow    5 : 2   drawing  2640 : 1197  of ours 377 prepare, 151 record, 678 the library's finish
+     150 high  weather   340 : 91    snow    6 : 2   drawing  4522 : 2353  of ours 1202 prepare, 255 record, 842 the library's finish
+     200 high  weather   340 : 95    snow    5 : 2   drawing  2483 : 1023  of ours 227 prepare, 135 record, 598 the library's finish
+     399 high  weather   501 : 177   snow    6 : 2   drawing  2246 : 934   of ours 201 prepare, 119 record, 583 the library's finish
+     800 high  weather   787 : 236   snow    7 : 1   drawing  2034 : 665   of ours 144 prepare, 96 record, 436 the library's finish
+    1050 high  weather  1015 : 400   snow    5 : 1   drawing  2147 : 740   of ours 162 prepare, 107 record, 436 the library's finish
+    1450 high  weather  2007 : 976   snow    6 : 2   drawing  2906 : 1117  of ours 218 prepare, 195 record, 700 the library's finish
+uk8 (a total conversion): weather and drawing are 1.4 (drags draw 399) to 91.5 times as fast (drags weather 1450).
+A drag at 800 high on uk8: weather 4687 : 124, snow 580 : 25, drawing 915 : 379.
+Smallest and largest rounds: in the row that lies closest, drags draw 399 on uk8, Rust's smallest is 1.22 times our largest.
+A drag through a recording that does not know every 97th province: snow 42 (one round, 37 without gaps in the same one), ours alone.
+
+Opening, milliseconds of all threads together (the clock steps by 15.6), warm and in brackets the first time, Rust : ours
+  ground     12 : 2   (15 : 10; rounds 0-31 : 0-15)
+  trees      437 : 117   (2437 : 176; rounds 2281-2671 : 171-187)
+  snow       83 : 31   (72 : 62; rounds 46-109 : 46-78)
+  weather    2067 : 888   (2015 : 812; rounds 1937-2125 : 578-984)
+  views      161 : 25   (765 : 72; rounds 687-828 : 62-93)
+  all of it  2760 : 1063   (5305 : 1133; rounds 5029-5748 : 935-1279)
+
+Counted, ours: 2 to 4 allocations a picture, all of them the library's lists of a render pass; none in a drag's weather and snow. While
+particles run, new particles let lists grow now and then. A drag step sends about 62 KB, nearly all of it the snow of provinces and edges.
+
+Where it is not ten times: 32% to 79% of drawing (the middle row 66%) is the graphics library's own finish
+of the list, which both programs pay for by the draw. Our own preparing and recording takes 49 to 1457 thousand cycles (the
+middle row 254); the largest is a far jump at 150 high, where the squares get their heights. Particles that fall: nearly half is the
+turbulence with its noise, a quarter writing them out; the caller runs it beside the picture. A load: 84% is the weather's, and three
+fifths of that is content.map.particles.Catalog.read over all interface and gfx files (C3's).
+"""
+
+reuses = """
+What the Rust code keeps, and where ours has it.
+Squares in view, kept while camera and window are the same (cover_for's memo in the scene): Land.look, found_for.
+A cut of the land kept while its cover is equal, heights by patch in slots, rims by patch and neighbours, both let go oldest first
+(Terrain.cut, patches, rim_cache): the slots and rims of Land, by the picture they were last used in.
+Finished bundles of draws while nothing changes (retained, record_bundle): ours records its few draws anew and says when the commands are
+the same; M2 keeps whole lists.
+The sea bed left as it lies (PassKey): GroundView.sea_bed_stands.
+Visible trees by camera, compiled programs by quality: TreesView.found_for, and pipelines made once in open.
+Weather by field and by region (Drawn.for_field): WeatherShown.chosen_due. Simulations go on from picture to picture: Falling, Hanging.
+A thread of its own for particles (Lane): advance touches no card, so that M2 runs it as a task beside the picture.
+Particle passes and texture bindings (NativePassCache, retained): made in open, pictures bound once by set.
+Light cells laid again only for other lights or another place: LightTiles.is_laid. The same for their two pictures.
+Snow left alone when the hour's is the same (SnowGpu.install, Presentation.set_shared): SnowHour.same_as.
+Unknown cells by shared pages (Presentation.refresh_unknown): SnowHour.mark_unknown and knows_as, by the known provinces.
+Constants written only where they changed (Arena, kept.bytes): Constants.settle, by steps of 256 bytes.
+"""
+
+[[case]]
+name = "land"
+kind = "bytes"
+what = "600 made-up cameras: the copies of the map, every square with its step and the edges that follow a neighbour, and for every fourth camera the 4,225 heights of each square in sight, with the coast held down, the rims that meet other steps, and which squares the sea bed leaves out"
+
+[[case]]
+name = "trees"
+kind = "bytes"
+what = "where every tree stands, its turn and slope, the parts of the map, the rivers' mask, vertices and triangles of all forms, warnings, and which trees 1,500 cameras see in which order"
+
+[[case]]
+name = "snow"
+kind = "bytes"
+what = "at 20 hours of long8 and of uk8, whole and with every 97th province left out: snow and mud of every cell, which are unknown, how wintry each box is; and once the boxes, heights and provinces of gfx/posteffect_volumes.txt"
+
+[[case]]
+name = "weather"
+kind = "bytes"
+what = "all that the files of particles, weather and lights say; ten runs of 70 pictures with rain, storms and up to 80 things that smoke and shine, through hours, jumps, pauses and zooms: every particle in drawing order, lights, sounds and whether anything moves; and 300 cameras with up to 200 lights spread over their cells"
+
+[[case]]
+name = "pictures"
+kind = "passes"
+what = "47 pictures on the card in four qualities, each pass alone and all together, over seams, coasts, high land and with free cameras: the light's depth, trees and land in shadow, the sea bed, and after every pass the whole scene in half floats, byte for byte; what each pass follows while the hour stands still, and the lines for a person. Every second picture is prepared once in vain first, as after a lost frame. Then 40 steps of snow as the card works it out, every third one lost once, with the picture of unknown cells after each"
+
+[[case]]
+name = "ahead"
+kind = "order"
+what = "ours alone, with an empty cache: the shaders that the parts name for the load are all that opening the ground and the trees needs"
+
+[[allowed]]
+part = "clock"
+approved = true
+agreed = "the lead, 2026-12-24, 17:11 and 18:25, for unit X4"
+reason = """
+The Rust app's clock.rs does not know naga's bitcasts and takes the lit land and the trees for ones that move all the time. The Rust side
+here knows them, as X4's does; ours says that they stand still while no country colour pulses."""
+
+[[allowed]]
+part = "weather regions"
+approved = false
+reason = """
+The Rust app brings a region's weather up to the hour when the rolling schedule of its provinces comes to it, within a hundred pictures.
+Ours does it in the next picture. The Rust side here is given a schedule that lists every province."""
+
+[[allowed]]
+part = "unknown snow"
+approved = false
+reason = """
+The Rust app fades snow on the processor while cells are unknown and on the card while none are, and begins anew when it changes between
+the two. Ours has one way, so the picture goes on fading when unknown cells appear or go."""
+
+[[allowed]]
+part = "particle registers"
+approved = false
+reason = """
+A particle shader that reads a register that nobody fills for particles is refused by name. The Rust app gives it what the passes before
+left there. No technique of the plain game or of the mods here does."""

@@ -12,7 +12,7 @@
   {"click": "Open window with all possible map modes."},
   ["app", "wait", "--seconds", "1"],
   {"keep": "all-modes"},
-  ["app", "hover", "Supply", "--role", "button"],
+  {"hover": "Supply", "role": "button", "nth": 1},
   {"keep": "supply-hovered"},
   {"fails": "map.modeUnavailable", "words": ["app", "map", "--mode", "supply"]}
  ]

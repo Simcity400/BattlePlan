@@ -88,14 +88,27 @@ pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted
             held.push(record.file.Plane.with_capacity(.Number, 0))
             next += 1
         }
-        held.push(without_strange_tags(table, described[next].name, move plane))
+        held.push(move plane)
         next += 1
     }
-    if unsayable(held, places, described, wanted.mask) is .Some(bad) {
+    Held.of_planes(table, stand, move shown, move places, wanted.mask, move held)
+}
+
+/// A table of a frame out of columns that somebody has at hand, such as the hour of the map. `columns` stand by column number, one that
+/// is not in `mask` is empty. `places` says for each key, which rise, where its cells stand. It is refused as the app refuses a table.
+pub fn Held.of_planes(table: record.tables.Table, move stand: Stand, move keys: Vec<record.file.Key>, move places: Vec<u32>, mask: u64, move columns: Vec<record.file.Plane>) -> Held {
+    let described = table.columns()
+    let held: Vec<record.file.Plane> = Vec.with_capacity(columns.len())
+    let column: u64 = 0
+    for plane in move columns {
+        held.push(without_strange_tags(table, described[column].name, move plane))
+        column += 1
+    }
+    if unsayable(held, places, described, mask) is .Some(bad) {
         let why = if bad.is_text { "A Missing cell in a text column" } else { "${table.name()}.${described[bad.column].name} is not recorded and its row cannot say so" }
         return Held.without(table, .Unavailable { reason: why })
     }
-    Held { table, stand, sampled: .None, keys: shown, places, mask: wanted.mask, columns: held }
+    Held { table, stand, sampled: .None, keys, places, mask, columns: held }
 }
 
 /// A cell that its row has no way to tell, as a rule because an older recorder did not know the column.
