@@ -1,0 +1,373 @@
+/// The recorded rows that scripts ask for, at one hour. `blood/parity/S1/rows.py` writes this file: change the list there.
+namespace script.triggers
+
+pub const TABLES: [record.tables.Table; 80] = [
+    .CountryLinks, .Countries, .Provinces, .States, .LexicalTokens, .FactionMembers, .ReservedCountryNaming, .WarRelations, .Subjects,
+    .CountryAppearance, .CompletedFocuses, .ResearchTechnologies, .TechnologyDefinitions, .Projects, .PoliticalParties, .PartyLeaders, .Politics,
+    .ScriptFlags, .DynamicModifiers, .StateDynamicModifiers, .StateBuildings, .ProvinceBuildings, .CountryCounterInputs, .LandTheatres,
+    .OrdersGroups, .OrdersGroupPlans, .ArmyOrders, .ArmyOrderPlans, .InvasionPreparations, .ScriptVariables, .ScriptVariableNames,
+    .ScriptVariableValues, .Characters, .CountryCharacters, .CountryRetiredCharacters, .UnitLeaders, .UnitLeaderTraits, .CharacterRoleTraits,
+    .CharacterOperatives, .CountryLeaderRoles, .CountryCivilWars, .AdvisorTokens, .FactionAdvisors, .HiredAdvisors, .AdvisorRoles, .ActiveIdeas,
+    .RelationOpinions, .CountryFactories, .DivisionTemplates, .DivisionTemplateIcons, .StateCores, .Nukes, .Scientists, .ScientistSkills,
+    .CountryWars, .IndustrialOrganisations, .IndustrialOrganisationDetails, .Raids, .Divisions, .GlobalSavedEventTargets, .ModifierDefinitions,
+    .CountryStabilityInputs, .StateResistance, .SimulationFeatures, .RaidCountryInputs, .HumanControllers, .Players, .ResearchModifiers,
+    .Capitulation, .WarOverviewCountries, .CountryGameScoreInputs, .Focus, .ResourceDefinitions, .CountryResources, .CountryBuildingResources,
+    .SliceReads, .StateBaseResources, .StateResourceInputs, .StateResources, .TrainInventory
+]
+
+/// Rows are sorted by key. A table that is not whole has the rows that were read.
+@derive(Eq, Default)
+pub struct Rows {
+    pub hour: i32
+    /// One for each of `TABLES`.
+    standings: Vec<TableState>
+    /// The hour in which the resistance of the states was last read.
+    pub resistance_read: Option<i32>
+    /// The run that the rows were read from. Nothing: they are made up.
+    source: Option<Source>
+    /// For each of `TABLES` the hours of that run in which nothing of it changes.
+    held: Vec<record.hour.Held>
+    pub country_links: Vec<record.tables.domains.world.CountryLinkRow>
+    pub countries: Vec<record.tables.domains.world.CountryRow>
+    pub provinces: Vec<record.tables.domains.world.ProvinceRow>
+    pub states: Vec<record.tables.domains.world.StateRow>
+    pub lexical_tokens: Vec<record.tables.domains.politics.LexicalTokenRow>
+    pub faction_members: Vec<record.tables.domains.world.FactionMemberRow>
+    pub reserved_country_naming: Vec<record.tables.domains.presentation.ReservedCountryNamingRow>
+    pub war_relations: Vec<record.tables.domains.world.WarRelationRow>
+    pub subjects: Vec<record.tables.domains.politics.SubjectRow>
+    pub country_appearance: Vec<record.tables.domains.presentation.CountryAppearanceRow>
+    pub completed_focuses: Vec<record.tables.domains.politics.CompletedFocusRow>
+    pub research_technologies: Vec<record.tables.domains.politics.ResearchTechnologyRow>
+    pub technology_definitions: Vec<record.tables.domains.politics.TechnologyDefinitionRow>
+    pub projects: Vec<record.tables.domains.projects.ProjectRow>
+    pub political_parties: Vec<record.tables.domains.politics.PoliticalPartyRow>
+    pub party_leaders: Vec<record.tables.domains.politics.PartyLeaderRow>
+    pub politics: Vec<record.tables.domains.politics.PoliticsRow>
+    pub script_flags: Vec<record.tables.domains.politics.ScriptFlagRow>
+    pub dynamic_modifiers: Vec<record.tables.domains.politics.DynamicModifierRow>
+    pub state_dynamic_modifiers: Vec<record.tables.domains.politics.StateDynamicModifierRow>
+    pub state_buildings: Vec<record.tables.domains.economy.BuildingRow>
+    pub province_buildings: Vec<record.tables.domains.economy.BuildingRow>
+    pub country_counter_inputs: Vec<record.tables.domains.presentation.CountryCounterInputRow>
+    pub land_theatres: Vec<record.tables.domains.land.LandTheatreRow>
+    pub orders_groups: Vec<record.tables.domains.land.OrdersGroupRow>
+    pub orders_group_plans: Vec<record.tables.domains.land.OrdersGroupPlanRow>
+    pub army_orders: Vec<record.tables.domains.land.ArmyOrderRow>
+    pub army_order_plans: Vec<record.tables.domains.land.ArmyOrderPlanRow>
+    pub invasion_preparations: Vec<record.tables.domains.land.InvasionPreparationRow>
+    pub script_variables: Vec<record.tables.domains.politics.ScriptVariablesRow>
+    pub script_variable_names: Vec<record.tables.domains.politics.ScriptVariableNameRow>
+    pub script_variable_values: Vec<record.tables.domains.politics.ScriptVariableValueRow>
+    pub characters: Vec<record.tables.domains.intelligence.CharacterRow>
+    pub country_characters: Vec<record.tables.domains.intelligence.CountryCharacterRow>
+    pub country_retired_characters: Vec<record.tables.domains.intelligence.CountryCharacterRow>
+    pub unit_leaders: Vec<record.tables.domains.intelligence.UnitLeaderRow>
+    pub unit_leader_traits: Vec<record.tables.domains.intelligence.UnitLeaderTraitRow>
+    pub character_role_traits: Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>
+    pub character_operatives: Vec<record.tables.domains.intelligence.CharacterOperativeRow>
+    pub country_leader_roles: Vec<record.tables.domains.intelligence.CountryLeaderRoleRow>
+    pub country_civil_wars: Vec<record.tables.domains.politics.CountryCivilWarRow>
+    pub advisor_tokens: Vec<record.tables.domains.intelligence.AdvisorTokenRow>
+    pub faction_advisors: Vec<record.tables.domains.intelligence.FactionAdvisorRow>
+    pub hired_advisors: Vec<record.tables.domains.intelligence.HiredAdvisorRow>
+    pub advisor_roles: Vec<record.tables.domains.intelligence.AdvisorRoleRow>
+    pub active_ideas: Vec<record.tables.domains.politics.ActiveIdeaRow>
+    pub relation_opinions: Vec<record.tables.domains.politics.RelationOpinionRow>
+    pub country_factories: Vec<record.tables.domains.economy.CountryFactoriesRow>
+    pub division_templates: Vec<record.tables.base.DivisionTemplateRow>
+    pub division_template_icons: Vec<record.tables.domains.presentation.DivisionTemplateIconRow>
+    pub state_cores: Vec<record.tables.domains.politics.StateCoreRow>
+    pub nukes: Vec<record.tables.domains.projects.NukeRow>
+    pub scientists: Vec<record.tables.domains.intelligence.ScientistRow>
+    pub scientist_skills: Vec<record.tables.domains.intelligence.ScientistSkillRow>
+    pub country_wars: Vec<record.tables.domains.politics.CountryWarRow>
+    pub industrial_organisations: Vec<record.tables.domains.economy.IndustrialOrganisationRow>
+    pub industrial_organisation_details: Vec<record.tables.domains.economy.IndustrialOrganisationDetailsRow>
+    pub raids: Vec<record.tables.domains.projects.RaidRow>
+    pub divisions: Vec<record.tables.domains.land.DivisionRow>
+    pub global_saved_event_targets: Vec<record.tables.domains.politics.GlobalSavedEventTargetRow>
+    pub modifier_definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow>
+    pub country_stability_inputs: Vec<record.tables.domains.politics.CountryStabilityInputRow>
+    pub state_resistance: Vec<record.tables.domains.politics.StateResistanceRow>
+    pub simulation_features: Vec<record.tables.domains.presentation.SimulationFeatureRow>
+    pub raid_country_inputs: Vec<record.tables.domains.projects.RaidCountryInputRow>
+    pub human_controllers: Vec<record.tables.domains.world.HumanControllerRow>
+    pub players: Vec<record.tables.domains.world.PlayerRow>
+    pub research_modifiers: Vec<record.tables.domains.politics.ResearchModifierRow>
+    pub capitulation: Vec<record.tables.domains.politics.CapitulationRow>
+    pub war_overview_countries: Vec<record.tables.domains.wars.WarOverviewCountryRow>
+    pub country_game_score_inputs: Vec<record.tables.domains.wars.CountryGameScoreInputRow>
+    pub focus: Vec<record.tables.domains.politics.FocusRow>
+    pub resource_definitions: Vec<record.tables.domains.economy.ResourceDefinitionRow>
+    pub country_resources: Vec<record.tables.domains.economy.CountryResourceRow>
+    pub country_building_resources: Vec<record.tables.domains.economy.CountryBuildingResourceRow>
+    pub slice_reads: Vec<record.tables.domains.politics.SliceReadRow>
+    pub state_base_resources: Vec<record.tables.domains.economy.StateBaseResourceRow>
+    pub state_resource_inputs: Vec<record.tables.domains.economy.StateResourceInputRow>
+    pub state_resources: Vec<record.tables.domains.economy.StateResourceRow>
+    pub train_inventory: Vec<record.tables.domains.land.TrainInventoryRow>
+}
+
+/// Where the table stands in `TABLES`.
+fn place_of(table: record.tables.Table) -> u64 {
+    match table {
+        .CountryLinks => 0
+        .Countries => 1
+        .Provinces => 2
+        .States => 3
+        .LexicalTokens => 4
+        .FactionMembers => 5
+        .ReservedCountryNaming => 6
+        .WarRelations => 7
+        .Subjects => 8
+        .CountryAppearance => 9
+        .CompletedFocuses => 10
+        .ResearchTechnologies => 11
+        .TechnologyDefinitions => 12
+        .Projects => 13
+        .PoliticalParties => 14
+        .PartyLeaders => 15
+        .Politics => 16
+        .ScriptFlags => 17
+        .DynamicModifiers => 18
+        .StateDynamicModifiers => 19
+        .StateBuildings => 20
+        .ProvinceBuildings => 21
+        .CountryCounterInputs => 22
+        .LandTheatres => 23
+        .OrdersGroups => 24
+        .OrdersGroupPlans => 25
+        .ArmyOrders => 26
+        .ArmyOrderPlans => 27
+        .InvasionPreparations => 28
+        .ScriptVariables => 29
+        .ScriptVariableNames => 30
+        .ScriptVariableValues => 31
+        .Characters => 32
+        .CountryCharacters => 33
+        .CountryRetiredCharacters => 34
+        .UnitLeaders => 35
+        .UnitLeaderTraits => 36
+        .CharacterRoleTraits => 37
+        .CharacterOperatives => 38
+        .CountryLeaderRoles => 39
+        .CountryCivilWars => 40
+        .AdvisorTokens => 41
+        .FactionAdvisors => 42
+        .HiredAdvisors => 43
+        .AdvisorRoles => 44
+        .ActiveIdeas => 45
+        .RelationOpinions => 46
+        .CountryFactories => 47
+        .DivisionTemplates => 48
+        .DivisionTemplateIcons => 49
+        .StateCores => 50
+        .Nukes => 51
+        .Scientists => 52
+        .ScientistSkills => 53
+        .CountryWars => 54
+        .IndustrialOrganisations => 55
+        .IndustrialOrganisationDetails => 56
+        .Raids => 57
+        .Divisions => 58
+        .GlobalSavedEventTargets => 59
+        .ModifierDefinitions => 60
+        .CountryStabilityInputs => 61
+        .StateResistance => 62
+        .SimulationFeatures => 63
+        .RaidCountryInputs => 64
+        .HumanControllers => 65
+        .Players => 66
+        .ResearchModifiers => 67
+        .Capitulation => 68
+        .WarOverviewCountries => 69
+        .CountryGameScoreInputs => 70
+        .Focus => 71
+        .ResourceDefinitions => 72
+        .CountryResources => 73
+        .CountryBuildingResources => 74
+        .SliceReads => 75
+        .StateBaseResources => 76
+        .StateResourceInputs => 77
+        .StateResources => 78
+        .TrainInventory => 79
+        _ => {
+            assert false
+            0
+        }
+    }
+}
+
+fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { record.Invalid } {
+    match table {
+        .CountryLinks => { rows.country_links = typed(cut)? }
+        .Countries => { rows.countries = typed(cut)? }
+        .Provinces => { rows.provinces = typed(cut)? }
+        .States => { rows.states = typed(cut)? }
+        .LexicalTokens => { rows.lexical_tokens = typed(cut)? }
+        .FactionMembers => { rows.faction_members = typed(cut)? }
+        .ReservedCountryNaming => { rows.reserved_country_naming = typed(cut)? }
+        .WarRelations => { rows.war_relations = typed(cut)? }
+        .Subjects => { rows.subjects = typed(cut)? }
+        .CountryAppearance => { rows.country_appearance = typed(cut)? }
+        .CompletedFocuses => { rows.completed_focuses = typed(cut)? }
+        .ResearchTechnologies => { rows.research_technologies = typed(cut)? }
+        .TechnologyDefinitions => { rows.technology_definitions = typed(cut)? }
+        .Projects => { rows.projects = typed(cut)? }
+        .PoliticalParties => { rows.political_parties = typed(cut)? }
+        .PartyLeaders => { rows.party_leaders = typed(cut)? }
+        .Politics => { rows.politics = typed(cut)? }
+        .ScriptFlags => { rows.script_flags = typed(cut)? }
+        .DynamicModifiers => { rows.dynamic_modifiers = typed(cut)? }
+        .StateDynamicModifiers => { rows.state_dynamic_modifiers = typed(cut)? }
+        .StateBuildings => { rows.state_buildings = typed(cut)? }
+        .ProvinceBuildings => { rows.province_buildings = typed(cut)? }
+        .CountryCounterInputs => { rows.country_counter_inputs = typed(cut)? }
+        .LandTheatres => { rows.land_theatres = typed(cut)? }
+        .OrdersGroups => { rows.orders_groups = typed(cut)? }
+        .OrdersGroupPlans => { rows.orders_group_plans = typed(cut)? }
+        .ArmyOrders => { rows.army_orders = typed(cut)? }
+        .ArmyOrderPlans => { rows.army_order_plans = typed(cut)? }
+        .InvasionPreparations => { rows.invasion_preparations = typed(cut)? }
+        .ScriptVariables => { rows.script_variables = typed(cut)? }
+        .ScriptVariableNames => { rows.script_variable_names = typed(cut)? }
+        .ScriptVariableValues => { rows.script_variable_values = typed(cut)? }
+        .Characters => { rows.characters = typed(cut)? }
+        .CountryCharacters => { rows.country_characters = typed(cut)? }
+        .CountryRetiredCharacters => { rows.country_retired_characters = typed(cut)? }
+        .UnitLeaders => { rows.unit_leaders = typed(cut)? }
+        .UnitLeaderTraits => { rows.unit_leader_traits = typed(cut)? }
+        .CharacterRoleTraits => { rows.character_role_traits = typed(cut)? }
+        .CharacterOperatives => { rows.character_operatives = typed(cut)? }
+        .CountryLeaderRoles => { rows.country_leader_roles = typed(cut)? }
+        .CountryCivilWars => { rows.country_civil_wars = typed(cut)? }
+        .AdvisorTokens => { rows.advisor_tokens = typed(cut)? }
+        .FactionAdvisors => { rows.faction_advisors = typed(cut)? }
+        .HiredAdvisors => { rows.hired_advisors = typed(cut)? }
+        .AdvisorRoles => { rows.advisor_roles = typed(cut)? }
+        .ActiveIdeas => { rows.active_ideas = typed(cut)? }
+        .RelationOpinions => { rows.relation_opinions = typed(cut)? }
+        .CountryFactories => { rows.country_factories = typed(cut)? }
+        .DivisionTemplates => { rows.division_templates = typed(cut)? }
+        .DivisionTemplateIcons => { rows.division_template_icons = typed(cut)? }
+        .StateCores => { rows.state_cores = typed(cut)? }
+        .Nukes => { rows.nukes = typed(cut)? }
+        .Scientists => { rows.scientists = typed(cut)? }
+        .ScientistSkills => { rows.scientist_skills = typed(cut)? }
+        .CountryWars => { rows.country_wars = typed(cut)? }
+        .IndustrialOrganisations => { rows.industrial_organisations = typed(cut)? }
+        .IndustrialOrganisationDetails => { rows.industrial_organisation_details = typed(cut)? }
+        .Raids => { rows.raids = typed(cut)? }
+        .Divisions => { rows.divisions = typed(cut)? }
+        .GlobalSavedEventTargets => { rows.global_saved_event_targets = typed(cut)? }
+        .ModifierDefinitions => { rows.modifier_definitions = typed(cut)? }
+        .CountryStabilityInputs => { rows.country_stability_inputs = typed(cut)? }
+        .StateResistance => { rows.state_resistance = typed(cut)? }
+        .SimulationFeatures => { rows.simulation_features = typed(cut)? }
+        .RaidCountryInputs => { rows.raid_country_inputs = typed(cut)? }
+        .HumanControllers => { rows.human_controllers = typed(cut)? }
+        .Players => { rows.players = typed(cut)? }
+        .ResearchModifiers => { rows.research_modifiers = typed(cut)? }
+        .Capitulation => { rows.capitulation = typed(cut)? }
+        .WarOverviewCountries => { rows.war_overview_countries = typed(cut)? }
+        .CountryGameScoreInputs => { rows.country_game_score_inputs = typed(cut)? }
+        .Focus => { rows.focus = typed(cut)? }
+        .ResourceDefinitions => { rows.resource_definitions = typed(cut)? }
+        .CountryResources => { rows.country_resources = typed(cut)? }
+        .CountryBuildingResources => { rows.country_building_resources = typed(cut)? }
+        .SliceReads => { rows.slice_reads = typed(cut)? }
+        .StateBaseResources => { rows.state_base_resources = typed(cut)? }
+        .StateResourceInputs => { rows.state_resource_inputs = typed(cut)? }
+        .StateResources => { rows.state_resources = typed(cut)? }
+        .TrainInventory => { rows.train_inventory = typed(cut)? }
+        _ => ()
+    }
+}
+
+/// Gives the rows of a table away.
+fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) {
+    match table {
+        .CountryLinks => { rows.country_links = std.mem.take(mut before.country_links) }
+        .Countries => { rows.countries = std.mem.take(mut before.countries) }
+        .Provinces => { rows.provinces = std.mem.take(mut before.provinces) }
+        .States => { rows.states = std.mem.take(mut before.states) }
+        .LexicalTokens => { rows.lexical_tokens = std.mem.take(mut before.lexical_tokens) }
+        .FactionMembers => { rows.faction_members = std.mem.take(mut before.faction_members) }
+        .ReservedCountryNaming => { rows.reserved_country_naming = std.mem.take(mut before.reserved_country_naming) }
+        .WarRelations => { rows.war_relations = std.mem.take(mut before.war_relations) }
+        .Subjects => { rows.subjects = std.mem.take(mut before.subjects) }
+        .CountryAppearance => { rows.country_appearance = std.mem.take(mut before.country_appearance) }
+        .CompletedFocuses => { rows.completed_focuses = std.mem.take(mut before.completed_focuses) }
+        .ResearchTechnologies => { rows.research_technologies = std.mem.take(mut before.research_technologies) }
+        .TechnologyDefinitions => { rows.technology_definitions = std.mem.take(mut before.technology_definitions) }
+        .Projects => { rows.projects = std.mem.take(mut before.projects) }
+        .PoliticalParties => { rows.political_parties = std.mem.take(mut before.political_parties) }
+        .PartyLeaders => { rows.party_leaders = std.mem.take(mut before.party_leaders) }
+        .Politics => { rows.politics = std.mem.take(mut before.politics) }
+        .ScriptFlags => { rows.script_flags = std.mem.take(mut before.script_flags) }
+        .DynamicModifiers => { rows.dynamic_modifiers = std.mem.take(mut before.dynamic_modifiers) }
+        .StateDynamicModifiers => { rows.state_dynamic_modifiers = std.mem.take(mut before.state_dynamic_modifiers) }
+        .StateBuildings => { rows.state_buildings = std.mem.take(mut before.state_buildings) }
+        .ProvinceBuildings => { rows.province_buildings = std.mem.take(mut before.province_buildings) }
+        .CountryCounterInputs => { rows.country_counter_inputs = std.mem.take(mut before.country_counter_inputs) }
+        .LandTheatres => { rows.land_theatres = std.mem.take(mut before.land_theatres) }
+        .OrdersGroups => { rows.orders_groups = std.mem.take(mut before.orders_groups) }
+        .OrdersGroupPlans => { rows.orders_group_plans = std.mem.take(mut before.orders_group_plans) }
+        .ArmyOrders => { rows.army_orders = std.mem.take(mut before.army_orders) }
+        .ArmyOrderPlans => { rows.army_order_plans = std.mem.take(mut before.army_order_plans) }
+        .InvasionPreparations => { rows.invasion_preparations = std.mem.take(mut before.invasion_preparations) }
+        .ScriptVariables => { rows.script_variables = std.mem.take(mut before.script_variables) }
+        .ScriptVariableNames => { rows.script_variable_names = std.mem.take(mut before.script_variable_names) }
+        .ScriptVariableValues => { rows.script_variable_values = std.mem.take(mut before.script_variable_values) }
+        .Characters => { rows.characters = std.mem.take(mut before.characters) }
+        .CountryCharacters => { rows.country_characters = std.mem.take(mut before.country_characters) }
+        .CountryRetiredCharacters => { rows.country_retired_characters = std.mem.take(mut before.country_retired_characters) }
+        .UnitLeaders => { rows.unit_leaders = std.mem.take(mut before.unit_leaders) }
+        .UnitLeaderTraits => { rows.unit_leader_traits = std.mem.take(mut before.unit_leader_traits) }
+        .CharacterRoleTraits => { rows.character_role_traits = std.mem.take(mut before.character_role_traits) }
+        .CharacterOperatives => { rows.character_operatives = std.mem.take(mut before.character_operatives) }
+        .CountryLeaderRoles => { rows.country_leader_roles = std.mem.take(mut before.country_leader_roles) }
+        .CountryCivilWars => { rows.country_civil_wars = std.mem.take(mut before.country_civil_wars) }
+        .AdvisorTokens => { rows.advisor_tokens = std.mem.take(mut before.advisor_tokens) }
+        .FactionAdvisors => { rows.faction_advisors = std.mem.take(mut before.faction_advisors) }
+        .HiredAdvisors => { rows.hired_advisors = std.mem.take(mut before.hired_advisors) }
+        .AdvisorRoles => { rows.advisor_roles = std.mem.take(mut before.advisor_roles) }
+        .ActiveIdeas => { rows.active_ideas = std.mem.take(mut before.active_ideas) }
+        .RelationOpinions => { rows.relation_opinions = std.mem.take(mut before.relation_opinions) }
+        .CountryFactories => { rows.country_factories = std.mem.take(mut before.country_factories) }
+        .DivisionTemplates => { rows.division_templates = std.mem.take(mut before.division_templates) }
+        .DivisionTemplateIcons => { rows.division_template_icons = std.mem.take(mut before.division_template_icons) }
+        .StateCores => { rows.state_cores = std.mem.take(mut before.state_cores) }
+        .Nukes => { rows.nukes = std.mem.take(mut before.nukes) }
+        .Scientists => { rows.scientists = std.mem.take(mut before.scientists) }
+        .ScientistSkills => { rows.scientist_skills = std.mem.take(mut before.scientist_skills) }
+        .CountryWars => { rows.country_wars = std.mem.take(mut before.country_wars) }
+        .IndustrialOrganisations => { rows.industrial_organisations = std.mem.take(mut before.industrial_organisations) }
+        .IndustrialOrganisationDetails => { rows.industrial_organisation_details = std.mem.take(mut before.industrial_organisation_details) }
+        .Raids => { rows.raids = std.mem.take(mut before.raids) }
+        .Divisions => { rows.divisions = std.mem.take(mut before.divisions) }
+        .GlobalSavedEventTargets => { rows.global_saved_event_targets = std.mem.take(mut before.global_saved_event_targets) }
+        .ModifierDefinitions => { rows.modifier_definitions = std.mem.take(mut before.modifier_definitions) }
+        .CountryStabilityInputs => { rows.country_stability_inputs = std.mem.take(mut before.country_stability_inputs) }
+        .StateResistance => { rows.state_resistance = std.mem.take(mut before.state_resistance) }
+        .SimulationFeatures => { rows.simulation_features = std.mem.take(mut before.simulation_features) }
+        .RaidCountryInputs => { rows.raid_country_inputs = std.mem.take(mut before.raid_country_inputs) }
+        .HumanControllers => { rows.human_controllers = std.mem.take(mut before.human_controllers) }
+        .Players => { rows.players = std.mem.take(mut before.players) }
+        .ResearchModifiers => { rows.research_modifiers = std.mem.take(mut before.research_modifiers) }
+        .Capitulation => { rows.capitulation = std.mem.take(mut before.capitulation) }
+        .WarOverviewCountries => { rows.war_overview_countries = std.mem.take(mut before.war_overview_countries) }
+        .CountryGameScoreInputs => { rows.country_game_score_inputs = std.mem.take(mut before.country_game_score_inputs) }
+        .Focus => { rows.focus = std.mem.take(mut before.focus) }
+        .ResourceDefinitions => { rows.resource_definitions = std.mem.take(mut before.resource_definitions) }
+        .CountryResources => { rows.country_resources = std.mem.take(mut before.country_resources) }
+        .CountryBuildingResources => { rows.country_building_resources = std.mem.take(mut before.country_building_resources) }
+        .SliceReads => { rows.slice_reads = std.mem.take(mut before.slice_reads) }
+        .StateBaseResources => { rows.state_base_resources = std.mem.take(mut before.state_base_resources) }
+        .StateResourceInputs => { rows.state_resource_inputs = std.mem.take(mut before.state_resource_inputs) }
+        .StateResources => { rows.state_resources = std.mem.take(mut before.state_resources) }
+        .TrainInventory => { rows.train_inventory = std.mem.take(mut before.train_inventory) }
+        _ => ()
+    }
+}

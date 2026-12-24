@@ -1,0 +1,221 @@
+/// `parity_m5 COMMAND GAME USER CACHE OUT DXC CASES ..`, as reference/main.rs does it. CASES is what cases.py writes.
+///
+/// `land`                    copies of the map, squares, and the heights of the squares in sight
+/// `trees`                   where trees stand, their forms, and which of them a camera sees
+/// `snow GIVEN HOURS`        snow and mud at the hours of a recording: GIVEN holds its rows, as the Rust side wrote them
+/// `weather`                 what the files of particles and lights say, and runs of particles, lights and sounds
+/// `pictures CASES GIVEN [DUMP]`  every pass on the card: GIVEN holds the frame constants and matrices from the Rust side
+/// `ahead`                   ours alone, with a new CACHE: whether the shaders that the parts name for the load are all that the first
+///                           picture needs
+/// `times CASES GIVEN ROWS FIELDS`  ours alone: what a picture costs, in cycles of its thread. ROWS is what the Rust side's `snow`
+///                           left of a recording, FIELDS what its `fields` did
+namespace parity_m5
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 7 {
+        std.sys.Stdio.eprintln("usage: land|trees|snow|weather|pictures|ahead|times GAME USER CACHE OUT DXC CASES ..")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        let out = Out { bytes: std.bytes.Bytes.new() }
+        if (try run(args, mut out)) is .Err(broken) { out.lines("refused", [broken.why.clone()]) }
+        let Out { bytes } = move out
+        if (try std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move bytes))) is .Err(_) {
+            std.sys.Stdio.eprintln("cannot write ${args[4]}")
+            return 1
+        }
+        0
+    } } }
+}
+
+pub struct Broken { why: str }
+pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env }
+
+/// Named pieces of bytes, one after the other.
+struct Out { bytes: std.bytes.Bytes }
+
+fn Out.put(mut out: Out, name: str, bytes: [u8]) {
+    out.bytes.push_u32_le(name.len().to_u32())
+    out.bytes.push_str(name)
+    out.bytes.push_u64_le(bytes.len())
+    out.bytes.push_bytes(bytes)
+}
+fn Out.lines(mut out: Out, name: str, lines: [str]) { out.put(name, std.bytes.of_str(std.text.join(lines.to_vec(), "\n"))) }
+fn Out.words(mut out: Out, name: str, words: [u32]) {
+    let bytes = std.bytes.Bytes.with_capacity(words.len() * 4)
+    for word in words { bytes.push_u32_le(word) }
+    out.put(name, std.bytes.Bytes.into_vec(move bytes))
+}
+
+/// The cases, read from the front to the back.
+struct Input { bytes: Vec<u8>, at: u64 = 0 }
+
+fn Input.open(path: str) -> Input needs { std.sys.Fs } fails { Broken } {
+    Input { bytes: std.sys.Fs.read(path) catch { std.sys.IoError { path: own, .. } => fail Broken { why: "cannot read $own" } } }
+}
+fn Input.is_done(input: Input) -> bool { input.at >= input.bytes.len() }
+fn Input.u(mut input: Input) -> u32 {
+    let value = std.bytes.load_u32_le(input.bytes, input.at)
+    input.at += 4
+    value
+}
+fn Input.f(mut input: Input) -> f32 { std.f32.from_bits(input.u()) }
+fn Input.floats(mut input: Input, count: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for _ in 0..count { out.push(input.f()) }
+    out
+}
+fn Input.words(mut input: Input, count: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for _ in 0..count { out.push(input.u()) }
+    out
+}
+fn Input.long(mut input: Input) -> u64 {
+    let low = input.u().to_u64()
+    low | input.u().to_u64() << 32
+}
+
+fn Input.camera(mut input: Input, basis: map.world.Basis) -> (map.base.Camera, [u32; 2]) {
+    let place = input.floats(3)
+    let free = input.u()
+    let n = input.floats(6)
+    let size = input.words(2)
+    let pose: map.base.Pose = if free == 0 { .Map } else { .Free(map.base.Free { roll: n[2], ..map.base.Free.new(n[0], n[1], map.base.Lens { fov_y: n[3], near: n[4], far: n[5] }) }) }
+    (map.base.Camera { center: [place[0], place[1]], height: place[2], map: basis.size(), defines: basis.camera, pose }, [size[0], size[1]])
+}
+
+fn Input.lights(mut input: Input) -> Vec<map.ground.Light> {
+    let out: Vec<map.ground.Light> = []
+    for _ in 0..input.u() {
+        let n = input.floats(9)
+        out.push(map.ground.Light { position: [n[0], n[1], n[2]], radius: n[3], color: [n[4], n[5], n[6]], intensity: n[7], falloff: n[8] })
+    }
+    out
+}
+
+/// What every command works with.
+@derive(Copy)
+struct Bench {
+    basis: view map.world.Basis
+    ask: view map.world.LoadAsk
+    shaders: view shade.Store
+    args: view Vec<str>
+}
+
+priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
+    let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(tables.tables)
+    // A visual mod over the recorded files, by the path of its descriptor.
+    if std.sys.Env.var("M5_VISUAL") is .Some(id) {
+        let go = content.layers.Stop.new()
+        let options = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        let _ = content.layers.visual.apply(mut mount, options, [content.layers.visual.Choice { id, name: "a look" }], [], go) catch { content.Failure { why, .. } => {
+            let _ = mount.close()
+            fail Broken { why }
+        } }
+    }
+    let ask = map.world.LoadAsk {
+        user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
+        opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
+    }
+    let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))
+    let read = try load_basis(move mount, ask, shaders)
+    match move read {
+        .Err(failure) => {
+            shaders.close()
+            fail failure
+        }
+        .Ok(basis) => {
+            let done = try with_card(Bench { basis, ask, shaders, args }, mut out)
+            basis.close()
+            shaders.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+priv fn load_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store) -> map.world.Basis needs { All } fails { Broken } {
+    let stop = content.layers.Stop.new()
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
+    }
+}
+
+priv fn with_card(bench: Bench, mut out: Out) needs { All } fails { Broken } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let done = match bench.args[0] {
+        "land" => try land(bench, mut card, mut out)
+        "trees" => try trees(bench, mut card, mut out)
+        "snow" => try snow(bench, mut card, mut out)
+        "weather" => try weather(bench, mut card, mut out)
+        "ahead" => try ahead(bench, mut card, mut out)
+        _ => try pictures(bench, mut card, mut out)
+    }
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// Lends a part's reader what it needs and sends what it puts on the card.
+priv fn made<T>(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>, load: |map.world.LoadGiven, mut map.base.Uploads, mut Vec<str>| -> Result<T, Broken>) -> T needs { All } fails { Broken } {
+    let uploads = map.base.Uploads.new(card)
+    let part = load(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, mut uploads, mut notes)
+    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    match move part {
+        .Ok(own) => own
+        .Err(broken) => fail broken
+    }
+}
+
+priv fn load_ground(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.ground.Ground needs { map.world.Loading } fails { Broken } {
+    map.ground.Ground.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+fn ground_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.ground.Ground needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_ground(given, mut uploads, mut own) }? }
+priv fn load_trees(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.ground.Trees needs { map.world.Loading } fails { Broken } {
+    map.ground.Trees.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+fn trees_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.ground.Trees needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_trees(given, mut uploads, mut own) }? }
+priv fn load_snow(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.ground.Snow needs { map.world.Loading } fails { Broken } {
+    map.ground.Snow.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+fn snow_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.ground.Snow needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_snow(given, mut uploads, mut own) }? }
+priv fn load_weather(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.ground.Weather needs { map.world.Loading } fails { Broken } {
+    map.ground.Weather.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+fn weather_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.ground.Weather needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_weather(given, mut uploads, mut own) }? }
+priv fn load_relief(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.world.Relief needs { map.world.Loading } fails { Broken } {
+    map.world.Relief.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+fn relief_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.world.Relief needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_relief(given, mut uploads, mut own) }? }
+
+fn opening(bench: Bench, card: view wgpu.Card, passes: view shade.Passes, quality: map.ground.Quality) -> map.ground.Opening from { bench, card, passes } { map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality } }
+
+priv fn every_option() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}

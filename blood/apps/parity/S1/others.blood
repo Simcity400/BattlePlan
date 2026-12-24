@@ -1,0 +1,107 @@
+/// The questions beside whether a block holds: weights, targets, collections, single operands, organisations.
+namespace parity_s1
+
+priv fn answered(mut out: str, what: str, answer: Result<str, script.triggers.Failure>) {
+    match answer { .Ok(text) => out.push("  $what: $text\n"), .Err(why) => out.push("  $what refused: ${why.message}\n") }
+}
+priv fn listed(all: Result<Vec<u32>, script.triggers.Failure>) -> Result<str, script.triggers.Failure> { match all { .Ok(slots) => .Ok(std.text.join(["$slot" for slot in slots], " ")), .Err(why) => .Err(why.clone()) } }
+priv fn shown<T: std.Show>(answer: Result<T, script.triggers.Failure>) -> Result<str, script.triggers.Failure> { match answer { .Ok(value) => .Ok("$value"), .Err(why) => .Err(why.clone()) } }
+
+priv fn named(given: script.triggers.Given, scope: Option<script.triggers.Scope>) -> str {
+    let .Some(own) = scope else { return "-" }
+    let e = script.triggers.Evaluator.new()
+    e.describe(given, own)
+}
+priv fn entered(given: script.triggers.Given, found: Option<script.triggers.Scopes>) -> str {
+    let .Some(own) = found else { return "nobody" }
+    "${named(given, .Some(own.this))} from ${named(given, own.prev)} bare ${own.bare}"
+}
+
+fn ask_other(given: script.triggers.Given, beside: Beside, kind: u64, block: Block, scope: script.triggers.Scope, mut out: str) {
+    let scopes = script.triggers.Scopes.of(scope)
+    out.push(" in ${named(given, .Some(scope))}\n")
+    let e = script.triggers.Evaluator.new()
+    match kind {
+        1 => answered(mut out, "weight", shown(try e.mean_time_to_happen(given, "weight", block.items, scopes)))
+        2 => {
+            let targets = content.politics.country_scorers.script_targets(block.items)
+            answered(mut out, "countries", listed(try e.script_targets(given, targets, scopes)))
+            let second = script.triggers.Evaluator.new()
+            answered(mut out, "states", listed(try second.script_state_targets(given, targets, scopes)))
+        }
+        3 => match (try content.politics.collections.compile(block.items[0], .Some(beside.collections))) {
+            .Err(refused) => out.push("  refused: ${refused.why}\n")
+            .Ok(collection) => {
+                if event(scope) is .Some(graph) { let _ = e.bind(graph.clone()) }
+                let inside = e.event_scopes(0) ?? scopes
+                let first: Result<str, script.triggers.Failure> = match (try e.collection_representative(given, collection, inside)) { .Ok(found) => .Ok(entered(given, found)), .Err(why) => .Err(why.clone()) }
+                answered(mut out, "first", first)
+            }
+        }
+        _ => operand_told(given, block.name, scopes, mut out)
+    }
+}
+priv fn operand_told(given: script.triggers.Given, name: str, scopes: script.triggers.Scopes, mut out: str) {
+    let value = script.triggers.Evaluator.new()
+    let own = try value.scoped_value(given, name, scopes)
+    answered(mut out, "value", shown(own))
+    let exists = script.triggers.Evaluator.new()
+    answered(mut out, "exists", shown(try exists.scoped_exists(given, name, scopes)))
+    let state = script.triggers.Evaluator.new()
+    answered(mut out, "state", shown(try state.scoped_state_id(given, name, scopes)))
+    let scope = script.triggers.Evaluator.new()
+    let whom: Result<str, script.triggers.Failure> = match (try scope.scoped_scope(given, name, scopes)) { .Ok(found) => .Ok(named(given, found)), .Err(why) => .Err(why.clone()) }
+    answered(mut out, "scope", whom)
+    // A number is an array of as many entries: one with too many, such as the days since year 0, is not walked.
+    if own is .Ok(number) && number > 500_000_000 { return }
+    let array = script.triggers.Evaluator.new()
+    let all: Result<str, script.triggers.Failure> = match (try array.scoped_array_scopes(given, name, scopes)) { .Ok(found) => .Ok(std.text.join([named(given, one) for one in found], ", ")), .Err(why) => .Err(why.clone()) }
+    answered(mut out, "array", all)
+}
+
+priv fn held(answer: Result<bool, script.triggers.Undecided>) -> str { match answer { .Ok(own) => ": $own", .Err(why) => " refused: ${why.why()}" } }
+/// Whether each commander of the hour shows.
+fn commanders_told(given: script.triggers.Given, only: [str]) -> str {
+    let out = ""
+    if !given.world.rows.is_complete(.UnitLeaders) { return out }
+    for row in given.world.rows.unit_leaders {
+        let id = "k${std.text.fmt_hex_u64((row.id.to_u64() << 32) | row.reference_type.to_u64(), 0)}"
+        if only.len() > 0 && !std.slice.any(only, { own => own == id }) { continue }
+        let words = ""
+        let e = script.triggers.Evaluator.new()
+        let value = e.leader_visible(given, row)
+        let truth = ended(value, mut words)
+        if only.len() > 0 { out.push("$id $truth commander\n$words\n") } else { out.push("$id $truth ${sixteen(hash(words))}\n") }
+    }
+    out
+}
+/// Every organisation of the hour: whether it and each of its traits shows and can be taken.
+fn organisations_told(given: script.triggers.Given, beside: Beside, only: [str]) -> str {
+    let out = ""
+    if !given.world.rows.is_complete(.IndustrialOrganisations) || !given.world.rows.is_complete(.LexicalTokens) { return out }
+    for row in given.world.rows.industrial_organisations {
+        let id = "m${std.text.fmt_hex_u64(row.organisation, 0)}"
+        if only.len() > 0 && !std.slice.any(only, { own => own == id }) { continue }
+        let name = ""
+        for token in given.world.rows.lexical_tokens { if token.token == row.token { name = std.text.from_utf8_lossy(token.literal) } }
+        let words = traits_told(given, beside, row.organisation, name)
+        if only.len() > 0 { out.push("$id - $name\n$words\n") } else { out.push("$id - ${sixteen(hash(words))}\n") }
+    }
+    out
+}
+priv fn traits_told(given: script.triggers.Given, beside: Beside, reference: u64, name: str) -> str {
+    let words = ""
+    let found = beside.organisations.tree(name) catch { content.Refused { .. } => return words }
+    let .Some(tree) = found else { return words }
+    let first = script.triggers.Evaluator.new()
+    words.push("  available${held(try first.organisation_conditions(given, reference, [(.Available, tree.available), (.Visible, tree.visible)]))}\n")
+    let second = script.triggers.Evaluator.new()
+    words.push("  visible${held(try second.organisation_conditions(given, reference, [(.Visible, tree.visible)]))}\n")
+    for own in tree.traits {
+        let third = script.triggers.Evaluator.new()
+        words.push("  ${own.token} available${held(try third.trait_condition(given, reference, own.token, .Available))}\n")
+        let fourth = script.triggers.Evaluator.new()
+        words.push("  ${own.token} visible${held(try fourth.trait_condition(given, reference, own.token, .Visible))}\n")
+    }
+    words
+}

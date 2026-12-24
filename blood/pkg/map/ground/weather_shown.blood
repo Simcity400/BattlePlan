@@ -1,0 +1,494 @@
+/// Weather as one view shows it: which effect stands over which region, and its particles on their way.
+///
+/// All of it follows from the hour before and the clock, so it lies with the view's memory. After a jump, and in every step of a drag,
+/// it begins anew: nothing has fallen yet, as in the game when it loads a save.
+namespace map.ground
+
+/// The weather of an hour, as the layer for weather makes it.
+pub struct WeatherHour {
+    /// The line and hour it belongs to. Time that runs on along the same line keeps what falls.
+    pub line: u64 = 0
+    pub hour: i32 = 0
+    /// Strategic regions with the kind of their weather, a place in `content.weather.EFFECT_KINDS`.
+    pub kinds: Vec<(u32, u32)> = []
+}
+
+/// Something that hangs on a figure or a building: smoke, fire, a light.
+@derive(Copy)
+pub struct EffectEvent {
+    /// Tells it from every other one, as long as it runs.
+    pub key: [u64; 2]
+    /// From `Weather.particle` and `Weather.light`.
+    pub particle: Option<u32>
+    pub light: Option<u32>
+    pub transform: content.map.mesh.Transform
+    /// Seconds since it began.
+    pub age: f32
+    pub seed: u32
+    /// When it brings forth nothing new any more. What is there lives on.
+    pub ends: Option<f32>
+    /// Goes on, but is not seen.
+    pub hidden: bool
+}
+
+/// A sound of the weather that is heard now.
+pub struct WeatherSoundNow {
+    /// The place on the map, close or far, which sound of it, and the region with the hour in which its weather began.
+    pub anchor: u32
+    pub member: u32
+    pub sound: u32
+    pub r#region: u32
+    pub since: i32
+    pub effect: str
+    pub position: [f32; 3]
+    pub age: f32
+}
+
+/// What a region shows.
+@derive(Copy, Eq)
+priv struct RegionWeather {
+    kind: u32
+    since: i32
+}
+
+/// How strongly one of the two members shows.
+@derive(Copy)
+priv struct Member {
+    active: bool = true
+    alpha: f32 = 1.0f32
+}
+
+priv fn Member.set(mut member: Member, fade: f32) {
+    if fade > 0.0f32 { member = Member { active: true, alpha: fade } } else { member.active = false }
+}
+
+@derive(Copy)
+priv struct RegionState {
+    /// What the hour asks for, and what is shown.
+    wanted: Option<RegionWeather> = .None
+    held: Option<RegionWeather> = .None
+    members: [Member; 2] = [Member {}, Member {}]
+    born: Option<f32> = .None
+}
+
+/// Which of the weather's effects a place shows.
+@derive(Copy, Eq)
+priv struct Chosen {
+    bank: u32
+    pair: u32
+    since: i32
+}
+
+/// A system of the weather on its way.
+priv struct Falling {
+    anchor: u32
+    member: u32
+    actor: u32
+    chosen: Chosen
+    /// None in the picture in which it begins: nothing falls there yet, and in a drag there is no second one.
+    sims: Vec<Simulation>
+    /// Whether some camera sees it in this picture, and which is the first.
+    seen: Option<u32>
+    /// How many emitters of the same member stand before its own.
+    number: u64
+    /// The weather's clock when it began and in the last picture. None before the first.
+    begun: Option<f32>
+    time: f32
+}
+
+/// A system that hangs on something.
+priv struct Hanging {
+    particle: u32
+    key: [u64; 2]
+    sims: Vec<Simulation>
+    /// Its event in this picture.
+    event: Option<u32>
+    /// Whether anything of it is left.
+    living: bool = true
+}
+
+pub struct WeatherShown {
+    hour: WeatherHour = WeatherHour {}
+    states: Vec<RegionState> = []
+    /// By place of `Weather.anchors`.
+    chosen: Vec<Option<Chosen>> = []
+    chosen_due: bool = true
+    /// By region the numbers that choose, while they are drawn.
+    seeds: Vec<Option<u64>> = []
+    falling: Vec<Falling> = []
+    hanging: Vec<Hanging> = []
+    /// The clock of the weather: it runs slower for a camera far away.
+    last_time: Option<f32> = .None
+    elapsed: f32 = 0.0f32
+    /// When each place's sounds began: the place, close or far, and the hour of its weather.
+    sounds: Vec<(u32, u32, i32, f32)> = []
+    /// The cameras of `map.base.views` for the last camera.
+    seen_by: Vec<map.base.Camera> = []
+    seen_from: Vec<map.base.Camera> = []
+    size: [u32; 2] = [0, 0]
+    sides: Vec<map.base.Sides> = []
+    /// What the picture draws.
+    packets: Vec<Packet> = []
+    instances: Vec<u32> = []
+    spaces: Vec<Space> = []
+    /// Events left out of the picture because another one has the same key.
+    left_out: Vec<bool> = []
+    pub moving: bool = false
+    pub refusals: std.BTreeSet<str> = std.BTreeSet.new()
+}
+
+pub fn WeatherShown.new(weather: Weather) -> WeatherShown {
+    let shown = WeatherShown {}
+    for _ in weather.regions { shown.states.push(RegionState {}) }
+    shown
+}
+
+/// Takes the weather of another hour. `jumps` says that time did not run there.
+pub fn WeatherShown.take(mut shown: WeatherShown, weather: Weather, hour: WeatherHour, jumps: bool) {
+    let goes_on = !jumps && shown.hour.line == hour.line && shown.hour.hour <= hour.hour
+    if goes_on && shown.hour.kinds == hour.kinds {
+        shown.hour.hour = hour.hour
+        return
+    }
+    if jumps {
+        shown.hanging.clear()
+    }
+    for state in mut shown.states {
+        state.wanted = if goes_on { state.wanted } else { .None }
+        if !goes_on { state = RegionState {} }
+    }
+    if !goes_on {
+        shown.falling.clear()
+        shown.chosen_due = true
+    }
+    // A region keeps the hour in which its weather began for as long as the kind stays.
+    for at in 0..weather.regions.len() {
+        let kind: Option<u32> = .None
+        if weather.has_land[at] { for own in hour.kinds { if own.0 == weather.regions[at] { kind = .Some(own.1) } } }
+        let was = shown.states[at].wanted
+        let next: Option<RegionWeather> = if kind is .Some(now) { if was is .Some(before) && before.kind == now { was } else { .Some(RegionWeather { kind: now, since: hour.hour }) } } else { .None }
+        shown.states[at].wanted = next
+    }
+    shown.hour.line = hour.line
+    shown.hour.hour = hour.hour
+    shown.hour.kinds.clear()
+    for own in hour.kinds { shown.hour.kinds.push(own) }
+}
+
+/// Goes on to a picture: brings each region's effect up to the hour, fades it for the camera's height, and moves everything that falls or
+/// hangs. `clock` is the time of the map's animations in seconds, `is_on` whether the player wants to see weather. The lights of the
+/// events go into `lights`, and the places of events that ended with nothing left of them into `finished`.
+pub fn WeatherShown.advance(mut shown: WeatherShown, weather: Weather, camera: map.base.Camera, size: [u32; 2], clock: f32, is_on: bool, events: [EffectEvent], mut lights: Vec<Light>, mut finished: Vec<u32>) needs { sys.maths.C } {
+    let (fade, far, rate) = weather.defines.gates(camera.height)
+    shown.adopt(weather, is_on)
+    for state in mut shown.states {
+        if state.held is .None { continue }
+        state.members[1].set(fade)
+        if far { state.members[0].set(fade) }
+    }
+    shown.look_from(camera, size)
+    if clock <= 0.0f32 {
+        shown.elapsed = 0.0f32
+        shown.last_time = .None
+    } else {
+        if shown.last_time is .Some(before) { shown.elapsed = shown.elapsed + (clock - before).max(0.0f32) * rate }
+        shown.last_time = .Some(clock)
+    }
+    let time = shown.elapsed
+    for state in mut shown.states {
+        if state.held is .None { continue }
+        let begun = if state.born is .Some(at) { at <= time } else { false }
+        if !begun { state.born = .Some(time) }
+    }
+    if shown.chosen_due { shown.choose(weather) }
+    shown.packets.clear()
+    shown.instances.clear()
+    shown.moving = false
+    let (eye, look) = (camera.eye(), camera.look_direction())
+    shown.fall(weather, time, rate, eye, look)
+    shown.hang(weather, events, mut lights, mut finished)
+    for own in mut shown.hanging {
+        let system: view ParticleSystem = weather.hanging[own.particle.to_u64()]
+        for at in 0..own.sims.len() { own.sims[at].sort(system.emitters[at].render, eye, look) }
+    }
+    shown.pack_hanging(weather, events)
+    shown.packets.sort_by { a, b => a.compare(b) }
+}
+
+/// Shows what the hour asks for wherever the kind of weather is another one.
+priv fn WeatherShown.adopt(mut shown: WeatherShown, weather: Weather, is_on: bool) {
+    let any = false
+    for state in mut shown.states {
+        let wanted: Option<RegionWeather> = if is_on { state.wanted } else { .None }
+        let same = match (wanted, state.held) {
+            (.Some(a), .Some(b)) => a.kind == b.kind
+            (.None, .None) => true
+            _ => false
+        }
+        if same { continue }
+        any = true
+        state.held = wanted
+        state.members = [Member {}, Member {}]
+        state.born = .None
+    }
+    if !any { return }
+    shown.chosen_due = true
+}
+
+/// Which effect stands at each place: small ones where the place is small and there are any, and among several the one that the region's
+/// own numbers choose. What fell from another effect there is gone.
+priv fn WeatherShown.choose(mut shown: WeatherShown, weather: Weather) {
+    shown.chosen_due = false
+    shown.seeds.clear()
+    for _ in shown.states { shown.seeds.push(.None) }
+    shown.chosen.clear()
+    for at in 0..weather.anchors.len() {
+        let place = weather.anchors[at].r#region.to_u64()
+        let next: Option<Chosen> = .None
+        // A kind that this game does not know shows nothing.
+        if shown.states[place].held is .Some(own) && own.kind.to_u64() * 2 + 1 < weather.pairs.len() {
+            let bank = own.kind * 2 + (if weather.anchors[at].small { 1 } else { 0 })
+            if weather.pairs[bank.to_u64()].is_empty() { bank = own.kind * 2 }
+            let count = weather.pairs[bank.to_u64()].len()
+            if count > 0 {
+                let seed = shown.seeds[place] ?? first_seed(own.since, weather.regions[place])
+                let bits = random_bits(mut seed)
+                shown.seeds[place] = .Some(seed)
+                next = .Some(Chosen { bank, pair: (bits.to_u64() % count).to_u32(), since: own.since })
+            }
+        }
+        shown.chosen.push(next)
+    }
+    let at: u64 = 0
+    while at < shown.falling.len() {
+        if shown.chosen[shown.falling[at].anchor.to_u64()] == .Some(shown.falling[at].chosen) { at += 1 } else { let _ = shown.falling.try_remove(at) }
+    }
+}
+
+fn first_seed(since: i32, r#region: u32) -> u64 { since.to_i64().to_u64().wrapping_mul(0x100_0000_01b3) ^ r#region.to_u64() << 32 }
+
+/// The cameras that see things on the map and its copies, found anew when the camera moved.
+priv fn WeatherShown.look_from(mut shown: WeatherShown, camera: map.base.Camera, size: [u32; 2]) needs { sys.maths.C } {
+    if shown.seen_from.len() == 1 && shown.seen_from[0] == camera && shown.size == size { return }
+    shown.seen_from.clear()
+    shown.seen_from.push(camera)
+    shown.size = size
+    shown.seen_by = map.base.views(camera, size)
+    shown.sides.clear()
+    for own in shown.seen_by { shown.sides.push(map.base.side_planes(own, size)) }
+}
+
+/// The first of the cameras that sees a ball, or none.
+priv fn WeatherShown.first_view(shown: WeatherShown, center: [f32; 3], radius: f32) -> Option<u32> {
+    for at in 0..shown.seen_by.len() { if sees_ball(shown.sides[at], shown.seen_by[at].eye(), center, radius) { return .Some(at.to_u32()) } }
+    .None
+}
+
+/// Moves what the weather of each place lets fall.
+priv fn WeatherShown.fall(mut shown: WeatherShown, weather: Weather, time: f32, rate: f32, eye: [f32; 3], look: [f32; 3]) needs { sys.maths.C } {
+    for own in mut shown.falling { own.seen = .None }
+    for at in 0..shown.chosen.len() {
+        let .Some(chosen) = shown.chosen[at] else { continue }
+        let anchor: view Anchor = weather.anchors[at]
+        let pair: view WeatherPair = weather.pairs[chosen.bank.to_u64()][chosen.pair.to_u64()]
+        let state = shown.states[anchor.r#region.to_u64()]
+        for member in 0u32..2 {
+            if !state.members[member.to_u64()].active || pair.members[member.to_u64()].is_empty() { continue }
+            let .Some(radius) = pair.radii[member.to_u64()] else { continue }
+            let .Some(first) = shown.first_view(anchor.position, radius) else { continue }
+            let number: u64 = 0
+            for actor in 0..pair.members[member.to_u64()].len() {
+                let system: view ParticleSystem = pair.members[member.to_u64()][actor]
+                let place = shown.falling_at(at.to_u32(), member, actor.to_u32())
+                let is_there = place < shown.falling.len() && shown.falling[place].anchor == at.to_u32() && shown.falling[place].member == member && shown.falling[place].actor == actor.to_u32()
+                if !is_there {
+                    let _ = try shown.falling.insert(place, Falling { anchor: at.to_u32(), member, actor: actor.to_u32(), chosen, sims: [], seen: .None, number, begun: .None, time })
+                }
+                shown.falling[place].seen = .Some(first)
+                number += system.emitters.len()
+            }
+        }
+    }
+    let spaces = std.mem.take(mut shown.spaces)
+    for own in mut shown.falling {
+        let anchor: view Anchor = weather.anchors[own.anchor.to_u64()]
+        let state = shown.states[anchor.r#region.to_u64()]
+        let system: view ParticleSystem = weather.pairs[own.chosen.bank.to_u64()][own.chosen.pair.to_u64()].members[own.member.to_u64()][own.actor.to_u64()]
+        let member = state.members[own.member.to_u64()]
+        let before = own.time
+        own.time = time.max(0.0f32)
+        let .Some(first) = own.seen else {
+            // Out of sight only its clock goes on, and the order of what hangs in the air.
+            for at in 0..own.sims.len() {
+                own.sims[at].time = own.time
+                if member.active { own.sims[at].sort(system.emitters[at].render, eye, look) }
+            }
+            continue
+        }
+        let .Some(begun) = own.begun else {
+            own.begun = .Some(time)
+            if rate > 0.0f32 && member.alpha > 0.0f32 && std.slice.any(system.emitters, { emitter => emitter.most > 0 }) { shown.moving = true }
+            continue
+        }
+        spaces.clear()
+        let world = content.map.mesh.Transform { translation: anchor.position, ..content.map.mesh.Transform.IDENTITY }
+        for emitter in system.emitters { spaces.push(Space.of(emitter, emitter.scale, world)) }
+        if own.sims.is_empty() {
+            let seed = first_seed(own.chosen.since, weather.regions[anchor.r#region.to_u64()])
+            for ordinal in 0..system.emitters.len() { own.sims.push(Simulation.cold(system.emitters[ordinal], seed ^ own.anchor.to_u64() * 257 + own.number + ordinal, anchor.position, begun)) }
+            await_birth(mut own.sims, system, state)
+            // What would have happened in the picture in which it began.
+            advance_system(mut own.sims, system, spaces, begun, rate)
+            for sim in mut own.sims { sim.time = before }
+        } else {
+            await_birth(mut own.sims, system, state)
+        }
+        advance_system(mut own.sims, system, spaces, time, rate)
+        for at in 0..own.sims.len() {
+            let emitter: view Emitter = system.emitters[at]
+            let waits = own.sims[at].begins is .Some(_)
+            if rate > 0.0f32 && member.alpha > 0.0f32 && emitter.most > 0 && (waits || own.sims[at].emitting || !own.sims[at].particles.is_empty()) { shown.moving = true }
+            if waits { continue }
+            own.sims[at].sort(emitter.render, eye, look)
+            if own.sims[at].particles.is_empty() { continue }
+            shown.packets.push(Packet.of(emitter, emitter.scale, world, own.sims[at].age, [0, own.anchor, own.member, own.actor], first, shown.instances.len()))
+            put_instances(mut shown.instances, emitter, system.curves, own.sims[at], if emitter.render.local_space { .None } else { .Some(anchor.position) }, .Some(member.alpha))
+            shown.packets[shown.packets.len() - 1].count = own.sims[at].particles.len().to_u32()
+        }
+    }
+    shown.spaces = spaces
+}
+
+/// Those that still wait begin so long after the weather itself did.
+priv fn await_birth(mut sims: Vec<Simulation>, system: ParticleSystem, state: RegionState) {
+    let .Some(born) = state.born else { return }
+    for at in 0..sims.len() { if sims[at].begins is .Some(_) { sims[at].begins = .Some(born + system.emitters[at].delay) } }
+}
+
+/// Where a system of the weather stands or belongs among those that fall.
+priv fn WeatherShown.falling_at(shown: WeatherShown, anchor: u32, member: u32, actor: u32) -> u64 {
+    std.slice.partition_point(shown.falling, { own => own.anchor < anchor || own.anchor == anchor && (own.member < member || own.member == member && own.actor < actor) })
+}
+
+/// Moves what hangs on figures and buildings, and lets their lights shine.
+priv fn WeatherShown.hang(mut shown: WeatherShown, weather: Weather, events: [EffectEvent], mut lights: Vec<Light>, mut finished: Vec<u32>) needs { sys.maths.C } {
+    for own in mut shown.hanging { own.event = .None }
+    shown.left_out.clear()
+    for at in 0..events.len() {
+        shown.left_out.push(false)
+        let event = events[at]
+        let .Some(particle) = event.particle else { continue }
+        let system: view ParticleSystem = weather.hanging[particle.to_u64()]
+        if system.emitters.is_empty() { continue }
+        let place = shown.hanging_at(particle, event.key)
+        let is_there = place < shown.hanging.len() && shown.hanging[place].particle == particle && shown.hanging[place].key == event.key
+        if is_there && shown.hanging[place].event is .Some(_) {
+            shown.left_out[at] = true
+            let _ = shown.refusals.insert("Map shader particles: a second ${weather.names[particle.to_u64()]} with the identity of one already drawn is left out")
+            continue
+        }
+        if !is_there {
+            let sims: Vec<Simulation> = Vec.with_capacity(system.emitters.len())
+            for ordinal in 0..system.emitters.len() { sims.push(Simulation.cold(system.emitters[ordinal], event.seed.to_u64() ^ ordinal << 32, event.transform.translation, event.age)) }
+            let _ = try shown.hanging.insert(place, Hanging { particle, key: event.key, sims, event: .None })
+        }
+        shown.hanging[place].event = .Some(at.to_u32())
+    }
+    let spaces = std.mem.take(mut shown.spaces)
+    for own in mut shown.hanging {
+        own.living = false
+        let .Some(at) = own.event else { continue }
+        let event = events[at.to_u64()]
+        let system: view ParticleSystem = weather.hanging[own.particle.to_u64()]
+        spaces.clear()
+        for emitter in system.emitters { spaces.push(Space.of(emitter, emitter.scale, event.transform)) }
+        advance_hanging(mut own.sims, system, spaces, event.age, event.ends)
+        own.living = std.slice.any(own.sims, { sim => sim.emitting || !sim.particles.is_empty() })
+    }
+    shown.spaces = spaces
+    shown.hanging.retain({ own => own.living })
+    for at in 0..events.len() {
+        if shown.left_out[at] { continue }
+        let event = events[at]
+        if event.ends is .Some(_) && !shown.has_left(event) {
+            finished.push(at.to_u32())
+            continue
+        }
+        if event.hidden { continue }
+        if event.light is .Some(light) { if weather.lights.shine(light, event.transform, event.age) is .Some(own) { lights.push(own) } }
+    }
+}
+
+priv fn WeatherShown.hanging_at(shown: WeatherShown, particle: u32, key: [u64; 2]) -> u64 {
+    std.slice.partition_point(shown.hanging, { own => own.particle < particle || own.particle == particle && (own.key[0] < key[0] || own.key[0] == key[0] && own.key[1] < key[1]) })
+}
+
+/// The place of what an event has let hang, if there is any.
+priv fn WeatherShown.hanging_of(shown: WeatherShown, event: EffectEvent) -> Option<u64> {
+    let particle = event.particle?
+    let place = shown.hanging_at(particle, event.key)
+    if place < shown.hanging.len() && shown.hanging[place].particle == particle && shown.hanging[place].key == event.key { .Some(place) } else { .None }
+}
+
+/// Whether any particle of an event is still there.
+priv fn WeatherShown.has_left(shown: WeatherShown, event: EffectEvent) -> bool {
+    let .Some(place) = shown.hanging_of(event) else { return false }
+    std.slice.any(shown.hanging[place].sims, { sim => !sim.particles.is_empty() })
+}
+
+/// Lays out what hangs, in the order of the events.
+priv fn WeatherShown.pack_hanging(mut shown: WeatherShown, weather: Weather, events: [EffectEvent]) {
+    for at in 0..events.len() {
+        let event = events[at]
+        if event.hidden || shown.left_out[at] { continue }
+        let .Some(place) = shown.hanging_of(event) else { continue }
+        let system: view ParticleSystem = weather.hanging[shown.hanging[place].particle.to_u64()]
+        for ordinal in 0..system.emitters.len() {
+            if shown.hanging[place].sims[ordinal].particles.is_empty() { continue }
+            shown.moving = true
+            let emitter: view Emitter = system.emitters[ordinal]
+            let packet = Packet.of(emitter, emitter.scale, event.transform, shown.hanging[place].sims[ordinal].age, [1, at.to_u32(), 0, 0], 0, shown.instances.len())
+            packet.count = shown.hanging[place].sims[ordinal].particles.len().to_u32()
+            shown.packets.push(packet)
+            put_instances(mut shown.instances, emitter, system.curves, shown.hanging[place].sims[ordinal], .None, .None)
+        }
+    }
+}
+
+/// The sounds of the weather that are heard at `clock`, behind `advance`.
+pub fn WeatherShown.sounds_at(mut shown: WeatherShown, weather: Weather, camera: map.base.Camera, clock: f32, mut out: Vec<WeatherSoundNow>) needs { sys.maths.C } {
+    let sides = map.base.side_planes(camera, shown.size)
+    let eye = camera.eye()
+    for at in 0..shown.chosen.len() {
+        let .Some(chosen) = shown.chosen[at] else { continue }
+        let anchor: view Anchor = weather.anchors[at]
+        let pair: view WeatherPair = weather.pairs[chosen.bank.to_u64()][chosen.pair.to_u64()]
+        for member in 0u32..2 {
+            let .Some(radius) = pair.radii[member.to_u64()] else { continue }
+            if !shown.states[anchor.r#region.to_u64()].members[member.to_u64()].active || pair.sounds[member.to_u64()].is_empty() || !sees_ball(sides, eye, anchor.position, radius) { continue }
+            let known = shown.sounds.find_index({ own => own.0 == at.to_u32() && own.1 == member && own.2 == chosen.since })
+            let place = known ?? shown.sounds.len()
+            if place == shown.sounds.len() { shown.sounds.push((at.to_u32(), member, chosen.since, clock)) }
+            let begun = shown.sounds[place].3.min(clock)
+            shown.sounds[place] = (at.to_u32(), member, chosen.since, begun)
+            for sound in 0..pair.sounds[member.to_u64()].len() {
+                let age = clock - begun - pair.sounds[member.to_u64()][sound].time
+                if age < 0.0f32 { continue }
+                out.push(WeatherSoundNow { anchor: at.to_u32(), member, sound: sound.to_u32(), r#region: weather.regions[anchor.r#region.to_u64()], since: chosen.since, effect: pair.sounds[member.to_u64()][sound].effect.clone(), position: anchor.position, age })
+            }
+        }
+    }
+    let at: u64 = 0
+    while at < shown.sounds.len() {
+        let own = shown.sounds[at]
+        let held = shown.states[weather.anchors[own.0.to_u64()].r#region.to_u64()].held
+        if held is .Some(now) && now.since == own.2 { at += 1 } else { let _ = shown.sounds.try_remove(at) }
+    }
+}
+
+priv fn sees_ball(sides: map.base.Sides, eye: [f32; 3], center: [f32; 3], radius: f32) -> bool {
+    let (dx, dy, dz) = (center[0] - eye[0], center[1] - eye[1], center[2] - eye[2])
+    if !(dy * dy + dx * dx + dz * dz < std.f32.MAX) { return false }
+    for plane in sides.planes { if center[0] * plane[0] + center[1] * plane[1] + center[2] * plane[2] + plane[3] > radius { return false } }
+    true
+}

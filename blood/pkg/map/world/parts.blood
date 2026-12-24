@@ -18,7 +18,6 @@ pub struct Parts {
     pub letters: Vec<map.names.Letters>
     pub ground_icons: Vec<map.names.GroundIcons>
     pub table: Vec<map.models.Table>
-    pub strikes: Vec<map.models.Strikes>
     pub figures: Vec<map.units.Figures>
     pub aircraft: Vec<map.aircraft.Aircraft>
     pub arrows: Vec<map.view.Arrows>
@@ -61,7 +60,6 @@ pub fn Parts.nothing() -> Parts {
         letters: []
         ground_icons: []
         table: []
-        strikes: []
         figures: []
         aircraft: []
         arrows: []
@@ -101,7 +99,6 @@ pub fn Parts.holds(parts: Parts, step: Step) -> bool {
         .Letters => !parts.letters.is_empty()
         .GroundIcons => !parts.ground_icons.is_empty()
         .Table => !parts.table.is_empty()
-        .Strikes => !parts.strikes.is_empty()
         .Figures => !parts.figures.is_empty()
         .Aircraft => !parts.aircraft.is_empty()
         .Arrows => !parts.arrows.is_empty()
@@ -141,7 +138,6 @@ fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads, mut no
         .Letters => out.letters.push(map.names.Letters.load(given, mut uploads, mut notes)?)
         .GroundIcons => out.ground_icons.push(map.names.GroundIcons.load(given, mut uploads, mut notes)?)
         .Table => out.table.push(map.models.Table.load(given, mut uploads, mut notes)?)
-        .Strikes => out.strikes.push(map.models.Strikes.load(given, mut uploads, mut notes)?)
         .Figures => out.figures.push(map.units.Figures.load(given, mut uploads, mut notes)?)
         .Aircraft => out.aircraft.push(map.aircraft.Aircraft.load(given, mut uploads, mut notes)?)
         .Arrows => out.arrows.push(map.view.Arrows.load(given, mut uploads, mut notes)?)
@@ -181,7 +177,6 @@ fn Step.programs(step: Step, given: LoadGiven) -> Vec<ProgramAsk> needs { Loadin
         .Letters => map.names.Letters.programs(given)?
         .GroundIcons => map.names.GroundIcons.programs(given)?
         .Table => map.models.Table.programs(given)?
-        .Strikes => map.models.Strikes.programs(given)?
         .Figures => map.units.Figures.programs(given)?
         .Aircraft => map.aircraft.Aircraft.programs(given)?
         .Arrows => map.view.Arrows.programs(given)?
@@ -220,7 +215,6 @@ fn Parts.take(mut parts: Parts, step: Step, move made: Parts) {
         .Letters => parts.letters = move made.letters
         .GroundIcons => parts.ground_icons = move made.ground_icons
         .Table => parts.table = move made.table
-        .Strikes => parts.strikes = move made.strikes
         .Figures => parts.figures = move made.figures
         .Aircraft => parts.aircraft = move made.aircraft
         .Arrows => parts.arrows = move made.arrows
@@ -258,7 +252,6 @@ pub fn Parts.release(parts: Parts) needs { wgpu.Gpu } {
     for part in parts.letters { part.release() }
     for part in parts.ground_icons { part.release() }
     for part in parts.table { part.release() }
-    for part in parts.strikes { part.release() }
     for part in parts.figures { part.release() }
     for part in parts.aircraft { part.release() }
     for part in parts.arrows { part.release() }
@@ -351,11 +344,6 @@ pub fn World.ground_icons(world: World) -> view map.names.GroundIcons from { wor
 pub fn World.table(world: World) -> view map.models.Table from { world } fails { map.hour.Withheld } {
     if world.parts.table.is_empty() { fail world.missing(.Table) }
     world.parts.table[0]
-}
-
-pub fn World.strikes(world: World) -> view map.models.Strikes from { world } fails { map.hour.Withheld } {
-    if world.parts.strikes.is_empty() { fail world.missing(.Strikes) }
-    world.parts.strikes[0]
 }
 
 pub fn World.figures(world: World) -> view map.units.Figures from { world } fails { map.hour.Withheld } {

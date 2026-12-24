@@ -1,0 +1,246 @@
+/// What stands of an entity and of all that is attached to it once its files are read: joints, places with a name, states and movements.
+/// Names are looked up here once, so that no frame compares text.
+namespace map.models
+
+/// A movement as a library keeps it.
+pub struct Movement {
+    pub animation: content.map.mesh.animation.Animation
+    tracks: Vec<Track>
+    /// How many joints move, turn and grow: so far lie the numbers of two frames apart.
+    strides: [u64; 3]
+    /// Whether no joint of it moves.
+    is_still: bool
+}
+
+/// Which numbers of a frame belong to a joint.
+@derive(Copy)
+priv struct Track {
+    rest: content.map.mesh.animation.JointPose
+    moves: bool
+    turns: bool
+    grows: bool
+    slots: [u64; 3]
+}
+
+fn Movement.of(move animation: content.map.mesh.animation.Animation) -> Movement {
+    let strides: [u64; 3] = [0, 0, 0]
+    let tracks: Vec<Track> = Vec.with_capacity(animation.joints.len())
+    let is_still = true
+    for joint in animation.joints {
+        let track = Track { rest: content.map.mesh.animation.JointPose { translation: joint.translation, rotation: joint.rotation, scale: joint.scale }, moves: joint.channels.contains("t"), turns: joint.channels.contains("q"), grows: joint.channels.contains("s"), slots: strides }
+        if track.moves { strides[0] += 1 }
+        if track.turns { strides[1] += 1 }
+        if track.grows { strides[2] += 1 }
+        if !joint.channels.is_empty() { is_still = false }
+        tracks.push(track)
+    }
+    Movement { animation: move animation, tracks, strides, is_still }
+}
+
+/// A state of an entity, with the movement that it plays.
+pub struct Clip {
+    pub name: StateId
+    /// Its movement's place in `Library.movements`.
+    pub movement: Option<u32>
+    pub looping: bool
+    pub next: Option<StateId>
+    pub chance: f32
+    weight: i32
+    pub blend: f32
+    pub speed: f32
+    pub start: f32
+    pub random_start: f32
+    /// How long its movement is in seconds, and how long it plays at its speed. 0 without one.
+    pub length: f32
+    duration: f32
+    /// How far its movement can be read.
+    span: f32
+    /// What it asks those for that hang on the entity, by the name that they go by.
+    propagate: Vec<(str, StateId)>
+    pub events: Vec<content.map.mesh.descriptors.EntityEvent>
+    /// By event where on the model it happens.
+    places: Vec<Option<Binding>>
+}
+
+/// The state that it asks a part for that goes by this name.
+fn Clip.said_to(clip: Clip, handle: str) -> StateId {
+    for (name, state) in clip.propagate { if name == handle { return state } }
+    for (name, state) in clip.propagate { if name == "all" { return state } }
+    clip.name
+}
+
+/// A place on a model with a name.
+@derive(Eq)
+pub struct NamedPlace {
+    pub name: str
+    pub local: [[f32; 4]; 4]
+    /// The joint it moves with.
+    pub parent: Option<u32>
+    pub fault: Option<str>
+}
+
+/// What a name on a model means.
+@derive(Copy, Eq)
+pub enum Binding {
+    /// A place that the entity declares.
+    Entity(u32)
+    /// A place that the mesh file declares.
+    Mesh(u32)
+    Joint(u32)
+}
+
+/// Who asks for a name. The game looks in another order for each.
+@derive(Copy, Eq)
+pub enum Lookup { Attachment, Dummy, Naval, Event }
+
+/// How a part of an entity hangs on another.
+pub struct Attached {
+    pub parent: u32
+    pub joint: str
+    /// By which the parent's states speak to it.
+    pub handle: str
+    place: Option<Binding>
+    /// Whether a joint of the parent moves that place.
+    leans: bool = false
+    /// By state of the parent the one that it asks this part for.
+    states: Vec<StateId>
+}
+
+/// The entity itself or one that hangs on it.
+pub struct Node {
+    /// Whether it has a mesh.
+    pub has_mesh: bool
+    pub skeleton: Vec<content.map.mesh.NativeJoint>
+    /// The skeleton's other half for its bones: from the resting model to each joint.
+    binds: Vec<[[f32; 4]; 4]>
+    pub entity_places: Vec<NamedPlace>
+    pub mesh_places: Vec<NamedPlace>
+    pub clips: Vec<Clip>
+    pub default: StateId
+    pub follows_parent: bool
+    pub attached: Option<Attached>
+    pub scale: f32
+    pub mesh_scale: f32
+    pub entity_scale: f32
+    /// The movement whose first frame it stands in while nothing plays.
+    pub frozen: Option<u32>
+    pub game_data: Option<Result<content.map.mesh.descriptors.EntityGameData, str>>
+}
+
+/// An entity and all that hangs on it, the entity first and parents before what they hold.
+pub struct Rig {
+    pub nodes: Vec<Node>
+    /// The first part of which nobody can say how it begins, because the game draws lots for it: which part, for which state, among how many.
+    pub lots: Option<Lots> = .None
+}
+@derive(Copy, Eq)
+pub struct Lots { pub node: u32, pub state: StateId, pub count: u32 }
+
+fn Rig.drawn_lots(rig: Rig) -> Option<Lots> {
+    for at in 0..rig.nodes.len() {
+        let node: view Node = rig.nodes[at]
+        let seen: Set<StateId> = Set.new()
+        let open: Vec<StateId> = [node.default]
+        while !open.is_empty() {
+            let state = std.Vec.pop(mut open) ?? IDLE
+            if !seen.insert(state) { continue }
+            let count: u32 = 0
+            for clip in node.clips { if clip.name == state {
+                count += 1
+                if clip.next is .Some(next) { open.push(next) }
+            } }
+            if count > 1 { return .Some(Lots { node: at.to_u32(), state, count }) }
+        }
+    }
+    .None
+}
+
+/// Whether a state plays a movement on this node.
+fn Node.plays(node: Node, clip: u32) -> bool { node.has_mesh && node.clips[clip.to_u64()].movement is .Some(_) }
+fn Node.has_state(node: Node, name: StateId) -> bool { std.slice.any(node.clips, { clip => clip.name == name }) }
+
+/// Whether any part of it has a state, so that something can play.
+pub fn Rig.can_play(rig: Rig) -> bool { std.slice.any(rig.nodes, { node => !node.clips.is_empty() }) }
+
+/// Whether a text whose letters are single bytes in the file equals the bytes of another one.
+priv fn is_latin1(stored: str, query: [u8]) -> bool {
+    let at: u64 = 0
+    for character: u32 in stored.chars() {
+        if at >= query.len() || character != query[at].to_u32() { return false }
+        at += 1
+    }
+    at == query.len()
+}
+priv fn joint_named(skeleton: [content.map.mesh.NativeJoint], name: str) -> Option<u32> {
+    let query = content.parser.c_string(std.bytes.of_str(name))
+    for at in 0..skeleton.len() { if is_latin1(skeleton[at].name, query) { return .Some(at.to_u32()) } }
+    .None
+}
+
+/// What a name means on this part of an entity.
+pub fn Node.lookup(node: Node, asked: str, mode: Lookup) -> Option<Binding> {
+    let name = asked
+    let end = std.bytes.find_byte(std.bytes.of_str(asked), 0, asked.len(), 0)
+    if end < asked.len() { name = asked[..end] }
+    let own: Option<Binding> = .None
+    for at in 0..node.entity_places.len() {
+        if node.entity_places[at].name != name { continue }
+        own = .Some(.Entity(at.to_u32()))
+        // For what is attached the last declaration counts, for the others the first.
+        if mode is .Naval | .Event { break }
+    }
+    if mode == .Dummy { return own }
+    if mode != .Event && own is .Some(_) { return own }
+    let bytes = std.bytes.of_str(name)
+    for at in 0..node.mesh_places.len() { if is_latin1(node.mesh_places[at].name, bytes) { return .Some(.Mesh(at.to_u32())) } }
+    if joint_named(node.skeleton, name) is .Some(joint) { return .Some(.Joint(joint)) }
+    if mode == .Event { own } else { .None }
+}
+
+priv fn no_locator(name: str, field: str, why: str) -> content.Failure { content.Failure.invalid("binary mesh locator ${game.text.quoted(name)}: 1 refused $field: $why") }
+priv fn some_floats(node: content.map.mesh.Node, field: str, count: u64) -> [f32] from { node } fails { content.Failure } {
+    let .Some(values) = node.floats(field) else { fail no_locator(node.name, field, "missing, nonfloat or short payload would cause a native overread") }
+    if values.len() < count { fail no_locator(node.name, field, "missing, nonfloat or short payload would cause a native overread") }
+    values[..count]
+}
+
+/// The places that a mesh file names.
+fn mesh_places(root: content.map.mesh.Node, skeleton: [content.map.mesh.NativeJoint], mesh_scale: f32) -> Vec<NamedPlace> fails { content.Failure } {
+    let out: Vec<NamedPlace> = []
+    let .Some(block) = root.child("locator") else { return out }
+    for at in 0..block.children.len() {
+        let node: view content.map.mesh.Node = block.children[at]
+        let letters: u64 = 0
+        for character: u32 in node.name.chars() {
+            letters += 1
+            if letters > 63 || character > 255 { fail no_locator(node.name, "name", "not a terminated native Latin1 name of at most 63 bytes") }
+        }
+        let p = some_floats(node, "p", 3)?
+        let q = some_floats(node, "q", 4)?
+        let parent: Option<u32> = .None
+        if node.property("pa") is .Some(value) {
+            let .Strings(names) = value else { fail no_locator(node.name, "pa", "present but nonstring or empty payload would cause a native overread") }
+            if names.is_empty() { fail no_locator(node.name, "pa", "present but nonstring or empty payload would cause a native overread") }
+            for joint in 0..skeleton.len() { if parent is .None && skeleton[joint].name == names[0] { parent = .Some(joint.to_u32()) } }
+        }
+        let pose = content.map.mesh.animation.JointPose { translation: [p[0], p[1], p[2]], rotation: [q[0], q[1], q[2], q[3]], scale: 1.0f32 }
+        out.push(NamedPlace { name: node.name.clone(), local: joint_matrix(pose, mesh_scale), parent, fault: .None })
+    }
+    out
+}
+
+priv fn told_mesh(name: Option<str>) -> str { if name is .Some(own) { "Some(${game.text.quoted(own)})" } else { "None" } }
+
+/// The places that an entity names. One that names a joint counts only for the mesh it was declared with.
+fn entity_places(entries: [(str, content.map.mesh.descriptors.Locator)], skeleton: [content.map.mesh.NativeJoint], mesh: Option<str>) -> Vec<NamedPlace> {
+    let out: Vec<NamedPlace> = Vec.with_capacity(entries.len())
+    for (name, locator) in entries {
+        let fault: Option<str> = .None
+        let parent: Option<u32> = .None
+        if locator.parent_joint is .Some(joint) {
+            if locator.origin_mesh == mesh { parent = joint_named(skeleton, joint) } else { fault = .Some("native entity locator ${game.text.quoted(name)}: 1 refused parent ordinal from registration mesh ${told_mesh(locator.origin_mesh)} after pdxmesh changed to ${told_mesh(mesh)}") }
+        }
+        out.push(NamedPlace { name: name.clone(), local: matrix_of(locator.transform), parent, fault })
+    }
+    out
+}

@@ -1,0 +1,619 @@
+/// Triggers in the game's words, line by line as its tooltips show them, with a mark before each for whether it holds.
+///
+/// `indent` and `mode` are the game's: at mode 1, and at the outermost level unless the mode is 2, a line is marked.
+namespace script.triggers
+
+/// A line of the description, or why there is none, and the trigger it came from.
+@derive(Eq)
+pub struct Line { pub key: str, pub text: Result<str, str> }
+
+/// Who knows the names that a description needs. Texts are expanded by whoever has the scripted texts.
+pub trait Host {
+    fn country_name(mut host: Self, country: u32) -> str fails { content.Refused }
+    fn country_tag(mut host: Self, country: u32) -> str fails { content.Refused }
+    fn state_name(mut host: Self, state: u32) -> str fails { content.Refused }
+    fn leader_name(mut host: Self, reference: u64) -> str fails { content.Refused } { fail content.Refused { why: "unit leader ${hexed(reference)} name is not reproduced" } }
+    /// The name of a country in its colours, for the text of a trigger.
+    fn marked_name(mut host: Self, country: u32) -> str fails { content.Refused }
+    /// The tag of the country that looks at the text.
+    fn viewing_tag(mut host: Self) -> str fails { content.Refused }
+    /// Fills in what stands in brackets. The scopes say where in the evaluator's graph the text is read, if it has one; otherwise
+    /// `EventScopes.standing` makes one of them.
+    fn expand(mut host: Self, mut e: Evaluator, given: Given, text: str, scopes: Scopes) -> str fails { content.Refused }
+    /// The description goes into a scope, and comes back out of the last one.
+    fn enter_scope(mut _host: Self, _parsed: content.script.scopes.Scope, _entered: Scopes) { }
+    fn leave_scope(mut _host: Self) { }
+    fn project_name(mut _host: Self, _name: str, _country: u32) -> str fails { content.Refused } { fail content.Refused { why: "trigger is_special_project_completed description is not reproduced" } }
+    /// The name of a phase of battle, by its number.
+    fn phase(mut _host: Self, _id: u64) -> Option<Vec<u8>> { .None }
+    fn tactic_name(mut _host: Self, _stored: [u8]) -> Vec<u8> fails { content.Refused } { fail content.Refused { why: "trigger has_tactic description is not reproduced" } }
+    /// The name of the kind of terrain that a script calls so. Nothing: the content has none.
+    fn terrain_name(mut host: Self, operand: [u8]) -> Option<Vec<u8>> fails { content.Refused }
+}
+
+/// A graph of scopes for a text that stands in none.
+pub fn EventScopes.standing(scopes: Scopes) -> EventScopes {
+    let graph = EventScopes.new([EventScope.of(scope_object(scopes.this))])
+    let root = graph.standing_link(scopes.this, .Some(scopes.root), scopes.unknown.root)
+    let r#from = graph.standing_link(scopes.this, scopes.r#from, scopes.unknown.r#from)
+    let prev = graph.standing_link(scopes.this, scopes.prev, scopes.unknown.prev)
+    graph.scopes[0].root = root
+    graph.scopes[0].r#from = r#from
+    graph.scopes[0].prev = prev
+    graph.target_state = scopes.target_state
+    graph.target_province = scopes.target_province
+    graph.target_leader = scopes.target_leader
+    graph
+}
+priv fn EventScopes.standing_link(mut graph: EventScopes, this: Scope, value: Option<Scope>, unknown: bool) -> Link {
+    if unknown { return .Unknown }
+    let .Some(other) = value else { return .Unknown }
+    if other == this { return .Itself }
+    graph.scopes.push(EventScope.of(scope_object(other)))
+    .Scope(graph.scopes.len() - 1)
+}
+
+/// The triggers as one text. What could not be said is counted in `refusals`.
+pub fn Evaluator.describe_text<H: Host>(mut e: Evaluator, given: Given, items: [content.parser.Item], mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8, mut refusals: std.BTreeMap<str, u64>) -> str fails { content.Refused } {
+    let (told, ended) = e.told_lines(given, items, mut host, words, scopes, indent, mode)
+    let out = ""
+    for line in told { match line.text { .Ok(text) => out.push(text), .Err(why) => refusals.insert(why.clone(), (refusals.get_cloned(why) ?? 0) + 1) } }
+    if ended is .Some(why) { fail content.Refused { why: why.message.clone() } }
+    out
+}
+/// The triggers line by line, with the reason where a line could not be said.
+pub fn Evaluator.describe_lines<H: Host>(mut e: Evaluator, given: Given, items: [content.parser.Item], mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8) -> Vec<Line> {
+    let (told, ended) = e.told_lines(given, items, mut host, words, scopes, indent, mode)
+    let lines = told
+    if ended is .Some(why) { lines.push(Line { key: "trigger", text: .Err(why.message.clone()) }) }
+    lines
+}
+priv fn Evaluator.told_lines<H: Host>(mut e: Evaluator, given: Given, items: [content.parser.Item], mut host: H, words: content.texts.localisation.Localisation, scopes: Scopes, indent: u64, mode: u8) -> (Vec<Line>, Option<Failure>) {
+    let (code, block) = Code.of(items)
+    let own = Given { code, ..given }
+    e.begin_description(own, scopes)
+    let telling = Telling { frames: [], lines: [[]] }
+    let marks = (e.units.len(), e.branches.len())
+    let ids = e.load(own, block, .Nothing)
+    telling.begin_and(words, "trigger", Told { ids, scopes, indent, mode, marks: .Some(marks), ..Told.of(scopes) })
+    e.tell(own, mut host, words, mut telling)
+    let ended = try e.end_description(scopes)
+    let lines = telling.lines.try_pop() ?? []
+    (lines, if ended is .Err(why) { .Some(why.clone()) } else { .None })
+}
+
+/// What becomes of the answer of a block that was told.
+priv enum After {
+    Plain
+    /// `not`
+    Opposite
+    /// A scripted trigger that is asked for yes or no.
+    Scripted(bool)
+    /// A scope. Its lines are kept apart until all are there: a single one goes behind the heading.
+    Scope { heading: str, single: bool }
+    /// A scope whose heading could not be said.
+    Unheaded
+}
+/// A block that is being told.
+priv struct Told {
+    ids: Vec<u32>
+    at: u64
+    scopes: Scopes
+    /// Everything is asked for the other way round.
+    inverted: bool
+    indent: u64
+    mode: u8
+    /// One that holds is enough.
+    any: bool
+    result: Eval
+    /// What the temporary variables were when the answer was settled. Everything after it is told, but changes nothing.
+    stopped: Option<Session>
+    before: bool
+    marks: Option<(u64, u64)>
+    key: str
+    after: After
+}
+priv fn Told.of(scopes: Scopes) -> Told { Told { ids: [], at: 0, scopes, inverted: false, indent: 0, mode: 0, any: false, result: .True, stopped: .None, before: false, marks: .None, key: "", after: .Plain } }
+/// The blocks that are being told, the outermost first, and the lines of each scope that is still open.
+priv struct Telling { frames: Vec<Told>, lines: Vec<Vec<Line>> }
+
+priv fn Telling.say(mut telling: Telling, key: str, move text: str) {
+    if text.is_empty() { return }
+    let last = telling.lines.len() - 1
+    telling.lines[last].push(Line { key: key.clone(), text: .Ok(text) })
+}
+priv fn Telling.miss(mut telling: Telling, key: str, move why: str) {
+    let last = telling.lines.len() - 1
+    telling.lines[last].push(Line { key: key.clone(), text: .Err(why) })
+}
+/// Begins a block of which everything has to hold. Several together get a heading.
+priv fn Telling.begin_and(mut telling: Telling, words: content.texts.localisation.Localisation, key: str, move block: Told) {
+    let own = block
+    if own.indent != 0 && own.ids.len() >= 2 {
+        match (try spoken(words, if own.inverted { "TRIGGER_OR_STARTS" } else { "TRIGGER_AND_STARTS" })) {
+            .Ok(label) => telling.say(key, "${spaces(own.indent)}$label:\n")
+            .Err(refused) => telling.miss(key, refused.why.clone())
+        }
+        own.indent += 1
+        own.mode = 0
+    }
+    telling.frames.push(own)
+}
+priv fn spaces(indent: u64) -> str { std.text.repeat("   ", indent) }
+
+priv fn spoken(words: content.texts.localisation.Localisation, key: [u8]) -> str fails { content.Refused } { spoken_with(words, key, [])? }
+priv fn spoken_with(words: content.texts.localisation.Localisation, key: [u8], arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } {
+    words.localise_with(key, arguments) catch { refused => fail content.Refused { why: refused.why() } }
+}
+
+/// What one trigger became: its answer, a reason, or a block that was begun.
+priv enum Telt { Answer(Eval), Refused(str), Begun }
+
+priv fn Evaluator.tell<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, mut telling: Telling) {
+    let done: Option<Eval> = .None
+    loop () {
+        let top = telling.frames.len() - 1
+        if std.mem.replace(mut done, .None) is .Some(value) { e.take_told(mut telling.frames[top], value.clone()) }
+        let at = telling.frames[top].at
+        if at >= telling.frames[top].ids.len() {
+            let .Some(frame) = telling.frames.try_pop() else { return }
+            let value = e.end_told(mut host, mut telling, frame)
+            if telling.frames.is_empty() { return }
+            done = .Some(value)
+            continue()
+        }
+        telling.frames[top].at = at + 1
+        telling.frames[top].before = e.uncertain
+        let settled = telling.frames[top].stopped is .Some(_)
+        e.uncertain = e.uncertain || (!settled && telling.frames[top].result.is_unknown())
+        let id = telling.frames[top].ids[at]
+        match e.tell_unit(given, mut host, words, id, mut telling) {
+            .Answer(value) => { done = .Some(value) }
+            .Refused(why) => {
+                let key = e.unit_key(given, id)
+                if !settled { e.taint_telling(why) }
+                telling.miss(key, why.clone())
+                done = .Some(e.refused(why))
+            }
+            .Begun => ()
+        }
+    }
+}
+priv fn Evaluator.unit_key(e: Evaluator, given: Given, id: u32) -> str { match e.units[id.to_u64()] { .One { place, .. } => given.key_text(place), .Chain(_) => "if", _ => "trigger" } }
+priv fn Evaluator.taint_telling(mut e: Evaluator, why: str) {
+    let failure = e.notes.refuse(why)
+    e.taint(failure.within("trigger tooltip session is uncertain"))
+}
+priv fn Evaluator.take_told(mut e: Evaluator, mut frame: Told, move value: Eval) {
+    e.uncertain = frame.before
+    if frame.stopped is .Some(saved) {
+        e.restore(saved)
+        return
+    }
+    let held = std.mem.replace(mut frame.result, .True)
+    let result = if frame.any { e.either(held, value) } else { e.both(held, value) }
+    if result == Eval.of(frame.any) { frame.stopped = .Some(e.session()) }
+    frame.result = result
+}
+priv fn Evaluator.end_told<H: Host>(mut e: Evaluator, mut host: H, mut telling: Telling, move frame: Told) -> Eval {
+    let Told { result, marks, key, after, .. } = move frame
+    if marks is .Some(own) {
+        e.units.truncate(own.0)
+        e.branches.truncate(own.1)
+    }
+    match move after {
+        .Plain => result
+        .Opposite => e.opposite(result)
+        .Scripted(wanted) => {
+            e.leave_name()
+            if wanted { result } else { e.opposite(result) }
+        }
+        .Unheaded => {
+            host.leave_scope()
+            result
+        }
+        .Scope { heading, single } => {
+            host.leave_scope()
+            let inner = telling.lines.try_pop() ?? []
+            let first = inner.find_index({ line => line.text is .Ok(_) })
+            if !single && first is .Some(_) { telling.say(key, "$heading:\n") }
+            for at in 0..inner.len() {
+                let line = inner[at].clone()
+                match line.text {
+                    .Ok(text) => if single && first == .Some(at) { telling.say(key, "$heading: $text") } else { telling.say(line.key, text.clone()) }
+                    .Err(why) => telling.miss(line.key, why.clone())
+                }
+            }
+            result
+        }
+    }
+}
+
+/// The mark before a line, if there is one here, and whether the trigger holds, if it was asked.
+priv fn Evaluator.mark(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, id: u32, scopes: Scopes, inverted: bool, indent: u64, mode: u8) -> (Result<str, str>, Option<Eval>) {
+    let text = spaces(indent)
+    if !((indent == 0 || mode == 1) && mode != 2) { return (.Ok(text), .None) }
+    let value = e.run_unit(given, id, scopes)
+    let holds = match (try e.decide(value.clone())) { .Ok(held) => held, .Err(why) => return (.Err(why.message.clone()), .Some(value)) }
+    match (try spoken(words, if holds != inverted { "TRIGGER_FULLFILLED_PREFIX" } else { "TRIGGER_UNFULLFILLED_PREFIX" })) {
+        .Ok(own) => (.Ok("$text$own"), .Some(value))
+        .Err(refused) => (.Err(refused.why.clone()), .Some(value))
+    }
+}
+/// The same without any change to the temporary variables.
+priv fn Evaluator.lone_mark(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, id: u32, scopes: Scopes, inverted: bool, indent: u64, mode: u8) -> Result<str, str> {
+    let session = e.session()
+    let (text, _) = e.mark(given, words, id, scopes, inverted, indent, mode)
+    e.restore(session)
+    text
+}
+
+priv fn Evaluator.tell_unit<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, id: u32, mut telling: Telling) -> Telt {
+    let top = telling.frames.len() - 1
+    let scopes = telling.frames[top].scopes
+    let inverted = telling.frames[top].inverted
+    let indent = telling.frames[top].indent
+    let mode = telling.frames[top].mode
+    let quiet: u8 = if mode == 2 { 2 } else { 0 }
+    let plain = Told { inverted, indent, mode: quiet, ..Told.of(scopes) }
+    let unit = e.units[id.to_u64()].clone()
+    match move unit {
+        .Unknown(why) => .Refused(why.message.clone())
+        .Taken => .Refused("a trigger is told inside itself")
+        .Chain(ids) => e.tell_chain(given, words, ids, plain, mut telling)
+        .One { place, child } => match move child {
+            .Keyless => .Refused("keyless trigger description is not reproduced")
+            .Scripted(at) => e.tell_scripted(given, words, at, place, plain, mut telling)
+            .Scope(parsed) => match (try e.tell_scope(given, mut host, words, id, place, parsed, plain, mut telling)) {
+                .Ok(true) => .Begun
+                .Ok(false) => .Answer(.False)
+                .Err(refused) => .Refused(refused.why.clone())
+            }
+            .Coded(token) => e.tell_coded(given, mut host, words, id, .Coded(token), place, plain, mode, mut telling)
+            .Count(count) => e.tell_coded(given, mut host, words, id, .Count(count), place, plain, mode, mut telling)
+        }
+    }
+}
+
+/// An `if`: what stands in the branch that applies.
+priv fn Evaluator.tell_chain(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, ids: [u32], move plain: Told, mut telling: Telling) -> Telt {
+    let scopes = plain.scopes
+    for at in 0..ids.len() {
+        let branch = ids[at].to_u64()
+        if e.branches[branch].refused is .Some(why) { return .Refused(why.message.clone()) }
+        let before = e.session()
+        let tainted = e.temp_writer() is .Some(_)
+        let limit = e.branches[branch].limit.clone()
+        let holds = e.run_all(given, limit, scopes)
+        match (try e.decide(holds)) {
+            .Ok(true) => {
+                let own = plain.clone()
+                own.ids = e.branches[branch].body.clone()
+                telling.begin_and(words, "if", own)
+                return .Begun
+            }
+            .Ok(false) => ()
+            .Err(why) => {
+                telling.miss("if", why.message.clone())
+                e.restore(before)
+                let outcome = e.run_chain(given, ids[at..], scopes)
+                let later = std.slice.any(ids[at + 1..], { other => e.branches[other.to_u64()].refused is .Some(_) })
+                if later { e.taint_telling(why.message) } else if !tainted && e.temp_writer() is .Some(_) && e.values.len() == 0 {
+                    e.forget_writer()
+                    e.taint_telling(why.message)
+                }
+                return .Answer(outcome)
+            }
+        }
+    }
+    .Answer(.True)
+}
+
+priv fn Evaluator.tell_scripted(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, at: u64, place: Place, move plain: Told, mut telling: Telling) -> Telt {
+    let scripted = given.facts.scripted.values_view()[at]
+    if e.enter_name(content.parser.lower(scripted.name)) is .Some(why) { return .Refused(why) }
+    if scripted.refused is .Some(why) {
+        e.leave_name()
+        return .Refused(why.clone())
+    }
+    let wanted = match (try e.boolean(given, place)) {
+        .Ok(said) => said
+        .Err(why) => {
+            e.leave_name()
+            return .Refused(why.message.clone())
+        }
+    }
+    let marks = (e.units.len(), e.branches.len())
+    let ids = e.load(given, scripted.body, .Nothing)
+    let inverted = plain.inverted == wanted
+    telling.begin_and(words, given.key_text(place), Told { ids, inverted, marks: .Some(marks), after: .Scripted(wanted), ..plain })
+    .Begun
+}
+
+/// A scope: its name, and the triggers in it. False: it leads nowhere.
+priv fn Evaluator.tell_scope<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, id: u32, place: Place, parsed: content.script.scopes.Scope, move plain: Told, mut telling: Telling) -> bool fails { content.Refused } {
+    let key = given.key_text(place)
+    let found = e.enter_scope(given, parsed, plain.scopes) catch { why => fail content.Refused { why: why.message.clone() } }
+    let entered = found ?? Scopes.empty()
+    if entered.this == .State(NULL_STATE) {
+        telling.miss(key, "trigger scope $key resolves no target")
+        return false
+    }
+    let heading = try scope_heading(mut host, words, key, parsed, entered.this)
+    let mark = e.lone_mark(given, words, id, plain.scopes, plain.inverted, plain.indent, plain.mode)
+    let marks = (e.units.len(), e.branches.len())
+    let ids = e.load(given, given.inner(place), .Nothing)
+    let single = ids.len() < 2
+    let own = Told { ids, scopes: entered, marks: .Some(marks), key: key.clone(), indent: plain.indent + 1, ..plain }
+    if mark is .Ok(before) && heading is .Ok(name) {
+        own.after = .Scope { heading: "$before$name", single }
+        if single {
+            own.indent = 0
+            own.mode = 2
+        }
+        telling.lines.push([])
+    } else {
+        if mark is .Err(why) { telling.miss(key, why.clone()) }
+        if heading is .Err(refused) { telling.miss(key, refused.why.clone()) }
+        own.after = .Unheaded
+    }
+    host.enter_scope(parsed, entered)
+    telling.frames.push(own)
+    true
+}
+priv fn scope_heading<H: Host>(mut host: H, words: content.texts.localisation.Localisation, key: str, parsed: content.script.scopes.Scope, this: Scope) -> str fails { content.Refused } {
+    if parsed is .Keyword(keyword) {
+        let named: Option<str> = match keyword {
+            .Owner => .Some("TRIGGER_OWNER")
+            .Controller => .Some("TRIGGER_CONTROLLER")
+            .CapitalScope => .Some("TRIGGER_CAPITAL")
+            .Overlord => .Some("TRIGGER_OVERLORD")
+            .FactionLeader => .Some("TRIGGER_FACTION_LEADER")
+            .Occupied => .Some("TRIGGER_OCCUPIED")
+            _ => .None
+        }
+        if named is .Some(own) { return spoken(words, own)? }
+    }
+    let name = match this {
+        .Combat => return ""
+        .Country(country) => host.country_name(country)?
+        .CountryLeader { country, .. } => host.country_name(country)?
+        .State(state) => host.state_name(state)?
+        .Leader(reference) => host.leader_name(reference)?
+        _ => fail content.Refused { why: "trigger scope $key name is not reproduced" }
+    }
+    "\u{11}Y$name\u{11}!"
+}
+
+priv fn Evaluator.tell_coded<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, id: u32, child: Child, place: Place, move plain: Told, mode: u8, mut telling: Telling) -> Telt {
+    let name = lossy(given.word(place))
+    let coded = child is .Coded(_)
+    let block = given.block(place)
+    let key = given.key_text(place)
+    let scopes = plain.scopes
+    if coded && name is "hidden_trigger" | "and" | "not" | "or" {
+        let .Some(inner) = block else { return .Refused(if name == "hidden_trigger" { "hidden_trigger requires block" } else { "logical trigger requires block" }) }
+        if name == "hidden_trigger" { return .Answer(e.run(given, inner, .Nothing, scopes, [])) }
+        if name == "or" { e.tell_or(given, words, id, key, plain, mut telling) }
+        let marks = (e.units.len(), e.branches.len())
+        let ids = e.load(given, inner, .Nothing)
+        let own = Told { ids, marks: .Some(marks), ..plain }
+        if name == "and" {
+            telling.begin_and(words, key, own)
+            return .Begun
+        }
+        own.any = true
+        own.result = .False
+        if name == "or" { own.indent += 1 } else {
+            own.inverted = !own.inverted
+            own.after = .Opposite
+        }
+        telling.frames.push(own)
+        return .Begun
+    }
+    let custom = name is "custom_trigger_tooltip" | "custom_override_tooltip"
+    let inner = given.inner(place)
+    let holds_more = !custom && !inner.is_empty()
+    let text = match (try e.own_words(given, mut host, words, coded, name, place, scopes, plain.inverted)) {
+        .Ok(own) => own
+        .Err(refused) => {
+            telling.miss(key, refused.why.clone())
+            return .Answer(e.run_unit(given, id, scopes))
+        }
+    }
+    let asked: Option<Eval> = .None
+    if !text.is_empty() {
+        let mark: Result<str, str> = if holds_more { e.lone_mark(given, words, id, scopes, plain.inverted, plain.indent, mode) } else {
+            let (before, value) = e.mark(given, words, id, scopes, plain.inverted, plain.indent, mode)
+            asked = value
+            before
+        }
+        match move mark {
+            .Ok(before) => telling.say(key, "$before$text${if text.ends_with("\n") { "" } else { "\n" }}")
+            .Err(why) => telling.miss(key, why)
+        }
+    }
+    if holds_more {
+        let marks = (e.units.len(), e.branches.len())
+        let ids = e.load(given, inner, .Nothing)
+        telling.frames.push(Told { ids, marks: .Some(marks), ..plain })
+        return .Begun
+    }
+    if asked is .Some(value) { return .Answer(value.clone()) }
+    .Answer(e.run_unit(given, id, scopes))
+}
+/// The heading of an `or`.
+priv fn Evaluator.tell_or(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, id: u32, key: str, plain: Told, mut telling: Telling) {
+    let mark = e.lone_mark(given, words, id, plain.scopes, plain.inverted, plain.indent, plain.mode)
+    let starts = try spoken(words, if plain.inverted { "TRIGGER_AND_STARTS" } else { "TRIGGER_OR_STARTS" })
+    if mark is .Ok(before) && starts is .Ok(label) {
+        telling.say(key, "$before$label:\n")
+        return
+    }
+    if mark is .Err(why) { telling.miss(key, why.clone()) }
+    if starts is .Err(refused) { telling.miss(key, refused.why.clone()) }
+}
+
+/// The two texts of a trigger that is asked for yes or no.
+priv fn yes_or_no(name: str) -> Option<(str, str)> {
+    match name {
+        "always" => .Some(("TRIGGER_ALWAYS_TRUE", "TRIGGER_ALWAYS_FALSE"))
+        "has_war" => .Some(("TRIGGER_HAS_WAR", "TRIGGER_HAS_NOT_WAR"))
+        "is_attacker" => .Some(("IS_ATTACKER", "IS_NOT_ATTACKER"))
+        "frontage_full" => .Some(("TRIGGER_IS_FRONTAGE_FULL", "TRIGGER_IS_NOT_FRONTAGE_FULL"))
+        "has_reserves" => .Some(("TRIGGER_HAS_RESERVES", "TRIGGER_DOES_NOT_HAVE_RESERVES"))
+        _ => .None
+    }
+}
+priv fn refusing(failure: Failure) -> content.Refused { content.Refused { why: failure.message.clone() } }
+
+/// The trigger in words, without the mark before it.
+priv fn Evaluator.own_words<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, coded: bool, name: str, place: Place, scopes: Scopes, inverted: bool) -> str fails { content.Refused } {
+    if !coded { fail content.Refused { why: "trigger ${given.key_text(place)} description is not reproduced" } }
+    let operand = content.parser.c_string(given.bytes(place))
+    if yes_or_no(name) is .Some(texts) {
+        let said = e.boolean(given, place) catch { why => fail refusing(why) }
+        return spoken(words, if said != inverted { texts.0 } else { texts.1 })?
+    }
+    match name {
+        "has_war_with" => {
+            if given.text(place) is .None { fail content.Refused { why: "has_war_with requires country" } }
+            let found = e.country_operand(given, place, scopes) catch { why => fail refusing(why) }
+            let .Some(country) = found else { fail content.Refused { why: "has_war_with country does not resolve" } }
+            let tag = host.country_tag(country)?
+            let label = host.country_name(country)?
+            spoken_with(words, if inverted { "TRIGGER_HAS_NOT_WAR_WITH" } else { "TRIGGER_HAS_WAR_WITH" }, [("TAG", .Text(tag)), ("COUNTRY", .Text(label))])?
+        }
+        "is_special_project_completed" => {
+            let project = given.text(place) ?? ""
+            if !project.starts_with("sp:") { fail content.Refused { why: "special project tooltip requires an sp: project operand" } }
+            let .Country(country) = scopes.this else { fail content.Refused { why: "special project tooltip THIS is not a country" } }
+            let own = "${project[3..]}"
+            let label = host.project_name(own, country)?
+            spoken_with(words, if inverted { "TRIGGER_IS_NOT_SPECIAL_PROJECT_COMPLETED" } else { "TRIGGER_IS_SPECIAL_PROJECT_COMPLETED" }, [("PROJECT", .Text(label))])?
+        }
+        "phase" => {
+            let id = content.parser.decimal_i32(operand)
+            let key = std.bytes.of_str("PHASE_DEFAULT")
+            if id >= 0 { key = host.phase(id.to_u64()) ?? { fail content.Refused { why: "phase ID $id is outside the recorded-content tactic phases" } } }
+            let phase = spoken(words, key)?
+            spoken_with(words, if inverted { "IS_NOT_IN_PHASE" } else { "IS_IN_PHASE" }, [("PHASE", .Text(phase))])?
+        }
+        "skill_advantage" | "hardness" | "has_artillery_ratio" => e.compared_words(given, words, name, place, scopes, inverted)?
+        "skill" => e.skill_words(given, words, place, scopes, inverted)?
+        "has_trait" => {
+            let label = e.trait_label(given, mut host, words, operand)?
+            e.filled(given, mut host, words, if inverted { "TRIGGER_HAS_NOT_TRAIT" } else { "TRIGGER_HAS_TRAIT" }, [("NAME", .Text(label))], scopes)?
+        }
+        "is_deployed" => {
+            let said = e.boolean(given, place) catch { why => fail content.Refused { why: "trigger is_deployed: ${why.message}" } }
+            e.filled(given, mut host, words, if said != inverted { "TRIGGER_IS_DEPLOYED" } else { "TRIGGER_IS_NOT_DEPLOYED" }, [], scopes) catch { content.Refused { why } => fail content.Refused { why: "trigger is_deployed: $why" } }
+        }
+        "is_fighting_in_strategic_region" => {
+            let .Some(area) = content.parser.scan_i32(operand).stored() else { fail content.Refused { why: "trigger is_fighting_in_strategic_region: the operand does not assign a region ID; the retained value is not reproduced" } }
+            spoken_with(words, if inverted { "TRIGGER_NOT_FIGHTING_IN_STRATEGIC_REGION" } else { "TRIGGER_FIGHTING_IN_STRATEGIC_REGION" }, [("REGION", .Text("$area"))])?
+        }
+        "is_fighting_in_terrain" => {
+            let .Some(terrain) = host.terrain_name(operand)? else { fail content.Refused { why: "terrain ${lossy(operand)} is absent from recorded content" } }
+            let label = spoken(words, terrain)?
+            spoken_with(words, if inverted { "TRIGGER_FIGHTING_NOT_ON_TERRAIN" } else { "TRIGGER_FIGHTING_ON_TERRAIN" }, [("TYPE", .Text(label))])?
+        }
+        "has_unit_type" => {
+            let label = spoken(words, operand)?
+            e.filled(given, mut host, words, if inverted { "TRIGGER_COMBATANT_DO_NOT_HAVE_UNIT_TYPE" } else { "TRIGGER_COMBATANT_HAVE_UNIT_TYPE" }, [("TYPE", .Text(label))], scopes)?
+        }
+        "has_combat_modifier" => {
+            if !content.parser.same_word(operand, "river_crossing") { fail content.Refused { why: "combat modifier ${lossy(operand)} display token is not reproduced" } }
+            let label = spoken(words, "BM_RIVER_PENALTY")?
+            spoken_with(words, if inverted { "TRIGGER_HAS_NOT_COMBAT_MODIFIER" } else { "TRIGGER_HAS_COMBAT_MODIFIER" }, [("MODIFIER", .Text(label))])?
+        }
+        "has_tactic" => {
+            let token = given.world.token_of(mut e.notes, operand) catch { why => fail refusing(why) }
+            let .Some(own) = token else { fail content.Refused { why: "tactic operand is absent from lexical tokens" } }
+            let stored = given.world.token(mut e.notes, own) catch { why => fail refusing(why) }
+            let .Some(literal) = stored else { fail content.Refused { why: "tactic token has no lexical tokens literal" } }
+            let label = spoken(words, host.tactic_name(literal)?)?
+            spoken_with(words, if inverted { "HAS_NOT_TACTIC_TRIGGER" } else { "HAS_TACTIC_TRIGGER" }, [("NAME", .Text(label))])?
+        }
+        "tag" => {
+            if scopes.this is .Leader(_) | .CountryLeader { .. } | .Character(_) { fail content.Refused { why: "tag unit-leader adjective description is not reproduced" } }
+            let found = e.country_operand(given, place, scopes) catch { why => fail refusing(why) }
+            let .Some(country) = found else { fail content.Refused { why: "tag description resolves null country" } }
+            let label = host.marked_name(country)?
+            e.filled(given, mut host, words, if inverted { "TRIGGER_COUNTRY_IS_NOT" } else { "TRIGGER_COUNTRY_IS" }, [("NAME", .Text(label))], scopes)?
+        }
+        "has_volunteers" => {
+            let found = e.country_operand(given, place, scopes) catch { why => fail content.Refused { why: "trigger has_volunteers: ${why.message}" } }
+            let .Some(country) = found else { fail content.Refused { why: "trigger has_volunteers: the operand resolves no country; the description is not reproduced" } }
+            let label = host.marked_name(country)?
+            e.filled(given, mut host, words, if inverted { "TRIGGER_HAS_NO_VOLUNTEERS_IN_TARGET" } else { "TRIGGER_HAS_VOLUNTEERS_IN_TARGET" }, [("COUNTRY", .Text(label))], scopes)?
+        }
+        "custom_trigger_tooltip" | "custom_override_tooltip" => {
+            let .Some(block) = given.block(place) else { fail content.Refused { why: "custom trigger tooltip requires block" } }
+            let positive = last_named(given, block, "tooltip")
+            let negative = last_named(given, block, "not_tooltip")
+            let .Some(selected) = (if inverted && negative is .Some(_) { negative } else { positive }) else { return "" }
+            let .Some(text) = given.scalar(selected) else { fail content.Refused { why: "custom trigger bound-localisation arguments are not reproduced" } }
+            let key = text.to_vec()
+            if inverted && negative is .None { key.push_str("_NOT") }
+            e.filled(given, mut host, words, key, [], scopes)?
+        }
+        _ => fail content.Refused { why: "trigger $name description is not reproduced" }
+    }
+}
+priv fn last_named(given: Given, block: Block, name: str) -> Option<Place> {
+    let found: Option<Place> = .None
+    for at in 0..block.len.to_u64() { if given.is_word(block.place(at), name) { found = .Some(block.place(at)) } }
+    found
+}
+/// A text whose brackets are filled in.
+priv fn Evaluator.filled<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, key: [u8], arguments: [(str, content.texts.localisation.Argument)], scopes: Scopes) -> str fails { content.Refused } {
+    let text = spoken_with(words, key, arguments)?
+    if text.contains("[") { host.expand(mut e, given, text, scopes)? } else { text }
+}
+priv fn Evaluator.compared_words(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, name: str, place: Place, scopes: Scopes, inverted: bool) -> str fails { content.Refused } {
+    let operand = content.parser.c_string(given.bytes(place))
+    let value = e.required(given, operand, given.quoted(place), name != "skill_advantage", scopes) catch { why => fail refusing(why) }
+    let greater = given.operator(place) == (if inverted { .Less } else { .Greater })
+    let (key, argument): (str, (str, content.texts.localisation.Argument)) = match name {
+        "skill_advantage" => (if greater { "TRIGGER_SKILL_ADVANTAGE_GREATER_THEN" } else { "TRIGGER_SKILL_ADVANTAGE_LESS_THEN" }, ("VALUE", .Int32((value / ONE).to_i32())))
+        "hardness" => (if greater { "TRIGGER_HARDNESS_GREATER_THAN" } else { "TRIGGER_HARDNESS_LESS_THAN" }, ("VALUE", .Fixed5(value)))
+        _ => (if greater { "TRIGGER_MORE_THAN_ARTILLERY_RATIO" } else { "TRIGGER_LESS_THAN_ARTILLERY_RATIO" }, ("NUM", .Fixed5(value)))
+    }
+    spoken_with(words, key, [argument])?
+}
+priv fn Evaluator.skill_words(mut e: Evaluator, given: Given, words: content.texts.localisation.Localisation, place: Place, scopes: Scopes, inverted: bool) -> str fails { content.Refused } {
+    let operand = content.parser.c_string(given.bytes(place))
+    let value = e.required(given, operand, given.quoted(place), false, scopes) catch { why => fail refusing(why) }
+    let comparison = match given.operator(place) {
+        .Greater => if inverted { "TRIGGER_AT_MOST" } else { "TRIGGER_MORE_THAN" }
+        .Less => if inverted { "TRIGGER_AT_LEAST" } else { "TRIGGER_LESS_THAN" }
+        .Equals => ""
+    }
+    let compared = spoken(words, comparison)?
+    let kind = spoken(words, "TRIGGER_COMPARE_LEVEL")?
+    spoken_with(words, "TRIGGER_TYPE_COMPARISON_VALUE", [("COMPARISON", .Text(compared)), ("TYPE", .Text(kind)), ("VALUE", .Text("${(value / ONE).to_i32()}"))])?
+}
+priv fn Evaluator.trait_label<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, operand: [u8]) -> str fails { content.Refused } {
+    if (try given.facts.traits.of(mut e.notes)) is .Err(why) { fail refusing(why) }
+    let name = std.text.from_utf8_slice(operand) catch { std.Malformed {} => fail content.Refused { why: "trait operand is not UTF-8" } }
+    if given.facts.unit_spelling(name) is .Some(spelling) {
+        let tag = host.viewing_tag()?
+        let own = "${tag}_$spelling"
+        return spoken(words, if words.defines(own) { own } else { spelling })?
+    }
+    if given.facts.leader_spelling(name)? is .Some(token) { return spoken(words, token)? }
+    fail content.Refused { why: "trait $name scientist fallback description is not reproduced" }
+}
+/// How the content writes the trait of a commander.
+priv fn Facts.unit_spelling(facts: Facts, name: str) -> Option<str> {
+    let .Some(traits) = facts.traits.value else { return .None }
+    for spelling in traits.units.spellings() { if content.parser.same_word(spelling, name) { return .Some(spelling.clone()) } }
+    .None
+}
+/// The same for the trait of a country's leader.
+priv fn Facts.leader_spelling(facts: Facts, name: str) -> Option<str> fails { content.Refused } {
+    let .Some(traits) = facts.traits.value else { return .None }
+    let known = traits.leaders.get(name) catch { gap => fail content.Refused { why: "trait $name: Gap { path: ${game.text.quoted(gap.path)}, cause: ${game.text.quoted(gap.cause)} }" } }
+    if known is .Some(found) { .Some(found.token.clone()) } else { .None }
+}

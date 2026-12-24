@@ -7,9 +7,9 @@ pub struct Animation {
     pub samples: u32
     pub joints: Vec<AnimationJoint>
     /// Frame after frame the joints that move, in the order of `joints`: three, four and one number each.
-    priv translations: Vec<f32>
-    priv rotations: Vec<f32>
-    priv scales: Vec<f32>
+    pub translations: Vec<f32>
+    pub rotations: Vec<f32>
+    pub scales: Vec<f32>
 }
 
 @derive(Eq)

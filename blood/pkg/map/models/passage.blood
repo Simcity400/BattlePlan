@@ -1,0 +1,192 @@
+/// When something that travels passes through what a camera sees, and what a movement's own events ask others for.
+namespace map.models
+
+/// How far a thing that moves can be seen: a ball around its path, and from how far away.
+@derive(Copy, Eq)
+pub struct Reach3 {
+    center: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    radius: f32 = 0.0f32
+    distance: f32 = 0.0f32
+}
+
+/// `shift` is how far it stands from the point that travels.
+pub fn Reach3.of(model: Model, scale: f32, shift: [f32; 3]) -> Reach3 {
+    let height = model.height * scale.abs() * 0.5f32
+    Reach3 { center: [shift[0], shift[1] + height, shift[2]], radius: model.bound * scale.abs() + height, distance: model.cull_distance_squared.sqrt() }
+}
+/// Takes another one in that travels with it.
+pub fn Reach3.enclose(mut reach: Reach3, other: Reach3) {
+    let offset = other.center[0].hypot(other.center[1]).hypot(other.center[2])
+    reach.radius = reach.radius.max(other.radius + offset)
+    reach.distance = reach.distance.max(other.distance + offset)
+}
+
+/// A camera as things pass before it.
+@derive(Copy)
+pub struct Passing { eye: [f32; 3], sides: [[f32; 4]; 4], middle: f32, width: f32 }
+
+pub fn Passing.of(camera: map.base.Camera, size: [u32; 2]) -> Passing needs { sys.maths.C } {
+    let eyes = Eyes.of(camera, size, [], true)
+    Passing { eye: eyes.eye, sides: eyes.sides, middle: camera.center[0], width: camera.map.x() }
+}
+
+/// From when to when the way from `a` to `b` leads through the picture, as shares of the way. The map repeats to the east and west.
+pub fn Passing.passage(passing: Passing, a: [f32; 3], b: [f32; 3], reach: Reach3) -> Option<[f32; 2]> {
+    let start = [a[0] + reach.center[0], a[1] + reach.center[1], a[2] + reach.center[2]]
+    let end = [b[0] + reach.center[0], b[1] + reach.center[1], b[2] + reach.center[2]]
+    passing.interval(start, end, reach.radius, reach.distance * reach.distance)
+}
+priv fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+priv fn Passing.interval(passing: Passing, a: [f32; 3], b: [f32; 3], radius: f32, distance: f32) -> Option<[f32; 2]> {
+    let (first, last) = (std.f32.INFINITY, -std.f32.INFINITY)
+    let near = ((passing.middle - a[0]) / passing.width).round() * passing.width
+    let delta = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    for shift in [near - passing.width, near, near + passing.width] {
+        let from_ = [a[0] + shift, a[1], a[2]]
+        let eye = [from_[0] - passing.eye[0], from_[1] - passing.eye[1], from_[2] - passing.eye[2]]
+        let (aa, bb, cc) = (dot(delta, delta), dot(eye, delta), dot(eye, eye) - distance)
+        let (enter, leave) = (0.0f32, 1.0f32)
+        if aa > 0.0f32 {
+            let discriminant = bb * bb - aa * cc
+            if discriminant < 0.0f32 { continue }
+            let root = discriminant.sqrt()
+            enter = enter.max((-bb - root) / aa)
+            leave = leave.min((-bb + root) / aa)
+        } else if cc > 0.0f32 {
+            continue
+        }
+        for side in passing.sides {
+            let normal = [side[0], side[1], side[2]]
+            let away = dot(normal, from_) + side[3] + radius
+            let slope = dot(normal, delta)
+            if slope > 0.0f32 {
+                enter = enter.max(-away / slope)
+            } else if slope < 0.0f32 {
+                leave = leave.min(-away / slope)
+            } else if away < 0.0f32 {
+                enter = std.f32.INFINITY
+                break
+            }
+            if enter > leave { break }
+        }
+        if enter <= leave {
+            first = first.min(enter)
+            last = last.max(leave)
+        }
+    }
+    if first <= last { .Some([first, last]) } else { .None }
+}
+
+/// The times at which a way through points with their times leads through the picture.
+pub fn Passing.times(passing: Passing, way: [(f32, [f32; 3])], reach: Reach3, visit: (f32, f32) -> ()) {
+    for at in 1..std.num.max(way.len(), 1) {
+        let (before, point) = (way[at - 1], way[at])
+        if passing.passage(before.1, point.1, reach) is .Some(own) {
+            let span = point.0 - before.0
+            visit(before.0 + span * own[0], before.0 + span * own[1])
+        }
+    }
+}
+
+priv fn hashed(bytes: [u8]) -> u32 {
+    let hash: u32 = 0x811c9dc5
+    for byte in bytes { hash = (hash ^ byte.to_u32()).wrapping_mul(0x01000193) }
+    hash
+}
+
+/// The state that an event of an air scenario asks a plane for, as the game's number of its name. None when it means another side or
+/// another plane.
+pub fn callback(id: str, side: u8, track: u64, count: u64) -> Option<u32> {
+    let bytes = std.bytes.of_str(id)
+    let start: u64 = 0
+    if std.bytes.starts_with(bytes, b"a_") {
+        if side != 0 { return .None }
+        start = 2
+    } else if std.bytes.starts_with(bytes, b"d_") {
+        if side != 1 { return .None }
+        start = 2
+    }
+    if start < bytes.len() && bytes[start] >= '0' && bytes[start] <= '9' {
+        let number = content.parser.decimal_i32(bytes[start..])
+        if number > 0 && number.to_u64() <= count && number.to_u64() != track + 1 { return .None }
+        start = std.num.min(start + 2, bytes.len())
+    }
+    .Some(hashed(content.parser.c_string(bytes[start..])))
+}
+
+/// What the events of an air scenario ask one plane of a side for, the earliest first.
+pub fn scenario_requests(events: [content.map.mesh.descriptors.EntityEvent], speed: f32, library: Library, model: u32, side: u8, count: u64, track: u64) -> Vec<Request> {
+    let out: Vec<Request> = []
+    let rig: view Rig = library.models[model.to_u64()].rig
+    if rig.nodes.is_empty() { return out }
+    for event in events {
+        let .Some(id) = event.id else { continue }
+        let .Some(hash) = callback(id, side, track, count) else { continue }
+        for clip in rig.nodes[0].clips {
+            if hashed(std.bytes.of_str(library.state_name(clip.name))) != hash { continue }
+            out.push(Request { time: event.time / speed, state: clip.name })
+            break
+        }
+    }
+    out.sort_by { a, b => game.number.total_cmp_f32(a.time, b.time) }
+    out
+}
+
+/// What a crowd's events look and sound like, worked out once for a library, so that no picture compares names.
+pub struct Happenings {
+    /// By model, node and state where its events begin.
+    starts: Vec<Vec<Vec<u32>>> = []
+    smoke: Vec<(Option<u32>, Option<u32>)> = []
+}
+
+/// Call it again when the library has grown.
+pub fn Happenings.of(library: Library, weather: map.ground.Weather) -> Happenings {
+    let out = Happenings {}
+    for model in library.models {
+        let nodes: Vec<Vec<u32>> = []
+        for node in model.rig.nodes {
+            let clips: Vec<u32> = []
+            for clip in node.clips {
+                clips.push(out.smoke.len().to_u32())
+                for event in clip.events {
+                    let particle: Option<u32> = if event.particle is .Some(name) { weather.particle(name) } else { .None }
+                    let light: Option<u32> = if event.light is .Some(name) { weather.light(name) } else { .None }
+                    out.smoke.push((particle, light))
+                }
+            }
+            nodes.push(clips)
+        }
+        out.starts.push(nodes)
+    }
+    out
+}
+
+/// Adds the smoke and lights of a crowd to those of the picture. `number` tells the crowd from others of the view, `is_hidden` says that
+/// the whole layer is not shown: what it began goes on unseen.
+pub fn Happenings.gather(happenings: Happenings, crowd: Crowd, number: u32, is_hidden: bool, mut out: Vec<map.ground.EffectEvent>) {
+    for event in crowd.events {
+        let actor = event.key.actor
+        let at = happenings.starts[actor.model.to_u64()][event.key.node.to_u64()][event.clip.to_u64()] + event.ordinal
+        let (particle, light) = happenings.smoke[at.to_u64()]
+        if particle is .None && light is .None { continue }
+        out.push(map.ground.EffectEvent { key: event.packed_key(at, number), particle, light, transform: event.transform, age: event.age, seed: event.seed, ends: event.ends, hidden: is_hidden || crowd.hidden.contains(actor) })
+    }
+}
+
+/// The key of an event in sixteen bytes. `at` is the place of its description, which a train may show twice.
+priv fn Event.packed_key(event: Event, at: u32, number: u32) -> [u64; 2] {
+    let key = event.key
+    let is_added = key.clip != event.clip || key.event != event.ordinal
+    let place = (at * 2 + (if is_added { 1 } else { 0 })) ^ number << 28
+    [key.actor.seed.to_u64() << 32 | key.actor.identity.to_u64(), key.since.to_u64() << 32 | place.to_u64()]
+}
+
+/// Goes through the events of a crowd that are heard now. `Library.event` tells the name of the sound.
+pub fn Crowd.each_sound(crowd: Crowd, library: Library, visit: (Event) -> ()) {
+    for event in crowd.events {
+        if event.kept is .Some(_) || crowd.hidden.contains(event.key.actor) { continue }
+        let own: view content.map.mesh.descriptors.EntityEvent = library.event(event)
+        let at = event.transform.translation
+        if own.sound is .Some(_) && at[0].is_finite() && at[1].is_finite() && at[2].is_finite() { visit(event) }
+    }
+}
