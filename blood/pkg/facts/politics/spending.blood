@@ -285,13 +285,15 @@ priv fn follow_cover(mut payer: Payer, was_known: bool, found: Spending, key: (u
     // What stood when the line came into the run is looked at in its first hour, and again after each stretch that could not be told.
     let (state, why): (u8, u32) = (0, 0)
     let next = first
-    while next < last && found.covers[next].hour <= from {
-        if found.covers[next].state != 4 { state = found.covers[next].state; why = found.covers[next].why } else if found.covers[next].hour == from { break }
-        next += 1
-    }
     let dark = found.dark.view_of().partition_point({ one => one.last < from })
     let hour = from
     while hour <= to {
+        let charged: Option<u32> = .None
+        while next < last && found.covers[next].hour <= hour {
+            let cover = found.covers[next]
+            next += 1
+            if cover.state != 4 { state = cover.state; why = cover.why } else if cover.hour == hour { charged = .Some(cover.why) }
+        }
         let now: Option<FoundDark> = if dark < found.dark.len() && found.dark[dark].first <= hour { .Some(found.dark[dark]) } else { .None }
         if now is .Some(held) {
             if held.coverage is .Some(place) {
@@ -300,26 +302,19 @@ priv fn follow_cover(mut payer: Payer, was_known: bool, found: Spending, key: (u
                     if held.gains is .Some(_) { payer.lack_gains(hour) }
                 }
             } else {
-                let is_known = state != 0 || exists
-                if held.charges is .Some(place) && is_known { exists = true; payer.fall_short(std.text.from_utf8_lossy(found.texts[place.to_u64()]), .Some(hour)) } else if held.charges is .None { if payer.stand(state, why, found.texts, held.gains is .None) { exists = true } }
-                if held.gains is .Some(_) && is_known { payer.lack_gains(hour) }
+                exists = exists || state != 0
+                if held.charges is .Some(place) { if exists { payer.fall_short(std.text.from_utf8_lossy(found.texts[place.to_u64()]), .Some(hour)) } } else { let _ = payer.stand(state, why, found.texts, held.gains is .None) }
+                if held.gains is .Some(_) && exists { payer.lack_gains(hour) }
             }
         } else if payer.stand(state, why, found.texts, true) { exists = true }
+        if charged is .Some(place) { exists = true; payer.fall_short(std.text.from_utf8_lossy(found.texts[place.to_u64()]), .None) }
         // On to the next hour in which something is another.
-        let on: i32 = std.i32.MAX
-        if now is .Some(held) { on = std.num.min(on, held.last.saturating_add(1)) } else if dark < found.dark.len() { on = std.num.min(on, found.dark[dark].first) }
-        while next < last && found.covers[next].hour <= hour {
-            let cover = found.covers[next]
-            next += 1
-            if cover.state == 4 { payer.fall_short(std.text.from_utf8_lossy(found.texts[cover.why.to_u64()]), .None) } else {
-                state = cover.state
-                why = cover.why
-                if payer.stand(state, why, found.texts, now is .None) { exists = true }
-            }
-        }
-        if next < last { on = std.num.min(on, found.covers[next].hour) }
-        if now is .Some(held) && on > held.last { dark += 1 }
-        if on == std.i32.MAX || on <= hour { break }
+        let on: i32 = if next < last { found.covers[next].hour } else { std.i32.MAX }
+        if now is .Some(held) {
+            on = std.num.min(on, held.last.saturating_add(1))
+            if on > held.last { dark += 1 }
+        } else if dark < found.dark.len() { on = std.num.min(on, found.dark[dark].first) }
+        if on == std.i32.MAX { break }
         hour = on
     }
     exists
@@ -507,7 +502,7 @@ priv fn push_payer(mut answer: facts.kit.Answer, entry: SpendingEntry, orders: [
         let (figure, said) = figure_of(one.units, one.flags, short)
         let beside: Option<str> = if one.note != NO_NOTE { .Some(words[one.note.to_u64()].clone()) } else { said }
         let hash = entry.place_in(orders, one.heading).0
-        push_row(mut answer, facts.kit.RowKey { high: (payer.slot.to_u64() << 32) | (2 << 30) | (hash >> 34), low: part.0 ^ ((part.1 << 32) | (part.1 >> 32)) }, figure, .Known(one.last.to_i64()))
+        push_row(mut answer, facts.kit.RowKey { high: (payer.slot.to_u64() << 32) | (2 << 30) | (hash >> 34), low: part.0 ^ ((part.1 << 32) | (part.1 >> 32)) ^ entry.hashes(orders, one.heading).1 }, figure, .Known(one.last.to_i64()))
         let above = entry.name_of(mut answer, mut named, one.heading, if entry.kind_word(one.heading) is .Some(_) { 1 } else { 0 })
         let own = entry.name_of(mut answer, mut named, one.heading, 2)
         push_ids(mut answer, owner, own, above, beside, item_id(one.run, one.item))
@@ -577,9 +572,12 @@ pub fn SpendingEntry.handed_on(entry: SpendingEntry, over: facts.kit.Handover, f
     for slot in entry.payers(found) { if entry.payer_at(found, over.at.run, currency, slot, hour) is .Some(payer) { payers.push(payer) } }
     let uncounted = entry.uncounted_at(found, hour)
     let missed: Option<i32> = .None
+    let from = over.from
     let day = hour - game.number.rem_euclid_i32(hour, DAY_HOURS)
     if over.seam is .Some(seam) {
         uncounted.joined(seam)
+        // The hour that the run read again tells what it did not see of it, and nothing was charged in it a second time.
+        if seam.reads_again() { from = seam.first }
         if seam.first <= seam.last && !seam.reads_again() {
             uncounted.missed(seam.first)
             missed = .Some(seam.first)
@@ -591,7 +589,7 @@ pub fn SpendingEntry.handed_on(entry: SpendingEntry, over: facts.kit.Handover, f
     }
     if missed is .Some(from) { for payer in mut payers { if payer.seen { payer.miss(from) } } }
     let running: Vec<u32> = if day == std.i32.MIN { [] } else { [payer.slot for payer in payers if entry.was_running(found, payer.slot, day)] }
-    SpendingEntry.on(over.from, payers, uncounted, running, day, entry.headings, entry.words, next, currency)
+    SpendingEntry.on(from, payers, uncounted, running, day, entry.headings, entry.words, next, currency)
 }
 /// Hours were missed at a load: whatever was whole until now is a lower bound.
 priv fn Payer.miss(mut payer: Payer, hour: i32) {

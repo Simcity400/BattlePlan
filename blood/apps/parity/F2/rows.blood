@@ -62,3 +62,27 @@ priv fn figure_text(answer: facts.kit.Answer, column: u64, row: u64) -> str {
         .Absent { gap, reason } => "${if gap == .NotRecorded { "notRecorded" } else if gap == .Pending { "pending" } else { "notApplicable" }}|${reason.text()}"
     }
 }
+
+/// What was found of a country in a run.
+fn list_spent(path: str, run: u32, slot: u32) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = open(path, mut unpacker)?
+    defer on.close()
+    let .Some(own) = on.run(run) else { fail Failed { message: "there is no run $run" } }
+    let made = facts.all.find(on, own, [.PowerSpending], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    let .Some(found) = made.found.spending else { fail Failed { message: "nothing was found" } }
+    let texts: Vec<str> = [std.text.from_utf8_lossy(text) for text in found.texts]
+    for one in found.dark { say("dark ${one.first}..${one.last}: coverage ${place(one.coverage)}, charges ${place(one.charges)}, gains ${place(one.gains)}")? }
+    for one in found.covers { if one.payer == slot { say("cover ${one.currency} ${one.hour}: ${one.state} ${texts[one.why.to_u64()]}")? } }
+    for one in found.running { if one.payer == slot { say("running ${one.first}..${one.last}")? } }
+    for one in found.focuses { if one.payer == slot { say("focus ${one.hour} ${texts[one.focus.to_u64()]}: item ${one.item}, ${one.amount}, flags ${one.flags}")? } }
+    for at in 0..found.items.len() {
+        let item: view facts.politics.FoundItem = found.items[at]
+        if item.payer != slot { continue }
+        say("item $at currency ${item.currency} from ${item.hour}: state ${item.state}, kind ${item.kind}, cause ${item.cause}, component ${place(item.component)}, ${texts[item.token.to_u64()]}")?
+        for one in found.charges { if one.item.to_u64() == at { say("    ${one.first}, ${one.days} days, ${one.amount}, flags ${one.flags}, lag ${one.lag}")? } }
+    }
+    for number in 0..texts.len() { say("text $number ${texts[number]}")? }
+}
+priv fn place(number: Option<u32>) -> str { if number is .Some(held) { "$held" } else { "-" } }

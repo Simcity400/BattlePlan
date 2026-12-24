@@ -49,8 +49,7 @@ pub fn table_of<T: Lasting + record.rows.Value>(found: T, run: u32, nanoseconds:
     record.write.FoundTable { run, name: table_name(Lasting.name<T>()), version: Lasting.version<T>(), keys: [record.file.Key { high: 0, low: 0 }], columns: [move cell], born: .None, worth }
 }
 /// What the names of these tables begin with, so that nobody takes them for those that the Rust app works out hour by hour.
-priv const PREFIX: str = "finding."
-fn table_name(name: str) -> str { "$PREFIX$name" }
+fn table_name(name: str) -> str { "${record.write.FINDING}$name" }
 
 /// About how long a sweep over some columns of a run takes on one thread, in nanoseconds: a change that is heard costs about as much on
 /// every computer as 100 bytes that are unpacked, and that rate decides only which findings go when there is no room for all of them.

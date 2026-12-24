@@ -22,19 +22,19 @@ pub fn LogBook.born(mut book: LogBook, hour: i32, id: u64) -> u32 {
 }
 /// From an hour on the row is found under a value of a column, such as a country that has a part in it. Said once for each value.
 pub fn LogBook.choose(mut book: LogBook, row: u32, column: u8, value: u64, since: i32) { book.rows.chosen.push(facts.kit.Chosen { column: column.to_u32(), value, row, since }) }
-/// The row says something else from this hour on.
-pub fn LogBook.amend(mut book: LogBook, row: u32, hour: i32) {
-    let count = book.rows.amended.len()
-    if count > 0 && book.rows.amended[count - 1] == (facts.kit.Amended { hour, row }) { return }
-    book.rows.amended.push(facts.kit.Amended { hour, row })
-}
-/// The rows of the run, which ended with hour `through`.
-pub fn LogBook.finish(mut book: LogBook, through: i32) -> facts.kit.LogRows {
+/// The row, which run `run` saw begin, says something else from this hour on. Told once for each hour and row.
+pub fn LogBook.amend(mut book: LogBook, run: u32, row: u32, hour: i32) { book.rows.amended.push(facts.kit.Amended { run, row, hour }) }
+priv fn order_of_change(change: facts.kit.Amended) -> (u32, u32, i32) { (change.run, change.row, change.hour) }
+/// The rows of the run, which ended with hour `through`, and in which order the changes stand now: the n-th was told as number `order[n]`.
+pub fn LogBook.finish(mut book: LogBook, through: i32) -> (facts.kit.LogRows, Vec<u32>) {
     close(mut book.rows.dark, through.saturating_add(1))
     let rows = std.mem.replace(mut book.rows, facts.kit.LogRows.nothing())
     rows.chosen.sort_by_key { chosen => order_of(chosen) }
     rows.chosen.dedup()
-    rows
+    let order: Vec<u32> = [at.to_u32() for at in 0..rows.amended.len()]
+    order.sort_by_key { at => order_of_change(rows.amended[at.to_u64()]) }
+    rows.amended = [rows.amended[at.to_u64()] for at in order]
+    (rows, order)
 }
 priv fn order_of(chosen: facts.kit.Chosen) -> (u32, u64, u32, i32) { (chosen.column, chosen.value, chosen.row, chosen.since) }
 

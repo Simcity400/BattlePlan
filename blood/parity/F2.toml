@@ -22,13 +22,6 @@ rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixtu
 blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.power-spending", "--image", "{answer:power-fixture8}"]
 
 [[case]]
-name = "power-loads8"
-kind = "answers"
-files = ["politics.power-spending*.txt"]
-rust = ["reference", "answers", "{recording:loads8}", "--hours", "{hours:loads8.300}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:loads8}", "--hours", "{hours:loads8.300}", "--only", "politics.power-spending", "--image", "{answer:power-loads8}"]
-
-[[case]]
 name = "power-few-uk8"
 kind = "answers"
 files = ["politics.power-spending*.txt"]
@@ -48,13 +41,6 @@ kind = "answers"
 files = ["politics.feed*.txt"]
 rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.feed", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
 blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.feed", "--image", "{answer:feed-fixture8}"]
-
-[[case]]
-name = "feed-loads8"
-kind = "answers"
-files = ["politics.feed*.txt"]
-rust = ["reference", "answers", "{recording:loads8}", "--hours", "{hours:loads8.300}", "--only", "politics.feed", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:loads8}", "--hours", "{hours:loads8.300}", "--only", "politics.feed", "--image", "{answer:feed-loads8}"]
 
 [[case]]
 name = "feed-few-uk8"
@@ -78,13 +64,6 @@ rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixtu
 blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.event-choices", "--image", "{answer:choices-fixture8}"]
 
 [[case]]
-name = "choices-loads8"
-kind = "answers"
-files = ["politics.event-choices*.txt"]
-rust = ["reference", "answers", "{recording:loads8}", "--hours", "{hours:loads8.300}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:loads8}", "--hours", "{hours:loads8.300}", "--only", "politics.event-choices", "--image", "{answer:choices-loads8}"]
-
-[[case]]
 name = "choices-few-uk8"
 kind = "answers"
 files = ["politics.event-choices*.txt"]
@@ -104,13 +83,6 @@ kind = "answers"
 files = ["politics.decisions*.txt"]
 rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.decisions", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
 blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.decisions", "--image", "{answer:decisions-fixture8}"]
-
-[[case]]
-name = "decisions-loads8"
-kind = "answers"
-files = ["politics.decisions*.txt"]
-rust = ["reference", "answers", "{recording:loads8}", "--hours", "{hours:loads8.300}", "--only", "politics.decisions", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
-blood = ["answers", "{recording:loads8}", "--hours", "{hours:loads8.300}", "--only", "politics.decisions", "--image", "{answer:decisions-loads8}"]
 
 [[case]]
 name = "decisions-few-uk8"

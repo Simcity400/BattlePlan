@@ -163,8 +163,8 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
-        .ProductionLines => [field for field in facts.kit.HOLDING_READS]
-        .EquipmentLossesMonths { .. } | .PowerSpending { .. } => []
+        .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
+        .EquipmentLossesMonths { .. } => []
         .PoliticalPower | .Score | .Fuel => []
     }
 }

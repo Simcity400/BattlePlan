@@ -184,13 +184,15 @@ pub struct SpendingSweep {
     standing: Vec<u32>
     ids: Map<u32, Vec<u32>>
     is_ready: bool
+    /// What was charged in this hour cannot be told, whatever the coverage says.
+    is_blind: bool
     wake: i32
 }
 pub fn SpendingSweep.new() -> SpendingSweep {
     SpendingSweep {
         found: Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], texts: [std.bytes.of_str("")] }
         items: Map.new(), charged_last: [], gained_last: Map.new(), stands: Map.new(), pending: [], watched: Map.new(), updated: .None, running_last: Map.new()
-        refunds: Map.new(), standing: [], ids: Map.new(), is_ready: false, wake: std.i32.MAX
+        refunds: Map.new(), standing: [], ids: Map.new(), is_ready: false, is_blind: false, wake: std.i32.MAX
     }
 }
 pub fn SpendingSweep.found(mut sweep: SpendingSweep) -> Spending {
@@ -227,7 +229,7 @@ impl facts.sweep.Sweep for SpendingSweep {
     }
     fn hour(mut sweep: SpendingSweep, mut past: facts.sweep.Past) {
         let hour = past.hour
-        let moved = past.whole || sweep.look_at_holders(past)
+        let moved = sweep.look_at_holders(past)
         sweep.follow_focuses(past)
         // The next day's beginning is looked at even when nothing happens in it.
         sweep.wake = hour.saturating_add(DAY_HOURS - game.number.rem_euclid_i32(hour, DAY_HOURS))
@@ -235,7 +237,8 @@ impl facts.sweep.Sweep for SpendingSweep {
         if !past.at(facts.kit.POWER_SPEND_COVERAGE).complete() { sweep.is_ready = false; return }
         let cover = past.moves(facts.kit.POWER_SPEND_COVERAGE)
         let is_news = past.whole || moved || dark || !sweep.is_ready || cover.stood || !cover.touched.is_empty() || !cover.died.is_empty()
-        if is_news && past.at(facts.kit.POWER_SPEND_PAYMENTS).complete() && past.at(facts.kit.POWER_SPEND_DAYS).complete() { sweep.look_at_cover(past.tables) }
+        if is_news { sweep.look_at_cover(past.tables) }
+        sweep.is_blind = !past.at(facts.kit.POWER_SPEND_PAYMENTS).complete() || !past.at(facts.kit.POWER_SPEND_DAYS).complete()
         sweep.is_ready = !dark
         sweep.take_refunds(past)
         sweep.take_payments(past)
@@ -320,6 +323,8 @@ priv fn SpendingSweep.watch(mut sweep: SpendingSweep, id: u32, now: Option<bool>
 priv fn is_running(focus: facts.kit.TableAt, row: u32) -> Option<bool> { .Some(is_there(focus, FOCUS_CURRENT, row)? || is_there(focus, FOCUS_CONTINUOUS, row)?) }
 priv fn is_there(focus: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<bool> {
     let bytes = focus.bytes(field, row)?
+    // The game had nothing there: no bytes stand for that.
+    if bytes.is_empty() { return .Some(false) }
     let at: u64 = 0
     let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
     if read is .Ok(held) { .Some(if held is .Some(text) { !text.is_empty() } else { false }) } else { .None }
@@ -402,7 +407,7 @@ priv fn reason_of(code: Option<i64>, input: Option<[u8]>) -> str {
 /// Whether all that a country was charged is recorded in this hour. If not, that something was charged is noted.
 priv fn SpendingSweep.is_covered(mut sweep: SpendingSweep, slot: u32, currency: u32, hour: i32) -> bool {
     let state: u8 = if sweep.stands.get_cloned((slot, currency)) is .Some(held) { held.0 } else { 0 }
-    if state == 1 { return true }
+    if state == 1 && !sweep.is_blind { return true }
     let why = sweep.say(NOT_KNOWN)
     sweep.found.covers.push(FoundCover { payer: slot, currency: currency.to_u8(), hour, state: 4, why })
     sweep.pending.push((slot, currency))
@@ -504,7 +509,7 @@ priv fn SpendingSweep.take_refunds(mut sweep: SpendingSweep, past: facts.sweep.P
         let amount = table.number(CHANGE_AMOUNT, row) ?? 0
         if amount <= 0 { continue }
         let .Some(payer) = facts.kit.slot_of(past.at(facts.kit.COUNTRY_LINKS), country) else { continue }
-        if (sweep.stands.get_cloned((payer, 0)) ?? (0u8, 0u32)).0 != 1 { continue }
+        if sweep.is_blind || (sweep.stands.get_cloned((payer, 0)) ?? (0u8, 0u32)).0 != 1 { continue }
         let at: u64 = 0
         let read: Result<record.tables.domains.politics.PowerIdentity, record.Invalid> = try record.rows.Value.take(table.bytes(CHANGE_IDENTITY, row) ?? [], mut at)
         let .Ok(identity) = read else { continue }
