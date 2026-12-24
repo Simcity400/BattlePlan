@@ -73,6 +73,9 @@ test "frames read back as the hours they were made from" {
     assert sizes[1] < sizes[0]
 }
 
+/// The bit of the column `owner`.
+priv const OWNER: u64 = 2
+
 /// The rows of an hour whole, as what changed, or as rows that leave out the columns that did not.
 priv fn told_since(hour: i32, way: i32, move rows: Vec<record.tables.domains.world.ProvinceRow>, old: [record.tables.domains.world.ProvinceRow]) -> TableGiven {
     if way == 1 { return .Whole(.Provinces(rows)) }
@@ -83,7 +86,7 @@ priv fn told_since(hour: i32, way: i32, move rows: Vec<record.tables.domains.wor
         let row = rows[change.row].clone()
         if way == 3 && change.before.is_some() {
             // Nobody may look at what stands there.
-            if change.columns & 1 == 0 { row.owner = 77 }
+            if change.columns & OWNER == 0 { row.owner = 77 }
             kept.push(~change.columns & record.rows.all_columns<record.tables.domains.world.ProvinceRow>())
         } else { kept.push(0) }
         told.push(row)

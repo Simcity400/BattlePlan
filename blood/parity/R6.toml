@@ -1,15 +1,15 @@
 unit = "R6"
 folders = ["pkg/record/journal", "pkg/record/frame", "pkg/record/spool", "pkg/record/spool/commands", "pkg/record/session", "pkg/sys/opened"]
 places = "TREE is a worktree of the Rust app at the reference commit, BIN gets the programs, ROOM is an empty folder, RECORDING a recording of the reference inputs"
-rust = ["python blood/parity/R6/reference.py TREE BIN", "r6_spool.exe hours RECORDING ROOM SEED HOURS", "r6_spool.exe damaged ROOM SEED COUNT", "r6_spool.exe resealed ROOM SEED COUNT", "r6_session.exe spool ROOM/rust ROOM.told", "r6_session.exe told RECORDING NAME.told", "r6_session.exe damaged RECORDING ROOM SEED COUNT", "r6_session.exe commands ROOM SEED COUNT", "r6_session.exe orders RECORDING ROOM", "r6_session.exe history ROOM SEED COUNT", "r6_session.exe facts RECORDING FACTS OUT"]
+rust = ["python blood/parity/R6/reference.py TREE BIN", "r6_spool.exe hours RECORDING ROOM SEED HOURS", "r6_spool.exe damaged ROOM SEED COUNT", "r6_spool.exe resealed ROOM SEED COUNT", "r6_spool.exe reordered ROOM SEED COUNT", "r6_session.exe spool ROOM/rust ROOM.told", "r6_session.exe told RECORDING NAME.told", "r6_session.exe damaged RECORDING ROOM SEED COUNT", "r6_session.exe commands ROOM SEED COUNT", "r6_session.exe orders RECORDING ROOM", "r6_session.exe history ROOM SEED COUNT", "r6_session.exe facts RECORDING FACTS OUT"]
 build = "python tools/blood.py build parity_r6.main -o BIN/r6.exe"
-blood = ["r6.exe hours ROOM", "r6.exe damaged ROOM", "r6.exe resealed ROOM", "r6.exe spool ROOM/rust ROOM.told", "r6.exe told RECORDING NAME.told", "r6.exe damaged-files RECORDING ROOM", "r6.exe orders ROOM", "r6.exe history ROOM", "r6.exe facts RECORDING FACTS OUT"]
+blood = ["r6.exe hours ROOM", "r6.exe damaged ROOM", "r6.exe resealed ROOM", "r6.exe reordered ROOM", "r6.exe spool ROOM/rust ROOM.told", "r6.exe told RECORDING NAME.told", "r6.exe damaged-files RECORDING ROOM", "r6.exe orders ROOM", "r6.exe history ROOM", "r6.exe facts RECORDING FACTS OUT"]
 inputs = "kept recordings, told again as a collector hands its hours over, and records and commands that the Rust side makes up from a seed"
 
 [[case]]
 kind = "bytes"
 part = "hours"
-what = "hours: every table of every hour of a recording handed over whole, as unchanged, in part by owners, by ranges, by keys, with columns left out, with a whole column filled, with rows replaced, truncated or unavailable, with restarts and branches; some tables in the spool and others left out of it, some with their rows kept, some by name, some not at all. Every byte of every journal and spool file"
+what = "hours: every table of every hour of a recording handed over whole, as unchanged, in part, with columns left out, truncated or unavailable, with restarts and branches; some tables in the spool and others left out of it. Rust gets the same in all its ways: equal, slices by owners, ranges and keys, rows replaced, a column filled, with rows kept or not. Every byte of every journal and spool file"
 
 [[case]]
 kind = "text"
@@ -20,6 +20,11 @@ what = "damaged: these files cut off anywhere or with a wrong byte: what is stil
 kind = "text"
 part = "resealed"
 what = "resealed: a wrong byte in a record of the spool whose sum is right, so that only the reading of what stands in it can tell; every table of every frame, its rows and why it is unavailable, the times, and the fuel demands put together"
+
+[[case]]
+kind = "text"
+part = "reordered"
+what = "reordered: spools whose records are lost, stand there twice or in another order: which are taken, why the rest is not, and every table of every frame"
 
 [[case]]
 kind = "text"
@@ -61,7 +66,7 @@ what = "A journal segment whose first bytes are zeros, as a power cut leaves a f
 approved = false
 
 [[allowed]]
-what = "RunWriter refuses a table that is given as unchanged or in part when the run does not hold it whole. Rust writes what it was given, onto rows that the recorder may not have. Its collector doesn't do it"
+what = "A table that is told as unchanged or in part since another hour than the run holds, or that has a row which can't be recorded, is unavailable for that hour, by name, and the rest of the hour is written. Rust refuses the whole hour in the first case. Its collector doesn't do it"
 approved = false
 
 [[allowed]]

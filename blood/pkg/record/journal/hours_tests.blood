@@ -66,6 +66,9 @@ priv fn an_hour(hour: i32) -> record.frame.HourGiven fails { record.Invalid } {
     given
 }
 
+/// The bit of the column `owner`.
+priv const OWNER: u64 = 2
+
 priv const WAYS: i32 = 7
 
 /// The provinces of an hour, told in one of seven ways by somebody who told them `since`.
@@ -86,7 +89,7 @@ priv fn told_in(way: i32, hour: i32, since: i32) -> record.frame.TableGiven fail
         if differs { next += 1 }
         let one = rows[row].clone()
         if way % 2 == 0 && !is_new {
-            if columns & 1 == 0 { one.owner = 77 }
+            if columns & OWNER == 0 { one.owner = 77 }
             kept.push(~columns & record.rows.all_columns<record.tables.domains.world.ProvinceRow>())
         } else { kept.push(0) }
         told.push(one)
