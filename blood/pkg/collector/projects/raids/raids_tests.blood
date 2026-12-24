@@ -1,13 +1,13 @@
 namespace collector.projects.raids
 
-priv fn scope() -> engine.world.RaidTargetRow {
+priv fn aim() -> engine.world.RaidTargetRow {
     engine.world.RaidTargetRow { province: 11, leader_province: 12, state: 13, building_type: 14, building_location: 15, building_flags: 16, building_country: -17, leader_reference: 18, leader_country: .Some(19), leader_refused: false }
 }
 priv fn raid() -> engine.air.RaidInstanceRow {
     engine.air.RaidInstanceRow {
         reference_type: 70, id: 5, parent_slot: 2, ordinal: 1, phase: 3, outcome: 0
         source: engine.air.RaidSourceRow { kind: .Some(1), kind_present: 1, province: 9, ship_reference_type: 0, ship_reference_id: 0, country: 2, building_type: 4, building_location: -5, building_country: 6 }
-        unit: 7, air_wing: 8, target: scope(), raid_type: 77, detected: 1, show_for_start: 1, show_for_len: 2, travelled: -3, preparation_hours: 24
+        unit: 7, air_wing: 8, target: aim(), raid_type: 77, detected: 1, show_for_start: 1, show_for_len: 2, travelled: -3, preparation_hours: 24
         end_hour: .Some(.Some(500)), end_hour_refusal: .None, completion_country: .Some(.None), completion_country_refusal: .None
     }
 }
@@ -21,10 +21,11 @@ test "a raid's row says of its end whether it is known, and whether there is one
     unknown.completion_country = .None
     assert raid_row(unknown, [1, 2, 3]).completion_recorded == 0
     let target = target_row(raid())
-    assert target.scope() == record.tables.domains.projects.RaidScope { province: 11, state: 13, leader_reference: 18, leader_province: 12, building_type: 14, building_location: 15, building_flags: 16, building_country: -17, leader_country: .Some(19) }
-    assert target.raid_type == 77 && target.detected == 1
-    let rest = cooldown_row(engine.air.CooldownRow { owner_slot: 3, ordinal: 4, raid_type: 77, scope: scope(), days: -1 })
-    assert rest.scope() == target.scope() && rest.owner_slot == 3 && rest.days == -1
+    assert (target.scope_province, target.scope_leader_province, target.scope_state, target.scope_building_type) == (11u32, 12u32, 13u32, 14u32)
+    assert (target.scope_building_location, target.scope_building_flags, target.scope_building_country, target.scope_leader_reference) == (15u32, 16u32, -17i32, 18u64)
+    assert target.scope_leader_country == .Some(19) && target.raid_type == 77 && target.detected == 1
+    let rest = cooldown_row(engine.air.CooldownRow { owner_slot: 3, ordinal: 4, raid_type: 77, scope: aim(), days: -1 })
+    assert rest.scope_state == 13 && rest.scope_building_country == -17 && rest.scope_leader_country == .Some(19) && rest.owner_slot == 3 && rest.days == -1
 }
 
 test "how often the end of a raid was withheld is counted by the reason" {
