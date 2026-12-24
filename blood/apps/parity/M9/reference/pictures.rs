@@ -74,7 +74,7 @@ pub fn pictures(read: &Read, input: &mut Input, given: &str, dump: Option<&str>,
         if let Some(assets) = &assets {
             let mut pass = ModelPass::new(&assets.library, crowd::LABELS[0]);
             pass.pose_on_the_frame(true);
-            scene.kinds.insert(0, crowd::Kind { label: 0, names: Vec::new(), library: viewer_models::ModelLibrary::default(), pass, placed: 1, refused: BTreeMap::new(), next: None });
+            scene.kinds.insert(0, crowd::Kind { label: 0, names: Vec::new(), library: viewer_models::ModelLibrary::default(), pass, placed: 1, next: None });
         }
         for kind in &scene.kinds { kind.pass.settle_builds(true); kind.pass.warm_pipelines(&device, map, samples) }
         let mut ambient = assets.as_ref().map(|own| own.presentation.clone());

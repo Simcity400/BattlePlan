@@ -41,7 +41,7 @@ pub fn Crowd.look(mut crowd: Crowd, library: Library, eyes: Eyes, mut into_: Loo
             let model: view Model = library.models[own.model.to_u64()]
             if model.bodies.is_empty() || crowd.is_hidden[at] || !crowd.is_seen(library, at, offset, eyes) { continue }
             if own.instance.roll != 0.0f32 && own.instance.basis is .None {
-                crowd.refuse(own.model, .None, NO_BASIS)
+                crowd.refuse(library, at.to_u32(), .None, NO_BASIS)
                 continue
             }
             let bent = crowd.bent(library, at)
@@ -53,10 +53,10 @@ pub fn Crowd.look(mut crowd: Crowd, library: Library, eyes: Eyes, mut into_: Loo
                         let world = multiply(stands, moved)
                         match (try body.level_at([world[3][0] + offset, world[3][1], world[3][2]], eyes.eye)) {
                             .Ok(level) => if level is .Some(chosen) { into_.rows.push(Look { figure: at.to_u32(), copy: copy.to_u32(), body: number.to_u32(), level: chosen, bent, world }) }
-                            .Err(refused) => crowd.refuse(own.model, .Some(number.to_u32()), refused.why)
+                            .Err(refused) => crowd.refuse(library, at.to_u32(), .Some(number.to_u32()), refused.why)
                         }
                     }
-                    .Err(refused) => crowd.refuse(own.model, .Some(number.to_u32()), refused.why)
+                    .Err(refused) => crowd.refuse(library, at.to_u32(), .Some(number.to_u32()), refused.why)
                 }
             }
         }
@@ -112,19 +112,21 @@ pub fn Crowd.bones(crowd: Crowd, library: Library, look: Look) -> [[[f32; 4]; 4]
     crowd.pose_of(look.bent).bones(node.to_u64())?
 }
 
-/// Counts a figure that is left out. One of a visual mod is drawn from the recording's own files from the next picture on.
-fn Crowd.refuse(mut crowd: Crowd, model: u32, body: Option<u32>, why: str) {
-    if std.slice.find_index(crowd.refused, { own => own.model == model && own.body == body && own.why == why }) is .Some(at) {
-        crowd.refused[at].count += 1
-        return
-    }
-    crowd.refused.push(Refused { model, body, why: why.clone(), count: 1 })
+/// Counts a figure that is left out, once a picture for each of its nodes, however many cameras and queues leave it out. One of a visual
+/// mod is drawn from the recording's own files from the next picture on.
+fn Crowd.refuse(mut crowd: Crowd, library: Library, figure: u32, body: Option<u32>, why: str) {
+    let model = crowd.placed[figure.to_u64()].model
+    let node = if body is .Some(at) { library.models[model.to_u64()].bodies[at.to_u64()].node } else { 0 }
+    let at = std.slice.find_index(crowd.refused, { own => own.model == model && own.body == body && own.why == why }) ?? crowd.refused.len()
+    if at == crowd.refused.len() { crowd.refused.push(Refused { model, body, why: why.clone(), count: 0 }) }
+    if crowd.counted_out.insert((at.to_u32(), figure, node)) { crowd.refused[at].count += 1 }
 }
 
 /// Lets the recording's own entities stand in for those of visual mods that could not be drawn. Call it at the head of a picture. Whether
 /// one was found.
 pub fn Crowd.recover(mut crowd: Crowd, library: Library, layers: content.layers.Layers) -> bool {
     let changed = false
+    crowd.counted_out.clear()
     let refused = std.mem.replace(mut crowd.refused, [])
     for own in refused {
         let line = "refused actor ${library.told_body(own.model, own.body)}: ${own.why}"

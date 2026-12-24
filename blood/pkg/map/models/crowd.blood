@@ -47,6 +47,8 @@ pub struct Crowd {
     tile_side: f32 = 256.0f32
     still: Vec<StillPose> = []
     refused: Vec<Refused> = []
+    /// Which figures and nodes were counted among them since `recover`.
+    counted_out: Set<(u32, u32, u32)> = Set.new()
     players: Vec<Seat> = []
     tile_places: Map<(u32, i32, i32), u32> = Map.new()
     seat_places: Map<ActorKey, u32> = Map.new()

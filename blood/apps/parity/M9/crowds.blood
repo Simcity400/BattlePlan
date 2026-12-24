@@ -62,6 +62,7 @@ fn crowds(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
             let ground = step.camera.visible_ground(step.size, 16.0f32)
             let copies = copies_of(ground, step.camera.map.x())
             for number in 0..scene.kinds.len() {
+                recover(bench, mut scene, number)
                 play(mut scene, number, step, ground, copies)
                 let own: view Kind = scene.kinds[number]
                 happened(scene.libraries[number], own.crowd, own.known, mut out)
@@ -75,6 +76,13 @@ fn crowds(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
 
 /// A kind out of a scene for a while, so that its crowd can change beside its library.
 fn take(mut scene: Scene, number: u64) -> Kind { std.mem.replace(mut scene.kinds[number], Kind { label: 0, names: [] }) }
+
+/// The head of a picture: what a visual mod could not draw is drawn from the recording from now on.
+fn recover(bench: Bench, mut scene: Scene, number: u64) {
+    let kind = take(mut scene, number)
+    let _ = kind.crowd.recover(scene.libraries[number], bench.basis.layers())
+    scene.kinds[number] = move kind
+}
 
 fn play(mut scene: Scene, number: u64, step: Step, ground: Option<[f32; 4]>, copies: Vec<f32>) needs { sys.maths.C } {
     let kind = take(mut scene, number)
@@ -161,6 +169,7 @@ fn table(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
                 }
                 if which == 0 { shown.strikes.receive(own, impacts, reset, time) } else { shown.strikes.explode(own, impacts, time) }
             }
+            let _ = shown.crowd.recover(own.library, bench.basis.layers())
             shown.advance(own, camera, size, time, options)
             for figure in 0u32..shown.crowd.len().to_u32() { let _ = known.insert(shown.crowd.figure(figure).key()) }
             out.push("step $at figures=${shown.crowd.len()} seen=${shown.strikes.is_seen(camera, size, options)}")

@@ -194,7 +194,7 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
             }
         }
         if fault is .Some(why) {
-            crowd.refuse(figure.model, .Some(look.body), why)
+            crowd.refuse(cast.library, look.figure, .Some(look.body), why)
             continue
         }
         if !queue.takes_body(ways.has, kind.is_forced()) { continue }
@@ -203,12 +203,12 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
             match (try kind.numbers(model.rig.nodes[0], figure.instance, cast.alpha)) {
                 .Ok(own) => numbers = own
                 .Err(refused) => {
-                    crowd.refuse(figure.model, .Some(look.body), refused.why)
+                    crowd.refuse(cast.library, look.figure, .Some(look.body), refused.why)
                     continue
                 }
             }
             if numbers is .None && view_.left_pixels is .None && ways.needs_left(view_.shop, from_, to) {
-                crowd.refuse(figure.model, .Some(look.body), "native constant buffer 1 has not been bound")
+                crowd.refuse(cast.library, look.figure, .Some(look.body), "native constant buffer 1 has not been bound")
                 continue
             }
             for word in 0..PLACE_WORDS { view_.left[word] = look.world[word / 4][word % 4] }

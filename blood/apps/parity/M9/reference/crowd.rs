@@ -7,7 +7,7 @@ use viewer_models::{GameCull, ModelInstance, ModelLibrary, ModelPass, entity_ani
 pub const LABELS: [&str; 7] = ["map frame", "city sprawl", "map buildings", "unit models", "railway bridges", "flying aircraft", "supply trains"];
 const PLAYS: [u32; 13] = [play::IDLE, play::MOVE, play::ATTACK, play::DEFEND, play::RETREAT, play::SUPPORT, play::TRAINING, play::TRAIN, play::BUILDING_IDLE, play::BUILDING_DAMAGED, play::AMBIENT_IDLE, play::STOPPED, play::DEFAULT_STATE];
 
-pub struct Kind { pub label: usize, pub names: Vec<String>, pub library: ModelLibrary, pub pass: ModelPass, pub placed: usize, pub refused: BTreeMap<String, u64>, pub next: Option<(Vec<(usize, ModelInstance)>, f32)> }
+pub struct Kind { pub label: usize, pub names: Vec<String>, pub library: ModelLibrary, pub pass: ModelPass, pub placed: usize, pub next: Option<(Vec<(usize, ModelInstance)>, f32)> }
 
 pub struct Scene { pub quality: usize, pub states: Vec<String>, pub kinds: Vec<Kind>, pub steps: u32, pub applies: bool }
 
@@ -24,7 +24,7 @@ pub fn scene(read: &Read, input: &mut Input, out: &mut Vec<String>) -> io::Resul
         out.extend(warnings.into_iter().map(|(_, why)| format!("said {why}")));
         let mut pass = ModelPass::new(&library, LABELS[label]);
         pass.pose_on_the_frame(true);
-        kinds.push(Kind { label, names, library, pass, placed: 0, refused: BTreeMap::new(), next: None });
+        kinds.push(Kind { label, names, library, pass, placed: 0, next: None });
     }
     Ok(Scene { quality, states, kinds, steps: input.u(), applies: true })
 }
@@ -109,8 +109,7 @@ pub fn crowds(read: &Read, input: &mut Input) -> io::Result<Vec<String>> {
                 m9::happened(&kind.pass, &mut out);
                 let cull = Some(GameCull::of(&own.camera, own.size));
                 kind.pass.set_cull(cull, cull);
-                m9::looks(&kind.pass, &own.camera, &offsets, if kind.label == 0 { None } else { ground }, &mut kind.refused, &mut out);
-                out.extend(kind.refused.iter().map(|(why, count)| format!("Map shader {}: {count} {why}", LABELS[kind.label])));
+                m9::looks(&kind.pass, &own.camera, &offsets, if kind.label == 0 { None } else { ground }, &mut out);
             }
         }
     }
@@ -148,7 +147,6 @@ pub fn table(read: &Read, input: &mut Input) -> io::Result<Vec<String>> {
         out.push(format!("run {run}"));
         let mut pass = ModelPass::new(&assets.library, LABELS[0]);
         pass.pose_on_the_frame(true);
-        let mut refused = BTreeMap::new();
         let mut ambient = assets.presentation.clone();
         let mut strikes = Presentation::new(assets.strikes.clone());
         for at in 0..input.u() {
@@ -180,8 +178,7 @@ pub fn table(read: &Read, input: &mut Input) -> io::Result<Vec<String>> {
             let cull = Some(GameCull::of(&camera, size));
             pass.set_cull(cull, cull);
             let ground = camera.visible_ground(size, MARGIN);
-            m9::looks(&pass, &camera, &viewer_gpu::line_lod::wrap_offsets(ground, camera.map.x()), None, &mut refused, &mut out);
-            out.extend(refused.iter().map(|(why, count)| format!("Map shader {}: {count} {why}", LABELS[0])));
+            m9::looks(&pass, &camera, &viewer_gpu::line_lod::wrap_offsets(ground, camera.map.x()), None, &mut out);
         }
     }
     Ok(out)

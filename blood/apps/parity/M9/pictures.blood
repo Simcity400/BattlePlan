@@ -225,9 +225,7 @@ priv fn one_step(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around
         shown.advance(whole, camera, size, now, map.models.TableOptions {})
     }
     for at in 0..scene.kinds.len() {
-        let kind = take(mut scene, at)
-        let _ = kind.crowd.recover(scene.libraries[at], layers)
-        scene.kinds[at] = move kind
+        recover(bench, mut scene, at)
         play(mut scene, at, step, ground, copies_of(ground, camera.map.x()))
     }
     // The frame's blocks: for each copy, for each camera of the things on the ground, and for the light.

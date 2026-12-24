@@ -81,8 +81,9 @@ pub mod m9 {
     }
 
     /// What a crowd shows of itself, body by body: the walk of the app's own renderer up to where it asks for a shader.
-    pub fn looks(pass: &ModelPass, camera: &viewer_gpu::camera::Camera, offsets: &[f32], ground: Option<[f32; 4]>, refused: &mut std::collections::BTreeMap<String, u64>, out: &mut Vec<String>) {
+    pub fn looks(pass: &ModelPass, camera: &viewer_gpu::camera::Camera, offsets: &[f32], ground: Option<[f32; 4]>, out: &mut Vec<String>) {
         let eye = camera.eye();
+        let mut refused = std::collections::BTreeSet::new();
         for (view, offset) in offsets.iter().enumerate() {
             for (at, (group_at, index, row)) in pass.native_walk.routes(&pass.field).enumerate() {
                 let group = &pass.field.groups[group_at];
@@ -90,12 +91,12 @@ pub mod m9 {
                 if !super::visible(group, *offset, ground) || row.map_or(false, |row| row.hidden) || pass.game_culled(group.mesh, &instance, *offset, camera).is_some() { continue }
                 let mesh = &pass.meshes[group.mesh];
                 if mesh.native.is_empty() { continue }
-                let stands = match instance.native_transform() { Ok(own) => own, Err(why) => { *refused.entry(format!("refused actor {}: {why}", mesh.name)).or_default() += 1; continue } };
+                let stands = match instance.native_transform() { Ok(own) => own, Err(why) => { refused.insert((group.mesh, index, 0, format!("refused actor {}: {why}", mesh.name))); continue } };
                 let frozen = !matches!(instance.animation, play::STOPPED | play::DEFAULT_STATE);
                 let actors = pass.actors(group.mesh, pass.player_key(group.mesh, &instance), &pass.rigs[group.mesh], pass.player(group.mesh, &instance), frozen);
                 for (number, body) in mesh.native.iter().enumerate() {
                     let named = if body.name == mesh.name { mesh.name.clone() } else { format!("{}/{}", mesh.name, body.name) };
-                    let mut refuse = |why: &dyn std::fmt::Display| *refused.entry(format!("refused actor {named}: {why}")).or_default() += 1;
+                    let mut refuse = |why: &dyn std::fmt::Display| { refused.insert((group.mesh, index, body.node, format!("refused actor {named}: {why}"))); };
                     let [a, b, c] = stands.basis;
                     let t = stands.translation;
                     let stand = [[a[0], a[1], a[2], 0.], [b[0], b[1], b[2], 0.], [c[0], c[1], c[2], 0.], [t[0], t[1], t[2], 1.]];
@@ -114,6 +115,12 @@ pub mod m9 {
                 }
             }
         }
+        let mut counts = std::collections::BTreeMap::<String, u64>::new();
+        for (mesh, _, _, why) in refused {
+            *counts.entry(why.clone()).or_default() += 1;
+            if pass.meshes[mesh].visual && pass.alternatives.contains_key(&mesh) { pass.falling_back.borrow_mut().entry(mesh).or_insert(why); }
+        }
+        out.extend(counts.into_iter().map(|(why, count)| format!("Map shader {}: {count} {why}", pass.label)));
     }
 
     /// What the events of a made-up air scenario ask the planes of both sides for.
