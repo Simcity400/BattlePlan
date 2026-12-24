@@ -6,7 +6,6 @@ impl E12Cells for engine.production.StrategicResourceRow {
         value.token.e12_cells(mut out)
         value.active.e12_cells(mut out)
         value.factory_cost.e12_cells(mut out)
-        value.address.e12_cells(mut out)
     }
 }
 impl E12Cells for engine.production.CountryResourcesRow {

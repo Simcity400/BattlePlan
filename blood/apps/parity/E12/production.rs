@@ -55,7 +55,7 @@ impl Put for cunit_supply_inputs::Failure {
 impl Put for Result<usize, cunit_supply_inputs::Failure> { fn put(&self, out: &mut String) { match self { Ok(value) => value.put(out), Err(failure) => failure.put(out) } } }
 macro_rules! fields { ($($of:ty { $($name:ident)* })*) => { $(impl Put for $of { fn put(&self, out: &mut String) { $(self.$name.put(out);)* } })* } }
 fields! {
-    kinds::Row { id token active factory_cost address }
+    kinds::Row { id token active factory_cost }
     amounts::Row { country resource produced adjustment imported used special_total production_demand to_export base_export exported }
     deposits::Row { state resource ordinal amount }
     lease::Row { giver exchange kind variant receiver amount_raw }

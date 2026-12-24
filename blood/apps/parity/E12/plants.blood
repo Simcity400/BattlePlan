@@ -218,7 +218,10 @@ priv fn put_trade(state: u64, places: Places, mut made: Made) needs { engine.mem
     made.i64(market + 0x20, -99)
     put_subsidies(mut made, market + 0x28, some[2])
     made.u8(market + 0x60, 1)
-    if places.stocks.len() != 0 { made.pool(places.stocks[0], [(some[3], 12_000), (some[2], 5)]) }
+    if places.stocks.len() != 0 {
+        made.pool(places.stocks[0], [(some[3], 12_000), (some[2], 5)])
+        made.u8(places.stocks[0] + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, 1)
+    }
 }
 priv fn put_subsidies(mut made: Made, at: u64, variant: u64) needs { engine.memory.Game } {
     let kind = engine.memory.read<u64>(variant + exe.sites.after_strength(engine.equipment.EquipmentVariant.DEFINITION.original)) ?? 0
@@ -269,6 +272,7 @@ priv fn put_trades(state: u64, places: Places, mut made: Made) needs { engine.me
     for country in places.countries { slots = std.num.max(slots, country.canonical_slot.to_u64() + 1) }
     let ways = Vec.filled(slots, way)
     let sellers = [part_of(places.countries[i], engine.country.Country.RESOURCES.offset) for i in 0..6u64]
+    put_origins(places, mut made)
     let trades: Vec<u64> = []
     // Who sells, who buys, and what.
     let plan: [(u64, u64, u64); 7] = [(1, 0, 1), (1, 0, 1), (1, 2, 1), (0, 1, 3), (3, 0, 2), (3, 5, 2), (4, 3, 7)]
@@ -307,6 +311,18 @@ priv fn put_trades(state: u64, places: Places, mut made: Made) needs { engine.me
     }
 }
 
+/// Origins of resources in the first country whose convoys do not get through, and more or less than the state has.
+priv fn put_origins(places: Places, mut made: Made) needs { engine.memory.Game } {
+    let resources = part_of(places.countries[0], engine.country.Country.RESOURCES.offset)
+    let origins = listed(resources + engine.parts.CountryResources.RESOURCE_ORIGINS.offset)
+    for i in 0..std.num.min(origins.len(), 6) {
+        let at = origins[i]
+        for (offset, value) in [(engine.parts.ResourceMap.ORIGIN_EFFICIENCY.offset, 71_003i64), (engine.parts.ResourceMap.ORIGIN_ROUTE_FACTOR.offset, 90_001), (engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset, 60_000), (engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8, 20_000)] { made.i64(at + offset, value + i.to_i64() * 9_000) }
+        made.i32(at + engine.parts.ResourceMap.CLIENT_CONVOYS_BASE.offset, 21 + i.to_i32())
+        let state = engine.memory.read<u64>(at + engine.parts.ResourceMap.ORIGIN_STATE.offset) ?? 0
+        made.pairs(state + engine.world.State.BASE_MODIFIERS.offset, [(3u32, 8i64), (engine.parts.ResourceMap.LOCAL_RESOURCES_FACTOR, 12_345 * (i.to_i64() - 2)), (900, 5)])
+    }
+}
 /// Organisations with all they can have: a cooldown and a place, traits, technologies and lines to work on, variables and flags.
 priv fn put_organisations(places: Places, mut made: Made) needs { engine.memory.Game } {
     for i in 0..6u64 {
@@ -512,6 +528,7 @@ priv fn put_guns(state: u64, places: Places, mut made: Made) needs { engine.memo
         made.u8(at + engine.army.Unit.WITHDRAWAL.offset, (i % 3).to_u8())
         made.u8(at + engine.army.Unit.EXILED.offset, if i == 1 { 1 } else { 0 })
         made.i32(at + engine.army.Unit.QUEUED_ACTION_COUNT.offset, i.to_i32())
+        made.u8(at + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, (i % 2).to_u8())
         if i == 5 { made.u64(at + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, transfer) }
         made.text(at + 0x258, ["", "Long Max", "the gun that shelled the town", "Dora", "Leopold", "K5"][i])
         made.i64(at + engine.parts.RailwayGun.CURRENT_STRENGTH.offset, 500_000)
@@ -599,9 +616,12 @@ priv fn put_stats(mut made: Made, at: u64, add: i64, average: i64, factor: i64) 
 }
 
 /// Lines of every kind in the third country's production, and a railway and a repair in its queue.
-priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
+priv fn put_lines(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
     let country = places.countries[2]
     let status = part_of(country, engine.country.Country.PRODUCTION_STATUS.offset)
+    // The third country is the player's, so that the cheat holds for its railway.
+    made.i32(state + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, country.id.to_i32())
+    made.global(exe.Rva { at: 0x33e23e8 }, 41_000)
     let lines: Vec<u64> = []
     for i in 0..8u64 {
         let at = made.room(0x200)
@@ -665,8 +685,8 @@ priv fn put_conversion(mut made: Made, places: Places, variant: u64, i: u64) nee
 }
 /// Rockets in the production of the fourth country: two that are built, one without a design, one of nobody, one whose design is
 /// none, and a building among them. The other readers of these lines refuse a rocket. `is_free` sets the cheat that builds
-/// everything at once.
-priv fn put_rockets(places: Places, is_free: bool, mut made: Made) needs { engine.memory.Game } {
+/// everything at once. Without it the one for units is set, and nobody plays but somebody looks at the country of a line for ships.
+priv fn put_rockets(state: u64, places: Places, is_free: bool, mut made: Made) needs { engine.memory.Game } {
     let rockets = part_of(places.countries[3], engine.country.Country.PRODUCTION_STATUS.offset)
     let variant = places.variants[5].pointer()
     let queue: Vec<u64> = []
@@ -681,7 +701,11 @@ priv fn put_rockets(places: Places, is_free: bool, mut made: Made) needs { engin
     made.list(rockets + engine.equipment.ProductionStatus.LINES.offset, queue)
     made.list(rockets + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, queue)
     made.list(rockets + 0x88, queue)
-    if is_free && exe.sites.at(exe.Rva { at: 0x33dda98 }) is .Some(at) { made.u8(at, 1) }
+    if exe.sites.at(exe.Rva { at: 0x33dda98 }) is .Some(at) { made.u8(at, if is_free { 1 } else { 0 }) }
+    if is_free { return }
+    if exe.sites.at(exe.Rva { at: 0x33dda9b }) is .Some(at) { made.u8(at, 1) }
+    made.i32(state + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, 0)
+    made.u32(state + engine.world.GameState.OBSERVED_COUNTRY.offset, places.products[11].0)
 }
 
 /// Three lines of the fifth country for one building in its first state. The first two are finished together: the second one
@@ -1020,8 +1044,8 @@ fn plants_for(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: 
         else if name == "trades" { put_trades(state, places, mut made) }
         else if name == "supply" { put_supply(state, places, mut made) }
         else if name == "guns" { put_guns(state, places, mut made) }
-        else if name == "lines" { put_lines(places, mut made) }
-        else if name == "rockets" || name == "free_rockets" { put_rockets(places, name == "free_rockets", mut made) }
+        else if name == "lines" { put_lines(state, places, mut made) }
+        else if name == "rockets" || name == "free_rockets" { put_rockets(state, places, name == "free_rockets", mut made) }
         else if name == "organisations" { put_organisations(places, mut made) }
         else if name == "monopolies" || name == "opinions" { put_opinions(state, places, mut made) }
         choice += 1
