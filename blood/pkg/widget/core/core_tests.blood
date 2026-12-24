@@ -1,0 +1,53 @@
+/// One case for each rule. What they are worth against the Rust app: apps/parity/W1.
+namespace widget.core
+
+test "a footer says nothing twice" {
+    let own: Vec<Phrase> = [.Count(Count.countries(45, .Some(10), false))]
+    assert phrases_text(own) == "Top 10 Of 45 Countries"
+    assert joined_scope(.Some(own.clone()), .Some([.Words("Countries"), .Words("Chosen")])) == .Some([own[0].clone(), .Words("Chosen")])
+}
+test "back from a part" {
+    let at = Drilling.rooted(["t:GER", "n:Germany"])
+    at.enter(Into { ids: ["a"], name: "Army", title: "Army" })
+    at.enter(Into { ids: ["b", "c"], name: "Corps", title: "Corps" })
+    assert at.country() == .Some("GER") && at.saved(.None) == ["t:GER", "a", "b", "c", "n:Germany", "n:Army", "n:Corps"]
+    assert at.back(.None) && at.path() == ["t:GER", "a"]
+    assert at.back(.None) && !at.back(.None)
+}
+test "a card leaves out what is on the screen" {
+    let row = TipRow { label: "Cost", tip: .Figure("1,000"), of: .Some(Of.field("cost")) }
+    let tip = Tooltip { title: "Panzer III", hour: .None, rows: [row], anchor: draw.marks.Rect {} }
+    let seen = Seen.new()
+    seen.shows(Of.name(), "Panzer III")
+    assert tip.beyond(seen).adds()
+    seen.shows(Of.field("cost"), "1000.0")
+    assert !tip.beyond(seen).adds()
+}
+test "names of the game's files stay off a card" {
+    let tip = Tooltip { title: "x", hour: .None, rows: [TipRow { label: "Key", tip: .Text("infantry_equipment_1") }], anchor: draw.marks.Rect {} }
+    assert tip.lines(9).is_empty()
+    let number = Tooltip { title: "x", hour: .None, rows: [TipRow { label: "Turn", tip: .Text("1_2") }], anchor: draw.marks.Rect {} }
+    assert number.lines(9).len() == 1
+}
+test "a name is cut where it still says which one it is" {
+    assert unique_ends(["1st Copper Kites", "1st Lanterns Kites", "Wren"]) == [10, 12, 4]
+    assert first_word("12 - Panzer Lehr") == "12 - Panzer"
+    assert word_ends("a (b)") == [1]
+    assert word_ends("Hood ( sunk") == [4]
+}
+test "a click on a legend hides and shows" {
+    assert toggled(["a"], "b") == ["a", "b"] && toggled(["a", "b"], "a") == ["b"]
+    assert LegendAt.of("side") is .Side && LegendAt.of("when-needed") is .Top
+}
+test "a row for what is left out, and one with two names" {
+    assert TipRow.rest(3).stands_for() == 3 && TipRow.rest(3).tip.text() == "+3 More"
+    let row = TipRow { label: "x", tip: .Pending }
+    assert row.paired(Pair { from: "Danzig", to: "Berlin" }).label == "Danzig → Berlin"
+}
+test "an axis of two years names both" {
+    let from = game.time.HOUR_EPOCH + 1936 * 365 * 24
+    let axis = DateAxis { from, to: from + 24 * 365 * 2 - 1, width: 600.0, finest: .Year }
+    let ticks = ticks_at(axis, DateStep { unit: .Year, every: 1 }, draw.style.FamilyStyles.DESIGN.date_axis, false, { words => words.len().to_f32() * 6.0 })
+    let named = [tick.label.clone() ?? "" for tick in ticks if tick.year is .Some(_)]
+    assert ticks[0].label == .Some("1936") && ticks[0].major && named == ["1936", "1937"]
+}

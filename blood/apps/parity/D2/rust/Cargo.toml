@@ -1,0 +1,16 @@
+[package]
+name = "card-reference"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+draw-reference = { path = "../draw-reference" }
+pollster.workspace = true
+scene-marks.workspace = true
+scene-render.workspace = true
+scene-style.workspace = true
+scene-text.workspace = true
+wgpu = "30.0.1"

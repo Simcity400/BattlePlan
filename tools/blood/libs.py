@@ -11,6 +11,7 @@ import hashlib
 import io
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import tempfile
 import tomllib
 import urllib.parse
 import urllib.request
+import zipfile
 
 import cargo_lib
 
@@ -48,22 +50,31 @@ def archive(pin, folders):
     return data
 
 
+def files_of(data):
+    """The name of each file of a zip or tar archive and a call that reads it."""
+    if data[:4] == b"PK\3\4":
+        with zipfile.ZipFile(io.BytesIO(data)) as files:
+            yield from ((member.filename, lambda: files.read(member)) for member in files.infolist() if not member.is_dir())
+    else:
+        with tarfile.open(fileobj=io.BytesIO(data)) as files:
+            yield from ((member.name, lambda: files.extractfile(member).read()) for member in files if member.isfile())
+
+
 def lay(data, take, folder):
-    """Writes the wanted files of a tar archive, and nothing else of it, below `folder`."""
+    """Writes the wanted files of an archive, and nothing else of it, below `folder`."""
     wanted = {PurePosixPath(source): PurePosixPath(place) for source, place in take.items()}
     met = set()
-    with tarfile.open(fileobj=io.BytesIO(data)) as files:
-        for member in files:
-            path = PurePosixPath(member.name)
-            source = next((held for held in wanted if path == held or held in path.parents), None)
-            if source is None or not member.isfile():
-                continue
-            target = folder / wanted[source] / path.relative_to(source)
-            if ".." in target.parts:
-                raise Refused(f"{member.name} would be written outside its folder")
-            met.add(source)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(files.extractfile(member).read())
+    for name, read in files_of(data):
+        path = PurePosixPath(name)
+        source = next((held for held in wanted if path == held or held in path.parents), None)
+        if source is None:
+            continue
+        target = folder / wanted[source] / path.relative_to(source)
+        if ".." in target.parts:
+            raise Refused(f"{name} would be written outside its folder")
+        met.add(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(read())
     if missing := set(wanted) - met:
         raise Refused(f"the archive does not hold {', '.join(map(str, sorted(missing)))}")
 
@@ -86,6 +97,27 @@ def install(manifest, folders):
     return f"laid into blood/{pin['into']}"
 
 
+def stand_in():
+    """The graphics library for Linux when this is Windows: every function ends the program. Tests that draw nothing link with
+    it on Boat; it never leaves this computer in a program of ours."""
+    out = TREE / "pkg" / "wgpu" / "lib" / "libwgpu_native.a"
+    calls = "".join(path.read_text(encoding="utf-8") for path in sorted((TREE / "pkg" / "wgpu").glob("*.blood")))
+    names = sorted(set(re.findall(r'"(wgpu[A-Z]\w+)"', calls)))
+    text = "".join(f"void {name}(void) {{ __builtin_trap(); }}\n" for name in names)
+    mark = out.with_suffix(".names")
+    if out.is_file() and mark.is_file() and mark.read_text() == text:
+        return "is there"
+    llvm = Path(os.environ.get("ProgramFiles", "")) / "LLVM" / "bin"
+    with tempfile.TemporaryDirectory() as held:
+        source, made = Path(held, "stand_in.c"), Path(held, "stand_in.o")
+        source.write_text(text)
+        subprocess.run([shutil.which("clang") or str(llvm / "clang.exe"), "--target=x86_64-unknown-linux-gnu", "-fPIC", "-c", str(source), "-o", str(made)], check=True)
+        out.unlink(missing_ok=True)
+        subprocess.run([shutil.which("llvm-ar") or str(llvm / "llvm-ar.exe"), "rcs", str(out), str(made)], check=True)
+    mark.write_text(text)
+    return f"{len(names)} functions that end the program"
+
+
 def main():
     parser = argparse.ArgumentParser(prog="python tools/blood/libs.py")
     parser.add_argument("--from", dest="folders", type=Path, action="append", default=[], help="a folder that may hold the archives")
@@ -93,7 +125,9 @@ def main():
     try:
         for manifest in sorted((TREE / "libs").glob("*.toml")):
             print(f"{manifest.stem}: {install(manifest, folders)}")
-    except (Refused, RuntimeError, subprocess.CalledProcessError, OSError, tarfile.TarError, KeyError) as refusal:
+        if os.name == "nt":
+            print(f"wgpu-native for Linux: {stand_in()}")
+    except (Refused, RuntimeError, subprocess.CalledProcessError, OSError, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:
         print(f"libs.py: {refusal}", file=sys.stderr)
         return 1
     return 0
