@@ -1,0 +1,506 @@
+/// The tables of one hour, in the order and with the words of `trace-replay countries`.
+namespace parity_e4
+
+/// `only` names the one table that is wanted, "" all of them.
+struct Lines { hour: i32, name: str, only: str, not_held: Map<str, bool>, text: std.bytes.Bytes }
+
+fn Lines.read_all(mut lines: Lines, state: u64, mut cache: engine.country.DiscoveryCache) needs { engine.memory.Game } {
+    lines.read_countries(state)
+    lines.read_factions(state)
+    lines.read_relations(state)
+    lines.read_wars(state, mut cache)
+}
+
+/// Begins a table. False when the trace does not hold it.
+priv fn Lines.begin(mut lines: Lines, name: str) -> bool {
+    if lines.only != "" && lines.only != name { return false }
+    lines.name = name.clone()
+    let is_held = !lines.not_held.contains("${lines.hour} $name")
+    if !is_held { lines.text.push_str("${lines.hour} $name not held\n") }
+    is_held
+}
+/// One line: `what`, then what `push` writes.
+priv fn Lines.line(mut lines: Lines, what: str, push: (mut std.bytes.Bytes) -> ()) {
+    lines.text.push_str("${lines.hour} ${lines.name} $what")
+    push(mut lines.text)
+    lines.text.push_str("\n")
+}
+priv fn Lines.said(mut lines: Lines, what: str, words: str) { lines.line(what) { mut to => to.push_str(words) } }
+/// How a reader ended that answers nothing but its rows. True when it was not refused.
+priv fn Lines.ended(mut lines: Lines, what: str, read: Result<(), engine.memory.Refused>, rows: u64) -> bool {
+    lines.said(what, if read is .Err(refusal) { " refused '${refusal.why}'" } else { " rows $rows" })
+    read.is_ok()
+}
+/// How a reader ended that Rust ends with a `Result`.
+priv fn Lines.went(mut lines: Lines, what: str, read: Result<(), engine.memory.Refused>) -> bool {
+    lines.said(what, if read is .Err(refusal) { " refused '${refusal.why}'" } else { " ok" })
+    read.is_ok()
+}
+priv fn is_told(outcome: engine.memory.Outcome) -> bool { !(outcome is .Unavailable(_)) }
+
+priv fn push_bytes(mut to: std.bytes.Bytes, bytes: [u8]) {
+    to.push_str(" [")
+    for byte in bytes { to.push_str(" $byte") }
+    to.push_str(" ]")
+}
+priv fn push_u32s(mut to: std.bytes.Bytes, numbers: [u32]) {
+    to.push_str(" [")
+    for number in numbers { to.push_str(" $number") }
+    to.push_str(" ]")
+}
+priv fn push_u64s(mut to: std.bytes.Bytes, numbers: [u64]) {
+    to.push_str(" [")
+    for number in numbers { to.push_str(" $number") }
+    to.push_str(" ]")
+}
+priv fn push_number(mut to: std.bytes.Bytes, found: Result<u64, engine.memory.Refused>) {
+    match found { .Ok(number) => to.push_str(" ok $number"), .Err(refusal) => to.push_str(" refused '${refusal.why}'") }
+}
+priv fn push_one(mut to: std.bytes.Bytes, found: Result<engine.memory.Country, engine.memory.Refused>) {
+    match found {
+        .Ok(country) => {
+            to.push_str(" ok")
+            push_country(mut to, country)
+        }
+        .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+    }
+}
+priv fn push_found(mut to: std.bytes.Bytes, found: Result<Option<engine.memory.Country>, engine.memory.Refused>) {
+    match found {
+        .Ok(.Some(country)) => {
+            to.push_str(" ok some")
+            push_country(mut to, country)
+        }
+        .Ok(.None) => to.push_str(" ok none")
+        .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+    }
+}
+
+/// The countries by slot with their diplomacy, which most readers below start from.
+priv fn listed(state: u64) -> Vec<(engine.memory.Country, u64)> needs { engine.memory.Game } {
+    let all: Vec<(engine.memory.Country, u64)> = []
+    let made = try engine.country.CountryReader.new(state)
+    let .Ok(reader) = made else { return all }
+    for slot in 1..reader.count() {
+        let found = try reader.at(slot)
+        if found is .Ok(.Some(country)) { all.push((country, engine.memory.read<u64>(country.pointer + engine.country.Country.DIPLOMACY_STATUS.offset) ?? 0)) }
+    }
+    all
+}
+
+fn Lines.read_countries(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    if lines.begin("country") {
+        let rows: Vec<engine.country.CountryRow> = []
+        let read = try engine.country.Country.walk(state, mut rows)
+        if lines.ended("row", read, rows.len()) { for row in rows { lines.line("row") { mut to => push_country_row(mut to, row) } } }
+    }
+    if lines.begin("link") {
+        let rows: Vec<engine.country.CountryLinkRow> = []
+        let read = try engine.country.Country.walk_links(state, mut rows)
+        if lines.ended("row", read, rows.len()) { for row in rows { lines.line("row") { mut to => push_country_link_row(mut to, row) } } }
+    }
+    if lines.begin("identity") { lines.read_identities(state) }
+    if lines.begin("sent_volunteer") {
+        let rows: Vec<engine.country.SentVolunteerRow> = []
+        let read = try engine.country.Country.walk_sent_volunteers_buffer(state, mut rows)
+        if lines.ended("row", read, rows.len()) { for row in rows { lines.line("row") { mut to => push_sent_volunteer_row(mut to, row) } } }
+    }
+    if lines.begin("volunteer_host") {
+        let rows: Vec<engine.country.VolunteerHostRow> = []
+        let read = try engine.country.Country.walk_volunteer_hosts_with_air_buffer(state, mut rows, true)
+        if lines.ended("row", read, rows.len()) { for row in rows { lines.line("row") { mut to => push_volunteer_host_row(mut to, row) } } }
+    }
+    if lines.begin("civil_war") {
+        let rows: Vec<engine.country.CivilWarRow> = []
+        let read = try engine.country.Country.walk_civil_wars(state, mut rows)
+        if lines.ended("row", read, rows.len()) { for row in rows { lines.line("row") { mut to => push_civil_war_row(mut to, row) } } }
+    }
+    if lines.begin("appearance") { lines.read_appearances(state) }
+    if lines.begin("reserved_naming") { lines.read_reserved(state) }
+    if lines.begin("local") {
+        let read = try engine.country.Country.local_country(state)
+        lines.line("country") { mut to =>
+            match read {
+                .Ok(.Some(local)) => {
+                    to.push_str(" ok some [")
+                    for name in [local.name.clone(), local.tag.clone(), local.cosmetic.clone(), local.original_or_own.clone()] { push_bytes(mut to, std.bytes.of_str(name)) }
+                    to.push_str(" ]")
+                    if local.group is .Some(group) {
+                        to.push_str(" some")
+                        push_bytes(mut to, std.bytes.of_str(group))
+                    } else { to.push_str(" none") }
+                }
+                .Ok(.None) => to.push_str(" ok none")
+                .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+            }
+        }
+    }
+    if lines.begin("counters") { lines.read_counters(state) }
+    if lines.begin("intel") {
+        let rows: Vec<engine.country.CountryIntelRow> = []
+        let visits: Vec<(u32, u64, u64)> = []
+        let captured = engine.country.CountryIntel.walk_with_reserved_visit(state, mut rows) { country, data, count => visits.push((country, data, count)) }
+        lines.line("captured") { mut to => push_reserved_capture(mut to, captured) }
+        for (country, data, count) in visits { lines.said("visit", " $country $data $count") }
+        lines.line("row") { mut to => push_outcome(mut to, captured.outcome) }
+        if is_told(captured.outcome) { for row in rows { lines.line("row") { mut to => push_country_intel_row(mut to, row) } } }
+    }
+    if lines.begin("capitulation") {
+        let rows: Vec<engine.country.CapitulationRow> = []
+        let recipients: Vec<u32> = []
+        let read = try engine.country.DiplomacyStatus.walk_capitulation(state, mut rows, mut recipients)
+        if lines.ended("row", read, rows.len()) {
+            for row in rows { lines.line("row") { mut to => push_capitulation_row(mut to, row) } }
+            lines.line("recipients") { mut to => push_u32s(mut to, recipients) }
+        }
+    }
+    if lines.begin("manpower") {
+        for (country, diplomacy) in listed(state) {
+            lines.said("country", " ${country.id}")
+            let row = engine.country.CountryManpower.read_authenticated(country.pointer, diplomacy)
+            lines.line("row") { mut to => push_country_manpower_row(mut to, row) }
+        }
+    }
+    if lines.begin("reference") {
+        let made = try engine.country.CountryReader.new(state)
+        if made is .Ok(reader) {
+            let context = engine.country.NativeReferenceContext.new(state)
+            for raw in 0..reader.count() + 2 {
+                let found = try context.resolve(raw)
+                lines.line("country") { mut to => push_one(mut to, found) }
+            }
+        }
+    }
+}
+
+priv fn Lines.read_identities(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    let made = try engine.country.CountryReader.new(state)
+    let reader = match made {
+        .Ok(reader) => reader
+        .Err(refusal) => return lines.said("reader", " '${refusal.why}'")
+    }
+    let reserved = try reader.reserved()
+    lines.line("reserved") { mut to => push_one(mut to, reserved) }
+    for slot in 0..reader.count() + 2 {
+        let at = try reader.at(slot)
+        lines.line("at") { mut to => push_found(mut to, at) }
+        let physical = try reader.read_physical_at(slot)
+        lines.line("physical") { mut to => push_found(mut to, physical) }
+        let resolved = try reader.resolve(slot)
+        lines.line("resolved") { mut to => push_one(mut to, resolved) }
+    }
+}
+
+priv fn Lines.read_appearances(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    let boundary = engine.country.Country.dynamic_boundary()
+    lines.said("boundary", if boundary is .Some(boundary) { " some $boundary" } else { " none" })
+    let rows: Vec<engine.country.AppearanceRow> = []
+    let names: Vec<u8> = []
+    let read = try engine.country.Country.walk_appearance(state, boundary ?? 0, mut rows)
+    if read.is_ok() { engine.country.Country.capture_appearance_original_tags(state, mut rows, mut names) }
+    if lines.ended("row", read, rows.len()) { for row in rows { lines.line("row") { mut to => push_appearance_row(mut to, row) } } }
+    lines.line("names") { mut to => push_bytes(mut to, names) }
+}
+
+priv fn Lines.read_reserved(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    let names: Vec<u8> = []
+    let walk = engine.country.Country.read_reserved_naming(state, mut names)
+    lines.line("walk") { mut to => push_outcome(mut to, walk.outcome) }
+    if is_told(walk.outcome) {
+        lines.line("row") { mut to => push_reserved_naming_row(mut to, walk.row) }
+        lines.line("names") { mut to => push_bytes(mut to, names[..walk.bytes_len]) }
+    }
+    if walk.launch_states is .Some(launch) {
+        let states: Vec<u32> = []
+        let read = try launch.capture(state, mut states)
+        lines.said("launch", if read is .Err(refusal) { " refused '${refusal.why}'" } else { " ok ${states.len()}" })
+        if read.is_ok() { lines.line("launch") { mut to => push_u32s(mut to, states) } }
+    }
+    if walk.visibility is .Some(visibility) {
+        let found = try visibility.root()
+        lines.line("root") { mut to => push_one(mut to, found) }
+        let own = try visibility.diplomacy()
+        lines.line("diplomacy") { mut to => push_number(mut to, own) }
+        let allied_in = try visibility.faction()
+        lines.line("faction") { mut to => push_number(mut to, allied_in) }
+    }
+}
+
+priv fn Lines.read_counters(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    let rows: Vec<engine.country.CounterInputsRow> = []
+    let rosters = engine.country.CounterRosters { capture_sent_expeditionaries: true }
+    let effects = engine.country.EffectRosters {}
+    let made = try engine.country.CountryReader.new(state)
+    let read: Result<(), engine.memory.Refused> = match made {
+        .Ok(reader) => try engine.country.Country.walk_counter_inputs_with_effect_rosters(reader, mut rows, mut rosters, mut effects)
+        .Err(refusal) => .Err(refusal.clone())
+    }
+    if lines.ended("row", read, rows.len()) { for row in rows { lines.line("row") { mut to => push_counter_inputs_row(mut to, row) } } }
+    lines.line("states") { mut to => push_u32s(mut to, rosters.states) }
+    lines.line("leaders") { mut to => push_u64s(mut to, rosters.leaders) }
+    lines.line("neighbors") { mut to => push_u32s(mut to, effects.neighbors) }
+    lines.line("policies") { mut to => push_u32s(mut to, effects.policies) }
+}
+
+fn Lines.read_factions(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    if lines.begin("faction") {
+        let rows: Vec<engine.country.FactionRow> = []
+        let names: Vec<u8> = []
+        let visits: Vec<(u64, u64)> = []
+        let (walk, is_whole) = engine.country.Faction.walk(state, mut rows, mut names) { pointer, id => visits.push((pointer, id)) }
+        lines.line("walk") { mut to => push_faction_name_walk(mut to, walk) }
+        lines.said("whole", if is_whole { " yes" } else { " no" })
+        lines.line("row") { mut to => push_outcome(mut to, walk.outcome) }
+        if is_told(walk.outcome) { for row in rows { lines.line("row") { mut to => push_faction_row(mut to, row) } } }
+        lines.line("names") { mut to => push_bytes(mut to, names[..walk.bytes_len]) }
+        for (pointer, id) in visits { lines.said("visit", " $pointer $id") }
+        for (pointer, _) in visits {
+            let shares: Vec<engine.country.ManpowerContribution> = []
+            let read = try engine.country.Faction.manpower_into(pointer, mut shares)
+            if lines.went("read", read) {
+                lines.line("manpower") { mut to =>
+                    to.push_str(" [")
+                    for share in shares { push_manpower_contribution(mut to, share) }
+                    to.push_str(" ]")
+                }
+            }
+        }
+    }
+    if lines.begin("advisor") {
+        let rows: Vec<engine.country.AdvisorRow> = []
+        let tokens: Vec<u8> = []
+        let walk = engine.country.Faction.walk_advisors(state, mut rows, mut tokens)
+        lines.line("walk") { mut to => push_faction_name_walk(mut to, walk) }
+        lines.line("row") { mut to => push_outcome(mut to, walk.outcome) }
+        if is_told(walk.outcome) { for row in rows { lines.line("row") { mut to => push_advisor_row(mut to, row) } } }
+        lines.line("tokens") { mut to => push_bytes(mut to, tokens[..walk.bytes_len]) }
+    }
+    if lines.begin("faction_member") {
+        let rows: Vec<engine.country.MemberRow> = []
+        let read = try engine.country.FactionSystem.walk_members(state, mut rows)
+        if lines.ended("row", read, rows.len()) { for row in rows { lines.line("row") { mut to => push_member_row(mut to, row) } } }
+    }
+    if lines.begin("faction_goal") { lines.read_faction_goals(state) }
+    if lines.begin("faction_account") {
+        let factors = try engine.country.FactionMemberStatus.projection_factors()
+        lines.line("factors") { mut to =>
+            match factors {
+                .Ok(factors) => {
+                    to.push_str(" ok [")
+                    for factor in factors { to.push_str(" $factor") }
+                    to.push_str(" ]")
+                }
+                .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+            }
+        }
+        let found = try engine.country.FactionSystem.accounts(state)
+        match found {
+            .Err(refusal) => lines.said("accounts", " '${refusal.why}'")
+            .Ok(accounts) => for index in 0..accounts.count {
+                let account = engine.country.FactionMemberStatusSnapshot.blank()
+                let read = try engine.country.FactionMemberStatus.read_into(accounts, index, mut account)
+                if lines.went("read", read) { lines.line("account") { mut to => push_faction_member_status_snapshot(mut to, account) } }
+            }
+        }
+    }
+}
+
+priv fn Lines.read_faction_goals(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    let found = try engine.country.FactionSystem.roster(state)
+    let roster = match found {
+        .Ok(roster) => roster
+        .Err(refusal) => return lines.said("roster", " '${refusal.why}'")
+    }
+    for index in 0..roster.count {
+        let one = try engine.country.FactionSystem.faction(roster, index)
+        let (faction, id) = match one {
+            .Ok(pair) => pair
+            .Err(refusal) => {
+                lines.said("faction", " refused '${refusal.why}'")
+                continue
+            }
+        }
+        lines.said("faction", " ok $faction $id")
+        let goals: engine.country.FactionGoalStatusSnapshot = std.Default.default()
+        let read = try engine.country.FactionGoalStatus.read_structure_into(faction, mut goals)
+        if !lines.went("read", read) { continue }
+        lines.line("goals") { mut to => push_faction_goal_status_snapshot(mut to, goals) }
+        for i in 0..std.num.min(goals.goals.len(), goals.goal_addresses.len()) {
+            let sections: Vec<u32> = []
+            let address = goals.goal_addresses[i]
+            let progress = try engine.country.FactionGoalStatus.read_progress_into(address, mut goals.goals[i], mut sections)
+            if lines.went("progress", progress) {
+                lines.line("goal") { mut to => push_faction_goal_status_goal(mut to, goals.goals[i]) }
+                lines.line("sections") { mut to => push_u32s(mut to, sections) }
+            }
+        }
+    }
+}
+
+fn Lines.read_relations(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    if lines.begin("relation_link") {
+        let rows: Vec<engine.country.RelationStatusLinkRow> = []
+        let wars = engine.country.WarBuffers {}
+        let walk = engine.country.RelationStatus.links_observed_transport(state, mut rows, mut wars, lines.hour)
+        // What a refused walk has counted until then depends on the order of its reads.
+        if is_told(walk.links) { lines.line("walk") { mut to => push_link_walk(mut to, walk) } }
+        lines.line("row") { mut to => push_outcome(mut to, walk.links) }
+        if is_told(walk.links) { for row in rows { lines.line("row") { mut to => push_relation_status_link_row(mut to, row) } } }
+        lines.line("war") { mut to => push_outcome(mut to, walk.wars) }
+        if is_told(walk.wars) { for row in wars.rows { lines.line("war") { mut to => push_war_row(mut to, row) } } }
+        if is_told(walk.links) { lines.line("countries") { mut to => push_u32s(mut to, wars.countries[..walk.countries_len]) } }
+    }
+    if lines.begin("relation") { lines.read_statuses(state, [true, true]) { _ => true } }
+    if lines.begin("relation_half") { lines.read_statuses(state, [true, false]) { country => country % 2 == 0 } }
+    if lines.begin("relation_shard") {
+        let shards: Vec<engine.country.WalkShard> = []
+        let baseline = engine.country.RelationStatusBaseline.new()
+        let ready = try engine.country.RelationStatus.prepare_shards(state, [true, true], mut baseline, .None, { _ => true }, 4, mut shards)
+        match move ready {
+            .Err(walk) => lines.line("unprepared") { mut to => push_relation_status_walk(mut to, walk) }
+            .Ok(prepared) => {
+                for shard in mut shards { shard.capture() }
+                let opinions: Vec<engine.country.OpinionRow> = []
+                let tuples: Vec<engine.country.TupleRow> = []
+                let walk = engine.country.RelationStatus.finish_shards(move prepared, shards, mut opinions, mut tuples, mut baseline)
+                lines.push_statuses(walk, opinions, tuples, true)
+            }
+        }
+    }
+    if lines.begin("subject") {
+        let rows: Vec<engine.country.RelationSubjectRow> = []
+        let names: Vec<u8> = []
+        let walk = engine.country.RelationSubject.walk_owned(state, mut rows, mut names)
+        lines.line("walk") { mut to => push_relation_subject_name_walk(mut to, walk) }
+        lines.line("row") { mut to => push_outcome(mut to, walk.outcome) }
+        if is_told(walk.outcome) { for row in rows { lines.line("row") { mut to => push_relation_subject_row(mut to, row) } } }
+        lines.line("names") { mut to => push_bytes(mut to, names[..walk.bytes_len]) }
+    }
+    if lines.begin("co_belligerent") { lines.read_co_belligerents(state) }
+    if lines.begin("reserved_visibility") { lines.read_visibility(state) }
+}
+
+priv fn Lines.read_statuses(mut lines: Lines, state: u64, active: [bool; 2], select: (u32) -> bool) needs { engine.memory.Game } {
+    let opinions: Vec<engine.country.OpinionRow> = []
+    let tuples: Vec<engine.country.TupleRow> = []
+    let baseline = engine.country.RelationStatusBaseline.new()
+    let walk = engine.country.RelationStatus.walk_with(state, mut opinions, mut tuples, active, mut baseline, .None, select)
+    lines.push_statuses(walk, opinions, tuples, active[1])
+}
+priv fn Lines.push_statuses(mut lines: Lines, walk: engine.country.RelationStatusWalk, opinions: [engine.country.OpinionRow], tuples: [engine.country.TupleRow], with_tuples: bool) {
+    lines.line("walk") { mut to => push_relation_status_walk(mut to, walk) }
+    lines.line("opinion") { mut to => push_outcome(mut to, walk.opinions) }
+    if is_told(walk.opinions) { for row in opinions { lines.line("opinion") { mut to => push_opinion_row(mut to, row) } } }
+    if !with_tuples { return }
+    lines.line("tuple") { mut to => push_outcome(mut to, walk.tuples) }
+    if is_told(walk.tuples) { for row in tuples { lines.line("tuple") { mut to => push_tuple_row(mut to, row) } } }
+}
+
+priv fn Lines.read_co_belligerents(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    let made = try engine.country.CountryReader.new(state)
+    let .Ok(reader) = made else { return }
+    for (country, _) in listed(state) {
+        let targets: Vec<u32> = []
+        let observed = engine.country.ForwardZeroObservation.new()
+        let inputs = engine.country.RelationStatus.co_belligerent_inputs(reader, country, mut targets, mut observed)
+        lines.said("country", " ${country.id}")
+        lines.line("inputs") { mut to => push_co_belligerent_inputs(mut to, inputs) }
+        if inputs.targets.is_ok() { lines.line("targets") { mut to => push_u32s(mut to, targets) } }
+        let forward = engine.country.RelationStatus.forward_zero_visibility_inputs(reader, mut observed)
+        lines.line("forward") { mut to => push_reverse_zero_visibility_capture(mut to, forward) }
+    }
+}
+
+priv fn Lines.read_visibility(mut lines: Lines, state: u64) needs { engine.memory.Game } {
+    let made = try engine.country.CountryReader.new(state)
+    let .Ok(reader) = made else { return }
+    let names: Vec<u8> = []
+    let walk = engine.country.Country.read_reserved_naming(state, mut names)
+    let .Some(visibility) = walk.visibility else { return }
+    let found = try engine.country.ReservedVisibilitySource.new(visibility)
+    match found {
+        .Err(refusal) => lines.said("source", " '${refusal.why}'")
+        .Ok(source) => {
+            lines.said("slots", " ${source.required_slots()}")
+            for slot in 0..reader.count() {
+                let cell = source.cell(.Some(reader.clone()), slot, .None)
+                lines.line("cell") { mut to => push_reverse_zero_visibility_capture(mut to, cell) }
+            }
+        }
+    }
+}
+
+fn Lines.read_wars(mut lines: Lines, state: u64, mut cache: engine.country.DiscoveryCache) needs { engine.memory.Game } {
+    if lines.begin("war") {
+        let rows: Vec<engine.country.WarRelationRow> = []
+        let wars: Vec<u64> = []
+        let read = try engine.country.WarRelation.walk_owned(state, mut rows, mut wars)
+        if lines.ended("row", read, rows.len()) {
+            for row in rows { lines.line("row") { mut to => push_war_relation_row(mut to, row) } }
+            lines.line("wars") { mut to => push_u64s(mut to, wars) }
+            for row in mut rows {
+                row.first_casualties = 0
+                row.second_casualties = 0
+                row.first_unknown_casualties = 0
+                row.second_unknown_casualties = 0
+            }
+            let is_read = engine.country.WarRelation.read_casualties(wars, mut rows)
+            lines.said("casualties", if is_read { " yes" } else { " no" })
+            for row in rows { lines.line("again") { mut to => push_war_relation_row(mut to, row) } }
+        }
+    }
+    if lines.begin("participation") {
+        let rows: Vec<engine.country.WarRelationRow> = []
+        let wars: Vec<u64> = []
+        if (try engine.country.WarRelation.walk_owned(state, mut rows, mut wars)).is_err() { wars.clear() }
+        for war in wars {
+            for ledger in engine.country.WarRelationParticipation.DIRECTIONAL_LEDGERS {
+                let held = engine.country.WarRelationParticipationLedger.blank()
+                let read = try engine.country.WarRelationParticipation.read_into(war + ledger, mut held)
+                if lines.went("read", read) { lines.line("ledger") { mut to => push_war_relation_participation_ledger(mut to, held) } }
+                let scores: game.values.war_participation.Scores = std.Default.default()
+                let again = try engine.country.WarRelationParticipation.read_changed_scores(war + ledger, 0x155, mut scores)
+                if lines.went("read", again) { lines.line("changed") { mut to => push_scores(mut to, scores) } }
+            }
+        }
+    }
+    if lines.begin("war_goal") {
+        for (country, diplomacy) in listed(state) {
+            let inputs = engine.country.WarRelationGoalsInventoryInputs {}
+            let read = try inputs.read_parts(country, diplomacy, [true, true])
+            lines.said("country", " ${country.id}")
+            if lines.went("read", read) {
+                for goal in inputs.goals { lines.line("goal") { mut to => push_war_relation_goals_inventory_goal(mut to, goal) } }
+                for goal in inputs.justifications { lines.line("justification") { mut to => push_war_relation_goals_inventory_justification(mut to, goal) } }
+                for target in inputs.targets { lines.line("target") { mut to => push_war_relation_goals_inventory_target(mut to, target) } }
+            }
+        }
+    }
+    if lines.begin("war_overview") { lines.read_overview(state, mut cache) } else if lines.only == "" { cache = engine.country.DiscoveryCache.new() }
+}
+
+priv fn Lines.read_overview(mut lines: Lines, state: u64, mut cache: engine.country.DiscoveryCache) needs { engine.memory.Game } {
+    let rows: Vec<engine.country.OwnedRow> = []
+    let goals: Vec<engine.country.WarRelationGoalsRelationRow> = []
+    let scores: Vec<engine.country.WarRelationOverviewCountryRow> = []
+    let owners: Vec<(engine.memory.Country, u64)> = []
+    let outcomes = engine.country.WarRelationOverview.walk_cached_with_owners(state, mut rows, mut goals, mut scores, mut cache, { country, diplomacy => owners.push((country, diplomacy)) }) { false }
+    lines.line("row") { mut to => push_outcome(mut to, outcomes[0]) }
+    if is_told(outcomes[0]) { for row in rows { lines.line("row") { mut to => push_owned_row(mut to, row) } } }
+    lines.line("goal") { mut to => push_outcome(mut to, outcomes[1]) }
+    if is_told(outcomes[1]) { for row in goals { lines.line("goal") { mut to => push_war_relation_goals_relation_row(mut to, row) } } }
+    lines.line("score") { mut to => push_outcome(mut to, outcomes[2]) }
+    if is_told(outcomes[2]) { for row in scores { lines.line("score") { mut to => push_war_relation_overview_country_row(mut to, row) } } }
+    if !is_told(outcomes[0]) { owners.clear() }
+    for (country, diplomacy) in owners {
+        lines.line("owner") { mut to =>
+            push_country(mut to, country)
+            to.push_str(" $diplomacy")
+        }
+    }
+    for source in cache.country_sources() { lines.line("source") { mut to => push_country_source(mut to, source) } }
+    let viewpoint = try cache.viewpoint()
+    lines.said("viewpoint", match viewpoint { .Ok(slot) => " ok $slot", .Err(refusal) => " refused '${refusal.why}'" })
+    lines.said("carried", if cache.carried() { " yes" } else { " no" })
+    lines.said("held", if cache.held_rows() is .Some(held) { " some ${held.len()}" } else { " none" })
+}

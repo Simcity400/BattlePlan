@@ -1,0 +1,183 @@
+/// Everything the interface is drawn with, for one theme at one scale.
+namespace draw.style
+
+/// A row of a widget's grid.
+@derive(Copy, Eq)
+pub struct Grid { pub row: f32, pub gap: f32, pub least: f32 }
+@derive(Copy, Eq)
+pub struct FocusRingDesign { pub width: StrokeRole, pub offset: f32, pub gap: f32, pub row_radius: RadiusRole, pub colour: ColourRole, pub gap_colour: ColourRole }
+@derive(Copy, Eq)
+pub struct FocusRing { pub width: f32, pub offset: f32, pub gap: f32, pub row_radius: f32, pub colour: ColourRole, pub gap_colour: ColourRole }
+
+/// Stands in for a colour when a picture is asked which parts are drawn in it. The second takes over where the first is in use.
+pub const PROBE: Srgb8 = Srgb8 { r: 0x01, g: 0xfe, b: 0xa7 }
+priv const PROBE_ALTERNATE: Srgb8 = Srgb8 { r: 0xfe, g: 0x01, b: 0xa7 }
+
+/// The series colours and mark ground of the other mode, for pictures that show both.
+@derive(Eq)
+pub struct Partner { pub series: Palette, pub marks: MarkGround }
+
+pub struct Tokens {
+    pub mode: Mode
+    pub scale: Scale
+    pub colour: ColourRoles
+    pub series: Palette
+    pub sequential: Ramp
+    pub diverging: Ramp
+    pub type_scale: TypeScale
+    pub type_min_size: f32
+    pub typography: Typography
+    pub diagnostics: glyph.TypeStyle
+    pub space: Space
+    pub grid: Grid
+    pub radius: Radii
+    pub stroke: Strokes
+    pub blur: Blurs
+    pub focus_ring: FocusRing
+    pub elevation: Elevations
+    pub glass_saturation: f32
+    pub motion: Motions
+    /// What `Spring.settling_in` takes.
+    pub spring: f32
+    pub followers: Followers
+    pub appearance: Appearance
+    pub materials: [Material; 4]
+    pub floating_materials: [Material; 4]
+    pub lens: LiquidGlass
+    pub marks: MarkGround
+    pub partner: Partner
+}
+
+/// The part of the tokens that changes with the scale alone.
+priv struct Sizes { stroke: Strokes, radius: Radii, design_blur: Blurs, blur: Blurs, elevation: Elevations, lens: LiquidGlass, space: Space, grid: Grid, focus_ring: FocusRing }
+priv fn Sizes.at(design: Design, scale: Scale, mode: Mode, appearance: Appearance, colours: ColourRoles) -> Sizes {
+    let design_blur = Blurs.from_roles { role => scale.px(design.blur.get(role)) }
+    let elevation = Elevations.at(design, mode, scale, colours)
+    let stroke = Strokes.from_roles { role => if STROKE_DEVICE[role.at()] { design.stroke.get(role) } else { scale.px(design.stroke.get(role)) } }
+    let radius = appearance.corners.at(scale)
+    let ring = design.focus_ring
+    Sizes {
+        stroke, radius, design_blur, blur: appearance.blurs(design, design_blur), elevation, lens: design.lens.resolved(mode, scale, colours, elevation),
+        space: Space.from_roles { role => scale.px(design.space.get(role)) },
+        grid: Grid { row: scale.px(design.grid.row), gap: scale.px(design.grid.gap), least: scale.px(design.grid.least) },
+        focus_ring: FocusRing { width: stroke.get(ring.width), offset: scale.px(ring.offset), gap: scale.px(ring.gap), row_radius: radius.get(ring.row_radius), colour: ring.colour, gap_colour: ring.gap_colour },
+    }
+}
+
+pub fn Tokens.resolved(design: Design, theme: Theme, scale: Scale) -> Tokens needs { sys.maths.C64 } {
+    let appearance = theme.appearance
+    let mode = theme.mode()
+    let colour = appearance.panels.applied(theme.colour)
+    let sizes = Sizes.at(design, scale, mode, appearance, colour)
+    let inks = [colour.get(role) for role in GLASS_LEGIBLE]
+    let finish = design.glass_finish
+    let materials = GlassSurface.materials { surface =>
+        let spec = design.glass[surface.at()]
+        let tint = colour.get(spec.tint)
+        let (window, _) = legible_window(tint, inks, design.gate.text)
+        Material {
+            surface, solid: spec.solid, tint, flat_tint: colour.get(spec.flat_tint), blur: sizes.blur.get(spec.blur), saturation: spec.saturation[mode.index()], window, rim: spec.rim, grain: finish.grain,
+            highlight: colour.get(finish.highlight), edge: colour.get(finish.edge), edge_width: sizes.stroke.get(finish.edge_width), radius: sizes.radius.get(spec.radius), shadow: sizes.elevation.get(spec.elevation),
+        }
+    }
+    let floating_materials = FloatingSurface.materials { kind =>
+        let surface = kind.surface()
+        let base = materials[surface.at()]
+        let alpha = appearance.opacity[kind.at()].to_f32() / 100.0
+        let tint = base.tint.with_alpha(alpha)
+        let (window, legible) = legible_window(tint, inks, design.gate.text)
+        Material {
+            tint, flat_tint: base.flat_tint.with_alpha(theme.tints[surface.at()][1].max(alpha)), blur: if alpha == 1.0 { 0.0 } else { sizes.design_blur.get(design.glass[surface.at()].blur) },
+            window: if legible { window } else { base.window }, ..base
+        }
+    }
+    let type_scale = TypeScale.at(design, scale)
+    let typography = Typography {}
+    Tokens {
+        mode, scale, colour, series: theme.series.saturated(appearance.saturation), sequential: theme.sequential.saturated(appearance.saturation), diverging: theme.diverging.saturated(appearance.saturation),
+        type_scale: typography.applied(type_scale), type_min_size: scale.px(design.type_min_size), typography, diagnostics: typography.diagnostics_style(type_scale),
+        space: sizes.space, grid: sizes.grid, radius: sizes.radius, stroke: sizes.stroke, blur: sizes.blur, focus_ring: sizes.focus_ring, elevation: sizes.elevation, glass_saturation: GLASS_SATURATION,
+        motion: appearance.motions(design.motions), spring: design.spring, followers: appearance.followers(design.followers), appearance, materials, floating_materials, lens: sizes.lens,
+        marks: MarkGround.on(design.gate, mode, colour), partner: partner_of(design, mode, appearance),
+    }
+}
+priv fn partner_of(design: Design, mode: Mode, appearance: Appearance) -> Partner needs { sys.maths.C64 } {
+    let theme = design.built[mode.other().index()]
+    Partner { series: theme.series.saturated(appearance.saturation), marks: MarkGround.on(design.gate, theme.mode(), appearance.panels.applied(theme.colour)) }
+}
+priv fn GlassSurface.materials(of: GlassSurface -> Material) -> [Material; 4] { [of(.Panel), of(.Chrome), of(.Overlay), of(.Window)] }
+priv fn FloatingSurface.materials(of: FloatingSurface -> Material) -> [Material; 4] { [of(.Menu), of(.Hover), of(.Popup), of(.Dialog)] }
+
+/// The same tokens at another scale, without working out any colour again.
+pub fn Tokens.rescaled(tokens: Tokens, design: Design, scale: Scale) -> Tokens {
+    let sizes = Sizes.at(design, scale, tokens.mode, tokens.appearance, tokens.colour)
+    let materials = GlassSurface.materials { surface =>
+        let spec = design.glass[surface.at()]
+        Material { blur: sizes.blur.get(spec.blur), edge_width: sizes.stroke.get(design.glass_finish.edge_width), radius: sizes.radius.get(spec.radius), shadow: sizes.elevation.get(spec.elevation), ..tokens.materials[surface.at()] }
+    }
+    let floating_materials = FloatingSurface.materials { kind =>
+        let surface = kind.surface()
+        let held = tokens.floating_materials[kind.at()]
+        let blur = if tokens.appearance.opacity[kind.at()] == 100 { 0.0 } else { sizes.design_blur.get(design.glass[surface.at()].blur) }
+        Material { tint: held.tint, flat_tint: held.flat_tint, blur, window: held.window, ..materials[surface.at()] }
+    }
+    let out = Tokens {
+        scale, space: sizes.space, grid: sizes.grid, focus_ring: sizes.focus_ring, radius: sizes.radius, stroke: sizes.stroke, blur: sizes.blur, elevation: sizes.elevation, materials, floating_materials, lens: sizes.lens,
+        ..tokens.clone()
+    }
+    out.set_typography(design, tokens.typography)
+    out
+}
+/// The theme's own fonts.
+pub fn Tokens.set_typography(mut tokens: Tokens, design: Design, typography: Typography) {
+    let base = TypeScale.at(design, tokens.scale)
+    tokens.type_scale = typography.applied(base)
+    tokens.type_min_size = tokens.scale.px(design.type_min_size) * typography.interface
+    tokens.typography = typography
+    tokens.diagnostics = typography.diagnostics_style(base)
+}
+/// The same tokens with some colours replaced by one that nothing else has, to find what is drawn in them.
+pub fn Tokens.probing(tokens: Tokens, roles: [ColourRole], series: [u64]) -> Tokens needs { sys.maths.C64 } {
+    let out = tokens.clone()
+    for role in roles { out.colour.set(role, probe_for(out.colour.get(role))) }
+    for slot in series { if out.series.slot(slot) is .Some(held) { out.series.set_slot(slot, probe_for(held)) } }
+    out
+}
+priv fn probe_for(held: Colour) -> Colour { Colour { srgb: if held.srgb == PROBE { PROBE_ALTERNATE } else { PROBE }, ..held } }
+
+/// How numbers roll to a new value; `.None` when the user switched that off.
+pub fn Tokens.number_transition(tokens: Tokens) -> Option<Motion> { if tokens.appearance.smooth_numbers { .Some(tokens.motion.digit) } else { .None } }
+pub fn Tokens.ramp(tokens: Tokens, kind: RampKind) -> view Ramp { match kind { .Sequential => tokens.sequential, .Diverging => tokens.diverging } }
+pub fn Tokens.material(tokens: Tokens, surface: GlassSurface) -> Material { tokens.materials[surface.at()] }
+pub fn Tokens.floating_material(tokens: Tokens, kind: FloatingSurface) -> Material { tokens.floating_materials[kind.at()] }
+pub fn Tokens.glass(tokens: Tokens, design: Design, tier: GlassTier, surface: GlassSurface) -> GlassRecipe {
+    let spec = design.glass[surface.at()]
+    let finish = design.glass_finish
+    let flat = tokens.colour.get(spec.flat_tint)
+    let (tint, blur, saturation): (Colour, f32, f32) = match tier {
+        .Full | .Lite => (tokens.colour.get(spec.tint), tokens.blur.get(spec.blur), tokens.glass_saturation)
+        .Flat => (flat, 0.0, 1.0)
+        .Solid => (flat.with_alpha(1.0), 0.0, 1.0)
+    }
+    GlassRecipe {
+        tier, tint, blur, saturation, highlight: tokens.colour.get(finish.highlight), edge: tokens.colour.get(finish.edge), edge_width: tokens.stroke.get(finish.edge_width),
+        radius: tokens.radius.get(spec.radius), shadow: tokens.elevation.get(spec.elevation),
+    }
+}
+pub fn Tokens.backdrop(tokens: Tokens) -> Backdrop { tokens.backdrop_lit(tokens.appearance.backdrop is .Ambient) }
+/// The backdrop with its lights on or off, whatever the theme says.
+pub fn Tokens.backdrop_lit(tokens: Tokens, lit: bool) -> Backdrop {
+    let (a, b) = (tokens.colour.get(BACKDROP_LIGHTS[0]), tokens.colour.get(BACKDROP_LIGHTS[1]))
+    Backdrop {
+        canvas: tokens.colour.get(BACKDROP_CANVAS), lights: if lit { [a, b] } else { [a.with_alpha(0.0), b.with_alpha(0.0)] }, bake_blur: tokens.blur.get(BACKDROP_BAKE_BLUR),
+        pattern: tokens.appearance.pattern, pattern_ink: tokens.colour.get(.BackdropPattern), scale: tokens.scale.px(1.0),
+    }
+}
+/// The sizes of every widget family at these tokens' scale and corners.
+pub fn Tokens.styles(tokens: Tokens, design: Design) -> FamilyStyles {
+    let reference = design.appearance.corners.at(tokens.scale)
+    FamilyStyles.at(design.families, tokens.scale, design.control_density).cornered { role =>
+        let at = reference.get(role)
+        if at > 0.0 { tokens.radius.get(role) / at } else { 1.0 }
+    }
+}

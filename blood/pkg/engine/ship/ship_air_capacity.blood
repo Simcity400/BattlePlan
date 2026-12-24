@@ -1,8 +1,51 @@
+/// How many aircraft a ship's kind lets it carry.
 namespace engine.ship
 
 @derive(Copy)
 pub struct ShipAirCapacity {}
 
-pub const ShipAirCapacity.MODULE_PREDICATE: engine.memory.Field<ShipAirCapacity, engine.memory.Place> = engine.memory.Field { offset: 0x801 }
+/// Whether a module of the ship adds to its capacity, as the game last worked it out, and behind it whether that still
+/// holds.
+pub const ShipAirCapacity.MODULE_PREDICATE: engine.memory.Moved<ShipAirCapacity, engine.memory.Place> = engine.memory.Moved { original: 0x801 }
+/// The flag of a carrier that always has the greatest capacity.
+priv const GREATEST_CAPACITY: u64 = 0x80
+/// The module of a design is the second pointer of its entry, and the entries begin 8 bytes behind the first.
+priv const MODULE_ENTRIES: u64 = engine.equipment.EquipmentVariant.MODULES.offset + 8
 
-pub fn ShipAirCapacity.air_capacity_kind(pointer: u64, formation_flags: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// 1 without such a module, 2 with one, 3 for the greatest carriers.
+pub fn ShipAirCapacity.air_capacity_kind(pointer: u64, formation_flags: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if formation_flags & GREATEST_CAPACITY != 0 { return 3 }
+    let at = the<ShipAirCapacity>(pointer).address_of(ShipAirCapacity.MODULE_PREDICATE.now())
+    let .Some(holds) = engine.memory.read<u8>(at.wrapping_add(1)) else { fail engine.memory.Refused { why: "carrier capacity cache engagement unreadable" } }
+    let kept: u8 = 0
+    if holds != 0 {
+        let .Some(read) = engine.memory.read<u8>(at) else { fail engine.memory.Refused { why: "carrier capacity cache unreadable" } }
+        kept = read
+    } else { kept = flag(has_capacity_module(pointer)?) }
+    if kept > 1 { fail engine.memory.Refused { why: "carrier capacity cache value unsupported" } }
+    kept.to_u32() + 1
+}
+
+/// Whether one of the ship's designs has the module, also one that the ship holds nothing of.
+priv fn has_capacity_module(ship: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let designs = engine.equipment.EquipmentVariantPool.entries(ship.wrapping_add(Ship.EQUIPMENT_POOL.offset))?
+    let found = false
+    for index in 0..designs.count {
+        let entry = element_or(designs, index, engine.equipment.EquipmentEntry.STRIDE, "carrier capacity variant address overflow")?
+        let design = engine.memory.read<u64>(entry) ?? 0
+        if design == 0 { fail engine.memory.Refused { why: "carrier capacity variant unreadable or null" } }
+        let _ = engine.equipment.EquipmentVariantIdentity.identity(design)?
+        let .Some(modules) = engine.memory.List.read(design.wrapping_add(MODULE_ENTRIES), 16) else { fail engine.memory.Refused { why: "carrier capacity modules unreadable or invalid" } }
+        for slot in 0..modules.count {
+            let module = engine.memory.read<u64>(element_or(modules, slot, 16, "carrier capacity module address overflow")?.wrapping_add(8)) ?? 0
+            if module == 0 { fail engine.memory.Refused { why: "carrier capacity module unreadable or null" } }
+            let kind = the<engine.parts.EquipmentModule>(module)
+            if !kind.is_at(engine.parts.EquipmentModule.VTABLE_RVA) { fail engine.memory.Refused { why: "carrier capacity module identity mismatch" } }
+            if kind.expect(engine.parts.EquipmentModule.CARRIER_CACHE_FLAG_CANDIDATE, "carrier capacity module flag unreadable")? != 0 {
+                found = true
+                break
+            }
+        }
+    }
+    found
+}
