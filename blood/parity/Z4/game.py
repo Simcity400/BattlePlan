@@ -231,13 +231,13 @@ def changes(before, after):
 
 
 def other_recorders():
-    """The recorders that run now, by process id. With folders of its own ours doesn't see the user's, which would attach to the
-    same game. Never close one: whoever started this decides."""
-    script = f". '{ROOT / 'tools' / 'recorder-guard.ps1'}'; @(Get-GameBlockingRecorder | ForEach-Object {{ $_.ProcessId }}) -join ' '; 'asked'"
-    said = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True, timeout=120).stdout.split()
+    """The recorders that run now: of each its process id, and where its program lies. With folders of its own ours doesn't see the
+    user's, which would attach to the same game. Never close one: whoever started this decides."""
+    script = f". '{ROOT / 'tools' / 'recorder-guard.ps1'}'; Get-GameBlockingRecorder | ForEach-Object {{ \"$($_.ProcessId) $($_.ExecutablePath)\" }}; 'asked'"
+    said = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], capture_output=True, text=True, timeout=120).stdout.splitlines()
     if said[-1:] != ["asked"]:
         raise Stop("nobody could say whether another recorder runs")
-    return said[:-1]
+    return [(int(process), path) for process, _, path in (line.partition(" ") for line in said[:-1])]
 
 
 def date_of(hour):
@@ -467,11 +467,13 @@ class Run:
         self.code = self.game.code()
 
     def is_ours(self, process):
+        """Whether we started it, or something that we started. One that is gone meanwhile is nobody's."""
         k = windows()[0]
-        handle, ours = k.OpenProcess(0x1000, False, int(process)), w.BOOL()
-        found = bool(handle) and bool(k.IsProcessInJob(handle, self.job.handle, c.byref(ours))) and bool(ours.value)
-        if handle:
-            k.CloseHandle(handle)
+        handle, ours = k.OpenProcess(0x101000, False, process), w.BOOL()
+        if not handle:
+            return c.get_last_error() == 87
+        found = k.WaitForSingleObject(handle, 0) == 0 or bool(k.IsProcessInJob(handle, self.job.handle, c.byref(ours))) and bool(ours.value)
+        k.CloseHandle(handle)
         return found
 
     def go_on(self):
@@ -480,8 +482,8 @@ class Run:
             raise Stop("something was not as it must be, so nothing more is done")
 
     def alone(self):
-        if found := [one for one in other_recorders() if not self.is_ours(one)]:
-            raise Stop(f"another recorder runs and would attach to this game too: process {', '.join(found)}")
+        if found := [f"process {process}, {path}" for process, path in other_recorders() if not self.is_ours(process)]:
+            raise Stop(f"another recorder runs and would attach to this game too: {'; '.join(found)}")
 
     def watch_for_others(self):
         """On a thread of its own, all the time: whether somebody started a recorder. The user's own BattlePlan would record our

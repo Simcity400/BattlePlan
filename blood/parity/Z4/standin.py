@@ -126,7 +126,7 @@ def everything(work, profiles):
     yield "the lock that the ticket holds is no obstacle", run.saw_lock, run
     yield "the recorder is ended after the look, before it loads the DLL again", run.tries("01 rehearsal") == 1, run
     yield "what the failed try said is kept", " look hourly 0x" in run.kept("01 rehearsal"), run
-    yield "there is a picture for the date", (run.out / "date.png").stat().st_size > 100, run
+    yield "there is a picture for the date", (run.out / "date.png").is_file() and (run.out / "date.png").stat().st_size > 100, run
     profile = max(profiles.iterdir(), key=lambda one: one.name)
     yield "the game got our own settings", all((profile / name).read_bytes() == (HERE / "user" / name).read_bytes() for name in ("settings.txt", "pdx_settings.txt")), run
 
@@ -174,7 +174,7 @@ def other(work, profiles):
         started.append(subprocess.Popen([str(work / "out" / "bin_ship" / "battleplan-cli.exe"), "dev", "record", "--out", str(work / "other")], env={**env, "STANDIN_FAULT": "waits"}))
     try:
         run = Played(work, profiles, "B2", at="PASS only the 8 hooked places differ", do=start)
-        yield "a recorder that somebody starts meanwhile ends the run", run.code == 1 and "STOP another recorder runs" in run.text, run
+        yield "a recorder that somebody starts meanwhile ends the run", run.code == 1 and FOREIGN in run.text and "bin_ship" in run.text[run.text.index(FOREIGN):], run
         yield "and nobody touches that one", started[0].poll() is None, run
     finally:
         for one in started:
@@ -231,6 +231,20 @@ BROKEN = {
 }
 
 
+FOREIGN = "STOP another recorder runs"
+
+
+def undisturbed(case, work, profiles):
+    """What a case found. When somebody else's recorder ran meanwhile, the script stopped as it must, and the case begins again."""
+    for _ in range(8):
+        found = list(case(work, profiles))
+        if case is other or not (stopped := [line for *_, run in found for line in run.lines if line.startswith(FOREIGN)]):
+            return found
+        print(f"NOTE {case.__name__}, once more: {stopped[0][:200]}", flush=True)
+        time.sleep(10)
+    return found
+
+
 def control(name, work, profiles):
     """One safeguard less. Says whether its case noticed, and ends what a broken script left behind."""
     case, words, broken, old, new = BROKEN[name]
@@ -241,7 +255,7 @@ def control(name, work, profiles):
     Played.script = work / f"{name}.py"
     Played.script.write_text(text.replace(old, new).replace(here, f"HERE = Path({str(HERE)!r})\n"), encoding="utf-8")
     try:
-        failed = [what for what, right, _ in case(work, profiles) if not right]
+        failed = [what for what, right, _ in undisturbed(case, work, profiles) if not right]
     finally:
         Played.script = HERE / "game.py"
         for process in still_there(work):
@@ -259,7 +273,7 @@ def main(words):
     if "game" not in tickets.held():
         raise SystemExit("Only under the game's ticket: python blood/parity/Z4/run.py game")
     if found := game.other_recorders():
-        print(f"NOT RUN the game script with a stand-in: a recorder runs that isn't ours, process {', '.join(found)}")
+        print(f"NOT RUN the game script with a stand-in: a recorder runs that isn't ours: {found}")
         return 0
     prepare(work, words[2])
     shutil.rmtree(profiles, ignore_errors=True)
@@ -270,7 +284,7 @@ def main(words):
             print(said := control(name, work, profiles), flush=True)
             ok &= said.startswith("PASS")
             continue
-        for what, right, run in CASES[name](work, profiles):
+        for what, right, run in undisturbed(CASES[name], work, profiles):
             print(f"{'PASS' if right else 'FAIL'} the game run, {name}: {what}", flush=True)
             if not right:
                 print("\n".join(run.said.splitlines()[-25:]), flush=True)
