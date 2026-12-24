@@ -103,16 +103,38 @@ pub fn Recording.close(move recording: Recording) needs { std.sys.Fs } {
 
 /// Reads the runs side by side. When several are damaged, the first by number is the one that is told.
 priv fn Container.every_run(container: Container) -> Vec<Run> needs { Reading, std.tasks.Tasks } fails { Refused } {
-    let read = std.tasks.for_n_bounded(container.runs.len(), READERS) { number => try container.read_run(container.runs[number]) }
-    let runs: Vec<Run> = Vec.with_capacity(read.len())
-    for result in move read { runs.push((move result)?) }
+    let next = std.sync.Atomic.new(0u64)
+    let read = std.tasks.run_workers(std.num.min(std.num.min(std.tasks.Tasks.width(), READERS), std.num.max(container.runs.len(), 1))) { _worker => container.some_runs(next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    let all: Vec<(u64, Result<Run, Refused>)> = []
+    for own in move read { for one in move own { all.push(one) } }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let runs: Vec<Run> = Vec.with_capacity(all.len())
+    for (_, run) in move all { runs.push((move run)?) }
     runs
+}
+
+/// Reads one run after another until none is left.
+priv fn Container.some_runs(container: Container, next: std.sync.Atomic<u64>) -> Vec<(u64, Result<Run, Refused>)> needs { Reading } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (read, room): (Vec<(u64, Result<Run, Refused>)>, Vec<u8>) = ([], [])
+    loop {
+        let at = next.fetch_add(1, .Relaxed)
+        if at >= container.runs.len() { return read }
+        read.push((at, try container.read_run_in(container.runs[at], mut unpacker, mut room)))
+    }
 }
 
 pub fn Container.read_run(container: Container, listed: RunRef) -> Run needs { Reading } fails { Refused } {
     let unpacker = container.unpacker()
     defer unpacker.close()
-    let directory = container.run_directory(listed, mut unpacker)?
+    let room: Vec<u8> = []
+    container.read_run_in(listed, mut unpacker, mut room)?
+}
+
+priv fn Container.read_run_in(container: Container, listed: RunRef, mut unpacker: Unpacker, mut room: Vec<u8>) -> Run needs { Reading } fails { Refused } {
+    let directory = container.run_directory_in(listed, mut unpacker, mut room)?
     let words = container.lexicon(directory, mut unpacker)?
     Run { directory, words }
 }
