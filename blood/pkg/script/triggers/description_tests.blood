@@ -87,7 +87,7 @@ priv fn left_after(text: str) -> str {
     e.begin_description(given, ger)
     e.store_temp(std.bytes.of_str("x"), 500_000)
     let host = Plain { depth: 0 }
-    let texts = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")]) catch { _ => return "no texts" }
+    let .Ok(texts) = (try content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])) else { return "no texts" }
     let _ = e.describe_lines(given, sample_items(text), mut host, texts, ger, 0, 1)
     match e.temp_value(given, "x") { .Some(.Ok(value)) => "$value", .Some(.Err(why)) => why.message.clone(), .None => "nothing" }
 }
