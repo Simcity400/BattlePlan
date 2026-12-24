@@ -66,10 +66,10 @@ priv fn a_model(mut d: Draws, hour: i32) -> Model {
 priv fn a_widget_body(mut d: Draws) -> value.body.Body {
     let what = d.below(10)
     if what <= 4 { return .Picture }
-    if what <= 6 { return .Held { since: 4 } }
+    if what <= 6 { return .Held { since: 4 + d.below(2).to_i32() } }
     if what > 7 { return any_body(mut d) }
     let rows: Vec<value.body.PickRow> = []
-    for i in 0..1 + d.below(9) {
+    for i in 0..1 + d.below(30) {
         let pick = a_pick(mut d)
         pick.set = .Choice("c$i")
         let detail = a_name(mut d)
@@ -277,6 +277,8 @@ priv fn obey_meant(mut s: Shown, input: str, meant: widget.core.Meant) -> str {
         .Clicked { on, .. } => if has_body { "press Primary ${hit_text(on)};release Primary ${hit_text(on)}" } else { "" }
     }
 }
+/// What is tried most on a list of choices.
+priv const LIKELY: [u64; 8] = [9, 9, 10, 13, 14, 4, 6, 1]
 priv const PRESSED: [widget.core.Control; 6] = [.Icon, .Back, .Crumb(0), .Expand, .Menu, .Scope]
 priv const NAVS: [widget.core.Nav; 8] = [.Activate, .Activate, .Escape, .Down, .Down, .PageDown, .End, .Up]
 priv const NAV_NAMES: [str; 8] = ["Activate", "Activate", "Escape", "Down", "Down", "PageDown", "End", "Up"]
@@ -286,7 +288,9 @@ priv fn is_control(key: draw.marks.Key) -> bool {
     false
 }
 priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.core.Cx) needs { sys.maths.C } {
-    let what = d.below(15)
+    let is_choice = s.w.fault is .None && s.given.is_choosing()
+    let is_likely = is_choice && !d.one_in(4)
+    let what = if is_likely { LIKELY[d.below(8)] } else { d.below(15) }
     now += d.below(700)
     let (wide, high) = (s.given.width.to_u64(), s.given.height.to_u64())
     let room = draw.marks.Rect {}
@@ -296,7 +300,13 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
             let x = d.below(wide).to_f32()
             draw.marks.Point { x, y: d.below(40).to_f32() }
         }
-        1 => draw.marks.Point { x: (wide - 1 - d.below(60)).to_f32(), y: 20.0 }
+        1 => {
+            if is_choice {
+                let half = room.width().min(cx.styles.card.row_max_width) * 0.5
+                let x = (room.x0 + room.x1) * 0.5 + half - d.below(16).to_f32()
+                draw.marks.Point { x, y: room.y0 + d.below(high).to_f32() }
+            } else { draw.marks.Point { x: (wide - 1 - d.below(60)).to_f32(), y: 20.0 } }
+        }
         2 => {
             let x = d.below(wide).to_f32()
             draw.marks.Point { x, y: d.below(high).to_f32() }
@@ -382,12 +392,14 @@ priv fn one_widget(mut d: Draws, mut out: str, fades_in_play: bool, cx: widget.c
             let fraction = PARTS_OF[d.below(4)]
             let interval = INTERVALS[d.below(4)]
             let is_playing = playing != d.one_in(9)
-            let reduced = d.one_in(20)
+            let reduced = d.one_in(6)
             let time = widget.core.FrameTime { dt, fraction, interval, playing: is_playing, reduced, reset: step == 0 && frame == 0 || d.one_in(40) }
             let looked = s.w.step(s.given, time, cx)
             if looked { s.p.look(mut s.w, mut s.given) }
+            // The Rust app does not ask again after a build that brought the list to rest, and looks once more.
+            let due = s.w.next_step(cx.styles.frame)
             renew(mut s, if d.one_in(4) { draw.marks.Fades.NONE } else { SOFT }, cx, design)
-            out.push("frame $looked ${s.w.is_said} ${p(s.w.next_step(cx.styles.frame))}\n")
+            out.push("frame $looked ${s.w.is_said} ${p(due)}\n")
             see(mut s, mut out, cx.styles.frame)
         }
     }

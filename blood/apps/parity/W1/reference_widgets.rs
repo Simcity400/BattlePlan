@@ -183,9 +183,9 @@ fn a_model(d: &mut Draws, hour: i32) -> Model {
 fn a_body(d: &mut Draws) -> Body {
     match d.below(10) {
         0..=4 => Body::Picture,
-        5 | 6 => Body::Held { since: 4 },
+        5 | 6 => Body::Held { since: 4 + d.below(2) as i32 },
         7 => {
-            let rows: Vec<PickRow> = (0..1 + d.below(9)).map(|n| PickRow { pick: Pick { set: Set::Choice(Arc::from(format!("c{n}"))), ..crate::body::pick(d) }, flags: [None, None], detail: Arc::from(crate::fit::a_name(d)), active: d.one_in(4) }).collect();
+            let rows: Vec<PickRow> = (0..1 + d.below(30)).map(|n| PickRow { pick: Pick { set: Set::Choice(Arc::from(format!("c{n}"))), ..crate::body::pick(d) }, flags: [None, None], detail: Arc::from(crate::fit::a_name(d)), active: d.one_in(4) }).collect();
             Blocked::NoMatch(Ask { title: None, control: None, rows: Arc::from(rows) }).body()
         }
         _ => crate::body::any(d),
@@ -257,11 +257,17 @@ fn is_control(key: Key) -> bool {
     all.into_iter().chain((0..9).map(Crumb)).any(|control| hit_key::<u64>(&Target::Frame(control)) == key)
 }
 fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Probe<FADES>>, cx: &Ctx<'_>, size: (f32, f32), last: &mut Point, now: &mut u64, focused: &mut bool) {
-    let (what, wide, high) = (d.below(15), size.0 as u64, size.1 as u64);
+    let is_choice = matches!(panel.body(), Body::Blocked { ask, .. } if !ask.rows.is_empty());
+    let what = if is_choice && !d.one_in(4) { [9, 9, 10, 13, 14, 4, 6, 1][d.below(8) as usize] } else { d.below(15) };
+    let (wide, high) = (size.0 as u64, size.1 as u64);
     *now += d.below(700);
     let room = panel.picture_rect().unwrap();
     let mut at = match d.below(4) {
         0 => Point::new(d.below(wide) as f32, d.below(40) as f32),
+        1 if is_choice => {
+            let half = room.width().min(cx.styles.card.row_max_width) * 0.5;
+            Point::new((room.x0 + room.x1) * 0.5 + half - d.below(16) as f32, room.y0 + d.below(high) as f32)
+        }
         1 => Point::new((wide - 1 - d.below(60)) as f32, 20.0),
         2 => Point::new(d.below(wide) as f32, d.below(high) as f32),
         _ => Point::new(room.x0 + d.below(24) as f32, room.y0 + d.below(90) as f32),
@@ -404,7 +410,7 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
                 fraction: [0.0, 0.3, 0.8, 1.0][d.below(4) as usize],
                 interval: [0.05, 0.5, 2.0, f32::INFINITY][d.below(4) as usize],
                 playing: playing != d.one_in(9),
-                reduced: d.one_in(20),
+                reduced: d.one_in(6),
                 reset: step == 0 && frame == 0 || d.one_in(40),
             };
             let moved = panel.pose(cx, &clock);
