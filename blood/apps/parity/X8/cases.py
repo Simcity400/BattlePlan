@@ -14,6 +14,8 @@ width, height, filled, then RGBA: one pixel if filled, else all of them. A pictu
 leaves bytes out at the end of each picture that is handed to the encoder.
 """
 import argparse
+from bisect import bisect_left
+from base64 import b64decode
 import hashlib
 import math
 from pathlib import Path
@@ -25,6 +27,18 @@ import numpy as np
 
 QUALITIES = [60, 75, 90]
 KINDS = {}
+RETURNING = [
+    (75, None, 15, 15, "ADuDCh9/JB5xJkiXJzCDKyNyMC58NhF7OSxtQkqCRk+DR0iGSi6GTDBxTh+LUD+DUThsVRSBWSaEWjeFXSN1XiCNYC2GYRl/gD91gSxwgzuDii+Ei0qljEqXjTyFlj16mUCDmj6EmyJ7nCB9ok2CpTt7pzqSq0mFtC16tyiEuBOBvRR13yeU"),
+    (75, None, 15, 14, "AiBwBBOBBhR/CBZ/Di96FC97Git9ISGSIyCEJC16Ji+OMEaDMR+SNSdsNkmDOB55OiJ9O0qCQUKESEiDSUqDSiOKSyeDVCeFWT+HYzuDZzt8aDJzbRd7cS+GdUuDfCeDfTSHfxh7hxyKjUSFkSV7mh9/nDN9oE6FpTeKpjRvriF8sz+FuyR9zy+T"),
+    (60, None, 15, 14, "A0ikBE2nBilvDk+jFCiFFzCLGzx4Jz1vKE6FKT+HKhKBND55OEeOOiqHQDp6RTB7ShiQUUCEUip7VSF8WEmEXTOEXiyEXxptYUyDYzKEZj6KaDd7bCt7bShzbhN/eCmEehx8kkqCkxZslhyBmyJzn0uDqy96rCiErRaKtiuFtyhyvDCNvy97zRGUziNy"),
+    (75, None, 15, 15, "BB+BBi97CyqFDiuEFBCBFTN6Ihl5KC59Lz+PMjlxNjd5NyKLPzeLQRt/QhB+SzR0TCt7UEqDWyp0XEqCXSKGYS+EYyp6ZT+DZixyaB+Ja0uDbESIdkCCfDl8fi+Efxd9gxx/hTR8jUGFj0iFky2DlBWPlU6DnTqFnxKBpTZ8p0GYqC2EtyR8ui+Hvhx3xzxt"),
+    (60, None, 15, 15, "CDl3FiR8FxCBGSaEHDR8IiZ8JCKFKBqMLSl7MjOEMzd5NjJ8NxKDOxZ/RCJtUTV8VTuFVhF/Whd/XUSDX0WnYkeCYzeGZCSOakydd0CDeUOhejB2fCuOfTh7fhmBgUqFhi+QiEuWiUeIjTyEjhKOlzuEmzNwnD50qzKMrTmGryCGshR5vhSBwC98zhSTzz+Q"),
+    (75, 216, 10, 12, "ATGUBhJ/CCV7FTF8Fk+CHieUIhqBKUiLKxOEMDl7Oz19QTOORx2PTRiTUUueUyJ9VSN3ViCMXiOQZzN4ai16ayeHbCV9bil9"),
+    (75, 216, 10, 12, "AT+EDR9/ESVvEieTEyB5F0eEMBOBNz+LPDt9QD91QSh4QydwRTODSSJ7UkyTVCaFVTGGWDJ0WUiFXB+HZUaiahp3cD16dCJ5"),
+    (75, 216, 10, 12, "AkSjCReIDBGFDy6FEUuIF0qLIziDJCWQKhFsK0KkLTt1MT96MjaSNjN3OT59OyWRQzGMSxSITS57WSOMWyqGYyN6ZBKBbDSF"),
+    (75, 216, 10, 12, "ASV5BCl6CUKFDReLESR6Ej+LEyxsGT6TGjORJhGBKROQKj2DNjuOPi99QUWERyd6SCmGS0uYTiRtUjaRWxKBYD+HZUqecC9ydDaG"),
+    (60, 150, 10, 12, "Bxh6Eyh8GiaCGxB8HDV6HR2OHip5JCSJKUqEKzWMLCF7Ljh4MECXNTd6NxuEPTl2PyKESzxzVUaCXyCSZCSJZhiBZyR8akmjayB2ciGT"),
+]
 
 
 def kind(make):
@@ -236,6 +250,44 @@ def ramps(r, w, h):
     return ((x * int(r.integers(-3, 4)) + y * int(r.integers(-3, 4)) + r.integers(0, int(r.choice([1, 2, 4, 8, 16, 40])), (h, w))) & 255).astype(np.uint8)
 
 
+def squares(r, w, h):
+    """Squares that show or not, by chance or in rows and columns, as blocks that stay between others that change make them."""
+    size, way = int(r.choice([8, 8, int(r.integers(1, 9))])), int(r.integers(0, 6))
+    y, x = np.mgrid[0:h // size + 1, 0:w // size + 1]
+    a, b = r.integers(1, 10, 2)
+    on = [x % a == 0, y % b == 0, (x % a == 0) | (y % b == 0)][way] ^ (r.random(x.shape) < r.choice([0, 0.02, 0.05])) if way < 3 else r.random(x.shape) < r.uniform(0.05, 0.95)
+    return (on * np.uint8(255)).repeat(size, 0).repeat(size, 1)[:h, :w]
+
+
+def pairs(line, across):
+    """A plane of sixteen values, which the packer joins by twos: it sees these bytes, `across` in a row."""
+    line = np.resize(line, -(-len(line) // across) * across).reshape(-1, across)
+    return (240 + np.stack([line & 15, line >> 4], -1)).reshape(len(line), -1).astype(np.uint8)
+
+
+def nearly(r):
+    """A stretch comes back whose nearest copy ends after 255 bytes, one short of what is long enough to stop looking, and a longer one lies
+    further back. The copy between them lacks only the first byte: else the matches behind it would reach to the front."""
+    s, long = r.integers(0, 256, 400), int(r.integers(260, 335))
+    def some(n): return r.integers(0, 256, n)
+    return np.concatenate([some(int(r.integers(5, 60))), s[:long], some(5), s[:255], s[255:256] ^ 2, some(5), s[:1] ^ 4, s[1:long], some(5), s[:long], some(20)])
+
+
+def patchwork(r, many):
+    """Copies of every length from everywhere, with few new bytes between them: many copies are open at once."""
+    line, at, bytes_used, longest = np.zeros(many, np.int64), 0, int(r.choice([5, 20, 256])), int(r.choice([60, 200]))
+    while at < many:
+        if at < 4 or r.random() < 0.25:
+            line[at] = r.integers(0, bytes_used)
+            at += 1
+            continue
+        far = int(r.integers(1, 1 + (at if r.random() < 0.5 else min(at, 60))))
+        long = min(int(r.integers(2, 2 + longest)), many - at)
+        line[at:at + long] = np.resize(line[at - far:at], long)
+        at += long
+    return line
+
+
 ALPHAS = [opaque, even, holes, soft, levels, ramps, steps, steps, repeats]
 
 
@@ -298,7 +350,7 @@ class Out:
         return f"films/{name}.film"
 
     def case(self, name, quality, path, frame_bytes=None, cut=0):
-        self.lines.append(f"{name}\tquality={quality:g}{f',size={frame_bytes}' if frame_bytes is not None else ''}{f',cut={cut}' if cut else ''}\t{path}")
+        self.lines.append(f"{name}\tquality={quality:.9g}{f',size={frame_bytes}' if frame_bytes is not None else ''}{f',cut={cut}' if cut else ''}\t{path}")
 
 
 def any_quality(r): return r.choice(QUALITIES) if r.random() < 0.6 else r.choice([0, 1, 5, 12.5, 25, 33.5, 50, 65, 80, 95, 97, 98, 99, 100])
@@ -607,6 +659,73 @@ def partition(r, out):
     out.case("partition", 100, wide)
     out.case("partition", 97, wide, 2 ** 31 - 1)
     out.case("partition", 100, out.film("partition-below", [rgba(costly(r, 3000, 600))]))
+
+
+@kind
+def steady(r, out):
+    """One macroblock again and again, past the place where the odds are worked out for the first time: the encoder takes over the answer for the
+    macroblock before if nothing around it differs either. In every third row two of them change in a pixel that others see only above their own
+    corner or beyond their own width. The strongest colours leave the same samples whatever the modes and levels were."""
+    both, all_eight = np.array([[0] * 3, [255] * 3], np.uint8), np.array([[a, b, c] for a in (0, 255) for b in (0, 255) for c in (0, 255)], np.uint8)
+    for i in range(100):
+        down, film = int(r.integers(14, 17)), []
+        for _ in range(8):
+            size, among = [(16, None), (1, both), (8, both), (8, all_eight), (8, all_eight)][i % 5]
+            one = stripes(r, 16, 16) if among is None else among[r.integers(0, len(among), (16 // size, 16 // size))].repeat(size, 0).repeat(size, 1)
+            frame = np.tile(one, (down, 7, 1))
+            for y in range(3, down, 3):
+                for x in (1, 5): frame[y * 16 - 1, x * 16 + (15 if r.random() < 0.5 else int(r.integers(0, 4)))] ^= np.uint8(r.integers(2, 100))
+            film.append(rgba(frame))
+        out.case("steady", any_quality(r), out.film(f"steady-{i}", film))
+
+
+@kind
+def table(r, out):
+    """The least quality of each of the 128 quantizers, and the numbers beside it."""
+    def as_number(bits): return struct.unpack("<f", struct.pack("<I", bits))[0]
+    def quantizer(quality):
+        share = quality / 100
+        return min(127, int(127 * (1 - (share * (2 / 3) if share < 0.75 else 2 * share - 1) ** (1 / 3))))
+    colour = waves(r, 68, 52)
+    colour[:20, :32], colour[16:, 40:] = text(r, 32, 20), loud(r, 28, 36)
+    path, hundred = out.film("table", [rgba(colour)]), struct.unpack("<I", struct.pack("<f", 100))[0]
+    for wanted in range(128):
+        least = bisect_left(range(hundred), -wanted, key=lambda bits: -quantizer(as_number(bits)))
+        for bits in range(max(0, least - 1), least + 2): out.case("table", as_number(bits), path)
+
+
+@kind
+def stretches(r, out):
+    """Planes of alpha made of copies: small ones in which copies from anywhere and from the row above come to the same cost, a hundred to a film;
+    copies just short of being long enough; and many open at once."""
+    for i in range(50):
+        w, h = int(r.integers(17, 40)), int(r.integers(17, 40))
+        out.case("stretches", r.choice(QUALITIES), out.film(f"stretches-small-{i}", [rgba(flat(r, w, h), squares(r, w, h)) for _ in range(100)]))
+    for i in range(250):
+        across = int(r.integers(30, 120)) if i < 10 else int(r.integers(8, 108))
+        plane = pairs(nearly(r) if i < 10 else patchwork(r, across * int(r.integers(8, 108))), across)
+        out.case("stretches", r.choice(QUALITIES), out.film(f"stretches-{i}", [rgba(flat(r, *plane.shape[::-1]), plane)]))
+
+
+@kind
+def odds(r, out):
+    """The odds are worked out anew and are the usual ones again, but the library keeps the costs that it made of the others: within a pass, or from
+    one pass of a search to the next. Hardly any picture does that, and in fewer still a choice depends on it. These were found by changing
+    marks on a grey picture as long as the odds came closer to it, then taking away every mark that wasn't needed. A mark is three bytes: the
+    macroblock; 16 times its sort, and a block in it; by how much, 128 being nothing. Sort 1 is lighter or darker as a whole, 2 and 3 have
+    stripes down or across in that one block, 4 is redder."""
+    for i, (quality, wanted, across, down, marks) in enumerate(RETURNING):
+        frame = np.full((down * 16, across * 16, 3), 120, np.uint8)
+        for place, what, by in np.frombuffer(b64decode(marks), np.uint8).reshape(-1, 3).astype(int):
+            sort, block, by = what >> 4, what & 15, by - 128
+            whole = frame[place // across * 16:, place % across * 16:][:16, :16]
+            one = whole[block // 4 * 4:, block % 4 * 4:][:4, :4]
+            if sort == 1: whole[:] = 120 + by
+            elif sort == 4: whole[..., 0] = 120 + by
+            else:
+                one[:] = 120 - by
+                (one[:, 2:] if sort == 2 else one[2:])[:] = 120 + by
+        out.case("odds", quality, out.film(f"odds-{i}", [rgba(frame)]), wanted)
 
 
 @kind
