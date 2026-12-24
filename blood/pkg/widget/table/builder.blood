@@ -168,6 +168,8 @@ pub fn Builder.pane(mut table: Builder, move pane: Pane) -> u64 {
 }
 /// Hours without a recording, as a row of their own. The markers of other kinds are added to `spec.gaps` by hand.
 pub fn Builder.gap(mut table: Builder, move gap: Gap) { if !gap.kind.is_marker() { table.spec.gaps.push(gap) } }
+/// The table is a page of a list with so many more rows.
+pub fn Builder.paged(mut table: Builder, newer: u64, older: u64) { table.spec.paged = Paged.of(newer, older) }
 pub fn Builder.warn(mut table: Builder, warning: str) { if !table.spec.warnings.contains(warning) { table.spec.warnings.push(warning.clone()) } }
 
 pub fn Builder.push(mut table: Builder, move line: Line) {

@@ -180,6 +180,17 @@ priv fn draw_rank(given: LineGiven, rules: RowRules, cx: widget.core.Cx) -> Opti
 }
 /// A row with all of its cells. `nexts`: those of the next hour that bars grow into.
 priv fn draw_row(at: LinePlace, row: u64, nexts: Vec<Option<Cell>>) -> LineDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let out = draw_around(at, row)
+    for i in 0..at.rules.fit.cols.len() { out.cells.push(draw_cell(at, row, i, nexts)) }
+    out
+}
+/// Whether a cell looks different when this is lit instead of that.
+priv fn is_lit_otherwise(at: LinePlace, place: u64, was: Lit, now: Lit) -> bool {
+    let kind = at.model.columns[at.rules.fit.cols[place].column].kind
+    was.is_new_day != now.is_new_day && kind is .Date || (was.is_hot != now.is_hot || was.is_focused != now.is_focused) && (kind is .Action || at.rules.acting == .Some(place))
+}
+/// What of a row is no cell: its rules, buttons and signs, its rank, and the ring of the keyboard.
+priv fn draw_around(at: LinePlace, row: u64) -> LineDrawing needs { draw.text.Measure, value.missing.Met } {
     let cx = at.cx
     let st = at.cx.styles.table
     let model = at.model
@@ -217,11 +228,7 @@ priv fn draw_row(at: LinePlace, row: u64, nexts: Vec<Option<Cell>>) -> LineDrawi
     if given.is_unranked { out.shown.push((.Rank, .Withheld)) }
     if at.rules.fit.rank_width > 0.0 && given.rank > 0 { out.shown.push((.Rank, .Exact)) }
     out.rank = draw_rank(given, at.rules, cx)
-    for i in 0..at.rules.fit.cols.len() {
-        let col = at.rules.fit.cols[i]
-        if given.lit.cell == .Some(col.column) { if col.is_pinned { out.fixed.push((CELL, .Focus(cell_box(at, col)))) } else { out.scrolled.push((CELL, .Focus(cell_box(at, col)))) } }
-        out.cells.push(draw_cell(at, row, i, nexts))
-    }
+    for col in at.rules.fit.cols { if given.lit.cell == .Some(col.column) { if col.is_pinned { out.fixed.push((CELL, .Focus(cell_box(at, col)))) } else { out.scrolled.push((CELL, .Focus(cell_box(at, col)))) } } }
     out
 }
 /// Where a cell lies in its row. A narrow log has the name above the date and the outcome.

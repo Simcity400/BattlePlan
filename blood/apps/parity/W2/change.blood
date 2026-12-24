@@ -40,7 +40,7 @@ priv fn change(mut model: widget.table.Model, which: u64, mut d: Dice) -> str {
                 model.spec.summary = if model.spec.summary is .None { .Some(widget.table.Summary { first: model.hour - 900, last: model.hour, unit: "losses", total: .Known(value.number.Fixed.integer(5000)), parts: [widget.table.SummaryPart { label: "Combat", paint: .Series(3), amount: .Known(value.number.Fixed.integer(1000)) }, widget.table.SummaryPart { label: "Attrition", paint: .Series(4), amount: .Known(value.number.Fixed.integer(700)) }] }) } else { .None }
                 return "summary"
             }
-            15 => { model.spec.paged = if model.spec.paged is .None { .Some(widget.table.Paged { newer: 7, older: 3 }) } else { .None }; return "paged" }
+            15 => { model.spec.paged = if model.spec.paged is .None { widget.table.Paged.of(7, 3) } else { .None }; return "paged" }
             16 => { if model.spec.groups.is_empty() { return "" }; model.spec.groups[0].label = .Known(value.Text.of("Another Group") ?? value.Text.of("x") ?? { return "" }); return "group label" }
             17 => { if model.spec.panes.is_empty() { return "" }; model.spec.panes[0].title = .Known(value.Text.of("Another Pane") ?? { return "" }); return "pane title" }
             18 => { if model.spec.panes.is_empty() { return "" }; model.spec.panes[0].art = if model.spec.panes[0].art is .None { .Some(value.Art.of("flag-chain/1/p5", "GER")) } else { .None }; return "pane art" }

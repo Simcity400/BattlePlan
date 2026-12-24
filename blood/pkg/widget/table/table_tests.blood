@@ -286,7 +286,7 @@ test "a table stays right until a gap in the recording begins" {
         let own = Shown.of(model, 600.0, 300.0)
         let _ = own.draw(kit)
         own.hour = HOUR + 4
-        assert !own.draw(kit)
+        assert !own.draw(kit) && own.table.source().model.hour == HOUR + 4
         own.hour = HOUR + 5
         assert own.draw(kit)
     }
@@ -449,7 +449,7 @@ test "a log stays where it was read, and the way to newer events is a jump where
         let top = own.at(.Row("e50"), false).y
         assert own.table.state.anchor is .Some(_) && own.table.widget.list.scroll.at() == 200.0
         let model = events(63)
-        model.spec.paged = .Some(Paged { newer: 2, older: 0 })
+        model.spec.paged = Paged.of(2, 0)
         own.show(Source { model })
         let _ = own.draw(kit)
         assert own.at(.Row("e50"), false).y == top && own.table.widget.list.scroll.at() > 200.0 && own.table.state.seen is .Some(_)
@@ -457,6 +457,159 @@ test "a log stays where it was read, and the way to newer events is a jump where
         let _ = own.draw(kit)
         let _ = own.click(.Fresh, kit)
         assert own.table.widget.list.scroll.at() == 0.0 && own.table.state.anchor is .None && own.table.widget.list.focus is .None
+    }
+}
+
+test "a table that is no page of a longer list has no others beside it" {
+    let table = Builder.log(HOUR, .None)
+    table.paged(0, 0)
+    assert table.spec.paged is .None
+    table.paged(0, 3)
+    assert table.spec.paged == Paged.of(0, 3) && table.spec.paged is .Some(_)
+}
+test "a table that has nothing to show says what stands in its place" {
+    assert countries([1], HOUR).body() is .None && countries([], HOUR).body() is .Some(.Empty(.Nothing { message: .None }))
+    let model = countries([], HOUR)
+    model.spec.empty = .Some(NoRows { message: "No Losses" })
+    assert model.body() is .Some(.Empty(.Nothing { message: .Some(words) })) && words == "No Losses"
+    model.spec.empty = .Some(NoRows { message: "No Losses", is_unavailable: true })
+    assert model.body() is .Some(.NotApplicable { reason }) && reason == "No Losses"
+    model.spec.gaps = [Gap { first: HOUR, last: HOUR, kind: .Gap, reason: value.Reason.of("why") }]
+    assert model.body() is .None
+    model.spec.refused = .Some(value.missing.Missing.whole("damaged"))
+    assert model.body() is .Some(.Refused(_))
+}
+test "how much tells a name from the others is the same whether all are new or some have come and gone" {
+    let words = ["1st", "2nd", "Infantry", "Division", "Rifle", "(mot.)", "of", "Guards"]
+    let cuts = Cuts {}
+    let held: Vec<(str, u64)> = []
+    let seed: u64 = 7
+    for step in 0..400u64 {
+        seed = (seed * 48271) % 2147483647
+        if held.len() > 12 || step % 3 == 2 && !held.is_empty() {
+            if held.try_remove(seed % held.len()) is .Some(own) { cuts.take(own.1) }
+        } else {
+            let name: Vec<str> = []
+            let rest = seed
+            for _ in 0..1 + seed % 4 { name.push(words[rest % 8].clone()); rest /= 11 }
+            let whole = std.text.join(name, " ")
+            held.push((whole.clone(), cuts.add(whole)))
+        }
+        let names: Vec<str> = [own.0.clone() for own in held]
+        assert [cuts.end(own.1) for own in held] == widget.core.unique_ends(names)
+    }
+}
+/// How much a build asks for after the pointer went from one row to another and back, and how often a line was drawn for it.
+priv fn cost_of_pointing(rows: i64) -> (u64, u64) needs { sys.maths.C, sys.maths.C64 } {
+    let kit = Kit.new()
+    let losses: Vec<i64> = [100_000 - i for i in 0..rows]
+    let own = Shown.of(countries(losses, HOUR), 600.0, 300.0)
+    let _ = own.draw(kit)
+    let (allocs, drawn): (u64, u64) = (0, 0)
+    for step in 0..12u64 {
+        let at = own.at(.Row("c${step % 3}"), false)
+        provide { value.missing.Met.Nowhere } { if own.table.widget.move_to(own.given, at) is .Body { input, .. } { let _ = own.table.obey(input) } }
+        let first = own.serials()
+        let before = std.perf.heap_allocs()
+        let is_built = own.draw(kit)
+        allocs = std.num.max(allocs, std.perf.heap_allocs() - before)
+        assert is_built && own.row_pointed() == "c${step % 3}"
+        if own.serials() != first { drawn += 1 }
+    }
+    (allocs, drawn)
+}
+test "the pointer lays out nothing: a step of it costs the same with any number of rows" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let few = cost_of_pointing(20)
+        let many = cost_of_pointing(2000)
+        assert few.0 < 200 && many.0 < 200 && few.1 == 0 && many.1 == 0
+    }
+}
+test "a bar does not grow towards a row that is not there yet at the next hour" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(done_by(50), 600.0, 300.0)
+        own.show(Source { model: done_by(50), next: .Some(done_by(80)) })
+        let _ = own.draw(kit)
+        assert own.grows()
+        let next = done_by(80)
+        next.rows[0].info.reveal = .Some(HOUR + 5)
+        own.show(Source { model: done_by(50), next: .Some(next) })
+        let _ = own.draw(kit)
+        assert !own.grows()
+    }
+}
+/// Whether a bar of the first row grows into that of the next hour.
+priv fn Shown.grows(own: Shown) -> bool { if own.table.laid is .Some(laid) { laid.placed[0].nexts.any({ cell => cell is .Some(_) }) } else { false } }
+/// Formations beside each other, more than there is room for.
+priv fn compared_four() -> Model {
+    let table = Builder.new(HOUR)
+    let name = table.names("name", "Figure")
+    table.pin(name)
+    let line = Line.new("row")
+    line.put(name, Who.named("Soldiers"))
+    for i in 0..4 {
+        let own = table.figures("s$i", "Formation $i", .Integer)
+        table.columns[own.at].subject = .Some(Subject {})
+        line.amount(own, whole(5))
+    }
+    table.spec.picks = .Some("subjects")
+    table.spec.narrow = .Scroll
+    table.push(line)
+    built(table)
+}
+/// Drops the last subject on that of this column. Answers how far the columns are scrolled then.
+priv fn dropped_on(mut own: Shown, kit: Kit, to: u64) -> f32 needs { sys.maths.C, sys.maths.C64 } {
+    let keys: Option<Vec<str>> = .None
+    if std.mem.replace(mut own.table.laid, .None) is .Some(held) {
+        let laid = held
+        let model = compared_four()
+        let around = widget.family.Around {}
+        let place = laid.heads.find_index({ head => model.columns[head.column].key == "s$to" }) ?? 0
+        let at = laid.heads[place].rect.centre()
+        // To the left of the scrolled columns the first of them is meant.
+        if to == 0 { at = draw.marks.Point { x: laid.panes[0].x + 1.0, y: at.y } }
+        keys = own.table.drop(Hand { model, around, laid, given: .Rest { at, over: .None } }, SubjectDrag { column: "s3", start: at, at, has_moved: true })
+        own.table.laid = .Some(laid)
+    }
+    if keys is .Some(all) { assert all.find_index({ key => key == "s3" }) == .Some(to) } else { assert false }
+    let _ = own.draw(kit)
+    if own.table.laid is .Some(laid) { laid.scroll_x } else { -1.0 }
+}
+test "a subject that is dropped in the first place is brought into sight" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(compared_four(), 320.0, 300.0)
+        let _ = own.draw(kit)
+        let most = if own.table.laid is .Some(laid) { laid.most_x } else { 0.0f32 }
+        assert most > 0.0
+        own.table.widget.scroll_across(most, most)
+        let _ = own.draw(kit)
+        assert dropped_on(mut own, kit, 1) == most && dropped_on(mut own, kit, 0) == 0.0
+    }
+}
+/// The widths of the sorted column and of another one like it, whose heads can be written short.
+priv fn both_widths(kit: Kit, model: Model, width: f32) -> Option<(f32, f32)> needs { draw.text.Plain, value.missing.Met } {
+    let state = TableState {}
+    let around = widget.family.Around {}
+    let placed: Vec<u64> = [0, 1, 2]
+    let basis = Basis { model, around, cx: kit.cx(), sorted: .Some(1), placed }
+    let measures = Measures.new(3)
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+        measures.turn_to(.Some(1), placed)
+        let fit = measures.fit(basis, Asked { choices: state.choices, forms: [], shown: placed, width, chip: 0.0 })
+        if fit.cols.len() == 3 { .Some((fit.cols[1].width, fit.cols[2].width)) } else { .None }
+    }
+}
+test "the head of the sorted column is the last to be written short" {
+    provide { sys.maths.C, sys.maths.C64, Halves, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let model = countries([5, 4, 3], HOUR)
+        for column in 1..3u64 { model.columns[column].label = "Losses of the Whole War"; model.columns[column].short = .Some("Lost") }
+        let is_later = false
+        // The sorted one has an arrow beside its head.
+        for width in 150..900i32 { if both_widths(kit, model, width.to_f32()) is .Some(both) { if both.0 > both.1 + kit.styles.table.sort_arrow_width + 30.0 { is_later = true } } }
+        assert is_later
     }
 }
 
