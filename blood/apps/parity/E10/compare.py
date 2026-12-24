@@ -36,6 +36,7 @@ SAME = {}
 TAG = re.compile(rb"[a-z ]*?(?= [-!x0-9]|$)")
 CELL = re.compile(rb"![^!]*?(?= -?\d| x|$)|\S+")
 CELLS = 160
+MOST_MEMORY = 5 << 30
 
 
 def lay(checkout):
@@ -143,13 +144,19 @@ def cells_of(path):
     return {"count": count, "kinds": kinds}
 
 
+def hold():
+    """On the shared machine no program may take more. Rust makes room for as many elements as a damaged list says it has."""
+    import resource
+    resource.setrlimit(resource.RLIMIT_DATA, (MOST_MEMORY, MOST_MEMORY))
+
+
 def compare(out, part, inputs, rust, blood):
     out.mkdir(parents=True, exist_ok=True)
     grafts = [(out / "grafts").as_posix()] if part == "made" else []
     for side, program in (("rust", rust), ("blood", blood)):
         to = out / f"{part}.{side}"
         to.unlink(missing_ok=True)
-        said = subprocess.run([*(["wine"] if os.name != "nt" and program.suffix == ".exe" else []), str(program), part, *inputs, *grafts, to.as_posix()], stderr=subprocess.PIPE, timeout=3400)
+        said = subprocess.run([*(["wine"] if os.name != "nt" and program.suffix == ".exe" else []), str(program), part, *inputs, *grafts, to.as_posix()], stderr=subprocess.PIPE, timeout=3400, preexec_fn=None if os.name == "nt" else hold)
         (out / f"holes.{part}.{side}").write_bytes(said.stderr)
         if side == "blood" or said.returncode:
             print(f"{side} {part}: exit {said.returncode}")

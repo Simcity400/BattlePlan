@@ -91,7 +91,7 @@ impl<M: Memory> Memory for Damaged<'_, M> {
                 5 => (0xffff_ffff, 0),
                 6 => (u64::MAX, 1 << ((h >> 40) % 4 * 8)),
                 7 => (!0xffff_ffff, 0xffff_ffff),
-                _ => (0x003f_ffff_0000_0000, 0x0040_0000_7fff_ffff),
+                _ => (0x000f_ffff_0000_0000, 0x0010_0000_7fff_ffff),
             };
             changes.push((word, keep, set));
         }

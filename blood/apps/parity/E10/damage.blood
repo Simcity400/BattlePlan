@@ -42,8 +42,8 @@ priv fn change_of(h: u64) -> Option<(u64, u64)> {
         5 => .Some((0xffff_ffff, 0))
         6 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 4 * 8)))
         7 => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
-        // The header of a list that has millions of elements now.
-        _ => .Some((0x003f_ffff_0000_0000, 0x0040_0000_7fff_ffff))
+        // The header of a list that has more than a million elements now.
+        _ => .Some((0x000f_ffff_0000_0000, 0x0010_0000_7fff_ffff))
     }
 }
 

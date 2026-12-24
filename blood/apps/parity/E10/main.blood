@@ -130,10 +130,10 @@ fn push_hour(state: u64, hour: i32, found: Found, seed: u64, is_last: bool, mut 
 }
 
 /// How much memory the readers of a part ask for beyond what their lines take. In a damaged game some lists say that they
-/// have millions of elements, and whoever believes that asks for more than `FAR_TOO_MUCH` at once: the smallest elements have
+/// have over a million elements, and whoever believes that asks for more than `FAR_TOO_MUCH` at once: the smallest elements have
 /// four bytes. Such a reader would do the same inside the game.
 struct Hunger { before: u64, length: u64, sound: [u64; 5], damaged: [u64; 5], worst: [u64; 5] }
-priv const FAR_TOO_MUCH: u64 = 8 << 20
+priv const FAR_TOO_MUCH: u64 = 4 << 20
 priv const LINE_ROOM: u64 = 16
 fn Hunger.new() -> Hunger { Hunger { before: 0, length: 0, sound: [0; 5], damaged: [0; 5], worst: [0; 5] } }
 fn Hunger.begin(mut hunger: Hunger, out: str) {
