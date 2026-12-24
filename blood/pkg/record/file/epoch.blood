@@ -57,7 +57,7 @@ priv fn Sections.go_on<W: Watcher>(sections: Sections, move plane: Plane, entry:
 }
 
 /// The cells of the epoch at `hour`, as `Sections.cells_in` gives them. `later` has the sections of the parts behind the first one. The columns
-/// of one section should follow one another: it is unpacked once, and what the columns of a bundle share is read once for one hour.
+/// of one section should follow one another: it is unpacked once, and what the columns of a bundle share is read once.
 pub fn Walker.cells(mut walker: Walker, on: Container, place: EpochPlace, later: Sections, hour: i32, wanted: Chunks) -> Plane needs { Reading } fails { Refused } {
     check_parts(place.entry, place.parts)?
     if walker.opened.open(on, place.parts[0].section.extent, mut walker.unpacker)? { walker.shared = .None }
@@ -109,10 +109,9 @@ fn Plane.replay_part<W: Watcher>(mut plane: Plane, raw: [u8], entry: EpochEntry,
     plane.replay(c.ahead(c.remaining())?, entry.coding, Replay { after, through, changes, upto: hour, wanted }, mut watcher)?
 }
 
-/// The events of a bundle up to one hour, which all of its columns share.
+/// The events of a bundle, which all of its columns share.
 struct SharedEvents {
     priv section: Option<Extent>
-    priv upto: i32
     priv wanted: Chunks
     /// As many of the wanted chunks as were read so far.
     priv chunks: Vec<EventChunk>
@@ -130,7 +129,7 @@ priv struct EventChunk {
     planes: u64
 }
 
-fn SharedEvents.nothing() -> SharedEvents { SharedEvents { section: .None, upto: 0, wanted: EVERY_CHUNK, chunks: [] } }
+fn SharedEvents.nothing() -> SharedEvents { SharedEvents { section: .None, wanted: EVERY_CHUNK, chunks: [] } }
 
 /// Decodes one column of a bundle, whose changes share their rows and hours with the other columns.
 priv fn open_bundled<W: Watcher>(raw: [u8], slot: u16, entry: EpochEntry, part: EpochPart, hour: i32, wanted_rows: Chunks, mut events: SharedEvents, mut watcher: W) -> Plane fails { Refused } {
@@ -151,7 +150,7 @@ priv fn open_bundled<W: Watcher>(raw: [u8], slot: u16, entry: EpochEntry, part: 
     }
     for held in head.columns { c.skip(held.snapshot_bytes)? }
     let replay = Replay { after: head.first, through: head.through, changes: 0, upto: hour, wanted: wanted_rows }
-    if events.section != .Some(part.section.extent) || events.upto != hour || events.wanted != wanted_rows { events = SharedEvents { section: .Some(part.section.extent), upto: hour, wanted: wanted_rows, chunks: [] } }
+    if events.section != .Some(part.section.extent) || events.wanted != wanted_rows { events = SharedEvents { section: .Some(part.section.extent), wanted: wanted_rows, chunks: [] } }
     let (found, at): (u64, u64) = (0, 0)
     for chunk in 0..heads.len() {
         let body = c.within(heads[chunk].bytes)?

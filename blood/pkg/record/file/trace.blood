@@ -137,7 +137,7 @@ pub linear struct Walker {
     /// The section of the last epoch's first part, and what its columns share when it is a bundle.
     opened: Opened
     shared: Option<SharedChanges>
-    /// The same up to one hour, for `cells`.
+    /// The same for `cells`.
     events: SharedEvents
     /// The one of a later part.
     priv later: Opened
