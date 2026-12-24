@@ -1,0 +1,43 @@
+/// What the simulator's page can offer out of the game's files: the catalogue of ships, planes, research, doctrines and spirits, the
+/// ready-made enemies, and the navy with which each country starts.
+///
+/// This file: opening it, and the starting navies.
+namespace simulator.lab
+
+/// The language of all names and texts here, whatever the game is set to.
+pub const LANGUAGE: str = "english"
+
+/// All that was read for a set of mods. Nothing in it changes any more, and it borrows nothing from the mounts it was read from.
+pub struct Lab {
+    /// Ships, admirals and bonuses: what battles, searches and recorded fleets are made with.
+    pub own: simulator.loadout.Content
+    /// The game's texts in `LANGUAGE`, for whoever writes more of them, such as the hovers of the battle window.
+    pub texts: content.texts.localisation.Localisation
+    /// False when the files of the starts are not installed.
+    priv installed: bool
+    /// The days on which a game can begin, one a year, the earliest first.
+    priv starts: Vec<Beginning>
+}
+/// Every country with a history, by its tag in capitals: its navy, or why that can't be told.
+priv struct Beginning { year: i32, navies: std.BTreeMap<str, Result<naval.setup.Navy, content.Failure>> }
+
+/// Reads everything that the page offers. `starts` are the files that starting navies come from: `layers` once more without a recording,
+/// and with one those of the installed game with the same mods. Without them the catalogue has no years and no ready-made enemies.
+/// `rules` are those of the program whose words both mounts have.
+///
+/// The longest job of the simulator, and the user waits for it: all of `Content.read`, the texts, and the history of every country at
+/// every start. Files are read side by side. `layers.stopped_by(stop)` ends it with the cause `.Stopped`.
+///
+///     let (lab, catalogue) = Lab.open(mount.layers(), .Some(mount.layers()), rules)?
+pub fn Lab.open(layers: content.layers.Layers, starts: Option<content.layers.Layers>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> (Lab, naval.setup.Catalogue) needs { content.Reading, lua.Native } fails { content.Failure } { sys.missing() }
+
+/// The navy of a country at the start in this year, all its task forces on one side. `tag` in capitals. A country without ships has a side
+/// without any. Fails with a sentence for the user when the starts are not installed, no game begins in that year, or the country has no
+/// history there.
+///
+/// It was made when the lab was opened: a look into a map, under a microsecond. Whoever keeps it copies it, some microseconds to tens of
+/// them for a large navy (estimated), at a click.
+///
+///     let navy = lab.navy("GER", 1936)?
+///     let side = navy.side.clone()
+pub fn Lab.navy(lab: Lab, tag: str, year: i32) -> view naval.setup.Navy from { lab } fails { content.Failure } { sys.missing() }

@@ -1,0 +1,28 @@
+/// Setups between a recording, the files and a search: they need the content alone, not the lab.
+namespace simulator.lab
+
+/// Makes a battle out of a recording ready to be fought: works out what the recording says and the files don't, for every country of both
+/// sides. How far its designs are from the files (`Design.apart`), what helps its wings and which parts of its ships are broken go into
+/// the setup; the recorded numbers they came from are used up. `recorded` holds for each side, by the tag of the country, the sum of each
+/// bonus as the battle had it. What the country's research, doctrines and spirits don't explain of it becomes its own bonuses
+/// (`naval.setup.OWN_BONUSES`); a country that is not in it keeps those it has.
+///
+/// It cannot fail: what can't be worked out counts as nothing. A few milliseconds for a battle of whole navies, more with many broken
+/// parts (estimated). In the job that reads the battle, never in a frame.
+///
+///     settle(lab.own, mut fought.setup, fought.bonuses)
+pub fn settle(own: simulator.loadout.Content, mut setup: naval.setup.Setup, recorded: [std.BTreeMap<str, std.BTreeMap<str, i64>>; 2]) { sys.missing() }
+/// The same for one side, such as fleets that are in no battle; then `recorded` is empty.
+///
+///     settle_side(lab.own, mut side, std.BTreeMap.new())
+pub fn settle_side(own: simulator.loadout.Content, mut side: naval.setup.Side, recorded: std.BTreeMap<str, std.BTreeMap<str, i64>>) { sys.missing() }
+
+/// What a search may spend when nobody says otherwise: as much production as the ships of this side cost, changes of the player included,
+/// and the year, rewards and admirals it has. `side` is 0 or 1, more counts as 1. Fails where a battle of this setup can't be made.
+///
+/// It makes that battle: about a millisecond (estimated), once before a search. The page has the cost in its report already and asks
+/// `naval.setup.Limits.usual`.
+///
+///     let most = limits(lab.own, setup, 0)?
+///     most.year = 1940
+pub fn limits(own: simulator.loadout.Content, setup: naval.setup.Setup, side: u8) -> naval.setup.Limits fails { content.Failure } { sys.missing() }
