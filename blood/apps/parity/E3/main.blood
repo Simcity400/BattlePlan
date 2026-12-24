@@ -106,6 +106,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
     let kept = Kept.new()
     let out = ""
     let done: u64 = 0
+    let no_roots = Roots.none()
     provide { engine.trace.Replayed(move trace) } {
         while done < captures {
             let next = engine.trace.Replay.next() catch {
@@ -119,7 +120,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             if step.kind != .GateClosed || step.what != 1 { continue }
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
             let own = ""
-            provide { Damaged(0, rate, holes[done]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+            provide { Damaged(0, rate, holes[done], no_roots), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                 push_hour(base, state, mut kept, mut own)
             }
             out.push("hour ${step.hour}\n")
@@ -129,9 +130,12 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             // Goes to no other place after this, so that a read outside the trace is only refused.
             let undamaged = try engine.trace.Replay.next()
             if undamaged is .Err(halt) { std.sys.Stdio.eprintln(halt.text()) }
+            let roots = Roots.of(base, state)
             for seed in 1..=seeds {
                 let own = ""
-                provide { Damaged(seed, rate, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                // As for every capture: what it holds is of a memory that is gone.
+                kept.memo.clear()
+                provide { Damaged(seed, rate, holes[done - 1], roots), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                     push_hour(base, state, mut kept, mut own)
                 }
                 out.push("seed $seed\n")
@@ -155,7 +159,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
                 let kept = Kept.new()
                 let own = ""
                 provide { Changed(made.shared, made.cases[at][step]) } {
-                    provide { Damaged(seed, rate, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    provide { Damaged(seed, rate, holes[done - 1], roots), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                         if at + 1 == CASES.len() { push_hour(base, state, mut kept, mut own) } else { push_changed_hour(base, state, mut kept, mut own) }
                     }
                 }
