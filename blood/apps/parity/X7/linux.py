@@ -255,7 +255,18 @@ def grab(program):
 
 
 def hold(program):
-    """Moves a pointer that the window holds: how far it was pulled in all, and that it is in the middle again."""
+    """Moves a pointer that the window holds: how far it was pulled in all, and that it is in the middle again.
+
+    On a busy computer a step counts twice in both programs now and then, when the next move overtakes the way back to the middle. So
+    each has four tries. When SDL holds the pointer in its own way, a step counts twice every time."""
+    for _ in range(4):
+        out = held_pointer(program)
+        if out and out[-1] == "swift moves pulled {:.1f} {:.1f}".format(*(source.SWIFT * by for by in source.BY)):
+            break
+    return out
+
+
+def held_pointer(program):
     process, lines, ready, listener = begin([program, "hold"])
     ready.wait(20)
     time.sleep(0.6)

@@ -1,10 +1,11 @@
 how = """
 Windows on a screen, not answers in files, so `blood.py compare` cannot ask for them. blood/apps/parity/X7 holds both sides:
 x7 (main.blood) and window-oracle (oracle/), which opens windows as crates/app-runtime/src/window.rs does and takes the app's own
-tray.rs and overlay_window.rs. Copy oracle/ to crates/window-oracle in a checkout of the reference commit and build it there.
+tray.rs, overlay_window.rs and, cut out by build.rs, the proxy settings of app-update's windows/mod.rs. Copy oracle/ to
+crates/window-oracle in a checkout of the reference commit and build it there.
 
   python compare.py x7.exe window-oracle.exe WORK [CASE ..]       Windows; nothing appears and nothing of the user's is touched
-  python3 linux.py x7 window-oracle WORK [CASE ..]                Linux: Xvfb with openbox, weston, sway
+  python3 linux.py x7 window-oracle WORK [CASE ..]                Linux: Xvfb with openbox, weston, sway, the cursors of Adwaita
 
 A held pointer on Windows (`hold`) is never asked of the Rust program: Windows has one pointer for all desktops, so it would hold
 that of whoever sits at the computer. There, and where the Rust test program has no window (Wayland) or no such step (`methods`),
@@ -37,9 +38,24 @@ kind = "vectors"
 what = "948 settings of the environment: which proxy counts, with name, word and port, and which hosts go past it"
 
 [[case]]
+name = "system"
+kind = "vectors"
+what = "Windows: 134 settings of ProxyEnable, ProxyServer and ProxyOverride in a registry file of the test's own, read by both"
+
+[[case]]
 name = "keys"
 kind = "vectors"
-what = "every event of a script of keys, locks, pointer, buttons, wheel and clipboard commands; on Linux dead keys and Alt too"
+what = "every event of a script of keys, locks, pointer, buttons, wheel and clipboard commands; Alt; on Linux dead keys; on Windows the right Alt key, keys that went down without a message (as when a touchpad pinches), and the keyboard that goes and comes"
+
+[[case]]
+name = "theme"
+kind = "vectors"
+what = "Windows: whether the system is dark, as it is set on this computer"
+
+[[case]]
+name = "cursors"
+kind = "vectors"
+what = "Linux: the name of the picture for each of 14 looks of the pointer on X11, and the number asked of the compositor on Wayland"
 
 [[case]]
 name = "shapes"
