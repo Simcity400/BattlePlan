@@ -1,0 +1,165 @@
+/// The list of all datasets and findings. A new dataset is a new case here, and the compiler asks for everything that has to
+/// be said about it: what it shows, what it reads, what it needs found, and what a line takes along for it from run to run.
+namespace facts.all
+
+/// A dataset with the choices it is asked with.
+@derive(Copy, Eq, Hash)
+pub enum Dataset {
+    /// `production.lines`
+    ProductionLines
+    /// `land.equipment-losses-months`
+    EquipmentLossesMonths { ledger: facts.land.Ledger, stack: facts.land.Stack }
+}
+
+/// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
+@derive(Copy, Eq)
+pub enum CellKind { Figure, Text, Art }
+pub struct Column { pub key: str, pub label: str, pub kind: CellKind, pub unit: str = "", pub decimals: u8 = 0 }
+pub struct Descriptor { pub name: str, pub version: u32, pub choices: str, pub columns: Vec<Column> }
+
+pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
+    match dataset {
+        .ProductionLines => Descriptor { name: "production.lines", version: 13, choices: "", columns: [
+            Column { key: "name", label: "Name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
+            Column { key: "factory", label: "Factories", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
+            Column { key: "category-art", label: "category-art", kind: .Art }, Column { key: "category-key", label: "category-key", kind: .Text }
+            Column { key: "active", label: "Factories", kind: .Figure }, Column { key: "max", label: "Max Factories", kind: .Figure }
+            Column { key: "requested", label: "Requested", kind: .Figure }, Column { key: "efficiency", label: "Efficiency", kind: .Figure, unit: "%" }
+            Column { key: "output", label: "Output Per Week At Line Speed", kind: .Figure, unit: "Units", decimals: 5 }
+            Column { key: "produced", label: "Produced", kind: .Figure, unit: "Units" }, Column { key: "priority", label: "Priority", kind: .Figure }
+            Column { key: "cost", label: "IC Per Unit", kind: .Figure, unit: "IC", decimals: 5 }
+            Column { key: "mio", label: "MIO", kind: .Text }, Column { key: "mio-art", label: "MIO Icon", kind: .Art }
+        ] }
+        .EquipmentLossesMonths { ledger, stack } => {
+            let of = match ledger { .Combat => "combat", .Attrition => "attrition", .Recovered => "recovered", .Enemy => "enemy" }
+            Descriptor { name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", columns: [
+                Column { key: "slot", label: "Slot", kind: .Figure }, Column { key: "month", label: "Month", kind: .Figure }
+                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "Name", kind: .Text }
+                Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
+            ] }
+        }
+    }
+}
+
+/// The columns that the figures of a dataset rest on, those that its names need, and those that spell its keys.
+pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .ProductionLines => facts.production.lines_reads()
+        .EquipmentLossesMonths { .. } => facts.land.losses_reads()
+    }
+}
+pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .ProductionLines => facts.production.lines_name_reads()
+        .EquipmentLossesMonths { .. } => []
+    }
+}
+pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .ProductionLines => [field for field in facts.kit.HOLDING_READS]
+        .EquipmentLossesMonths { .. } => []
+    }
+}
+
+/// The findings that a dataset cannot do without.
+pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
+    match dataset {
+        .ProductionLines => []
+        .EquipmentLossesMonths { .. } => [.EquipmentLosses]
+    }
+}
+
+/// What a line takes along from one run into the next, because a run counts from nothing. Which way is a dataset's stands in
+/// `ways.blood`; what the Rust app calls it is said here.
+@derive(Copy, Eq)
+pub enum Carry {
+    /// Nothing: the hour tells everything, alone or with what was found in its run. `Seed::Hour` and `HourBefore`, forms of
+    /// `Carry::Local`, and what is `walked` from the start of a run.
+    Nothing
+    /// What the runs before had counted, as it was in the hour that this run took over. It passes only into a run that says it
+    /// goes on from the one before. A run that does not say so begins a count of its own, and later runs go on from that one.
+    /// `Seed::RunCarried`, made by `run_carry.rs`.
+    Counted
+    /// The same, but where one run did not say so, the count is lost for all later runs too: each tells only what is its own.
+    /// `Seed::BranchStart` with a form of `Carry::None`, handed over by `carry.rs`. `takes_load_hour`: what the fold answers to
+    /// `takes_up_load_hour`. If not, an hour that the run read again counts as this run read it, and not as its parent did.
+    Carried { takes_load_hour: bool }
+    /// What was shown when the line left the run before. It passes into every run, and only hours that nobody read lie between.
+    /// The three datasets of `monthly.rs`, forms of `Carry::Union` whatever their seed is, and what is `walked` from the start
+    /// of a branch.
+    Shown
+    /// The rows of a log, each of which lies in the run that wrote it. Nothing is handed over: a page goes through every run of
+    /// the line, whether it says that it goes on or not. Forms of `Carry::Concatenate`, and the details of land battles.
+    Listed
+}
+/// Stops for a dataset whose name the Rust app does not have.
+pub fn Dataset.carry(dataset: Dataset) -> Carry {
+    let way = way_of(dataset.descriptor().name)
+    assert way is .Some(_)
+    way ?? .Nothing
+}
+
+/// What a table shows in an hour that cannot be told, because the tables it rests on are not there or not whole. Which one is a
+/// dataset's stands in `ways.blood`. A page of the app shows a reason alone wherever there is one; `data read` gives the rows beside it.
+@derive(Copy, Eq)
+pub enum Untold {
+    /// The reason and no rows.
+    Reason
+    /// The rows as they were shown last, and the reason beside them.
+    RowsAndReason
+    /// The rows as they were shown last, and nothing said. Names that were known once stay known.
+    Rows
+    /// Rows whose cells say what is missing, and nothing said for the whole.
+    Cells
+}
+/// Nothing for series, histories and logs. Stops for a dataset whose name the Rust app does not have.
+pub fn Dataset.untold(dataset: Dataset) -> Option<Untold> {
+    let name = dataset.descriptor().name
+    assert way_of(name) is .Some(_)
+    untold_of(name)
+}
+
+/// What a line has gathered when it comes to a run. `lost`: the runs before could not hand over what they had, so the run tells
+/// only what is its own, and a later run that goes on from it has no more.
+pub struct Entry { pub brought: Brought, pub lost: bool }
+/// The cases are boxed because a `match` copies what a case holds.
+pub enum Brought {
+    /// The dataset takes nothing along.
+    Nothing
+    Lines(Box<facts.production.LineTotals>)
+    Losses(Box<facts.land.LossEntry>)
+}
+
+/// What a line has in a run that nothing is taken into, which is told from hour `from` on.
+pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
+    let brought: Brought = match dataset {
+        .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
+        .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
+    }
+    Entry { brought: move brought, lost }
+}
+/// The tables that hold what a run counts, for a dataset that takes its count along. Not all that it needs to be shown: which
+/// country a line belongs to is asked at each hour anew. When one of them is not whole in the hour that is taken over, the last
+/// hour before it has to do in which they all are.
+pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
+    match dataset {
+        .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
+        .EquipmentLossesMonths { .. } => []
+    }
+}
+/// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
+/// run of the tables. The tables hold the columns of `reads`.
+pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
+    match dataset {
+        .ProductionLines => {
+            let .Lines(totals) = before else { return .None }
+            .Some(.Lines(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .EquipmentLossesMonths { ledger, stack } => {
+            let .Losses(entry) = before else { return .None }
+            let .Some(own) = losses_of(found, over.at.run) else { return .None }
+            let totals = facts.land.losses_handed_on(tables, over.at, own, entry.view(), ledger, stack)
+            .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
+        }
+    }
+}
