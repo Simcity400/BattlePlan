@@ -17,7 +17,7 @@ test "small films are the app's" {
 test "a crew writes the bytes of one thread" {
     let pixels: Vec<u8> = Vec.from_fn(48 * 40 * 4) { i => if i % 4 == 3 { 255 } else { (i * i / 97 + i * 3).to_u8() } }
     let film = Small { width: 48, height: 40, quality: 75.0f32, frame_bytes: .None, frames: 7, pixels: move pixels }
-    provide { std.tasks.Tasks.Deterministic, sys.maths.C64 } {
+    provide { std.tasks.PoolTasks, sys.maths.C64 } {
         let alone = film.write(Writer.new(48, 40, 75.0f32, .None)?)?
         for threads in 1..5u64 {
             let made = with_crew(film, threads)

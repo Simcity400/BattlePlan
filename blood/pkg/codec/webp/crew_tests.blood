@@ -41,7 +41,7 @@ priv fn Ending.run(way: Ending, crew: Crew) -> str needs { sys.maths.C64 } {
 priv fn raise(flag: std.sync.Atomic<bool>) { flag.store(true, .Relaxed) }
 
 test "helpers go when the writer refuses, closes, finishes or is stopped" {
-    provide { std.tasks.Tasks.Deterministic, sys.maths.C64 } {
+    provide { std.tasks.PoolTasks, sys.maths.C64 } {
         for (way, wanted) in [(Ending.Refused, "InvalidEncodingConfig"), (.Closed, "closed"), (.Finished, "NoFramesAdded"), (.Stopped, "Stopped")] {
             let stop = std.sync.Atomic.new(false)
             assert with_helpers(stop, way) == wanted
