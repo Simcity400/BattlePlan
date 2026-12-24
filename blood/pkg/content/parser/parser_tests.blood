@@ -1,0 +1,36 @@
+/// Small rules of the game's own reader, which hold without the Rust app to compare with.
+namespace content.parser
+
+test "numbers are taken as C takes them" {
+    assert scan_i32("-1.5").stored() == .Some(-1)
+    assert scan_i32("0x44ffffff").stored() == .Some(1157627903)
+    assert scan_u32("-1").stored() == .Some(4294967295)
+    assert script_fixed5("-1.5") == .Some(-150000)
+    assert scan_f32("yes") is .None
+    assert (try authored_fixed5("0x00000000")) is .Err(_)
+}
+
+test "a document keeps the order, repeated keys and blocks" {
+    let document = parse("a=yes a={ 1 2 } # not this\nb=\"x y\"")?
+    assert document.items.len() == 3
+    assert document.get_all("a").len() == 2
+    assert read_bool_field(document.items, "a", false)
+    assert document.items[2].quoted()
+    assert (try content.fields.scalar_list(document.items[1].value, "it"))? == [1u32, 2]
+    let (_, closed) = parse_unclosed("a={ 1")?
+    assert closed
+}
+
+test "an hour of a save counts from its date" { assert SavedDate.parse("1936.1.1.13")?.engine_hour()? - SavedDate.parse("1936.1.1.1")?.engine_hour()? == 12 }
+
+test "a file that could not be read hides what came before it" {
+    let coverage = Coverage.default()
+    coverage.add("early")
+    coverage.next_file()
+    coverage.gap("b.txt", "line 3")
+    coverage.next_file()
+    coverage.add("late")
+    assert coverage.unknown("early") is .Some(_)
+    assert coverage.unknown("late") is .None
+    assert coverage.before_first("early") is .None
+}

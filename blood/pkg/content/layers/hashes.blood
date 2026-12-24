@@ -31,10 +31,16 @@ pub struct HashStats {
 @derive(Copy)
 priv struct Known { stamp: FileStamp, one_name: bool, digest: [u8; 32] }
 
-/// Digests that could not be saved because another program was saving just then. A program keeps one of these and hands
-/// it to every mount, and the next one saves them.
-pub struct Unsaved { priv path: str, priv rows: Map<str, Known> }
-pub fn Unsaved.new() -> Unsaved { Unsaved { path: "", rows: Map.new() } }
+/// What a program remembers from one mount to the next: the digests that could not be saved because another program was saving
+/// just then, and the files whose stamps it does not believe. It keeps one of these and hands it to every mount.
+pub struct Memory { priv path: str, priv rows: Map<str, Known>, priv doubted: Set<str> }
+pub fn Memory.new() -> Memory { Memory { path: "", rows: Map.new(), doubted: Set.new() } }
+/// Takes over which files were read otherwise than their stamps said. Call it before the mount is closed and made anew: while
+/// another program holds a file open for writing, Windows may show the old stamp for new bytes.
+pub fn Memory.learn(mut memory: Memory, mount: Mount) {
+    let doubted: Vec<str> = mount.standing.held.with { mut held => held.doubted.clone() }
+    for path in doubted { let _ = memory.doubted.insert(book_name(path)) }
+}
 
 priv struct HashBook {
     /// Empty for a book that is not kept.
@@ -42,6 +48,7 @@ priv struct HashBook {
     held: Map<str, Known>
     /// From an earlier mount that could not save them.
     waiting: Map<str, Known>
+    doubted: Set<str>
     fresh: Map<str, Known>
     changed: bool
     stats: HashStats
@@ -107,18 +114,22 @@ priv fn read_book(path: str) -> Option<Map<str, Known>> needs { std.sys.Fs } {
 }
 
 /// Opens the book in the app's cache folder; without a folder nothing is kept.
-priv fn open_book(cache_dir: str, mut unsaved: Unsaved) -> HashBook needs { std.sys.Fs } {
-    let book = HashBook { path: "", held: Map.new(), waiting: Map.new(), fresh: Map.new(), changed: false, stats: HashStats {} }
+priv fn open_book(cache_dir: str, mut memory: Memory) -> HashBook needs { std.sys.Fs } {
+    let book = HashBook { path: "", held: Map.new(), waiting: Map.new(), doubted: memory.doubted.clone(), fresh: Map.new(), changed: false, stats: HashStats {} }
     if cache_dir == "" { return book }
     let _ = try std.sys.Fs.make_dir_all(cache_dir)
     book.path = joined(cache_dir, BOOK)
-    if unsaved.path == book.path { book.waiting = std.mem.replace(mut unsaved.rows, Map.new()) }
+    if memory.path == book.path { book.waiting = std.mem.replace(mut memory.rows, Map.new()) }
     if read_book(book.path) is .Some(rows) { book.held = rows } else { book.changed = true }
     book.changed = book.changed || book.waiting.len() > 0
     book
 }
 /// The digest that a file with this stamp is known to have, and whether the book that is there says so.
 priv fn book_known(book: HashBook, key: str, stamp: FileStamp) -> Option<([u8; 32], bool)> {
+    if book.doubted.len() > 0 {
+        let parts = key.split("\0")
+        if book.doubted.contains(if parts.len() > 1 { parts[1] } else { key }) { return .None }
+    }
     let own = if book.fresh.contains(key) { book.fresh.get_cloned(key) } else { book.held.get_cloned(key) }
     if own is .Some(known) && known.stamp == stamp { return .Some((known.digest, true)) }
     if book.waiting.get_cloned(key) is .Some(known) && known.stamp == stamp { return .Some((known.digest, false)) }
@@ -158,8 +169,8 @@ priv fn book_file(mut book: HashBook, path: str) -> [u8; 32] needs { std.sys.Fs 
 
 /// Saves what is new. On the drives of the game and of the player's folder a file whose folder is gone leaves the
 /// book; on any other drive it stays, because that drive may only be unplugged.
-priv fn close_book(move book: HashBook, game_dir: str, user_dir: str, mut unsaved: Unsaved) -> HashStats needs { std.sys.Fs } {
-    let HashBook { path, held, waiting, fresh, changed, stats } = move book
+priv fn close_book(move book: HashBook, game_dir: str, user_dir: str, mut memory: Memory) -> HashStats needs { content.Files } {
+    let HashBook { path, held, waiting, fresh, changed, stats, .. } = move book
     if path == "" || !changed { return stats }
     let turn = std.sys.Fs.open(joined(folder_of(path), BOOK_LOCK), .ReadWriteCreate) catch { std.sys.IoError { kind, .. } => {
         stats.unsaved = .Some("$path: ${kind.message()}")
@@ -168,9 +179,9 @@ priv fn close_book(move book: HashBook, game_dir: str, user_dir: str, mut unsave
     try { std.sys.Fs.lock(turn, .ExclusiveNonBlocking)? } catch { std.sys.IoError { kind, .. } => {
         std.sys.Fs.close_quiet(move turn)
         if kind is .WouldBlock {
-            unsaved.path = path
-            unsaved.rows = waiting
-            for (key, known) in rows_of(fresh) { unsaved.rows.insert(key.clone(), known) }
+            memory.path = path
+            memory.rows = waiting
+            for (key, known) in rows_of(fresh) { memory.rows.insert(key.clone(), known) }
         } else {
             stats.unsaved = .Some("$path: ${kind.message()}")
         }

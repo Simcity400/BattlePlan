@@ -90,15 +90,15 @@ pub fn visual_revision(options: ResolveOptions, selected: [content.layers.visual
         match source {
             .Archive(path) => push_field(mut hash, stamp(path))
             .Folder(root) => {
-                let files: Vec<Found> = []
+                let found = Walked { files: [], folders: [] }
                 let failed: str = ""
                 for wanted in ["gfx", "interface", "localisation", "map", "common"] {
-                    for name in matching(root, wanted, .Dir) ?? [] {
-                        let told = try walk(joined(root, name), name, true, mut files)
+                    for name in matching(root, wanted, true) ?? [] {
+                        let told = try walk(joined(root, name), name, true, mut found)
                         if told is .Err(failure) { failed = failure.why.clone() }
                     }
                 }
-                for file in files {
+                for file in found.files {
                     let lower = content.parser.lower(file.below)
                     if !overlay_sees(true, lower) && lower.view_of() != std.bytes.of_str("map/provinces.bmp").view_of() { continue }
                     push_field(mut hash, file.below)
@@ -117,7 +117,7 @@ pub fn visual_revision(options: ResolveOptions, selected: [content.layers.visual
 /// Whether the mod draws another map than the recording's.
 priv fn another_map(mount: Mount, layer: Layer) -> bool needs { content.Reading } fails { content.Failure } {
     let path = std.bytes.of_str("map/provinces.bmp")
-    let found = find_in(layer, 0, path, path)?
+    let found = find_in(mount, layer, 0, path, path, true)?
     let .Some(hit) = found else { return false }
     let theirs = load(mount, layer, hit)?
     let ours = mount.layers().read(path)?
@@ -132,7 +132,24 @@ pub fn apply_visual(mut mount: Mount, options: ResolveOptions, selected: [conten
     while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
     let plan = content.layers.visual.Plan { order: [], warnings: [], revision: "" }
     if selected.len() == 0 { return plan }
-    plan.revision = visual_revision(options, selected, recorded, stop)?
+    // Until no file changes while the mods are mounted.
+    while true {
+        let before = visual_revision(options, selected, recorded, stop)?
+        plan = show_over(mut mount, options, selected, recorded, stop)?
+        if visual_revision(options, selected, recorded, stop)? == before {
+            plan.revision = before
+            break
+        }
+    }
+    plan
+}
+priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
+    mount.shown = []
+    mount.shown_defines = []
+    // The layers of an earlier selection are the last ones.
+    while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
+    let plan = content.layers.visual.Plan { order: [], warnings: [], revision: "" }
+    let seen = Seen.new()
     let shown: Vec<u64> = []
     for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop))?, selected, recorded, mut plan.warnings) {
         if stop.requested() { fail cancelled() }
@@ -147,7 +164,7 @@ pub fn apply_visual(mut mount: Mount, options: ResolveOptions, selected: [conten
             layer.descriptor = .Some(one.descriptor.clone())
             layer.replace_paths = one.replace_paths.clone()
             layer.display_name = .Some(name.clone())
-            let listed = try inventory_layer(mut layer, true)
+            let listed = try inventory_layer(mut layer, true, mut seen)
             if listed is .Err(failure) {
                 plan.warnings.push(not_shown(name, id, "its files cannot be listed (${failure.why})"))
                 continue
@@ -181,16 +198,27 @@ pub fn apply_visual(mut mount: Mount, options: ResolveOptions, selected: [conten
     }
     if shown.len() == 0 { return plan }
     let presentation = stacked(mount.layers, with_shown(mount, shown), false)?
-    let defines = stacked(mount.layers, with_shown(mount, shown), true)?
+    let defines = try stacked(mount.layers, with_shown(mount, shown), true)
     mount.shown.push(presentation)
-    mount.shown_defines.push(defines)
+    match move defines {
+        .Ok(stack) => mount.shown_defines.push(stack)
+        .Err(failure) => {
+            let names: Vec<str> = []
+            for choice in plan.order { names.push(choice.name.clone()) }
+            plan.warnings.push("The defines of visual mods ${std.text.join(names, ", ")} are not shown: their scripts cannot be mounted (${failure.why}), so graphics defines are the recording's.")
+        }
+    }
+    for (path, witness) in seen.rows() { mount.standing.note(path, witness) }
+    mount.stir()
     plan
 }
 /// The recorded layers with the visual mods below what lies above all mods.
 priv fn with_shown(mount: Mount, shown: Vec<u64>) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for index in mount.recorded.at { if mount.layers[index].role != .AboveMods { out.push(index) } }
+    let above: u64 = 0
+    for index in mount.recorded.at { if mount.layers[index].role == .AboveMods { above += 1 } }
+    let place = mount.recorded.at.len() - above
+    let out: Vec<u64> = mount.recorded.at[..place].to_vec()
     for index in shown { out.push(index) }
-    for index in mount.recorded.at { if mount.layers[index].role == .AboveMods { out.push(index) } }
+    for index in mount.recorded.at[place..] { out.push(index) }
     out
 }

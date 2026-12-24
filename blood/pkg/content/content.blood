@@ -1,8 +1,10 @@
 /// What every reader of game content shares.
 namespace content
 
+/// The files, and what only the system can say about their names.
+pub bundle Files = { std.sys.SystemFs, sys.files.Native }
 /// What a reader may use: the files, other threads, and the library that unpacks what a recording carries.
-pub bundle Reading = { std.sys.SystemFs, std.tasks.PoolTasks, codec.zstd.Library }
+pub bundle Reading = { std.sys.SystemFs, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library }
 
 /// Why something could not be read.
 @derive(Eq)
