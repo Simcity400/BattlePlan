@@ -124,24 +124,29 @@ def folders_that_change(work, rust, env):
         for line in (work / "changes/denied.list").read_text().splitlines():
             subprocess.run(["icacls", str(root / line.removeprefix("~/")), "/deny", "*S-1-1-0:(RD)"], check=True, capture_output=True)
         lists[who] = work / f"changes/{who}.list"
-        lists[who].write_text(f"{root.as_posix()}\n{steps}", encoding="utf-8", newline="\n")
+        lists[who].write_text(f"{root}\n{steps}", encoding="utf-8", newline="\n")
     return lists
 
 
-LISTED = [("changes", f"> case linked-{case}", "  over", "  stands") for case in ("missing", "listing")]
+OVER, STANDS = "  over", "  stands"
+KINDS = ("mount", "carried", "bare", "installed")
+LISTED = {"changes": {(f"> case {case}", ours, theirs): lines for ours, theirs, cases in (
+    (OVER, STANDS, {"linked-missing": 1, "linked-listing": 1, "mod-returns-looked": 1, "mod-returns-heard": 2}),
+    (STANDS, OVER, {}),
+) for case, lines in cases.items()}}
 
 
 def differences(kind, ours, theirs, shown):
     count = lines = 0
     where = ""
-    listed = [one[1:] for one in LISTED if one[0] == kind]
+    listed = dict(LISTED.get(kind, {}))
     with open(ours, encoding="utf-8", errors="surrogateescape", newline="\n") as a, open(theirs, encoding="utf-8", errors="surrogateescape", newline="\n") as b:
         for x, y in itertools.zip_longest(a, b):
             lines += 1
             if y and y.startswith(("== ", "> case", "pick ")):
                 where = y.strip()[:140]
-            if x != y and (where, (x or "").rstrip("\n"), (y or "").rstrip("\n")) in listed:
-                listed.remove((where, x.rstrip("\n"), y.rstrip("\n")))
+            if x != y and listed.get(meant := (where, (x or "").rstrip("\n"), (y or "").rstrip("\n"))):
+                listed[meant] -= 1
                 continue
             if x != y:
                 count += 1
@@ -150,9 +155,10 @@ def differences(kind, ours, theirs, shown):
                     print(f"  line {lines}, below {where!r}: {(y or '').split(' | ')[0][:150]!r}")
                     for p, q in parts[:3]:
                         print(f"    blood {(p or '')[:260]!r}\n    rust  {(q or '')[:260]!r}")
-    for part, mine, _ in listed:
-        count += 1
-        print(f"  not met, though listed: {part!r} with {mine!r}")
+    for (part, mine, _), lines_left in listed.items():
+        if lines_left:
+            count += 1
+            print(f"  not met, though listed: {part!r} with {mine!r}")
     return count, lines
 
 
@@ -187,7 +193,7 @@ def main():
                 failed += 1
                 continue
             count, lines = differences(kind, ours, theirs, args.show)
-            meant = sum(one[0] == kind for one in LISTED)
+            meant = sum(LISTED.get(kind, {}).values())
             print(f"{kind}: {count} of {lines} lines differ{f', besides {meant} on purpose' if meant else ''}")
             failed += count > 0
     raise SystemExit(1 if failed else 0)

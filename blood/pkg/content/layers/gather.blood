@@ -105,7 +105,8 @@ priv fn descriptor_mounts(document: content.parser.Document, user_dir: str, work
     let remote = quietly(document, "remote_file_id")
     for (key, folder) in [("path", true), ("archive", false)] {
         let value = quietly(document, key)
-        if value != "" && (try source_path(user_dir, if folder { without_marks(value) } else { value }, true, workshop, remote, folder)) is .Ok(path) { found.push(path.clone()) }
+        let unasked = Seen.new()
+        if value != "" && (try source_path(user_dir, if folder { without_marks(value) } else { value }, true, workshop, remote, folder, mut unasked)) is .Ok(path) { found.push(path.clone()) }
     }
     std.text.join(found, "\n")
 }
@@ -201,7 +202,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         layers.push(user_layer)
     }
 
-    // A DLC that comes later is for the next mount.
+    // A DLC that comes later is for the next mount, so of the search only the links count.
     let unasked = Seen.new()
     let integrated = joined(game_dir, "integrated_dlc")
     if is_folder(integrated) {
@@ -220,11 +221,13 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     for path in launcher.disabled_dlcs { disabled.push(normalize_text(path)?) }
     let found: Vec<(Layer, Dlc)> = []
     let dependent: Vec<str> = []
-    let installed: Vec<str> = if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity)? } else { sorted_descriptors(joined(game_dir, "dlc"), mut unasked)? }
+    let installed: Vec<str> = if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity, mut unasked)? } else { sorted_descriptors(joined(game_dir, "dlc"), mut unasked)? }
+    for (path, link) in link_rows(unasked.links) { making.seen.link(path, link) }
     for descriptor in installed {
         if disabled.contains(normalize_text(cut(descriptor, game_dir.len() + 1, descriptor.len()))?) { continue }
         let id = last_name(folder_of(descriptor))
-        let Described { layer, document } = described(id.clone(), descriptor, game_dir, false, .None) catch { content.Failure { cause, why } => fail named("DLC", id, content.Failure { cause, why }) }
+        let Described { layer, document, rests } = described(id.clone(), descriptor, game_dir, false, .None) catch { content.Failure { cause, why } => fail named("DLC", id, content.Failure { cause, why }) }
+        making.seen.join(rests)
         if document.get("dependencies") is .Some(value) && !(value.items() is .Some(items) && items.len() == 0) { dependent.push(id.clone()) }
         let hash = settle(mut layer, mut making) catch { content.Failure { cause, why } => fail named("DLC", id, content.Failure { cause, why }) }
         if recorded is .Some(identity) { for own in identity.dlc { if own.id == id { check_hash(mut changed, "DLC", id, hash, own.hash) } } }
@@ -252,6 +255,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         }
     }
 
+    making.seen.reach(joined(user_dir, "mod"), false)
     let selected: Vec<Enabled> = []
     if recorded is .Some(identity) {
         let found = recorded_mods(user_dir, identity.mods)?
@@ -306,7 +310,8 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         let layer: Option<Layer> = .None
         let said = document
         if std.mem.replace(mut described, .None) is .Some(own) {
-            let Described { layer: found, document } = move own
+            let Described { layer: found, document, rests } = move own
+            making.seen.join(rests)
             layer = .Some(found)
             said = .Some(document)
         }
@@ -458,10 +463,9 @@ priv fn enabled_mod(descriptor: str, id: str, user_dir: str, workshop: Option<st
 }
 
 /// The descriptors of the DLC that a recording names, sorted.
-priv fn recorded_descriptors(game_dir: str, wanted: Vec<str>, identity: Identity) -> Vec<str> needs { content.Files } fails { content.Failure } {
+priv fn recorded_descriptors(game_dir: str, wanted: Vec<str>, identity: Identity, mut seen: Seen) -> Vec<str> needs { content.Files } fails { content.Failure } {
     let folder = joined(game_dir, "dlc")
-    let unasked = Seen.new()
-    let found: Vec<str> = if wanted.len() > 0 && (std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }) { sorted_descriptors(folder, mut unasked)? } else { [] }
+    let found: Vec<str> = if wanted.len() > 0 && (std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }) { sorted_descriptors(folder, mut seen)? } else { [] }
     let out: Vec<str> = []
     for dlc in identity.dlc {
         if !wanted.contains(dlc.id) { continue }
