@@ -31,7 +31,12 @@ pub fn DynamicModifierEntry.header(address: u64) -> DynamicModifierEntryHeader n
     let definition = std.bytes.load_u64_le(bytes, DynamicModifierEntry.DEFINITION.offset)
     let enabled = bytes[DynamicModifierEntry.ENABLED.offset]
     if enabled > 1 || definition == 0 { fail engine.memory.Refused { why: "dynamic modifier enabled byte or definition invalid" } }
-    let values = some(engine.memory.List.from_header(bytes[DynamicModifierEntry.VALUES.offset..], DynamicModifierEntry.VALUE_STRIDE), "dynamic modifier value array invalid")?
+    let header = bytes[DynamicModifierEntry.VALUES.offset..]
+    let capacity = std.bytes.load_u32_le(header, 8)
+    let count = std.bytes.load_u32_le(header, 12)
+    let ends_past = count.to_u64() * DynamicModifierEntry.VALUE_STRIDE > std.u64.MAX - std.bytes.load_u64_le(header, 0)
+    if ends_past && count <= capacity && capacity <= std.i32.MAX.to_u32() { fail engine.memory.Refused { why: "dynamic modifier value array overflow" } }
+    let values = some(engine.memory.List.from_header(header, DynamicModifierEntry.VALUE_STRIDE), "dynamic modifier value array invalid")?
     DynamicModifierEntryHeader {
         scope_country: std.bytes.load_u32_le(bytes, DynamicModifierEntry.SCOPE_COUNTRY.offset)
         scope_state: std.bytes.load_u32_le(bytes, DynamicModifierEntry.SCOPE_STATE.offset).to_i32()

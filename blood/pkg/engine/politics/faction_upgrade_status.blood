@@ -1,13 +1,30 @@
+/// What a faction has unlocked: the upgrades of its members, the research and doctrines they share, and the seats of its
+/// advisors with the spymaster.
 namespace engine.politics
 
-pub const FactionUpgradeStatus.DOCTRINE_SHARING: engine.memory.Field<FactionUpgradeStatus, engine.memory.Place> = engine.memory.Field { offset: 0x78 }
+/// Where these lie in the status.
+pub const FactionUpgradeStatus.STATUS: engine.memory.Field<engine.country.Faction, engine.memory.Place> = engine.country.Faction.UPGRADE_STATUS
 pub const FactionUpgradeStatus.RESEARCH_SHARING: engine.memory.Field<FactionUpgradeStatus, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
-pub const FactionUpgradeStatus.SLOTS: u64 = 152
-pub const FactionUpgradeStatus.SLOT_STRIDE: u64 = 424
-pub const FactionUpgradeStatus.STATUS: engine.memory.Field<FactionUpgradeStatus, engine.memory.Place> = engine.memory.Field { offset: 0x838 }
+pub const FactionUpgradeStatus.DOCTRINE_SHARING: engine.memory.Field<FactionUpgradeStatus, engine.memory.Place> = engine.memory.Field { offset: 0x78 }
+pub const FactionUpgradeStatus.SLOTS: engine.memory.Field<FactionUpgradeStatus, engine.memory.List> = engine.memory.Field { offset: engine.country.Faction.ADVISOR_SLOTS - engine.country.Faction.UPGRADE_STATUS.offset }
+pub const FactionUpgradeStatus.SLOT_STRIDE: u64 = engine.country.Faction.ADVISOR_SLOT_STRIDE
 pub const FactionUpgradeStatus.UNSET_CHANGE_HOUR_RVA: exe.Rva = exe.Rva { at: 0x30feb68 }
+priv const FactionUpgradeStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a387d0 }
+priv const FactionUpgradeStatus.MEMBER_UPGRADES: engine.memory.Field<FactionUpgradeStatus, engine.memory.Place> = engine.memory.Field { offset: 0x08 }
+priv const FactionUpgradeStatus.OWNER: engine.memory.Field<FactionUpgradeStatus, u64> = engine.memory.Field { offset: engine.country.Faction.UPGRADE_STATUS_FACTION.offset - engine.country.Faction.UPGRADE_STATUS.offset }
 
-pub struct FactionUpgradeStatus {}
+/// A seat of an advisor.
+@derive(Copy)
+priv struct AdvisorSeat {}
+priv const AdvisorSeat.ADVISOR: engine.memory.Field<AdvisorSeat, u64> = engine.memory.Field { offset: 0 }
+priv const AdvisorSeat.COUNTRY: engine.memory.Field<AdvisorSeat, u32> = engine.memory.Field { offset: engine.country.Faction.ADVISOR_SLOT_COUNTRY.offset }
+priv const AdvisorSeat.SPYMASTER_DATE: engine.memory.Field<AdvisorSeat, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+priv const AdvisorSeat.SPYMASTER_MODIFIER: engine.memory.Field<AdvisorSeat, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+priv const AdvisorSeat.MODIFIER: engine.memory.Field<AdvisorSeat, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
+
+/// The status of a faction that was checked.
+@derive(Copy)
+pub struct FactionUpgradeStatus { priv address: u64, priv faction: u64 }
 
 @derive(Eq)
 pub struct FactionUpgradeStatusSlot {
@@ -17,10 +34,52 @@ pub struct FactionUpgradeStatusSlot {
     pub spymaster: engine.world.ModifierSnapshot
     pub modifier: engine.world.ModifierSnapshot
 }
+pub fn FactionUpgradeStatusSlot.new() -> FactionUpgradeStatusSlot {
+    FactionUpgradeStatusSlot { owner_country: 0, advisor_character: .None, spymaster_change_hour: 0, spymaster: engine.world.ModifierSnapshot { name: [], entries: [] }, modifier: engine.world.ModifierSnapshot { name: [], entries: [] } }
+}
 
-pub fn FactionUpgradeStatus.authenticate(faction: u64) -> FactionUpgradeStatus needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionUpgradeStatus.member_upgrades_into(status: FactionUpgradeStatus, mut output: Vec<engine.country.FactionMemberStatusUpgrade>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionUpgradeStatus.research_into(status: FactionUpgradeStatus, mut output: engine.equipment.TechnologySharingFactionSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionUpgradeStatus.doctrine_into(status: FactionUpgradeStatus, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionUpgradeStatus.slots(status: FactionUpgradeStatus) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionUpgradeStatus.slot_into(status: FactionUpgradeStatus, slots: engine.memory.List, ordinal: u32, mut slot: FactionUpgradeStatusSlot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const NO_UPGRADE_SITE: str = "faction upgrade address overflow"
+
+pub fn FactionUpgradeStatus.authenticate(faction: u64) -> FactionUpgradeStatus needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<FactionUpgradeStatus>(object<engine.country.Faction>(faction).address_of(FactionUpgradeStatus.STATUS))
+    if engine.memory.read<u64>(status.address) != .Some(need(exe.sites.at(FactionUpgradeStatus.VTABLE_RVA), NO_UPGRADE_SITE)?) { return refused("faction upgrade status vtable mismatch")? }
+    if status.read(FactionUpgradeStatus.OWNER) != .Some(faction) { return refused("faction upgrade status owner mismatch")? }
+    FactionUpgradeStatus { address: status.address, faction }
+}
+
+pub fn FactionUpgradeStatus.member_upgrades_into(status: FactionUpgradeStatus, mut output: Vec<engine.country.FactionMemberStatusUpgrade>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.country.FactionMemberStatus.read_upgrades(status.address.wrapping_add(FactionUpgradeStatus.MEMBER_UPGRADES.offset), mut output)?
+}
+pub fn FactionUpgradeStatus.research_into(status: FactionUpgradeStatus, mut output: engine.equipment.TechnologySharingFactionSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.equipment.TechnologySharingFaction.read_into(status.faction, status.address.wrapping_add(FactionUpgradeStatus.RESEARCH_SHARING.offset), mut output)?
+}
+pub fn FactionUpgradeStatus.doctrine_into(status: FactionUpgradeStatus, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.equipment.DoctrineSharingStatus.read_into(status.address.wrapping_add(FactionUpgradeStatus.DOCTRINE_SHARING.offset), mut output)?
+}
+
+/// The seats of the advisors, each `SLOT_STRIDE` bytes long.
+pub fn FactionUpgradeStatus.slots(status: FactionUpgradeStatus) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(object<FactionUpgradeStatus>(status.address).list(FactionUpgradeStatus.SLOTS, FactionUpgradeStatus.SLOT_STRIDE), "faction upgrade slots unreadable or invalid")?
+}
+pub fn FactionUpgradeStatus.slot_into(_status: FactionUpgradeStatus, slots: engine.memory.List, ordinal: u32, mut slot: FactionUpgradeStatusSlot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let seat = object<AdvisorSeat>(need(slots.element(ordinal, FactionUpgradeStatus.SLOT_STRIDE), "faction upgrade slot outside its array")?)
+    slot.owner_country = seat.expect(AdvisorSeat.COUNTRY, "faction upgrade slot owner unreadable")?
+    slot.advisor_character = seated_advisor(seat)?
+    slot.spymaster_change_hour = engine.world.GameDate.read_raw(seat.address_of(AdvisorSeat.SPYMASTER_DATE))?
+    engine.world.Modifier.read_into(seat.address_of(AdvisorSeat.SPYMASTER_MODIFIER), mut slot.spymaster)?
+    engine.world.Modifier.read_into(seat.address_of(AdvisorSeat.MODIFIER), mut slot.modifier)?
+}
+
+/// The handle of the character who sits there.
+priv fn seated_advisor(seat: engine.memory.Object<AdvisorSeat>) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let advisor = object<engine.equipment.Advisor>(seat.expect(AdvisorSeat.ADVISOR, "faction upgrade advisor pointer unreadable")?)
+    if advisor.address == 0 { return .None }
+    if engine.memory.read<u64>(advisor.address) != .Some(need(exe.sites.at(engine.equipment.Advisor.VTABLE_RVA), NO_UPGRADE_SITE)?) { return refused("faction upgrade advisor vtable mismatch")? }
+    let character = advisor.read(engine.equipment.Advisor.CHARACTER) ?? 0
+    if character == 0 { return refused("faction upgrade advisor character unreadable or null")? }
+    if engine.memory.read<u64>(character) != .Some(need(exe.sites.at(engine.equipment.Character.VTABLE_RVA), NO_UPGRADE_SITE)?) { return refused("faction upgrade advisor character vtable mismatch")? }
+    let handle = engine.memory.read<u64>(character.wrapping_add(engine.equipment.Character.TYPE.offset)) ?? 0
+    if handle == 0 { return refused("faction upgrade advisor character handle unreadable or null")? }
+    if engine.equipment.ReferenceRegistry.resolve(handle)? != .Some(character) { return refused("faction upgrade advisor character reference mismatch")? }
+    .Some(handle)
+}

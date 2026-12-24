@@ -61,7 +61,7 @@ pub fn decode_snapshot(raw: [u8], kind: ColumnKind, rows: u64, wanted: Chunks) -
     plane
 }
 
-priv fn Plane.read_chunk(mut plane: Plane, part: Cursor, count: u64) fails { Refused } {
+fn Plane.read_chunk(mut plane: Plane, part: Cursor, count: u64) fails { Refused } {
     let c = part
     let flags = c.u8()?
     check_flags(flags, plane.kind)?
@@ -327,6 +327,23 @@ fn read_dictionary(mut c: Cursor, entries: u64, what: str, mut heap: Vec<u8>) ->
         before = span
     }
     spans
+}
+
+/// Tells every entry of a dictionary in its order, put together in `value`, and holds none of them.
+@inline
+fn each_entry(mut c: Cursor, entries: u64, what: str, mut value: Vec<u8>, tell: (u64, [u8]) -> () fails E) fails { Refused, E } {
+    value.clear()
+    let expanded: u64 = 0
+    for number in 0..entries {
+        let shared = c.count()?
+        let suffix = c.blob()?
+        if shared > value.len() { fail damaged(what, "vdict prefix exceeds prior entry") }
+        expanded += shared + suffix.len()
+        if expanded > MAX_DICTIONARY_BYTES { fail damaged(what, "vdict exceeds decoded size budget") }
+        value.truncate(shared)
+        value.push_bytes(suffix)
+        tell(number, value)?
+    }
 }
 
 /// Appends a copy of `count` bytes of the buffer itself.

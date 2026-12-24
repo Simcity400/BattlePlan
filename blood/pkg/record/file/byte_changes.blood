@@ -36,8 +36,7 @@ fn Plane.replay_hour_bytes<W: Watcher>(mut plane: Plane, rest: Cursor, run: Hour
     match c.u8()? {
         0 => plane.replay_inline_edits(mut c, run, .Nothing, mut watcher)?
         1 => {
-            let dictionary = HourDictionary.read(mut c, values_in(run.marks, changes))?
-            c.finish(CHANGE_RUN)?
+            let dictionary = HourDictionary.read(c, values_in(run.marks, changes))?
             let at: u64 = 0
             plane.replay_hour_edits(run, .Nothing, mut watcher) { =>
                 at += 1
@@ -98,23 +97,32 @@ priv fn values_in(marks: Marks, changes: u64) -> u64 {
     values
 }
 
-/// The middles of a run's edits, each written once.
+/// The middles of a run's edits, each written once. They stay where they lie in the section.
 struct HourDictionary {
-    entries: Vec<Vec<u8>>
+    raw: [u8]
+    entries: Vec<Span>
     ids: Vec<u64>
     fronts: Vec<u64>
     backs: Vec<u64>
 }
 
-priv fn HourDictionary.read(mut c: Cursor, values: u64) -> HourDictionary fails { Refused } {
-    let entries: Vec<Vec<u8>> = []
-    for _ in 0..c.count()? { entries.push(c.blob()?.to_vec()) }
+/// Reads the rest of the run.
+priv fn HourDictionary.read(rest: Cursor, values: u64) -> HourDictionary fails { Refused } {
+    let c = rest
+    let entries: Vec<Span> = []
+    for _ in 0..c.count()? {
+        let length = c.blob()?.len()
+        entries.push(span_at(c.position() - rest.position() - length, length)?)
+    }
+    let raw = rest.ahead(rest.remaining())?
     let ids = read_varints(mut c, values)?
     for id in ids {
         if id >= entries.len() { fail damaged(CHANGE_RUN, "names a dictionary entry out of range") }
     }
     let fronts = read_varints(mut c, values)?
-    HourDictionary { entries, ids, fronts, backs: read_varints(mut c, values)? }
+    let backs = read_varints(mut c, values)?
+    c.finish(CHANGE_RUN)?
+    HourDictionary { raw, entries, ids, fronts, backs }
 }
 
 priv fn read_varints(mut c: Cursor, count: u64) -> Vec<u64> fails { Refused } {
@@ -127,7 +135,8 @@ priv fn read_varints(mut c: Cursor, count: u64) -> Vec<u64> fails { Refused } {
 }
 
 priv fn HourDictionary.edit(dictionary: HourDictionary, at: u64) -> Edit {
-    Edit { front: dictionary.fronts[at], back: dictionary.backs[at], middle: dictionary.entries[dictionary.ids[at]] }
+    let span = dictionary.entries[dictionary.ids[at]]
+    Edit { front: dictionary.fronts[at], back: dictionary.backs[at], middle: dictionary.raw[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()] }
 }
 
 /// How a run by key writes its text.
@@ -145,14 +154,20 @@ fn BytesCodec.read(mut c: Cursor) -> BytesCodec fails { Refused } {
 }
 
 /// Replays a run of text by key.
-fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, mut c: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
+fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, rest: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
+    let c = rest
     if plane.kind != .Bytes { fail damaged(CHANGE_RUN, "uses key-major bytes layout on a non-bytes column") }
     let codec = BytesCodec.read(mut c)?
-    let words: Vec<u8> = []
-    let entries: Vec<Span> = []
+    // How many texts there are and where they begin.
+    let (count, listed): (u64, u64) = (0, 0)
+    let texts = Named { last: [], words: [], spans: [], all: watcher.hears() && !watcher.takes_entries() }
     if codec == .Dictionary {
-        let count = c.count()?
-        entries = read_dictionary(mut c, count, CHANGE_RUN, mut words)?
+        count = c.count()?
+        listed = c.position() - rest.position()
+        if texts.all { texts.spans = read_dictionary(mut c, count, CHANGE_RUN, mut texts.words)? } else {
+            let value: Vec<u8> = []
+            each_entry(mut c, count, CHANGE_RUN, mut value) { number, text => if watcher.takes_entries() { watcher.entry(number, text) } }?
+        }
     }
     let heads = read_chunk_heads(mut c)?
     check_total(heads, replay.changes)?
@@ -160,16 +175,46 @@ fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, mut c: Cursor, replay: Repla
         let body = c.within(heads[chunk].bytes)?
         if !replay.wanted.wants(chunk) { continue }
         if heads[chunk].changes > 0 {
-            plane.replay_bytes_chunk(body, chunk - replay.wanted.from, heads[chunk].changes, codec, words, entries, replay, mut watcher)?
+            plane.replay_bytes_chunk(body, chunk - replay.wanted.from, heads[chunk].changes, codec, count, mut texts, replay, mut watcher)?
         } else {
             body.finish("an empty chunk")?
         }
     }
     c.finish(CHANGE_RUN)?
+    plane.put_named(rest.ahead(rest.remaining())?[listed..], mut texts)?
+}
+
+/// The texts of a run that names them by number. Written out they can take many times the bytes that they have in the file.
+priv struct Named {
+    /// Which one each row ends with.
+    last: Vec<(u32, u64)>
+    /// All of them, only for somebody who hears the text of every change.
+    all: bool
+    words: Vec<u8>
+    spans: Vec<Span>
+}
+
+/// Gives the rows the texts that they end with. Rows with the same text share it.
+priv fn Plane.put_named(mut plane: Plane, listed: [u8], mut texts: Named) fails { Refused } {
+    if texts.last.is_empty() { return }
+    texts.last.sort_by { a, b => a.0.cmp(b.0) }
+    let (c, next) = (Cursor.over(listed), 0u64)
+    let value: Vec<u8> = []
+    each_entry(mut c, texts.last[texts.last.len() - 1].0.to_u64() + 1, CHANGE_RUN, mut value) { number, text =>
+        if texts.last[next].0.to_u64() == number {
+            let span = span_at(plane.heap.len(), text.len())?
+            plane.heap.push_bytes(text)
+            while next < texts.last.len() && texts.last[next].0.to_u64() == number {
+                plane.clear(texts.last[next].1, .Value, 0)
+                plane.spans[texts.last[next].1] = span
+                next += 1
+            }
+        }
+    }?
 }
 
 priv fn Plane.replay_bytes_chunk<W: Watcher>(
-    mut plane: Plane, body: Cursor, chunk: u64, changes: u64, codec: BytesCodec, words: [u8], entries: [Span], replay: Replay, mut watcher: W,
+    mut plane: Plane, body: Cursor, chunk: u64, changes: u64, codec: BytesCodec, entries: u64, mut texts: Named, replay: Replay, mut watcher: W,
 ) fails { Refused } {
     let c = body
     let runs = read_key_runs(mut c, chunk, changes, CHANGE_RUN)?
@@ -211,12 +256,14 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
                 }
                 .Dictionary => {
                     entry = entry.wrapping_add(c.zigzag()?)
-                    if entry < 0 || entry.to_u64() >= entries.len() { fail damaged(CHANGE_RUN, "names a dictionary entry out of range") }
-                    if due {
-                        let span = entries[entry.to_u64()]
-                        next.clear()
-                        next.push_bytes(words[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()])
-                    }
+                    if entry < 0 || entry.to_u64() >= entries { fail damaged(CHANGE_RUN, "names a dictionary entry out of range") }
+                    if !due { continue }
+                    if i + 1 == run.due { texts.last.push((entry.to_u32(), run.row)) }
+                    if texts.all {
+                        let span = texts.spans[entry.to_u64()]
+                        watcher.bytes(run.row, hours[at - 1], texts.words.view_of()[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()])
+                    } else if watcher.takes_entries() { watcher.names(run.row, hours[at - 1], entry.to_u64()) }
+                    continue
                 }
                 .Xors => xors.apply_next(mut c, value, due, mut next)?
                 .Patches => {
@@ -231,7 +278,7 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
             }
         }
         let ends_with_value = run.due > 0 && marks.state(at - run.changes + run.due - 1) == .Value
-        if ends_with_value { plane.put_bytes(run.row, value)? }
+        if ends_with_value && codec != .Dictionary { plane.put_bytes(run.row, value)? }
     }
     c.finish("a key-major bytes chunk")?
 }

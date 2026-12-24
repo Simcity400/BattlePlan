@@ -1,0 +1,176 @@
+/// A digest of every look at every hour, as `looks.exe` (blood/apps/parity/P2/oracle/looks.rs) tells it with the Rust app's own rules: the sum
+/// over the rows that are there of a mix of the row's key and its look.
+namespace parity_p2
+
+/// The settings of our copy of the game, as the Rust side is given them.
+const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
+
+@inline @overflow(wrap)
+priv fn row_told(key: u64, value: u64) -> u64 { mix(mix(key + K) ^ value) }
+
+@overflow(wrap)
+priv fn folded(list: [u8]) -> u64 {
+    let sum = K
+    for i in 0..list.len() / 4 { sum = mix(sum * K ^ std.bytes.load_u32_le(list, 4 * i).to_u64()) }
+    sum
+}
+
+/// What the Rust side writes for a cell, or nothing for a row that is not there.
+priv fn value_of(trace: record.file.Trace, cell: u64) -> Option<u64> {
+    match trace.cells.states[cell] {
+        .Absent => .None
+        .Value => .Some(if trace.kind == .Bytes { folded(trace.cells.bytes(cell)) } else { trace.cells.numbers[cell].to_u64() })
+        .Missing => .Some(4)
+        .Unrecorded => .Some(5)
+    }
+}
+
+/// How many rows are there in each hour and their sum: what every change adds and takes away.
+priv struct Hours { counts: Vec<i64>, sums: Vec<u64> }
+
+@overflow(wrap)
+priv fn hours_of(looks: record.looks.Looks, look: record.looks.Look, keys: [record.file.Key]) -> Hours {
+    let trace = looks.trace(look)
+    let count = (looks.through - looks.first).to_u64() + 1
+    let out = Hours { counts: Vec.filled(count, 0i64), sums: Vec.filled(count, 0u64) }
+    let now: Vec<u32> = trace.start.clone()
+    for row in 0..now.len() { if value_of(trace, now[row].to_u64()) is .Some(value) {
+        out.counts[0] += 1
+        out.sums[0] += row_told(keys[row].low, value)
+    } }
+    let at: u64 = 0
+    for run in trace.runs {
+        let row = run.row.to_u64()
+        for change in trace.changes()[at..at + run.changes.to_u64()] {
+            let hour = change >> 32
+            if value_of(trace, now[row].to_u64()) is .Some(value) {
+                out.counts[hour] -= 1
+                out.sums[hour] -= row_told(keys[row].low, value)
+            }
+            now[row] = change.to_u32()
+            if value_of(trace, now[row].to_u64()) is .Some(value) {
+                out.counts[hour] += 1
+                out.sums[hour] += row_told(keys[row].low, value)
+            }
+        }
+        at += run.changes.to_u64()
+    }
+    for hour in 1..count {
+        out.counts[hour] += out.counts[hour - 1]
+        out.sums[hour] += out.sums[hour - 1]
+    }
+    out
+}
+
+/// The same where the table is not whole in every hour: its rows are asked for hour by hour, and one that the table doesn't show counts for nothing.
+@overflow(wrap)
+priv fn shown_hours(on: record.file.Recording, table: record.file.TableDirectory, looks: record.looks.Looks, look: record.looks.Look, keys: [record.file.Key]) -> Hours needs { record.file.Reading, std.tasks.Tasks } {
+    let trace = looks.trace(look)
+    let count = (looks.through - looks.first).to_u64() + 1
+    let out = Hours { counts: Vec.filled(count, 0i64), sums: Vec.filled(count, 0u64) }
+    let now: Vec<u32> = trace.start.clone()
+    let changes: Vec<(u64, u64, u32)> = []
+    let at: u64 = 0
+    for run in trace.runs {
+        for change in trace.changes()[at..at + run.changes.to_u64()] { changes.push((change >> 32, run.row.to_u64(), change.to_u32())) }
+        at += run.changes.to_u64()
+    }
+    changes.sort_by { a, b => a.0.cmp(b.0) }
+    let next: u64 = 0
+    for hour in 0..count {
+        while next < changes.len() && changes[next].0 == hour {
+            now[changes[next].1] = changes[next].2
+            next += 1
+        }
+        let planes = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: table.table, fields: [], rows: .All }], [record.file.RunHour { run: looks.run, hour: looks.first + hour.to_i32() }])
+        for row in 0..now.len() {
+            if !planes[0].shows(row) { continue }
+            if value_of(trace, now[row].to_u64()) is .Some(value) {
+                out.counts[hour] += 1
+                out.sums[hour] += row_told(keys[row].low, value)
+            }
+        }
+    }
+    out
+}
+
+const LOOK_NAMES: [str; 4] = ["colour", "crate", "over", "countries"]
+
+/// `looks FILE worked|held [RUN]`: worked out, or as the recording holds them. With a run all of its hours, else those of the history that the app opens.
+pub fn digest_looks(path: str, held: bool, only: Option<u32>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let histories = record.hour.Histories.of(on, mut unpacker)
+    let stretches: Vec<(u32, i32, i32)> = []
+    if only is .Some(number) {
+        let .Some(run) = on.run(number) else { fail Failed { message: "there is no run $number" } }
+        stretches.push((number, run.directory.first, run.directory.through))
+    } else {
+        let opening = histories.opening([]) catch { why => fail Failed { message: why.text() } }
+        let .Some(line) = opening else { fail Failed { message: "the recording has no history" } }
+        for stretch in line.stretches { stretches.push((stretch.run, stretch.first, stretch.last)) }
+    }
+    for (number, first, last) in stretches {
+        let .Some(run) = on.runs.find_index({ own => own.directory.run == number }) else { fail Failed { message: "there is no run $number" } }
+        let looks = if held {
+            let .Some(own) = record.looks.held_for(on, run, RULES, mut unpacker) else { fail Failed { message: "run $number has no looks" } }
+            own
+        } else { record.looks.work_out(on, run, RULES) }
+        let told: Vec<Hours> = []
+        for look in record.looks.LOOKS {
+            for hours in looks.unread(look) { out.push_str("run $number hours ${hours.first} to ${hours.last} refused: ${hours.why}\n") }
+            let .Some(table) = on.runs[run].directory.table(.Recorded(look.table().id())) else {
+                told.push(Hours { counts: Vec.filled((looks.through - looks.first).to_u64() + 1, 0i64), sums: Vec.filled((looks.through - looks.first).to_u64() + 1, 0u64) })
+                continue
+            }
+            let keys = on.keys_of(record.hour.Kept.nothing(), table) catch { why => fail Failed { message: why.text() } }
+            told.push(if table.standings.any({ stands => stands.standing != .Complete }) { shown_hours(on, table, looks, look, keys) } else { hours_of(looks, look, keys) })
+        }
+        for hour in first..last + 1 { for i in 0..4u64 {
+            let at = (hour - looks.first).to_u64()
+            out.push_str("$hour ${LOOK_NAMES[i]} ${told[i].counts[at]} ${std.text.fmt_hex_u64(told[i].sums[at], 16)}\n")
+        } }
+    }
+    0
+}
+
+/// `treat FILE`: adds the looks to the file itself, which must be a copy.
+pub fn treat_copy(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+    let before = std.sys.Fs.stat(path) catch { why => fail Failed { message: "$path: ${why.kind.message()}" } }
+    let begun = std.perf.now_ns()
+    let added = record.write.add_looks_to_copy(path, RULES) catch {
+        record.write.NotWritten.Misused { why } => fail Failed { message: why }
+        record.file.NotOpened.File(why) => fail Failed { message: why.text() }
+        record.file.NotOpened.Contents(why) => fail Failed { message: why.text() }
+        _ => fail Failed { message: "the looks could not be written" }
+    }
+    let after = std.sys.Fs.stat(path) catch { why => fail Failed { message: "$path: ${why.kind.message()}" } }
+    out.push_str("$added runs got looks in ${(std.perf.now_ns() - begun) / 1_000_000} ms: ${before.len} bytes became ${after.len}\n")
+    0
+}
+
+priv fn mib(bytes: u64) -> str { std.text.fmt_f64_fixed(bytes.to_f64() / 1_048_576.0, 1) }
+
+/// `cost FILE`: what `record.looks.of_run` takes for all runs, one after the other.
+pub fn cost_of_looks(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let before = sys.process.memory()
+    let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
+    let all: Vec<record.looks.Looks> = []
+    for run in 0..on.runs.len() { all.push(record.looks.of_run(on, run, RULES, mut unpacker)) }
+    let (ended, work) = (std.perf.now_ns(), sys.process.process_ns() - worked)
+    let after = sys.process.memory()
+    let (changes, bytes): (u64, u64) = (0, 0)
+    for looks in all {
+        for look in record.looks.LOOKS { changes += looks.trace(look).changes().len() }
+        bytes += looks.encode(RULES).len()
+    }
+    out.push_str("${all.len()} runs, $changes changes, $bytes bytes when written: ${(ended - begun) / 1_000_000} ms on ${std.tasks.Tasks.width()} threads, ${work / 1_000_000} ms of processor time; ")
+    out.push_str("private memory ${mib(before.private)} MiB before, ${mib(after.private)} after, ${mib(after.peak_private)} at most (${mib(before.peak_private)} before)\n")
+    0
+}

@@ -59,7 +59,7 @@ priv fn Unpacker.read_through(mut u: Unpacker, fd: std.os.Fd, length: u64, exten
         u.base = move raw
         u.base_at = .Some(base)
     }
-    u.unpack_on(stored.view_of()[BASE_BYTES..], extent.raw, mut room)?
+    unpack_frame_on(mut u.zstd, u.own is .Some(_), u.base, stored.view_of()[BASE_BYTES..], extent.raw, mut room)?
 }
 
 pub fn Unpacker.unpack(mut u: Unpacker, codec: Codec, stored: [u8], raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
@@ -107,11 +107,17 @@ pub fn Unpacker.unpack_start(mut u: Unpacker, codec: Codec, stored: [u8], raw: u
     out
 }
 
-/// Unpacks a section whose frame continues from the base at hand.
-priv fn Unpacker.unpack_on(mut u: Unpacker, frame: [u8], raw: u32, mut room: Vec<u8>) needs { codec.zstd.Library } fails { Refused } {
+/// Unpacks the stored bytes of a section that continues from `base`, the raw bytes of an earlier one.
+pub fn Unpacker.unpack_on(mut u: Unpacker, base: [u8], stored: [u8], raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
+    let room: Vec<u8> = []
+    unpack_frame_on(mut u.zstd, u.own is .Some(_), base, stored[BASE_BYTES..], raw, mut room)?
+    room
+}
+
+priv fn unpack_frame_on(mut zstd: codec.zstd.Unpacker, with_own: bool, base: [u8], frame: [u8], raw: u32, mut room: Vec<u8>) needs { codec.zstd.Library } fails { Refused } {
     check_claim(.ZstdOn, frame.len(), raw)?
-    if u.own is .Some(_) {
-        let history = std.compress.zstd.Dict.raw_content(u.base)
+    if with_own {
+        let history = std.compress.zstd.Dict.raw_content(base)
         let out = std.compress.zstd.decompress_with_dict(frame, history, raw.to_u64()) catch { why => fail undecompressed(std.text.show(why)) }
         check_length(out.len(), raw)?
         room = move out
@@ -119,7 +125,7 @@ priv fn Unpacker.unpack_on(mut u: Unpacker, frame: [u8], raw: u32, mut room: Vec
     }
     make_room(mut room, raw)
     let target = room.slice_mut(0, raw.to_u64())
-    let length = u.zstd.unpack_on(u.base, frame, mut target) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
+    let length = zstd.unpack_on(base, frame, mut target) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
     check_length(length, raw)?
 }
 
