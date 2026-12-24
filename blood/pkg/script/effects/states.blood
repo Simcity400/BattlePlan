@@ -1,0 +1,190 @@
+/// Effects on states and provinces: whose they are, what they are called, and how they bear an occupation.
+namespace script.effects
+
+/// The state's name; empty if there is no such state.
+priv fn Telling.state_label(telling: Telling, mut w: Work, state: u32) -> str fails { content.Refused } { if telling.valid_state(mut w, state)? is .Some(_) { telling.texts.state_name(state)? } else { "" } }
+/// Effects that only name the state they are aimed at.
+fn Telling.on_state(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str) -> str fails { content.Refused } {
+    let state = telling.state_target(mut w, item, scopes)?
+    let name = telling.state_label(mut w, state)?
+    telling.line(mut w, key, [("STATE", .Text(name))], scopes, true)?
+}
+/// Effects that give the state to a country.
+fn Telling.state_to(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str) -> str fails { content.Refused } {
+    let country = telling.country_target(mut w, item, scopes)? ?? 0
+    let name = telling.country_name(mut w, country, false)?
+    telling.line(mut w, key, [("COUNTRY", .Text(name))], scopes, false)?
+}
+fn Telling.set_capital(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if item.value.scalar() is .Some(_) { fail refused("set_capital requires its native block reader") }
+    let state: u32 = if field(children(item), "state") is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { 0 }
+    let name = telling.state_label(mut w, state)?
+    telling.line(mut w, "EFFECT_SET_CAPITAL", [("STATE", .Text(name))], scopes, true)?
+}
+fn Telling.state_title(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, reset: bool) -> str fails { content.Refused } {
+    let key: [u8] = b""
+    if !reset {
+        let .Some(own) = item.value.scalar() else { fail refused("set_state_name requires one value") }
+        key = content.parser.c_string(own)
+    }
+    if key.is_empty() { return telling.line(mut w, "EFFECT_RESET_STATE_NAME", [], scopes, false)? }
+    let name = telling.localised(mut w, key, [], scopes, false)?
+    telling.line(mut w, "EFFECT_SET_STATE_NAME", [("NAME", .Text(name))], scopes, false)?
+}
+fn Telling.start_border(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    telling.whole(mut w, .States)?
+    let names: Vec<str> = []
+    for name in ["attacker", "defender"] {
+        let .Some(side) = field(children(item), name) else { return "" }
+        let .Some(own) = field(children(side), "state") else { return "" }
+        let state = telling.scoped_state(mut w, own.value.scalar() ?? b"", scopes)?
+        if script.triggers.at_number(telling.texts.rows().states, state) is .None { return "" }
+        names.push(telling.texts.state_name(state)?)
+    }
+    telling.line(mut w, "EFFECT_START_BORDER_WAR", [("STATE1", .Text(names[0].clone())), ("STATE2", .Text(names[1].clone()))], scopes, true)?
+}
+fn Telling.state_category(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let key = content.parser.c_string(scalar_operand(item)?)
+    let all = w.need(.StateCategories, telling.lent.content.state_categories)?
+    telling.proven(mut w, "state categories", key)?
+    if all.find(key)? is .None { fail refused("invalid state category ${lossy(key)}") }
+    let name = telling.localised(mut w, key, [], scopes, false)?
+    telling.line(mut w, "EFFECT_SET_STATE_CATEGORY", [("CATEGORY", .Text(name))], scopes, false)?
+}
+
+/// A change in percent, green or red by whether more of it is good.
+priv fn signed_percent(value: i64, more_is_good: bool) -> str {
+    if value == 0 { return "\u{11}Y+0.0%\u{11}!" }
+    let flags = game.values.modifiers.PERCENT | (if more_is_good { game.values.modifiers.POSITIVE_IS_GOOD } else { 0 })
+    let (number, tone): (str, game.values.modifiers.Tone) = match game.values.modifiers.shown(flags, 1, 1, value, true, false) { .Number { text, tone } => (text, tone), .YesNo { tone, .. } => ("", tone) }
+    "\u{11}${match tone { .Good => "G", .Bad => "R", .Neutral => "Y" }}$number\u{11}!"
+}
+/// Compliance and resistance. `more_is_good`: the effect adds to them and doesn't set them.
+fn Telling.occupation(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str, more_is_good: Option<bool>) -> str fails { content.Refused } {
+    let value = telling.plain_value(mut w, item, scopes)?
+    let shown = if more_is_good is .Some(good) { signed_percent(value, good) } else { game.values.fixed5.fixed5_percent(value, 1, false) }
+    telling.line(mut w, key, [("VALUE", .Text(shown))], scopes, false)?
+}
+fn Telling.demilitarised(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .State(state) = scopes.this else { return "" }
+    if telling.valid_state(mut w, state)? is .None { return "" }
+    let on = operand_of(item) is .None && content.parser.read_bool(scalar_operand(item)?) == .Some(true)
+    telling.line(mut w, if on { "EFFECT_DEMILITARIZED_ZONE" } else { "EFFECT_NOT_DEMILITARIZED_ZONE" }, [], scopes, false)?
+}
+fn Telling.shared_slots(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let value = rounded(telling.plain_value(mut w, item, scopes)?)
+    telling.line(mut w, if value > 0 { "EFFECT_ADD_EXTRA_STATE_SHARED_BUILDING_SLOTS" } else { "EFFECT_REMOVE_EXTRA_STATE_SHARED_BUILDING_SLOTS" }, [("COUNT", .Int32(if value > 0 { value } else { value.wrapping_neg() }))], scopes, false)?
+}
+fn Telling.force_resistance(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .State(state) = scopes.this else { return "" }
+    if telling.valid_state(mut w, state)? is .None { return "" }
+    let key = if content.parser.read_bool_field(children(item), "clear", false) { "EFFECT_FORCE_ADD_RESISTANCE_CLEAR" } else { "EFFECT_FORCE_ADD_RESISTANCE" }
+    telling.localised(mut w, key, [("STATE", .Text(telling.texts.state_name(state)?))], scopes, false)?
+}
+fn Telling.start_resistance(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let country = telling.country_target(mut w, item, scopes)? ?? 0
+    if country == 0 { return telling.localised(mut w, "EFFECT_INIT_RESISTANCE", [], scopes, false)? }
+    let name = telling.country_name(mut w, country, false)?
+    telling.localised(mut w, "EFFECT_INIT_RESISTANCE_BY_COUNTRY", [("COUNTRY", .Text(name))], scopes, false)?
+}
+fn Telling.supply_units(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let value = telling.plain_value(mut w, item, scopes)?
+    telling.localised(mut w, "EFFECT_SUPPLY_UNITS", [("NUM", .Fixed5(value))], scopes, false)?
+}
+fn Telling.resistance_target(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    for name in ["amount", "days", "occupied", "occupier"] {
+        let count: u64 = 0
+        for own in fields { if own.keyword_is(name) { count += 1 } }
+        if count > 1 { fail refused("repeated resistance-target operand $name needs retained scoped variable reader flags") }
+    }
+    let amount: i64 = -100_000
+    if item.value.scalar() is .Some(operand) { amount = telling.scoped_value(mut w, operand, scopes)? } else if field(fields, "amount") is .Some(own) { amount = telling.scoped_value(mut w, scalar_operand(own)?, scopes)? }
+    if amount == 0 { return "" }
+    let days: i32 = if field(fields, "days") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
+    let occupied = telling.named_or_nobody(mut w, fields, "occupied", scopes)?
+    let occupier = telling.named_or_nobody(mut w, fields, "occupier", scopes)?
+    let key = "EFFECT_ADD_RESISTANCE_TARGET${match (occupied.to_i32() > 0, occupier.to_i32() > 0) { (false, false) => "", (true, false) => "_WITH_FROM", (false, true) => "_WITH_TARGET", (true, true) => "_WITH_FROM_AND_TARGET" }}"
+    let value = signed_percent(amount.wrapping_mul(100_000) / 100_000, false)
+    let from_whom = telling.texts.country_marked_name(mut w.x, occupied)?
+    let whose = telling.texts.country_marked_name(mut w.x, occupier)?
+    let text = telling.localised(mut w, key, [("VALUE", .Text(value)), ("OCCUPIER", .Text(whose)), ("OCCUPIED", .Text(from_whom)), ("NUM_DAYS", .Int32(days))], scopes, false)?
+    if days > 0 { text.push(" (${telling.localised(mut w, "DURATION_DAYS", [("NUM", .Int32(days))], scopes, false)?})") }
+    text.push("\n")
+    text
+}
+/// The country that a field names; 0 is nobody.
+fn Telling.named_or_nobody(telling: Telling, mut w: Work, fields: [content.parser.Item], name: str, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } {
+    if field(fields, name) is .Some(own) { telling.scoped_country(mut w, scalar_operand(own)?, scopes)? ?? 0 } else { 0 }
+}
+
+/// The number of a state or province as an effect gives it.
+priv fn Telling.place_number(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> i32 fails { content.Refused } {
+    if operand_of(item) is .Some(_) { return 0 }
+    let operand = scalar_operand(item)?
+    telling.wake(mut w)?
+    let value = w.e.required(telling.texts.given, operand, item.quoted(), false, scopes) catch { why => fail told(why) }
+    (value / 100_000).to_i32()
+}
+priv fn Telling.province_place(telling: Telling, mut w: Work, id: u32) -> Option<u64> fails { content.Refused } {
+    telling.whole(mut w, .Provinces)?
+    script.triggers.at_number(telling.texts.rows().provinces, id)
+}
+fn Telling.go_to_state(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let state = telling.place_number(mut w, item, scopes)?.to_u32()
+    if state == 0 && operand_of(item) is .Some(_) { state = telling.state_target(mut w, item, scopes)? }
+    if telling.valid_state(mut w, state)? is .None { return "" }
+    telling.line(mut w, "EFFECT_GO_TO_PROVINCE", [("STATE", .Text(telling.texts.state_name(state)?))], scopes, true)?
+}
+/// Effects that name the state of a province. `goto`: the map moves there.
+fn Telling.on_province(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, goto: bool) -> str fails { content.Refused } {
+    let id = telling.place_number(mut w, item, scopes)?.to_u32()
+    let .Some(at) = telling.province_place(mut w, id)? else {
+        if goto { fail refused("goto_province has an invalid province; the description requires an existing target") }
+        return ""
+    }
+    let state = telling.texts.rows().provinces[at].state
+    if state == 0 { fail refused("province has no state; the description requires its state") }
+    let name = telling.texts.state_name(state)?
+    if goto { telling.line(mut w, "EFFECT_GO_TO_PROVINCE", [("STATE", .Text(name))], scopes, true)? } else { telling.localised(mut w, "EFFECT_SET_PROVINCE_CONTROLLER", [("STATE", .Text(name))], scopes, true)? }
+}
+fn Telling.victory_points(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, add: bool) -> str fails { content.Refused } {
+    let fields = children(item)
+    let id: u32 = if field(fields, "province") is .Some(own) { script.triggers.fixed_round(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?).to_u32() } else { 0 }
+    let .Some(at) = telling.province_place(mut w, id)? else { return "" }
+    let name = telling.texts.province_name(mut w.x, id)?
+    if name.is_empty() { name = telling.raw_province_name(id, telling.texts.rows().provinces[at].state)? }
+    if name.is_empty() { return "" }
+    let value: i32 = if field(fields, "value") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
+    let key = if !add { "EFFECT_SET_VP" } else if value > 0 { "EFFECT_ADD_VP" } else { "EFFECT_SUBTRACT_VP" }
+    telling.localised(mut w, key, [("PROVINCE", .Text(name)), ("VALUE", .Int32(if add && value <= 0 { value.wrapping_neg() } else { value }))], scopes, true)?
+}
+/// What the recording holds for the name of a province whose key has no text, or the name of its state.
+priv fn Telling.raw_province_name(telling: Telling, id: u32, state: u32) -> str fails { content.Refused } {
+    let rows = telling.texts.rows().province_names
+    if script.triggers.at_number(rows, id) is .Some(at) {
+        let raw: [u8] = rows[at].name
+        if std.bytes.find_byte(raw, 0, raw.len(), 0) < raw.len() { fail refused("victory-point raw-name fallback with embedded NUL is not reproduced") }
+        let name = utf8(raw, "victory-point raw-name fallback is not UTF-8")?
+        if !name.is_empty() { return name }
+    }
+    if state == 0 { "" } else { telling.texts.state_name(state)? }
+}
+fn Telling.rename_province(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let id = whole_field(fields, "id", 0).to_u32()
+    let known = false
+    if id != 0 && telling.province_place(mut w, id)? is .Some(at) { known = telling.texts.rows().provinces[at].victory_points >= 1 }
+    if !known { return "ERROR: Invalid location or missing victory point for rename" }
+    let key: [u8] = b""
+    if field(fields, "name") is .Some(own) { key = scalar_operand(own)? }
+    let name = telling.localised(mut w, key, [], scopes, true)?
+    let old = telling.texts.province_name(mut w.x, id)?
+    telling.line(mut w, "EFFECT_SET_PROVINCE_NAME", [("OLDNAME", .Text(old)), ("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.reset_province(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let id = telling.place_number(mut w, item, scopes)?.to_u32()
+    if telling.province_place(mut w, id)? is .None { return "" }
+    let name = telling.texts.province_name(mut w.x, id)?
+    telling.localised(mut w, "EFFECT_RESET_PROVINCE_NAME", [("NAME", .Text(name))], scopes, true)?
+}

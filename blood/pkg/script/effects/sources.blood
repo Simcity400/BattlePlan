@@ -337,7 +337,7 @@ priv fn leaders_of(layers: content.layers.Layers, names: content.script.key_name
     let terrains = (try content.map.terrain.read_definitions(layers)).ok()
     let known: Option<view content.script.terrain.TerrainDefinitions> = if terrains is .Some(own) { .Some(own) } else { .None }
     let made = CommanderTraits { source: .None, held: record.hour.Held.at(world.hour()), registered: .None, leaders: part_of(try content.names.unit_leader.Leaders.load(layers, names, known, { _ => .None })) }
-    let asks = if made.leaders.value is .Some(leaders) { leaders.conditional() } else { false }
+    let asks = if lent(made.leaders.value) is .Some(leaders) { leaders.conditional() } else { false }
     if !asks { return made }
     let registered = modifiers_at(world)
     made.leaders = part_of(try content.names.unit_leader.Leaders.load(layers, names, known, { name => .Some(registered.contains(content.parser.lower(name))) }))
@@ -406,7 +406,7 @@ pub fn Content.has(own: Content, source: Source) -> bool {
 
 /// `NAME content unavailable: why`.
 fn unavailable(what: str, why: str) -> str { "$what content unavailable: $why" }
-priv const NOT_YET: str = "it was not read yet"
+const NOT_YET: str = "it was not read yet"
 /// What was read of a source, or why it can't be used.
 fn held_part<T>(source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
     let .Some(read) = part else { fail refused(unavailable(source.words(), NOT_YET)) }

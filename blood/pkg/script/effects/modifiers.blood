@@ -40,9 +40,9 @@ fn Telling.definition_place(telling: Telling, mut w: Work, name: str) -> Option<
     telling.whole(mut w, .ModifierDefinitions)?
     telling.whole(mut w, .LexicalTokens)?
     let world = telling.texts.given.world
-    let known = if w.definitions is .Some(own) { own.holds(world) } else { false }
+    let known = if lent(w.definitions) is .Some(own) { own.holds(world) } else { false }
     if !known { w.definitions = .Some(Definitions.of(world)) }
-    if w.definitions is .Some(own) { own.places.get_cloned(content.parser.lower(name)) } else { .None }
+    if lent(w.definitions) is .Some(own) { own.places.get_cloned(content.parser.lower(name)) } else { .None }
 }
 fn Telling.definition(telling: Telling, mut w: Work, name: str) -> Option<view record.tables.domains.politics.ModifierDefinitionRow> from { telling } fails { content.Refused } {
     if telling.definition_place(mut w, name)? is .Some(at) { .Some(telling.texts.rows().modifier_definitions[at]) } else { .None }
@@ -132,7 +132,7 @@ fn word_field(fields: [content.parser.Item], name: str) -> str fails { content.R
 fn Telling.static_modifier(telling: Telling, mut w: Work, token: str) -> (Option<str>, content.script.modifiers.Modifiers) fails { content.Refused } {
     telling.proven(mut w, "static modifiers", token)?
     let statics = telling.texts.content.statics
-    let .Some(all) = statics.value else { fail refused(statics.why.clone() ?? NOT_YET) }
+    let .Some(all) = lent(statics.value) else { fail refused(statics.why.clone() ?? NOT_YET) }
     let found = all.get(telling.texts.given.words, token)?
     if found.0 is .None { telling.proven_absent(mut w, "static modifiers")? }
     found

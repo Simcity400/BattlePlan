@@ -9,7 +9,7 @@ fn Telling.country_traits(telling: Telling) -> view content.military.leader_trai
 priv fn Telling.country_trait(telling: Telling, name: str) -> Option<view content.military.leader_traits.LeaderTrait> from { telling } fails { content.Refused } { telling.country_traits()?.get(name) catch { gap => fail from_gap(gap) } }
 /// The traits of commanders. If they depend on which modifiers the recording has, they are those of this hour.
 fn Telling.commander_traits(telling: Telling, mut w: Work) -> view content.names.unit_leader.Leaders from { telling } fails { content.Refused } {
-    let .Some(kept) = telling.lent.content.unit_leaders else {
+    let .Some(kept) = lent(telling.lent.content.unit_leaders) else {
         w.miss(.UnitLeaders)
         fail refused(NOT_YET)
     }
@@ -174,7 +174,7 @@ priv fn Telling.commander_trait_body(telling: Telling, mut w: Work, own: content
 /// What the trait does to single kinds of units, in the order of their definitions.
 priv fn Telling.trait_sub_units(telling: Telling, mut w: Work, own: content.names.unit_leader.TraitEffects, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     if own.sub_units.is_empty() { return "" }
-    let .Some(kinds) = telling.lent.products.names.sub_units else { fail refused("shared effect key names lack the sub-unit catalogue") }
+    let .Some(kinds) = lent(telling.lent.products.names.sub_units) else { fail refused("shared effect key names lack the sub-unit catalogue") }
     let found: Vec<(u32, u64)> = []
     for at in 0..own.sub_units.len() {
         let index: u32 = match kinds.get(own.sub_units[at].adjuster.key) { .Index(place) => place, .Unknown => continue, .Uncertain(why) => fail refused(why.clone()) }

@@ -161,7 +161,7 @@ fn Telling.faction_influence(telling: Telling, mut w: Work, item: content.parser
     telling.expanded_for(mut w, text, scopes, .Some(faction))?
 }
 /// The effect's number. A word that names a scope counts as 0.
-priv fn Telling.plain_value(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> i64 fails { content.Refused } { if operand_of(item) is .Some(_) { 0 } else { telling.scoped_value(mut w, scalar_operand(item)?, scopes)? } }
+fn Telling.plain_value(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> i64 fails { content.Refused } { if operand_of(item) is .Some(_) { 0 } else { telling.scoped_value(mut w, scalar_operand(item)?, scopes)? } }
 
 /// `add_to_faction`: who joins with his subjects, and what he leaves for it.
 fn Telling.invite(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
@@ -177,7 +177,8 @@ fn Telling.invite(telling: Telling, mut w: Work, item: content.parser.Item, scop
         let .Some(master) = telling.slot(mut w, rows[at].overlord.to_u32()) else { fail refused("country links lacks target overlord") }
         if own is .None || telling.faction_of(mut w, master)? != own {
             let puppet = telling.country_name(mut w, target, false)?
-            body.push(telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_END_PUPPET", [("PUPPET", .Text(puppet)), ("MASTER", .Text(telling.country_name(mut w, master, true)?))], scopes, true)?)
+            let over = telling.country_name(mut w, master, true)?
+            body.push(telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_END_PUPPET", [("PUPPET", .Text(puppet)), ("MASTER", .Text(over))], scopes, true)?)
         }
     }
     let leaves = other is .Some(_) && other != own
@@ -191,7 +192,12 @@ fn Telling.invite(telling: Telling, mut w: Work, item: content.parser.Item, scop
         let .Some(slot) = telling.slot(mut w, raw.to_u32()) else { fail refused("country links lacks ordered subject $raw") }
         members.push(slot)
     }
-    if leaves { for slot in members { body.push(telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(telling.country_name(mut w, slot, false)?)), ("FACTION", .Text(old.clone()))], scopes, true)?) } }
+    if leaves {
+        for slot in members {
+            let name = telling.country_name(mut w, slot, false)?
+            body.push(telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(name)), ("FACTION", .Text(old.clone()))], scopes, true)?)
+        }
+    }
     if !joins { return body }
     for slot in members {
         let name = telling.country_name(mut w, slot, false)?
@@ -211,12 +217,14 @@ fn Telling.faction_from_template(_telling: Telling, scopes: script.triggers.Scop
 fn Telling.dismantle_faction(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(own) = telling.own_faction(mut w, scopes)? else { return "" }
     if !telling.leads(mut w, own.0)? { return "" }
-    telling.line(mut w, "EFFECT_DISMANTLE_FACTION", [("NAME", .Text(telling.texts.faction_name(mut w.x, own.1)?))], scopes, true)?
+    let faction = telling.texts.faction_name(mut w.x, own.1)?
+    telling.line(mut w, "EFFECT_DISMANTLE_FACTION", [("NAME", .Text(faction))], scopes, true)?
 }
 fn Telling.leave_faction(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(own) = telling.own_faction(mut w, scopes)? else { return "" }
     let faction = telling.texts.faction_name(mut w.x, own.1)?
-    telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(telling.country_name(mut w, own.0, true)?)), ("FACTION", .Text(faction))], scopes, true)?
+    let country = telling.country_name(mut w, own.0, true)?
+    telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(country)), ("FACTION", .Text(faction))], scopes, true)?
 }
 fn Telling.expel_member(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(target) = telling.country_target(mut w, item, scopes)? else { return "" }
@@ -225,7 +233,8 @@ fn Telling.expel_member(telling: Telling, mut w: Work, item: content.parser.Item
     if faction is .Some(_) && !telling.leads(mut w, source)? { return "" }
     let country = telling.country_name(mut w, target, false)?
     let .Some(own) = faction else { return telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION", [("COUNTRY", .Text(country))], scopes, true)? }
-    telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(country)), ("FACTION", .Text(telling.texts.faction_name(mut w.x, own)?))], scopes, true)?
+    let name = telling.texts.faction_name(mut w.x, own)?
+    telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(country)), ("FACTION", .Text(name))], scopes, true)?
 }
 fn Telling.faction_title(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(own) = telling.own_faction(mut w, scopes)? else { return "" }
@@ -235,11 +244,13 @@ fn Telling.faction_title(telling: Telling, mut w: Work, item: content.parser.Ite
         key = given
     }
     let new = telling.localised(mut w, key, [], scopes, true)?
-    telling.line(mut w, "EFFECT_SET_FACTION_NAME", [("OLDNAME", .Text(telling.texts.faction_name(mut w.x, own.1)?)), ("NEWNAME", .Text(new))], scopes, true)?
+    let old = telling.texts.faction_name(mut w.x, own.1)?
+    telling.line(mut w, "EFFECT_SET_FACTION_NAME", [("OLDNAME", .Text(old)), ("NEWNAME", .Text(new))], scopes, true)?
 }
 fn Telling.faction_spymaster(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(own) = telling.own_faction(mut w, scopes)? else { return "" }
-    telling.line(mut w, "EFFECT_SET_FACTION_SPYMASTER", [("NAME", .Text(telling.texts.faction_name(mut w.x, own.1)?))], scopes, true)?
+    let faction = telling.texts.faction_name(mut w.x, own.1)?
+    telling.line(mut w, "EFFECT_SET_FACTION_SPYMASTER", [("NAME", .Text(faction))], scopes, true)?
 }
 fn Telling.faction_goal_slot(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let fields = children(item)
@@ -248,13 +259,18 @@ fn Telling.faction_goal_slot(telling: Telling, mut w: Work, item: content.parser
     let category = telling.texts.localised(key)?
     let value: i32 = if field(fields, "value") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
     let .Some(own) = telling.own_faction(mut w, scopes)? else { return telling.line(mut w, "FACTION_ADD_EXTRA_GOAL_SLOT_NO_FACTION", [("VAL", .Int32(value)), ("CATEGORY", .Text(category))], scopes, true)? }
-    telling.line(mut w, "FACTION_ADD_EXTRA_GOAL_SLOT", [("VAL", .Int32(value)), ("CATEGORY", .Text(category)), ("FACTION", .Text(telling.texts.faction_name(mut w.x, own.1)?))], scopes, true)?
+    let faction = telling.texts.faction_name(mut w.x, own.1)?
+    telling.line(mut w, "FACTION_ADD_EXTRA_GOAL_SLOT", [("VAL", .Int32(value)), ("CATEGORY", .Text(category)), ("FACTION", .Text(faction))], scopes, true)?
 }
 fn Telling.faction_initiative(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let amount = telling.plain_value(mut w, item, scopes)?
     let .Some(own) = telling.own_faction(mut w, scopes)? else { return telling.localised(mut w, "ADD_FACTION_INITIATIVE_EFFECT_NO_FACTION", [("AMOUNT", .Fixed5(amount))], scopes, true)? }
-    telling.localised(mut w, "ADD_FACTION_INITIATIVE_EFFECT", [("FACTION", .Text(telling.texts.faction_name(mut w.x, own.1)?)), ("AMOUNT", .Fixed5(amount))], scopes, true)?
+    let faction = telling.texts.faction_name(mut w.x, own.1)?
+    telling.localised(mut w, "ADD_FACTION_INITIATIVE_EFFECT", [("FACTION", .Text(faction)), ("AMOUNT", .Fixed5(amount))], scopes, true)?
 }
+const FACTION_GOALS: str = "faction goal content unavailable: declared goal lookup and NAME_LOCALIZATION need the selected-country and faction environment, which cached content and Renderer do not expose (no new recorded input is missing)"
+const FACTION_UPGRADES: str = "faction upgrade content unavailable: upgrade lookup needs its parent/type, declared localised name and fixed-point minimum; no cached faction-upgrade reader exists (no new recorded input is missing)"
+const FACTION_RULES: str = "faction rule content and expansion environment unavailable: declared rule lookup localises its token and expands SET_FACTION_RULE_EFFECT with the carried faction; no new recorded input is needed"
 /// Parts of factions that are not reproduced: only a country in a faction has them.
 fn Telling.faction_part(telling: Telling, mut w: Work, scopes: script.triggers.Scopes, why: str) -> str fails { content.Refused } { if telling.own_faction(mut w, scopes)? is .None { "" } else { fail refused(why.clone()) } }
 fn Telling.faction_access(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
@@ -388,7 +404,8 @@ fn Telling.update_border(telling: Telling, mut w: Work, item: content.parser.Ite
 }
 priv fn Telling.border_number(telling: Telling, mut w: Work, fields: [content.parser.Item], name: str, key: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(own) = field(fields, name) else { return "" }
-    telling.line(mut w, "EFFECT_UPDATE_BORDER_WAR_$key", [("NUM", .Fixed5(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?))], scopes, true)?
+    let value = telling.scoped_value(mut w, scalar_operand(own)?, scopes)?
+    telling.line(mut w, "EFFECT_UPDATE_BORDER_WAR_$key", [("NUM", .Fixed5(value))], scopes, true)?
 }
 
 /// `add_autonomy_ratio` and `add_autonomy_score`.
@@ -432,24 +449,34 @@ fn Telling.autonomy_level(telling: Telling, mut w: Work, item: content.parser.It
     }
     if release { target = telling.country_target(mut w, item, scopes)? }
     let .Some(aimed) = target else { return "" }
-    if state is .None && id == "autonomy_free" { return telling.line(mut w, "EFFECT_AUTONOMY_FREE", [("COUNTRY", .Text(telling.country_name(mut w, aimed, true)?))], scopes, true)? }
+    if state is .None && id == "autonomy_free" {
+        let freed = telling.country_name(mut w, aimed, true)?
+        return telling.line(mut w, "EFFECT_AUTONOMY_FREE", [("COUNTRY", .Text(freed))], scopes, true)?
+    }
     let name = if state is .Some(own) { telling.texts.localised(own.id)? } else { "" }
-    if release { return telling.line(mut w, "EFFECT_RELEASE_AUTONOMY", [("COUNTRY", .Text(telling.country_name(mut w, aimed, false)?)), ("NAME", .Text(name))], scopes, true)? }
+    if release {
+        let subject = telling.country_name(mut w, aimed, false)?
+        return telling.line(mut w, "EFFECT_RELEASE_AUTONOMY", [("COUNTRY", .Text(subject)), ("NAME", .Text(name))], scopes, true)?
+    }
     let country = telling.country_name(mut w, current_country(scopes)?, false)?
-    telling.line(mut w, "EFFECT_SET_AUTONOMY", [("COUNTRY", .Text(country)), ("TARGET", .Text(telling.country_name(mut w, aimed, false)?)), ("AUTONOMY", .Text(name))], scopes, true)?
+    let subject = telling.country_name(mut w, aimed, false)?
+    telling.line(mut w, "EFFECT_SET_AUTONOMY", [("COUNTRY", .Text(country)), ("TARGET", .Text(subject)), ("AUTONOMY", .Text(name))], scopes, true)?
 }
 fn Telling.make_puppet(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(aimed) = telling.country_target(mut w, item, scopes)? else { return "" }
     let country = telling.country_name(mut w, current_country(scopes)?, false)?
-    telling.line(mut w, "EFFECT_MAKE_PUPPET", [("COUNTRY", .Text(country)), ("TARGET", .Text(telling.country_name(mut w, aimed, false)?))], scopes, true)?
+    let subject = telling.country_name(mut w, aimed, false)?
+    telling.line(mut w, "EFFECT_MAKE_PUPPET", [("COUNTRY", .Text(country)), ("TARGET", .Text(subject))], scopes, true)?
 }
 fn Telling.end_exile(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(aimed) = telling.country_target(mut w, item, scopes)? else { return "" }
-    telling.localised(mut w, "EFFECT_END_EXILE", [("COUNTRY", .Text(script.texts.capital(telling.country_name(mut w, aimed, true)?)))], scopes, true)?
+    let name = telling.country_name(mut w, aimed, true)?
+    telling.localised(mut w, "EFFECT_END_EXILE", [("COUNTRY", .Text(script.texts.capital(name)))], scopes, true)?
 }
 fn Telling.become_exiled(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let .Some(aimed) = telling.country_target(mut w, item, scopes)? else { return "" }
-    telling.line(mut w, "EFFECT_BECOME_EXILED_IN", [("HOSTNAMEDEF", .Text(telling.country_name(mut w, aimed, true)?))], scopes, true)?
+    let host = telling.country_name(mut w, aimed, true)?
+    telling.line(mut w, "EFFECT_BECOME_EXILED_IN", [("HOSTNAMEDEF", .Text(host))], scopes, true)?
 }
 /// A commander no longer counts as an exile.
 fn Telling.remove_exile_tag(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {

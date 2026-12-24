@@ -375,7 +375,7 @@ priv fn Telling.decision_modifiers(telling: Telling, mut w: Work, own: content.p
 }
 
 /// The event that an effect fires. Whoever may ask for events gets told which are still to be read.
-priv fn Telling.event(telling: Telling, mut w: Work, id: [u8]) -> view content.events.Event from { telling } fails { content.Refused } {
+fn Telling.event(telling: Telling, mut w: Work, id: [u8]) -> view content.events.Event from { telling } fails { content.Refused } {
     if !telling.events { fail refused("referenced event lookup unavailable") }
     let key = id.to_vec()
     let .Some(found) = telling.lent.content.events.get_view(key) else {
@@ -388,19 +388,37 @@ priv fn Telling.event(telling: Telling, mut w: Work, id: [u8]) -> view content.e
     }
     fail refused(if found is .Err(why) { why.clone() } else { NOT_YET })
 }
-/// The scope of an event's title. It draws its random numbers from those of the scope that fires it.
-priv fn Work.title_scope(mut w: Work, caller: u64, object: script.triggers.EventObject) -> u64 fails { content.Refused } {
-    let .Some(parent) = w.scope_at(caller) else { fail refused("event scope is not given") }
+/// A scope for an event. It draws its random numbers from those of the scope that fires it, which go on by one.
+fn Work.event_scope(mut w: Work, caller: u64, object: script.triggers.EventObject) -> script.triggers.EventScope fails { content.Refused } {
+    let .Some(parent) = w.scope_at(caller) else { fail refused("event caller scope is not given") }
     let number = script.triggers.scoped_draw(parent.random_seed, parent.random_counter).to_u32()
-    let title = script.triggers.EventScope.of(object)
-    title.random_seed = script.texts.scope_seed(number)
-    title.random_counter = script.texts.scope_counter(number)
-    title.random_seed_refusal = parent.random_seed_refusal.clone()
-    title.r#from = if parent.root == .Itself { .Scope(caller) } else { parent.root }
+    let own = script.triggers.EventScope.of(object)
+    own.random_seed = script.texts.scope_seed(number)
+    own.random_counter = script.texts.scope_counter(number)
+    own.random_seed_refusal = parent.random_seed_refusal.clone()
     let graph = w.take_graph()
     graph.scopes[caller].random_seed = graph.scopes[caller].random_seed.wrapping_add(1)
     w.put_graph(graph)
+    own
+}
+/// The scope of an event's title: its FROM is the ROOT of whoever fires it.
+fn Work.title_scope(mut w: Work, caller: u64, object: script.triggers.EventObject) -> u64 fails { content.Refused } {
+    let title = w.event_scope(caller, object)?
+    let .Some(parent) = w.scope_at(caller) else { fail refused("event caller scope is not given") }
+    title.r#from = if parent.root == .Itself { .Scope(caller) } else { parent.root }
     w.push_scope(title)
+}
+/// The title of an event that has several, as its conditions choose it.
+fn Telling.chosen_title(telling: Telling, mut w: Work, event: content.events.Event, at: u64) -> str fails { content.Refused } {
+    let selected = telling.scopes_at(mut w, at)?
+    let title = event.deterministic_title_key({ triggers => match (try telling.holds(mut w, triggers, selected)) { .Ok(holds) => .Ok(holds), .Err(lost) => .Err(lost.why.clone()) } })?
+    let .Some(key) = title.key else { return "" }
+    if title.unsettled is .Some(why) {
+        let plain = telling.texts.localised(key)?
+        let open = std.bytes.find_byte(plain, 0, plain.len(), '[')
+        if std.bytes.find_byte(plain, open, plain.len(), ']') < plain.len() { fail refused(why.clone()) }
+    }
+    telling.localised(mut w, key, [], selected, true)?
 }
 fn Telling.country_event(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let description = text_field(children(item), "desc") ?? []
@@ -423,18 +441,8 @@ fn Telling.state_event(telling: Telling, mut w: Work, item: content.parser.Item,
     let .Some(caller) = w.scope_at(cursor) else { fail refused("state_event lacks caller scope graph") }
     let object = telling.state_event_object(mut w, caller.this, field(fields, "trigger_for"), scopes)?
     let at = w.title_scope(cursor, object)?
-    let selected = telling.scopes_at(mut w, at)?
-    let title = event.deterministic_title_key({ triggers => match (try telling.holds(mut w, triggers, selected)) { .Ok(holds) => .Ok(holds), .Err(lost) => .Err(lost.why.clone()) } })?
-    let text = ""
-    if title.key is .Some(key) {
-        if title.unsettled is .Some(why) {
-            let plain = telling.texts.localised(key)?
-            let open = std.bytes.find_byte(plain, 0, plain.len(), '[')
-            if std.bytes.find_byte(plain, open, plain.len(), ']') < plain.len() { fail refused(why.clone()) }
-        }
-        text = telling.localised(mut w, key, [], selected, true)?
-    }
-    telling.native(mut w, "EFFECT_COUNTRY_EVENT", [("EVENT", .Text(text))], scopes, false)?
+    let title = telling.chosen_title(mut w, event, at)?
+    telling.native(mut w, "EFFECT_COUNTRY_EVENT", [("EVENT", .Text(title))], scopes, false)?
 }
 /// Whom the title of a state's event is about.
 priv fn Telling.state_event_object(telling: Telling, mut w: Work, this: script.triggers.EventObject, trigger_for: Option<view content.parser.Item>, scopes: script.triggers.Scopes) -> script.triggers.EventObject fails { content.Refused } {

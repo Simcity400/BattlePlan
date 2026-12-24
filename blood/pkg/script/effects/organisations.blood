@@ -42,7 +42,7 @@ priv fn Telling.add_block(telling: Telling, mut w: Work, mut text: str, block: c
 }
 priv fn Telling.said_block(telling: Telling, mut w: Work, block: content.script.modifiers.Modifiers) -> Option<str> fails { content.Refused } { if telling.says_modifiers(mut w, block)? { .Some(telling.modifier_lines(mut w, block, "", Listing.on_a_line())?) } else { .None } }
 /// The modifiers of a trait that count in this simulation.
-priv fn Telling.trait_block(telling: Telling, mut w: Work, own: content.military.mio_traits.TraitName) -> content.script.modifiers.Modifiers fails { content.Refused } { own.resolved_organisation_modifiers({ name => telling.is_eligible(mut w, name)? })? }
+fn Telling.trait_block(telling: Telling, mut w: Work, own: content.military.mio_traits.TraitName) -> content.script.modifiers.Modifiers fails { content.Refused } { own.resolved_organisation_modifiers({ name => telling.is_eligible(mut w, name)? })? }
 
 /// An organisation gets a trait, or may choose it.
 fn Telling.organisation_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, complete: bool) -> str fails { content.Refused } {
@@ -54,7 +54,7 @@ fn Telling.organisation_trait(telling: Telling, mut w: Work, item: content.parse
         let .Some(bytes) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks industrial organisation template") }
         let organisation = utf8(bytes, "industrial organisation template is not UTF-8")?
         let all = telling.texts.given.facts.organisations
-        let .Some(catalog) = all.value else { fail refused(all.why.clone() ?? NOT_YET) }
+        let .Some(catalog) = lent(all.value) else { fail refused(all.why.clone() ?? NOT_YET) }
         found = catalog.trait_definition(organisation, token)?
         if found is .Some(own) { name = telling.trait_name(mut w, own, organisation, token, row.owner, scopes)? }
     }

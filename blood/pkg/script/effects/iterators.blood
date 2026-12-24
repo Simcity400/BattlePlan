@@ -92,7 +92,7 @@ priv fn Telling.roster(telling: Telling, mut w: Work, roster: Roster, items: [co
         .Neighbours => {
             let .State(state) = scopes.this else { return [] }
             let all = telling.texts.given.facts.neighbours
-            let .Some(neighbours) = all.value else { fail refused(all.why.clone() ?? NOT_YET) }
+            let .Some(neighbours) = lent(all.value) else { fail refused(all.why.clone() ?? NOT_YET) }
             if neighbours.get_view(state) is .Some(near) { [script.triggers.Scope.State(id) for id in near] } else { [] }
         }
         .OriginalTags => telling.countries_of_tag(mut w, items, scopes)?

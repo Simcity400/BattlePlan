@@ -136,7 +136,7 @@ priv fn Telling.country_flag_line(telling: Telling, mut w: Work, item: content.p
 priv fn Telling.continent_line(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, inverted: bool) -> str fails { content.Refused } {
     let operand = item.value.c_str() catch { why => fail not_text(why) }
     let all = telling.texts.given.facts.continents
-    let .Some(continents) = all.value else { fail refused(all.why.clone() ?? NOT_YET) }
+    let .Some(continents) = lent(all.value) else { fail refused(all.why.clone() ?? NOT_YET) }
     let .Some(at) = continents.find_index({ name => std.text.eq_ignore_ascii_case(name, operand) }) else { fail refused("is_on_continent continent $operand is absent from recorded content") }
     let key = telling.tagged_key(mut w, telling.perspective, continents[at])?
     let name = telling.texts.localised(key)?

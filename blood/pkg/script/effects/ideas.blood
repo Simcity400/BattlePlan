@@ -111,7 +111,7 @@ fn Telling.country_heading(telling: Telling, mut w: Work, country: u32, scopes: 
     let tag = telling.tag(mut w, country)?
     telling.native(mut w, "EFFECT_CONTEXT_COUNTRY", [("TAG", .Text(tag)), ("COUNTRY", .Text(name))], scopes, false)?
 }
-priv fn Telling.research_bonus(telling: Telling, mut w: Work, key: str, value: i64, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+fn Telling.research_bonus(telling: Telling, mut w: Work, key: str, value: i64, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let category = telling.texts.localised("${key}_research")?
     telling.native(mut w, "POLITICAL_RESEARCH_BONUS_ENTRY", [("CATEGORY", .Text(category)), ("FACTOR", .Fixed5(value))], scopes, false)?
 }

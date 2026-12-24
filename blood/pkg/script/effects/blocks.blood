@@ -26,7 +26,7 @@ priv fn Telling.effects_at(telling: Telling, effects: [content.parser.Item], mad
 }
 /// The body of a scripted effect; its name is in small letters.
 priv fn Telling.scripted_body(telling: Telling, name: Vec<u8>) -> [content.parser.Item] from { telling } {
-    if telling.lent.content.scripted_effects is .Some(part) && part.value is .Some(all) && all.bodies.get_view(name) is .Some(body) && body is .Ok(items) { return items.view_of() }
+    if lent(telling.lent.content.scripted_effects) is .Some(part) && lent(part.value) is .Some(all) && all.bodies.get_view(name) is .Some(body) && body is .Ok(items) { return items.view_of() }
     []
 }
 

@@ -16,6 +16,8 @@ fn not_text(why: content.parser.NotText) -> content.Refused { content.Refused { 
 fn from_content(failure: content.Failure) -> content.Refused { content.Refused { why: failure.why.clone() } }
 fn from_gap(gap: content.parser.Gap) -> content.Refused { content.Refused { why: gap.text() } }
 fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+/// What a field holds, lent. `x.field is .Some(own)` copies all of it, which is only good for small things.
+fn lent<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(value) { .Some(value) } else { .None } }
 /// The bytes as a text, or a refusal in these words.
 fn utf8(bytes: [u8], why: str) -> str fails { content.Refused } { std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail refused(why.clone()) } }
 
@@ -50,14 +52,17 @@ struct Work {
     hops: u64
     /// The describer's.
     definitions: Option<Definitions>
+    /// The variables that the expander came with. It gets them back.
+    outer: Option<script.triggers.Session>
 }
 
 /// Begins a description. The describer's list, the expander and the graph are lent out until `close`.
 fn Work.open(mut d: Describer, mut x: script.texts.Expander, move graph: script.triggers.EventScopes) -> Work {
     let w = Work {
         x: std.mem.replace(mut x, script.texts.Expander.new()), e: script.triggers.Evaluator.new(), begun: .No, session: .None, nested: false, missing: d.take_missing(), refusals: []
-        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0, definitions: std.mem.replace(mut d.definitions, .None)
+        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0, definitions: std.mem.replace(mut d.definitions, .None), outer: .None
     }
+    w.outer = std.mem.replace(mut w.x.session, .None)
     std.mem.swap(mut w.e.notes, mut w.x.notes)
     let _ = w.e.bind(graph)
     w
@@ -65,6 +70,7 @@ fn Work.open(mut d: Describer, mut x: script.texts.Expander, move graph: script.
 /// Gives back what was lent, and hands out the graph and the refusals.
 fn Work.close(mut w: Work, mut d: Describer, mut x: script.texts.Expander) -> (script.triggers.EventScopes, Vec<str>) {
     std.mem.swap(mut w.x.notes, mut w.e.notes)
+    w.x.session = std.mem.replace(mut w.outer, .None)
     std.mem.swap(mut w.x, mut x)
     d.missing = std.mem.replace(mut w.missing, Missing.default())
     d.definitions = std.mem.replace(mut w.definitions, .None)
@@ -112,9 +118,9 @@ fn Work.leave_hop(mut w: Work) { w.hops -= 1 }
 fn Work.take_graph(mut w: Work) -> script.triggers.EventScopes { std.mem.replace(mut w.e.graph, .None) ?? script.triggers.EventScopes.new([]) }
 fn Work.put_graph(mut w: Work, move graph: script.triggers.EventScopes) { w.e.graph = .Some(graph) }
 fn Work.scope_at(w: Work, at: u64) -> Option<view script.triggers.EventScope> from { w } {
-    if w.e.graph is .Some(graph) && at < graph.scopes.len() { .Some(graph.scopes[at]) } else { .None }
+    if lent(w.e.graph) is .Some(graph) && at < graph.scopes.len() { .Some(graph.scopes[at]) } else { .None }
 }
-fn Work.scope_count(w: Work) -> u64 { if w.e.graph is .Some(graph) { graph.scopes.len() } else { 0 } }
+fn Work.scope_count(w: Work) -> u64 { if lent(w.e.graph) is .Some(graph) { graph.scopes.len() } else { 0 } }
 /// Adds a scope and says where it stands.
 fn Work.push_scope(mut w: Work, move scope: script.triggers.EventScope) -> u64 {
     let graph = w.take_graph()
@@ -125,7 +131,7 @@ fn Work.push_scope(mut w: Work, move scope: script.triggers.EventScope) -> u64 {
 }
 /// The scopes at a place, without waking the evaluator.
 fn Work.project(w: Work, at: u64) -> script.triggers.Scopes fails { content.Refused } {
-    let .Some(graph) = w.e.graph else { fail refused("event scope is not given") }
+    let .Some(graph) = lent(w.e.graph) else { fail refused("event scope is not given") }
     graph.project(at)?
 }
 
@@ -135,7 +141,7 @@ fn Telling.wake(telling: Telling, mut w: Work) fails { content.Refused } {
     if w.begun is .Refused(why) { fail refused(why.clone()) }
     let graph = w.take_graph()
     let notes = std.mem.replace(mut w.e.notes, script.triggers.Notes.new())
-    w.e = if w.session is .Some(session) { script.triggers.Evaluator.resuming(session) } else { script.triggers.Evaluator.new() }
+    w.e = if lent(w.session) is .Some(session) { script.triggers.Evaluator.resuming(session) } else { script.triggers.Evaluator.new() }
     w.e.notes = notes
     let _ = w.e.bind(graph)
     let scopes = w.e.event_scopes(0) catch { why => {
@@ -308,7 +314,7 @@ fn Telling.expanded_for(telling: Telling, mut w: Work, move text: str, scopes: s
     let result = try telling.texts.expand_description(mut w.x, text, graph, scopes.cursor ?? 0, mut w.session, faction)
     std.mem.swap(mut w.x.notes, mut w.e.notes)
     w.put_graph(graph)
-    if awake && w.session is .Some(session) { w.e.restore(session) }
+    if awake && lent(w.session) is .Some(session) { w.e.restore(session) }
     result?
 }
 /// A text that the game stored without its key.

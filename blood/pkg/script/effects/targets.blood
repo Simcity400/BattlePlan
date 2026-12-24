@@ -127,7 +127,7 @@ fn Telling.saved_target(telling: Telling, mut w: Work, asked: [u8], scopes: scri
     let name = content.parser.c_string(asked)
     if scopes.cursor is .Some(at) && !name.is_empty() {
         let owner = w.storage_of(at)?
-        let found: Option<script.triggers.EventObject> = if w.e.graph is .Some(graph) { graph.tooltip_target(owner, name)? } else { .None }
+        let found: Option<script.triggers.EventObject> = if lent(w.e.graph) is .Some(graph) { graph.tooltip_target(owner, name)? } else { .None }
         if found is .Some(object) && !(object is .Country(0) | .State(0) | .UnitLeader(0)) { return .Object(telling.checked_target(mut w, name, object)?) }
     }
     let row = telling.texts.given.world.saved_target(mut w.e.notes, name) catch { why => fail told(why) }
@@ -362,10 +362,7 @@ fn Telling.project_name(telling: Telling, mut w: Work, owner: u32, id: u32) -> s
     let row = telling.texts.given.world.project(mut w.e.notes, owner, id) catch { why => fail told(why) }
     let .Some(bytes) = telling.token(mut w, row.definition_id)? else { fail refused("lexical tokens lacks project definition") }
     let token = utf8(bytes, "project definition is not UTF-8")?
-    let all = telling.projects()?
-    let spelled: Option<str> = .None
-    all.projects.for_each { own, _ => if spelled is .None && std.text.eq_ignore_ascii_case(own, token) { spelled = .Some(own.clone()) } }
-    let .Some(definition) = all.projects.get_view(spelled ?? token) else { fail refused("special-project content lacks $token") }
+    let .Some(definition) = telling.project_called(token)? else { fail refused("special-project content lacks $token") }
     if definition.refusal is .Some(why) { fail refused(why.clone()) }
     let key = if definition.name is .Some(own) && !own.is_empty() { own.clone() } else { token }
     let .Some(country) = telling.slot(mut w, owner) else { fail refused("country links lacks project owner") }
@@ -373,10 +370,18 @@ fn Telling.project_name(telling: Telling, mut w: Work, owner: u32, id: u32) -> s
     let scopes = w.country_state_scope(country, 0)?
     telling.localised(mut w, shown, [], scopes, true)?
 }
+/// A project's definition, whatever the case of the letters.
+fn Telling.project_called(telling: Telling, token: str) -> Option<view content.military.special_projects.Project> from { telling } fails { content.Refused } {
+    let all = telling.projects()?
+    if all.projects.contains(token) { return all.projects.get_view(token) }
+    let spelled: Option<str> = .None
+    all.projects.for_each { own, _ => if spelled is .None && std.text.eq_ignore_ascii_case(own, token) { spelled = .Some(own.clone()) } }
+    all.projects.get_view(spelled ?? "")
+}
 /// The special projects, if their definitions are certain.
 fn Telling.projects(telling: Telling) -> view content.military.special_projects.Catalog from { telling } fails { content.Refused } {
     let all = telling.texts.given.facts.projects
-    let .Some(catalog) = all.value else { fail refused(all.why.clone() ?? NOT_YET) }
+    let .Some(catalog) = lent(all.value) else { fail refused(all.why.clone() ?? NOT_YET) }
     if catalog.unsettled is .Some(why) { fail refused(why.clone()) }
     catalog
 }

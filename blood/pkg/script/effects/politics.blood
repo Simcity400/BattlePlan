@@ -219,7 +219,8 @@ fn Telling.technology_sharing(telling: Telling, mut w: Work, item: content.parse
     let country = current_country(scopes)?
     let tag = telling.tag(mut w, country)?
     let key = if remove { "EFFECT_REMOVE_COUNTRY_FROM_TECH_SHARING_GROUP" } else { "EFFECT_ADD_COUNTRY_TO_TECH_SHARING_GROUP" }
-    telling.line(mut w, key, [("TAG", .Text(tag)), ("COUNTRY", .Text(telling.country_name(mut w, country, false)?)), ("GROUPNAME", .Text(name))], scopes, false)?
+    let shown = telling.country_name(mut w, country, false)?
+    telling.line(mut w, key, [("TAG", .Text(tag)), ("COUNTRY", .Text(shown)), ("GROUPNAME", .Text(name))], scopes, false)?
 }
 fn Telling.sharing_bonus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let country = country_in(scopes.this) ?? 0
@@ -272,5 +273,6 @@ fn Telling.unlock_tactic(telling: Telling, mut w: Work, item: content.parser.Ite
     for at in 0..all.tactics.len() { if all.tactics[at].token.view_of() == token { place = at } }
     if place == all.tactics.len() { fail refused("combat tactic ${lossy(token)} is absent from recorded content") }
     if all.tactics[place].unproven is .Some(why) { fail refused(why.clone()) }
-    telling.localised(mut w, "UNLOCK_TACTIC_EFFECT", [("NAME", .Text(telling.localised(mut w, all.tactics[place].token, [], scopes, false)?))], scopes, false)?
+    let name = telling.localised(mut w, all.tactics[place].token, [], scopes, false)?
+    telling.localised(mut w, "UNLOCK_TACTIC_EFFECT", [("NAME", .Text(name))], scopes, false)?
 }

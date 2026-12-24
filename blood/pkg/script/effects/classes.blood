@@ -3,35 +3,35 @@
 namespace script.effects
 
 /// A block that names a scope, such as `GER = { .. }`.
-const CONTEXT: u64 = 0x1_42a3_1830
+const CONTEXT: u64 = exe.effects.CONTEXT
 /// An effect that the game's files define.
-const SCRIPTED: u64 = 0x1_42a3_1900
+const SCRIPTED: u64 = exe.effects.SCRIPTED
 /// `if` with everything that follows it.
-const CONDITIONAL: u64 = 0x1_4285_27b0
+const CONDITIONAL: u64 = exe.effects.CONDITIONAL
 /// `effect_tooltip`: says what stands inside and does nothing.
-const TOOLTIP_GROUP: u64 = 0x1_42a3_1e48
+const TOOLTIP_GROUP: u64 = 0x142a31e48
 /// `hidden_effect`: does what stands inside and says nothing.
-const HIDDEN_GROUP: u64 = 0x1_42a3_1d78
+const HIDDEN_GROUP: u64 = 0x142a31d78
 /// `random_list`.
-const WEIGHTED_CHOICES: u64 = 0x1_42a3_2320
+const WEIGHTED_CHOICES: u64 = exe.effects.WEIGHTED_CHOICES
 /// `random`.
-const CHANCE_BRANCH: u64 = 0x1_42a3_21b0
+const CHANCE_BRANCH: u64 = exe.effects.CHANCE_BRANCH
 /// `meta_effect`.
-const EXPAND_TEXT: u64 = 0x1_427f_5440
+const EXPAND_TEXT: u64 = exe.effects.EXPAND_TEXT
 /// `for_each_scope_loop`.
-const LOOP_SCOPES: u64 = 0x1_427f_3a70
+const LOOP_SCOPES: u64 = exe.effects.LOOP_SCOPES
 /// `custom_override_tooltip`.
-const OVERRIDE_TEXT: u64 = 0x1_42a3_20b8
+const OVERRIDE_TEXT: u64 = exe.effects.OVERRIDE_TEXT
 /// `random_scope_in_array`.
-const ARRAY_MEMBER: u64 = 0x1_427f_3b40
+const ARRAY_MEMBER: u64 = exe.effects.ARRAY_MEMBER
 /// `every_collection_element`.
-const COLLECTION_MEMBERS: u64 = 0x1_4284_a2e0
+const COLLECTION_MEMBERS: u64 = exe.effects.COLLECTION_MEMBERS
 /// `character_list_tooltip`.
-const CHARACTER_ROSTER: u64 = 0x1_427b_edb8
+const CHARACTER_ROSTER: u64 = exe.effects.CHARACTER_ROSTER
 /// `set_politics`.
-const GOVERNMENT_DETAIL: u64 = 0x1_427e_4af8
+const GOVERNMENT_DETAIL: u64 = exe.effects.GOVERNMENT_DETAIL
 /// Loops and callbacks whose insides the game does not say either.
-const SILENT_INSIDE: [u64; 6] = [0x1_427f_39a0, 0x1_427f_3d30, 0x1_427f_3c38, 0x1_427e_4808, 0x1_427f_c050, 0x1_427f_bf80]
+const SILENT_INSIDE: [u64; 6] = [exe.effects.EMPTY_OVERRIDE, exe.effects.EMPTY_COUNTED_LOOP, exe.effects.EMPTY_CONDITIONAL_LOOP, 0x1427e4808, 0x1427fc050, 0x1427fbf80]
 
 /// What an effect is.
 @derive(Copy, Eq)
@@ -128,57 +128,57 @@ enum Roster {
 struct Going { roster: Roster, random: bool }
 fn Going.of(class: u64) -> Option<Going> {
     let (roster, random): (Roster, bool) = match class {
-        0x1_427e_a260 => (.Countries { other: false, enemy: false, possible: false }, false)
-        0x1_427e_a150 => (.Countries { other: false, enemy: false, possible: false }, true)
-        0x1_427e_a590 => (.Countries { other: true, enemy: false, possible: false }, false)
-        0x1_427e_a480 => (.Countries { other: true, enemy: false, possible: false }, true)
-        0x1_427e_c1b8 => (.Countries { other: false, enemy: true, possible: false }, false)
-        0x1_427e_be88 => (.Countries { other: false, enemy: true, possible: false }, true)
-        0x1_427e_a370 => (.Countries { other: false, enemy: false, possible: true }, false)
-        0x1_427e_b218 => (.States, false)
-        0x1_427e_af48 => (.States, true)
-        0x1_4284_68b8 => (.Faction { allied: false }, false)
-        0x1_427f_b360 => (.Faction { allied: true }, false)
-        0x1_427f_b470 => (.Faction { allied: true }, true)
-        0x1_427e_c0a8 => (.Subjects, false)
-        0x1_427e_bf98 => (.Subjects, true)
-        0x1_427b_ebe0 => (.Characters, false)
-        0x1_427b_eaf0 => (.Characters, true)
-        0x1_427b_ef60 => (.PartyLeaders, true)
-        0x1_4283_d0c0 => (.Scientists { active: false }, false)
-        0x1_4283_cfd0 => (.Scientists { active: false }, true)
-        0x1_4283_d290 => (.Scientists { active: true }, true)
-        0x1_4283_d1a8 => (.Scientists { active: true }, false)
-        0x1_427c_bd90 => (.Neighbours, false)
-        0x1_427e_b128 => (.Neighbours, true)
-        0x1_427e_c618 => (.OriginalTags, false)
-        0x1_427e_c4e8 => (.OriginalTags, true)
-        0x1_427e_b8a8 => (.CountryStates { owned: true, controlled: false }, false)
-        0x1_427e_b3f8 => (.CountryStates { owned: true, controlled: false }, true)
-        0x1_427e_b7b8 => (.CountryStates { owned: true, controlled: true }, true)
-        0x1_427c_bca0 => (.CountryStates { owned: false, controlled: true }, false)
-        0x1_427e_b5d8 => (.CountryStates { owned: false, controlled: true }, true)
-        0x1_427e_b998 => (.CountryStates { owned: false, controlled: false }, false)
-        0x1_427e_bb78 => (.CountryStates { owned: false, controlled: false }, true)
-        0x1_427e_bd78 => (.CountryNeighbours, false)
-        0x1_427e_bc68 => (.CountryNeighbours, true)
-        0x1_427e_c3d8 => (.OccupiedCountries, false)
-        0x1_427e_c2c8 => (.OccupiedCountries, true)
-        0x1_427e_7a80 => (.Leaders { army: true, navy: false, operative: false, global: false }, false)
-        0x1_427e_77b8 => (.Leaders { army: true, navy: false, operative: false, global: false }, true)
-        0x1_427e_7998 => (.Leaders { army: false, navy: true, operative: false, global: false }, false)
-        0x1_427e_78a8 => (.Leaders { army: false, navy: true, operative: false, global: false }, true)
-        0x1_427e_76d0 => (.Leaders { army: true, navy: true, operative: false, global: false }, false)
-        0x1_427e_75e0 => (.Leaders { army: true, navy: true, operative: false, global: false }, true)
-        0x1_427e_7d40 => (.Leaders { army: true, navy: false, operative: false, global: true }, false)
-        0x1_427e_7c58 => (.Leaders { army: false, navy: false, operative: true, global: false }, false)
-        0x1_427e_7b68 => (.Leaders { army: false, navy: false, operative: true, global: false }, true)
-        0x1_4282_ace0 => (.CountryDivisions, false)
-        0x1_4282_abf0 => (.CountryDivisions, true)
-        0x1_4282_b0c0 => (.StateDivisions, false)
-        0x1_4282_afd0 => (.StateDivisions, true)
-        0x1_427c_34f8 => (.IndustrialOrganisations, false)
-        0x1_427c_3408 => (.IndustrialOrganisations, true)
+        exe.effects.LIST_COUNTRY => (.Countries { other: false, enemy: false, possible: false }, false)
+        exe.effects.SELECT_COUNTRY => (.Countries { other: false, enemy: false, possible: false }, true)
+        exe.effects.LIST_OTHER_COUNTRY => (.Countries { other: true, enemy: false, possible: false }, false)
+        0x1427ea480 => (.Countries { other: true, enemy: false, possible: false }, true)
+        exe.effects.LIST_ENEMY_COUNTRY => (.Countries { other: false, enemy: true, possible: false }, false)
+        0x1427ebe88 => (.Countries { other: false, enemy: true, possible: false }, true)
+        0x1427ea370 => (.Countries { other: false, enemy: false, possible: true }, false)
+        exe.effects.ALL_STATES => (.States, false)
+        exe.effects.PICK_STATE => (.States, true)
+        0x1428468b8 => (.Faction { allied: false }, false)
+        exe.effects.LIST_ALLIED_COUNTRY => (.Faction { allied: true }, false)
+        0x1427fb470 => (.Faction { allied: true }, true)
+        exe.effects.LIST_SUBJECT_COUNTRY => (.Subjects, false)
+        exe.effects.SELECT_SUBJECT_COUNTRY => (.Subjects, true)
+        exe.effects.LIST_CHARACTER => (.Characters, false)
+        0x1427beaf0 => (.Characters, true)
+        exe.effects.PARTY_LEADER => (.PartyLeaders, true)
+        0x14283d0c0 => (.Scientists { active: false }, false)
+        exe.effects.SELECT_SCIENTIST => (.Scientists { active: false }, true)
+        exe.effects.SELECT_ACTIVE_SCIENTIST => (.Scientists { active: true }, true)
+        exe.effects.LIST_ACTIVE_SCIENTIST => (.Scientists { active: true }, false)
+        exe.effects.LIST_NEIGHBOR_STATE => (.Neighbours, false)
+        exe.effects.SELECT_NEIGHBOR_STATE => (.Neighbours, true)
+        exe.effects.LIST_COUNTRY_WITH_ORIGINAL_TAG => (.OriginalTags, false)
+        0x1427ec4e8 => (.OriginalTags, true)
+        exe.effects.LIST_OWNED_STATE => (.CountryStates { owned: true, controlled: false }, false)
+        exe.effects.PICK_OWNED_STATE => (.CountryStates { owned: true, controlled: false }, true)
+        exe.effects.SELECT_OWNED_CONTROLLED_STATE => (.CountryStates { owned: true, controlled: true }, true)
+        exe.effects.LIST_CONTROLLED_STATE => (.CountryStates { owned: false, controlled: true }, false)
+        exe.effects.PICK_CONTROLLED_STATE => (.CountryStates { owned: false, controlled: true }, true)
+        exe.effects.LIST_CORE_STATE => (.CountryStates { owned: false, controlled: false }, false)
+        exe.effects.PICK_CORE_STATE => (.CountryStates { owned: false, controlled: false }, true)
+        exe.effects.LIST_NEIGHBOR_COUNTRY => (.CountryNeighbours, false)
+        0x1427ebc68 => (.CountryNeighbours, true)
+        0x1427ec3d8 => (.OccupiedCountries, false)
+        0x1427ec2c8 => (.OccupiedCountries, true)
+        exe.effects.LIST_ARMY_LEADER => (.Leaders { army: true, navy: false, operative: false, global: false }, false)
+        exe.effects.SELECT_ARMY_LEADER => (.Leaders { army: true, navy: false, operative: false, global: false }, true)
+        exe.effects.LIST_NAVY_LEADER => (.Leaders { army: false, navy: true, operative: false, global: false }, false)
+        exe.effects.SELECT_NAVY_LEADER => (.Leaders { army: false, navy: true, operative: false, global: false }, true)
+        exe.effects.LIST_UNIT_LEADER => (.Leaders { army: true, navy: true, operative: false, global: false }, false)
+        exe.effects.SELECT_UNIT_LEADER => (.Leaders { army: true, navy: true, operative: false, global: false }, true)
+        exe.effects.LIST_GLOBAL_ARMY => (.Leaders { army: true, navy: false, operative: false, global: true }, false)
+        exe.effects.LIST_OPERATIVE => (.Leaders { army: false, navy: false, operative: true, global: false }, false)
+        exe.effects.SELECT_OPERATIVE => (.Leaders { army: false, navy: false, operative: true, global: false }, true)
+        0x14282ace0 => (.CountryDivisions, false)
+        0x14282abf0 => (.CountryDivisions, true)
+        exe.effects.LIST_STATE_DIVISION => (.StateDivisions, false)
+        0x14282afd0 => (.StateDivisions, true)
+        exe.effects.LIST_ORGANISATION => (.IndustrialOrganisations, false)
+        exe.effects.SELECT_ORGANISATION => (.IndustrialOrganisations, true)
         _ => return .None
     }
     .Some(Going { roster, random })

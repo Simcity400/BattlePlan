@@ -15,6 +15,8 @@ priv fn EntityKind.code(kind: EntityKind) -> str {
     for (own, code) in CODES { if own == kind { return code.clone() } }
     ""
 }
+/// For refusals.
+fn EntityKind.word(kind: EntityKind) -> str { match kind { .Equipment => "Equipment", .Module => "Module", .SubUnit => "SubUnit", .Building => "Building", .Tactic => "Tactic", .Technology => "Technology" } }
 
 /// A piece of a description. What stands between `Open` and `Close` is the name of the thing.
 @derive(Eq)
