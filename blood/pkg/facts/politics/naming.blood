@@ -185,7 +185,7 @@ pub const CHOICE_WORD: u64 = 5
 priv fn no_part() -> Option<value.Value<value.Text>> { .Some(value.not_applicable<value.Text>(value.Reason.of(NOT_AN_OCCURRENCE))) }
 /// Names an event or one of its steps. `found`: of the run that `choice_run` gives.
 pub fn put_choice_names(answer: facts.kit.Answer, row: u64, found: Option<view ChoiceEvents>, mut names: facts.kit.Names) needs { facts.kit.Content } {
-    let fired: Option<Fired> = if id_in(answer, row * CHOICE_IDS + 5) is .Some(place) && found is .Some(own) { .Some(Fired { hour: id_number(answer, row * CHOICE_IDS + 8).to_i32(), about: occurrence_of(own.scopes[place.to_u32().to_u64()], own.texts) }) } else { .None }
+    let fired: Option<Fired> = if number_id(answer, row * CHOICE_IDS + 5) is .Some(place) && found is .Some(own) { .Some(Fired { hour: id_number(answer, row * CHOICE_IDS + 8).to_i32(), about: occurrence_of(own.scopes[place.to_u32().to_u64()], own.texts) }) } else { .None }
     let (option, letter): (Option<value.Value<value.Text>>, Option<value.Value<value.Text>>) = if chosen_option(answer, row) is .Some((number, word)) {
         (.Some(event_option(word, number, fired)), .Some(if number is .Some(own) { text_said(option_letter(own), NO_TOKEN) } else { text_missing(OPTION_UNKNOWN) }))
     } else { (choice_state(answer, row), choice_state(answer, row)) }
@@ -210,7 +210,7 @@ pub fn put_choice_names(answer: facts.kit.Answer, row: u64, found: Option<view C
         .Number(_) => .NotShown
         _ => .Unseen
     }
-    names.texts[CHOICE_EVENT].push(.Some(if id_in(answer, row * CHOICE_IDS + 7) is .Some(_) { opened_before(title) } else { title }))
+    names.texts[CHOICE_EVENT].push(.Some(if number_id(answer, row * CHOICE_IDS + 7) is .Some(_) { opened_before(title) } else { title }))
     names.texts[CHOICE_DESCRIPTION].push(.Some(event_description(token, fired, window)))
     names.texts[CHOICE_WORD].push(.Some(text_said(token, NO_TOKEN)))
     names.arts[0].push(art)
@@ -224,7 +224,7 @@ priv fn opened_before(title: value.Value<value.Text>) -> value.Value<value.Text>
     }
 }
 /// The run whose finding says whom the event of a row is about.
-pub fn choice_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if id_in(answer, row * CHOICE_IDS + 5) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
+pub fn choice_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number_id(answer, row * CHOICE_IDS + 5) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
 /// Whether the game never shows the event of a row. Such rows are left out unless the user wants to see them.
 pub fn is_hidden_choice(answer: facts.kit.Answer, row: u64) -> bool needs { facts.kit.Content } {
     let .Some(token) = choice_token(answer, row) else { return false }
@@ -259,7 +259,7 @@ pub fn put_decision_names(answer: facts.kit.Answer, row: u64, found: Option<view
         names.arts[0].push(.None)
         return
     }
-    let actor: Option<u32> = if id_in(answer, row * DECISION_IDS + 7) is .Some(slot) { .Some(slot.to_u32()) } else { .None }
+    let actor: Option<u32> = if number_id(answer, row * DECISION_IDS + 7) is .Some(slot) { .Some(slot.to_u32()) } else { .None }
     let hour = id_number(answer, row * DECISION_IDS + 8).to_i32()
     let aim: DecisionAim = if country is .Some(slot) { .Country(slot) } else if state is .Some(own) && own > 0 { .State(own) } else { .Nothing }
     let look: Option<DecisionWords> = if decision_look(answer, row) is .Some((_, at)) && found is .Some(own) { .Some(words_of_look(own.looks[at.to_u64()], own.texts)) } else { .None }

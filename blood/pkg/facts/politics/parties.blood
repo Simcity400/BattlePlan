@@ -81,7 +81,7 @@ pub fn parties_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names n
         names.arts[0].push(.None)
         let at = row.to_u64() * PARTY_IDS
         let .Some(token) = word_in(answer, at) else {
-            names.texts[0].push(.Some(text_missing(if id_in(answer, at + 1) == .Some(0) { PARTY_NO_NAME } else { PARTY_SHARED })))
+            names.texts[0].push(.Some(text_missing(if number_id(answer, at + 1) == .Some(0) { PARTY_NO_NAME } else { PARTY_SHARED })))
             names.texts[1].push(.None)
             names.paints[0].push(.None)
             continue

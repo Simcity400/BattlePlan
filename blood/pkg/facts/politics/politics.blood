@@ -193,4 +193,4 @@ fn push_word(mut answer: facts.kit.Answer, word: Option<str>) {
     let id: facts.kit.NameId = if word is .Some(text) { answer.word(text) } else { .Nothing }
     answer.ids.push(id)
 }
-fn id_in(answer: facts.kit.Answer, at: u64) -> Option<u64> { if answer.ids[at] is .Number(number) { .Some(number) } else { .None } }
+fn number_id(answer: facts.kit.Answer, at: u64) -> Option<u64> { if answer.ids[at] is .Number(number) { .Some(number) } else { .None } }

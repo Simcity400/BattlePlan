@@ -1,0 +1,139 @@
+/// Focuses and ideas on a made-up campaign: Germany (country 1, slot 5) works on one focus after the other and takes up ideas.
+namespace facts.politics
+
+priv const GERMANY: u32 = 1
+/// How things stand from an hour on. `done`: how many of the three focuses are completed. `ideas`: which of the two ideas are held, as bits.
+@derive(Copy)
+priv struct Scene { hour: i32, progress: i64 = 0, done: u64 = 0, readable: bool = true, ideas: u32 = 0 }
+priv const DONE_WORDS: [str; 3] = ["GER_rhineland", "GER_army", "GER_navy"]
+priv const IDEA_WORDS: [str; 2] = ["GER_mefo", "war_economy"]
+
+priv fn maybe_word(word: Option<str>) -> facts.kit.Made {
+    let out = std.bytes.Bytes.new()
+    let own: Option<Vec<u8>> = if word is .Some(text) { .Some(std.bytes.of_str(text)) } else { .None }
+    record.rows.Value.put(own, mut out) catch { _ => assert false }
+    .Bytes(out.into_vec())
+}
+priv fn number_made(number: i64) -> facts.kit.Made { .Number(number) }
+priv fn of_germany(place: u64) -> record.file.Key { facts.kit.key(0, (GERMANY.to_u64() << 32) | place) }
+priv fn scene_tables(scene: Scene, fields: [facts.kit.Field]) -> facts.kit.Tables {
+    let whole: facts.kit.Stand = if scene.readable { .Complete } else { .Unavailable }
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, GERMANY), [facts.kit.text("GER")])])
+    let focus = facts.kit.made_table([FOCUS_CURRENT, FOCUS_CONTINUOUS, FOCUS_RAW, FOCUS_IS_PAUSED, FOCUS_COUNT], whole, [(facts.kit.key(0, GERMANY.to_u64()), [maybe_word(.Some("GER_four_year_plan")), maybe_word(.None), number_made(scene.progress), number_made(0), number_made(scene.done.to_i64())])])
+    let done = facts.kit.made_table([DONE_TOKEN], whole, [(of_germany(at), [facts.kit.text(DONE_WORDS[at])]) for at in 0..DONE_WORDS.len()])
+    for at in scene.done..DONE_WORDS.len() { done = facts.kit.without(move done, at) }
+    let ideas = facts.kit.made_table([IDEA_TOKEN], whole, [(of_germany(at), [facts.kit.text(IDEA_WORDS[at])]) for at in 0..IDEA_WORDS.len()])
+    for at in 0..IDEA_WORDS.len() { if (scene.ideas >> at.to_u32()) & 1 == 0 { ideas = facts.kit.without(move ideas, at) } }
+    let made: Vec<facts.kit.TableAt> = [holders]
+    let wanted = facts.kit.wanted(fields)
+    for table in [focus, done, ideas] { if wanted.any({ own => own.table == table.table }) { made.push(table) } }
+    facts.kit.standing(scene.hour, fields, move made)
+}
+/// Leads a sweep through the scenes, with the hours that it asks for in between.
+priv fn lead<S: facts.sweep.Sweep>(mut sweep: S, scenes: [Scene], through: i32) {
+    let fields = facts.sweep.Sweep.reads(sweep)
+    let first = scenes[0].hour
+    let past = facts.sweep.Past.starting(scene_tables(scenes[0], fields).held)
+    for at in 0..scenes.len() {
+        let until = if at + 1 < scenes.len() { scenes[at + 1].hour } else { through + 1 }
+        let hour = scenes[at].hour
+        while hour < until {
+            past.becomes(hour, first, scene_tables(scenes[at], fields).held)
+            facts.sweep.Sweep.hour(mut sweep, mut past)
+            past.forget(hour)
+            hour = std.num.max(facts.sweep.Sweep.wake(sweep), hour.saturating_add(1))
+            if facts.sweep.Sweep.wake(sweep) == std.i32.MAX { break }
+        }
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+}
+priv fn focuses_in(scenes: [Scene], through: i32) -> FocusFound {
+    let sweep = FocusSweep.new()
+    lead(mut sweep, scenes, through)
+    let found = sweep.found()
+    assert facts.sweep.Lasting.is_sound(found, scenes[0].hour, through)
+    found
+}
+priv fn ideas_in(scenes: [Scene], through: i32) -> IdeaFound {
+    let sweep = IdeaSweep.new()
+    lead(mut sweep, scenes, through)
+    let found = sweep.found()
+    assert facts.sweep.Lasting.is_sound(found, scenes[0].hour, through)
+    found
+}
+priv fn goes_on(hour: i32, joined: bool) -> facts.kit.Handover {
+    facts.kit.Handover { at: record.file.RunHour { run: 0, hour }, from: hour, whole: true, joined, seam: if joined { .Some(facts.kit.Seam { last: hour, first: hour, handed: hour }) } else { .None } }
+}
+priv const A_DAY: i64 = 100_000
+
+test "a focus is dated by the hour in which it came into the list, and its pace by its last step" {
+    let found = focuses_in([Scene { hour: 1000, progress: A_DAY, done: 1 }, Scene { hour: 1024, progress: 2 * A_DAY, done: 1 }, Scene { hour: 1048, progress: 3 * A_DAY, done: 2 }], 1200)
+    let entry = FocusEntry.first(1000, .Some(found))
+    assert entry.completed_at(found, GERMANY, 1000) == [Option.Some(1000i32)]
+    assert entry.completed_at(found, GERMANY, 1047) == [Option.Some(1000i32)] && entry.completed_at(found, GERMANY, 1048) == [Option.Some(1000i32), .Some(1048)]
+    let gains = [entry.gain_at(found, GERMANY, hour).0 for hour in [1000, 1023, 1024, 1071, 1072, 1200]]
+    assert gains == [Option<i64>.None, .None, .Some(A_DAY), .Some(A_DAY), .Some(0), .Some(0)]
+    // It becomes 0 while nothing in the recording moves.
+    assert entry.gain_at(found, GERMANY, 1050).1.until == 1072
+    // Equal steps are one entry: the first step, the standstill.
+    assert found.paces.len() == 2
+}
+
+test "a run that goes on from another one keeps the hours, and one behind a gap can't date what is new" {
+    let before = focuses_in([Scene { hour: 1000, progress: A_DAY, done: 1 }, Scene { hour: 1024, progress: 2 * A_DAY, done: 2 }], 1030)
+    let entry = FocusEntry.first(1000, .Some(before))
+    let tables = scene_tables(Scene { hour: 1030, progress: 2 * A_DAY, done: 2 }, focus_reads())
+    let after = focuses_in([Scene { hour: 1030, progress: 2 * A_DAY, done: 3 }, Scene { hour: 1060, progress: 3 * A_DAY, done: 3 }], 1100)
+    let joined = entry.handed_on(tables, goes_on(1030, true), before, .Some(after))
+    assert joined.completed_at(after, GERMANY, 1030) == [Option.Some(1000i32), .Some(1024), .Some(1030)]
+    // The pace goes on, and so does the day without a step that began before the load.
+    assert joined.gain_at(after, GERMANY, 1047).0 == .Some(A_DAY) && joined.gain_at(after, GERMANY, 1048).0 == .Some(0) && joined.gain_at(after, GERMANY, 1060).0 == .Some(A_DAY)
+    let parted = entry.handed_on(tables, goes_on(1030, false), before, .Some(after))
+    assert parted.completed_at(after, GERMANY, 1030) == [Option.Some(1000i32), .Some(1024), .None]
+    assert parted.gain_at(after, GERMANY, 1047).0 is .None
+}
+
+test "what was completed while the list could not be read has no hour" {
+    let found = focuses_in([Scene { hour: 1000, done: 1 }, Scene { hour: 1010, readable: false }, Scene { hour: 1020, done: 2 }, Scene { hour: 1030, done: 3 }], 1040)
+    let entry = FocusEntry.first(1000, .Some(found))
+    assert entry.completed_at(found, GERMANY, 1040) == [Option.Some(1000i32), .None, .Some(1030)]
+    assert found.unread.len() == 1 && found.unread[0].first == 1010 && found.unread[0].last == 1019
+}
+
+test "an answer has the completed focuses first and the one in progress behind them" {
+    let scenes = [Scene { hour: 1000, progress: A_DAY, done: 1 }, Scene { hour: 1024, progress: 2 * A_DAY, done: 2 }]
+    let found = focuses_in(scenes, 1030)
+    let fields = focus_reads()
+    for field in facts.shared.desk_reads([.Holding, .Vacant]) { if !fields.contains(field) { fields.push(field) } }
+    let own = scene_tables(scenes[1], fields)
+    let at = record.file.RunHour { run: 0, hour: 1024 }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let desk = facts.shared.Desk.of(own, [.Holding, .Vacant], at)
+        let answer = focus(own, desk, at, found, FocusEntry.first(1000, .Some(found)), .All)
+        assert answer.missing is .None && answer.keys.len() == 3
+        assert [focus_key(desk.holding(), answer, row) for row in 0..3u64] == ["GER#5/done/0", "GER#5/done/1", "GER#5/current"]
+        assert answer.figures[FOCUS_COMPLETED].units[1] == 1024 && answer.figures[FOCUS_GAIN].units[2] == A_DAY && answer.figures[FOCUS_LISTED].units[2] == 2
+        assert focus_row(answer, 5) == .Some(2) && focus_row(answer, 6) is .None
+    }
+}
+
+test "an idea is held since the hour in which it was taken up, also through hours that can't be told" {
+    let found = ideas_in([Scene { hour: 100, ideas: 1 }, Scene { hour: 110, ideas: 3 }, Scene { hour: 120, readable: false }, Scene { hour: 130, ideas: 1 }], 150)
+    let (mefo, economy) = (word_number(IDEA_WORDS[0]), word_number(IDEA_WORDS[1]))
+    assert found.holdings == [IdeaHolding { country: GERMANY, idea: mefo, first: 100, last: facts.kit.STILL, seen: false }, IdeaHolding { country: GERMANY, idea: economy, first: 110, last: 129, seen: true }]
+    // The history breaks off at the hours that nobody read.
+    let own = [span for span in found.spans.spans if span.key == part_key(5, mefo)]
+    assert own.len() == 2 && own[0].last == 119 && own[1].first == 130 && !own[0].began && !own[1].began
+    assert found.spans.spans.any({ span => span.key == part_key(5, economy) && span.first == 110 && span.last == 119 && span.began })
+    let entry = IdeaEntry.nothing(100)
+    let next = entry.handed_on(goes_on(140, true), found)
+    let after = ideas_in([Scene { hour: 140, ideas: 1 }, Scene { hour: 145, ideas: 3 }], 150)
+    assert next.since_of(after, after.holdings[0]) == (100, true) && next.since_of(after, after.holdings[1]) == (145, false)
+    // Behind a gap everything that is there was held before.
+    assert entry.handed_on(goes_on(140, false), found).since_of(after, after.holdings[0]) == (140, true)
+}
+
+test "words are numbered as the app numbers them" {
+    // The vectors of FNV-1a itself.
+    assert word_number("a") == 0xe40c_292c && word_number("foobar") == 0xbf9c_f968 && word_number("") == 0x811c_9dc5
+}

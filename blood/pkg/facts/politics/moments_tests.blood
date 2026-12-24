@@ -1,0 +1,64 @@
+namespace facts.politics
+
+priv fn happened(row: u32, hour: i32, kind: Option<FeedKind>, actor: u32, target: Option<u32>, dispatch: u32) -> FeedMark { FeedMark { run: 0, row, born: hour, gone: NEVER_GONE, hour, kind, actor: .Some(actor), target, dispatch } }
+priv fn places(rows: [MomentRow]) -> Vec<(u64, u32)> { [(row.position, row.row) for row in rows] }
+
+test "what happens together is one moment, and a window stands with the event that opened it" {
+    let marks = [
+        happened(0, 100, .Some(.WarDeclared), 1, .Some(2), 0), happened(1, 100, .Some(.WarDeclared), 1, .Some(3), 0)
+        // The war's beginning is told by its declaration, and who stands on one of its sides joined nothing.
+        happened(2, 100, .Some(.WarStarted), 1, .Some(2), 0), happened(3, 100, .Some(.JoinedWar), 2, .Some(1), 0), happened(4, 100, .Some(.JoinedWar), 7, .Some(1), 0)
+        happened(5, 130, .Some(.WorldNews), 1, .None, 55), happened(6, 130, .Some(.WorldNews), 2, .None, 55), happened(7, 130, .Some(.WorldNews), 1, .None, 56)
+        happened(8, 130, .None, 2, .None, 0), happened(9, 130, .Some(.CountryEvent), 2, .None, 0), happened(10, 130, .Some(.CountryEvent), 2, .None, 0)
+    ]
+    let moments = FeedMoments.of(marks, FeedKinds.usual())
+    assert moments.total(99) == 0 && moments.total(100) == 2 && moments.total(129) == 2 && moments.total(130) == 6
+    assert places(moments.page(129, 0, 40)) == [(0u64, 0u32), (0, 1), (1, 4)]
+    // The window belongs to the news that country 2 saw and to both of its events: it stands once.
+    assert places(moments.page(130, 0, 40)) == [(0u64, 0u32), (0, 1), (1, 4), (2, 5), (2, 6), (2, 8), (3, 7), (4, 9), (5, 10)]
+    assert places(moments.page(130, 1, 2)) == [(3u64, 7u32), (4, 9), (4, 8)]
+    assert moments.page(130, 6, 5).is_empty()
+    assert moments.held(110) == (record.hour.Held { from: 100, until: 130 })
+    // Without the declaration's switch it still hides the beginning.
+    assert FeedMoments.of(marks, FeedKinds.of([.WarStarted])).total(200) == 0
+    assert FeedMoments.of(marks, FeedKinds.of([.JoinedWar])).total(200) == 1
+    let counts = feed_counts(marks, 200)
+    assert counts[std.arena.Ordinal.index(FeedKind.WorldNews)] == 2 && counts[std.arena.Ordinal.index(FeedKind.CountryEvent)] == 2 && counts[std.arena.Ordinal.index(FeedKind.WarStarted)] == 0
+}
+
+test "a row that comes late or changes later counts from its own hour on, and what the recorder adds gives the same as all at once" {
+    let first = happened(0, 100, .Some(.Peace), 1, .Some(2), 0)
+    let late = FeedMark { born: 140, ..happened(1, 100, .Some(.Peace), 1, .Some(3), 0) }
+    let changed = FeedMark { gone: 150, ..happened(2, 120, .Some(.Peace), 4, .Some(5), 0) }
+    let after = FeedMark { born: 150, target: .Some(6), ..changed }
+    after.gone = NEVER_GONE
+    let whole = FeedMoments.of([first, late, changed, after], FeedKinds.usual())
+    assert whole.total(130) == 2 && whole.total(145) == 2 && whole.total(160) == 2
+    assert places(whole.page(130, 0, 9)) == [(0u64, 0u32), (1, 2)] && places(whole.page(145, 0, 9)) == [(0u64, 0u32), (0, 1), (1, 2)]
+    let grown = FeedMoments.of([first, changed, after], FeedKinds.usual())
+    grown.add([late])
+    for hour in [90, 100, 125, 140, 150, 400] { assert grown.total(hour) == whole.total(hour) && grown.page(hour, 0, 9) == whole.page(hour, 0, 9) }
+}
+
+test "switches are told by the words of the log" {
+    for at in 0..FEED_SWITCHES.len() {
+        let kind = FeedKind.of_word(FEED_SWITCHES[at].word)
+        assert kind is .Some(own) && std.arena.Ordinal.index(own) == at
+        assert FeedKinds.usual().has(kind ?? .Peace) == FEED_SWITCHES[at].is_on && EVERY_FEED_KIND.has(kind ?? .Peace)
+    }
+    assert FeedKind.of_word("Event window") is .None && FeedKind.of_word("Option chosen") is .None
+}
+
+test "an event's window survives as text, and nothing else is taken for one" {
+    let event = EventShown {
+        is_news: true, is_offered: true, title: .Ok("The Rhine"), description: .Err("Not written"), picture: .Ok("GFX_report"), note: .None, seen: ["Germany", "Côte d'Ivoire"]
+        options: [EventOption { text: .Ok("Good"), is_chosen: false }, EventOption { text: .Err("Option 2 has no name"), is_chosen: true }]
+    }
+    assert event.subject() == "event:no\u{1f}+The Rhine\u{1f}-Not written\u{1f}+GFX_report\u{1f} +Good\u{1e}*-Option 2 has no name\u{1f}Germany\u{1e}Côte d'Ivoire"
+    assert EventShown.of(event.subject()) == .Some(event)
+    let bare = EventShown { is_news: false, is_offered: false, options: [], seen: [], note: .Some("Select a recipient"), ..event }
+    assert EventShown.of(bare.subject()) == .Some(bare)
+    let torn = EventShown { title: .Ok("a\u{1f}b\u{1e}c"), ..event }
+    assert EventShown.of(torn.subject()) is .Some(own) && own.title == .Ok("abc")
+    for text in ["", "event:", "event:x\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}\u{1f}", "event:n\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}", "event:n\u{1f}a\u{1f}+b\u{1f}+c\u{1f}\u{1f}", "event:n\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}é\u{1f}", "event:n\u{1f}+a\u{1f}+b\u{1f}+c\u{1f}\u{1f}\u{1f}\u{1f}"] { assert EventShown.of(text) is .None }
+}

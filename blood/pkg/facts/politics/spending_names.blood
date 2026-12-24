@@ -185,7 +185,7 @@ pub fn put_spending_names(desk: facts.shared.Desk, answer: facts.kit.Answer, row
         names.paints[0].push(who.paints[0][0].clone())
         return
     }
-    let item: Option<FoundItem> = if id_in(answer, row * IDS + 4) is .Some(place) && found is .Some(own) { .Some(own.items[place.to_u32().to_u64()].clone()) } else { .None }
+    let item: Option<FoundItem> = if number_id(answer, row * IDS + 4) is .Some(place) && found is .Some(own) { .Some(own.items[place.to_u32().to_u64()].clone()) } else { .None }
     if (answer.keys[row].high >> 30) & 3 == 1 {
         let name = category_text(word, item)
         let icon = CATEGORY_ICONS.find_index({ own => own.0 == word || (own.0 == "ideas:" && word.starts_with(own.0)) })
@@ -201,7 +201,7 @@ pub fn put_spending_names(desk: facts.shared.Desk, answer: facts.kit.Answer, row
     names.texts[SPENDING_NAME].push(.Some(name))
 }
 /// The run in which the item of a row was charged first.
-pub fn spending_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if id_in(answer, row * IDS + 4) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
+pub fn spending_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number_id(answer, row * IDS + 4) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
 
 priv fn category_text(word: str, item: Option<FoundItem>) -> value.Value<value.Text> needs { facts.kit.Content } {
     if word == "laws" { return text_said("Laws", NOT_SAID_WHAT) }

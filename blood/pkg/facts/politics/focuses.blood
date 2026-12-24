@@ -161,11 +161,11 @@ pub fn focus_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names nee
     for row in rows {
         let at = row.to_u64() * FOCUS_IDS
         let .Some(token) = word_in(answer, at) else {
-            names.texts[0].push(.Some(if id_in(answer, at) is .Some(_) { value.not_applicable<value.Text>(value.Reason.of(FOCUS_NONE)) } else { text_missing(FOCUS_UNREAD) }))
+            names.texts[0].push(.Some(if number_id(answer, at) is .Some(_) { value.not_applicable<value.Text>(value.Reason.of(FOCUS_NONE)) } else { text_missing(FOCUS_UNREAD) }))
             names.arts[0].push(.None)
             continue
         }
-        let is_continuous = id_in(answer, at + 2) == .Some(std.arena.Ordinal.index(FocusRole.Continuous))
+        let is_continuous = number_id(answer, at + 2) == .Some(std.arena.Ordinal.index(FocusRole.Continuous))
         let (name, art, passes) = focus_look(token, is_continuous, word_in(answer, at + 1), answer.at.hour)
         if passes { names.only_now(names.texts[0].len()) }
         names.texts[0].push(.Some(name))

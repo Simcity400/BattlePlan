@@ -97,7 +97,7 @@ pub fn government_changes_names(answer: facts.kit.Answer, rows: [u32]) -> facts.
     for row in rows {
         let at = row.to_u64() * 2
         let word = word_in(answer, at) ?? ""
-        names.texts[0].push(.Some(if id_in(answer, at + 1) == .Some(1) { text_said(word, NO_IDEOLOGY) } else { text_missing(word) }))
+        names.texts[0].push(.Some(if number_id(answer, at + 1) == .Some(1) { text_said(word, NO_IDEOLOGY) } else { text_missing(word) }))
     }
     names
 }

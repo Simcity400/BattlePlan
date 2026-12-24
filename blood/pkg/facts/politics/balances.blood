@@ -192,7 +192,7 @@ pub fn power_balance_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.N
         names.paints[0].push(.None)
         let at = row.to_u64() * BALANCE_IDS
         let .Some(token) = word_in(answer, at) else {
-            names.texts[BALANCE_NAME].push(.Some(text_missing(if id_in(answer, at + 1) == .Some(0) { BALANCE_NO_NAME } else { BALANCES_ALIKE })))
+            names.texts[BALANCE_NAME].push(.Some(text_missing(if number_id(answer, at + 1) == .Some(0) { BALANCE_NO_NAME } else { BALANCES_ALIKE })))
             for text in BALANCE_WORD..=BALANCE_RANGES { names.texts[text].push(.None) }
             continue
         }
