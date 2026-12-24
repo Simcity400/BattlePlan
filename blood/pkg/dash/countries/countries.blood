@@ -1,0 +1,73 @@
+/// The countries of a history as the header and the pickers name them: who holds which slot at an hour, under which name, flag and
+/// colour, and who can be chosen. Times here are estimates, not measured.
+namespace dash.countries
+
+pub const FIND_COUNTRY: str = "Find A Country"
+pub const LOADING_COUNTRIES: str = "Loading Countries"
+pub const CHOOSE_COUNTRY: str = "Choose Country"
+pub const HEADER: str = "Header Country"
+
+/// A country at an hour. `tag`: with the slot behind it (`GER#5`) while two countries have that tag. `name_missing`: why there is no
+/// name, or not all of it. `is_selectable`: it has owned a state at some time.
+@derive(Eq)
+pub struct Country {
+    pub tag: str
+    pub slot: u32
+    pub is_selectable: bool = true
+    pub name: Option<str> = .None
+    pub name_missing: Option<str> = .None
+    pub art: Option<str> = .None
+    pub colour: Option<[u8; 3]> = .None
+}
+/// The holder as recordings key it: `GER#5`, always with the slot.
+pub fn Country.holder_key(country: Country) -> str { sys.missing() }
+/// Its name, if that says anything.
+pub fn Country.display_name(country: Country) -> Option<str> { sys.missing() }
+/// `German Reich (GER)`, or the tag alone.
+pub fn Country.label(country: Country) -> str { sys.missing() }
+/// `German Reich`; with the tag only while two countries have it.
+pub fn Country.title(country: Country) -> str { sys.missing() }
+
+/// Who held a slot from hour `first` to `last`, both included. `goes_on`: it is the same country as the holder before it.
+@derive(Eq)
+pub struct Tenure { pub slot: u32, pub tag: str, pub first: i32, pub last: i32, pub goes_on: bool = false }
+/// How the holder of a slot was called and looked in these hours.
+@derive(Eq)
+pub struct Identity { pub slot: u32, pub first: i32, pub last: i32, pub name: Option<str> = .None, pub name_missing: Option<str> = .None, pub art: Option<str> = .None, pub colour: Option<[u8; 3]> = .None }
+/// The hours in which a slot owned no state.
+@derive(Copy, Eq)
+pub struct Landless { pub slot: u32, pub first: i32, pub last: i32 }
+
+/// All countries of one history. Made once when a history is shown, out of what the campaign knows (some 400 slots, under a
+/// millisecond), and lent to everybody who names a country.
+pub struct Countries { priv tenures: Vec<Tenure>, priv identities: Vec<Identity>, priv landless: Vec<Landless> }
+/// Each list by slot, then by hours.
+pub fn Countries.of(move tenures: Vec<Tenure>, move identities: Vec<Identity>, landless: [Landless]) -> Countries { sys.missing() }
+
+/// The tag of whoever holds a slot, as `Country.tag` has it; nothing while nobody does or it isn't known who. Searches by halves in
+/// one slot, under 0.1 us.
+pub fn Countries.held_tag(countries: Countries, slot: u32, hour: i32) -> Option<str> { sys.missing() }
+/// The tag alone, for the check that a picked country is still there.
+pub fn Countries.holder(countries: Countries, slot: u32, hour: i32) -> Option<str> { sys.missing() }
+/// The last tag that a slot had before the hour, for a country that is gone.
+pub fn Countries.last_tag_before(countries: Countries, slot: u32, hour: i32) -> Option<str> { sys.missing() }
+/// By a tag as saved, `GER` or `GER#5`. Nothing when nobody has it at the hour, or two and it doesn't say which.
+pub fn Countries.by_tag(countries: Countries, tag: str, hour: i32) -> Option<Country> { sys.missing() }
+
+/// The list of the picker: everybody at an hour by name. `held`: how long it stays so. Making it sorts some 400 names, about 0.2 ms;
+/// keep it until the hour leaves `held`.
+pub struct Listed { pub countries: Vec<Country>, pub held: record.hour.Held }
+pub fn Countries.listed(countries: Countries, hour: i32) -> Listed { sys.missing() }
+/// The hours around this one in which no country changes its holder, name, flag or colour. Under 5 us.
+pub fn Countries.held(countries: Countries, hour: i32) -> record.hour.Held { sys.missing() }
+
+/// Whom a page is about: the player, or the country that was picked, by its slot through its changes of tag.
+@derive(Eq)
+pub enum Follow { Player, Country(settings.campaigns.Pick) }
+/// That, and what the tag of either is at an hour, for the questions of `settings.pages.Catalogue` (`header`, `player`). A country
+/// that is gone answers with its last tag.
+pub struct Followed { pub header: Header, pub player: Option<str> }
+pub enum Header { Player, Country(settings.campaigns.Pick), Gone(settings.campaigns.Pick) }
+pub fn Header.lent(header: Header) -> settings.campaigns.Followed from { header } { sys.missing() }
+/// `player`: the player's slot.
+pub fn Follow.at(follow: Follow, player: Option<u32>, countries: Option<view Countries>, hour: i32) -> Followed { sys.missing() }

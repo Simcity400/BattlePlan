@@ -1,0 +1,9 @@
+/// How a table is to look, as the settings keep it and as `widget.table` wants it.
+namespace dash.tables
+
+/// What all tables take from the settings unless they have a mind of their own.
+pub fn inherited(widgets: settings.widgets.WidgetDefaults) -> widget.table.Inherited { sys.missing() }
+/// The choices of one widget with those in them, for `TableState.restore`. A few texts are copied; ask when the choices change.
+pub fn saved(table: settings.widgets.TableChoices, widgets: settings.widgets.WidgetDefaults) -> widget.table.Saved { sys.missing() }
+/// Back again, for `Change.Table`: what came from the settings is left out.
+pub fn chosen(saved: widget.table.Saved) -> settings.widgets.TableChoices { sys.missing() }

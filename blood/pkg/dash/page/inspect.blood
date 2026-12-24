@@ -1,0 +1,11 @@
+/// For the theme editor: which marks of the widgets use a colour, and which colour is under the pointer. Asked only while it inspects.
+namespace dash.page
+
+/// The marks of a widget with the colours they are drawn in, by the keys they have in its sheet; nothing for one out of sight.
+pub fn Page.painted(page: Page, at: u64) -> Vec<draw.marks.Painted> { sys.missing() }
+/// Where such a mark shows in the window, cut to its widget, and how round its corners are.
+pub fn Page.painted_bounds(page: Page, at: u64, key: draw.marks.Key) -> Option<(draw.marks.Rect, f32)> needs { sys.maths.C } { sys.missing() }
+/// The marks of a widget that look different with another look: `probe` is the look of the page with the asked colours changed
+/// (`Tokens.probing`), `design` the design it was made of. Builds the widget once more beside the shown one, which stays as it is:
+/// as dear as a first build, about 0.1 ms a widget by estimate, so the editor keeps the answer until the page or the question changes.
+pub fn Page.probed(mut page: Page, at: u64, probe: widget.core.Cx, design: draw.style.Design) -> Vec<draw.marks.Key> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { sys.missing() }

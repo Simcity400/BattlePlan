@@ -1,0 +1,66 @@
+/// The kinds of widgets as the user meets them: their categories, icons and names, which views belong together, and the eleven
+/// pages that the app comes with. All of it is known when the program is built; nothing here reads a recording or a setting.
+///
+/// The answers are fixed texts and small numbers out of tables in read-only data. A `ViewRef` is looked up by its two names, about
+/// 0.1 us; whoever asks for each widget in each frame keeps the `views.all.View` instead. Times here are estimates, not measured.
+namespace dash.kinds
+
+/// The campaign map, the one widget that is no view.
+pub const MAP_TITLE: str = "Campaign Map"
+pub const MAP: str = "map"
+pub fn map_view() -> settings.pages.ViewRef { sys.missing() }
+pub fn is_map(view: settings.pages.ViewRef) -> bool { sys.missing() }
+
+/// The view a saved widget names; nothing for the map and for a view that is gone.
+pub fn find(view: settings.pages.ViewRef) -> Option<views.all.View> { sys.missing() }
+pub fn view_ref(view: views.all.View) -> settings.pages.ViewRef { sys.missing() }
+
+/// Everything that the settings know of widgets: each view with its options and hours, the presets and the built-in pages. Made once
+/// when the app starts and handed to `settings.pages.Pages.new`; about 214 entries, under a millisecond.
+pub fn built() -> settings.pages.Catalogue { sys.missing() }
+/// Views, kinds and tiles of the tables here that do not fit each other, for the test that wants none: `aces/default has no row`.
+pub fn unplaced() -> Vec<str> { sys.missing() }
+/// The views that can't be shown at all, and why. Asked once at the start; every view of a release is missing in it.
+pub fn unavailable() -> Vec<(settings.pages.ViewRef, str)> { sys.missing() }
+
+/// The icon of a page of the app's own by its id (`army`), else that of a page the user made.
+pub fn page_icon(page: settings.pages.PageId) -> draw.icons.Icon { sys.missing() }
+/// By the name that the settings give a category: `category_icon("Navy")`.
+pub fn category_icon(category: str) -> draw.icons.Icon { sys.missing() }
+pub fn kind_icon(kind: str) -> draw.icons.Icon { sys.missing() }
+/// The icon in a widget's header: that of its kind, or one that the view has for itself.
+pub fn icon(view: settings.pages.ViewRef) -> draw.icons.Icon { sys.missing() }
+/// The icon of the way a view draws, for the view menu: bars, a chart, a table.
+pub fn view_icon(view: views.all.View) -> draw.icons.Icon { sys.missing() }
+
+/// What a view is called in a list of views of its kind: its label, or its title where it has none.
+pub fn view_label(view: views.all.View) -> str { sys.missing() }
+/// A shorter form of a long title for narrow headers: `short_title("Political Power Spending Breakdown")` is `PP Spending Breakdown`.
+pub fn short_title(title: str) -> Option<str> { sys.missing() }
+/// One sentence about a kind of widget, for its title's hover card and the list of widgets.
+pub fn about(kind: str) -> Option<str> { sys.missing() }
+
+/// The views of a kind in the order in which they are offered. Lent from a table: free.
+pub fn kin(kind: str) -> [views.all.View] from {} { sys.missing() }
+/// The menu of views in the header, or nothing for a kind with a single view. Its places are those of `kin`.
+pub fn switch(view: settings.pages.ViewRef, title: str) -> Option<widget.core.ViewSwitch> { sys.missing() }
+/// The view of the same kind that shows over time what a ranking shows now, for a click on a country: `army-size/race` has
+/// `ArmySizeLines`.
+pub fn over_time(view: settings.pages.ViewRef) -> Option<views.all.View> { sys.missing() }
+/// What the measures and figures of a kind are called, each once, for the search in the list of widgets. Made at the first question
+/// for a kind out of the datasets' columns, about 20 us; the list of widgets keeps it.
+pub struct Names { pub measures: Vec<str>, pub figures: Vec<str> }
+pub fn names(kind: str) -> Option<Names> { sys.missing() }
+
+/// Which hours can be chosen for a view, in the order of the menu.
+pub fn time_kinds(view: views.all.View) -> Vec<settings.pages.TimeKind> { sys.missing() }
+
+/// The presets that are the same in every campaign.
+pub fn presets() -> Vec<settings.pages.PresetEntry> { sys.missing() }
+/// A category of ideas that the politics screen of a recording's game has. `name`: nothing where the recording does not hold it;
+/// `is_withheld`: it is hidden on purpose.
+@derive(Eq)
+pub struct IdeaCategory { pub token: str, pub name: Option<str> = .None, pub is_withheld: bool = false }
+/// One preset of the idea timeline for each of them, for `Pages.set_recording_presets` whenever another campaign is shown.
+/// `categories`: those with a slot on the politics screen, in the game's order; a token that comes twice counts once.
+pub fn idea_presets(categories: [IdeaCategory]) -> Vec<settings.pages.PresetEntry> { sys.missing() }

@@ -1,0 +1,151 @@
+/// The page of widgets that is shown, and those that were: one `Page` for a window, one for a film.
+///
+/// A turn of the app goes, after its inputs:
+///
+///     page.show(shown, cx)                                   // what stands where
+///     page.read(shown_track, campaign, moment)?              // the campaign that is shown, then each one it is compared with
+///     page.build(moment, fades, cx, design)                  // the sheets of what changed
+///     page.send(mut store, card, mut ring, mut frame, text)? // to the card
+///     page.steps(mut steps)                                  // where they lie in the picture
+///
+/// Every widget shows the asked hour or says why it can't: nothing comes later, so there is no waiting, no budget and no older
+/// picture in between. A turn in which nothing changed costs one comparison for each visible widget and takes no memory. The times
+/// named below are estimates for a page of 21 widgets, nine of them in sight; none has been measured yet.
+namespace dash.page
+
+/// The one hour of a turn, and how time goes on. `position`: hours with their fraction. `dt`: seconds since the last turn.
+/// `is_exact`: a frame of a film or of a picture, in which nothing fades and nothing glides.
+@derive(Copy, Eq)
+pub struct Moment { pub position: f64, pub hours_per_second: f64 = 0.0, pub frame_rate: f64 = 60.0, pub is_playing: bool = false, pub dt: f32 = 0.0, pub is_reduced: bool = false, pub is_exact: bool = false }
+/// A page that rests at an hour.
+pub fn Moment.resting(hour: i32) -> Moment { sys.missing() }
+/// The hour before the position, held to what an hour can be.
+pub fn Moment.hour(moment: Moment) -> i32 { sys.missing() }
+/// The hour that figures move towards while time plays slower than one hour a frame; else nothing. `fraction`: how far they are.
+pub fn Moment.next(moment: Moment) -> Option<i32> { sys.missing() }
+pub fn Moment.fraction(moment: Moment) -> f32 { sys.missing() }
+
+/// A preview in the list of widgets. `id`: `dash.stack.preview(slot)`. It lies above the page, cut to `clip`.
+@derive(Eq)
+pub struct Preview { pub id: settings.pages.PlacementId, pub view: settings.pages.ViewRef, pub rect: draw.marks.Rect, pub clip: draw.marks.Rect, pub opacity: f32 = 1.0f32 }
+/// The widget that has the whole page, or is on its way there: `grow` from 0 to 1, `others` is how clearly the rest is still seen.
+@derive(Copy, Eq)
+pub struct Expanded { pub placement: settings.pages.PlacementId, pub grow: f32, pub others: f32 }
+/// Which icon and title a picture of a widget has instead of its controls.
+@derive(Copy, Eq)
+pub struct Pictured { pub exported: widget.core.Exported, pub last_hour: i32 }
+
+/// The shortcuts that expand a widget and put it back, as hover cards name them.
+@derive(Eq, Default)
+pub struct ExpandKeys { pub expand: Option<str> = .None, pub restore: Option<str> = .None }
+
+/// What stands on the page: everything that is not of a campaign and not of an hour.
+///
+/// `placements`: the widgets as they are saved, or the draft while the layout is edited. `rects`: their boxes in pixels of the window
+/// before it is scrolled, at the same places; `boxes` makes them. `area`: the part of the window that the page has. `height`: how
+/// far down it goes. `icons`: the user's own, by kind. `opened`: the control whose menu is open. `map_foot`: what the map's widget
+/// says below itself while its picture is cut. `pictured`: for films and pictures.
+///
+/// Stacks and drill-downs into other views are the page's own business: they are not among the placements.
+pub struct Shown {
+    pub place: view settings.pages.ShownPage
+    pub catalogue: view settings.pages.Catalogue
+    pub placements: [settings.pages.Placement]
+    pub rects: [draw.marks.Rect]
+    pub area: draw.marks.Rect
+    pub height: f32
+    pub icons: view std.BTreeMap<str, settings.look.IconStyle>
+    pub around: view widget.family.Around
+    pub previews: [Preview] = []
+    pub expanded: Option<Expanded> = .None
+    pub opened: Option<(settings.pages.PlacementId, widget.core.Control)> = .None
+    pub is_editing: bool = false
+    pub expand_keys: ExpandKeys = ExpandKeys {}
+    pub map_foot: Option<Vec<widget.core.Phrase>> = .None
+    pub pictured: Option<Pictured> = .None
+}
+/// The boxes of an arranged page in whole pixels. `origin`: where its grid begins in the window, `scale`: pixels of a point.
+/// Asked when the page, its width or the scale changed; 21 roundings.
+pub fn boxes(arrangement: settings.pages.Arrangement, origin: draw.marks.Point, scale: f32) -> Vec<draw.marks.Rect> { sys.missing() }
+
+/// A campaign as the page reads it: the one that is shown, or one that widgets are compared with.
+///
+/// `era`: another number whenever it is another recording, another history or the same file opened anew; all that was kept of it goes
+/// then. `line`: the history's place in `Campaign.lines`. `offset`: how many hours it is ahead of the page; nothing when its
+/// beginning is not set, and then its widgets say so. `name`: what widgets that read it are headed with; nothing for the shown one.
+/// `is_choosing`: the country in the header is being looked up, and widgets that follow it wait. `countries`: nothing while they
+/// are not known. `groups`: the answers to `Page.wanted_groups`, in its order. `colours`: the user's own for countries.
+/// `updating`: what of it is still being worked out.
+pub struct Track {
+    pub role: settings.campaigns.Role
+    pub era: u64
+    pub line: u64
+    pub extent: game.time.Extent
+    pub offset: Option<i32> = .Some(0)
+    pub name: Option<str> = .None
+    pub follow: view dash.countries.Follow
+    pub player: Option<u32> = .None
+    pub is_choosing: bool = false
+    pub countries: Option<view dash.countries.Countries> = .None
+    pub groups: [dash.groups.Known] = []
+    pub colours: Option<view std.BTreeMap<str, [u8; 3]>> = .None
+    pub updating: Option<view Updating> = .None
+}
+/// Findings that are being made. Widgets on these datasets say so and show how far it is; all others show their figures.
+@derive(Eq)
+pub struct Updating { pub datasets: Vec<facts.all.Dataset>, pub reason: str, pub progress: Option<str> = .None }
+
+/// The pages of a window. Pages that were shown before keep their sheets, answers and what was opened in them, so that going back
+/// costs about as much as a turn; they end with the campaign or with `clear`.
+pub struct Page { priv nothing: u8 = 0 }
+pub fn Page.new() -> Page { sys.missing() }
+/// Lets go of everything, for the welcome page or another window. The next `send` takes the sheets from the card.
+pub fn Page.clear(mut page: Page) { sys.missing() }
+
+/// Takes over what stands on the page. Compares it with what stood there, about 2 us when nothing did change; a widget that is new
+/// or has other options loses only its own layout. Another page keeps this one and fades to it.
+pub fn Page.show(mut page: Page, shown: Shown, cx: widget.core.Cx) { sys.missing() }
+/// The groups of countries that its widgets of a campaign show, once each, for `Track.groups`. Asked when the hour leaves what the
+/// answers hold for, or the page changed; no memory when there are none.
+pub fn Page.wanted_groups(page: Page, role: settings.campaigns.Role, now: i32, extent: game.time.Extent) -> Vec<dash.groups.Wanted> { sys.missing() }
+/// The datasets its widgets of a campaign rest on, each once, for `Campaign.show` when the page changed.
+pub fn Page.datasets(page: Page, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> { sys.missing() }
+
+/// Asks the campaign for everything that the visible widgets of it show at the hour, in one question, and makes of it what their
+/// families draw. The shown campaign comes first, then each compared one.
+///
+/// Only widgets whose answer does not hold for the hour are asked for; within the hours of all answers it costs one comparison a
+/// widget, 0.1 us each. A near step 0.05 to 0.3 ms, a far one 0.6 to 1.5, on the calling thread and the pool. What can't be answered
+/// stands in the widget, by name. It fails only when the recorder has written the file anew: the page stays as it was, and whoever
+/// asked opens the recording again.
+pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign, moment: Moment) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, sys.maths.C, sys.maths.C64 } fails { record.file.Refused } { sys.missing() }
+
+/// What a turn did, for whoever counts: widgets built, their sheets that go to the card, and parts of them drawn again.
+@derive(Copy, Eq)
+pub struct Did { pub built: u32 = 0, pub changed: u32 = 0, pub parts: u32 = 0 }
+/// Builds the sheets of the widgets that look different now and moves on what glides, rolls or fades. Widgets out of sight are left
+/// alone. No memory while nothing changes. `fades`: those of the theme; none at all where motion is reduced or the moment is exact.
+pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) -> Did needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } { sys.missing() }
+
+/// Hands the sheets that changed to the card, and takes away those that are gone. Next to nothing when nothing changed. A sheet that
+/// the card refuses keeps its last picture and is named in the answer, in words for a notice.
+pub fn Page.send(mut page: Page, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text) -> Vec<str> needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } { sys.missing() }
+/// Adds what lies on the page to the steps of the picture, from the lowest to the highest; previews are not among them. `map`: the
+/// number that the map's own step gets, at its place among the widgets. Writes into the list that is kept.
+pub fn Page.steps(page: Page, map: u32, mut steps: Vec<draw.card.Step>) { sys.missing() }
+/// The previews, for the place above the page where their dialog lies.
+pub fn Page.preview_steps(page: Page, mut steps: Vec<draw.card.Step>) { sys.missing() }
+/// The card lost what it held: every sheet goes there again.
+pub fn Page.lose_card(mut page: Page) { sys.missing() }
+
+/// In how many seconds the page looks different by itself; nothing while all of it rests.
+pub fn Page.next_turn(page: Page) -> Option<f32> { sys.missing() }
+
+/// How far the page is scrolled down, in pixels. Moving it only moves the sheets' places; widgets that come into sight are read and
+/// built in the same turn.
+pub fn Page.offset(page: Page) -> f32 { sys.missing() }
+pub fn Page.scroll_to(mut page: Page, offset: f32) { sys.missing() }
+/// Whether a list in a widget glides, during which nothing under the pointer is looked up.
+pub fn Page.is_gliding(page: Page) -> bool { sys.missing() }
+/// Whether one page is still fading into the next.
+pub fn Page.is_turning(page: Page) -> bool { sys.missing() }

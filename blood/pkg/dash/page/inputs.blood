@@ -1,0 +1,37 @@
+/// What the pointer, the keyboard and a screen reader do to the widgets of a page, and what they ask of the app.
+///
+/// Sorting, scrolling, folding, walking, zooming and drilling down happen here; the page builds what they change in the same turn.
+/// What has to be saved is collected (`take_changes`), the rest is asked of the app (`Asked`).
+namespace dash.page
+
+/// What a widget asks of the app. `Body` is never a `.Drill`: the page has gone there already.
+pub enum Asked {
+    /// A control of the header: opens its menu, expands, restores.
+    Control(widget.core.Control)
+    /// The menu of its icon, at this point of the window.
+    IconMenu(draw.marks.Point)
+    Body(widget.family.Intent)
+}
+/// `is_used`: the wheel or key did something here, so the page itself does not scroll.
+pub struct Handled { pub asked: Vec<Asked> = [], pub is_used: bool = false }
+
+/// Hands a widget what the router told for its place (`Told.Into`). Points are those of the window. A move over the same row costs a
+/// look at the marks under it, about 1 us, and builds nothing. After `.Tab` ask `has_keyboard`; if it is gone, `Router.leave`.
+pub fn Page.input(mut page: Page, at: u64, what: ui.route.Inner, time_ms: u64, cx: widget.core.Cx) -> Handled needs { value.missing.Met, sys.maths.C, sys.maths.C64 } { sys.missing() }
+pub fn Page.has_keyboard(page: Page, at: u64) -> bool { sys.missing() }
+/// Presses what a screen reader or an agent names: a node of `Page.say`, by its key within the widget.
+pub fn Page.activate(mut page: Page, at: u64, key: draw.marks.Key, cx: widget.core.Cx) -> Handled needs { value.missing.Met, sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// Whether the pointer is over the edge of a column that can be dragged, for the cursor.
+pub fn Page.is_resizing_column(page: Page) -> bool { sys.missing() }
+
+/// What was changed in widgets themselves and belongs to the saved page: the look of a table, folded groups, another kind that a
+/// view has become. Each once, for `FramesEvent.Set`; empty nearly always, without memory. The views of a stack answer for its owner.
+pub fn Page.take_changes(mut page: Page) -> Vec<settings.app.WidgetChange> { sys.missing() }
+
+/// Looks once more at what a widget could not read. Answers whether there is anything to look at.
+pub fn Page.retry(mut page: Page, at: u64) -> bool { sys.missing() }
+
+/// A click into a preview of the list of widgets, which can be drilled into before it is added.
+pub fn Page.click_preview(mut page: Page, id: settings.pages.PlacementId, at: draw.marks.Point, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// The widget that would be added from where a preview stands now: Add Drill-Down. Nothing while it stands at its beginning.
+pub fn Page.drilled_preview(page: Page, catalogue: settings.pages.Catalogue, id: settings.pages.PlacementId) -> Option<settings.pages.Placement> { sys.missing() }

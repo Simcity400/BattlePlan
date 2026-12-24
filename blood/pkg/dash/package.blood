@@ -1,0 +1,17 @@
+/// The pages of widgets: which kinds of widgets there are and how the built-in pages are laid out, what stands on a page and how it
+/// is presented, and the running page, which asks a campaign once for all of its widgets, builds what changed and hands the sheets
+/// to the card. It draws nothing itself and knows no menu.
+Package {
+    name: "dash"
+    caps: [.Env, .Fs, .Scheduler]
+    // The tests provide C's maths, HarfBuzz and codec.zstd.Library.
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "draw", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "widget", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "window", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "ui", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "views" }
+        Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

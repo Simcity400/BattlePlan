@@ -1,0 +1,57 @@
+/// What the options of a view mean on a page: which one is the measure in the header, which one names rows there, what can be chosen
+/// and what is greyed. `options` are those of a widget as it is saved.
+///
+/// Menus ask these while they are open. Each question looks its view up, about 0.1 us, and walks at most some thirty options.
+namespace dash.kinds
+
+/// The option whose choice stands in the header as the measure, by its name.
+pub fn measure(view: settings.pages.ViewRef) -> Option<str> { sys.missing() }
+/// What the header says of it: `Manpower`. The default where nothing is chosen.
+pub fn measure_label(view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Option<str> { sys.missing() }
+/// Why a measure can't be chosen in this view, in the words of the menu: `No Parts`.
+pub fn unoffered(view: settings.pages.ViewRef, measure: str) -> Option<str> { sys.missing() }
+
+/// An option whose rows are chosen in the header, and what several of them are called: `leader`, `Commanders`.
+@derive(Eq)
+pub struct HeaderRows { pub option: str, pub many: str }
+pub fn header_rows(view: settings.pages.ViewRef) -> Option<HeaderRows> { sys.missing() }
+/// What the header says of them. `name_of`: the name of a row by its key, as far as it is known. `shown`: how many are shown where
+/// nothing is chosen. `header_rows_label(view, options, { _ => .None }, .Some(3))` is `3 Regions`.
+pub fn header_rows_label(view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>, name_of: str -> Option<str>, shown: Option<u64>) -> Option<str> { sys.missing() }
+/// Whether they stand in the place of the country's chip.
+pub fn header_replaces_country(view: settings.pages.ViewRef) -> bool { sys.missing() }
+
+/// The choices of an option as saved and as shown: `[("planes", "Aircraft"), ..]`; nothing for an option without choices. Lent: free.
+pub fn labelled(view: settings.pages.ViewRef, option: str) -> [(str, str)] from {} { sys.missing() }
+pub fn choice_label(view: settings.pages.ViewRef, option: str, choice: str) -> Option<str> { sys.missing() }
+/// The numbers of countries that are offered: 5, 10, 15 and 20 for most views.
+pub fn top_choices(view: settings.pages.ViewRef) -> [u32] from {} { sys.missing() }
+
+/// What rows of the recording an option chooses from, and the words of its picker.
+///
+/// `choose` and `find`: what the button and the field say. `every`: what is said when all are shown, and its sentence. `unset`: what
+/// a widget shows in which nothing is chosen. The rows themselves come from `dash.page.Page.offers`.
+@derive(Eq)
+pub struct Choosable { pub choose: str, pub find: str, pub every: Option<(str, str)> = .None, pub unset: settings.widgets.Unset }
+pub fn choosable(view: settings.pages.ViewRef, option: str) -> Option<Choosable> { sys.missing() }
+/// A row that a picker offers. `group`: the heading it stands under.
+@derive(Eq)
+pub struct Offered { pub key: str, pub label: str, pub art: Option<value.Art> = .None, pub group: Option<str> = .None }
+
+/// Whether the option belongs under Chart in the settings of a widget, and whether the measures of this view stand in groups.
+pub fn is_chart_option(kind: str, option: str) -> bool { sys.missing() }
+pub fn has_grouped_measures(view: settings.pages.ViewRef) -> bool { sys.missing() }
+/// Why an option, or one choice of it, does nothing with what else is chosen. `value_of`: what another option holds.
+pub fn greyed(kind: str, option: str, choice: Option<str>, value_of: str -> Option<str>) -> Option<str> { sys.missing() }
+/// Whether the option for a country can also be left at every country.
+pub fn accepts_every_country(view: settings.pages.ViewRef, option: str) -> bool { sys.missing() }
+
+/// The stretch of time that a chart follows, as saved (`year`), and how the header says it (`Year`); that only while the widget
+/// follows the page.
+pub fn live_window(view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Option<str> { sys.missing() }
+pub fn window_label(view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>, time: settings.pages.TimeMode) -> Option<str> { sys.missing() }
+
+/// The widget as another view of its kind shows it while a drill-down leads there. Nothing where the view is gone.
+pub fn drawn(catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, to: widget.core.Sibling) -> Option<settings.pages.Placement> { sys.missing() }
+/// The options of the saved view that do nothing meanwhile. `name`: the view that is shown.
+pub fn unused_below(view: settings.pages.ViewRef, name: str) -> Vec<str> { sys.missing() }

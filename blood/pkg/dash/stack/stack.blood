@@ -1,0 +1,42 @@
+/// Several views of one kind in one widget, one below the other, and the numbers of widgets that no page has saved: the further
+/// views of such a widget and the previews in the list of widgets.
+///
+/// Sums over at most some sixteen parts; nothing here is worth keeping.
+namespace dash.stack
+
+/// How many previews can stand on a page at once.
+pub const PREVIEWS: u32 = 4096
+/// The number of the preview in this place, and whether a number is one.
+pub fn preview(slot: u32) -> settings.pages.PlacementId { sys.missing() }
+pub fn is_preview(placement: settings.pages.PlacementId) -> bool { sys.missing() }
+/// The number of the view at place `at` in the stack of a widget; the first one is the widget itself.
+pub fn pane(owner: settings.pages.PlacementId, at: u64) -> settings.pages.PlacementId { sys.missing() }
+/// Whose stack it is in, and where. Nothing for a widget of a page.
+pub fn owner_of(placement: settings.pages.PlacementId) -> Option<(settings.pages.PlacementId, u64)> { sys.missing() }
+
+@derive(Eq)
+pub struct Part { pub view: str, pub rect: draw.marks.Rect }
+/// A widget's box shared out among its views.
+@derive(Eq)
+pub struct Laid { pub parts: Vec<Part> }
+/// Nothing for a single view. `least`: the least height of a view in pixels, by the look of widgets; with too little room for that
+/// all are equally high.
+pub fn lay(stack: [settings.pages.Stacked], rect: draw.marks.Rect, least: f32) -> Option<Laid> { sys.missing() }
+/// How much of the box lies below the first view.
+pub fn Laid.below(laid: Laid) -> f32 { sys.missing() }
+/// Where the lines between the views lie, from the top. The place in the list is the number for `resized`.
+pub fn Laid.dividers(laid: Laid) -> Vec<f32> { sys.missing() }
+/// The stack after a line was dragged to `to`, for `Change.Stack`. Nothing when there is no room to share.
+pub fn resized(laid: Laid, divider: u64, to: f32, least: f32) -> Option<Vec<settings.pages.Stacked>> { sys.missing() }
+/// With one view more or one less; the last one stays.
+pub fn toggled(placement: settings.pages.Placement, view: str) -> Vec<settings.pages.Stacked> { sys.missing() }
+/// With the view at `from` moved to `to`.
+pub fn moved(placement: settings.pages.Placement, from: u64, to: u64) -> Vec<settings.pages.Stacked> { sys.missing() }
+
+/// The widget that shows one of the further views of a stack: it follows the owner in everything that both have. Nothing where the
+/// view is of another kind or gone.
+pub fn pane_of(catalogue: settings.pages.Catalogue, owner: settings.pages.Placement, view: str, id: settings.pages.PlacementId) -> Option<settings.pages.Placement> { sys.missing() }
+/// A page with the views of all stacks as widgets of their own behind its widgets, and a box for each. `rects` are the boxes of
+/// `placements`, at the same places; the first view of a stack keeps the whole box, as its header has it. `Page` does this itself; a
+/// film's board and pictures ask here.
+pub fn with_panes(catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], rects: [draw.marks.Rect], least: f32) -> (Vec<settings.pages.Placement>, Vec<draw.marks.Rect>) { sys.missing() }

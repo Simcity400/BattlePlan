@@ -1,0 +1,151 @@
+/// The list of all views: 213 of 118 kinds. The campaign map is a widget of its own (`dash.kinds.MAP`) and stands not here.
+///
+/// A view is called by its kind and its name together, without the name where that is `default`: `aces/default` is `Aces`,
+/// `fuel/day` is `FuelDay`. They stand in the order of kind, then name, as agents are told them. What a view says of itself and
+/// how it draws lies in the folder of its datasets; the functions here ask there, with one line for each view.
+namespace views.all
+
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum View {
+    Aces
+    ActiveResearch
+    AgencyComparison
+    AgencyUpgrades
+    AirEquipmentLossesMosaic, AirEquipmentLossesParts, AirEquipmentLossesRing
+    AirForceSizeLines, AirForceSizeMix, AirForceSizeRace
+    AirKillsLossesBreakdown, AirKillsLossesButterfly, AirKillsLossesLines
+    AirMissions
+    AirStatistics
+    AirSuperiorityRegion, AirSuperiorityTimeline, AirSuperiorityTimelineSides
+    ArmyCasualties
+    ArmyLossesByMonth, ArmyLossesByMonthEquipment
+    ArmySizeBreakdown, ArmySizeLines, ArmySizeMix, ArmySizeRace, ArmySizeTable
+    AutonomyLines, AutonomyMeters
+    BalanceOfPower
+    BombingDamage
+    BombingDamageBreakdownMosaic, BombingDamageBreakdownParts, BombingDamageBreakdownRing
+    CampaignClock
+    CasualtiesButterfly, CasualtiesRace
+    CasualtiesBetweenMatrix, CasualtiesBetweenOpponents
+    CasualtiesBreakdownMosaic, CasualtiesBreakdownParts, CasualtiesBreakdownRing
+    CivilWars
+    ClockChanges
+    CommandPower
+    CommandPowerSpending
+    ConstructionLog
+    ConstructionSpendingMosaic, ConstructionSpendingParts, ConstructionSpendingRing
+    ConvoyHealth
+    Decisions
+    DecryptionCiphers, DecryptionMatrix
+    DesignComparison
+    DiplomaticPacts
+    DiplomaticRelations
+    DivisionEquipmentEquipment, DivisionEquipmentTemplate
+    DivisionLog
+    DivisionServiceRecord
+    DivisionTemplate
+    DockyardSpendingMonths, DockyardSpendingMosaic, DockyardSpendingParts, DockyardSpendingRing
+    DockyardsAndRepairs
+    DoctrineMastery
+    EapmGraph, EapmPlayers, EapmTable
+    EquipmentDesigns
+    EquipmentLossesMosaic, EquipmentLossesParts, EquipmentLossesRing
+    EquipmentProducedCountry, EquipmentProducedLines, EquipmentProducedMix, EquipmentProducedRace, EquipmentProducedRing, EquipmentProducedTable
+    EquipmentStockpileBars, EquipmentStockpileTime
+    EspionageLog
+    EventChoices
+    EventFeedCards, EventFeed
+    Experience
+    FactionGoals
+    FactionPooledStrengthDoctrine, FactionPooledStrengthManpower, FactionPooledStrengthResearch, FactionPooledStrengthResources
+    FactionStrengthLines, FactionStrengthRace
+    FactionUpgrades
+    Factions
+    FactoriesCountry, FactoriesLines, FactoriesMix, FactoriesRace, FactoriesSources
+    FuelDay, Fuel
+    FuelBranchesBars, FuelBranchesTime
+    GameScoreLines, GameScoreRace, GameScoreTable
+    GeneralCareerDossier, GeneralCareerTimeline
+    Generals
+    GovernmentsInExile
+    IdeaTimeline
+    IndustrialOrganisations
+    IntelNetworkCoverage
+    InternationalMarketContracts, InternationalMarketInventory, InternationalMarketRequests
+    LandBattles
+    LendLeaseAgreements
+    LendLeaseBalance
+    MarketLedger
+    MilitaryFactorySpendingMonths, MilitaryFactorySpendingMosaic, MilitaryFactorySpendingParts, MilitaryFactorySpendingRing
+    Minefields
+    MostDecoratedDivisions
+    NationalFocus
+    NationalSpirits
+    NavalBattles
+    NavalEquipmentLossesMosaic, NavalEquipmentLossesParts, NavalEquipmentLossesRing
+    NavalLossesLines, NavalLossesMix, NavalLossesRace
+    NavalSupremacyShares, NavalSupremacyTimeline
+    NavySizeLines, NavySizeMix, NavySizeRace
+    NextElections
+    NuclearArsenalLines, NuclearArsenalMix, NuclearArsenalRace
+    OccupationReserveManpowerBreakdown, OccupationReserveManpowerMain
+    OccupationTrendLines, OccupationTrendMix, OccupationTrendRace
+    OccupiedStates
+    OperativesRoster
+    PeaceDeals
+    PoliticalPowerCountry, PoliticalPower
+    PoliticalPowerSpending
+    PoliticalPowerSpendingBreakdownMosaic, PoliticalPowerSpendingBreakdownParts, PoliticalPowerSpendingBreakdownRing
+    ProductionLicences
+    ProductionLines
+    RaidLog
+    RaidTallyLines, RaidTallyRace
+    Refits
+    Research, ResearchSummary, ResearchTechnologies
+    ResourceBalanceBars, ResourceBalanceTime
+    RulingParty
+    Scoreboard
+    ShipDesigns
+    ShipsProducedCountry, ShipsProducedLines, ShipsProducedMix, ShipsProducedRace, ShipsProducedTable
+    ShipsSunk
+    SpecialProjectsHistory, SpecialProjectsLive
+    SpiritHistory
+    Stability, StabilityFactors
+    Subjects
+    SupplyHealth
+    TemplateComparison
+    TerritoryLines, TerritoryMosaic, TerritoryRace, TerritoryRing, TerritoryShare
+    TerritoryTransfers
+    TradeFlowsFlow, TradeFlowsMatrix, TradeFlowsTable
+    TrainingQueue
+    Volunteers
+    WarContributionMeasure, WarContributionSides
+    WarGoals
+    WarsCountries, WarsGantt
+    WeatherByRegion, WeatherByRegionModifiers, WeatherByRegionTemperature
+    WhoSpiesOnWhomMatrix, WhoSpiesOnWhomPairs
+    WorldTensionEvents, WorldTensionLines, WorldTensionRace, WorldTensionTension
+}
+
+/// Which family of widgets draws a view. `Cards` and `Upgrades` are both of `widget.card`.
+@derive(Copy, Eq, Hash)
+pub enum Family { Bars, Table, Meter, Breakdown, Card, Flow, Matrix, Chart, Timeline, Lanes, Upgrades }
+
+/// All of them, in the order of kind and name. A list in read-only data: nothing is made.
+pub fn View.every() -> [View] from {} { sys.missing() }
+/// The view with these names, as saved pages and agents write them: `find("fuel", "day")` is `FuelDay`. Nothing for a name that no
+/// view has any more, and for the map. A search by halves over 213 names: keep the answer instead of asking in a frame.
+pub fn View.find(kind: str, name: str) -> Option<View> { sys.missing() }
+/// The kind in kebab case, as `equipment-produced`. A fixed text, free.
+pub fn View.kind(view: View) -> str { sys.missing() }
+/// The name within its kind, as `mix` or `default`. A fixed text, free.
+pub fn View.name(view: View) -> str { sys.missing() }
+/// What the widget is called: `Aces`. Views of one kind may have titles of their own.
+pub fn View.title(view: View) -> str { sys.missing() }
+/// What the view is called among those of its kind: `Table`, `Over Time`. Empty where the title alone says it.
+pub fn View.label(view: View) -> str { sys.missing() }
+pub fn View.family(view: View) -> Family { sys.missing() }
+/// Whether it shows a stretch of time and not one hour: charts, timelines, lanes, logs and tables of a history.
+pub fn View.spans_time(view: View) -> bool { sys.missing() }
+/// Whether it ranks countries, so that its hours are those of the page or one that is pinned: races and mixes of bars.
+pub fn View.is_ranked(view: View) -> bool { sys.missing() }

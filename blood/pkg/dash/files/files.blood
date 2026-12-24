@@ -1,0 +1,70 @@
+/// Where BattlePlan may write, and files that appear there whole or not at all. It never writes over a recording or into the game's
+/// folder or the Paradox user folder, whatever name or link leads there.
+///
+/// Everything here asks the disk: never in a frame.
+namespace dash.files
+
+pub const RECORDING_DESTINATION: str = "BattlePlan never writes over a recording, the game install or the Paradox user folder"
+pub const DATA_INSIDE: str = "BattlePlan keeps its data folder outside the game install, the Paradox user folder and the recordings folder"
+pub const COORDINATION: str = "BattlePlan never writes over its own lock files"
+pub const STOPPED: str = "it was stopped before it was written"
+
+/// What must not be written to. `open`: the recordings that are open, under any name. `folders`: the game's and the user's, those of
+/// the settings and those of this session. `recordings`: where the app may write, but not keep its data. `asked`: folders that
+/// somebody wants to set, and where the app keeps its data; they are guarded from the moment they are asked for.
+@derive(Eq)
+pub struct Protection { pub open: Vec<str> = [], pub folders: Vec<str> = [], pub recordings: Vec<str> = [], pub asked: Option<Box<AskedFolders>> = .None }
+@derive(Eq)
+pub struct AskedFolders { pub protection: Protection, pub roots: Vec<str> }
+pub fn Protection.of(open: [str], saved: settings.choices.Folders, session: settings.choices.Folders) -> Protection { sys.missing() }
+pub fn Protection.asking(move protection: Protection, asked: Option<view settings.choices.Folders>, session: settings.choices.Folders, roots: [str]) -> Protection { sys.missing() }
+
+/// Why nothing may be written to this path, in a sentence with the path in it; nothing if it may. Links and other spellings of a
+/// folder are followed: the folders are told apart by the system, not by their names. `settings.files.save` takes it as its `judge`:
+/// `{ path => protection.judge(path) }`.
+pub fn Protection.judge(protection: Protection, path: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+/// The same for a folder in which the app keeps its data, and for the first of several.
+pub fn Protection.data_inside(protection: Protection, folder: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+pub fn Protection.holding(protection: Protection, roots: [str]) -> Option<str> needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+/// Whether a recording in this folder may be brought up to date.
+pub fn Protection.can_refresh_in(protection: Protection, folder: str) -> bool needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+
+/// The nearest folder above a path that exists, as the system calls it.
+pub fn nearest_existing(path: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+/// Whether a path lies in one of these folders, and whether of two one lies in the other.
+pub fn within(path: str, folders: [str]) -> bool needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+pub fn overlaps(left: str, right: str) -> bool needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+pub fn is_recording_name(path: str) -> bool { sys.missing() }
+
+/// Why a file was not written, for the user.
+pub struct NotWritten { pub why: str }
+/// Puts `bytes` in place of the file, whole or not at all; the answer is a warning, if there is one. `lock`: the file that keeps
+/// other windows of the app out meanwhile. `is_stopped` is asked once more when the new file is ready, and so is the judge.
+pub fn write(exit: record.settings.Exit, protection: Protection, path: str, bytes: [u8], lock: Option<str>, is_stopped: () -> bool) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } { sys.missing() }
+
+/// What becomes of a file that is already there.
+@derive(Copy, Eq)
+pub enum Overwrite { Confirmed, CreateOnly }
+/// Where a film or a picture ended up, and a warning if there is one.
+@derive(Eq)
+pub struct Published { pub path: str, pub warning: Option<str> }
+/// A file that an encoder writes under another name beside its destination, until it is finished. It has to be published or discarded.
+pub linear struct Stage { priv destination: str, priv path: str }
+pub fn Stage.create(protection: Protection, destination: str) -> Stage needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } { sys.missing() }
+/// Where the encoder writes to.
+pub fn Stage.path(stage: Stage) -> str { sys.missing() }
+pub fn Stage.destination(stage: Stage) -> str { sys.missing() }
+/// Gives it its name. `verify` looks at the finished file first and says what is wrong with it. Of one that is refused nothing stays.
+pub fn Stage.publish(move stage: Stage, exit: record.settings.Exit, protection: Protection, overwrite: Overwrite, is_stopped: () -> bool, verify: str -> Option<str>) -> Published needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } {
+    let Stage { .. } = move stage
+    sys.missing()
+}
+/// Keeps what there is of a film that was stopped, under `preferred` or the next free name like it.
+pub fn Stage.publish_partial(move stage: Stage, exit: record.settings.Exit, protection: Protection, preferred: str, verify: str -> Option<str>) -> Published needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } {
+    let Stage { .. } = move stage
+    sys.missing()
+}
+pub fn Stage.discard(move stage: Stage) needs { std.sys.Fs } {
+    let Stage { .. } = move stage
+    sys.missing()
+}
