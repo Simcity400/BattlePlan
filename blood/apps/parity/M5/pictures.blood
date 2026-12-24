@@ -491,6 +491,12 @@ priv fn snow_on_the_card(bench: Bench, mut card: wgpu.Card, mut ring: wgpu.Ring,
         shown.advance(clock)
         words.push(shown.faded().to_bits())
         words.push(if shown.is_changing() { 1 } else { 0 })
+        // Every third time in vain, as when a frame fails.
+        if turn % 3 == 1 {
+            shown.prepare(part, mut writes)
+            writes.forget()
+            shown.lost()
+        }
         shown.prepare(part, mut writes)
         let piece = ring.take(card, writes.size())?
         let encoder = card.encoder()

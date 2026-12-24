@@ -151,6 +151,8 @@ pub struct Hatch {
     samples: u32
     made: Vec<Result<HatchPipeline, str>> = []
     indices: Vec<wgpu.Buffer> = []
+    /// Whether the triangles are on the card.
+    has_triangles: bool = false
     rows: map.base.Growing = map.base.Growing { label: "hatch squares", usage: wgpu.BufferUsage.VERTEX }
     words: Vec<u32> = []
     /// By copy of the map: where its squares begin and how many there are.
@@ -177,7 +179,7 @@ fn Hatch.release(mut hatch: Hatch) needs { wgpu.Gpu } {
     hatch.rows.release()
 }
 
-fn Hatch.lost(mut hatch: Hatch) { hatch.words.clear() }
+fn Hatch.lost(mut hatch: Hatch) { hatch.has_triangles = false }
 
 priv fn new_hatch(card: wgpu.Card, samples: u32) -> HatchPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let module = card.new_wgsl("unknown snow/mud hatch", SHADER)?
@@ -222,13 +224,13 @@ pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid:
         }
     }
     if view_.hatch.made[0] is .Err(_) { return was != 0 }
-    if view_.hatch.indices.is_empty() {
+    if !view_.hatch.has_triangles {
         let triangles: Vec<u16> = []
         put_triangles([SIDE, SIDE], mut triangles)
         let words: Vec<u32> = Vec.from_fn(triangles.len() / 2) { at => triangles[at * 2].to_u32() | triangles[at * 2 + 1].to_u32() << 16 }
-        let buffer = card.new_buffer(wgpu.BufferAsk { label: "hatch triangles", size: words.len() * 4, usage: wgpu.BufferUsage.INDEX | wgpu.BufferUsage.COPY_DST })?
-        view_.hatch.indices.push(buffer)
-        writes.put(buffer, 0, words)
+        if view_.hatch.indices.is_empty() { view_.hatch.indices.push(card.new_buffer(wgpu.BufferAsk { label: "hatch triangles", size: words.len() * 4, usage: wgpu.BufferUsage.INDEX | wgpu.BufferUsage.COPY_DST })?) }
+        writes.put(view_.hatch.indices[0], 0, words)
+        view_.hatch.has_triangles = true
     }
     view_.hatch.words.clear()
     for copy in 0u32..given.seen.copies.len().to_u32() {
