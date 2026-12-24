@@ -1,0 +1,44 @@
+/// Divisions, land combats and army orders.
+namespace record.tables.domains.land
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub roster_owner: u32
+    pub logical_owner: u32
+    pub expeditionary_owner: u32
+    pub province: u32
+    pub template: u64
+    @record.rows.Row(step: 10000, rounding: .TowardZeroNonzero) pub hit_points: i64
+    @record.rows.Row(step: 10000, rounding: .TowardZero) pub organisation: i64
+    pub orders_group: u64
+    pub reveal_skip: u8
+    pub theatre: record.rows.Recorded<Option<u64>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LandCombatRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub province: u32
+    pub duration: i32
+    pub day: i32
+    pub attackers: Vec<u64>
+    pub defenders: Vec<u64>
+    pub attacker_classes: Vec<u32>
+    pub defender_classes: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ArmyOrderRow {
+    @record.rows.Row(key_shift: 32) pub owner_group: u64
+    @record.rows.Row(key_shift: 0) pub instance: u32
+    pub country: u32
+    pub order_type: i32
+    pub active: u8
+    pub paradrop_target: u32
+    pub path: Vec<u32>
+    pub target_states: Vec<u32>
+}

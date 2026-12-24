@@ -1,0 +1,505 @@
+/// What stays of a sea battle: its results, the ships and planes in them, and how far each country rules a region.
+namespace engine.naval
+
+priv const STATE: u64 = 0x1000
+priv const REGION_OBJECT: u64 = 0x1_0000
+priv const DOMINANCE: u64 = 0x1_1000
+priv const FIGURES: u64 = 0x1_2000
+
+priv fn ruled(moved: u64) -> Made {
+    let made = Made.new()
+    made.longs(STATE + engine.world.GameState.STRATEGIC_REGIONS.offset, 0x9000, [0, REGION_OBJECT, 0, 0])
+    made.object(REGION_OBJECT, 0x100, engine.world.StrategicRegion.VTABLE_RVA)
+    made.u64(REGION_OBJECT + 8, PROGRAM + engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+    made.u32(REGION_OBJECT + engine.world.StrategicRegion.ID.offset, 0x8765_4321)
+    made.u32(REGION_OBJECT + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 1)
+    made.u64(REGION_OBJECT + 0xe8 + moved, DOMINANCE)
+    made.object(DOMINANCE, 0x50, NavalRegionDominance.VTABLE_RVA)
+    made.u64(DOMINANCE + 8, REGION_OBJECT)
+    made.header(DOMINANCE + 0x40, FIGURES, 2)
+    for (index, country) in [(0u64, std.u32.MAX), (1, 1)] {
+        let entry = FIGURES + index * DominanceValues.STRIDE
+        made.zeros(entry, DominanceValues.STRIDE)
+        made.u32(entry, country)
+        made.u64(entry + 8, PROGRAM + DominanceValues.VTABLE_RVA.at)
+        made.u32(entry + 8 + 8, country)
+        made.u64(entry + 8 + 0x10, REGION_OBJECT)
+        for (offset, number) in [(0x18u64, std.i64.MIN + 1), (0x20, std.i64.MAX - 1), (0x28, 0x1_1234_5678), (0x30, -100_001), (0x38, -0x1_1234_5678), (0x40, 123_456_789)] { made.i64(entry + 8 + offset, number) }
+    }
+    made
+}
+priv fn rulers(made: Made, sites: exe.sites.Synthetic) -> Vec<NavalRegionDominanceRow> fails { engine.memory.Refused } {
+    let rows: Vec<NavalRegionDominanceRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } { NavalRegionDominance.walk(STATE, mut rows)? }
+    rows
+}
+test "how far a country rules a region keeps its sign, in both builds of the game" {
+    let newer = made_program()
+    newer.is_postern_1_20_2 = true
+    for (moved, sites) in [(0u64, made_program()), (8, newer)] {
+        let rows = rulers(ruled(moved), sites)?
+        let first = NavalRegionDominanceRow {
+            area: 0x8765_4321, region_slot: 1, country: std.u32.MAX, current: std.i64.MIN + 1, base_target: std.i64.MAX - 1, target: 0x1_1234_5678
+            individual_ratio: -100_001, previous: -0x1_1234_5678, decline_from: 123_456_789
+        }
+        assert rows.len() == 2 && rows[0] == first && first.key() == 0x8765_4321_ffff_ffff && rows[1].country == 1
+    }
+}
+test "figures that name another region or another country are refused" {
+    let values = FIGURES + 8
+    for (place, number) in [(DOMINANCE + 8, 0u64), (values, 0), (values + 0x10, 0)] {
+        let made = ruled(0)
+        made.u64(place, number)
+        assert (try rulers(made, made_program())) is .Err(_)
+    }
+    for (place, number) in [(values + 8, 0u32), (REGION_OBJECT + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 2), (DOMINANCE + 0x4c, std.u32.MAX), (STATE + engine.world.GameState.STRATEGIC_REGIONS.offset + 12, 0)] {
+        let made = ruled(0)
+        made.u32(place, number)
+        assert (try rulers(made, made_program())) is .Err(_)
+    }
+    let made = ruled(0)
+    made.forget(FIGURES + 2 * DominanceValues.STRIDE - 1, 1)
+    assert (try rulers(made, made_program())) is .Err(_)
+    made.u32(DOMINANCE + 0x4c, 0)
+    assert rulers(made, made_program())?.len() == 0
+}
+
+priv const SIDE: u64 = 0x100
+priv const HEADQUARTERS: u64 = 0x1_0000_0001
+priv fn staffed() -> Made {
+    let made = Made.new()
+    made.object(SIDE, 0x70, NavalCombatResultSide.VTABLE_RVA)
+    made.u64(SIDE + 0x50, 0xaabb_ccdd_1234_5678)
+    made.u64(SIDE + 0x58, HEADQUARTERS)
+    made.u64(SIDE + 0x60, 0x300)
+    made.u64(SIDE + 0x68, 0x310)
+    made.u64(0x300, 0x400)
+    made.u64(0x308, 0x500)
+    made.u64(0x440, 0x600)
+    made.u64(0x540, 0)
+    made.u64(0x608, 0xffee_ddcc_aabb_0099)
+    made.references([(HEADQUARTERS, 0x1700)])
+    made
+}
+priv fn staff(made: Made) -> NavalCombatResultSideDetailsRow fails { engine.memory.Refused } { provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { NavalCombatResultSide.capture_details(SIDE)? } }
+priv fn influences(made: Made) -> engine.ship.InfluenceBuffers fails { engine.memory.Refused } {
+    let buffers = engine.ship.InfluenceBuffers { sources: [], terms: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { assert NavalCombatResultSide.capture_influences(SIDE, mut buffers)? == [0u64, buffers.sources.len()] }
+    buffers
+}
+test "the officers of a result are full references, also one that is nobody" {
+    let row = staff(staffed())?
+    assert row.leader == 0xaabb_ccdd_1234_5678 && row.hq_leader == HEADQUARTERS && row.hq_influences == [0xffee_ddcc_aabb_0099u64, 0]
+    for (place, reason) in [(0x300u64, "naval result HQ element unreadable"), (0x440, "naval result HQ reference wrapper unreadable"), (0x608, "naval result HQ reference unreadable"), (0x308, "naval result HQ element unreadable")] {
+        let made = staffed()
+        made.forget(place, 8)
+        assert why(try staff(made)) == reason
+    }
+}
+test "without a commander nobody looks at his staff" {
+    let made = staffed()
+    made.u64(SIDE + 0x60, 0xffff_ffff_ffff_fff0)
+    made.u64(SIDE + 0x68, 1)
+    assert why(try staff(made)) == "naval result HQ range reversed"
+    made.references([])
+    let row = staff(made)?
+    assert row.hq_leader == 0 && row.hq_influences.len() == 0 && influences(made)?.sources.len() == 0
+    made.u64(SIDE + 0x58, 0)
+    assert staff(made)?.hq_leader == 0 && influences(made)?.sources.len() == 0
+}
+test "an officer who is there twice counts twice, and his terms stand once" {
+    let made = Made.new()
+    made.object(SIDE, 0x70, NavalCombatResultSide.VTABLE_RVA)
+    made.u64(SIDE + 0x58, HEADQUARTERS)
+    made.u64(SIDE + 0x60, 0x300)
+    made.u64(SIDE + 0x68, 0x310)
+    made.u64(0x300, 0x400)
+    made.u64(0x308, 0x400)
+    made.u64(0x440, 0x500)
+    made.u64(0x508, HEADQUARTERS)
+    made.references([(HEADQUARTERS, 0x1800)])
+    made.zeros(0x1800, 0x200)
+    made.u64(0x18a8, 0x2000)
+    made.u32(0x2e7c, 2)
+    for place in [0x2f70u64, 0x2f80, 0x2fa0, 0x2f90] { made.u64(place, 0x4000) }
+    made.modifiers(0x40e0, 0x5000, [(0x2a, std.i64.MIN)])
+    made.definitions([0x2a])
+    made.u32(0x600_0000 + 0x2a * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FLAGS.offset, 0x8123_4567)
+    let buffers = influences(made)?
+    assert buffers.sources.len() == 8 && buffers.terms.len() == 1
+    for i in 0u64..8 {
+        let source = buffers.sources[i].clone()
+        assert source.scope.to_u64() == 12 + i % 4 && source.index.to_u64() == i / 4 && source.reference == HEADQUARTERS && source.terms == [0u64, 1]
+    }
+    assert buffers.terms[0].key == 0x2a && buffers.terms[0].raw == std.i64.MIN && buffers.terms[0].metadata_flags == 0x8123_4567
+}
+test "ships and planes of a side come in the game's order, however many" {
+    for (air, offset) in [(false, 0x20u64), (true, 0x08)] {
+        let made = Made.new()
+        made.u64(SIDE, PROGRAM + NavalCombatResultSide.VTABLE_RVA.at)
+        let entries = [0x900 + i for i in 0u64..700]
+        made.longs(SIDE + offset, 0x1_0000, entries)
+        let found: Vec<u64> = []
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            assert NavalCombatResultSide.visit_entries(SIDE, air) { ordinal, pointer =>
+                assert ordinal.to_u64() == found.len()
+                found.push(pointer)
+            }? == 700
+        }
+        assert found == entries
+    }
+}
+
+priv const ENTRY: u64 = 0x200
+priv const IDENTITY: u64 = 0x1234_5678_0000_0000 + game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()
+priv fn sunk_ship() -> Made {
+    let made = Made.new()
+    made.object(ENTRY, 0x130, NavalCombatShipEntry.VTABLE_RVA)
+    made.u64(ENTRY + 8, IDENTITY)
+    made.i64(ENTRY + 0x28, -321)
+    made.i64(ENTRY + 0x30, 99_999)
+    for offset in [0x40u64, 0x60, 0x80, 0xa0] { made.text_bytes(ENTRY + offset, 0, [0xff]) }
+    made.u64(ENTRY + 0xc0, 0x1122_3344_5566_7788)
+    made.u64(ENTRY + 0xc8, 0xaabb_ccdd_eeff_0011)
+    made.i32(ENTRY + 0xd0, -1)
+    made
+}
+/// Two hits of a ship, both the same, and one plane that fell to each kind of gun.
+priv fn hits(mut made: Made, offsets: [u64; 3]) {
+    made.longs(ENTRY + offsets[0], 0x800, [0x900, 0x900])
+    made.longs(ENTRY + offsets[1], 0x820, [0x980])
+    made.longs(ENTRY + offsets[2], 0x828, [0x980])
+    made.object(0x900, 0x50, engine.ship.NavalCombatHit.VTABLE_RVA)
+    made.u64(0x928, 15)
+    made.i64(0x938, std.i64.MIN)
+    made.i64(0x940, std.i64.MAX)
+    made.object(0x980, 0x18, engine.ship.NavalCombatAirHit.VTABLE_RVA)
+    made.u64(0x988, 0xb00)
+    made.i32(0x990, -3)
+    made.u32(0x994, std.u32.MAX)
+    made.object(0xb00, 0x10, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.u64(0xb08, IDENTITY)
+}
+priv fn ship_entry(made: Made, handle: u64, mut buffers: HitBuffers) -> NavalCombatShipEntryDetailsRow fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { NavalCombatShipEntry.capture_details(ENTRY, handle, mut buffers)? }
+}
+test "a ship of a result is known without the ship" {
+    let buffers = HitBuffers {}
+    let row = ship_entry(sunk_ship(), IDENTITY, mut buffers)?
+    assert row.member == IDENTITY && row.build_cost_ic == -321 && row.strength_ratio == 99_999 && row.name == [0xffu8] && row.type_name == [0xffu8] && row.sprite == [0xffu8] && row.sunk_by == [0xffu8]
+    assert row.variant == 0x1122_3344_5566_7788 && row.convoy_client == 0xaabb_ccdd_eeff_0011 && row.convoy_index == -1 && buffers.air_hits.len() == 0 && buffers.naval_hits.len() == 0
+    assert why(try ship_entry(sunk_ship(), IDENTITY + 1, mut buffers)) == "naval result copied ship handle mismatch"
+}
+test "the same hit twice is two hits" {
+    let made = sunk_ship()
+    hits(mut made, [0xd8, 0xf0, 0x108])
+    let buffers = HitBuffers {}
+    let row = ship_entry(made, IDENTITY, mut buffers)?
+    assert row.naval_hits == [0u64, 2] && row.air_hits == [[0u64, 1], [1, 1]] && buffers.naval_hits.len() == 2 && buffers.air_hits.len() == 2
+    assert buffers.naval_hits[0] == buffers.naval_hits[1] && buffers.air_hits[0] == buffers.air_hits[1] && buffers.naval_hits[0].damage == std.i64.MIN && buffers.air_hits[0].count == -3
+    // Another ship's hits follow.
+    assert ship_entry(made, IDENTITY, mut buffers)?.naval_hits == [2u64, 2]
+    made.longs(ENTRY + 0xd8, 0x1_0000, Vec.filled(700, 0x900u64))
+    let many = HitBuffers {}
+    assert ship_entry(made, IDENTITY, mut many)?.naval_hits == [0u64, 700] && many.naval_hits[699].damage == std.i64.MIN
+}
+test "a mod's names are as long as they are" {
+    for length in [257u64, 4097, 5000] {
+        let made = sunk_ship()
+        let name = Vec.filled(length, 0xffu8)
+        for offset in [0x40u64, 0x60, 0x80, 0xa0] { made.text_bytes(ENTRY + offset, 0x2_0000, name) }
+        let buffers = HitBuffers {}
+        let row = ship_entry(made, IDENTITY, mut buffers)?
+        assert row.name == name && row.type_name == name && row.sprite == name && row.sunk_by == name
+    }
+}
+test "planes of a result keep their design and the losses" {
+    let made = Made.new()
+    let design: u64 = 0x500
+    made.object(ENTRY, 0x90, NavalCombatAirEntry.VTABLE_RVA)
+    made.u64(ENTRY + 8, design)
+    made.i32(ENTRY + 0x10, std.i32.MIN)
+    made.i32(ENTRY + 0x14, std.i32.MAX)
+    made.i32(ENTRY + 0x18, -1)
+    made.i32(ENTRY + 0x1c, -1)
+    made.text_bytes(ENTRY + 0x20, 0, [65, 0, 0xff])
+    made.zeros(design, 0x2b0)
+    made.u64(design, PROGRAM + engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+    made.u64(design + 8, IDENTITY)
+    made.i64(design + 0x2a0, std.i64.MIN)
+    made.i64(design + 0x2a8, std.i64.MAX)
+    hits(mut made, [0x40, 0x58, 0x70])
+    let buffers = HitBuffers {}
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let row = NavalCombatAirEntry.capture_details(ENTRY, mut buffers)?
+        assert row.variant == IDENTITY && row.variant_summary_inputs == [std.i64.MIN, std.i64.MAX] && row.initial_planes == std.i32.MIN && row.current_planes == std.i32.MAX && row.lost_planes == -1
+        assert row.country == std.u32.MAX && row.name == [65u8, 0, 0xff] && row.naval_hits == [0u64, 2] && row.air_hits == [[0u64, 1], [1, 1]]
+    }
+    assert buffers.naval_hits.len() == 2 && buffers.air_hits.len() == 2
+}
+
+priv const RECORD: u64 = 0x1_3000
+priv const RESULT_NUMBER: u64 = 0x7654_3210_0000_0000
+priv const MEMBER: u64 = 0xffff_ffff_1234_5678
+/// One result with two ships, and countries on both sides; its province has another, older one.
+priv fn made_result() -> Made {
+    let made = Made.new()
+    let game = STATE
+    made.longs(game + engine.world.GameState.NAVAL_COMBAT_RESULTS.offset, 0x9000, [RECORD])
+    made.object(RECORD, 0x180, NavalCombatResults.VTABLE_RVA)
+    made.u64(RECORD + 8, RESULT_NUMBER)
+    let first = RECORD + NavalCombatResults.FIRST_SIDE.offset
+    let second = RECORD + NavalCombatResults.SECOND_SIDE.offset
+    for side in [first, second] { made.u64(side, PROGRAM + NavalCombatResultSide.VTABLE_RVA.at) }
+    made.u64(RECORD + 0xf8, second)
+    made.u64(RECORD + 0x100, first)
+    made.u32(RECORD + 0x108, 12_345)
+    made.i32(RECORD + 0x118, std.i32.MIN)
+    made.i32(RECORD + 0x138, std.i32.MAX)
+    made.u32(RECORD + 0x148, std.u32.MAX)
+    made.bytes(RECORD + 0x128, [128, 3, 255, 2])
+    made.longs(first + 0x20, 0x9100, [0x9200, 0x9400])
+    for (pointer, handle, present) in [(0x9200u64, MEMBER, 0x1_0000_0001u64), (0x9400, 0x2345_6789_0000_0000, 0)] {
+        made.object(pointer, 0x130, NavalCombatShipEntry.VTABLE_RVA)
+        made.u64(pointer + 8, handle)
+        made.u64(pointer + 0xb0, present)
+    }
+    made.numbers(first + 0x38, 0x9600, [10, 20])
+    made.numbers(second + 0x38, 0x9620, [30])
+    made.numbers(RECORD + 0x150, 0x9640, [10, 30])
+    file(mut made, [(12_345, [0xdead_0000, RECORD])])
+    made
+}
+/// The game's map from a province to its results: a ring of nodes.
+priv fn file(mut made: Made, provinces: [(u32, [u64])]) {
+    let head: u64 = 0x1_5000
+    made.u64(STATE + engine.world.GameState.NAVAL_RESULTS_MAP_LIST_HEAD.offset, head)
+    made.u64(STATE + engine.world.GameState.NAVAL_RESULTS_MAP_LIST_SIZE, provinces.len())
+    for i in 0..provinces.len() + 1 { made.u64(head + i * 0x100, if i == provinces.len() { head } else { head + (i + 1) * 0x100 }) }
+    for i in 0..provinces.len() {
+        let node = head + (i + 1) * 0x100
+        made.zeros(node + 8, 0x20)
+        made.u32(node + 0x10, provinces[i].0)
+        made.longs(node + 0x18, node + 0x40, provinces[i].1)
+    }
+}
+priv struct Fought { ended: NavalCombatResultsWalk, records: Vec<NavalCombatResultsRow>, members: Vec<MemberRow>, countries: Vec<CountryRow> }
+priv fn read_fought(made: Made) -> Fought {
+    let records: Vec<NavalCombatResultsRow> = []
+    let members: Vec<MemberRow> = []
+    let countries: Vec<CountryRow> = []
+    let ended = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { NavalCombatResults.walk(STATE, mut records, mut members, mut countries) }
+    Fought { ended: move ended, records: move records, members: move members, countries: move countries }
+}
+test "a result keeps its hours, its flags, its ships and its countries" {
+    let found = read_fought(made_result())
+    assert found.ended.records == .Rows(1)
+    assert found.ended.members == .Rows(2)
+    assert found.ended.countries == .Rows(5)
+    let expected = NavalCombatResultsRow {
+        id: RESULT_NUMBER, province: 12_345, result_hour: std.i32.MIN, retire_hour: std.i32.MAX, category: std.u32.MAX, flag_a: 128, flag_b: 3, subtype: 255, readiness: 2
+        winning_side: 2, losing_side: 1, province_ordinal: 1
+    }
+    assert found.records == [expected]
+    assert found.members[0].member == MEMBER && found.members[0].presence_value == 0x1_0000_0001 && found.members[0].key() == uint.U128.from_halves(RESULT_NUMBER, MEMBER)
+    assert found.members[1].presence_value == 0 && found.members[1].ordinal == 1
+    assert [(row.list, row.ordinal, row.country) for row in found.countries] == [(0u8, 0u32, 10u32), (0, 1, 20), (1, 0, 30), (2, 0, 10), (2, 1, 30)] && found.countries[0].key() != found.countries[3].key()
+}
+test "a ship that cannot be read takes only the ships with it" {
+    let made = made_result()
+    made.u64(0x9200, 0)
+    let found = read_fought(made)
+    assert found.ended.members is .Unavailable(_) && found.members.len() == 0 && found.ended.records == .Rows(1) && found.ended.countries == .Rows(5)
+    let made = made_result()
+    made.u64(RECORD + 0xf8, 1)
+    let found = read_fought(made)
+    assert found.ended.records is .Unavailable(_) && found.records.len() == 0 && found.ended.members == .Rows(2) && found.ended.countries == .Rows(5)
+}
+test "no battles are no results, and a broken list is not none" {
+    let made = Made.new()
+    made.zeros(STATE + engine.world.GameState.NAVAL_COMBAT_RESULTS.offset, 16)
+    file(mut made, [])
+    let found = read_fought(made)
+    assert found.ended.records == .Rows(0) && found.ended.members == .Rows(0) && found.ended.countries == .Rows(0)
+    made.header(STATE + engine.world.GameState.NAVAL_COMBAT_RESULTS.offset, 0x9000, 1)
+    let found = read_fought(made)
+    assert found.ended.records is .Unavailable(_) && found.ended.members is .Unavailable(_) && found.ended.countries is .Unavailable(_)
+}
+test "each result is filed under its province once" {
+    for (size, province, filed, reason) in [
+        (1u64, 2u32, [RECORD, 0], "naval result filed under another province"), (1, 12_345, [0, 0xdead_0000], "naval result absent from its province bucket")
+        (2, 12_345, [RECORD, 0], "naval result province list shorter than its size"), (0, 12_345, [RECORD, 0], "naval result province list longer than its size")
+        (1, 12_345, [RECORD, RECORD], "naval result repeated in its province bucket")
+    ] {
+        let made = made_result()
+        file(mut made, [(province, filed)])
+        made.u64(STATE + engine.world.GameState.NAVAL_RESULTS_MAP_LIST_SIZE, size)
+        assert read_fought(made).ended.records == .Unavailable(reason.clone())
+    }
+}
+
+test "a base that fights twice is there once, where it came first" {
+    let handles = UniqueHandles.new()
+    for number in [reference(3, 65), reference(1, 65), reference(3, 65), reference(2, 65), reference(1, 65)] { handles.insert(number) }
+    assert handles.as_slice() == [reference(3, 65), reference(1, 65), reference(2, 65)]
+    handles.clear()
+    assert handles.as_slice().len() == 0
+    handles.insert(reference(1, 65))
+    assert handles.as_slice() == [reference(1, 65)]
+}
+priv fn bases(made: Made, handles: [u64]) -> (Vec<NavalCombatAirBaseWingsRow>, Vec<u64>) fails { engine.memory.Refused } {
+    let unique = UniqueHandles.new()
+    for handle in handles { unique.insert(handle) }
+    let rows: Vec<NavalCombatAirBaseWingsRow> = []
+    let wings: Vec<u64> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { NavalCombatAirBaseWings.walk(unique, mut rows, mut wings)? }
+    (move rows, move wings)
+}
+test "a base has every wing of its pools, and one without wings is there too" {
+    let made = Made.new()
+    let full = reference(1, engine.parts.AirBase.TYPE.to_u64())
+    let empty = reference(2, engine.parts.AirBase.TYPE.to_u64())
+    let wing = engine.parts.AirWing.TYPE.to_u64()
+    for (at, handle) in [(0x2000u64, full), (0x2100, empty)] {
+        made.object(at, engine.parts.AirBase.SIZE, engine.parts.AirBase.VTABLE_RVA)
+        made.u64(at + engine.parts.AirBase.HANDLE.offset, handle)
+    }
+    made.longs(0x2000 + engine.parts.AirBase.REGISTERED_CONTAINERS.offset, 0x2200, [0x3000, 0x3000])
+    made.object(0x3000, engine.parts.CountryAirContainer.SIZE, engine.parts.CountryAirContainer.VTABLE_RVA)
+    made.longs(0x3000 + engine.parts.CountryAirContainer.POOLS.offset, 0x3200, [0x3400])
+    made.object(0x3400, engine.parts.AirWingPool.SIZE, engine.parts.AirWingPool.VTABLE_RVA)
+    made.longs(0x3400 + engine.parts.AirWingPool.WINGS.offset, 0x3500, [0x3600, 0x3700])
+    for (at, number) in [(0x3600u64, 7u64), (0x3700, 8)] {
+        made.object(at, 0x20, engine.parts.AirWing.VTABLE_RVA)
+        made.u64(at + engine.parts.AirWing.SECONDARY.offset, PROGRAM + engine.parts.AirWing.SECONDARY_VTABLE_RVA.at)
+        made.u64(at + engine.parts.AirWing.REFERENCE_TYPE.offset, reference(number, wing))
+    }
+    made.references([(full, 0x2000), (empty, 0x2100)])
+    let found = bases(made, [full, empty])?
+    assert found.0 == [NavalCombatAirBaseWingsRow { base: full, wings_start: 0, wings_len: 4 }, NavalCombatAirBaseWingsRow { base: empty, wings_start: 4, wings_len: 0 }]
+    assert found.1 == [reference(7, wing), reference(8, wing), reference(7, wing), reference(8, wing)]
+    made.references([(empty, 0x2100)])
+    assert why(try bases(made, [full])) == "naval combat air base unresolved"
+}
+
+test "transports keep the game's order, and only divisions that are still there count" {
+    let kind: u64 = 4713
+    let live = reference(1, kind)
+    let stale = reference(2, kind)
+    let unit = reference(10, kind)
+    let gone = reference(11, kind)
+    let nobody = reference(12, kind)
+    let made = Made.new()
+    made.zeros(STATE + engine.world.GameState.COMBATS.offset, 0x20)
+    made.longs(STATE + engine.world.GameState.COMBATS.offset + 8, 0x9000, [0x1_0000, 0x1_1000, 0x1_2000])
+    for (at, table, number) in [(0x1_0000u64, engine.ship.NavalCombat.VTABLE_RVA, 1u64), (0x1_1000, engine.army.LandCombat.VTABLE_RVA, 2), (0x1_2000, engine.ship.NavalCombat.VTABLE_RVA, 3)] {
+        made.object(at, 0x120, table)
+        made.u64(at + engine.ship.NavalCombat.HANDLE.offset, reference(number, 59))
+    }
+    made.longs(0x1_0000 + engine.ship.NavalCombat.PARTICIPANTS.offset, 0x9100, [live, 0, stale, live])
+    made.longs(0x1_2000 + engine.ship.NavalCombat.PARTICIPANTS.offset, 0x9200, [live])
+    made.object(0x1_4000, 0x100, engine.ship.NavalUnitTransfer.VTABLE_RVA)
+    made.u64(0x1_4000 + 8, live)
+    made.longs(0x1_4000 + engine.ship.NavalUnitTransfer.UNITS.offset, 0x9300, [gone, unit, nobody, 0])
+    made.references([(live, 0x1_4000), (unit, 0x1_5000), (nobody, NO_UNIT)])
+    let buffers = NavalCombatTransfersBuffers {}
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { NavalCombatTransfers.walk(STATE, mut buffers)? }
+    assert buffers.combats == [CombatTransfers { combat: reference(1, 59), transfers: [0, 4] }, CombatTransfers { combat: reference(3, 59), transfers: [4, 1] }]
+    assert buffers.transfer_handles == [live, 0, stale, live, live] && buffers.transfers == [TransferUnits { transfer: live, units: [0, 1] }] && buffers.unit_handles == [unit]
+}
+
+priv const BORN_RESULT: u64 = 0x5000
+priv const BORN_COMBAT: u64 = 0x6000
+priv const INVALID: u64 = 0xfabc_0123_4567_89de
+priv const COMBAT_NUMBER: u64 = 0xff00_8000_0000_4321
+priv fn born() -> Made {
+    let made = Made.new()
+    made.u64(BORN_RESULT, PROGRAM + NavalCombatResults.VTABLE_RVA.at)
+    made.u64(BORN_RESULT + 8, 0xffff_8000_0000_1234)
+    made.u8(BORN_RESULT + 0x10, 1)
+    made.i32(BORN_RESULT + 0x118, -123)
+    made.u64(BORN_COMBAT, PROGRAM + engine.ship.NavalCombat.VTABLE_RVA.at)
+    made.u64(BORN_COMBAT + 0x18, COMBAT_NUMBER)
+    made.u8(BORN_COMBAT + 0x20, 1)
+    made.bytes(BORN_COMBAT + 0x10c, [0, 0])
+    made.global(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA, INVALID)
+    made.global(engine.world.GameState.SINGLETON_RVA, STATE)
+    made.i32(STATE + engine.world.GameState.CURRENT_HOUR.offset, -123)
+    made
+}
+priv fn birth(made: Made) -> NavalResultSourcesInputs fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        assert NavalResultSources.creation_hour()? == -123
+        NavalResultSources.read_inputs(BORN_RESULT, BORN_COMBAT)?
+    }
+}
+test "a result is born with the hour and the battle's full reference" {
+    assert birth(born())? == NavalResultSourcesInputs { game_hour: -123, result: 0xffff_8000_0000_1234, combat: COMBAT_NUMBER, registered: true, port_strike: false, naval_strike: false }
+}
+test "a strike that is over at once says so with the reference to nothing" {
+    let made = born()
+    made.u64(BORN_COMBAT + 0x18, INVALID)
+    made.u8(BORN_COMBAT + 0x20, 0)
+    for flags in [[1u8, 0], [0, 1], [1, 1]] {
+        made.bytes(BORN_COMBAT + 0x10c, flags)
+        let row = birth(made)?
+        assert row.combat == INVALID && !row.registered && row.port_strike == (flags[0] != 0) && row.naval_strike == (flags[1] != 0)
+    }
+    made.bytes(BORN_COMBAT + 0x10c, [0, 0])
+    assert why(try birth(made)) == "naval source unregistered non-strike combat"
+}
+test "a birth that does not fit together is refused" {
+    let made = born()
+    made.u8(BORN_COMBAT + 0x20, 0)
+    assert why(try birth(made)) == "naval source combat reference registration mismatch"
+    let made = born()
+    made.u8(BORN_RESULT + 0x10, 0)
+    assert why(try birth(made)) == "naval source result reference is unregistered"
+    let made = born()
+    made.u64(BORN_RESULT, 0)
+    assert why(try birth(made)) == "naval source object identity mismatch"
+    let made = born()
+    made.u8(BORN_COMBAT + 0x10c, 2)
+    assert why(try birth(made)) == "naval source boolean is invalid"
+    let made = born()
+    made.i32(BORN_RESULT + 0x118, -124)
+    assert why(try birth(made)) == "naval source result hour differs from native hour"
+    let made = born()
+    made.forget(BORN_COMBAT + 0x18 + 7, 1)
+    assert why(try birth(made)) == "naval source operand unreadable"
+}
+test "where the game goes on tells whether a battle lasts" {
+    provide { exe.sites.Sites.Synthetic(made_program()) } {
+        for i in 0u64..8 {
+            let expected: BirthKind = if i < 4 { .Persistent } else if i < 7 { .Transient } else { .Loaded }
+            assert NavalResultSources.constructor_caller(PROGRAM + NavalResultSources.CONSTRUCTOR_CALLERS[i].at) == expected
+            assert NavalResultSources.constructor_caller(PROGRAM + NavalResultSources.CONSTRUCTOR_CALLERS[i].at + 1) == .Unknown
+        }
+    }
+}
+
+test "no list of a result is trusted with memory" {
+    assert ruled(0).tear { made => let _ = try rulers(made, made_program()) } > 1
+    assert made_result().tear { made =>
+        let _ = read_fought(made)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            let _ = try NavalCombatResults.visit_sources(STATE) { _ => () }
+        }
+    } > 3
+    let ship = sunk_ship()
+    hits(mut ship, [0xd8, 0xf0, 0x108])
+    assert ship.tear { made =>
+        let buffers = HitBuffers {}
+        let _ = try ship_entry(made, IDENTITY, mut buffers)
+    } > 2
+}
+/// Rust makes room for a side's officers by two pointers of the game, before it looks at one of them.
+test "a staff that ends far away takes no memory" {
+    for end in [0x300u64 + 0x4000_0000, 0x7fff_ffff_ff00] {
+        let made = staffed()
+        made.u64(SIDE + 0x68, end)
+        let before = std.perf.heap_bytes()
+        assert why(try staff(made)) == "naval result HQ element unreadable" && (try influences(made)) is .Err(_)
+        assert std.perf.heap_bytes() - before < 1_000_000
+    }
+}

@@ -1,13 +1,47 @@
+/// The raids that the player can plan, as the game keeps them for him, `CPlayerStatusCache`.
 namespace engine.projects
 
 @derive(Copy)
 pub struct PlayerStatusCache {}
 
-@derive(Copy, Eq)
-pub struct PlayerStatusCacheRow { pub country: u32, pub allowed_start: u64, pub allowed_len: u64 }
+/// In the game's raid system.
+priv const PLAYER_CACHE_AT: u64 = 0xf0
+priv const PLAYER_CACHE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a5d9f8 }
+priv const PLAYER_COUNTRY_AT: u64 = 0x08
+/// Places in the raid database, two bytes each.
+priv const PLAYER_ALLOWED_AT: u64 = 0x10
 
+/// `allowed` are the keywords of the kinds of raids.
 @derive(Eq)
-pub struct PlayerStatusCacheWalk { pub outcome: engine.memory.Outcome, pub tokens_len: u64, pub required_tokens: u64 }
+pub struct PlayerStatus { pub country: u32, pub allowed: Vec<u32> }
 
-pub fn PlayerStatusCache.required_tokens(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PlayerStatusCache.walk_buffer(game_state: u64, mut rows: Vec<PlayerStatusCacheRow>, mut tokens: Vec<u32>, mut known: engine.world.TypeTokens) -> PlayerStatusCacheWalk needs { engine.memory.Game } { sys.missing() }
+/// `known` keeps the keywords for the other readers of the hour. It is begun anew.
+pub fn PlayerStatusCache.read(game_state: u64, mut known: engine.world.TypeTokens) -> PlayerStatus needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let root = target(object<engine.world.GameState>(game_state).address_of(engine.world.GameState.RAID_SYSTEM), "raid system unreadable or null")?
+    if engine.memory.read<u64>(root) != .Some(site(engine.parts.RaidSystem.VTABLE_RVA, NO_MODULE)?) { return refused("raid system vtable mismatch")? }
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(root.wrapping_add(PLAYER_CACHE_AT), mut header) { return refused("player raid cache unreadable")? }
+    if std.bytes.load_u64_le(header, 0) != site(PLAYER_CACHE_VTABLE_RVA, NO_MODULE)? { return refused("player raid cache vtable mismatch")? }
+    let country = std.bytes.load_u32_le(header, PLAYER_COUNTRY_AT)
+    let list = need(engine.memory.List.from_header(header[PLAYER_ALLOWED_AT..PLAYER_ALLOWED_AT + engine.memory.List.HEADER], 2), "player raid cache allowed list invalid")?
+    let no_database = "raid database unreadable or null"
+    let database = object<engine.world.RaidDatabase>(target(site(engine.world.RaidDatabase.SINGLETON_RVA, no_database)?, no_database)?)
+    let definitions = need(engine.memory.read<u64>(database.address_of(engine.world.RaidDatabase.DEFINITIONS)), "raid database definitions unreadable")?
+    let defined = database.read(engine.world.RaidDatabase.DEFINITIONS_COUNT) ?? -1
+    if defined < 0 { return refused("raid database count unreadable")? }
+    known.begin()
+    let allowed: Vec<u32> = []
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min((list.count - first).to_u64(), 256)
+        let bytes = Vec.zeroed_u8(count * 2)
+        if !engine.memory.read_bytes(list.data + first.to_u64() * 2, mut bytes) { return refused("player raid cache allowed list unreadable")? }
+        for i in 0..count {
+            let index = std.bytes.load_u16_le(bytes, i * 2).to_u64()
+            if index >= defined.to_u64() { return refused("player raid cache index outside the raid database")? }
+            allowed.push(known.token(target(definitions.wrapping_add(index * 8), "raid database definition unreadable or null")?)?)
+        }
+        first += count.to_u32()
+    }
+    PlayerStatus { country, allowed: move allowed }
+}
