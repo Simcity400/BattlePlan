@@ -1,0 +1,41 @@
+/// The documents as files. Every folder comes from the caller.
+namespace settings.files
+
+/// Where the three documents lie.
+@derive(Eq)
+pub struct Documents { pub settings: str, pub layouts: str, pub notes: str }
+/// In this folder of the app.
+pub fn Documents.under(folder: str) -> Documents { Documents { settings: std.path.join(folder, "settings.json"), layouts: std.path.join(folder, "pages.json"), notes: std.path.join(folder, "campaign-notes.json") } }
+
+/// A document from its file. One that can't be read is told apart from one that isn't there.
+pub fn load<T: settings.machine.Document + game.json.Serde>(path: str) -> settings.machine.Restored<T> needs { std.sys.Fs, sys.files.Native } {
+    let read = try std.sys.Fs.read(path)
+    match move read {
+        .Ok(bytes) => settings.machine.restored<T>(bytes)
+        .Err(refused) => if refused.kind is .NotFound { .Missing } else { .Unreadable(.Damaged(sys.files.why_unreadable(path) ?? "$refused")) }
+    }
+}
+
+/// Why a document isn't on the disk, for the user.
+pub struct NotSaved { pub why: str }
+/// The first line of a reason is for everybody, what follows for those who ask.
+priv fn not_saved(name: str, why: str) -> NotSaved {
+    let cut: Option<u64> = try why.find("\n")
+    if cut is .Some(at) { NotSaved { why: "${why[..at]}\nCouldn\u{2019}t save the $name: ${why[at + 1..]}" } } else { NotSaved { why: "$why\nCouldn\u{2019}t save the $name." } }
+}
+/// Writes a document, whole or not at all, while no other BattlePlan writes it. The answer is a warning, if there is one.
+pub fn save<T: settings.machine.Document + game.json.Serde + std.Clone>(exit: record.settings.Exit, path: str, document: T) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotSaved } {
+    let text = settings.machine.written<T>(document.clone())
+    let name = settings.machine.Document.name<T>()
+    let lock = "${path[..path.len() - ".json".len()]}.lock"
+    let applied = exit.under_lock(lock, .Change, { receipt => try record.settings.replace_file(receipt, path, text) }) catch { refused => fail not_saved(name, refused.why) }
+    applied.warning
+}
+
+/// The folders that the app and the recorder share, as the app has them. The game's folder is the app's own.
+pub fn shared_folders(shared: record.settings.SharedFolders) -> settings.choices.Folders {
+    let folders = settings.choices.Folders.none()
+    if shared.user is .Some(user) { folders.user = .Some(settings.paths.Path.of(user)) }
+    if shared.recordings is .Some(recordings) { folders.recordings = .Some(settings.paths.Path.of(recordings)) }
+    folders
+}

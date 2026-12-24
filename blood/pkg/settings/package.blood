@@ -10,6 +10,7 @@ Package {
         Dep { name: "game" }
         Dep { name: "uint", source: .Blood }
         Dep { name: "value" }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "sys", allow_ffi: true }
         Dep { name: "draw", caps: [.Env, .Fs, .Scheduler] }
         Dep { name: "widget", caps: [.Env, .Fs, .Scheduler] }

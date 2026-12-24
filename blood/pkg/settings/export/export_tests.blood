@@ -19,6 +19,15 @@ test "a loop gets a size and a speed of its own" {
     let looped = config_of(exported)
     assert [looped.width, looped.height] == [640, 360] && looped.hours_per_second == 1200.0 && looped.loop_fps == 15
 }
+test "a picture whose range ends before it begins ends nothing" {
+    let exported = dialog()
+    let config = ExportConfig { output: .Picture, from: 500, to: 20, ..config_of(exported) }
+    let _ = exported.step(.Edit(config))?
+    config.at = 700.0
+    let _ = exported.step(.Edit(config))?
+    let _ = exported.step(.Undo)?
+    assert config_of(exported).at == 0.0
+}
 test "zooming in one go is one step back" {
     let exported = dialog()
     let config = config_of(exported)

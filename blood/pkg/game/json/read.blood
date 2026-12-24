@@ -200,9 +200,20 @@ fn Reader.quoted(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
         .Err(std.Malformed { at, .. }) => {
             // The column is that of the first wrong byte, if nothing before it was escaped.
             let refused = r.refusal(bytes, "invalid unicode code point")
-            fail Unread { column: refused.column.saturating_sub(held - at), ..refused }
+            fail Unread { column: refused.column.saturating_sub(held - letter_at(out.view_of(), at)), ..refused }
         }
     }
+}
+/// Where the letter begins that is broken at `at`: its first bytes may have been right.
+priv fn letter_at(bytes: [u8], at: u64) -> u64 {
+    for back in 1..4 {
+        if back > at || bytes[at - back] < 0x80 { return at }
+        let first = bytes[at - back]
+        if first < 0xc0 { continue }
+        let wanted: u64 = if first >= 0xf0 { 4 } else if first >= 0xe0 { 3 } else { 2 }
+        return if wanted > back { at - back } else { at }
+    }
+    at
 }
 const CONTROL: str = "control character (\\u0000-\\u001F) found while parsing a string"
 

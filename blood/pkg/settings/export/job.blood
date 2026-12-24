@@ -57,7 +57,7 @@ pub fn Job.shows_map(job: Job) -> bool { job.framed.board.map }
 pub fn Job.size(job: Job) -> [u32; 2] { [job.config.width, job.config.height] }
 pub fn Job.frame(job: Job) -> Frame { Frame { shape: job.config.shape, size: job.size(), interface: job.config.interface } }
 pub fn Job.shows(job: Job, id: settings.pages.PlacementId) -> bool { (job.shows_map() && id == MAP_TILE) || job.framed.board.shown_in(job.size()).contains(id) }
-fn Job.keep_preview_inside(mut job: Job) { if job.framed.preview is .Some(hour) { job.framed.preview = .Some(std.num.clamp(hour, job.config.from, job.config.to)) } }
+fn Job.keep_preview_inside(mut job: Job) { if job.framed.preview is .Some(hour) { job.framed.preview = .Some(job.config.nearest(hour)) } }
 pub fn Job.placements(job: Job) -> Vec<settings.pages.Placement> { job.framed.board.placements(job.size()) }
 /// The one campaign that everything in the frame reads.
 pub fn Job.source_role(job: Job, shown: settings.campaigns.Role) -> settings.campaigns.Role fails { settings.machine.Undone } {

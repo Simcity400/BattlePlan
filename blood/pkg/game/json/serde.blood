@@ -245,6 +245,8 @@ pub fn open_items(found: Case, mut r: Reader, bytes: [u8], what: str) fails { Un
     if is_case { check_held(found, "tuple variant")? }
     if r.begin(bytes)? != '[' { fail r.unexpected(bytes, if r.is_value && is_case { "tuple variant" } else { what }) }
     r.enter(bytes)?
+    // serde_json reads an empty list there as nothing at all.
+    if r.is_value && is_case && r.next(bytes) == .Some(']') { fail Unread { why: "invalid type: null, expected $what" } }
 }
 pub fn read_item<T: Serde>(mut r: Reader, bytes: [u8], at: u64, what: str) -> T fails { Unread } {
     let first = at == 0

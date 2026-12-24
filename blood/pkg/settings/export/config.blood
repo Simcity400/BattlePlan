@@ -385,6 +385,8 @@ pub fn ExportConfig.edited(config: ExportConfig, next: ExportConfig) -> ExportCo
     if (is_moved || was_loop != is_loop) && !own.speed_kept { own.hours_per_second = if is_loop { default_loop_speed(own.from, own.to) } else { default_speed(own.from, own.to) } }
     own
 }
+/// The hour of the export that lies nearest. A picture may have been given a range that ends before it begins.
+fn ExportConfig.nearest(config: ExportConfig, hour: i32) -> i32 { std.num.max(config.from, std.num.min(hour, config.to)) }
 pub fn ExportConfig.first_hour(config: ExportConfig) -> i32 { if config.output is .Picture { config.at.floor().to_i32() } else { config.from } }
 pub fn ExportConfig.check(config: ExportConfig, extent: game.time.Extent) fails { settings.machine.Undone } {
     let (first, last) = (extent.first, extent.last)

@@ -371,7 +371,7 @@ priv fn Export.set_up(mut exported: Export, setup: Setup) -> Vec<ExportEffect> {
     let framed = setup.framed.clone()
     framed.opened = settings.machine.either(framed.opened, framed.place)
     let config = ExportConfig.opening(setup.extent, framed.hour, framed.span)
-    framed.preview = .Some(std.num.clamp(framed.hour, config.from, config.to))
+    framed.preview = .Some(config.nearest(framed.hour))
     let job = Job { recording: setup.recording.clone(), branch: setup.branch, extent: setup.extent, target: setup.target.clone(), config, destination: .None, framed }
     exported.leave_failed(.Configuring(Configuring { job, preview: .Stale, picking: .None }))
 }
@@ -540,7 +540,7 @@ priv fn Export.follow_shown(mut exported: Export, before: Configuring, now: Show
         held.job.framed.span = now.span
         held.job.framed.reader = now.reader.clone()
         held.job.framed.hour = hour
-        held.job.framed.preview = .Some(std.num.clamp(hour, held.job.config.from, held.job.config.to))
+        held.job.framed.preview = .Some(held.job.config.nearest(hour))
         held.job.framed.pending = .None
         held.job.framed.camera.choose_country(now.map.country, now.map.country_slot)
         held.job.framed.camera.unit = .None
@@ -559,10 +559,10 @@ priv fn Export.configure(mut exported: Export, before: Configuring, next: Export
     config.check(before.job.extent)?
     if config.output != old.output { held.job.destination = .None }
     if config.output != old.output || (config.output is .Picture && config.at != old.at) {
-        if old.output is .Picture { held.job.framed.preview = .Some(std.num.clamp(config.at.floor().to_i32(), config.from, config.to)) }
+        if old.output is .Picture { held.job.framed.preview = .Some(config.nearest(config.at.floor().to_i32())) }
         held.job.framed.pending = .None
     } else if config.output.is_moving() && (config.from != old.from || config.to != old.to) {
-        if held.job.framed.preview is .Some(hour) { held.job.framed.preview = .Some(std.num.clamp(hour, config.from, config.to)) }
+        if held.job.framed.preview is .Some(hour) { held.job.framed.preview = .Some(config.nearest(hour)) }
         held.job.framed.pending = .None
     }
     held.job.config = config
@@ -577,7 +577,7 @@ priv fn Export.seek(mut exported: Export, before: Configuring, hour: i32) fails 
         held.job.config.at = at
         held.job.framed.preview = .None
     } else {
-        let own = std.num.clamp(hour, held.job.config.from, held.job.config.to)
+        let own = held.job.config.nearest(hour)
         if held.job.framed.preview == .Some(own) && !had_pending { fail .Unchanged }
         held.job.framed.preview = .Some(own)
     }

@@ -1,0 +1,38 @@
+namespace settings.files
+
+test "a document is kept whole and read again" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Documents.under("${folder.path()}/new")
+        assert load<settings.choices.Settings>(places.settings) is .Missing
+        let exit = record.settings.Exit.new()
+        let own = settings.choices.Settings.new()
+        own.show_hidden = true
+        let first = try save(exit, places.settings, own)
+        let second = try save(exit, places.settings, own)
+        exit.close()
+        assert first is .Ok(_) && second is .Ok(_)
+        assert load<settings.choices.Settings>(places.settings) is .Read(held) && held == own
+        assert std.sys.Fs.read_text(places.settings)? == settings.machine.written(own)
+        std.sys.Fs.write_atomic(places.notes, b"{\"version\":1")?
+        assert load<settings.campaigns.CampaignNotes>(places.notes) is .Unreadable(_)
+        // The document and its lock, and nothing that was only on its way.
+        assert std.sys.Fs.list("${folder.path()}/new")?.len() == 3
+    }
+}
+test "a document that can't be written says which" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        std.sys.Fs.write_atomic(folder.join("file")?, b"x")?
+        let exit = record.settings.Exit.new()
+        let saved = try save(exit, "${folder.path()}/file/settings.json", settings.choices.Settings.new())
+        exit.close()
+        assert saved is .Err(refused) && refused.why.ends_with("\nCouldn\u{2019}t save the settings.")
+    }
+}
+test "the recorder's folders are the app's" {
+    let folders = shared_folders(record.settings.SharedFolders { recordings: .Some("D:/r"), ..record.settings.SharedFolders.new() })
+    assert folders.recordings == .Some(settings.paths.Path.of("D:/r")) && folders.user.is_none() && folders.game.is_none()
+}

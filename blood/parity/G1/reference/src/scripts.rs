@@ -693,7 +693,7 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
     let catalogue = app_base::catalogue::build();
     std::fs::write(folder.join("catalogue.json"), crate::catalogue::text(&catalogue)).unwrap();
     let rng = Random::new(seed);
-    let (mut settings, mut pages, mut notes) = (0, 0, 0);
+    let (mut settings, mut pages, mut notes, mut ended) = (0, 0, 0, 0);
     keep(folder, &rng, "settings", &mut settings, &crate::documents::written(&Settings::default()));
     keep(folder, &rng, "notes", &mut notes, &crate::documents::written(&CampaignNotes::default()));
     for version in 0..26 {
@@ -734,15 +734,21 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
                 let mut asked = rng.pick(&awaited).clone();
                 let event = reply(&rng, &app, &asked);
                 asked["token"] = json!(0);
-                ("Event".to_owned(), if rng.chance(3) { serde_json::from_str(&event.to_string().replace("\"token\":", "\"token\":9")).unwrap() } else { event })
+                ("Event".to_owned(), if rng.chance(3) { serde_json::from_str(&event.to_string().replace("\"token\":", "\"token\":9")).unwrap_or(event) } else { event })
             } else {
                 user_event(&rng, &app)
             };
             if kind == "Event" && rng.chance(4) {
                 damage(&rng, &mut value);
             }
+            let mut next = app.clone();
+            let Ok(outcome) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(&mut next, &kind, &value.to_string()))) else {
+                ended += 1;
+                continue;
+            };
+            app = next;
             text.push_str(&format!("{kind} {value}\n"));
-            let Ok(Outcome::Applied(effects)) = step(&mut app, &kind, &value.to_string()) else { continue };
+            let Ok(Outcome::Applied(effects)) = outcome else { continue };
             for effect in &effects {
                 if !rng.chance(4) {
                     continue;
@@ -757,5 +763,5 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
         }
         std::fs::write(folder.join(format!("script-{script:04}.txt")), text).unwrap();
     }
-    println!("{settings} settings, {pages} pages, {notes} notes, {count} scripts");
+    println!("{settings} settings, {pages} pages, {notes} notes, {count} scripts, {ended} events left out that end the Rust app");
 }
