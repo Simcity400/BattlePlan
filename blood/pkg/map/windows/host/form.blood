@@ -1,0 +1,158 @@
+/// A window of the game as its code fills it in, kept from hour to hour.
+///
+/// The code writes the whole window each time, as if it were new. What it writes again costs a comparison; what it wrote the last time and does
+/// not write now goes back to what the files say. So nobody keeps track of what has changed, and nobody clears anything.
+///
+/// Elements are named by the names in the files with `/` between them, `top_Window/Title`, in any case. An installed interface may lack one: then
+/// the call does nothing (`Form.absent`).
+///
+/// No call fails. The first reason why the window can't be shown is kept, the calls behind it do nothing, and `finish` tells it.
+namespace map.windows.host
+
+/// How somebody looks at a window. The app keeps one for each.
+pub struct WindowView {
+    /// Pixels of the screen for one of the interface.
+    pub scale: f32 = 1.0
+    pub sub_view: Option<str> = .None
+    /// How far each list is scrolled, by its path.
+    pub scroll: Vec<(str, f32)> = []
+    /// Of the designers.
+    pub unlocked_only: bool = false
+    pub is_draft: bool = false
+    pub design_name: Option<str> = .None
+    pub name_caret: Option<u64> = .None
+    pub saved_edit: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Motion {
+    /// The window is shown as it stands once all its movements are over. It needs no clock: designers, events, organisations, the simulated battle.
+    Ended
+    /// Its movements run by `Form.tick`: the windows of the map.
+    Runs
+}
+
+/// One window, or a row in one. Make it once and keep it as long as the window is open.
+pub struct Form {
+    motion: Motion
+    walk: map.gui.files.Walk
+    wanted: map.gui.sprites.Wanted
+    fault: Option<Unshown>
+    /// What `finish` has made: one, or none so far.
+    finished: Vec<Composition>
+}
+pub fn Form.new(motion: Motion) -> Form { sys.missing() }
+
+/// Begins to fill it in. Another `name` makes another window of it, as from events to news.
+/// The first time 56 to 464 thousand cycles (M11: 12 to 100 us), later none.
+pub fn Form.begin(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, view_: WindowView) needs { sys.maths.C } { sys.missing() }
+
+// The elements. Written before `lay`; in a row at any time. Each a search for the name and a comparison, some 0.1 us, no memory when equal.
+
+pub fn Form.text(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: str) { sys.missing() }
+/// The words, or nothing at all where nobody knows them; then the reason is counted (`Form.refuse`).
+pub fn Form.text_or_hide(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: Result<str, str>) { sys.missing() }
+/// Another sprite in an element's place, by its name in the files.
+pub fn Form.sprite(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, name: str) { sys.missing() }
+pub fn Form.sprite_or_hide(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, name: Result<str, str>) { sys.missing() }
+/// The picture of a design: a sprite, or a file in its place.
+@derive(Eq)
+pub enum Icon { Sprite(str), File(str) }
+/// None hides the element.
+pub fn Form.icon(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, icon: Option<Icon>) { sys.missing() }
+/// The first of these sprites that the game has. None: it has none of them.
+///
+///     form.sprite(given, "icon", form.first_sprite(given, ["GFX_trait_$name", "GFX_trait_unknown"]) ?? "GFX_trait_unknown")
+pub fn Form.first_sprite(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, names: [str]) -> Option<str> { sys.missing() }
+/// Which frame of its sprite an element shows, the first being 1.
+pub fn Form.frame(mut form: Form, path: str, frame: i32) { sys.missing() }
+/// One of the app's own pictures in the place of a sprite's. To lay one over the window: `Form.picture`.
+pub fn Form.still(mut form: Form, path: str, still: Still) { sys.missing() }
+pub fn Form.hide(mut form: Form, path: str) { sys.missing() }
+/// Hides every element of these names, wherever it lies.
+pub fn Form.hide_all(mut form: Form, names: [str]) { sys.missing() }
+/// Everything else that the game's code can set:
+///
+///     form.change("ok_button") { mut own => own.enabled = .Some(false) }
+///     form.change("bar_str") { mut own => own.progress = .Some(40) }
+pub fn Form.change(mut form: Form, path: str, change: (mut map.gui.files.Control) -> ()) { sys.missing() }
+pub fn Form.move_to(mut form: Form, path: str, at: [i32; 2]) { sys.missing() }
+/// What lies in it keeps the room it had.
+pub fn Form.resize(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, size: [i32; 2]) { sys.missing() }
+/// How high a text would be in a text box, to make room for it. None for anything that is no text box.
+pub fn Form.text_height(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: str) -> Option<i32> { sys.missing() }
+
+/// The tooltip of an element. Without one it has that of the files, if they have one.
+pub fn Form.hover(mut form: Form, path: str, hover: Hover) { sys.missing() }
+pub fn Form.press(mut form: Form, path: str, press: Press) { sys.missing() }
+/// What a screen reader calls it. Without it a button is called by its words.
+pub fn Form.label(mut form: Form, path: str, label: str) { sys.missing() }
+/// Every element of this name closes the window, unless it has a `press`.
+pub fn Form.closes(mut form: Form, name: str) { sys.missing() }
+/// A button that lights up under the pointer and goes down, by the clock of its own sprite. Its window need not be laid out for it.
+pub fn Form.lights(mut form: Form, path: str) { sys.missing() }
+
+// The window laid out
+
+/// Lays out what was written so far. Rows, lists, places and pictures come behind it.
+/// 70 cycles when nothing was written; else as large as the window, 5 to 272 thousand cycles (1 to 60 us).
+pub fn Form.lay(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C } { sys.missing() }
+/// Where an element lies: left, top, width and height in the window's own layout, before what is drawn is moved to its corner. None if it is
+/// hidden or not there.
+pub fn Form.rect(form: Form, path: str) -> Option<[f32; 4]> { sys.missing() }
+/// The place in which a grid, a list or a container takes rows, for whoever works out their places himself.
+pub fn Form.holder(form: Form, path: str) -> Option<map.gui.files.Holder> { sys.missing() }
+/// An element as the files have it.
+pub fn Form.element(form: Form, path: str) -> Option<view map.gui.files.Element> from { form } { sys.missing() }
+
+/// Lays one of the app's pictures over the whole window. No place, no picture.
+pub fn Form.picture(mut form: Form, rect: Option<[f32; 4]>, still: Still) { sys.missing() }
+/// The same with one for the pointer over it and one for the button held down: a flag that is a button.
+///
+///     form.lit_picture("header_container/flag_attacker", LitStill { plain, over, down }, hover)
+@derive(Copy, Eq)
+pub struct LitStill { pub plain: Still, pub over: Still, pub down: Still }
+pub fn Form.lit_picture(mut form: Form, path: str, pictures: LitStill, hover: Option<Hover>) { sys.missing() }
+/// Takes an element out and has the app write in its place what is missing there: `item` is what it shows, `asset` the picture. `instead`: where, if
+/// the element has no place of its own.
+pub fn Form.placeholder(mut form: Form, path: str, instead: Option<[f32; 4]>, item: str, asset: str, why: str) { sys.missing() }
+/// The pointer no longer reaches what is painted below this element: a menu that lies over the window.
+pub fn Form.cover(mut form: Form, path: str) { sys.missing() }
+/// A place to hit that no element has. Its rectangle counts as `rect`'s.
+pub fn Form.add_region(mut form: Form, own: Region) { sys.missing() }
+
+// What it says
+
+/// A line for screen readers and agents. `path` may be a name that no element has.
+pub fn Form.say(mut form: Form, path: str, label: str, value: Result<str, str>) { sys.missing() }
+pub fn Form.tell(mut form: Form, told: Told) { sys.missing() }
+/// A line for the report.
+pub fn Form.warn(mut form: Form, line: str) { sys.missing() }
+/// The same for a reason that may come many times: it is told once, with how often.
+pub fn Form.refuse(mut form: Form, why: str) { sys.missing() }
+/// The window can't be shown. The first reason counts.
+pub fn Form.fail_with(mut form: Form, why: Unshown) { sys.missing() }
+
+// The end
+
+@derive(Copy, Eq)
+pub enum Finish {
+    /// It is the window that `composition` holds already.
+    Same
+    New
+    /// Pictures or letters are not there yet: `take_wanted` has them all. `composition` is still the last whole one, or none.
+    Waits
+}
+/// Ends the filling in. Compares a number for each row when nothing changed (under 1 us for 100 rows); else it makes the list of regions anew.
+pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Finish needs { sys.maths.C } fails { Unshown } { sys.missing() }
+/// What was asked for in vain since `begin`, all at once, for `Host.read`, or on the map for `Sprites.read_asked`.
+pub fn Form.take_wanted(mut form: Form) -> map.gui.sprites.Wanted { sys.missing() }
+/// The last whole window. None before the first.
+pub fn Form.composition(form: Form) -> Option<view Composition> from { form } { sys.missing() }
+/// The names that were written to and that the installed interface lacks, for the report.
+pub fn Form.absent(form: Form) -> Vec<str> { sys.missing() }
+
+/// What the functions here don't have: M11's window, its state, and room to lay out in. In a row for whoever fits it to its picture (M20).
+///
+///     row.within { window, mut instance, mut walk => fit(mut instance, given, window, .Ship, size, mut walk) }
+pub fn Form.within(mut form: Form, change: (map.gui.files.Window, mut map.gui.files.Instance, mut map.gui.files.Walk) -> ()) { sys.missing() }

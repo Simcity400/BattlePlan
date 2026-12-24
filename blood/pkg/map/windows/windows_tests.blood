@@ -1,0 +1,29 @@
+/// The windows of events and organisations, called as A5 calls them. Never run: see host/examples_tests.blood.
+namespace map.windows
+
+test "the windows over the page can be filled in and kept side by side as their examples say" {
+    if std.u64.black_box(0) == 1 { provide { sys.maths.C, sys.maths.C64, std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library } { let _ = every_window(sys.missing(), sys.missing()) } }
+}
+
+priv fn every_window(given: map.windows.organisation.OrganisationGiven, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> u64 needs { sys.maths.C, sys.maths.C64, content.Reading } {
+    let view_ = map.windows.host.WindowView {}
+    let event = map.windows.event.EventWindow.new()
+    let shown = map.windows.event.Shown {
+        is_news: true, is_offered: false, title: .Ok("Anschluss"), description: .Err("Not recorded"), picture: .Ok("GFX_news_event_001"), stand_in: "GFX_report_event_generic"
+        choices: [map.windows.event.Choice { text: .Ok("Good."), is_chosen: true }], note: .None, seen: ["Germany"]
+    }
+    let first = try event.show(given.given, shown, view_)
+    let organisation = map.windows.organisation.OrganisationWindow.new()
+    let tab = try map.windows.organisation.Tab.of(view_.sub_view)
+    let tables: u64 = if tab is .Ok(own) { own.reads().len() + own.text().len() } else { 0 }
+    let second = try organisation.show(given, 17, view_) { design, equipment => if design.id == 0 { .Err("no design of $equipment") } else { .Ok(.Some(.Sprite("GFX_x"))) } }
+    let policy = map.windows.organisation.policy_of(given.frame, details)
+    if policy is .Some(.Unspelled { token, .. }) { assert token > 0 }
+    let files = map.windows.organisation.Organisations.read(sys.missing(), sys.missing(), sys.missing())
+    assert files.traits is .Ok(_) && files.database is .Ok(_)
+    assert first is .Ok(_) && second is .Ok(_)
+    let open: Vec<AnyWindow> = [.Event(Box.new(event)), .Organisation(Box.new(organisation)), .Refusal(Box.new(map.windows.host.RefusalWindow.new()))]
+    let whole: u64 = tables
+    for window in open { if window.form().composition() is .Some(_) { whole += 1 } }
+    whole
+}
