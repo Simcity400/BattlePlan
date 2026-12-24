@@ -1,0 +1,390 @@
+/// Checks that need a card and no Rust: pictures that are kept against ones drawn anew, under steps no page of the app has, and
+/// what the card's side answers when it is asked for something it does not have.
+namespace parity_d2
+
+@derive(Copy) struct Random { state: u64 }
+fn Random.next(mut r: Random) -> u64 {
+    r.state ^= r.state << 13
+    r.state ^= r.state >> 7
+    r.state ^= r.state << 17
+    r.state
+}
+fn Random.below(mut r: Random, n: u64) -> u64 { (r.next() >> 9) % n }
+priv fn Random.color(mut r: Random) -> draw.marks.Rgba { draw.marks.Rgba { bits: r.next().to_u32() | 0x3000_0000 } }
+priv fn Random.float(mut r: Random, low: f32, high: f32) -> f32 { low + (high - low) * (r.below(4097)).to_f32() / 4096.0 }
+
+/// What others draw: a row of fields, each of one colour.
+priv const FIELD: u32 = 48
+priv const FIELDS: u32 = 5
+priv const COLORS: [u32; 4] = [0xff20_60e0, 0xff30_c040, 0xffe0_8020, 0xffd0_d0d0]
+priv fn field_area(at: draw.Area, i: u32) -> draw.Area { draw.Area.of(at.x0 + i * FIELD, at.y0, at.x0 + (i + 1) * FIELD, at.y0 + FIELD) }
+priv fn paint_fields(card: wgpu.Card, mut frame: draw.Frame, at: draw.Area, fields: [u64], paints: [wgpu.Texture]) needs { wgpu.Gpu } {
+    let into = frame.target().texture
+    let areas = frame.areas().to_vec()
+    frame.record(card) { mut encoder =>
+        for i in 0..FIELDS {
+            for area in areas {
+                let part = field_area(at, i).cut(area)
+                if part.is_empty() { continue }
+                encoder.copy_texture(wgpu.Texels.of(paints[fields[i.to_u64()]]), wgpu.Texels { texture: into, x: part.x0, y: part.y0 }, wgpu.Extent { width: part.width(), height: part.height() })
+            }
+        }
+    }
+}
+
+/// A sheet of a few parts, each of which has a version of its own.
+struct Toy { id: draw.card.SheetId, sheet: draw.marks.Sheet, versions: Vec<u64>, seed: u64, placement: draw.card.Placement, is_live: bool }
+priv fn Toy.build(mut toy: Toy) needs { sys.maths.C } {
+    for p in 0..toy.versions.len() {
+        let key = draw.marks.Key { bits: 10 + p }
+        let _ = toy.sheet.out.slot(key, draw.marks.Transform.moving(8.0 * p.to_f32(), 26.0 * p.to_f32()))
+        let (version, is_live) = (toy.versions[p], toy.is_live)
+        let state = toy.seed ^ (p << 32) ^ (version << 40) | 1
+        toy.sheet.out.part(key.child(1u8), draw.marks.Stamp { bits: version }) { out =>
+            let _ = out.select_slot(key)
+            let r = Random { state }
+            for _ in 0..5 { let _ = r.next() }
+            for i in 0u64..3 {
+                let box = draw.marks.Rect.from_size(r.float(-10.0, 90.0), r.float(-6.0, 20.0), r.float(4.0, 80.0), r.float(4.0, 60.0))
+                let ink = r.color()
+                match r.below(5) {
+                    0 => out.turning_arc(key.child(20 + i), box.centre(), (5.0, 16.0), 2.0, 1.5, ink)
+                    1 | 2 => {
+                        let source: draw.marks.GlassSource = if is_live { .Live } else { .Backdrop }
+                        out.glass(key.child(20 + i), box, 6.0, draw.marks.Glass { tint: ink.with_alpha(0.3), flat_tint: ink, highlight: ink, edge: ink, edge_width: 1.0, blur: [2.0f32, 9.0, 18.0][r.below(3)], source })
+                    }
+                    _ => out.moving_rect(key.child(20 + i), draw.marks.Tween { from: box, to: box.moved(9.0, 4.0) }, draw.marks.RectStyle.filled(ink).with_radius(5.0))
+                }
+            }
+        }
+    }
+    toy.sheet.settle(draw.marks.Fades { enter: 0.2, exit: 0.2 })
+}
+
+fn expect(what: str, is_so: bool, mut wrong: u64) needs { std.sys.Stdio } {
+    if !is_so { wrong += 1 }
+    say("${if is_so { "PASS" } else { "FAIL" }} $what")
+}
+
+/// Pictures of random steps, each compared with one drawn anew. Answers how many differ and how much was drawn again.
+priv fn random_pictures(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, seed: u64, turns: u64) -> (u64, u64, u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused, std.sys.IoError } {
+    let r = Random { state: seed * 0x9e37_79b9 + 1 }
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let (width, height) = (400u32, 300u32)
+    let picture = draw.card.Picture.open(card, store, width, height)?
+    defer draw.card.Picture.close(move picture)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let paints: Vec<wgpu.Texture> = []
+    defer release_all(paints)
+    for c in COLORS {
+        let paint = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: FIELD, height: FIELD }, format: .Bgra8Unorm, usage: wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.COPY_DST })?
+        paints.push(paint)
+        let texels: Vec<u8> = []
+        for _ in 0..FIELD * FIELD { for b in [c.to_u8(), (c >> 8).to_u8(), (c >> 16).to_u8(), 255u8] { texels.push(b) } }
+        card.write_texture(wgpu.Texels.of(paint), texels, FIELD * 4, FIELD, wgpu.Extent { width: FIELD, height: FIELD })?
+    }
+    let ground = draw.card.GroundLook { lights: [draw.card.Light { box: [0.1, 0.2, 0.8, 0.9], color: draw.marks.Rgba { bits: 0xa030_80f0 } }], lit: true, light_blur: 60.0, saturation: 1.3, glass_blur: 12.0, ..draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x203040)) }
+    let toys: Vec<Toy> = []
+    // Who lies on whom: a sheet by its place in `toys`, 100 for a line, 200 for the others' fields.
+    let order: Vec<u64> = [200, 100]
+    let fields: Vec<u64> = [0, 1, 2, 3, 0]
+    let at = draw.Area.of(60, 90, 60 + FIELD * FIELDS, 90 + FIELD)
+    let clock: f64 = 0.0
+    let (wrong, drawn, whole): (u64, u64, u64) = (0, 0, 0)
+    for turn in 0..turns {
+        let news: Vec<draw.card.News> = []
+        if toys.len() < 7 {
+            let rect = draw.marks.Rect.from_size(r.float(-20.0, 280.0).round(), r.float(-20.0, 200.0), r.float(60.0, 180.0), r.float(50.0, 160.0))
+            let placement = draw.card.Placement { rect }
+            let toy = Toy { id: store.add(placement)?, sheet: draw.marks.Sheet.new(), versions: [0, 0, 0, 0], seed: r.next(), placement, is_live: toys.len() % 3 > 0 }
+            toy.build()
+            order.push(toys.len())
+            toys.push(move toy)
+        }
+        let t = r.below(toys.len())
+        match r.below(14) {
+            0 | 1 => {
+                let p = r.below(toys[t].versions.len())
+                toys[t].versions[p] += 1
+                toys[t].build()
+            }
+            2 => {
+                if toys[t].versions.len() > 1 { toys[t].versions.truncate(toys[t].versions.len() - 1) } else { toys[t].versions.push(9) }
+                toys[t].build()
+            }
+            3 => toys[t].sheet.set_fraction(r.float(0.0, 1.0))
+            4 => toys[t].placement = draw.card.Placement { rect: toys[t].placement.rect.moved(r.float(-30.0, 30.0), r.float(-9.0, 9.0)), ..toys[t].placement }
+            5 => toys[t].placement = draw.card.Placement { fade: [0.0f32, 0.5, 1.0][r.below(3)], ..toys[t].placement }
+            6 => {
+                let f = r.below(fields.len())
+                fields[f] = (fields[f] + 1) % 4
+                news.push(draw.card.News { number: 7, area: field_area(at, f.to_u32()) })
+            }
+            7 => { let (a, b) = (r.below(order.len()), r.below(order.len())); order.swap(a, b) }
+            8 => if order.len() < 12 {
+                order.push(100)
+                order.swap(r.below(order.len()), order.len() - 1)
+            }
+            9 => {
+                let line = order.find_index { one => one == 100 }
+                if line is .Some(at) { let _ = order.remove(at) ?? 0 }
+            }
+            10 => clock += 0.13
+            11 => {
+                // One goes for good, and its place in the store is given to the next.
+                let old = toys[t].id
+                store.remove(old)
+                let id = store.add(toys[t].placement)?
+                if id == old || store.has(old) || !store.has(id) { wrong += 1 }
+                toys[t].id = id
+                toys[t].sheet.resend()
+            }
+            12 => {
+                // Another sheet under the number of this one, with fewer parts or more.
+                toys[t].sheet = draw.marks.Sheet.new()
+                toys[t].seed = r.next()
+                toys[t].versions = Vec.filled(1 + r.below(4), 0u64)
+                toys[t].build()
+            }
+            _ => toys[t].sheet.advance(0.07)
+        }
+        for toy in mut toys {
+            store.place(toy.id, toy.placement)
+            store.update(card, mut ring, mut frame, toy.id, mut toy.sheet, text)?
+        }
+        let steps: Vec<draw.card.Step> = []
+        for one in order {
+            if one == 100 { steps.push(.Line) } else if one == 200 { steps.push(.Other { number: 7, area: at }) } else if (turn / 9 + one) % 8 != 0 {
+                // Now and then one is not shown at all.
+                steps.push(.Sheet { id: toys[one].id, cut: if one == 3 { draw.Area.of(0, 0, 300, 220) } else { draw.Area.of(0, 0, width, height) }, behind: if one % 3 > 0 { .Line } else { .Ground } })
+            }
+        }
+        let with = draw.card.Drawing { ground: ground.clone(), glass: turn % 40 < 34, clock }
+        let _ = picture.draw(card, mut ring, mut frame, mut store, with, steps, news) { _number, card, mut _ring, mut frame => paint_fields(card, mut frame, at, fields, paints) }?
+        for area in picture.areas() { drawn += area.width().to_u64() * area.height().to_u64() }
+        whole += width.to_u64() * height.to_u64()
+        let _ = frame.send(mut card, mut ring)?
+        let checked = picture.check(mut card, mut ring, mut store, with, steps) { _number, card, mut _ring, mut frame => paint_fields(card, mut frame, at, fields, paints) }?
+        if checked is .Some(w) {
+            wrong += 1
+            if wrong < 4 { say("seed $seed, turn $turn: ${w.pixels} pixels differ from one drawn anew, first ${w.first[0]},${w.first[1]}, by at most ${w.most}") }
+        }
+    }
+    (wrong, drawn, whole)
+}
+priv fn release_all(textures: [wgpu.Texture]) needs { wgpu.Gpu } { for texture in textures { texture.release() } }
+
+/// What is refused, and in which words.
+priv fn refusals(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let box = draw.marks.Rect.of(0.0, 0.0, 30.0, 30.0)
+    let id = store.add(draw.card.Placement { rect: box })?
+    let sheet = draw.marks.Sheet.new()
+    let white = draw.marks.Rgba.from_hex(0xffffff)
+    let said = ""
+    for turn in 0u64..5 {
+        match turn {
+            0 => sheet.out.art(draw.marks.Key { bits: 1 }, box, draw.marks.ArtId { number: 5 }, 0.0, white, 0.0, 0.0)
+            1 => sheet.out.rect(draw.marks.Key { bits: 1 }, box, draw.marks.RectStyle.painted(.Ramp { ramp: draw.marks.RampId { number: 3 }, t: draw.marks.still(0.5), alpha: 1.0 }))
+            2 => sheet.out.given(draw.marks.Key { bits: 1 }, [draw.marks.Mark { kind: draw.marks.GLYPH, color2: 4_000_000 }])
+            _ => sheet.out.rect(draw.marks.Key { bits: 1 }, box, draw.marks.RectStyle.filled(white))
+        }
+        sheet.settle(draw.marks.Fades.NONE)
+        if turn == 4 { store.remove(id) }
+        try { store.update(card, mut ring, mut frame, id, mut sheet, text)?; said.push("taken\n") } catch {
+            draw.card.Refused { why } => said.push("$why\n")
+            wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+        }
+        if turn == 3 {
+            let _ = frame.send(mut card, mut ring)?
+            expect("the card holds a sheet that was refused three times and then taken", store.agrees(mut card, id, sheet)?, mut wrong)
+        }
+    }
+    expect("sheets are refused in the Rust app's words", said == "mark 1 uses a picture that isn't loaded (5)\nmark 1 uses a colour ramp that isn't loaded (3)\nmark 1 uses a glyph that isn't loaded (4000000)\ntaken\nit had already been removed\n", mut wrong)
+    if wrong > 0 { say(said) }
+}
+
+/// A mark that leaves and comes back as it was: the sheet does not tell it again, only that its place is in use.
+priv fn returning(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let box = draw.marks.Rect.of(0.0, 0.0, 30.0, 30.0)
+    let id = store.add(draw.card.Placement { rect: box })?
+    let sheet = draw.marks.Sheet.new()
+    let art = draw.marks.ArtId { number: 5 }
+    let texels: [u8; 16] = [200; 16]
+    let said = ""
+    for size in [(0u32, 2u32), (2, 3), (9000, 1), (2, 2)] {
+        try { store.set_art(card, mut ring, mut frame, art, size.0, size.1, texels)? } catch {
+            draw.card.ArtFault.Empty { width, height } => said.push(draw.card.ArtFault.Empty { width, height }.text())
+            draw.card.ArtFault.Bytes { expected, got } => said.push(draw.card.ArtFault.Bytes { expected, got }.text())
+            draw.card.ArtFault.Larger { width, height } => said.push(draw.card.ArtFault.Larger { width, height }.text())
+            draw.card.ArtFault.Full => said.push(draw.card.ArtFault.Full.text())
+            wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+        }
+        said.push("\n")
+    }
+    let words = "the picture is empty (0 by 2 pixels)\nthe picture carries 16 bytes of pixels where its size needs 24\nthe picture is 9000 by 1 pixels, larger than the 1024-pixel page pictures are kept on\n\n"
+    expect("a picture that cannot be kept is refused in the Rust app's words", said == words, mut wrong)
+    if said != words { say(said) }
+    said.clear()
+    for is_there in [true, false, true, false, true] {
+        if is_there { sheet.out.art(draw.marks.Key { bits: 1 }, box, art, 0.0, draw.marks.Rgba.from_hex(0xffffff), 0.0, 0.0) }
+        sheet.settle(draw.marks.Fades.NONE)
+        try { store.update(card, mut ring, mut frame, id, mut sheet, text)?; said.push("taken") } catch {
+            draw.card.Refused { why } => said.push(why)
+            wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+        }
+        // The first time nobody asks for its release, so that it is still there when the mark comes back.
+        if is_there || said.contains("kept, taken, taken") { said.push(if store.release_art([art]).is_empty() { ", kept, " } else { ", released, " }) } else { said.push(", ") }
+    }
+    let _ = frame.send(mut card, mut ring)?
+    let is_so = said == "taken, kept, taken, taken, kept, taken, released, mark 1 uses a picture that isn't loaded (5), released, "
+    expect("a mark that comes back holds its picture again, and is refused once that is released", is_so, mut wrong)
+    if !is_so { say(said) }
+}
+
+/// The parts of a frame that others use: a piece they filled, commands they finished, a frame in two sends.
+priv fn frames(mut card: wgpu.Card, mut ring: wgpu.Ring, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault } {
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let buffer = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC })?
+    defer buffer.release()
+    expect("a frame with nothing in it sends nothing", frame.send(mut card, mut ring)? is .None, mut wrong)
+    frame.write_words(card, mut ring, buffer, 0, [1, 2, 3, 4])?
+    let piece = ring.take(card, 64)?
+    let span = piece.write { mut part => part.put_words([70, 80]) }
+    frame.hold(move piece)
+    // Behind this one goes a piece that is still being filled.
+    frame.write_words(card, mut ring, buffer, 16, [5, 6])?
+    frame.record(card) { mut encoder => encoder.copy_span(span, buffer, 24) }
+    let first = frame.send(mut card, mut ring)?
+    let source = card.new_filled(wgpu.BufferAsk { size: 8, usage: wgpu.BufferUsage.COPY_SRC }, [9, 0, 0, 0, 10, 0, 0, 0])?
+    defer source.release()
+    frame.write_words(card, mut ring, buffer, 0, [11, 12, 13])?
+    let ahead = card.encoder()
+    ahead.copy_span(wgpu.Span { buffer: source, at: 0, len: 8 }, buffer, 0)
+    frame.append(ahead.finish()?)?
+    frame.write_words(card, mut ring, buffer, 4, [14])?
+    let second = frame.send(mut card, mut ring)?
+    let bytes = card.read_buffer(buffer, 32)?
+    let words = [std.bytes.load_u32_le(bytes, i * 4) for i in 0u64..8]
+    expect("what is written, held and finished ahead lands in its order", first is .Some(_) && second is .Some(_) && words == [9, 14, 13, 4, 5, 6, 70, 80], mut wrong)
+}
+
+/// A frame like those before it takes no memory but the one list from which the library reads what it is sent.
+priv fn frames_alike(mut card: wgpu.Card, mut ring: wgpu.Ring, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault } {
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let buffer = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST })?
+    defer buffer.release()
+    let (told, sent): (u64, u64) = (0, 0)
+    for turn in 0u64..12 {
+        let start = std.perf.heap_allocs()
+        frame.write_words(card, mut ring, buffer, 0, [1, 2, 3, 4])?
+        let written = std.perf.heap_allocs()
+        let going = frame.send(mut card, mut ring)?
+        let end = std.perf.heap_allocs()
+        // The card is done with it before the next, so that every turn finds the ring as the one before did.
+        if going is .Some(one) { card.wait(one)? }
+        if turn < 4 { continue }
+        told = std.num.max(told, written - start)
+        sent = std.num.max(sent, end - written)
+    }
+    expect("a frame like those before it takes no memory to be written and one piece to be sent", told == 0 && sent <= 1, mut wrong)
+    if told > 0 || sent > 1 { say("$told pieces to write it, $sent to send it") }
+}
+
+/// A second picture over the same store, a window it is shown in, and one that is folded away.
+priv fn second_picture(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let main = draw.card.Picture.open(card, store, 200, 120)?
+    defer draw.card.Picture.close(move main)
+    let popped = draw.card.Picture.open(card, store, 200, 120)?
+    defer draw.card.Picture.close(move popped)
+    let folded = draw.card.Picture.open(card, store, 0, 0)?
+    defer draw.card.Picture.close(move folded)
+    let lit = draw.card.GroundLook { lights: [draw.card.Light { box: [0.0, 0.0, 0.6, 0.9], color: draw.marks.Rgba { bits: 0xff30_90f0 } }], lit: true, light_blur: 9.0, glass_blur: 12.0, ..draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x102030)) }
+    let ids: Vec<draw.card.SheetId> = []
+    let sheets: Vec<draw.marks.Sheet> = [draw.marks.Sheet.new(), draw.marks.Sheet.new()]
+    for i in 0u64..2 {
+        ids.push(store.add(draw.card.Placement { rect: draw.marks.Rect.of(0.0, 0.0, 200.0, 120.0) })?)
+        let ink = draw.marks.Rgba { bits: 0x20ff_ffff }
+        sheets[i].out.glass(draw.marks.Key { bits: 1 }, draw.marks.Rect.of(20.0, 20.0, 180.0, 100.0), 9.0, draw.marks.Glass { tint: ink, flat_tint: ink, highlight: ink, edge: ink, edge_width: 1.0, blur: 12.0, source: .Backdrop })
+        sheets[i].settle(draw.marks.Fades.NONE)
+        store.update(card, mut ring, mut frame, ids[i], mut sheets[i], text)?
+    }
+    let whole = draw.Area.of(0, 0, 200, 120)
+    let with = draw.card.Drawing { ground: lit.clone(), glass: true, clock: 0.0 }
+    let steps = [draw.card.Step.Sheet { id: ids[0], cut: whole, behind: .Ground }]
+    let _ = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }?
+    let plain = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x405060)), glass: true, clock: 0.0, behind: main.behind_glass(card, mut frame, mut store)? }
+    let other = [draw.card.Step.Sheet { id: ids[1], cut: whole, behind: .Ground }]
+    let _ = popped.draw(card, mut ring, mut frame, mut store, plain, other, []) { _number, _card, mut _ring, mut _frame => () }?
+    let is_quiet = !folded.draw(card, mut ring, mut frame, mut store, plain, [], []) { _number, _card, mut _ring, mut _frame => () }?
+    let window = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 200, height: 120 }, format: .Bgra8Unorm, usage: wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.COPY_DST })?
+    defer window.release()
+    popped.show(card, mut frame, window)
+    let _ = frame.send(mut card, mut ring)?
+    let first = card.read_texture(main.target().texture, .Bgra8Unorm, 200, 120)?
+    let second = card.read_texture(popped.target().texture, .Bgra8Unorm, 200, 120)?
+    let shown = card.read_texture(window, .Bgra8Unorm, 200, 120)?
+    let (middle, corner) = ((60u64 * 200 + 100) * 4, 0u64)
+    expect("glass of another window shows the first one's ground, and nothing else there does", first[middle..middle + 4] == second[middle..middle + 4] && first[corner..corner + 3] != second[corner..corner + 3], mut wrong)
+    expect("a window gets the picture as it is", draw.card.difference(shown, second, 200) is .None, mut wrong)
+    expect("a window without a pixel draws nothing", is_quiet, mut wrong)
+    let is_drawn = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }?
+    let sent = frame.send(mut card, mut ring)?
+    expect("nothing is sent when nothing changed", !is_drawn && sent is .None, mut wrong)
+    main.forget()
+    let is_again = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }?
+    expect("a picture that is to forget is drawn whole", is_again && main.areas() == [whole], mut wrong)
+    expect("the store and the pictures say what they hold", store.bytes() > (2u64 << 20) && main.bytes() > 200 * 120 * 4 && store.placement(ids[0]) is .Some(_), mut wrong)
+    card.destroy()
+    main.forget()
+    let lost = try main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }
+    let is_said = lost is .Err(_)
+    if !is_said {
+        let told = try frame.send(mut card, mut ring)
+        is_said = told is .Err(_)
+    }
+    expect("a card that is gone is said, and ends nothing", is_said, mut wrong)
+}
+
+pub fn check_alone(ask: wgpu.CardAsk, seeds: u64) -> u64 needs { Playing, glyph.fill.Processor, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused, std.sys.IoError } {
+    let text = glyph.Text.open(.BuiltIn)
+    defer text.close()
+    let card = wgpu.Card.open(ask)?
+    defer card.close()
+    let ring = wgpu.Ring.new()
+    defer ring.close()
+    let (wrong, drawn, whole): (u64, u64, u64) = (0, 0, 0)
+    for seed in 1..=seeds {
+        let one = random_pictures(mut card, mut ring, text, seed, 160)?
+        wrong += one.0
+        drawn += one.1
+        whole += one.2
+    }
+    expect("${seeds * 160} random pictures, ${drawn * 100 / std.num.max(whole, 1)} percent of their pixels drawn, $wrong differ from one drawn anew", wrong == 0, mut wrong)
+    refusals(mut card, mut ring, text, mut wrong)?
+    returning(mut card, mut ring, text, mut wrong)?
+    frames(mut card, mut ring, mut wrong)?
+    frames_alike(mut card, mut ring, mut wrong)?
+    other_sheets(mut card, mut ring, text, mut wrong)?
+    full_letters(mut card, mut ring, text, mut wrong)?
+    other_grounds(mut card, mut ring, text, mut wrong)?
+    five_blurs(mut card, mut ring, text, mut wrong)?
+    // The last: it ends the card.
+    second_picture(mut card, mut ring, text, mut wrong)?
+    wrong
+}
