@@ -52,7 +52,7 @@ pub fn Room.choose(
         let at = (answer.at ^ 1) & 1
         codec.webp.vp8.guess.whole(edges, mode, 0, mut room.guess)
         let (marks, zeros) = room.coded(at, job, source, s)
-        let squares = if codec.webp.vp8.transform.far_off(marks) { squares_exactly(source, room.ways[at].seen) } else { codec.webp.vp8.whole.total(marks) }
+        let squares = if codec.webp.vp8.transform.far_off(marks).any() { squares_exactly(source, room.ways[at].seen) } else { codec.webp.vp8.whole.total(marks) }
         let penalty = if mode > 0 && 120 - std.simd.i16x8.reduce_add(zeros) <= 2 { PENALTY } else { 0 }
         let score = 256 * squares.to_i64() + ((NAMES[mode] + penalty) * s.lambda_chroma).to_i64()
         if score >= best { continue }
@@ -153,9 +153,10 @@ priv fn flag(bits: u32, i: u32) -> i16 { (0 - ((bits >> i) & 1)).to_i16() }
 
 @inline(always) @overflow(wrap)
 priv fn Room.paid(mut room: Room, at: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
-    let largest = codec.webp.vp8.prices.places(room.ways[at].levels.sizes, starts, true, mut room.places)
+    let short = false
+    let largest = codec.webp.vp8.prices.places(room.ways[at].levels.sizes, starts, true, mut room.places, mut short)
     if (largest > std.simd.i16x8.splat(codec.webp.vp8.prices.MOST)).any() { return codec.webp.vp8.whole.long_prices(room.ways[at].levels.sizes, codec.webp.vp8.prices.CHROMA, starts, prices) }
-    codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.CHROMA], room.places)
+    codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.CHROMA], room.places, short)
 }
 
 @cold

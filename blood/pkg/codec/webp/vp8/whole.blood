@@ -169,9 +169,10 @@ pub fn rows(neighbours: simd<i16, 8>) -> simd<i16, 8> {
 @inline(always) @overflow(wrap)
 priv fn Room.paid(mut room: Room, m: u64, half: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
     if room.ways[m].still[half] { return prices.nothing_together(starts) }
-    let largest = codec.webp.vp8.prices.places(room.ways[m].levels[half].sizes, starts, false, mut room.places)
+    let short = false
+    let largest = codec.webp.vp8.prices.places(room.ways[m].levels[half].sizes, starts, false, mut room.places, mut short)
     if (largest > std.simd.i16x8.splat(codec.webp.vp8.prices.MOST)).any() { return long_prices(room.ways[m].levels[half].sizes, codec.webp.vp8.prices.REST, starts, prices) }
-    codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.REST], room.places)
+    codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.REST], room.places, short)
 }
 
 /// The same for levels that are too large for a table.
@@ -243,7 +244,7 @@ priv fn Room.pixels(
     let upper = codec.webp.vp8.transform.rebuilt(source[0], textures[0], room.guess, room.ways[m].back[0], mut room.seen[a][0])
     codec.webp.vp8.guess.whole(edges, m, 4, mut room.guess)
     let lower = codec.webp.vp8.transform.rebuilt(source[1], textures[1], room.guess, room.ways[m].back[1], mut room.seen[a][1])
-    if codec.webp.vp8.transform.far_off(upper.squares) || codec.webp.vp8.transform.far_off(lower.squares) { return exactly(source, room.seen[a]) }
+    if (codec.webp.vp8.transform.far_off(upper.squares) | codec.webp.vp8.transform.far_off(lower.squares)).any() { return exactly(source, room.seen[a]) }
     (total(upper.squares) + total(lower.squares), total(upper.texture) + total(lower.texture))
 }
 /// Writes the coefficients of a still half out, which are 0 but for the first.

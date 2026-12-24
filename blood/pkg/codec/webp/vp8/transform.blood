@@ -426,11 +426,13 @@ pub fn textures(p: [simd<i16, 8>; 16]) -> simd<i16, 8> {
     weighted(e, f, g, h)
 }
 
-/// Whether some sum of squares is so large that `Marks` can't be trusted. Rare: a quantised block is that far off only at low quality.
+/// From this sum of squares on `Marks` can't be trusted.
+pub const FAR: i16 = 11091
+
+/// The blocks that are so far off. Rare: a quantised block is only at low quality.
 @inline(always) @overflow(wrap)
-pub fn far_off(squares: simd<i16, 8>) -> bool {
-    let limit = std.simd.i16x8.splat((65535u32 - 11090).to_i16())
-    (codec.webp.vp8.lanes.add_unsigned(squares, limit) == std.simd.i16x8.splat(-1)).any()
+pub fn far_off(squares: simd<i16, 8>) -> simd<bool, 8> {
+    codec.webp.vp8.lanes.add_unsigned(squares, std.simd.i16x8.splat(0 - FAR)) == std.simd.i16x8.splat(-1)
 }
 
 /// `SSE4x4` and `Disto4x4` without any limit, of lane k.

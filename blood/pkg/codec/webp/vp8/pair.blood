@@ -7,8 +7,22 @@ namespace codec.webp.vp8.pair
 @derive(Copy)
 pub struct Marks { pub squares: simd<i32, 4>, pub texture: simd<i32, 4>, pub levels: u32 }
 
-/// Where in `levels` of `tried` the levels of the even way stand, in the order of the file.
-pub const ORDER: [u8; 16] = [0, 4, 8, 16, 12, 2, 6, 10, 20, 24, 28, 18, 14, 22, 26, 30]
+/// The levels of both ways, with and without their signs, by rows with the columns in the order 0 2 1 3.
+pub struct Levels { pub signed: [i16; 32], pub sizes: [i16; 32] }
+pub fn Levels.new() -> Levels { Levels { signed: [0; 32], sizes: [0; 32] } }
+
+/// The same numbers in the order of the file: four places in each vector, the even way in the even lanes.
+@inline(always)
+pub fn in_order(levels: [i16; 32]) -> [simd<i16, 8>; 4] {
+    let a = codec.webp.vp8.lanes.doubles(std.simd.i16x8.load_slice(levels, 0)).to_array()
+    let b = codec.webp.vp8.lanes.doubles(std.simd.i16x8.load_slice(levels, 8)).to_array()
+    let c = codec.webp.vp8.lanes.doubles(std.simd.i16x8.load_slice(levels, 16)).to_array()
+    let d = codec.webp.vp8.lanes.doubles(std.simd.i16x8.load_slice(levels, 24)).to_array()
+    [codec.webp.vp8.lanes.words_of_doubles(std.simd.i32x4.from_array([a[0], a[2], b[0], c[0]]))
+        codec.webp.vp8.lanes.words_of_doubles(std.simd.i32x4.from_array([b[2], a[1], a[3], b[1]]))
+        codec.webp.vp8.lanes.words_of_doubles(std.simd.i32x4.from_array([c[2], d[0], d[2], c[1]]))
+        codec.webp.vp8.lanes.words_of_doubles(std.simd.i32x4.from_array([b[3], c[3], d[1], d[3]]))]
+}
 
 /// Two blocks of sixteen bytes by columns, in the even and the odd lanes.
 @inline(always)
@@ -139,19 +153,23 @@ pub fn textures(even: simd<u8, 16>, odd: simd<u8, 16>) -> simd<i32, 4> {
 @inline(never) @overflow(wrap)
 pub fn tried<Q: codec.webp.vp8.quantiser.Quantiser>(
     q: Q, source: [simd<i16, 8>; 4], its_texture: i32, guess: [simd<i16, 8>; 4], s: codec.webp.vp8.quantiser.PairSteps, mut seen: [i16; 32],
-    mut levels: [i16; 32]
+    mut levels: Levels
 ) -> Marks {
     let v = [source[0] - guess[0], source[1] - guess[1], source[2] - guess[2], source[3] - guess[3]]
     forward(mut v)
     let l = v[0]
     let s0 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[0], s.inverse[0], s.bias[0], s.step[0], mut v[0], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 0)
+    std.simd.i16x8.store_slice(l, mut levels.signed, 0)
+    std.simd.i16x8.store_slice(s0, mut levels.sizes, 0)
     let s1 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[1], s.inverse[1], s.bias[1], s.step[1], mut v[1], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 8)
+    std.simd.i16x8.store_slice(l, mut levels.signed, 8)
+    std.simd.i16x8.store_slice(s1, mut levels.sizes, 8)
     let s2 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[2], s.inverse[1], s.bias[1], s.step[1], mut v[2], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 16)
+    std.simd.i16x8.store_slice(l, mut levels.signed, 16)
+    std.simd.i16x8.store_slice(s2, mut levels.sizes, 16)
     let s3 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[3], s.inverse[1], s.bias[1], s.step[1], mut v[3], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 24)
+    std.simd.i16x8.store_slice(l, mut levels.signed, 24)
+    std.simd.i16x8.store_slice(s3, mut levels.sizes, 24)
     let none = std.simd.u8x16.splat(0)
     let zeros = std.simd.boolx16.bitmask(q.none(s0, s1) != none) | (std.simd.boolx16.bitmask(q.none(s2, s3) != none) << 16)
     back(mut v)
