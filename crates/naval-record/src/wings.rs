@@ -205,7 +205,6 @@ impl Hangar<'_> {
                     }
                 }
                 let [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty] = stats;
-                let [air_attack, air_defence, speed] = reaching.as_ref().and_then(|reaching| reaching.stats).unwrap_or([air_attack, air_defence, speed]);
                 let name = recorded(&wing.name).and_then(|name| text(&name)).or_else(|| held.design_name(most));
                 flown.entry(slot).or_default().push(AirGroup {
                     name: name.unwrap_or_else(|| "Unnamed air wing".into()),
@@ -228,6 +227,7 @@ impl Hangar<'_> {
                     ace: ace.clone(),
                     unhelped,
                     helped: BTreeMap::new(),
+                    flown: reaching.as_ref().and_then(|reaching| reaching.stats),
                     away: sent && home.zip(*region).is_some_and(|(home, region)| home != region),
                     joins: raids,
                     leaves: leaves.map(|hour| hour - *start),

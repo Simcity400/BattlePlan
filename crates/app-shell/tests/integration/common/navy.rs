@@ -642,6 +642,7 @@ const UNITS: &str = "sub_units = {
 	zz_carrier = { sprite = zz_carrier type = { capital_ship carrier } need = { zz_deck_hull = 1 } priority = 4 }
 	zz_tender = { sprite = zz_tender type = { support_ship } need = { zz_tender_hull = 1 } priority = 1 }
 	zz_leader = { sprite = zz_leader type = { capital_ship } need = { zz_picket_hull = 1 } priority = 5 }
+	zz_flyer = { sprite = light_plane type = naval_bomber need = { zz_kite = 1 } priority = 3 carrier_air_wing_size = 10 land_air_wing_size = 100 }
 }
 ";
 
@@ -726,6 +727,7 @@ const SUBDOCTRINE: &str = "zz_broadside_school = {
 	track = zz_gunline_track
 	naval_damage_factor = 0.03
 	equipment_bonus = { zz_battle_hull = { instant = yes hg_attack = 0.5 build_cost_ic = 0.25 } }
+	zz_flyer = { naval_strike_attack = 0.5 }
 	rewards = {
 		zz_gun_drill = { mastery = 90 naval_hit_chance = 0.03 }
 		zz_salvo_drill = { mastery = 130 naval_damage_factor = 0.03 }

@@ -153,10 +153,14 @@ impl Bonuses {
     }
 
     pub(crate) fn of_unit(&self, unit: &UnitType) -> StatList {
+        self.of_units(|name| name == unit.key || unit.categories.contains(name))
+    }
+
+    pub(crate) fn of_units(&self, meant: impl Fn(&str) -> bool) -> StatList {
         let mut sum = StatList::new();
         for (_, _, blocks) in &self.units {
             for (name, stats) in blocks {
-                if *name == unit.key || unit.categories.contains(name) {
+                if meant(name) {
                     for (&index, &value) in stats {
                         *sum.entry(index).or_default() += value;
                     }
@@ -1096,7 +1100,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
         if let Some(factor) = LEFT_OUT_FROM_LAND.into_iter().find(|factor| sent && skies.iter().any(|sky| sky[*factor] != 0)) {
             problems.push(format!("Weather or night changes {} in these files, which does not count here for planes from land", factor.name()));
         }
-        let planes: Vec<AirGroup> = nation.planes.iter().map(|group| raised(content, group, &commanded.bonuses.equipment)).collect();
+        let planes: Vec<AirGroup> = nation.planes.iter().map(|group| raised(content, group, &commanded.bonuses)).collect();
         let aloft = launch(&planes, u32::try_from(index).unwrap_or(0), &decks, scenery, &country);
         for (&ship, &planes) in &aloft.aboard {
             let Some(deck) = decks.iter().find(|deck| deck.ship == ship) else { continue };

@@ -266,6 +266,8 @@ pub struct AirGroup {
     pub unhelped: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub helped: BTreeMap<String, i64>,
+    #[serde(skip)]
+    pub flown: Option<[i64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
