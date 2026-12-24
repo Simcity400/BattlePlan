@@ -82,3 +82,57 @@ priv fn longest_line(on: record.file.Recording, mut unpacker: record.file.Unpack
     for at in 1..lines.len() { if (lines[at].through(), lines[at].stretches.len()) > (lines[best].through(), lines[best].stretches.len()) { best = at } }
     lines[best].clone()
 }
+
+/// What the runner costs a picture near the ground, with every layer that is shown there and the columns that they really name. The
+/// layers build nothing, so all of it is the runner's: whose result still holds, and noting what the others asked.
+fn turns(path: str, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: true, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let limits = map.layers.run.Limits {
+        counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+        bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+        names: 260.0f32, snow_grade: 700.0f32
+    }
+    let camera = map.layers.run.Heights { height: 100.0f32, target: .None }
+    let ground = map.layers.run.Ground { west: 0.0f32, east: 9.0f32, south: 0.0f32, north: 1.0f32 }
+    let set = map.layers.run.LayerSet.of(options, camera, limits)
+    let wanted = set.wanted(.Every)
+    let history = map.hour.History.fill(on, wanted, wanted, map.hour.NEAR_SHARE)
+    let line = longest_line(on, mut unpacker)?
+    let pair = map.hour.Pair.of(history, wanted)
+    let chosen = pair.shown.choose(wanted)
+    let layers = map.layers.run.Layers.nothing()
+    layers.adopt(set, pair.shown)
+    let world = map.world.World {}
+    let (still, moving, adopting): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let start = line.stretches[0].first + (line.through() - line.stretches[0].first) / 5 * 3
+    let allocated: u64 = 0
+    for round in 0..rounds {
+        pair.go(on, history, map.hour.Near.nothing(), line, start + round.to_i32(), chosen) catch { refused => fail Failed { message: refused.text() } }
+        let scene = map.layers.run.Scene { hour: pair.shown.look(history), world, options, camera, ground }
+        for is_still in [false, true] {
+            let (from, held) = (std.perf.now_ns(), std.perf.heap_allocs())
+            layers.build_with(scene, .Every) { given => if given.layer == .Snow && given.fog() { .Ok(()) } else { .Ok(()) } }
+            if is_still { still.push(std.perf.now_ns() - from) } else { moving.push(std.perf.now_ns() - from) }
+            if is_still { allocated += std.perf.heap_allocs() - held }
+        }
+        let from = std.perf.now_ns()
+        layers.adopt(set, pair.shown)
+        adopting.push(std.perf.now_ns() - from)
+    }
+    still.sort()
+    moving.sort()
+    adopting.sort()
+    let out = std.bytes.Bytes.new()
+    let middle = rounds / 2
+    out.push_str("${set.layers.len()} layers with ${wanted.tables.len()} tables: a still picture ${still[middle]} ns, 95th ${still[rounds * 95 / 100]}, ${allocated / rounds} allocations; the next hour ${moving[middle]} ns, 95th ${moving[rounds * 95 / 100]}; other layers taken on ${adopting[middle]} ns\n")
+    out
+}
