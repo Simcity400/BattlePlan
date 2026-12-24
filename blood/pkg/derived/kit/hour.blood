@@ -123,46 +123,64 @@ pub fn Hour.text_in(hour: Hour, rows: record.columnar.table.Table, slot: u64, co
     if rows.value(slot, column) is .Text(id) { hour.text(id) } else { .None }
 }
 
-/// Reads rows in the types of their tables, with one set of cells for all of them.
-pub struct RowReader { priv cells: record.rows.Cells }
+/// Reads rows in the types of their tables, with one set of cells for all of them. `columns` are those that it holds.
+pub struct RowReader { priv cells: record.rows.Cells, priv columns: u64 }
 
-pub fn RowReader.new() -> RowReader { RowReader { cells: record.rows.Cells.new() } }
+pub fn RowReader.new() -> RowReader { RowReader { cells: record.rows.Cells.new(), columns: 0 } }
 
 /// A row with the columns of `mask`. The others are blank.
 pub fn Hour.row<T: record.rows.Row>(hour: Hour, rows: record.columnar.table.Table, slot: u64, mask: u64) -> T from {} fails { record.Invalid } {
-    let count = rows.columns.len()
-    let reader = RowReader { cells: record.rows.Cells { states: Vec.with_capacity(count), numbers: Vec.with_capacity(count), ends: Vec.with_capacity(count), heap: std.bytes.Bytes.new() } }
+    let reader = RowReader.new()
     reader.row(hour, rows, slot, mask)?
 }
 
 /// The same for one of many rows. A refusal doesn't say in which row and column: the Rust app's recorder keeps these words
 /// only for what the collector reads.
 pub fn RowReader.row<T: record.rows.Row>(mut reader: RowReader, hour: Hour, rows: record.columnar.table.Table, slot: u64, mask: u64) -> T from {} fails { record.Invalid } {
+    let count = rows.columns.len()
+    let read = mask & record.rows.full_mask(count)
     let cells = std.mem.replace(mut reader.cells, record.rows.Cells.new())
-    cells.clear()
-    for column in 0..rows.columns.len() {
-        if mask >> column & 1 == 0 {
-            cells.push(.Absent, 0)
-            continue
-        }
+    if cells.states.len() != count || reader.columns != read {
+        cells = record.rows.Cells { states: Vec.filled(count, record.file.State.Absent), numbers: Vec.filled(count, 0i64), ends: Vec.filled(count, 0u64), heap: std.bytes.Bytes.new() }
+        reader.columns = read
+    }
+    cells.heap.clear()
+    let rest = read
+    while rest != 0 {
+        let column = rest.trailing_zeros()
+        rest &= rest - 1
         match rows.value(slot, column) {
-            .Unrecorded => cells.push(.Unrecorded, 0)
-            .Missing => cells.push(.Missing, 0)
-            .Number(number) => cells.push_number(number)
+            .Unrecorded => cells.states[column] = .Unrecorded
+            .Missing => {
+                cells.states[column] = .Missing
+                cells.numbers[column] = 0
+            }
+            .Number(number) => {
+                cells.states[column] = .Value
+                cells.numbers[column] = number
+            }
             .Text(id) => {
                 let .Some(text) = hour.text(id) else { fail record.Invalid { why: "A text cell names a string the store does not hold" } }
-                cells.push_bytes(text)
+                put_bytes(mut cells, column, text)
             }
-            .List(bytes) => cells.push_bytes(bytes)
+            .List(bytes) => put_bytes(mut cells, column, bytes)
         }
     }
-    let read = mask & record.rows.full_mask(rows.columns.len())
     let row: T = record.rows.blank_row(rows.key(slot))?
     record.rows.Row.take_cells(mut row, read, cells)?
     record.rows.Row.settle(mut row)
     record.rows.Row.check_read(row, read)?
     reader.cells = move cells
     row
+}
+
+/// The bytes of a cell begin where those of the column before it end. The columns come rising, so nothing else has to know.
+priv fn put_bytes(mut cells: record.rows.Cells, column: u64, bytes: [u8]) {
+    if column != 0 { cells.ends[column - 1] = cells.heap.len() }
+    cells.heap.push_bytes(bytes)
+    cells.states[column] = .Value
+    cells.numbers[column] = 0
+    cells.ends[column] = cells.heap.len()
 }
 
 /// The row of a key, if the table has it.
@@ -187,7 +205,12 @@ impl std.Iter<u64> for Slots {
 }
 
 /// The number in a cell, unless it is missing or not recorded. One of U64 stands here as its bits.
-pub fn number(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<i64> { number_of(rows.value(slot, column)) }
+pub fn number(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<i64> {
+    let own: view record.columnar.table.Column = rows.columns[column]
+    if !own.is_recorded(slot) { return .None }
+    if record.columnar.table.is_optional(own.kind) { if !own.is_there(slot) { return .None } } else if !own.kind.is_number() { return .None }
+    .Some(own.number(slot))
+}
 
 pub fn number_of(value: record.columnar.table.Value) -> Option<i64> { if value is .Number(number) { .Some(number) } else { .None } }
 

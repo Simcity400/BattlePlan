@@ -172,7 +172,10 @@ fn witness_of(hour: derived.kit.Hour, country: u32) -> Option<Witness> {
 /// The same out of the table PoliticsCaptureCoverage, which is there in full.
 fn witness_in(rows: record.columnar.table.Table, country: u32) -> Option<Witness> {
     let slot = rows.find(country_key(country))
-    if slot == derived.kit.NONE { return .None }
+    if slot == derived.kit.NONE { .None } else { witness_at(rows, slot, country) }
+}
+
+fn witness_at(rows: record.columnar.table.Table, slot: u64, country: u32) -> Option<Witness> {
     .Some(Witness {
         country, epoch: derived.kit.number(rows, slot, 0)?.to_u64(), since: derived.kit.number(rows, slot, 1)?.to_i32(), through: derived.kit.number(rows, slot, 2)?.to_i32(), streams: derived.kit.number(rows, slot, 3)?.to_u8()
     })

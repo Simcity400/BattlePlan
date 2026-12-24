@@ -233,11 +233,11 @@ priv fn StabilityParts.read_lines(mut writer: StabilityParts, hour: derived.kit.
 }
 
 /// Notes which lines came and went, and adds the countries of all that changed.
-priv fn StabilityParts.follow_lines(mut writer: StabilityParts, hour: derived.kit.Hour, mut due: std.BTreeSet<u32>) {
+priv fn StabilityParts.follow_lines(mut writer: StabilityParts, hour: derived.kit.Hour, mut due: Vec<u32>) {
     let changes = hour.changes(.CountryStabilityLines)
     if changes.whole {
         writer.read_lines(hour)
-        for country in writer.lines.keys_view() { let _ = due.insert(country) }
+        for country in writer.lines.keys_view() { due.push(country) }
         return
     }
     let rows = hour.table(.CountryStabilityLines)
@@ -246,7 +246,7 @@ priv fn StabilityParts.follow_lines(mut writer: StabilityParts, hour: derived.ki
         let keys = writer.lines.remove(country) ?? []
         if place_of(keys, gone.key.low_u64()) is .Ok(at) { let _ = keys.try_remove(at) }
         if !keys.is_empty() { writer.lines.insert(country, move keys) }
-        let _ = due.insert(country)
+        due.push(country)
     }
     for slot in changes.inserted {
         let key = rows.key(slot.to_u64())
@@ -254,9 +254,9 @@ priv fn StabilityParts.follow_lines(mut writer: StabilityParts, hour: derived.ki
         let keys = writer.lines.remove(country) ?? []
         if place_of(keys, key.low_u64()) is .Err(at) { assert (try keys.insert_copy(at, key.low_u64())).is_ok() }
         writer.lines.insert(country, move keys)
-        let _ = due.insert(country)
+        due.push(country)
     }
-    for column in changes.columns { for slot in changes.written(column.to_u64()) { let _ = due.insert(line_country(rows.key(slot.to_u64()))) } }
+    for column in changes.columns { for slot in changes.written(column.to_u64()) { due.push(line_country(rows.key(slot.to_u64()))) } }
 }
 
 /// The place of a number in a rising list, or the one that it would have.
@@ -268,9 +268,13 @@ priv fn place_of(numbers: [u64], number: u64) -> Result<u64, u64> {
 priv fn StabilityParts.lines_of(writer: StabilityParts, hour: derived.kit.Hour, country: u32) -> Vec<record.tables.domains.politics.CountryStabilityLineRow> fails { record.Invalid } {
     let lines: Vec<record.tables.domains.politics.CountryStabilityLineRow> = []
     let .Some(keys) = writer.lines.get_view(country) else { return lines }
+    let rows = hour.table(.CountryStabilityLines)
+    let reader = derived.kit.RowReader.new()
+    lines.reserve(keys.len())
     for below in keys.view_of() {
-        let found: Option<record.tables.domains.politics.CountryStabilityLineRow> = hour.row_of(hour.table(.CountryStabilityLines), uint.U128.from_halves(country.to_u64(), below), derived.kit.EVERY_COLUMN)?
-        if found is .Some(line) { lines.push(line.clone()) } else { fail record.Invalid { why: "A stability line's key holds no row" } }
+        let slot = rows.find(uint.U128.from_halves(country.to_u64(), below))
+        if slot == derived.kit.NONE { fail record.Invalid { why: "A stability line's key holds no row" } }
+        lines.push(reader.row(hour, rows, slot, derived.kit.EVERY_COLUMN)?)
     }
     lines
 }
@@ -352,23 +356,28 @@ impl derived.kit.Writer for StabilityParts {
     }
     fn start(mut writer: StabilityParts) { writer = StabilityParts.new() }
     fn hour(mut writer: StabilityParts, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
-        let due: std.BTreeSet<u32> = std.BTreeSet.new()
+        let due: Vec<u32> = []
         if hour.fresh || writer.rebuild {
             writer.restore(hour, out.table(.StabilityPartKeys), out.table(.StabilityParts))?
-            for key in derived.kit.keys_of(hour.table(.CountryStabilityInputs)) { let _ = due.insert(key.low_u64().to_u32()) }
-            for country in writer.held.keys_view() { let _ = due.insert(country) }
+            for key in derived.kit.keys_of(hour.table(.CountryStabilityInputs)) { due.push(key.low_u64().to_u32()) }
+            for country in writer.held.keys_view() { due.push(country) }
         } else {
             if has_changed(hour.changes(.Characters)) || has_changed(hour.changes(.LexicalTokens)) { writer.names = writer.names.wrapping_add(1) }
             writer.follow_lines(hour, mut due)
-            for key in hour.edited_keys(.CountryStabilityInputs, derived.kit.EVERY_COLUMN) { let _ = due.insert(key.low_u64().to_u32()) }
-            for key in hour.edited_keys(.Countries, 0) { let _ = due.insert(key.low_u64().to_u32()) }
-            for key in hour.edited_keys(.SliceReads, derived.kit.EVERY_COLUMN) {
-                let (table, country) = ((key.shr(32)).low_u64(), key.low_u64().to_u32())
-                let is_ours = table == record.tables.Table.CountryStabilityInputs.id().to_u64() || table == record.tables.Table.CountryStabilityLines.id().to_u64()
-                if is_ours && !due.contains(country) && !writer.is_alike(hour, country) { let _ = due.insert(country) }
+            hour.each_edit(.CountryStabilityInputs, derived.kit.EVERY_COLUMN) { key => due.push(key.low_u64().to_u32()) }
+            hour.each_edit(.Countries, 0) { key => due.push(key.low_u64().to_u32()) }
+            let read: Vec<u32> = []
+            hour.each_edit(.SliceReads, derived.kit.EVERY_COLUMN) { key =>
+                let table = key.shr(32).low_u64()
+                if table == record.tables.Table.CountryStabilityInputs.id().to_u64() || table == record.tables.Table.CountryStabilityLines.id().to_u64() { read.push(key.low_u64().to_u32()) }
             }
+            read.sort_unstable()
+            read.dedup()
+            for country in read { if !writer.is_alike(hour, country) { due.push(country) } }
         }
-        for country in due.to_vec_cloned() { writer.settle(hour, country, mut out)? }
+        due.sort_unstable()
+        due.dedup()
+        for country in due { writer.settle(hour, country, mut out)? }
     }
     fn save(_writer: StabilityParts, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: StabilityParts, bytes: [u8]) fails { record.Invalid } {

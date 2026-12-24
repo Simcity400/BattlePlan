@@ -21,8 +21,9 @@ struct ItemKind { kind: u8, cause: record.tables.base.PowerCause, charged: bool 
 /// The rows of today's changes of a holder.
 struct OpenParts { day: i32, keys: Vec<uint.U128> }
 
-/// A slot that some country holds, and all numbers that lead to it, rising.
-struct LiveHolder { slot: u32, countries: Vec<u32> }
+/// A slot that some country holds, and all numbers that lead to it, rising. `watched` is the row of PoliticsCaptureCoverage for
+/// the highest number that has one, or `NONE`. `row` is where its row of PowerSpendCoverage stood last.
+struct LiveHolder { slot: u32, countries: Vec<u32>, watched: u64, row: u64 }
 
 pub struct PowerLedger {
     /// What the tables hold has to be read again.
@@ -152,7 +153,7 @@ priv fn PowerLedger.read_identities(mut ledger: PowerLedger, hour: derived.kit.H
     let slots = slots_by_country(hour, .Countries).values()
     slots.sort_unstable()
     slots.dedup()
-    ledger.live = [LiveHolder { slot, countries: [] } for slot in slots]
+    ledger.live = [LiveHolder { slot, countries: [], watched: derived.kit.NONE, row: 0 } for slot in slots]
     let linked: Vec<(u32, u32)> = Vec.with_capacity(ledger.links.len())
     ledger.links.for_each { country, slot => linked.push((slot, country)) }
     linked.sort_unstable()
@@ -480,6 +481,7 @@ impl derived.kit.Writer for PowerLedger {
         let has_moved = whole || derived.kit.countries_moved(hour)
         let moved: Vec<u32> = if has_moved { writer.read_identities(hour) } else { [] }
         if whole { writer.read_tables(hour, out)? }
+        writer.find_witnesses(hour, has_moved)
         let pending = Pending.new()
         if writer.recovers {
             if hour.is_complete(.CountryPowerDailyCosts) {
