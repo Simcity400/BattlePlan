@@ -1,11 +1,18 @@
 #include "ledger.h"
+#include "stand.h"
 #include "../../../pkg/collector/native/crew.h"
 #include <stdio.h>
 
+static DWORD WINAPI one_of_ours(void *run) {
+    hooks_ours_begins();
+    DWORD code = ((LPTHREAD_START_ROUTINE)run)(NULL);
+    hooks_ours_ends();
+    return code;
+}
 HANDLE core_thread(LPTHREAD_START_ROUTINE run) {
     enum { STACK = 16 << 20 };
     if (core_reach(AT_THREAD)) return NULL;
-    return CreateThread(NULL, STACK, run, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    return CreateThread(NULL, STACK, one_of_ours, (void *)run, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
 }
 
 static HANDLE held[HANDLES];

@@ -244,6 +244,10 @@ CONTROLS = {
         ("native/files.c", "__declspec(thread) i64 core_attempted_hour = NO_HOUR;", "i64 core_attempted_hour = NO_HOUR;"),
         ("native/ledger.c", "        core_attempted_hour = NO_HOUR;\n", ""),
         ("native/gate.c", "        core_attempted_hour = NO_HOUR;\n", "")]),
+    "trusts-the-flush": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a flush that does nothing is taken for one that works", [
+        ("native/gate.c", "        is_felt = times == FLUSHES;\n", "        is_felt = 1 + 0 * times;\n")]),
+    "stops-only-for-two-ticks": ("still-untold", "all hooks are placed", "where nobody tells who sleeps a stop gets no more time than elsewhere", [
+        ("native/stand.c", "    if (hooks_is_late()) ticks *= 2; else enough = ticks;\n", "    if (!hooks_is_late()) enough = ticks;\n")]),
     "names-no-hour": ("witness-reading", "the witness names the hour that was being read", "the witness never names an hour", [
         ("native/files.c", "        if (!at && core_attempted_hour != NO_HOUR) {\n", "    if (core_attempted_hour == NO_HOUR - 1) {\n")]),
     "takes-any-game": ("refuse", "another game is refused", "nobody looks whether it is the game the recorder looked at", [

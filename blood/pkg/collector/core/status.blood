@@ -18,6 +18,8 @@ priv struct CaptureStatus {
     beside_off_game_core: u64
     off_game_core_failures: u64
     held: u64
+    /// Whether the game's threads finish their own stores before they look at the gate (native.blood).
+    writers_fence: bool
     batch_publication: str
     /// Hours that ended and are on their way into the recording.
     hours_waiting: u64
@@ -171,6 +173,7 @@ priv fn write_status(state: str) -> bool needs { Core, collector.workers.Crews, 
             beside_off_game_core: gate.away
             off_game_core_failures: gate.away_failures
             held: gate.held
+            writers_fence: gate.fences != 0
             batch_publication: if proven { "proven: no thread was inside the command batch when its hook was published, so every batch is observed" } else { "unproven: a thread may have been inside the command batch when its hook was published, so every capture holds the game straight after its update" }
             hours_waiting: account.ended - account.written - account.lost
             hours_lost_to_load: account.lost_to_load

@@ -11,17 +11,20 @@ typedef struct Rules {
 } Rules;
 static const Rules *rules_of(u32 hook);
 
+static __forceinline void tell_inside(Thread *t, u32 inside) {
+    atomic_store_explicit(&t->inside, inside, memory_order_relaxed);
+    if (atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic_thread_fence(memory_order_seq_cst);
+    else atomic_signal_fence(memory_order_seq_cst);
+}
 static __forceinline void writer_enters(Thread *t, u32 depth, u32 duty, u32 family) {
     int waited = 0;
     u32 deeper = (depth + 1) | (duty == BATCH || duty == HOUR ? 0 : HALFWAY);
-    atomic_store_explicit(&t->inside, deeper, memory_order_relaxed);
-    atomic_signal_fence(memory_order_seq_cst);
+    tell_inside(t, deeper);
     while (depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire)) {
         atomic_store_explicit(&t->inside, 0, memory_order_release);
         if (!waited++) bump(&t->waited[family]);
         core_wait_at_gate();
-        atomic_store_explicit(&t->inside, deeper, memory_order_relaxed);
-        atomic_signal_fence(memory_order_seq_cst);
+        tell_inside(t, deeper);
     }
 }
 static __forceinline void writer_leaves(Thread *t, u32 depth) { atomic_store_explicit(&t->inside, depth, memory_order_release); }

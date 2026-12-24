@@ -4,7 +4,11 @@
 /// **The gate (gate.c).** A capture reads the game's memory only while no hooked writer is under way on another thread and none can
 /// start. That is proved, not hoped for: whoever closes the gate first closes it, then makes every processor finish its stores
 /// (`FlushProcessWriteBuffers`), then looks at every thread's `inside`. A writer marks itself inside before it looks at the
-/// gate, so one of the two always sees the other, and the writer pays for no barrier. Writers that were already under way get
+/// gate, so one of the two always sees the other, and the writer pays for no barrier. **Whether that function does it is tried out at the
+/// start** (`flush_is_felt`): a thread of ours that does nothing but read its processor's clock sees a gap for each of 16 flushes, for each
+/// interrupts it. Under Wine 9 and Proton 10 the function is empty, and a writer whose stores still wait for memory went on into a capture in
+/// up to half of the tries. Until it is felt, and for good where it never is, each writer finishes his stores himself (`core_fences`), which
+/// costs him some 20 cycles a call. A computer too full to run that thread counts as one where it isn't felt: slower, never wrong. Writers that were already under way get
 /// two milliseconds: one of them may wait for the very thread that wants to read, so a later boundary reads the hour then. Beside the
 /// game the two milliseconds begin when somebody comes to the gate, for until then nobody is kept waiting: on a full computer a writer
 /// has often only lost its processor, and a capture that gives up too soon is made up for by one that holds the game. The
@@ -150,6 +154,8 @@ priv struct GateReport {
     batches_seen: u64 = 0
     away: u64 = 0
     away_failures: u64 = 0
+    /// Whether each writer finishes his own stores, because nobody can do it for him.
+    fences: u64 = 0
 }
 
 @repr(C)

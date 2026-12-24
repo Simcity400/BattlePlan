@@ -290,7 +290,14 @@ static BOOL WINAPI cycles_without_a_turn(HANDLE thread, ULONG64 *cycles) {
     *cycles = sleeper->cycles;
     return TRUE;
 }
+static bool tells_who_sleeps() {
+    static const auto ask = (ThreadQuestion)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+    uint8_t scheduled[80];
+    ULONG64 cycles;
+    return ask(GetCurrentThread(), SCHEDULED, scheduled, sizeof scheduled, nullptr) >= 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles);
+}
 static void left_asleep() {
+    if (!tells_who_sleeps()) { printf("NOT RUN who sleeps isn't asked: nobody tells here who sleeps, so everybody is asked (still-untold)\n"); return; }
     HANDLE never = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::vector<std::thread> sleepers;
     for (DWORD &id : sleeping) {
@@ -314,6 +321,43 @@ static void left_asleep() {
     for (auto &sleeper : sleepers) sleeper.join();
     check_game();
 }
+constexpr LONG NOT_IMPLEMENTED = (LONG)0xc0000002;
+constexpr DWORD A_QUESTION_MS = 2;
+static LONG NTAPI untold_question(HANDLE thread, int what, void *out, ULONG size, ULONG *written) { return what == SCHEDULED ? NOT_IMPLEMENTED : real_question(thread, what, out, size, written); }
+static BOOL WINAPI untold_cycles(HANDLE, ULONG64 *) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+static BOOL WINAPI slow_answer(HANDLE thread, CONTEXT *context) {
+    for (ULONGLONG t = microseconds(); microseconds() - t < A_QUESTION_MS * 1000;) SwitchToThread();
+    return plain_context(thread, context);
+}
+static void untold() {
+    HANDLE never = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::vector<std::thread> sleepers;
+    for (int i = 0; i < SLEEPERS; i++) sleepers.emplace_back([&] { WaitForSingleObject(never, INFINITE); });
+    Sleep(300);
+    Recorder r(dll, folder);
+    Player player;
+    hold_the_attach(r, [&] {
+        replace_import(r.module, "NtQueryInformationThread", untold_question, real_question);
+        replace_import(r.module, "QueryThreadCycleTime", untold_cycles, real_cycles);
+        replace_import(r.module, "GetThreadContext", slow_answer, plain_context);
+    });
+    bool ready = r.wait_ready(LONG_ENOUGH);
+    Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
+    check(ready && is_hooked() && r.reads(), "all hooks are placed though nobody tells who sleeps, and each of %d threads takes %lu ms to say where it stands", SLEEPERS, A_QUESTION_MS);
+    check(placed.told && placed.stops - placed.let_go == 1 && placed.longest < 8 * SLEEPERS * A_QUESTION_MS * 1000, "%llu stops were too short, each twice as long as the one before, and then one was enough: %.1f ms", placed.let_go, placed.longest / 1e3);
+    player.play(50);
+    check(r.leave(), "called off, done and gone");
+    Stops out = stops_of(r.file(L"progress"), "hooks_taken_out");
+    check(out.told && out.lines == 3 && out.stops - out.let_go == 3, "what was enough is remembered when they go: %llu stops, %llu of them too short", out.stops, out.let_go);
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(v.torn + v.stale + v.broken_hours + v.numbers == 0 && v.frames > 10, "%zu frames are right", v.frames);
+    SetEvent(never);
+    for (auto &sleeper : sleepers) sleeper.join();
+    player.end();
+    check_game();
+}
 static std::atomic<DWORD> in_the_queue;
 static LONG NTAPI queued_question(HANDLE thread, int what, void *out, ULONG size, ULONG *written) {
     LONG answer = real_question(thread, what, out, size, written);
@@ -321,6 +365,7 @@ static LONG NTAPI queued_question(HANDLE thread, int what, void *out, ULONG size
     return answer;
 }
 static void queued() {
+    if (!tells_who_sleeps()) { printf("NOT RUN a thread that waits for its turn: nobody tells here who does\n"); return; }
     check(limit_priorities() && !raising_works(), "the game lies in a job where nobody can be raised");
     std::atomic<bool> stop{false};
     std::thread stuck([&] { while (!stop) YieldProcessor(); });
@@ -725,4 +770,4 @@ static void at_the_gate() {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-untold", untold}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

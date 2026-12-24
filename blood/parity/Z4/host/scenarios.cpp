@@ -1167,7 +1167,23 @@ static void blocked() {
     OVERLAPPED at{};
     at.Offset = GetFileSize(file, nullptr);
     check(LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1 << 28, 0, &at) != 0, "another program locks the end of the recording");
+    HANDLE other = CreateFileW((r.replay + L"\\blocked.txt").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, 0, nullptr), second = CreateFileW((r.replay + L"\\blocked.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    OVERLAPPED from{};
+    DWORD written;
+    LockFileEx(other, LOCKFILE_EXCLUSIVE_LOCK, 0, 100, 0, &from);
+    bool keeps_out = !WriteFile(second, "x", 1, &written, nullptr);
+    CloseHandle(second);
+    CloseHandle(other);
     for (int i = 0; i < 10; i++) { play_hour(); Sleep(2); }
+    if (!keeps_out) {
+        printf("NOT RUN a recording that another program locks: a lock keeps nobody from writing here\n");
+        check(!r.has_stopped() && r.leave(), "so the recording goes on: called off, done and gone");
+        CloseHandle(file);
+        check_left(r, nullptr);
+        check_session(read_recording(r.replay).sessions.at(1), judge(read_recording(r.replay).sessions.at(1)), 0);
+        check_game();
+        return;
+    }
     check(wait_until([&] { return r.has_stopped(); }, 60000), "the recording stops");
     check(r.wait_done() && r.wait_gone(), "the collector takes itself out");
     CloseHandle(file);

@@ -10,6 +10,7 @@ _Atomic(u64) core_away_captures, core_away_failures;
 void core_cores_read(void) {
     static __declspec(align(8)) uint8_t bytes[64 * 1024];
     ULONG length = 0;
+    if (known) return;
     known = 1;
     if (GetActiveProcessorGroupCount() != 1 || !GetSystemCpuSetInformation((SYSTEM_CPU_SET_INFORMATION *)bytes, sizeof bytes, &length, NULL, 0)) return;
     for (ULONG at = 0; at + sizeof(SYSTEM_CPU_SET_INFORMATION) <= length && count < MOST;) {
@@ -31,6 +32,7 @@ u32 core_cores(u32 *processors) {
     DWORD_PTR ours = 0, all = 0;
     u64 seen[4] = {0};
     u32 cores = 0;
+    core_cores_read();
     *processors = 0;
     if (GetProcessAffinityMask(GetCurrentProcess(), &ours, &all)) for (; ours; ours &= ours - 1) ++*processors;
     if (!*processors) *processors = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);

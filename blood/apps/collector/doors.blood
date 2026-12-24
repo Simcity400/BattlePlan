@@ -35,7 +35,9 @@
 /// before the first thread is held, because a thread that starts needs the loader's lock, which a held one may have. `state` says
 /// who has the say: the watching thread may let go only while nothing is being changed, and nothing is changed once it has. A
 /// thread is let go by whoever takes it out of `held` first, so exactly once. One that is held or raised while the time runs out is
-/// seen by its holder, who looks at `state` after each of these acts. Whoever lets the game go calls `hooks_goes_on`.
+/// seen by its holder, who looks at `state` after each of these acts. Whoever lets the game go calls `hooks_goes_on`. `ours` holds our
+/// threads that need no stop; one for which there is no place in it is held like any other. `ticks` is how long a stop may take where
+/// nobody tells who sleeps, and `enough` how long the last one that was finished could have taken.
 ///
 /// **guard.c: what catches Blood when it can't catch itself.** `hooks_guarded` stands around the stop and names a trap in it. The gate is
 /// shut meanwhile, and `hooks_goes_on` opens it: when the watching thread has let the game go, the one that stopped it may still wait for

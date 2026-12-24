@@ -30,7 +30,7 @@ static Crew crews[CREWS] = {
 static CrewContext no_context(void) { return (CrewContext){{0, 0}}; }
 static uint32_t plain_answer(uint32_t crew, CrewDoor door, uint64_t job, const CrewContext *context) { (void)crew; (void)context; return door(job); }
 static void nothing(uint32_t crew) { (void)crew; }
-static const CrewRules plain = {no_context, plain_answer, nothing};
+static const CrewRules plain = {no_context, plain_answer, nothing, nothing};
 static _Atomic(const CrewRules *) rules = &plain;
 void crew_rules(const CrewRules *given) { atomic_store(&rules, given ? given : &plain); }
 
@@ -66,6 +66,7 @@ static uint32_t works(uint64_t given) {
         if (round) do_next(crew, round, 1); else signal_wait(&crew->work, &crew->lock);
     }
     lock_give(&crew->lock);
+    atomic_load(&rules)->ends((uint32_t)(given >> 32));
     return 1;
 }
 

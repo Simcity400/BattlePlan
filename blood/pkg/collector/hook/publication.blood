@@ -19,6 +19,12 @@
 /// one gets the processor. A raised thread waits for nobody's turn, so a stop that takes longer shows that somebody does, and
 /// nobody can say how long. Then the watching thread starts everybody again, whatever we are waiting for, and nothing is
 /// changed: writing begins only after `may_change`, and once it has begun nobody is let go.
+///
+/// **Where the scheduler tells nothing** (`NtQueryInformationThread`, class 40, refuses under Wine and Proton) nobody is known to sleep,
+/// each thread has to be asked, and each question goes through another program and back: 0.1 to 1.2 ms a thread. A hundred of them don't
+/// fit into two ticks, however idle the computer is. So there a stop that took too long is followed by one that may take twice as long, up
+/// to the patience of whoever asks (`hookup.blood`), and the time that was enough is the first one tried the next time. Our own threads
+/// that read and write aren't held for a change: they never run the game's code. For the look whether anybody is still in ours they are.
 namespace collector.hook
 
 /// A thread of the game, as the tries of one change get to know it.
@@ -73,6 +79,8 @@ pub struct Round {
     windows_error: u32
     /// How many entries of the thread table are in use.
     threads: u64
+    /// Whether Windows' scheduler told of any of them whether he sleeps.
+    is_told: bool
 }
 
 @derive(Copy, Eq)
@@ -150,7 +158,7 @@ priv fn find_threads(mut threads: [Thread], mut round: Round) -> Search needs { 
         }
         at = next
         let id = Windows.id_of(next)
-        spare = id == own || id == Stand.watcher() || is_known(threads[..known], id)
+        spare = id == own || id == Stand.watcher() || (round.purpose != .Look && Stand.is_ours(id) != 0) || is_known(threads[..known], id)
         if spare { continue }
         if round.threads == threads.len() {
             let _ = Windows.close(next)
@@ -180,15 +188,16 @@ priv fn ask_scheduler(t: Thread, mut known: Scheduled, mut cycles: u64) -> bool 
 }
 
 /// Looks whether a thread sleeps in a system call, while the game runs. One that hasn't run since it was last seen asleep
-/// sleeps still, though it may be waiting for its turn after a stop of ours.
-priv fn falls_asleep(mut t: Thread) needs { Windows } {
-    if t.sleeps && still_sleeps(t) { return }
+/// sleeps still, though it may be waiting for its turn after a stop of ours. False when the scheduler doesn't tell.
+priv fn falls_asleep(mut t: Thread) -> bool needs { Windows } {
+    if t.sleeps && still_sleeps(t) { return true }
     let known = Scheduled {}
     let cycles: u64 = 0
     let tells = ask_scheduler(t, mut known, mut cycles)
     t.sleeps = tells && known.state == WAITS && is_asked_for(known.reason)
     t.switches = known.switches
     t.cycles = cycles
+    tells
 }
 
 /// Whether a thread that was seen asleep hasn't run since. Once it is held it can't leave its system call any more, not even
@@ -204,12 +213,13 @@ priv fn still_sleeps(t: Thread) -> bool needs { Windows } {
 /// hasn't run since.
 pub fn find_sleeper(handle: u64, id: u32) -> Option<Thread> needs { Windows } {
     let t = Thread { handle, id, ..NOBODY }
-    falls_asleep(mut t)
+    let _ = falls_asleep(mut t)
     if t.sleeps { .Some(t) } else { .None }
 }
 pub fn sleeps_on(t: Thread) -> bool needs { Windows } { still_sleeps(t) }
 
-/// Stops a thread, unless it is ending. One that may stand anywhere is raised, so that it says where at once.
+/// Stops a thread, unless it is ending. One that may stand anywhere is raised, so that it says where at once. Where the scheduler tells
+/// nothing nobody could say whether that helped, and the four calls it takes are what the whole game waits for.
 priv fn hold(mut t: Thread, mut round: Round) -> bool needs { Windows, Stand } {
     t.ip = 0
     t.is_asked = false
@@ -220,7 +230,7 @@ priv fn hold(mut t: Thread, mut round: Round) -> bool needs { Windows, Stand } {
         return error == ACCESS_DENIED || has_ended(t)
     }
     t.is_asked = !still_sleeps(t)
-    t.is_slow = t.is_asked && Stand.hurry(t.handle) == 0
+    t.is_slow = t.is_asked && round.is_told && Stand.hurry(t.handle) == 0
     true
 }
 
@@ -374,6 +384,10 @@ pub extern service Stand {
     priv fn may_change() -> u32 = "hooks_may_change";
     /// The thread that watches the time. It isn't held.
     priv fn watcher() -> u32 = "hooks_watcher";
+    /// Whether this is a thread of ours that never runs the game's code: the reader, the writer and their helpers.
+    priv fn is_ours(thread: u32) -> u32 = "hooks_is_ours";
+    /// The scheduler told of nobody whether he sleeps, so everybody has to be asked, and that takes as long as it takes.
+    priv fn nobody_tells() = "hooks_nobody_tells";
 }
 
 pub extern service Passages {
@@ -396,7 +410,8 @@ priv fn look(ours: [Stretch], threads: [Thread]) -> Outcome needs { Passages } {
 /// again, also if it traps. `code` is our own, to look around.
 @budget(max_heap_allocs: 0)
 pub fn act_held(mut hooks: [Hook], mut groups: [Group], code: [Stretch], mut threads: [Thread], mut round: Round) -> Outcome needs { Windows, Passages, Stand, std.Unsafe } {
-    for i in 0..round.threads { falls_asleep(mut threads[i]) }
+    for i in 0..round.threads { if falls_asleep(mut threads[i]) { round.is_told = true } }
+    if !round.is_told { Stand.nobody_tells() }
     let found = hold_everyone(mut threads, mut round)
     match found {
         .NoneNew => {
@@ -539,14 +554,14 @@ priv fn act(mut hooks: [Hook], mut groups: [Group], code: [Stretch], mut crowd: 
 pub fn look_around(move ours: Vec<Stretch>, mut crowd: Crowd) -> Outcome needs { Machinery } {
     let none: Vec<Hook> = []
     let nothing: Vec<Group> = []
-    let round = Round { purpose: .Look, windows_error: 0, threads: 0 }
+    let round = Round { purpose: .Look, windows_error: 0, threads: 0, is_told: false }
     ours.sort_by { a, b => a.begin.cmp(b.begin) }
     act(mut none, mut nothing, ours, mut crowd, mut round)
 }
 
 /// Publishes or restores every group that is `Busy`, all of them in one stop, and says what became of each.
 pub fn swap_groups(mut hooks: [Hook], mut groups: [Group], publish: bool, mut crowd: Crowd) needs { Machinery } {
-    let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: 0, threads: 0 }
+    let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: 0, threads: 0, is_told: false }
     swap_in(mut hooks, mut groups, mut crowd, mut round)
 }
 priv fn swap_in(mut hooks: [Hook], mut groups: [Group], mut crowd: Crowd, mut round: Round) needs { Machinery } {

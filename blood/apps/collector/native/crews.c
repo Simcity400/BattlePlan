@@ -1,4 +1,5 @@
 #include "core.h"
+#include "stand.h"
 #include "../../../pkg/collector/native/crew.h"
 
 typedef struct Asked { CrewDoor door; u64 job; } Asked;
@@ -7,7 +8,8 @@ static u32 ask(void *of) { Asked *asked = of; return asked->door(asked->job); }
 static CrewContext context(void) { return (CrewContext){{core_phase, (u64)core_attempted_hour}}; }
 static _Atomic(u32) away_from = CORE_NOBODY;
 static __declspec(thread) u32 helper;
-static void begins(u32 crew) { (void)crew; helper = 1; }
+static void begins(u32 crew) { (void)crew; helper = 1; hooks_ours_begins(); }
+static void ends(u32 crew) { (void)crew; hooks_ours_ends(); }
 static u32 answer(u32 crew, CrewDoor door, u64 job, const CrewContext *given) {
     Asked asked = {door, job};
     core_phase = (u32)given->words[0];
@@ -15,7 +17,7 @@ static u32 answer(u32 crew, CrewDoor door, u64 job, const CrewContext *given) {
     if (helper && crew == CREW_READERS) core_keep_away(atomic_load(&away_from));
     return core_answer(ask, &asked, crew == CREW_READERS ? "reading an hour" : "writing the recording");
 }
-static const CrewRules rules = {context, answer, begins};
+static const CrewRules rules = {context, answer, begins, ends};
 void core_crews_begin(void) { crew_rules(&rules); }
 
 static u32 beside_width, readers;

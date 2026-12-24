@@ -76,7 +76,7 @@ void core_threads_end(void);
 static __forceinline u64 core_ticks(void) { _mm_lfence(); return __rdtsc(); }
 void core_timed(const Call *call, u32 family);
 
-extern _Atomic(u32) core_gate;
+extern _Atomic(u32) core_gate, core_fences;
 u32 core_waiting(void);
 HANDLE core_reader(void);
 HANDLE core_spool(void);
@@ -93,6 +93,7 @@ void core_gate_ends(void);
 
 #define CORE_NOBODY 0xffffffffu
 u32 core_processor(void);
+void core_cores_read(void);
 void core_keep_away(u32 processor);
 u32 core_cores_cover(u32 processor, u32 threads);
 DWORD core_patience(void);
