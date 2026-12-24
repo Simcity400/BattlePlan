@@ -1,0 +1,6 @@
+/// Peace conferences.
+namespace oracle.state.peace
+
+/// Groups PeaceBids and PeaceSettlements. A finished conference is gone from the save, so the hours before are asked, one by one and back
+/// to the last in which it still sat; as a rule that is one hour.
+pub fn compare(past: oracle.Past, captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }

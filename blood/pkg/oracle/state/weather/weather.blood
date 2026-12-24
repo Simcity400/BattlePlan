@@ -1,0 +1,15 @@
+/// The weather of the provinces and regions.
+namespace oracle.state.weather
+
+/// What the game's files say about the modifiers that weather gives a province.
+pub struct ProvinceModifierContent {
+    pub rules: content.weather.ProvinceModifierRules
+    /// By name: those of the weather and those that some province of the save carries. A block that can't be read says why.
+    pub statics: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>>
+    pub notes: Vec<str>
+}
+/// Reads the modifiers' files once for all names.
+pub fn ProvinceModifierContent.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, save: content.save.Save) -> ProvinceModifierContent needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+/// Group "weather" with WeatherProvinces and WeatherRegions inside. `temperature` is what `content.weather.temperature.read_with` gives.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, temperature: Result<content.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) { sys.missing() }

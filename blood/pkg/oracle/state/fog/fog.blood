@@ -1,0 +1,5 @@
+/// What the fog of war is worked out from: who sees which unit, volunteers, radar and air bases.
+namespace oracle.state.fog
+
+/// Group "fog" with one group inside for each table.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }

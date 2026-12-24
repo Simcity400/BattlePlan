@@ -1,0 +1,16 @@
+/// Which countries of a save count. The game writes a country once for each of its places in its table of countries, so a save can hold one
+/// tag several times. The recording keeps that table (ReservedCountryNaming.country_array).
+namespace oracle
+
+/// What stands behind each country of the save, in the save's order. Nothing for a recording that did not keep the table; refused when the
+/// table disagrees with the recorded countries.
+pub fn country_emission_layout(captured: Captured) -> Option<Vec<content.save.countries.CountryEmissionIdentity>> fails { record.Invalid } { sys.missing() }
+
+/// The save, with each country once. Refuses one that repeats a tag when the recording can't tell its places apart.
+///
+///     let document = content.save.countries.SaveDocument.read(bytes)?
+///     let save = oracle.read_save(document, captured)?
+pub fn read_save(document: content.save.countries.SaveDocument, captured: Captured) -> content.save.Save fails { record.Invalid } { sys.missing() }
+
+/// The blocks of the countries as they stand in the save, each once, for checks that read them by themselves.
+pub fn country_items(document: content.save.countries.SaveDocument, captured: Captured) -> Vec<view content.parser.Item> from { document } fails { record.Invalid } { sys.missing() }

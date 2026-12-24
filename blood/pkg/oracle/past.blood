@@ -1,0 +1,39 @@
+/// The recording around the compared hour, for the checks that follow a table from hour to hour.
+namespace oracle
+
+/// Made once for a comparison. `campaign` has the sessions, branches, gaps and event losses.
+pub struct Past {
+    pub campaign: view record.session.RecordedCampaign
+    priv recording: view record.file.Recording
+    priv kept: view record.hour.Kept
+    priv runs: Vec<RunReads>
+}
+/// What a run noted of its own reads, and the first hour whose values it read itself.
+struct RunReads { run: u32, read_from: i32, marks: Option<record.hour.ReadMarks> }
+
+/// Reads the notes of every run once, for all hours that are asked later.
+pub fn Past.of(recording: record.file.Recording, kept: record.hour.Kept, campaign: record.session.RecordedCampaign, mut unpacker: record.file.Unpacker) -> Past from { recording, kept, campaign } needs { record.file.Reading } fails { record.Invalid } { sys.missing() }
+
+/// What there is at an hour of a branch.
+pub enum Seen {
+    Hour(Box<record.derive.Frame>)
+    /// Nothing, and why: the reasons of the gaps and stops there, or "hour was not recorded".
+    Gap { reason: str }
+}
+
+/// All tables of an hour, each with the hour in which it was read last, also those that are truncated or unavailable. This is the most
+/// expensive call of a comparison: it unpacks every column of the hour, the largest first and side by side.
+pub fn Past.whole_hour(past: Past, branch: u64, hour: i32) -> Seen needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } { sys.missing() }
+/// Only these tables; the frame has no others.
+pub fn Past.tables_at(past: Past, branch: u64, hour: i32, tables: [record.tables.Table]) -> Seen needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } { sys.missing() }
+
+/// Shows `see` the tables at the hours of a branch from `first` to `last`, both included, rising, until it answers false.
+///
+/// An hour in which none of the tables was read and none changed is left out, because it says what the hour before said; the first hour
+/// always comes. The Rust app decodes and shows every hour. A check that counts hours, or looks for a missing one, asks `tables_at`.
+///
+///     past.visit(captured.branch, since, captured.frame.hour, [.ProductionLineOutput, .ProductionLines]) { frame =>
+///         census.observe(frame, mut report)?
+///         true
+///     }?
+pub fn Past.visit(past: Past, branch: u64, first: i32, last: i32, tables: [record.tables.Table], see: (record.derive.Frame) -> bool fails E) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid, E } { sys.missing() }

@@ -1,0 +1,57 @@
+/// What all checks share: how they refuse, and how the report writes a value. `pub` in this package marks what Q3 calls; nobody outside
+/// the package needs any of it. Nothing here is asked in a frame.
+namespace oracle
+
+/// A check that can't be made, in the words that the report shows. All checks refuse with this type, because most refusals are those
+/// of a recorded table (`record.derive.Frame.complete`).
+pub fn invalid(move why: str) -> record.Invalid { record.Invalid { why } }
+
+/// What was read of the game's files, or why it could not be, as the checks take it.
+///
+///     let buildings = oracle.content_read(try content.names.buildings.read(layers, names))
+pub fn content_read<T>(move read: Result<T, content.Failure>) -> Result<T, str> { sys.missing() }
+
+/// What a check needs, or the refusal `requires NAME: WHY`.
+///
+///     let equipment = oracle.required("verified equipment", equipment)?
+pub fn required<T>(name: str, given: Result<T, str>) -> view T from { given } fails { record.Invalid } { sys.missing() }
+
+/// The number of a saved amount, for `Report.scalar`.
+pub fn raw(saved: Option<content.parser.Decimal>) -> Option<i64> { sys.missing() }
+
+/// A value as Rust writes it with `{:?}`. The report shows both sides of a difference so: a text in quotes and with its escapes, bytes as
+/// the list of their numbers, `Some(5)`, `None`. `std.Show` writes all of these differently.
+///
+///     "absent"        => "\"absent\""
+///     b"GER"          => "[71, 69, 82]"
+///     .Some(5)        => "Some(5)"
+///     (7, true)       => "(7, true)"
+///
+/// A struct or enum that stands in a difference gets its `impl` beside the check that shows it.
+pub trait Debug { fn debug(value: Self, mut out: str) }
+/// The same as a text of its own.
+pub fn debugged<T: Debug>(value: T) -> str { sys.missing() }
+
+impl Debug for bool { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for u8 { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for u16 { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for u32 { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for u64 { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for i8 { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for i16 { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for i32 { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for i64 { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for str { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<T: Debug> Debug for [T] { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<T: Debug> Debug for Vec<T> { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<T: Debug> Debug for [T; 2] { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<T: Debug> Debug for [T; 3] { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<T: Debug> Debug for [T; 4] { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<T: Debug> Debug for Option<T> { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<T: Debug> Debug for std.BTreeSet<T> { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<A: Debug, B: Debug> Debug for (A, B) { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<A: Debug, B: Debug, C: Debug> Debug for (A, B, C) { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl<A: Debug, B: Debug, C: Debug, D: Debug> Debug for (A, B, C, D) { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for content.parser.Decimal { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for content.parser.GameDate { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for record.tables.base.PacketHour { fn debug(value: Self, mut out: str) { sys.missing() } }

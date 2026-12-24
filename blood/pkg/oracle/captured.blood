@@ -1,0 +1,101 @@
+/// The recorded hour that is held against a save. "Captured" is what the recording has, "saved" what the save has.
+namespace oracle
+
+/// One hour of a branch with everything that more than one check asks of it. The countries, the words and the reads are worked out once,
+/// when it is made; the Rust app does that again for each of its groups.
+///
+/// `frame.complete<T>()` makes its rows anew at every call. A check that needs a table twice keeps the list.
+pub struct Captured {
+    pub branch: u64
+    /// All tables of the hour, each with the hour in which it was read last.
+    pub frame: record.derive.Frame
+    priv countries: Result<Countries, str>
+    priv tokens: Result<Tokens, str>
+    priv slices: Result<Slices, str>
+}
+
+/// The frame comes from `Past.whole_hour`.
+pub fn Captured.of(branch: u64, move frame: record.derive.Frame) -> Captured { sys.missing() }
+
+/// The countries, or why there are none. Refuses two countries of one tag or slot and a number that leads nowhere.
+pub fn Captured.countries(captured: Captured) -> view Countries from { captured } fails { record.Invalid } { sys.missing() }
+/// The same with the refusal `requires country links: WHY`, which all groups but those of the map have.
+pub fn Captured.required_countries(captured: Captured) -> view Countries from { captured } fails { record.Invalid } { sys.missing() }
+
+/// The game's words. A recording whose dictionary is explicitly unavailable has none, and every call notes that once more in the report,
+/// as in the Rust app: so only where that app calls `lexical_tokens`, else `required_tokens`.
+pub fn Captured.tokens(captured: Captured, mut report: Report) -> view Tokens from { captured } fails { record.Invalid } { sys.missing() }
+/// The words without a note, or `requires NAME: WHY`. The Rust app calls them "lexical dictionary" in most groups and "lexical tokens"
+/// in some.
+pub fn Captured.required_tokens(captured: Captured, name: str) -> view Tokens from { captured } fails { record.Invalid } { sys.missing() }
+/// How the recording spells one of the words the game has built in. Refuses a dictionary that is unavailable, lacks the word or spells
+/// another one.
+pub fn Captured.fixed(captured: Captured, token: game.values.fixed_tokens.FixedToken) -> view Vec<u8> from { captured } fails { record.Invalid } { sys.missing() }
+
+/// When the parts of the sliced tables were read, or why that is not known.
+pub fn Captured.slices(captured: Captured) -> view Slices from { captured } fails { record.Invalid } { sys.missing() }
+/// The owners whose part of the table was read in this hour, by number. Nothing when the whole table was, or when no read of it is dated:
+/// then every row counts.
+pub fn Captured.current_slice_owners(captured: Captured, table: record.tables.Table, report: Report) -> Option<std.BTreeSet<u32>> fails { record.Invalid } { sys.missing() }
+/// Says in the report how many owners `current_slice_owners` found and from when the oldest of the others is.
+pub fn Captured.note_slice_owners(captured: Captured, table: record.tables.Table, current: Option<std.BTreeSet<u32>>, mut report: Report) { sys.missing() }
+
+/// Whether the table was read in the hour itself, not carried over from an earlier one.
+pub fn daily_read(frame: record.derive.Frame, table: record.tables.Table) -> bool { sys.missing() }
+
+/// The countries of the hour.
+///
+///     let countries = captured.required_countries()?
+///     let tag = countries.required_tag(row.country)?          // refuses 0 and a number that no country has
+///     let saved = save.countries.get_view(tag)
+pub struct Countries {
+    /// Rising by tag: the order in which the checks go through them.
+    pub rows: Vec<record.tables.domains.world.CountryRow>
+    /// Every number that the game knows a country by, rising, and where its country stands in `rows`.
+    pub links: Vec<(u32, u64)>
+}
+/// By tag, by one of its numbers and by its place in the game's list, each found by halving.
+pub fn Countries.of_tag(countries: Countries, tag: [u8]) -> Option<view record.tables.domains.world.CountryRow> from { countries } { sys.missing() }
+pub fn Countries.of_number(countries: Countries, number: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } { sys.missing() }
+pub fn Countries.of_slot(countries: Countries, slot: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } { sys.missing() }
+/// The tag behind a number, nothing for 0. Refuses a number that no country has.
+pub fn Countries.tag(countries: Countries, number: u32) -> Option<view Vec<u8>> from { countries } fails { record.Invalid } { sys.missing() }
+/// The same where 0 is refused too.
+pub fn Countries.required_tag(countries: Countries, number: u32) -> view Vec<u8> from { countries } fails { record.Invalid } { sys.missing() }
+/// A tag for the report, `<none>` where there is none.
+pub fn tag_text(tag: Option<view Vec<u8>>) -> str { sys.missing() }
+/// A saved name in the form that `Countries.tag` and `Tokens.word` give, to compare the two.
+///
+///     if countries.tag(row.owner)? != oracle.lent(saved.owner) { .. }
+pub fn lent(saved: Option<Vec<u8>>) -> Option<view Vec<u8>> from { saved } { sys.missing() }
+
+/// The game's words by their numbers, as this session of the game had them.
+pub struct Tokens {
+    /// Rising by number.
+    pub rows: Vec<record.tables.domains.politics.LexicalTokenRow>
+}
+/// The word, whole: also what stands behind a NUL.
+pub fn Tokens.word(tokens: Tokens, number: u32) -> Option<view Vec<u8>> from { tokens } { sys.missing() }
+/// A word that the game has built in, if the recording has it and spells it as expected.
+pub fn Tokens.fixed(tokens: Tokens, token: game.values.fixed_tokens.FixedToken) -> Option<view Vec<u8>> from { tokens } { sys.missing() }
+/// Its number, or a refusal.
+pub fn Tokens.fixed_id(tokens: Tokens, token: game.values.fixed_tokens.FixedToken) -> u32 fails { record.Invalid } { sys.missing() }
+/// Whether `number` is that word. Refuses the word's own number when the recording lacks its spelling or has another.
+pub fn Tokens.is_fixed(tokens: Tokens, number: u32, token: game.values.fixed_tokens.FixedToken) -> bool fails { record.Invalid } { sys.missing() }
+/// The same with the spelling at hand.
+pub fn fixed_at(number: u32, spelling: Option<view Vec<u8>>, token: game.values.fixed_tokens.FixedToken) -> bool fails { record.Invalid } { sys.missing() }
+
+/// For each word, however it is written, the one spelling that the recording has of it. Made once for a check that respells many names.
+struct Spellings { by_word: std.BTreeMap<content.parser.Token, Option<u64>> }
+fn Tokens.spellings(tokens: Tokens) -> Spellings { sys.missing() }
+/// A saved name as the recording spells it. Refuses one that the dictionary lacks or spells in two ways; `subject` names it then.
+fn Tokens.respelled(tokens: Tokens, spellings: Spellings, name: [u8], subject: str) -> [u8] from { tokens } fails { record.Invalid } { sys.missing() }
+
+/// When each owner's part of each sliced table was read last.
+pub struct Slices {
+    /// Rising by table and owner, with the hour.
+    priv rows: Vec<(u32, u32, i32)>
+}
+pub fn Slices.read_hour(slices: Slices, table: record.tables.Table, owner: u32) -> Option<i32> { sys.missing() }
+/// The oldest read of a part that was not read in `hour`.
+pub fn Slices.oldest_before(slices: Slices, table: record.tables.Table, hour: i32) -> Option<i32> { sys.missing() }

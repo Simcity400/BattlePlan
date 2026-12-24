@@ -1,0 +1,7 @@
+/// Rights between countries, access to seas, aces, and the stockpiles that raids and volunteers draw on.
+namespace oracle.state.visibility
+
+/// Groups "Air volunteer stockpile" and "visibility" (with one inside for each table). `essential_caps` is, by the name of an archetype,
+/// the most that a kind of raid needs of it. Which archetypes are planes is worked out here from `equipment`; the Rust app does that where
+/// it calls the check.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, essential_caps: Result<std.BTreeMap<Vec<u8>, i32>, str>, mut report: oracle.Report) { sys.missing() }

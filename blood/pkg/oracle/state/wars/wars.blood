@@ -1,0 +1,5 @@
+/// The overview of a war and the goals of the countries.
+namespace oracle.state.wars
+
+/// Groups "war overview operands" and "war-goal inventories".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }

@@ -1,0 +1,147 @@
+/// What a comparison found. Its text is what both apps must print alike, so every word, every order and every count in it matters.
+namespace oracle
+
+/// Labels and subjects that are only written when something is wrong are closures here: `{ => "state ${row.id}.owner" }`. The Rust app
+/// makes the text of each for every row it compares.
+pub struct Report {
+    pub hour: i32
+    pub load_hour: bool
+    /// How often each kind of row was compared.
+    pub countries: u64
+    pub provinces: u64
+    pub states: u64
+    pub divisions: u64
+    pub war_relations: u64
+    pub factions: u64
+    pub faction_members: u64
+    pub players: u64
+    pub land_combats: u64
+    pub fleets: u64
+    pub task_forces: u64
+    pub ships: u64
+    pub naval_combats: u64
+    pub naval_combat_participants: u64
+    pub air_wings: u64
+    pub army_orders: u64
+    pub scalar_checks: u64
+    /// The differences in the order they were found, and the group of each.
+    pub differences: Vec<str>
+    pub difference_owners: Vec<str>
+    pub difference_groups: std.BTreeMap<str, u64>
+    /// What can't be compared, by reason.
+    pub limitations: std.BTreeMap<str, Vec<str>>
+    pub failed_comparisons: std.BTreeMap<str, str>
+    pub active_comparison: Option<str>
+    pub excluded_states: std.BTreeSet<u32>
+    pub membership_skips: std.BTreeMap<str, u64>
+    /// By the name of a table or of a part of one.
+    pub compared_tables: std.BTreeMap<str, u64>
+    /// How many rows each table has, or why it has none.
+    pub recorded_tables: std.BTreeMap<record.tables.Table, Result<u64, str>>
+    pub not_recorded: std.BTreeSet<record.tables.Table>
+    pub deferred_tables: std.BTreeMap<record.tables.Table, str>
+    /// The tables that were read in the compared hour, whether that was all of the daily ones, and whether the intelligence was.
+    pub read_now: std.BTreeSet<record.tables.Table>
+    pub forced_full: bool
+    pub intel_walked: bool
+    /// When each daily table was read last. Nothing for a comparison that does not know: then every group is compared.
+    pub read_hours: Option<std.BTreeMap<record.tables.Table, i32>>
+    /// Groups that were not compared because their tables were not read in this hour, with the hour they were.
+    pub carried: std.BTreeMap<str, Option<i32>>
+    pub display_compared: std.BTreeMap<str, str>
+    pub country_emissions: Option<Vec<content.save.countries.SavedCountryEmission>>
+    pub canonical_country_tags: Option<std.BTreeSet<Vec<u8>>>
+    pub boundary_witness: Vec<str>
+    pub boundary_verdict: Option<str>
+    pub sample_boundary: Option<record.identity.SampleBoundary>
+    pub save_after_frame: Option<str>
+    /// The mount's warning about files outside the recorded content. Q3 sets it when all files are read, right before `text`.
+    pub content_warning: Option<str>
+}
+
+pub fn Report.new(move read_hours: Option<std.BTreeMap<record.tables.Table, i32>>) -> Report { sys.missing() }
+
+/// Runs one group of comparisons. A refusal is kept under the group's name and stops nothing else. The answer says whether the group went
+/// through. A group whose tables were all carried over from an earlier hour is not run, noted as carried, and counts as gone through.
+///
+/// Groups lie in each other: a difference belongs to the innermost one.
+///
+///     let _ = report.attempt("naval units") { mut report => try compare_naval_units(captured, save, mut report) }
+pub fn Report.attempt(mut report: Report, name: str, compare: (mut Report) -> Result<(), record.Invalid>) -> bool { sys.missing() }
+/// The same under the name of a table.
+pub fn Report.attempt_table(mut report: Report, table: record.tables.Table, compare: (mut Report) -> Result<(), record.Invalid>) -> bool { sys.missing() }
+/// Notes why a group is incomplete, behind what is already noted for it.
+pub fn Report.incomplete(mut report: Report, group: str, reason: str) { sys.missing() }
+
+/// Notes a difference in the group that runs. `field` names the place.
+///
+///     report.difference("state 5.owner", "GER", "POL")      =>  state 5.owner: replay "GER", save "POL"
+pub fn Report.difference<A: Debug, B: Debug>(mut report: Report, field: str, replay: A, save: B) { sys.missing() }
+/// Notes a difference if there is one.
+///
+///     report.equal({ => "${label}.level" }, row.level, saved.level)
+pub fn Report.equal<T: Eq + Debug>(mut report: Report, label: () -> str, actual: T, expected: T) { sys.missing() }
+/// The same, counted among the exact field comparisons (`eq` in the Rust app).
+pub fn Report.check<T: Eq + Debug>(mut report: Report, label: () -> str, actual: T, expected: T) { sys.missing() }
+/// Compares a recorded text with a saved one, which ends at its first NUL. What stands behind the NUL is noted as not comparable.
+pub fn Report.equal_text(mut report: Report, label: () -> str, actual: [u8], saved: [u8]) { sys.missing() }
+/// A recorded text as a save has it: up to its first NUL. What is cut off is noted, in other words than `equal_text` has.
+pub fn Report.saved_text(mut report: Report, field: () -> str, bytes: [u8]) -> [u8] from { bytes } { sys.missing() }
+
+/// Compares an amount; `raw` gives that of the save. A side that is missing is noted by its own words.
+pub fn Report.scalar(mut report: Report, tag: str, field: str, captured: Option<i64>, saved: Option<i64>) { sys.missing() }
+/// The same for a column that is recorded in steps: the saved amount is rounded first. `column` stands in the report once, with its step.
+pub fn Report.scalar_displayed(mut report: Report, tag: str, field: str, captured: Option<i64>, saved: Option<i64>, column: str, step: record.rows.Step) { sys.missing() }
+/// The same with a rule of its own, which `precision` describes.
+pub fn Report.scalar_displayed_by(mut report: Report, tag: str, field: str, captured: Option<i64>, saved: Option<i64>, column: str, precision: str, round: (i64) -> i64) { sys.missing() }
+/// A saved amount rounded as the column is recorded, for checks that compare by themselves.
+pub fn Report.displayed(mut report: Report, column: str, step: record.rows.Step, saved: i64) -> i64 { sys.missing() }
+
+/// The value of a column that older recordings may lack. `name` is the column's. The gap itself is told by `record_tables`, so nothing is
+/// written here in a whole comparison.
+///
+///     if report.recorded(row.population, "States.population", { => "state ${row.id}.population" }) is .Some(population) { .. }
+pub fn Report.recorded<T>(mut report: Report, field: record.rows.Recorded<T>, name: str, subject: () -> str) -> Option<view T> from { field } { sys.missing() }
+/// Whether a value that carries its own hour is from `hour`. Counted; a difference if not.
+pub fn Report.packet_fresh(mut report: Report, label: () -> str, sample_hour: record.tables.base.PacketHour, hour: i32) -> bool { sys.missing() }
+
+/// Adds to the count of what was compared.
+pub fn Report.compared(mut report: Report, table: str, rows: u64) { sys.missing() }
+/// Notes something that a save can't prove. The report shows the subjects of each reason in the order they came.
+pub fn Report.limitation(mut report: Report, reason: str, move subject: str) { sys.missing() }
+
+/// Takes over the hour: its rows by table, the gaps in its columns, and what was read in it. Comes before every comparison.
+pub fn Report.record_tables(mut report: Report, captured: Captured) { sys.missing() }
+/// Whether the hour is the first after a load, which certifies more.
+pub fn Report.set_load_hour(mut report: Report, branch: record.records.BranchStart) { sys.missing() }
+pub fn is_load_hour(branch: record.records.BranchStart, hour: i32) -> bool { sys.missing() }
+/// Whether the table is as of this hour: read by its rule, or against it.
+pub fn Report.refresh_is_current(report: Report, table: record.tables.Table, hour: i32) -> bool { sys.missing() }
+/// The same for the compared hour, with the exception that the intelligence has.
+pub fn Report.read_at_hour(report: Report, table: record.tables.Table) -> bool { sys.missing() }
+/// Whether all daily tables were read in the hour.
+pub fn Report.full_refresh(report: Report) -> bool { report.forced_full }
+/// Notes that the owners of a sliced table that were not read now are not compared.
+pub fn Report.carried_owners(mut report: Report, table: record.tables.Table, oldest: Option<i32>) { sys.missing() }
+
+/// Takes over which countries of the save count.
+pub fn Report.record_country_emissions(mut report: Report, save: content.save.Save) { sys.missing() }
+/// Whether a tag of the save stands for a country of its own, so that the recording must have it. Every one does when the save came without
+/// its table. Rust's `canonical_countries` is this question at each country:
+///
+///     save.countries.for_each { tag, country => if report.is_canonical(tag) { .. } }
+pub fn Report.is_canonical(report: Report, tag: [u8]) -> bool { sys.missing() }
+/// Notes that the other values of the reserved country are not compared.
+pub fn Report.refuse_uncaptured_reserved_operands(mut report: Report) { sys.missing() }
+
+/// Notes what is left out because the content says of some states no more than that they are unreadable. `affected` are those that matter to
+/// the group and `skipped` how many of its rows.
+pub fn Report.membership_skip(mut report: Report, group: str, skipped: u64, membership: content.save.PartialMapMembership, affected: std.BTreeSet<u32>) { sys.missing() }
+pub fn Report.membership_content(mut report: Report, membership: content.save.PartialMapMembership) { sys.missing() }
+
+/// How many tables should be there and are not.
+pub fn Report.unavailable_tables(report: Report) -> u64 { sys.missing() }
+/// The whole report, each line with its end. `format` is that of the recording (`recording.container.format`).
+pub fn Report.text(report: Report, format: u32) -> str { sys.missing() }
+/// Refuses, with the counts, unless everything was compared and nothing differs. The command ends with this.
+pub fn Report.outcome(report: Report) fails { record.Invalid } { sys.missing() }

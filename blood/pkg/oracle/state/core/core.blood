@@ -1,0 +1,24 @@
+/// Countries, provinces, states, players and the counters that show when the save was written.
+///
+/// In all folders of `oracle.state` a check makes its own groups (`Report.attempt`) under the names that the Rust app gives them, and asks
+/// for the countries, words and content it needs in the order of that app, which decides which refusal is shown. So it is called bare,
+/// refuses nothing itself, and what it is given as a `Result` may be a refusal.
+namespace oracle.state.core
+
+/// Group "boundary counters": the game's own counters at the compared hour against the save's. Sets the witness and the verdict.
+pub fn compare_boundary_counters(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+
+/// Groups "countries", "provinces", "states". Belongs into the group "map country context", which asks for `captured.countries()` first.
+pub fn compare_map(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report) { sys.missing() }
+
+/// Group "players", in "map country context" too, behind the theatres of the factions.
+pub fn compare_players(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+
+/// Group ProvinceNames.
+pub fn compare_province_names(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+
+/// Group StateFlags.
+pub fn compare_state_flags(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+
+/// Group "movement States": the infrastructure that railways count with.
+pub fn compare_railway_infrastructure(captured: oracle.Captured, save: content.save.Save, buildings: Result<content.names.buildings.Buildings, str>, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) { sys.missing() }
