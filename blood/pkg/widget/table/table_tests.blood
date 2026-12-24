@@ -588,28 +588,32 @@ test "a subject that is dropped in the first place is brought into sight" {
         assert dropped_on(mut own, kit, 1) == most && dropped_on(mut own, kit, 0) == 0.0
     }
 }
-/// The widths of the sorted column and of another one like it, whose heads can be written short.
-priv fn both_widths(kit: Kit, model: Model, width: f32) -> Option<(f32, f32)> needs { draw.text.Plain, value.missing.Met } {
-    let state = TableState {}
+/// The widths of the sorted column and of another one like it, after their heads have given way to names that have no room.
+priv fn after_names(kit: Kit, model: Model, heads: Heads) -> (f32, f32) needs { draw.text.Plain, value.missing.Met } {
     let around = widget.family.Around {}
     let placed: Vec<u64> = [0, 1, 2]
     let basis = Basis { model, around, cx: kit.cx(), sorted: .Some(1), placed }
     let measures = Measures.new(3)
+    let own = Wanted { is_named: true, has_names: true, lane: 0.0, set: .None }
+    let f = Fitting { wanted: [own, own, own], rank: 0.0, edges: 0.0, width: 610.0, inset: 0.0, sized: [(0, 10.0), (1, 300.0), (2, 300.0)], compacted: [], dated: [], flags_only: [], hidden: [], identity: .Some(0), logged: .None, is_tight: false }
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
         measures.turn_to(.Some(1), placed)
-        let fit = measures.fit(basis, Asked { choices: state.choices, forms: [], shown: placed, width, chip: 0.0 })
-        if fit.cols.len() == 3 { .Some((fit.cols[1].width, fit.cols[2].width)) } else { .None }
+        measures.make_room_for_names(basis, mut f, heads)
     }
+    (f.sized[1].1, f.sized[2].1)
 }
 test "the head of the sorted column is the last to be written short" {
     provide { sys.maths.C, sys.maths.C64, Halves, value.missing.Met.Nowhere } {
         let kit = Kit.new()
         let model = countries([5, 4, 3], HOUR)
         for column in 1..3u64 { model.columns[column].label = "Losses of the Whole War"; model.columns[column].short = .Some("Lost") }
-        let is_later = false
-        // The sorted one has an arrow beside its head.
-        for width in 150..900i32 { if both_widths(kit, model, width.to_f32()) is .Some(both) { if both.0 > both.1 + kit.styles.table.sort_arrow_width + 30.0 { is_later = true } } }
-        assert is_later
+        let long: str = "Country"
+        for _ in 0..20 { long.push(" and Another One") }
+        model.rows[0].cells[0] = .Who(Box.new(Who.named(long)))
+        let whole = after_names(kit, model, .Whole)
+        let first = after_names(kit, model, .ShortUnsorted)
+        let all = after_names(kit, model, .Short)
+        assert first.0 == whole.0 && first.1 < whole.1 && all.0 < whole.0 && all.1 == first.1
     }
 }
 
