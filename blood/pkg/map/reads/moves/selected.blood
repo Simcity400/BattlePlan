@@ -172,6 +172,13 @@ priv fn Moves.may_land(moves: Moves, unit: content.units.unit_path.selected.tran
 fn Moves.own_number(moves: Moves, slot: u32) -> u32 fails { content.Refused } { if slot == 0 { 0 } else { present(moves.raw_country(slot), "selected current receiver slot $slot has no Countries row")? } }
 /// Asks the game's own list of the wars of a country.
 priv fn Moves.fights_raw(moves: Moves, receiver: u32, target: Target) -> bool fails { content.Refused } {
+    let asked = match target { .Slot(slot) => question(.FightsSlot, receiver, slot), .Number(raw) => question(.FightsNumber, receiver, raw) }
+    if moves.known(asked) is .Some(own) { return own != 0 }
+    let own = moves.are_at_war(receiver, target)?
+    moves.remember(asked, if own { 1 } else { 0 })
+    own
+}
+priv fn Moves.are_at_war(moves: Moves, receiver: u32, target: Target) -> bool fails { content.Refused } {
     let owners: view record.derive.wars.Owners = held(moves.owners)?
     let own = told(try owners.owner(moves.frame, moves.own_number(receiver)?))?
     match target {
@@ -184,6 +191,13 @@ priv enum Target { Slot(u32), Number(u32) }
 
 /// Whether the first country lets the second one in, or shows it what it sees. Both by their numbers.
 fn Moves.lets_in(moves: Moves, receiver_raw: u32, target_raw: u32, access: bool) -> bool fails { content.Refused } {
+    let asked = question(if access { .LetsPass } else { .LetsIn }, receiver_raw, target_raw)
+    if moves.known(asked) is .Some(own) { return own != 0 }
+    let own = moves.is_let_in(receiver_raw, target_raw, access)?
+    moves.remember(asked, if own { 1 } else { 0 })
+    own
+}
+priv fn Moves.is_let_in(moves: Moves, receiver_raw: u32, target_raw: u32, access: bool) -> bool fails { content.Refused } {
     let receiver = moves.slot(receiver_raw)?
     let own = moves.own_number(receiver)?
     if own == target_raw { return true }
