@@ -1,5 +1,8 @@
 Unit R6: pkg/record/journal, pkg/record/frame, pkg/record/spool with commands, pkg/record/session, pkg/sys/opened
-commit     4629bcc1c1 on blood/R6, with t3/rewrite-repo-in-blood-1 at 5775ea907d merged. After it only this file and R6.toml changed
+commit     b9c3633afa on blood/R6, with t3/rewrite-repo-in-blood-1 merged last. After it only this file and R6.toml changed. The full run
+           was made at 4629bcc1c1; since then the journal is read in smaller pieces and other units came in with the merge, so all sets
+           but two of the three with large hours (what the writers make, which is as it was) were repeated with a program of b9c3633afa.
+           Of the tests, record.journal's were
 reference  19f46a0997, asked by blood/parity/R6/spool.rs and session.rs, examples of replay-live. Two functions of replay::campaign
            (build_history, validate_records) were made public for it, nothing else is touched
 compiler   the pin of blood/toolchain/pin.toml. The patched one accepts the whole tree and passes the same tests
@@ -42,7 +45,8 @@ TESTS      34 of 34, plain, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and PAT
 
 THE NEIGHBOURS' OWN COMPARISONS, because record.rows, record.codec and columnar changed here:
     R1 `rows` and `facts`: 0 differ in every part
-    R5 writer, store, damage, given, records, branches, journals (seed 41): @R5@
+    R5 writer, store, damage, given, records, branches, journals (seed 41), writer (seed 42): 0 differ
+    Both built from 4629bcc1c1; none of what they ask has changed since
 
 COST: R6.toml, `cost`.
 
@@ -51,7 +55,8 @@ FOUND ON THE WAY, all repaired
   refused for a table of the spool. All three by `resealed` and `hours`.
 - A power cut can leave a journal segment with its length and without its bytes. The reader refused the whole capture, as Rust does; now it
   keeps everything before that segment.
-- An hour cost up to twice Rust's time, reading a journal up to nine times. See the cost.
+- An hour cost as much time as Rust's, the first of a run up to 1.9 times as much: every told row was made into cells, compared, written into
+  a section and read back out of it. See THE HOUR for the way it goes now.
 
 catch_unwind: three, all in replay-settings' packing: `each` once, `ordered` twice. They carry a panic of a helper thread to the thread that
 waits. That code is not here: std.tasks does it, and a trap ends the program, which is why saving runs in a process of its own (Q1).

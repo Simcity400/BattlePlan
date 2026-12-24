@@ -5,6 +5,20 @@ rust = ["python blood/parity/R6/reference.py TREE BIN", "r6_spool.exe hours RECO
 build = "python tools/blood.py build parity_r6.main -o BIN/r6.exe"
 blood = ["r6.exe hours ROOM", "r6.exe damaged ROOM", "r6.exe resealed ROOM", "r6.exe reordered ROOM", "r6.exe spool ROOM/rust ROOM.told", "r6.exe told RECORDING NAME.told", "r6.exe damaged-files RECORDING ROOM", "r6.exe orders ROOM", "r6.exe history ROOM", "r6.exe facts RECORDING FACTS OUT"]
 inputs = "kept recordings, told again as a collector hands its hours over, and records and commands that the Rust side makes up from a seed"
+cost = """Ours beside Rust's, both in turn on one machine, thread time, middle of four or five rounds, then the smallest and largest pair
+(ours:Rust). On Boat under Wine 9, a machine that others used as well. Short pieces twenty times in one process, because Wine counts in 10 ms.
+    an ordinary hour, given to journal and spool, without the files    main7 120:190 ms (0.50 to 0.68) for 48 hours, long8 200:285 (0.62 to
+        0.72) for 19, fixture8 235:340 (0.66 to 0.73) for 29, uk8 260:295 (0.78 to 0.96) for 19: 2.5 to 14 ms an hour
+    the first hour of a run, every row new    long8 200:220 (0.55 to 1.06), uk8 330:335 (0.54 to 1.03), fixture8 310:350 (0.54 to 1.19)
+    counting players' commands    long8 (68,783 records) 18.5:21.8 ms (0.76 to 0.86), uk8 (30,527) 10.5:12.8 (0.78 to 0.96)
+On Windows itself, by the clock, five rounds of twenty, because Rust reads a spool on many threads and Wine makes every read wait:
+    reading a spool after a stop    fixture8 27.7:29.5 ms (0.92 to 0.96), main7 2.7:3.3 (0.73 to 1.32), ours on one thread
+    reading a journal    main7, ordinary hours, 1.34:1.38 ms (0.79 to 1.0); fixture8, one first hour of 22 MB, 13.2:10.4 (1.24 to 1.32)
+Not ten times: an hour is one comparison of every told row with its columns (63 of 100 parts; 42,900 rows in an hour of fixture8, of which
+36,200 come in tables that are told whole) and the writing of what changed (24 of 100). It is made once for the
+frame, the sections and the columns, makes no cell of a value that stayed, and bytes only of nested values. What is told as unchanged costs
+nothing, so the more the units tell in part, the less an hour takes. Nobody waits for any of this: it runs on the collector's writing thread
+and in the recorder"""
 
 [[case]]
 kind = "bytes"
