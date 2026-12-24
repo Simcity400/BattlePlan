@@ -192,3 +192,22 @@ test "an answer is kept only for the same division in the same army, found to be
         }
     }
 }
+
+test "the stamp of another army group is not taken for that of the one before" {
+    let another: u64 = 0x3800
+    let scene = member_of_army()
+    scene.table(another, engine.parts.ArmyGroup.VTABLE_RVA)
+    scene.u64(another + 8, 0xffff_fffd_0000_0035)
+    scene.u64(OWN + 0x1b8, UPPER)
+    let gone: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let seeds: Vec<DivisionSeed> = [DivisionSeed { orders_group: .Some(OWN), ..DivisionSeed.of(HOST, 1) }]
+    let cache = MembershipCache.new()
+    provide { exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, StampOfGone(gone) } {
+        provide { engine.memory.Memory.Recorded(scene.image()) } { assert cache.has_orders(seeds) == [.Ok(false)] }
+        // All stamps are alike, but the first pass that meets the new group has none of it from before its reading.
+        scene.u64(OWN + 0x1b8, another)
+        provide { engine.memory.Memory.Recorded(scene.image()) } { assert cache.has_orders(seeds) == [.Ok(false)] }
+        scene.assigned(another, 0x98, 0)
+        provide { engine.memory.Memory.Recorded(scene.image()) } { for _ in 0..2 { assert cache.has_orders(seeds) == [.Ok(true)] } }
+    }
+}
