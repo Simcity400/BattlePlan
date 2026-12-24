@@ -24,8 +24,10 @@ pub struct Section {
 pub fn Section.is_read_only(section: Section) -> bool { !section.is_executable && !section.is_writable }
 /// Whether the file holds the whole span.
 priv fn Section.holds(section: Section, rva: u32, len: u64) -> bool {
-    rva >= section.rva && rva.to_u64() + len <= section.rva.to_u64() + section.raw_size.to_u64()
+    rva >= section.rva && fits(rva - section.rva, len, section.raw_size)
 }
+/// Whether `len` bytes from `at` lie within `size`, whatever `len` is.
+priv fn fits(at: u32, len: u64, size: u32) -> bool { at <= size && len <= (size - at).to_u64() }
 
 /// A method table of a class, and the class's description.
 @derive(Copy, Eq)
@@ -272,7 +274,7 @@ pub fn Program.is_read_only(program: Program, rva: u32, len: u64) -> bool {
 pub fn Program.is_writable_virtual(program: Program, rva: u32, len: u64) -> bool {
     for i in 0..program.sections.len() {
         let section = program.sections[i]
-        if !section.is_executable && section.is_writable && rva >= section.rva && rva.to_u64() + len <= section.virtual_end.to_u64() { return true }
+        if !section.is_executable && section.is_writable && rva >= section.rva && fits(rva - section.rva, len, section.virtual_end - section.rva) { return true }
     }
     false
 }
@@ -283,7 +285,7 @@ pub fn Program.whole_text_at(program: Program, rva: u32, len: u64) -> Option<[u8
         if !section.is_read_only() || !section.holds(rva, 1) { continue }
         let data = program.section_data(i)
         let at = (rva - section.rva).to_u64()
-        if (at > 0 && data[at - 1] != 0) || at + len >= data.len() || data[at + len] != 0 { return .None }
+        if (at > 0 && data[at - 1] != 0) || len >= data.len() - at || data[at + len] != 0 { return .None }
         if std.bytes.find_byte(data, at, at + len, 0) != at + len { return .None }
         return .Some(data[at..at + len])
     }
