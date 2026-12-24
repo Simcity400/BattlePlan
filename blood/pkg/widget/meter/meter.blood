@@ -1,0 +1,119 @@
+/// Rows that each fill a track up to a figure: a name, a track with thresholds, a figure and a note. Rows can also be headings
+/// that fold the rows below them, or chips: several names on one line, without a track. This file has what they are made of.
+namespace widget.meter
+
+/// Whether the figure is written alone or with the end of the track behind it.
+@derive(Copy, Eq)
+pub enum Figure { Value, OfMax }
+@derive(Copy, Eq)
+pub enum Media { Flag, Picture }
+@derive(Copy, Eq)
+pub enum Height { Regular, Compact }
+@derive(Eq)
+pub struct MeterSpec {
+    /// What the figures are, how they are written, and what the end of the track, a note and the words of a chip are called.
+    pub label: str
+    pub format: value.format.Format = .Integer
+    pub max_label: str = "Full track"
+    pub note_label: str = "Note"
+    pub chip_label: str = "Detail"
+    pub figure: Figure = .Value
+    pub media: Media = .Flag
+    pub height: Height = .Regular
+    /// A line at each end of the tracks.
+    pub has_ends: bool = false
+    /// Headings that are folded until somebody opens them; none are while the widget is expanded.
+    pub collapsed: Vec<value.RowKey> = []
+    pub empty: Option<value.body.Empty> = .None
+}
+/// Whom a row is about.
+@derive(Eq)
+pub struct Who { pub name: value.Value<value.Text>, pub art: Option<value.Art> = .None }
+@derive(Eq)
+pub struct Threshold { pub at: value.Value<value.number.Fixed>, pub label: Option<value.Value<value.Text>> = .None }
+@derive(Eq)
+pub enum MeterOf {
+    Heading { count: Option<value.Value<value.Text>>, caption: Option<value.Value<value.Text>> }
+    Meter { figure: value.Value<value.number.Fixed>, max: value.Value<value.number.Fixed>, ticks: Vec<Threshold> }
+    /// `line`: chips with the same one that follow each other share a line and the picture before it.
+    Chip { line: value.RowKey, words: value.Value<value.Text> }
+}
+/// One row. `pair`: whom it is about besides `who`, as in one country against another.
+@derive(Eq)
+pub struct MeterRow {
+    pub key: value.RowKey
+    pub who: Who
+    pub of: MeterOf
+    pub pair: Option<Who> = .None
+    pub sub: Option<value.Value<value.Text>> = .None
+    pub note: Option<value.Value<value.Text>> = .None
+    pub short_note: Option<value.Value<value.Text>> = .None
+    /// The window of details that a click opens.
+    pub detail: Option<str> = .None
+    /// More that only the hover card says, each with its label.
+    pub facts: Vec<(str, value.Value<value.Text>)> = []
+}
+/// The meters of one hour. `form`: how all their figures are written, so that they can be read beside each other.
+@derive(Eq)
+pub struct Meters { pub hour: i32, pub spec: MeterSpec, pub rows: Vec<MeterRow>, priv form: value.format.Shared }
+
+/// Two rows have the same key.
+@derive(Eq)
+pub struct MetersRefused { pub why: str, pub row: value.RowKey }
+/// Makes meters of rows: the facts of every row in the order in which they are first met.
+pub fn Meters.of(hour: i32, move spec: MeterSpec, move rows: Vec<MeterRow>) -> Meters fails { MetersRefused } {
+    let keys: Set<str> = Set.new()
+    let labels: Map<str, u64> = Map.new()
+    let figures: Vec<value.number.Fixed> = []
+    for row in rows {
+        if !keys.insert(row.key.text.clone()) { fail MetersRefused { why: "two meter rows share the key ${game.text.quoted(row.key.text)}", row: row.key.clone() } }
+        for fact in row.facts { if labels.lookup(fact.0) is .None { let _ = labels.insert(fact.0.clone(), labels.len()) } }
+        if row.of is .Meter { figure, max, .. } {
+            if figure.figure() is .Some(x) { figures.push(x) }
+            if max.figure() is .Some(x) { figures.push(x) }
+        }
+    }
+    if !labels.is_empty() { for row in mut rows { row.facts.sort_by_key({ fact => labels.lookup(fact.0) ?? 0 }) } }
+    let forms = value.format.set_forms(figures, spec.format)
+    let form = if forms.is_empty() { value.format.shared_form(spec.format, false) } else { forms[0] }
+    Meters { hour, spec, rows, form }
+}
+pub fn MeterRow.is_heading(row: MeterRow) -> bool { row.of is .Heading { .. } }
+pub fn Meters.position(meters: Meters, key: value.RowKey) -> Option<u64> { meters.rows.find_index { row => row.key == key } }
+/// Whether rows follow it that belong to it.
+priv fn has_children(meters: Meters, i: u64) -> bool { i + 1 < meters.rows.len() && !meters.rows[i + 1].is_heading() }
+/// Whether a click folds what is below this heading. One heading alone stays open.
+priv fn is_foldable(meters: Meters, i: u64) -> bool {
+    if !has_children(meters, i) { return false }
+    let n: u64 = 0
+    for row in meters.rows { if row.is_heading() { n += 1 } }
+    n > 1
+}
+
+/// The meters of this hour and of the next, and what somebody has chosen on the widget itself. `stamp`: another one for other
+/// meters. `folds`: headings that were folded or opened by hand, a list of their own while the widget is expanded. `picture` has
+/// all of them.
+pub struct MetersGiven {
+    pub now: Meters
+    pub next: Option<Meters> = .None
+    pub stamp: draw.marks.Stamp
+    pub around: widget.family.Around = widget.family.Around {}
+    pub folds: Vec<value.RowKey> = []
+    pub is_expanded: bool = false
+}
+/// For `WidgetGiven.data`.
+pub fn MetersGiven.picture(given: MetersGiven) -> draw.marks.Stamp {
+    let digest = draw.marks.Digest.new()
+    digest.u64(given.stamp.bits)
+    digest.u8(if given.is_expanded { 1 } else { 0 })
+    for key in given.folds { digest.text(key.text) }
+    digest.stamp()
+}
+priv fn is_folded(given: MetersGiven, key: value.RowKey) -> bool { given.folds.contains(key) != (!given.is_expanded && given.now.spec.collapsed.contains(key)) }
+
+/// A row that can be pointed at.
+pub fn meter_key(row: value.RowKey) -> draw.marks.Key {
+    let digest = widget.family.place_digest(0)
+    digest.text(row.text)
+    widget.family.finish_place(digest)
+}

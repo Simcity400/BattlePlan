@@ -1,0 +1,95 @@
+/// Meters as a list that is pointed at, clicked and walked, and their hover cards.
+namespace widget.meter
+
+@derive(Copy)
+pub struct MeterRows { pub given: view MetersGiven, pub laid: view MetersLayout }
+priv fn row_at(rows: MeterRows, key: draw.marks.Key) -> Option<u64> {
+    for i in 0..rows.laid.tops.len() { if meter_key(rows.given.now.rows[i].key) == key { return .Some(i) } }
+    .None
+}
+impl widget.core.Rows for MeterRows {
+    fn row_count(rows: MeterRows) -> u64 { rows.laid.tops.len() }
+    fn key(rows: MeterRows, at: u64) -> draw.marks.Key { meter_key(rows.given.now.rows[at].key) }
+    /// What is folded away is not there.
+    fn place(rows: MeterRows, key: draw.marks.Key) -> Option<u64> { if row_at(rows, key) is .Some(i) { if rows.laid.tops[i].1 > 0.0 { return .Some(i) } }; .None }
+    fn is_heading(rows: MeterRows, at: u64) -> bool { rows.laid.tops[at].1 <= 0.0 || rows.given.now.rows[at].is_heading() && !has_children(rows.given.now, at) }
+    fn span(rows: MeterRows, at: u64) -> (f32, f32) { rows.laid.tops[at] }
+    fn name(rows: MeterRows, at: u64) -> str { if rows.given.now.rows[at].who.name.measured() is .Some(text) { "${text.text()}" } else { "" } }
+    fn track(rows: MeterRows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent, rows.laid.viewport) }
+}
+
+/// Folds or opens what is below a heading.
+pub fn toggle_fold(mut folds: Vec<value.RowKey>, key: value.RowKey) { if folds.contains(key) { folds.retain { own => own != key } } else { folds.push(key.clone()) } }
+/// Obeys an input. What it asks of the page is answered; the page keeps `folds`.
+pub fn obey_meters(mut w: widget.core.Widget, mut folds: Vec<value.RowKey>, given: MetersGiven, laid: MetersLayout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    let rows = MeterRows { given, laid }
+    let event = w.obey(input, rows, f)
+    let .Some(own) = event else { return [] }
+    let .Activate(key) = own else { return [.Menu] }
+    let .Some(i) = row_at(rows, key) else { return [] }
+    let row = given.now.rows[i]
+    if row.is_heading() {
+        if is_foldable(given.now, i) { toggle_fold(mut folds, row.key) }
+        return []
+    }
+    row_click(given, i)
+}
+priv fn row_click(given: MetersGiven, i: u64) -> Vec<widget.family.Intent> {
+    let row = given.now.rows[i]
+    if row.is_heading() { return [] }
+    if row.detail is .Some(detail) { if given.around.offers(detail) { return [.OpenDetail(widget.family.Open { window: detail.clone(), subject: row.key.text.clone() })] } }
+    []
+}
+
+/// What is drawn, for scripts.
+pub fn MetersLayout.drawn_facts(l: MetersLayout) -> Vec<widget.family.Drawn> {
+    let out: Vec<widget.family.Drawn> = []
+    for p in l.visible { for own in p.row.shows { out.push(widget.family.Drawn { subject: p.key.text.clone(), fact: own.0.clone(), shown: own.1 }) } }
+    out.sort()
+    out
+}
+/// The hover card of a row, if it says more than the row does or a click does something. `at`: where the row is now.
+/// `is_under`: the pointer is on it, and not only the keyboard.
+pub fn meter_card(given: MetersGiven, l: MetersLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(i) = row_at(MeterRows { given, laid: l }, key) else { return .None }
+    let .Some(tip) = card_of(given, l, i) else { return .None }
+    if at is .Some(rect) { tip.anchor = rect }
+    if is_under { if widget.family.click_of(row_click(given, i)) is .Some(click) { tip.click = .Some(click) } }
+    tip.inside = true
+    if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
+}
+priv fn card_of(given: MetersGiven, l: MetersLayout, i: u64) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let row = given.now.rows[i]
+    let spec = given.now.spec
+    let placed = l.visible.find_index { p => p.index == i }
+    let name = widget.family.name_text(row.who.name)
+    if row.is_heading() {
+        let .Some(at) = placed else { return .None }
+        if !(l.visible[at].row.is_cut()) { return .None }
+        let more: Vec<str> = []
+        if row.of is .Heading { count, caption } {
+            if count is .Some(text) { more.push(said_of(text, "Detail").spoken.clone()) }
+            if caption is .Some(text) { more.push(said_of(text, "Detail").spoken.clone()) }
+        }
+        let sub: Option<str> = if more.is_empty() || std.text.join(more, " · ").is_empty() { .None } else { .Some(std.text.join(more, " · ")) }
+        return .Some(widget.core.Tooltip { title: name.drawn, hour: .None, rows: [], anchor: lane_rect(l, i), sub })
+    }
+    let facts = meter_facts(given.now, i)
+    let rows: Vec<widget.core.TipRow> = []
+    if row.pair is .Some(pair) { let own = widget.family.name_text(pair.name); if own.look.is_missing() { rows.push(widget.core.TipRow.of("Target", own)) } }
+    if name.look.is_missing() { rows.push(widget.core.TipRow.of("Name", name)) }
+    for own in meter_tip_rows(facts, row, spec) { rows.push(own.clone()) }
+    let tip = widget.core.Tooltip { title: name.drawn.clone(), hour: .Some(given.now.hour), rows, anchor: lane_rect(l, i), art: row.who.art.clone() }
+    if row.pair is .Some(pair) {
+        let both = widget.core.Pair { from: name.drawn.clone(), to: widget.family.name_text(pair.name).drawn }
+        tip.title = both.text()
+        tip.pair = .Some(both)
+        tip.pair_art = pair.art.clone()
+    }
+    if row.sub is .Some(text) { tip.sub = .Some(said_of(text, "Detail").spoken) }
+    let .Some(at) = placed else { return .Some(tip) }
+    let seen = widget.core.Seen.new()
+    seen.extend(l.visible[at].row.seen)
+    seen.hour = .Some(given.now.hour)
+    .Some(tip.beyond(seen))
+}

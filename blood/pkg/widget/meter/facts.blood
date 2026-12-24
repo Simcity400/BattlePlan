@@ -1,0 +1,159 @@
+/// What a meter says: its figure, how full its track is, which thresholds it reached, and the words for screen reader and card.
+namespace widget.meter
+
+pub const FACT_VALUE: str = "value"
+pub const FACT_FILL: str = "fill"
+pub const FACT_NOTE: str = "note"
+priv const FACT_TICK: str = "threshold"
+pub const NO_CELL: str = "This reading holds no value for this meter."
+pub const FLAT_TRACK: str = "The track's full extent is not above zero, so no fill can be drawn on it."
+pub const NO_TRACK: str = "The track's full extent is not recorded, so the fill cannot be drawn."
+priv const FILL: str = "Fill"
+
+priv fn said_of(text: value.Value<value.Text>, about: str) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(text, value.format.Options { about: about.clone() }) }
+priv fn shown_ratio(ratio: value.Value<value.number.Ratio>) -> widget.family.Shown { match ratio { .Absent { gap, .. } => if gap is .NotApplicable { .Withheld } else { .Missing }, _ => .Exact } }
+
+@derive(Copy, Eq)
+priv enum Reached { Yes, No, Unknown }
+/// A threshold. `k`: its number in the row. `place`: how far along the track it is.
+priv struct Tick { k: u64, at: widget.family.Fact, label: str, place: value.Value<value.number.Ratio>, reached: Reached }
+/// What is worked out of one row. A chip has only its words.
+pub struct MeterFacts {
+    figure: widget.family.Fact
+    max: widget.family.Fact
+    fill: value.Value<value.number.Ratio>
+    ticks: Vec<Tick>
+    style: Figure
+    short_note: Option<value.Value<value.Text>>
+    form: value.format.Shared
+    chip: Option<value.Value<value.Text>>
+}
+
+/// How far along a track that ends at `max` a figure is.
+priv fn place_on(at: value.Value<value.number.Fixed>, max: value.Value<value.number.Fixed>) -> value.Value<value.number.Ratio> {
+    let flat: value.Value<value.number.Ratio> = value.not_applicable(value.Reason.of(FLAT_TRACK))
+    if max.figure() is .Some(end) { if end <= value.number.Fixed.ZERO {
+        if at is .Absent { gap, reason } { return .Absent { gap, reason: reason.clone() } }
+        return if max.reason() is .Some(why) { value.not_recorded(why.clone()) } else { flat }
+    } }
+    value.ratio(at, max) catch { std.Overflow {} => flat }
+}
+priv fn reached_by(figure: value.Value<value.number.Fixed>, at: value.Value<value.number.Fixed>) -> Reached {
+    let .Some(x) = figure.figure() else { return .Unknown }
+    let .Known(limit) = at else { return .Unknown }
+    match figure {
+        .Part { bound, .. } => if bound is .AtLeast && x >= limit { .Yes } else { .Unknown }
+        _ => if x >= limit { .Yes } else { .No }
+    }
+}
+/// `is_expanded`: there is room for all that is known.
+pub fn meter_facts(meters: Meters, i: u64) -> MeterFacts needs { value.missing.Met } {
+    let spec = meters.spec
+    let row = meters.rows[i]
+    let nothing: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(NO_CELL))
+    let (figure, max) = (nothing.clone(), nothing)
+    let ticks: Vec<Tick> = []
+    let chip: Option<value.Value<value.Text>> = .None
+    if row.of is .Meter { figure: own, max: end, .. } { figure = own.clone(); max = end.clone() }
+    if row.of is .Chip { words, .. } { chip = .Some(words.clone()) }
+    if row.of is .Meter { ticks: all, .. } { for k in 0..all.len() {
+        let own = all[k]
+        let label = if own.label is .Some(text) { said_of(text, "Threshold").drawn } else { "Threshold ${k + 1}" }
+        ticks.push(Tick { k, at: widget.family.Fact.of(label, own.at, spec.format), label, place: place_on(own.at, max), reached: reached_by(figure, own.at) })
+    } }
+    let has_figure = figure.figure() is .Some(_)
+    let is_endless = max is .Absent { gap, .. } && gap is .NotRecorded
+    let fill = if has_figure && is_endless { value.not_recorded(value.Reason.of(NO_TRACK)) } else { place_on(figure, max) }
+    MeterFacts { figure: widget.family.Fact.of(spec.label, figure, spec.format), max: widget.family.Fact.of(spec.max_label, max, spec.format), fill, ticks, style: spec.figure, short_note: row.short_note.clone(), form: meters.form, chip }
+}
+
+pub struct MeterPrinted { pub drawn: str, pub spoken: str, pub shown: widget.family.Shown }
+/// A row whose track means nothing says its note in the track's place.
+priv fn note_alone(facts: MeterFacts, row: MeterRow) -> Option<value.Value<value.Text>> {
+    let is_nothing = facts.figure.figure is .Absent { gap, .. } && gap is .NotApplicable && facts.max.figure is .Absent { gap: end, .. } && end is .NotApplicable
+    if is_nothing && facts.chip is .None { row.note.clone() } else { .None }
+}
+/// A figure as all in this widget are written.
+priv fn alike(fact: widget.family.Fact, form: value.format.Shared) -> str {
+    let plain = fact.text.drawn.clone()
+    if fact.text.look.is_missing() { return plain }
+    let .Some(x) = fact.figure.figure() else { return plain }
+    if (try value.format.format_shown(x, fact.format)) is .Ok(shown) { if shown == plain { return value.format.format_shared(x, fact.format, form) catch { _ => plain } } }
+    plain
+}
+pub fn meter_printed(facts: MeterFacts, row: MeterRow, spec: MeterSpec) -> MeterPrinted needs { value.missing.Met } {
+    let instead: Option<value.format.Formatted> = .None
+    if facts.chip is .Some(words) { instead = .Some(said_of(words, spec.chip_label)) } else if note_alone(facts, row) is .Some(note) { instead = .Some(said_of(note, spec.note_label)) }
+    if instead is .Some(own) { return MeterPrinted { drawn: own.drawn.clone(), spoken: own.spoken.clone(), shown: widget.family.Shown.of(own.look) } }
+    let text = facts.figure.text
+    let shown = widget.family.Shown.of(text.look)
+    let drawn = alike(facts.figure, facts.form)
+    if text.look.is_missing() || facts.style is .Value { return MeterPrinted { drawn, spoken: text.spoken.clone(), shown } }
+    let end = facts.max.text
+    MeterPrinted { drawn: value.missing.slashed(drawn, alike(facts.max, facts.form)), spoken: if end.look.is_missing() { text.spoken.clone() } else { "${text.spoken} of ${end.spoken}" }, shown }
+}
+/// Why the track is not filled, where the figure is known.
+priv fn fill_text(facts: MeterFacts) -> Option<value.format.Formatted> needs { value.missing.Met } {
+    if facts.figure.figure.figure() is .None || facts.fill.figure() is .Some(_) { return .None }
+    (try value.format.format_share_value(facts.fill, value.format.Options { about: FILL })).ok()
+}
+pub fn meter_identity(row: MeterRow) -> str needs { value.missing.Met } {
+    let name = widget.family.name_text(row.who.name).spoken
+    if row.pair is .Some(own) { "$name to ${widget.family.name_text(own.name).spoken}" } else { name }
+}
+pub fn meter_speech(facts: MeterFacts, row: MeterRow, spec: MeterSpec) -> str needs { value.missing.Met } {
+    let said: Vec<str> = [meter_identity(row)]
+    let is_chip = facts.chip is .Some(_)
+    if !is_chip { if row.sub is .Some(text) { said.push(said_of(text, "Detail").spoken.clone()) } }
+    said.push(meter_printed(facts, row, spec).spoken.clone())
+    if !is_chip {
+        if fill_text(facts) is .Some(text) { said.push(text.spoken.clone()) }
+        for tick in facts.ticks { said.push("${tick.label} at ${tick.at.text.spoken}${match tick.reached { .Yes => ", reached", .No => ", not reached", .Unknown => "" }}") }
+    }
+    if row.note is .Some(text) { if is_chip || note_alone(facts, row) is .None { said.push(said_of(text, spec.note_label).spoken.clone()) } }
+    for fact in row.facts { said.push(said_of(fact.1, fact.0).spoken.clone()) }
+    said.retain { own => !own.is_empty() }
+    std.text.join(said, ", ")
+}
+priv fn heading_speech(row: MeterRow) -> str needs { value.missing.Met } {
+    let said: Vec<str> = [said_of(row.who.name, "Title").spoken]
+    if row.of is .Heading { count, caption } {
+        if count is .Some(text) { said.push(said_of(text, "Count").spoken.clone()) }
+        if caption is .Some(text) { said.push(said_of(text, "Caption").spoken.clone()) }
+    }
+    std.text.join(said, ", ")
+}
+
+priv fn tick_of(k: u64) -> widget.core.Of { widget.core.Of { field: FACT_TICK.clone(), part: .Some("$k") } }
+priv fn tick_row(tick: Tick) -> widget.core.TipRow {
+    let row = widget.core.TipRow { of: .Some(tick_of(tick.k)), ..widget.core.TipRow.of(tick.label, tick.at.text) }
+    if row.tip is .Figure(figure) { match tick.reached { .Yes => row.tip = .Figure("$figure, reached"), .No => row.tip = .Figure("$figure, not reached"), .Unknown => {} } }
+    row
+}
+priv fn words_row(label: str, text: value.Value<value.Text>) -> widget.core.TipRow needs { value.missing.Met } {
+    widget.core.TipRow { label: label.clone(), tip: if text.measured() is .Some(own) { .Text("${own.text()}") } else { widget.core.TipValue.of(said_of(text, label)) } }
+}
+pub fn meter_tip_rows(facts: MeterFacts, row: MeterRow, spec: MeterSpec) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    let is_chip = facts.chip is .Some(_)
+    if facts.chip is .Some(words) { rows.push(words_row(spec.chip_label, words)) } else if note_alone(facts, row) is .None {
+        let own = widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_VALUE)), ..widget.core.TipRow.of(spec.label, facts.figure.text) }
+        let end: Option<value.number.Fixed> = if facts.max.figure is .Known(x) { .Some(x) } else { .None }
+        if facts.style is .OfMax && end is .Some(_) {
+            if own.tip is .Figure(figure) { own.tip = .Figure("$figure / ${facts.max.text.unabbreviated}") }
+            rows.push(own)
+        } else {
+            rows.push(own)
+            // The end of a track that is all there can be says nothing.
+            let whole = spec.format.full()
+            if whole is .None || end != whole { rows.push(widget.core.TipRow.of(spec.max_label, facts.max.text)) }
+        }
+    }
+    if !is_chip {
+        if fill_text(facts) is .Some(text) { rows.push(widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_FILL)), ..widget.core.TipRow.of(FILL, text) }) }
+        for tick in facts.ticks { rows.push(tick_row(tick)) }
+    }
+    if row.note is .Some(text) { rows.push(widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_NOTE)), ..words_row(spec.note_label, text) }) }
+    for fact in row.facts { rows.push(words_row(fact.0, fact.1)) }
+    rows
+}

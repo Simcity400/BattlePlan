@@ -7,9 +7,11 @@
     python tools/boat.py build --release -p w3-reference --bin w3-reference --out OUT
     OUT/w3-reference.exe OUT [PART ..]
 
-Two faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. With the line below a row
+Four faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. With the line below a row
 taken out, the head of a row of net or paired bars still counts it: after a change of figures the old bar stays behind the new one, and a row with
-few marks ends the app with a panic. And the line between ranked rows and a followed one stays where it was when only the line moves.
+few marks ends the app with a panic. The line between ranked rows and a followed one stays where it was when only the line moves. And while something
+that fades out lies under the pointer the widget is built after every step, which shows all that moves at its goal for one frame. A click on the
+other nodes of a flow opens them even while they fade out, when there are none any more.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -36,6 +38,13 @@ REPAIRED = [
         }
         visible.push(placed);
 """),
+    ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
+     """        let before = self.state.clone();
+        if F::rest(model, &laid.layout, &mut self.state, &rest) {
+            if F::settle(model, &laid.layout, &self.state) == before { self.state = before } else { self.dirty = true }
+        }
+"""),
+    ("widget-flow/src/family.rs", "ListEvent::Activate(FlowTarget::Node(End::Others(side))) => {", "ListEvent::Activate(FlowTarget::Node(End::Others(side))) if layout.plan.position(&End::Others(side)).is_some() => {"),
 ]
 
 if len(sys.argv) != 2:

@@ -38,6 +38,9 @@ priv struct FlowPlaced {
     is_ribbon: bool
     twin: Option<str>
     row: Option<str>
+    /// All that is known of the node or of the only edge. The part is drawn again when it changes, even if nothing else shows
+    /// that: only then its marks take over at once that it fades.
+    made_of: draw.marks.Stamp
     enter: Option<Enter> = .None
     is_receded: bool = false
 }
@@ -45,6 +48,28 @@ priv struct FlowPlaced {
 priv fn placed_ink(p: FlowPlaced) -> Option<draw.marks.Rgba> {
     for own in p.marks { match own.mark { .Bar { ink, .. } => return .Some(ink), .Band { ink, .. } => return .Some(ink), _ => {} } }
     .None
+}
+
+priv fn feed_figure(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
+    if figure.figure() is .Some(x) { d.text("${x.units()}/${x.scale()}") }
+    if figure.reason() is .Some(why) { d.text("${why.text()}") }
+    d.u8(match figure.kind() { .Known => 0, .Zero => 1, .Partial => 2, .AtLeast => 3, .NotRecorded => 4, .NotApplicable => 5, .Pending => 6 })
+}
+priv fn node_stamp(node: FlowNode) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    let name = if node.name.measured() is .Some(text) { "${text.text()}" } else if node.name.reason() is .Some(why) { "${why.text()}" } else { "" }
+    let art: Option<str> = if node.art is .Some(own) { .Some(own.handle.clone()) } else { .None }
+    draw.marks.Keyed.feed((name, art, node.is_held, node.country.clone()), mut d)
+    draw.marks.Keyed.feed(node.unexplained.clone(), mut d)
+    if node.paint is .Some(paint) { match paint { .Recorded(c) => d.u32(c.bits), .Series(n) => d.u8(n), .Role(_) => d.u8(255) } }
+    if node.total is .Some(own) { feed_figure(own, mut d) }
+    d.stamp()
+}
+priv fn edge_stamp(edge: FlowEdge) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    feed_figure(edge.amount, mut d)
+    for part in edge.parts { if part is .Some(own) { feed_figure(own, mut d) } else { d.u8(9) } }
+    d.stamp()
 }
 
 /// Marks on their way. `count`: how many marks and facts there are so far.
@@ -182,7 +207,8 @@ priv fn place_node(c: FlowCx, i: u64, cx: widget.core.Cx) -> FlowPlaced needs { 
         .Right => draw.marks.Rect.of(x, g.slot.0, x + w + c.columns.right_label, g.slot.0 + g.slot.1)
         .Centre => draw.marks.Rect.of(x - st.label_gap, g.slot.0, x + w + st.label_gap, g.bar.0 + g.bar.1)
     }
-    FlowPlaced { group: draw.marks.Key.of(("flow", "node", id.clone())), target, id, marks: pen.marks, area: .Some(slot), ring: if c.focus == .Some(.Entry(i)) { .Some(slot) } else { .None }, rect: slot, name: name.spoken, printed: figure.drawn, spoken, shows: pen.shows, seen: pen.seen, is_ribbon: false, twin, row }
+    let made_of = if is_others { draw.marks.Stamp.of(0u8) } else { node_stamp(flow.nodes[entry.members[0]]) }
+    FlowPlaced { made_of, group: draw.marks.Key.of(("flow", "node", id.clone())), target, id, marks: pen.marks, area: .Some(slot), ring: if c.focus == .Some(.Entry(i)) { .Some(slot) } else { .None }, rect: slot, name: name.spoken, printed: figure.drawn, spoken, shows: pen.shows, seen: pen.seen, is_ribbon: false, twin, row }
 }
 
 /// A flag, a name, a cue that it can be opened, and a figure, beside the bar of a node.
@@ -389,7 +415,8 @@ priv fn place_link(c: FlowCx, l: u64, cx: widget.core.Cx) -> Option<FlowPlaced> 
     let twin: Option<str> = .None
     if from.end is .Node(_) && to.end is .Node(_) { if flow.nodes[from.members[0]].country is .Some(a) { if flow.nodes[to.members[0]].country is .Some(b) { twin = .Some("$a\u{1f}$b") } } }
     let row: Option<str> = if single is .Some(e) { .Some(edge_key(flow.edges[e])) } else { .None }
-    .Some(FlowPlaced { group: draw.marks.Key.of(("flow", "ribbon", id.clone())), target, id, marks: pen.marks, lit, ring: if c.focus == .Some(.Link(l)) { .Some(rect) } else { .None }, rect, name: title, printed: printed.drawn, spoken, shows: pen.shows, seen: pen.seen, is_ribbon: true, twin, row })
+    let made_of = if single is .Some(e) { edge_stamp(flow.edges[e]) } else { draw.marks.Stamp.of(0u8) }
+    .Some(FlowPlaced { made_of, group: draw.marks.Key.of(("flow", "ribbon", id.clone())), target, id, marks: pen.marks, lit, ring: if c.focus == .Some(.Link(l)) { .Some(rect) } else { .None }, rect, name: title, printed: printed.drawn, spoken, shows: pen.shows, seen: pen.seen, is_ribbon: true, twin, row })
 }
 /// A line along the upper or the lower edge of a band, inside it.
 priv fn edge_line(e: BandEnds, width: f32, is_lower: bool) -> BandEnds { if is_lower { BandEnds { a: e.a + e.width - width, b: e.b + e.width - width, width } } else { BandEnds { width, ..e } } }

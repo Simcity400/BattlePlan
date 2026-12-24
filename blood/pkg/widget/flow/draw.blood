@@ -28,6 +28,7 @@ priv fn feed_marks(marks: [Numbered], mut d: draw.marks.Digest) {
 priv fn flow_part_stamp(p: FlowPlaced, look: draw.marks.Stamp) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((look.bits, p.area, p.ring, p.rect), mut d)
+    d.u64(p.made_of.bits)
     draw.marks.Keyed.feed((p.name.clone(), p.printed.clone(), p.spoken.clone()), mut d)
     if p.enter is .Some(own) { draw.marks.Keyed.feed((own.from, own.tint is .Some(_)), mut d); if own.tint is .Some(c) { draw.marks.Keyed.feed((c[0], c[1], c[2]), mut d) } }
     feed_marks(p.marks, mut d)

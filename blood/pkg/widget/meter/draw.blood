@@ -1,0 +1,68 @@
+/// Draws laid out meters. Each row is a part of its own on a slot that glides to its new place.
+namespace widget.meter
+
+priv fn meters_key() -> draw.marks.Key { draw.marks.Key.of(("meter", "list")) }
+priv fn row_slot(row: value.RowKey) -> draw.marks.Key { draw.marks.Key.of(("meter", "row", row.text.clone())) }
+
+/// Lays out and draws the body of `w`. `given.data` is `meters.picture()`.
+pub fn build_meters(mut w: widget.core.Widget, given: widget.core.WidgetGiven, meters: MetersGiven, mut laid: Option<MetersLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_meters(meters, room, move before, look) }
+    }, { out, moves, rails, l, _, look => draw_meters(meters, l, mut out, mut moves, mut rails, look) })
+}
+pub fn draw_meters(given: MetersGiven, l: MetersLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_rows(given, l, mut out, mut moves, mut rails, cx) }
+    widget.core.Due {}
+}
+priv fn draw_rows(given: MetersGiven, l: MetersLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.meter
+    if l.visible.is_empty() {
+        moves.show_hour(mut out, given.now.hour)
+        widget.core.draw_nothing(mut out, mut moves.pulses, l.spec.empty, false, widget.core.StateLook {}, l.body, cx)
+        return
+    }
+    let bottom = l.rows_top + l.window
+    let clip = out.clip(l.lane.with_y(l.rows_top, bottom.ceil()))
+    out.set_clip(clip)
+    moves.show_hour(mut out, given.now.hour)
+    if l.is_folding { moves.glide_in(out, cx.tokens.motion.get(st.fold_motion).seconds()) }
+    let _ = out.say_in(draw.acts.Said { key: meters_key(), role: .List, bounds: l.lane.with_y(l.rows_top, bottom), hour: .Clock }, widget.core.region_key())
+    for row in given.now.rows { let _ = moves.members.insert(row_slot(row.key)) }
+    let offset = l.rows_top - l.scroll
+    let look = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut look)
+    for p in l.visible { draw_placed(p, l, offset, look, mut out, mut moves, cx) }
+    widget.core.back_to_body(mut out)
+    out.set_clip(draw.marks.ClipId.SHEET)
+    rails.beside(mut out, draw.marks.Key.of(("meter", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, widget.core.Track.of(l.starts, l.extent, l.viewport), cx)
+}
+priv fn draw_placed(p: MeterPlaced, l: MetersLayout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.meter
+    let inset = cx.hairline()
+    let x0 = (l.lane.x0 + st.pad_x).min(l.lane.x1)
+    let x1 = (l.lane.x1 - st.pad_x).max(x0)
+    let slot = row_slot(p.key)
+    let marks = draw.marks.Key.of(("meter", "marks", p.key.text.clone()))
+    let _ = moves.slide(mut out, widget.core.Slide.row(slot, p.top, offset))
+    let whole = l.lane.with_y(0.0, p.height)
+    let rect = if p.chip is .Some(spot) { whole.with_x(spot.x0, spot.x1) } else { whole }
+    if !p.is_heading && p.is_hovered && !p.is_focused { widget.core.draw_hover_band(mut out, marks.child("lit"), slot, if p.height > inset + inset { rect.with_y(inset, p.height - inset) } else { rect }, st.hover_band, cx) }
+    let has_line = !(l.spec.height is .Compact) && x1 > x0 && p.folded is .None && if p.chip is .Some(spot) { spot.is_last } else { true }
+    let is_place = !p.is_heading || p.folded is .Some(_) || p.row.is_cut()
+    let d = look
+    draw.marks.Keyed.feed((rect, p.height, p.is_focused), mut d)
+    draw.marks.Keyed.feed((has_line, is_place, p.is_heading, p.folded), mut d)
+    feed_meter_row(p.row, mut d)
+    moves.part(mut out, draw.marks.Key.of(("meter", "group", p.key.text.clone())), d.stamp()) { out, moves =>
+        if p.is_focused { widget.core.draw_focus(mut out, marks.child("focus"), rect, cx) }
+        draw_meter_row(p.row, marks, .Some(slot), mut out, mut moves, cx)
+        if has_line {
+            let y = p.height - draw.marks.midpoint(inset, 0.0)
+            out.line(marks.child("divider"), draw.marks.Point { x: x0, y }, draw.marks.Point { x: x1, y }, inset, cx.ink(st.row_divider))
+        }
+        if is_place { out.hit(meter_key(p.key), rect, .Named) }
+        let said = draw.acts.Said { key: draw.marks.Key.of(("meter", "node", p.key.text.clone())), role: if p.folded is .Some(_) { .Button } else if p.is_heading { .Label } else { .ListItem }, bounds: rect, name: if p.is_heading { p.row.spoken.clone() } else { p.row.name.clone() } }
+        if p.folded is .Some(is_shut) { said.value = .Some(draw.acts.SpokenValue { printed: "", spoken: if is_shut { "Folded" } else { "Open" } }) } else if !p.is_heading { said.value = .Some(draw.acts.SpokenValue { printed: p.row.printed.clone(), spoken: p.row.spoken.clone() }) }
+        let _ = out.say_in(said, meters_key())
+    }
+}

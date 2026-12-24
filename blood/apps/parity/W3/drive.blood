@@ -2,25 +2,25 @@
 namespace parity.w3
 
 /// What the page keeps for the body of one widget. Of the families only `family` is there.
-priv struct Held { family: Family, bars: BarsHeld, flow: FlowHeld }
+priv struct Held { family: Family, bars: BarsHeld, flow: FlowHeld, meters: MetersHeld }
 @derive(Copy)
-priv enum Family { Bars, Flow }
+priv enum Family { Bars, Flow, Meters }
 /// Reads the next model. `rows`: another number for each. Answers its hour.
-priv fn Held.read(mut held: Held, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 { match held.family { .Bars => held.bars.read(mut g, rows, mut given), .Flow => held.flow.read(mut g, rows, mut given) } }
+priv fn Held.read(mut held: Held, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 { match held.family { .Bars => held.bars.read(mut g, rows, mut given), .Flow => held.flow.read(mut g, rows, mut given), .Meters => held.meters.read(mut g, rows, mut given) } }
 priv fn Held.build(mut held: Held, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    match held.family { .Bars => held.bars.build(mut w, given, fades, cx, design), .Flow => held.flow.build(mut w, given, fades, cx, design) }
+    match held.family { .Bars => held.bars.build(mut w, given, fades, cx, design), .Flow => held.flow.build(mut w, given, fades, cx, design), .Meters => held.meters.build(mut w, given, fades, cx, design) }
 }
 /// Answers what is asked of the page, and whether something was chosen on the body itself.
-priv fn Held.obey(mut held: Held, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) { match held.family { .Bars => held.bars.obey(mut w, input, f), .Flow => held.flow.obey(mut w, input, f) } }
-priv fn Held.pointed(held: Held, w: widget.core.Widget) -> Option<draw.marks.Key> { match held.family { .Bars => held.bars.pointed(w), .Flow => held.flow.pointed(w) } }
-priv fn Held.card(held: Held, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { match held.family { .Bars => held.bars.card(key, at, is_under, cx), .Flow => held.flow.card(key, at, is_under, cx) } }
-priv fn Held.facts(held: Held) -> Vec<widget.family.Drawn> { match held.family { .Bars => held.bars.facts(), .Flow => held.flow.facts() } }
-priv fn Held.drillable(held: Held) -> Option<widget.core.Drillable> { match held.family { .Bars => held.bars.drillable(), .Flow => held.flow.drillable() } }
+priv fn Held.obey(mut held: Held, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) { match held.family { .Bars => held.bars.obey(mut w, input, f), .Flow => held.flow.obey(mut w, input, f), .Meters => held.meters.obey(mut w, input, f) } }
+priv fn Held.pointed(held: Held, w: widget.core.Widget) -> Option<draw.marks.Key> { match held.family { .Bars => held.bars.pointed(w), .Flow => held.flow.pointed(w), .Meters => held.meters.pointed(w) } }
+priv fn Held.card(held: Held, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { match held.family { .Bars => held.bars.card(key, at, is_under, cx), .Flow => held.flow.card(key, at, is_under, cx), .Meters => held.meters.card(key, at, is_under, cx) } }
+priv fn Held.facts(held: Held) -> Vec<widget.family.Drawn> { match held.family { .Bars => held.bars.facts(), .Flow => held.flow.facts(), .Meters => held.meters.facts() } }
+priv fn Held.drillable(held: Held) -> Option<widget.core.Drillable> { match held.family { .Bars => held.bars.drillable(), .Flow => held.flow.drillable(), .Meters => held.meters.drillable() } }
 /// A step of its own that the way back undoes first.
-priv fn Held.step(held: Held) -> Option<widget.core.Drill> { match held.family { .Bars => .None, .Flow => held.flow.step() } }
-priv fn Held.leave(mut held: Held) -> bool { match held.family { .Bars => false, .Flow => held.flow.leave() } }
+priv fn Held.step(held: Held) -> Option<widget.core.Drill> { match held.family { .Bars => .None, .Flow => held.flow.step(), .Meters => .None } }
+priv fn Held.leave(mut held: Held) -> bool { match held.family { .Bars => false, .Flow => held.flow.leave(), .Meters => false } }
 /// Time begins or stops running. Answers whether that changes the body.
-priv fn Held.play(mut held: Held, on: bool) -> bool { match held.family { .Bars => false, .Flow => held.flow.play(on) } }
+priv fn Held.play(mut held: Held, on: bool) -> bool { match held.family { .Bars => false, .Flow => held.flow.play(on), .Meters => false } }
 
 /// What a page holds for one widget.
 priv struct Shown { w: widget.core.Widget, given: widget.core.WidgetGiven, hour: i32, rows: u64, choice: u64, drilling: widget.core.Drilling, held: Held }
@@ -95,6 +95,52 @@ priv fn BarsHeld.card(held: BarsHeld, key: draw.marks.Key, at: Option<draw.marks
 }
 priv fn BarsHeld.facts(held: BarsHeld) -> Vec<widget.family.Drawn> { if held.laid is .Some(laid) { laid.drawn_facts() } else { [] } }
 priv fn BarsHeld.drillable(held: BarsHeld) -> Option<widget.core.Drillable> { if held.given is .Some(own) { own.now.spec.drill.clone() } else { .None } }
+
+/// `opened`: what was folded or opened while the widget was expanded, forgotten when that ends.
+priv struct MetersHeld { given: Option<widget.meter.MetersGiven>, laid: Option<widget.meter.MetersLayout>, around: widget.family.Around, folds: Vec<value.RowKey> = [], opened: Vec<value.RowKey> = [], is_expanded: bool = false }
+priv fn MetersHeld.read(mut held: MetersHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 {
+    let now = read_meters(mut g)
+    let next: Option<widget.meter.Meters> = if g.flag() { .Some(read_meters(mut g)) } else { .None }
+    let hour = now.hour
+    held.given = .Some(widget.meter.MetersGiven { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone() })
+    let _ = given
+    hour
+}
+priv fn MetersHeld.take_folds(mut held: MetersHeld, is_expanded: bool) {
+    if held.is_expanded != is_expanded { held.is_expanded = is_expanded; held.opened = [] }
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    own.is_expanded = is_expanded
+    own.folds = if is_expanded { held.opened.clone() } else { held.folds.clone() }
+    held.given = .Some(own)
+}
+priv fn MetersHeld.build(mut held: MetersHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    held.take_folds(given.is_expanded)
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    widget.meter.build_meters(mut w, given, own, mut held.laid, fades, cx, design)
+    held.given = .Some(own)
+}
+priv fn MetersHeld.obey(mut held: MetersHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) {
+    let .Some(own) = held.given else { return ([], false) }
+    let .Some(laid) = held.laid else { return ([], false) }
+    let folds = own.folds.clone()
+    let done = widget.meter.obey_meters(mut w, mut folds, own, laid, input, f)
+    let is_changed = folds != own.folds
+    if held.is_expanded { held.opened = folds } else { held.folds = folds }
+    if is_changed { held.take_folds(held.is_expanded) }
+    (done, is_changed)
+}
+priv fn MetersHeld.pointed(held: MetersHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    w.list.pointed(widget.meter.MeterRows { given: own, laid })
+}
+priv fn MetersHeld.card(held: MetersHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    widget.meter.meter_card(own, laid, key, at, is_under)
+}
+priv fn MetersHeld.facts(held: MetersHeld) -> Vec<widget.family.Drawn> { if held.laid is .Some(laid) { laid.drawn_facts() } else { [] } }
+priv fn MetersHeld.drillable(held: MetersHeld) -> Option<widget.core.Drillable> { .None }
 
 priv struct FlowHeld { given: Option<widget.flow.FlowGiven>, laid: Option<widget.flow.FlowLayout> }
 priv fn FlowHeld.read(mut held: FlowHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 {
@@ -305,7 +351,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
     let look = g.number()
     let around = widget.family.Around { withheld: g.words() }
     let history: Option<(str, str)> = if g.flag() { .Some(("over-time", "countries")) } else { .None }
-    go_through(Held { family, bars: BarsHeld { given: .None, laid: .None, around, history }, flow: FlowHeld { given: .None, laid: .None } }, look, mut g, mut out, looks, design)
+    go_through(Held { family, meters: MetersHeld { given: .None, laid: .None, around: around.clone() }, bars: BarsHeld { given: .None, laid: .None, around, history }, flow: FlowHeld { given: .None, laid: .None } }, look, mut g, mut out, looks, design)
 }
 priv fn go_through(move held: Held, first_look: u64, mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     Asked.begin()
