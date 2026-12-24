@@ -1,0 +1,37 @@
+unit = "Z8"
+folders = ["pkg/pace", "../perf"]
+how = """
+The harness times programs, so its proof is made of times and not of files, and `blood.py compare` has no program for it.
+z8.main and blood/apps/parity/Z8/oracle do the same work, ours with pkg/record, pkg/codec and pkg/wgpu, the other with the Rust
+app's own reader, its PNG library, its allocator and wgpu. The oracle is built by
+python blood/apps/parity/Z8/oracle/build.py CHECKOUT FOLDER, in a checkout of the reference commit.
+
+  python perf/pace.py prove --program COMMAND [--card]            every clock and count against work whose size is known
+  python perf/pace.py run --rust COMMAND --blood COMMAND ...      the pairs, with the control and what was added on purpose
+  python perf/pace.py chain --program COMMAND --wall ...          on a machine of its own (perf/alone.py)
+  python perf/pace.py table --check                               the 59 rows against perf/desktop-baseline.toml
+
+COMMAND is `z8.exe RECORDING HOURS COLUMNS CARD oracle/src/layers.wgsl PICTURE ..` with BLOOD_THREADS=1, or
+`z8-oracle.exe one RECORDING HOURS COLUMNS CARD PICTURE ..`; HOURS is a file of blood/parity/hours, COLUMNS a line `TABLE FIELD`
+for each column. A run whose answers, control or added work are not right says that it counts for nothing and ends with 3.
+"""
+
+[[case]]
+name = "known work"
+kind = "times"
+what = "the clock of a thread, of all threads and of the card, the marks, the timers, the rounds that warm up, the memory of the process and of the card, in both languages, on Windows and under Wine; 1,000 made-up runs for the interval"
+
+[[case]]
+name = "answers"
+kind = "digests"
+what = "every column that is read, every pixel that is unpacked and a corner of what is drawn, in every round of every pair"
+
+[[case]]
+name = "pairs"
+kind = "times"
+what = "a small and a large PNG; columns at an hour from the file and from kept sections; opening a recording and reading an hour; 400 layers on the card"
+
+[[case]]
+name = "free cores"
+kind = "times"
+what = "opening a recording and reading an hour on 4, 2 and 1 cores of a machine that does nothing else: what must run one after another against the time that passed"

@@ -10,6 +10,7 @@ threads share a core, by timing them against each other, and how busy it is befo
 Exit code: that of the first command that failed, 75 when Boat gives no machine.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import boat
 
-NAME, PLACE = "battleplan-alone", "/home/user/alone"
+NAME, PLACE, PIECE = "battleplan-alone", "/home/user/alone", 16 << 20
 LOOK = r'''
 import os, subprocess, sys, time
 LOOP = "import time\nn=0\nend=time.perf_counter()+1.5\nwhile time.perf_counter()<end:\n    for i in range(20000): n+=i&3\n    n+=1<<40\nprint(n>>40)"
@@ -57,16 +58,30 @@ def call(vm, line, seconds):
     return boat.UNAVAILABLE if code is None else code
 
 
-def work(vm, options, commands):
-    boat.wait_ready(vm)
-    boat.boat("exec", vm, "--timeout", "60", "--", "mkdir", "-p", PLACE)
-    with tempfile.TemporaryDirectory() as folder:
-        bundle = Path(folder) / "sent.tar"
-        with tarfile.open(bundle, "w") as files:
-            for path in options.send:
+def send(vm, paths):
+    """Everything in one packed archive, in pieces, six at a time: one large file does not get through in time."""
+    boat.boat("exec", vm, "--timeout", "60", "--", "mkdir", "-p", f"{PLACE}/pieces")
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(6) as pool:
+        bundle = Path(folder) / "sent.tar.gz"
+        with tarfile.open(bundle, "w:gz", compresslevel=1) as files:
+            for path in paths:
                 files.add(path, Path(path).name)
-        boat.boat("files", "put", vm, str(bundle), f"{PLACE}/sent.tar", idempotent=True)
-    failed = call(vm, f"cd {PLACE} && tar xf sent.tar && rm sent.tar && python3 -c '{LOOK}'", 300)
+        jobs = []
+        with bundle.open("rb") as whole:
+            while data := whole.read(PIECE):
+                piece = Path(folder) / f"{len(jobs):05}"
+                piece.write_bytes(data)
+                jobs.append(pool.submit(boat.boat, "files", "put", vm, str(piece), f"{PLACE}/pieces/{piece.name}", idempotent=True))
+        for job in jobs:
+            job.result()
+
+
+def work(vm, options, commands):
+    while boat.info(vm)["state"] not in boat.STARTED:
+        time.sleep(3)
+    send(vm, options.send)
+    boat.wait_ready(vm)
+    failed = call(vm, f"cd {PLACE} && cat pieces/* | tar xz && rm -r pieces && python3 -c '{LOOK}'", 300)
     for command in commands:
         print(f"=== {command}", flush=True)
         failed = failed or call(vm, f"cd {PLACE} && {command}", 60 * options.minutes)

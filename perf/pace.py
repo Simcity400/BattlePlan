@@ -13,9 +13,13 @@ handed on. On Linux a program that ends in .exe is started with Wine.
 Blood with a little work added inside the clock. All do the same rounds on the same input, one after the other, and the
 order changes from pair to pair so that each stands in each place equally often. Fresh programs are started twenty times,
 because where a program lies in memory changes its speed for as long as it runs. A pair is one turn of each; a turn counts
-as the mean of its rounds. Judged are the cycles that the thread itself ran (`thread`), those of all threads of the program
-(`process`), or the time by the card's own clock (`card`). None of them grows while others have the processor or the card's
-clock is not ours to read, and what the neighbours still do to caches and clocks hits both sides alike.
+as the mean of its rounds. Judged is one of these clocks, none of which goes on while others have the processor:
+    thread   the cycles that the thread itself ran
+    process  those of all threads of the program
+    card     the time by the card's own clock
+    frame    thread and card together: a turn of the app that ends its clock at the last send
+    chain    what must run one after another on four cores, see below, and the card
+What the neighbours still do to caches and to the processor's speed hits both sides alike.
 
 Each start gives one figure: the mean of the ratios of its pairs (of their logarithms) without the lowest and the highest fifth.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
@@ -29,10 +33,11 @@ Rust against Blood was known. A run counts only if
 Otherwise it says so and ends with 3. The goal is met when the upper end of Blood against Rust is at most a tenth. With
 `--at 95` each start gives the 95th percentile of all its rounds instead, for the rows that are judged by it.
 
-`chain` is for the goals in milliseconds. It counts the threads at the marks that the program sets where one stage ends and the
-next begins, and adds up what a computer with free cores would need: of each stage the busiest thread, or all threads
-divided by the cores, or the time that the program itself asked a timer for, whichever is most. With `--wall`, on a machine
-that does nothing else, it prints beside it the time that really passed.
+The chain counts the threads at the marks that the program sets where one stage ends and the next begins, and adds up what a
+computer with free cores would need: of each stage the busiest thread, or all threads
+divided by the cores, or the time that the program itself asked a timer for, whichever is most. `chain` prints it for one
+program, for the goals in milliseconds. With `--wall`, on a machine that does nothing else (perf/alone.py), it prints beside it
+the time that really passed.
 
 `prove` asks a program for work whose size is known (its operation 8, and 9 for the card) and checks every clock, the marks, the
 rounds that only warm up, and the memory against it.
@@ -40,7 +45,9 @@ rounds that only warm up, and the memory against it.
 `table` prints the 59 operations of perf/desktop-baseline.toml with what perf/operations.toml says of each.
 """
 import argparse
+import contextlib
 import ctypes
+import io
 import itertools
 import json
 import math
@@ -50,11 +57,14 @@ import random
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 
 HERE = Path(__file__).resolve().parent
 CLOCKS = ("thread", "wall", "process")
+JUDGED = ("thread", "process", "card", "frame", "chain")
+CORES = 4
 CONTROL_WITHIN = 0.03
 ADDED_US, ADDED_WITHIN_US = 10.0, 2.0
 ADDED_SHARE, SHARE_WITHIN = 0.1, 0.2
@@ -153,6 +163,17 @@ class Program:
             self.process.wait()
 
 
+def needs(one, cores):
+    """What each stage of a round takes at least when so many cores are free, in nanoseconds."""
+    return [max(stage["busiest"], stage["total"] / cores, stage["timer"]) for stage in one["stages"]]
+
+
+def lengths(one, cores):
+    """A round by every clock."""
+    return {**{clock: round(one[clock], 1) for clock in CLOCKS}, "card": one["card"], "frame": round(one["thread"] + one["card"], 1),
+            "chain": round(math.fsum(needs(one, cores)) + one["card"], 1)}
+
+
 def median(values):
     ordered = sorted(values)
     middle = len(ordered) // 2
@@ -204,10 +225,10 @@ def run(options):
         commands |= {"rust_added": options.rust, "blood_added": options.blood or options.rust}
     turns = orders(list(commands), options.seed)
     began = time.monotonic()
-    more = round(options.input * ADDED_SHARE)
+    more, marks = round(options.input * ADDED_SHARE), int(options.clock == "chain")
     with open(options.out, "w", encoding="utf-8") as raw:
         note = {"operation": options.operation, "input": options.input, "clock": options.clock, "at": options.at, "name": options.name, "began": time.strftime("%Y-%m-%d %H:%M"),
-                "processors": os.cpu_count(), "cores": options.cores, "warm": options.warm, "count": options.count, "blood": options.blood is not None}
+                "processors": os.cpu_count(), "cores": options.cores or CORES, "warm": options.warm, "count": options.count, "blood": options.blood is not None}
         raw.write(json.dumps(note) + "\n")
         for start in range(options.starts):
             programs = {}
@@ -218,22 +239,24 @@ def run(options):
                 for program in programs.values():
                     program.hz["thread"] = program.hz["process"] = median(list(rates.values()))
                 probes = {side: programs[side].probe() for side in programs}
-                first = {side: programs[side].turn(options.operation, options.input, options.warm, options.count)[0] for side in programs}
-                length = median([one["thread"] for one in first["rust"]])
-                added = ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000
-                if options.clock == "card":
-                    added = more / options.input * median([one["card"] for one in first["rust"]]) if options.input else 0
+                first = {side: programs[side].turn(options.operation, options.input, options.warm, options.count, 0, marks)[0] for side in programs}
+                added = {}
+                for side in ("rust", "blood"):
+                    length = median([one["thread"] for one in first[side]])
+                    added[side] = ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000
+                    if options.clock == "card":
+                        added[side] = more / options.input * median([one["card"] for one in first[side]]) if options.input else 0
                 raw.write(json.dumps({"start": start, "probes": probes, "rates": rates, "added_ns": added}) + "\n")
                 for pair in range(options.pairs):
                     at = options.input + (pair * (options.warm + options.count) if options.walk else 0)
                     held = {}
                     for side in next(turns):
-                        extra = added if side.endswith("_added") else 0
+                        extra = added[side.removesuffix("_added")] if side.endswith("_added") else 0
                         if extra and options.clock == "card":
                             rounds, memory = programs[side].turn(options.operation, at + more, options.warm, options.count)
                         else:
-                            rounds, memory = programs[side].turn(options.operation, at, options.warm, options.count, extra)
-                        held[side] = {"rounds": [[round(one[clock], 1) for clock in CLOCKS] + [one["card"]] for one in rounds],
+                            rounds, memory = programs[side].turn(options.operation, at, options.warm, options.count, extra, marks)
+                        held[side] = {"rounds": [lengths(one, note["cores"]) for one in rounds],
                                       "answers": [one["answer"] for one in rounds], "memory": memory}
                     raw.write(json.dumps({"start": start, "pair": pair, "sides": held}) + "\n")
             finally:
@@ -253,7 +276,7 @@ def tell(path):
     if not pairs:
         raise Failed(f"{path} holds no pairs")
     sides = list(pairs[0]["sides"])
-    place = (*CLOCKS, "card").index(note["clock"])
+    place = note["clock"]
     groups = [[one for one in pairs if one["start"] == start["start"]] for start in starts]
     groups = [group for group in groups if group]
 
@@ -284,7 +307,7 @@ def tell(path):
     rates = [rate for one in starts for rate in one["rates"].values()]
     if max(rates) > min(rates) * (1 + SAME_RATE):
         faults.append(f"the clocks go at rates from {min(rates) / 1e9:.4f} to {max(rates) / 1e9:.4f} GHz")
-    past = max((one[0] / one[1] for pair in pairs for held in pair["sides"].values() for one in held["rounds"] if one[1] > 50_000), default=0)
+    past = max((one["thread"] / one["wall"] for pair in pairs for held in pair["sides"].values() for one in held["rounds"] if one["wall"] > 50_000), default=0)
     if past > PAST_THE_WALL:
         faults.append(f"a thread ran {past:.3f} times as long as the time that passed")
     for side in sides:
@@ -302,7 +325,7 @@ def tell(path):
     for added, plain in (("rust_added", "rust"), ("blood_added", "blood")):
         if added not in sides:
             continue
-        asked = {one["start"]: one["added_ns"] for one in starts}
+        asked = {one["start"]: one["added_ns"][plain] for one in starts}
         figures = [[(turn(pair, added) - turn(pair, plain)) / asked[pair["start"]] for pair in group] for group in groups]
         point, low, high = interval(figures)
         ns = median(list(asked.values()))
@@ -316,11 +339,10 @@ def tell(path):
         point, low, high = ratios("blood", "rust")
         result.update(ratio=point, low=low, high=high)
         print(f"  RESULT       Blood / Rust {point:.4f}  [{low:.4f}, {high:.4f}]  {1 / point:.2f} times as fast; a tenth is {'met' if high <= GOAL else 'not met'}")
-        for by, name in enumerate(CLOCKS):
-            if by != place and name != "wall":
-                point, low, high = ratios("blood", "rust", by)
-                result[name] = [point, low, high]
-                print(f"               {name:<12} {point:.4f}  [{low:.4f}, {high:.4f}]")
+        for by in ("thread", "process"):
+            if by != place:
+                result[by] = ratios("blood", "rust", by)
+                print("               {:<12} {:.4f}  [{:.4f}, {:.4f}]".format(by, *result[by]))
         held = {side: [pair["sides"][side]["memory"] for pair in pairs] for side in ("rust", "blood")}
         for name in ("private", "committed", "card"):
             ours, theirs = (median([one[name] for one in held[side]]) for side in ("blood", "rust"))
@@ -354,8 +376,8 @@ def chain(options):
             for at in range(options.pairs):
                 rounds, memory = program.turn(options.operation, options.input + at * options.count, options.warm, options.count, 0, 1)
                 for one in rounds:
-                    needs = [max(stage["busiest"], stage["total"] / options.cores, stage["timer"]) for stage in one["stages"]]
-                    found.append((sum(needs), sum(stage["total"] for stage in one["stages"]), needs))
+                    each = needs(one, options.cores)
+                    found.append((sum(each), sum(stage["total"] for stage in one["stages"]), each))
                 idle, whole = machine_ticks()
                 rounds, memory = program.turn(options.operation, options.input + at * options.count, options.warm, options.count)
                 idle2, whole2 = machine_ticks()
@@ -368,24 +390,74 @@ def chain(options):
             program.end()
     for place in range(len(found[0][2])):
         print(f"  stage {place + 1}: {shown(median([one[2][place] for one in found]))}")
-    needs = [one[0] for one in found]
-    print(f"  one after another: median {shown(median(needs))}, 95th {shown(quantile(needs, 0.95))}, of {shown(median([one[1] for one in found]))} work in all threads")
+    long = [one[0] for one in found]
+    print(f"  one after another: median {shown(median(long))}, 95th {shown(quantile(long, 0.95))}, of {shown(median([one[1] for one in found]))} work in all threads")
     if options.wall:
         print(f"  passed: median {shown(median(walls))}, 95th {shown(quantile(walls, 0.95))}, slowest {shown(max(walls))}, first of a turn {shown(median(firsts))}")
         print(f"  others had at most {max(others, default=0):.1%} of the machine, {median(others or [0]):.1%} at the median; memory at most {memory['peak'] / 1048576:.0f} MiB")
-        print(f"  passed / one after another: {median(walls) / median(needs):.3f}")
+        print(f"  passed / one after another: {median(walls) / median(long):.3f}")
     return 0
 
 
+def held_by_interval(times, ratio):
+    """In how many of `times` made-up runs with this true ratio the interval holds it, with starts and pairs that scatter as ours do:
+    1.5 percent from start to start, 3 from pair to pair, and one turn in twenty disturbed, on either side."""
+    rng, held = random.Random(7), 0
+    for _ in range(times):
+        groups = []
+        for _ in range(20):
+            shift = rng.gauss(0, 0.015)
+            groups.append([math.log(ratio) + shift + rng.gauss(0, 0.03) + (rng.choice((-1, 1)) * rng.expovariate(4) if rng.random() < 0.05 else 0) for _ in range(24)])
+        _, low, high = interval(groups)
+        held += low <= math.log(ratio) <= high
+    return held / times
+
+
+def made_up(ratio, control=1.0, added=1.0, rates=1.0, past=0.5, answer="a"):
+    """What `tell` ends with for a run made up of these: Blood against Rust, the control, how much of the added work is read back,
+    how far one clock's rate is off, thread against passed time, and Blood's answer."""
+    rng = random.Random(3)
+    sides = {"rust": 1.0, "blood": ratio, "control": control, "rust_added": 1.1, "blood_added": ratio * (1 + 0.1 * added)}
+    lines = [{"operation": 0, "input": 0, "clock": "thread", "at": 0, "name": "made up", "began": "", "count": 4, "blood": True}]
+    for start in range(20):
+        lines.append({"start": start, "probes": {}, "rates": {side: 4.7e9 * (rates if side == "blood" else 1) for side in sides}, "added_ns": {"rust": 1e5, "blood": ratio * 1e5}})
+        for pair in range(12):
+            held = {}
+            for side, length in sides.items():
+                rounds = [dict.fromkeys(("thread", "process", "frame", "chain"), 1e6 * length * rng.gauss(1, 0.01)) for _ in range(4)]
+                held[side] = {"rounds": [{**one, "wall": one["thread"] / past, "card": 0.0} for one in rounds], "answers": [answer if side.startswith("blood") else "a"] * 4,
+                              "memory": dict.fromkeys(("committed", "private", "whole", "peak"), 1 << 20) | {"card": 0, "card_shared": 0}}
+            lines.append({"start": start, "pair": pair, "sides": held})
+    with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as said:
+        path = Path(folder) / "made.jsonl"
+        path.write_text("\n".join(map(json.dumps, lines)), encoding="utf-8")
+        code = tell(path)
+    return code, json.loads(said.getvalue().rsplit("json ", 1)[1])
+
+
 def prove(options):
-    """Every clock and count of the harness against work whose size is known."""
-    program, faults = Program(options.program, 4), []
+    """Every clock and count of the harness against work whose size is known. The bounds leave room for what the programs do
+    of their own: Rust's helper threads turn in circles for a while before they sleep, and heaps take memory ahead."""
+    faults = []
 
     def check(what, found, wanted, within):
         good = abs(found - wanted) <= within
         print(f"  {'ok  ' if good else 'FAIL'} {what}: {found:.3f}, expected {wanted:.3f} +- {within:.3f}")
         if not good:
             faults.append(what)
+
+    check("made-up runs whose interval holds the true ratio", held_by_interval(1000, 0.1), 0.95, 0.03)
+    check("standard errors to each side with 20 starts", student(20), 2.093, 0.002)
+    check("the 95th of a hundred", quantile(range(1, 101), 0.95), 95, 0)
+    first = list(itertools.islice(orders(["a", "b", "c", "d", "e"], 1), 240))
+    check("how often a side comes first in 240 orders, at least and at most", max(abs(sum(one[place] == side for one in first) - 48) for side in "abcde" for place in range(5)), 0, 0)
+    code, told = made_up(0.08)
+    check("a made-up run of 0.08: the ratio", told["ratio"], 0.08, 0.001)
+    check("a made-up run of 0.08: how it ends", code, 0, 0)
+    for what, fault in (("a control of 1.05", {"control": 1.05}), ("half of the added work", {"added": 0.5}), ("other answers", {"answer": "b"}),
+                        ("a clock that is a hundredth off", {"rates": 1.01}), ("a thread that ran longer than the time", {"past": 1.1})):
+        check(f"a made-up run with {what}: how it ends", made_up(0.08, **fault)[0], 3, 0)
+    program = Program(options.program, 4)
 
     def least(rounds, clock="thread"):
         return min(one[clock] for one in rounds)
@@ -408,14 +480,14 @@ def prove(options):
         check("the dearest round when one warms up, units", max(each["thread"] for each in warm) / unit, 1.0, 1.0)
         side, _ = program.turn(8, 3, 1, 60, 0, 1)
         check("stages between the marks", len(side[0]["stages"]), 3, 0)
-        check("all threads, units", min(sum(stage["total"] for stage in each["stages"]) for each in side) / unit, 5.0, 0.25)
-        needs = min(sum(max(stage["busiest"], stage["total"] / 4, stage["timer"]) for stage in each["stages"]) for each in side)
-        check("one unit, two side by side, 3 ms of a timer: ms", needs / 1e6, 3 * unit / 1e6 + 3, 0.2 * unit / 1e6)
+        check("all threads, units", min(sum(stage["total"] for stage in each["stages"]) for each in side) / unit, 5.0, 0.5)
+        check("one unit, two side by side, 3 ms of a timer: ms", min(sum(needs(each, CORES)) for each in side) / 1e6, 3 * unit / 1e6 + 3, 0.2 * unit / 1e6)
         plain, _ = program.turn(8, 3, 1, 60)
-        check("all threads without marks, units", least(plain, "process") / unit, 5.0, 0.25)
+        check("the own thread beside a helper and a timer, units", least(plain) / unit, 3.0, 2.1)
+        check("all threads without marks, units", least(plain, "process") / unit, 5.0, 0.5)
         _, after = program.turn(8, 5, 0, 1)
         check("64 MiB kept: private, MiB", (after["private"] - before["private"]) / 1048576, 64, 3)
-        check("64 MiB kept: committed, MiB", (after["committed"] - before["committed"]) / 1048576, 64, 3)
+        check("64 MiB kept: committed, MiB", (after["committed"] - before["committed"]) / 1048576, 64, 5)
         if options.card:
             ratios = []
             for at in range(30):
@@ -423,6 +495,8 @@ def prove(options):
                 held = pair[600][1]
                 ratios.append(math.fsum(one["card"] for one in pair[600][0]) / math.fsum(one["card"] for one in pair[300][0]))
             check("600 layers / 300 by the card's clock", middle(ratios), 2.0, 0.1)
+            long, _ = program.turn(4, 2000, 3, 20)
+            check("the card's time / the time that passed, at best", max(one["card"] / one["wall"] for one in long), 0.9, 0.12)
             _, kept = program.turn(9, 256, 0, 1)
             check("256 MiB kept on the card, MiB", (kept["card"] - held["card"]) / 1048576, 256, 8)
     finally:
@@ -476,7 +550,7 @@ def main():
     one = kinds.add_parser("run")
     one.add_argument("--rust", required=True)
     one.add_argument("--blood")
-    one.add_argument("--clock", choices=(*CLOCKS, "card"), default="thread")
+    one.add_argument("--clock", choices=JUDGED, default="thread")
     one.add_argument("--name", default="")
     one.add_argument("--out", required=True)
     one.add_argument("--walk", action="store_true", help="each pair goes on with the next inputs")
