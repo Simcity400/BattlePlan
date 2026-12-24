@@ -49,7 +49,7 @@ fn small_game(all: str, folder: str, ordered: (content.map.province_graph.Provin
     let first = try scripts(layers, defines, names, mut out)
     if first is .Err(failure) { failed(mut out, "scripts", failure) }
     let climate = try content.weather.temperature.read_with(layers, ordered.0, ordered.1)
-    match climate { .Ok(all) => told_climate(all, mut out), .Err(failure) => failed(mut out, "temperature", failure) }
+    match climate { .Ok(own) => told_climate(own, mut out), .Err(failure) => failed(mut out, "temperature", failure) }
     beside(layers, defines, names, mut out)
     let second = try sounds(layers, mut out)
     if second is .Err(failure) { failed(mut out, "sounds", failure) }
