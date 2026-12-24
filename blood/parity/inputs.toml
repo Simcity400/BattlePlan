@@ -5,7 +5,7 @@
 app = "19f46a0997"       # battleplan, battleplan-cli, battleplan-recorder and viewer, as they are at this commit
 exporter = "f9dbc16b06"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
 pictures = "f9dbc16b06"  # the commit of blood-reference that built the app whose map stands still between commands, for blood/e2e
-hourly = "9a68689467"    # the commit of blood/Z10-reference: the exporter with --every-hour, for months whose figures the app gets wrong (Z10.toml)
+hourly = "f2120734b1"    # the commit of blood/Z10-reference: the exporter with --every-hour, for months whose figures the app gets wrong (Z10.toml)
 
 # A new exporter makes every kept answer stale, unless its command stands here with the commit since which it answers the
 # same, byte for byte. Whoever names a new exporter makes some answers of each command again and compares them first.

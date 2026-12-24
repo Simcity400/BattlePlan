@@ -58,6 +58,10 @@ test "a parent hands over only an hour that it has, and the one before the load 
     assert !can_hand_over(directory(0, 100, 200), seam_of(directory(0, 100, 200), directory(1, 100, 200), load), load)
 }
 
+test "a run follows when it reads the parent's last hour again or the next one" {
+    assert follows(100, 100) && follows(100, 101) && !follows(100, 102)
+}
+
 test "an answer holds only while the line asks the same run" {
     let held = line([(0, 0, 99), (1, 100, 150)])
     assert answered_by(held, 0) == (record.hour.Held { from: 0, until: 100 }) && answered_by(held, 1) == (record.hour.Held { from: 100, until: 151 })

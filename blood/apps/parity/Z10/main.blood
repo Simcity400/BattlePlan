@@ -153,11 +153,18 @@ priv fn write(asked: Asked, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fail
     std.sys.Fs.write("${asked.out}/$name", bytes) catch { _ => fail Failed { message: "$name cannot be written" } }
 }
 
+/// Every so many rows one is asked for its names alone.
+const ONE_ROW_IN: u64 = 16
+
 /// The replies to jobs of one line and dataset in the order of their hours, each going on from the one before.
+///
+/// One name that depends on the state of the world makes all names that were asked with it last an hour. So some rows are asked
+/// alone too, like a page that shows few, and what they say that lasts is what stands in the reply.
 priv fn stepped(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, jobs: [Job]) -> Vec<Vec<u8>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let replies: Vec<Vec<u8>> = []
     let given: Vec<facts.kit.Answer> = []
     let names = facts.kit.Names.of(0, 0)
+    let alone: Vec<facts.kit.Names> = []
     let keys = facts.kit.Keys { spelled: [], held: record.hour.Held.EVER }
     let named: u64 = 0
     for job in jobs {
@@ -167,6 +174,16 @@ priv fn stepped(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, jo
         if named != given[0].version || !names.held.holds(job.hour) {
             let rows: Vec<u32> = [row.to_u32() for row in 0..given[0].keys.len()]
             names = campaign.names(job.line, dataset, given[0], rows)
+        }
+        if named != given[0].version { alone.clear() }
+        for place in 0..(given[0].keys.len() + ONE_ROW_IN - 1) / ONE_ROW_IN {
+            if place < alone.len() && alone[place].held.holds(job.hour) { continue }
+            let one = campaign.names(job.line, dataset, given[0], [(place * ONE_ROW_IN).to_u32()])
+            if place < alone.len() { alone[place] = move one } else { alone.push(move one) }
+        }
+        for place in 0..alone.len() {
+            for text in 0..names.texts.len() { names.texts[text][place * ONE_ROW_IN] = alone[place].texts[text][0].clone() }
+            for art in 0..names.arts.len() { names.arts[art][place * ONE_ROW_IN] = alone[place].arts[art][0].clone() }
         }
         if named != given[0].version || !keys.held.holds(job.hour) { keys = campaign.keys(job.line, dataset, given[0]) }
         named = given[0].version

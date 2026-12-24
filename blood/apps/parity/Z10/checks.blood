@@ -46,16 +46,18 @@ priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.a
     let names = campaign.names(line, dataset, given[0], rows)
     let keys = campaign.keys(line, dataset, given[0])
     // Names are asked for the same rows, as a page does while the answer stays.
-    for other in [names.held.from, names.held.until.saturating_sub(1)] {
-        if other == hour || !given[0].held.holds(other) { continue }
+    let named = names.held.and(given[0].held)
+    for other in [named.from, named.until.saturating_sub(1)] {
+        if other == hour { continue }
         let later = given[0].clone()
         later.at.hour = other
         ends += 1
         let there = campaign.names(line, dataset, later, rows)
         if there.texts != names.texts || there.arts != names.arts { wrong += 1 }
     }
-    for other in [keys.held.from, keys.held.until.saturating_sub(1)] {
-        if other == hour || !given[0].held.holds(other) { continue }
+    let spelled = keys.held.and(given[0].held)
+    for other in [spelled.from, spelled.until.saturating_sub(1)] {
+        if other == hour { continue }
         let later = given[0].clone()
         later.at.hour = other
         ends += 1
