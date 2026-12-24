@@ -59,6 +59,31 @@ test "a battle counts what fights in its provinces, by the kinds that have a sou
     assert battles.rows == [Battle { key: 77, center: [500.0, 300.0], radius: 9.0, divisions: 4 }]
     assert battles.counts == [3, 1, 2] && battles.unknown == 0 && battles.refusals.is_empty()
 }
+test "another hour uses the room of the last one" {
+    let cues = made_cues()
+    let (fronts, battles, chances) = (Fronts.new(cues), Battles.new(), Chances.new())
+    cues.songs = [SongCue { name: "march", enabled: true, chance: [] }]
+    let before: u64 = 0
+    for hour in 0..4u64 {
+        if hour == 3 { before = std.perf.heap_allocs() }
+        fronts.begin(cues)
+        battles.begin()
+        fronts.add(5, 2, [1], { _, mut kinds =>
+            kinds[0] += 3
+            true
+        })
+        fronts.add(6, 1, [2], { _, _ => true })
+        fronts.add(5, 1, [3], { _, mut kinds =>
+            kinds[2] += 1
+            true
+        })
+        battles.add(fronts, 77, [500.0, 300.0], 9.0, [5, 6, 7])
+        battles.finish()
+        cues.chances_into(mut chances, { _, _ => .Ok(50000) })
+    }
+    assert std.perf.heap_allocs() == before
+    assert battles.rows == [Battle { key: 77, center: [500.0, 300.0], radius: 9.0, divisions: 4 }] && battles.counts == [3, 0, 1] && chances.weights == [.Some(0.5)]
+}
 test "a division that cannot be told makes the battle's layers doubtful, and the battle still sounds" {
     for lacks in ["division", "template", "unreadable", "name"] {
         let .Some(battles) = read_battles(made_frame(lacks)?, made_cues())? else { assert false; return }
