@@ -1,0 +1,7 @@
+namespace agent.request
+
+test "an argument that is no text is refused before anything else" {
+    let refused = not_unicode("\"a\u{fffd}\"")
+    assert refused.command.is_none() && refused.failure.code == "args.invalid"
+    assert refused.failure.message == "Every argument must be Unicode text, and \"a\u{fffd}\" is not."
+}
