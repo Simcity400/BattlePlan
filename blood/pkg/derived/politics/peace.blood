@@ -164,20 +164,23 @@ priv fn Peace.compare(mut writer: Peace, current: Snapshot, moved: Option<[u32]>
 
 /// Notes the hour in which a country is first seen with a state.
 priv fn Peace.note_existing(mut writer: Peace, hour: i32, moves: WorldMoves, whole: bool) {
+    let is_every = moves.renamed || whole
+    if !is_every && moves.countries.is_empty() { return }
     let (.Some(exists_part), .Some(countries_part)) = (writer.world.now.exists, writer.world.now.countries) else { return }
-    let exists = writer.world.exists.at(exists_part)
-    let tags = writer.world.countries.at(countries_part).tags
-    let every = if moves.renamed || whole { exists.keys_cloned() } else { [] }
-    for number in if every.is_empty() { moves.countries.view_of() } else { every.view_of() } {
-        if exists.get_cloned(number) == .Some(true) && tags.get_cloned(number) is .Some(tag) && !writer.first_existing.contains(tag) { writer.first_existing.insert(tag, hour) }
+    let every = if is_every { writer.world.exists.at(exists_part).keys_cloned() } else { [] }
+    for number in if is_every { every.view_of() } else { moves.countries.view_of() } {
+        if writer.world.exists.at(exists_part).get_cloned(number) != .Some(true) { continue }
+        let .Some(tag) = writer.world.countries.at(countries_part).tags.get_cloned(number) else { continue }
+        if !writer.first_existing.contains(tag) { writer.first_existing.insert(tag, hour) }
     }
 }
 
 priv fn Peace.sweep(mut writer: Peace) {
-    let snapshots: Vec<Snapshot> = []
-    if writer.previous is .Some(previous) { snapshots.push(previous) }
-    for one in writer.conferences { if one.before is .Some(before) { snapshots.push(before) } }
-    writer.world.sweep(snapshots)
+    if !writer.world.has_old_parts() { return }
+    let named: Vec<WorldParts> = []
+    if writer.previous is .Some(previous) { named.push(previous.rest) }
+    for one in writer.conferences { if one.before is .Some(before) { named.push(before.rest) } }
+    writer.world.sweep(move named)
 }
 
 impl derived.kit.Writer for Peace {

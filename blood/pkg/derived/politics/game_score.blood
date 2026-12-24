@@ -11,9 +11,16 @@ priv const WING_READS: u64 = derived.kit.columns(.AirWingGameScoreStats, "planes
 priv const MULTIPLIER_NAMES: [str; 6] = ["army_raw", "navy_raw", "air_raw", "industry_raw", "land_raw", "total_raw"]
 priv const FACTORY_NAMES: [str; 7] = ["naval_total_raw", "civilian_total_raw", "military_total_raw", "civilian_to_others", "civilian_to_overlord", "military_to_others", "military_to_overlord"]
 
+priv fn factory_places() -> [u64; 7] {
+    let places: [u64; 7] = [0; 7]
+    for at in 0u64..7 { places[at] = derived.kit.column(.CountryFactories, FACTORY_NAMES[at]) }
+    places
+}
+priv const FACTORY_PLACES: [u64; 7] = factory_places()
+
 priv fn factory_reads() -> u64 {
     let columns: u64 = 0
-    for name in FACTORY_NAMES { columns |= 1u64 << derived.kit.column(.CountryFactories, name) }
+    for column in FACTORY_PLACES { columns |= 1u64 << column }
     columns
 }
 priv const FACTORY_READS: u64 = factory_reads()
@@ -145,9 +152,17 @@ priv fn GameScore.industry(writer: GameScore, hour: derived.kit.Hour, key: uint.
     if !writer.whole[2] { return .Err(record.tables.derived.CountryGameScoreRow.FACTORIES_INCOMPLETE) }
     let rows = hour.table(.CountryFactories)
     let slot = rows.find(key)
-    let factories: Vec<i64> = []
-    if slot != derived.kit.NONE { for name in FACTORY_NAMES { if derived.kit.number(rows, slot, derived.kit.column(.CountryFactories, name)) is .Some(value) { factories.push(value) } } }
-    if factories.len() != FACTORY_NAMES.len() { return .Err(record.tables.derived.CountryGameScoreRow.NO_FACTORIES_ROW) }
+    let factories: [i64; 7] = [0; 7]
+    let known: u64 = 0
+    if slot != derived.kit.NONE {
+        for at in 0u64..7 {
+            if derived.kit.number(rows, slot, FACTORY_PLACES[at]) is .Some(value) {
+                factories[at] = value
+                known += 1
+            }
+        }
+    }
+    if known != 7 { return .Err(record.tables.derived.CountryGameScoreRow.NO_FACTORIES_ROW) }
     if writer.multipliers[SCORE_INDUSTRY] is .Some(multiplier) { .Ok(count_score(industry_count(factories), multiplier)) } else { .Err(record.tables.derived.CountryGameScoreRow.MULTIPLIER) }
 }
 
@@ -171,7 +186,7 @@ priv fn GameScore.row_of(mut writer: GameScore, hour: derived.kit.Hour, country:
     reach.registrations.dedup()
     reach.wings.sort_unstable()
     reach.wings.dedup()
-    let is_known = if writer.reach.get_view(country) is .Some(held) { held.to_owned() == reach } else { reach.is_empty() }
+    let is_known = if writer.reach.get_view(country) is .Some(held) { held.registrations == reach.registrations && held.wings == reach.wings } else { reach.is_empty() }
     if !is_known {
         writer.unindex(country)
         writer.index(country, move reach)
@@ -208,24 +223,26 @@ impl derived.kit.Writer for GameScore {
         let whole: [bool; 5] = [false; 5]
         for at in 0u64..5 { whole[at] = hour.is_complete(OPTIONAL[at]) }
         let countries = hour.table(.Countries)
-        let due: std.BTreeSet<uint.U128> = std.BTreeSet.new()
+        let due: Vec<u32> = []
         if hour.fresh || writer.rebuild || whole != writer.whole || hour.wrote(.CountryLinks, 1) || hour.wrote(.GameScoreMultipliers, derived.kit.EVERY_COLUMN) {
             writer.rebuild = false
             writer.read_whole(hour, whole)
             for key in derived.kit.keys_of(out.table(.CountryGameScores)) { if countries.find(key) == derived.kit.NONE { out.delete(.CountryGameScores, key) } }
-            for key in derived.kit.keys_of(countries) { let _ = due.insert(key) }
+            for slot in derived.kit.slots_of(countries) { due.push(countries.key(slot).low_u64().to_u32()) }
         } else {
             for gone in hour.changes(.Countries).deleted {
                 writer.unindex(gone.key.low_u64().to_u32())
                 out.delete(.CountryGameScores, gone.key)
             }
-            for key in hour.edited_keys(.Countries, 0) { let _ = due.insert(key) }
-            for key in hour.edited_keys(.CountryGameScoreInputs, SCORE_INPUTS) { let _ = due.insert(key) }
-            for key in hour.edited_keys(.CountryFactories, FACTORY_READS) { let _ = due.insert(key) }
-            for key in hour.edited_keys(.AirBaseRegistrations, 1u64 << BASE_WINGS) { add_countries(mut due, writer.by_registration.lookup(key)) }
-            for key in hour.edited_keys(.AirWingGameScoreStats, WING_READS) { add_countries(mut due, writer.by_wing.lookup(key.low_u64())) }
+            hour.each_edit(.Countries, 0) { key => due.push(key.low_u64().to_u32()) }
+            hour.each_edit(.CountryGameScoreInputs, SCORE_INPUTS) { key => due.push(key.low_u64().to_u32()) }
+            hour.each_edit(.CountryFactories, FACTORY_READS) { key => due.push(key.low_u64().to_u32()) }
+            hour.each_edit(.AirBaseRegistrations, 1u64 << BASE_WINGS) { key => if writer.by_registration.get_view(key) is .Some(users) { for country in users.view_of() { due.push(country) } } }
+            hour.each_edit(.AirWingGameScoreStats, WING_READS) { key => if writer.by_wing.get_view(key.low_u64()) is .Some(users) { for country in users.view_of() { due.push(country) } } }
         }
-        for key in due.to_vec_cloned() { if countries.find(key) != derived.kit.NONE { out.put(.CountryGameScores, writer.row_of(hour, key.low_u64().to_u32())?) } }
+        due.sort_unstable()
+        due.dedup()
+        for country in due { if countries.find(uint.U128.from_u64(country.to_u64())) != derived.kit.NONE { out.put(.CountryGameScores, writer.row_of(hour, country)?) } }
     }
     fn save(_writer: GameScore, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: GameScore, bytes: [u8]) fails { record.Invalid } {
@@ -234,5 +251,3 @@ impl derived.kit.Writer for GameScore {
     }
     fn prime(mut _writer: GameScore, _hour: derived.kit.Hour) {}
 }
-
-priv fn add_countries(mut due: std.BTreeSet<uint.U128>, countries: Option<Vec<u32>>) { if countries is .Some(list) { for country in list { let _ = due.insert(uint.U128.from_u64(country.to_u64())) } } }

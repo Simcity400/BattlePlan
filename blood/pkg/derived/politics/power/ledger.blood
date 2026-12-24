@@ -21,6 +21,10 @@ struct ItemKind { kind: u8, cause: record.tables.base.PowerCause, charged: bool 
 /// The rows of today's changes of a holder.
 struct OpenParts { day: i32, keys: Vec<uint.U128> }
 
+/// A slot that some country holds, and all numbers that lead to it, rising. `watched` is the row of PoliticsCaptureCoverage for
+/// the highest number that has one, or `NONE`. `row` is where its row of PowerSpendCoverage stood last.
+struct LiveHolder { slot: u32, countries: Vec<u32>, watched: u64, row: u64 }
+
 pub struct PowerLedger {
     /// What the tables hold has to be read again.
     is_loaded: bool
@@ -30,10 +34,8 @@ pub struct PowerLedger {
     run_first: Option<i32>
     /// The slot that each number of a country leads to.
     links: Map<u32, u32>
-    /// Of each slot all numbers that lead to it, rising.
-    aliases: Map<u32, Vec<u32>>
-    /// The slots of the countries that there are.
-    live: std.BTreeSet<u32>
+    /// The slots of the countries that there are, rising.
+    live: Vec<LiveHolder>
     /// The number of each item, by `Item.key`.
     items: Map<Vec<u8>, u32>
     /// By `holder_item`.
@@ -57,7 +59,7 @@ pub struct PowerLedger {
 
 pub fn PowerLedger.new() -> PowerLedger {
     PowerLedger {
-        is_loaded: false, recovers: false, last: .None, run_first: .None, links: Map.new(), aliases: Map.new(), live: std.BTreeSet.new(), items: Map.new(), kinds: Map.new(), next: Map.new(), change_parts: Map.new()
+        is_loaded: false, recovers: false, last: .None, run_first: .None, links: Map.new(), live: [], items: Map.new(), kinds: Map.new(), next: Map.new(), change_parts: Map.new()
         batches: Batches.new(), settled: std.BTreeMap.new(), item_days: std.BTreeMap.new(), holds: std.BTreeMap.new(), mismatched: std.BTreeSet.new(), seen: std.BTreeMap.new(), is_idle: false
     }
 }
@@ -139,19 +141,27 @@ priv fn PowerLedger.see(mut ledger: PowerLedger, row: record.tables.domains.poli
     true
 }
 
-priv fn aliases_of(links: Map<u32, u32>) -> Map<u32, Vec<u32>> {
-    let aliases: Map<u32, Vec<u32>> = Map.new()
-    links.for_each { country, slot => aliases.push_entry(slot, country) }
-    aliases.for_each_mut { _, mut countries => countries.sort_unstable() }
-    aliases
+/// Where a slot stands among those that some country holds, or `NONE`.
+fn PowerLedger.live_place(ledger: PowerLedger, slot: u32) -> u64 {
+    let at = ledger.live.view_of().partition_point({ one => one.slot < slot })
+    if at < ledger.live.len() && ledger.live[at].slot == slot { at } else { derived.kit.NONE }
 }
 
 /// Reads which country holds which slot, and gives the countries that lead elsewhere now, rising.
 priv fn PowerLedger.read_identities(mut ledger: PowerLedger, hour: derived.kit.Hour) -> Vec<u32> {
     let before = std.mem.replace(mut ledger.links, slots_by_country(hour, .CountryLinks))
-    ledger.aliases = aliases_of(ledger.links)
-    ledger.live.clear()
-    for slot in slots_by_country(hour, .Countries).values_view() { let _ = ledger.live.insert(slot) }
+    let slots = slots_by_country(hour, .Countries).values()
+    slots.sort_unstable()
+    slots.dedup()
+    ledger.live = [LiveHolder { slot, countries: [], watched: derived.kit.NONE, row: 0 } for slot in slots]
+    let linked: Vec<(u32, u32)> = Vec.with_capacity(ledger.links.len())
+    ledger.links.for_each { country, slot => linked.push((slot, country)) }
+    linked.sort_unstable()
+    let at: u64 = 0
+    for (slot, country) in linked {
+        while at < ledger.live.len() && ledger.live[at].slot < slot { at += 1 }
+        if at < ledger.live.len() && ledger.live[at].slot == slot { ledger.live[at].countries.push(country) }
+    }
     let moved: std.BTreeSet<u32> = std.BTreeSet.new()
     before.for_each { country, slot => if ledger.slot(country) != slot { let _ = moved.insert(country) } }
     ledger.links.for_each { country, slot => if (before.lookup(country) ?? NOBODY) != slot { let _ = moved.insert(country) } }
@@ -165,21 +175,22 @@ priv fn PowerLedger.read_tables(mut ledger: PowerLedger, hour: derived.kit.Hour,
     ledger.next.clear()
     ledger.change_parts.clear()
     ledger.holds.clear()
+    let reader = derived.kit.RowReader.new()
     let items = out.table(.PowerItems)
     for slot in derived.kit.slots_of(items) {
-        let row = hour.row<record.tables.derived.PowerItemRow>(items, slot, derived.kit.EVERY_COLUMN)?
+        let row = reader.row<record.tables.derived.PowerItemRow>(hour, items, slot, derived.kit.EVERY_COLUMN)?
         let _ = ledger.items.put(Item.of_row(row).key(row.holder), row.ordinal)
         let _ = ledger.kinds.put(holder_item(row.holder, row.ordinal), ItemKind { kind: row.kind, cause: row.cause, charged: row.charged })
         let _ = ledger.next.put(row.holder, std.num.max(ledger.next.lookup(row.holder) ?? 0, row.ordinal.saturating_add(1)))
     }
     let parts = out.table(.PowerDayParts)
     for slot in derived.kit.slots_of(parts) {
-        let row = hour.row<record.tables.derived.PowerDayPartRow>(parts, slot, derived.kit.EVERY_COLUMN)?
+        let row = reader.row<record.tables.derived.PowerDayPartRow>(hour, parts, slot, derived.kit.EVERY_COLUMN)?
         if row.cost_ordinal.is_none() { ledger.open_part(parts.key(slot), row.holder, row.day) }
     }
     let holds = out.table(.PowerHolds)
     for slot in derived.kit.slots_of(holds) {
-        let row = hour.row<record.tables.derived.PowerHoldRow>(holds, slot, derived.kit.EVERY_COLUMN)?
+        let row = reader.row<record.tables.derived.PowerHoldRow>(hour, holds, slot, derived.kit.EVERY_COLUMN)?
         let own = ledger.holds.remove(row.holder) ?? std.BTreeMap.new()
         let holder = row.holder
         own.insert(row.hold, move row)
@@ -259,6 +270,7 @@ fn PowerLedger.settle(mut ledger: PowerLedger, mut pending: Pending, part: recor
 /// Closes the days that are over.
 priv fn PowerLedger.roll(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, mut out: derived.kit.Rows) fails { record.Invalid } {
     let today = midnight(hour.hour)
+    if !ledger.has_open_days(today) { return }
     for holder in ledger.change_parts.keys() {
         let open = ledger.change_parts.take_or(holder, OpenParts { day: today, keys: [] })
         if open.day == today {
@@ -469,6 +481,7 @@ impl derived.kit.Writer for PowerLedger {
         let has_moved = whole || derived.kit.countries_moved(hour)
         let moved: Vec<u32> = if has_moved { writer.read_identities(hour) } else { [] }
         if whole { writer.read_tables(hour, out)? }
+        writer.find_witnesses(hour, has_moved)
         let pending = Pending.new()
         if writer.recovers {
             if hour.is_complete(.CountryPowerDailyCosts) {
@@ -479,7 +492,7 @@ impl derived.kit.Writer for PowerLedger {
         writer.roll(hour, mut pending, mut out)?
         writer.count_changes(hour, mut pending, out)?
         writer.count_days(hour, mut pending, moved)?
-        let is_watched = writer.tell_coverage(hour, pending, is_next, has_moved, mut out)?
+        let is_watched = writer.tell_coverage(hour, pending, is_next, has_moved, mut out)
         writer.follow_holds(hour, pending, is_next, mut out)?
         for item in pending.items { out.put(.PowerItems, item) }
         pending.change_parts.for_each { _, part => out.put(.PowerDayParts, part) }
@@ -495,7 +508,6 @@ impl derived.kit.Writer for PowerLedger {
     fn save(writer: PowerLedger, mut out: std.bytes.Bytes) { save_ledger(writer, mut out) }
     fn load(mut writer: PowerLedger, bytes: [u8]) fails { record.Invalid } {
         writer = load_ledger(bytes)?
-        writer.aliases = aliases_of(writer.links)
         writer.is_loaded = true
     }
     fn prime(mut _writer: PowerLedger, _hour: derived.kit.Hour) {}

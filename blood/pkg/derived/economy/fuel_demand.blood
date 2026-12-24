@@ -37,7 +37,12 @@ priv fn FuelDemand.demand_of(writer: FuelDemand, hour: derived.kit.Hour, move fu
         let rows = hour.table(.FuelDemandParts)
         let sorted = keys.view_of().to_vec()
         sorted.sort_unstable()
-        for key in sorted { if hour.row_of<record.tables.domains.economy.FuelDemandPartRow>(rows, key, DEMAND_PART)? is .Some(part) { parts.push(part) } }
+        let reader = derived.kit.RowReader.new()
+        parts.reserve(sorted.len())
+        for key in sorted {
+            let slot = rows.find(key)
+            if slot != derived.kit.NONE { parts.push(reader.row(hour, rows, slot, DEMAND_PART)?) }
+        }
     }
     let whole: Vec<record.tables.domains.economy.CountryFuelRow> = [fuel]
     record.tables.domains.economy.assemble_demand_parts(mut whole, parts, if is_known { .None } else { .Some("FuelDemandParts was not complete") })

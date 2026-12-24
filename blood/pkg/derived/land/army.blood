@@ -73,12 +73,14 @@ pub struct Army {
     groups: Map<uint.U128, Strength>
     /// The battalions of each kind, by the keys of the rows of ArmyMix.
     mix: Map<uint.U128, i64>
+    /// The sides whose battalions ArmyMix has.
+    told: Set<u64>
     /// Divisions of a country that nobody knows, for each way to count.
     unresolved: [i64; 2]
 }
 
 pub fn Army.new() -> Army {
-    Army { rebuild: false, links: Map.new(), countries: Set.new(), divisions: Map.new(), manpower: .None, templates: .None, orders: Map.new(), army_groups: .None, sides: Map.new(), groups: Map.new(), mix: Map.new(), unresolved: [0; 2] }
+    Army { rebuild: false, links: Map.new(), countries: Set.new(), divisions: Map.new(), manpower: .None, templates: .None, orders: Map.new(), army_groups: .None, sides: Map.new(), groups: Map.new(), mix: Map.new(), told: Set.new(), unresolved: [0; 2] }
 }
 
 priv const ARMY_DIVISION: u64 = derived.kit.columns(.Divisions, "roster_owner expeditionary_owner template hit_points orders_group")
@@ -106,9 +108,10 @@ priv fn is_finite(number: i64) -> bool { number.to_u64().wrapping_add(0x7fff_fff
 priv fn read_division(rows: record.columnar.table.Table, slot: u64) -> FieldDivision fails { record.Invalid } {
     let host = LISTED_BY.of(rows, slot)?.to_u32()
     let lender = LENT_BY.of(rows, slot)?.to_u32()
+    let template = TEMPLATE.of(rows, slot)?.to_u64()
     let points = HIT_POINTS.of(rows, slot)?
     FieldDivision {
-        raw: [if lender.to_i32() > 0 { lender } else { host }, host], template: TEMPLATE.of(rows, slot)?.to_u64()
+        raw: [if lender.to_i32() > 0 { lender } else { host }, host], template
         hit_points: if is_finite(points) && points >= 0 { .Some(points) } else { .None }, orders: ORDERS.of(rows, slot)?.to_u64()
     }
 }
@@ -180,11 +183,7 @@ priv fn Army.count(mut writer: Army, id: u64, division: FieldDivision, sign: i64
                 if after == 0 { let _ = writer.mix.remove(row) } else { let _ = writer.mix.put(row, after) }
                 edits.mix.push(row)
             }
-        } else {
-            sum.unknown += sign
-            // Only a side of which every template can be read tells its battalions.
-            if sum.unknown == (if sign > 0 { 1i64 } else { 0 }) { for row in writer.mix.keys_view() { if side_of_mix(row) == key { edits.mix.push(row) } } }
-        }
+        } else { sum.unknown += sign }
         if sum.strength.divisions == 0 && sum.unknown == 0 && sum.kinds == 0 { let _ = writer.sides.remove(key) } else { let _ = writer.sides.put(key, sum) }
     }
 }
@@ -393,6 +392,25 @@ priv fn Army.mix_cells(writer: Army, row: uint.U128) -> Option<Vec<record.column
     if writer.mix.lookup(row) is .Some(count) { .Some([.Number(count)]) } else { .None }
 }
 
+/// Adds the rows of the sides whose battalions can be told now and couldn't, or the other way round. Only a side of which a
+/// division with battalions came or went is looked at, as in the Rust app: when one with an unreadable template joins, the
+/// rows stay as they were told last. `all` looks at every side.
+priv fn Army.settle_mix(mut writer: Army, all: bool, mut edits: ArmyEdits) {
+    let sides = std.mem.replace(mut edits.mix_sides, [])
+    if all {
+        sides = writer.sides.keys()
+        for side in writer.told.items_view() { sides.push(side) }
+    }
+    let turned: Set<u64> = Set.new()
+    for side in sides {
+        let is_told = writer.tells_mix(side)
+        if is_told == writer.told.contains(side) { continue }
+        if is_told { let _ = writer.told.insert(side) } else { let _ = writer.told.remove(side) }
+        let _ = turned.insert(side)
+    }
+    if !turned.is_empty() { for row in writer.mix.keys_view() { if turned.contains(side_of_mix(row)) { edits.mix.push(row) } } }
+}
+
 /// Counts the tables as changed that have rows of the changed countries, also when no such row is another one.
 priv fn Army.name_tables(writer: Army, edits: ArmyEdits, mut out: derived.kit.Rows) {
     for key in edits.slots {
@@ -436,12 +454,17 @@ impl derived.kit.Writer for Army {
             for slot in writer.countries.items_view() { edits.slots.push(uint.U128.from_u64(slot.to_u64())) }
             edits.groups = writer.groups.keys()
             edits.mix = writer.mix.keys()
+            writer.settle_mix(true, mut edits)
         } else if hour.wrote(.OrdersGroups, derived.kit.EVERY_COLUMN) {
             // The Rust app writes every row then, and a table counts as changed when a row is written that stays the same.
             if out.table(.ArmyTotals).rows() != 0 { out.name(.ArmyTotals) }
             if !writer.groups.is_empty() { out.name(.ArmyGroupTotals) }
             if out.table(.ArmyMix).rows() != 0 { out.name(.ArmyMix) }
-        } else { writer.name_tables(edits, mut out) }
+            writer.settle_mix(true, mut edits)
+        } else {
+            writer.name_tables(edits, mut out)
+            writer.settle_mix(false, mut edits)
+        }
         let ArmyEdits { slots, groups, mix, .. } = move edits
         for key in out.asked(.ArmyTotals, move slots, is_every) { out.tell(.ArmyTotals, key, writer.totals(key.low_u64().to_u32())) }
         for key in out.asked(.ArmyGroupTotals, move groups, is_every) { out.tell(.ArmyGroupTotals, key, writer.group_cells(key)) }

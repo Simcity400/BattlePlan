@@ -19,8 +19,9 @@ fn new_changes(hour: derived.kit.Hour) -> Vec<record.tables.domains.politics.Cou
     let is_readable = status is .Truncated { missing: _ } || status == .Complete
     if !is_readable { return [] }
     let rows = hour.table(.CountryPowerChanges)
+    let reader = derived.kit.RowReader.new()
     let changes: Vec<record.tables.domains.politics.CountryPowerChangeRow> = []
-    for slot in hour.written_rows(.CountryPowerChanges, derived.kit.EVERY_COLUMN) { changes.push(hour.row(rows, slot.to_u64(), derived.kit.EVERY_COLUMN)?) }
+    for slot in hour.written_rows(.CountryPowerChanges, derived.kit.EVERY_COLUMN) { changes.push(reader.row(hour, rows, slot.to_u64(), derived.kit.EVERY_COLUMN)?) }
     changes.sort_by { a, b => a.country.cmp(b.country).then(a.sequence.cmp(b.sequence)) }
     changes
 }
@@ -48,6 +49,8 @@ priv fn closed_day(key: uint.U128, row: derived.kit.OldOrNew) -> Option<record.t
 /// The days that ended with this hour, as they were last.
 fn closed_days(hour: derived.kit.Hour) -> Vec<record.tables.domains.politics.CountryPowerDailyRow> fails { record.Invalid } {
     let days: Vec<record.tables.domains.politics.CountryPowerDailyRow> = []
+    let changes = hour.changes(.CountryPowerDaily)
+    if changes.previous.is_empty() && changes.dropped.is_empty() { return days }
     let steps = derived.kit.row_steps(hour, .CountryPowerDaily, derived.kit.EVERY_COLUMN, false, { key, row => Option<Option<record.tables.domains.politics.CountryPowerDailyRow>>.Some(closed_day(key, row)) })?
     for step in steps { if step.before is .Some(.Some(day)) { days.push(day) } }
     days
@@ -56,10 +59,11 @@ fn closed_days(hour: derived.kit.Hour) -> Vec<record.tables.domains.politics.Cou
 /// The daily costs of a country, in the order in which the game adds them.
 fn costs_of(hour: derived.kit.Hour, country: u32) -> Vec<record.tables.domains.politics.CountryPowerDailyCostRow> fails { record.Invalid } {
     let rows = hour.table(.CountryPowerDailyCosts)
+    let reader = derived.kit.RowReader.new()
     let costs: Vec<record.tables.domains.politics.CountryPowerDailyCostRow> = []
     let slot = rows.find(cost_key(country, 0))
     while slot != derived.kit.NONE {
-        costs.push(hour.row(rows, slot, derived.kit.EVERY_COLUMN)?)
+        costs.push(reader.row(hour, rows, slot, derived.kit.EVERY_COLUMN)?)
         slot = rows.find(cost_key(country, costs.len().to_u32()))
     }
     costs
@@ -162,10 +166,16 @@ fn input_reason(hour: derived.kit.Hour) -> Vec<u8> {
 struct Witness { country: u32, epoch: u64, since: i32, through: i32, streams: u8 }
 
 fn witness_of(hour: derived.kit.Hour, country: u32) -> Option<Witness> {
-    if !hour.is_complete(.PoliticsCaptureCoverage) { return .None }
-    let rows = hour.table(.PoliticsCaptureCoverage)
+    if hour.is_complete(.PoliticsCaptureCoverage) { witness_in(hour.table(.PoliticsCaptureCoverage), country) } else { .None }
+}
+
+/// The same out of the table PoliticsCaptureCoverage, which is there in full.
+fn witness_in(rows: record.columnar.table.Table, country: u32) -> Option<Witness> {
     let slot = rows.find(country_key(country))
-    if slot == derived.kit.NONE { return .None }
+    if slot == derived.kit.NONE { .None } else { witness_at(rows, slot, country) }
+}
+
+fn witness_at(rows: record.columnar.table.Table, slot: u64, country: u32) -> Option<Witness> {
     .Some(Witness {
         country, epoch: derived.kit.number(rows, slot, 0)?.to_u64(), since: derived.kit.number(rows, slot, 1)?.to_i32(), through: derived.kit.number(rows, slot, 2)?.to_i32(), streams: derived.kit.number(rows, slot, 3)?.to_u8()
     })
