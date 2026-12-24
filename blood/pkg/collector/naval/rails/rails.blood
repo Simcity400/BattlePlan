@@ -1,0 +1,30 @@
+/// The railways between provinces, and the damaged ones that can't be repaired yet (Rust: `naval_history.rs`, `rail_store.rs`).
+///
+/// **What vouches:** `collector.observe.changes.railways.RAILWAYS`, together with where the game keeps its table of railways and with its list of provinces that wait, which is read at every hour. A province is read when it was
+/// touched, and all that wait are when the time runs down for them.
+namespace collector.naval.rails
+
+pub const TABLES: [record.tables.Table; 2] = [.RailCooldowns, .RailEdges]
+pub struct Tables {
+    /// Every row says the hour in which it was read, so in every hour all of them change in that one column.
+    pub cooldowns: collector.projection.Told<record.tables.domains.land.RailCooldownRow>
+    pub edges: collector.projection.Told<record.tables.domains.land.RailEdgeRow>
+}
+
+pub struct Rails {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+/// A map recording has no RailEdges.
+pub fn Rails.new(mode: record.file.CaptureMode) -> Rails { sys.missing() }
+
+/// Behind the closed gate.
+///
+/// **Cost,** while the game waits: in an hour without a touch five reads and the list of the provinces that wait. Otherwise about 100 bytes for each province that was touched, and 16 for each of its railways. The first hour, and
+/// one in which nobody vouches, read every province with a railway, 64 at a time.
+pub fn Rails.read(mut rails: Rails, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// The gate is open again. Only the provinces that were read are looked at.
+pub fn Rails.tell(mut rails: Rails, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Rails.missed(mut rails: Rails, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+pub fn Rails.settled(mut rails: Rails) { sys.missing() }
+pub fn Rails.forget(mut rails: Rails) { sys.missing() }

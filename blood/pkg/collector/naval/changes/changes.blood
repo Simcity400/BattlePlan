@@ -1,0 +1,25 @@
+/// What the hooks of this unit tell the readers of others (Rust: `collector-missions`): which country's missions in the air have changed, and where ground crews are at work.
+///
+/// **Two of Rust's hooks are gone,** and with them their caches. Both vouched for something that costs less to read than to look up, now that the game stands while a capture reads:
+/// - the radius of a radar (`radar_changes.rs`) is one number between two that the walk over the groups reads in any case. Give the walk the reader itself:
+///
+///       engine.raids.RadarGroup.walk(at.game, mut rows, mut provinces) { group, state => engine.raids.RadarGroup.symbol(group, state) }
+/// - what a script has set for how well countries see aircraft (`air_detection_changes.rs`) is one list for the whole game, mostly empty: `engine.raids.MapAirSortieInputs.detection_overrides()`. It is always known, so whoever
+///   asks whether the hook stands (`Sorties.read`, `sees_detection`) is told yes.
+namespace collector.naval.changes
+
+/// In which regions a country's planes have missions, and in what order. Known by the address of the country's war in the air, `engine.air.AirRegionalMissionRoot.address`. Rust: `mission_changes`.
+///
+///     if held.root == root && collector.naval.changes.AIR_MISSIONS.is_same(root.address, held.since) { held.since = at.look } else { .. read the three lists .. }
+///
+/// - It vouches for the lists only together with the 64 bytes of their heads (`AirRegionalMissionRoot.headers`), which are read of every country in every hour, as in Rust: a list may be moved without either hook.
+/// - What a mission is like, its planes and how far it has come, no hook tells of.
+///
+/// Asking is one look-up in a table, without a lock and without the game's memory. When nothing at all was touched, `is_quiet(since)` says so for all countries at once.
+pub const AIR_MISSIONS: collector.timing.Watch = collector.timing.Watch.of(.AirMissions)
+
+/// The game sets up a country's navy anew (0xf1ee30): its mines, its accidents and its register of missions are gone. That function has one hook, and it is K4's: `world_inputs.reset_navy_before` calls this before the game's own
+/// function, with the first argument.
+///
+/// It runs on the game's thread: a few stores, no lock and no memory.
+pub fn navy_reset(navy: u64) needs { collector.timing.Marking } { sys.missing() }

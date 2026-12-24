@@ -1,0 +1,45 @@
+/// What the game itself remembers of the war at sea: the battles that are over, everything that was sunk, and who rules which region (Rust: `naval_history.rs`, `supremacy.rs`, `sunk.rs`, `naval_result_details.rs`,
+/// `collector-naval-results`).
+namespace collector.naval.history
+
+pub const TABLES: [record.tables.Table; 8] = [
+    .NavalSupremacy, .SunkConvoys, .SunkShips, .NavalResults, .NavalResultMembers, .NavalResultCountries, .NavalCombatResultDetails, .NavalResultSources
+]
+/// In brackets: when a table is read, and what vouches for what is not read again.
+pub struct Tables {
+    /// (once a day at 0; nobody)
+    pub supremacy: collector.projection.Told<record.tables.domains.weather.NavalSupremacyRow>
+    /// (once a day at 23; nobody)
+    pub sunk_convoys: collector.projection.Told<record.tables.domains.weather.SunkConvoyRow>
+    /// One row with all ships that were ever sunk. (once a day at 19; nobody)
+    pub sunk_ships: collector.projection.Told<record.tables.domains.weather.SunkShipsRow>
+    /// (every hour; nobody)
+    pub results: collector.projection.Told<record.tables.domains.weather.NavalResultRow>
+    pub members: collector.projection.Told<record.tables.domains.weather.NavalResultMemberRow>
+    pub countries: collector.projection.Told<record.tables.domains.weather.NavalResultCountryRow>
+    /// Both sides of each result with their ships, planes and commanders. A result whose headquarters can't be read has no row. (every hour; nobody)
+    pub details: collector.projection.Told<record.tables.domains.land.NavalCombatResultDetailsRow>
+    /// From which battles the results of this hour come. (never read; the hooks of `naval_result_sources` tell it)
+    pub sources: collector.projection.Told<record.tables.domains.weather.NavalResultSourceRow>
+}
+
+pub struct History {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+/// `last` is the highest `id` of a row of `NavalResultSources` in the recordings that this session may go on with; numbers go on behind it. Refused when there is none left. A map recording has neither what was sunk nor the sources.
+pub fn History.new(last: Option<u64>, mode: record.file.CaptureMode) -> History fails { engine.memory.Refused } { sys.missing() }
+
+/// Behind the closed gate. `events` are all that the core hands out, of any unit. `hour` says of the family `naval_result_sources` whether its hooks stand, and whether the events are those of one whole hour; otherwise `sources` is
+/// unavailable, for a part of an hour would be taken for all of it.
+///
+/// **Cost,** while the game waits: at every hour the results that the game still keeps, each with 200 bytes, about 250 and four texts for each of its ships and planes, and up to four commanders. Once a day 96 bytes for each country in
+/// each region at sea, or 250 bytes and four texts for each ship that was sunk.
+pub fn History.read(mut history: History, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } { sys.missing() }
+/// The gate is open again. A result is made into a row only when something in it differs from the hour before.
+pub fn History.tell(mut history: History, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn History.missed(mut history: History, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+/// Lets go of what the events kept, and moves their numbers on.
+pub fn History.settled(mut history: History) needs { collector.memory.Keeping } { sys.missing() }
+/// The numbers of `sources` go on.
+pub fn History.forget(mut history: History) { sys.missing() }

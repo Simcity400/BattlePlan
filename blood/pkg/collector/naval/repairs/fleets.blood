@@ -1,0 +1,54 @@
+/// Which ships are to be repaired, refitted and replaced, and where: what players and the computer have set for countries, fleets, task forces and naval bases (Rust: `collector-naval-management`).
+///
+/// **Two walks of K14 go along with it,** the count of everything that floats and that of the naval bases. Neither is held up: `visit` only notes where the game keeps what was found, and `read` looks at it afterwards, while the
+/// game still stands.
+///
+/// **What vouches for all nine tables:** the 68 hooks of `naval_management_changes`, which stand in every place where the game writes one of these settings. An object is read when it is new or was touched, and no other. If a call
+/// couldn't be followed, or the game threw an exception on its way through one of them, everything is read anew in that same hour. `is_followed` says whether the family stands
+/// (`!collector.core.is_refused(std.arena.Ordinal.index<collector.timing.Family>(.NavalManagementChanges).to_u32())`). If it doesn't, all nine are unavailable, as in Rust: nobody could say which of the many thousand settings are old.
+namespace collector.naval.repairs
+
+/// Why there is nothing to tell without the hooks.
+pub const UNFOLLOWED: str = "naval repairs could not be followed in the game"
+
+pub const FLEET_TABLES: [record.tables.Table; 7] = [.NavalRepairCountries, .NavalRepairFleets, .NavalRepairTaskForces, .NavalTaskForceComposition, .NavalRefitShips, .NavalRefitProgress, .NavalRepairChildren]
+pub struct FleetTables {
+    /// How many dockyards a country gives to repairs.
+    pub countries: collector.projection.Told<record.tables.domains.naval.NavalRepairCountryRow>
+    pub fleets: collector.projection.Told<record.tables.domains.naval.NavalRepairFleetRow>
+    pub task_forces: collector.projection.Told<record.tables.domains.naval.NavalRepairTaskForceRow>
+    /// Which ships a task force is to have, and how many of each it has.
+    pub composition: collector.projection.Told<record.tables.domains.naval.NavalTaskForceCompositionRow>
+    /// The ships that are being refitted, each with its line of production, and how far each line is. A line that is gone has no row, and its ships keep their number.
+    pub refit_ships: collector.projection.Told<record.tables.domains.naval.NavalRefitShipRow>
+    pub refit_progress: collector.projection.Told<record.tables.domains.naval.NavalRefitProgressRow>
+    /// The task forces that were split off for repairs.
+    pub children: collector.projection.Told<record.tables.domains.naval.NavalRepairChildRow>
+}
+
+pub struct FleetRepairs {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+/// A map recording has none of the seven tables, so then nothing is read.
+pub fn FleetRepairs.new(mode: record.file.CaptureMode) -> FleetRepairs { sys.missing() }
+
+/// For the count of everything that floats: notes the countries, the fleets and the task forces that it meets. The fields of a task force are for the models of ships (K10), and are passed over here. It costs one entry in a list.
+///
+///     let ships: Vec<u64> = []                                                        // where each ship lies: K10 wants the same list
+///     let went = forces.read(at, mut times, { address, _row => ships.push(address) }, { met => repairs.visit(met) })
+///     repairs.read(at, ships, forces.ships(), went, is_followed, mut times)
+pub fn FleetRepairs.visit(mut repairs: FleetRepairs, met: engine.ship.CensusVisit) { sys.missing() }
+
+/// Behind the closed gate, in the same capture as the count and after it. `ships` says where each ship lies and `rows` which one it is, both in the order of the count; `went` is how the count ended. If it hasn't seen all, there are
+/// no tables in this hour, for somebody may be gone.
+///
+/// **Cost,** while the game waits: the lists of addresses are compared with those of the hour before, 16 bytes for each ship, task force and fleet; Rust looks up each of them in a table. Then only what is new or was touched is read:
+/// eight reads for a country, three for a fleet, about thirty and two short lists for a task force, three for a ship, four for a line of production.
+pub fn FleetRepairs.read(mut repairs: FleetRepairs, at: collector.observe.events.market.At, ships: [u64], rows: [engine.ship.ShipRow], went: engine.ship.FleetCapture, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+
+/// The gate is open again. Only the rows of what was read are looked at, so an hour in which nobody touched anything costs seven comparisons.
+pub fn FleetRepairs.tell(mut repairs: FleetRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FleetTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn FleetRepairs.missed(mut repairs: FleetRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> FleetTables { sys.missing() }
+pub fn FleetRepairs.settled(mut repairs: FleetRepairs) { sys.missing() }
+pub fn FleetRepairs.forget(mut repairs: FleetRepairs) { sys.missing() }

@@ -1,0 +1,48 @@
+/// The missions of the task forces: what each finds and raids, who is registered in which region, what countries, admirals and officers add to it, and the mines and accidents of every navy (Rust: `naval_mission_inputs.rs`,
+/// `naval_escort_trees.rs`, `naval_mines.rs`, `naval_accidents.rs`, `naval_map_changes.rs`, `country_naval_movement_inputs.rs`).
+namespace collector.naval.missions
+
+pub const TABLES: [record.tables.Table; 8] = [
+    .NavalMissionTaskForces, .NavalMissionLedgers, .NavalMissionCountries, .NavalMissionCommanders, .NavalRegionalMines, .NavalAccidentReports, .NavalDominanceTaskForceRanges, .NavalPatrolMissionInputs
+]
+/// In brackets: what vouches for what is not read again.
+pub struct Tables {
+    /// Task forces that patrol, raid, escort or strike. (nobody)
+    pub task_forces: collector.projection.Told<record.tables.domains.naval.NavalMissionTaskForceRow>
+    /// Who is registered in a region, by country. (the hooks of `mission_changes`, navy by navy; the two sums of a region nobody)
+    pub ledgers: collector.projection.Told<record.tables.domains.naval.NavalMissionLedgerRow>
+    /// (`leaders.MODIFIER_TREES` of `collector.observe.changes`, together with the country's task forces, their officers and its supply hubs, which are compared at every hour)
+    pub countries: collector.projection.Told<record.tables.domains.naval.NavalMissionCountryRow>
+    /// (the same)
+    pub commanders: collector.projection.Told<record.tables.domains.naval.NavalMissionCommanderRow>
+    /// (the hooks of `mission_changes`: a 24th of a navy's regions at a time, for so the game lets mines decay)
+    pub mines: collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow>
+    /// (the hooks of `mission_changes`, navy by navy)
+    pub accidents: collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow>
+    /// The other task forces of a fleet that patrols. (nobody)
+    pub ranges: collector.projection.Told<record.tables.domains.naval.NavalMissionTaskForceRow>
+    /// (nobody)
+    pub patrols: collector.projection.Told<record.tables.domains.naval.NavalPatrolMissionInputRow>
+}
+
+pub struct Missions {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+/// A map recording has neither `ranges` nor `patrols`. The task forces behind them are looked at all the same, for they decide whose modifiers stand in `countries`.
+pub fn Missions.new(mode: record.file.CaptureMode) -> Missions { sys.missing() }
+
+/// Behind the closed gate. False when a thread that helped has trapped: the recording is over then, and the capture is given up. It asks the readers' crew for a round of its own, so it may itself be a job of a round.
+///
+/// **Cost,** while the game waits: the head of every task force, 80 bytes; about 700 bytes, its officers and the weather of its region for one on such a mission; and of every navy 60 bytes. Of ledgers, mines and accidents only what
+/// was touched. For every country with a task force its hubs and officers are compared, and its modifiers read when they differ or were touched. In a quiet hour the task forces make up nearly all of it.
+pub fn Missions.read(mut missions: Missions, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again. A row is made only when something in it differs from the hour before; of ledgers, mines, accidents, countries and commanders only those that were read are looked at. Rust makes all rows anew at every hour.
+pub fn Missions.tell(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+/// The countries whose rows `countries` and `commanders` have in this hour, for the table `SliceReads`: the family "naval_missions" of `collector.workers.owners.sliced`. Stands from `read` to the next `read`.
+///
+///     for country in missions.selection().read_owners() { .. }
+pub fn Missions.selection(missions: Missions) -> view collector.workers.owners.Selection from { missions } { sys.missing() }
+pub fn Missions.missed(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+pub fn Missions.settled(mut missions: Missions) { sys.missing() }
+pub fn Missions.forget(mut missions: Missions) { sys.missing() }

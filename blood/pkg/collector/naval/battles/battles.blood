@@ -1,0 +1,43 @@
+/// The battles at sea that are being fought: both sides with every ship and plane, what makes each better or worse, and the convoys and armies that are caught in them (Rust: `naval_details.rs`, `naval_trees.rs`,
+/// `naval_combat_sources.rs`). That there is a battle, and who fights in it, is in K14's `NavalCombats` and `NavalCombatParticipants`.
+namespace collector.naval.battles
+
+pub const TABLES: [record.tables.Table; 8] = [
+    .NavalCombatDetails, .NavalCombatShips, .NavalCombatAirBaseWingHandles, .NavalModifierTrees, .NavalModifierTreeSamples, .NavalProvinceCombats, .NavalCombatTransfers, .NavalTransferUnits
+]
+/// All are read at every hour. In brackets: what vouches for what is not read again.
+pub struct Tables {
+    /// (nobody)
+    pub details: collector.projection.Told<record.tables.domains.land.NavalCombatDetailsRow>
+    /// (nobody)
+    pub ships: collector.projection.Told<record.tables.domains.land.NavalCombatShipRow>
+    /// The wings on the bases and carriers that take part. (nobody)
+    pub air_base_wings: collector.projection.Told<record.tables.domains.land.NavalCombatAirBaseWingHandlesRow>
+    /// Where the modifiers of ships, admirals and countries in a battle come from. (`leaders.MODIFIER_TREES` of `collector.observe.changes`, for countries and commanders; the others nobody)
+    pub trees: collector.projection.Told<record.tables.base.NavalModifierTreeRow>
+    /// Always empty. Rust fills it only in a build that checks itself.
+    pub tree_samples: collector.projection.Told<record.tables.base.NavalModifierTreeSampleRow>
+    /// Which battles stand in a province, on land too. (`combats.PROVINCE_COMBATS`: only provinces that had one or were touched are read)
+    pub provinces: collector.projection.Told<record.tables.domains.weather.NavalProvinceCombatRow>
+    /// (nobody)
+    pub transfers: collector.projection.Told<record.tables.domains.weather.NavalCombatTransferRow>
+    /// (nobody)
+    pub transfer_units: collector.projection.Told<record.tables.domains.weather.NavalTransferUnitRow>
+}
+
+pub struct Battles {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Battles.new() -> Battles { sys.missing() }
+
+/// Behind the closed gate.
+///
+/// **Cost,** while the game waits: nothing but a few lists as long as no ship fights. For a battle about 600 bytes and two commanders; for a ship in it about 400 bytes, four texts, its hits, and each source of its modifiers; for a
+/// group of planes about 150 and its hits. A tree of modifiers is walked again only when it was touched, or belongs to a ship or a region.
+pub fn Battles.read(mut battles: Battles, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } { sys.missing() }
+/// The gate is open again. A row is made only when something in it differs from the hour before. Rust makes those of battles, trees and transfers anew at every hour.
+pub fn Battles.tell(mut battles: Battles, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Battles.missed(mut battles: Battles, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+pub fn Battles.settled(mut battles: Battles) { sys.missing() }
+pub fn Battles.forget(mut battles: Battles) { sys.missing() }

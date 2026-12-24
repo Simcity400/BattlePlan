@@ -1,0 +1,32 @@
+namespace collector.naval.repairs
+
+pub const PORT_TABLES: [record.tables.Table; 2] = [.NavalRepairBases, .NavalRepairQueue]
+pub struct PortTables {
+    /// How urgent the repairs in a naval base are, and how many dockyards work there.
+    pub bases: collector.projection.Told<record.tables.domains.naval.NavalRepairBaseRow>
+    /// The ships that wait in each base, in their order. Both tables stand or fall together.
+    pub queue: collector.projection.Told<record.tables.domains.naval.NavalRepairQueueRow>
+}
+
+/// The repairs in the naval bases. `fleets.blood` says what vouches for them.
+pub struct PortRepairs {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn PortRepairs.new() -> PortRepairs { sys.missing() }
+
+/// For the walk over the naval bases: notes where a base lies and in which province. It costs one entry in a list.
+///
+///     let went = places.read(at, mut times) { address, base => ports.visit(address, base) }
+///     ports.read(at, went, is_followed, mut times)
+pub fn PortRepairs.visit(mut ports: PortRepairs, address: u64, base: engine.naval.NavalBaseRow) { sys.missing() }
+
+/// Behind the closed gate, in the same capture as the walk and after it. `went` is how the walk ended; if it hasn't seen all bases, there are no tables in this hour. `is_followed` as for `FleetRepairs.read`.
+///
+/// **Cost,** while the game waits: a comparison of 16 bytes for each base, and five reads and the queue of one that is new or was touched.
+pub fn PortRepairs.read(mut ports: PortRepairs, at: collector.observe.events.market.At, went: engine.memory.Outcome, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// The gate is open again. Only the bases that were read are looked at.
+pub fn PortRepairs.tell(mut ports: PortRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PortTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn PortRepairs.missed(mut ports: PortRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> PortTables { sys.missing() }
+pub fn PortRepairs.settled(mut ports: PortRepairs) { sys.missing() }
+pub fn PortRepairs.forget(mut ports: PortRepairs) { sys.missing() }
