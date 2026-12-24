@@ -20,6 +20,7 @@ struct Thing {
     glass: Option<f32>,
     fades: Fades,
     seed: u64,
+    slides: bool,
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -58,7 +59,7 @@ fn letters(r: &mut Random, text: &TextSystem) -> ShapedText {
     if r.below(3) == 0 { text.shape(&r.below(1_000_000).to_string(), &style, None) } else { text.shape(r.pick(&WORDS), &style, None) }
 }
 
-fn mark(b: &mut SceneBuilder, r: &mut Random, key: Key, size: (f32, f32), text: &TextSystem, live: bool) {
+fn mark(b: &mut SceneBuilder, r: &mut Random, key: Key, size: (f32, f32), text: &TextSystem, live: bool, slides: bool) {
     let thick = |r: &mut Random| r.pick(&[0.5, 1.0, 1.75, 3.0, 9.0]);
     let hatch = |r: &mut Random| Hatch { pitch: r.pick(&[4.0, 6.5, 11.0]), width: r.pick(&[1.0, 2.5]), radius: r.pick(&[0.0, 4.0]), line: colour(r), ground: colour(r) };
     match r.below(if live { 21 } else { 17 }) {
@@ -86,7 +87,8 @@ fn mark(b: &mut SceneBuilder, r: &mut Random, key: Key, size: (f32, f32), text: 
         }
         8 => {
             let line = letters(r, text);
-            b.sliding_text(key, place(r, size), &line, colour(r));
+            let at = place(r, size);
+            if slides { b.sliding_text(key, at, &line, colour(r)) } else { b.text(key, Tween { from: at, to: at }, &line, colour(r)) }
         }
         9 => {
             let rect = area(r, size);
@@ -169,7 +171,7 @@ fn build(thing: &mut Thing, text: &TextSystem, tokens: &Tokens) {
                 b.set_clip(clip);
             }
             for i in 0..1 + r.below(6) {
-                mark(b, &mut r, Key((row + 1) * 100_000 + i), size, text, live);
+                mark(b, &mut r, Key((row + 1) * 100_000 + i), size, text, live, thing.slides);
             }
             b.end_group();
         }
@@ -263,7 +265,7 @@ fn session(card: &Card, seed: u64, frames: u64) {
             let rows = (0..3 + r.below(9)).map(|row| (row, 0)).collect();
             let glass = (first || r.below(4) > 0).then(|| r.pick(&[0.0, 2.0]));
             let fades = r.pick(&[Fades::NONE, Fades { enter: 0.2, exit: 0.3 }]);
-            things.push(Thing { id, layer, rect, scene: Scene::new(), builder: SceneBuilder::new(), rows, glass, fades, seed: r.next() ^ next });
+            things.push(Thing { id, layer, rect, scene: Scene::new(), builder: SceneBuilder::new(), rows, glass, fades, seed: r.next() ^ next, slides: true });
             build(things.last_mut().expect("one"), &text, &tokens);
         }
         if frame > 0 {
@@ -412,6 +414,7 @@ fn full(card: &Card, seed: u64, frames: u64) {
         glass: None,
         fades: Fades::NONE,
         seed,
+        slides: false,
     };
     let ink = colour(&mut r);
     let mut things = vec![add(&mut renderer, Layer::Page, Rect::new(0.0, 0.0, 480.0, 360.0), 0)];
@@ -425,6 +428,9 @@ fn full(card: &Card, seed: u64, frames: u64) {
                 let (x, y) = (r.between(0.0, 220.0), r.between(0.0, 160.0));
                 let seed = r.next();
                 things.push(add(&mut renderer, layer, Rect::new(x, y, x + r.between(120.0, 250.0), y + r.between(100.0, 190.0)), seed));
+                if things.len() == 2 {
+                    things[1].glass = Some(2.0);
+                }
                 build(things.last_mut().expect("one"), &text, &tokens);
             }
             things.push(add(&mut renderer, Layer::Window, Rect::new(20.0, 150.0, 460.0, 210.0), 0));
@@ -467,7 +473,7 @@ fn full(card: &Card, seed: u64, frames: u64) {
                 renderer.apply(thing.id, &patch).expect("a patch that fits");
             }
         }
-        draw(card, &mut renderer, &texture, size, &things, &mut r, true, None);
+        draw(card, &mut renderer, &texture, size, &things, &mut r, seed % 2 == 0, None);
     }
 }
 

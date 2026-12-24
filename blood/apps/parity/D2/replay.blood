@@ -20,7 +20,7 @@ pub linear struct Side {
 /// Reading back what the card holds takes long, so only every so many pictures.
 priv const AGREE_EACH: u64 = 23
 pub struct Asked { pub whole: bool = false, pub check: bool = false, pub agree: bool = false, pub out: Option<str> = .None, pub only: Option<u64> = .None }
-pub struct Tally { pub frames: u64 = 0, pub wrong: u64 = 0, pub kept_wrong: u64 = 0, pub pixels: u64 = 0, pub drawn: u64 = 0, pub still: u64 = 0, pub lists_wrong: u64 = 0, pub black: u64 = 0, pub skipped: u64 = 0, pub agreed: u64 = 0, pub compared: u64 = 0, pub replaced: u64 = 0, pub allocs: Vec<Taken> = [] }
+pub struct Tally { pub frames: u64 = 0, pub wrong: u64 = 0, pub kept_wrong: u64 = 0, pub pixels: u64 = 0, pub drawn: u64 = 0, pub still: u64 = 0, pub lists_wrong: u64 = 0, pub black: u64 = 0, pub skipped: u64 = 0, pub agreed: u64 = 0, pub compared: u64 = 0, pub replaced: u64 = 0, pub outlined: u64 = 0, pub allocs: Vec<Taken> = [] }
 /// How often memory was taken for one picture: to tell its sheets, to draw it and to send it. `areas` is 0 when nothing was drawn.
 @derive(Copy) pub struct Taken { pub told: u64, pub drawn: u64, pub sent: u64, pub areas: u64 }
 
@@ -293,6 +293,7 @@ priv fn Player.draw_frame(mut p: Player, mut line: Line, ask: Asked, mut tally: 
     }
     let .Some(s) = side else { p.last = .None; return }
     let told = p.tell_sheets(s)?
+    tally.outlined += p.sides[s].store.letters_waiting()
     let is_fitting = if p.sides[s].pictures.is_empty() { false } else { p.sides[s].pictures[0].target().width == width && p.sides[s].pictures[0].target().height == height }
     if !is_fitting {
         let old = std.mem.replace(mut p.sides[s].pictures, Vec.new_linear<draw.card.Picture>())

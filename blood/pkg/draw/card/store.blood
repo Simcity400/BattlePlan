@@ -142,6 +142,9 @@ pub fn Store.bytes(store: Store) -> u64 {
     store.marks.bytes + store.order.bytes + store.slots.bytes + store.clips.bytes + store.rows.bytes + store.letter_table.bytes + store.art_table.bytes + (RAMPS * RAMP_STRIDE * 16 + LENS_BYTES) + store.letter_pages.bytes() + store.art_pages.bytes()
 }
 
+/// How many letters are drawn as an outline, because the pages have no room for their masks.
+pub fn Store.letters_waiting(store: Store) -> u64 { store.waiting }
+
 // Sheets.
 
 /// A place for one more sheet. It shows nothing until `update` and until a picture names it.
