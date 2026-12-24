@@ -1,0 +1,124 @@
+/// Small rules of the game that several windows of the map ask: the law of an occupied state, the name of a battle at sea, broken codes.
+namespace script.texts.rules
+
+priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+
+/// What is recorded of the occupation law that a country set for a group of states.
+@derive(Eq)
+pub enum GroupLaw {
+    /// The state belongs to no group.
+    Missing
+    /// The group's law, if it has one.
+    Law(Option<Vec<u8>>)
+    Unknown(str)
+}
+pub struct LawInputs {
+    /// The law that was set for the state itself.
+    pub state: Option<Vec<u8>>
+    /// Whether the controller and the occupied country are known.
+    pub key_resolved: bool
+    /// Why laws of single states may be missing.
+    pub overrides_missing: Option<str>
+    pub group: GroupLaw
+    /// The occupier's own choice, and whether it still counts.
+    pub default: Option<(bool, Vec<u8>)>
+    pub fallback: Result<Vec<u8>, str>
+}
+priv fn law_token(bytes: [u8]) -> str fails { content.Refused } { std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail refused("This occupation law's name could not be read from the recording") } }
+priv fn LawInputs.fallen_back(inputs: LawInputs) -> str fails { content.Refused } { match inputs.fallback { .Ok(bytes) => law_token(bytes)?, .Err(why) => fail refused(why) } }
+/// The law that holds in an occupied state. `valid` says whether the occupier may have a law.
+pub fn LawInputs.law(inputs: LawInputs, valid: str -> Result<bool, content.Refused>) -> str fails { content.Refused } {
+    if !inputs.key_resolved { fail refused("This state's occupation law is not known because its controller or occupied country is not known") }
+    if inputs.group is .Missing { return inputs.fallen_back()? }
+    if inputs.state is .Some(bytes) { return law_token(bytes)? }
+    if inputs.overrides_missing is .Some(why) { fail refused("The occupation-law overrides are incomplete ($why); this state's override may not have been recorded") }
+    if inputs.group is .Law(.Some(bytes)) { return law_token(bytes)? }
+    if inputs.group is .Unknown(why) { fail refused(why) }
+    let .Some((counts, bytes)) = inputs.default else { fail refused("The occupier's default law is missing") }
+    let candidate = if counts { law_token(bytes)? } else { inputs.fallen_back()? }
+    let allowed = match valid(candidate) { .Ok(yes) => yes, .Err(why) => fail why.clone() }
+    if allowed { candidate } else { inputs.fallen_back()? }
+}
+/// Whether an occupier may have a law in the land of `occupied`: it has to be visible, and in another country's land also available.
+pub fn law_admitted(given: script.triggers.Given, mut e: script.triggers.Evaluator, law: content.politics.occupation_laws.Law, controller: u32, occupied: u32) -> bool fails { script.triggers.Failure } {
+    let occupier = script.triggers.EventScope.of(.Country(controller))
+    occupier.r#from = .Scope(1)
+    let other = script.triggers.EventScope.of(.Country(occupied))
+    other.root = .Scope(0)
+    let before = e.bind(script.triggers.EventScopes.new([occupier, other]))
+    let answer = try law_asked(given, mut e, law, controller == occupied)
+    let _ = e.unbind(before)
+    answer?
+}
+priv fn law_asked(given: script.triggers.Given, mut e: script.triggers.Evaluator, law: content.politics.occupation_laws.Law, own_land: bool) -> bool fails { script.triggers.Failure } {
+    let scopes = e.event_scopes(0)?
+    let visible = e.evaluate(given, law.visible, scopes)
+    if visible is .False || own_land { return visible.decided()? }
+    let available = e.evaluate(given, law.available, scopes)
+    visible.and(available).decided()?
+}
+
+/// For each strategic region the provinces that a battle there can be called after: those of every state that has one in it.
+pub fn battle_name_places(regions: std.BTreeMap<u32, Vec<u32>>, states: std.BTreeMap<u32, Vec<u32>>, valid: u32 -> bool) -> std.BTreeMap<u32, Vec<u32>> {
+    let lists: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    let state_of: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    states.for_each { id, provinces =>
+        let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+        let own: Vec<u32> = []
+        for province in provinces { if valid(province) && seen.insert(province) { own.push(province) } }
+        for province in own { state_of.insert(province, id) }
+        lists.insert(id, own)
+    }
+    let out: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    regions.for_each { id, provinces =>
+        let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+        let all: Vec<u32> = []
+        for province in provinces {
+            if !valid(province) { continue }
+            if state_of.get_cloned(province) is .Some(state) && seen.insert(state) { all.push_all(lists.get_cloned(state) ?? []) }
+        }
+        out.insert(id, all)
+    }
+    out
+}
+priv fn Vec.push_all(mut list: Vec<u32>, more: [u32]) { for one in more { list.push(one) } }
+
+/// How a battle at sea gets the name of a place on land: the nearer and the more important, the better.
+@derive(Copy, Eq)
+pub struct BattleNaming { pub width: i32, pub factor: i64, pub cutoff: i64 }
+priv fn BattleNaming.distance(naming: BattleNaming, r#from: (u32, [i32; 2]), to: (u32, [i32; 2])) -> i64 {
+    if r#from.0 == to.0 { return 0 }
+    let dx = r#from.1[0].wrapping_sub(to.1[0])
+    let dy = r#from.1[1].wrapping_sub(to.1[1])
+    let across = dx.unsigned_abs().to_i32()
+    let own = if across <= naming.width / 2 { dx } else { naming.width.wrapping_sub(across) }
+    content.map.province_geometry.native_fixed_sqrt(dy.wrapping_mul(dy).wrapping_add(own.wrapping_mul(own)).to_u32())
+}
+/// The province after which the battle in `battle` is called, if one is near and important enough.
+pub fn BattleNaming.pick(naming: BattleNaming, battle: u32, places: [u32], position: u32 -> [i32; 2], victory_points: u32 -> i32 fails E) -> Option<u32> fails E {
+    let here = (battle, position(battle))
+    let best: Option<(u32, i64)> = .None
+    for place in places {
+        let distance = naming.distance(here, (place, position(place)))
+        let raw = victory_points(place)?.to_i64().wrapping_mul(100_000).wrapping_mul(naming.factor) / 100_000
+        let score: i64 = 0xffff_ffff
+        if distance != 0 && raw != std.i64.MAX && raw != std.i64.MIN && raw != std.i64.MIN + 1 { score = raw.wrapping_mul(100_000) / distance }
+        let better = if best is .Some(held) { held.1 < score } else { true }
+        if better { best = .Some((place, score)) }
+    }
+    if best is .Some(held) && naming.cutoff <= held.1 { .Some(held.0) } else { .None }
+}
+
+/// How much work it takes to break a country's code.
+@derive(Copy, Eq)
+pub struct CodeStrength { pub base: i64, pub upgrade: i64 }
+pub fn CodeStrength.read(defines: content.defines_values.Defines) -> CodeStrength fails { content.Failure } {
+    let base = defines.fixed5("NOperatives", "CRYPTO_BASE_CRYPTO_LEVEL")?
+    CodeStrength { base, upgrade: defines.fixed5("NOperatives", "CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE")? }
+}
+pub fn CodeStrength.threshold(own: CodeStrength, strength: i64) -> i64 { (content.tables.fixed_round(strength).to_i32().to_i64().wrapping_mul(100_000).wrapping_mul(own.upgrade) / 100_000).wrapping_add(own.base) }
+/// Whether the code is broken. Nothing: nobody knows how much work it takes.
+pub fn is_broken(amount: i64, active: u8, threshold: Option<i64>) -> Option<bool> {
+    if active != 0 { return .Some(true) }
+    if threshold is .Some(required) { .Some(amount >= required) } else { .None }
+}

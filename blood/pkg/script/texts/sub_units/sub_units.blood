@@ -1,0 +1,143 @@
+namespace script.texts.sub_units
+
+/// Every kind of unit of the content, and the equipment that they need.
+pub struct Content {
+    /// In the order in which the files name them first.
+    units: Vec<SubUnit>
+    /// By the name in small letters.
+    priv by_name: std.BTreeMap<str, u64>
+    pub equipment: content.names.equipment.Database
+    /// Needs that no equipment fits.
+    pub dropped: Vec<str>
+}
+
+priv fn failed(why: str) -> content.Failure { content.Failure.invalid(why) }
+
+pub fn Content.read(layers: content.layers.Layers, equipment: content.names.equipment.Database) -> Content needs { content.Reading } fails { content.Failure } {
+    let made = Content { units: [], by_name: std.BTreeMap.new(), equipment: equipment.clone(), dropped: [] }
+    for path in content.names.unit_leader.sub_unit_files(layers)? {
+        let shown = lossy(path)
+        let bytes = layers.read(path)?
+        let document = content.parser.parse(bytes) catch { failure => fail failed("$shown: ${failure.why}") }
+        made.take(document) catch { failure => fail failed("$shown: ${failure.why}") }
+    }
+    let known = content.names.unit_leader.sub_units(layers)?
+    made.settle(known)?
+    made
+}
+priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+priv fn text(bytes: [u8]) -> str fails { content.Failure } { std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail failed("non-UTF8 authored model key") } }
+priv fn Content.take(mut own: Content, document: content.parser.Document) fails { content.Failure } {
+    for root in document.items {
+        if !root.keyword_is("sub_units") { continue }
+        let .Some(items) = root.value.items() else { continue }
+        for item in items {
+            let .Some(key) = item.key else { continue }
+            let .Some(fields) = item.value.items() else { continue }
+            let spelling = text(key)?
+            let identity = content.parser.fold_token(spelling)
+            if own.by_name.get_cloned(identity) is .Some(at) {
+                let name = own.units[at].key.clone()
+                let unit = SubUnit.read(name, .Some(own.units[at]), fields)?
+                own.units[at] = unit
+            } else {
+                let unit = SubUnit.read(spelling, .None, fields)?
+                own.by_name.insert(identity, own.units.len())
+                own.units.push(unit)
+            }
+        }
+    }
+}
+/// Categories and groups come from the database of all kinds; needs are said by archetype. In the order of the names, as refusals are.
+priv fn Content.settle(mut own: Content, known: content.script.sub_units.SubUnits) fails { content.Failure } {
+    let places: Vec<u64> = []
+    own.by_name.for_each { _, at => places.push(at) }
+    for at in places {
+        let key = own.units[at].key.clone()
+        own.units[at].category = known.category(key) catch { content.Refused { why } => fail failed("sub-unit $key type: $why") }
+        match (try known.group(key)) {
+            .Ok(group) => { own.units[at].sheet.group = group }
+            .Err(why) => own.units[at].sheet.refused.push(Refusal { field: "group", why: "sub-unit $key group: ${why.why}" })
+        }
+    }
+    let dropped: Vec<str> = []
+    for at in places {
+        let needs_ = content.names.unit_leader.sub_unit_needs.canonical(own.units[at].key, own.units[at].requirements, own.equipment, mut dropped)?
+        own.units[at].requirements = needs_
+    }
+    own.dropped = dropped
+}
+
+pub fn Content.len(own: Content) -> u64 { own.units.len() }
+pub fn Content.units(own: Content) -> [SubUnit] from { own } { own.units.view_of() }
+pub fn Content.subunit(own: Content, key: str) -> Option<view SubUnit> from { own } { if own.by_name.get_cloned(content.parser.fold_token(key)) is .Some(at) { .Some(own.units[at]) } else { .None } }
+/// The kind of unit that a token of the recording means.
+pub fn Content.subunit_of(own: Content, tokens: content.tables.table_access.TokenNames, token: u32) -> view SubUnit from { own } fails { content.Failure } {
+    let spelling = lossy(tokens.name(token) catch { why => fail failed("sub-unit: ${why.text()}") })
+    if own.subunit(spelling) is .Some(unit) { unit } else { fail failed("missing authored sub-unit $spelling") }
+}
+
+priv fn Content.place(own: Content, key: str) -> u64 fails { content.Failure } { own.equipment.get(key) ?? { fail failed("missing authored equipment $key") } }
+/// How a piece of equipment is spelled.
+pub fn Content.name(own: Content, at: u64) -> str fails { content.Failure } { own.equipment.equipment[at].name_str() catch { why => fail failed("equipment ${lossy(own.equipment.equipment[at].name)} cannot be named: ${why.why()}") } }
+priv fn Content.archetype_at(own: Content, key: str) -> u64 fails { content.Failure } {
+    let at = own.place(key)?
+    own.equipment.equipment[at].archetype ?? { fail failed("equipment $key has no archetype in the content") }
+}
+/// The archetype of a piece of equipment.
+pub fn Content.archetype(own: Content, key: str) -> str fails { content.Failure } { own.name(own.archetype_at(key)?)? }
+/// The units that need this archetype.
+pub fn Content.units_with(own: Content, key: str) -> Vec<view SubUnit> from { own } fails { content.Failure } {
+    let at = own.place(key)?
+    let found: Vec<view SubUnit> = []
+    if !own.equipment.equipment[at].is_archetype { return found }
+    for unit in own.units { if std.slice.any(unit.requirements, { need => need.0 == key && need.1 > 0 }) { found.push(unit) } }
+    found
+}
+pub fn Content.has_enabled_module_slots(own: Content, key: str, dlc_mask: u64) -> bool fails { content.Failure } {
+    let equipment = own.equipment.equipment[own.place(key)?]
+    !equipment.module_slots.is_empty() && own.equipment.category(equipment) & dlc_mask != 0
+}
+/// The spelling of a design's type.
+pub fn Content.equipment_key(own: Content, tokens: content.tables.table_access.TokenNames, variant: record.tables.domains.economy.VariantDefinitionRow) -> str fails { content.Refused } {
+    let spelling = lossy(tokens.name(variant.equipment_token) catch { why => fail content.Refused { why: "variant ${variant.id} equipment type: ${why.text()}" } })
+    let .Some(at) = own.equipment.get(spelling) else { fail content.Refused { why: "variant ${variant.id} equipment type $spelling is not authored equipment" } }
+    own.name(at) catch { failure => fail content.Refused { why: failure.why.clone() } }
+}
+
+/// How a piece of equipment looks on the map.
+@derive(Eq)
+pub struct EquipmentModel {
+    pub archetype: str
+    pub archetype_ordinal: u64
+    pub family: str
+    pub model_priority: i32
+    pub visual_level: i32
+    pub model: str
+    pub depth: i32
+    pub derived_variant_name: Vec<u8>
+    pub variant_name: Vec<u8>
+}
+pub fn Content.equipment_model(own: Content, key: str) -> EquipmentModel fails { content.Failure } {
+    let archetype = own.archetype_at(key)?
+    let equipment = own.equipment.equipment[own.place(key)?]
+    let model = content.parser.text(equipment.model) catch { why => fail failed("equipment $key model cannot be read: ${why.why()}") }
+    EquipmentModel {
+        archetype: own.name(archetype)?, archetype_ordinal: archetype, family: own.name(equipment.family)?, model_priority: equipment.model_priority, visual_level: equipment.visual_level, model, depth: equipment.depth
+        derived_variant_name: equipment.derived_variant_name.clone(), variant_name: equipment.variant_name.clone()
+    }
+}
+
+/// The names of all units as the files write them.
+pub fn unit_keys(layers: content.layers.Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
+    let keys: std.BTreeSet<str> = std.BTreeSet.new()
+    for path in content.names.unit_leader.sub_unit_files(layers)? {
+        let bytes = layers.read(path)?
+        let document = content.parser.parse(bytes) catch { failure => fail failed("${lossy(path)}: ${failure.why}") }
+        for root in document.items {
+            if !root.keyword_is("sub_units") { continue }
+            if root.value.items() is .Some(items) { for item in items { if item.key is .Some(key) { let _ = keys.insert(text(key)?) } } }
+        }
+    }
+    keys
+}
