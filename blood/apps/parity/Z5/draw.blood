@@ -30,11 +30,23 @@ priv fn fill_texture(card: wgpu.Card, texture: wgpu.Texture, image: Image, texel
     }
 }
 
-priv fn new_texture(card: wgpu.Card, image: Image, texels: [u8]) -> wgpu.Texture needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+/// Other formats that a scene looks at a texture in.
+priv fn seen_as(scene: Scene, texture: u64) -> Vec<wgpu.TextureFormat> fails { UnknownWord } {
+    let out: Vec<wgpu.TextureFormat> = []
+    for view in scene.views {
+        if view.texture != texture || view.format == scene.textures[texture].format { continue }
+        let format = texture_format(view.format)?
+        if !out.contains(format) { out.push(format) }
+    }
+    out
+}
+
+/// What the viewer wrote into a texture with a program of its own is given here as texels, so no texture needs to be storage.
+priv fn new_texture(card: wgpu.Card, image: Image, texels: [u8], move view_formats: Vec<wgpu.TextureFormat>) -> wgpu.Texture needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
     let texture = card.new_texture(wgpu.TextureAsk {
         size: wgpu.Extent { width: image.size[0], height: image.size[1], layers: image.size[2] }, dimension: texture_dimension(image.dimension)?
         format: texture_format(image.format)?, mips: image.mips, samples: image.samples
-        usage: image.usage | if image.drawn { wgpu.TextureUsage.RENDER_ATTACHMENT } else { wgpu.TextureUsage.COPY_DST }
+        view_formats, usage: image.usage & ~wgpu.TextureUsage.STORAGE_BINDING | if image.drawn { wgpu.TextureUsage.RENDER_ATTACHMENT } else { wgpu.TextureUsage.COPY_DST }
     })?
     if !image.drawn { fill_texture(card, texture, image, texels)? }
     texture
@@ -58,7 +70,7 @@ priv fn new_sampler(card: wgpu.Card, state: SamplerState) -> wgpu.Sampler needs 
 priv fn reads(slot: Slot) -> wgpu.Reads fails { UnknownWord } {
     match slot.kind {
         "uniform" => .Uniform { size: slot.size, moves: slot.dynamic }
-        "storage" => if slot.dynamic { fail UnknownWord { word: "a storage buffer that moves" } } else { .Written { size: slot.size } }
+        "storage" => .Written { size: slot.size, moves: slot.dynamic }
         "read-only-storage" => .Storage { size: slot.size, moves: slot.dynamic }
         "texture" => .Texture { sample: sample_type(slot.detail)?, dimension: view_dimension(slot.dimension)?, multisampled: false }
         "sampler" => .Sampler(sampler_type(slot.detail)?)
@@ -158,7 +170,7 @@ pub fn Made.of(card: wgpu.Card, frame: Frame) -> Made needs { wgpu.Gpu } fails {
         made.buffers.push(buffer)
         card.write(buffer, 0, frame.buffers[i])?
     }
-    for i in 0..scene.textures.len() { made.textures.push(new_texture(card, scene.textures[i], frame.textures[i])?) }
+    for i in 0..scene.textures.len() { made.textures.push(new_texture(card, scene.textures[i], frame.textures[i], seen_as(scene, i)?)?) }
     for shape in scene.views { made.views.push(new_view(card, made.textures[shape.texture], shape)?) }
     for state in scene.samplers { made.samplers.push(new_sampler(card, state)?) }
     for text in frame.modules {
@@ -198,8 +210,10 @@ priv fn Made.colors(made: Made, pass: Pass) -> Vec<wgpu.ColorAttachment> fails {
 priv fn Made.depth(made: Made, pass: Pass) -> Option<wgpu.DepthAttachment> fails { UnknownWord } {
     for depth in pass.depth {
         return .Some(wgpu.DepthAttachment {
-            view: made.views[depth.view], depth_load: load_op(depth.depth_load)?, depth_store: store_op(depth.depth_store)?, depth_clear: depth.depth_clear
-            stencil_load: load_op(depth.stencil_load)?, stencil_store: store_op(depth.stencil_store)?, stencil_clear: depth.stencil_clear
+            view: made.views[depth.view]
+            // What is only read has no way to be stored.
+            depth: if depth.depth_store.is_empty() { .None } else { .Some(wgpu.DepthOps { load: load_op(depth.depth_load)?, store: store_op(depth.depth_store)?, clear: depth.depth_clear }) }
+            stencil: if depth.stencil_store.is_empty() { .None } else { .Some(wgpu.StencilOps { load: load_op(depth.stencil_load)?, store: store_op(depth.stencil_store)?, clear: depth.stencil_clear }) }
         })
     }
     .None

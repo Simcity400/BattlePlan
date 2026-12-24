@@ -1,14 +1,19 @@
-/// Turns the game's HLSL into SPIR-V with the pinned `dxcompiler.dll`, which is called through its COM tables.
-/// Windows only so far: Linux loads `libdxcompiler.so` with `dlopen`.
+/// Turns the game's HLSL into SPIR-V with the pinned `dxcompiler.dll`, or `libdxcompiler.so`, which is called through its
+/// COM tables. They are the same on both systems.
 namespace shade
 
-pub extern service Loader {
-    priv fn load(path: u64) -> u64 = "LoadLibraryW";
-    priv fn address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+pub shareable extern service Loader {
+    @target(os = "windows") priv fn load(path: u64) -> u64 = "LoadLibraryW";
+    @target(os = "windows") priv fn address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    @target(os = "linux") priv fn open(path: u64, how: i32) -> u64 = "dlopen";
+    @target(os = "linux") priv fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "dlsym";
 }
 
-/// What compiling a shader needs. `main` provides the services by name, `Com` inside the others.
-pub bundle Compiling = { Loader, Com, wgpu.Memory, std.Unsafe }
+/// `RTLD_NOW`.
+const AT_ONCE: i32 = 2
+
+/// What compiling a shader needs. `main` provides the services by name, `Com` inside the others. Workers may use all of them.
+pub bundle Compiling = { Loader, Com, wgpu.Memory }
 
 /// `GUID`.
 @repr(C) @derive(Copy)
@@ -28,7 +33,7 @@ priv struct SourceText {
 }
 
 /// COM calls name a function by its place in the object's table; `this` is the object.
-pub extern service Com {
+pub shareable extern service Com {
     @indirect priv fn create(function: u64, class: Guid, interface: Guid, out: u64) -> i32;
     @indirect priv fn query(function: u64, this: u64, interface: Guid, out: u64) -> i32;
     @indirect priv fn release(function: u64, this: u64) -> u32;
@@ -55,99 +60,103 @@ const THIRD: u64 = 5
 const PINNED: str = "1.9 0d3ee6b5"
 const UTF8: u32 = 65_001
 
+/// The loaded library, by the address of its one function. Every text gets a compiler of its own from it, as DXC wants no object
+/// used by two threads.
 @derive(Copy)
-pub struct ShaderCompiler { priv object: u64 }
+pub struct ShaderCompiler { priv entry: u64 }
 
-priv fn long_at(at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(at).read() }
+priv fn long_at(at: u64) -> u64 needs { wgpu.Memory } { std.bytes.load_u64_le(wgpu.bytes_at(at, 8), 0) }
 
-priv fn method(this: u64, place: u64) -> u64 needs { std.Unsafe } {
-    let table = std.ffi.Ptr.from_raw<u64>(this).read()
-    std.ffi.Ptr.from_raw<u64>(table).read_at(place)
-}
+/// The address of an object's function, by its place in the object's table.
+priv fn method(this: u64, place: u64) -> u64 needs { wgpu.Memory } { long_at(long_at(this) + 8 * place) }
 
-priv fn let_go(this: u64) needs { Com, std.Unsafe } { let _ = Com.release(method(this, RELEASE), this) }
+priv fn let_go(this: u64) needs { Com, wgpu.Memory } { let _ = Com.release(method(this, RELEASE), this) }
 
 /// Loads the compiler for as long as the program runs. `library` is its whole path.
 pub fn ShaderCompiler.open(library: str) -> ShaderCompiler needs { Compiling } fails { ShaderFault } {
     let room = wgpu.Room.open()
     defer wgpu.Room.close(move room)
-    let module = Loader.load(wide(library, mut room))
-    if module == 0 { fail ShaderFault { why: "$library did not load" } }
-    let entry = Loader.address(module, c"DxcCreateInstance")
+    let module = if std.os.target() is .Windows { Loader.load(wide(library, mut room)) } else { Loader.open(room.bytes("$library\0"), AT_ONCE) }
+    if module == 0 { fail ShaderFault { why: "DXC not found: $library did not load" } }
+    let entry = if std.os.target() is .Windows { Loader.address(module, c"DxcCreateInstance") } else { Loader.symbol(module, c"DxcCreateInstance") }
     if entry == 0 { fail ShaderFault { why: "$library has no DxcCreateInstance" } }
-    let out = room.space(8)
-    if Com.create(entry, COMPILER_CLASS, COMPILER, out) < 0 { fail ShaderFault { why: "$library made no compiler" } }
-    let compiler = ShaderCompiler { object: long_at(out) }
-    errdefer let_go(compiler.object)
-    let version = compiler.version(mut room)?
+    let compiler = ShaderCompiler { entry }
+    let object = compiler.object(mut room)?
+    defer let_go(object)
+    let version = version_of(object, mut room)?
     if version != PINNED { fail ShaderFault { why: "The shader compiler is $version, not $PINNED" } }
     compiler
 }
 
-priv fn ShaderCompiler.version(compiler: ShaderCompiler, mut room: wgpu.Room) -> str needs { Compiling } fails { ShaderFault } {
-    let (out, numbers, hash) = (room.space(8), room.space(16), room.space(8))
-    if Com.query(method(compiler.object, QUERY), compiler.object, VERSION, out) < 0 { fail ShaderFault { why: "The shader compiler has no version" } }
-    let info = long_at(out)
-    defer let_go(info)
-    let _ = Com.version(method(info, FIRST), info, numbers, numbers + 4)
-    let _ = Com.commit(method(info, THIRD), info, numbers + 8, hash)
-    let parts = std.ffi.Ptr.from_raw<u32>(numbers)
-    "${parts.read_at(0)}.${parts.read_at(1)} ${c_text(long_at(hash))}"
+priv fn ShaderCompiler.object(compiler: ShaderCompiler, mut room: wgpu.Room) -> u64 needs { Compiling } fails { ShaderFault } {
+    let out = room.space(8)
+    if Com.create(compiler.entry, COMPILER_CLASS, COMPILER, out) < 0 { fail ShaderFault { why: "DXC made no compiler" } }
+    long_at(out)
 }
 
-priv fn c_text(at: u64) -> str needs { wgpu.Memory, std.Unsafe } {
-    let text = std.ffi.Ptr.from_raw<u8>(at)
+priv fn version_of(object: u64, mut room: wgpu.Room) -> str needs { Compiling } fails { ShaderFault } {
+    let (out, numbers, hash) = (room.space(8), room.space(16), room.space(8))
+    if Com.query(method(object, QUERY), object, VERSION, out) < 0 { fail ShaderFault { why: "DXC reports no version" } }
+    let info = long_at(out)
+    defer let_go(info)
+    if Com.version(method(info, FIRST), info, numbers, numbers + 4) < 0 || Com.commit(method(info, THIRD), info, numbers + 8, hash) < 0 || long_at(hash) == 0 {
+        fail ShaderFault { why: "DXC reports no version" }
+    }
+    let parts = wgpu.bytes_at(numbers, 8)
+    "${std.bytes.load_u32_le(parts, 0)}.${std.bytes.load_u32_le(parts, 4)} ${c_text(long_at(hash))}"
+}
+
+priv fn c_text(at: u64) -> str needs { wgpu.Memory } {
     let length: u64 = 0
-    while text.read_at(length) != 0 { length += 1 }
+    while wgpu.bytes_at(at + length, 1)[0] != 0 { length += 1 }
     std.text.from_utf8_lossy(wgpu.bytes_at(at, length))
 }
 
-/// Windows' wide text, ended by a zero.
+/// The system's wide text, ended by a zero: two bytes a unit on Windows, four a letter elsewhere, where only plain words go
+/// this way.
 priv fn wide(word: str, mut room: wgpu.Room) -> u64 needs { wgpu.Memory } {
-    let units = std.utf16.utf8_to_utf16(word)
-    units.push(0)
-    room.halves(units)
+    if std.os.target() is .Windows {
+        let units = std.utf16.utf8_to_utf16(word)
+        units.push(0)
+        room.halves(units)
+    } else {
+        let letters: Vec<u32> = []
+        let bytes: [u8] = word
+        for byte in bytes {
+            assert byte < 128
+            letters.push(byte.to_u32())
+        }
+        letters.push(0)
+        room.words(letters)
+    }
 }
 
-priv fn blob_bytes(blob: u64) -> Vec<u8> needs { Com, wgpu.Memory, std.Unsafe } {
+priv fn blob_bytes(blob: u64) -> Vec<u8> needs { Com, wgpu.Memory } {
     wgpu.bytes_at(Com.bytes(method(blob, FIRST), blob), Com.size(method(blob, SECOND), blob).to_u64())
 }
 
 /// The SPIR-V of `source`, or the compiler's own complaint.
-pub fn ShaderCompiler.compile(compiler: ShaderCompiler, source: str, words: Vec<str>) -> Vec<u8> needs { Compiling } fails { ShaderFault } {
+pub fn ShaderCompiler.compile(compiler: ShaderCompiler, source: str, words: [str]) -> Vec<u8> needs { Compiling } fails { ShaderFault } {
     let room = wgpu.Room.open()
     defer wgpu.Room.close(move room)
+    let object = compiler.object(mut room)?
+    defer let_go(object)
     let list: Vec<u64> = []
     for word in words { list.push(wide(word, mut room)) }
     let lent = SourceText { text: room.bytes(source), size: source.len(), encoding: UTF8 }
     let out = room.space(8)
-    if Com.compile(method(compiler.object, FIRST), compiler.object, lent, room.longs(list), list.len().to_u32(), .None, RESULT, out) < 0 {
-        fail ShaderFault { why: "The shader compiler did not run" }
-    }
+    if Com.compile(method(object, FIRST), object, lent, room.longs(list), list.len().to_u32(), .None, RESULT, out) < 0 { fail ShaderFault { why: "DXC did not compile" } }
     let result = long_at(out)
     defer let_go(result)
     let status = room.space(8)
-    let _ = Com.answer(method(result, FIRST), result, status)
+    if Com.answer(method(result, FIRST), result, status) < 0 { fail ShaderFault { why: "DXC gave no status" } }
     let failed = long_at(status) & 0x8000_0000 != 0
-    if Com.answer(method(result, if failed { THIRD } else { SECOND }), result, out) < 0 { fail ShaderFault { why: "The shader compiler gave no answer" } }
+    if Com.answer(method(result, if failed { THIRD } else { SECOND }), result, out) < 0 { fail ShaderFault { why: "DXC gave no object" } }
     let blob = long_at(out)
+    if blob == 0 { fail ShaderFault { why: "DXC gave no object" } }
     defer let_go(blob)
     let bytes = blob_bytes(blob)
-    if failed { fail ShaderFault { why: std.text.from_utf8_lossy(bytes) } }
-    bytes
-}
-
-/// The words that make DXC lay shaders out as the viewer does: every register at the binding `binding_of` gives it.
-pub fn compiler_words(effect: Effect, stage: Stage) -> Vec<str> {
-    let words = ["-spirv", "-fspv-target-env=vulkan1.0", "-fvk-use-dx-layout", "-HV", "2016", "-E", "main", "-T", if stage is .Vertex { "vs_6_0" } else { "ps_6_0" }, "effect.hlsl"].to_vec()
-    for block in effect.block_slots(stage) { bind(mut words, "b", block, stage, 0) }
-    for sampler in effect.stage(stage).samplers {
-        bind(mut words, "t", sampler.slot, stage, 1)
-        bind(mut words, "s", sampler.slot, stage, 2)
-    }
-    words
-}
-
-priv fn bind(mut words: Vec<str>, register: str, slot: u32, stage: Stage, group: u32) {
-    for word in ["-fvk-bind-register", "$register$slot", "0", "${binding_of(slot, stage)}", "$group"] { words.push(word.clone()) }
+    if !failed { return bytes }
+    while bytes.len() > 0 && bytes[bytes.len() - 1] == 0 { bytes.truncate(bytes.len() - 1) }
+    fail ShaderFault { why: if bytes.is_empty() { "HRESULT ${long_at(status)}" } else { std.text.from_utf8_lossy(bytes) } }
 }

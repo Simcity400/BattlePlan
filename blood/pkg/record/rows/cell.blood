@@ -202,7 +202,10 @@ pub fn put_nested<T: Value>(x: T, mut cells: Cells) fails { record.Invalid } {
 
 pub fn take_nested<T: Value>(cells: Cells, column: u64) -> T from {} fails { record.Invalid } {
     if cells.states[column] is .Unrecorded | .Absent { return Value.lacking<T>()? }
-    let stored = cells.value(column)?
+    nested_of(cells.value(column)?)?
+}
+/// The value out of the bytes of such a cell.
+pub fn nested_of<T: Value>(stored: [u8]) -> T from {} fails { record.Invalid } {
     if stored.len() == 0 && Value.is_restored<T>() { return Value.lacking<T>()? }
     let at: u64 = 0
     let value: T = Value.take(stored, mut at)?

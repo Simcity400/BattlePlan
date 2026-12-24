@@ -1,0 +1,79 @@
+/// What a load does when somebody writes a game file under it. Ours alone: compare.py knows the lines that have to come out.
+namespace parity_m1
+
+/// The file of the made-up mod that is written anew, which the basis reads.
+priv const MOVING: str = "mod/moving/common/defines/zz_mod.lua"
+
+priv fn rewrite(path: str, speed: u32) needs { std.sys.Fs } fails { Broken } {
+    let text = "NDefines.NMilitary.INFRA_ORG_IMPACT = 0.$speed\n"
+    let bytes: [u8] = text
+    std.sys.Fs.write(path, bytes.to_vec()) catch { _ => fail Broken { why: "cannot write $path" } }
+}
+
+priv fn files_in(folder: str) -> u64 needs { std.sys.Fs } {
+    let names = try std.sys.Fs.list(folder)
+    match names { .Ok(all) => all.len(), .Err(_) => 0 }
+}
+
+/// Nothing changed, a file changed behind the basis, and a file changed between the mount and the basis.
+fn changed(basis: map.world.Basis, args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, mut out: Out) needs { All } fails { Broken } {
+    let path = std.path.join(args[2], MOVING)
+    let kept = "${args[3]}/kept-$MOVING".replace("/mod/moving/common/defines/zz_mod.lua", "")
+    let lines: Vec<str> = []
+    lines.push(if (try basis.admit()) is .Ok(_) { "nothing changed" } else { "WRONG: a change that nobody made" })
+    let asked = map.world.LoadAsk { cache: .Some(kept.clone()), ..ask.clone() }
+    let card = opened()?
+    let done = try {
+        rewrite(path, 21)?
+        lines.push(if (try basis.admit()) is .Err(_) { "a change behind the basis is noticed" } else { "WRONG: the change behind the basis" })
+        let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+        let read = try map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask }, [.Audit], arrivals)
+        let count: u64 = 0
+        std.sync.Channel.close_drain(move arrivals) { move arrival =>
+            count += 1
+            arrival.discard()
+        }
+        lines.push(if read is .Err(_) { "$count part was handed over, and the load says that it does not count" } else { "WRONG: the parts" })
+        // The basis itself was made without a cache; one with a cache keeps nothing once a file has changed.
+        for turn in 0u32..2 {
+            let mount = mounted(args, .None, stop)?
+            let ready = turn == 0 || (try rewrite(path, 22)).is_ok()
+            let own = map.world.Basis.load(move mount, asked, shaders, stop) catch {
+                map.world.Changed { .. } => {
+                    lines.push("a change under the load is told as one")
+                    continue
+                }
+                content.Failure { why, .. } => {
+                    lines.push("WRONG: $why")
+                    continue
+                }
+            }
+            lines.push(if turn == 0 { "the next load goes through" } else { "WRONG: a load over a file that changed" })
+            let written = try rewrite(path, 23)
+            for fault in own.keep(false) { lines.push("WRONG: $fault") }
+            own.close()
+            if written is .Err(_) || !ready { lines.push("WRONG: the file cannot be written") }
+            lines.push("${files_in(kept)} files are kept of what changed")
+        }
+        let mount = mounted(args, .None, stop)?
+        let last = map.world.Basis.load(move mount, asked, shaders, stop) catch { _ => fail Broken { why: "the last load" } }
+        for fault in last.keep(false) { lines.push("WRONG: $fault") }
+        last.close()
+        lines.push("${files_in(kept)} files are kept of what did not")
+        stop.request()
+        let mount = mounted(args, .None, content.layers.Stop.new())?
+        lines.push(ended(move mount, asked, shaders, stop))
+    }
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+    out.lines("changed", lines)
+}
+
+priv fn ended(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> str needs { All } {
+    let own = map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { cause, .. } => return if cause == .Stopped { "a load that nobody wants ends" } else { "WRONG: another failure" }
+        map.world.Changed { .. } => return "WRONG: stopped, told as changed"
+    }
+    own.close()
+    "WRONG: nobody stopped"
+}

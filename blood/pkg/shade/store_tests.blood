@@ -1,0 +1,52 @@
+/// What the store keeps and what it does not believe, without a compiler.
+namespace shade
+
+priv fn made_up(words: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for word in [0x0723_0203u32, 0x0001_0000, 0, 9, 0] { out.push_u32_le(word) }
+    for i in 0..words { out.push_u32_le(1 << 16 | i.to_u32()) }
+    out
+}
+
+priv fn text_with(key: [u8; 32]) -> StageText { StageText { stage: .Pixel, hlsl: "float a;", lean: "float a;", words: [], declared: Declared { blocks: [], samplers: [] }, key } }
+
+test "a file is believed only when it is whole and belongs to its key" {
+    let (key, other) = ([7u8; 32], [8u8; 32])
+    let words = made_up(3)
+    let file = envelope(key, words)
+    assert opened(key, file) == .Some(words) && opened(other, file) is .None
+    for at in 0..file.len() {
+        let broken = file.clone()
+        broken[at] = broken[at] ^ 1
+        assert opened(key, broken) is .None
+        assert opened(key, file.view_of()[..at].to_vec()) is .None
+    }
+}
+
+test "an answer comes from the folder, and a broken file is told and does not count" {
+    provide { std.sys.MemFs, shade.Loader, wgpu.Memory, std.Unsafe } { provide { shade.Com } {
+        let folder = "shaders"
+        let (whole, broken) = (text_with([1u8; 32]), text_with([2u8; 32]))
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write(std.path.join(folder, "${hex(whole.key)}.spv"), envelope(whole.key, made_up(2)))?
+        std.sys.Fs.write(std.path.join(folder, "${hex(broken.key)}.spv"), b"BPSHADE1")?
+        let store = Store.open("no such library", .Some(folder))
+        let ran = try asked(store, whole, broken)
+        Store.close(move store)
+        assert ran is .Ok(true)
+    } }
+}
+
+priv fn asked(store: Store, whole: StageText, broken: StageText) -> bool needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let fine = store.waiting([whole.clone(), whole.clone(), text_with([3u8; 32])]) == [Waiting { at: 2, weight: 8 }]
+    fine = fine && store.answer(whole)? == made_up(2)
+    let failed = try store.answer(broken)
+    fine = fine && failed is .Err(fault) && fault.why.starts_with("Pixel DXC: DXC not found")
+    let told = store.told()
+    fine = fine && told.from_files == 1 && told.compiled == 0 && told.warnings.len() == 1
+    // What failed is known until somebody wants it tried again.
+    fine = fine && store.waiting([broken.clone()]).is_empty()
+    store.retry_failures()
+    let again = try store.answer(broken)
+    fine && again is .Err(_)
+}
