@@ -1,6 +1,10 @@
+/// Where an air mission in a region begins or ends.
 namespace engine.events
 
 @derive(Copy)
 pub struct RegionalMissionMutations {}
 
-pub fn RegionalMissionMutations.mutations() -> [AdvisorMutationsMutationSite; 2] { sys.missing() }
+pub fn RegionalMissionMutations.mutations() -> [MutationSite; 2] { [
+    change_at("register_mission", 0xcba880)
+    change_at("unregister_mission", 0xcbaa90)
+] }

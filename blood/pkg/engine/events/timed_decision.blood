@@ -1,9 +1,25 @@
+/// A mission that runs, `CTimedDecision`.
 namespace engine.events
 
 @derive(Copy)
 pub struct TimedDecision {}
 
-pub const TimedDecision.DAYS: engine.memory.Field<TimedDecision, i32> = engine.memory.Field { offset: 0x18 }
-pub const TimedDecision.DEFINITION: engine.memory.Field<TimedDecision, u64> = engine.memory.Field { offset: 0x10 }
-pub const TimedDecision.STATE: engine.memory.Field<TimedDecision, i32> = engine.memory.Field { offset: 0x1c }
 pub const TimedDecision.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2868640 }
+pub const TimedDecision.DEFINITION: engine.memory.Field<TimedDecision, u64> = engine.memory.Field { offset: 0x10 }
+pub const TimedDecision.DAYS: engine.memory.Field<TimedDecision, i32> = engine.memory.Field { offset: 0x18 }
+pub const TimedDecision.STATE: engine.memory.Field<TimedDecision, i32> = engine.memory.Field { offset: 0x1c }
+/// The state of one that is neither done nor over.
+pub const TimedDecision.STATE_ACTIVE: i32 = 0
+
+/// Its definition, its days and its state.
+fn TimedDecision.read(address: u64) -> (u64, i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(TimedDecision.VTABLE_RVA, "module address overflow")?
+    let mission = object<TimedDecision>(address)
+    let unread = "timed decision unreadable"
+    let class = need(engine.memory.read<u64>(address), unread)?
+    let definition = mission.expect(TimedDecision.DEFINITION, unread)?
+    let days = mission.expect(TimedDecision.DAYS, unread)?
+    let state = mission.expect(TimedDecision.STATE, unread)?
+    if class != table { return refused("timed decision vtable mismatch")? }
+    (definition, days, state)
+}

@@ -1,11 +1,41 @@
+/// The places of the program that change resistance and compliance.
 namespace engine.projects
 
 @derive(Copy)
 pub struct ResistanceChanges {}
 
-pub fn ResistanceChanges.sites() -> [ResistanceChangesSite; 25] { sys.missing() }
-
+/// What such a place is given.
 @derive(Copy)
 pub enum ResistanceChangesReceiver { Resistance, Diplomacy, Relation, OccupationData, OccupationHolder }
 
 pub struct ResistanceChangesSite { pub name: str, pub rva: exe.Rva, pub receiver: ResistanceChangesReceiver }
+
+pub fn ResistanceChanges.sites() -> [ResistanceChangesSite; 25] {
+    [
+        ResistanceChangesSite { name: "update_levels", rva: exe.Rva { at: 0x101c5e0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "update_speeds", rva: exe.Rva { at: 0x1020520 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "reset", rva: exe.Rva { at: 0x101c1f0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "stop", rva: exe.Rva { at: 0x101be20 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "start", rva: exe.Rva { at: 0x101f3f0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "change_occupied_country", rva: exe.Rva { at: 0x101fba0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "transfer_compliance", rva: exe.Rva { at: 0x101fc70 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "reset_target", rva: exe.Rva { at: 0x10204d0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "add_spread", rva: exe.Rva { at: 0x10167a0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "update_effects", rva: exe.Rva { at: 0x101bbd0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "build_local_modifiers", rva: exe.Rva { at: 0x1015e50 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "change_compliance", rva: exe.Rva { at: 0x1016580 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "change_resistance", rva: exe.Rva { at: 0x1016650 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "set_compliance", rva: exe.Rva { at: 0x1020760 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "set_resistance", rva: exe.Rva { at: 0x10209e0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "remove_added_target", rva: exe.Rva { at: 0x1020700 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "add_target", rva: exe.Rva { at: 0x10166b0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "daily_diplomacy_update", rva: exe.Rva { at: 0xd9f420 }, receiver: .Diplomacy }
+        ResistanceChangesSite { name: "rebuild_relation_modifiers", rva: exe.Rva { at: 0xd8dd80 }, receiver: .Relation }
+        ResistanceChangesSite { name: "check_activation", rva: exe.Rva { at: 0x1020d90 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "initialize_occupation", rva: exe.Rva { at: 0x101f5e0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "rebuild_state_active_definitions", rva: exe.Rva { at: 0x1020e70 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "clear_state_active_definitions", rva: exe.Rva { at: 0x101c3f0 }, receiver: .Resistance }
+        ResistanceChangesSite { name: "rebuild_core_active_definitions", rva: exe.Rva { at: 0x1084a30 }, receiver: .OccupationData }
+        ResistanceChangesSite { name: "clear_holder_active_definitions", rva: exe.Rva { at: 0x107cb70 }, receiver: .OccupationHolder }
+    ]
+}

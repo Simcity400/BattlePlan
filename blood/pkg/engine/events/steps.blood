@@ -1,0 +1,87 @@
+/// The steps that the readers of this folder are made of.
+namespace engine.events
+
+/// Ends a reader.
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What was found, or the end of the reader.
+priv fn need<T>(move found: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = move found else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+/// The game object of a class at an address.
+@inline
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// The address of a place in the program.
+priv fn site(place: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { need(exe.sites.at(place), why)? }
+
+/// The sum, or the end of the reader when it lies behind the last address.
+@inline
+priv fn plus(address: u64, more: u64, why: str) -> u64 fails { engine.memory.Refused } {
+    if more > std.u64.MAX - address { fail engine.memory.Refused { why: why.clone() } }
+    address + more
+}
+
+/// The value at an address. `behind` is for a field behind the last address, `lost` for one that cannot be read.
+@inline
+priv fn value_at<T: engine.memory.Raw>(address: u64, more: u64, behind: str, lost: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(engine.memory.read<T>(plus(address, more, behind)?), lost)?
+}
+/// The same for a field of an object.
+@inline
+priv fn take<Of, T: engine.memory.Raw>(from: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>, behind: str, lost: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    value_at(from.address, field.offset, behind, lost)?
+}
+
+/// The bytes at an address.
+priv fn fill(address: u64, mut to: [u8], why: str) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: why.clone() } }
+}
+/// A field out of a copy of its object's first bytes.
+priv fn held<Of, T: engine.memory.Raw>(bytes: [u8], field: engine.memory.Field<Of, T>) -> T {
+    let word: u64 = 0
+    for i in 0..engine.memory.Raw.width<T>() { word |= bytes[field.offset + i].to_u64() << (i * 8) }
+    engine.memory.Raw.from_word(word)
+}
+
+/// The game's list at an address.
+priv fn list_at(address: u64, more: u64, stride: u64, behind: str, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(plus(address, more, behind)?, stride), why)?
+}
+
+/// Fails unless the method table at the start of an object is `class`. `withheld` is for a build that does not say where
+/// that lies.
+priv fn check_class(address: u64, class: exe.Rva, withheld: str, other: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(class, withheld)?
+    if engine.memory.read<u64>(address) != .Some(expected) { return refused(other)? }
+}
+
+/// What a reader says when it cannot find a text: its head cannot be read, makes no sense or leads nowhere, or its end lies
+/// behind the last address or is not there.
+priv struct TextWords { lost: str, invalid: str, null: str, behind: str, unended: str }
+
+/// Where the bytes of the text at an address lie, once the zero behind them was seen.
+priv fn find_text(address: u64, words: TextWords) -> engine.memory.Part needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let head: [u8; 32] = [0; 32]
+    fill(address, mut head, words.lost)?
+    let place = text_place(address, head, words)?
+    if engine.memory.read<u8>(plus(place.from, place.length, words.behind)?) != .Some(0) { return refused(words.unended)? }
+    place
+}
+/// The same without a look at the end, from a copy of the text's 32 bytes.
+priv fn text_place(address: u64, head: [u8], words: TextWords) -> engine.memory.Part fails { engine.memory.Refused } {
+    let length = held(head, engine.memory.Text.LENGTH)
+    let capacity = held(head, engine.memory.Text.CAPACITY)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused(words.invalid)? }
+    let from = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { held(head, engine.memory.Text.DATA) }
+    if from == 0 { return refused(words.null)? }
+    engine.memory.Part { from, length }
+}
+/// Pushes the bytes that lie there.
+priv fn push_place(place: engine.memory.Part, mut to: Vec<u8>, why: str) -> engine.memory.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let start = to.len()
+    engine.memory.push_bytes(place.from, place.length, mut to, why)?
+    engine.memory.Span { start, length: place.length }
+}

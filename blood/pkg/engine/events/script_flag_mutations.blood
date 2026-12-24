@@ -1,11 +1,30 @@
+/// Where a script flag is set or cleared.
 namespace engine.events
 
 @derive(Copy)
 pub struct ScriptFlagMutations {}
 
-pub fn ScriptFlagMutations.mutations() -> [(AdvisorMutationsMutationSite, ScriptFlagMutationsReceiver); 10] { sys.missing() }
-
+/// What the first argument of the function is: the flags' owner, or the list inside it.
 @derive(Copy, Eq)
 pub enum ScriptFlagMutationsReceiver { Manager, Rows }
 
-pub fn ScriptFlagMutations.manager(move receiver: ScriptFlagMutationsReceiver, argument: u64) -> u64 { sys.missing() }
+pub fn ScriptFlagMutations.mutations() -> [(MutationSite, ScriptFlagMutationsReceiver); 10] { [
+    (change_at("set_flag", 0xd1fd20), .Manager)
+    (change_at("set_playthrough_flag", 0xd1fd50), .Manager)
+    (change_at("read_flags", 0xd1fa00), .Manager)
+    (change_at("daily_flags", 0xd1f910), .Manager)
+    (change_at("clear_flag", 0xd1fce0), .Manager)
+    (change_at("clear_flags", 0xd1f4f0), .Manager)
+    (change_at("assign_flags", 0x1e2b90), .Rows)
+    (change_at("construct_flags", 0xd1f320), .Manager)
+    (change_at("release_flags", 0xd1f3b0), .Manager)
+    (change_at("destroy_flags", 0xd1f410), .Manager)
+] }
+
+/// The flags' owner.
+pub fn ScriptFlagMutations.manager(receiver: ScriptFlagMutationsReceiver, argument: u64) -> u64 {
+    match receiver {
+        .Manager => argument
+        .Rows => argument.wrapping_sub(8)
+    }
+}
