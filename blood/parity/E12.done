@@ -15,8 +15,9 @@ the same with --seeds 100 --rate 1500
 python blood/apps/parity/E12/compare.py OUT hoi4.exe paused.trace 1 --ship --made-seeds 6
     507320 lines of 85 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 1
 each addition damaged 120 times, organisations 60 times (e12-work/boat-seeds.sh), at ac9173f760: 6107 thousand lines of 1398 hours,
-    0 places differ; refused by both, with another reason: 11. At one of the later seeds of organisations the Rust program sizes a list
-    by a torn number and is killed for its memory, so those are not compared
+    0 places differ; refused by both, with another reason: 11. At one of the later seeds of organisations the Rust program was killed
+    for its memory, so those are not compared. Its source sizes lists there by numbers that it doesn't check; which one it was has not
+    been looked for
 python blood/apps/parity/E12/sites.py
     names that other crates use: 163, of them numbers: 83, of them sites and lists of addresses: 12
     sites: 0 differ
