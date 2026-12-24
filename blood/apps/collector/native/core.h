@@ -84,6 +84,7 @@ void core_batch_left(void);
 void core_update_left(void);
 void core_read_before_update(void);
 u32 core_unread(void);
+u32 core_telling(void);
 u32 core_admitted(void);
 u32 core_batches_seen(void);
 void core_reader_stop(void);
@@ -131,7 +132,7 @@ void core_panicked(const char *what, const char *text);
 void core_exceptions_watch(void);
 void core_exceptions_leave(void);
 
-enum { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, AT_LOWERED, AT_HELD, PLACES };
+enum { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, AT_LOWERED, AT_HELD, AT_TELL, AT_WAITS, PLACES };
 #ifdef REHEARSAL
 u32 core_reach(u32 place);
 #else

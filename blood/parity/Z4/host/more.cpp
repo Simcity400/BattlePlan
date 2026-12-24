@@ -266,6 +266,10 @@ static void refused_family() {
     check(has(progress, "hook family stocks not installed: the game has no levy\n") && has(progress, "hook family names not installed: forwarder stocks not installed: the game has no levy\n"), "both are named, with the reason");
     check(has(status, "\"failed_hook_families\":[{\"family\":\"stocks\",\"site\":\"set_stock, grant, levy, tribute\",\"stage\":\"sentinel\",\"cause\":\"the game has no levy\",\"refusal\":\"hook family stocks not installed: the game has no levy\"},{\"family\":\"names\""), "in the status too, in the words of the Rust collector");
     for (int i = 0; i < 40; i++) { play_hour(); char name[] = "9/1 nobody hears this"; game_rename(&game_world.countries[4], name, sizeof name - 1); }
+    r.settle();
+    r.settle_status();
+    r.settle_status();
+    check(has(r.status(), "\"stocks\":\"the game has no levy\",") && has(r.status(), "\"watched\":[false,true,false]"), "a reader hears why, and that its table is blind");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
@@ -385,6 +389,8 @@ static void files() {
     Sleep(1200);
     status = r.status();
     check(has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"kind\":\"detour\",\"calls\":30,\"escaped\":0,"), "it counts the hours in the recording, and the calls of each family");
+    check(has(status, "\"family\":\"politics_changes\",\"site\":\"\",\"stage\":\"construction\",\"cause\":\"politics_capture disabled by attach config\"") && has(status, "\"politics\":\"politics_capture disabled by attach config\""), "a family that the recorder doesn't want stays out by name, and a reader hears the same words");
+    check(has(status, "\"mode\":\"full\",\"stocks\":null,") && has(status, "\"watched\":[true,true,false],\"cpp_exceptions\":0}"), "a reader hears which families stand, which watches are blind, the recording's mode and the exceptions");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     std::string progress = r.file(L"progress");

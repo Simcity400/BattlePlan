@@ -92,6 +92,7 @@ priv fn Small.read(mut small: Small, capture: collector.core.Capture) -> bool ne
     if capture.loaded == 0 && clock.hour.to_i64() != capture.hour { fail engine.memory.Refused { why: "another hour" } }
     let capitals = collector.politics.read_capitals(clock.world)?
     let marks = collector.core.take_marks(0, collector.politics.ROWS)
+    collector.core.reading_is_over()
     let changed: Vec<collector.politics.Capital> = []
     let unmarked: u64 = 0
     let has_all = !small.capitals.is_empty()

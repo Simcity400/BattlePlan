@@ -67,7 +67,9 @@ pub fn forecast_after(mut call: collector.core.Call) -> bool needs { Asked } {
     if collector.core.Rehearsal.reach(.Nested) != 0 { collector.core.Rehearsal.die(1) }
     let result = call.result
     let factor = call.arguments[1]
-    call.report([factor, result, 0, 0, 0, 0])
+    let closing = collector.core.reading_now()
+    if collector.core.Rehearsal.reach(.Waits) != 0 { collector.core.wait_until_read(closing) }
+    call.report([factor, result, closing.to_u64(), 0, 0, 0])
     true
 }
 

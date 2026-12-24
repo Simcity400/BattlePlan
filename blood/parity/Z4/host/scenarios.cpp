@@ -873,7 +873,8 @@ static void repeat() {
 
 static void refuse() {
     struct Case { const char *name, *error; Recorder::Lies lies; };
-    Recorder::Lies other_start, other_process, bad_witness, cancelled, no_spool, no_phase, other_game, other_dll, other_boundary, sampler;
+    Recorder::Lies other_start, other_process, bad_witness, cancelled, no_spool, no_phase, other_game, other_dll, other_boundary, other_mode, sampler;
+    other_mode.mode = 2;
     other_game.game = other_dll.collector = other_boundary.boundary = sampler.sampler = true;
     other_start.start = 1;
     other_process.process = 4;
@@ -891,6 +892,7 @@ static void refuse() {
         {"another game", "executable identity differs from running build", other_game},
         {"another DLL", "collector DLL hash differs from session identity", other_dll},
         {"another boundary", "sample boundary differs", other_boundary},
+        {"an unknown mode", "names an unknown capture mode", other_mode},
         {"a sampler", "worker_sampler requested", sampler},
     };
     Recorder r(dll, folder);
@@ -1224,7 +1226,7 @@ int wmain(int argc, wchar_t **argv) {
     folder = argv[2];
     std::wstring what = argv[3];
     std::thread([patience = argc > 4 ? _wtoi(argv[4]) : 300] { Sleep(patience * 1000); printf("FAIL it hangs\n"); ExitProcess(124); }).detach();
-    for (auto *some : {&more_scenarios, &still_scenarios}) for (auto &s : *some) if (what == s.name) { s.run(); printf("END of %ls\n", s.name); return failures != 0; }
+    for (auto *some : {&more_scenarios, &still_scenarios, &telling_scenarios}) for (auto &s : *some) if (what == s.name) { s.run(); printf("END of %ls\n", s.name); return failures != 0; }
     const Scenario all[] = {
         {L"play", play}, {L"held", held}, {L"unproved", unproved}, {L"passing", passing}, {L"parked", parked}, {L"ending", ending},
         {L"repeat", repeat}, {L"refuse", refuse}, {L"unreadable", unreadable}, {L"quit", quit}, {L"after-quit", after_quit},
@@ -1232,6 +1234,8 @@ int wmain(int argc, wchar_t **argv) {
         {L"trap-after", [] { trap(AT_AFTER, "strike: ", true); }},
         {L"trap-read", [] { trap(AT_READ, "reading an hour: ", true); }},
         {L"trap-held", [] { trap(AT_READ, "reading an hour: ", false); }},
+        {L"trap-tell", [] { trap(AT_TELL, "reading an hour: ", true); }},
+        {L"trap-tell-held", [] { trap(AT_TELL, "reading an hour: ", false); }},
         {L"trap-locked-read", [] { trap(AT_LOCKED_READ, "reading an hour: ", true); }},
         {L"trap-locked-hook", [] { trap(AT_LOCKED_HOOK, "rename: ", true); }},
         {L"trap-write", [] { trap(AT_WRITE, "writing the recording: ", true); }},

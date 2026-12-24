@@ -12,9 +12,14 @@ pub struct Place {
     pub checked: u64
 }
 
-/// What was found out about the running game before the first hook: where its parts lie, and which fixed keywords it spells as
-/// the reference build does.
-pub struct Found { pub sites: exe.sites.Located, pub words: exe.sites.FixedWords }
+/// What was found out about the running game before the first hook: where its parts lie, which fixed keywords it spells as the
+/// reference build does, and all of its keywords.
+pub struct Found {
+    pub sites: exe.sites.Located
+    pub words: exe.sites.FixedWords
+    /// None at all where the game's file couldn't be read. Such tables prove no word.
+    pub keywords: exe.keywords.KeywordTables
+}
 
 /// It stands from the first look at the game until the last hook is gone. Any number of threads read it at once, and nobody waits
 /// for a lock. The capture has it provided as `exe.sites.Sites`. A thread that helps to read and a callback that needs a site do the same as
@@ -44,16 +49,16 @@ priv layer Running(base: u64): exe.sites.Source needs { engine.memory.Memory } {
 /// The base of the running program.
 priv fn game_base() -> u64 needs { Win } { Win.module(0) }
 
-/// The fixed keywords of a game's file. Blood's own threads can't be shut down in a DLL, so all of it happens on this one.
-pub fn words_of(move file: Vec<u8>, identity: exe.build.Identity) -> exe.sites.FixedWords fails { exe.Invalid } {
+/// The keywords of a game's file. Blood's own threads can't be shut down in a DLL, so all of it happens on this one.
+pub fn keywords_of(move file: Vec<u8>, identity: exe.build.Identity) -> exe.keywords.KeywordTables fails { exe.Invalid } {
     provide { std.tasks.Tasks.Deterministic } {
         let program = exe.program.Program.parse(move file)?
-        exe.keywords.KeywordTables.decode(program, identity)?.fixed_words()
+        exe.keywords.KeywordTables.decode(program, identity)?
     }
 }
-priv fn read_words(session: Session) -> exe.sites.FixedWords needs { Win, std.sys.Fs } fails { Failure } {
+priv fn read_keywords(session: Session) -> exe.keywords.KeywordTables needs { Win, std.sys.Fs } fails { Failure } {
     let file = read_file(module_path(0)?, "game executable")?
-    words_of(move file, session.start.exe) catch { exe.Invalid { why } => fail Failure { why: why.clone() } }
+    keywords_of(move file, session.start.exe) catch { exe.Invalid { why } => fail Failure { why: why.clone() } }
 }
 
 /// Finds every site of this build. What can't be found is withheld by name, and costs only what stands on it.
@@ -71,15 +76,20 @@ priv fn find_sites(session: Session) -> Build needs { Win, Core, std.sys.Fs, eng
         withheld.push(WithheldPart { part: refusal.part.clone(), reason: refusal.reason.clone() })
     }
     step("sites_moved ${located.moved().len()}", .None)
-    let words = read_words(session) catch {
+    let words = exe.sites.FixedWords.Unknown
+    let keywords = {
+        let known = read_keywords(session)?
+        words = known.fixed_words()
+        known
+    } catch {
         Failure { why } => {
             step("fixed keywords: $why", .None)
             withheld.push(WithheldPart { part: "fixed keywords", reason: why.clone() })
-            exe.sites.FixedWords.Unknown
+            exe.keywords.KeywordTables.recorded([], [], .None)
         }
     }
     let warning = session.start.exe.warning(.Some(session.start.game_version.clone()))
-    if !LOCATED.open(Found { sites: move located, words: move words }) { fail Failure { why: "no memory for the sites" } }
+    if !LOCATED.open(Found { sites: move located, words: move words, keywords: move keywords }) { fail Failure { why: "no memory for the sites" } }
     Build { recognised: warning is .None, warning, withheld }
 }
 

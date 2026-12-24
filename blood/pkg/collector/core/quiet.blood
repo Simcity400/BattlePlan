@@ -36,14 +36,17 @@ priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> 
     if threads_started_in(image) { .Some("threads of the collector are still running") } else { .None }
 }
 
-/// `.None` once nobody is in `ours`.
+/// `.None` once nobody is in `ours`. The five seconds for calls that are under way and those for somebody who was seen in the way are two: a call may
+/// be long over when, after stops that came too late to show anything, the first look in time finds somebody in our code.
 priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, mut crowd: collector.hook.Crowd) -> Option<str> needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
-    let patience = begin_patience()
+    let for_calls = begin_patience()
+    let for_somebody = begin_patience()
     let told: u64 = 0
     loop {
         let is_late = false
+        let has_looked = Core.occupied() == 0
         // Looking stops the whole game, so only when it may help, and never again after a mistake of ours in the middle of it.
-        if Core.occupied() == 0 {
+        if has_looked {
             let seen = collector.hook.look_around(ours.clone(), mut crowd)
             if seen == .Done { return .None }
             if seen == .Trapped { return .Some("the look at where the game's threads stand trapped") }
@@ -54,7 +57,8 @@ priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, mut crowd: collector.h
         let calls = traffic()
         let running = calls.inside.saturating_sub(calls.escaped)
         if running == 0 && calls.inside != 0 { return .Some("the game threw an exception through one of its hooks, and Windows may still be unwinding it") }
-        if is_out_of(mut patience, is_late) {
+        let is_over = if has_looked { is_out_of(mut for_somebody, is_late) } else { is_out_of(mut for_calls, false) }
+        if is_over {
             if is_late { return .Some("this computer is so busy that nobody could say where the game's threads stand") }
             // Nobody is counted, and still it isn't quiet: a thread found no memory for its record.
             return .Some(if running == 0 { "a thread that couldn't be counted may still be in it" } else { "$running calls of the game were still in its hooks after five seconds" })

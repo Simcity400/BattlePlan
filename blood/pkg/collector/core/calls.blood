@@ -17,6 +17,11 @@ pub struct Event {
     /// The world it happened in. Given by C.
     pub world: u64
 }
+/// Whether a hook of one of these families told it. A unit that plays events names its families once, as `HEARS`, and passes over all others.
+pub fn Event.is_of(event: Event, families: [collector.timing.Family]) -> bool {
+    let family = collector.timing.Hook.of(event.hook).family()
+    families.any({ one => one == family })
+}
 
 /// In place of a row: any may have changed. It stands there until a callback names one.
 pub const EVERY_ROW: i64 = -1
@@ -77,17 +82,31 @@ pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, collector.ti
 ///
 /// Each thread that reads has `exe.sites.Sites` for itself, or two would take each other's note of what this build withholds.
 pub bundle Reading = { engine.memory.Game, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+/// What whoever tells a table may use, behind `reading_is_over`: no game memory and no watches, on purpose, for the game goes on and
+/// changes them. A reader of `pkg/engine` over a copy gets its memory with `provide { engine.memory.Memory.Kept(log) }`.
+pub bundle Afterwards = { exe.sites.Sites, engine.memory.Known, collector.slots.Native, collector.memory.Keeping, std.sys.Clock }
 /// What `collector.capture` may use besides: it begins the look, takes the events and hands the frame over, and gives the readers what they
 /// need of that as values. Only the DLL has it.
 pub bundle Capturing = { Reading, Core, Rehearsal }
 /// What there is before anybody has looked where the game's parts lie.
 bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, Core, Rehearsal }
 
-/// The words for a failure that a callback is about to answer false for.
+/// What a callback may say to C, and ask of it.
 pub shareable extern service Words {
     priv fn explain(cause: u32, text: [u8]) = "core_explain"
+    priv fn now_read() -> u32 = "core_reading_now"
+    priv fn until_read(closing: u32) = "core_wait_until_read"
 }
+/// The words for a failure that a callback is about to answer false for.
 pub fn refuse(why: str) -> bool needs { Words } {
     Words.explain(STILL_RUNNING, std.bytes.of_str(why))
     false
 }
+
+/// For hooks that don't wait at the gate, and copy for a capture what they are about to change: the number of the closing under
+/// which one may be reading right now, or 0. Always 0 for a thread that is inside a hooked writer: no capture reads then. Whoever
+/// notes in a slot that he is at work before he asks, and the capture that shuts the gate before it looks into that slot, can't both miss
+/// each other.
+pub fn reading_now() -> u32 needs { Words } { Words.now_read() }
+/// Waits until that closing is over, and raises the reader like everybody who waits. Comes back at once for 0.
+pub fn wait_until_read(closing: u32) needs { Words } { Words.until_read(closing) }

@@ -29,7 +29,8 @@ hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. 
             folder of the piece has `pub fn NAME_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked }`,
             or `NAME_after`, or `NAME_notice(mut notice: collector.core.Notice)`. Their doors into the DLL become
             blood/apps/collector/callbacks.blood. The names of the MARKS and FAMILY lines become the cases of `Marks` and
-            `Family` in blood/pkg/collector/timing/names.blood.
+            `Family` in blood/pkg/collector/timing/names.blood, and those of the hooks the cases of `Hook`, by which a reader knows
+            whose an event is (`Event.hook`).
 
 reach.txt   how an agent reaches what a person can press or set. A block begins with `enum` or `struct` and the full name of
             the type; then a line for each case or field: its name, and one of
@@ -129,7 +130,12 @@ def names(packages, out):
         found = [HOOK.match(line)[1] for line in joined.splitlines() if line.startswith(f"{kind.upper()}(")]
         cases = "".join(f"    {camel(name)}\n" for name in found)
         text += f"\n/// {what}\n@derive(Copy, Eq, std.arena.Ordinal)\npub enum {kind} {{\n{cases}}}\npub const {kind}.COUNT: u32 = {len(found)}\n"
-    return text
+    lines = [line.partition("(")[2].split(",") for line in joined.splitlines() if HOOK.match(line) and not line.startswith(("FAMILY(", "MARKS("))]
+    cases = "".join(f"    {camel(line[0].strip())}\n" for line in lines)
+    owners = "".join(f"        .{camel(line[0].strip())} => .{camel(line[1].strip())}\n" for line in lines)
+    return text + (f"\n/// The hooks, by their number in C.\n@derive(Copy, Eq, std.arena.Ordinal)\npub enum Hook {{\n{cases}}}\npub const Hook.COUNT: u32 = {len(lines)}\n"
+                   f"/// The hook that told an event.\npub fn Hook.of(number: u32) -> Hook {{ std.arena.Ordinal.of(number.to_u64()) }}\n"
+                   f"pub fn Hook.family(hook: Hook) -> Family {{\n    match hook {{\n{owners}    }}\n}}\n")
 
 
 ASKED = {"BEFORE": ("before",), "AFTER": ("after",), "BOTH": ("before", "after"), "NOTICE": ("notice",), "NEITHER": ()}
