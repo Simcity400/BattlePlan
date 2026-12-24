@@ -130,7 +130,7 @@ impl Script {
 
 struct Worker { orders: mpsc::Sender<Order>, answers: mpsc::Receiver<bool>, open: Vec<usize>, _thread: std::thread::JoinHandle<()> }
 
-pub fn run(trace: &str, input: &str, out: &str, mut answers: Answers) -> Result<(), Box<dyn Error>> {
+pub fn run(trace: &str, input: &str, out: &str, marks: &str, walks: &str, mut answers: Answers) -> Result<(), Box<dyn Error>> {
     let file = std::fs::read(trace)?;
     let mut reader = Reader::new(&file)?;
     let base = playing().base;
@@ -146,6 +146,8 @@ pub fn run(trace: &str, input: &str, out: &str, mut answers: Answers) -> Result<
     let answers: &'static Mutex<Answers> = Box::leak(Box::new(Mutex::new(answers)));
     static SCRIPT: Mutex<Script> = Mutex::new(Script { known: Pages(std::collections::BTreeMap::new()), text: String::new(), steps: 0 });
     static TOLD: Mutex<String> = Mutex::new(String::new());
+    let (mut marks, mut walks) = (std::io::BufWriter::new(std::fs::File::create(marks)?), std::io::BufWriter::new(std::fs::File::create(walks)?));
+    let mut walk = Walk::new()?;
     let mut workers: HashMap<u32, Worker> = HashMap::new();
     let mut counts = vec![[0_u64; 2]; playing().hooks.len()];
     let mut hour = 0;
@@ -166,6 +168,15 @@ pub fn run(trace: &str, input: &str, out: &str, mut answers: Answers) -> Result<
         MEMORY.lock().unwrap().as_mut().unwrap().apply(&step);
         next = reader.next()?;
         while let Some(more) = next.take_if(|step| step.kind == MORE || step.kind == LATE) { MEMORY.lock().unwrap().as_mut().unwrap().apply(&more); next = reader.next()?; }
+        if step.kind == Kind::GateClosed as u32 && step.what == 1 {
+            let touched = std::mem::take(&mut answers.lock().unwrap().hour);
+            writeln!(marks, "hour {hour}")?;
+            for (name, keys) in &touched { writeln!(marks, "{name} {}", keys.as_ref().map_or("every".into(), |keys| keys.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")))?; }
+            let memory = MEMORY.lock().unwrap();
+            walks.write_all(walk.hour(memory.as_ref().unwrap(), base, step.long(0) as usize, hour, touched).as_bytes())?;
+        }
+        // What another thread has read late comes in a step of its own that has the number of the one before it.
+        if step.kind == LOOSE { continue }
         for moment in moments.get(&step.number).into_iter().flatten() {
             let call = &calls[moment.call];
             let worker = workers.entry(call.thread).or_insert_with(|| {
@@ -187,7 +198,11 @@ pub fn run(trace: &str, input: &str, out: &str, mut answers: Answers) -> Result<
                     if !call.returns { worker.orders.send(Order::Return(0))?; worker.answers.recv()?; worker.open.pop(); }
                 }
             } else {
-                if worker.open.pop() != Some(moment.call) { return Err("a function came back out of order".into()) }
+                let last = worker.open.pop();
+                if last != Some(moment.call) {
+                    let name = |call: usize| format!("{} {} at {}", playing().hooks[calls[call].which].module, playing().hooks[calls[call].which].index, calls[call].frame);
+                    return Err(format!("{} comes back at {}, but {} is under way", name(moment.call), step.number, last.map_or("nothing".into(), name)).into())
+                }
                 worker.orders.send(Order::Return(call.result))?;
                 worker.answers.recv()?;
             }
@@ -213,4 +228,55 @@ pub fn run(trace: &str, input: &str, out: &str, mut answers: Answers) -> Result<
     eprintln!("unknown registries {:?}", answers.lock().unwrap().unknown);
     for worker in workers.values() { worker.orders.send(Order::Stop)? }
     Ok(())
+}
+
+/// The walk over the provinces at each capture, with the marks of the hour before it.
+struct Walk { capture: engine_native::cprovince::Capture, marks: [Vec<usize>; 4], lost: [u64; 4], last: Vec<String> }
+impl collector_observers::territory_changes::Changes for Walk {
+    fn take_states(&self, _: &mut dyn FnMut(usize)) -> Option<u64> { None }
+    fn take_provinces(&self, provinces: &mut dyn FnMut(usize), states: &mut dyn FnMut(usize)) -> Option<[u64; 2]> {
+        self.marks[0].iter().for_each(|&id| provinces(id));
+        self.marks[1].iter().for_each(|&id| states(id));
+        Some([self.lost[0], self.lost[1]])
+    }
+    fn take_building_provinces(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> { self.marks[2].iter().for_each(|&id| visit(id)); Some(self.lost[2]) }
+    fn take_modifier_states(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> { self.marks[3].iter().for_each(|&id| visit(id)); Some(self.lost[3]) }
+}
+impl Walk {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        use engine_native::cprovince::{Capture, carry::RowStore, controller_areas::Store};
+        let mut capture = Capture::try_with_capacity(0, 0, 0)?;
+        capture.province_store = Some(Box::new(RowStore::new()));
+        capture.area_store = Some(Box::new(Store::new()));
+        Ok(Self { capture, marks: Default::default(), lost: [1; 4], last: vec![] })
+    }
+    fn hour(&mut self, memory: &Replayed, base: usize, state: usize, hour: i32, touched: std::collections::BTreeMap<String, Option<std::collections::BTreeSet<u64>>>) -> String {
+        use engine_native_memory::walk::Outcome;
+        for (i, name) in ["Provinces", "ProvinceStates", "BuildingProvinces", "ModifierStates"].into_iter().enumerate() {
+            self.marks[i] = match touched.get(name) { None => vec![], Some(Some(keys)) => keys.iter().map(|&key| key as usize).collect(), Some(None) => { self.lost[i] += 1; vec![] } };
+        }
+        let mut capture = std::mem::replace(&mut self.capture, engine_native::cprovince::Capture::try_with_capacity(0, 0, 0).unwrap());
+        let take = collector_observers::province_changes::take(self, &mut capture);
+        let outcome = capture.walk_carrying(memory, base, state, take);
+        let outcome = collector_observers::area_changes::capture(&mut capture, outcome, memory, base, take);
+        let mut text = String::new();
+        let or_not = |value: Option<u32>| value.map_or("-".into(), |value| value.to_string());
+        if let Outcome::Rows { len } = outcome {
+            text += &format!("hour {hour} read {len}\n");
+            let c = capture.province_store.as_ref().unwrap().counts();
+            text += &format!("counts {} {} {} {} {}\n", c.carried, c.read, c.refreshed, c.quiet, c.full);
+            self.last.resize(self.last.len().max(len), String::new());
+            for (i, r) in capture.rows[..len].iter().enumerate() {
+                let line = format!("{} {} {} {} {} {} {} {} {} {} {} {}\n", r.id, r.state, r.owner, r.controller, r.victory_points, r.fort_positive, r.move_gate, r.port_sea, r.fort_bunker.map_or("-".into(), |value| value.to_string()), or_not(r.controller_area), or_not(r.owner_area), or_not(r.area_node));
+                if self.last[i] != line { text += &line; self.last[i] = line }
+            }
+            for node in &capture.area_nodes.nodes {
+                text += &format!("area {} {}", node.label, or_not(node.first_land));
+                match capture.area_nodes.neighbours(node) { Some(near) => near.iter().for_each(|id| text += &format!(" {id}")), None => text += " -" }
+                text.push('\n');
+            }
+        } else { text += &format!("hour {hour} {outcome:?} 0\n") }
+        self.capture = capture;
+        text
+    }
 }
