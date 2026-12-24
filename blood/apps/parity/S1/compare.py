@@ -14,7 +14,7 @@
     python blood/apps/parity/S1/compare.py wrongs RUST WRONG.EXE ARGUMENTS..   which of them the answers to these show, each switched on alone
     python blood/apps/parity/S1/stacks.py GAME WORK/odd           makes the mod of the case `odd`
 
-CASE is campaign, uk or modded. The scripts that long8 was made with differ from the installed ones: DIR holds them as
+CASE is campaign, uk, modded or odd. The scripts that long8 was made with differ from the installed ones: DIR holds them as
 pack-long8.bin, the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. The answers of the Rust side are asked of its own reading of every scripted trigger. With
 S1_AS_SHIPPED=1 it reads single ones as the released app does, which takes some for empty and so for always true.
 """
@@ -32,6 +32,7 @@ CASES = {
     "campaign": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin"),
     "uk": ("uk8", "uk", "uk.10.txt", None, None),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None),
+    "odd": ("long8", "campaign", "campaign.3.txt", "odd/stack", None),
 }
 
 
@@ -43,9 +44,10 @@ def commands(case, rust, blood, work, more=()):
     recording, hours = f"{OURS}/reference/inputs/{recording}.battleplan", str(HERE / hours)
     told, ours = f"{work}/{case}-rust", f"{work}/{case}-blood"
     first = [rust, "triggers", recording, "--hours", hours, "--game", f"{OURS}/game", "--user", f"{OURS}/stacks/{stack}", "--cache", f"{work}/cache-{case}", "--out", told]
+    folder = f"{work}/{content}" if case == "odd" else f"{OURS}/stacks/{content or stack}"
     if content:
-        first += ["--stack", f"{OURS}/stacks/{content}"]
-    second = [blood, f"{OURS}/game", f"{OURS}/stacks/{content or stack}", f"{work}/cache-{case}-blood", recording, hours, f"{told}/blocks.bin", ours, "english", f"{work}/{pack}" if pack else "-"]
+        first += ["--stack", folder]
+    second = [blood, f"{OURS}/game", folder, f"{work}/cache-{case}-blood", recording, hours, f"{told}/blocks.bin", ours, "english", f"{work}/{pack}" if pack else "-"]
     return first + (["--only", ",".join(more)] if more else []), second + ([",".join(more)] if more else []), told, ours
 
 
@@ -233,7 +235,7 @@ def wrong_tree(checkout):
     return 0
 
 
-def asked(folder, each=80, most=3900):
+def asked(folder, each=64, most=3900):
     """The numbers of blocks for `--only`: those that could tell a wrong value, first the ones that hold for some scopes and not for others."""
     held, truths = blocks(folder), {}
     for path in sorted(pathlib.Path(folder).glob("[0-9]*.txt")):

@@ -1,6 +1,6 @@
 unit = "S1"
 folders = ["pkg/script/triggers"]
-compare = "python blood/apps/parity/S1/compare.py --rust OUT/reference.exe --blood PROGRAM --work DIR"
+compare = "python blood/apps/parity/S1/compare.py run --rust OUT/reference.exe --blood PROGRAM --work DIR"
 reference = "a checkout of the branch blood-reference (7270d3776a) into which blood/apps/parity/S1/reference.py lays oracle.rs as the command `triggers`; compare.py says how it is built"
 
 [[case]]
@@ -17,3 +17,13 @@ compares = "the same"
 kind = "modded"
 inputs = "the blocks, scripted triggers and all other content of a large mod (Workshop item 1521695605) at the ten hours of long8"
 compares = "the same; much of what the mod names is not in the recording, so this is above all a comparison of refusals"
+
+[[case]]
+kind = "odd"
+inputs = "92,000 blocks that no script of the game holds, made by stacks.py out of the game's own scripts and its documentation: every trigger with values of every kind and with fields it does not know, conditions, weights and collections with parts exchanged, chains of changes to a temporary variable, dated flags, operands put together from pieces, and blocks up to 900 deep; three hours of long8, with every block of the game beside them"
+compares = "the same as campaign"
+
+[[allowed]]
+where = "every block that asks a scripted trigger the released app reads as empty; the Rust side of all four cases reads scripted triggers whole, so no case shows it"
+why = "Fault 18 of bugs-found.md: LazyScriptedTriggers::lookup gives an empty body, which always holds, for 130 of vanilla's 956 scripted triggers. Built as released, the Rust side answers 1,091 of the campaign's 103,673 blocks at hour 60776323 otherwise, 579 of them in the truth. Ours follows the scripts. The blocks stand by name in notes/units/S1-released-app.tsv; `S1_AS_SHIPPED=1` and `compare.py shipped` make the list."
+approved = false
