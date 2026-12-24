@@ -50,22 +50,31 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     let quality: u8 = if !(args[0] is "relief" | "times") { 0 } else { (std.num.parse_u32(args[5]) catch { _ => fail Broken { why: "${args[5]} is no quality" } }).to_u8() }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
+    let stop = content.layers.Stop.new()
+    if std.sys.Env.var("M1_VISUAL") is .Some(chosen) {
+        let choices = [content.layers.visual.Choice { id: id.clone(), name: id.clone() } for id in chosen.split(",")]
+        let options = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        if (try content.layers.visual.apply(mut mount, options, choices, [], stop)) is .Err(failure) {
+            let _ = mount.close()
+            fail Broken { why: failure.why.clone() }
+        }
+    }
     let ask = map.world.LoadAsk {
         user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: quality, cache: if std.sys.Env.var("M1_CACHE") is .Some(folder) { .Some(folder) } else { .None }
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
-    let shaders = shade.Store.open(if args.len() == 7 { args[6] } else { "" }, .Some("${args[3]}/shaders"))
+    let shaders = shade.Store.open(if args.len() == 7 && args[0] != "hours" { args[6] } else { "" }, .Some("${args[3]}/shaders"))
     let begun = sys.process.Native.process_ns()
-    let read = try map.world.Basis.load(move mount, ask, shaders)
+    let read = whole_basis(move mount, ask, shaders, stop)
     let spent = sys.process.Native.process_ns() - begun
     match move read {
         .Err(failure) => {
             shaders.close()
-            fail Broken { why: failure.why }
+            fail failure
         }
         .Ok(basis) => {
             let done = match args[0] {
-                "basis" => try told(basis, args[5], mut out)
+                "basis" => try told(basis, ask, shaders, args[5], mut out)
                 "facts" => try facts(basis, mut out)
                 "hours" => try hours_told(basis, args[5], args[6], args[7], mut out)
                 "relief" => try relief(basis, ask, shaders, mut out)
@@ -78,6 +87,14 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
         }
     }
+}
+
+priv fn whole_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> Result<map.world.Basis, Broken> needs { All } {
+    let read = map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => return .Err(Broken { why })
+        map.world.Changed { why } => return .Err(Broken { why: "changed: $why" })
+    }
+    .Ok(move read)
 }
 
 priv fn every_option() -> map.layers.run.MapOptions {

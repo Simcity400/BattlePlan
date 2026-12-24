@@ -54,8 +54,8 @@ priv fn relief_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.Lo
     defer parts.release()
     // Through the load list, as the map does it.
     let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
-    map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, [.Relief], arrivals)
     let failed: Option<str> = .None
+    map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, [.Relief], arrivals) catch { map.world.Changed { why } => failed = .Some(why) }
     std.sync.Channel.close_drain(move arrivals) { move arrival =>
         parts.arrive(mut card, move arrival) catch {
             content.Failure { why, .. } => failed = .Some(why.replace("The map is not drawn: its terrain pictures cannot be read: ", ""))
@@ -88,7 +88,8 @@ fn times(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, s
     let card = opened()?
     let uploads = map.base.Uploads.new(card)
     let begun = sys.process.Native.process_ns()
-    let made: Option<map.world.Relief> = try map.world.Relief.load(map.world.LoadGiven { basis, card, shaders, ask }, mut uploads)
+    let notes: Vec<str> = []
+    let made: Option<map.world.Relief> = try map.world.Relief.load(map.world.LoadGiven { basis, card, shaders, ask }, mut uploads, mut notes)
     lines.push("relief: ${(sys.process.Native.process_ns() - begun) / 1000} us of processor time in all, ${uploads.bytes} bytes to the card")
     let sent = try uploads.send(mut card)
     if made is .Some(relief) { relief.release() }
@@ -150,8 +151,8 @@ priv fn uploads_on(mut card: wgpu.Card, mut out: Out) needs { All } fails { wgpu
 
 /// Reads parts that are made up, with real shaders, to see how the load list does its work.
 pub layer Trial: map.world.PartReader needs { map.world.Loading } {
-    fn programs(step: map.world.Step, ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { trial_programs(step) }
-    fn read(given: map.world.LoadGiven, step: map.world.Step, mut uploads: map.base.Uploads) -> Result<map.world.Parts, str> {
+    fn programs(given: map.world.LoadGiven, step: map.world.Step) -> Vec<map.world.ProgramAsk> { trial_programs(step) }
+    fn read(given: map.world.LoadGiven, step: map.world.Step, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Result<map.world.Parts, str> {
         let missing: u64 = 0
         for ask in trial_programs(step) {
             let read = try given.effect(ask)
@@ -166,7 +167,8 @@ priv fn trial_programs(step: map.world.Step) -> Vec<map.world.ProgramAsk> {
     if at % 5 == 4 { return [] }
     let techniques = ["mapname", "river", "border", "tree", "sky", "water", "PdxMeshStandard", "PdxMeshSnow", "PdxMeshStandardShadow", "RailroadDecal", "strait_arrow", "Bloom", "DownSample"].to_vec()
     [
-        map.world.ProgramAsk { file: map.world.EFFECTS[at % map.world.EFFECTS.len()].clone(), techniques: techniques.clone() }
+        // Every seventh part draws with a file that only other files of the game name.
+        map.world.ProgramAsk { file: if at % 7 == 6 { "gfx/FX/buttonstate.lua" } else { map.world.EFFECTS[at % map.world.EFFECTS.len()].clone() }, techniques: if at % 7 == 6 { ["Up", "Down", "Disable", "Over"] } else { techniques.clone() } }
         map.world.ProgramAsk { file: map.world.EFFECTS[at * 7 % map.world.EFFECTS.len()].clone(), techniques, defines: if at % 3 == 0 { ["TRIAL_$at"] } else { [] } }
     ]
 }
@@ -181,7 +183,7 @@ fn load_list(basis: map.world.Basis, ask: map.world.LoadAsk, library: str, folde
         let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
         let given = map.world.LoadGiven { basis, card, shaders, ask }
         if turn == 2 { arrivals.close() }
-        map.world.read_parts(given, steps, arrivals)
+        map.world.read_parts(given, steps, arrivals) catch { map.world.Changed { why } => lines.push("turn $turn: $why") }
         let (names, faults): (std.BTreeSet<str>, u64) = (std.BTreeSet.new(), 0)
         let count: u64 = 0
         std.sync.Channel.close_drain(move arrivals) { move arrival =>

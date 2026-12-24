@@ -275,7 +275,7 @@ fn values(out: &mut Out, layers: &ResolvedLayers, rules: &content_reader_defines
     let models = graphics_define(layers, "unit models", &art, rules, viewer_unit_reads::model_admission::Gates::read);
     let model = |read: fn(&viewer_unit_reads::model_admission::Gates) -> f32| models.as_ref().map_or(f32::MAX, read);
     let weather = graphics_define(layers, "weather effects", &art, rules, viewer_weather_effects::weather_effects::CameraDefines::load).map_or(f32::MAX, |own| own.distance_cutoff.max(own.zoom_in_cutoff));
-    let text = layers.graphics_define("floating map text", Some(&art), rules, |rules| rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF")).map_or(f32::MAX, |value| value as f32 / 100_000.0);
+    let text = layers.graphics_define("floating map text", &art, rules, |rules| rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF")).map_or(f32::MAX, |value| value as f32 / 100_000.0);
     let labels = graphics_define(layers, "map labels", &art, rules, viewer_map_icons::labels::LabelDefines::load).map_or(f32::MAX, |own| own.dot_cutoff[1].max(own.text_cutoff[1]).max(own.capital_cutoff[0]).max(own.capital_cutoff[1]));
     let tilt = stored_tilt(keys.f32_or_constructed(&["camera_tilt"], constructed::CAMERA_TILT).unwrap());
     let camera = graphics_define(layers, "camera and map", &art, rules, |rules| MapDefines::load(rules, tilt))?;

@@ -34,12 +34,17 @@ pub fn World.told(world: World) -> Vec<str> {
 pub struct ShaderAudit {}
 
 pub fn ShaderAudit.load(given: LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> ShaderAudit needs { Loading } fails { content.Failure } {
-    let read = given.basis.layers().artwork("shader source audit") { stack => try map.base.audit_shaders(stack) }
+    for line in shader_audit(given.basis)? { notes.push(line.clone()) }
+    ShaderAudit {}
+}
+
+/// The lines of the audit, of the files as they are shown.
+pub fn shader_audit(basis: Basis) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let read = basis.layers().artwork("shader source audit") { stack => try map.base.audit_shaders(stack) }
     match move read {
-        .Ok(lines) => for line in lines { notes.push(line.clone()) }
+        .Ok(lines) => lines
         .Err(failure) => fail failure
     }
-    ShaderAudit {}
 }
 
 pub fn ShaderAudit.programs(given: LoadGiven) -> Vec<ProgramAsk> fails { content.Failure } { [] }
