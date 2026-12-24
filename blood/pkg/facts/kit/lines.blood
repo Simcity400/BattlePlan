@@ -131,14 +131,14 @@ fn Lines.keep_near(mut lines: Lines, frame: Frame) {
         let _ = lines.blocks.remove(oldest) catch { _ => return }
     }
 }
-priv fn Light.renumbered(light: Light, numbers: [u32]) -> Light {
+fn Light.renumbered(light: Light, numbers: [u32]) -> Light {
     match light {
         .Lit => .Lit
         .Gap(reason) => .Gap(numbers[reason.to_u64()])
         .Blind(reason) => .Blind(numbers[reason.to_u64()])
     }
 }
-priv fn Reading.renumbered(reading: Reading, numbers: [u32]) -> Reading {
+fn Reading.renumbered(reading: Reading, numbers: [u32]) -> Reading {
     match reading {
         .Missing(reason) => .Missing(numbers[reason.to_u64()])
         .AtLeast { units, why } => .AtLeast { units, why: numbers[why.to_u64()] }
@@ -164,9 +164,10 @@ fn Lines.coarsen(mut lines: Lines, at: i64, shift: u32, within: (i32, i32)) -> b
     }
     false
 }
-/// Lets go of everything that was read, for the next question to read it anew. What is shown goes with it.
-fn Lines.forget(mut lines: Lines) {
-    lines.blocks.clear()
+/// Lets go of everything that was read of the hours from `from` on, for the next question to read it anew. A block that begins before it
+/// goes as a whole, also one that ended where the campaign did.
+fn Lines.forget(mut lines: Lines, from: i32) {
+    lines.blocks.retain { block => step_start(block.at + 1, block.shift + BLOCK_STEPS) <= from.to_i64() }
     lines.open_for = no_hour(lines.hour)
 }
 /// Takes in hours that were drawn one by one.

@@ -35,8 +35,9 @@ test "a history that is cut off at an hour is the one that the line knew then" {
         let whole = facts.kit.Spans.over(every)
         let turns = turns_of(whole)
         let before = up_to(whole, 99)
-        for hour in 100..=220 {
-            let begun: Vec<facts.kit.SpanStretch> = [facts.kit.SpanStretch { first: runs[at].0, last: std.num.min(runs[at].1, hour), rows: rows[at].clone() } for at in 0..3u64 if runs[at].0 <= hour]
+        for hour in 100i32..=220 {
+            let begun: Vec<facts.kit.SpanStretch> = []
+            for at in 0..3u64 { if runs[at].0 <= hour { begun.push(facts.kit.SpanStretch { first: runs[at].0, last: std.num.min(runs[at].1, hour), rows: rows[at].clone() }) } }
             let known = facts.kit.Spans.over(begun)
             let cut = up_to(whole, hour)
             // Between two runs nobody has read the hours, which the line knows only once the later run is there.

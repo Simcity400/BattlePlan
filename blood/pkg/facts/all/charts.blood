@@ -3,12 +3,16 @@
 namespace facts.all
 
 /// The lines of all questions up to an hour of a line of history, each at its place. Lines that show something else than before get a
-/// new version. `brought`: for each question whose lines rest on findings, by stretch, which of the entries the line has there.
+/// new version. `brought`: for each question, by stretch, which of the entries the line has there.
 pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], line: record.hour.Line, questions: [LinesQuestion], brought: [Vec<Option<u64>>], hour: i32, mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     out.charts.truncate(questions.len())
     for place in 0..questions.len() {
-        if place == out.charts.len() { out.charts.push(GivenLines { dataset: questions[place].dataset, reach: questions[place].reach, line: 0, lines: facts.kit.Lines.nothing(hour) }) }
-        let source = ChartSource { on, kept, found, entries, line, dataset: questions[place].dataset, brought: brought[place].view_of() }
+        if place == out.charts.len() { out.charts.push(GivenLines { dataset: questions[place].dataset, reach: questions[place].reach, lists: [], line: 0, lines: facts.kit.Lines.nothing(hour) }) }
+        if out.charts[place].holds(questions[place], line.id, questions[place].hour ?? hour) {
+            out.charts[place].lines.hour = questions[place].hour ?? hour
+            continue
+        }
+        let source = ChartSource { on, kept, found, entries, line, dataset: questions[place].dataset, over: Way.of(questions[place].dataset.over_time(questions[place].lists)), lists: questions[place].lists.view_of(), brought: [entry ?? NONE for entry in brought[place]] }
         let changed = source.chart(questions[place].reach, questions[place].hour ?? hour, mut out.charts[place])?
         if changed {
             out.made += 1
@@ -16,19 +20,43 @@ pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found],
         }
     }
 }
-/// Where the lines of a dataset come from.
-priv struct ChartSource { on: view record.file.Recording, kept: view record.hour.Kept, found: view [Found], entries: view [Entry], line: view record.hour.Line, dataset: Dataset, brought: view [Option<u64>] }
-/// The lines of a dataset up to an hour of a line of history. `given`: what stood at this place before.
-priv fn ChartSource.chart(source: ChartSource, reach: facts.kit.Reach, hour: i32, mut given: GivenLines) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let line = source.line
-    let same = given.dataset == source.dataset && given.line == line.id && given.lines.version > 0
-    if same && given.reach == reach && given.lines.held.holds(hour) {
-        given.lines.hour = hour
-        return false
+/// Whether it answers this question as well.
+fn GivenLines.holds(given: GivenLines, question: LinesQuestion, line: u64, hour: i32) -> bool {
+    given.lines.version > 0 && given.dataset == question.dataset && given.line == line && given.lists == question.lists && given.reach == question.reach && given.lines.held.holds(hour)
+}
+/// `OverTime` as the workers of `par_map` may see it: the columns of lines may hold functions, so each asks for them anew.
+priv enum Way { Never, Columns, Drawn(AnyDrawing), Found, Compared(AnyDrawing) }
+priv fn Way.of(move over: OverTime) -> Way {
+    match move over {
+        .Never => .Never
+        .Columns(_) => .Columns
+        .Drawn(drawing) => .Drawn(drawing)
+        .Found => .Found
+        .Compared(drawing) => .Compared(drawing)
     }
+}
+/// Where the lines of a dataset come from. `over`: how they are made; each job draws with a drawing of its own.
+priv struct ChartSource {
+    on: view record.file.Recording
+    kept: view record.hour.Kept
+    found: view [Found]
+    entries: view [Entry]
+    line: view record.hour.Line
+    dataset: Dataset
+    over: Way
+    lists: view [Vec<u32>]
+    /// By stretch: the entry that the line has there, or `NONE`.
+    brought: Vec<u64>
+}
+priv const NONE: u64 = std.u64.MAX
+/// The lines of a dataset up to an hour of a line of history. `given`: what stood at this place before.
+priv fn ChartSource.chart(source: ChartSource, reach: facts.kit.Reach, hour: i32, mut given: GivenLines) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let line = source.line
+    let same = given.dataset == source.dataset && given.line == line.id && given.lists.view_of() == source.lists && given.lines.version > 0
     // What could not be read is looked for again.
     if !same || given.lines.lost { given.lines = facts.kit.Lines.nothing(hour) }
     given.dataset = source.dataset
+    given.lists = source.lists.to_vec()
     given.line = line.id
     given.reach = reach
     let (began, ended) = (line.stretches[0].first, line.through())
@@ -51,35 +79,35 @@ priv fn ChartSource.chart(source: ChartSource, reach: facts.kit.Reach, hour: i32
 }
 
 /// Draws a dataset through hours of a line.
-priv fn ChartSource.draw(source: ChartSource, first: i32, last: i32, mut points: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let (on, kept) = (source.on, source.kept)
+priv fn ChartSource.draw(source: ChartSource, first: i32, last: i32, mut points: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let hours = facts.kit.told_by(source.line, first, last)
-    match source.dataset.over_time() {
+    match source.over {
         .Never => ()
-        .Columns(lines) => facts.kit.draw_columns(on, kept, hours, lines.view(), mut points)?
-        .Drawn(drawing) => { let own = drawing; facts.sweep.draw_hours(on, kept, hours, mut own, mut points)? }
+        .Columns => if source.dataset.columns() is .Some(lines) { facts.kit.draw_columns(source.on, source.kept, hours, lines, mut points)? }
+        .Drawn(drawing) => { let own = drawing; source.draw_tables(hours, mut own, mut points)? }
         .Found => source.draw_found(hours, mut points)
+        .Compared(drawing) => { let own = drawing; source.draw_compared(first, last, mut own, mut points)? }
     }
 }
-
-priv fn ChartSource.draw_found(source: ChartSource, hours: [facts.kit.Hours], mut points: facts.kit.Points) needs { facts.kit.Content } {
+priv fn ChartSource.draw_found(source: ChartSource, hours: [facts.kit.Hours], mut points: facts.kit.Points) {
     for told in hours {
         points.hour = told.first
         match told.by {
             .Nobody(why) => { let reason = points.why(why); points.light(.Gap(reason)) }
-            .Run(run) => source.draw_run(run, told.first, told.last, mut points)
+            .Run(run) => source.draw_found_run(run, told.first, told.last, mut points)
         }
     }
 }
-/// Which of the entries the line has at an hour, if it has worked one out.
-priv fn ChartSource.entry_at(source: ChartSource, hour: i32) -> Option<u64> {
-    let stretch = source.line.stretch_at(hour)?
-    if stretch < source.brought.len() { source.brought[stretch] } else { .None }
+/// Which of the entries the line has at an hour, or `NONE`.
+priv fn entry_at(line: record.hour.Line, brought: [u64], hour: i32) -> u64 {
+    let .Some(stretch) = line.stretch_at(hour) else { return NONE }
+    if stretch < brought.len() { brought[stretch] } else { NONE }
 }
-priv fn ChartSource.draw_run(source: ChartSource, run: u32, first: i32, last: i32, mut points: facts.kit.Points) needs { facts.kit.Content } {
-    let entry = source.entry_at(first) ?? source.entries.len()
-    let place = source.found.find_index({ held => held.run == run }) ?? source.found.len()
-    if place == source.found.len() || entry == source.entries.len() {
+/// The place of what was found in a run, or `NONE`.
+priv fn found_in(found: [Found], run: u32) -> u64 { found.find_index({ held => held.run == run }) ?? NONE }
+priv fn ChartSource.draw_found_run(source: ChartSource, run: u32, first: i32, last: i32, mut points: facts.kit.Points) {
+    let (place, entry) = (found_in(source.found, run), entry_at(source.line, source.brought, first))
+    if place == NONE || entry == NONE {
         points.blind("${source.dataset.descriptor().name} was asked before the recording was made ready for it")
         points.lost = true
         return
@@ -87,6 +115,39 @@ priv fn ChartSource.draw_run(source: ChartSource, run: u32, first: i32, last: i3
     points.light(.Lit)
     source.dataset.put_found_lines(source.found[place], source.entries[entry], first, last, mut points)
     points.end_hour()
+}
+priv fn ChartSource.draw_tables(source: ChartSource, hours: [facts.kit.Hours], mut drawing: AnyDrawing, mut points: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let nothing = Entry { brought: .Nothing, lost: false }
+    for told in hours {
+        points.hour = told.first
+        match told.by {
+            .Nobody(why) => { let reason = points.why(why); points.light(.Gap(reason)) }
+            .Run(run) => {
+                let (place, entry) = (found_in(source.found, run), entry_at(source.line, source.brought, told.first))
+                if place != NONE && entry != NONE {
+                    facts.sweep.draw_run(source.on, source.kept, run, told.first, told.last, source.found[place], source.entries[entry], mut drawing, mut points)?
+                } else {
+                    let none = Found.nothing(run)
+                    facts.sweep.draw_run(source.on, source.kept, run, told.first, told.last, none, nothing, mut drawing, mut points)?
+                }
+            }
+        }
+    }
+}
+/// A running total against what it was at an earlier hour: it is drawn from the earlier hour of the first one on, over runs.
+priv fn ChartSource.draw_compared(source: ChartSource, first: i32, last: i32, mut drawing: AnyDrawing, mut points: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let began = source.line.stretches[0].first
+    let back: Vec<i32> = Vec.with_capacity((last.to_i64() - first.to_i64() + 1).to_u64())
+    for hour in first..=last {
+        let earlier = source.dataset.earlier_hour(hour) ?? facts.kit.NO_EARLIER
+        back.push(if earlier < began { facts.kit.NO_EARLIER } else { earlier })
+    }
+    let from = std.num.max(std.num.min(back[0], first), began)
+    let total = facts.kit.Points.new(from, last, .None)
+    source.draw_tables(facts.kit.told_by(source.line, from, last), mut drawing, mut total)?
+    points.lost = points.lost || total.lost
+    let dataset = source.dataset
+    points.put_compared(mut total, first, back, { key, now, earlier, hour, mut out => dataset.compared(key, now, earlier, hour, mut out) })
 }
 
 /// How many hours are worth a job of their own: about half a year.
@@ -97,7 +158,7 @@ priv struct BlockJob { from: i64, to: i64, single: Option<i32> }
 /// Makes the blocks that the frame needs, that of the running step included, and that are not there: from those of shorter steps where
 /// there are such, else from the recording, side by side. With `opens` the hours of the running step are drawn with them if they are
 /// drawn at all; then the answer is true.
-priv fn ChartSource.make_blocks(source: ChartSource, frame: facts.kit.Frame, edge: i32, opens: bool, mut lines: facts.kit.Lines) -> bool needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+priv fn ChartSource.make_blocks(source: ChartSource, frame: facts.kit.Frame, edge: i32, opens: bool, mut lines: facts.kit.Lines) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let line = source.line
     let across = frame.shift + facts.kit.BLOCK_STEPS
     let within = (line.stretches[0].first, line.through())
@@ -127,7 +188,7 @@ priv fn ChartSource.make_blocks(source: ChartSource, frame: facts.kit.Frame, edg
     }
     opened
 }
-priv fn ChartSource.blocks_of(source: ChartSource, shift: u32, job: BlockJob, within: (i32, i32)) -> facts.kit.Points needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+priv fn ChartSource.blocks_of(source: ChartSource, shift: u32, job: BlockJob, within: (i32, i32)) -> facts.kit.Points needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let across = shift + facts.kit.BLOCK_STEPS
     let first = std.num.max(facts.kit.step_start(job.from, across), within.0.to_i64()).to_i32()
     let last = std.num.min(facts.kit.step_start(job.to + 1, across) - 1, within.1.to_i64()).to_i32()
@@ -146,7 +207,7 @@ priv fn open_hours(line: record.hour.Line, shift: u32, edge: i32) -> (i32, i32) 
     (std.num.max(facts.kit.step_start(step, across) - 1, line.stretches[0].first.to_i64()).to_i32(), std.num.min(facts.kit.step_start(step + 1, across) - 1, line.through().to_i64()).to_i32())
 }
 /// Draws these hours alone.
-priv fn ChartSource.open_step(source: ChartSource, shift: u32, edge: i32, mut lines: facts.kit.Lines) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+priv fn ChartSource.open_step(source: ChartSource, shift: u32, edge: i32, mut lines: facts.kit.Lines) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let (first, last) = open_hours(source.line, shift, edge)
     let points = facts.kit.Points.new(first, last, .None)
     source.draw(first, last, mut points)?

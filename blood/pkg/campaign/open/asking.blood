@@ -37,18 +37,20 @@ priv fn placed(line: record.hour.Line, hour: i32) -> record.file.RunHour fails {
 /// question as a whole: whoever asked opens the recording again.
 pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
     let held: view record.hour.Line = campaign.lines[line]
-    let brought: Vec<Vec<Option<u64>>> = [if question.dataset.over_time() is .Found { campaign.entries_of(line, question.dataset) } else { [] } for question in questions.lines]
+    let brought: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.lines]
     facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, held, questions.lines, brought, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) }
     if !questions.pages.is_empty() { facts.all.pages(campaign.recording, campaign.kept, campaign.found, held, campaign.histories.loads(held), questions.pages, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) } }
     out.pages.truncate(questions.pages.len())
-    let entered: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.histories]
-    facts.all.histories(campaign.found, campaign.entries, held, questions.histories, entered, hour, mut out)
+    let entered: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.spans]
+    facts.all.spans(campaign.found, campaign.entries, held, questions.spans, entered, hour, mut out)
     if questions.rows.is_empty() { out.of.clear(); return }
     let asks: Vec<facts.all.Ask> = []
     for question in questions.rows {
         let asked = question.hour ?? hour
         let at = placed(held, asked)?
-        asks.push(facts.all.Ask { dataset: question.dataset, which: question.which.clone(), at, entry: campaign.entry(held.id, held.stretch_at(asked) ?? 0, question.dataset) })
+        let ask = facts.all.Ask { dataset: question.dataset, which: question.which.clone(), at, entry: campaign.entry(held.id, held.stretch_at(asked) ?? 0, question.dataset), lists: question.lists.clone() }
+        if question.dataset.earlier_hour(asked) is .Some(before) && held.place(before) is .At(then) { ask.earlier = .Some(facts.all.Earlier { at: then, entry: campaign.entry(held.id, held.stretch_at(before) ?? 0, question.dataset) }) }
+        asks.push(ask)
     }
     facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, asks, mut out) catch { why => fail NoAnswer.Rewritten(why) }
     for place in 0..questions.rows.len() {
@@ -60,8 +62,8 @@ pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: fac
 priv fn Campaign.entries_of(campaign: Campaign, line: u64, dataset: facts.all.Dataset) -> Vec<Option<u64>> {
     [campaign.entry(campaign.lines[line].id, stretch, dataset) for stretch in 0..campaign.lines[line].stretches.len()]
 }
-/// How many rows of a log are found under each value of an indexed column at an hour of a line, by value.
-pub fn Campaign.count_log(campaign: Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, column: u8) -> Vec<(u64, u64)> { facts.all.count_log(campaign.found, campaign.lines[line], dataset, column, hour) }
+/// How many rows of a log are found under each value of an indexed column at an hour of a line, by value. `.None` while the log is not made.
+pub fn Campaign.count_log(campaign: Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, column: u8) -> Option<Vec<(u64, u64)>> { facts.all.count_log(campaign.found, campaign.lines[line], dataset, column, hour) }
 /// Tables as they stand at an hour of a line, for a window that shows something no dataset tells. `tables`: what this gave before, or
 /// `Tables.none()`. Fails like `answers`.
 pub fn Campaign.tables(campaign: Campaign, line: u64, hour: i32, fields: [facts.kit.Field], mut tables: facts.kit.Tables) needs { record.file.Reading, std.tasks.Tasks } fails { NoAnswer } {
@@ -87,8 +89,8 @@ pub fn Campaign.page_names(campaign: Campaign, line: u64, mut out: facts.all.Ans
     names
 }
 /// What the columns for parts of the answer at `place` are called (`Answer.parts`).
-pub fn Campaign.part_names(campaign: Campaign, line: u64, out: facts.all.Answers, place: u64) -> facts.kit.PartNames needs { facts.kit.Content } {
-    let names = facts.all.part_names(campaign.found, out.of[place].dataset, out.of[place].answer)
+pub fn Campaign.part_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let names = facts.all.part_names(campaign.recording, campaign.kept, campaign.found, mut out, place)?
     names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     names
 }
