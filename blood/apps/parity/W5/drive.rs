@@ -280,6 +280,7 @@ where
             let _ = panel.pose(cx, &clock);
             if panel.needs_rebuild(cx) {
                 let _ = panel.rebuild(cx, Fades { enter: 0.1, exit: 0.12 });
+                panel.look_again(cx);
             }
             writeln!(out, "frame {}", p(&panel.due())).unwrap();
             see(&mut panel, &mut seen, out, true);

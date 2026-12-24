@@ -58,13 +58,11 @@ fn some_lanes(lanes: usize, runs: usize, hour: i32) -> LanesModel {
     b.drill(Drillable { trail: Vec::new(), parts: (0..lanes).map(into).collect(), share: None, held: Vec::new(), moved: None });
     for n in 0..lanes { b.lane(&format!("l{n}"), LaneHead::new(named(n)).art(flag(n))); }
     let long = 40_000 / runs as i32;
-    for k in 0..runs * 2 {
-        for n in 0..lanes {
-            let first = start + k as i32 * long + (n as i32 * 7) % long;
-            if first > hour { continue }
-            let last = first + long - 1 - (n as i32 + k as i32) % 5;
-            b.run(&format!("l{n}"), first, (last <= hour).then_some(last), Tile::Level(Value::known(fixed(turned((n * 1000 + k) as u64, first, 1), 0))));
-        }
+    let mut all: Vec<(i32, usize, usize)> = (0..runs * 2).flat_map(|k| (0..lanes).map(move |n| (start + k as i32 * long + (n as i32 * 7) % long, n, k))).filter(|run| run.0 <= hour).collect();
+    all.sort_unstable();
+    for (first, n, k) in all {
+        let last = first + long - 1 - (n as i32 + k as i32) % 5;
+        b.run(&format!("l{n}"), first, (last <= hour).then_some(last), Tile::Level(Value::known(fixed(turned((n * 1000 + k) as u64, first, 1), 0))));
     }
     LanesModel::clone(&b.build().unwrap())
 }

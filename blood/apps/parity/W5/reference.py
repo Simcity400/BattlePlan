@@ -27,7 +27,8 @@ kept. A row that is held can be put down where a matrix has become too small to 
 And scripts are told of the rows of a matrix without columns, which shows none. While a cell is opened the keyboard stops at the entries of
 the matrix's own legend, which are not there. A row that is put down goes among the rows as they were given, not as they are shown, where
 some have the same rank. And a row that is new when an order of rows ends for it stands there at once, where others slide in. After new data
-the hover card does not say what a click does until the pointer moves to another place, and is missing if it says nothing else.
+the hover card does not say what a click does until the pointer moves to another place, and is missing if it says nothing else. It is looked
+up by the step after a build; as a sheet is looked at here before that step, the driver asks for it (look_again).
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -63,6 +64,16 @@ REPAIRED = [
     ("widget-core/src/panel.rs", "        if state != self.state {\n            self.state = state;\n            self.dirty = true;\n        }\n        for drill in drills {\n",
      "        self.dirty |= is_other;\n        self.state = state;\n        for drill in drills {\n"),
     ("widget-core/src/panel.rs", "            self.picked = None;\n            self.click = None;\n", "            self.picked = None;\n"),
+    ("widget-core/src/panel.rs", "    pub fn waited_long(&self) -> bool {\n",
+     """    pub fn look_again(&mut self, cx: &Ctx<'_>) {
+        self.click = match (self.pointer, F::hovered(&self.state)) {
+            (Some(at), Some(target)) => self.click_does(cx, at, Some(Hit { target, rect: Rect::default(), local: at })),
+            _ => None,
+        };
+    }
+
+    pub fn waited_long(&self) -> bool {
+"""),
     ("widget-core/src/panel.rs", "        if refresh {\n            self.click = self.click_does(cx, at, rest.over);\n        }\n", "        let _ = refresh;\n        self.click = self.click_does(cx, at, rest.over);\n"),
     ("widget-heat/src/lanes/layout.rs", "fn hover_hour(", "pub(super) fn hover_hour("),
     ("widget-heat/src/lanes/family.rs", "    fn drillable(model: &LanesModel)",

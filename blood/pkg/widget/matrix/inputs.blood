@@ -11,16 +11,11 @@ priv fn target_at(own: Matrix, l: Layout, key: draw.marks.Key) -> Option<Target>
     // An entry of the legend is known also while there is no room for it.
     if named_place(5, widget.core.MORE_ID) == key { return .Some(.Legend(widget.core.MORE_ID.clone())) }
     for category in own.spec.categories { if named_place(5, category.key) == key { return .Some(.Legend(category.key.clone())) } }
-    // The cells that are seen come first: the pointer is on one of them.
-    for p in l.visible {
-        let row = cells_digest(own.rows[p.at].key)
-        for slot in l.shown_columns { let digest = row; digest.text(own.columns[slot.at].key); if digest.finish() == key.bits { return .Some(.Cell(own.rows[p.at].key.clone(), own.columns[slot.at].key.clone())) } }
-    }
-    target_in(own, l.grid, key)
+    target_in(l.work, l.grid, l.visible, key)
 }
 impl widget.core.Rows for Rows {
     fn row_count(rows: Rows) -> u64 { rows.laid.rows.len() }
-    fn key(rows: Rows, at: u64) -> draw.marks.Key { named_place(0, rows.laid.rows[at]) }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { rows.laid.work.rows[rows.laid.grid.rows[at]].place }
     fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { row_of_key(rows.given.now, rows.laid, key) }
     fn span(rows: Rows, at: u64) -> (f32, f32) { (at.to_f32() * rows.laid.geo.cell.1, rows.laid.geo.cell.1) }
     fn name(rows: Rows, at: u64) -> str { known_name(rows.given.now.rows[rows.laid.grid.rows[at]].name) }

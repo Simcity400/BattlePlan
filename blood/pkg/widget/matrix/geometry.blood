@@ -4,6 +4,7 @@ namespace widget.matrix
 /// Where everything is. `top`: of the heads of the columns. `grid`: the cells. `rest`: how much of the margin is for what lies
 /// outside the columns. `has_short_margin` and `is_narrow`: figures are written shorter. `cell`: how wide and high one is.
 /// `gutter`: how wide the names are. `head_flag`: the size of the flags over the columns.
+@derive(Eq)
 priv struct Geo {
     body: draw.marks.Rect
     size: widget.core.Size
@@ -59,16 +60,12 @@ priv fn margin_words(own: Matrix, i: u64, is_short: bool, cx: widget.core.Cx) ->
 
 /// The width of what stands beside the cells of a row. `margins`: of its figure short and in full.
 priv struct HeadWidth { name: str, width: f32, margins: Option<(f32, f32)>, has_art: bool, is_flag: bool }
-priv fn head_widths(own: Matrix, cx: widget.core.Cx) -> Vec<HeadWidth> needs { draw.text.Measure, value.missing.Met } {
+priv fn head_width(own: Matrix, i: u64, cx: widget.core.Cx) -> HeadWidth needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.heat_matrix
-    let out: Vec<HeadWidth> = []
-    for i in 0..own.rows.len() {
-        let name = row_name(own, i).drawn
-        let margins: Option<(f32, f32)> = .None
-        if margin_words(own, i, true, cx) is .Some(short) { if margin_words(own, i, false, cx) is .Some(full) { margins = .Some((cx.width(short, st.margin_font), cx.width(full, st.margin_font))) } }
-        out.push(HeadWidth { width: cx.width(name, st.name_font), name, margins, has_art: own.rows[i].art is .Some(_), is_flag: if own.rows[i].art is .Some(art) { art.is_flag() } else { false } })
-    }
-    out
+    let name = row_name(own, i).drawn
+    let margins: Option<(f32, f32)> = .None
+    if margin_words(own, i, true, cx) is .Some(short) { if margin_words(own, i, false, cx) is .Some(full) { margins = .Some((cx.width(short, st.margin_font), cx.width(full, st.margin_font))) } }
+    HeadWidth { width: cx.width(name, st.name_font), name, margins, has_art: own.rows[i].art is .Some(_), is_flag: if own.rows[i].art is .Some(art) { art.is_flag() } else { false } }
 }
 /// The widest of all rows that are shown. `rests`: of what lies outside the columns. `has_rest`: there is any of that.
 @derive(Copy)

@@ -5,11 +5,13 @@ namespace widget.matrix
 @derive(Copy)
 priv enum CellLook { Ramp(draw.marks.Tween<f32>), Missing, Fill(draw.marks.Rgba), Track, Empty, Own, Nothing }
 /// `at`: the number of the column. `said`: the figure that is written in it.
-priv struct PlacedCell { at: u64, rect: draw.marks.Rect, look: CellLook, label: Option<(f32, draw.text.Line, draw.marks.Rgba)>, opens: bool, shown: widget.family.Shown, said: Option<str>, printed: str, spoken: str }
+/// `keys`: of the place and of its slot. `made_of`: a stamp of its entry in this hour and in the next.
+priv struct PlacedCell { at: u64, keys: (draw.marks.Key, draw.marks.Key), made_of: draw.marks.Stamp, rect: draw.marks.Rect, look: CellLook, label: Option<(f32, draw.text.Line, draw.marks.Rgba)>, opens: bool, shown: widget.family.Shown, said: Option<str>, printed: str, spoken: str }
 /// A row that is seen. `at`: its number, `place`: where it belongs. `is_pinned`: it stays in sight at the edge. `stamp`: of all
 /// it is made of. `number`: two with the same one are the same. `words`: its name.
 priv struct PlacedRow {
     at: u64
+    keys: RowKeys
     place: u64
     y: f32
     is_pinned: bool
@@ -25,23 +27,31 @@ priv struct PlacedRow {
     words: str
     spoken: (str, str, str)
 }
-priv struct PlacedColumn { at: u64, x: f32, art: Option<(draw.marks.Rect, value.Art)>, code: Option<(f32, draw.text.Line, draw.marks.Rgba)>, name: str, spoken: str }
+priv struct PlacedColumn { at: u64, keys: ColumnKeys, x: f32, art: Option<(draw.marks.Rect, value.Art)>, code: Option<(f32, draw.text.Line, draw.marks.Rgba)>, name: str, spoken: str }
 /// The breakdown of an opened cell.
 priv struct OpenCell { given: widget.breakdown.Given, laid: widget.breakdown.Layout }
 
+/// The heads over the figures at the ends of the rows: over the whole one and over what lies outside the columns.
+priv struct Heads { whole: Option<(f32, draw.text.Line)> = .None, rest: Option<(f32, draw.text.Line)> = .None }
+
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout. `rows` and `columns`: the keys of all that
 /// are shown. `entered`: those that were not there before. `grow`: the cell that the opened one grew out of; `shrink`: the one
-/// that was left, and the bar it shrinks from. `squared`: so many rows are shown because no more fit.
+/// that was left, and the bar it shrinks from. `squared`: so many rows are shown because no more fit. `census`: what is met in
+/// the cells that are shown. `around`: a stamp of what all rows have in common. `is_settled`: laid out again, the same data
+/// would stand in the same order; rows of the same rank follow those that were shown before, which can be fewer than all.
 pub struct Layout {
+    priv work: Work
+    priv census: Census
+    priv around: draw.marks.Stamp
+    priv is_settled: bool
     priv geo: Geo
     priv grid: Grid
     priv scroll: (f32, f32)
     priv window: f32
-    priv ramp: widget.heat.Ramp
     priv legend: widget.heat.Legend
     priv keys: widget.heat.LegendPlaced
     priv heads: Vec<(f32, draw.text.Line)>
-    priv margin_heads: (Option<(f32, draw.text.Line)>, Option<(f32, draw.text.Line)>)
+    priv margin_heads: Heads
     priv shown_columns: Vec<PlacedColumn>
     priv visible: Vec<PlacedRow>
     priv seen: draw.marks.Stamp
@@ -179,18 +189,18 @@ priv fn squared(own: Matrix, grid: Grid, n: u64) -> Option<Grid> {
 }
 /// All that a try reads.
 @derive(Copy)
-priv struct Trial { own: view Matrix, base: view Grid, whole: view Fit, heads: [HeadWidth], body: draw.marks.Rect, is_open: bool, is_expanded: bool }
+priv struct Trial { own: view Matrix, work: view Work, base: view Grid, whole: view Fit, body: draw.marks.Rect, is_open: bool, is_expanded: bool }
 priv fn try_square(t: Trial, n: u64, cx: widget.core.Cx) -> Option<Fit> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let .Some(grid) = squared(t.own, t.base, n) else { return .None }
     let census = census_of(t.own, grid)
     // Its colours stand for the same figures as those of the whole matrix.
     census.span = t.whole.census.span.clone()
-    .Some(fit_of(t.own, grid, census, t.heads, t.body, t.is_open, t.is_expanded, cx))
+    .Some(fit_of(t.own, t.work, grid, census, t.body, t.is_open, t.is_expanded, cx))
 }
-priv fn fit_of(own: Matrix, move grid: Grid, move census: Census, heads: [HeadWidth], body: draw.marks.Rect, is_open: bool, is_expanded: bool, cx: widget.core.Cx) -> Fit needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let legend = legend_of(own, grid, census, widget.heat.deal_categories(own.spec.categories, cx.tokens), cx)
+priv fn fit_of(own: Matrix, work: Work, move grid: Grid, move census: Census, body: draw.marks.Rect, is_open: bool, is_expanded: bool, cx: widget.core.Cx) -> Fit needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let legend = legend_of(own, grid, census, work.dealt, cx)
     legend.is_open = is_open
-    let (geo, keys) = geometry(own, grid, body, legend, census, heads, is_expanded, cx)
+    let (geo, keys) = geometry(own, grid, body, legend, census, work.heads, is_expanded, cx)
     Fit { grid, census, legend, geo, keys }
 }
 /// The largest square that is seen whole, if the matrix is not. At least a few rows are shown all the same.
@@ -247,10 +257,10 @@ priv fn seen_lines(range: (u64, u64), followed: Option<u64>, focused: Option<u64
     lines
 }
 /// What the keyboard is on, by the places of its row and its column.
-priv fn focused_at(own: Matrix, grid: Grid, list: widget.core.ListState) -> (Option<u64>, Option<u64>) {
+priv fn focused_at(own: Matrix, work: Work, grid: Grid, seen: [PlacedRow], list: widget.core.ListState) -> (Option<u64>, Option<u64>) {
     if !list.keyboard { return (.None, .None) }
     let .Some(key) = list.focus else { return (.None, .None) }
-    let .Some(target) = target_in(own, grid, key) else { return (.None, .None) }
+    let .Some(target) = target_in(work, grid, seen, key) else { return (.None, .None) }
     let (row, column) = places_of(own, grid, target)
     (row, column)
 }
@@ -267,22 +277,24 @@ priv fn places_of(own: Matrix, grid: Grid, target: Target) -> (Option<u64>, Opti
     if column is .Some(c) { column = grid.places[c] }
     (row, column)
 }
-/// What a key stands for among the rows, columns and cells that are shown.
-priv fn target_in(own: Matrix, grid: Grid, key: draw.marks.Key) -> Option<Target> {
-    for i in grid.rows { let name = own.rows[i].key; if named_place(0, name) == key { return .Some(.Row(name.clone())) }; if named_place(2, name) == key { return .Some(.Margin(name.clone())) } }
-    for c in grid.columns { if named_place(3, own.columns[c].key) == key { return .Some(.Column(own.columns[c].key.clone())) } }
+/// What a key stands for among the rows, columns and cells that are shown. `seen`: rows whose cells are looked at first.
+priv fn target_in(work: Work, grid: Grid, seen: [PlacedRow], key: draw.marks.Key) -> Option<Target> {
+    for i in grid.rows { if work.rows[i].place == key { return .Some(.Row(work.names.0[i].clone())) }; if work.rows[i].margin == key { return .Some(.Margin(work.names.0[i].clone())) } }
+    for c in grid.columns { if work.columns[c].place == key { return .Some(.Column(work.names.1[c].clone())) } }
+    let (rows, columns) = work.names
+    for p in seen { for cell in p.cells { if cell.keys.0 == key && p.at < rows.len() && cell.at < columns.len() {
+        let found = Target.Cell(rows[p.at].clone(), columns[cell.at].clone())
+        if found.key() == key { return .Some(found) }
+    } } }
     for i in grid.rows {
-        let row = cells_digest(own.rows[i].key)
-        for c in grid.columns { let digest = row; digest.text(own.columns[c].key); if digest.finish() == key.bits { return .Some(.Cell(own.rows[i].key.clone(), own.columns[c].key.clone())) } }
+        let row = cells_digest(rows[i])
+        for c in grid.columns { let digest = row; digest.text(columns[c]); if widget.family.finish_place(digest) == key { return .Some(.Cell(rows[i].clone(), columns[c].clone())) } }
     }
     .None
 }
 
-/// The matrix of the next hour, worked out.
-priv struct NextCx { grid: Grid, census: Census }
-/// All that rows are laid out from besides themselves. `slots`: the columns that are seen and where they are. `columns`: where
-/// those are in the next hour's matrix `next`. `then`: that one worked out, or nothing.
-priv struct RowCx { own: view Matrix, grid: view Grid, next: view Option<Matrix>, then: [NextCx], geo: Geo, slots: [PlacedColumn], columns: [Option<u64>], census: view Census, is_short: bool, form: Option<value.format.Shared>, dealt: view widget.core.Dealt<str> }
+/// All that rows are laid out from besides themselves. `slots`: the columns that are seen and where they are.
+priv struct RowCx { own: view Matrix, next: [Matrix], work: view Work, grid: view Grid, geo: view Geo, slots: [PlacedColumn], span: view widget.heat.Span, is_short: bool, form: Option<value.format.Shared> }
 priv fn look_of(c: RowCx, i: u64, k: u64, said: CellSaid, cx: widget.core.Cx) -> (CellLook, widget.family.Shown) needs { sys.maths.C64 } {
     let own = c.own
     if said.is_own { return (.Own, .Exact) }
@@ -296,29 +308,35 @@ priv fn figure_look(c: RowCx, i: u64, k: u64, figure: value.Value<value.number.F
     let shown = widget.family.Shown.of(said.look)
     if said.is_empty { return (.Empty, shown) }
     if shown is .Withheld { return (.Nothing, shown) }
-    if shown is .Exact { if figure.figure() is .Some(x) { if c.census.span.place(x) is .Some(t) { return (.Ramp(draw.marks.Tween { from: t, to: place_then(c, i, k) ?? t }), shown) } } }
+    if shown is .Exact { if figure.figure() is .Some(x) { if c.span.place(x) is .Some(t) { return (.Ramp(draw.marks.Tween { from: t, to: place_then(c, i, k) ?? t }), shown) } } }
     (.Missing, .Missing)
 }
 priv fn category_look(c: RowCx, at: Option<u64>, cx: widget.core.Cx) -> CellLook needs { sys.maths.C64 } {
     let .Some(n) = at else { return .Track }
     let category = c.own.spec.categories[n]
     if c.own.spec.hidden.contains(category.key) { return .Empty }
-    let colour = widget.heat.category_colour(category, c.dealt, cx)
+    let colour = widget.heat.category_colour(category, c.work.dealt, cx)
     if colour is .Some(own) { .Fill(own) } else { .Track }
+}
+/// The entry of the same cell in the next hour, and whether the row meets itself in it there.
+priv fn then_of(c: RowCx, i: u64, k: u64) -> Option<(u64, u64)> {
+    if c.work.then.is_empty() { return .None }
+    let .Some(j) = c.work.then[0].rows[i] else { return .None }
+    let .Some(at) = c.work.then[0].columns[k] else { return .None }
+    .Some((j, at))
 }
 /// Where the same cell is on the ramp at the next hour.
 priv fn place_then(c: RowCx, i: u64, k: u64) -> Option<f32> {
-    if c.next is .Some(next) { if !c.then.is_empty() { return place_in(c, next, c.then[0], i, k) } }
-    .None
+    let .Some(then) = then_of(c, i, k) else { return .None }
+    let next = c.work.then[0]
+    if next.grid.mirrors[then.0] == .Some(then.1) || !(next.span.ramp == c.span.ramp) { return .None }
+    place_in(c.next[0], next.span, then.0, then.1)
 }
-priv fn place_in(c: RowCx, own: Matrix, next: NextCx, i: u64, k: u64) -> Option<f32> {
-    let .Some(j) = own.row_at(c.own.rows[i].key) else { return .None }
-    let .Some(at) = c.columns[k] else { return .None }
-    if next.grid.mirrors[j] == .Some(at) || !(next.census.span.ramp == c.census.span.ramp) { return .None }
-    let .Figure(figure) = entry_at(own, j, at) else { return .None }
+priv fn place_in(own: Matrix, span: widget.heat.Span, i: u64, c: u64) -> Option<f32> {
+    let .Figure(figure) = entry_at(own, i, c) else { return .None }
     if is_none(figure, own.spec.scale.ramp) { return .None }
     let .Some(x) = figure.figure() else { return .None }
-    next.census.span.place(x)
+    span.place(x)
 }
 /// The figure in a cell, as short as it has to be, in the largest type that fits.
 priv fn cell_label(c: RowCx, figure: value.Value<value.number.Fixed>, t: f32, rect: draw.marks.Rect, cx: widget.core.Cx) -> Option<((f32, draw.text.Line, draw.marks.Rgba), str)> needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
@@ -336,8 +354,8 @@ priv fn cell_label(c: RowCx, figure: value.Value<value.number.Fixed>, t: f32, re
         role = cell_role(text, rect, room, cx)
     }
     let .Some(own) = role else { return .None }
-    let fill = widget.heat.ramp_colour(if c.census.span.ramp is .Diverging { .Diverging } else { .Sequential }, t, cx)
-    let seen = widget.core.mix(cx.ink(.SurfaceCanvas), fill, cell_opacity(c.census.span.ramp, cx))
+    let fill = widget.heat.ramp_colour(if c.span.ramp is .Diverging { .Diverging } else { .Sequential }, t, cx)
+    let seen = widget.core.mix(cx.ink(.SurfaceCanvas), fill, cell_opacity(c.span.ramp, cx))
     let ink = widget.core.readable_on(seen, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark))
     let line = cx.shape(text, own, .None)
     let x = (rect.x0 + draw.marks.midpoint(rect.width(), -line.width)).round()
@@ -350,46 +368,23 @@ priv fn cell_role(text: str, rect: draw.marks.Rect, room: f32, cx: widget.core.C
 }
 priv fn cell_opacity(ramp: widget.heat.Ramp, cx: widget.core.Cx) -> f32 { if ramp is .Diverging { cx.styles.heat_matrix.diverging_opacity } else { 1.0 } }
 
-priv fn feed_figure(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
-    match figure {
-        .Known(x) => { d.u8(0); feed_number(x, mut d) }
-        .Part { value: x, bound, .. } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); feed_number(x, mut d) }
-        .Absent { gap, .. } => d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 })
-    }
-}
-priv fn feed_number(x: value.number.Fixed, mut d: draw.marks.Digest) {
-    d.u64(x.units().to_i64_wrapping().to_u64())
-    d.u64(x.units().shr(64).to_i64_wrapping().to_u64())
-    d.u8(x.scale())
-}
-priv fn feed_entry(entry: Entry, mut d: draw.marks.Digest) { match entry { .Figure(figure) => feed_figure(figure, mut d), .Word(word) => { d.u8(6); d.text(word) }, .Category(key) => { d.u8(7); d.text(key) } } }
-priv fn feed_name(name: value.Value<value.Text>, mut d: draw.marks.Digest) {
-    match name {
-        .Known(text) => { d.u8(0); d.text(text.text()) }
-        .Part { value: text, bound, .. } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); d.text(text.text()) }
-        .Absent { gap, .. } => d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 })
-    }
-}
-/// The entries of a row that are seen, for its stamp and for whether figures are written short.
-priv fn feed_cells(own: Matrix, i: u64, slots: [PlacedColumn], mut d: draw.marks.Digest) { for slot in slots { feed_entry(entry_at(own, i, slot.at), mut d) } }
 /// The stamp of a row: of all that it is laid out from. `around`: what all rows have in common.
-priv fn row_stamp(c: RowCx, i: u64, place: u64, y: f32, around: draw.marks.Digest) -> draw.marks.Stamp {
-    let row = c.own.rows[i]
+priv fn row_stamp(work: Work, i: u64, place: u64, y: f32, around: draw.marks.Digest) -> draw.marks.Stamp {
     let d = around
     draw.marks.Keyed.feed((place, y), mut d)
-    feed_name(row.name, mut d)
-    draw.marks.Keyed.feed(row.short.clone(), mut d)
-    if row.art is .Some(art) { d.text(art.handle); d.text(art.short) }
-    if row.trailing is .Some(words) { feed_name(words, mut d) }
-    if row.margin is .Some(figure) { feed_figure(figure, mut d) }
-    if row.cap is .Some(figure) { feed_figure(figure, mut d) }
-    if c.geo.margin is .Some(_) { if rest_of(c.own, c.grid, i) is .Some(rest) { feed_figure(rest, mut d) } }
-    feed_cells(c.own, i, c.slots, mut d)
-    if c.next is .Some(next) { if next.row_at(row.key) is .Some(j) { for slot in c.slots { if c.columns[slot.at] is .Some(at) { feed_entry(entry_at(next, j, at), mut d) } } } }
-    if c.own.spec.drill is .Some(_) { for slot in c.slots { d.u8(if has_parts(c.own, i, slot.at) { 1 } else { 0 }) } }
+    d.u64(work.made_of[i].bits)
+    if !work.then.is_empty() { if work.then[0].made_of[i] is .Some(then) { d.u64(then.bits) } else { d.u8(0) } }
     d.stamp()
 }
-priv fn place_row(c: RowCx, i: u64, line: (u64, f32, bool), stamp: draw.marks.Stamp, number: u64, cx: widget.core.Cx) -> PlacedRow needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn cell_stamp(c: RowCx, i: u64, k: u64) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    feed_entry(entry_at(c.own, i, k), mut d)
+    if !c.next.is_empty() { if then_of(c, i, k) is .Some(then) { feed_entry(entry_at(c.next[0], then.0, then.1), mut d) } else { d.u8(9) } }
+    d.u8(if has_parts(c.own, i, k) { 1 } else { 0 })
+    d.stamp()
+}
+/// `old`: the same row at the same height as it was, with other figures; its cells that are the same are taken over.
+priv fn place_row(c: RowCx, i: u64, line: (u64, f32, bool), stamp: draw.marks.Stamp, number: u64, old: Option<PlacedRow>, cx: widget.core.Cx) -> PlacedRow needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
     let own = c.own
     let g = c.geo
@@ -410,12 +405,18 @@ priv fn place_row(c: RowCx, i: u64, line: (u64, f32, bool), stamp: draw.marks.St
     let room = size_of(g.grid.x0 - st.pad - x)
     let drawn = if is_flag { widget.family.name_line(text.drawn, st.name_font, room, true, g.names, cx) } else { widget.family.clip_label(text.drawn, st.name_font, room, cx) }
     let said_row = read_row(own, c.grid, i)
-    let out = PlacedRow { at: i, place, y, is_pinned, stamp, number, art, name: (x, drawn, cx.ink(if text.look.is_missing() { st.muted_ink } else { st.name_ink })), name_shown: widget.family.Shown.of(text.look), cells: [], margin: .None, rest: .None, margin_shown: said_row.shown, words: text.drawn.clone(), spoken: (text.spoken.clone(), said_row.printed.clone(), said_row.speech.clone()) }
-    for slot in c.slots {
+    let out = PlacedRow { at: i, keys: c.work.rows[i], place, y, is_pinned, stamp, number, art, name: (x, drawn, cx.ink(if text.look.is_missing() { st.muted_ink } else { st.name_ink })), name_shown: widget.family.Shown.of(text.look), cells: [], margin: .None, rest: .None, margin_shown: said_row.shown, words: text.drawn.clone(), spoken: (text.spoken.clone(), said_row.printed.clone(), said_row.speech.clone()) }
+    let begun = cells_digest(row.key)
+    for n in 0..c.slots.len() {
+        let slot = c.slots[n]
+        let made_of = cell_stamp(c, i, slot.at)
+        if old is .Some(was) { if n < was.cells.len() { if was.cells[n].at == slot.at && was.cells[n].made_of == made_of { out.cells.push(was.cells[n].clone()); continue } } }
         let said = read_cell(own, c.grid, i, slot.at)
         let look = look_of(c, i, slot.at, said, cx)
         let rect = draw.marks.Rect.of(slot.x + half, y + half, slot.x + g.cell.0 - half, y + g.cell.1 - half)
-        let cell = PlacedCell { at: slot.at, rect, look: look.0, label: .None, opens: own.spec.drill is .Some(_) && has_parts(own, i, slot.at), shown: look.1, said: .None, printed: said.printed.clone(), spoken: said.spoken.clone() }
+        let place_of = begun
+        place_of.text(own.columns[slot.at].key)
+        let cell = PlacedCell { at: slot.at, keys: (widget.family.finish_place(place_of), cell_slot(row.key, own.columns[slot.at].key)), made_of, rect, look: look.0, label: .None, opens: own.spec.drill is .Some(_) && has_parts(own, i, slot.at), shown: look.1, said: .None, printed: said.printed.clone(), spoken: said.spoken.clone() }
         if look.0 is .Ramp(t) { if entry_at(own, i, slot.at) is .Figure(figure) { if cell_label(c, figure, t.from, rect, cx) is .Some(label) { cell.label = .Some((label.0.0, label.0.1.clone(), label.0.2)); cell.said = .Some(label.1.clone()) } } }
         out.cells.push(cell)
     }
@@ -425,7 +426,7 @@ priv fn place_row(c: RowCx, i: u64, line: (u64, f32, bool), stamp: draw.marks.St
     }
     out
 }
-priv fn place_columns(own: Matrix, grid: Grid, g: Geo, lines: [(u64, f32, bool)], cx: widget.core.Cx) -> Vec<PlacedColumn> needs { draw.text.Measure, value.missing.Met } {
+priv fn place_columns(own: Matrix, keys: [ColumnKeys], grid: Grid, g: Geo, lines: [(u64, f32, bool)], cx: widget.core.Cx) -> Vec<PlacedColumn> needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.heat_matrix
     let out: Vec<PlacedColumn> = []
     for own_line in lines {
@@ -441,7 +442,7 @@ priv fn place_columns(own: Matrix, grid: Grid, g: Geo, lines: [(u64, f32, bool)]
             let left = (x + draw.marks.midpoint(g.cell.0, -line.width)).round()
             code = .Some((left, line, cx.ink(if text.look.is_missing() { st.muted_ink } else { st.name_ink })))
         }
-        out.push(PlacedColumn { at: c, x, art, code, name: text.drawn.clone(), spoken: text.spoken.clone() })
+        out.push(PlacedColumn { at: c, keys: keys[c], x, art, code, name: text.drawn.clone(), spoken: text.spoken.clone() })
     }
     out
 }
@@ -487,6 +488,12 @@ pub fn lay_matrix(given: Given, mut state: State, room: widget.core.BodyGiven, m
     // What follows from the last layout would not end where that one did: columns without a row take the order of the rows.
     let before = earlier
     if is_same { if std.mem.replace(mut before, .None) is .Some(last) { let laid = body_of(given, last, room); return (laid, last) } }
+    // Only the list went on: nothing but which rows and columns are seen can be another one.
+    let is_scrolled = if before is .Some(last) { last.picture == picture && last.geo.body == room.rect && last.cell is .None && last.is_settled && !is_held(state) } else { false }
+    if is_scrolled { if std.mem.replace(mut before, .None) is .Some(last) {
+        let l = lay_again(given, last, room, cx)
+        return (body_of(given, l, room), l)
+    } }
     let l = lay_anew(given, mut state, room, before, cx)
     l.picture = given.picture(state)
     (body_of(given, l, room), l)
@@ -532,122 +539,204 @@ priv fn motion_of(before: Option<Layout>, bar: Option<draw.marks.Rect>, state: S
     (.None, if last.opened is .None { last.shrink.clone() } else { .None })
 }
 priv fn lay_cells(given: Given, state: State, room: widget.core.BodyGiven, move before: Option<Layout>, bar: Option<draw.marks.Rect>, move cell: Option<OpenCell>, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let st = cx.styles.heat_matrix
     let own = given.now
     let body = room.rect
     let is_open = cell is .Some(_)
     let list = if is_open { widget.core.ListState {} } else { room.list.clone() }
     let motion = motion_of(before, bar, state, is_open)
+    let last = before
+    let old = Old.none()
+    if std.mem.replace(mut last, .None) is .Some(own_last) { old = Old.of(own_last) }
+    let work = work_of(given, std.mem.replace(mut old.work, .None), cx)
 
-    let grid = grid_of(own)
+    let grid = work.grid.clone()
     let is_natural = true
     let order: Option<Vec<u64>> = .None
-    if state.order is .Some(keys) { order = .Some([own.row_at(key) ?? 0 for key in keys]) } else if !is_held(state) { if before is .Some(last) { order = .Some(held_ties(own, last.rows, last.geo.has_short_margin, cx)) } }
+    if state.order is .Some(keys) { order = .Some([own.row_at(key) ?? 0 for key in keys]) } else if !is_held(state) { if old.is_there { order = .Some(held_ties(own, old.rows, old.has_short_margin, cx)) } }
     if order is .Some(rows) { if reordered(grid, rows) is .Some(other) { grid = other; is_natural = false } }
     if body.width() < cx.styles.frame.compact_width && own.spec.axes is .Some(_) && own.spec.margin is .None { if active_columns(own, grid) is .Some(columns) { grid = grid_with(grid, grid.rows.clone(), columns); is_natural = false } }
-    let heads = head_widths(own, cx)
-    let census = census_of(own, grid)
-    let fit = fit_of(own, grid, census, heads, body, state.is_legend_open, given.is_expanded, cx)
+    let census = if grid.columns.len() == work.grid.columns.len() { work.census.clone() } else { census_of(own, grid) }
+    let fit = fit_of(own, work, grid, census, body, state.is_legend_open, given.is_expanded, cx)
     let square: Option<u32> = .None
     if !is_held(state) {
-        let smaller = squared_fit(Trial { own, base: fit.grid, whole: fit, heads, body, is_open: state.is_legend_open, is_expanded: given.is_expanded }, cx)
+        let smaller = squared_fit(Trial { own, work, base: fit.grid, whole: fit, body, is_open: state.is_legend_open, is_expanded: given.is_expanded }, cx)
         if smaller is .Some(own_fit) { square = .Some(own_fit.grid.rows.len().to_u32()); fit = own_fit }
     }
     let g = fit.geo
     if dragged_order(own, fit.grid, state, g, (room.across, list.scroll.at())) is .Some(rows) { if reordered(fit.grid, rows) is .Some(other) { fit.grid = other } }
-    let view_size = (g.grid.width(), g.grid.height())
-    let scroll_x = room.across.max(0.0).min(size_of(g.extent.0 - view_size.0))
-    let track = widget.core.Track.even(g.cell.1, g.extent.1, view_size.1)
-    let scroll_y = track.held(list.scroll.at())
-    let window = track.window(scroll_y)
-
     let rows = [own.rows[i].key.clone() for i in fit.grid.rows]
     let columns = [own.columns[c].key.clone() for c in fit.grid.columns]
+    let is_settled = state.order is .Some(_) || old.rows == rows && old.has_short_margin == g.has_short_margin || !own.rows.any({ row => row.tie is .Some(_) })
     let entered: (Vec<str>, Vec<str>) = ([], [])
-    if before is .Some(last) { if !last.rows.is_empty() {
-        entered.0 = [key.clone() for key in rows if !last.rows.contains(key)]
-        entered.1 = [key.clone() for key in columns if !last.columns.contains(key)]
-    } }
+    if !old.rows.is_empty() {
+        if old.rows != rows { entered.0 = [key.clone() for key in rows if !old.rows.contains(key)] }
+        if old.columns != columns { entered.1 = [key.clone() for key in columns if !old.columns.contains(key)] }
+    }
     let l = Layout {
-        geo: g.clone(), grid: fit.grid, scroll: (scroll_x, scroll_y), window, ramp: fit.census.span.ramp, legend: fit.legend, keys: fit.keys, heads: [], margin_heads: (.None, .None), shown_columns: [], visible: [], seen: draw.marks.Stamp { bits: 0 }, is_short: false, form: .None, form_number: 0
+        work, census: fit.census, around: draw.marks.Stamp { bits: 0 }, is_settled, geo: g.clone(), grid: fit.grid, scroll: (0.0, 0.0), window: 0.0, legend: fit.legend, keys: fit.keys, heads: [], margin_heads: Heads {}, shown_columns: [], visible: [], seen: draw.marks.Stamp { bits: 0 }, is_short: false, form: .None, form_number: 0
         is_empty: rows.is_empty() || columns.is_empty(), rows, columns, entered, grow: motion.0, shrink: motion.1, opened: if is_open { state.opened.clone() } else { .None }, cell, is_natural: is_natural && square is .None, spec: own.spec.clone(), numbered: 0, squared: square, list, picture: draw.marks.Stamp { bits: 0 }, asked: (room.list.clone(), room.across)
     }
+    scroll_to(mut l, room)
     if is_open { l.is_empty = if l.cell is .Some(open) { open.laid.says_nothing() } else { false }; return l }
     if l.is_empty { return l }
-
-    let focused = focused_at(own, l.grid, l.list)
-    let followed: (Option<u64>, Option<u64>) = if own.spec.followed is .Some(key) { places_of(own, l.grid, .Cell(key.clone(), key.clone())) } else { (.None, .None) }
-    let column_lines = seen_lines(seen_range(scroll_x, view_size.0, g.cell.0, l.columns.len()), followed.1, focused.1, g.cell.0, scroll_x, view_size.0)
-    let range = seen_range(scroll_y, window, g.cell.1, l.rows.len())
-    let row_lines = seen_lines(range, followed.0, focused.0, g.cell.1, scroll_y, window)
-    l.shown_columns = place_columns(own, l.grid, g, column_lines, cx)
-    l.heads = place_heads(own, g, cx)
-    if g.margin is .Some(box) { if own.spec.margin is .Some(margin) {
-        l.margin_heads.0 = .Some((box.x0 + g.rest + st.margin_gap, cx.fit_whole(margin.header, st.head_font, size_of(box.width() - g.rest - st.margin_gap))))
-        if g.rest > 0.0 { if margin.rest is .Some(head) { l.margin_heads.1 = .Some((box.x0 + st.margin_gap, cx.fit_whole(head, st.head_font, size_of(g.rest - st.margin_gap)))) } }
-    } }
-    lay_seen(given, mut before, mut l, fit.census, is_held(state), heads.len(), range, row_lines, cx)
+    old.compare(l, is_held(state))
+    if old.is_framed && !old.is_bare { l.heads = std.mem.replace(mut old.heads, []); l.margin_heads = old.margin_heads.clone() } else { lay_heads(own, mut l, cx) }
+    lay_seen(given, mut l, old, cx)
     l
 }
-/// Lays out the rows that are seen. Those that are made of the same as the last time are taken over.
-priv fn lay_seen(given: Given, mut before: Option<Layout>, mut l: Layout, census: Census, is_moving: bool, count: u64, range: (u64, u64), lines: [(u64, f32, bool)], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
-    let own = given.now
+/// The same matrix with other rows and columns in sight, or something else lit in it.
+priv fn lay_again(given: Given, move last: Layout, room: widget.core.BodyGiven, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let l = last
+    if l.opened is .Some(_) { l.shrink = .None }
+    l.opened = .None
+    l.grow = .None
+    l.entered = ([], [])
+    l.list = room.list.clone()
+    l.asked = (room.list.clone(), room.across)
+    scroll_to(mut l, room)
+    if l.is_empty { return l }
+    let old = Old {
+        is_there: true, seen: l.seen, around: l.around, is_short: l.is_short, form: l.form, form_number: l.form_number, numbered: l.numbered, is_known: true, can_keep: l.is_natural || l.squared is .Some(_), is_framed: true
+        visible: std.mem.replace(mut l.visible, []), shown_columns: std.mem.replace(mut l.shown_columns, []), ..Old.none()
+    }
+    lay_seen(given, mut l, old, cx)
+    l
+}
+priv fn scroll_to(mut l: Layout, room: widget.core.BodyGiven) {
     let g = l.geo
+    let track = widget.core.Track.even(g.cell.1, g.extent.1, g.grid.height())
+    let y = track.held(l.list.scroll.at())
+    l.scroll = (room.across.max(0.0).min(size_of(g.extent.0 - g.grid.width())), y)
+    l.window = track.window(y)
+}
+/// The words over the names and over the figures at the ends of the rows.
+priv fn lay_heads(own: Matrix, mut l: Layout, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let st = cx.styles.heat_matrix
+    let g = l.geo
+    l.heads = place_heads(own, g, cx)
+    let .Some(box) = g.margin else { return }
+    let .Some(margin) = own.spec.margin else { return }
+    l.margin_heads.whole = .Some((box.x0 + g.rest + st.margin_gap, cx.fit_whole(margin.header, st.head_font, size_of(box.width() - g.rest - st.margin_gap))))
+    if g.rest > 0.0 { if margin.rest is .Some(head) { l.margin_heads.rest = .Some((box.x0 + st.margin_gap, cx.fit_whole(head, st.head_font, size_of(g.rest - st.margin_gap)))) } }
+}
+/// What the last layout leaves to this one. `is_bare`: it showed no rows. `is_known`: its columns are the same, so what is made
+/// of the same is the same. `can_keep`: its rows also stand where they did. `is_framed`: its heads are the same.
+priv struct Old {
+    is_there: bool = false
+    is_bare: bool = true
+    is_known: bool = false
+    can_keep: bool = false
+    is_framed: bool = false
+    work: Option<Work> = .None
+    look: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    heads_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    geo: Option<Geo> = .None
+    spec: Option<Spec> = .None
+    has_short_margin: bool = false
+    is_natural: bool = false
+    is_squared: bool = false
+    rows: Vec<str> = []
+    columns: Vec<str> = []
+    heads: Vec<(f32, draw.text.Line)> = []
+    margin_heads: Heads = Heads {}
+    seen: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    around: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    is_short: bool = false
+    form: Option<value.format.Shared> = .None
+    form_number: u64 = 0
+    numbered: u64 = 0
+    visible: Vec<PlacedRow> = []
+    shown_columns: Vec<PlacedColumn> = []
+}
+priv fn Old.none() -> Old { Old {} }
+priv fn Old.of(move last: Layout) -> Old {
+    let is_bare = last.cell is .Some(_) || last.is_empty
+    let has_short_margin = last.geo.has_short_margin
+    let is_squared = last.squared is .Some(_)
+    let (look, heads_of) = (last.work.look, last.work.heads_of)
+    let Layout { work, geo, spec, is_natural, rows, columns, heads, margin_heads, seen, around, is_short, form, form_number, numbered, visible, shown_columns, .. } = move last
+    Old { is_there: true, is_bare, work: .Some(work), look, heads_of, geo: .Some(geo), spec: .Some(spec), has_short_margin, is_natural, is_squared, rows, columns, heads, margin_heads, seen, around, is_short, form, form_number, numbered, visible, shown_columns }
+}
+priv fn Old.compare(mut old: Old, l: Layout, is_moving: bool) {
+    old.is_known = old.is_there && old.columns == l.columns && old.spec == .Some(l.spec.clone()) && old.look == l.work.look
+    // Only what eases is put in its place when a row is drawn, and a row that is taken over is not. So rows that may have moved
+    // are drawn anew.
+    old.can_keep = old.is_known && !is_moving && (l.is_natural && old.is_natural || l.squared is .Some(_) && old.is_squared)
+    old.is_framed = old.is_known && old.geo == .Some(l.geo.clone()) && old.heads_of == l.work.heads_of
+}
+/// Lays out the rows and columns that are seen. Those that are made of the same as the last time are taken over.
+priv fn lay_seen(given: Given, mut l: Layout, move old: Old, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let own = given.now
+    let before = old
+    let g = l.geo.clone()
+    let (width, height) = (g.grid.width(), g.grid.height())
+    let focused = focused_at(own, l.work, l.grid, before.visible, l.list)
+    let followed: (Option<u64>, Option<u64>) = if own.spec.followed is .Some(key) { places_of(own, l.grid, .Cell(key.clone(), key.clone())) } else { (.None, .None) }
+    let across = seen_lines(seen_range(l.scroll.0, width, g.cell.0, l.columns.len()), followed.1, focused.1, g.cell.0, l.scroll.0, width)
+    let range = seen_range(l.scroll.1, l.window, g.cell.1, l.rows.len())
+    let lines = seen_lines(range, followed.0, focused.0, g.cell.1, l.scroll.1, l.window)
+    l.shown_columns = if before.is_framed && is_same_lines(l.grid, before.shown_columns, across) { std.mem.replace(mut before.shown_columns, []) } else { place_columns(own, l.work.columns, l.grid, g, across, cx) }
+
     let around = draw.marks.Digest.new()
-    draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, (cx.names, count)), mut around)
+    around.u64(l.work.look.bits)
     draw.marks.Keyed.feed((g.grid, g.margin, g.cell, (g.gutter, g.rest, g.has_short_margin, g.is_narrow)), mut around)
-    draw.marks.Keyed.feed((g.has_flags, g.names is .Named, g.extent), mut around)
-    for slot in l.shown_columns { draw.marks.Keyed.feed((slot.at, slot.x, l.columns.len(), slot.name.clone()), mut around) }
+    draw.marks.Keyed.feed((g.has_flags, g.names is .Named, g.extent, own.rows.len()), mut around)
+    around.u64(l.columns.len())
+    for slot in l.shown_columns { draw.marks.Keyed.feed((slot.at, slot.x, slot.name.clone()), mut around) }
     for hidden in own.spec.hidden { around.text(hidden) }
-    feed_figure(census.span.low, mut around)
-    feed_figure(census.span.high, mut around)
-    let cells = around
-    for n in range.0..range.1 { feed_cells(own, l.grid.rows[n], l.shown_columns, mut cells) }
-    l.seen = cells.stamp()
-    let is_same = if before is .Some(last) { last.seen == l.seen } else { false }
-    if is_same { if before is .Some(last) { l.is_short = last.is_short; l.form = last.form } } else {
+    feed_figure(l.census.span.low, mut around)
+    feed_figure(l.census.span.high, mut around)
+    let rows = around
+    for n in range.0..range.1 { rows.u64(l.work.made_of[l.grid.rows[n]].bits) }
+    l.seen = rows.stamp()
+    if before.seen == l.seen { l.is_short = before.is_short; l.form = before.form } else {
         let own_form = figure_form(own, l.grid, g, range, l.shown_columns, cx)
         l.is_short = own_form.0
         l.form = own_form.1
     }
-    if before is .Some(last) { l.form_number = last.form_number + (if last.is_short == l.is_short && last.form == l.form { 0u64 } else { 1u64 }) }
-    let dealt = widget.heat.deal_categories(own.spec.categories, cx.tokens)
+    if before.is_there { l.form_number = before.form_number + (if before.is_short == l.is_short && before.form == l.form { 0u64 } else { 1u64 }) }
     draw.marks.Keyed.feed((l.is_short, l.form_number), mut around)
-    let places: Vec<Option<u64>> = Vec.filled(own.columns.len(), .None)
-    let then: Vec<NextCx> = []
-    if given.next is .Some(next) {
-        let grid = grid_of(next)
-        for c in 0..own.columns.len() { places[c] = next.column_at(own.columns[c].key) }
-        let own_census = census_of(next, grid)
-        feed_figure(own_census.span.low, mut around)
-        feed_figure(own_census.span.high, mut around)
-        then.push(NextCx { grid, census: own_census })
+    if !l.work.then.is_empty() {
+        feed_figure(l.work.then[0].span.low, mut around)
+        feed_figure(l.work.then[0].span.high, mut around)
     }
-    let c = RowCx { own, grid: l.grid, next: given.next, then, geo: g, slots: l.shown_columns, columns: places, census, is_short: l.is_short, form: l.form, dealt }
-    // Only what eases is put in its place when a row is drawn, and a row that is taken over is not. So rows that may have moved
-    // are laid out anew.
-    let can_keep = false
-    if before is .Some(last) {
-        l.numbered = last.numbered
-        can_keep = !is_moving && (l.is_natural && last.is_natural || l.squared is .Some(_) && last.squared is .Some(_)) && last.columns == l.columns && last.spec == own.spec
-    }
+    l.around = around.stamp()
+    l.numbered = before.numbered
+    let c = RowCx { own, next: given.next, work: l.work, grid: l.grid, geo: g, slots: l.shown_columns, span: l.census.span, is_short: l.is_short, form: l.form }
+    let is_alike = before.is_known && before.around == l.around
     let kept: Vec<Option<PlacedRow>> = []
-    if can_keep && std.mem.replace(mut before, .None) is .Some(last) { let rows = std.mem.replace(mut last.visible, []); while rows.try_pop() is .Some(row) { kept.push(.Some(row)) } }
+    if before.is_known { let taken = std.mem.replace(mut before.visible, []); while taken.try_pop() is .Some(row) { kept.push(.Some(row)) } }
     let visible: Vec<PlacedRow> = []
+    let numbered = l.numbered
     for line in lines {
         let i = l.grid.rows[line.0]
-        let stamp = row_stamp(c, i, line.0, line.1, around)
-        if taken(mut kept, i, stamp) is .Some(row) { row.is_pinned = line.2; visible.push(row) } else {
-            l.numbered += 1
-            visible.push(place_row(c, i, line, stamp, l.numbered, cx))
-        }
+        let stamp = row_stamp(l.work, i, line.0, line.1, around)
+        let row = row_before(mut kept, l.work.rows[i].place)
+        let is_same = if row is .Some(own_row) { own_row.stamp == stamp } else { false }
+        if is_same { if std.mem.replace(mut row, .None) is .Some(own_row) {
+            if !before.can_keep || own_row.at != i { numbered += 1; own_row.number = numbered }
+            own_row.at = i
+            own_row.is_pinned = line.2
+            visible.push(own_row)
+            continue
+        } }
+        numbered += 1
+        let is_near = if row is .Some(own_row) { is_alike && own_row.y == line.1 } else { false }
+        if !is_near { row = .None }
+        visible.push(place_row(c, i, line, stamp, numbered, row, cx))
     }
+    l.numbered = numbered
     l.visible = visible
 }
-/// The row of the last layout, if it is made of the same.
-priv fn taken(mut kept: Vec<Option<PlacedRow>>, i: u64, stamp: draw.marks.Stamp) -> Option<PlacedRow> {
+priv fn is_same_lines(grid: Grid, columns: [PlacedColumn], lines: [(u64, f32, bool)]) -> bool {
+    if columns.len() != lines.len() { return false }
+    for n in 0..lines.len() { if columns[n].at != grid.columns[lines[n].0] || columns[n].x != lines[n].1 { return false } }
+    true
+}
+/// The row with this key in the last layout.
+priv fn row_before(mut kept: Vec<Option<PlacedRow>>, key: draw.marks.Key) -> Option<PlacedRow> {
     for n in 0..kept.len() {
-        let is_same = if kept[n] is .Some(row) { row.at == i && row.stamp == stamp } else { false }
+        let is_same = if kept[n] is .Some(row) { row.keys.place == key } else { false }
         if is_same { return std.mem.replace(mut kept[n], .None) }
     }
     .None

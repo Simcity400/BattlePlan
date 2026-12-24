@@ -68,7 +68,7 @@ pub struct MatrixHeld { priv given: Option<widget.matrix.Given>, priv state: wid
 pub fn MatrixHeld.new() -> MatrixHeld { MatrixHeld { given: .None, state: widget.matrix.State.new(), laid: .None } }
 pub fn MatrixHeld.read(mut held: MatrixHeld, mut g: Given, rows: u64) -> i32 {
     let now = read_matrix(mut g)
-    let next: Option<widget.matrix.Matrix> = if g.flag() { .Some(read_matrix(mut g)) } else { .None }
+    let next: Vec<widget.matrix.Matrix> = if g.flag() { [read_matrix(mut g)] } else { [] }
     let hour = now.hour
     held.given = .Some(widget.matrix.Given { now, next, stamp: draw.marks.Stamp { bits: rows } })
     hour

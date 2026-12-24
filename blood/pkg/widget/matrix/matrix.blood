@@ -150,8 +150,9 @@ pub struct State {
 }
 pub fn State.new() -> State { State { drag: .None, order: .None, opened: .None, is_root: false, parts: widget.breakdown.Opened.new(), is_legend_open: false } }
 priv fn is_held(state: State) -> bool { if state.drag is .Some(drag) { drag.is_moved } else { false } }
-/// The matrix of this hour and of the next. `stamp`: another one for other cells.
-pub struct Given { pub now: Matrix, pub next: Option<Matrix> = .None, pub stamp: draw.marks.Stamp, pub is_expanded: bool = false }
+/// The matrix of this hour. `next`: that of the next one, if there is one; a list, because looking into an `Option` copies all
+/// that is in it. `stamp`: another one for other cells.
+pub struct Given { pub now: Matrix, pub next: Vec<Matrix> = [], pub stamp: draw.marks.Stamp, pub is_expanded: bool = false }
 /// For `WidgetGiven.data`.
 pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp {
     let digest = draw.marks.Digest.new()
